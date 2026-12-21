@@ -183,7 +183,11 @@ export async function refactorHierarchy(
     return { status: "stay", error: errorText(e) };
   }
   const fatal = fatalProblem(refactored.problems);
-  if (fatal || !refactored.edit) return { status: "stay", error: fatal ?? "Nothing to change" };
+  if (fatal || !refactored.edit) {
+    // java-analyzer reports a blocking refusal as `error` with no edit; jdtls uses `fatal`.
+    const blocking = fatal ?? refactored.problems.find((p) => p.severity === "error")?.message;
+    return { status: "stay", error: blocking ?? "Nothing to change" };
+  }
   const found = conflicts(refactored.problems);
   if (found.length && !(await confirmConflicts(found))) return { status: "stay" };
   const edit = refactored.edit;

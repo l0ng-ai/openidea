@@ -5,7 +5,7 @@ import * as actions from "@/platform/actions";
 import { registerActions } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { EDITOR_TAB_MIME, type EditorInput } from "@/workbench/contributions";
-import { confirm, confirmChecked, showError } from "@/workbench/messages";
+import { ask, confirm, showError } from "@/workbench/messages";
 import { promptInput } from "@/workbench/inputDialogs";
 import { ContextMenuHost, dragSession, hideContextMenu } from "@/ui";
 import { AgentsHeaderActions, AgentsView } from "./AgentsView";
@@ -50,7 +50,7 @@ vi.mock("./SessionEditor", () => ({ SessionEditor: () => <div data-testid="docke
 
 vi.mock("@/workbench/messages", () => ({
   confirm: vi.fn(async () => true),
-  confirmChecked: vi.fn(async () => ({ checked: false })),
+  ask: vi.fn(async () => ({ button: "ok", checked: false })),
   showError: vi.fn(async () => {}),
 }));
 
@@ -116,7 +116,7 @@ beforeEach(() => {
   vi.spyOn(actions, "executeAction");
   editor.active = undefined;
   editor.tabInput = undefined;
-  vi.mocked(confirmChecked).mockResolvedValue({ checked: false });
+  vi.mocked(ask).mockResolvedValue({ button: "ok", checked: false });
   useAgents.setState({
     loaded: true,
     error: null,
@@ -336,6 +336,7 @@ describe("Agents docked view", () => {
       { kind: "action", action: "agents.useEditor", icon: "", checked: false },
       { kind: "separator" },
       { kind: "action", action: "agents.automations", label: "Automations…", icon: "clock" },
+      { kind: "action", action: "agents.openObservability", label: "Observability…", icon: "toolwindow-profiler" },
       {
         kind: "item",
         id: "automated-runs-filter",
@@ -396,7 +397,7 @@ describe("Agents docked view", () => {
     expect(openTask).toHaveBeenCalledWith("two", { focus: false });
     // The shortcut runs the action without an argument: it takes the list's selection.
     await taskActions.find((a) => a.id === "agents.deleteTasks")!.run({ ctx: {}, arg: undefined });
-    await waitFor(() => expect(deleteTask).toHaveBeenCalledExactlyOnceWith("two", false));
+    await waitFor(() => expect(deleteTask).toHaveBeenCalledExactlyOnceWith("two", false, false));
   });
 });
 
@@ -410,14 +411,12 @@ describe("Agents bulk actions", () => {
     context("two");
     fireEvent.click(screen.getByRole("menuitem", { name: /^Delete \(3\)…/ }));
     await waitFor(() => expect(deleteTask).toHaveBeenCalledTimes(3));
-    expect(confirmChecked).toHaveBeenCalledTimes(1);
-    expect(confirmChecked).toHaveBeenCalledWith(
-      expect.objectContaining({ message: expect.stringContaining("3 agent tasks") }),
-    );
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask).toHaveBeenCalledWith(expect.objectContaining({ title: "Delete Agent Tasks" }));
     expect(vi.mocked(deleteTask).mock.calls).toEqual([
-      ["one", false],
-      ["two", false],
-      ["three", false],
+      ["one", false, false],
+      ["two", false, false],
+      ["three", false, false],
     ]);
   });
 
@@ -427,7 +426,7 @@ describe("Agents bulk actions", () => {
     select("two", { shiftKey: true });
     context("four");
     fireEvent.click(screen.getByRole("menuitem", { name: /^Delete…/ }));
-    await waitFor(() => expect(deleteTask).toHaveBeenCalledExactlyOnceWith("four", false));
+    await waitFor(() => expect(deleteTask).toHaveBeenCalledExactlyOnceWith("four", false, false));
   });
 
   it("archives only eligible tasks in a mixed selection", async () => {
@@ -440,6 +439,55 @@ describe("Agents bulk actions", () => {
     context("two");
     fireEvent.click(screen.getByRole("menuitem", { name: /^Archive \(1\)/ }));
     await waitFor(() => expect(archiveTask).toHaveBeenCalledExactlyOnceWith("two"));
+  });
+
+  const inGroup = (tasks: AgentTask[], pinned: string[] = []) => {
+    const groupOf = Object.fromEntries(tasks.map((t) => [t.id, "g1"]));
+    useAgents.setState({
+      tasks: new Map(tasks.map((t) => [t.id, t])),
+      organize: { groups: [{ id: "g1", name: "Release" }], groupOf, pinned },
+    });
+  };
+  const groupContext = () => fireEvent.contextMenu(row("Release"));
+
+  it("archives the tasks a group counts, leaving running, pinned and searched-out ones", async () => {
+    inGroup([task("one", "running"), task("two"), task("three", "archived"), task("four"), task("five")], ["four"]);
+    setup();
+    fireEvent.change(screen.getByRole("textbox", { name: "Search tasks" }), { target: { value: "t" } });
+    groupContext();
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Archive/ }));
+    await waitFor(() => expect(archiveTask).toHaveBeenCalledExactlyOnceWith("two"));
+  });
+
+  it("disables Archive for a group with nothing to archive", () => {
+    inGroup([task("one", "archived")]);
+    setup();
+    groupContext();
+    expect(screen.getByRole("menuitem", { name: /^Archive/ }).getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("starts a New Task from a collapsed group and opens the group, from the keyboard", async () => {
+    inGroup([task("one")]);
+    const newTask = vi.fn();
+    const disposeNewTask = registerActions([{ id: "agents.newTask", title: "New Agent Task", run: newTask }]);
+    setup();
+    fireEvent.mouseDown(row("Release"), { button: 0 });
+    fireEvent.doubleClick(screen.getByText("Release"));
+    const tree = screen.getByRole("tree", { name: "Agent tasks" });
+    expect(row("Release").getAttribute("aria-expanded")).toBe("false");
+    fireEvent.keyDown(tree, { key: "ContextMenu" });
+    fireEvent.click(screen.getByRole("menuitem", { name: "New Task" }));
+    await waitFor(() => expect(newTask).toHaveBeenCalledWith(expect.objectContaining({ arg: { group: "g1" } })));
+    expect(row("Release").getAttribute("aria-expanded")).toBe("true");
+    disposeNewTask();
+  });
+
+  it("leaves Shift+F10 in the search field to the field", () => {
+    setup();
+    select("one");
+    const search = screen.getByRole("textbox", { name: "Search tasks" });
+    expect(fireEvent.keyDown(search, { key: "F10", shiftKey: true })).toBe(true);
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("unarchives only archived tasks in a mixed selection", async () => {
@@ -456,7 +504,7 @@ describe("Agents bulk actions", () => {
   });
 
   it("cancels the whole batch", async () => {
-    vi.mocked(confirmChecked).mockResolvedValue(null);
+    vi.mocked(ask).mockResolvedValue({ button: "cancel", checked: false });
     await taskActions.find((action) => action.id === "agents.deleteTasks")!.run({ ctx: {}, arg: ["one", "two"] });
     expect(deleteTask).not.toHaveBeenCalled();
   });
@@ -464,11 +512,27 @@ describe("Agents bulk actions", () => {
   it.each([false, true])("applies worktree cleanup (%s) only to worktree tasks", async (checked) => {
     const tasks = [task("one"), task("two", "ready", "worktree")];
     useAgents.setState({ tasks: new Map(tasks.map((t) => [t.id, t])) });
-    vi.mocked(confirmChecked).mockResolvedValue({ checked });
+    vi.mocked(ask).mockResolvedValue({ button: "ok", checked });
     await taskActions.find((action) => action.id === "agents.deleteTasks")!.run({ ctx: {}, arg: ["one", "two"] });
     expect(vi.mocked(deleteTask).mock.calls).toEqual([
-      ["one", false],
-      ["two", checked],
+      ["one", false, false],
+      ["two", checked, false],
+    ]);
+  });
+
+  it("deletes the agent's own session history only when asked", async () => {
+    vi.mocked(ask).mockImplementation(async (request) => {
+      const shown = render(<>{request.body}</>);
+      const option = screen.getByRole("checkbox", { name: "Also move the agents' own session histories to the Trash" });
+      expect(option).not.toBeChecked();
+      fireEvent.click(option);
+      shown.unmount();
+      return { button: "ok", checked: false };
+    });
+    await taskActions.find((action) => action.id === "agents.deleteTasks")!.run({ ctx: {}, arg: ["one", "two"] });
+    expect(vi.mocked(deleteTask).mock.calls).toEqual([
+      ["one", false, true],
+      ["two", false, true],
     ]);
   });
 
@@ -491,7 +555,7 @@ describe("Agents task menu", () => {
     expect(menu).toContainEqual(expect.objectContaining({ action: "agents.renameTask" }));
   });
 
-  it("orders the single-task menu: pin, rename, unread; fork, group; archive, archive below, delete", () => {
+  it("orders the single-task menu: pin, rename, copy session id, unread; fork, group; archive, archive below, delete", () => {
     const one = useAgents.getState().tasks.get("one")!;
     const two = useAgents.getState().tasks.get("two")!;
     const menu = taskMenu([{ ...one, capabilities: { fork: true } }], [two]);
@@ -501,6 +565,7 @@ describe("Agents task menu", () => {
     expect(names).toEqual([
       "agents.pinTasks",
       "agents.renameTask",
+      "agents.copySessionId",
       "agents.markTasksUnread",
       "-",
       "agents.forkTask",
@@ -512,6 +577,19 @@ describe("Agents task menu", () => {
     ]);
     expect(menu).not.toContainEqual(expect.objectContaining({ action: "terminal.openAt" }));
     expect(menu).not.toContainEqual(expect.objectContaining({ action: "agents.moveToNewWindow" }));
+  });
+
+  it("includes Delete… for non-archived tasks in the phone action sheet, matching desktop", () => {
+    const ready = useAgents.getState().tasks.get("one")!;
+    const running = { ...ready, id: "busy", status: "running" as const };
+    const archived = { ...ready, id: "old", status: "archived" as const };
+    const phoneActions = [{ id: "changes", label: "Show Changes", run: () => {} }];
+    for (const current of [ready, running, archived]) {
+      const menu = taskMenu([current], [], { phoneActions });
+      expect(menu).toContainEqual(
+        expect.objectContaining({ action: "agents.deleteTasks", label: "Delete…", arg: [current.id] }),
+      );
+    }
   });
 
   it("marks tasks unread, then offers to mark them read", async () => {
@@ -581,15 +659,15 @@ describe("Agents pinned and grouped tasks", () => {
     expect(treeRows().some((text) => text.includes("Pinned"))).toBe(false);
   });
 
-  it("pins from the row's hover button without selecting or opening the task", async () => {
+  it("archives from the row's hover button without selecting or opening the task", async () => {
     setup();
     select("one");
     vi.mocked(openTask).mockClear();
-    const pin = within(row("two") as HTMLElement).getByRole("button", { name: "Pin" });
-    fireEvent.mouseDown(pin, { button: 0 });
-    fireEvent.click(pin);
-    fireEvent.doubleClick(pin);
-    await waitFor(() => expect(useAgents.getState().organize.pinned).toEqual(["two"]));
+    const archive = within(row("two") as HTMLElement).getByRole("button", { name: "Archive" });
+    fireEvent.mouseDown(archive, { button: 0 });
+    fireEvent.click(archive);
+    fireEvent.doubleClick(archive);
+    await waitFor(() => expect(archiveTask).toHaveBeenCalledExactlyOnceWith("two"));
     expect(selectedTasks()).toEqual(["one"]);
     expect(openTask).not.toHaveBeenCalled();
   });
@@ -1049,4 +1127,38 @@ describe("Agents Automations group", () => {
     const detachedMenu = taskMenu([autoDetached]);
     expect(detachedMenu).not.toContainEqual(expect.objectContaining({ id: "automation:open" }));
   });
+});
+
+it("uses the shared pinned, custom and status order on the phone, and finds filtered runs by search", async () => {
+  const { AgentsPhone } = await import("./AgentsPhone");
+  const run = (n: number): AgentTask => ({
+    ...task("auto-" + n),
+    automation: {
+      automationName: "Daily",
+      automationId: "daily",
+      runId: "run" + n,
+      runNumber: n,
+      triggerSummary: "Daily",
+    },
+  });
+  const records = [task("one"), task("two"), task("three"), task("four"), task("five"), run(1), run(2)];
+  useAgents.setState({
+    tasks: new Map(records.map((t) => [t.id, t])),
+    organize: {
+      pinned: ["one", "two"],
+      groups: [{ id: "g", name: "My group" }],
+      groupOf: { three: "g" },
+      order: { pinned: ["two", "one"], "g:ready": ["five", "four"] },
+    },
+    unread: new Set(),
+  });
+  useAutomations.setState({ automatedRunFilter: "attention" });
+  render(<AgentsPhone />);
+  expect(screen.getAllByRole("listitem").map((row) => row.textContent)).toEqual(
+    ["two", "one", "three", "five", "four", "auto-2"].map((title) => expect.stringContaining(title)),
+  );
+  expect(screen.getByText("My group")).toBeVisible();
+  fireEvent.change(screen.getByLabelText("Search tasks"), { target: { value: "auto-1" } });
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  expect(screen.getByRole("listitem")).toHaveTextContent("auto-1");
 });

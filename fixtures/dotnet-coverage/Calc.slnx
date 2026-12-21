@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="Calc/Calc.csproj" />
+  <Project Path="Add.Tests/Add.Tests.csproj" />
+  <Project Path="Sign.Tests/Sign.Tests.csproj" />
+</Solution>

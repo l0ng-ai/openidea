@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Marked } from "marked";
 import { renderMath } from "@/editor/lsp/renderMarkdownMath";
 import {
   createMarkdownRenderer,
@@ -8,6 +9,7 @@ import {
   headingLine,
   isRenderedFence,
   joinPath,
+  parseMarkdownBlocks,
   previewLineAtOffset,
   previewOffsetForLine,
   renderMarkdown,
@@ -160,6 +162,29 @@ describe("markdown preview rendering", () => {
     expect(root.querySelector("h1")?.id).toBe("user-content-title");
   });
 
+  it("renders single newlines as <br> only when breaks is enabled, preserving hard and paragraph breaks", () => {
+    const source = "First line\nSecond line\nThird line\n\nHard one  \nHard two\n\nNext paragraph";
+
+    const standard = document.createElement("div");
+    standard.innerHTML = renderMarkdown(source);
+    const standardParagraphs = standard.querySelectorAll("p");
+    expect(standardParagraphs).toHaveLength(3);
+    expect(standardParagraphs[0]?.querySelectorAll("br")).toHaveLength(0);
+    expect(standardParagraphs[1]?.querySelectorAll("br")).toHaveLength(1);
+    expect(standardParagraphs[2]?.textContent).toBe("Next paragraph");
+
+    const broken = document.createElement("div");
+    broken.innerHTML = renderMarkdown(source, { breaks: true });
+    const brokenParagraphs = broken.querySelectorAll("p");
+    expect(brokenParagraphs).toHaveLength(3);
+    expect(brokenParagraphs[0]?.querySelectorAll("br")).toHaveLength(2);
+    expect(brokenParagraphs[1]?.querySelectorAll("br")).toHaveLength(1);
+    expect(brokenParagraphs[2]?.textContent).toBe("Next paragraph");
+
+    const stateful = createMarkdownRenderer({ breaks: true });
+    expect(stateful(source)).toBe(broken.innerHTML);
+  });
+
   it("records nested list item offsets relative to their top-level block", () => {
     const root = document.createElement("div");
     root.innerHTML = renderMarkdown("# Title\n\n- parent\n  continued\n  - nested\n  - next\n\n- last\n");
@@ -171,9 +196,34 @@ describe("markdown preview rendering", () => {
     ]);
   });
 
-  it("keeps embedded image destinations and code samples intact", () => {
+  it.each([
+    ["", ""],
+    ["Image", "Image"],
+    [String.raw`A \] and \\ and [nested]`, String.raw`A ] and \ and [nested]`],
+    ["First\nsecond", "First\nsecond"],
+    ["A *factor* & <tag>", "A factor & <tag>"],
+  ])("compacts large embedded destinations without losing alt text %s", (alt, expectedAlt) => {
+    const url = "data:image/png;base64," + "abcd".repeat(64 * 1024);
+    const source = `![${alt}](${url})\n\n## Next\n`;
+    const lexer = vi.spyOn(Marked.prototype, "lexer");
+    try {
+      const root = document.createElement("div");
+      root.innerHTML = renderMarkdown(source);
+      const image = root.querySelector("img")!;
+      expect(image.dataset.src).toBe(url);
+      expect(image.getAttribute("alt")).toBe(expectedAlt);
+      expect(root.querySelector("h2")?.parentElement?.dataset.line).toBe(String(alt.split("\n").length + 1));
+      expect(lexer).toHaveBeenCalledTimes(1);
+      const compact = `![${alt}](openidea-embedded-image-0)\n\n## Next\n`;
+      expect(lexer.mock.calls[0]?.[0] === compact).toBe(true);
+    } finally {
+      lexer.mockRestore();
+    }
+  });
+
+  it.each(["", "Image"])("keeps embedded image destinations and code samples intact (%s)", (alt) => {
     const url = "data:image/png;base64," + "abcd".repeat(100);
-    const line = `![](${url})`;
+    const line = `![${alt}](${url})`;
     const render = createMarkdownRenderer();
     const root = document.createElement("div");
     root.innerHTML = render([line, "", "## Next", "", line].join("\n"));
@@ -182,6 +232,22 @@ describe("markdown preview rendering", () => {
     root.innerHTML = render([line, "", "```md", line, "```"].join("\n"));
     expect(root.querySelector("code")?.textContent?.trimEnd()).toBe(line);
     expect(root.querySelector("img")?.dataset.src).toBe(url);
+    expect(root.querySelector("img")?.alt).toBe(alt);
+  });
+
+  it("leaves inline images, link destinations, and raw HTML intact", () => {
+    const url = "data:image/png;base64," + "abcd".repeat(100);
+    const source = `![Image](${url})\n\n[Link](${url})\n\nText ![Inline](${url})\n\n<img src="${url}" alt="HTML">`;
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown(source);
+    expect([...root.querySelectorAll("img")].map((img) => [img.alt, img.dataset.src])).toEqual([
+      ["Image", url],
+      ["Inline", url],
+      ["HTML", url],
+    ]);
+    expect(root.querySelector("a")?.textContent).toBe("Link");
+    expect(root.querySelector("a")?.getAttribute("href")).toBeNull();
+    expect(root.querySelectorAll("p")[2]?.textContent).toBe("Text ");
   });
 
   it("sanitizes and defers image loading", () => {
@@ -194,6 +260,13 @@ describe("markdown preview rendering", () => {
     expect(img.getAttribute("src")).toBeNull();
     expect(img.dataset.src).toBe("img/a.png");
     expect(root.querySelector("a")?.getAttribute("href")).toBeNull();
+  });
+
+  it("keeps Markdown after a resized image in the same paragraph", () => {
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown('<img src="one.png" alt="First" width="240">\n![Next](two.png)\n');
+    expect([...root.querySelectorAll("img")].map((img) => img.dataset.src)).toEqual(["one.png", "two.png"]);
+    expect(root.querySelector("img")?.getAttribute("width")).toBe("240");
   });
 
   it.each([
@@ -338,6 +411,18 @@ describe("markdown preview rendering", () => {
     root.innerHTML = renderMarkdown("## Same\n\n## Same\n");
     expect([...root.querySelectorAll("h2")].map((h) => h.id)).toEqual(["user-content-same", "user-content-same-1"]);
     expect(slugify("Hello, World! v2")).toBe("hello-world-v2");
+  });
+
+  it("reserves literal and generated heading anchors in document order", () => {
+    const titles = ["Setup", "Setup-1", "Setup", "Setup-2", "Setup"];
+    const text = titles.map((title) => "## " + title).join("\n\n");
+    const slugs = ["setup", "setup-1", "setup-2", "setup-2-1", "setup-3"];
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown(text);
+    expect([...root.querySelectorAll("h2")].map((heading) => heading.id)).toEqual(
+      slugs.map((slug) => "user-content-" + slug),
+    );
+    expect(slugs.map((slug) => headingLine(text, slug))).toEqual([0, 2, 4, 6, 8]);
   });
 
   it("finds the source line of a heading anchor, as a link from another file opens there", () => {
@@ -526,9 +611,14 @@ describe("markdown preview re-rendering", () => {
     ] as const) {
       const render = createMarkdownRenderer();
       same(render, readme);
+      // Byte offsets can land inside a large fence as the README grows. Edit small
+      // paragraph blocks so the budget measures cache reuse, not the fixture's block size.
+      const paragraphs = parseMarkdownBlocks(readme).filter((b) => b.html.startsWith("<p>") && b.html.length < 500);
+      const lines = readme.split("\n");
+      expect(paragraphs.length).toBeGreaterThan(3);
       for (const at of [0.1, 0.5, 0.9]) {
-        const from = Math.floor(readme.length * at);
-        const i = from + readme.slice(from).search(/\n\n[A-Z][a-z]/) + 2;
+        const line = paragraphs[Math.floor(paragraphs.length * at)]!.line;
+        const i = lines.slice(0, line).reduce((offset, text) => offset + text.length + 1, 0);
         const edited = `${readme.slice(0, i)}Typed ${readme.slice(i)}`;
         const parse = vi.spyOn(DOMParser.prototype, "parseFromString");
         const html = render(edited);

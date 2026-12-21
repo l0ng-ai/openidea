@@ -7,7 +7,8 @@ Plugins extend the editor at three levels:
 
 1. **A language, declaratively.** `[[contributes.languages]]` adds file detection,
    comments, indentation, language servers and a debugger, with no code.
-   `[[contributes.snippets]]` adds live templates.
+   `[[contributes.languageServers]]` adds a server to a language the plugin
+   doesn't define. `[[contributes.snippets]]` adds live templates.
 2. **Syntax for a language the IDE has no grammar for.** The optional `syntax-provider`
    export returns highlighting, structure and folds.
 3. **Editor providers** for any language, built-in or not: completion, hover, go to
@@ -124,8 +125,13 @@ These are methods of `providers::Providers` (WIT `providers`):
   `completion`'s items, complete; `MockHost::completion_list` calls it in tests.
 - **`inline_completion(doc, at)`** returns ghost text at the caret
   (`InlineSuggestion { insert_text, replace }`).
-  [AI Completion](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/ai-completion)
-  is a working example.
+- **`inline_completions(doc, at)`** (API 1.26) returns several variants, best first, that
+  the user cycles with Show Next/Previous Inline Proposal (`⌥]` / `⌥[`). Override it and
+  register it too: `register_plugin!(T, providers, inline_completions)`. By default it
+  returns `inline_completion`'s suggestion; the host keeps the first 8;
+  `MockHost::inline_completions` calls it in tests. The list shows the language servers'
+  variants first, then every plugin's, without repeats. Once the servers have variants, a
+  plugin still running 500 ms later is cancelled, so a slow plugin does not hold them back.
 - **`definition(doc, at)`** returns `Location`s, merged with the language server's for
   Go to Declaration (`⌘B` / `Ctrl+B`).
 - **`line_markers(doc)`** returns gutter icons with a `tooltip` and an optional `target`
@@ -149,8 +155,8 @@ impl Providers for Mapper {
 }
 ```
 
-[MyBatis Navigator](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/mybatis)
-uses `definition`, `line-markers` and `completion` for Java and XML.
+A plugin that links MyBatis mapper interfaces to their XML statements can combine
+`definition`, `line-markers` and `completion` for Java and XML this way.
 
 **Marker icons.** `icon` accepts an icon name (including registered plugin icons), the
 aliases `navigate` (default), `implemented`, `implementing`, `overridden`, `overriding`
@@ -237,9 +243,7 @@ Declare any of these kinds with `engines.openidea = "^1.4"`, implement
 | `gutter-actions`      | `gutter_actions(doc)`                            | Gutter buttons that run one of the plugin's declared commands, with an optional argument.                                                                                                                                            |
 | `hover-actions`       | `hover_actions(doc)`                             | Actions at the left edge of a line, revealed while the pointer is in the first four editing-area columns for any line in `start-line..=end-line`; the button is anchored to `line` and never covers text (API 1.14).                 |
 
-A code lens that offers a command, from the
-[Blame Annotations](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/blame-annotations)
-example:
+A code lens that offers a command:
 
 ```rust
 use openidea_plugin::language_features::{CodeLens, Document, LanguageFeatures};
@@ -258,8 +262,7 @@ impl LanguageFeatures for BlameAnnotations {
 register_plugin!(BlameAnnotations, language_features);
 ```
 
-[Test Runner](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/test-runner)
-shows `gutter-actions`. Rules that apply to all of them:
+Rules that apply to all of them:
 
 - A missing or unavailable language server lets plugin results through; other server
   errors stay errors.
@@ -339,8 +342,6 @@ register_plugin!(Solidity, syntax);
 It runs once per document version (cached) on the editing path, so keep it fast; a
 hand-written lexer is typical. Add `activation = ["on-language:<id>"]` so the component
 loads with the first file. Results are validated: clamped to the text, overlaps dropped.
-[Solidity](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/solidity) is the
-complete example.
 
 ## Contributing a language
 
@@ -378,6 +379,32 @@ install-hint = "npm install -g @nomicfoundation/solidity-language-server"
 - In a remote project the definitions go to the server, which starts the servers there.
 
 `openidea-plugin new my-lang --template language` starts a data-only language plugin.
+
+## Contributing a language server (API 1.24)
+
+A plugin that doesn't define a language can give one a server instead: one
+`[[language-servers]]` entry (the same table as in a language definition) plus
+`languages`, the ids of the languages it serves (1–64):
+
+```toml
+[[contributes.languageServers]]
+name = "gh-actions-ls"
+command = "gh-actions-ls"
+args = ["--stdio"]
+root-markers = [".github"]
+languages = ["yaml"]
+```
+
+- The server joins each listed language after the definition's own ones. A
+  definition server with the same name wins, so a plugin can't replace a
+  built-in server.
+- The `command` derives an optional `process:<program>` capability; until it is
+  granted the language works without the contributed server.
+- Disabling the plugin removes its servers; **Settings › Language Servers** can
+  disable one by name like any other, and a remote project pins the approved
+  file on the server host.
+- A plugin can contribute the same server name only once, per language set;
+  the ids are lowercased and deduped.
 
 ## Snippets
 

@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { executeAction } from "@/platform/actions";
+import { executeAction, registerAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import type { BuildModel, GradleDependency, GradleModel, MavenDependency } from "@/platform/ipc";
+import { ContextMenuHost } from "@/ui";
 import { menuGroupItems, provideEditorService, type EditorService } from "@/workbench/contributions";
 import { DependencyAnalyzer } from "./DependencyAnalyzer";
 import { activate } from "./index";
@@ -70,6 +71,7 @@ const model: BuildModel = {
         ],
         profiles: [],
         javaVersion: 17,
+        sourceEncoding: null,
         command: "mvn",
         options: [],
         env: {},
@@ -129,6 +131,81 @@ describe("dependency analyzer", () => {
       { groupId: "com.google.inject", artifactId: "guice" },
       { groupId: "com.google.guava", artifactId: "guava" },
     );
+  });
+
+  it("hides and shows the groupId in the list and the tree with View Options › Show GroupId", async () => {
+    const { container } = render(
+      <>
+        <DependencyAnalyzer input={{ kind: ANALYZER_KIND, key: ANALYZER_KIND }} />
+        <ContextMenuHost />
+      </>,
+    );
+    const labels = () => [...container.querySelectorAll("[role=treeitem]")].map((r) => r.textContent);
+    const toggle = async (checked: boolean) => {
+      fireEvent.click(screen.getByRole("button", { name: "View Options" }));
+      const item = await screen.findByRole("menuitemcheckbox", { name: "Show GroupId" });
+      expect(item).toHaveAttribute("aria-checked", String(checked));
+      fireEvent.click(item);
+    };
+    expect(screen.getByText("com.google.guava:guava")).toBeTruthy();
+    await toggle(true);
+    expect(labels()).toEqual(["guava32.1.3-jre30.1-jre", "guice5.1.0"]);
+    // Speed search matches only what the rows show.
+    const tree = screen.getByRole("tree", { name: "Dependencies" });
+    fireEvent.keyDown(tree, { key: "o" });
+    expect(screen.queryByRole("treeitem", { selected: true })).toBeNull();
+    fireEvent.keyDown(tree, { key: "Escape" });
+    for (const k of "gui") fireEvent.keyDown(tree, { key: k });
+    expect(screen.getByRole("treeitem", { selected: true })).toHaveTextContent(/^guice/);
+    fireEvent.keyDown(tree, { key: "Escape" });
+    // The search still matches the hidden groupId, and the usages keep full coordinates.
+    fireEvent.change(screen.getByRole("textbox", { name: "Search dependencies" }), {
+      target: { value: "com.google.inject" },
+    });
+    expect(labels()).toEqual(["guice5.1.0"]);
+    fireEvent.mouseDown(screen.getByText("guice").closest("[role=treeitem]")!, { button: 0 });
+    expect(screen.getByText("com.google.inject:guice:5.1.0")).toBeTruthy();
+    fireEvent.change(screen.getByRole("textbox", { name: "Search dependencies" }), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Show as Tree" }));
+    expect(labels()).toEqual(["guava32.1.3-jre", "guice5.1.0"]);
+    await toggle(false);
+    expect(labels()).toEqual(["com.google.guava:guava32.1.3-jre", "com.google.inject:guice5.1.0"]);
+  });
+
+  it("sorts the list by the shown name and keeps the classifier when the groupId is hidden", async () => {
+    const maven = {
+      ...model.maven!,
+      projects: [
+        {
+          ...model.maven!.projects[0]!,
+          dependencies: [
+            dep("io.netty:netty-transport-native-epoll:4.1.100", { classifier: "linux-x86_64" }),
+            dep("org.slf4j:slf4j-api:2.0.13"),
+            dep("org.apache.commons:commons-lang3:3.14.0"),
+          ],
+        },
+      ],
+    };
+    act(() => useBuild.setState({ model: { maven, gradle: [] } }));
+    const { container } = render(
+      <>
+        <DependencyAnalyzer input={{ kind: ANALYZER_KIND, key: ANALYZER_KIND }} />
+        <ContextMenuHost />
+      </>,
+    );
+    const labels = () => [...container.querySelectorAll("[role=treeitem]")].map((r) => r.textContent);
+    expect(labels()).toEqual([
+      "io.netty:netty-transport-native-epoll:linux-x86_644.1.100",
+      "org.apache.commons:commons-lang33.14.0",
+      "org.slf4j:slf4j-api2.0.13",
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "View Options" }));
+    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Show GroupId" }));
+    expect(labels()).toEqual([
+      "commons-lang33.14.0",
+      "netty-transport-native-epoll:linux-x86_644.1.100",
+      "slf4j-api2.0.13",
+    ]);
   });
 
   it("shows module names as written in Chinese", async () => {
@@ -197,14 +274,18 @@ const gradle: GradleModel = {
 
 describe("dependency analyzer for Gradle", () => {
   let dispose: () => void = () => {};
+  const reload = vi.fn();
+  let unregister: () => void;
   const openInput = vi.fn(() => Promise.resolve());
   beforeEach(() => {
     provideEditorService({ openInput, activePath: () => null } as unknown as EditorService);
     setContext("projectOpen", true);
+    unregister = registerAction({ id: "libraries.reload", title: "Reload External Libraries", run: reload });
     dispose = activate();
     act(() => useBuild.setState({ root: "/g", model: { maven: null, gradle: [gradle] } }));
   });
   afterEach(() => {
+    unregister();
     dispose();
     setContext("projectOpen", false);
     vi.clearAllMocks();
@@ -234,6 +315,7 @@ describe("dependency analyzer for Gradle", () => {
     render(<DependencyAnalyzer input={{ kind: ANALYZER_KIND, key: ANALYZER_KIND }} />);
     expect(ipc.gradle).toHaveBeenCalledWith(":app", "runtimeClasspath", false, expect.any(Number), "");
     await screen.findByText("com.fasterxml.jackson.core:jackson-databind");
+    expect(reload).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Show conflicts only", pressed: false }));
     expect(screen.queryByText("org.springframework.boot:spring-boot-starter-json")).toBeNull();
     fireEvent.mouseDown(screen.getByText("com.fasterxml.jackson.core:jackson-databind").closest("[role=treeitem]")!, {
@@ -291,6 +373,7 @@ describe("dependency analyzer for Gradle", () => {
         [],
         "linked",
         expect.anything(),
+        false,
       );
       expect(ipc.gradle).not.toHaveBeenCalled();
       expect(screen.getByRole("button", { name: "Configuration" })).toBeDisabled();
@@ -345,6 +428,7 @@ describe("dependency analyzer for Gradle", () => {
     act(() => useAnalyzer.setState({ module: 'gradle:["",":"]' }));
     render(<DependencyAnalyzer input={{ kind: ANALYZER_KIND, key: ANALYZER_KIND }} />);
     expect(await screen.findByText("Cannot resolve dependencies")).toBeTruthy();
+    expect(reload).not.toHaveBeenCalled();
     expect(screen.getByText(/Could not resolve all files/)).toBeTruthy();
     ipc.gradle.mockResolvedValue([]);
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry" })));

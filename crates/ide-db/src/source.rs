@@ -31,6 +31,20 @@ pub enum DbDriver {
 }
 
 impl DbDriver {
+    /// The driver's name in messages and tool output.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            DbDriver::Sqlite => "SQLite",
+            DbDriver::Postgres => "PostgreSQL",
+            DbDriver::Mysql => "MySQL",
+            DbDriver::SqlServer => "SQL Server",
+            DbDriver::Clickhouse => "ClickHouse",
+            DbDriver::Oracle => "Oracle",
+            DbDriver::Snowflake => "Snowflake",
+            DbDriver::Jdbc => "JDBC",
+        }
+    }
+
     pub fn default_port(self) -> Option<u16> {
         match self {
             DbDriver::Sqlite | DbDriver::Jdbc => None,
@@ -55,6 +69,21 @@ pub enum DbSslMode {
     VerifyCa,
     /// [`DbSslMode::VerifyCa`], and check that the certificate names the host.
     VerifyFull,
+}
+
+/// How a data source signs in (DataGrip's Authentication choice).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DbAuth {
+    /// The user and password of the data source.
+    #[default]
+    UserPassword,
+    /// The signed-in Windows account (SQL Server integrated security, Windows only).
+    Windows,
+}
+
+fn is_default_auth(auth: &DbAuth) -> bool {
+    *auth == DbAuth::default()
 }
 
 /// IDEA's data source colours (tree node and console tab tint), e.g. red for production.
@@ -149,9 +178,17 @@ impl DbIntrospection {
     /// match one of the `schemas` patterns. The completion model uses the same test, so it
     /// offers exactly the tables the tree lists (and does not read the ones it never shows).
     pub fn shows_schema(&self, name: &str) -> bool {
-        self.all_schemas
-            || self.schemas.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).any(|p| schema_matches(p, name))
+        self.all_schemas || matches_any(&self.schemas, name)
     }
+
+    /// MySQL uses one namespace for databases and schemas. Both selections apply.
+    pub(crate) fn shows_mysql_schema(&self, name: &str) -> bool {
+        self.shows_schema(name) && (self.all_databases || matches_any(&self.databases, name))
+    }
+}
+
+fn matches_any(patterns: &[String], name: &str) -> bool {
+    patterns.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).any(|p| schema_matches(p, name))
 }
 
 /// `*` matches any run of characters, `?` a single one; a pattern without wildcards matches the
@@ -335,10 +372,15 @@ pub struct DataSource {
     /// An app-wide driver profile id; classpaths never come from a project.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub jdbc_driver: String,
+    /// JDK home the JDBC driver process runs on, on the database host; empty: detect one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub jdk_home: String,
     pub host: String,
     pub port: Option<u16>,
     pub database: String,
     pub user: String,
+    #[serde(skip_serializing_if = "is_default_auth")]
+    pub auth: DbAuth,
     /// SQLite database file (absolute, or relative to the project root).
     pub file: Option<IpcPath>,
     pub ssl: DbSslMode,
@@ -386,10 +428,12 @@ impl Default for DataSource {
             name: String::new(),
             driver: DbDriver::Sqlite,
             jdbc_driver: String::new(),
+            jdk_home: String::new(),
             host: "localhost".into(),
             port: None,
             database: String::new(),
             user: String::new(),
+            auth: DbAuth::UserPassword,
             file: None,
             ssl: DbSslMode::Prefer,
             save_password: false,
@@ -648,6 +692,9 @@ impl DataSource {
         if !u.user.is_empty() {
             s.user = u.user;
         }
+        let jdbc = self.url.trim_start().get(..5).is_some_and(|p| p.eq_ignore_ascii_case("jdbc:"));
+        let explicit_ssl =
+            u.params.iter().any(|(k, _)| k.eq_ignore_ascii_case("sslmode") || k.eq_ignore_ascii_case("ssl-mode"));
         let mut properties = Vec::new();
         for (k, v) in u.params {
             if s.driver == DbDriver::Snowflake && s.snowflake_url_parameter(&k, &v) {
@@ -666,6 +713,58 @@ impl DataSource {
                 "sslrootcert" | "ssl-ca" | "sslca" => s.ssl_ca_file = v,
                 "sslcert" | "ssl-cert" => s.ssl_cert_file = v,
                 "sslkey" | "ssl-key" => s.ssl_key_file = v,
+                "usessl" if s.driver == DbDriver::Mysql => {
+                    if !explicit_ssl {
+                        match v.to_ascii_lowercase().as_str() {
+                            "false" => s.ssl = DbSslMode::Disable,
+                            "true" => s.ssl = DbSslMode::Require,
+                            _ => {}
+                        }
+                    }
+                }
+                "ssl" if s.driver == DbDriver::Postgres => {
+                    if !explicit_ssl && (v.is_empty() || v.eq_ignore_ascii_case("true")) {
+                        s.ssl = DbSslMode::VerifyFull;
+                    }
+                }
+                "servertimezone" if s.driver == DbDriver::Mysql => {
+                    // sqlx interpolates the zone into its connection SET statement.
+                    if s.options.time_zone.is_empty()
+                        && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"_/:+-".contains(&b))
+                    {
+                        s.options.time_zone = if v.eq_ignore_ascii_case("UTC") { "+00:00".into() } else { v };
+                    }
+                }
+                "characterencoding" if s.driver == DbDriver::Mysql => {
+                    let charset = match v.to_ascii_lowercase().as_str() {
+                        "utf8" | "utf-8" | "utf8mb4" => "utf8mb4",
+                        "iso-8859-1" | "latin1" | "windows-1252" => "latin1",
+                        "us-ascii" | "ascii" => "ascii",
+                        _ => continue,
+                    };
+                    properties.push(DbProperty { name: "charset".into(), value: charset.into() });
+                }
+                // JDBC client flags must not become SET SESSION, ALTER SESSION or server
+                // startup parameters. Native URLs and explicit Advanced properties keep
+                // accepting driver-specific settings.
+                _ if jdbc => {
+                    let name = match (s.driver, k.to_ascii_lowercase().as_str()) {
+                        (_, "connect_timeout" | "statement_cache_capacity") => k,
+                        (DbDriver::Mysql, "charset" | "collation") => k,
+                        (DbDriver::Mysql, "connectioncollation") => "collation".into(),
+                        (DbDriver::Postgres, "applicationname" | "application_name") => "application_name".into(),
+                        (DbDriver::Postgres, "currentschema" | "search_path") => "search_path".into(),
+                        (DbDriver::Postgres, "connecttimeout") => "connect_timeout".into(),
+                        (DbDriver::Postgres, "statement_timeout" | "timezone") => k,
+                        (
+                            DbDriver::Clickhouse,
+                            "use_http_session" | "http_read_timeout" | "max_threads" | "max_execution_time",
+                        ) => k,
+                        (DbDriver::Snowflake, "query_tag") => k,
+                        _ => continue,
+                    };
+                    properties.push(DbProperty { name, value: v });
+                }
                 _ => properties.push(DbProperty { name: k, value: v }),
             }
         }
@@ -755,6 +854,53 @@ pub fn save_global(dir: &Path, sources: &[DataSource]) -> IdeResult<()> {
     write(&dir.join(FILE), sources)
 }
 
+pub fn import_global(dir: &Path, imported: Vec<DataSource>) -> IdeResult<u32> {
+    let _guard = crate::plugin::EDIT.lock();
+    let mut sources = load_global(dir)?;
+    let before = sources.len();
+    let key = |source: &DataSource| {
+        (
+            source.name.clone(),
+            source.driver,
+            source.vendor.clone(),
+            source.host.clone(),
+            source.port,
+            source.database.clone(),
+            source.user.clone(),
+            source.file.clone(),
+            source.url_only.then(|| source.url.clone()),
+        )
+    };
+    let mut known: HashSet<_> = sources.iter().map(key).collect();
+    let mut ids: HashSet<_> = sources.iter().map(|source| source.id.clone()).collect();
+    for mut source in imported {
+        if source.plugin_owner.is_some()
+            || source.plugin_source_id.is_some()
+            || source.external_tunnel.is_some()
+            || source.ssh.is_some()
+            || source.duck_lake.is_some()
+        {
+            return Err(IdeError::invalid("imported data sources cannot include plugins or tunnels"));
+        }
+        let jetbrains_id = source.id.strip_prefix("jetbrains-").and_then(|id| uuid::Uuid::parse_str(id).ok());
+        source.id = jetbrains_id.map_or_else(|| uuid::Uuid::new_v4().to_string(), |id| format!("jetbrains-{id}"));
+        let connection = key(&source);
+        if ids.contains(&source.id) || (jetbrains_id.is_none() && known.contains(&connection)) {
+            continue;
+        }
+        known.insert(connection);
+        ids.insert(source.id.clone());
+        source.global = true;
+        source.save_password = false;
+        sources.push(source);
+    }
+    let added = u32::try_from(sources.len() - before).map_err(|_| IdeError::invalid("too many data sources"))?;
+    if added > 0 {
+        save_global(dir, &sources)?;
+    }
+    Ok(added)
+}
+
 fn read(path: &Path) -> IdeResult<Vec<DataSource>> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
@@ -766,9 +912,15 @@ fn read(path: &Path) -> IdeResult<Vec<DataSource>> {
 }
 
 fn write(path: &Path, sources: &[DataSource]) -> IdeResult<()> {
+    let mut ids = HashSet::new();
     for s in sources {
         if s.id.is_empty() || s.name.trim().is_empty() {
             return Err(IdeError::invalid("every data source needs an id and a name"));
+        }
+        // A connection target resolves an id to the first source with it; duplicates make that
+        // ambiguous (and a crafted file must not redirect a console or a tool to another entry).
+        if !ids.insert(s.id.as_str()) {
+            return Err(IdeError::invalid(format!("duplicate data source id '{}'", s.id)));
         }
     }
     if let Some(dir) = path.parent() {
@@ -781,8 +933,7 @@ fn write(path: &Path, sources: &[DataSource]) -> IdeResult<()> {
             table.remove("global");
         }
     }
-    std::fs::write(path, toml::to_string_pretty(&value).map_err(|e| internal(&e))?)?;
-    Ok(())
+    crate::local_settings::persist_local(path, toml::to_string_pretty(&value).map_err(|e| internal(&e))?.as_bytes())
 }
 
 /// A user folder grouping data sources in one project's Database tree.
@@ -915,6 +1066,32 @@ mod tests {
     }
 
     #[test]
+    fn importing_global_sources_never_replaces_existing_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = |id: &str, database: &str| DataSource {
+            id: id.into(),
+            name: "Team".into(),
+            driver: DbDriver::Postgres,
+            host: "localhost".into(),
+            database: database.into(),
+            ..Default::default()
+        };
+        let existing = DataSource { global: true, ..db("existing", "one") };
+        save_global(tmp.path(), std::slice::from_ref(&existing)).unwrap();
+        let first = db("jetbrains-00000000-0000-0000-0000-000000000001", "two");
+        let second = db("", "three");
+        let batch = vec![first.clone(), second.clone(), first.clone(), second, db("", "one")];
+        assert_eq!(import_global(tmp.path(), batch.clone()).unwrap(), 2);
+        assert_eq!(import_global(tmp.path(), batch).unwrap(), 0);
+        assert_eq!(import_global(tmp.path(), vec![db(&first.id, "renamed")]).unwrap(), 0);
+        let stored = load_global(tmp.path()).unwrap();
+        assert_eq!(stored[0], existing);
+        assert_eq!(stored[1], DataSource { global: true, ..first });
+        assert_eq!(stored[2].database, "three");
+        assert!(stored[2].global);
+    }
+
+    #[test]
     fn source_folders_round_trip_and_reject_invalid_memberships() {
         let tmp = tempfile::tempdir().unwrap();
         let folders = vec![
@@ -963,6 +1140,22 @@ mod tests {
     }
 
     #[test]
+    fn a_jdk_home_is_optional_and_a_new_one_reconnects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old = DataSource { id: "a".into(), name: "a".into(), driver: DbDriver::Jdbc, ..Default::default() };
+        save(tmp.path(), std::slice::from_ref(&old)).unwrap();
+        // Unset is not written, so the file is what the previous version wrote.
+        let text = std::fs::read_to_string(project_dir::path(tmp.path(), FILE)).unwrap();
+        assert!(!text.contains("jdkHome"), "{text}");
+        assert_eq!(load(tmp.path()).unwrap(), vec![old.clone()]);
+
+        let chosen = DataSource { jdk_home: "/opt/jdk-21".into(), ..old.clone() };
+        assert!(!old.same_except_visibility(&chosen));
+        save(tmp.path(), std::slice::from_ref(&chosen)).unwrap();
+        assert_eq!(load(tmp.path()).unwrap(), vec![chosen]);
+    }
+
+    #[test]
     fn round_trips_the_new_settings() {
         let tmp = tempfile::tempdir().unwrap();
         let s = DataSource {
@@ -981,6 +1174,15 @@ mod tests {
         };
         save(tmp.path(), std::slice::from_ref(&s)).unwrap();
         assert_eq!(load(tmp.path()).unwrap(), vec![s]);
+    }
+
+    #[test]
+    fn saving_refuses_duplicate_ids() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = DataSource { id: "a".into(), name: "one".into(), ..Default::default() };
+        let duplicate = vec![source.clone(), DataSource { name: "two".into(), ..source }];
+        let error = save(tmp.path(), &duplicate).unwrap_err();
+        assert!(error.message.contains("duplicate data source id 'a'"), "{}", error.message);
     }
 
     #[test]
@@ -1088,6 +1290,76 @@ mod tests {
     }
 
     #[test]
+    fn mysql_jdbc_options_are_not_session_variables() {
+        let source = DataSource {
+            driver: DbDriver::Mysql,
+            url_only: true,
+            url: "jdbc:mysql://localhost/shop?characterEncoding=utf8&useUnicode=true&useSSL=false\
+                  &serverTimezone=UTC&allowPublicKeyRetrieval=true&zeroDateTimeBehavior=CONVERT_TO_NULL\
+                  &autoReconnect=true&rewriteBatchedStatements=true&otherDriverFlag=x"
+                .into(),
+            properties: vec![DbProperty { name: "sql_mode".into(), value: "ANSI".into() }],
+            ..Default::default()
+        };
+        let r = source.resolved().unwrap();
+        assert_eq!(r.ssl, DbSslMode::Disable);
+        assert_eq!(r.options.time_zone, "+00:00");
+        assert_eq!(
+            r.properties,
+            [DbProperty { name: "charset".into(), value: "utf8mb4".into() }, source.properties[0].clone(),]
+        );
+
+        let r = DataSource {
+            url: "jdbc:mysql://h/db?sslMode=VERIFY_IDENTITY&useSSL=false&characterEncoding=UTF-8\
+                  &connectionCollation=utf8mb4_bin&serverTimezone=Asia%2FShanghai"
+                .into(),
+            ..source
+        }
+        .resolved()
+        .unwrap();
+        assert_eq!(r.ssl, DbSslMode::VerifyFull);
+        assert_eq!(r.options.time_zone, "Asia/Shanghai");
+        assert_eq!(r.properties[0].value, "utf8mb4");
+        assert_eq!(r.properties[1], DbProperty { name: "collation".into(), value: "utf8mb4_bin".into() });
+    }
+
+    #[test]
+    fn postgres_jdbc_options_do_not_become_server_parameters() {
+        let source = DataSource {
+            driver: DbDriver::Postgres,
+            url_only: true,
+            url: "jdbc:postgresql://h/db?ApplicationName=ide&currentSchema=shop&sslmode=require\
+                  &prepareThreshold=0&reWriteBatchedInserts=true&socketTimeout=20"
+                .into(),
+            ..Default::default()
+        };
+        let r = source.resolved().unwrap();
+        assert_eq!(r.ssl, DbSslMode::Require);
+        assert_eq!(
+            r.properties,
+            [
+                DbProperty { name: "application_name".into(), value: "ide".into() },
+                DbProperty { name: "search_path".into(), value: "shop".into() },
+            ]
+        );
+    }
+
+    #[test]
+    fn jdbc_options_are_only_forwarded_to_a_jdbc_driver() {
+        for (driver, url) in [
+            (DbDriver::Oracle, "jdbc:oracle:thin:@//host:1521/db?oracle.jdbc.ReadTimeout=5000"),
+            (DbDriver::Clickhouse, "jdbc:clickhouse://host/db?socket_timeout=5000"),
+            (DbDriver::Snowflake, "jdbc:snowflake://host/db?CLIENT_SESSION_KEEP_ALIVE=true"),
+            (DbDriver::SqlServer, "jdbc:sqlserver://host/db?loginTimeout=30"),
+        ] {
+            let s = DataSource { driver, url_only: true, url: url.into(), ..Default::default() };
+            assert!(s.resolved().unwrap().properties.is_empty());
+            let jdbc = DataSource { driver: DbDriver::Jdbc, ..s };
+            assert_eq!(jdbc.resolved().unwrap(), jdbc);
+        }
+    }
+
+    #[test]
     fn url_only_sources_connect_with_the_url() {
         let s = DataSource {
             driver: DbDriver::Postgres,
@@ -1166,6 +1438,26 @@ mod tests {
     }
 
     #[test]
+    fn sql_server_windows_credentials_round_trip_and_older_sources_use_user_and_password() {
+        let tmp = tempfile::tempdir().unwrap();
+        let windows = DataSource {
+            id: "mssql".into(),
+            name: "mssql".into(),
+            driver: DbDriver::SqlServer,
+            auth: DbAuth::Windows,
+            ..Default::default()
+        };
+        let older = DataSource { id: "pg".into(), name: "pg".into(), driver: DbDriver::Postgres, ..Default::default() };
+        save(tmp.path(), &[windows.clone(), older.clone()]).unwrap();
+        let text = std::fs::read_to_string(project_dir::path(tmp.path(), FILE)).unwrap();
+        assert_eq!(text.matches("auth = \"windows\"").count(), 1, "{text}");
+        assert!(!text.contains("userPassword"), "the default is not written: {text}");
+        let loaded = load(tmp.path()).unwrap();
+        assert_eq!(loaded, vec![windows, older]);
+        assert_eq!(loaded[1].auth, DbAuth::UserPassword);
+    }
+
+    #[test]
     fn snowflake_jdbc_urls_name_the_session_settings() {
         let s = DataSource {
             driver: DbDriver::Snowflake,
@@ -1200,6 +1492,23 @@ mod tests {
         assert_eq!(r.database, "DB");
         assert_eq!(r.snowflake().auth, DbSnowflakeAuth::Browser);
         assert_eq!(scheme_driver("snowflake"), Some(DbDriver::Snowflake));
+    }
+
+    #[test]
+    fn mysql_completion_intersects_active_database_and_schema_rules() {
+        let mut rules =
+            DbIntrospection { all_databases: false, databases: vec!["claim-*".into()], ..Default::default() };
+        assert!(rules.shows_mysql_schema("claim-core"));
+        assert!(!rules.shows_mysql_schema("other"));
+        rules.all_schemas = false;
+        assert!(!rules.shows_mysql_schema("claim-core"));
+        rules.schemas = vec!["claim-?pi".into(), "other".into()];
+        assert!(rules.shows_mysql_schema("claim-api"));
+        assert!(!rules.shows_mysql_schema("claim-core"));
+        assert!(!rules.shows_mysql_schema("other"));
+        rules.all_databases = true;
+        assert!(rules.shows_mysql_schema("other"));
+        assert!(!rules.shows_mysql_schema("claim-core"));
     }
 
     #[test]

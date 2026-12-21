@@ -18,6 +18,7 @@ impl PluginHost {
     pub fn language_format(
         &self,
         id: &str,
+        project_root: Option<&Path>,
         doc: &ProviderDocument,
         range: Option<Range>,
         options: FormatOptions,
@@ -34,13 +35,15 @@ impl PluginHost {
                     && self
                         .provider_plugins(ProviderKind::Formatting, &d.language)
                         .iter()
-                        .any(|p| p.id() == id && p.dev_root.as_ref().is_none_or(|r| d.path.starts_with(r)))
+                        .any(|p| p.id() == id && self.enabled_for_path(p, &d.path))
             })
             .ok_or_else(|| ide_core::IdeError::not_found("The selected plugin formatter is unavailable"))?;
         let text = ide_text::Document::new(&target.text);
         let d = Arc::new(target);
-        let edits = self.code_call(id, ide_plugin::Invocation::default(), "formatting", move |rt, _| {
-            rt.language_format(&d, range, options.clone(), std::time::Duration::from_secs(5))
+        let root = project_root.map(Path::to_path_buf);
+        let invocation = ide_plugin::Invocation { workspace_root: root.clone(), ..Default::default() };
+        let edits = self.code_call(id, invocation, "formatting", move |rt, _| {
+            rt.language_format(root.as_deref(), &d, range, options.clone(), std::time::Duration::from_secs(5))
         })?;
         if edits.iter().any(|e| !valid_range_in(&text, e.range) || !bounds.contains(e.range)) {
             return Err(ide_core::IdeError::invalid("Plugin formatter returned an invalid range"));
@@ -309,21 +312,28 @@ impl PluginHost {
     }
 
     /// `project`: the root of the project whose editor shows `doc`, the providers' invocation project.
+    /// Also the ids of the plugins too late to answer: they gave no answer, not "no actions".
     pub fn language_gutter_actions(
         &self,
         doc: &ProviderDocument,
         project: Option<&Path>,
-    ) -> Vec<(String, GutterAction)> {
+    ) -> (Vec<(String, GutterAction)>, Vec<String>) {
         let project = project.map(Path::to_path_buf);
         let mut out = Vec::new();
+        let mut late = Vec::new();
         for (d, bounds) in self.feature_documents(doc, None) {
             let lines = d.text.split('\n').count() as u32;
             let snapshot = d.clone();
             let d = Arc::new(d);
             let project = project.clone();
-            let results = self.document_calls(ProviderKind::GutterActions, &snapshot, move |rt, t| {
+            let (results, cut) = self.document_calls_late(ProviderKind::GutterActions, &snapshot, move |rt, t| {
                 rt.language_gutter_actions(&d, project.as_deref(), t)
             });
+            for id in cut {
+                if !late.contains(&id) {
+                    late.push(id);
+                }
+            }
             for (p, items) in results {
                 let commands: std::collections::HashSet<_> =
                     self.ui.items(super::COMMANDS, Some(p.id())).into_iter().map(|c| c.key).collect();
@@ -334,7 +344,7 @@ impl PluginHost {
                 }
             }
         }
-        out
+        (out, late)
     }
 }
 
@@ -449,6 +459,7 @@ pub(crate) fn outline(items: Vec<DocumentSymbol>) -> Vec<ide_core::OutlineItem> 
                 visibility: None,
                 implements: None,
                 self_type: None,
+                flavor: None,
             })
         })
         .collect();

@@ -1,0 +1,45 @@
+id = "odin"
+name = "Odin"
+group = "Odin"
+icon = "project-odin"
+description = "An Odin package with a main procedure, set up for OLS."
+
+[[requires]]
+program = "odin"
+version-args = ["version"]
+hint = "Install Odin: https://odin-lang.org/docs/install/"
+
+[[files]]
+path = "main.odin"
+content = '''
+package main
+
+import "core:fmt"
+
+main :: proc() {
+	fmt.println("Hellope!")
+}
+'''
+
+[[files]]
+path = "ols.json"
+content = '''
+{
+	"$schema": "https://raw.githubusercontent.com/DanielGavin/ols/master/misc/ols.schema.json",
+	"enable_semantic_tokens": true,
+	"enable_document_symbols": true,
+	"enable_hover": true,
+	"enable_snippets": true
+}
+'''
+
+[[files]]
+path = ".gitignore"
+content = '''
+# What `odin build .` and `odin run .` write: the program and, on Windows, its debug files.
+/{{name}}
+*.exe
+*.pdb
+*.ilk
+*.rdi
+'''

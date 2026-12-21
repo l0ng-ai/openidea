@@ -12,7 +12,7 @@ import { LanguageDescription, type Language } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { classHighlighter, highlightTree } from "@lezer/highlight";
 import type { Markup } from "@/bindings";
-import { isTauri } from "@/platform/ipc";
+import { openExternalUrl } from "@/platform/openUrl";
 import { onOtherShare } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
@@ -46,10 +46,13 @@ function subscribeReady(cb: () => void) {
 }
 
 /** `markupToHtml` for React views: re-renders with the Markdown once the parser has loaded. */
-export function useMarkupHtml(m: Markup): string {
+export function useMarkupHtml(m: Markup, passive = true): string {
   const ready = useSyncExternalStore(subscribeReady, () => parser !== null);
   const { kind, value } = m;
-  return useMemo(() => (ready ? markupToHtml({ kind, value }) : plainHtml(value)), [ready, kind, value]);
+  return useMemo(
+    () => (ready ? markupToHtml({ kind, value }, passive) : plainHtml(value)),
+    [ready, kind, value, passive],
+  );
 }
 
 function plainHtml(value: string): string {
@@ -61,8 +64,8 @@ function escapeHtml(s: string): string {
 }
 
 /** Sanitized HTML; plain text while the Markdown parser is still loading. */
-export function markupToHtml(m: Markup): string {
-  if (m.kind === "markdown" && parser) return parser.markdownToSafeHtml(m.value);
+export function markupToHtml(m: Markup, passive = true): string {
+  if (m.kind === "markdown" && parser) return parser.markdownToSafeHtml(m.value, passive);
   if (m.kind === "markdown") void loadMarkdown().catch(() => {});
   return plainHtml(m.value);
 }
@@ -127,13 +130,17 @@ export async function highlightTokens(text: string, language: string | null): Pr
 export async function codeHighlighter(
   text: string,
   language: string | null,
+  isCurrent: () => boolean = () => true,
 ): Promise<((from: number, to: number) => CodeToken[]) | null> {
   const desc = language ? findLanguage(language) : null;
-  if (!desc) return null;
+  if (!desc || !isCurrent()) return null;
   try {
     const support = desc.support ?? (await desc.load());
-    const tree = await parseSliced(support.language.parser, text);
+    if (!isCurrent()) return null;
+    const tree = await parseSliced(support.language.parser, text, isCurrent);
+    if (!tree || !isCurrent()) return null;
     return (from, to) => {
+      if (!isCurrent()) return [];
       const out: CodeToken[] = [];
       highlightTree(
         tree,
@@ -153,44 +160,81 @@ export async function codeHighlighter(
   }
 }
 
-/** Parse budget per task: a whole file (up to ~1s) yields to input and rendering in between. */
-const PARSE_SLICE_MS = 8;
+/** Parse and detached-DOM budgets yield to input and rendering between slices. */
+const HIGHLIGHT_SLICE_MS = 8;
+const highlightRequests = new WeakMap<HTMLElement, object>();
+const nextHighlightTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-async function parseSliced(parser: Language["parser"], text: string): Promise<ReturnType<Language["parser"]["parse"]>> {
+async function parseSliced(
+  parser: Language["parser"],
+  text: string,
+  isCurrent: () => boolean,
+): Promise<ReturnType<Language["parser"]["parse"]> | null> {
   const parse = parser.startParse(text);
   for (;;) {
+    if (!isCurrent()) return null;
     const start = performance.now();
-    while (performance.now() - start < PARSE_SLICE_MS) {
+    while (performance.now() - start < HIGHLIGHT_SLICE_MS) {
       const tree = parse.advance();
       if (tree) return tree;
     }
-    // oxlint-disable-next-line no-await-in-loop -- a stateful parse resumes after yielding to input and rendering
-    await new Promise((r) => setTimeout(r, 0));
+    // oxlint-disable-next-line no-await-in-loop -- resume the same parse after yielding to input
+    await nextHighlightTask();
   }
 }
 
 /** Replaces `el`'s text with highlighted spans (no-op when the language is unknown). */
 export async function highlightInto(el: HTMLElement, text: string, language: string | null): Promise<void> {
-  const tokens = await highlightTokens(text, language);
-  if (!tokens.length) return;
-  const frag = document.createDocumentFragment();
-  let pos = 0;
-  for (const t of tokens) {
-    if (t.from > pos) frag.appendChild(document.createTextNode(text.slice(pos, t.from)));
-    const span = document.createElement("span");
-    span.className = t.cls;
-    span.textContent = text.slice(t.from, t.to);
-    frag.appendChild(span);
-    pos = t.to;
-  }
-  if (pos < text.length) frag.appendChild(document.createTextNode(text.slice(pos)));
-  el.replaceChildren(frag);
+  await highlightIntoCurrent(el, text, language, () => true);
 }
 
-function highlightBlocks(root: HTMLElement, fallback: string | null) {
+/** Builds off-DOM, then publishes only if this is still the element's current request. */
+export async function highlightIntoCurrent(
+  el: HTMLElement,
+  text: string,
+  language: string | null,
+  isCurrent: () => boolean,
+): Promise<boolean> {
+  const request = {};
+  highlightRequests.set(el, request);
+  const current = () => highlightRequests.get(el) === request && isCurrent();
+  const highlight = await codeHighlighter(text, language, current);
+  if (!highlight || !current()) return false;
+  // Walk the syntax tree once; restarting it for each text slice rescans preceding siblings.
+  const tokens = highlight(0, text.length);
+  if (!current()) return false;
+  if (!tokens.length) return true;
+  const doc = el.ownerDocument;
+  const frag = doc.createDocumentFragment();
+  let pos = 0;
+  let sliceStart = performance.now();
+  for (const token of tokens) {
+    if (token.from > pos) frag.appendChild(doc.createTextNode(text.slice(pos, token.from)));
+    const span = doc.createElement("span");
+    span.className = token.cls;
+    span.textContent = text.slice(token.from, token.to);
+    frag.appendChild(span);
+    pos = token.to;
+    if (performance.now() - sliceStart >= HIGHLIGHT_SLICE_MS) {
+      // oxlint-disable-next-line no-await-in-loop -- keep one detached fragment across slices
+      await nextHighlightTask();
+      if (!current()) return false;
+      sliceStart = performance.now();
+    }
+  }
+  if (!current()) return false;
+  if (pos < text.length) frag.appendChild(doc.createTextNode(text.slice(pos)));
+  el.replaceChildren(frag);
+  return true;
+}
+
+type PrepareSignature = (code: HTMLElement, language: string | null) => void;
+
+function highlightBlocks(root: HTMLElement, fallback: string | null, prepareSignature?: PrepareSignature) {
   root.querySelectorAll<HTMLElement>("pre > code").forEach((code) => {
     const cls = [...code.classList].find((c) => c.startsWith("language-"));
     const lang = cls ? cls.slice("language-".length) : fallback;
+    if (code.parentElement === root.firstElementChild) prepareSignature?.(code, lang);
     const text = (code.textContent ?? "").replace(/\n+$/, "");
     code.textContent = text;
     void highlightInto(code, text, lang).then(() => wrapPlainNames(code));
@@ -224,7 +268,9 @@ export function sourceLink(href: string): { path: string; line: number; col: num
     } catch {
       return null;
     }
-    const path = decodeURIComponent(url.pathname);
+    // The slash before a drive belongs to the URL. Decoded separators can also be backslashes.
+    const decoded = decodeURIComponent(url.pathname);
+    const path = /^\/[a-z]:[\\/]/i.test(decoded) ? decoded.slice(1).replaceAll("\\", "/") : decoded;
     // Documentation is text someone else wrote.
     if (onOtherShare(path, useProject.getState().project?.root ?? "")) return null;
     // typescript-language-server encodes the comma (`#L20%2C3`).
@@ -249,8 +295,8 @@ export function openDocLink(href: string) {
   const target = sourceLink(href);
   if (target) {
     void openCodeLocation(target.path, { line: target.line, col: target.col });
-  } else if (/^https?:\/\//.test(href) && isTauri()) {
-    void import("@tauri-apps/plugin-opener").then((m) => m.openUrl(href)).catch(() => {});
+  } else if (/^https?:\/\//i.test(href)) {
+    void openExternalUrl(href).catch(() => {});
   }
 }
 
@@ -269,16 +315,22 @@ function linkClickHandler(onLink?: DocLinkHandler) {
 }
 
 /** Renders markup into a `.cm-lsp-markdown` element. */
-export function renderMarkup(m: Markup, fallbackLanguage: string | null = null, onLink?: DocLinkHandler): HTMLElement {
+export function renderMarkup(
+  m: Markup,
+  fallbackLanguage: string | null = null,
+  onLink?: DocLinkHandler,
+  prepareSignature?: PrepareSignature,
+  passive = true,
+): HTMLElement {
   const dom = document.createElement("div");
   dom.className = `cm-lsp-markdown ${selectableText}`;
-  dom.innerHTML = markupToHtml(m);
-  highlightBlocks(dom, fallbackLanguage);
+  dom.innerHTML = markupToHtml(m, passive);
+  highlightBlocks(dom, fallbackLanguage, prepareSignature);
   if (m.kind === "markdown" && !parser) {
     void loadMarkdown()
       .then(() => {
-        dom.innerHTML = markupToHtml(m);
-        highlightBlocks(dom, fallbackLanguage);
+        dom.innerHTML = markupToHtml(m, passive);
+        highlightBlocks(dom, fallbackLanguage, prepareSignature);
       })
       .catch(() => {});
   }

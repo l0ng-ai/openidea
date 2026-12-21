@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { render } from "@testing-library/react";
+import { fireEvent, render } from "@testing-library/react";
 import { activateFeatures } from "@/features";
 import { useContributions } from "@/workbench/contributions";
 import {
@@ -13,6 +13,7 @@ import {
   hasIcon,
   iconMarkup,
   isIconName,
+  logoIcon,
   iconMarkupOrFallback,
   registerExternalIcons,
   setFileIconTheme,
@@ -79,6 +80,19 @@ describe("Icon", () => {
     expect(isIconName("symbol-constructor")).toBe(true);
   });
 
+  it("draws Kotlin declarations with their own coloured icons, apart from the Java ones", () => {
+    const kotlin = ["class", "class-abstract", "interface", "enum", "annotation", "object"].map((k) => `kotlin-${k}`);
+    for (const name of [
+      ...kotlin,
+      ...["class", "class-abstract", "interface", "enum", "annotation", "object"].map((k) => `symbol-kotlin-${k}`),
+    ]) {
+      expect(isIconName(name), name).toBe(true);
+      expect(iconMarkup(name), name).toContain("<svg");
+    }
+    expect(iconMarkup("kotlin-class")).not.toBe(iconMarkup("class"));
+    expect(iconMarkup("symbol-kotlin-enum")).not.toBe(iconMarkup("symbol-enum"));
+  });
+
   it("falls back like <Icon> for unknown names, without React", () => {
     const { container } = render(<Icon name="symbol-macro" />);
     const withoutData = (html: string) => html.replace(/ data-icon(?:-[a-z]+)?="[^"]*"/g, "");
@@ -121,6 +135,34 @@ describe("Icon", () => {
     expect(mono!.innerHTML).toContain("currentColor");
     expect(mono!.innerHTML).not.toMatch(/#6C707E/i);
     expect(colour!.querySelectorAll("g")).toHaveLength(2);
+  });
+
+  it("draws a theme's Rerun and Stop icons in the filled button's foreground", () => {
+    const unregister = registerExternalIcons([
+      ["ext:t/rerun", '<svg viewBox="0 0 16 16"><path fill="#91B859" d="M1 1h9z"/></svg>'],
+      ["ext:t/rerun-plain", '<svg viewBox="0 0 16 16"><path fill="#91B859" d="M2 2h9z"/></svg>'],
+    ]);
+    setFileIconTheme({
+      file: () => null,
+      folder: () => null,
+      icon: (n) => (n === "rerun-filled" ? "ext:t/rerun" : n === "rerun" ? "ext:t/rerun-plain" : null),
+    });
+    const { container, unmount } = render(
+      <>
+        <Icon name="rerun-filled" />
+        <Icon name="rerun" />
+      </>,
+    );
+    const [filled, plain] = container.querySelectorAll("svg");
+    expect(filled!.innerHTML).toContain("M1 1h9z");
+    expect(filled!.innerHTML).toContain("currentColor");
+    expect(filled!.innerHTML).not.toMatch(/#91B859/i);
+    expect(plain!.innerHTML).toMatch(/#91B859/i);
+    unmount();
+    setFileIconTheme(null);
+    unregister();
+    // The built-in ones are white already.
+    expect(iconMarkup("stop-filled")).toContain('stroke="white"');
   });
 
   it("preserves the dedicated read/write palettes in both themes", () => {
@@ -196,6 +238,9 @@ describe("Icon", () => {
 
 describe("fileIconName", () => {
   it.each([
+    ["API.java", "file-java"],
+    ["API.class", "class"],
+    ["API$Status.class", "class"],
     ["main.py", "file-python"],
     ["requirements.txt", "file-requirements"],
     ["requirements-dev.txt", "file-requirements"],
@@ -205,6 +250,7 @@ describe("fileIconName", () => {
     ["index.js", "file-js"],
     ["App.jsx", "file-jsx"],
     ["api.ts", "file-ts"],
+    ["Index.ets", "file-arkts"],
     ["types.d.ts", "file-ts"],
     ["App.TSX", "file-tsx"],
     // Jinja2 templates: the icon of what they render, HTML when the name doesn't tell.
@@ -275,6 +321,8 @@ describe("fileIconName", () => {
     ["app.rb", "file-ruby"],
     ["init.lua", "file-lua"],
     ["build.zig", "file-zig"],
+    ["main.odin", "file-odin"],
+    ["main.gleam", "file-gleam"],
     ["main.dart", "file-dart"],
     ["App.vue", "file-vue"],
     ["App.svelte", "file-svelte"],
@@ -284,7 +332,11 @@ describe("fileIconName", () => {
     ["Index.cshtml", "file-razor"],
     ["Counter.razor", "file-razor"],
     ["orders.ftl", "file-freemarker"],
+    ["Model.tt", "file-t4"],
+    ["Shared.ttinclude", "file-t4"],
     ["styles.scss", "file-scss"],
+    ["Theme.uss", "file-uss"],
+    ["Window.uxml", "file-uxml"],
     ["styles.sass", "file-sass"],
     ["styles.less", "file-less"],
     ["Dockerfile", "file-docker"],
@@ -422,5 +474,42 @@ describe("themed folder icons", () => {
     setFileIconTheme({ file: () => null, folder: () => null });
     expect(themedFolderIconName("api", false, false, "/p/api", "package")).toBeNull();
     expect(themedFolderIconName("api", false, false, "/p/api")).toBe("folder-resources");
+  });
+});
+
+describe("logo images", () => {
+  const image = (name: string) => `data:image/svg+xml;base64,${btoa(name)}`;
+  const sources = (root: HTMLElement) => [...root.querySelectorAll("img")].map((img) => img.getAttribute("src"));
+
+  it("draws an SVG through <img>, never as markup, at the icon's size", () => {
+    const light = image("<svg xmlns='http://www.w3.org/2000/svg' onload='alert(1)'/>");
+    const { container } = render(
+      <Icon name={logoIcon({ light, dark: light, fallback: "file" })} size={14} label="Mine" className="own" />,
+    );
+    expect(container.querySelector("svg")).toBeNull();
+    const img = container.querySelector("img")!;
+    expect([img.width, img.height, img.alt, img.classList.contains("own")]).toEqual([14, 14, "Mine", true]);
+    expect(sources(container)).toEqual([light]);
+  });
+
+  it("falls back per image, then to the fallback icon", () => {
+    const [light, dark] = [image("light"), image("dark")];
+    const { container } = render(<Icon name={logoIcon({ light, dark, fallback: "agent-claude" })} size={14} />);
+    expect(sources(container)).toEqual([light, dark]);
+    fireEvent.error(container.querySelectorAll("img")[1]!);
+    expect(sources(container)).toEqual([light]);
+    fireEvent.error(container.querySelector("img")!);
+    expect(sources(container)).toEqual([]);
+    const fallback = render(<Icon name="agent-claude" size={14} />);
+    expect(container.innerHTML).toBe(fallback.container.innerHTML);
+  });
+
+  it("falls back through another image", () => {
+    const inner = logoIcon({ light: "https://x/a.svg", dark: "https://x/a.svg", fallback: "file", black: true });
+    const { container } = render(<Icon name={logoIcon({ light: image("a"), dark: image("a"), fallback: inner })} />);
+    fireEvent.error(container.querySelector("img")!);
+    expect(sources(container)).toEqual(["https://x/a.svg"]);
+    expect(container.querySelector("img")!.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(iconMarkup(inner)).toContain("<svg");
   });
 });

@@ -49,6 +49,14 @@ describe("selectionMarks", () => {
     expect(inMatch.map((e) => e.textContent).join("")).toBe(DOC.slice(15, 20));
   });
 
+  it("gives selected text inside a find match the selection's or the editor's foreground, not the match's", () => {
+    view(DOC, EditorSelection.single(15, 20), [backgroundMark("cm-openidea-findMatch", 15, 24), selectionMarks]);
+    const css = [...document.querySelectorAll("style")].map((s) => s.textContent).join("\n");
+    const rule = /[^{}]*\.cm-openidea-findMatch \.cm-openidea-selected\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(rule).toContain("color: var(--fg-editor-selection, var(--fg-editor))");
+    expect(rule).toContain("-webkit-text-fill-color: var(--fg-editor-selection, var(--fg-editor))");
+  });
+
   it("adds nothing for an empty selection and clears when the selection collapses", () => {
     const v = view(DOC, EditorSelection.single(0, 6), [selectionMarks]);
     expect(v.contentDOM.querySelector(".cm-openidea-selected")).not.toBeNull();
@@ -67,6 +75,9 @@ describe("selectionMarks", () => {
     });
     // Token backgrounds stay at the font's height: they are on every token.
     expect(inlineTokenBackground).not.toHaveProperty("paddingBlock");
+    // `clone` on every token span makes a long soft-wrapped line slow to lay out (#9884).
+    expect(inlineTokenBackground).not.toHaveProperty("boxDecorationBreak");
+    expect(inlineTokenBackground).not.toHaveProperty("WebkitBoxDecorationBreak");
     expect(inlineFramedFallback("var(--fill)", "var(--frame)")).toMatchObject({
       background: "var(--fill)",
       outline: "1px solid var(--frame)",

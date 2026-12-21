@@ -32,7 +32,6 @@ function make(richTextCopy: boolean, doc = "let a = 1;\nlet b = 2;", selection =
       prefsExtension({
         prefs: validateEditorExtras({ general: { richTextCopy } }),
         path: "/p/a.ts",
-        softWrap: false,
         showWhitespace: false,
         hardWrapAt: 120,
         readOnly: false,
@@ -98,6 +97,16 @@ describe("Copy as Plain Text / Copy as Rich Text", () => {
     expect(copied).toHaveLength(1);
     expect(copied[0]!.get("text/plain")).toBe("a = 1");
     expect(copied[0]!.get("text/html")).toContain("a = 1");
+  });
+
+  it("preserves line breaks when a rich-text paste target drops the pre wrapper", () => {
+    const doc = "\n# Configuration\n\nURL=example\n";
+    const view = make(true, doc, EditorSelection.single(0, doc.length));
+    const data = copyEvent(view);
+    const html = new DOMParser().parseFromString(data.get("text/html")!, "text/html");
+    const pre = html.querySelector("pre")!;
+    expect(pre.innerHTML).toBe("<br># Configuration<br><br>URL=example<br>");
+    expect(data.get("text/plain")).toBe(doc);
   });
 
   it("escapes markup in the rich text", () => {

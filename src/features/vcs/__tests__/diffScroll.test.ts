@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { Chunk, MergeView } from "@codemirror/merge";
+import { Chunk, MergeView, uncollapseUnchanged } from "@codemirror/merge";
 import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { bandAt, bandPath, transferY, PaddedPanes, UnalignedPanes, type Band } from "../diffScroll";
@@ -101,7 +101,7 @@ describe("unaligned side-by-side scrolling", () => {
 });
 
 describe("synchronized navigation scrolling", () => {
-  function panes(sync = true) {
+  function panes(sync = true, aligned = false) {
     const root = document.createElement("div");
     const text = doc(Array.from({ length: 200 }, () => "line").join("\n"));
     const view = () => {
@@ -114,15 +114,21 @@ describe("synchronized navigation scrolling", () => {
         dom,
         scrollDOM,
         state: { doc: text },
+        defaultLineHeight: LINE,
         get documentTop() {
           return -scrollDOM.scrollTop;
         },
         lineBlockAt: (pos: number) => ({ bottom: text.lineAt(pos).number * LINE }),
+        lineBlockAtHeight: (h: number) => ({
+          from: text.line(Math.floor(h / LINE) + 1).from,
+          top: Math.floor(h / LINE) * LINE,
+        }),
+        dispatch: vi.fn(),
       } as unknown as EditorView;
     };
     const a = view();
     const b = view();
-    const controller = new UnalignedPanes({ sync });
+    const controller = aligned ? new PaddedPanes(sync) : new UnalignedPanes({ sync });
     controller.attach({ a, b, chunks: [] } as unknown as MergeView);
     const scroll = (view: EditorView, top: number) => {
       view.scrollDOM.scrollTop = top;
@@ -131,24 +137,25 @@ describe("synchronized navigation scrolling", () => {
     return { a, b, controller, scroll };
   }
 
-  it.each([
-    ["a", "smooth"],
-    ["b", "smooth"],
-    ["a", "instant"],
-    ["b", "instant"],
-  ] as const)("keeps %s as the source during a %s jump", (side, behavior) => {
+  it.each(["a", "b"] as const)("keeps %s as the source during a jump", (side) => {
     vi.useFakeTimers();
     const frame = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
     const p = panes();
     try {
       const leader = p[side];
       const follower = p[side === "a" ? "b" : "a"];
-      p.controller.scrollTo(side, { top: 2000, behavior });
+      p.controller.lead(side, () => () => {});
       p.scroll(leader, 1000);
       expect(follower.scrollDOM.scrollTop).toBe(1000);
+      // Layout moved the follower (WebKit clamps it while CodeMirror redraws after a far jump).
+      // Setting scrollTop again would redraw and clamp it again, for ever: CodeMirror scrolls it back.
       p.scroll(follower, 200);
       expect(leader.scrollDOM.scrollTop).toBe(1000);
-      expect(follower.scrollDOM.scrollTop).toBe(1000);
+      expect(follower.scrollDOM.scrollTop).toBe(200);
+      expect(follower.dispatch).toHaveBeenCalledTimes(1);
+      p.scroll(follower, 1000);
+      expect(leader.scrollDOM.scrollTop).toBe(1000);
+      expect(follower.dispatch).toHaveBeenCalledTimes(1);
       p.scroll(leader, 2000);
       expect(follower.scrollDOM.scrollTop).toBe(2000);
       vi.advanceTimersByTime(150);
@@ -161,17 +168,68 @@ describe("synchronized navigation scrolling", () => {
     }
   });
 
+  it.each(["a", "b"] as const)("brings the other pane along in the same frame of a jump from %s", (side) => {
+    // Issue #7433: both panes arrive together.
+    const p = panes();
+    try {
+      const leader = p[side];
+      const follower = p[side === "a" ? "b" : "a"];
+      p.controller.lead(side, (step) => {
+        for (const top of [800, 2400, 3000]) {
+          leader.scrollDOM.scrollTop = top;
+          step();
+          expect(follower.scrollDOM.scrollTop, `at ${top}`).toBe(top);
+        }
+        return () => {};
+      });
+      expect(leader.scrollDOM.scrollTo).not.toHaveBeenCalled();
+    } finally {
+      p.controller.destroy();
+    }
+  });
+
   it.each(["wheel", "pointerdown"])("lets %s interrupt an animated jump", (event) => {
     vi.useFakeTimers();
     const frame = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
     const p = panes();
     try {
-      p.controller.scrollTo("a", { top: 2000, behavior: "smooth" });
+      const stop = vi.fn();
+      p.controller.lead("a", () => stop);
       p.scroll(p.a, 1000);
       p.b.scrollDOM.dispatchEvent(new Event(event));
+      expect(stop).toHaveBeenCalled();
       expect(p.a.scrollDOM.scrollTo).toHaveBeenLastCalledWith({ top: 1000, behavior: "instant" });
       p.scroll(p.b, 400);
       expect(p.a.scrollDOM.scrollTop).toBe(400);
+    } finally {
+      p.controller.destroy();
+      frame.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])("keeps a wheel at the bottom while the follower redraws (aligned: %s)", (aligned) => {
+    vi.useFakeTimers();
+    const frame = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
+    const p = panes(true, aligned);
+    try {
+      p.a.scrollDOM.dispatchEvent(new Event("wheel"));
+      const end = p.a.scrollDOM.scrollHeight - p.a.scrollDOM.clientHeight;
+      p.scroll(p.a, end);
+      expect(p.b.scrollDOM.scrollTop).toBe(end);
+      // WebKit clamps the follower while CodeMirror replaces its viewport gaps.
+      vi.advanceTimersByTime(100);
+      p.scroll(p.b, 800);
+      vi.advanceTimersByTime(100);
+      p.scroll(p.b, 0);
+      expect(p.a.scrollDOM.scrollTop).toBe(end);
+      expect(p.b.scrollDOM.scrollTop).toBe(0);
+      expect(p.b.dispatch).toHaveBeenLastCalledWith({
+        effects: EditorView.scrollIntoView(p.b.lineBlockAtHeight(end).from, { y: "start", yMargin: 0 }),
+      });
+      p.scroll(p.b, end);
+      vi.advanceTimersByTime(3000);
+      expect(p.a.scrollDOM.scrollTop).toBe(end);
     } finally {
       p.controller.destroy();
       frame.mockRestore();
@@ -193,7 +251,8 @@ describe("synchronized navigation scrolling", () => {
       // Follower shifts from CodeMirror height measurement must not yank the wheel source back.
       p.scroll(p.a, 800);
       expect(p.b.scrollDOM.scrollTop).toBe(1200);
-      expect(p.a.scrollDOM.scrollTop).toBe(1200);
+      expect(p.a.dispatch).toHaveBeenCalledTimes(1);
+      p.scroll(p.a, 1200);
       // Pointer interaction on the other pane hands control back immediately.
       p.a.scrollDOM.dispatchEvent(new Event("pointerdown"));
       p.scroll(p.a, 400);
@@ -242,6 +301,11 @@ describe("wheel over a pane that cannot scroll further", () => {
         get documentTop() {
           return -scrollDOM.scrollTop;
         },
+        dispatch: vi.fn(),
+        lineBlockAtHeight: (h: number) => ({
+          from: text.line(Math.floor(h / LINE) + 1).from,
+          top: Math.floor(h / LINE) * LINE,
+        }),
         lineBlockAt: (pos: number) => {
           const line = text.lineAt(pos).number;
           return { top: (line - 1) * LINE, bottom: line * LINE };
@@ -572,20 +636,50 @@ describe("wheel over a pane that cannot scroll further", () => {
 });
 
 describe("padded pane scrolling (aligned diff)", () => {
-  function panes(sync = true) {
+  const EQUAL = Array.from({ length: 200 }, () => "line").join("\n");
+
+  // Every line LINE px tall; the pane scrolls its own document-height content.
+  function panes(sync = true, { aDoc = EQUAL, bDoc = EQUAL, clientHeight = 500 } = {}) {
     const root = document.createElement("div");
-    const view = () => {
+    const view = (docText: string) => {
+      const text = doc(docText);
+      const lines = text.lines;
       const wrapper = root.appendChild(document.createElement("div"));
       const dom = wrapper.appendChild(document.createElement("div"));
       const scrollDOM = dom.appendChild(document.createElement("div"));
-      Object.defineProperty(scrollDOM, "scrollHeight", { value: 4000 });
+      Object.defineProperty(scrollDOM, "scrollHeight", { value: lines * LINE });
+      Object.defineProperty(scrollDOM, "clientHeight", { value: clientHeight });
+      let top = 0;
+      Object.defineProperty(scrollDOM, "scrollTop", {
+        get: () => top,
+        set: (to: number) => {
+          top = Math.max(0, Math.min(to, lines * LINE - clientHeight));
+        },
+      });
       scrollDOM.scrollTo = vi.fn();
-      return { dom, scrollDOM } as unknown as EditorView;
+      return {
+        dom,
+        scrollDOM,
+        defaultLineHeight: LINE,
+        state: { doc: text },
+        get documentTop() {
+          return -scrollDOM.scrollTop;
+        },
+        lineBlockAt: (pos: number) => {
+          const line = text.lineAt(pos).number;
+          return { top: (line - 1) * LINE, bottom: line * LINE };
+        },
+        lineBlockAtHeight: (h: number) => {
+          const line = text.line(Math.min(lines, Math.floor(h / LINE) + 1));
+          return { from: line.from, top: (line.number - 1) * LINE };
+        },
+        dispatch: vi.fn(),
+      } as unknown as EditorView;
     };
-    const a = view();
-    const b = view();
+    const a = view(aDoc);
+    const b = view(bDoc);
     const controller = new PaddedPanes(sync);
-    controller.attach({ a, b } as unknown as MergeView);
+    controller.attach({ a, b, chunks: Chunk.build(a.state.doc, b.state.doc) } as unknown as MergeView);
     const scroll = (view: EditorView, top: number) => {
       view.scrollDOM.scrollTop = top;
       view.scrollDOM.dispatchEvent(new Event("scroll"));
@@ -597,9 +691,9 @@ describe("padded pane scrolling (aligned diff)", () => {
     const p = panes();
     try {
       p.scroll(p.b, 500);
-      expect(p.a.scrollDOM.scrollTop).toBe(500);
+      expect(p.a.scrollDOM.scrollTop).toBeCloseTo(500, 5);
       p.scroll(p.a, 200);
-      expect(p.b.scrollDOM.scrollTop).toBe(200);
+      expect(p.b.scrollDOM.scrollTop).toBeCloseTo(200, 5);
     } finally {
       p.controller.destroy();
     }
@@ -619,15 +713,22 @@ describe("padded pane scrolling (aligned diff)", () => {
     vi.useFakeTimers();
     const p = panes();
     try {
-      p.controller.scrollTo("b", { top: 2000, behavior: "smooth" });
+      p.controller.lead("b", () => () => {});
       p.scroll(p.b, 300);
-      expect(p.a.scrollDOM.scrollTop).toBe(300);
+      expect(p.a.scrollDOM.scrollTop).toBeCloseTo(300, 5);
       // The follower's echo must not pull the source back.
       p.scroll(p.a, 300);
-      expect(p.b.scrollDOM.scrollTop).toBe(300);
+      expect(p.b.scrollDOM.scrollTop).toBeCloseTo(300, 5);
+      // Nor its layout shift; CodeMirror scrolls it back rather than a scrollTop WebKit clamps again.
+      p.scroll(p.a, 40);
+      expect(p.b.scrollDOM.scrollTop).toBeCloseTo(300, 5);
+      expect(p.a.scrollDOM.scrollTop).toBe(40);
+      expect(p.a.dispatch).toHaveBeenCalledTimes(1);
+      p.scroll(p.a, 300);
+      expect(p.b.scrollDOM.scrollTop).toBeCloseTo(300, 5);
       vi.advanceTimersByTime(150);
       p.scroll(p.a, 100);
-      expect(p.b.scrollDOM.scrollTop).toBe(100);
+      expect(p.b.scrollDOM.scrollTop).toBeCloseTo(100, 5);
     } finally {
       p.controller.destroy();
       vi.useRealTimers();
@@ -640,16 +741,61 @@ describe("padded pane scrolling (aligned diff)", () => {
     try {
       p.b.scrollDOM.dispatchEvent(new Event("wheel"));
       p.scroll(p.b, 900);
-      expect(p.a.scrollDOM.scrollTop).toBe(900);
+      expect(p.a.scrollDOM.scrollTop).toBeCloseTo(900, 5);
       p.scroll(p.a, 500);
-      expect(p.b.scrollDOM.scrollTop).toBe(900);
-      expect(p.a.scrollDOM.scrollTop).toBe(900);
+      expect(p.b.scrollDOM.scrollTop).toBeCloseTo(900, 5);
+      expect(p.a.dispatch).toHaveBeenCalledTimes(1);
+      p.scroll(p.a, 900);
       vi.advanceTimersByTime(150);
       p.scroll(p.a, 200);
-      expect(p.b.scrollDOM.scrollTop).toBe(200);
+      expect(p.b.scrollDOM.scrollTop).toBeCloseTo(200, 5);
     } finally {
       p.controller.destroy();
       vi.useRealTimers();
+    }
+  });
+
+  it("copies the top even where the documents differ, since the spacers pad the panes equal (#9187)", () => {
+    const inserted = Array.from({ length: 320 }, (_, n) => (n >= 60 && n < 180 ? "added" : "line")).join("\n");
+    const p = panes(true, { aDoc: EQUAL, bDoc: inserted });
+    p.scroll(p.b, 1500);
+    expect(p.a.scrollDOM.scrollTop).toBe(Math.min(1500, 200 * LINE - 500));
+  });
+});
+
+describe("expanding unchanged lines in one pane expands the other", () => {
+  // The right side inserts two lines after line 2: the position after the chunk maps 6 → 10.
+  const aDoc = "a\nb\nc\nd\ne";
+  const bDoc = "a\nb\nX\nY\nc\nd\ne";
+
+  function panes(make: (sync: boolean) => PaddedPanes | UnalignedPanes) {
+    const parent = document.body.appendChild(document.createElement("div"));
+    const controller = make(true);
+    const a = new EditorView({ doc: aDoc, extensions: [controller.extension], parent });
+    const b = new EditorView({ doc: bDoc, extensions: [controller.extension], parent });
+    const chunks = Chunk.build(a.state.doc, b.state.doc);
+    controller.attach({ a, b, chunks } as unknown as MergeView);
+    return { parent, controller, a, b };
+  }
+
+  it.each([
+    ["padded panes", (sync: boolean) => new PaddedPanes(sync)],
+    ["unaligned panes", (sync: boolean) => new UnalignedPanes({ sync })],
+  ] as const)("%s: a programmatic expansion mirrors to the other pane, as the collapse button does", (_, make) => {
+    const p = panes(make);
+    try {
+      const bDispatch = vi.spyOn(p.b, "dispatch");
+      const aDispatch = vi.spyOn(p.a, "dispatch");
+      p.a.dispatch({ effects: uncollapseUnchanged.of(6) });
+      expect(bDispatch).toHaveBeenCalledWith({ effects: [uncollapseUnchanged.of(10)] });
+      // The mirrored pane's own update must not mirror back (no loop).
+      expect(aDispatch).toHaveBeenCalledTimes(1);
+      // A document edit is not an expansion: nothing mirrors.
+      p.a.dispatch({ changes: { from: 8, insert: "!" } });
+      expect(bDispatch).toHaveBeenCalledTimes(1);
+    } finally {
+      p.controller.destroy();
+      p.parent.remove();
     }
   });
 });

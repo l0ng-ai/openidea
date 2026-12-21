@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EditorState, Text } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, Text, Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { _saveParticipants, CONTRIBUTED_FORMAT } from "@/editor/api";
+import { history, undo } from "@codemirror/commands";
+import { java } from "@codemirror/lang-java";
+import { _saveParticipants, CONTRIBUTED_FORMAT, type BlockFormatContext } from "@/editor/api";
+import { joinBraceReformat } from "@/editor/core/cm/reformatOnBrace";
 import { useProject } from "@/platform/project";
 import type { Settings } from "@/bindings";
 import {
@@ -14,16 +17,31 @@ import {
 import { indentExtension } from "@/editor/core/cm/setup";
 import { commands, IpcError } from "@/platform/ipc";
 import type { TextEdit } from "@/bindings";
-import { dedentsToColumnZero, formatDocument, formatOptionsOf, formattedLines } from "./format";
+import {
+  dedentsToColumnZero,
+  formatAsFile,
+  formatBlockRange,
+  formatDocument,
+  formatOptionsOf,
+  formattedLines,
+  reformatCode,
+} from "./format";
+import { setReformatChangedTextOnly } from "./reformatScope";
 import { formatsOnSave, registerFormatOnSave, ruffFixesOnSave } from "./actions";
 import * as lsp from "./lsp";
+import { setInvokeRoute } from "@/platform/tauriCore";
 
 const ruffFix = vi.hoisted(() => vi.fn());
+const lineHunks = vi.hoisted(() => vi.fn());
 vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
   return {
     ...real,
-    commands: { ...real.commands, ruffFix: (...args: unknown[]) => ruffFix(...args) },
+    commands: {
+      ...real.commands,
+      ruffFix: (...args: unknown[]) => ruffFix(...args),
+      vcsLineHunks: (...args: unknown[]) => lineHunks(...args),
+    },
   };
 });
 
@@ -279,6 +297,27 @@ describe("formatting given ranges (Only VCS changed text)", () => {
     }
   });
 
+  // #11923: Reformat Code reuses "Only VCS changed text" as last chosen, as IDEA does.
+  it.each([
+    ["remembered, in version control", true, true, ["a  =  1", "b =  2", "c  =  3"]],
+    ["remembered, outside version control", true, false, ["a =  1", "b =  2", "c =  3"]],
+    ["not remembered", false, true, ["a =  1", "b =  2", "c =  3"]],
+  ])("Reformat Code with Only VCS changed text %s", async (_, remembered, tracked, expected) => {
+    vi.spyOn(lsp, "lspRequest").mockImplementation(async () => wholeFile());
+    setReformatChangedTextOnly(remembered);
+    lineHunks.mockImplementation(async () =>
+      tracked ? { status: "ok", data: [{ start: 1, lines: 1 }] } : { status: "error", error: { kind: "unavailable" } },
+    );
+    const view = viewOf();
+    try {
+      await reformatCode(view);
+      expect(view.state.doc.toString()).toBe(expected.join("\n"));
+    } finally {
+      view.destroy();
+      setReformatChangedTextOnly(false);
+    }
+  });
+
   it("formats nothing for no ranges, as in a file without changes", async () => {
     const request = vi.spyOn(lsp, "lspRequest").mockImplementation(async () => wholeFile());
     const view = viewOf();
@@ -309,6 +348,64 @@ describe("formatting given ranges (Only VCS changed text)", () => {
       expect(await formatDocument(view, { explicit: false })).toMatchObject({ applied: false, noFormatter: true });
       vi.spyOn(lsp, "lspRequest").mockResolvedValue([]);
       expect((await formatDocument(view, { explicit: false })).noFormatter).toBeUndefined();
+    } finally {
+      view.destroy();
+    }
+  });
+});
+
+describe("reformatting keeps the caret's place on screen", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** jsdom has no layout: a line's top in document coordinates, less the scroll offset, stands in for its screen row. */
+  const screenRow = (view: EditorView, scroll: () => number) =>
+    view.lineBlockAt(view.state.selection.main.head).top - scroll();
+
+  function trackScroll(view: EditorView, start: number) {
+    let top = start;
+    Object.defineProperty(view.scrollDOM, "scrollTop", {
+      configurable: true,
+      get: () => top,
+      set: (x: number) => (top = x),
+    });
+    vi.spyOn(view, "coordsAtPos").mockImplementation((pos) => {
+      const row = view.lineBlockAt(pos).top - top;
+      return { left: 0, right: 0, top: row, bottom: row + view.defaultLineHeight } as DOMRect;
+    });
+    return () => top;
+  }
+
+  it("scrolls by the lines formatting added above the caret", async () => {
+    vi.spyOn(lsp, "lspRequest").mockResolvedValue([
+      { range: { start: { line: 0, col: 0 }, end: { line: 0, col: 6 } }, new_text: "a\nb\nc" },
+    ]);
+    const view = viewOf();
+    try {
+      view.dispatch({ selection: { anchor: view.state.doc.line(3).from } });
+      const top = trackScroll(view, 100);
+      const before = screenRow(view, top);
+      expect((await formatDocument(view, { explicit: false })).applied).toBe(true);
+      // Two lines were added above the caret: the view scrolls down by as much, so the caret keeps its row.
+      expect(view.state.doc.lineAt(view.state.selection.main.head).number).toBe(5);
+      expect(screenRow(view, top)).toBe(before);
+      expect(top()).toBe(100 + 2 * view.defaultLineHeight);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("leaves the view where it is when the caret is above the changed lines", async () => {
+    vi.spyOn(lsp, "lspRequest").mockResolvedValue([
+      { range: { start: { line: 2, col: 1 }, end: { line: 2, col: 3 } }, new_text: " " },
+    ]);
+    const view = viewOf();
+    try {
+      view.dispatch({ selection: { anchor: 0 } });
+      const top = trackScroll(view, 100);
+      expect((await formatDocument(view, { explicit: false })).applied).toBe(true);
+      expect(top()).toBe(100);
     } finally {
       view.destroy();
     }
@@ -390,6 +487,298 @@ describe("a document edited while the formatter runs", () => {
     } finally {
       reply.resolve([]);
       await Promise.allSettled([pending]);
+      view.destroy();
+    }
+  });
+});
+
+describe("Reformat Code in a view shown as a file (a merge result)", () => {
+  const text = "class A {\nint x;\n}\n";
+  const edit: TextEdit = {
+    range: { start: { line: 1, col: 0 }, end: { line: 1, col: 0 } },
+    new_text: "    ",
+  };
+  const viewOf = (extensions: Parameters<typeof EditorState.create>[0] = {}) =>
+    new EditorView({ state: EditorState.create({ doc: text, ...extensions }) });
+
+  // Requests are sent as in the app (the commands themselves are mocked).
+  beforeEach(() => setInvokeRoute(() => null));
+  afterEach(() => {
+    setInvokeRoute(null);
+    vi.restoreAllMocks();
+  });
+
+  it("formats the text as a snapshot of that file", async () => {
+    const formatText = vi.spyOn(commands, "lspFormatText").mockResolvedValue({ status: "ok", data: [edit] });
+    const view = viewOf({ extensions: formatAsFile.of("/p/A.java") });
+    const result = await formatDocument(view, { explicit: true });
+    expect(formatText).toHaveBeenCalledWith("/p/A.java", text, expect.objectContaining({ insertSpaces: true }));
+    expect(result.applied).toBe(true);
+    expect(view.state.doc.toString()).toBe("class A {\n    int x;\n}\n");
+    view.destroy();
+  });
+
+  it("keeps only the edits in the selection", async () => {
+    vi.spyOn(commands, "lspFormatText").mockResolvedValue({ status: "ok", data: [edit] });
+    const view = viewOf({ extensions: formatAsFile.of("/p/A.java"), selection: { anchor: 0, head: 5 } });
+    expect((await formatDocument(view, { explicit: true })).applied).toBe(false);
+    expect(view.state.doc.toString()).toBe(text);
+    view.destroy();
+  });
+
+  it("leaves a read-only view and a view of no file alone", async () => {
+    const formatText = vi.spyOn(commands, "lspFormatText");
+    const views = [viewOf({ extensions: [formatAsFile.of("/p/A.java"), EditorState.readOnly.of(true)] }), viewOf()];
+    const results = await Promise.all(views.map((view) => formatDocument(view, { explicit: true })));
+    expect(results.map((r) => r.applied)).toEqual([false, false]);
+    views.forEach((view) => view.destroy());
+    expect(formatText).not.toHaveBeenCalled();
+  });
+});
+
+describe("formatBlockRange (Smart Keys: Reformat block on typing '}')", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useProject.setState({ project: null, settings: null });
+  });
+
+  const blockDoc = "if (ok) {\ndoIt();\n}";
+  const ctxOf = (from: number, to: number, extra: Partial<BlockFormatContext> = {}): BlockFormatContext => ({
+    from,
+    to,
+    isCurrent: () => true,
+    ...extra,
+  });
+
+  it("calls lspFormat with lspOnly: true, applies edits, and merges into one undo step even after >500ms", async () => {
+    const lspFormat = vi.spyOn(commands, "lspFormat").mockResolvedValue({
+      status: "ok",
+      data: [{ range: { start: { line: 1, col: 0 }, end: { line: 1, col: 0 } }, new_text: "    " }],
+    });
+    vi.spyOn(lsp, "lspRequest").mockImplementation((fn) =>
+      fn().then((r) => {
+        if (r.status === "ok") return r.data;
+        throw new IpcError(r.error);
+      }),
+    );
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "if (ok) {\ndoIt();\n",
+        selection: { anchor: "if (ok) {\ndoIt();\n".length },
+        extensions: [
+          history({ joinToEvent: joinBraceReformat }),
+          lsp.lspDoc.of({ doc: 7, path: "/p/Main.java", language: "java", uiMode: "Java", readOnly: false }),
+          indentExtension({ tabSize: 4, insertSpaces: true }),
+        ],
+      }),
+      parent: document.body,
+    });
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(2500);
+    try {
+      view.dispatch(
+        view.state.update(view.state.replaceSelection("}"), {
+          userEvent: "input.type",
+          annotations: Transaction.time.of(1000),
+        }),
+      );
+      expect(await formatBlockRange(view, ctxOf(0, blockDoc.length, { typedTime: 1000 }))).toBe(true);
+      expect(lspFormat).toHaveBeenCalledWith(
+        7,
+        { start: { line: 0, col: 0 }, end: { line: 2, col: 1 } },
+        { tabSize: 4, insertSpaces: true, lspOnly: true },
+      );
+      expect(view.state.doc.toString()).toBe("if (ok) {\n    doIt();\n}");
+      expect(view.state.selection.main.head).toBe("if (ok) {\n    doIt();\n}".length);
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("if (ok) {\ndoIt();\n");
+    } finally {
+      nowSpy.mockRestore();
+      view.destroy();
+    }
+  });
+
+  it("keeps full-line edits on closeLine and leaves caret right after '}' when formatting inserts text at head", async () => {
+    const doc =
+      "class A {\n    void m() {\n        if (ok) {\n        doIt();\n                }else {\n        }\n    }\n}";
+    const bracePos = doc.indexOf("}else");
+    const head = bracePos + 1;
+    const openFrom = doc.indexOf("        if (ok) {");
+    vi.spyOn(lsp, "lspRequest").mockResolvedValue([
+      {
+        range: { start: { line: 4, col: 0 }, end: { line: 4, col: "                }else {".length } },
+        new_text: "        } else {",
+      },
+    ]);
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(head),
+        extensions: [
+          java(),
+          lsp.lspDoc.of({ doc: 7, path: "/p/A.java", language: "java", uiMode: "Java", readOnly: false }),
+          indentExtension({ tabSize: 4, insertSpaces: true }),
+        ],
+      }),
+      parent: document.body,
+    });
+    try {
+      expect(await formatBlockRange(view, ctxOf(openFrom, head))).toBe(true);
+      const updated = view.state.doc.toString();
+      expect(updated).toContain("\n        } else {\n");
+      const newHead = view.state.selection.main.head;
+      expect(updated.slice(newHead - 1, newHead + 5)).toBe("} else");
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("keeps block indentation hunks when an LSP edit ends at (closeLine + 1, 0) and allows col-0 directives / top-level dedents", async () => {
+    const doc = "class A {\n    void m() {\n        if (ok) {\ndoIt();\n                }\n\n        next();\n    }\n}";
+    const openFrom = doc.indexOf("        if (ok) {");
+    const head = doc.indexOf("                }") + "                }".length;
+    // Simulates Rust minimal_edits + within_lines coalescing lines 3..4 plus trailing newline at (5, 0).
+    vi.spyOn(lsp, "lspRequest").mockResolvedValue([
+      {
+        range: { start: { line: 3, col: 0 }, end: { line: 5, col: 0 } },
+        new_text: "            doIt();\n        }",
+      },
+    ]);
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(head),
+        extensions: [
+          java(),
+          lsp.lspDoc.of({ doc: 7, path: "/p/A.java", language: "java", uiMode: "Java", readOnly: false }),
+          indentExtension({ tabSize: 4, insertSpaces: true }),
+        ],
+      }),
+      parent: document.body,
+    });
+    try {
+      expect(await formatBlockRange(view, ctxOf(openFrom, head))).toBe(true);
+      expect(view.state.doc.toString()).toBe(
+        "class A {\n    void m() {\n        if (ok) {\n            doIt();\n        }\n\n        next();\n    }\n}",
+      );
+    } finally {
+      view.destroy();
+    }
+
+    // Legitimate col-0 preprocessor directive inside an indented block and top-level block dedent are both accepted.
+    const topDoc = "    void main() {\n        int x=1+2;\n    }";
+    vi.spyOn(lsp, "lspRequest").mockResolvedValue([
+      {
+        range: { start: { line: 0, col: 0 }, end: { line: 2, col: 5 } },
+        new_text: "void main() {\n    int x = 1 + 2;\n}",
+      },
+    ]);
+    const topView = new EditorView({
+      state: EditorState.create({
+        doc: topDoc,
+        selection: EditorSelection.cursor(topDoc.length),
+        extensions: [
+          java(),
+          lsp.lspDoc.of({ doc: 8, path: "/p/Top.java", language: "java", uiMode: "Java", readOnly: false }),
+          indentExtension({ tabSize: 4, insertSpaces: true }),
+        ],
+      }),
+      parent: document.body,
+    });
+    try {
+      expect(await formatBlockRange(topView, ctxOf(0, topDoc.length))).toBe(true);
+      expect(topView.state.doc.toString()).toBe("void main() {\n    int x = 1 + 2;\n}");
+    } finally {
+      topView.destroy();
+    }
+
+    // Indented block whose interior has a column-0 preprocessor directive (`#ifdef DEBUG`).
+    const ppDoc = "void f() {\n    if (ok) {\n        #ifdef DEBUG\n        x=1+2;\n        #endif\n    }\n}";
+    const ppFrom = ppDoc.indexOf("    if (ok) {");
+    const ppTo = ppDoc.indexOf("    }\n}") + 5;
+    vi.spyOn(lsp, "lspRequest").mockResolvedValue([
+      {
+        range: { start: { line: 2, col: 0 }, end: { line: 4, col: 14 } },
+        new_text: "#ifdef DEBUG\n        x = 1 + 2;\n#endif",
+      },
+    ]);
+    const ppView = new EditorView({
+      state: EditorState.create({
+        doc: ppDoc,
+        selection: EditorSelection.cursor(ppTo),
+        extensions: [
+          java(),
+          lsp.lspDoc.of({ doc: 9, path: "/p/a.cpp", language: "cpp", uiMode: "C++", readOnly: false }),
+          indentExtension({ tabSize: 4, insertSpaces: true }),
+        ],
+      }),
+      parent: document.body,
+    });
+    try {
+      expect(await formatBlockRange(ppView, ctxOf(ppFrom, ppTo))).toBe(true);
+      expect(ppView.state.doc.toString()).toContain("\n#ifdef DEBUG\n        x = 1 + 2;\n#endif\n");
+    } finally {
+      ppView.destroy();
+    }
+  });
+
+  it("returns false to fall back when server is unavailable or dedents an indented block with a col-0 body to column 0", async () => {
+    const doc = "class A {\n    void m() {\n        if (ok) {\ndoIt();\n        }\n    }\n}";
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        extensions: [
+          java(),
+          lsp.lspDoc.of({ doc: 7, path: "/p/A.java", language: "java", uiMode: "Java", readOnly: false }),
+          indentExtension({ tabSize: 4, insertSpaces: true }),
+        ],
+      }),
+      parent: document.body,
+    });
+    try {
+      const from = view.state.doc.line(3).from;
+      const to = view.state.doc.line(5).to;
+      vi.spyOn(lsp, "lspRequest").mockRejectedValue(
+        new IpcError({ kind: "unavailable", message: "No range formatting" }),
+      );
+      expect(await formatBlockRange(view, ctxOf(from, to))).toBe(false);
+
+      // Server formats the block out of context back to column 0 even though body was already at col 0.
+      vi.spyOn(lsp, "lspRequest").mockResolvedValue([
+        { range: { start: { line: 2, col: 0 }, end: { line: 2, col: 8 } }, new_text: "" },
+        { range: { start: { line: 3, col: 0 }, end: { line: 3, col: 0 } }, new_text: "    " },
+        { range: { start: { line: 4, col: 0 }, end: { line: 4, col: 8 } }, new_text: "" },
+      ]);
+      expect(await formatBlockRange(view, ctxOf(from, to))).toBe(false);
+      expect(view.state.doc.toString()).toBe(doc);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("does not dispatch when the view becomes read-only or ctx.isCurrent turns false while formatting", async () => {
+    const reply = deferred<TextEdit[]>();
+    vi.spyOn(lsp, "lspRequest").mockImplementation(() => reply.promise);
+    const ro = new Compartment();
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: blockDoc,
+        selection: { anchor: blockDoc.length },
+        extensions: [
+          ro.of([]),
+          lsp.lspDoc.of({ doc: 7, path: "/p/Main.java", language: "java", uiMode: "Java", readOnly: false }),
+          indentExtension({ tabSize: 4, insertSpaces: true }),
+        ],
+      }),
+      parent: document.body,
+    });
+    try {
+      const pending = formatBlockRange(view, ctxOf(0, blockDoc.length));
+      await Promise.resolve();
+      view.dispatch({ effects: ro.reconfigure(EditorState.readOnly.of(true)) });
+      reply.resolve([{ range: { start: { line: 1, col: 0 }, end: { line: 1, col: 0 } }, new_text: "    " }]);
+      expect(await pending).toBe(true);
+      expect(view.state.doc.toString()).toBe(blockDoc);
+    } finally {
       view.destroy();
     }
   });

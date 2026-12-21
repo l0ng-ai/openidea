@@ -15,6 +15,11 @@
   box-shadow: none;
 }
 
+.submit.stop:disabled {
+  background: transparent;
+  opacity: 0.65;
+}
+
 .submit.stop:not(:disabled):hover {
   background: var(--bg-toolbar-hover);
 }

@@ -39,7 +39,7 @@ export function RemoteCloseMessage({ session }: { session: RemoteSession }) {
           : tr("Checking the host’s idle timeout…");
   return (
     <>
-      {tr`Keep the IDE backend on ${host} running so you can reconnect later, or stop it and end its terminals, runs and agent tasks.`}
+      {tr`Keep this project running on ${host} so you can reconnect later, or stop it and end its terminals, runs and agent tasks.`}
       {idlePolicy && (
         <>
           {"\n\n"}

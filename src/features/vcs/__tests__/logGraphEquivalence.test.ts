@@ -6,10 +6,10 @@ vi.mock("../graph", async (original) => {
   return { ...real, computeGraph: vi.fn(real.computeGraph) };
 });
 
-import { computeGraph, type GraphCommit } from "../graph";
+import { computeGraph, hideLongEdges, type GraphCommit, type GraphRow } from "../graph";
 import { presentLogGraph, type GraphOptions } from "../logPresentation";
 import { commitKey, graphCommit } from "../multiRoot";
-import { referenceComputeGraph } from "./graphReference";
+import { referenceComputeGraph, referenceHideLongEdges } from "./graphReference";
 
 const { computeGraph: real } = await vi.importActual<typeof import("../graph")>("../graph");
 
@@ -157,6 +157,85 @@ describe("computeGraph lane slots", () => {
     };
     // Reading the given state costs once per call; each further row may only scan its live lanes.
     expect((scanned(400) - scanned(100)) / 300).toBeLessThan(100);
+  });
+});
+
+/**
+ * `branches` long-lived branches whose commits alternate in log order, so each row has about
+ * `branches` lanes passing straight through it; with `churn`, some branches fork or merge.
+ */
+function wideHistory(branches: number, rows: number, churn = 0): GraphCommit[] {
+  let seed = 11;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  const at = (branch: number, generation: number) => `b${branch}g${generation}`;
+  return Array.from({ length: rows }, (_, i) => {
+    const branch = i % branches;
+    const generation = Math.floor(i / branches);
+    const parents = [at(branch, generation + 1)];
+    if (churn && rnd() < churn)
+      parents.push(at((branch + 1 + Math.floor(rnd() * (branches - 1))) % branches, generation + 1));
+    return { id: at(branch, generation), parents };
+  });
+}
+
+describe("hideLongEdges", () => {
+  const layouts = (): [string, ReturnType<typeof computeGraph>["rows"]][] => [
+    ...[true, false].map((withRefs): [string, ReturnType<typeof computeGraph>["rows"]] => [
+      `history (refs: ${withRefs})`,
+      real(history(2400, withRefs).map(graphCommit)).rows,
+    ]),
+    ...[5, 40, 120].flatMap((branches) =>
+      [0, 0.05].map((churn): [string, ReturnType<typeof computeGraph>["rows"]] => [
+        `${branches} branches, churn ${churn}`,
+        real(wideHistory(branches, 1500, churn)).rows,
+      ]),
+    ),
+  ];
+
+  it.each([2, 4, 30])("hides exactly what copying each row per hidden lane hid (minLength %i)", (minLength) => {
+    let arrows = 0;
+    for (const [name, rows] of layouts()) {
+      const got = hideLongEdges(rows, minLength);
+      expect(got, name).toEqual(referenceHideLongEdges(rows, minLength));
+      arrows += got.filter((row) => row.down.some((s) => s.arrow === "down")).length;
+    }
+    expect(arrows).toBeGreaterThan(1000);
+  });
+
+  it("copies the segments of a row a number of times that does not grow with its hidden lanes", () => {
+    /** Array elements `filter` and `map` go over while hiding the long edges of `branches` passing lanes. */
+    const copied = (rows: GraphRow[]) => {
+      const names = ["filter", "map"] as const;
+      const original = new Map(names.map((n) => [n, Array.prototype[n]]));
+      let visited = 0;
+      for (const n of names)
+        Object.defineProperty(Array.prototype, n, {
+          configurable: true,
+          writable: true,
+          value(this: unknown[], ...args: unknown[]) {
+            visited += this.length;
+            return (original.get(n) as (...a: unknown[]) => unknown).apply(this, args);
+          },
+        });
+      try {
+        hideLongEdges(rows);
+      } finally {
+        for (const n of names)
+          Object.defineProperty(Array.prototype, n, { configurable: true, writable: true, value: original.get(n) });
+      }
+      return visited;
+    };
+    // Each row holds about `branches` segments: copying it once per hidden lane would quadruple the work.
+    const wide = (branches: number) => real(wideHistory(branches, 3000)).rows;
+    expect(copied(wide(160)) / copied(wide(80))).toBeLessThan(3);
+    // A merge whose parents are not loaded yet opens a lane per parent; they all end on the row
+    // below the last commit, each with an arrow.
+    const open = (parents: number) =>
+      real([
+        { id: "m", parents: Array.from({ length: parents }, (_, i) => `unloaded${i}`) },
+        ...Array.from({ length: 40 }, (_, i) => ({ id: `l${i}`, parents: i < 39 ? [`l${i + 1}`] : [] })),
+      ]).rows;
+    expect(copied(open(640)) / copied(open(320))).toBeLessThan(3);
   });
 });
 

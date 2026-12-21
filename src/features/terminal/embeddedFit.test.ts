@@ -49,7 +49,7 @@ vi.mock("./theme", () => ({
 }));
 vi.mock("./linkHighlights", () => ({
   installLinkHighlights: () => ({ refresh() {}, update() {}, dispose() {} }),
-  xtermLink: vi.fn(),
+  xtermLinksAt: vi.fn(),
 }));
 
 beforeEach(() => {

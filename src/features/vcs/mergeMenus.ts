@@ -23,6 +23,8 @@ export function showResultMenu(e: React.MouseEvent, view: EditorView) {
     { kind: "action", action: "merge.copy" },
     { kind: "action", action: "merge.paste" },
     { kind: "action", action: "merge.selectAll" },
+    { kind: "separator" },
+    { kind: "action", action: "editor.toggleSoftWrap" },
   ]);
 }
 
@@ -35,6 +37,7 @@ export function showSideMenu(e: React.MouseEvent, view: EditorView, which: Merge
     { kind: "action", action: "merge.ignore" },
     { kind: "separator" },
     { kind: "action", action: "merge.annotate" },
+    { kind: "action", action: "editor.toggleSoftWrap" },
   ]);
 }
 
@@ -56,6 +59,11 @@ export function showCompareMenu(at: MenuPosition) {
   showContextMenu(at, items);
 }
 
-export function showSettingsMenu(at: MenuPosition) {
-  showContextMenu(at, [{ kind: "action", action: "merge.autoApply" }]);
+export function showSettingsMenu(at: MenuPosition, wrap: { softWrap: boolean; toggleSoftWrap: () => void }) {
+  showContextMenu(at, [
+    { kind: "action", action: "merge.autoApply" },
+    { kind: "action", action: "merge.resolveImportConflicts" },
+    { kind: "separator" },
+    { id: "softWrap", label: "Use Soft Wraps", checked: wrap.softWrap, run: wrap.toggleSoftWrap },
+  ]);
 }

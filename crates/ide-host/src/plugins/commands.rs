@@ -1,18 +1,59 @@
 //! Plugin window commands shared by local IPC and remote RPC.
 
+use super::devices::{Device, DeviceProvider};
 use super::{
     ClipboardAnswer, CommandAnswer, CommitAnswer, DecorationSet, EventKind, PluginContextKey, PluginEditor, PluginHost,
-    PluginInfo, PluginStatusItem, WorkbenchEvent,
+    PluginInfo, PluginStatusItem, PluginViewBadge, WorkbenchEvent,
 };
 use crate::Host;
 use crate::ops::blocking;
 use ide_command::command;
 use ide_core::{DocId, IdeError, IdeResult, Range, RequestId};
-use ide_plugin::{Invocation, ProviderDocument, SyntaxDecorationBatch, SyntaxNodeSnapshot};
+use ide_plugin::{GitActionContext, Invocation, ProviderDocument, SyntaxDecorationBatch, SyntaxNodeSnapshot};
 use ide_workspace::settings::SettingsScope;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+/// Device providers (simulators, emulators…) of enabled plugins whose programs are granted.
+#[command(trust = trusted)]
+pub async fn plugin_device_providers(plugins: &Arc<PluginHost>) -> IdeResult<Vec<DeviceProvider>> {
+    let plugins = plugins.clone();
+    blocking(move || {
+        plugins.wait_initial_load(std::time::Duration::from_secs(5));
+        Ok(plugins.device_providers())
+    })
+    .await
+}
+
+/// The devices a provider lists now, its command running in this window's project.
+#[command(trust = trusted)]
+pub async fn plugin_devices(
+    host: &Host,
+    plugins: &Arc<PluginHost>,
+    window: &str,
+    plugin_id: String,
+    provider_id: String,
+) -> IdeResult<Vec<Device>> {
+    let plugins = plugins.clone();
+    let root = host.project(window).ok().map(|p| p.root.clone());
+    blocking(move || plugins.list_devices(&plugin_id, &provider_id, root.as_deref())).await
+}
+
+/// Gets a device ready (boots an emulator…) and returns the id to run with.
+#[command(trust = trusted)]
+pub async fn plugin_device_prepare(
+    host: &Host,
+    plugins: &Arc<PluginHost>,
+    window: &str,
+    plugin_id: String,
+    provider_id: String,
+    device_id: String,
+) -> IdeResult<String> {
+    let plugins = plugins.clone();
+    let root = host.project(window).ok().map(|p| p.root.clone());
+    blocking(move || plugins.prepare_device(&plugin_id, &provider_id, &device_id, root.as_deref())).await
+}
 
 /// Runs a plugin command in the context of this window's project and focused editor.
 #[allow(clippy::too_many_arguments)]
@@ -38,6 +79,7 @@ pub async fn plugin_run_command(
         editor: editor.map(PluginEditor::context),
         selected_paths: paths.unwrap_or_default(),
         global_settings: matches!(settings_scope, Some(SettingsScope::Global)),
+        git_action: None,
     };
     let cancel = request.map(|id| host.begin_project_read_request(window, id));
     let result = host
@@ -45,6 +87,70 @@ pub async fn plugin_run_command(
             plugins.run_command_with_cancel(&plugin_id, &command_id, arg.as_deref(), invocation, cancel.as_ref())
         })
         .await;
+    if let Some(request) = request {
+        host.end_request(request);
+    }
+    result
+}
+
+/// Runs a declared Git menu command with the menu's repository and branch snapshot.
+#[command(trust = trusted)]
+pub async fn plugin_run_git_command(
+    host: &Host,
+    plugins: &Arc<PluginHost>,
+    window: &str,
+    plugin_id: String,
+    command_id: String,
+    context: GitActionContext,
+    editor: Option<PluginEditor>,
+) -> IdeResult<Option<String>> {
+    let project = host.project(window)?;
+    let plugins = plugins.clone();
+    let invocation = Invocation {
+        client: Some(window.to_owned()),
+        workspace_root: Some(project.root.clone()),
+        editor: editor.map(PluginEditor::context),
+        ..Default::default()
+    };
+    host.blocking(move || {
+        if !project.git_enabled() {
+            return Err(IdeError::not_found("Git integration is disabled"));
+        }
+        plugins.run_git_command(&plugin_id, &command_id, invocation, context, &project.repos())
+    })
+    .await
+}
+
+/// Rearranges native children for one plugin-owned Project pane.
+#[allow(clippy::too_many_arguments)]
+#[command(trust = trusted)]
+pub async fn plugin_project_view_modify(
+    host: &Host,
+    plugins: &Arc<PluginHost>,
+    window: &str,
+    plugin_id: String,
+    view_id: String,
+    parent: ide_plugin::ProjectViewNativeNode,
+    children: Vec<ide_plugin::ProjectViewNativeNode>,
+    settings: String,
+    request: Option<RequestId>,
+) -> IdeResult<Option<Vec<ide_plugin::ProjectViewProjectionNode>>> {
+    let root = host.project(window)?.root.clone();
+    let invocation = Invocation { workspace_root: Some(root), client: Some(window.to_owned()), ..Default::default() };
+    let input = Arc::new(super::project_view::ModifyProjectView { view: view_id, parent, children, settings });
+    let plugins = plugins.clone();
+    let cancel = request.map(|id| host.begin_project_read_request(window, id)).unwrap_or_default();
+    let work_cancel = cancel.clone();
+    let result = tokio::select! {
+        _ = cancel.cancelled() => Err(IdeError::cancelled()),
+        result = tokio::time::timeout(super::project_view::CALL_BUDGET, host.blocking(move || {
+            plugins.modify_project_view(&plugin_id, invocation, input, &work_cancel)
+        })) => match result {
+            Ok(result) => result,
+            Err(_) => Err(IdeError::new(ide_core::error::ErrorKind::TimedOut, "project view provider timed out")),
+        },
+    };
+    cancel.cancel();
     if let Some(request) = request {
         host.end_request(request);
     }
@@ -105,6 +211,13 @@ pub async fn plugin_set_ui_locale(plugins: &Arc<PluginHost>, tag: String) -> Ide
     Ok(())
 }
 
+/// The light/dark appearance of the active theme that plugin code reads with `ui.appearance()`.
+#[command(trust = always)]
+pub async fn plugin_set_ui_appearance(plugins: &Arc<PluginHost>, appearance: ide_plugin::Appearance) -> IdeResult<()> {
+    plugins.set_ui_appearance(appearance);
+    Ok(())
+}
+
 /// Workbench events from this window (only the kinds of `plugin_event_kinds`).
 #[command(trust = trusted)]
 pub async fn plugin_post_events(
@@ -127,6 +240,12 @@ pub async fn plugin_event_kinds(plugins: &Arc<PluginHost>) -> Vec<EventKind> {
 #[command(trust = trusted)]
 pub fn plugin_status_items(plugins: &Arc<PluginHost>, window: &str) -> Vec<PluginStatusItem> {
     plugins.status_snapshot(window)
+}
+
+/// Active stripe badges of plugin views in this window (later changes arrive as `viewBadgeChanged`, API 1.21).
+#[command(trust = trusted)]
+pub fn plugin_view_badges(plugins: &Arc<PluginHost>, window: &str) -> Vec<PluginViewBadge> {
+    plugins.view_badges_snapshot(window)
 }
 
 /// Plugin context keys in effect for this window (later changes arrive as `contextChanged`).
@@ -308,6 +427,12 @@ pub fn plugin_console_rules(plugins: &Arc<PluginHost>) -> BTreeMap<String, Vec<i
     plugins.console_rules()
 }
 
+/// Every plugin's clickable console link rules (later changes arrive as `consoleLinksChanged`, API 1.21).
+#[command(trust = trusted)]
+pub fn plugin_console_links(plugins: &Arc<PluginHost>) -> BTreeMap<String, Vec<ide_plugin::ConsoleLinkRule>> {
+    plugins.console_links()
+}
+
 /// Reports exactly one completion from the operation's launching window.
 #[command(trust = trusted)]
 pub fn plugin_finish_operation(
@@ -318,6 +443,24 @@ pub fn plugin_finish_operation(
     stopped: bool,
 ) -> IdeResult<bool> {
     Ok(plugins.finish_operation(window, &id, status, stopped))
+}
+
+/// Sends one action to the owner of a review and returns its replacement snapshot.
+#[command(trust = trusted)]
+pub async fn plugin_diff_review_action(
+    plugins: &Arc<PluginHost>,
+    window: &str,
+    session: String,
+    action: ide_plugin::DiffReviewAction,
+) -> IdeResult<ide_plugin::DiffReview> {
+    plugins.diff_review_action(window, &session, action).await
+}
+
+/// Release an editor's review session, including any pending reply.
+#[command(trust = trusted)]
+pub fn plugin_close_diff_review(plugins: &Arc<PluginHost>, window: &str, session: String) -> IdeResult<()> {
+    plugins.close_diff_review(window, &session);
+    Ok(())
 }
 
 /// Dispatches a wasm content editor action through the owning plugin's event handler.
@@ -473,28 +616,38 @@ ide_command::domain!(
     plugin_answer_prompt,
     plugin_cancel_task,
     plugin_choose_program,
+    plugin_console_links,
     plugin_console_rules,
     plugin_content_tab_action,
+    plugin_diff_review_action,
+    plugin_close_diff_review,
     plugin_context_keys,
     plugin_debug_attach_target,
     plugin_decoration_sets,
+    plugin_device_prepare,
+    plugin_device_providers,
+    plugin_devices,
     plugin_event_kinds,
     plugin_finish_operation,
     plugin_parse_test_results,
     plugin_post_events,
     plugin_prepare_debug_run,
+    plugin_project_view_modify,
     plugin_program,
     plugin_run_anything_run,
     plugin_run_anything_suggest,
     plugin_run_command,
     plugin_run_configuration_complete,
+    plugin_run_git_command,
     plugin_run_log_tail,
     plugin_select_tests,
     plugin_set_active_file,
     plugin_set_ui_locale,
+    plugin_set_ui_appearance,
     plugin_status_items,
     plugin_syntax_decoration_languages,
     plugin_syntax_decorations,
     plugin_terminal_session_close,
     plugin_terminal_session_spawn,
+    plugin_view_badges,
 );

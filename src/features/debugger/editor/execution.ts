@@ -2,15 +2,27 @@
  * Execution point in the editor: the suspended line (background only, as in
  * IDEA) and inline values of the frame's locals after line ends.
  */
-import { StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
-import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import { RangeSet, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
+import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
+import type { SyntaxNode, Tree } from "@lezer/common";
+import {
+  Decoration,
+  EditorView,
+  GutterMarker,
+  ViewPlugin,
+  WidgetType,
+  gutterLineClass,
+  type DecorationSet,
+  type ViewUpdate,
+} from "@codemirror/view";
 import type { EditorDocContext } from "@/editor/api";
 import type { Variable } from "@/platform/ipc";
 import { showHint } from "@/editor/lsp/hint";
-import { activeSession, useExecutionPoint } from "../state";
+import { activeSession, rootOf, useDebug, useExecutionPoint } from "../state";
+import { isJvmDebugAdapter, markForValue, useObjectMarks } from "../objectMarks";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { tx } from "@/platform/i18n";
-import { identifiersIn, inlineValue, shownValue } from "../values";
+import { identifierOccurrences, identifiersIn, inlineValue, shownValue } from "../values";
 import { valueHint } from "./valueTooltip";
 import styles from "./editor.module.css";
 
@@ -18,9 +30,70 @@ import styles from "./editor.module.css";
 const INLINE_SPAN = 60;
 const MAX_PER_LINE = 4;
 
+// Lezer's frame boundaries across the structured parsers.
+const FRAME_SCOPES = new Set([
+  "FunctionDeclaration",
+  "FunctionDefinition",
+  "FunctionExpression",
+  "FunctionDecl",
+  "FunctionItem",
+  "FunctionLiteral",
+  "MethodDeclaration",
+  "MethodDefinition",
+  "MethodDecl",
+  "ConstructorDeclaration",
+  "LambdaExpression",
+  "ArrowFunction",
+  "ClosureExpression",
+  "StaticInitializer",
+  "StaticBlock",
+  "ClassDefinition",
+  "ClassDeclaration",
+  "ClassExpression",
+]);
+const MODULE_SCOPES = new Set(["Program", "Script", "SourceFile"]);
+const NOT_CODE = /comment|string|regexp/i;
+
+function frameAt(tree: Tree, pos: number): SyntaxNode | null {
+  for (let node: SyntaxNode | null = tree.resolveInner(pos, 1); node; node = node.parent) {
+    if (FRAME_SCOPES.has(node.name)) return node;
+  }
+  return null;
+}
+
+function inFrame(tree: Tree, pos: number, frame: SyntaxNode | null): boolean {
+  for (let node: SyntaxNode | null = tree.resolveInner(pos, 1); node; node = node.parent) {
+    if (NOT_CODE.test(node.name)) return false;
+    if (FRAME_SCOPES.has(node.name))
+      return frame !== null && node.from === frame.from && node.to === frame.to && node.name === frame.name;
+  }
+  return frame === null;
+}
+
+function frameIdentifiers(
+  text: string,
+  from: number,
+  tree: Tree | null,
+  frame: SyntaxNode | null,
+  values: Record<string, string>,
+): string[] {
+  const names = new Set<string>();
+  for (const { name, offset } of identifierOccurrences(text)) {
+    if (!Object.hasOwn(values, name) || names.has(name)) continue;
+    if (!tree || inFrame(tree, from + offset, frame)) names.add(name);
+  }
+  return [...names];
+}
+
 interface InlinePart {
   name: string;
   text: string;
+  /** Leading text before the object mark badge, when marked. */
+  beforeMark?: string;
+  /** Session-scoped object label, when marked. */
+  mark?: string | null;
+  /** Trailing text after the object mark badge, when marked. */
+  afterMark?: string;
   variable: Variable;
   truncated: boolean;
 }
@@ -32,7 +105,10 @@ class InlineValues extends WidgetType {
   eq(o: InlineValues) {
     return (
       o.parts.length === this.parts.length &&
-      o.parts.every((part, i) => part.name === this.parts[i]?.name && part.text === this.parts[i]?.text)
+      o.parts.every(
+        (part, i) =>
+          part.name === this.parts[i]?.name && part.text === this.parts[i]?.text && part.mark === this.parts[i]?.mark,
+      )
     );
   }
   toDOM(view: EditorView) {
@@ -42,8 +118,19 @@ class InlineValues extends WidgetType {
       if (index > 0) span.append(document.createTextNode(", "));
       const piece = document.createElement("span");
       piece.className = styles.inlineValuePart!;
-      piece.textContent = part.text;
-      piece.title = `${part.name} = ${part.variable.value}`;
+      if (part.mark) {
+        if (part.beforeMark) piece.append(document.createTextNode(part.beforeMark));
+        const badge = document.createElement("span");
+        badge.className = styles.inlineMark!;
+        badge.textContent = `[${part.mark}]`;
+        piece.append(badge);
+        if (part.afterMark) piece.append(document.createTextNode(part.afterMark));
+      } else {
+        piece.textContent = part.text;
+      }
+      piece.title = part.mark
+        ? `${part.name} = ${part.variable.value} [${part.mark}]`
+        : `${part.name} = ${part.variable.value}`;
       piece.addEventListener("mousedown", (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -97,9 +184,21 @@ export function inlineValuesFor(
   text: string,
   values: Record<string, string | Variable>,
   variables?: Record<string, Variable>,
+  marks?: Readonly<Record<string, string>>,
+  jvmSession = false,
+): InlinePart[] | null {
+  return inlinePartsFor(identifiersIn(text), values, variables, marks, jvmSession);
+}
+
+function inlinePartsFor(
+  identifiers: readonly string[],
+  values: Record<string, string | Variable>,
+  variables?: Record<string, Variable>,
+  marks?: Readonly<Record<string, string>>,
+  jvmSession = false,
 ): InlinePart[] | null {
   const parts: InlinePart[] = [];
-  for (const id of identifiersIn(text)) {
+  for (const id of identifiers) {
     if (!Object.hasOwn(values, id)) continue;
     const raw = values[id];
     if (raw === undefined) continue;
@@ -114,13 +213,29 @@ export function inlineValuesFor(
           })
         : raw;
     const shown = shownValue(variable.value, variable.typeName);
-    const value = shown.text || shown.label || variable.value;
-    parts.push({
-      name: id,
-      text: `${id}: ${inlineValue(value, 40)}`,
-      variable,
-      truncated: value.length > 40,
-    });
+    const mark = markForValue(marks, variable.value, variable.typeName, jvmSession);
+    if (mark) {
+      const beforeMark = shown.label ? `${id}: ${shown.label} ` : `${id}: `;
+      const summary = shown.text ? inlineValue(shown.text, 40) : "";
+      const afterMark = summary ? ` ${summary}` : "";
+      parts.push({
+        name: id,
+        text: `${beforeMark}[${mark}]${afterMark}`,
+        beforeMark,
+        mark,
+        afterMark,
+        variable,
+        truncated: shown.text.length > 40,
+      });
+    } else {
+      const value = shown.text || shown.label || variable.value;
+      parts.push({
+        name: id,
+        text: `${id}: ${inlineValue(value, 40)}`,
+        variable,
+        truncated: value.length > 40,
+      });
+    }
     if (parts.length >= MAX_PER_LINE) break;
   }
   return parts.length ? parts : null;
@@ -132,8 +247,21 @@ function lineDecorations(state: EditorState, exec: Exec | null): DecorationSet {
   return Decoration.set([Decoration.line({ class: `${styles.execLine} cm-openidea-lineBg` }).range(line.from)]);
 }
 
+/** The yellow arrow CLion, RustRover and Rider draw in the gutter at the execution point. */
+class ExecArrow extends GutterMarker {
+  elementClass = styles.execArrow!;
+}
+const EXEC_ARROW = new ExecArrow();
+const ARROW_LANGUAGES = new Set(["c", "cpp", "objective-c", "objective-cpp", "rust", "csharp", "fsharp", "vb"]);
+
+function arrowMarkers(state: EditorState, exec: Exec | null): RangeSet<GutterMarker> {
+  if (!exec || exec.line >= state.doc.lines) return RangeSet.empty;
+  return RangeSet.of([EXEC_ARROW.range(state.doc.line(exec.line + 1).from)]);
+}
+
 export function executionPoint(ctx: EditorDocContext): Extension {
   const path = ctx.path;
+  const arrow = ARROW_LANGUAGES.has(ctx.language ?? "");
   const execField = StateField.define<Exec | null>({
     create: () => currentExec(path),
     update(value, tr) {
@@ -146,7 +274,10 @@ export function executionPoint(ctx: EditorDocContext): Extension {
       }
       return value;
     },
-    provide: (f) => EditorView.decorations.compute([f], (state) => lineDecorations(state, state.field(f))),
+    provide: (f) => [
+      EditorView.decorations.compute([f], (state) => lineDecorations(state, state.field(f))),
+      arrow ? gutterLineClass.compute([f], (state) => arrowMarkers(state, state.field(f))) : [],
+    ],
   });
 
   // Keep the execution line alive even if an inline-value renderer fails.
@@ -185,33 +316,66 @@ export function executionPoint(ctx: EditorDocContext): Extension {
       decorations: DecorationSet = Decoration.none;
       private destroyed = false;
       private unsubSettings: () => void;
+      private unsubMarks: () => void;
       constructor(readonly view: EditorView) {
         this.decorations = this.build();
         this.unsubSettings = onWorkflowSettingsChange(
           (s) => s.debugger.inlineValues,
           () => queueMicrotask(() => !this.destroyed && this.view.dispatch({})),
         );
+        this.unsubMarks = useObjectMarks.subscribe(() =>
+          queueMicrotask(() => !this.destroyed && this.view.dispatch({})),
+        );
       }
 
       update(u: ViewUpdate) {
         const changedExec = u.startState.field(execField) !== u.state.field(execField);
-        if (u.docChanged || u.viewportChanged || changedExec || u.transactions.length) this.decorations = this.build();
+        if (
+          u.docChanged ||
+          u.viewportChanged ||
+          changedExec ||
+          syntaxTree(u.startState) !== syntaxTree(u.state) ||
+          u.transactions.length
+        )
+          this.decorations = this.build();
       }
 
       build(): DecorationSet {
         const exec = this.view.state.field(execField);
         if (!workflowSettings().debugger.inlineValues) return Decoration.none;
-        const { values, variables } = useExecutionPoint.getState();
+        const { sessionId, values, variables } = useExecutionPoint.getState();
         if (!exec || !Object.keys(values).length) return Decoration.none;
-        const doc = this.view.state.doc;
-        const first = Math.max(0, exec.line - INLINE_SPAN);
+        const sid = sessionId ?? activeSession()?.id ?? null;
+        const marks = sid != null ? useObjectMarks.getState().bySession[sid] : undefined;
+        const sessionObj = sid != null ? useDebug.getState().sessions[sid] : undefined;
+        const jvmSession = !!sessionObj && isJvmDebugAdapter(rootOf(sessionObj).adapter);
+        const state = this.view.state;
+        const doc = state.doc;
+        if (exec.line < 0 || exec.line >= doc.lines) return Decoration.none;
+        const suspended = doc.line(exec.line + 1);
+        const tree = syntaxTreeAvailable(state, suspended.to) ? syntaxTree(state) : null;
+        const at = suspended.from + Math.max(0, suspended.text.search(/\S/));
+        const frame = tree ? frameAt(tree, at) : null;
+        // A flat/unfinished parser cannot establish the frame boundary; don't guess at earlier lines.
+        const scopeStart = frame
+          ? doc.lineAt(frame.from).number - 1
+          : tree && MODULE_SCOPES.has(tree.topNode.name)
+            ? 0
+            : exec.line;
+        const first = Math.max(scopeStart, exec.line - INLINE_SPAN);
         const widgets = [];
         for (const { from, to } of this.view.visibleRanges) {
           const startLine = Math.max(doc.lineAt(from).number - 1, first);
           const endLine = Math.min(doc.lineAt(to).number - 1, exec.line);
           for (let l = startLine; l <= endLine; l++) {
             const line = doc.line(l + 1);
-            const parts = inlineValuesFor(line.text, values, variables);
+            const parts = inlinePartsFor(
+              frameIdentifiers(line.text, line.from, tree, frame, values),
+              values,
+              variables,
+              marks,
+              jvmSession,
+            );
             if (parts) widgets.push(Decoration.widget({ widget: new InlineValues(parts), side: 1 }).range(line.to));
           }
         }
@@ -221,6 +385,7 @@ export function executionPoint(ctx: EditorDocContext): Extension {
       destroy() {
         this.destroyed = true;
         this.unsubSettings();
+        this.unsubMarks();
       }
     },
     { decorations: (v) => v.decorations },

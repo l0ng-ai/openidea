@@ -10,6 +10,8 @@ ide-core.workspace = true
 dunce.workspace = true
 ide-extension.workspace = true
 blake3.workspace = true
+base64.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 serde.workspace = true
 serde_json.workspace = true
 specta.workspace = true
@@ -17,8 +19,10 @@ tracing.workspace = true
 parking_lot.workspace = true
 semver = "1"
 url = "2"
-wasmtime = { version = "49.0.4", default-features = false, features = ["runtime", "cranelift", "component-model", "std", "parallel-compilation", "async"] }
-wasmtime-wasi = { version = "49.0.4", default-features = false, features = ["p2"] }
+bytes = "1"
+tokio = { workspace = true, features = ["io-util"] }
+wasmtime = { version = "51.0.1", default-features = false, features = ["runtime", "cranelift", "component-model", "std", "parallel-compilation", "async"] }
+wasmtime-wasi = { version = "51.0.1", default-features = false, features = ["p2"] }
 
 [dev-dependencies]
 tempfile.workspace = true

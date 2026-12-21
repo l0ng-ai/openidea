@@ -98,7 +98,7 @@ needed. Unindexed names continue through the normal language-server path.
 `crates/ide-plugin/tests/fixtures/indexer` uses a tiny line-oriented `.idx`
 language to exercise definitions, references, aliases, markers and host syntax
 symbols without framework-specific parsing. Run
-`cargo test -p ide-host --test plugin_indexing` for the real-component contract
+`cargo test -p ide-host --test integration plugin_indexing::` for the real-component contract
 checks.
 
 Framework plugins (MyBatis mappers, Rails routes) belong in their authors'

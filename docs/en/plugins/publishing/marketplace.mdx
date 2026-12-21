@@ -1,19 +1,16 @@
 ---
 title: "Publish to the marketplace"
-description: "How the default marketplace is built, official versus community plugins, and how to list your plugin through the community registry."
+description: "How the default marketplace is built and how to list your plugin through the community registry."
 ---
 
-The IDE's default marketplace is the `plugins-index.json` attached to the latest OpenIDEA release. Users browse it in **Settings › Plugins › Marketplace**, filter by category, and install with one click. It lists two kinds of plugins.
+The IDE's default marketplace is the `plugins-index.json` attached to the latest OpenIDEA release. Users browse it in **Settings › Plugins › Marketplace**, filter by category, and install with one click. It lists the plugins of the community registry, [l0ng-ai/openidea-plugins](https://github.com/l0ng-ai/openidea-plugins):
 
-|                     | Official                                                                                                         | Community                                                                             |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| Ids                 | `openidea.*`                                                                                                     | The author's publisher prefix, for example `alice.*`                                  |
-| Source              | [`plugins/official/`](https://github.com/l0ng-ai/openidea/tree/main/plugins/official) in the OpenIDEA repository | The author's own repository                                                           |
-| Built and signed by | The OpenIDEA release workflow, with the official key                                                             | The author, with their own key                                                        |
-| Listed through      | Each release                                                                                                     | The registry, [l0ng-ai/openidea-plugins](https://github.com/l0ng-ai/openidea-plugins) |
-| Purpose             | Examples of the plugin API, kept working as it changes                                                           | Plugins for real use                                                                  |
+- **Ids:** The author's publisher prefix, for example `alice.*`.
+- **Source:** The author's own repository.
+- **Built and signed by:** The author, with their own key.
+- **Listed through:** A pull request to the registry.
 
-New official plugins are proposed in an issue first; they cover general needs or show how to use part of the API. A plugin that needs a new extension point brings the extension point to the OpenIDEA repository as its own pull request, and the plugin itself to the registry.
+A plugin that needs a new extension point brings the extension point to the OpenIDEA repository as its own pull request, and the plugin itself to the registry.
 
 ## How the community index reaches users
 
@@ -79,6 +76,19 @@ New official plugins are proposed in an issue first; they cover general needs or
 A new version is a pull request that adds another `[[versions]]` table. Keep the earlier ones while older IDEs need them: each version records the plugin API it needs, and an IDE installs the newest version it can load. The index keeps only the newest version per API requirement. Removing the plugin file delists the plugin; installed copies keep working.
 
 The registry's [README](https://github.com/l0ng-ai/openidea-plugins#readme) is the source of truth for these files and its rules. Those rules are summarized in [Policy and security](/en/plugins/publishing/policy#community-registry).
+
+## Suggested for a project
+
+A registry entry may name up to eight things that make its plugin appear under **Suggested for This Project**, in a `suggest` list above its `[[versions]]` tables:
+
+```toml
+suggest = ["pom.xml", "config/routes.rb", "*.pio"]
+```
+
+- A path, relative to the project, matches that exact file or folder.
+- `*.<extension>` matches a file with that extension in any folder of the project, ignoring case. Excluded folders don't count, and only the last extension counts: `blink.pio.txt` doesn't match `*.pio`. No other patterns are supported.
+
+IDEs that don't know `*.<extension>` ignore it and still use the paths.
 
 ## Categories
 

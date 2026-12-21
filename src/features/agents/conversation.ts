@@ -1,7 +1,7 @@
 /** Reading an agent conversation: quoting, file and symbol links, turn times and finding text. */
 
 import type { SymbolKind } from "@/platform/ipc";
-import { opensOtherShare } from "@/platform/paths";
+import { ipcPath, opensOtherShare } from "@/platform/paths";
 
 /** Display a structured async answer as the question and answer, keeping its wire ids out of the UI. */
 export function userMessageText(text: string): string {
@@ -49,9 +49,21 @@ export interface PathLink {
 }
 
 const PATH = /^(?:\.\/)?([\w.@-]+(?:\/[\w.@-]+)*\.[A-Za-z][A-Za-z0-9]*)(?::(\d+)(?::(\d+))?|#L(\d+))?$/;
+const HOME_REL = /^~(?:[\\/]|$)/;
+
+/** Expands a `~/...` or `~\...` path against `home`, returning `null` when `home` is unknown or only `~` is given. */
+export function expandHomePath(raw: string, home?: string | null): string | null {
+  if (!HOME_REL.test(raw)) return raw;
+  const trimmed = home ? ipcPath(home).replace(/\/+$/, "") : "";
+  const base = trimmed || (home?.startsWith("/") ? "/" : "");
+  if (!base || raw.length <= 2) return null;
+  const rest = raw.slice(2).replace(/\\/g, "/");
+  if (!rest) return null;
+  return base === "/" ? `/${rest}` : `${base}/${rest}`;
+}
 
 /** Explicit Markdown links can also name files with spaces or non-ASCII names. */
-export function fileHref(href: string, cwd: string): PathLink | null {
+export function fileHref(href: string, cwd: string, home?: string | null): PathLink | null {
   if (!href || href.startsWith("#")) return null;
   let decoded: string;
   try {
@@ -64,11 +76,18 @@ export function fileHref(href: string, cwd: string): PathLink | null {
   if (!windows && /^[a-z][a-z\d+.-]*:/i.test(decoded)) return null;
   const match = /^(.*?)(?::(\d+)(?::(\d+))?|#L(\d+))?$/.exec(decoded);
   if (!match?.[1] || [...decoded].some((char) => char.charCodeAt(0) < 32)) return null;
-  const path = windows
-    ? match[1].replace(/\\/g, "/")
-    : match[1].startsWith("/")
-      ? match[1]
-      : `${cwd.replace(/\/$/, "")}/${match[1]}`;
+  let path: string;
+  if (HOME_REL.test(match[1])) {
+    const expanded = expandHomePath(match[1], home);
+    if (!expanded) return null;
+    path = expanded;
+  } else {
+    path = windows
+      ? match[1].replace(/\\/g, "/")
+      : match[1].startsWith("/")
+        ? match[1]
+        : `${cwd.replace(/\/$/, "")}/${match[1]}`;
+  }
   if (opensOtherShare(path, match[1], cwd)) return null;
   const link: PathLink = { path };
   const line = match[2] ?? match[4];
@@ -79,12 +98,23 @@ export function fileHref(href: string, cwd: string): PathLink | null {
 
 /**
  * The file an inline code span names (`src/lib.rs`, `src/main.rs:12`, `a/b.ts:3:5`,
- * `/abs/x.py#L7`), resolved against `cwd`; null for text that isn't a file path
- * (`foo()`, `cargo test`, URLs, `1.5`, folders, words without an extension).
+ * `~/notes/todo.md`, `/abs/x.py#L7`), resolved against `cwd` (or `home` for `~/` paths);
+ * null for text that isn't a file path (`foo()`, `cargo test`, URLs, `1.5`, folders, words without an extension).
  */
-export function pathLink(text: string, cwd: string): PathLink | null {
+export function pathLink(text: string, cwd: string, home?: string | null): PathLink | null {
   const t = text.trim();
   if (!t || /\s|:\/\//.test(t)) return null;
+  if (HOME_REL.test(t)) {
+    const m = PATH.exec(t.slice(2).replace(/\\/g, "/"));
+    if (!m) return null;
+    const expanded = expandHomePath(`~/${m[1]!}`, home);
+    if (!expanded) return null;
+    const out: PathLink = { path: expanded };
+    const line = m[2] ?? m[4];
+    if (line) out.line = Math.max(0, Number(line) - 1);
+    if (m[3]) out.col = Math.max(0, Number(m[3]) - 1);
+    return out;
+  }
   const absolute = t.startsWith("/");
   const m = PATH.exec(absolute ? t.slice(1) : t);
   if (!m) return null;
@@ -95,6 +125,38 @@ export function pathLink(text: string, cwd: string): PathLink | null {
   if (line) out.line = Math.max(0, Number(line) - 1);
   if (m[3]) out.col = Math.max(0, Number(m[3]) - 1);
   return out;
+}
+
+const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
+const URL_DISALLOWED = /[\s<>{}*\\`"'…]/;
+const URL_ELLIPSIS_SEGMENT = /(?:^|\/)\.{3}(?:\/|$)/;
+
+/**
+ * An `http:` or `https:` URL an inline code span names (`https://example.com`,
+ * `http://localhost:3000/api`); null for non-URLs, other schemes, commands with spaces,
+ * embedded credentials, and template/placeholder URLs (`https://<host>/api`, `https://api.example.com/{id}`).
+ */
+export function webUrl(text: string): string | null {
+  const trimmed = text.trim();
+  if (!/^https?:\/\//i.test(trimmed) || URL_DISALLOWED.test(trimmed)) return null;
+  if ([...trimmed].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  if (parsed.username || parsed.password) return null;
+  const host = parsed.hostname;
+  const isIpv6 = host.startsWith("[") && host.endsWith("]");
+  if (!isIpv6) {
+    const labels = host.split(".");
+    if (!labels.length || !labels.every((label) => HOST_LABEL.test(label))) return null;
+    if (labels.length === 1 && host !== "localhost" && !parsed.port) return null;
+  }
+  if (URL_ELLIPSIS_SEGMENT.test(parsed.pathname)) return null;
+  return trimmed;
 }
 
 /** A symbol an inline code span names: `name`, inside `container` or `file` when the text says so. */

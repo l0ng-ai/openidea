@@ -61,6 +61,7 @@ pub(crate) fn lenient_diagnostics(server: &str, items: Value) -> Vec<lsp::Diagno
         .into_iter()
         .filter_map(|mut item| {
             crate::virtual_doc::normalize_uris(&mut item);
+            crate::convert::clamp_positions(&mut item);
             match serde_json::from_value(item) {
                 Ok(diagnostic) => Some(diagnostic),
                 Err(_) => {
@@ -152,6 +153,18 @@ impl ClientHandler {
 
     fn progress(&self, mgr: &LspManager, params: Value) {
         if let Some(token) = params["token"].as_str() {
+            if token == "java-analyzer/load"
+                && params["value"]["kind"] == "end"
+                && self.server.initialized_gen(self.generation).is_some()
+                && self
+                    .server
+                    .with_live_generation(self.generation, |_| {
+                        self.server.set_java_ready();
+                    })
+                    .is_some()
+            {
+                mgr.refresh_java_libraries(&self.server);
+            }
             if let Some(id) = token.strip_prefix(crate::server::REQUEST_PROGRESS_PREFIX) {
                 if let (Ok(id), Ok(update)) = (id.parse::<u32>(), serde_json::from_value(params["value"].clone())) {
                     self.server.request_progress(mgr.sink(), TaskId(id), update);
@@ -174,95 +187,105 @@ impl ClientHandler {
         let message = value.get("message").and_then(Value::as_str).map(str::to_owned);
         let fraction = value.get("percentage").and_then(Value::as_f64).map(|p| (p / 100.0).clamp(0.0, 1.0) as f32);
         let cancellable = value.get("cancellable").and_then(Value::as_bool);
-        let mut replaced = None;
-        let event = {
-            let mut progress = self.server.progress.lock();
-            match kind {
-                Some("begin") => {
-                    let title = value
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .filter(|t| !t.is_empty())
-                        .map(ide_core::task::display_title)
-                        .unwrap_or_else(|| self.server.name.clone());
-                    let task = TaskId::next();
-                    let cancel = (cancellable == Some(true)).then(|| self.cancel_handle(task, &params["token"]));
-                    let cancellable = cancel.is_some();
-                    // A token carries one `begin`, yet servers reuse one for concurrent work
-                    // (PHPantom: begin, begin, end, end). The task it replaces ends now, or no
-                    // `end` would ever reach it.
-                    replaced = progress
-                        .insert(
-                            token.clone(),
-                            Progress {
-                                task,
-                                title: title.clone(),
-                                message: message.clone(),
-                                cancel,
-                                last: tokio::time::Instant::now(),
-                                stalled: false,
-                                fraction,
-                            },
-                        )
-                        .map(|p| IdeEvent::Task {
+        let begin_title = value
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty())
+            .map(ide_core::task::display_title)
+            .unwrap_or_else(|| self.server.name.clone());
+        let applied = self.server.with_live_generation(self.generation, |st| {
+            let mut replaced = None;
+            let (event, busy) = {
+                let mut progress = self.server.progress.lock();
+                let event = match kind {
+                    Some("begin") => {
+                        let title = begin_title.clone();
+                        let task = TaskId::next();
+                        let cancel = (cancellable == Some(true)).then(|| self.cancel_handle(task, &params["token"]));
+                        let cancellable = cancel.is_some();
+                        // A token carries one `begin`, yet servers reuse one for concurrent work
+                        // (PHPantom: begin, begin, end, end). The task it replaces ends now, or no
+                        // `end` would ever reach it.
+                        replaced = progress
+                            .insert(
+                                token.clone(),
+                                Progress {
+                                    task,
+                                    title: title.clone(),
+                                    message: message.clone(),
+                                    cancel,
+                                    last: tokio::time::Instant::now(),
+                                    stalled: false,
+                                    fraction,
+                                },
+                            )
+                            .map(|p| IdeEvent::Task {
+                                id: p.task,
+                                title: p.title,
+                                message: p.message,
+                                fraction: None,
+                                done: true,
+                                cancellable: false,
+                            });
+                        IdeEvent::Task { id: task, title, message, fraction, done: false, cancellable }
+                    }
+                    Some("report") => {
+                        let p = progress.get_mut(&token)?;
+                        p.last = tokio::time::Instant::now();
+                        p.stalled = false;
+                        if message.is_some() {
+                            p.message = message;
+                        }
+                        if fraction.is_some() {
+                            p.fraction = fraction;
+                        }
+                        match cancellable {
+                            Some(true) if p.cancel.is_none() => {
+                                p.cancel = Some(self.cancel_handle(p.task, &params["token"]))
+                            }
+                            Some(false) => p.cancel = None,
+                            _ => {}
+                        }
+                        IdeEvent::Task {
+                            id: p.task,
+                            title: p.title.clone(),
+                            message: p.message.clone(),
+                            fraction,
+                            done: false,
+                            cancellable: p.cancel.is_some(),
+                        }
+                    }
+                    Some("end") => {
+                        let p = progress.remove(&token)?;
+                        IdeEvent::Task {
                             id: p.task,
                             title: p.title,
-                            message: p.message,
-                            fraction: None,
+                            message: message.or(p.message),
+                            fraction: Some(1.0),
                             done: true,
                             cancellable: false,
-                        });
-                    IdeEvent::Task { id: task, title, message, fraction, done: false, cancellable }
-                }
-                Some("report") => {
-                    let Some(p) = progress.get_mut(&token) else { return };
-                    p.last = tokio::time::Instant::now();
-                    p.stalled = false;
-                    if message.is_some() {
-                        p.message = message;
-                    }
-                    if fraction.is_some() {
-                        p.fraction = fraction;
-                    }
-                    match cancellable {
-                        Some(true) if p.cancel.is_none() => {
-                            p.cancel = Some(self.cancel_handle(p.task, &params["token"]))
                         }
-                        Some(false) => p.cancel = None,
-                        _ => {}
                     }
-                    IdeEvent::Task {
-                        id: p.task,
-                        title: p.title.clone(),
-                        message: p.message.clone(),
-                        fraction,
-                        done: false,
-                        cancellable: p.cancel.is_some(),
-                    }
-                }
-                Some("end") => {
-                    let Some(p) = progress.remove(&token) else { return };
-                    IdeEvent::Task {
-                        id: p.task,
-                        title: p.title,
-                        message: message.or(p.message),
-                        fraction: Some(1.0),
-                        done: true,
-                        cancellable: false,
-                    }
-                }
-                _ => return,
+                    _ => return None,
+                };
+                let busy = self.server.busy_with_progress(&progress);
+                (event, busy)
+            };
+            let ended = replaced.is_some() || matches!(&event, IdeEvent::Task { done: true, .. });
+            if let Some(replaced) = replaced {
+                Server::queue_event(st, replaced);
             }
-        };
-        let ended = replaced.is_some() || matches!(&event, IdeEvent::Task { done: true, .. });
-        if let Some(replaced) = replaced {
-            self.server.emit(mgr.sink(), replaced);
-        }
-        self.server.emit(mgr.sink(), event);
-        self.server.refresh_busy_status(mgr.sink());
+            Server::queue_event(st, event);
+            self.server.queue_ready_or_busy(st, busy);
+            Some((ended, kind == Some("begin")))
+        });
+        let Some(Some((ended, begin))) = applied else { return };
+        self.server.publish(mgr.sink());
         if ended {
             self.server.progress_ended();
-        } else if kind == Some("begin") {
+            // Indexing done: a symbols request sent while it ran may miss what it found.
+            mgr.forget_document_symbols(None);
+        } else if begin {
             self.watch_progress(mgr, token);
         }
     }
@@ -419,6 +442,12 @@ impl ClientHandler {
         else {
             return;
         };
+        // Problems of a Git revision's text the file is swapped to (diff navigation) belong to
+        // no document the user edits: the working copy's come again once it is put back.
+        if mgr.revision_diagnostics(&path, params.version) {
+            return;
+        }
+        mgr.forget_document_symbols(Some(&path));
         if self.server.redirect_transient_diagnostics(&path, self.generation, params.version, &mut params.diagnostics) {
             return;
         }
@@ -440,6 +469,7 @@ impl ClientHandler {
                 params.diagnostics.retain(|d| !crate::xml_comment::false_positive(text, d));
             }
         }
+        mgr.drop_blade_markup_checks(&self.server.name, &path, &mut params.diagnostics);
         if self.server.name == "jdtls"
             && let Some(failure) = crate::jdtls::build_plan_failure(&path, &self.server.root, &params.diagnostics)
         {
@@ -457,12 +487,27 @@ impl ClientHandler {
         // A late answer for an older version of the text is shown, but isn't fresh (`check_files`).
         let obsolete =
             params.version.is_some_and(|v| mgr.docs.lock().values().any(|d| d.path == path && d.version > v));
-        let shown = if obsolete {
-            self.server.set_obsolete_diagnostics(path.clone(), params.diagnostics)
-        } else {
-            self.server.set_diagnostics(path.clone(), params.diagnostics)
+        let Some(shown) = self.server.with_live_generation(self.generation, |_| {
+            if obsolete {
+                self.server.set_obsolete_diagnostics(path.clone(), params.diagnostics)
+            } else {
+                self.server.set_diagnostics(path.clone(), params.diagnostics)
+            }
+        }) else {
+            return;
         };
-        mgr.emit_diagnostics(&self.server, path, shown, self.encoding());
+        let Some(event) = mgr.diagnostics_event(&self.server, path, shown, self.encoding()) else {
+            return;
+        };
+        if self
+            .server
+            .with_live_generation(self.generation, |st| {
+                Server::queue_event(st, event);
+            })
+            .is_some()
+        {
+            self.server.publish(mgr.sink());
+        }
     }
 
     fn publish_flutter_outline(&self, mgr: &LspManager, params: Value) {
@@ -474,12 +519,19 @@ impl ClientHandler {
             }
         };
         let Some(path) = uri_to_path(&params.uri) else { return };
-        if !self.server.is_live(self.generation) {
-            return;
-        }
         let items = crate::flutter_outline::items(&mgr.conv(self.encoding()), &path, params.outline);
-        if mgr.set_flutter_outline(&path, &self.server, self.generation, items) {
-            mgr.sink().emit(IdeEvent::LspRefresh { server: self.server.id, kind: LspRefreshKind::FlutterOutline });
+        if mgr.set_flutter_outline(&path, &self.server, self.generation, items)
+            && self
+                .server
+                .with_live_generation(self.generation, |st| {
+                    Server::queue_event(
+                        st,
+                        IdeEvent::LspRefresh { server: self.server.id, kind: LspRefreshKind::FlutterOutline },
+                    );
+                })
+                .is_some()
+        {
+            self.server.publish(mgr.sink());
         }
     }
 
@@ -492,11 +544,18 @@ impl ClientHandler {
             }
         };
         let Some(path) = uri_to_path(&params.uri) else { return };
-        if !self.server.is_live(self.generation) {
-            return;
-        }
-        if mgr.set_closing_labels(&path, &self.server, self.generation, self.encoding(), params.labels) {
-            mgr.sink().emit(IdeEvent::LspRefresh { server: self.server.id, kind: LspRefreshKind::InlayHints });
+        if mgr.set_closing_labels(&path, &self.server, self.generation, self.encoding(), params.labels)
+            && self
+                .server
+                .with_live_generation(self.generation, |st| {
+                    Server::queue_event(
+                        st,
+                        IdeEvent::LspRefresh { server: self.server.id, kind: LspRefreshKind::InlayHints },
+                    );
+                })
+                .is_some()
+        {
+            self.server.publish(mgr.sink());
         }
     }
 
@@ -513,6 +572,10 @@ impl ClientHandler {
 
     fn show_message(&self, mgr: &LspManager, params: &Value) {
         let text = params.get("message").and_then(Value::as_str).unwrap_or_default().to_owned();
+        // "Renew or activate a license" doesn't apply to a free preview build: its status offers the update.
+        if self.expired_license(mgr, &text) {
+            return;
+        }
         // rust-analyzer built from source reports its own slow main-loop turns as errors, meant for
         // its developers (`poke_rust_analyzer_developer`); nothing for the user to act on.
         if text.starts_with("overly long loop turn") {
@@ -531,7 +594,29 @@ impl ClientHandler {
             tracing::debug!("[{}] repeated: {text}", self.server.name);
             return;
         }
-        mgr.sink().emit(IdeEvent::Notify { level, title: self.server.name.clone(), body: Some(text) });
+        self.emit_if_live(mgr.sink(), IdeEvent::Notify { level, title: self.server.name.clone(), body: Some(text) });
+    }
+
+    fn emit_if_live(&self, sink: &ide_core::SharedSink, event: IdeEvent) {
+        if self
+            .server
+            .with_live_generation(self.generation, |st| {
+                Server::queue_event(st, event);
+            })
+            .is_some()
+        {
+            self.server.publish(sink);
+        }
+    }
+
+    /// Whether `text` says the running build's license ran out; if so, its status says so.
+    fn expired_license(&self, mgr: &LspManager, text: &str) -> bool {
+        if !crate::server::reports_expired_license(text) {
+            return false;
+        }
+        tracing::warn!(server = ?self.server.id, generation = self.generation, "[{}] {text}", self.server.name);
+        self.server.report_expired_while_running(self.generation, mgr.sink());
+        true
     }
 
     /// `window/showMessageRequest` expects `MessageActionItem | null`. Showing
@@ -591,7 +676,7 @@ impl ClientHandler {
         }
     }
 
-    fn configuration(&self, params: &Value) -> Value {
+    fn configuration(&self, mgr: &LspManager, params: &Value) -> Value {
         let options = all_settings(&self.server.effective_config());
         let items = params.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
         Value::Array(
@@ -618,6 +703,14 @@ impl ClientHandler {
                         .unwrap_or(Value::Null),
                     None if self.server.name == "eslint" => {
                         let mut settings = options.clone();
+                        // One server can serve both JS and HTML. Let vscode-eslint check for an
+                        // HTML configuration before a legacy JS parser sees the markup.
+                        if settings["validate"] == "on"
+                            && let Some(uri) = item.get("scopeUri").and_then(Value::as_str)
+                            && mgr.docs.lock().values().any(|d| d.uri.as_str() == uri && d.language.as_str() == "html")
+                        {
+                            settings["validate"] = json!("probe");
+                        }
                         settings["workspaceFolder"] = json!({
                             "uri": crate::uri::path_to_uri(&self.server.root),
                             "name": self.server.root.file_name().map_or_else(|| "root".into(), |name| name.to_string_lossy().into_owned()),
@@ -635,6 +728,7 @@ impl ClientHandler {
             params.get("edit").cloned().ok_or_else(|| (codes::INVALID_PARAMS, "missing edit".to_owned())).and_then(
                 |mut e| {
                     crate::virtual_doc::normalize_uris(&mut e);
+                    crate::convert::clamp_positions(&mut e);
                     serde_json::from_value(e).map_err(|e| (codes::INVALID_PARAMS, e.to_string()))
                 },
             )?;
@@ -747,6 +841,15 @@ fn show_document_event(params: &Value) -> Option<IdeEvent> {
     Some(IdeEvent::LspShowDocument { uri, path: Some(path.into()), selection, take_focus })
 }
 
+/// Metals' `metals-goto-location` (its "Show logs" after a failed import opens `.metals/metals.log`).
+fn metals_client_command_event(params: &Value) -> Option<IdeEvent> {
+    if params.get("command").and_then(Value::as_str) != Some("metals-goto-location") {
+        return None;
+    }
+    let location = params.get("arguments")?.get(0)?;
+    show_document_event(&json!({ "uri": location.get("uri")?, "selection": location.get("range"), "takeFocus": true }))
+}
+
 impl Handler for ClientHandler {
     fn normalize_incoming(&self, message: &mut Value) {
         crate::uri::encode_loose_file_uris(message);
@@ -754,55 +857,80 @@ impl Handler for ClientHandler {
 
     fn on_notification(&self, method: &str, params: Value) {
         let Some(mgr) = self.mgr.upgrade() else { return };
+        self.server.wait_if_notifications_held(self.generation);
+        // Stale generations still log; most other stale notifications are dropped.
+        let logging = method == "window/logMessage";
+        if !logging && !self.server.is_live(self.generation) {
+            self.server.mark_notification_handled(self.generation);
+            return;
+        }
         match method {
             "$/progress" => self.progress(&mgr, params),
             "experimental/serverStatus" => {
                 if let Some(quiescent) = params.get("quiescent").and_then(Value::as_bool) {
-                    self.server.set_loading(mgr.sink(), !quiescent);
+                    self.server.set_loading_if_live(self.generation, mgr.sink(), !quiescent);
                 }
             }
             "textDocument/publishDiagnostics" => self.publish_diagnostics(&mgr, params),
             "dart/textDocument/publishFlutterOutline" => self.publish_flutter_outline(&mgr, params),
             "dart/textDocument/publishClosingLabels" => self.publish_closing_labels(&mgr, params),
-            crate::spring_beans::CHANGED if self.server.is_live(self.generation) => {
-                mgr.sink().emit(IdeEvent::LspRefresh { server: self.server.id, kind: LspRefreshKind::SpringBeanMarkers })
+            crate::spring_beans::CHANGED => {
+                self.emit_if_live(mgr.sink(), IdeEvent::LspRefresh { server: self.server.id, kind: LspRefreshKind::SpringBeanMarkers })
+            }
+            crate::spring_aop::CHANGED => {
+                self.emit_if_live(mgr.sink(), IdeEvent::LspRefresh { server: self.server.id, kind: LspRefreshKind::SpringAopMarkers })
+            }
+            crate::spring_events::CHANGED => {
+                self.emit_if_live(mgr.sink(), IdeEvent::LspRefresh { server: self.server.id, kind: LspRefreshKind::SpringEventMarkers })
             }
             "window/showMessage" => self.show_message(&mgr, &params),
+            "metals/executeClientCommand" => {
+                if let Some(event) = metals_client_command_event(&params) {
+                    self.emit_if_live(mgr.sink(), event);
+                }
+            }
             "window/logMessage" => {
                 let text = params.get("message").and_then(Value::as_str).unwrap_or_default();
+                self.expired_license(&mgr, text);
+                let live = self.server.is_live(self.generation);
                 if self.server.config.tsserver_project && tsserver_ran_out_of_memory(text) {
                     tracing::warn!(server = ?self.server.id, generation = self.generation, "[{}] {text}", self.server.name);
                     // The tasks of the dead tsserver never see their `end`: end them now
                     // instead of letting them sit as zombies until the stale window, and
                     // stop holding queries back — the restarted instance re-reports.
-                    self.tsserver_died(&mgr);
-                    if mgr.first_message(&self.server.name, TSSERVER_OUT_OF_MEMORY) {
-                        mgr.sink().emit(IdeEvent::Notify {
-                            level: NotifyLevel::Error,
-                            title: "TypeScript server ran out of memory".into(),
-                            body: Some(TSSERVER_OUT_OF_MEMORY.into()),
-                        });
+                    if live {
+                        self.tsserver_died(&mgr);
+                        if mgr.first_message(&self.server.name, TSSERVER_OUT_OF_MEMORY) {
+                            mgr.sink().emit(IdeEvent::Notify {
+                                level: NotifyLevel::Error,
+                                title: "TypeScript server ran out of memory".into(),
+                                body: Some(TSSERVER_OUT_OF_MEMORY.into()),
+                            });
+                        }
                     }
                 }
-                if self.server.name == "jdtls"
+                if live
+                    && self.server.name == "jdtls"
                     && text.contains("Can't use Java ")
                     && text.contains(" to import Gradle project ")
                 {
                     self.show_message(&mgr, &json!({ "type": 1, "message": text.lines().next().unwrap_or(text) }));
                 }
-                if self.server.name == "jdtls"
+                if live
+                    && self.server.name == "jdtls"
                     && let Some(failure) = crate::jdtls::gradle_sync_failure(text)
                 {
                     mgr.report_gradle_sync_failure(failure);
                 }
-                if self.server.name == "jdtls"
+                if live
+                    && self.server.name == "jdtls"
                     && params.get("type").and_then(Value::as_u64) == Some(1)
                     && let Some(failure) = crate::jdtls::logged_build_plan_failure(text)
                 {
                     self.build_plan_failure(&mgr, failure);
                 }
                 match params.get("type").and_then(Value::as_u64) {
-                    Some(1) if self.server.name == "jdtls" && text.contains(crate::jdtls::reserved_names::IMPORT_FAILURE) => {
+                    Some(1) if live && self.server.name == "jdtls" && text.contains(crate::jdtls::reserved_names::IMPORT_FAILURE) => {
                         tracing::warn!(server = ?self.server.id, generation = self.generation, "[{}] {text}", self.server.name);
                         mgr.report_import_failure(self.server.root.clone(), text.to_owned());
                     }
@@ -819,8 +947,15 @@ impl Handler for ClientHandler {
                 crate::kotlin_lsp::record_import_state(&self.server, self.generation, &params)
             }
             "language/status" if self.server.name == "jdtls" && params["type"] == "ServiceReady" => {
-                if self.server.initialized_gen(self.generation).is_some() {
-                    self.server.set_java_ready();
+                if self.server.initialized_gen(self.generation).is_some()
+                    && self
+                        .server
+                        .with_live_generation(self.generation, |_| {
+                            self.server.set_java_ready();
+                        })
+                        .is_some()
+                {
+                    mgr.refresh_java_libraries(&self.server);
                 }
                 mgr.java_import_ready(self.server.clone(), self.generation);
             }
@@ -842,6 +977,7 @@ impl Handler for ClientHandler {
             "eslint/status" | "eslint/probeFailed" | "eslint/exitCalled" => {}
             other => tracing::trace!("[{}] unhandled notification {other}", self.server.name),
         }
+        self.server.mark_notification_handled(self.generation);
     }
 
     fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
@@ -859,7 +995,7 @@ impl Handler for ClientHandler {
                 }
                 Ok(json!({ "success": success }))
             }
-            "workspace/configuration" => Ok(self.configuration(&params)),
+            "workspace/configuration" => Ok(self.configuration(&mgr, &params)),
             "workspace/workspaceFolders" => Ok(mgr.workspace_folders(&self.server)),
             "client/registerCapability" => {
                 self.registration(&mgr, &params, true);
@@ -876,10 +1012,12 @@ impl Handler for ClientHandler {
                     "workspace/inlayHint/refresh" => LspRefreshKind::InlayHints,
                     _ => LspRefreshKind::CodeLens,
                 };
+                mgr.forget_document_symbols(None);
                 mgr.sink().emit(IdeEvent::LspRefresh { server: self.server.id, kind });
                 Ok(Value::Null)
             }
             "workspace/diagnostic/refresh" => {
+                mgr.forget_document_symbols(None);
                 mgr.refresh_pulled_diagnostics(&self.server);
                 Ok(Value::Null)
             }
@@ -887,6 +1025,7 @@ impl Handler for ClientHandler {
             // vscode-eslint asks its client before using the project's eslint (approved: 4) and
             // reports a missing library or configuration; diagnostics already say what's wrong.
             "eslint/confirmESLintExecution" => Ok(json!(4)),
+            "eslint/probeFailed" => Ok(Value::Null),
             "eslint/noLibrary" | "eslint/noConfig" | "eslint/openDoc" => Ok(json!({})),
             // Razor cohosting (`razor.rs`): the HTML of a Razor document, and its HTML requests.
             "razor/updateHtml" if self.server.name == crate::razor::ROSLYN => {
@@ -935,6 +1074,13 @@ pub(crate) fn all_settings(cfg: &ide_language::LanguageServerConfig) -> Value {
     }
     if let Some(settings) = &cfg.settings {
         merge(&mut out, settings.clone());
+    }
+    // The IDE sends this snapshot separately via java-analyzer/replaceLibraries.
+    if cfg.name == "java-analyzer"
+        && let Some(private) = out.get_mut("openidea").and_then(Value::as_object_mut)
+    {
+        private.remove("libraries");
+        private.remove("modules");
     }
     out
 }
@@ -1009,6 +1155,24 @@ mod tests {
             Some(IdeEvent::LspShowDocument { path: None, take_focus: false, .. })
         ));
         assert!(show_document_event(&json!({ "uri": uri, "external": true })).is_none());
+    }
+
+    #[test]
+    fn metals_goto_location_opens_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("metals.log");
+        std::fs::write(&log, "a\nb\n").unwrap();
+        let uri = crate::uri::path_to_uri_string(&log);
+        let range = json!({ "start": { "line": 1, "character": 0 }, "end": { "line": 1, "character": 0 } });
+        let params = json!({ "command": "metals-goto-location", "arguments": [{ "uri": uri, "range": range }] });
+        let Some(IdeEvent::LspShowDocument { path, selection, take_focus, .. }) = metals_client_command_event(&params)
+        else {
+            panic!("expected a show-document event");
+        };
+        assert_eq!(&*path.unwrap(), log.as_path());
+        assert_eq!(selection, Some(ide_core::Range::new(ide_core::Pos::new(1, 0), ide_core::Pos::new(1, 0))));
+        assert!(take_focus);
+        assert!(metals_client_command_event(&json!({ "command": "metals-model-refresh" })).is_none());
     }
 
     #[test]

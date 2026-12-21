@@ -12,6 +12,8 @@ const info: MethodSignature = {
     { type: "int", name: "b", defaultValue: "null", originalIndex: 1 },
   ],
   exceptions: [{ type: "java.io.IOException", typeHandleIdentifier: "=x" }],
+  isConstructor: false,
+  delegateSupported: true,
 };
 
 describe("change signature", () => {
@@ -39,6 +41,12 @@ describe("change signature", () => {
     expect(signatureProblem(added)).toBeNull();
   });
 
+  it("shows a constructor without a return type", () => {
+    const ctor = { ...info, isConstructor: true, returnType: "", methodName: "Shape" };
+    expect(signatureText(ctor)).toBe("public Shape(\n    int a,\n    int b\n) throws java.io.IOException");
+    expect(signatureProblem(ctor)).toBeNull();
+  });
+
   it("notices changes, including reordered parameters", () => {
     expect(signatureChanged(info, { ...info })).toBe(false);
     expect(signatureChanged(info, { ...info, parameters: [...info.parameters].reverse() })).toBe(true);
@@ -55,6 +63,8 @@ describe("change signature of a Python function", () => {
     methodName: "f",
     parameters: [row("a"), row("b", "2", 1), row("*args", "", 2), row("key", "1", 3), row("**kw", "", 4)],
     exceptions: [],
+    isConstructor: false,
+    delegateSupported: false,
   };
 
   it("previews a def with the defaults", () => {

@@ -34,7 +34,7 @@ import { executionPoint } from "./editor/execution";
 import { runToCursorInlay } from "./editor/runToCursor";
 import { installSmartStepPicking, smartStepTargets } from "./editor/smartStep";
 import { exceptionBreakpointIntention } from "./editor/exceptionBreakpointIntention";
-import { hotSwapMenuItems, installBuildHotSwap, onHotCodeReplace } from "./hotswap";
+import { hotSwapMenuItems, installAnalyzerSaveHotSwap, installBuildHotSwap, onHotCodeReplace } from "./hotswap";
 import { installFlutterHotReloadOnSave } from "./flutterReload";
 import {
   activeSession,
@@ -73,7 +73,8 @@ const useAnyOverlay = () =>
         s.smartStep ||
         s.streamChooser ||
         s.streamAbort != null ||
-        s.tableView
+        s.tableView ||
+        s.markObject
       ),
   );
 
@@ -164,10 +165,12 @@ export function activate(): () => void {
       ],
       // Notebook code cells: breakpoints and the execution line (Debug Cell).
       cellExtensions: (ctx) => [breakpointGutter(ctx), executionPoint(ctx)],
+      findPreviewExtensions: breakpointGutter,
     }),
     installSmartStepPicking(),
     installFlutterHotReloadOnSave(),
     installBuildHotSwap(),
+    installAnalyzerSaveHotSwap(),
     onFilesMoved((moves) => {
       moveBreakpoints(moves);
       moveSpecial(moves);
@@ -193,7 +196,7 @@ export function activate(): () => void {
     useProject.subscribe((s, prev) => {
       const root = s.project?.root ?? null;
       if (root !== (prev.project?.root ?? null) || s.project?.trusted !== prev.project?.trusted) {
-        useOverlays.setState({ attach: null });
+        useOverlays.setState({ attach: null, markObject: null });
         resetSessions();
         loadWatches(root);
         loadBreakpoints(root);

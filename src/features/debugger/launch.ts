@@ -1,17 +1,15 @@
 import { parseArgs, formatArgs } from "@/platform/commandLine";
+import { dotnetLaunchArgs } from "@/platform/dotnet";
 /** Run configuration → DAP launch configuration, per adapter. */
 import { workflowSettings } from "@/platform/workflowSettings";
 import { call, commands, type LaunchConfig, type RunConfig } from "@/platform/ipc";
+import { isAbsolutePath } from "@/platform/paths";
 import { hostOs } from "@/platform/remote";
 import { flutterDeviceFor, parseFlutterRun } from "@/workbench/flutterDevices";
 import { NO_TEMPLATE_BREAKPOINTS, type TemplateBreakpoints } from "./breakpoints/languages";
 
-function isAbsolute(p: string) {
-  return p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p);
-}
-
 function join(base: string, p: string) {
-  if (isAbsolute(p)) return p;
+  if (isAbsolutePath(p)) return p;
   const rel = p.replace(/^\.\//, "");
   return rel === "." || rel === "" ? base : `${base.replace(/\/$/, "")}/${rel}`;
 }
@@ -268,6 +266,14 @@ function bunDapLaunch(rc: RunConfig, cwd: string): LaunchConfig {
   return out;
 }
 
+/**
+ * A directory target as `go` reads it from the module folder: `cmd/server` alone names an import
+ * path (`package cmd/server is not in std`), `./cmd/server` the folder.
+ */
+function goTarget(scope: string | undefined, target: string): string {
+  return scope === "directory" && !target.startsWith(".") && !isAbsolutePath(target) ? `./${target}` : target;
+}
+
 function delveLaunch(rc: RunConfig, cwd: string, root: string): LaunchConfig {
   const out = base(rc, "delve", cwd);
   const p = rc.params;
@@ -275,7 +281,7 @@ function delveLaunch(rc: RunConfig, cwd: string, root: string): LaunchConfig {
     const module = join(root, p.module || ".");
     const target = p.target || ".";
     out.program =
-      p.scope === "package" && !target.startsWith(".") && !isAbsolute(target)
+      p.scope === "package" && !target.startsWith(".") && !isAbsolutePath(target)
         ? target
         : join(module, target.split("|")[0]!.trim());
     const test = p.goKind === "test";
@@ -302,7 +308,7 @@ function delveLaunch(rc: RunConfig, cwd: string, root: string): LaunchConfig {
       dlvCwd: module,
       ...(p.scope === "file" ? { __goFiles: target.split("|").map((f) => join(module, f.trim())) } : {}),
       __goToolArgs: toolArgs,
-      ...(p.scope === "file" ? {} : { __goTargets: [target] }),
+      ...(p.scope === "file" ? {} : { __goTargets: [goTarget(p.scope, target)] }),
       __goBuildDir: module,
       __goExecutable: resolveCommand(rc.command, module),
       __goUseTags: p.useTags !== "false",
@@ -363,7 +369,8 @@ function delveLaunch(rc: RunConfig, cwd: string, root: string): LaunchConfig {
     } else targets.push(a);
   }
   const target = targets[0] ?? ".";
-  out.program = !target.startsWith(".") && !isAbsolute(target) && !target.endsWith(".go") ? target : join(cwd, target);
+  out.program =
+    !target.startsWith(".") && !isAbsolutePath(target) && !target.endsWith(".go") ? target : join(cwd, target);
   out.args = [...testFlags, ...programArgs];
   out.extraJson = JSON.stringify({
     mode: test ? "test" : "debug",
@@ -423,6 +430,15 @@ function nativeLaunch(rc: RunConfig, cwd: string, adapter: string): LaunchConfig
     // Zig under CodeLLDB: without a source language, evaluation stays LLDB's own
     // (the default Rust mode would shape `Evaluate Expression` as Rust).
     out.extraJson = JSON.stringify({ sourceLanguages: [] });
+  }
+  // A CMake target: the backend adds its toolchain's environment (environment file, Visual Studio);
+  // `null` for a build directory found without profiles, which gets the default toolchain's file.
+  const toolchain = rc.params?.cmakeToolchain ?? (rc.id.startsWith("cmake:") ? null : undefined);
+  if (toolchain !== undefined) {
+    out.extraJson = JSON.stringify({
+      ...(out.extraJson ? JSON.parse(out.extraJson) : {}),
+      __cmakeToolchain: toolchain,
+    });
   }
   return out;
 }
@@ -554,12 +570,13 @@ export function launchConfigFor(
   if (adapter === "delve") return delveLaunch(rc, cwd, root);
   if (adapter === "godot") return godotLaunch(rc, cwd);
   if (adapter === "php-debug") return phpDebugLaunch(rc, cwd, php);
+  if (adapter === "netcoredbg" && rc.kind === "dotnet-test") return null;
   if (adapter === "netcoredbg" && rc.kind === "dotnet") {
     if (!rc.params?.targetPath) return null;
     return {
       ...base(rc, adapter, cwd),
       program: rc.params.targetPath,
-      args: parseArgs(rc.params.programArgs?.trim() ? rc.params.programArgs : rc.params.profileArgs || ""),
+      args: dotnetLaunchArgs(rc.params, hostOs() === "windows"),
       extraJson: JSON.stringify({ justMyCode: workflowSettings().debugger.skipLibraryCode }),
     };
   }

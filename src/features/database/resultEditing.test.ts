@@ -312,4 +312,32 @@ describe("editStatements", () => {
       ]),
     ).toEqual([`UPDATE PUBLIC.USERS SET "path" = 'C:\\\\it''s' WHERE ID = '1'`]);
   });
+
+  it.each([
+    [
+      "mysql",
+      "UPDATE files SET data = X'CAFF', name = '0xCAFF' WHERE id = X'0102'",
+      "DELETE FROM files WHERE id = X'0102'",
+    ],
+    [
+      "sqlServer",
+      "UPDATE files SET data = 0xCAFF, name = '0xCAFF' WHERE id = 0x0102",
+      "DELETE FROM files WHERE id = 0x0102",
+    ],
+  ] as const)("writes %s binary keys and values as the bytes the backend writes", (driver, update, del) => {
+    const kindOf = (column: string) => (column === "name" ? "text" : "binary");
+    const key = [{ column: "id", value: "0x0102" }];
+    const edits: DbRowEdit[] = [
+      {
+        kind: "update",
+        key,
+        values: [
+          { column: "data", value: "0xCAFF" },
+          { column: "name", value: "0xCAFF" },
+        ],
+      },
+      { kind: "delete", key },
+    ];
+    expect(editStatements(driver, "", "files", edits, kindOf)).toEqual([update, del]);
+  });
 });

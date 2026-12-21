@@ -14,7 +14,8 @@ import {
   type RunId,
 } from "@/platform/ipc";
 import { downloadJdkActions } from "@/platform/jdk";
-import { followLaunchBuild } from "@/features/build/store";
+import { followLaunchBuild } from "@/workbench/contributions";
+import { androidDebuggerReason, debugAndroidApp, type AndroidDebugRequest } from "./android";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
 import { openExternalUrl } from "@/platform/openUrl";
@@ -135,6 +136,8 @@ function isAttachableTarget(arg: unknown): arg is {
   show?: boolean;
   /** Merged into the attach request's arguments (Xcode's `sourceMap`). */
   extra?: Record<string, unknown>;
+  /** Re-runs the full launch + attach flow after installing a missing adapter. */
+  retry?: () => void;
 } {
   const a = (arg && typeof arg === "object" ? arg : {}) as { attachable?: Partial<AttachableProcess> };
   return typeof a.attachable?.pid === "number" && typeof a.attachable.kind === "string";
@@ -527,7 +530,10 @@ async function startConfig(arg: unknown) {
     ?.saveAll()
     .catch(() => undefined);
   await startSession(pluginConfig ? withPluginRun(launch, pluginConfig, config.command) : launch, {
-    runConfig: sessionOrigin,
+    // `aspireHost` comes from resolving the project: the session needs it to offer the dashboard.
+    runConfig: prepared.params?.aspireHost
+      ? { ...sessionOrigin, params: { ...sessionOrigin.params, aspireHost: "true" } }
+      : sessionOrigin,
     show,
   });
   await xdebugCheck;
@@ -602,6 +608,27 @@ export function registerDebugActions(): () => void {
   });
 
   return registerActions([
+    {
+      // Android Debug (🐞): the run configuration's Debug button and Attach to Android Process call it.
+      id: "debug.androidApp",
+      title: "Debug Android App",
+      category: "Debug",
+      hidden: true,
+      when: "projectOpen",
+      run: async ({ arg }) => {
+        const a = arg as { request: AndroidDebugRequest; config?: RunConfig; show?: boolean; retry?: () => void };
+        try {
+          await debugAndroidApp(a.request, a.config, { show: a.show, retry: a.retry });
+        } catch (e) {
+          notifications().notify({
+            group: "run",
+            level: "error",
+            title: tx`Cannot debug ${a.request.applicationId}`,
+            body: e instanceof Error ? e.message : String(e),
+          });
+        }
+      },
+    },
     {
       id: "debug.pluginStart",
       title: "Debug Plugin Configuration",
@@ -790,13 +817,14 @@ export function registerDebugActions(): () => void {
             // Another JVM of the same run (a Gradle test worker, the one just detached) keeps it.
             const shared =
               process != null &&
-              (justDetached(process) ||
+              (justDetached(process, launch.adapter) ||
                 Object.values(useDebug.getState().sessions).some((s) => s.process === process && isLive(s)));
             const session = await startSession(launch, {
               process,
               runConfig: arg.runConfig,
               rerunnable: false,
               show: (arg as { show?: boolean }).show,
+              ...(isAttachableTarget(arg) && arg.retry ? { retry: arg.retry } : {}),
             });
             // The process was started for this debugger and waits for it (`suspend=y`): without
             // the attach it would never go on, and Stop on the finished session can't reach it.
@@ -812,10 +840,12 @@ export function registerDebugActions(): () => void {
       description:
         "Whether the debugger for a build tool's JVMs is installed, offering the install when not (arg: { module, retry, done(ready) })",
       run: ({ arg }) => {
-        const a = arg as { module: string; retry: () => void; done: (ready: boolean) => void };
+        const a = arg as { module: string; retry: () => void; done: (ready: boolean) => void; android?: boolean };
         const root = useProject.getState().project?.root;
         if (!root) return a.done(true);
-        void jvmAttachDebuggerReady(a.module, root, a.retry).then(a.done, () => a.done(true));
+        // `android`: an Android app's debugger, needed whatever its sources are.
+        const reason = a.android ? androidDebuggerReason() : undefined;
+        void jvmAttachDebuggerReady(a.module, root, a.retry, reason).then(a.done, () => a.done(true));
       },
     },
     {
@@ -837,14 +867,22 @@ export function registerDebugActions(): () => void {
       icon: "refresh",
       keywords: ["hotswap", "hot swap", "hot code replace"],
       when: "debugCanHotSwap",
-      run: ({ arg }) =>
-        reloadChangedClasses(
-          true,
-          typeof arg === "object" && arg !== null && "configId" in arg && typeof arg.configId === "string"
-            ? arg.configId
-            : undefined,
-          typeof arg === "object" && arg !== null && "allowBuildErrors" in arg && arg.allowBuildErrors === true,
-        ),
+      run: ({ arg }) => {
+        if (!arg || typeof arg !== "object") return reloadChangedClasses();
+        const strings = (v: unknown) =>
+          Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : undefined;
+        return reloadChangedClasses(true, {
+          configId: "configId" in arg && typeof arg.configId === "string" ? arg.configId : undefined,
+          allowBuildErrors: "allowBuildErrors" in arg && arg.allowBuildErrors === true,
+          built: "built" in arg && arg.built === true,
+          classFiles: "classFiles" in arg ? strings(arg.classFiles) : undefined,
+          outputDirs: "outputDirs" in arg ? strings(arg.outputDirs) : undefined,
+          onStructuralChange:
+            "onStructuralChange" in arg && typeof arg.onStructuralChange === "function"
+              ? (arg.onStructuralChange as () => Promise<void>)
+              : undefined,
+        });
+      },
     },
     {
       id: "debug.memory.refresh",
@@ -888,6 +926,37 @@ export function registerDebugActions(): () => void {
           title: tx`Threads: ${name}`,
           source: { session },
           take: () => call(commands.debugJvmThreadDump(session)),
+        });
+      },
+    },
+    {
+      id: "debug.dotnetCounters",
+      title: "Show .NET Counters",
+      category: "Debug",
+      icon: "counters",
+      keywords: ["dotnet-counters", "counters", "cpu", "gc", "memory"],
+      when: "debugSessionDotnet",
+      run: async () => {
+        const s = activeSession();
+        if (!s) return;
+        const root = rootOf(s);
+        await executeAction("run.openDotnetCounters", { target: { kind: "debug", session: root.id }, name: root.name });
+      },
+    },
+    {
+      id: "debug.dotnetHeapSnapshot",
+      title: "Capture .NET Heap Snapshot",
+      category: "Debug",
+      icon: "heap-snapshot",
+      keywords: ["dotnet-gcdump", "gcdump", "memory", "heap", "snapshot"],
+      when: "debugSessionDotnet",
+      run: async () => {
+        const s = activeSession();
+        if (!s) return;
+        const root = rootOf(s);
+        await executeAction("run.openDotnetHeapSnapshot", {
+          target: { kind: "debug", session: root.id },
+          name: root.name,
         });
       },
     },
@@ -957,6 +1026,7 @@ export function registerDebugActions(): () => void {
       icon: "edit-source",
       keywords: ["memory", "class", "instances"],
       when: "projectOpen",
+      sharedKeyWhen: "debugMemoryFocus",
       run: ({ arg }) => {
         const s = activeSession();
         const name =
@@ -1207,6 +1277,41 @@ export function registerDebugActions(): () => void {
       run: () => focusedDebugView()?.setValue?.(),
     },
     {
+      id: "debug.markObject",
+      title: "Mark Object…",
+      category: "Debug",
+      icon: "tag",
+      keyWhen: "debugVariablesFocus",
+      when: paused,
+      run: () => focusedDebugView()?.markObject?.(),
+    },
+    {
+      // IDEA's watches toolbar; they take Move Line Up / Down's shortcut there.
+      id: "debug.moveWatchUp",
+      title: "Move Watch Up",
+      category: "Debug",
+      icon: "arrow-up",
+      keyWhen: "debugVariablesFocus",
+      run: () => focusedDebugView()?.moveWatch?.(-1),
+    },
+    {
+      id: "debug.moveWatchDown",
+      title: "Move Watch Down",
+      category: "Debug",
+      icon: "arrow-down",
+      keyWhen: "debugVariablesFocus",
+      run: () => focusedDebugView()?.moveWatch?.(1),
+    },
+    {
+      // Shift+F4 in IDEA's Variables view, where it takes Edit Source in New Window's shortcut.
+      id: "debug.jumpToTypeSource",
+      title: "Jump to Type Source",
+      category: "Debug",
+      keyWhen: "debugVariablesFocus",
+      when: "debugSessionPaused",
+      run: () => focusedDebugView()?.jumpToTypeSource?.(),
+    },
+    {
       id: "debug.jumpToSource",
       title: "Jump to Source",
       category: "Debug",
@@ -1441,7 +1546,7 @@ export function registerDebugActions(): () => void {
       title: "Evaluate Expression…",
       category: "Debug",
       when: "debugSessionActive",
-      run: () => openEvaluateDialog(evaluateSeed()),
+      run: () => openEvaluateDialog(focusedDebugView()?.evaluateSeed?.() ?? evaluateSeed()),
     },
     {
       id: "debug.traceStreamChain",

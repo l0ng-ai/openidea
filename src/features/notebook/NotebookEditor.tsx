@@ -15,10 +15,10 @@ import { focusedCellEditor } from "@/editor/api";
 import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { useMarkdownPreviewFontSize } from "@/platform/languageSettings";
-import { useProject } from "@/platform/project";
-import { Button, Dialog, EmptyState, IconButton, Select, Spinner, type SelectOption } from "@/ui";
+import { Button, Dialog, EmptyState, IconButton, Select, selectableText, Spinner, type SelectOption } from "@/ui";
 import type { EditorInput } from "@/workbench/contributions";
 import { CellEditor } from "./CellEditor";
+import { CellTiming } from "./CellTiming";
 import { debugCell } from "./debugCell";
 import { CONNECT, connectJupyterServer, REMOVE, remoteKernel, removeJupyterServer } from "./jupyterServer";
 import { CellOutputs, MarkdownCell } from "./OutputView";
@@ -118,12 +118,7 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
 
   // Markdown cells follow the Markdown preview size, code cells and outputs the editor font, not the UI font.
   const markdownFontSize = useMarkdownPreviewFontSize();
-  const editor = useProject((s) => s.settings?.editor as { fontSize?: number; lineHeight?: number } | undefined);
-  const fontVars = {
-    "--markdown-preview-font-size": `${markdownFontSize}px`,
-    ...(editor?.fontSize ? { "--openidea-editor-font-size": `${editor.fontSize}px` } : {}),
-    ...(editor?.lineHeight ? { "--openidea-editor-line-height": `${editor.lineHeight}px` } : {}),
-  } as CSSProperties;
+  const fontVars = { "--markdown-preview-font-size": `${markdownFontSize}px` } as CSSProperties;
   const disabled = state.frozen || !state.snapshot;
   const historyDisabled = disabled || state.running;
   const options: SelectOption[] = state.environments.map((sdk) => ({
@@ -290,7 +285,9 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
               <details>
                 <summary>{tx("Uncommitted source edits")}</summary>
                 {session.pendingSources().map(({ cell, source }) => (
-                  <pre key={cell}>{source}</pre>
+                  <pre key={cell} className={selectableText}>
+                    {source}
+                  </pre>
                 ))}
               </details>
             )}
@@ -356,6 +353,8 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
                       selected={active?.id === cell.id}
                       frozen={disabled}
                       running={state.running}
+                      since={state.executing?.cell === cell.id ? state.executing.since : null}
+                      queued={state.queued.has(cell.id)}
                       doc={state.cellDocs.get(cell.id)}
                       reveal={reveal?.cell === cell.id ? reveal : null}
                       collapsed={session.collapsedCells.has(cell.id)}
@@ -423,6 +422,8 @@ function NotebookCellView({
   selected,
   frozen,
   running,
+  since,
+  queued,
   doc,
   reveal,
   collapsed,
@@ -439,6 +440,9 @@ function NotebookCellView({
   selected: boolean;
   frozen: boolean;
   running: boolean;
+  /** When this cell started running, if it is the one running. */
+  since: number | null;
+  queued: boolean;
   doc?: NotebookCellDoc;
   reveal: CellReveal | null;
   collapsed: boolean;
@@ -604,12 +608,22 @@ function NotebookCellView({
           reveal={reveal?.target === "cell" ? null : reveal}
         />
       )}
+      {cell.cellType === "code" && !collapsed && (
+        <CellTiming cell={cell} since={since} queued={queued} reply={session.replies.get(cell.id)} />
+      )}
       {collapsed || cell.cellType !== "code" ? null : outputsHidden && cell.outputs.length > 0 ? (
         <button type="button" className={styles.hiddenOutputs} onClick={onToggleOutputs}>
           {cell.outputs.length === 1 ? tx("1 output hidden") : tx`${cell.outputs.length} outputs hidden`}
         </button>
       ) : (
         <CellOutputs outputs={cell.outputs} />
+      )}
+      {cell.cellType === "code" && !collapsed && session.truncated.has(cell.id) && (
+        <p className={styles.notice}>
+          {tx(
+            "Output truncated: this cell printed more than the notebook keeps. The kernel keeps running and its variables are intact.",
+          )}
+        </p>
       )}
     </section>
   );

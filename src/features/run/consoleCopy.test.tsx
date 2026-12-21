@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { usePlatform } from "@/platform/platformInfo";
 import { ConsoleModel } from "./console";
 import { ConsoleView } from "./ConsoleView";
+import { PopupDocument } from "@/ui/popupDocument";
 
 const clipboard = vi.hoisted(() => ({ writeText: vi.fn(async (_text: string) => {}) }));
 
@@ -68,8 +69,7 @@ describe("Copying run output", () => {
 
   it("puts the same text on the clipboard when a selection is copied with ⌘C", async () => {
     const { log } = setup("first\n\nsecond\n");
-    // A selection of the rows, not Select All: that path copies the model and would hide a character
-    // the DOM adds.
+    // Selecting through the last row includes its line break, unlike Select All.
     const rows = log.querySelectorAll("[data-index]");
     const range = document.createRange();
     range.setStart(rows[0]!, 0);
@@ -81,5 +81,78 @@ describe("Copying run output", () => {
     await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledTimes(1));
     // Three rows, each ending in its own break: the blank one contributes nothing else.
     expect(clipboard.writeText.mock.calls[0]![0]).toBe("first\n\nsecond\n");
+  });
+
+  it.each(["forward", "backward"])("copies a %s mouse range across unmounted output rows", (direction) => {
+    const { log } = setup("prefix start\nmissing one\n\nmissing two\nend suffix\n", true);
+    const rows = log.querySelectorAll("[data-index]");
+    const start = rows[0]!.firstChild!.firstChild!;
+    const end = rows[4]!.firstChild!.firstChild!;
+    // Only the two ends remain mounted after scrolling.
+    for (const row of [...rows].slice(1, 4)) row.remove();
+    const selection = window.getSelection()!;
+    if (direction === "forward") selection.setBaseAndExtent(start, 7, end, 3);
+    else selection.setBaseAndExtent(end, 3, start, 7);
+    expect(selection.toString()).toBe("start\nend");
+    const expected = "start\nmissing one\n\nmissing two\nend";
+    fireEvent.keyDown(log, { key: "c", code: "KeyC", ctrlKey: true });
+    expect(clipboard.writeText).toHaveBeenCalledWith(expected);
+    const setData = vi.fn();
+    fireEvent.copy(log, { clipboardData: { setData } });
+    expect(setData).toHaveBeenCalledWith("text/plain", expected);
+  });
+
+  it.each(["prompt> ", "prompt> \n"])("keeps selected pending input after %j", (prompt) => {
+    const model = new ConsoleModel();
+    model.append({ kind: "stdout", text: "first\n" + prompt });
+    const input = { pending: "typed", onChange: vi.fn(), onSubmit: vi.fn(), onEof: vi.fn() };
+    render(
+      <ConsoleView
+        model={model}
+        version={1}
+        softWrap={false}
+        follow={false}
+        onFollowChange={() => {}}
+        cwd="/"
+        input={input}
+      />,
+    );
+    const log = screen.getByRole("log");
+    const start = screen.getByText("first").firstChild!;
+    const end = screen.getByText("typed").firstChild!;
+    window.getSelection()!.setBaseAndExtent(start, 1, end, 3);
+    fireEvent.keyDown(log, { key: "c", ctrlKey: true });
+    expect(clipboard.writeText).toHaveBeenCalledWith("irst\n" + prompt + "typ");
+  });
+
+  it("copies the selection after the console moves into a detached window's document", async () => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    try {
+      const doc = frame.contentDocument!;
+      const model = new ConsoleModel();
+      model.append({ kind: "stdout", text: "first\nsecond\n" });
+      model.flush();
+      const view = (owner: Document) => (
+        <PopupDocument.Provider value={owner}>
+          <ConsoleView model={model} version={1} softWrap={false} follow={false} onFollowChange={() => {}} cwd="/" />
+        </PopupDocument.Provider>
+      );
+      const { container, rerender } = render(view(document));
+      // ToolWindowSurface moves the mounted panel into the child window's document without remounting it.
+      doc.body.append(container);
+      rerender(view(doc));
+      const log = container.querySelector<HTMLElement>("[role=log]")!;
+      const rows = log.querySelectorAll("[data-index]");
+      doc.getSelection()!.setBaseAndExtent(rows[0]!, 0, rows[1]!, rows[1]!.childNodes.length);
+      fireEvent.keyDown(log, { key: "c", code: "KeyC", ctrlKey: true });
+      await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledTimes(1));
+      expect(clipboard.writeText.mock.calls[0]![0]).toBe("first\nsecond\n");
+      fireEvent.keyDown(log, { key: "a", code: "KeyA", metaKey: true });
+      const setData = vi.fn();
+      fireEvent.copy(log, { clipboardData: { setData } });
+      expect(setData).toHaveBeenCalledWith("text/plain", "first\nsecond");
+    } finally {
+      frame.remove();
+    }
   });
 });

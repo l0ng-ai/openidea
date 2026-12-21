@@ -1,9 +1,10 @@
 //! Web framework routes, source side: the project's files that could declare a route
 //! (Spring's Java and Kotlin, Flask's and FastAPI's Python, Laravel's and Symfony's PHP
-//! and YAML), with their text. The UI owns
-//! the parsers and the index they feed, so this side stays a cheap scan.
+//! and YAML, ASP.NET Core's C# and Razor Pages, and Node.js's JS/TS), with their text.
+//! The UI owns the parsers and the index they feed, so this side stays a cheap scan.
 
 use crate::Host;
+use ide_command::command;
 use ide_core::IdeResult;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -25,42 +26,144 @@ pub struct RouteSource {
     pub text: String,
 }
 
-/// Which files a framework's routes can live in: a file names one of `words`, and one of
-/// `owners` when there are any.
+/// A text filter within [`RouteFiles`]: a file matches when it contains one of `words`
+/// and one of `owners` (when `owners` is non-empty).
+#[derive(Clone, Copy)]
+struct RouteRule {
+    words: &'static [&'static str],
+    owners: &'static [&'static str],
+}
+
+impl RouteRule {
+    fn matches(&self, text: &str) -> bool {
+        self.words.iter().any(|w| text.contains(w))
+            && (self.owners.is_empty() || self.owners.iter().any(|w| text.contains(w)))
+    }
+}
+
+/// Which files a framework's routes can live in: a file matches at least one of `rules`.
 #[derive(Clone, Copy)]
 pub(crate) struct RouteFiles {
     extensions: &'static [&'static str],
-    words: &'static [&'static str],
-    owners: &'static [&'static str],
+    rules: &'static [RouteRule],
     /// Folders whose files declare no route of the project.
     skipped: &'static [&'static str],
+    /// Generated-source folders of a build, relative to the folder of its build file (`pom.xml`,
+    /// `build.gradle(.kts)`): ignored by the project's VCS rules, but sources all the same.
+    generated: &'static [&'static str],
 }
 
 /// Installed packages (a virtualenv the ignore rules don't cover) declare their own examples.
 const PACKAGES: &[&str] = &["site-packages"];
 
-/// Spring mappings: Java and Kotlin sources that name a request mapping annotation and a
-/// controller or Feign client, the only classes the UI reads them from. Other `…Mapping`
-/// names (MapStruct's `@Mapping`, mappers, DTOs) would otherwise fill the file budget in a
-/// large tree and push real controllers out.
+/// Java / Kotlin web routes:
+/// - Spring Web: sources that name a request mapping annotation and a controller, a Feign client
+///   or an interface (such as an OpenAPI-generated `…Api`), excluding MapStruct `@Mapping` DTOs.
+/// - JAX-RS (`jakarta.ws.rs` / `javax.ws.rs`): resources, `Application` subclasses, custom
+///   `@HttpMethod` meta-annotations and sub-resources without a class-level `@Path`.
+///
+/// Generated interfaces live in the build's output.
 pub(crate) const SPRING: RouteFiles = RouteFiles {
     extensions: &["java", "kt", "kts"],
-    words: &["RequestMapping", "GetMapping", "PostMapping", "PutMapping", "DeleteMapping", "PatchMapping"],
-    owners: &["Controller", "FeignClient"],
+    rules: &[
+        RouteRule {
+            words: &["RequestMapping", "GetMapping", "PostMapping", "PutMapping", "DeleteMapping", "PatchMapping"],
+            owners: &["Controller", "FeignClient", "interface"],
+        },
+        RouteRule {
+            words: &["jakarta.ws.rs", "javax.ws.rs"],
+            owners: &["Path", "Application", "HttpMethod", "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],
+        },
+    ],
     skipped: PACKAGES,
+    generated: &["target/generated-sources", "build/generated"],
 };
 /// Flask and FastAPI routes: Python sources that import either (blueprints, routers and the
 /// modules registering them all do).
-pub(crate) const PYTHON: RouteFiles =
-    RouteFiles { extensions: &["py"], words: &["flask", "fastapi"], owners: &[], skipped: PACKAGES };
+pub(crate) const PYTHON: RouteFiles = RouteFiles {
+    extensions: &["py"],
+    rules: &[RouteRule { words: &["flask", "fastapi"], owners: &[] }],
+    skipped: PACKAGES,
+    generated: &[],
+};
 /// Laravel and Symfony routes: PHP sources that call the `Route` facade or carry a `Route`
 /// attribute or annotation, and the YAML files that give a route its controller. Not the
 /// installed packages, nor what the frameworks generate (Symfony's `var`, Laravel's `storage`).
 pub(crate) const PHP: RouteFiles = RouteFiles {
     extensions: &["php", "yaml", "yml"],
-    words: &["Route::", "#[Route", "@Route", "controller:"],
-    owners: &[],
+    rules: &[RouteRule { words: &["Route::", "#[Route", "@Route", "controller:"], owners: &[] }],
     skipped: &["vendor", "node_modules", "var", "storage"],
+    generated: &[],
+};
+
+/// ASP.NET Core routes: C# sources that name a controller (conventionally routed ones carry no
+/// route attribute), a route attribute or a Minimal API `Map…` call, Razor Pages that declare
+/// `@page`, and the project files (a project's conventional routes apply to its own
+/// controllers). Not the build output (`bin`, `obj`).
+pub(crate) const ASPNET: RouteFiles = RouteFiles {
+    extensions: &["cs", "cshtml", "csproj"],
+    rules: &[RouteRule {
+        words: &[
+            "Controller",
+            "Route",
+            "HttpGet",
+            "HttpPost",
+            "HttpPut",
+            "HttpDelete",
+            "HttpPatch",
+            "HttpHead",
+            "HttpOptions",
+            "AcceptVerbs",
+            "MapGet",
+            "MapPost",
+            "MapPut",
+            "MapDelete",
+            "MapPatch",
+            "MapMethods",
+            "MapGroup",
+            "@page",
+            "<Project",
+        ],
+        owners: &[],
+    }],
+    skipped: &["bin", "obj", "node_modules"],
+    generated: &[],
+};
+
+/// Node.js routes (Express, Fastify, NestJS, Koa, Hono): JS/TS sources that import or require
+/// one of those frameworks (quoted package specifiers so words like `expression` or `honor` do
+/// not match), outside installed packages and build outputs (`node_modules`, `dist`, `build`).
+pub(crate) const NODE: RouteFiles = RouteFiles {
+    extensions: &["js", "ts", "mjs", "cjs", "mts", "cts", "jsx", "tsx"],
+    rules: &[RouteRule {
+        words: &[
+            "'express'",
+            "\"express\"",
+            "'express-promise-router'",
+            "\"express-promise-router\"",
+            "'fastify'",
+            "\"fastify\"",
+            "'fastify/",
+            "\"fastify/",
+            "'fastify-plugin'",
+            "\"fastify-plugin\"",
+            "'@nestjs/",
+            "\"@nestjs/",
+            "'@koa/router'",
+            "\"@koa/router\"",
+            "'koa-router'",
+            "\"koa-router\"",
+            "'koa'",
+            "\"koa\"",
+            "'hono'",
+            "\"hono\"",
+            "'hono/",
+            "\"hono/",
+        ],
+        owners: &[],
+    }],
+    skipped: &["node_modules", "dist", "build"],
+    generated: &[],
 };
 
 impl RouteFiles {
@@ -72,18 +175,20 @@ impl RouteFiles {
     }
 }
 
-/// Files under `root` whose text names a route: `ignore` rules and `excludes`
-/// decide what counts, and the UI ranks the matches itself.
-pub(crate) fn sources_in(root: &Path, excludes: &[String], kind: RouteFiles) -> Vec<RouteSource> {
-    let found: Mutex<Vec<RouteSource>> = Mutex::new(Vec::new());
-    let bytes = AtomicUsize::new(0);
-    let truncated = AtomicBool::new(false);
-    ide_vfs::walk_files(root, excludes, |path| {
-        if !kind.declares_routes(path.strip_prefix(root).unwrap_or(path)) {
-            return;
-        }
-        if bytes.load(Ordering::Relaxed) >= MAX_BYTES {
-            truncated.store(true, Ordering::Relaxed);
+const BUILD_FILES: &[&str] = &["pom.xml", "build.gradle", "build.gradle.kts"];
+
+/// What the scan has gathered: the route sources and their size, within the budgets.
+struct Found {
+    files: Mutex<Vec<RouteSource>>,
+    bytes: AtomicUsize,
+    truncated: AtomicBool,
+}
+
+impl Found {
+    /// Keeps `path` when its text names a route of `kind`.
+    fn consider(&self, kind: RouteFiles, path: &Path) {
+        if self.bytes.load(Ordering::Relaxed) >= MAX_BYTES {
+            self.truncated.store(true, Ordering::Relaxed);
             return;
         }
         if std::fs::metadata(path).map_or(true, |m| m.len() > MAX_FILE_BYTES) {
@@ -91,27 +196,69 @@ pub(crate) fn sources_in(root: &Path, excludes: &[String], kind: RouteFiles) -> 
         }
         let Ok(text) = std::fs::read_to_string(path) else { return };
         // Only a file that names a mapping annotation (or imports the framework) is worth parsing.
-        if !kind.words.iter().any(|w| text.contains(w))
-            || !(kind.owners.is_empty() || kind.owners.iter().any(|w| text.contains(w)))
+        if !kind.rules.iter().any(|rule| rule.matches(&text)) {
+            return;
+        }
+        let Ok(mut files) = self.files.lock() else { return };
+        if files.len() >= MAX_FILES {
+            self.truncated.store(true, Ordering::Relaxed);
+            return;
+        }
+        self.bytes.fetch_add(text.len(), Ordering::Relaxed);
+        files.push(RouteSource { path: path.to_path_buf().into(), text });
+    }
+}
+
+/// Files under `root` whose text names a route: `ignore` rules and `excludes`
+/// decide what counts, and the UI ranks the matches itself. A build's generated sources
+/// (`kind.generated`, next to a build file the walk met) are read although the VCS ignores them.
+pub(crate) fn sources_in(root: &Path, excludes: &[String], kind: RouteFiles) -> Vec<RouteSource> {
+    let found = Found { files: Mutex::new(Vec::new()), bytes: AtomicUsize::new(0), truncated: AtomicBool::new(false) };
+    let builds: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    ide_vfs::walk_files(root, excludes, |path| {
+        if !kind.generated.is_empty()
+            && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| BUILD_FILES.contains(&n))
+            && let (Some(dir), Ok(mut builds)) = (path.parent(), builds.lock())
         {
-            return;
+            builds.push(dir.to_path_buf());
         }
-        let Ok(mut found) = found.lock() else { return };
-        if found.len() >= MAX_FILES {
-            truncated.store(true, Ordering::Relaxed);
-            return;
+        if kind.declares_routes(path.strip_prefix(root).unwrap_or(path)) {
+            found.consider(kind, path);
         }
-        bytes.fetch_add(text.len(), Ordering::Relaxed);
-        found.push(RouteSource { path: path.to_path_buf().into(), text });
     });
-    let mut files = found.into_inner().unwrap_or_default();
-    if truncated.into_inner() {
+    let mut builds = builds.into_inner().unwrap_or_default();
+    builds.sort();
+    builds.dedup();
+    for dir in builds {
+        for generated in kind.generated {
+            walk_generated(&dir.join(generated), kind, &found, 0);
+        }
+    }
+    let mut files = found.files.into_inner().unwrap_or_default();
+    if found.truncated.into_inner() {
         tracing::warn!(
             "routes: more than {MAX_FILES} files or {MAX_BYTES} bytes of route sources under {root:?}; the rest is left out"
         );
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
+    // A generated folder the VCS doesn't ignore was walked already.
+    files.dedup_by(|a, b| a.path == b.path);
     files
+}
+
+/// The sources under a generated-source folder. Generators write a shallow tree (`openapi/src/
+/// main/java/<package>`), so the depth is bounded instead of following VCS rules.
+fn walk_generated(dir: &Path, kind: RouteFiles, found: &Found, depth: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else { continue };
+        let path = entry.path();
+        if file_type.is_dir() && depth < 16 {
+            walk_generated(&path, kind, found, depth + 1);
+        } else if file_type.is_file() && kind.declares_routes(&path) {
+            found.consider(kind, &path);
+        }
+    }
 }
 
 /// The folders to scan: the project folder itself first, then content roots outside it
@@ -123,21 +270,44 @@ fn scan_roots(root: &Path, content_roots: Vec<PathBuf>) -> Vec<PathBuf> {
     roots
 }
 
-/// Every mapping source of the project, for the request-path index. Walks the whole tree,
-/// so it runs on the blocking pool.
+/// Every Spring / JAX-RS mapping source of the project, for the request-path index. Walks the
+/// whole tree, so it runs on the blocking pool.
+#[command(trust = trusted)]
 pub async fn spring_route_sources(host: &Host, window: &str) -> IdeResult<Vec<RouteSource>> {
     route_sources(host, window, SPRING, "spring").await
 }
 
 /// Every Flask / FastAPI source of the project, for the request-path index.
+#[command(trust = trusted)]
 pub async fn python_route_sources(host: &Host, window: &str) -> IdeResult<Vec<RouteSource>> {
     route_sources(host, window, PYTHON, "python").await
 }
 
 /// Every Laravel / Symfony route source of the project, for the request-path index.
+#[command(trust = trusted)]
 pub async fn php_route_sources(host: &Host, window: &str) -> IdeResult<Vec<RouteSource>> {
     route_sources(host, window, PHP, "php").await
 }
+
+/// Every ASP.NET Core route source of the project, for the request-path index.
+#[command(trust = trusted)]
+pub async fn aspnet_route_sources(host: &Host, window: &str) -> IdeResult<Vec<RouteSource>> {
+    route_sources(host, window, ASPNET, "aspnet").await
+}
+
+/// Every Express / Fastify / NestJS / Koa / Hono route source of the project, for the request-path index.
+#[command(trust = trusted)]
+pub async fn node_route_sources(host: &Host, window: &str) -> IdeResult<Vec<RouteSource>> {
+    route_sources(host, window, NODE, "node").await
+}
+
+ide_command::domain!(
+    routes: aspnet_route_sources,
+    node_route_sources,
+    php_route_sources,
+    python_route_sources,
+    spring_route_sources,
+);
 
 async fn route_sources(
     host: &Host,
@@ -183,6 +353,30 @@ mod tests {
         {
             assert_eq!(SPRING.declares_routes(Path::new(name)), expected, "{name}");
         }
+    }
+
+    /// #8110: an OpenAPI-generated interface sits in the build output, which the project
+    /// excludes; the controller implementing it names no mapping of its own.
+    #[test]
+    fn spring_reads_mapping_interfaces_also_from_generated_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let write = |rel: &str, text: &str| {
+            let path = tmp.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("pom.xml", "<project/>");
+        write(
+            "target/generated-sources/openapi/src/main/java/api/OwnersApi.java",
+            "public interface OwnersApi { @GetMapping(\"/owners\") List<Owner> list(); }",
+        );
+        write("target/classes/Stale.java", "public interface Stale { @GetMapping(\"/x\") void x(); }");
+        write("src/main/java/rest/OwnerRestController.java", "@RestController @RequestMapping(\"/api\") class C {}");
+        write("src/main/java/rest/Mapper.java", "@Mapper class M { @Mapping(target = \"a\") A map(B b); }");
+        let files = sources_in(tmp.path(), &["target".into()], SPRING);
+        let names: Vec<_> =
+            files.iter().map(|f| f.path.0.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["OwnerRestController.java", "OwnersApi.java"]);
     }
 
     #[test]
@@ -232,6 +426,40 @@ mod tests {
     }
 
     #[test]
+    fn aspnet_sources_that_name_a_route_are_read_outside_build_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let write = |rel: &str, text: &str| {
+            let path = tmp.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("Controllers/TodoController.cs", "[ApiController, Route(\"api/[controller]\")] class TodoController {}");
+        write("Program.cs", "var app = builder.Build(); app.MapGet(\"/\", () => \"Hi\");");
+        write("Pages/Index.cshtml", "@page\n<h1>Home</h1>");
+        write("Pages/Shared/_Layout.cshtml", "<html></html>");
+        write("Controllers/HomeController.cs", "public class HomeController : Controller { }");
+        write("Web.csproj", "<Project Sdk=\"Microsoft.NET.Sdk.Web\"></Project>");
+        write("Models/Todo.cs", "record Todo(int Id);");
+        write("obj/Debug/net10.0/Generated.cs", "app.MapGet(\"/x\", () => 1);");
+        write("bin/Debug/Copy.cs", "[HttpGet] void X() {}");
+        let files = sources_in(tmp.path(), &[], ASPNET);
+        let found: Vec<String> = files
+            .iter()
+            .map(|f| Path::new(&*f.path).strip_prefix(tmp.path()).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "Controllers/HomeController.cs",
+                "Controllers/TodoController.cs",
+                "Pages/Index.cshtml",
+                "Program.cs",
+                "Web.csproj"
+            ]
+        );
+    }
+
+    #[test]
     fn files_that_name_no_mapping_are_left_out() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("src")).unwrap();
@@ -258,6 +486,117 @@ mod tests {
         let names: Vec<_> = files.iter().map(|f| f.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
         assert_eq!(names, ["Client.java", "Ctl.java"]);
         assert!(files[1].text.contains("@GetMapping"));
+    }
+
+    #[test]
+    fn jaxrs_sources_are_read_for_jakarta_javax_generated_and_subresources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let write = |rel: &str, text: &str| {
+            let path = tmp.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("pom.xml", "<project/>");
+        write(
+            "src/main/java/App.java",
+            "import jakarta.ws.rs.ApplicationPath;\n@ApplicationPath(\"/api\") class App extends BaseApp {}",
+        );
+        write(
+            "src/main/java/BaseApp.java",
+            "import jakarta.ws.rs.core.Application;\nabstract class BaseApp extends Application {}",
+        );
+        write(
+            "src/main/java/UsersResource.java",
+            "import jakarta.ws.rs.*;\n@Path(\"/users\") class UsersResource { @GET void list() {} }",
+        );
+        write(
+            "src/main/java/LegacyResource.java",
+            "import javax.ws.rs.Path;\nimport javax.ws.rs.POST;\n@Path(\"/legacy\") class LegacyResource { @POST void create() {} }",
+        );
+        write(
+            "src/main/java/ItemSubResource.java",
+            "import jakarta.ws.rs.GET;\nclass ItemSubResource { @GET void one() {} }",
+        );
+        write(
+            "src/main/java/LockMethod.java",
+            "import jakarta.ws.rs.HttpMethod;\n@HttpMethod(\"LOCK\") public @interface LOCK {}",
+        );
+        write("src/main/kotlin/KtResource.kt", "import jakarta.ws.rs.Path\n@Path(\"/kt\") class KtResource");
+        write(
+            "target/generated-sources/openapi/src/main/java/OrdersApi.java",
+            "import jakarta.ws.rs.*;\n@Path(\"/orders\") public interface OrdersApi { @GET void list(); }",
+        );
+        // Non-resource files are excluded: Response-only helper, Retrofit @GET.
+        write(
+            "src/main/java/ResponseHelper.java",
+            "import jakarta.ws.rs.core.Response;\nclass ResponseHelper { Response ok() { return null; } }",
+        );
+        write(
+            "src/main/java/RetrofitClient.java",
+            "import retrofit2.http.GET;\ninterface RetrofitClient { @GET(\"/x\") void x(); }",
+        );
+        let files = sources_in(tmp.path(), &["target".into()], SPRING);
+        let names: Vec<_> =
+            files.iter().map(|f| f.path.0.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(
+            names,
+            [
+                "App.java",
+                "BaseApp.java",
+                "ItemSubResource.java",
+                "LegacyResource.java",
+                "LockMethod.java",
+                "UsersResource.java",
+                "KtResource.kt",
+                "OrdersApi.java",
+            ]
+        );
+    }
+
+    #[test]
+    fn node_sources_that_name_a_framework_are_read_outside_packages_and_builds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let write = |rel: &str, text: &str| {
+            let path = tmp.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("src/app.js", "const express = require('express');\n");
+        write("src/server.ts", "import Fastify from 'fastify';\n");
+        write("src/users.controller.mts", "import { Controller, Get } from '@nestjs/common';\n");
+        write("src/koa.mjs", "import Router from '@koa/router';\n");
+        write("src/edge.tsx", "import { Hono } from 'hono';\n");
+        write("src/legacy.cjs", "const { Router } = require('express');\n");
+        write("src/typed.cts", "import { Hono } from 'hono/tiny';\n");
+        write("src/page.JSX", "import { Hono } from 'hono';\n");
+        write("src/util.ts", "export const add = (a: number, b: number) => a + b;\n");
+        write("src/false_pos.ts", "const expression = honor(); // express fastify koa hono\n");
+        write("README.md", "'express' 'fastify' '@nestjs/common' '@koa/router' 'hono'\n");
+        write("node_modules/express/index.js", "module.exports = require('./lib/express');\n");
+        write("dist/app.js", "const express = require('express');\n");
+        write("build/server.js", "const Fastify = require('fastify');\n");
+        let files = sources_in(tmp.path(), &[], NODE);
+        let found: Vec<String> = files
+            .iter()
+            .map(|f| Path::new(&*f.path).strip_prefix(tmp.path()).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "src/app.js",
+                "src/edge.tsx",
+                "src/koa.mjs",
+                "src/legacy.cjs",
+                "src/page.JSX",
+                "src/server.ts",
+                "src/typed.cts",
+                "src/users.controller.mts",
+            ]
+        );
+        // Skipping `dist` / `build` / `node_modules` applies relative to the project root.
+        assert!(!NODE.declares_routes(Path::new("node_modules/express/index.js")));
+        assert!(!NODE.declares_routes(Path::new("dist/app.js")));
+        assert!(!NODE.declares_routes(Path::new("build/app.js")));
     }
 
     #[test]

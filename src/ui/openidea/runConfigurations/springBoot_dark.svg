@@ -1,4 +1,12 @@
+<!-- OpenIDEA: Spring Boot run configuration: solid Spring leaf with the grey power badge; only run configurations and Boot application classes carry the badge. -->
 <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-<path d="M13.5 2.5C13.5 2.5 8.5 2 5.5 5C3 7.5 3.2 10.6 4.6 11.4C6 12.8 9 12.8 11.2 10.5C14 7.6 13.5 2.5 13.5 2.5Z" fill="#253627" stroke="#5FB86F" stroke-linejoin="round"/>
-<path d="M2.5 13.5C4.5 10.5 7.5 7.5 10.5 5.5" stroke="#5FB86F" stroke-linecap="round"/>
+<mask id="springBootPower" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+<rect width="16" height="16" fill="white"/>
+<circle cx="12.2" cy="12.2" r="3.9" fill="black"/>
+<path d="M3.3 11.3Q6.8 8.4 11 3.6" stroke="black" stroke-width="1.2" stroke-linecap="round"/>
+</mask>
+<path d="M1.2 9.2C1.2 5.9 3.7 4.4 6.6 4.2C9 4 11.3 3.1 13 1.3C13.5 4.6 12.6 7.7 10.8 9.9C9.4 11.7 7.3 13.5 5.1 13.5C2.8 13.5 1.2 11.7 1.2 9.2Z" fill="#57A866" mask="url(#springBootPower)"/>
+<path d="M3.3 11.3Q2 12.6 1.4 14.6" stroke="#57A866" stroke-width="1.3" stroke-linecap="round"/>
+<path d="M10.75 10.3A2.4 2.4 0 1 0 13.65 10.3" stroke="#CED0D6" stroke-linecap="round"/>
+<path d="M12.2 9.3V11.5" stroke="#CED0D6" stroke-linecap="round"/>
 </svg>

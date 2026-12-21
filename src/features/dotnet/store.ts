@@ -7,6 +7,7 @@ import {
   dotnetTestArgs,
   jsonOutput,
   type DotnetProject,
+  type DotnetSolution,
   type DotnetWorkspace,
 } from "@/platform/dotnet";
 import { dirname, useProject } from "@/platform/project";
@@ -23,6 +24,11 @@ export interface Package {
 }
 interface State {
   model: DotnetWorkspace;
+  /**
+   * The solutions of a scan still evaluating its projects: read from the solution files alone,
+   * for the Solution pane. Every other use waits for `model`.
+   */
+  discovered: DotnetSolution[];
   selected: string;
   framework: string;
   configuration: string;
@@ -36,6 +42,7 @@ interface State {
 }
 const initial: State = {
   model: { projects: [], solutions: [] },
+  discovered: [],
   selected: "",
   framework: "",
   configuration: "Debug",
@@ -124,12 +131,16 @@ async function contextProject(): Promise<DotnetProject | null> {
   return isDotnetProjectPath(path) ? evaluateProject(path, s.configuration, "") : null;
 }
 
+/** Clears `discovered` without a new (equal) state when it is empty already. */
+const noDiscovered = (): Partial<State> => (useDotnet.getState().discovered.length ? { discovered: [] } : {});
+
 async function task(work: (signal: AbortSignal) => Promise<Partial<State>>, afterSuccess?: () => Promise<unknown>) {
   controller?.abort();
   const current = ++generation;
   const abort = new AbortController();
   controller = abort;
-  useDotnet.setState({ busy: true, error: "" });
+  // `discovered` belongs to the scan of a running reload: any new task aborts it.
+  useDotnet.setState({ busy: true, error: "", ...noDiscovered() });
   try {
     const patch = await work(abort.signal);
     if (current === generation && !abort.signal.aborted) {
@@ -141,7 +152,8 @@ async function task(work: (signal: AbortSignal) => Promise<Partial<State>>, afte
   } finally {
     if (current === generation) {
       controller = undefined;
-      useDotnet.setState({ busy: false });
+      // A failed or cancelled scan must not leave its solutions for the next one.
+      useDotnet.setState({ busy: false, ...noDiscovered() });
     }
   }
 }
@@ -154,7 +166,11 @@ export function reloadDotnet() {
   if (!root) return;
   const old = useDotnet.getState();
   return task(async (signal) => {
-    const model = await dotnetWorkspace(root, signal);
+    const model = await dotnetWorkspace(root, signal, (discovered) => {
+      // A loaded model stays shown until this scan replaces it: the tree ignores `discovered` then.
+      const loaded = useDotnet.getState().model;
+      if (!signal.aborted && !loaded.projects.length && !loaded.solutions.length) useDotnet.setState({ discovered });
+    });
     let project = model.projects.find((p) => p.path === old.selected) ?? model.projects[0];
     const sameProject = project?.path === old.selected;
     const configurations = project?.configurations ?? [];
@@ -205,6 +221,11 @@ export function selectDotnet(path: string, configuration?: string, framework?: s
   });
 }
 
+/**
+ * Build, clean or restore a solution or project in the Build tool window. The selected project
+ * keeps its chosen configuration and framework; another project builds with its own defaults.
+ * A project is evaluated again afterwards; a solution has no project to re-evaluate.
+ */
 export async function buildDotnet(
   operation: "build" | "restore" | "clean",
   arg?: unknown,
@@ -212,58 +233,25 @@ export async function buildDotnet(
 ) {
   const target = await contextTarget(arg);
   if (!target) return;
-  // A solution builds as a whole: `dotnet` takes the `.sln` directly, there is no
-  // project to re-evaluate afterwards.
-  if (isDotnetSolutionPath(target)) {
-    const { configuration } = useDotnet.getState();
-    return task(async (signal) => ({
-      output: await dotnet(
-        [
-          operation,
-          target,
-          ...(operation === "restore" ? [`-p:Configuration=${configuration}`] : ["--configuration", configuration]),
-        ],
-        dirname(target),
-        signal,
-      ),
-    }));
-  }
-  const selected = selectedProject();
-  const { framework, configuration } = useDotnet.getState();
-  const afterSuccess = operation === "restore" && afterRestore ? () => afterRestore(target) : undefined;
-  // The selected project keeps its chosen configuration and framework; another
-  // project builds with its own defaults.
-  if (selected?.path !== target)
+  const solution = isDotnetSolutionPath(target);
+  const { configuration, framework } = useDotnet.getState();
+  const own = !solution && selectedProject()?.path === target;
+  const chosen = solution || own ? configuration : "Debug";
+  const options =
+    operation === "restore"
+      ? [`-p:Configuration=${chosen}`]
+      : ["--configuration", chosen, ...(own && framework ? ["--framework", framework] : [])];
+  const onDone = (success: boolean) => {
+    if (!success || solution) return;
+    const afterSuccess = operation === "restore" && afterRestore ? () => afterRestore(target) : undefined;
     return task(async (signal) => {
-      const options = operation === "restore" ? ["-p:Configuration=Debug"] : ["--configuration", "Debug"];
-      const output = await dotnet([operation, target, ...options], dirname(target), signal);
       const model = useDotnet.getState().model;
-      if (!model.projects.some((p) => p.path === target)) return { output };
-      const project = await evaluateProject(target, "Debug", "", signal);
-      return {
-        output,
-        model: { ...model, projects: model.projects.map((item) => (item.path === target ? project : item)) },
-      };
+      if (!model.projects.some((p) => p.path === target)) return {};
+      const project = await evaluateProject(target, own ? configuration : "Debug", own ? framework : "", signal);
+      return { model: { ...model, projects: model.projects.map((item) => (item.path === target ? project : item)) } };
     }, afterSuccess);
-  return task(async (signal) => {
-    const output = await dotnet(
-      [
-        operation,
-        target,
-        ...(operation === "restore"
-          ? [`-p:Configuration=${configuration}`]
-          : ["--configuration", configuration, ...(framework ? ["--framework", framework] : [])]),
-      ],
-      dirname(target),
-      signal,
-    );
-    const project = await evaluateProject(target, configuration, framework, signal);
-    const model = useDotnet.getState().model;
-    return {
-      output,
-      model: { ...model, projects: model.projects.map((item) => (item.path === target ? project : item)) },
-    };
-  }, afterSuccess);
+  };
+  await executeAction("build.dotnetCommand", { file: target, command: operation, options, onDone });
 }
 
 interface PackageJson {
@@ -423,7 +411,7 @@ export async function runTests(test?: string) {
     env: {},
     detected: true,
     isTest: true,
-    debugAdapter: null,
+    debugAdapter: "netcoredbg",
     params: {
       project: p.path,
       framework,

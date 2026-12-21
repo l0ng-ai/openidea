@@ -9,7 +9,23 @@ const GRADLE_INIT: &str = r#"// Written by OpenIDEA for Run with Coverage.
 import org.gradle.util.GradleVersion
 // `configureEach` (lazy) is Gradle 4.9+; older ones configure each task as it is added.
 def each = { tasks, Closure action -> GradleVersion.current() >= GradleVersion.version('4.9') ? tasks.configureEach(action) : tasks.all(action) }
-allprojects { p ->
+// Isolated Projects forbids reading other projects (`allprojects`, `projectsEvaluated`): there
+// (Gradle 8.8+) each project is configured on its own instead. Its `BuildFeatures` (8.5+) is
+// only injected, so a class compiled here reads it.
+def isolated = false
+// When that fails, the build is treated as one without Isolated Projects.
+if (GradleVersion.current() >= GradleVersion.version('8.8')) try {
+    def features = new GroovyClassLoader(Gradle.classLoader).parseClass('''
+        abstract class OpenideaIsolatedProjects implements org.gradle.api.Plugin<org.gradle.api.invocation.Gradle> {
+            @javax.inject.Inject abstract org.gradle.api.configuration.BuildFeatures getFeatures()
+            boolean active
+            void apply(org.gradle.api.invocation.Gradle gradle) { active = features.isolatedProjects.active.getOrElse(false) }
+        }''')
+    gradle.pluginManager.apply(features)
+    isolated = gradle.plugins.getPlugin(features).active
+} catch (Throwable ignored) {}
+def eachProject = { Closure action -> isolated ? gradle.lifecycle.beforeProject(action) : allprojects(action) }
+eachProject { p ->
     p.plugins.withId('java') {
         p.apply plugin: 'jacoco'
         each(p.tasks.withType(Test)) { t -> t.finalizedBy('jacocoTestReport') }
@@ -28,11 +44,15 @@ fn path(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-fn unsupported(reason: impl Into<String>) -> CoveragePrepared {
+pub(crate) fn unsupported(reason: impl Into<String>) -> CoveragePrepared {
     CoveragePrepared::Unsupported { reason: reason.into() }
 }
 
-fn missing(tool: &str, message: impl Into<String>, install: Option<(Vec<String>, &Path)>) -> CoveragePrepared {
+pub(crate) fn missing(
+    tool: &str,
+    message: impl Into<String>,
+    install: Option<(Vec<String>, &Path)>,
+) -> CoveragePrepared {
     CoveragePrepared::MissingTool {
         tool: tool.to_owned(),
         message: message.into(),
@@ -43,7 +63,7 @@ fn missing(tool: &str, message: impl Into<String>, install: Option<(Vec<String>,
     }
 }
 
-fn ready(
+pub(crate) fn ready(
     runner: &str,
     config: &RunConfig,
     command: String,
@@ -57,6 +77,28 @@ fn ready(
     }
 }
 
+/// Whether this configuration uses the local PHPUnit or Pest coverage runner.
+pub fn is_php_test(config: &RunConfig) -> bool {
+    php_runner(config).is_some()
+}
+
+/// Runner name and position of its first option, after the script when launched through PHP.
+fn php_runner(config: &RunConfig) -> Option<(&'static str, usize)> {
+    if config.kind != "phpunit" {
+        return None;
+    }
+    let command = config.command.rsplit(['/', '\\']).next()?;
+    let (runner, at) = match command {
+        "php" | "php.exe" => (config.args.first()?.rsplit(['/', '\\']).next()?, 1),
+        _ => (command, 0),
+    };
+    match runner {
+        "phpunit" | "phpunit.bat" | "phpunit.phar" => Some(("PHPUnit", at)),
+        "pest" | "pest.bat" | "pest.phar" => Some(("Pest", at)),
+        _ => None,
+    }
+}
+
 /// How to run `config` with coverage. `out` is an empty directory for the run's
 /// data; it must exist (the Gradle init script is written there). Probes tools,
 /// so call it from a blocking thread.
@@ -65,10 +107,14 @@ pub fn prepare(root: &Path, config: &RunConfig, out: &Path) -> CoveragePrepared 
         return xcode(root, config, out);
     }
     let dir = wrap::run_dir(root, config);
+    if let Some((runner, at)) = php_runner(config) {
+        return php(config, &dir, out, runner, at);
+    }
     let program = program_name(&config.command);
     let first = config.args.first().map(String::as_str).unwrap_or_default();
     match program.as_str() {
         "cargo" => cargo(config, &dir, out),
+        "dotnet" => crate::dotnet::prepare(config, &dir, out),
         "go" if first == "test" => go(config, &dir, out),
         "go" => unsupported("Go coverage is collected by `go test`; run a test configuration with coverage."),
         "mvn" | "mvnw" => maven(config, &dir),
@@ -85,6 +131,30 @@ pub fn prepare(root: &Path, config: &RunConfig, out: &Path) -> CoveragePrepared 
             None => unsupported(format!("No coverage runner is known for '{}'.", config.name)),
         },
     }
+}
+
+fn php(config: &RunConfig, dir: &Path, out: &Path, runner: &str, at: usize) -> CoveragePrepared {
+    for arg in &config.args[at..] {
+        match arg.split_once('=').map_or(arg.as_str(), |(name, _)| name) {
+            "--no-coverage" => {
+                return unsupported("Remove --no-coverage from the PHP test configuration to run with coverage.");
+            }
+            "--coverage-cobertura" => {
+                return unsupported("Remove --coverage-cobertura so the IDE can choose the report path.");
+            }
+            _ => {}
+        }
+    }
+    let mut launch = config.clone();
+    launch.args.splice(at..at, [s("--coverage-cobertura"), path(&out.join("coverage.cobertura.xml"))]);
+    launch.env.insert(s("XDEBUG_MODE"), s("coverage"));
+    let report = CoverageReportSpec::Cobertura {
+        runner: s(runner),
+        dir: out.into(),
+        base: dir.into(),
+        hint: s("Enable Xdebug or PCOV and configure the PHPUnit source filter."),
+    };
+    CoveragePrepared::Ready { runner: s(runner), launch: Box::new(launch), report }
 }
 
 fn cargo(config: &RunConfig, dir: &Path, out: &Path) -> CoveragePrepared {
@@ -383,6 +453,97 @@ mod tests {
     }
 
     #[test]
+    fn php_coverage_keeps_the_runner_and_selected_test() {
+        let root = tempfile::tempdir().unwrap();
+        let out = root.path().join("coverage data");
+        for (command, script, runner) in [
+            ("phpunit", None, "PHPUnit"),
+            ("vendor/bin/pest", None, "Pest"),
+            (r"C:\My Project\vendor\bin\phpunit.bat", None, "PHPUnit"),
+            ("tools/pest.phar", None, "Pest"),
+            ("php", Some("vendor/bin/phpunit"), "PHPUnit"),
+            (r"C:\PHP\php.exe", Some(r"my tools\pest.phar"), "Pest"),
+        ] {
+            let mut config = cfg("phpunit", command, &["-c", "phpunit.xml", "--filter", "testDuty", "DutyTest.php"]);
+            if let Some(script) = script {
+                config.args.insert(0, s(script));
+            }
+            config.cwd = Some("app".into());
+            config.env.insert(s("XDEBUG_MODE"), s("debug"));
+            config.env.insert(s("APP_ENV"), s("test"));
+            let original = config.clone();
+            let plan = prepare(root.path(), &config, &out);
+            let (run, report) = launch(&plan);
+            let mut expected = original.clone();
+            let at = usize::from(script.is_some());
+            expected.args.splice(at..at, [s("--coverage-cobertura"), path(&out.join("coverage.cobertura.xml"))]);
+            expected.env.insert(s("XDEBUG_MODE"), s("coverage"));
+            assert_eq!(run, &expected);
+            assert_eq!(config, original);
+            assert!(matches!(report, CoverageReportSpec::Cobertura { runner: label, dir, base, .. }
+                if label == runner && dir.0 == out && base.0 == root.path().join("app")));
+        }
+    }
+
+    #[test]
+    fn php_coverage_reads_only_this_runs_class_lines() {
+        let root = tempfile::tempdir().unwrap();
+        let out = root.path().join("first run");
+        std::fs::create_dir(&out).unwrap();
+        let config = cfg("phpunit", "vendor/bin/pest", &[]);
+        let plan = prepare(root.path(), &config, &out);
+        let (run, report) = launch(&plan);
+        std::fs::write(
+            &run.args[1],
+            r#"<coverage><sources><source>src/Shipping</source></sources>
+                <packages><package name="Charges.php"><classes><class filename="Charges.php">
+                <methods><method name="dutyFree"><lines><line number="16" hits="2"/></lines></method></methods>
+                <lines><line number="16" hits="2"/><line number="21" hits="0"/></lines>
+                </class></classes></package></packages></coverage>"#,
+        )
+        .unwrap();
+        let suite = crate::collect(report).unwrap();
+        assert_eq!(suite.runner, "Pest");
+        assert!(!suite.has_branches);
+        assert_eq!(suite.files.len(), 1);
+        let file = &suite.files[0];
+        assert_eq!(file.path.0, root.path().join("src/Shipping/Charges.php"));
+        assert_eq!((file.lines_covered, file.lines_total), (1, 2));
+        assert_eq!((file.lines[0].line, file.lines[0].hits), (15, 2));
+        assert_eq!((file.lines[1].line, file.lines[1].hits), (20, 0));
+
+        let next = prepare(root.path(), &config, &root.path().join("second run"));
+        let error = crate::collect(launch(&next).1).unwrap_err();
+        assert_eq!(
+            error.message,
+            "the run produced no coverage report. Enable Xdebug or PCOV and configure the PHPUnit source filter."
+        );
+    }
+
+    #[test]
+    fn php_coverage_rejects_conflicting_flags_and_skips_wrappers() {
+        let root = tempfile::tempdir().unwrap();
+        for flag in ["--no-coverage", "--no-coverage=1", "--coverage-cobertura", "--coverage-cobertura=own.xml"] {
+            let config = cfg("phpunit", "php", &["vendor/bin/pest", flag, "own.xml"]);
+            let plan = prepare(root.path(), &config, root.path());
+            let option = flag.split('=').next().unwrap();
+            assert!(matches!(plan, CoveragePrepared::Unsupported { reason } if reason.contains(option)));
+        }
+        for config in [
+            cfg("shell", "phpunit", &[]),
+            cfg("php", "php", &["vendor/bin/pest"]),
+            cfg("phpunit", "composer", &["test"]),
+            cfg("phpunit", "php.cmd", &["vendor/bin/pest"]),
+            cfg("phpunit", r"tools\php.bat", &["phpunit.phar"]),
+            cfg("phpunit", "php", &["-d", "xdebug.mode=coverage", "vendor/bin/phpunit"]),
+            cfg("phpunit", "php", &["test.php"]),
+            cfg("phpunit", "my-pest", &[]),
+        ] {
+            assert!(matches!(prepare(root.path(), &config, root.path()), CoveragePrepared::Unsupported { .. }));
+        }
+    }
+
+    #[test]
     fn go_test_gets_a_cover_profile() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("go.mod"), "module example.com/m\n").unwrap();
@@ -576,5 +737,98 @@ mod tests {
             prepare(dir.path(), &cfg("make", "make", &["all"]), dir.path()),
             CoveragePrepared::Unsupported { .. }
         ));
+    }
+
+    /// The coverage init script on a real Gradle, with and without Isolated Projects (#8261).
+    /// Needs `JAVA_HOME` and Gradle (`OPENIDEA_TEST_GRADLE`, else `gradle` on the search path).
+    #[test]
+    fn gradle_init_script_configures_each_project() {
+        let gradle = std::env::var_os("JAVA_HOME").and_then(|_| {
+            std::env::var_os("OPENIDEA_TEST_GRADLE")
+                .map(std::path::PathBuf::from)
+                .or_else(|| ide_core::process::find_executable("gradle", &ide_core::tool_path::search_path()))
+        });
+        let Some(gradle) = gradle else {
+            eprintln!("skipped: needs JAVA_HOME and gradle (OPENIDEA_TEST_GRADLE)");
+            return;
+        };
+        let version = std::process::Command::new(&gradle).arg("--version").output().unwrap();
+        let version =
+            String::from_utf8_lossy(&version.stdout).lines().find_map(|l| l.strip_prefix("Gradle ").map(str::to_owned));
+        let mut parts = version
+            .expect("a `Gradle x.y` line")
+            .trim()
+            .split('.')
+            .map(|p| p.parse::<u32>().unwrap_or(0))
+            .collect::<Vec<_>>();
+        parts.resize(2, 0);
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let script = base.join("coverage.init.gradle");
+        std::fs::write(&script, GRADLE_INIT).unwrap();
+        for (name, props) in [
+            ("plain", ""),
+            (
+                "isolated",
+                "org.gradle.configuration-cache=true\norg.gradle.isolated-projects=true\norg.gradle.unsafe.isolated-projects=true\n",
+            ),
+        ] {
+            if name == "isolated" && (parts[0], parts[1]) < (8, 8) {
+                // Before Gradle 8.8 the script keeps reading every project, as the plain build checked.
+                continue;
+            }
+            let root = base.join(name);
+            for (rel, text) in [
+                ("gradle.properties", format!("org.gradle.daemon=false\n{props}")),
+                ("settings.gradle", "include 'lib'\n".to_owned()),
+                ("build.gradle", String::new()),
+                (
+                    "lib/build.gradle",
+                    "plugins { id 'java' }\nrepositories { mavenCentral() }\n\
+                     dependencies { testImplementation 'org.junit.jupiter:junit-jupiter:5.11.0'; \
+                     testRuntimeOnly 'org.junit.platform:junit-platform-launcher' }\n\
+                     test { useJUnitPlatform() }\n"
+                        .to_owned(),
+                ),
+                (
+                    "lib/src/main/java/l/L.java",
+                    "package l;\npublic class L { public static int one() { return 1; } }\n".to_owned(),
+                ),
+                (
+                    "lib/src/test/java/l/LTest.java",
+                    "package l;\nclass LTest { @org.junit.jupiter.api.Test void one() { L.one(); } }\n".to_owned(),
+                ),
+            ] {
+                let path = root.join(rel);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            }
+            let report = root.join("lib/build/reports/jacoco/test/jacocoTestReport.xml");
+            // With Isolated Projects the configuration cache is on: a miss, then a hit.
+            for pass in if name == "isolated" { &["miss", "hit"][..] } else { &["run"][..] } {
+                // Fresh test results and execution data, so each pass runs the tests under the agent.
+                for dir in ["lib/build/jacoco", "lib/build/test-results", "lib/build/reports"] {
+                    let _ = std::fs::remove_dir_all(root.join(dir));
+                }
+                let out = std::process::Command::new(&gradle)
+                    .args(["--console=plain", "--init-script"])
+                    .arg(&script)
+                    .arg(":lib:test")
+                    .current_dir(&root)
+                    .output()
+                    .unwrap();
+                let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+                assert!(out.status.success(), "{name} {pass}:\n{text}");
+                let xml =
+                    std::fs::read_to_string(&report).unwrap_or_else(|_| panic!("{name} {pass}: no report\n{text}"));
+                assert_eq!(text.contains("Reusing configuration cache."), *pass == "hit", "{name} {pass}:\n{text}");
+                let method =
+                    xml.split(r#"<method name="one" desc="()I""#).nth(1).and_then(|m| m.split("</method>").next());
+                assert!(
+                    method.is_some_and(|m| m.contains(r#"<counter type="LINE" missed="0" covered="1"/>"#)),
+                    "{name} {pass}: {xml}"
+                );
+            }
+        }
     }
 }

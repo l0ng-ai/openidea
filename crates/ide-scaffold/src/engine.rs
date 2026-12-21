@@ -1,8 +1,10 @@
 //! Creating a project: requirements, the generator's zip / commands / files in a staging
 //! directory next to the target, then one rename. A failed or cancelled run leaves nothing.
 
-use crate::catalog::def;
-use crate::model::{CreateRequest, Cwd, Def, Field, RequireDef, Requirement, ScaffoldEvent, StepDef, Values};
+use crate::catalog::{def_entry, plugin_policy};
+use crate::model::{
+    ArgDef, CreateRequest, Cwd, Def, Field, Provider, RequireDef, Requirement, ScaffoldEvent, StepDef, Values,
+};
 use crate::providers;
 use crate::template::{matches, render};
 use ide_core::error::ErrorKind;
@@ -44,6 +46,39 @@ fn search_path() -> OsString {
     ide_core::process::host_var_os("PATH").unwrap_or_default()
 }
 
+/// Where a generator's programs are found, and what they run with.
+pub(crate) struct Toolchain {
+    search: OsString,
+    goroot: Option<PathBuf>,
+}
+
+impl Toolchain {
+    /// The host `PATH`. A generator that needs `go` gets the GOROOT chosen in Settings first on
+    /// it and as `GOROOT`, as Run and gopls do, while that GOROOT still holds a `go`.
+    fn new(def: &Def, values: &Values, goroot: Option<&Path>) -> Self {
+        let search = search_path();
+        let needs_go = needs(def, values, "go");
+        let usable = |g: &&Path| ide_core::tool_path::find_command("go", g.join("bin").as_os_str(), g).is_some();
+        match goroot.filter(|_| needs_go).filter(usable) {
+            Some(goroot) => Toolchain {
+                search: std::env::join_paths(std::iter::once(goroot.join("bin")).chain(std::env::split_paths(&search)))
+                    .unwrap_or(search),
+                goroot: Some(goroot.to_path_buf()),
+            },
+            None => Toolchain { search, goroot: None },
+        }
+    }
+
+    fn command(&self, program: &Path) -> Command {
+        let mut cmd = Command::new(program);
+        cmd.env("PATH", &self.search);
+        if let Some(goroot) = &self.goroot {
+            cmd.env("GOROOT", goroot);
+        }
+        cmd
+    }
+}
+
 /// `values` plus every field's rendered default it lacks, `name` included.
 fn with_defaults(def: &Def, name: &str, values: &Values) -> Values {
     let mut out = values.clone();
@@ -70,13 +105,17 @@ fn project_folder(def: &Def, name: &str, values: &Values) -> String {
         .unwrap_or_else(|| name.to_owned())
 }
 
-/// The fields a project service adds to the form (its metadata); empty for other generators.
+/// The fields a project service or remote-fields adds to the form; empty for other generators.
 pub fn options(id: &str, values: &Values, cancel: &CancellationToken) -> IdeResult<Vec<Field>> {
-    let def = def(id).ok_or_else(|| unknown(id))?;
-    match &def.service {
-        Some(service) => providers::fields(service.provider, values, cancel),
-        None => Ok(Vec::new()),
+    let (owner, def) = def_entry(id).ok_or_else(|| unknown(id))?;
+    let mut out = match &def.service {
+        Some(service) => providers::fields(service.provider, values, cancel)?,
+        None => Vec::new(),
+    };
+    if !def.remote_fields.is_empty() {
+        out.extend(providers::remote_fields(&def.remote_fields, owner.as_deref(), cancel)?);
     }
+    Ok(out)
 }
 
 /// `a` ≥ `b`, comparing the numeric parts of dotted versions.
@@ -96,16 +135,35 @@ pub(crate) fn version_at_least(a: &str, b: &str) -> bool {
     true
 }
 
-fn requirement(r: &RequireDef, values: &Values, search: &OsString) -> Requirement {
+fn resolve_executable(program: &str, tools: &Toolchain, owner: Option<&str>) -> Result<PathBuf, String> {
+    if let Some(plugin_id) = owner {
+        let policy =
+            plugin_policy().ok_or_else(|| format!("`process:{program}` is not authorized for plugin `{plugin_id}`"))?;
+        return policy.resolve_program(plugin_id, program);
+    }
+    ide_core::process::find_executable(program, &tools.search).ok_or_else(|| format!("`{program}` is not installed"))
+}
+
+fn check_requirement(
+    r: &RequireDef,
+    values: &Values,
+    tools: &Toolchain,
+    owner: Option<&str>,
+) -> (Requirement, Option<String>) {
     let program = render(&r.program, values);
     let min = r.min.clone();
-    let found_path = ide_core::process::find_executable(&program, search);
+    let resolved = resolve_executable(&program, tools, owner);
+    let (found_path, denied) = match resolved {
+        Ok(path) => (Some(path), None),
+        Err(reason) if owner.is_some() => (None, Some(reason)),
+        Err(_) => (None, None),
+    };
     let found = found_path.as_ref().and_then(|path| {
         if r.version_args.is_empty() {
             return Some(String::new());
         }
-        let mut cmd = Command::new(path);
-        cmd.args(&r.version_args).env("PATH", search);
+        let mut cmd = tools.command(path);
+        cmd.args(&r.version_args);
         let (ok, out) = run_quiet(cmd, std::time::Duration::from_secs(20))?;
         // A failing version command (`dotnet` without an SDK) reports no version.
         Some(if ok { parse_version(&out).unwrap_or_default() } else { String::new() })
@@ -115,17 +173,27 @@ fn requirement(r: &RequireDef, values: &Values, search: &OsString) -> Requiremen
         (Some(_), None) => true,
         (Some(v), Some(min)) => !v.is_empty() && version_at_least(v, min),
     };
-    Requirement { program, min, found: found.filter(|v| !v.is_empty()), satisfied, hint: r.hint.clone() }
+    let hint = denied.clone().unwrap_or_else(|| r.hint.clone());
+    (Requirement { program, min, found: found.filter(|v| !v.is_empty()), satisfied, hint }, denied)
+}
+
+fn needs(def: &Def, values: &Values, program: &str) -> bool {
+    def.requires.iter().any(|r| matches(&r.when, values) && render(&r.program, values) == program)
+}
+
+/// Whether generator `id` runs `program` for `values`.
+pub fn needs_program(id: &str, values: &Values, program: &str) -> bool {
+    def_entry(id).is_some_and(|(_, def)| needs(&def, &with_defaults(&def, "app", values), program))
 }
 
 /// The programs `id` needs for `values`, and whether this machine has them.
-pub fn requirements(id: &str, values: &Values) -> IdeResult<Vec<Requirement>> {
-    let def = def(id).ok_or_else(|| unknown(id))?;
-    let values = with_defaults(def, "app", values);
-    let search = search_path();
+pub fn requirements(id: &str, values: &Values, goroot: Option<&Path>) -> IdeResult<Vec<Requirement>> {
+    let (owner, def) = def_entry(id).ok_or_else(|| unknown(id))?;
+    let values = with_defaults(&def, "app", values);
+    let tools = Toolchain::new(&def, &values, goroot);
     let mut out: Vec<Requirement> = Vec::new();
     for r in def.requires.iter().filter(|r| matches(&r.when, &values)) {
-        let req = requirement(r, &values, &search);
+        let (req, _) = check_requirement(r, &values, &tools, owner.as_deref());
         if !out.iter().any(|o| o.program == req.program) {
             out.push(req);
         }
@@ -218,13 +286,13 @@ pub(crate) fn strip_ansi(s: &str) -> String {
 /// The program and arguments of `step`: its `program`, or the `package` run through the
 /// package manager chosen in the `pm` field.
 pub(crate) fn argv(step: &StepDef, values: &Values) -> Vec<String> {
-    let args = step
-        .args
-        .iter()
-        .flat_map(|a| a.applied(values))
-        .map(|a| render(a, values))
-        .filter(|a| !a.is_empty())
-        .collect::<Vec<_>>();
+    let mut args = Vec::new();
+    for arg in &step.args {
+        match arg {
+            ArgDef::Options { options } => providers::merge_args(&mut args, providers::template_args(values, options)),
+            _ => args.extend(arg.applied(values).into_iter().map(|a| render(a, values)).filter(|a| !a.is_empty())),
+        }
+    }
     let Some(package) = &step.package else {
         return std::iter::once(render(&step.program, values)).chain(args).collect();
     };
@@ -243,25 +311,36 @@ fn run_step(
     step: &StepDef,
     values: &Values,
     project: &Path,
-    search: &OsString,
+    tools: &Toolchain,
+    owner: Option<&str>,
     cancel: &CancellationToken,
     emit: Emit,
 ) -> IdeResult<()> {
     let argv = argv(step, values);
     emit(ScaffoldEvent::Step { text: step.label.clone() });
-    let Some(program) = ide_core::process::find_executable(&argv[0], search) else {
-        if step.optional {
-            emit(ScaffoldEvent::Line { text: format!("`{}` is not installed; skipped", argv[0]) });
-            return Ok(());
+    let program = match resolve_executable(&argv[0], tools, owner) {
+        Ok(path) => path,
+        Err(reason) if owner.is_some() => {
+            if step.optional {
+                emit(ScaffoldEvent::Line { text: format!("{reason}; skipped") });
+                return Ok(());
+            }
+            return Err(IdeError::new(ErrorKind::PermissionDenied, reason));
         }
-        return Err(IdeError::unavailable(format!("`{}` is not installed", argv[0])));
+        Err(_) => {
+            if step.optional {
+                emit(ScaffoldEvent::Line { text: format!("`{}` is not installed; skipped", argv[0]) });
+                return Ok(());
+            }
+            return Err(IdeError::unavailable(format!("`{}` is not installed", argv[0])));
+        }
     };
     let cwd = match step.cwd {
         Cwd::Project => project.to_path_buf(),
         Cwd::Parent => project.parent().unwrap_or(project).to_path_buf(),
     };
-    let mut cmd = Command::new(program);
-    cmd.args(&argv[1..]).current_dir(cwd).env("PATH", search);
+    let mut cmd = tools.command(&program);
+    cmd.args(&argv[1..]).current_dir(cwd);
     // Official CLIs take their defaults instead of asking when they see a CI run.
     cmd.env("CI", "1").env("NO_COLOR", "1").env("FORCE_COLOR", "0").env("npm_config_yes", "true");
     for (key, value) in &step.env {
@@ -311,11 +390,10 @@ fn hoist_single_dir(dir: &Path) -> IdeResult<()> {
 fn write_files(def: &Def, values: &Values, project: &Path) -> IdeResult<()> {
     for file in def.files.iter().filter(|f| f.applies(values)) {
         let rel = render(&file.path, values);
-        let rel = Path::new(&rel);
-        if rel.is_absolute() || rel.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
-            return Err(IdeError::internal(format!("generator file outside the project: {}", rel.display())));
+        if !crate::catalog::is_safe_rel_path(&rel) {
+            return Err(IdeError::internal(format!("generator file outside the project: {rel}")));
         }
-        let path = project.join(rel);
+        let path = project.join(&rel);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -372,13 +450,15 @@ fn download_service(
     cancel: &CancellationToken,
     emit: Emit,
 ) -> IdeResult<()> {
-    let Some(service) = &def.service else { return Ok(()) };
+    let Some(service) = def.service.as_ref().filter(|s| s.provider != Provider::DotnetNew) else {
+        return Ok(());
+    };
     let url = providers::download_url(service.provider, values);
     emit(ScaffoldEvent::Step { text: "Downloading the project".into() });
     emit(ScaffoldEvent::Line { text: url.clone() });
     let zip = staging.join("project.zip");
     let sink = line_sink(emit);
-    Http::new(&search_path())?.download(&url, &zip, None, cancel, &sink)?;
+    providers::for_server(Http::new(&search_path())?, &url).download(&url, &zip, None, cancel, &sink)?;
     emit(ScaffoldEvent::Step { text: "Extracting".into() });
     extract(&zip, ArchiveKind::Zip, project, "", cancel)?;
     let _ = std::fs::remove_file(&zip);
@@ -396,14 +476,32 @@ fn download_service(
 }
 
 /// Creates the project `req` describes and returns its directory.
-pub fn create(req: &CreateRequest, cancel: &CancellationToken, emit: Emit) -> IdeResult<PathBuf> {
-    let def = def(&req.generator).ok_or_else(|| unknown(&req.generator))?;
-    create_with(def, req, cancel, emit)
+pub fn create(
+    req: &CreateRequest,
+    goroot: Option<&Path>,
+    cancel: &CancellationToken,
+    emit: Emit,
+) -> IdeResult<PathBuf> {
+    let (owner, def) = def_entry(&req.generator).ok_or_else(|| unknown(&req.generator))?;
+    create_with_owner(&def, owner.as_deref(), req, goroot, cancel, emit)
 }
 
+#[cfg(test)]
 pub(crate) fn create_with(
     def: &Def,
     req: &CreateRequest,
+    goroot: Option<&Path>,
+    cancel: &CancellationToken,
+    emit: Emit,
+) -> IdeResult<PathBuf> {
+    create_with_owner(def, None, req, goroot, cancel, emit)
+}
+
+pub(crate) fn create_with_owner(
+    def: &Def,
+    owner: Option<&str>,
+    req: &CreateRequest,
+    goroot: Option<&Path>,
     cancel: &CancellationToken,
     emit: Emit,
 ) -> IdeResult<PathBuf> {
@@ -411,7 +509,10 @@ pub(crate) fn create_with(
     if let Some(e) = name_error(name) {
         return Err(IdeError::invalid(e));
     }
-    let values = with_defaults(def, name, &req.values);
+    let mut values = with_defaults(def, name, &req.values);
+    if def.service.as_ref().is_some_and(|s| s.provider == Provider::DotnetNew) {
+        providers::without_default_options(&mut values, cancel);
+    }
     if let Some(platform) = values.get("platform")
         && !def.platforms.is_empty()
         && !def.platforms.contains(platform)
@@ -431,14 +532,17 @@ pub(crate) fn create_with(
         return Err(IdeError::invalid(format!("{} already exists and is not empty", target.display())));
     }
 
-    let search = search_path();
+    let tools = Toolchain::new(def, &values, goroot);
     let mut missing = def
         .requires
         .iter()
         .filter(|r| matches(&r.when, &values))
-        .map(|r| requirement(r, &values, &search))
-        .filter(|r| !r.satisfied);
-    if let Some(r) = missing.next() {
+        .map(|r| check_requirement(r, &values, &tools, owner))
+        .filter(|(r, _)| !r.satisfied);
+    if let Some((r, denied)) = missing.next() {
+        if let Some(reason) = denied {
+            return Err(IdeError::new(ErrorKind::PermissionDenied, reason));
+        }
         let need = r.min.as_ref().map(|m| format!(" {m} or later")).unwrap_or_default();
         return Err(IdeError::unavailable(format!("`{}`{need} is required to create this project", r.program)));
     }
@@ -460,7 +564,7 @@ pub(crate) fn create_with(
         if step.cwd == Cwd::Project {
             std::fs::create_dir_all(&project)?;
         }
-        run_step(step, &values, &project, &search, cancel, emit)?;
+        run_step(step, &values, &project, &tools, owner, cancel, emit)?;
     }
     if !project.is_dir() {
         return Err(IdeError::internal(format!("the generator did not create {}", project.display())));
@@ -474,7 +578,7 @@ pub(crate) fn create_with(
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
-        run_step(step, &values, &project, &search, cancel, emit)?;
+        run_step(step, &values, &project, &tools, owner, cancel, emit)?;
     }
     let git_dir = project.join(".git");
     if !(req.git && def.git) && git_dir.is_dir() {

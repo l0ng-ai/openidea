@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { setLocale } from "@/platform/i18n";
 import { provideEditorService } from "@/workbench/contributions";
 
 const { snapshotCompletion } = vi.hoisted(() => ({ snapshotCompletion: vi.fn() }));
@@ -15,7 +16,7 @@ vi.mock("@/editor/api", async (importOriginal) => ({
   }),
 }));
 import { addBreakpoint, useBreakpoints } from "../breakpoints/store";
-import { useExceptionBreakpoints } from "../breakpoints/exceptions";
+import { loadExceptionBreakpoints, mergeKnown, useExceptionBreakpoints } from "../breakpoints/exceptions";
 import { loadExceptionClasses, removeAllExceptionClasses, useExceptionClasses } from "../breakpoints/exceptionClasses";
 import { DebuggerOverlays } from "../ui/Overlays";
 import { useOverlays } from "../ui/popoverStore";
@@ -123,6 +124,72 @@ describe("the Breakpoints dialog", () => {
     fireEvent.change(condition(), { target: { value: "value == 3" } });
     clickRow("main.py:7", 1);
     expect(breakpointAt(2).condition).toBe("value == 3");
+  });
+
+  it("offers PHP exception filters before the first session and remembers choices per project", async () => {
+    const initial = useExceptionBreakpoints.getState();
+    loadExceptionBreakpoints("/inventory");
+    render(<DebuggerOverlays />);
+    const group = within(screen.getByRole("group", { name: "php-debug exception filters" }));
+    const en = ["Notices", "Warnings", "Errors", "Deprecations", "Exceptions", "Everything"];
+    const zh = ["提示", "警告", "错误", "弃用提示", "异常", "全部"];
+    const expectFilters = (names: string[], everything: boolean) => {
+      const boxes = group.getAllByRole<HTMLInputElement>("checkbox");
+      expect(boxes.map((box) => box.labels?.[0]?.textContent)).toEqual(names);
+      expect(boxes.map((box) => box.checked)).toEqual([false, false, false, false, false, everything]);
+    };
+    expectFilters(en, false);
+    fireEvent.click(group.getByRole("checkbox", { name: "Everything" }));
+    expect(useExceptionBreakpoints.getState().choices).toEqual({ "php-debug:*": true });
+    act(() => loadExceptionBreakpoints("/orders"));
+    expectFilters(en, false);
+    act(() => loadExceptionBreakpoints("/inventory"));
+    try {
+      await act(async () => {
+        await setLocale("zh");
+      });
+      expectFilters(zh, true);
+      const filters = ["Notice", "Warning", "Error", "Deprecated", "Exception", "*"].map((filter, i) => ({
+        filter,
+        label: en[i]!,
+        default: false,
+        supportsCondition: false,
+        description: null,
+      }));
+      act(() => useExceptionBreakpoints.setState({ known: mergeKnown({}, [{ adapter: "php-debug", filters }]) }));
+      expectFilters(zh, true);
+      await act(async () => {
+        await setLocale("en");
+      });
+      expectFilters(en, true);
+    } finally {
+      await act(async () => {
+        useExceptionBreakpoints.setState(initial);
+        await setLocale("en");
+      });
+      localStorage.removeItem("openidea.debugger.exceptions:/inventory");
+    }
+  });
+
+  it("limits a .NET exception filter to the types typed under it, saved when the dialog closes", () => {
+    useExceptionBreakpoints.setState({ root: "/p", choices: {}, conditions: {} });
+    render(<DebuggerOverlays />);
+    const group = within(dialog()).getByRole("group", { name: "netcoredbg exception filters" });
+    const types = () => within(dialog()).getByLabelText("Exception types: All Exceptions") as HTMLInputElement;
+    expect(types().disabled).toBe(true);
+    fireEvent.click(within(group).getByRole("checkbox", { name: "All Exceptions" }));
+    expect(types().disabled).toBe(false);
+    fireEvent.change(types(), { target: { value: " System.ArgumentException " } });
+    fireEvent.click(within(dialog()).getByRole("button", { name: "Done" }));
+    expect(useExceptionBreakpoints.getState().conditions).toEqual({ "netcoredbg:all": "System.ArgumentException" });
+
+    act(() => useOverlays.setState({ breakpoints: { id: null } } as never));
+    expect(types().value).toBe("System.ArgumentException");
+    fireEvent.change(types(), { target: { value: "" } });
+    fireEvent.blur(types());
+    expect(useExceptionBreakpoints.getState().conditions).toEqual({});
+    // Other adapters' conditions are expressions, which this field does not take.
+    expect(within(dialog()).queryByLabelText(/Exception types: (Caught|Uncaught)/)).toBeNull();
   });
 
   describe("Java exception breakpoints", () => {

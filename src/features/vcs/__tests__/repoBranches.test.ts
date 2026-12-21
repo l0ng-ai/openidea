@@ -1,12 +1,17 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { Branch } from "@/bindings";
 import { useI18n } from "@/platform/i18n";
+import { readTokens } from "@/features/settings/theme/contrast";
 import {
+  branchRepositoryRoots,
   buildMultiRepoRows,
   commonBranches,
   currentRepoFor,
   preferredRepoRow,
+  REPO_COLORS,
   repoColorIndex,
+  repoColorOf,
   repoHeadLabel,
   widgetShowsRepo,
   type RepoEntry,
@@ -308,6 +313,7 @@ describe("buildMultiRepoRows with repositories on different branches", () => {
       "repo ology-gateway [dev] c3",
       "---",
       "v Recent Branches in ology-collect",
+      "  ology-collect:release/1.0",
       "  ology-collect:dev",
       "> Local Branches in ology-collect",
       "> Remote Branches in ology-collect",
@@ -318,7 +324,7 @@ describe("buildMultiRepoRows with repositories on different branches", () => {
   it("groups the current repository's branches by prefix, opening the current branch's folder", () => {
     const expanded = new Map([["repo:local", true]]);
     const rows = summary(buildMultiRepoRows({ ...input, expanded, current: "/p/ology-collect", query: "" }));
-    expect(rows.slice(6, 11)).toEqual([
+    expect(rows.slice(7, 12)).toEqual([
       "v Local Branches in ology-collect",
       "  ology-collect:main",
       "  v release",
@@ -351,6 +357,7 @@ describe("buildMultiRepoRows with repositories on different branches", () => {
     const rows = summary(buildMultiRepoRows({ ...input, expanded, current: "/elsewhere", query: "" }));
     expect(rows.slice(4)).toEqual([
       "v Recent Branches in ology-collect",
+      "  ology-collect:release/1.0",
       "  ology-collect:dev",
       "> Local Branches in ology-collect",
       "> Remote Branches in ology-collect",
@@ -372,8 +379,63 @@ describe("buildMultiRepoRows with repositories on different branches", () => {
 });
 
 describe("repository colours and heads", () => {
-  it("gives up to nine repositories distinct colours, then cycles", () => {
-    expect(Array.from({ length: 10 }, (_, i) => repoColorIndex(i))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 1]);
+  it("gives up to fourteen repositories distinct colours, then cycles", () => {
+    expect(Array.from({ length: 16 }, (_, i) => repoColorIndex(i))).toEqual([
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 1, 2,
+    ]);
+  });
+
+  it("colours repositories in IDEA's order: red, green, blue-violet, orange, teal…", () => {
+    // RepositoryColors.NEW_UI_REPOSITORY_COLORS: JBColor(light, dark); high contrast takes the dark one.
+    const idea = [
+      ["#ff6285", "#865762"],
+      ["#89c398", "#436946"],
+      ["#6d5ff3", "#5b53af"],
+      ["#f2b181", "#825845"],
+      ["#32e0d9", "#389895"],
+      ["#fed277", "#826a41"],
+      ["#f95cff", "#88458a"],
+      ["#be906d", "#947259"],
+      ["#4ff2b7", "#178e63"],
+      ["#a177f4", "#583d7a"],
+      ["#3fb3b8", "#227985"],
+      ["#b979b9", "#875887"],
+      ["#ecca88", "#8c7b58"],
+      ["#c9ccd6", "#5a5d6b"],
+    ];
+    const css = readFileSync(`${process.cwd()}/src/styles/tokens.css`, "utf8");
+    const dark = readTokens(css, ":root");
+    const light = readTokens(css, ':root[data-theme="light"]');
+    const hc = { ...dark, ...readTokens(css, ':root[data-theme="dark-hc"]') };
+    const slots = Array.from({ length: REPO_COLORS }, (_, i) => `--repo-color-${repoColorIndex(i)}`);
+    expect(slots.map((t) => [light[t], dark[t]])).toEqual(idea);
+    expect(slots.map((t) => hc[t])).toEqual(idea.map(([, d]) => d));
+  });
+
+  it("colours a repository with its branches popup row's colour, its linked worktrees too", () => {
+    const roots = ["/p", "/p/a", "/p/a-wt", "/p/b"];
+    const branchRoots = { "/p/a-wt": "/p/a" };
+    const popupRepos = branchRepositoryRoots(roots, branchRoots, "/p/a-wt").map((root) => ({ ...repo(root), root }));
+    const rows = buildMultiRepoRows({
+      repos: popupRepos,
+      branches: {},
+      actions: [],
+      expanded: new Map<string, boolean>(),
+      sync: true,
+      query: "",
+      current: "/p/b",
+    });
+    const popup = new Map(rows.flatMap((r) => (r.type === "repo" ? [[r.repo.root, r.color] as const] : [])));
+    expect(roots.map((r) => repoColorOf(r, roots, branchRoots))).toEqual([
+      popup.get("/p"),
+      popup.get("/p/a-wt"),
+      popup.get("/p/a-wt"),
+      popup.get("/p/b"),
+    ]);
+    expect(roots.map((r) => repoColorOf(r, roots, branchRoots))).toEqual([1, 2, 2, 3]);
+    expect(repoColorOf("/p", ["/p"], {})).toBeNull();
+    expect(repoColorOf("/p/a-wt", ["/p/a", "/p/a-wt"], branchRoots)).toBeNull();
+    expect(repoColorOf("/elsewhere", roots, branchRoots)).toBeNull();
   });
 
   it("names a detached HEAD by its short commit", () => {

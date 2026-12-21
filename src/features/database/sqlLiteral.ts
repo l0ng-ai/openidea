@@ -2,7 +2,7 @@
 import type { DbDriver } from "@/platform/ipc";
 import type { Cell } from "./model";
 
-type LiteralKind = "text" | "number" | "binary";
+export type LiteralKind = "text" | "number" | "binary";
 
 /** A decimal number every dialect reads, unlike JavaScript's `Number` (`""`, `0x10`). */
 const DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;

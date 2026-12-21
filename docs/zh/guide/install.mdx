@@ -73,7 +73,7 @@ chmod +x OpenIDEA_<version>_amd64.AppImage
 
 </CodeGroup>
 
-应用需要 WebKitGTK 4.1，`.deb` 和 `.rpm` 包会把它作为依赖一起安装。
+应用需要 glibc 2.35 及以上和 WebKitGTK 4.1，例如 Ubuntu 22.04、Debian 12 及更新的版本；`.deb` 和 `.rpm` 包会把 WebKitGTK 作为依赖一起安装。AppImage 自带 WebKitGTK，但仍使用系统的 glibc 和 libstdc++，所以在更老的系统上同样无法启动（启动时报找不到 `GLIBC_2.xx`）。Red Hat Enterprise Linux 9 及其衍生版、Debian 11 以及基于 Debian 11 或更早版本的发行版不受支持：它们的 glibc 较旧，也没有 WebKitGTK 4.1。
 
 <Note>AppImage 请放在固定位置。`openidea` 命令指向这个 AppImage 文件，移动之后需要重新安装命令。</Note>
 

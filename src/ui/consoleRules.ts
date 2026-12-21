@@ -6,7 +6,7 @@
  * A whole-line match replaces the level colour (`logColors`); a rule's colours
  * and styles replace the program's own ANSI ones where they apply.
  */
-import type { ConsoleRule } from "@/bindings";
+import type { ConsoleLinkRule, ConsoleRule } from "@/bindings";
 import type { Span, SpanStyle } from "./ansi";
 
 /** The characters of a line rules see; the host's complexity check assumes this many. */
@@ -136,6 +136,118 @@ export function matchConsoleRules(text: string, kind: string, set: ConsoleRuleSe
     set.cache.set(seen, result);
   }
   return result ?? undefined;
+}
+
+function linkStyleOf(rule: ConsoleLinkRule): SpanStyle | undefined {
+  const has = (s: string) => rule.styles.includes(s) || undefined;
+  const style: SpanStyle = {
+    fg: color(rule.foreground),
+    bold: has("bold"),
+    italic: has("italic"),
+    underline: has("underline"),
+    strike: has("strikethrough"),
+    dim: has("dim"),
+  };
+  const entries = Object.entries(style).filter(([, v]) => v !== undefined);
+  return entries.length > 0 ? (Object.fromEntries(entries) as SpanStyle) : undefined;
+}
+
+export interface PluginConsoleLinkMatch {
+  kind: "plugin";
+  start: number;
+  end: number;
+  pluginId: string;
+  command: string;
+  argument?: string | null;
+  tooltip?: string | null;
+  style?: SpanStyle;
+}
+
+interface CompiledLinkRule {
+  re: RegExp;
+  pluginId: string;
+  command: string;
+  argument?: string | null;
+  tooltip?: string | null;
+  style?: SpanStyle;
+}
+
+interface ConsoleLinkSet {
+  rules: readonly CompiledLinkRule[];
+  cache: Map<string, readonly PluginConsoleLinkMatch[]>;
+}
+
+const compiledLinks = new WeakMap<ReadonlyMap<string, readonly ConsoleLinkRule[]>, ConsoleLinkSet>();
+const EMPTY_LINKS: readonly PluginConsoleLinkMatch[] = [];
+
+/** Enabled clickable link rules of every provider, in plugin id order then list order (API 1.21). */
+export function compileConsoleLinks(providers: ReadonlyMap<string, readonly ConsoleLinkRule[]>): ConsoleLinkSet {
+  let set = compiledLinks.get(providers);
+  if (set) return set;
+  const rules: CompiledLinkRule[] = [];
+  for (const pluginId of [...providers.keys()].sort()) {
+    for (const rule of providers.get(pluginId)!) {
+      if (!rule.enabled) continue;
+      try {
+        rules.push({
+          re: new RegExp(rule.pattern, rule.ignoreCase ? "gi" : "g"),
+          pluginId,
+          command: rule.command,
+          argument: rule.argument,
+          tooltip: rule.tooltip,
+          style: linkStyleOf(rule),
+        });
+      } catch {
+        // Valid for the host but not here: the rule is skipped.
+      }
+    }
+  }
+  set = { rules, cache: new Map() };
+  compiledLinks.set(providers, set);
+  return set;
+}
+
+function evaluateLinks(seen: string, set: ConsoleLinkSet): readonly PluginConsoleLinkMatch[] {
+  const out: PluginConsoleLinkMatch[] = [];
+  for (const rule of set.rules) {
+    rule.re.lastIndex = 0;
+    for (let m = rule.re.exec(seen); m && out.length < MAX_RANGES; m = rule.re.exec(seen)) {
+      if (m[0].length === 0) {
+        rule.re.lastIndex++;
+        continue;
+      }
+      const start = m.index;
+      const end = start + m[0].length;
+      if (!out.some((existing) => start < existing.end && existing.start < end)) {
+        out.push({
+          kind: "plugin",
+          start,
+          end,
+          pluginId: rule.pluginId,
+          command: rule.command,
+          argument: rule.argument,
+          tooltip: rule.tooltip,
+          style: rule.style,
+        });
+      }
+    }
+  }
+  if (out.length === 0) return EMPTY_LINKS;
+  out.sort((a, b) => a.start - b.start);
+  return out;
+}
+
+/** Clickable plugin links for one stdout/stderr console line (API 1.21). */
+export function matchConsoleLinks(text: string, kind: string, set: ConsoleLinkSet): readonly PluginConsoleLinkMatch[] {
+  if (set.rules.length === 0 || (kind !== "stdout" && kind !== "stderr")) return EMPTY_LINKS;
+  const seen = text.length > MAX_RULE_TEXT ? text.slice(0, MAX_RULE_TEXT) : text;
+  let result = set.cache.get(seen);
+  if (!result) {
+    if (set.cache.size >= MAX_CACHED) set.cache.clear();
+    result = evaluateLinks(seen, set);
+    set.cache.set(seen, result);
+  }
+  return result;
 }
 
 /** `spans` with the rule styles laid over them: whole-line first, then the matched ranges. */

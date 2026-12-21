@@ -30,7 +30,7 @@ export function csharpTargets(text: string): RunTarget[] {
       test = false;
     } else if (match[4] !== undefined) {
       test ||=
-        /(?:^|[.,\s])(?:Fact|Theory|Test|TestCase|TestCaseSource|TestMethod|DataTestMethod)(?:Attribute)?\b/.test(
+        /(?:^|[.,\s])(?:Fact|Theory|Test|TestCase|TestCaseSource|TestMethod|DataTestMethod|UnityTest)(?:Attribute)?\b/.test(
           match[4],
         );
     } else if (match[5]) {

@@ -99,6 +99,8 @@ export interface DocBackend {
   onEncoding?(
     handler: (e: { doc: DocId; encoding: string; hasBom: boolean; lineEnding: LineEnding }) => void,
   ): () => void;
+  /** An open file was made read-only or writable outside the IDE. */
+  onReadOnly?(handler: (e: { doc: DocId; readOnly: boolean }) => void): () => void;
 }
 
 export const ipcBackend: DocBackend = {
@@ -135,6 +137,7 @@ export const ipcBackend: DocBackend = {
   },
   onLanguage: (h) => onIdeEvent("docLanguage", (e) => h(e)),
   onEncoding: (h) => onIdeEvent("docEncoding", (e) => h({ ...e, lineEnding: e.lineEnding as LineEnding })),
+  onReadOnly: (h) => onIdeEvent("docReadOnly", (e) => h(e)),
 };
 
 // ---------------------------------------------------------------------------
@@ -171,6 +174,13 @@ const EXT_LANG: Record<string, string> = {
   java: "java",
   cs: "csharp",
   py: "python",
+  php: "php",
+  phtml: "php",
+  php3: "php",
+  php4: "php",
+  php5: "php",
+  phps: "php",
+  phpt: "php",
   gd: "gdscript",
   go: "go",
   json: "json",
@@ -250,6 +260,15 @@ const MEM_LANGUAGES: LanguageInfo[] = [
     lineComment: "//",
     blockComment: ["/*", "*/"],
     indent: null,
+  },
+  {
+    id: "php",
+    name: "PHP",
+    extensions: ["php", "phtml", "php3", "php4", "php5", "phps", "phpt"],
+    uiMode: "PHP",
+    lineComment: "//",
+    blockComment: ["/*", "*/"],
+    indent: { tabSize: 4, insertSpaces: true },
   },
   {
     id: "python",

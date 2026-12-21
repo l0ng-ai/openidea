@@ -18,7 +18,7 @@ import {
   userConfigs,
   validateConfig,
 } from "./configs";
-import { contextConfig, fileRole } from "./context";
+import { cargoDirTarget, contextConfig, fileRole } from "./context";
 import { cacheRunTemplates } from "./runTemplates";
 import { registerBuiltinTypes } from "./types";
 // After "./types": tomcat → buildUpdate → store → types is a cycle; importing tomcat first
@@ -93,6 +93,30 @@ describe("config merge / override", () => {
       ["npm", ["a", "c"]],
       ["Cargo", ["b"]],
     ]);
+  });
+
+  it("groups plugin-exported configs under the matching declared run-config type", () => {
+    const unregister = registerRunConfigType({
+      id: "plugin:kt:android",
+      label: "Kotlin Android",
+      icon: "terminal",
+      fields: [],
+      commandLine: () => null,
+      matches: (c) => c.kind === "plugin" && c.id.startsWith("plugin:kt:android"),
+    });
+    try {
+      const groups = groupConfigs([
+        cfg({ id: "plugin:kt:android:run:app", kind: "plugin" }),
+        cfg({ id: "plugin:kt:android:run:lib", kind: "plugin" }),
+        cfg({ id: "npm:dev", kind: "npm" }),
+      ]);
+      expect(groups.map((g) => [g.kind, g.label, g.configs.map((c) => c.id)])).toEqual([
+        ["plugin:kt:android", "Kotlin Android", ["plugin:kt:android:run:app", "plugin:kt:android:run:lib"]],
+        ["npm", "npm", ["npm:dev"]],
+      ]);
+    } finally {
+      unregister();
+    }
   });
 
   it("prefers an application config as the default selection", () => {
@@ -202,6 +226,25 @@ describe("context configuration", () => {
     expect(fileRole("test/user_test.rb")).toBe("test");
     expect(fileRole("lib/tasks/gen.rb")).toBe("script");
     expect(fileRole("src/main.rs")).toBe("main");
+    expect(fileRole("src/bin/tool/main.rs", undefined, false, false, [""])).toBe("main");
+    expect(fileRole("tests/api/main.rs", undefined, false, false, [""])).toBe("test");
+    expect(fileRole("tests/api/common.rs", undefined, false, false, [""])).toBeNull();
+    // The directory form needs the package it is in (`roots`); main's single-file forms keep their roles.
+    expect(fileRole("tests/api/main.rs")).toBeNull();
+    expect(fileRole("crates/a/tests/api/main.rs", undefined, false, false, ["", "crates/a"])).toBe("test");
+    expect(fileRole("src/tests/api/main.rs", undefined, false, false, [""])).toBeNull();
+    expect(fileRole("src/bin/tests/main.rs", undefined, false, false, [""])).toBe("test");
+    // Matched relative to the innermost package; unknown packages (a virtual workspace root) get nothing.
+    expect(cargoDirTarget("crates/a/examples/x/main.rs", ["", "crates/a"])).toEqual({ kind: "example", name: "x" });
+    expect(cargoDirTarget("examples/api/main.rs", ["", "examples/api"])).toBeUndefined();
+    expect(cargoDirTarget("src/bin/tool/examples/x/main.rs", ["", "src/bin/tool"])).toEqual({
+      kind: "example",
+      name: "x",
+    });
+    expect(cargoDirTarget("src/src/bin/tool/main.rs", [""])).toBeUndefined();
+    expect(cargoDirTarget("tests/src/bin/tool/main.rs", [""])).toBeUndefined();
+    expect(cargoDirTarget("examples/x/main.rs", [])).toBeUndefined();
+    expect(cargoDirTarget("examples/tests/main.rs", [""])).toBeUndefined();
     expect(fileRole("cmd/main.go", "package main\nfunc main() {}")).toBe("main");
     // A JVM class with a `main` runs as a program even under a test-like name.
     expect(

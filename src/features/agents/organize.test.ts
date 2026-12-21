@@ -9,6 +9,7 @@ import {
   loadOrganize,
   parseOrganize,
   pinnedMembers,
+  projectGroups,
   pruneOrganize,
   reorderGroupsInOrganize,
   reorderTaskInOrganize,
@@ -267,5 +268,29 @@ describe("task organize", () => {
         ?.tasks.map((t) => t.id),
     ).toEqual(["a-older", "a-run", "a-newer"]);
     expect(reorderTaskInOrganize(EMPTY_ORGANIZE, all, "m-ready", "a-newer", "before")).toBe(EMPTY_ORGANIZE);
+  });
+});
+
+describe("grouping by project", () => {
+  it("lists each project's active tasks in attention order and keeps archived and automated groups", () => {
+    const root: Record<string, string> = { a: "/w/api", b: "/w/web", c: "/w/api", d: "/w/api", e: "/other" };
+    const tasks = [
+      task("a", "ready", 3),
+      task("b", "running", 2),
+      task("c", "needsInput", 1),
+      task("d", "archived", 5),
+      task("e", "ready", 4),
+    ];
+    const split = projectGroups(
+      statusGroups(tasks, EMPTY_ORGANIZE),
+      ["/w/web", "/w/api", "/w/empty"],
+      (t) => root[t.id]!,
+    );
+    expect(split.projects.map((p) => [p.root, p.tasks.map((t) => t.id)])).toEqual([
+      ["/w/web", ["b"]],
+      ["/w/api", ["c", "a"]],
+      ["/other", ["e"]],
+    ]);
+    expect(split.rest.map((g) => [g.status, g.tasks.map((t) => t.id)])).toEqual([["archived", ["d"]]]);
   });
 });

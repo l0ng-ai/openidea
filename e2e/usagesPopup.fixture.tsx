@@ -111,7 +111,7 @@ function showAt(x: number, y: number, scenario: Scenario) {
   clearTimeout(pendingLoad);
   // A fresh mount also resets any position chosen by the previous drag.
   flushSync(() => dismissUsagesPopup());
-  useUsageAccessOptions.setState({ read: true, write: true });
+  useUsageAccessOptions.setState({ read: true, write: true, imports: true });
   useUsagesPopup.setState({
     open: true,
     anchor: { x, y },
@@ -141,6 +141,7 @@ function DemoControls() {
   };
   const centered = (next = scenario) => show(window.innerWidth / 2, 80, next);
   const resize = (width: number) => {
+    flushSync(() => dismissUsagesPopup());
     localStorage.setItem(sizeKey, JSON.stringify({ w: width, h: 320 }));
     centered();
   };
@@ -218,6 +219,7 @@ function DemoControls() {
           <button
             type="button"
             onClick={() => {
+              flushSync(() => dismissUsagesPopup());
               localStorage.removeItem(sizeKey);
               centered();
             }}

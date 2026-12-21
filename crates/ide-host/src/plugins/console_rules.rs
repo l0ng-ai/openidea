@@ -3,7 +3,7 @@
 //! refused unless its worst case on a line of [`LINE_LEN`] characters stays
 //! within [`MAX_STEPS`] backtracking steps, estimated from its structure.
 
-use ide_plugin::ConsoleRule;
+use ide_plugin::{ConsoleLinkRule, ConsoleRule};
 use regex_syntax::hir::{Class, ClassUnicode, ClassUnicodeRange, Hir, HirKind, Look};
 
 pub(crate) const MAX_RULES: usize = 100;
@@ -37,6 +37,33 @@ pub(crate) fn normalize(rules: Vec<ConsoleRule>) -> Result<Vec<ConsoleRule>, Str
                 styles,
                 ..rule
             })
+        })
+        .collect()
+}
+
+/// Validates clickable console link rules (`ui.set-console-links`, API 1.21).
+pub(crate) fn normalize_links(rules: Vec<ConsoleLinkRule>) -> Result<Vec<ConsoleLinkRule>, String> {
+    if rules.len() > MAX_RULES {
+        return Err(format!("at most {MAX_RULES} console link rules"));
+    }
+    rules
+        .into_iter()
+        .enumerate()
+        .map(|(i, rule)| {
+            validate_pattern(&rule.pattern, rule.ignore_case).map_err(|e| format!("console link rule {i}: {e}"))?;
+            if rule.command.is_empty() || rule.command.len() > 256 || rule.command.contains('\0') {
+                return Err(format!("console link rule {i}: invalid command"));
+            }
+            if rule.tooltip.as_ref().is_some_and(|t| t.len() > 256) {
+                return Err(format!("console link rule {i}: tooltip longer than 256 bytes"));
+            }
+            let mut styles: Vec<String> = Vec::new();
+            for style in rule.styles {
+                if STYLES.contains(&style.as_str()) && !styles.contains(&style) {
+                    styles.push(style);
+                }
+            }
+            Ok(ConsoleLinkRule { foreground: rule.foreground.filter(|c| known_color(c)), styles, ..rule })
         })
         .collect()
 }
@@ -321,5 +348,34 @@ mod tests {
         assert!(e.starts_with("console rule 1:"), "{e}");
         assert!(normalize(vec![rule("x"); MAX_RULES]).is_ok());
         assert!(normalize(vec![rule("x"); MAX_RULES + 1]).unwrap_err().contains("at most 100"));
+    }
+
+    #[test]
+    fn normalize_links_keeps_known_colours_and_validates_bounds() {
+        let link = |pattern: &str| ConsoleLinkRule {
+            pattern: pattern.into(),
+            ignore_case: false,
+            command: "open".into(),
+            argument: None,
+            tooltip: None,
+            foreground: Some("cyan".into()),
+            styles: vec!["underline".into(), "bogus".into()],
+            enabled: true,
+        };
+        let out = normalize_links(vec![
+            link("sqlId=\\w+"),
+            ConsoleLinkRule { foreground: Some("#123456".into()), ..link("ok") },
+        ])
+        .unwrap();
+        assert_eq!(out[0].foreground.as_deref(), Some("cyan"));
+        assert_eq!(out[0].styles, ["underline"]);
+        assert_eq!(out[1].foreground, None);
+
+        let too_long_tip = ConsoleLinkRule { tooltip: Some("a".repeat(257)), ..link("x") };
+        assert!(normalize_links(vec![too_long_tip]).unwrap_err().contains("tooltip"));
+        let empty_cmd = ConsoleLinkRule { command: String::new(), ..link("x") };
+        assert!(normalize_links(vec![empty_cmd]).unwrap_err().contains("invalid command"));
+        assert!(normalize_links(vec![link(".*a.*b")]).is_err());
+        assert!(normalize_links(vec![link("x"); MAX_RULES + 1]).unwrap_err().contains("at most 100"));
     }
 }

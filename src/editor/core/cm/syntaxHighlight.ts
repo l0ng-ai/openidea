@@ -1,6 +1,6 @@
 /**
- * Tree-sitter highlighting (`doc_highlights`) for languages without a
- * CodeMirror mode (Elixir, ...) or a limited stream mode (Kotlin, Shell): backend kinds → Lezer tags, so the colours
+ * Backend/tree-sitter highlighting (`doc_highlights`) for languages without a
+ * CodeMirror mode (Elixir, ...) or a mode it supplements (Kotlin, Shell, Unity YAML): backend kinds → Lezer tags, so the colours
  * come from the same highlight style and Color Scheme settings as Lezer
  * highlighting. Refreshed with folding; in between, marks are mapped through
  * the changes.
@@ -9,7 +9,23 @@ import { Prec, StateEffect, StateField, type EditorState } from "@codemirror/sta
 import { Decoration, EditorView, type DecorationSet } from "@codemirror/view";
 import { highlightingFor } from "@codemirror/language";
 import { tags as t, type Tag } from "@lezer/highlight";
-import { parameter, shellCommand } from "./highlight";
+import {
+  parameter,
+  scalaClass,
+  scalaDocCommentTag,
+  scalaEnum,
+  scalaEnumEntry,
+  scalaImplicitParameter,
+  scalaLocalVariable,
+  scalaObject,
+  scalaPatternVariable,
+  scalaTrait,
+  scalaTypeAlias,
+  scalaTypeParameter,
+  scalaVal,
+  scalaVar,
+  shellCommand,
+} from "./highlight";
 import type { SyntaxHighlightKind, SyntaxHighlights } from "@/platform/ipc";
 
 const TAGS: Record<SyntaxHighlightKind, Tag> = {
@@ -39,6 +55,19 @@ const TAGS: Record<SyntaxHighlightKind, Tag> = {
   operator: t.operator,
   punctuation: t.punctuation,
   command: shellCommand,
+  class: scalaClass,
+  trait: scalaTrait,
+  object: scalaObject,
+  enum: scalaEnum,
+  enumEntry: scalaEnumEntry,
+  typeAlias: scalaTypeAlias,
+  typeParameter: scalaTypeParameter,
+  val: scalaVal,
+  var: scalaVar,
+  localVariable: scalaLocalVariable,
+  patternVariable: scalaPatternVariable,
+  implicitParameter: scalaImplicitParameter,
+  docCommentTag: scalaDocCommentTag,
 };
 
 export const setSyntaxHighlights = StateEffect.define<SyntaxHighlights>();

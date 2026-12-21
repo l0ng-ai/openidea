@@ -1,6 +1,25 @@
 /** Splits a console line's styled spans at link and find-match boundaries for rendering. */
+import type { PluginConsoleLinkMatch } from "@/ui/consoleRules";
 import type { Span, SpanStyle } from "./console";
 import type { OutputLink } from "./links";
+
+export type SegmentLink = OutputLink | PluginConsoleLinkMatch;
+
+export function mergeSegmentLinks(
+  builtin: readonly SegmentLink[],
+  plugin: readonly PluginConsoleLinkMatch[],
+): readonly SegmentLink[] {
+  if (plugin.length === 0) return builtin;
+  const merged = [...builtin];
+  let added = false;
+  for (const link of plugin) {
+    if (!builtin.some((b) => link.start < b.end && b.start < link.end)) {
+      merged.push(link);
+      added = true;
+    }
+  }
+  return added ? merged.sort((a, b) => a.start - b.start) : builtin;
+}
 
 /** A find match on one line, in UTF-16 offsets. */
 export interface SegmentMark {
@@ -12,14 +31,14 @@ export interface SegmentMark {
 export interface Segment {
   text: string;
   style: SpanStyle;
-  link?: OutputLink;
+  link?: SegmentLink;
   mark?: boolean;
   current?: boolean;
 }
 
 export function segmentLine(
   spans: readonly Span[],
-  links: readonly OutputLink[],
+  links: readonly SegmentLink[],
   marks: readonly SegmentMark[] = [],
 ): Segment[] {
   const out: Segment[] = [];
@@ -36,7 +55,7 @@ export function segmentLine(
       const link = links[li];
       const mark = marks[mi];
       let take = text.length - offset;
-      let currentLink: OutputLink | undefined;
+      let currentLink: SegmentLink | undefined;
       let currentMark: SegmentMark | undefined;
       if (link && link.start <= abs) {
         currentLink = link;

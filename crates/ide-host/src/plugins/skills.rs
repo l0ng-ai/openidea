@@ -242,6 +242,9 @@ impl PluginHost {
             {
                 continue;
             }
+            if !self.enabled_for_project(&plugin, root) {
+                continue;
+            }
             entries.push((item.plugin_id.clone(), item.name.clone(), plugin.dir().join(&item.rel_dir)));
         }
         entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));

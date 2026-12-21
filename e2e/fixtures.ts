@@ -1,7 +1,19 @@
 /** Shared helpers: open the workbench with the injected sample project and fail on page errors. */
-import { expect, test as base, type Page } from "@playwright/test";
+import { expect, test as base, type Locator, type Page } from "@playwright/test";
 
 export const PROJECT = "acme-api";
+
+/** Boots the workbench and returns a check that no uncaught page error arrived during the test. */
+const bootWorkbench = async (page: Page) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.stack ?? e.message));
+  await page.goto("/");
+  await expect(page.getByRole("tree", { name: "Project" })).toBeVisible();
+  await expect(page.getByRole("treeitem", { name: /acme-api/ })).toBeVisible();
+  // The start-up splash swallows raw mouse presses until it has faded out.
+  await expect(page.locator("#splash")).toHaveCount(0);
+  return () => expect(errors, "uncaught page errors").toEqual([]);
+};
 
 export const test = base.extend<{ workbench: Page }>({
   // Every spec presses ⌘-shortcuts; CodeMirror picks Mod-key bindings from navigator.platform, not the user agent,
@@ -11,19 +23,79 @@ export const test = base.extend<{ workbench: Page }>({
     await provide(page);
   },
   workbench: async ({ page }, provide) => {
-    const errors: string[] = [];
-    page.on("pageerror", (e) => errors.push(e.message));
-    await page.goto("/");
-    await expect(page.getByRole("tree", { name: "Project" })).toBeVisible();
-    await expect(page.getByRole("treeitem", { name: /acme-api/ })).toBeVisible();
-    // The start-up splash swallows raw mouse presses until it has faded out.
-    await expect(page.locator("#splash")).toHaveCount(0);
+    const done = await bootWorkbench(page);
     await provide(page);
-    expect(errors, "uncaught page errors").toEqual([]);
+    done();
+  },
+});
+
+/** Like `test`, but the page reads as a non-mac host: ⌥ becomes Ctrl, so Ctrl+drag copies from the press. */
+export const testWindows = base.extend<{ workbench: Page }>({
+  page: async ({ page }, provide) => {
+    await page.addInitScript(() =>
+      Object.defineProperty(Navigator.prototype, "userAgent", { get: () => "Mozilla/5.0 (X11; Linux x86_64)" }),
+    );
+    await provide(page);
+  },
+  workbench: async ({ page }, provide) => {
+    const done = await bootWorkbench(page);
+    await provide(page);
+    done();
   },
 });
 
 export { expect };
+
+/** Single-finger gestures for Chromium's touch emulation. */
+export async function finger(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  const send = (type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel", x?: number, y = 350) =>
+    cdp.send("Input.dispatchTouchEvent", { type, touchPoints: x === undefined ? [] : [{ x, y }] });
+  return {
+    down: (x: number, y?: number) => send("touchStart", x, y),
+    move: (x: number, y?: number) => send("touchMove", x, y),
+    up: () => send("touchEnd"),
+    cancel: () => send("touchCancel"),
+  };
+}
+
+/** A translating phone sheet can round the two edges of a touch target independently. */
+export async function waitForPhoneSheetLayout(page: Page) {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    const sheets = document.querySelectorAll("[data-phone-sheet], [data-dialog-backdrop]");
+    await Promise.allSettled([...sheets].flatMap((el) => el.getAnimations().map((a) => a.finished)));
+  });
+}
+
+/**
+ * The size a tap still lands on, enlarged hit areas included: how far from the control's centre
+ * `elementFromPoint` keeps finding it (or, for an input, its label).
+ */
+export async function hitSize(target: Locator): Promise<{ width: number; height: number }> {
+  return target.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const [cx, cy] = [r.left + r.width / 2, r.top + r.height / 2];
+    const labels = el instanceof HTMLInputElement && el.labels ? [...el.labels] : [];
+    const inside = (x: number, y: number) => x >= 0 && y >= 0 && x < innerWidth && y < innerHeight;
+    const hits = (x: number, y: number) => {
+      const at = document.elementFromPoint(x, y);
+      return !!at && (el.contains(at) || labels.some((label) => label.contains(at)));
+    };
+    // A target that reaches the screen edge extends past it: a finger there still lands on it.
+    const reach = (dx: number, dy: number) => {
+      let d = 0;
+      for (; d < 64; d++) {
+        const [x, y] = [cx + dx * (d + 1), cy + dy * (d + 1)];
+        if (!inside(x, y)) return 64;
+        if (!hits(x, y)) break;
+      }
+      return d;
+    };
+    if (!inside(cx, cy) || !hits(cx, cy)) return { width: 0, height: 0 };
+    return { width: reach(-1, 0) + reach(1, 0) + 1, height: reach(0, -1) + reach(0, 1) + 1 };
+  });
+}
 
 /** What `stubDesktop` installs on `window.__ipc`; handlers are defined inside `page.evaluate`. */
 export interface IpcStub {
@@ -45,6 +117,15 @@ declare global {
   }
 }
 
+/** Switches the Project tool window to a named view (e.g. "Solution") through its title menu. */
+export async function selectProjectView(page: Page, name: string) {
+  const project = page.locator('[data-toolwindow="project"]');
+  const header = project.locator("header");
+  await header.getByRole("button", { name: "Project", exact: true }).click();
+  await page.getByRole("menuitemcheckbox", { name, exact: true }).click();
+  await expect(header.getByRole("button", { name, exact: true })).toBeVisible();
+}
+
 /**
  * Switches the page into desktop mode over a stubbed native layer: commands with a handler answer,
  * every other command fails as unavailable, the way a backend without that feature does. Documents
@@ -63,7 +144,16 @@ export async function stubDesktop(page: Page) {
     let nextCallback = 1;
     const ipc: IpcStub = {
       // This window is the only one.
-      handlers: { "plugin:window|get_all_windows": () => [] },
+      handlers: {
+        "plugin:window|get_all_windows": () => [],
+        // The in-memory project keeps deleted files for Undo, like the Trash.
+        fs_has_trash: () => true,
+        // The browser workbench opens its sample project as trusted.
+        project_trust_status: ({ path }) => {
+          const trusted = path === "/dev/acme-api";
+          return { root: path, trusted, decided: trusted };
+        },
+      },
       calls: [],
       send(channel, message) {
         const id = (channel as { id: number }).id;
@@ -105,6 +195,11 @@ export async function stubDesktop(page: Page) {
             return listeners.length;
           }
           const handler = ipc.handlers[cmd];
+          // Mouse hovers ask for the hover plus its plugin source; a spec that stubs only
+          // `lsp_hover` gets that hover with no source, as from a backend without plugins.
+          if (!handler && cmd === "lsp_mouse_hover" && ipc.handlers.lsp_hover) {
+            return [await ipc.handlers.lsp_hover(args), null];
+          }
           // Tauri plugin calls (windows, events) succeed quietly; app commands are what tests stub.
           if (!handler && cmd.startsWith("plugin:")) return null;
           if (!handler) throw { kind: "unavailable", message: `${cmd} is not stubbed`, detail: null };
@@ -146,6 +241,19 @@ export async function stubSettingsWrites(page: Page) {
 }
 
 /** The commands the page has invoked so far under `stubDesktop`, by name. */
+/** The text of an editor-based field (`src/editor/TextField.tsx`), as a textarea's value: one line per row, placeholder left out. */
+export async function fieldText(field: Locator): Promise<string> {
+  return field.evaluate((el) =>
+    [...el.querySelectorAll(".cm-line")]
+      .map((line) => {
+        const copy = line.cloneNode(true) as Element;
+        for (const hint of copy.querySelectorAll(".cm-placeholder")) hint.remove();
+        return copy.textContent ?? "";
+      })
+      .join("\n"),
+  );
+}
+
 export async function ipcCalls(page: Page, cmd: string): Promise<Record<string, unknown>[]> {
   return page.evaluate((cmd) => window.__ipc.calls.filter((c) => c.cmd === cmd).map((c) => c.args), cmd);
 }
@@ -162,8 +270,22 @@ export async function visibleToolWindows(page: Page): Promise<string[]> {
 }
 
 export async function doubleShift(page: Page) {
-  await page.keyboard.press("Shift");
-  await page.keyboard.press("Shift");
+  // The gesture window is 300 ms (DOUBLE_TAP_STEP_MS). On a loaded CI runner two
+  // `press` calls can land further apart than that — one CI trace showed 344 ms —
+  // and the gesture is silently dropped. A real user in the same situation just
+  // taps Shift again, so retry the gesture once before giving up. The header
+  // button is not a fallback here: the shortcut itself is what callers exercise.
+  const dialog = page.getByRole("dialog", { name: "Search Everywhere" });
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await page.keyboard.press("Shift");
+    await page.keyboard.press("Shift");
+    try {
+      await dialog.waitFor({ state: "visible", timeout: 400 });
+      return;
+    } catch {
+      // The gesture missed its window; tap again.
+    }
+  }
 }
 
 /** Opens a top-level sample file from the Project tree and waits for the editor. */

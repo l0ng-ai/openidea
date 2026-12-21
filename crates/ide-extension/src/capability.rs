@@ -26,10 +26,17 @@ pub enum Capability {
     DatabaseSources,
     /// Read table metadata of connected project sources; never rows or credentials.
     DatabaseSchema,
+    /// Execute SQL statements against connected project database sources.
+    DatabaseQuery,
     VcsRead,
     VcsWrite,
     /// The Maven / Gradle dependency graph the IDE resolved.
     BuildRead,
+    /// Run, debug, and reload Maven goals and projects through the IDE's Maven runner (API 1.23).
+    BuildRun,
+    /// Contribute Project Structure (roots, excluded folders, libraries, module JDKs) kept in
+    /// memory and merged with the user's own (API 1.24).
+    ProjectStructure,
     /// The plugin's own key-value store and data directory.
     Storage,
     /// The plugin's own secrets (kept in the client's OS keychain).
@@ -73,6 +80,12 @@ pub enum Capability {
     JavaAgent,
     /// Fork a recorded native agent session into a new task in the open project (API 1.18).
     Agents,
+    /// Read usage limits reported by configured agents (API 1.24).
+    AgentsLimits,
+    /// Read stdout and stderr lines from Run and Debug consoles in trusted projects (API 1.21).
+    RunOutput,
+    /// Query running IDE language servers for symbol types, definitions, references and outlines (API 1.21).
+    CodeSemantics,
 }
 
 /// How a grant is presented (plan 4.2).
@@ -90,9 +103,14 @@ pub enum Risk {
 impl Capability {
     pub fn risk(&self) -> Risk {
         match self {
-            Self::ProjectRead | Self::EditorRead | Self::Storage | Self::Events | Self::VcsRead | Self::BuildRead => {
-                Risk::Low
-            }
+            Self::ProjectRead
+            | Self::EditorRead
+            | Self::Storage
+            | Self::Events
+            | Self::VcsRead
+            | Self::BuildRead
+            | Self::CodeSemantics
+            | Self::AgentsLimits => Risk::Low,
             Self::EditorWrite
             | Self::DatabaseSources
             | Self::DatabaseSchema
@@ -105,10 +123,15 @@ impl Capability {
             | Self::InputEvents
             | Self::Clipboard
             | Self::ClipboardRead
-            | Self::Agents => Risk::Medium,
+            | Self::Agents
+            | Self::RunOutput => Risk::Medium,
             // A trusted project's own files name the programs the IDE starts (its settings, its
             // build scripts), so writing them is running code.
             Self::ProjectWrite
+            | Self::BuildRun
+            // Libraries reach the run classpath: as much as editing the project's settings.
+            | Self::ProjectStructure
+            | Self::DatabaseQuery
             | Self::IdeCommands
             | Self::Ipc(_)
             | Self::Process(_)
@@ -134,10 +157,13 @@ impl Capability {
             Self::ProjectWrite => "Create and change files in the open project".into(),
             Self::DatabaseSources => "Manage its own database sources and store their passwords in trusted projects".into(),
             Self::DatabaseSchema => "Read table structures of connected database sources in trusted projects, without rows or passwords".into(),
+            Self::DatabaseQuery => "Execute SQL queries and statements on connected database sources in trusted projects".into(),
             Self::IdeCommands => "Run any IDE action or other plugins' commands as if you chose them, including running programs, committing and pushing".into(),
             Self::VcsRead => "Read version control state".into(),
             Self::VcsWrite => "Change version control state (commit, fetch, checkout)".into(),
             Self::BuildRead => "Read the project's resolved Maven and Gradle dependencies".into(),
+            Self::BuildRun => "Run, debug, and reload Maven goals and projects through the IDE's Maven runner".into(),
+            Self::ProjectStructure => "Change the project's source, test and excluded folders, libraries and module JDKs, in trusted projects".into(),
             Self::Storage => "Store its own data".into(),
             Self::Secrets => "Store secrets in the system keychain".into(),
             Self::Events => "Observe editor, filesystem and version control events".into(),
@@ -171,6 +197,11 @@ impl Capability {
             Self::FsWrite(path) => format!("Change files under {path}, outside the project"),
             Self::JavaAgent => "Run code inside the Java applications you start".into(),
             Self::Agents => "Fork a recorded agent session into a new task in the open project".into(),
+            Self::AgentsLimits => "Read usage limits reported by configured agents".into(),
+            Self::RunOutput => "Read stdout and stderr output from Run and Debug consoles in trusted projects".into(),
+            Self::CodeSemantics => {
+                "Query language server symbol definitions, types, references and outlines in trusted projects".into()
+            }
         }
     }
 
@@ -190,6 +221,16 @@ impl Capability {
             _ => self == wanted,
         }
     }
+}
+
+/// Whether `path` is absolute on Unix or on Windows (`C:\…`, `C:/…`, `\\server\share`),
+/// whatever the platform validating the manifest. A scope for another platform's paths
+/// grants nothing locally: the sandbox only matches bases this platform calls absolute.
+fn is_absolute_on_any_platform(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let drive =
+        bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/');
+    drive || path.starts_with('/') || path.starts_with("\\\\") || std::path::Path::new(path).is_absolute()
 }
 
 /// `example.com` matches exactly; `*.example.com` matches any subdomain (not the apex).
@@ -294,9 +335,12 @@ impl fmt::Display for Capability {
             Self::IdeCommands => f.write_str("ide.commands"),
             Self::DatabaseSources => f.write_str("database.sources"),
             Self::DatabaseSchema => f.write_str("database.schema"),
+            Self::DatabaseQuery => f.write_str("database.query"),
             Self::VcsRead => f.write_str("vcs.read"),
             Self::VcsWrite => f.write_str("vcs.write"),
             Self::BuildRead => f.write_str("build.read"),
+            Self::BuildRun => f.write_str("build.run"),
+            Self::ProjectStructure => f.write_str("project.structure"),
             Self::Storage => f.write_str("storage"),
             Self::Secrets => f.write_str("secrets"),
             Self::Events => f.write_str("events"),
@@ -315,6 +359,9 @@ impl fmt::Display for Capability {
             Self::FsWrite(p) => write!(f, "fs.write:{p}"),
             Self::JavaAgent => f.write_str("java.agent"),
             Self::Agents => f.write_str("agents"),
+            Self::AgentsLimits => f.write_str("agents.limits"),
+            Self::RunOutput => f.write_str("run.output"),
+            Self::CodeSemantics => f.write_str("code.semantics"),
         }
     }
 }
@@ -361,7 +408,7 @@ impl FromStr for Capability {
                     Ok(Self::Ipc(arg.to_owned()))
                 }
                 "process" => {
-                    if arg.contains(['/', '\\']) && !std::path::Path::new(arg).is_absolute() {
+                    if arg.contains(['/', '\\']) && !is_absolute_on_any_platform(arg) {
                         return Err(format!("{s:?}: use a program name or an absolute path"));
                     }
                     Ok(Self::Process(arg.to_owned()))
@@ -373,7 +420,7 @@ impl FromStr for Capability {
                     Ok(Self::Lsp(arg.to_owned()))
                 }
                 "fs.read" | "fs.write" => {
-                    if !std::path::Path::new(arg).is_absolute() && !arg.starts_with('~') {
+                    if !is_absolute_on_any_platform(arg) && !arg.starts_with('~') {
                         return Err(format!("{s:?}: use an absolute path (or ~/…)"));
                     }
                     Ok(if kind == "fs.read" { Self::FsRead(arg.to_owned()) } else { Self::FsWrite(arg.to_owned()) })
@@ -389,9 +436,12 @@ impl FromStr for Capability {
             "ide.commands" => Self::IdeCommands,
             "database.sources" => Self::DatabaseSources,
             "database.schema" => Self::DatabaseSchema,
+            "database.query" => Self::DatabaseQuery,
             "vcs.read" => Self::VcsRead,
             "vcs.write" => Self::VcsWrite,
             "build.read" => Self::BuildRead,
+            "build.run" => Self::BuildRun,
+            "project.structure" => Self::ProjectStructure,
             "storage" => Self::Storage,
             "secrets" => Self::Secrets,
             "events" => Self::Events,
@@ -400,6 +450,9 @@ impl FromStr for Capability {
             "clipboard.read" => Self::ClipboardRead,
             "java.agent" => Self::JavaAgent,
             "agents" => Self::Agents,
+            "agents.limits" => Self::AgentsLimits,
+            "run.output" => Self::RunOutput,
+            "code.semantics" => Self::CodeSemantics,
             _ => return Err(format!("unknown capability {s:?}")),
         })
     }
@@ -539,6 +592,27 @@ mod tests {
         assert!(any_gh.covers(&"net:api.github.com".parse().unwrap()));
         assert!(Capability::FsRead("/etc".into()).covers(&Capability::FsRead("/etc/hosts".into())));
         assert!(!Capability::FsRead("/etc".into()).covers(&Capability::FsRead("/etcx".into())));
+    }
+
+    #[test]
+    fn path_scopes_of_every_platform_parse_everywhere() {
+        for scope in [
+            r"fs.read:C:\Program Files (x86)\IIS Express\config\applicationhost.config",
+            "fs.read:C:/Users/Public",
+            r"fs.write:\\server\share\out",
+            "fs.read:/etc/hosts",
+            "fs.read:~/.config",
+            r"process:C:\Windows\System32\cmd.exe",
+            "process:/usr/bin/git",
+        ] {
+            let parsed: Capability = scope.parse().unwrap_or_else(|e| panic!("{scope}: {e}"));
+            assert_eq!(parsed.to_string(), scope);
+        }
+        for scope in
+            ["fs.read:relative/dir", r"fs.read:C:relative", "fs.read:C:", r"process:bin\tool", "process:./tool"]
+        {
+            assert!(scope.parse::<Capability>().is_err(), "{scope}");
+        }
     }
 }
 
@@ -700,6 +774,23 @@ mod database_tests {
         }
     }
     #[test]
+    fn database_query_is_a_separate_high_risk_grant_requiring_api21() {
+        let cap: Capability = "database.query".parse().unwrap();
+        assert_eq!(cap, Capability::DatabaseQuery);
+        assert_eq!(cap.to_string(), "database.query");
+        assert_eq!(cap.risk(), Risk::High);
+        assert!(!cap.auto_migrates());
+        for other in [Capability::ProjectRead, Capability::DatabaseSources, Capability::DatabaseSchema] {
+            assert!(!other.covers(&cap));
+        }
+        for (api, valid) in [("^1.20", false), ("^1.21", true)] {
+            let text = format!(
+                "id='query'\nname='Query'\nversion='1.0.0'\nengines.openidea='{api}'\n[capabilities]\nrequired=['database.query']"
+            );
+            assert_eq!(crate::Manifest::parse(&text).is_ok(), valid);
+        }
+    }
+    #[test]
     fn database_sources_is_a_medium_risk_exact_grant_requiring_api4() {
         let cap: Capability = "database.sources".parse().unwrap();
         assert_eq!(cap, Capability::DatabaseSources);
@@ -711,6 +802,35 @@ mod database_tests {
         for (api, valid) in [("^1.3", false), ("^1.4", true)] {
             let text = format!(
                 "id='db-test'\nname='DB'\nversion='1.0.0'\nengines.openidea='{api}'\n[capabilities]\nrequired=['database.sources']"
+            );
+            assert_eq!(crate::Manifest::parse(&text).is_ok(), valid);
+        }
+    }
+    #[test]
+    fn build_run_is_high_risk_and_requires_api23() {
+        let cap: Capability = "build.run".parse().unwrap();
+        assert_eq!(cap, Capability::BuildRun);
+        assert_eq!(cap.to_string(), "build.run");
+        assert_eq!(cap.risk(), Risk::High);
+        assert!(!cap.auto_migrates());
+        assert!(!Capability::BuildRead.covers(&cap));
+        for (api, valid) in [("^1.22", false), ("^1.23", true)] {
+            let text = format!(
+                "id='mh'\nname='MH'\nversion='1.0.0'\nengines.openidea='{api}'\n[capabilities]\nrequired=['build.run']"
+            );
+            assert_eq!(crate::Manifest::parse(&text).is_ok(), valid);
+        }
+    }
+    #[test]
+    fn project_structure_is_high_risk_and_requires_api24() {
+        let cap: Capability = "project.structure".parse().unwrap();
+        assert_eq!(cap, Capability::ProjectStructure);
+        assert_eq!(cap.to_string(), "project.structure");
+        assert_eq!(cap.risk(), Risk::High);
+        assert!(!Capability::ProjectWrite.covers(&cap) && !Capability::ProjectRead.covers(&cap));
+        for (api, valid) in [("^1.23", false), ("^1.24", true)] {
+            let text = format!(
+                "id='ps'\nname='PS'\nversion='1.0.0'\nengines.openidea='{api}'\n[capabilities]\nrequired=['project.structure']"
             );
             assert_eq!(crate::Manifest::parse(&text).is_ok(), valid);
         }

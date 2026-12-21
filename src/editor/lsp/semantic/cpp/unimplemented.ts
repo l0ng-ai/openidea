@@ -21,6 +21,7 @@ import {
 } from "@/editor/api";
 import { switchHeaderSource } from "@/editor/navigation/headerSource";
 import { tx } from "@/platform/i18n";
+import { samePath } from "@/platform/project";
 import {
   CPP_UNIMPLEMENTED_INSPECTION,
   CPP_UNIMPLEMENTED_PRODUCER,
@@ -63,9 +64,24 @@ const SKIP_START =
 /** Words before a declaration's return type that are not one. */
 const SPECIFIERS =
   /\b(explicit|virtual|static|inline|constexpr|consteval|extern|friend|Q_INVOKABLE|Q_SCRIPTABLE|Q_SLOT)\b|\[\[[^\]]*\]\]|template\s*<[^>]*>/g;
-/** What may follow a declaration's parameters: cv / ref qualifiers, noexcept, override, a trailing return type, macros. */
-const TAIL =
-  /^(?:\s+|const\b|volatile\b|&&|&|noexcept\b(?:\s*\([^)]*\))?|override\b|final\b|throw\s*\([^)]*\)|->[^=]+|\[\[[^\]]*\]\]|[A-Z_][A-Z0-9_]*\b(?:\s*\([^)]*\))?)*$/;
+/**
+ * One token of what may follow a declaration's parameters: whitespace, a cv / ref qualifier,
+ * noexcept, override, a trailing return type, an attribute, or a macro. Longest first, so `&&`
+ * wins over `&` and a macro keeps its argument list. Sticky: matched one token at a time by
+ * `isTail`, never repeated inside a single regex (a `(?:…)*` over these alternatives backtracks
+ * exponentially on a long tail, e.g. a chain of `Q_PROPERTY(…)` macros without `;`).
+ */
+const TAIL_TOKEN =
+  /\s+|noexcept\b(?:\s*\([^)]*\))?|throw\s*\([^)]*\)|\[\[[^\]]*\]\]|->[^=]+|[A-Z_][A-Z0-9_]*\b(?:\s*\([^)]*\))?|const\b|volatile\b|&&|&|override\b|final\b/y;
+
+/** Whether `s` is only a declaration's tail (see TAIL_TOKEN). Linear in the length of `s`. */
+function isTail(s: string): boolean {
+  TAIL_TOKEN.lastIndex = 0;
+  while (TAIL_TOKEN.lastIndex < s.length) {
+    if (!TAIL_TOKEN.test(s)) return false;
+  }
+  return true;
+}
 
 /** Builtin type names that make a parameter on their own (`void f(int);`). */
 const BUILTIN =
@@ -139,7 +155,7 @@ function prototype(masked: string, start: number, end: number, stack: readonly S
   if (close < 0) return null;
   const tail = body.slice(close + 1);
   // Pure virtual, defaulted, deleted, or a variable initialized with a call.
-  if (tail.includes("=") || !TAIL.test(tail)) return null;
+  if (tail.includes("=") || !isTail(tail)) return null;
   const head = body.slice(0, open);
   const name = /(~?[A-Za-z_]\w*)\s*$/.exec(head);
   if (!name) return null;
@@ -217,15 +233,6 @@ export function functionPrototypes(text: string): Prototype[] {
   }
   return out;
 }
-
-/** Paths compared as the OS does: Windows paths (`C:/…`, `c:\…`) without case. */
-const samePath = (a: string, b: string) => {
-  const norm = (p: string) => {
-    const s = p.replace(/\\/g, "/");
-    return /^[A-Za-z]:\//.test(s) ? s.toLowerCase() : s;
-  };
-  return norm(a) === norm(b);
-};
 
 /** Whether go to definition on a prototype at `line` of `path` found nothing but the prototype itself. */
 export function onlyItself(locations: readonly Location[], path: string, line: number): boolean {

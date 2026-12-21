@@ -2,6 +2,7 @@
  * Shell services and built-in contributions. Call before `activateFeatures()`
  * so features can rely on the tool window and notification services.
  */
+import { installToolWindowAvailability } from "./toolwindows/availability";
 import { openPolicy } from "./projectWindow";
 import { setContext } from "@/platform/context";
 import { isRemoteWindow, projectLocation, useRemote } from "@/platform/remote";
@@ -29,12 +30,8 @@ import { MainToolbarDialogHost } from "./MainToolbarDialog";
 import { BackgroundTasksHost, StatusInfo, TaskStatus } from "./StatusBar";
 import { installTaskEvents } from "./tasks";
 import { installToolWindowActions } from "./toolwindows/actions";
-import {
-  installToolWindowLayoutSync,
-  loadToolWindowLayout,
-  setFocusedToolWindow,
-  toolWindowServiceImpl,
-} from "./toolwindows/store";
+import { installToolWindowLayoutsSync, loadProjectToolWindowLayout } from "./toolwindows/layouts";
+import { installToolWindowLayoutSync, setFocusedToolWindow, toolWindowServiceImpl } from "./toolwindows/store";
 import { TabColorPicker } from "./TabColorPicker";
 import { WebConnectionBanner } from "./WebConnectionBanner";
 import { installWebSessionGuard } from "./webSessionGuard";
@@ -59,7 +56,7 @@ export function activateWorkbench(): () => void {
     setContext("projectOpen", scope !== null);
     syncProjectContext();
     setContext("lightEdit", useProject.getState().lightEdit);
-    if (scope !== null) loadToolWindowLayout(scope);
+    if (scope !== null) loadProjectToolWindowLayout(scope);
   };
   onProject(prevLocation);
   const unsubProject = useProject.subscribe((s, prev) => {
@@ -77,7 +74,9 @@ export function activateWorkbench(): () => void {
     useRemote.subscribe(syncProjectContext),
     registerShellActions(),
     installToolWindowActions(),
+    installToolWindowLayoutsSync(),
     installToolWindowLayoutSync(),
+    installToolWindowAvailability(),
     installDistractionFree(),
     installZenMode(),
     installNarrowWindow(),

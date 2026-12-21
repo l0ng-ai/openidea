@@ -4,7 +4,8 @@ import type { TerminalInfo } from "@/bindings";
 import { openPopup, type ListPopupItem } from "@/editor/lsp/popupStore";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
-import { call, commands } from "@/platform/ipc";
+import { call, callDesktop, commands } from "@/platform/ipc";
+import { sshSessionConfigs, sshSessionName } from "@/platform/sshSessions";
 import { sshLabel, type SshConfigValid } from "@/platform/remoteSettings";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { notifications } from "@/workbench/contributions";
@@ -23,7 +24,7 @@ export function sessionItems(
     const label = sshLabel(c);
     return {
       id: c.id,
-      label: c.name.trim() || label || c.id,
+      label: sshSessionName(c),
       detail: c.name.trim() && label !== c.name ? label : undefined,
       icon: "terminal",
       disabled: c.host.trim() ? null : tx("No host"),
@@ -51,7 +52,7 @@ export function sshRemedy(message: string, auth: SshConfigValid["auth"]): SshRem
 }
 
 export interface ConnectDeps {
-  open: (id: string, cols: number, rows: number, output: Channel<string>) => Promise<TerminalInfo>;
+  open: (id: string, cwd: string | null, cols: number, rows: number, output: Channel<string>) => Promise<TerminalInfo>;
   confirmTrust: (message: string) => Promise<boolean>;
   askSecret: (message: string) => Promise<string | null>;
   trustHost: (id: string) => Promise<unknown>;
@@ -59,11 +60,11 @@ export interface ConnectDeps {
 }
 
 const defaultDeps: ConnectDeps = {
-  open: (id, cols, rows, output) => {
+  open: (id, cwd, cols, rows, output) => {
     // A channel is unusable once a failed attempt dropped it on the backend; each attempt gets its own.
     const attempt = new Channel<string>();
     attempt.onmessage = (chunk) => output.onmessage(chunk);
-    return call(commands.sshOpenTerminal(id, cols, rows, attempt));
+    return call(commands.sshOpenTerminal(id, cwd, cols, rows, attempt));
   },
   confirmTrust: (message) =>
     confirm({
@@ -81,17 +82,22 @@ const defaultDeps: ConnectDeps = {
       okLabel: tx("Connect"),
       validate: (v) => (v ? null : "Value must not be empty"),
     }),
-  trustHost: (id) => call(commands.sshTrustHost(id)),
-  setSecret: (id, secret, save) => commands.sshSetSecret(id, secret, save),
+  // The connection this session retries was opened by the desktop's `ssh_open_terminal`, so
+  // the host key it left pending lives in the desktop's SshManager — also in a remote window,
+  // whose server answers `ssh_trust_host` for its own connections (#9993).
+  trustHost: (id) => callDesktop("ssh_trust_host", { id }),
+  setSecret: (id, secret, save) => callDesktop("ssh_set_secret", { id, secret, save }),
 };
 
 /**
- * Opens a shell on configuration `config` with the built-in client. When the
+ * Opens a shell on configuration `config` with the built-in client, in remote folder `cwd` when
+ * given. When the
  * host key is unknown or a password / passphrase is missing or wrong, asks for
  * it and retries; other errors, and declined prompts, rethrow.
  */
 export async function openSshTerminal(
   config: SshConfigValid,
+  cwd: string | null,
   cols: number,
   rows: number,
   output: Channel<string>,
@@ -101,7 +107,7 @@ export async function openSshTerminal(
   for (let attempt = 0; ; attempt++) {
     try {
       // oxlint-disable-next-line no-await-in-loop -- each retry depends on the failure of the previous attempt
-      return await deps.open(config.id, cols, rows, output);
+      return await deps.open(config.id, cwd, cols, rows, output);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       const remedy = attempt < 4 ? sshRemedy(message, config.auth) : null;
@@ -122,8 +128,16 @@ export async function openSshTerminal(
   }
 }
 
-export async function startSshSession(id: string) {
-  const config = workflowSettings().ssh.configs.find((c) => c.id === id);
+/** The `ssh.startSession` argument: a configuration id, or `{ id, cwd }` to start in a remote folder. */
+export function sessionArg(arg: unknown): { id: string | null; cwd: string | null } {
+  if (typeof arg === "string") return { id: arg || null, cwd: null };
+  if (!arg || typeof arg !== "object") return { id: null, cwd: null };
+  const { id, cwd } = arg as { id?: unknown; cwd?: unknown };
+  return { id: typeof id === "string" && id ? id : null, cwd: typeof cwd === "string" && cwd ? cwd : null };
+}
+
+export async function startSshSession(id: string, cwd: string | null = null) {
+  const config = (await sshSessionConfigs()).find((c) => c.id === id);
   if (!config) {
     notifications().notify({
       level: "error",
@@ -134,14 +148,18 @@ export async function startSshSession(id: string) {
     return;
   }
   await executeAction("terminal.runCommand", {
-    name: config.name.trim() || sshLabel(config) || config.id,
-    spawn: (cols: number, rows: number, output: Channel<string>) => openSshTerminal(config, cols, rows, output),
+    name: sshSessionName(config),
+    ssh: true,
+    // The session's PTY is opened by the desktop (`ssh_open_terminal` is a desktop command):
+    // even in a remote window its input and close must reach the desktop (#9993).
+    desktopPty: true,
+    spawn: (cols: number, rows: number, output: Channel<string>) => openSshTerminal(config, cwd, cols, rows, output),
   });
 }
 
-export function chooseSshSession() {
+export async function chooseSshSession() {
   const items = sessionItems(
-    workflowSettings().ssh.configs,
+    await sshSessionConfigs(),
     (id) => void startSshSession(id),
     () => void executeAction("file.settings", SSH_SETTINGS_PAGE),
   );
@@ -149,6 +167,24 @@ export function chooseSshSession() {
     kind: "list",
     anchor: { x: window.innerWidth / 2 - 200, y: 96 },
     title: tx("Start SSH Session"),
+    items,
+  });
+}
+
+export function browseSshHost(id: string) {
+  void executeAction("deployment.browseRemoteHost", `ssh:${id}`);
+}
+
+export function chooseSshHostToBrowse() {
+  const items = sessionItems(
+    workflowSettings().ssh.configs,
+    (id) => browseSshHost(id),
+    () => void executeAction("file.settings", SSH_SETTINGS_PAGE),
+  ).map((item) => (item.id === "<configure>" ? item : { ...item, icon: "folder" as const }));
+  openPopup({
+    kind: "list",
+    anchor: { x: window.innerWidth / 2 - 200, y: 96 },
+    title: tx("Browse SSH Host"),
     items,
   });
 }

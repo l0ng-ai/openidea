@@ -1,0 +1,10 @@
+w: file:///p/core/src/main/kotlin/com/example/core/Warn.kt:3:40 'var year: Int' is deprecated. Deprecated in Java.
+
+> Task :core:syncDebugLibJars
+> Task :core:bundleDebugAar
+> Task :core:assembleDebug
+
+[Incubating] Problems report is available at: file:///p/build/reports/problems/problems-report.html
+
+BUILD SUCCESSFUL in 2s
+26 actionable tasks: 26 executed

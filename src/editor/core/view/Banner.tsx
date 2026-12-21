@@ -4,6 +4,7 @@ import { useEditorBanners, type EditorBanner, type EditorBannerContribution } fr
 import { useDocMeta } from "../model/document";
 import styles from "./EditorArea.module.css";
 import { classFileBreakpointReason } from "@/platform/classFiles";
+import { sourceOriginArchiveName, useLibrarySourceOrigin } from "@/platform/libraryOrigin";
 import { gitRevisionOf } from "@/platform/virtualDocs";
 import { tx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
@@ -122,6 +123,13 @@ function ContributedBanner({ banner, path }: { banner: EditorBannerContribution;
   ) : null;
 }
 
+/** Decompiled-stub notice for a java-analyzer materialized cache file. */
+function MaterializedLibraryBanner({ path }: { path: string }) {
+  const origin = useLibrarySourceOrigin(path);
+  if (!origin?.decompiled) return null;
+  return <VirtualBanner path={path} decompiled={true} description={sourceOriginArchiveName(origin)} />;
+}
+
 /** Banners features contribute for `path` (`registerEditorBanner`), in order. */
 export function EditorBanners({ path }: { path: string }) {
   const map = useEditorBanners((s) => s.banners);
@@ -131,6 +139,7 @@ export function EditorBanners({ path }: { path: string }) {
   );
   return (
     <>
+      <MaterializedLibraryBanner path={path} />
       {banners.map((b) => (
         <ContributedBanner key={b.id} banner={b} path={path} />
       ))}

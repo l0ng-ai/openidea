@@ -44,10 +44,24 @@ export interface Action {
   /** Additional enablement for a parameterised action or the current selection. */
   enabled?: (c: ActionContext) => boolean;
   /**
+   * Stays enabled while a project opens (`projectOpening`), when every other action is off:
+   * answers to a prompt the open itself waits for (Trust and Open Project?), or grouped
+   * project-tab navigation and management while a tab opens in the background.
+   */
+  whileProjectOpens?: boolean;
+  /**
    * Extra condition for keyboard shortcuts only (menus and Find Action ignore
    * it), e.g. to yield a shared shortcut to an editor action while typing.
    */
   keyWhen?: string;
+  /** Focus condition for preset and inherited keys when independent shortcuts can run project-wide. */
+  sharedKeyWhen?: string;
+  /**
+   * The same edit on the selection of a focused text field (a search field, say), where the
+   * keyboard runs it when the editor action itself is off. With no selection it takes the word
+   * at the caret, made of `word` characters. The result stays selected.
+   */
+  fieldEdit?: { edit: (text: string) => string | null; word: RegExp };
   /** Extra search terms for the Actions tab. */
   keywords?: string[];
   /** The title comes from outside the IDE (a plugin) and is shown as written; the category still names an IDE group. */
@@ -256,6 +270,7 @@ export function isActionEnabled(action: Action, ctx: ContextKeys = getContext(),
   ctx = contextFor(arg, ctx);
   if (
     ctx.projectOpening &&
+    !action.whileProjectOpens &&
     !["app.quit", "window.next", "window.previous", "window.toggleFullScreen"].includes(action.id)
   )
     return false;
@@ -343,6 +358,20 @@ async function runAction(id: string, arg: unknown, propagateError: boolean): Pro
     if (action.indicatesRunning) trackRun(id, -1);
   }
   return true;
+}
+
+/**
+ * `executeAction` for a run the IDE starts on its own (the disk sync on window activation, a tool's
+ * Synchronize files after execution): listeners such as the Presentation Assistant, macro recording
+ * and plugins' `action-performed` only see the actions the user runs.
+ */
+export function executeActionQuietly(id: string, arg?: unknown): Promise<boolean> {
+  nesting++;
+  try {
+    return runAction(id, arg, false);
+  } finally {
+    nesting--;
+  }
 }
 
 /** `executeAction`, telling listeners how the user started it. */

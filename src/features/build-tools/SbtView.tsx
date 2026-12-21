@@ -19,6 +19,7 @@ import {
 } from "@/ui";
 import { sbtChildren, sbtIcon, sbtLabel, sbtNodeConfig, sbtRoots, type SbtNode } from "./sbt";
 import { createRunConfig, runConfig, useBuild } from "./store";
+import { SyncOutput } from "./SyncOutput";
 import styles from "./BuildTools.module.css";
 
 export const useSbtTree = create<{ expanded: Set<string> | null }>(() => ({ expanded: null }));
@@ -57,7 +58,11 @@ function NodeRow({ node, state }: { node: SbtNode; state: TreeRowState }) {
     <span className={styles.row}>
       <Icon name={sbtIcon(node)} size={16} className={styles.icon} />
       <span className={clsx(styles.label, state.selected && styles.selectedLabel)}>
-        {node.kind === "tasks" || node.kind === "runConfigs" ? <T>{sbtLabel(node)}</T> : sbtLabel(node)}
+        {node.kind === "tasks" || node.kind === "dependencies" || node.kind === "runConfigs" ? (
+          <T>{sbtLabel(node)}</T>
+        ) : (
+          sbtLabel(node)
+        )}
       </span>
       {detail && <span className={styles.detail}>{detail}</span>}
     </span>
@@ -113,12 +118,14 @@ export function SbtView() {
     if (node.kind === "project") {
       const dir = [node.build.dir, node.project.root ? "" : node.project.dir].filter(Boolean).join("/");
       const base = /^(?:[A-Za-z]:[\\/]|\/)/.test(dir) ? dir : [root, dir].filter(Boolean).join("/");
-      if (node.project.root)
+      if (node.project.root) {
         items.push({
           label: "Open build.sbt",
           icon: "file-scala",
           run: () => void editorService().openFile(`${base}/build.sbt`),
         });
+        items.push({ kind: "action", action: "sbt.unlinkProjects", arg: { buildDir: node.build.dir } });
+      }
       items.push({ kind: "action", action: "sbt.reload" });
     }
     if (items.length) showContextMenu({ x: e.clientX, y: e.clientY }, items);
@@ -144,6 +151,7 @@ export function SbtView() {
     <div className={styles.view}>
       <div className={styles.toolbar} role="toolbar" aria-label="sbt actions">
         <IconButton icon="refresh" size="small" iconSize={16} action="sbt.reload" />
+        <IconButton icon="plus" size="small" iconSize={16} action="sbt.linkProjects" />
         <span className={styles.sep} />
         <IconButton
           icon="run"
@@ -156,7 +164,9 @@ export function SbtView() {
         <span className={styles.sep} />
         <IconButton icon="expand-all" size="small" iconSize={16} action="sbt.expandAll" />
         <IconButton icon="collapse-all" size="small" iconSize={16} action="sbt.collapseAll" />
+        <IconButton icon="settings" size="small" iconSize={16} action="sbt.settings" />
       </div>
+      <SyncOutput tool="sbt" />
       <div className={styles.body}>
         <Tree<SbtNode>
           roots={roots}

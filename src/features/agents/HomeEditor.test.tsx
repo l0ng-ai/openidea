@@ -125,8 +125,8 @@ it.each([false, true])("opens automation scheduling from the New Task composer (
   render(<HomeEditor docked={docked} />);
   await chooseModel("small");
   await chooseEffort("medium");
-  const schedule = screen.getByRole("button", { name: "New Agent Automation…" });
-  fireEvent.click(schedule);
+  fireEvent.click(screen.getByRole("button", { name: "Add Context" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "New Agent Automation…" }));
   expect(useAutomations.getState().dialog).toMatchObject({
     open: true,
     prefillPrompt: "Check the project",
@@ -147,7 +147,8 @@ it("allows scheduling even with an empty New Task draft", () => {
   updateComposer(HOME, { text: "" });
   render(<HomeEditor />);
   expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
-  fireEvent.click(screen.getByRole("button", { name: "New Agent Automation…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add Context" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "New Agent Automation…" }));
   expect(useAutomations.getState().dialog).toMatchObject({ open: true, prefillPrompt: "" });
   closeAutomationDialog();
 });

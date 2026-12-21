@@ -181,3 +181,49 @@ test("the action search also finds actions by typed shortcut text", async ({ wor
   if (shots) await settings.screenshot({ path: `${shots}/after.png`, animations: "disabled" });
   await settings.getByRole("button", { name: "Cancel", exact: true }).click();
 });
+
+test("Jump to Source follows its parent until detached and rejoins on reset", async ({ workbench: page }) => {
+  await page.keyboard.press("Meta+,");
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("treeitem", { name: "Keymap", exact: true }).click();
+  const search = settings.getByRole("textbox", { name: "Search actions" });
+  const tree = settings.getByRole("tree", { name: "Actions", exact: true });
+  const parent = tree.locator('[data-tree-key="view.jumpToSource"]');
+  const child = tree.locator('[data-tree-key="diff.jumpToSource"]');
+  const link = child.getByRole("button", { name: "Inherited from Jump to Source" });
+
+  await settings.getByRole("button", { name: "Collapse All", exact: true }).click();
+  await search.fill("diff.jumpToSource");
+  await child.getByText("Jump to Source", { exact: true }).click();
+  await page.keyboard.press("Tab");
+  await expect(link).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(search).toHaveValue("");
+  await expect(parent).toHaveAttribute("aria-selected", "true");
+  await expect(tree).toBeFocused();
+
+  await page.keyboard.press("Enter");
+  await page.getByRole("menuitem", { name: "Add Keyboard Shortcut" }).click();
+  const recorder = page.getByRole("dialog", { name: "Keyboard Shortcut: Jump to Source" });
+  await recorder.getByRole("textbox", { name: "First stroke" }).press("Control+Alt+Shift+F10");
+  await expect(recorder.getByText("No conflicts")).toBeVisible();
+  await recorder.getByRole("button", { name: "OK", exact: true }).click();
+  await search.fill("Jump to Source");
+  await expect(child).toContainText("F10");
+  await child.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Stop Inheriting Shortcuts" }).click();
+  await expect(link).toHaveCount(0);
+
+  await parent.click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^Remove .*F10$/ }).click();
+  await expect(parent).not.toContainText("F10");
+  await expect(child).toContainText("F10");
+  await child.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Reset Shortcuts" }).click();
+  await expect(link).toBeVisible();
+  await expect(child).not.toContainText("F10");
+  await link.click();
+  await expect(search).toHaveValue("Jump to Source");
+  await expect(parent).toHaveAttribute("aria-selected", "true");
+  await expect(tree).toBeFocused();
+});

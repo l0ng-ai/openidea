@@ -22,10 +22,6 @@ pub fn quote_literal(driver: DbDriver, value: &str) -> String {
     format!("'{s}'")
 }
 
-fn literal_or_null(driver: DbDriver, v: Option<&str>) -> String {
-    v.map_or_else(|| "NULL".to_owned(), |v| quote_literal(driver, v))
-}
-
 pub fn qualified(driver: DbDriver, schema: &str, table: &str) -> String {
     if schema.is_empty() {
         quote_ident(driver, table)
@@ -150,6 +146,25 @@ pub fn tables(driver: DbDriver, schema: &str) -> String {
 const SNOWFLAKE_TYPE: &str = "CASE WHEN data_type = 'NUMBER' THEN 'NUMBER(' || numeric_precision || ',' || numeric_scale || ')' \
      WHEN data_type = 'TEXT' THEN 'VARCHAR(' || character_maximum_length || ')' \
      WHEN data_type LIKE 'TIME%' THEN data_type || '(' || datetime_precision || ')' ELSE data_type END";
+
+/// One schema's storage figures. PostgreSQL returns total + index bytes; MySQL returns data + index bytes.
+pub(crate) fn table_sizes(driver: DbDriver, schema: &str) -> Option<String> {
+    match driver {
+        DbDriver::Postgres => Some(format!(
+            "SELECT c.relname, pg_total_relation_size(c.oid), pg_indexes_size(c.oid) \
+             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = {} AND c.relkind IN ('r', 'm') ORDER BY c.relname",
+            quote_literal(driver, schema)
+        )),
+        DbDriver::Mysql => Some(format!(
+            "SELECT table_name, data_length, index_length FROM information_schema.tables \
+             WHERE table_schema = {} AND table_type = 'BASE TABLE' \
+             AND data_length IS NOT NULL ORDER BY table_name",
+            quote_literal(driver, schema)
+        )),
+        _ => None,
+    }
+}
 
 /// Rows: `name, type, nullable (YES/NO or 0/1), default, is_pk (0/1)`, and the column's
 /// comment on the engines that keep one (PostgreSQL, MySQL, Oracle, ClickHouse).
@@ -324,10 +339,16 @@ pub enum CompletionScope<'a> {
     Only(&'a str),
     /// Every non-system schema but this one, capped at [`COMPLETION_ROW_CAP`] rows.
     Except(&'a str),
+    /// Selected schemas other than the default, sharing the row cap.
+    Selected(&'a [&'a str]),
 }
 
-/// Rows a [`CompletionScope::All`] or [`CompletionScope::Except`] query returns at most.
+/// Maximum rows for completion outside the default schema.
 pub const COMPLETION_ROW_CAP: usize = 50_000;
+
+fn schema_list(driver: DbDriver, names: &[&str]) -> String {
+    names.iter().map(|name| quote_literal(driver, name)).collect::<Vec<_>>().join(", ")
+}
 
 /// Rows: `schema, table, kind (table/view), column, type, nullable (YES/NO), is_pk (0/1), has_default (0/1)`
 /// for SQL completion, grouped by table in column order.
@@ -340,7 +361,9 @@ pub fn completion_columns(driver: DbDriver, scope: CompletionScope) -> String {
              c.name, c.type, CASE WHEN startsWith(c.type, 'Nullable(') \
              OR startsWith(c.type, 'LowCardinality(Nullable(') THEN 'YES' ELSE 'NO' END, c.is_in_primary_key, 1, c.comment \
              FROM system.columns c JOIN system.tables t ON t.database = c.database AND t.name = c.table \
-             WHERE lower(c.database) NOT IN ('system', 'information_schema') AND t.is_temporary = 0",
+             WHERE c.database NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA') \
+             AND t.database NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA') \
+             AND t.is_temporary = 0",
             "c.database",
             "c.database, c.table, c.position",
         ),
@@ -428,6 +451,8 @@ pub fn completion_columns(driver: DbDriver, scope: CompletionScope) -> String {
         CompletionScope::All => String::new(),
         CompletionScope::Only(s) => format!(" AND {schema} = {}", quote_literal(driver, s)),
         CompletionScope::Except(s) => format!(" AND {schema} <> {}", quote_literal(driver, s)),
+        CompletionScope::Selected([]) => " AND 1 = 0".into(),
+        CompletionScope::Selected(names) => format!(" AND {schema} IN ({})", schema_list(driver, names)),
     };
     let cap = match (scope, driver) {
         (CompletionScope::Only(_), _) | (_, DbDriver::Sqlite | DbDriver::SqlServer) => String::new(),
@@ -490,6 +515,18 @@ pub fn foreign_keys(driver: DbDriver) -> &'static str {
              ORDER BY 1, 2, 3, col.position FETCH FIRST 20000 ROWS ONLY"
         }
     }
+}
+
+/// Restrict both ends of JOIN suggestions before the catalog row cap.
+pub(crate) fn mysql_completion_foreign_keys(names: &[&str]) -> String {
+    let list = schema_list(DbDriver::Mysql, names);
+    format!(
+        "SELECT table_schema, table_name, constraint_name, column_name, \
+             referenced_table_schema, referenced_table_name, referenced_column_name \
+             FROM information_schema.key_column_usage WHERE table_schema IN ({list}) \
+             AND referenced_table_schema IN ({list}) AND referenced_table_name IS NOT NULL \
+             ORDER BY table_schema, table_name, constraint_name, ordinal_position LIMIT 20000"
+    )
 }
 
 /// [`foreign_keys`] rows of one table.
@@ -626,19 +663,56 @@ pub enum DbRowEdit {
     Delete { key: Vec<CellValue> },
 }
 
-fn where_key(driver: DbDriver, key: &[CellValue]) -> String {
+/// Whether a column of type `data_type` (as [`columns`] lists it) holds bytes that the grid
+/// shows as `0x…` hex. PostgreSQL shows `bytea` as its own `\x…` input text.
+pub fn binary_column(driver: DbDriver, data_type: &str) -> bool {
+    let t = data_type.to_ascii_lowercase();
+    match driver {
+        DbDriver::Sqlite => t.contains("blob"),
+        DbDriver::Mysql => t.contains("blob") || t.contains("binary"),
+        DbDriver::SqlServer => matches!(t.as_str(), "binary" | "varbinary" | "image" | "timestamp" | "rowversion"),
+        _ => false,
+    }
+}
+
+/// The literal of `value` for a column: the bytes of a `0x…` hex value in a binary column, else text.
+fn column_literal(driver: DbDriver, column: &str, value: &str, binary: &[String]) -> String {
+    let hex = value.strip_prefix("0x").or_else(|| value.strip_prefix("0X"));
+    match hex {
+        Some(hex)
+            if hex.len() % 2 == 0
+                && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                && binary.iter().any(|b| b.eq_ignore_ascii_case(column)) =>
+        {
+            if driver == DbDriver::SqlServer {
+                format!("0x{hex}")
+            } else {
+                format!("X'{hex}'")
+            }
+        }
+        _ => quote_literal(driver, value),
+    }
+}
+
+fn where_key(driver: DbDriver, key: &[CellValue], binary: &[String]) -> String {
     key.iter()
         .map(|c| match &c.value {
-            Some(v) => format!("{} = {}", quote_ident(driver, &c.column), quote_literal(driver, v)),
+            Some(v) => format!("{} = {}", quote_ident(driver, &c.column), column_literal(driver, &c.column, v, binary)),
             None => format!("{} IS NULL", quote_ident(driver, &c.column)),
         })
         .collect::<Vec<_>>()
         .join(" AND ")
 }
 
-/// The DML statement for `edit`. Values are written as quoted literals, which
-/// every supported database coerces to the column type.
-pub fn edit_statement(driver: DbDriver, schema: &str, table: &str, edit: &DbRowEdit) -> Result<String, String> {
+/// The DML statement for `edit`. Values are written as quoted literals, which every supported
+/// database coerces to the column type, except the `0x…` hex of the `binary` columns: their bytes.
+pub fn edit_statement(
+    driver: DbDriver,
+    schema: &str,
+    table: &str,
+    edit: &DbRowEdit,
+    binary: &[String],
+) -> Result<String, String> {
     if driver == DbDriver::Jdbc {
         return Err("Custom JDBC table editing is unsupported".into());
     }
@@ -646,6 +720,9 @@ pub fn edit_statement(driver: DbDriver, schema: &str, table: &str, edit: &DbRowE
         return Err("ClickHouse table editing is unsupported: primary keys do not uniquely identify rows and edits require transactions".into());
     }
     let target = qualified(driver, schema, table);
+    let literal = |c: &CellValue| {
+        c.value.as_deref().map_or_else(|| "NULL".to_owned(), |v| column_literal(driver, &c.column, v, binary))
+    };
     match edit {
         DbRowEdit::Update { key, values } => {
             if key.is_empty() {
@@ -654,13 +731,9 @@ pub fn edit_statement(driver: DbDriver, schema: &str, table: &str, edit: &DbRowE
             if values.is_empty() {
                 return Err("nothing to update".into());
             }
-            let set: Vec<String> = values
-                .iter()
-                .map(|c| {
-                    format!("{} = {}", quote_ident(driver, &c.column), literal_or_null(driver, c.value.as_deref()))
-                })
-                .collect();
-            Ok(format!("UPDATE {target} SET {} WHERE {}", set.join(", "), where_key(driver, key)))
+            let set: Vec<String> =
+                values.iter().map(|c| format!("{} = {}", quote_ident(driver, &c.column), literal(c))).collect();
+            Ok(format!("UPDATE {target} SET {} WHERE {}", set.join(", "), where_key(driver, key, binary)))
         }
         DbRowEdit::Insert { values } => {
             if values.is_empty() {
@@ -675,14 +748,14 @@ pub fn edit_statement(driver: DbDriver, schema: &str, table: &str, edit: &DbRowE
                 });
             }
             let cols: Vec<String> = values.iter().map(|c| quote_ident(driver, &c.column)).collect();
-            let vals: Vec<String> = values.iter().map(|c| literal_or_null(driver, c.value.as_deref())).collect();
+            let vals: Vec<String> = values.iter().map(literal).collect();
             Ok(format!("INSERT INTO {target} ({}) VALUES ({})", cols.join(", "), vals.join(", ")))
         }
         DbRowEdit::Delete { key } => {
             if key.is_empty() {
                 return Err("rows can only be deleted in tables with a primary key".into());
             }
-            Ok(format!("DELETE FROM {target} WHERE {}", where_key(driver, key)))
+            Ok(format!("DELETE FROM {target} WHERE {}", where_key(driver, key, binary)))
         }
     }
 }
@@ -982,7 +1055,8 @@ pub fn object_ddl(driver: DbDriver, schema: &str, kind: crate::DbObjectKind, nam
         (DbDriver::Postgres, K::Function | K::Procedure) => (
             format!(
                 "SELECT pg_get_functiondef(p.oid) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
-                 WHERE n.nspname = {s} AND p.proname = {n} ORDER BY pg_get_function_identity_arguments(p.oid)"
+    \
+             WHERE n.nspname = {s} AND p.proname = {n} ORDER BY pg_get_function_identity_arguments(p.oid)"
             ),
             0,
         ),
@@ -1181,8 +1255,26 @@ pub fn postgres_table_ddl(
 mod tests {
     use super::*;
 
+    #[test]
+    fn mysql_completion_limits_columns_and_both_sides_of_foreign_keys() {
+        let names = ["claim-core", "shop's"];
+        let sql = completion_columns(DbDriver::Mysql, CompletionScope::Selected(&names));
+        assert!(sql.contains("AND c.table_schema IN ('claim-core', 'shop''s') ORDER BY"));
+        assert!(sql.ends_with("LIMIT 50000"));
+        let keys = mysql_completion_foreign_keys(&names);
+        assert!(keys.contains("WHERE table_schema IN ('claim-core', 'shop''s')"));
+        assert!(keys.contains("AND referenced_table_schema IN ('claim-core', 'shop''s')"));
+    }
+
     fn cv(c: &str, v: Option<&str>) -> CellValue {
         CellValue { column: c.into(), value: v.map(Into::into) }
+    }
+
+    #[test]
+    fn mysql_table_sizes_require_only_data_length() {
+        let sql = table_sizes(DbDriver::Mysql, "shop").unwrap();
+        assert!(sql.contains("data_length IS NOT NULL"));
+        assert!(!sql.contains("index_length IS NOT NULL"));
     }
 
     #[test]
@@ -1256,6 +1348,9 @@ mod tests {
         assert!(keys.contains("SELECT name, 0, expr FROM system.data_skipping_indices"));
         let completion = completion_columns(driver, CompletionScope::All);
         assert!(completion.contains("c.is_in_primary_key, 1"));
+        assert!(completion.contains("c.database NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA')"));
+        assert!(completion.contains("t.database NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA')"));
+        assert!(!completion.contains("lower(c.database)"));
         assert!(completion.contains("ORDER BY c.database, c.table, c.position LIMIT 50000"));
     }
 
@@ -1288,7 +1383,7 @@ mod tests {
             DbRowEdit::Insert { values: vec![cv("name", Some("new"))] },
             DbRowEdit::Insert { values: vec![] },
         ] {
-            let error = edit_statement(DbDriver::Clickhouse, "default", "events", &edit).unwrap_err();
+            let error = edit_statement(DbDriver::Clickhouse, "default", "events", &edit, &[]).unwrap_err();
             assert!(error.contains("primary keys do not uniquely identify rows"));
         }
     }
@@ -1315,21 +1410,74 @@ mod tests {
                 DbDriver::Sqlite,
                 "main",
                 "t",
-                &DbRowEdit::Update { key: key.clone(), values: vec![cv("name", Some("O'Brien")), cv("note", None)] }
+                &DbRowEdit::Update { key: key.clone(), values: vec![cv("name", Some("O'Brien")), cv("note", None)] },
+                &[]
             )
             .unwrap(),
             "UPDATE \"main\".\"t\" SET \"name\" = 'O''Brien', \"note\" = NULL WHERE \"id\" = '1'"
         );
         assert_eq!(
-            edit_statement(DbDriver::Mysql, "db", "t", &DbRowEdit::Insert { values: vec![cv("a", Some("x"))] })
+            edit_statement(DbDriver::Mysql, "db", "t", &DbRowEdit::Insert { values: vec![cv("a", Some("x"))] }, &[])
                 .unwrap(),
             "INSERT INTO `db`.`t` (`a`) VALUES ('x')"
         );
         assert_eq!(
-            edit_statement(DbDriver::Postgres, "s", "t", &DbRowEdit::Delete { key: vec![cv("k", None)] }).unwrap(),
+            edit_statement(DbDriver::Postgres, "s", "t", &DbRowEdit::Delete { key: vec![cv("k", None)] }, &[]).unwrap(),
             "DELETE FROM \"s\".\"t\" WHERE \"k\" IS NULL"
         );
-        assert!(edit_statement(DbDriver::Postgres, "s", "t", &DbRowEdit::Delete { key: vec![] }).is_err());
+        assert!(edit_statement(DbDriver::Postgres, "s", "t", &DbRowEdit::Delete { key: vec![] }, &[]).is_err());
+    }
+
+    #[test]
+    fn edits_write_the_bytes_of_the_hex_a_binary_cell_shows() {
+        let binary = ["id".to_owned(), "data".to_owned()];
+        let update = DbRowEdit::Update {
+            key: vec![cv("id", Some("0x0102"))],
+            values: vec![cv("DATA", Some("0xcaff")), cv("name", Some("0xCAFF"))],
+        };
+        assert_eq!(
+            edit_statement(DbDriver::Sqlite, "main", "files", &update, &binary).unwrap(),
+            "UPDATE \"main\".\"files\" SET \"DATA\" = X'caff', \"name\" = '0xCAFF' WHERE \"id\" = X'0102'"
+        );
+        assert_eq!(
+            edit_statement(DbDriver::Mysql, "db", "files", &update, &binary).unwrap(),
+            "UPDATE `db`.`files` SET `DATA` = X'caff', `name` = '0xCAFF' WHERE `id` = X'0102'"
+        );
+        assert_eq!(
+            edit_statement(DbDriver::SqlServer, "dbo", "files", &update, &binary).unwrap(),
+            "UPDATE [dbo].[files] SET [DATA] = 0xcaff, [name] = '0xCAFF' WHERE [id] = 0x0102"
+        );
+        // Empty bytes, NULL, and text that is not whole bytes of hex.
+        let insert = DbRowEdit::Insert {
+            values: vec![cv("id", Some("0x")), cv("data", None), cv("data", Some("0xCAF")), cv("data", Some("plain"))],
+        };
+        assert_eq!(
+            edit_statement(DbDriver::SqlServer, "dbo", "files", &insert, &binary).unwrap(),
+            "INSERT INTO [dbo].[files] ([id], [data], [data], [data]) VALUES (0x, NULL, '0xCAF', 'plain')"
+        );
+        let delete = DbRowEdit::Delete { key: vec![cv("id", Some("0X0A0B"))] };
+        assert_eq!(
+            edit_statement(DbDriver::Mysql, "db", "files", &delete, &binary).unwrap(),
+            "DELETE FROM `db`.`files` WHERE `id` = X'0A0B'"
+        );
+    }
+
+    #[test]
+    fn binary_columns_by_dialect() {
+        for (driver, binary, text) in [
+            (DbDriver::Sqlite, &["BLOB", "blob"][..], &["TEXT", "", "INTEGER"][..]),
+            (DbDriver::Mysql, &["binary(16)", "varbinary(8)", "tinyblob", "longblob"], &["varchar(16)", "bit(1)"]),
+            (
+                DbDriver::SqlServer,
+                &["binary", "varbinary", "image", "timestamp"],
+                &["varchar", "nvarchar", "uniqueidentifier"],
+            ),
+            (DbDriver::Postgres, &[], &["bytea", "text"]),
+            (DbDriver::Oracle, &[], &["RAW", "BLOB"]),
+        ] {
+            assert!(binary.iter().all(|t| binary_column(driver, t)), "{driver:?} {binary:?}");
+            assert!(!text.iter().any(|t| binary_column(driver, t)), "{driver:?} {text:?}");
+        }
     }
 
     #[test]
@@ -1463,12 +1611,13 @@ mod tests {
                 DbDriver::Oracle,
                 "hr",
                 "t",
-                &DbRowEdit::Update { key: key.clone(), values: vec![cv("n", Some("x"))] }
+                &DbRowEdit::Update { key: key.clone(), values: vec![cv("n", Some("x"))] },
+                &[]
             )
             .unwrap(),
             "UPDATE \"hr\".\"t\" SET \"n\" = 'x' WHERE \"id\" = '1'"
         );
-        assert!(edit_statement(DbDriver::Oracle, "hr", "t", &DbRowEdit::Insert { values: vec![] }).is_err());
+        assert!(edit_statement(DbDriver::Oracle, "hr", "t", &DbRowEdit::Insert { values: vec![] }, &[]).is_err());
         use crate::DbObjectKind as K;
         let (q, col) = object_ddl(DbDriver::Oracle, "hr", K::Procedure, "p").unwrap();
         assert!(q.contains("DBMS_METADATA.GET_DDL('PROCEDURE'") && col == 0);
@@ -1702,7 +1851,7 @@ mod tests {
             table_page(driver, "PUBLIC", "ORDERS", None, &[], 50, 25),
             "SELECT * FROM \"PUBLIC\".\"ORDERS\" LIMIT 26 OFFSET 50"
         );
-        assert!(edit_statement(driver, "PUBLIC", "T", &DbRowEdit::Insert { values: vec![] }).is_err());
+        assert!(edit_statement(driver, "PUBLIC", "T", &DbRowEdit::Insert { values: vec![] }, &[]).is_err());
         assert_eq!(crate::conn::begin_statement(driver), "BEGIN");
         assert_eq!(crate::plan::explain_statement(driver, "select 1;"), "EXPLAIN USING TABULAR select 1");
     }

@@ -283,9 +283,61 @@ async function runRebase(range: RewriteRange, entries: RebaseEntry[], done: stri
   );
 }
 
+/** Validates and prepares `target` for rewording (supports merge commits without interactive rebase). */
+async function rewordRange(target: Commit): Promise<RewriteRange | null> {
+  const repo = commitRepo(target) ?? currentRepo();
+  const refusal = tx(rewriteRefusals["edit commit message"]);
+  await refreshNow();
+  try {
+    const branch = await call(commands.vcsBranchInfo(repo));
+    const op = inProgress(branch.operation);
+    if (op) {
+      refuse(refusal, `A ${op} is in progress`);
+      return null;
+    }
+    const head = branch.headCommit;
+    if (!head) {
+      refuse(refusal, "The commit is not in the current branch");
+      return null;
+    }
+    if (target.id !== head) {
+      const base = await call(commands.vcsMergeBase(repo, target.id, head)).catch(() => null);
+      if (base !== target.id) {
+        refuse(refusal, "The commit is not in the current branch");
+        return null;
+      }
+    }
+    const protectedProblem = await protectedHistoryProblem(repo, target.id);
+    if (protectedProblem) {
+      refuse(refusal, protectedProblem);
+      return null;
+    }
+    const range: RewriteRange = {
+      base: target.parents[0] ?? null,
+      commits: target.id === head ? [target] : [target, { ...target, id: head }],
+      repo,
+      branch: branch.head,
+      refusal,
+    };
+    if (await rangeTouchesUpstream(branch, range, repo)) {
+      const ok = await confirmDialog({
+        title: "Edit Commit Message",
+        message: pushedWarning("Edit Commit Message", branch),
+        okLabel: "Continue",
+        danger: true,
+      });
+      if (!ok) return null;
+    }
+    return range;
+  } catch (e) {
+    refuse(refusal, e instanceof Error ? e.message : String(e));
+    return null;
+  }
+}
+
 /** Edit Commit Message…: rewords one commit of the current branch. */
 export async function editCommitMessage(commit: Commit) {
-  const range = await rangeFrom(commit, "edit commit message");
+  const range = await rewordRange(commit);
   if (!range) return;
   // A paged log only carries the summary line: load the full message so the
   // dialog edits subject and body, not the subject alone (#2238).

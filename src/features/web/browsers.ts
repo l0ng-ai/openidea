@@ -1,8 +1,10 @@
 /** Installed browsers, the built-in server's URLs, and per-file preview state. */
+import { hasMachineRoute } from "@/platform/tauriCore";
 import { create } from "zustand";
 import { executeAction } from "@/platform/actions";
 import { hasFileType } from "@/platform/fileTypes";
 import { call, commands, isTauri, type Browser } from "@/platform/ipc";
+import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { hasIcon } from "@/ui";
 import { notifications } from "@/workbench/contributions";
@@ -26,7 +28,7 @@ export const isWebPath = (path: string) => isWebPagePath(path) || /\.svg$/i.test
 export const useBrowsers = create<{ list: Browser[] }>(() => ({ list: [] }));
 
 export async function loadBrowsers(): Promise<void> {
-  if (!isTauri()) return;
+  if (!isTauri() || hasMachineRoute()) return;
   try {
     useBrowsers.setState({ list: await call(commands.webBrowsers()) });
   } catch (e) {
@@ -38,6 +40,27 @@ export const browserIcon = (id: string) => (hasIcon(`browser-${id}`) ? `browser-
 
 /** Editor tabs showing the built-in preview beside the editor (each split pane has its own). */
 export const useWebPreview = create<Record<string, boolean>>(() => ({}));
+
+/** Paths explicitly switched to Built-in Preview; consumed reactively by `WebEditor` regardless of mount order. */
+export const usePendingWebPreview = create<Record<string, boolean>>(() => ({}));
+
+export function requestPreviewOnMount(path: string) {
+  usePendingWebPreview.setState({ [ipcPath(path)]: true });
+}
+
+export function consumePreviewOnMount(path: string) {
+  const key = ipcPath(path);
+  usePendingWebPreview.setState((s) => {
+    if (!s[key]) return s;
+    const next = { ...s };
+    delete next[key];
+    return next;
+  }, true);
+}
+
+export function clearPendingPreviews() {
+  usePendingWebPreview.setState({}, true);
+}
 
 export function togglePreview(tabId: string, on = !useWebPreview.getState()[tabId]) {
   useWebPreview.setState({ [tabId]: on });

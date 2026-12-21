@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { solutionPaths, jsonOutput, dotnetTestArgs, globalRunner, type DotnetProject } from "./dotnet";
+import {
+  solutionFolders,
+  solutionPaths,
+  jsonOutput,
+  dotnetTestArgs,
+  globalRunner,
+  projectItems,
+  type DotnetProject,
+} from "./dotnet";
 import { dotnetTestType } from "@/features/run/dotnetTypes";
 import { DotnetReports } from "@/features/run/testing/dotnet";
 
@@ -33,6 +41,13 @@ describe(".NET workspace formats and runners", () => {
     expect(line.args.indexOf("--no-build")).toBeLessThan(line.args.indexOf("--"));
     expect(line.args.slice(line.args.indexOf("--") + 1)).toEqual(["--filter", "FullyQualifiedName=A.Tests.Two"]);
   });
+  it.each([
+    ["vstest", ["--cov", "--", "A=1"]],
+    ["mtp", ["--", "A=1", "--cov"]],
+  ])("places %s coverage arguments", (runner, tail) => {
+    const p = { project: project.path, runner, programArgs: "-- A=1", coverageArgs: '["--cov"]' };
+    expect(dotnetTestType.commandLine(p)!.args.slice(-3)).toEqual(tail);
+  });
   it("resolves solution projects, XML entities and external references", () => {
     expect(
       solutionPaths(
@@ -48,6 +63,29 @@ describe(".NET workspace formats and runners", () => {
         "/repo",
       ),
     ).toEqual(["/repo/A&B/App.csproj"]);
+  });
+  it("lists every MSBuild project a solution names, not only C#, F# and VB ones (#9255)", () => {
+    expect(
+      solutionPaths(
+        '<Solution><Project Path="client/client.esproj" /><Project Path="server/server.csproj" /></Solution>',
+        true,
+        "/repo",
+      ),
+    ).toEqual(["/repo/client/client.esproj", "/repo/server/server.csproj"]);
+    expect(
+      solutionPaths(
+        'Project("id") = "Db", "Db\\Db.sqlproj", "id"\nProject("id") = "Native", "Native\\Native.vcxproj", "id"\nProject("id") = "Folder", "Folder", "id"',
+        false,
+        "/repo",
+      ),
+    ).toEqual(["/repo/Db/Db.sqlproj", "/repo/Native/Native.vcxproj"]);
+    expect(
+      solutionFolders(
+        '<Solution><Folder Name="/web/"><Project Path="client/client.esproj" /></Folder></Solution>',
+        true,
+        "/repo",
+      ),
+    ).toEqual([{ path: ["web"], files: [], projects: ["/repo/client/client.esproj"] }]);
   });
   it("reads JSON despite SDK banners", () =>
     expect(jsonOutput('Welcome\n{"Properties":{"TargetFramework":"net9.0"}}\n')).toEqual({
@@ -87,5 +125,29 @@ describe(".NET workspace formats and runners", () => {
     });
     expect(reporting.args).toContain("--report-trx");
     expect(reporting.args).not.toContain("--logger");
+  });
+});
+
+describe("a project's file items", () => {
+  it("names what its folder holds, links what lies outside it and skips invisible items", () => {
+    expect(
+      projectItems("/repo/src/App/App.csproj", {
+        Compile: [{ Identity: "Program.cs" }, { Identity: "Options\\AppOptions.cs" }, { Identity: "options/Other.cs" }],
+        None: [{ Identity: "secret.txt", Visible: "False" }],
+        Folder: [{ Identity: "Empty\\" }],
+        AdditionalFiles: [
+          { Identity: "/repo/stylecop.json", Link: "stylecop.json" },
+          { Identity: "../Shared/Common.cs" },
+        ],
+        Content: [{ Identity: "../../shared.json", Link: "Config\\shared.json" }],
+      }),
+    ).toEqual({
+      itemNames: ["Program.cs", "Options", "Empty"],
+      linkedItems: [
+        { path: "/repo/shared.json", link: "Config/shared.json" },
+        { path: "/repo/stylecop.json", link: "stylecop.json" },
+        { path: "/repo/src/Shared/Common.cs", link: "Common.cs" },
+      ],
+    });
   });
 });

@@ -6,6 +6,10 @@ const isTauri = vi.hoisted(() => vi.fn(() => true));
 const fsEntryKind = vi.hoisted(() => vi.fn<typeof commands.fsEntryKind>());
 const fsProbe = vi.hoisted(() => vi.fn<typeof commands.fsProbe>());
 const fsResolveReference = vi.hoisted(() => vi.fn<typeof commands.fsResolveReference>());
+const fsRealProjectPath = vi.hoisted(() => vi.fn<typeof commands.fsRealProjectPath>());
+const lspDocumentLinks = vi.hoisted(() =>
+  vi.fn<typeof commands.lspDocumentLinks>(async () => ({ status: "ok", data: [] })),
+);
 vi.mock("@/platform/ipc", async (orig) => {
   const real = await orig<typeof import("@/platform/ipc")>();
   return {
@@ -16,7 +20,8 @@ vi.mock("@/platform/ipc", async (orig) => {
       fsEntryKind,
       fsProbe,
       fsResolveReference,
-      lspDocumentLinks: vi.fn(async () => ({ status: "ok", data: [] })),
+      fsRealProjectPath,
+      lspDocumentLinks,
     },
   };
 });
@@ -53,6 +58,8 @@ beforeEach(() => {
   fsEntryKind.mockReset();
   fsProbe.mockReset();
   fsResolveReference.mockReset();
+  fsRealProjectPath.mockReset();
+  lspDocumentLinks.mockResolvedValue({ status: "ok", data: [] });
 });
 
 describe("text references", () => {
@@ -67,6 +74,19 @@ describe("text references", () => {
     expect(textReference(...(Object.values(at("<link href='sty|le.css'>")) as [Text, number]))).toMatchObject({
       value: "style.css",
     });
+  });
+
+  it("reads a JSP context path expression as the web root, without the query", () => {
+    const line = (src: string) => textReference(...(Object.values(at(src)) as [Text, number]));
+    expect(
+      line('<script src="${pageContext.request.contextPath }/resource/js/el/te|st.js?version=<%=version%>"></script>'),
+    ).toMatchObject({ kind: "path", value: "/resource/js/el/test.js", from: 48, to: 71 });
+    expect(line('<link href="<%= request.getContextPath() %>/css/si|te.css">')).toMatchObject({
+      value: "/css/site.css",
+    });
+    // On the expression itself, or a context path not followed by a path: no file.
+    expect(line('<script src="${pageContext.req|uest.contextPath}/js/a.js">')).toBeNull();
+    expect(line('<a href="${pageContext.request.context|Path}">')).toBeNull();
   });
 
   it("finds Markdown link targets and unquoted CSS urls", () => {
@@ -188,5 +208,43 @@ describe("package.json dependencies", () => {
       kind: "file",
       path: "/w/lib/index.js",
     });
+  });
+});
+
+describe("server links", () => {
+  const serverLink = (path: string, fragment: string | null = null) =>
+    lspDocumentLinks.mockResolvedValue({
+      status: "ok",
+      data: [
+        { range: { start: { line: 0, col: 6 }, end: { line: 0, col: 30 } }, path, fragment, url: null, tooltip: null },
+      ],
+    });
+  const viaModules = "/w/node_modules/@scope/core/styles/_colors.scss";
+
+  it("opens a workspace package linked through node_modules where it lives in the project", async () => {
+    fileSystem([], [viaModules]);
+    serverLink(viaModules);
+    fsRealProjectPath.mockResolvedValue({ status: "ok", data: "/w/packages/core/styles/_colors.scss" });
+    await expect(referenceInView("@use '@scope/co|re/styles/colors';", "|", "/w/site.scss")).resolves.toMatchObject({
+      kind: "file",
+      path: "/w/packages/core/styles/_colors.scss",
+    });
+    expect(fsRealProjectPath).toHaveBeenCalledWith(viaModules);
+  });
+
+  it("keeps the server's path for other links and for links into the document itself", async () => {
+    fileSystem([], [viaModules]);
+    serverLink(viaModules);
+    fsRealProjectPath.mockResolvedValue({ status: "ok", data: null });
+    await expect(referenceInView("@use '@scope/co|re/styles/colors';", "|", "/w/site.scss")).resolves.toMatchObject({
+      path: viaModules,
+    });
+    fsRealProjectPath.mockClear();
+    serverLink(viaModules, "top");
+    await expect(referenceInView("@use '@scope/co|re/styles/colors';", "|", viaModules)).resolves.toMatchObject({
+      path: viaModules,
+      fragment: "top",
+    });
+    expect(fsRealProjectPath).not.toHaveBeenCalled();
   });
 });

@@ -166,4 +166,16 @@ describe("keyboard dispatcher with Vim mode", () => {
     expect(esc).toHaveBeenCalledOnce();
     expect(e.defaultPrevented).toBe(false);
   });
+
+  it("leaves Escape to a Vim field of a tool window until it is in Normal mode", async () => {
+    document.body.innerHTML = `<section data-toolwindow="commit"><div class="cm-editor" ${VIM_EDITOR_ATTR}="true" ${VIM_MODE_ATTR}="insert"><div class="cm-content" tabindex="0"></div></div></section>`;
+    const field = document.querySelector<HTMLElement>(".cm-content")!;
+    press(field, "Escape", { key: "Escape" });
+    await Promise.resolve();
+    expect(esc).not.toHaveBeenCalled();
+    field.parentElement!.setAttribute(VIM_MODE_ATTR, "normal");
+    press(field, "Escape", { key: "Escape" });
+    await Promise.resolve();
+    expect(esc).toHaveBeenCalledOnce();
+  });
 });

@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { DEFAULT_TOOLCHAIN, type ToolchainValid } from "@/platform/cmakeSettings";
 import { commands } from "@/platform/ipc";
@@ -22,7 +23,10 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       })),
       toolchainsDetect: vi.fn(async () => ({
         status: "ok",
-        data: [{ name: "MSYS2 ucrt64", kind: "mingw", path: "C:\\msys64\\ucrt64" }],
+        data: [
+          { name: "MSYS2 ucrt64", kind: "mingw", path: "C:/msys64/ucrt64" },
+          { name: "Visual Studio Community 2022", kind: "visualStudio", path: "C:/VS/2022", arch: "x64" },
+        ],
       })),
     },
   };
@@ -47,7 +51,7 @@ function mount(toolchains: unknown[] = []) {
   );
 }
 
-it("shows the default System toolchain until one is saved, then adds MinGW installs once", async () => {
+it("shows the default System toolchain until one is saved, then adds detected toolchains once", async () => {
   vi.useFakeTimers();
   mount();
   expect(screen.getByRole("option", { name: /Default/ })).toHaveTextContent("default");
@@ -58,14 +62,21 @@ it("shows the default System toolchain until one is saved, then adds MinGW insta
   expect(screen.getByLabelText("CMake")).toHaveAttribute("placeholder", "Detected: cmake");
   expect(screen.getByLabelText("Debugger")).toHaveAttribute("placeholder", "Detect");
   vi.useRealTimers();
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Detect MinGW" })));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Detect toolchains" })));
   expect(staged()).toEqual([
     DEFAULT_TOOLCHAIN,
-    { ...DEFAULT_TOOLCHAIN, name: "MSYS2 ucrt64", kind: "mingw", path: "C:\\msys64\\ucrt64" },
+    { ...DEFAULT_TOOLCHAIN, name: "MSYS2 ucrt64", kind: "mingw", path: "C:/msys64/ucrt64" },
+    {
+      ...DEFAULT_TOOLCHAIN,
+      name: "Visual Studio Community 2022",
+      kind: "visualStudio",
+      path: "C:/VS/2022",
+      arch: "x64",
+    },
   ]);
-  expect(screen.getByLabelText("Toolset")).toHaveValue("C:\\msys64\\ucrt64");
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Detect MinGW" })));
-  expect(staged()).toHaveLength(2);
+  expect(screen.getByLabelText("Toolset")).toHaveValue("C:/msys64/ucrt64");
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Detect toolchains" })));
+  expect(staged()).toHaveLength(3);
 });
 
 it("edits, copies, orders and checks toolchains", async () => {
@@ -83,4 +94,14 @@ it("edits, copies, orders and checks toolchains", async () => {
   expect(staged().map((t) => t.name)).toEqual(["System 2", "System"]);
   fireEvent.click(actions().getByRole("button", { name: "Remove" }));
   expect(staged().map((t) => t.name)).toEqual(["System"]);
+});
+
+it("edits a Visual Studio installation and architecture", async () => {
+  mount([{ ...DEFAULT_TOOLCHAIN, name: "VS" }]);
+  await userEvent.click(screen.getByLabelText("Kind"));
+  await userEvent.click(screen.getByRole("option", { name: "Visual Studio" }));
+  expect(staged()[0]!.kind).toBe("visualStudio");
+  fireEvent.change(screen.getByLabelText("Installation"), { target: { value: "C:/VS/2022" } });
+  fireEvent.change(screen.getByLabelText("Architecture"), { target: { value: "x64_arm64" } });
+  expect(staged()[0]).toMatchObject({ kind: "visualStudio", path: "C:/VS/2022", arch: "x64_arm64" });
 });

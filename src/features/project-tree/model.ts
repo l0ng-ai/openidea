@@ -3,9 +3,21 @@
  * nodes (filtering, sorting, IDEA's "Compact Middle Packages") and plans the
  * incremental refresh for `fsChanged` events. No React, no IPC.
  */
-import type { FileEntry, OutlineItem } from "@/bindings";
+import type { ClassKind, FileEntry, OutlineItem } from "@/bindings";
 import { isIgnoredName } from "@/platform/ignoredNames";
-import { ancestorsWithin, insideAnyOf, isInside, isSameOrInside, nameOf, parentOf, relativeTo } from "./paths";
+import { ipcPath, isArchiveEntryPath, isArchiveFilePath } from "@/platform/paths";
+import { useProject } from "@/platform/project";
+import type { MenuItem } from "@/ui/Menu";
+import {
+  ancestorsWithin,
+  insideAnyOf,
+  isInside,
+  isSameOrInside,
+  joinPath,
+  nameOf,
+  parentOf,
+  relativeTo,
+} from "./paths";
 
 export interface TreeOptions {
   /** Applied only by the Unity pane, never persisted as a user preference. */
@@ -21,6 +33,10 @@ export interface TreeOptions {
   showExcluded: boolean;
   /** Merge single-child folder chains (`com/acme/orders` → `com.acme.orders`). */
   compact: boolean;
+  /** Folders explicitly shown as separate rows for the current project session. */
+  individualFolders?: ReadonlySet<string>;
+  /** Configured resource roots remain separate rows when compacting folders. */
+  resourceRoots?: ReadonlySet<string>;
   foldersFirst: boolean;
   /** Order within a folder: name, file type (extension), or newest modification first. */
   sortBy: SortKey;
@@ -63,12 +79,29 @@ export interface ProjectNode {
   note?: string;
   /** A node grouping other nodes, without a folder of its own ("External Libraries"). */
   group?: boolean;
+  /** A plugin-created grouping folder and its ID within its native parent. */
+  virtualFolder?: true;
+  virtualFolderId?: string;
   /** A group node: the file whose context-menu groups its menu shows (a solution's `.sln`). */
   menuPath?: string;
+  /** A group node: its own context menu (a project's Dependencies). */
+  menuItems?: MenuItem[];
+  /** A leaf node: the file it stands for, whose row opening it selects (a project reference's `.csproj`). */
+  target?: string;
   /** Library sources: no new / rename / move / delete. */
   readOnly?: boolean;
   /** A declaration of the file itself ("Show Members"); navigating lands on its `selection_range`. */
   member?: OutlineItem;
+  /** A nested class row under a read-only library class file. */
+  classChild?: boolean;
+  /** Declared type of a library class row, from access flags or the outline. */
+  classKind?: ClassKind | null;
+  /** Real `.class` file path of a nested row (`path` points at the navigation target instead). */
+  classFilePath?: string;
+  /** Outer `.class` file of a nested row; resolve it to source before navigating. */
+  classOuterPath?: string;
+  /** Nested type chain, outer type first (matches outline symbol names). */
+  classChain?: readonly string[];
 }
 
 export interface TreeModel {
@@ -78,9 +111,27 @@ export interface TreeModel {
   byKey: Map<string, ProjectNode>;
   /** Any folder / file path present in the model → key of the node showing it. */
   keyOfPath: Map<string, string>;
+  /** Parent keys whose order is supplied by a project pane provider. */
+  projectedDirectories?: ReadonlySet<string>;
 }
 
 export type Listings = ReadonlyMap<string, readonly FileEntry[]>;
+
+/** The project's assets folder: the root of the Unity view. */
+export const unityAssetsRoot = (root: string) => joinPath(root, "Assets");
+/** The package folder shown alongside the assets root in the Unity view. */
+export const unityPackagesRoot = (root: string) => joinPath(root, "Packages");
+
+/** Top-level roots of the Unity view, in display order: Assets, then Packages. */
+export function unityViewRoots(root: string): [assets: string, packages: string] {
+  return [unityAssetsRoot(root), unityPackagesRoot(root)];
+}
+
+/** The Unity view root containing `path` (Assets or Packages), if any. */
+export function unityViewRootFor(root: string, path: string): string | null {
+  for (const viewRoot of unityViewRoots(root)) if (isSameOrInside(path, viewRoot)) return viewRoot;
+  return null;
+}
 
 export function unityPathVisible(path: string, opts: TreeOptions): boolean {
   if (opts.unityRoot && path.startsWith(opts.unityRoot + "/")) {
@@ -128,6 +179,13 @@ export function compareNames(a: string, b: string): number {
 /** Symlinks report the target's metadata; folders have size 0 (the entry has no target kind). */
 export const isDirEntry = (e: FileEntry) => e.kind === "dir" || (e.kind === "symlink" && e.size === 0);
 
+/** The folder listing an archive's entries: `<archive>!`. */
+export const archiveRoot = (path: string) => `${path}!`;
+
+/** A file row that expands into its archive's entries, as IDEA shows jars and zips in the Project view. */
+export const isArchiveNode = (n: ProjectNode) =>
+  !n.dir && !!n.entry && !n.member && !n.group && !n.placeholder && isArchiveFilePath(n.path);
+
 const extensionOf = (name: string) => {
   const dot = name.lastIndexOf(".");
   return dot > 0 ? name.slice(dot + 1) : "";
@@ -152,6 +210,20 @@ export function sortEntries(
     }
     return compareNames(a.name, b.name);
   });
+}
+
+/**
+ * `files` placed among a listed folder's `nodes` by name, after its folders when they come first.
+ * Another sort keeps them after the listing, which has no name order to join.
+ */
+function sortedAmong(nodes: readonly ProjectNode[], files: readonly ProjectNode[], opts: TreeOptions): ProjectNode[] {
+  if (opts.sortBy !== "name") return [...nodes, ...files];
+  const out = [...nodes];
+  for (const file of files) {
+    const at = out.findIndex((n) => (!opts.foldersFirst || !n.dir) && compareNames(n.label, file.label) > 0);
+    out.splice(at >= 0 ? at : out.length, 0, file);
+  }
+  return out;
 }
 
 /** Visible, sorted entries of a loaded folder. */
@@ -184,7 +256,7 @@ export function buildModel(
   listings: Listings,
   opts: TreeOptions,
   placeholder?: Placeholder | null,
-  excludeRootNames?: ReadonlySet<string>,
+  listsRootName?: (name: string) => boolean,
 ): TreeModel {
   const children = new Map<string, ProjectNode[]>();
   const byKey = new Map<string, ProjectNode>();
@@ -207,32 +279,25 @@ export function buildModel(
 
   const makeNode = (entry: FileEntry): ProjectNode => {
     const dir = isDirEntry(entry);
-    if (!dir) {
-      return {
-        key: entry.path,
-        path: entry.path,
-        chain: [entry.path],
-        label: entry.name,
-        dir: false,
-        root: false,
-        entry,
-        ignored: entry.ignored,
-        excluded: entry.excluded,
-        symlink: entry.kind === "symlink",
-      };
-    }
+    if (!dir) return fileNode(entry);
     const chain = [entry.path];
     const names = [entry.name];
     let end = entry;
     if (opts.compact && !(placeholder && placeholder.parent === entry.path)) {
       for (;;) {
-        if (SOURCE_ROOT.test(relativeTo(root.path, end.path))) break;
+        if (
+          opts.individualFolders?.has(end.path) ||
+          opts.resourceRoots?.has(end.path) ||
+          SOURCE_ROOT.test(relativeTo(root.path, end.path))
+        )
+          break;
         const listing = listings.get(end.path);
         if (!listing) break;
         const visible = visibleEntries(listing, opts);
         if (visible.length !== 1) break;
         const only = visible[0]!;
         if (only.kind !== "dir" || only.ignored !== entry.ignored || only.excluded !== entry.excluded) break;
+        if (opts.individualFolders?.has(only.path) || opts.resourceRoots?.has(only.path)) break;
         if (placeholder && placeholder.parent === only.path) break;
         end = only;
         chain.push(only.path);
@@ -251,30 +316,39 @@ export function buildModel(
       ignored: entry.ignored,
       excluded: entry.excluded,
       symlink: entry.kind === "symlink",
+      ...(isArchiveEntryPath(entry.path) && { readOnly: true }),
     };
   };
 
   const fill = (node: ProjectNode) => {
     const listing = listings.get(node.path);
     if (!listing) return;
-    const entries =
-      excludeRootNames && node === rootNode
-        ? listing.filter((e) => !excludeRootNames.has(e.name.toLowerCase()))
-        : listing;
+    const entries = listsRootName && node === rootNode ? listing.filter((e) => listsRootName(e.name)) : listing;
+    const creating = placeholder?.parent === node.path ? placeholder : null;
+    const files = entries === listing && !creating ? fileChildren(listing, opts) : undefined;
+    if (files) {
+      children.set(node.key, files);
+      for (const file of files) {
+        byKey.set(file.key, file);
+        keyOfPath.set(file.path, file.key);
+        if (isArchiveNode(file)) fillArchive(file);
+      }
+      return;
+    }
     const kids = visibleEntries(entries, opts).map(makeNode);
-    if (placeholder && placeholder.parent === node.path) {
+    if (creating) {
       const ph: ProjectNode = {
         key: node.path + PLACEHOLDER_SUFFIX,
         path: node.path,
         chain: [],
         label: "",
-        dir: placeholder.kind === "dir",
+        dir: creating.kind === "dir",
         root: false,
         entry: null,
         ignored: false,
         excluded: false,
         symlink: false,
-        placeholder: placeholder.kind,
+        placeholder: creating.kind,
       };
       kids.unshift(ph);
     }
@@ -284,11 +358,52 @@ export function buildModel(
       if (kid.placeholder) continue;
       for (const p of kid.chain) keyOfPath.set(p, kid.key);
       if (kid.dir) fill(kid);
+      else if (isArchiveNode(kid)) fillArchive(kid);
     }
+  };
+  // An archive's entries list below `<archive>!`, as the children of the archive file's row.
+  const fillArchive = (file: ProjectNode) => {
+    const at = archiveRoot(file.path);
+    keyOfPath.set(at, file.key);
+    fill({ ...file, path: at });
   };
   fill(rootNode);
 
   return { roots: [rootNode], children, byKey, keyOfPath };
+}
+
+interface FileChildren {
+  options: TreeOptions;
+  ignoredNames: readonly string[] | undefined;
+  nodes: ProjectNode[] | undefined;
+}
+
+const filesByListing = new WeakMap<readonly FileEntry[], FileChildren>();
+
+function fileChildren(listing: readonly FileEntry[], options: TreeOptions): ProjectNode[] | undefined {
+  const ignoredNames = useProject.getState().settings?.files?.ignoredNames;
+  const cached = filesByListing.get(listing);
+  if (cached?.options === options && cached.ignoredNames === ignoredNames) return cached.nodes;
+  // Folder rows can depend on another listing through compacted chains. File rows depend only here.
+  const nodes = listing.some(isDirEntry) ? undefined : visibleEntries(listing, options).map(fileNode);
+  filesByListing.set(listing, { options, ignoredNames, nodes });
+  return nodes;
+}
+
+function fileNode(entry: FileEntry): ProjectNode {
+  return {
+    key: entry.path,
+    path: entry.path,
+    chain: [entry.path],
+    label: entry.name,
+    dir: false,
+    root: false,
+    entry,
+    ignored: entry.ignored,
+    excluded: entry.excluded,
+    symlink: entry.kind === "symlink",
+    ...(isArchiveEntryPath(entry.path) && { readOnly: true }),
+  };
 }
 
 /** A contributed root (scratches, External Libraries) or one of its child entries. */
@@ -303,15 +418,31 @@ export interface ExtraRoot {
   children?: readonly ExtraRoot[];
   /** Direct child names omitted from this folder's listing (case-insensitive, e.g. `bin`, `obj`). */
   excludeNames?: readonly string[];
+  /** When set, the only direct child names this folder lists (case-insensitive): a .NET project's items. */
+  includeNames?: readonly string[];
   detail?: string;
   note?: string;
   /** A virtual row with no file or folder behind it (a package of a project's Dependencies): a childless group node. */
   leaf?: boolean;
+  /** A `leaf` that stands for a file the tree shows elsewhere: opening it selects that row. */
+  target?: string;
   /** A group node: the file whose context-menu groups the node shows. */
   menuPath?: string;
+  /** A group node: its own context menu. */
+  menuItems?: MenuItem[];
   readOnly?: boolean;
   /** Listed above the project folder (IDEA's module group of the build). */
   beforeProject?: boolean;
+}
+
+/** Whether a folder entry lists its direct child `name`: not excluded, and included when it names what it includes. */
+export function entryListsName(
+  entry: { excludeNames?: readonly string[]; includeNames?: readonly string[] },
+  name: string,
+): boolean {
+  const lower = name.toLowerCase();
+  if (entry.excludeNames?.some((n) => n.toLowerCase() === lower)) return false;
+  return !entry.includeNames || entry.includeNames.some((n) => n.toLowerCase() === lower);
 }
 
 /** Key prefix of group nodes that show no folder ("External Libraries", an SDK). */
@@ -331,14 +462,6 @@ export const isLibKey = (key: string) => key.startsWith(LIB_PREFIX);
 
 /** Namespace suffix of a library root that lies inside a sibling root of its group, once per such sibling. */
 const NESTED_NS = "/nested";
-
-/** How many other folders of a group hold folder `extra`. */
-const nestingDepth = (siblings: readonly ExtraRoot[], extra: ExtraRoot): number =>
-  extra.path === undefined || extra.children
-    ? 0
-    : siblings.filter(
-        (o) => o.path !== undefined && !o.children && o.path !== extra.path && isSameOrInside(extra.path!, o.path),
-      ).length;
 
 export const libKey = (group: string, path: string) => `${LIB_PREFIX}${group}${LIB_SEP}${path}`;
 
@@ -386,6 +509,24 @@ export function memberNodes(file: string, items: readonly OutlineItem[]): Projec
       member: item,
     };
   });
+}
+
+const JVM_SOURCE = /\.(java|kt)$/;
+const TYPE_KINDS: ReadonlySet<OutlineItem["kind"]> = new Set(["class", "interface", "enum", "struct"]);
+
+/**
+ * The member rows under a file with Show Members. A Java or Kotlin file whose only top-level
+ * declaration is a type named after the file is shown as that type, so its rows are the
+ * type's members, as in IntelliJ IDEA, not the type again.
+ */
+export function fileMemberNodes(file: string, items: readonly OutlineItem[]): ProjectNode[] {
+  if (JVM_SOURCE.test(file)) {
+    const stem = file.slice(file.lastIndexOf("/") + 1).replace(JVM_SOURCE, "");
+    const declared = items.filter((i) => i.kind !== "package" && i.kind !== "module");
+    const sole = declared.length === 1 ? declared[0]! : null;
+    if (sole && sole.name === stem && TYPE_KINDS.has(sole.kind)) return memberNodes(file, sole.children);
+  }
+  return memberNodes(file, items);
 }
 
 /**
@@ -443,6 +584,7 @@ export function withExtraRoots(
       };
       if (ro) node.readOnly = true;
       out.byKey.set(key, node);
+      if (!out.keyOfPath.has(extra.path)) out.keyOfPath.set(extra.path, key);
       if (extra.children) {
         const built = extra.children
           .map((child) => add(child, key, ro, before))
@@ -468,10 +610,9 @@ export function withExtraRoots(
       const rekey = (k: string) => (ns === null ? k : libKey(ns, k));
       if (out.byKey.has(rekey(path))) return null;
       if (ns === null && model.roots.some((r) => !r.group && isSameOrInside(path, r.path))) return null;
-      const excludeRootNames = extra.excludeNames?.length
-        ? new Set(extra.excludeNames.map((n) => n.toLowerCase()))
-        : undefined;
-      const sub = buildModel({ path, name: extra.label }, listings, opts, ro ? null : placeholder, excludeRootNames);
+      const listsRootName =
+        extra.excludeNames?.length || extra.includeNames ? (name: string) => entryListsName(extra, name) : undefined;
+      const sub = buildModel({ path, name: extra.label }, listings, opts, ro ? null : placeholder, listsRootName);
       const subRoot = sub.roots[0]!;
       const rootNode: ProjectNode = {
         ...subRoot,
@@ -495,13 +636,20 @@ export function withExtraRoots(
           rekey(k),
           v.map((n) => nodes.get(n.key) ?? n),
         );
-      // Prepend leading virtual children (e.g. a .NET project's Dependencies) only once the folder
-      // listing is loaded, so an unloaded folder still triggers `loadDir` on expand and in `visibleInfo`.
+      // Add virtual children (e.g. a .NET project's Dependencies) only once the folder listing is
+      // loaded, so an unloaded folder still triggers `loadDir` on expand and in `visibleInfo`.
       if (extra.children?.length && out.children.has(rootNode.key)) {
-        const leading = extra.children
-          .map((child) => add(child, rootNode.key, ro, before))
-          .filter((n): n is ProjectNode => !!n);
-        if (leading.length) out.children.set(rootNode.key, [...leading, ...out.children.get(rootNode.key)!]);
+        const added = extra.children
+          .map((child) => [child, add(child, rootNode.key, ro, before)] as const)
+          .filter((pair): pair is readonly [ExtraRoot, ProjectNode] => !!pair[1]);
+        const leading = added.filter(([child]) => !child.file).map(([, node]) => node);
+        // File leaves (a linked stylecop.json) sort among the listed files, as Rider shows them.
+        const listed = sortedAmong(
+          out.children.get(rootNode.key)!,
+          added.filter(([child]) => child.file).map(([, node]) => node),
+          opts,
+        );
+        if (added.length) out.children.set(rootNode.key, [...leading, ...listed]);
       }
       const rootDepth = path.split("/").length;
       for (const [p, k] of sub.keyOfPath) {
@@ -515,6 +663,7 @@ export function withExtraRoots(
           out.keyOfPath.set(p, rekey(k));
         }
       }
+      if (extra.menuPath && !out.keyOfPath.has(extra.menuPath)) out.keyOfPath.set(extra.menuPath, rootNode.key);
       return rootNode;
     }
     const key = `${parentKey ? `${parentKey}/` : GROUP_PREFIX}${extra.id ?? extra.label}`;
@@ -535,6 +684,7 @@ export function withExtraRoots(
         detail: extra.detail,
         group: true,
         readOnly: true,
+        ...(extra.target && { target: extra.target }),
       };
       out.byKey.set(key, node);
       return node;
@@ -555,16 +705,19 @@ export function withExtraRoots(
       note: extra.note,
       group: true,
       menuPath: extra.menuPath,
+      menuItems: extra.menuItems,
       readOnly: true,
     };
     out.byKey.set(key, node);
+    if (extra.menuPath && !out.keyOfPath.has(extra.menuPath)) out.keyOfPath.set(extra.menuPath, key);
     // Deepest folders first: a module folder nested in a sibling's (`billing/modules/core`
     // in `billing`) would otherwise already be keyed by the sibling's listing and dropped.
     const children = extra.children ?? [];
     const depth = (c: ExtraRoot) => c.path?.split("/").length ?? 0;
     const built: (ProjectNode | null)[] = [];
+    const depths = nestingDepths(children);
     for (const i of children.map((_, i) => i).sort((a, b) => depth(children[b]!) - depth(children[a]!)))
-      built[i] = add(children[i]!, key, ro, before, nestingDepth(children, children[i]!));
+      built[i] = add(children[i]!, key, ro, before, depths[i]);
     out.children.set(
       key,
       built.filter((n): n is ProjectNode => !!n),
@@ -578,6 +731,29 @@ export function withExtraRoots(
     else if (node) out.roots.push(node);
   }
   return out;
+}
+
+// SDK groups can have thousands of roots; check path prefixes instead of scanning their siblings.
+function nestingDepths(siblings: readonly ExtraRoot[]): number[] {
+  const rawCounts = new Map<string, number>();
+  const pathCounts = new Map<string, number>();
+  const paths = siblings.map((s) => (s.children ? undefined : s.path));
+  for (const raw of paths) {
+    if (raw === undefined) continue;
+    const path = ipcPath(raw);
+    rawCounts.set(raw, (rawCounts.get(raw) ?? 0) + 1);
+    pathCounts.set(path, (pathCounts.get(path) ?? 0) + 1);
+  }
+  return paths.map((raw) => {
+    if (raw === undefined) return 0;
+    const path = ipcPath(raw);
+    let depth = (pathCounts.get(path) ?? 0) - rawCounts.get(raw)!;
+    for (let slash = path.indexOf("/"); slash >= 0; slash = path.indexOf("/", slash + 1)) {
+      depth += pathCounts.get(path.slice(0, slash)) ?? 0;
+      if (slash + 1 < path.length) depth += pathCounts.get(path.slice(0, slash + 1)) ?? 0;
+    }
+    return depth;
+  });
 }
 
 /**
@@ -703,6 +879,7 @@ export function visibleInfo(model: TreeModel, expanded: ReadonlySet<string>): Vi
       const kids = model.children.get(n.key);
       if (kids) walk(kids);
       else if (n.dir) pending.push(n.path);
+      else if (isArchiveNode(n)) pending.push(archiveRoot(n.path));
     }
   };
   walk(model.roots);
@@ -741,15 +918,24 @@ export function planRefresh(
   const drop = new Set<string>();
   const loadedList = [...loaded];
 
+  // An archive's loaded folders (`<archive>!…`) go with it, and are re-read when it changes.
+  const archiveDirs = (p: string) =>
+    loaded.has(archiveRoot(p)) ? loadedList.filter((d) => d.startsWith(archiveRoot(p))) : [];
+
   const inRemoved = insideAnyOf(event.removed);
   for (const dir of loadedList) if (inRemoved(dir)) drop.add(dir);
   for (const p of event.removed) {
     const parent = parentOf(p);
     if (loaded.has(parent)) reload.add(parent);
+    for (const d of archiveDirs(p)) drop.add(d);
   }
   for (const p of [...event.created, ...event.modified]) {
     const parent = parentOf(p);
     if (loaded.has(parent)) reload.add(parent);
+    for (const d of archiveDirs(p)) {
+      reload.add(d);
+      drop.delete(d);
+    }
     // A folder recreated / renamed into place, or a watcher reporting the folder itself.
     if (loaded.has(p)) {
       reload.add(p);

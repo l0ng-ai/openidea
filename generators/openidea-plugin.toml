@@ -1,0 +1,42 @@
+id = "openidea-plugin"
+name = "OpenIDEA Plugin"
+group = "OpenIDEA Plugin"
+icon = "plugin"
+description = "A plugin package from openidea-plugin new: a command plugin, a color theme, an icon theme or a language."
+
+[[requires]]
+program = "openidea-plugin"
+version-args = ["--version"]
+hint = "Install the plugin tool: cargo install --locked --git https://github.com/l0ng-ai/openidea ide-host --bin openidea-plugin"
+
+[[requires]]
+program = "cargo"
+version-args = ["--version"]
+when = { template = "command" }
+hint = "Install Rust: https://rustup.rs"
+
+[[fields]]
+id = "template"
+label = "Template:"
+type = "choice"
+options = [
+    { value = "command", label = "Command plugin (Rust, WebAssembly)" },
+    { value = "theme", label = "Color theme" },
+    { value = "icon-theme", label = "Icon theme" },
+    { value = "language", label = "Language" },
+]
+default = "command"
+
+[[fields]]
+id = "id"
+label = "Plugin ID:"
+type = "text"
+pattern = '^[a-z0-9][a-z0-9_-]*(\.[a-z0-9][a-z0-9_-]*)*$'
+default = "{{name|kebab}}"
+hint = "Lowercase parts separated by dots, such as acme.tools."
+
+[[steps]]
+label = "Running openidea-plugin new"
+program = "openidea-plugin"
+cwd = "parent"
+args = ["new", "{{name}}", "--template", "{{template}}", "--id", "{{id}}"]

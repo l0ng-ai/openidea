@@ -4,9 +4,11 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.io.Writer;
 import java.net.URI;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -14,10 +16,15 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.tools.Diagnostic;
 import javax.tools.DiagnosticListener;
 import javax.tools.FileObject;
+import javax.tools.ForwardingFileObject;
 import javax.tools.ForwardingJavaFileManager;
 import javax.tools.JavaCompiler;
 import javax.tools.JavaFileManager;
@@ -27,8 +34,8 @@ import javax.tools.StandardLocation;
 import javax.tools.ToolProvider;
 
 /**
- * A resident javac for the IDE's Java build: one JVM per JDK, compiling requests one at a
- * time with the JDK's own compiler, in process, annotation processors included.
+ * A resident javac for the IDE's Java build: one JVM per JDK, compiling independent requests
+ * concurrently with the JDK's own compiler, in process, annotation processors included.
  *
  * <p>Protocol: one JSON object per line. Requests on stdin:
  * {@code {"id":1,"op":"compile","options":[...],"sources":[...],"encoding":"UTF-8"}},
@@ -53,32 +60,13 @@ public final class Server {
         }
         send("{\"kind\":\"ready\",\"version\":" + Json.quote(System.getProperty("java.version")) + "}");
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
-        final AtomicReference<Request> running = new AtomicReference<>();
-        final java.util.concurrent.BlockingQueue<Request> queue = new java.util.concurrent.LinkedBlockingQueue<>();
-        Thread worker = new Thread(() -> {
-            while (true) {
-                Request request;
-                try {
-                    request = queue.take();
-                } catch (InterruptedException e) {
-                    return;
-                }
-                if (request.exit) return;
-                running.set(request);
-                try {
-                    compile(compiler, request);
-                } catch (Throwable t) {
-                    StringWriter trace = new StringWriter();
-                    t.printStackTrace(new PrintWriter(trace));
-                    send("{\"id\":" + request.id + ",\"kind\":\"diagnostic\",\"severity\":\"error\",\"message\":"
-                        + Json.quote("javac crashed: " + trace) + "}");
-                    send("{\"id\":" + request.id + ",\"kind\":\"done\",\"success\":false,\"cancelled\":false}");
-                } finally {
-                    running.set(null);
-                }
-            }
-        }, "javac");
-        worker.start();
+        final ConcurrentHashMap<Long, Request> active = new ConcurrentHashMap<>();
+        final AtomicInteger workerIndex = new AtomicInteger(1);
+        final ExecutorService pool = Executors.newFixedThreadPool(workerCount(), r -> {
+            Thread t = new Thread(r, "javac-" + workerIndex.getAndIncrement());
+            t.setDaemon(true);
+            return t;
+        });
         String line;
         while ((line = in.readLine()) != null) {
             if (line.trim().isEmpty()) continue;
@@ -91,25 +79,48 @@ public final class Server {
             }
             String op = (String) message.get("op");
             if ("cancel".equals(op)) {
-                Request current = running.get();
                 long id = ((Number) message.get("id")).longValue();
-                if (current != null && current.id == id) current.cancelled = true;
-                for (Request queued : queue) if (queued.id == id) queued.cancelled = true;
+                Request current = active.get(id);
+                if (current != null) current.cancelled = true;
             } else if ("exit".equals(op)) {
                 break;
             } else if ("compile".equals(op)) {
-                queue.add(Request.of(message));
+                final Request request = Request.of(message);
+                active.put(request.id, request);
+                pool.execute(() -> {
+                    try {
+                        compile(compiler, request);
+                    } catch (Throwable t) {
+                        StringWriter trace = new StringWriter();
+                        t.printStackTrace(new PrintWriter(trace));
+                        send("{\"id\":" + request.id + ",\"kind\":\"diagnostic\",\"severity\":\"error\",\"message\":"
+                            + Json.quote("javac crashed: " + trace) + "}");
+                        send("{\"id\":" + request.id + ",\"kind\":\"done\",\"success\":false,\"cancelled\":false}");
+                    } finally {
+                        active.remove(request.id);
+                    }
+                });
             }
         }
-        Request exit = new Request();
-        exit.exit = true;
         // Requests already sent finish first; the host cancels the ones it no longer wants.
-        queue.add(exit);
+        pool.shutdown();
         try {
-            worker.join();
+            pool.awaitTermination(30, TimeUnit.SECONDS);
         } catch (InterruptedException ignored) {
         }
         System.exit(0);
+    }
+
+    private static int workerCount() {
+        String configured = System.getProperty("openidea.javac.threads");
+        if (configured != null) {
+            try {
+                return Math.max(1, Integer.parseInt(configured.trim()));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        int cores = Runtime.getRuntime().availableProcessors();
+        return Math.max(1, Math.min(8, (cores * 3) / 4));
     }
 
     static void send(String json) {
@@ -126,7 +137,6 @@ public final class Server {
         List<String> sources = new ArrayList<>();
         String encoding;
         volatile boolean cancelled;
-        boolean exit;
 
         @SuppressWarnings("unchecked")
         static Request of(Map<String, Object> message) {
@@ -170,10 +180,15 @@ public final class Server {
         StringWriter printed = new StringWriter();
         boolean success = false;
         boolean cancelled = false;
+        Origins.Setup origins = null;
         try {
             JavaCompiler.CompilationTask task =
                 compiler.getTask(printed, manager, diagnostics, request.options, null, units);
             stopWhenCancelled(task, request);
+            if (Origins.needed()) {
+                origins = Origins.processors(request.options, manager);
+                if (origins != null) task.setProcessors(origins.processors);
+            }
             success = Boolean.TRUE.equals(task.call()) && errors[0] == 0;
         } catch (RuntimeException e) {
             if (isCancelled(e)) {
@@ -186,6 +201,10 @@ public final class Server {
                 throw e;
             }
         } finally {
+            try {
+                if (origins != null) origins.close();
+            } catch (IOException ignored) {
+            }
             try {
                 manager.close();
             } catch (IOException ignored) {
@@ -291,27 +310,71 @@ public final class Server {
         @Override
         public JavaFileObject getJavaFileForOutput(Location location, String className, JavaFileObject.Kind kind,
                                                    FileObject sibling) throws IOException {
-            JavaFileObject file = super.getJavaFileForOutput(location, className, kind, sibling);
-            report(location, file, sibling, kind == JavaFileObject.Kind.SOURCE);
+            JavaFileObject file = super.getJavaFileForOutput(location, className, kind, delegate(sibling));
+            report(location, file, origin(sibling), kind == JavaFileObject.Kind.SOURCE);
             return file;
         }
 
         @Override
         public FileObject getFileForOutput(Location location, String packageName, String relativeName,
                                            FileObject sibling) throws IOException {
-            FileObject file = super.getFileForOutput(location, packageName, relativeName, sibling);
-            report(location, file, sibling, location == StandardLocation.SOURCE_OUTPUT);
-            return file;
+            FileObject file = super.getFileForOutput(location, packageName, relativeName, delegate(sibling));
+            FileObject source = origin(sibling);
+            // javac uses this lookup for Filer.getResource on an output location, too. Report
+            // writes when Filer opens the result for output, retaining the origin from creation.
+            return new WrittenResource(file, () -> report(location, file, source, location == StandardLocation.SOURCE_OUTPUT));
         }
 
-        private void report(Location location, FileObject file, FileObject sibling, boolean generatedSource) {
+        @Override
+        public boolean isSameFile(FileObject a, FileObject b) {
+            return super.isSameFile(delegate(a), delegate(b));
+        }
+
+        private static FileObject delegate(FileObject file) {
+            return file instanceof WrittenResource ? ((WrittenResource) file).delegate() : file;
+        }
+
+        private static FileObject origin(FileObject sibling) {
+            // javac before 18 passes no sibling for an annotation processor's generated output.
+            Origins.Creating creating = Origins.CURRENT.get();
+            return creating != null ? creating.source : sibling;
+        }
+
+        private void report(Location location, FileObject file, FileObject source, boolean generatedSource) {
             StringBuilder json = new StringBuilder("{\"id\":").append(id).append(",\"kind\":")
                 .append(Json.quote(generatedSource ? "generated" : "output"))
                 .append(",\"path\":").append(Json.quote(path(file.toUri())));
-            if (sibling != null && sibling.toUri().getScheme() != null)
-                json.append(",\"source\":").append(Json.quote(path(sibling.toUri())));
+            if (source != null && source.toUri().getScheme() != null)
+                json.append(",\"source\":").append(Json.quote(path(source.toUri())));
             json.append(",\"location\":").append(Json.quote(location.getName()));
             send(json.append('}').toString());
+        }
+    }
+
+    private static final class WrittenResource extends ForwardingFileObject<FileObject> {
+        private final Runnable openedForWrite;
+
+        WrittenResource(FileObject delegate, Runnable openedForWrite) {
+            super(delegate);
+            this.openedForWrite = openedForWrite;
+        }
+
+        FileObject delegate() {
+            return fileObject;
+        }
+
+        @Override
+        public OutputStream openOutputStream() throws IOException {
+            OutputStream output = super.openOutputStream();
+            openedForWrite.run();
+            return output;
+        }
+
+        @Override
+        public Writer openWriter() throws IOException {
+            Writer writer = super.openWriter();
+            openedForWrite.run();
+            return writer;
         }
     }
 

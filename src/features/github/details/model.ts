@@ -375,6 +375,19 @@ export function changesTree(files: readonly GHCommitFile[], groupByDirectory: bo
     .map((f) => ({ key: `f:${f.filename}`, name: fileName(f.filename), file: f, children: [], count: 1 }));
 }
 
+/**
+ * The repository's node above the changes tree, named `name` (the repository folder) and showing the
+ * file count like any folder; selecting it selects every change, so the diff walks the whole pull
+ * request (F7). Null for an empty tree (no wrapper row).
+ */
+export function withTreeRoot(
+  roots: readonly FileTreeNode<GHCommitFile>[],
+  name: string,
+): FileTreeNode<GHCommitFile> | null {
+  const count = roots.reduce((n, r) => n + r.count, 0);
+  return count === 0 ? null : { key: "d:", name, file: null, children: [...roots], count };
+}
+
 /** Files of the selected nodes, folders contributing all theirs (`SELECTED_CHANGES`), in tree order. */
 export function selectedFiles(roots: readonly FileTreeNode<GHCommitFile>[], keys: ReadonlySet<string>): GHCommitFile[] {
   const out: GHCommitFile[] = [];

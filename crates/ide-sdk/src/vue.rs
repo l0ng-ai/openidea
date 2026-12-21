@@ -14,11 +14,14 @@ const PACKAGE: &str = "@vue/language-server";
 pub(crate) const PLUGIN: &str = "@vue/typescript-plugin";
 /// The companion plugin's package name under the IDE's data dir.
 pub(crate) const MODULE_RESOLUTION_PLUGIN: &str = "openidea-vue-module-resolution";
-/// The TS plugin shipped as an asset: retries extension-less relative imports with `.vue`.
+/// The TS plugin shipped as an asset: retries extension-less imports with `.vue`.
 const MODULE_RESOLUTION_JS: &str = include_str!("vue-module-resolution.js");
 /// The file extension the plugin adds to tsserver.
 pub(crate) const EXTENSION: &str = "vue";
 const CLI_SERVICE: &str = "@vue/cli-service";
+/// Package dependencies that indicate a Vue project (direct or framework-managed).
+const VUE_PACKAGES: &[&str] =
+    &["vue", CLI_SERVICE, "nuxt", "nuxt3", "vitepress", "quasar", "@quasar/app-vite", "@quasar/app-webpack"];
 const CLI_CONFIG_TIMEOUT: Duration = Duration::from_secs(30);
 const ALIASES_MARKER: &str = "openidea-webpack-aliases:";
 /// Prints the `resolve.alias` of the webpack configuration module `argv[1]` (an object, an
@@ -42,14 +45,23 @@ pub(crate) fn server_package(command: &str, path: &OsStr) -> Option<PathBuf> {
     package_dir(&find_command(command, path)?, PACKAGE)
 }
 
-/// Whether `root`'s manifest depends on Vue or `@vue/cli-service`, i.e. it is a Vue project.
-/// The tsserver plugin host that `vtsls` carries cannot be loaded into the native TS7
-/// server, so this decides whether the tsserver route stays for a Vue project.
-pub(crate) fn vue_project(root: &Path) -> bool {
-    let Ok(manifest) = std::fs::read_to_string(root.join("package.json")) else {
+fn manifest_uses_vue(manifest: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(manifest) else {
         return false;
     };
-    package_dependencies(&manifest).iter().any(|d| d == "vue" || d == CLI_SERVICE)
+    package_dependencies(&text).iter().any(|d| VUE_PACKAGES.contains(&d.as_str()))
+}
+
+/// Whether `root`'s manifest depends on Vue or a Vue framework.
+pub(crate) fn vue_project(root: &Path) -> bool {
+    manifest_uses_vue(&root.join("package.json"))
+}
+
+/// Whether `server_root` or `project_root` (an ancestor manifest, a monorepo package below
+/// `server_root`, or a `.vue` source file under `server_root`) uses Vue. Used to keep the
+/// Vue tsserver plugins and 8 GB hybrid-mode heap cap out of non-Vue JS/TS projects.
+pub(crate) fn used(server_root: &Path, project_root: &Path) -> bool {
+    crate::npm::project_uses(server_root, project_root, vue_project, manifest_uses_vue, EXTENSION)
 }
 
 /// vtsls `globalPlugins` entry loading the Vue plugin shipped with `package`.
@@ -237,7 +249,7 @@ mod tests {
     fn other_vue_projects_get_their_webpack_aliases_else_the_at_alias() {
         let tmp = tempfile::tempdir().unwrap();
         // As `__dirname` sees it (macOS: /private/var).
-        let t = &dunce::canonicalize(tmp.path()).unwrap();
+        let t = &ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::write(t.join("package.json"), r#"{"dependencies":{"react":"^18.0.0"}}"#).unwrap();
         std::fs::create_dir_all(t.join("src/views")).unwrap();
         assert!(cli_paths(t, None).is_empty(), "not a Vue project");
@@ -351,5 +363,53 @@ module.exports = { resolve: { alias: {
             std::time::Duration::from_secs(30),
         );
         assert_eq!(out.as_deref(), Some("factory"));
+    }
+
+    #[test]
+    fn the_module_resolution_plugin_resolves_a_directorys_index_vue() {
+        // The full harness (a temp Vue project, a decorated host) lives next to the plugin;
+        // it prints SKIP when TypeScript is missing, and the Rust side skips when Node is.
+        let Some(node) = crate::exec::which("node") else { return };
+        let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../node_modules/typescript/lib");
+        if !crate::npm::has_ts_api(&lib) {
+            return;
+        }
+        let harness = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/vue_module_resolution.test.cjs");
+        let (harness, lib) = (harness.to_string_lossy().into_owned(), lib.to_string_lossy().into_owned());
+        let out = crate::exec::query_in(
+            &node,
+            [harness.as_str()].as_slice(),
+            None,
+            &[("OPENIDEA_TYPESCRIPT_LIB", lib.as_str())],
+            std::time::Duration::from_secs(60),
+        )
+        .unwrap_or_default();
+        assert!(
+            out.trim_end().ends_with("PASS") && !out.contains("FAIL") && !out.contains("SKIP"),
+            "harness output: {out:?}"
+        );
+    }
+
+    #[test]
+    fn used_matches_vue_manifests_monorepo_packages_and_sfc_files_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = &ide_core::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(root.join("apps/web/node_modules/dep")).unwrap();
+        std::fs::write(root.join("package.json"), r#"{"dependencies":{"react":"^19.0.0"}}"#).unwrap();
+        std::fs::write(root.join("apps/web/node_modules/dep/package.json"), r#"{"dependencies":{"vue":"^3.5.0"}}"#)
+            .unwrap();
+        std::fs::write(root.join("apps/web/node_modules/dep/Comp.vue"), "<template></template>").unwrap();
+        assert!(!used(root, root), "dependencies inside node_modules do not count");
+
+        // Monorepo package below server_root depending on Vue or a Vue framework.
+        std::fs::write(root.join("apps/web/package.json"), r#"{"dependencies":{"nuxt":"^3.15.0"}}"#).unwrap();
+        assert!(used(root, root), "monorepo package using nuxt");
+        assert!(used(&root.join("apps/web/src"), root), "subdir under Vue manifest");
+
+        // Standalone .vue file without any Vue dependency in package.json.
+        std::fs::remove_file(root.join("apps/web/package.json")).unwrap();
+        assert!(!used(root, root));
+        std::fs::write(root.join("apps/web/App.vue"), "<template></template>").unwrap();
+        assert!(used(root, root), "standalone .vue file");
     }
 }

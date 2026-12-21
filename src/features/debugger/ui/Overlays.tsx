@@ -6,6 +6,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useCallback,
   useState,
   type CSSProperties,
   type KeyboardEvent,
@@ -16,7 +17,7 @@ import { basename, relativePath, useProject } from "@/platform/project";
 import { executeAction, getAction } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
 import { monoFontFamily } from "@/platform/fonts";
-import type { AttachableProcess, RunConfig, Variable } from "@/platform/ipc";
+import type { AttachableProcess, ExceptionFilter, RunConfig, Variable } from "@/platform/ipc";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import {
   Button,
@@ -45,6 +46,7 @@ import {
   useBreakpoints,
 } from "../breakpoints/store";
 import { activeSession, addWatch, evaluate, isLive, startSession, useDebug } from "../state";
+import { markObject } from "../objectMarks";
 import { cancelSmartStep, chooseStepTarget, smartStepAnchor } from "../editor/smartStep";
 import { AmbiguousClassError, rememberImport } from "../classImports";
 import {
@@ -61,7 +63,10 @@ import {
   ANY_EXCEPTION_ADAPTER,
   anyException,
   exceptionGroups,
+  choiceKey,
+  conditionField,
   filterHint,
+  setExceptionCondition,
   refreshExceptionFilters,
   setAnyException,
   setExceptionFilter,
@@ -78,15 +83,18 @@ import { AnyExceptionDetail, ExceptionClassDetail } from "./ExceptionClassDetail
 import { EventBreakpointsSection } from "../js/EventBreakpointsSection";
 import { StreamChainChooser } from "../streams/StreamChainChooser";
 import { StreamAbortDialog } from "../streams/StreamAbortDialog";
-import { closeBreakpointPopover, useOverlays } from "./popoverStore";
+import { closeBreakpointPopover, closeMarkObjectDialog, useOverlays } from "./popoverStore";
 import { TableViewDialog } from "./TableViewDialog";
 import { VariablesView, type VarRoot } from "./VariablesView";
 import { breakpointCompletionSource } from "../conditionCompletion";
 import { useExpressionCompletion } from "./ExpressionCompletion";
+import { TextField, type TextFieldHandle } from "@/editor/TextField";
+import type { EditorView } from "@codemirror/view";
+import { insertNewline } from "@codemirror/commands";
 import { pushHistory, readHistory } from "./expressionHistory";
 import styles from "./Overlays.module.css";
 import { isImeKey } from "@/platform/ime";
-import { tx, txPart } from "@/platform/i18n";
+import { tx, txPart, txTemplate, useT } from "@/platform/i18n";
 
 export function DebuggerOverlays() {
   return (
@@ -94,6 +102,7 @@ export function DebuggerOverlays() {
       <BreakpointPopover />
       <BreakpointsDialog />
       <EvaluateDialog />
+      <MarkObjectDialog />
       <ConfigChooser />
       <AttachPopup />
       <SmartStepChooser />
@@ -123,7 +132,7 @@ function TableView() {
 }
 
 function errorText(e: unknown) {
-  return e instanceof Error ? e.message : String(e);
+  return txTemplate(e instanceof Error ? e.message : String(e));
 }
 
 // --- breakpoint properties popover ------------------------------------------
@@ -257,8 +266,10 @@ function BreakpointFields({
 }) {
   const [condition, setCondition] = useState(bp.condition ?? "");
   const [hitCondition, setHitCondition] = useState(bp.hitCondition ?? "");
-  const [logEval, setLogEval] = useState(!!bp.logMessage?.trim());
-  const [logMessage, setLogMessage] = useState(bp.logMessage ?? "");
+  // A template from an older version shows here until edited; then it is saved as an expression.
+  const savedLog = bp.logExpression ?? bp.logMessage ?? "";
+  const [logEval, setLogEval] = useState(!!savedLog.trim());
+  const [logMessage, setLogMessage] = useState(savedLog);
   const conditionHistory = useMemo(() => readHistory("condition"), []);
   const historyId = useId();
   const draft = useRef({ condition, hitCondition, logEval, logMessage });
@@ -268,15 +279,18 @@ function BreakpointFields({
   const commitText = () => {
     const d = draft.current;
     const cond = d.condition.trim() || null;
+    const log = d.logEval ? d.logMessage.trim() || null : null;
+    const logUnchanged = log === (savedLog.trim() || null);
     const changes = {
       condition: cond,
       hitCondition: d.hitCondition.trim() || null,
-      logMessage: d.logEval ? d.logMessage.trim() || null : null,
+      logMessage: logUnchanged ? (bp.logMessage ?? null) : null,
+      logExpression: logUnchanged ? (bp.logExpression ?? null) : log,
     };
     if (
       changes.condition === (bp.condition ?? null) &&
       changes.hitCondition === (bp.hitCondition ?? null) &&
-      changes.logMessage === (bp.logMessage ?? null)
+      logUnchanged
     )
       return;
     if (cond) pushHistory("condition", cond);
@@ -293,11 +307,7 @@ function BreakpointFields({
   const logField = useRef<HTMLInputElement>(null);
   const source = useMemo(() => breakpointCompletionSource(path, bp.line), [path, bp.line]);
   const conditionCompletion = useExpressionCompletion(conditionField, condition, setCondition, null, source);
-  const logCompletion = useExpressionCompletion(logField, logMessage, setLogMessage, null, (before) => {
-    // Only inside a `{expression}` of the message.
-    const open = before.lastIndexOf("{");
-    return open < 0 || before.lastIndexOf("}") > open ? Promise.resolve([]) : source(before.slice(open + 1));
-  });
+  const logCompletion = useExpressionCompletion(logField, logMessage, setLogMessage, null, source);
   const onKey = (e: KeyboardEvent) => {
     if (onEnter && e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -393,7 +403,7 @@ function BreakpointFields({
               commitText();
             }}
             onKeyDown={(e) => logCompletion.onKeyDown(e) || onKey(e)}
-            placeholder="Value: {expression}"
+            placeholder="Expression"
             data-autofocus={focus === "log" ? "" : undefined}
             aria-label="Evaluate and log"
           />
@@ -752,6 +762,7 @@ function BreakpointsDialog() {
 
 /** Exception breakpoint filters offered by the debug adapters (checkbox per filter). */
 function ExceptionBreakpoints({ open }: { open: boolean }) {
+  const t = useT();
   const known = useExceptionBreakpoints((s) => s.known);
   const choices = useExceptionBreakpoints((s) => s.choices);
   // java-debug's filters are "Any exception" in the list above.
@@ -786,11 +797,18 @@ function ExceptionBreakpoints({ open }: { open: boolean }) {
                   <Checkbox
                     checked={f.enabled}
                     onChange={(on) => setExceptionFilter(g.adapter, f.filter, on)}
-                    label={f.label}
+                    label={
+                      g.adapter === "php-debug" && f.filter === "Error" && f.label === "Errors"
+                        ? t("debugger.php.errors")
+                        : f.label
+                    }
                   />
                 </span>
                 {filterHint(g.adapter, f.filter) && (
                   <div className={styles.exceptionHint}>{tx(filterHint(g.adapter, f.filter)!)}</div>
+                )}
+                {f.supportsCondition && conditionField(g.adapter) && (
+                  <ExceptionCondition adapter={g.adapter} filter={f} />
                 )}
               </Fragment>
             ))}
@@ -798,6 +816,38 @@ function ExceptionBreakpoints({ open }: { open: boolean }) {
         ))
       )}
     </section>
+  );
+}
+
+/** The condition of one exception filter, saved on blur and when the dialog closes. */
+function ExceptionCondition({ adapter, filter }: { adapter: string; filter: ExceptionFilter & { enabled: boolean } }) {
+  const saved = useExceptionBreakpoints((s) => s.conditions[choiceKey(adapter, filter.filter)] ?? "");
+  const [draft, setDraft] = useState(saved);
+  const latest = useRef(saved);
+  const commit = useCallback(
+    () => setExceptionCondition(adapter, filter.filter, latest.current),
+    [adapter, filter.filter],
+  );
+  useEffect(() => commit, [commit]);
+  const field = conditionField(adapter)!;
+  return (
+    <div className={styles.exceptionCondition}>
+      <Input
+        mono
+        value={draft}
+        disabled={!filter.enabled}
+        placeholder={field.placeholder}
+        aria-label={`${tx(field.label)}: ${filter.label}`}
+        title={tx(
+          "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.",
+        )}
+        onChange={(e) => {
+          latest.current = e.target.value;
+          setDraft(e.target.value);
+        }}
+        onBlur={commit}
+      />
+    </div>
   );
 }
 
@@ -950,6 +1000,66 @@ function EvaluateDialog() {
   return <EvaluateDialogInner initial={state.expression} />;
 }
 
+function MarkObjectDialog() {
+  const state = useOverlays((s) => s.markObject);
+  const live = useDebug((s) => state != null && isLive(s.sessions[state.session]));
+  useEffect(() => {
+    if (state && !live) closeMarkObjectDialog();
+  }, [state, live]);
+  if (!state || !live) return null;
+  return <MarkObjectDialogInner key={`${state.session}:${state.objectId}`} target={state} />;
+}
+
+function MarkObjectDialogInner({ target }: { target: { session: number; objectId: string; display: string } }) {
+  const fieldId = useId();
+  const [label, setLabel] = useState("");
+  const trimmed = label.trim();
+  const save = () => {
+    if (!trimmed) return;
+    markObject(target.session, target.objectId, trimmed);
+    closeMarkObjectDialog();
+  };
+  return (
+    <Dialog
+      open
+      onClose={closeMarkObjectDialog}
+      title="Mark Object"
+      width={380}
+      aria-label="Mark Object"
+      buttons={[
+        { label: "Cancel", role: "cancel" },
+        { label: "OK", role: "default", disabled: !trimmed, onClick: save },
+      ]}
+    >
+      <form
+        className={styles.field}
+        onSubmit={(e) => {
+          e.preventDefault();
+          save();
+        }}
+      >
+        <label className={styles.label} htmlFor={fieldId}>
+          {tx`Label for ${target.display}`}
+        </label>
+        <Input
+          id={fieldId}
+          value={label}
+          onChange={(e) => setLabel(e.target.value)}
+          onKeyDown={(e) => {
+            if (!isImeKey(e.nativeEvent) && e.key === "Enter") {
+              e.preventDefault();
+              save();
+            }
+          }}
+          placeholder="e.g. order"
+          data-autofocus=""
+          aria-label="Object label"
+        />
+      </form>
+    </Dialog>
+  );
+}
+
 /**
  * IDEA's Evaluate dialog: Enter evaluates, ⇧Enter adds a line (the field grows),
  * ⇧⌘Enter / Ctrl+Shift+Enter adds a watch; ↑ on the first line / ↓ on the last walk
@@ -962,9 +1072,9 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
   const [history, setHistory] = useState(() => readHistory("evaluate"));
   const [historyMenu, setHistoryMenu] = useState(false);
   const historyPos = useRef(-1);
+  const inPanel = useRef(false);
   const expressionRow = useRef<HTMLDivElement>(null);
-  const field = useRef<HTMLTextAreaElement>(null);
-  const expressionId = useId();
+  const field = useRef<TextFieldHandle>(null);
   const resultTitleId = useId();
   const settings = useProject((s) => s.settings);
   const editor = settings?.editor;
@@ -976,7 +1086,6 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
   const session = useDebug((s) => (s.active != null ? s.sessions[s.active] : undefined));
   const paused = session?.status === "paused";
   const close = () => useOverlays.setState({ evaluate: null });
-  const lines = Math.min(10, expression.split("\n").length);
   const completion = useExpressionCompletion(field, expression, setExpression, session);
   const run = async () => {
     const e = expression.trim();
@@ -998,33 +1107,39 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
     setExpression(text);
     setAmbiguous(null);
     requestAnimationFrame(() => {
-      const el = field.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(text.length, text.length);
+      const view = field.current?.view();
+      if (!view) return;
+      view.focus();
+      view.dispatch({ selection: { anchor: view.state.doc.length }, scrollIntoView: true });
     });
   };
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (isImeKey(e.nativeEvent) || completion.onKeyDown(e)) return;
-    const el = e.currentTarget;
+  // Before Vim, as the textarea's keys were: Enter evaluates and ↑/↓ walk the history in any mode.
+  const evaluateKeys = (e: globalThis.KeyboardEvent, view: EditorView): boolean => {
+    if (isImeKey(e)) return false;
     if (e.key === "Enter" && e.shiftKey && (e.metaKey || e.ctrlKey)) {
-      e.preventDefault();
       addWatch(expression);
-    } else if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
-      e.preventDefault();
+      return true;
+    }
+    if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
       if (paused) void run();
-    } else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.altKey && !e.metaKey) {
-      const before = el.value.slice(0, el.selectionStart);
-      const after = el.value.slice(el.selectionEnd);
+      return true;
+    }
+    if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.altKey && !e.metaKey) {
+      const { state } = view;
       const up = e.key === "ArrowUp";
-      if (up ? before.includes("\n") : after.includes("\n")) return;
+      const line = state.doc.lineAt(up ? state.selection.main.from : state.selection.main.to).number;
+      if (up ? line > 1 : line < state.doc.lines) return false;
       const next = historyPos.current + (up ? 1 : -1);
-      if (next < -1 || next >= history.length) return;
-      e.preventDefault();
+      if (next < -1 || next >= history.length) return false;
       historyPos.current = next;
       recall(next < 0 ? "" : history[next]!);
+      return true;
     }
+    return false;
   };
+  // After Vim (Insert mode, or no Vim): a new line starts flush left, as in the textarea.
+  const onKeyDown = (e: globalThis.KeyboardEvent, view: EditorView): boolean =>
+    e.key === "Enter" && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !isImeKey(e) && insertNewline(view);
   return (
     <Dialog
       open
@@ -1055,31 +1170,44 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
     >
       <div className={styles.evalBody}>
         <div className={styles.evalExpression}>
-          <label className={styles.label} htmlFor={expressionId}>
+          {/* Like the textarea's <label>: a click focuses the field. */}
+          <span className={styles.label} onClick={() => field.current?.focus()}>
             <T>Expression</T>
-          </label>
+          </span>
           <div ref={expressionRow} className={styles.evalInputRow} style={font}>
-            <textarea
+            <TextField
               ref={field}
-              id={expressionId}
+              path="openidea://debug-evaluate"
+              textKeys
               className={styles.evalInput}
-              rows={lines}
               value={expression}
-              onChange={(e) => {
-                setExpression(e.target.value);
+              onChange={(text) => {
+                setExpression(text);
                 setAmbiguous(null);
                 historyPos.current = -1;
                 completion.onInput();
               }}
+              onKeyDownFirst={(e, view) => completion.onKeyDown(e) || evaluateKeys(e, view)}
+              onSelectionChange={completion.close}
               onKeyDown={onKeyDown}
-              onBlur={completion.close}
-              onFocus={(e) => {
-                setHistoryMenu(false);
-                e.currentTarget.select();
+              onBlur={(e) => {
+                completion.close();
+                const target = e.relatedTarget;
+                inPanel.current = target instanceof Node && !!field.current?.view()?.dom.contains(target);
               }}
-              spellCheck={false}
-              autoComplete="off"
-              data-autofocus=""
+              onFocus={() => {
+                setHistoryMenu(false);
+                // Selects all on focus, as the textarea did; not when it returns from the field's own Vim panel,
+                // nor in Vim's Normal mode, where a selection would switch to Visual and `i` wouldn't type.
+                const view = field.current?.view();
+                if (!view || inPanel.current) return void (inPanel.current = false);
+                // Vim's own check (`vimModeOf`): the mode attribute outlives Vim being turned off.
+                const vimMode = view.dom.closest("[data-openidea-vim]")?.getAttribute("data-vim-mode");
+                if (vimMode && vimMode !== "insert") return;
+                view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+              }}
+              ariaLabel={tx("Expression")}
+              autoFocus
               placeholder={tx(
                 paused ? "Expression to evaluate in the selected frame" : "Pause the program to evaluate",
               )}

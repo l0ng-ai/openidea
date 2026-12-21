@@ -547,9 +547,9 @@ describe("PanelEditor problems", () => {
       diag(at(2, 0, 3, 6), "error"),
       diag(at(0, 4), "warning"),
       diag(at(1, 4), "info"),
-      // Not on the marker bar: hints, unused code.
+      // Not on the marker bar: hints, unused-code infos (an unused-code warning is a warning).
       diag(at(4, 0), "hint"),
-      diag(at(0, 0), "warning", { unnecessary: true }),
+      diag(at(0, 0), "info", { unnecessary: true }),
     ]);
     await Promise.resolve();
     await nextFrame();

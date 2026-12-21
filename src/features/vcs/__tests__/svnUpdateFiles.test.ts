@@ -91,7 +91,8 @@ describe("Subversion › Update File / Update Directory", () => {
   it("reports the files the updates changed, across working copies", async () => {
     Object.assign(changed, { [boot]: 2, [antd]: 1 });
     await svnUpdateFiles([`${boot}/a.txt`, `${boot}/src`, `${antd}/b.txt`]);
-    expect(notified.at(-1)).toBe("3 files updated");
+    // IntelliJ's balloon: "N Files Updated" (`update.notification.title.count.files.updated`).
+    expect(notified.at(-1)).toBe("3 Files Updated");
   });
 
   it("says the files are up to date when an update changed none", async () => {

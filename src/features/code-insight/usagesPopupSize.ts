@@ -1,0 +1,75 @@
+/**
+ * Size math for the Show Usages popup, mirroring IntelliJ's
+ * ShowUsagesAction.calcMaxWidth / getPreferredBounds / setPopupSize and
+ * ShowUsagesTable.MAX_COLUMN_WIDTH. Kept pure so the bounds can be checked
+ * without laying out the popup.
+ */
+
+/** ShowUsagesTable.MAX_COLUMN_WIDTH: measured columns other than the last cap here. */
+export const MAX_COLUMN_WIDTH = 500;
+/** getPreferredBounds caps the list at 20 rows with a code preview, 30 without. */
+export const MAX_VISIBLE_ROWS = 30;
+export const MAX_VISIBLE_ROWS_WITH_PREVIEW = 20;
+/** Popup and ScreenUtil.fitToScreen keep 6px of padding on each side. */
+export const SCREEN_PADDING = 6;
+
+export function visibleRowCount(modelRows: number, showCodePreview: boolean): number {
+  return Math.min(showCodePreview ? MAX_VISIBLE_ROWS_WITH_PREVIEW : MAX_VISIBLE_ROWS, modelRows);
+}
+
+/**
+ * calcMaxWidth: measured columns keep their widest content, capped, and never
+ * shrink as results arrive or the speed search filters rows out. The last column
+ * takes `setMaxWidth(Integer.MAX_VALUE)`, so it grows past its measurement with
+ * AUTO_RESIZE_LAST_COLUMN; its natural width is the widest code line instead of
+ * the cap, cropped to the screen by fitWidth.
+ */
+export function calcColumnWidths(previous: readonly number[], measured: readonly number[]): number[] {
+  return measured.map((value, index) =>
+    Math.max(previous[index] ?? 0, index === measured.length - 1 ? value : Math.min(MAX_COLUMN_WIDTH, value)),
+  );
+}
+
+/**
+ * max(header, toolbar, minWidth), cropped by ScreenUtil.fitToScreen.
+ * AbstractPopup restores the stored size on show, but setPopupSize replaces it
+ * with the natural width; its own savedSize correction reads the application-wide
+ * store, which is empty by default. So an old size never clips the code column.
+ */
+export function fitWidth(width: number, viewportWidth: number): number {
+  return Math.min(width, Math.max(1, viewportWidth - 2 * SCREEN_PADDING));
+}
+
+export interface PreferredBoundsParams {
+  visibleRows: number;
+  modelRows: number;
+  rowHeight: number;
+  /** Everything outside the rows: header, note, borders, divider, code preview. */
+  minHeight: number;
+  /** The row area's padding, IDEA's scaled 4px inset when all rows fit. */
+  rowPadding: number;
+  availableHeight: number;
+}
+
+/**
+ * getPreferredBounds plus ScreenUtil.fitToScreen: the list shows up to
+ * visibleRows, leaves half a row when it scrolls (or 4px when everything fits),
+ * and after being cropped to the screen is realigned to whole rows.
+ */
+export function getPreferredBounds({
+  visibleRows,
+  modelRows,
+  rowHeight,
+  minHeight,
+  rowPadding,
+  availableHeight,
+}: PreferredBoundsParams): { height: number; rows: number } {
+  const space = visibleRows < modelRows ? rowHeight / 2 : 0;
+  let height = visibleRows * rowHeight + minHeight + space;
+  if (space === 0 && visibleRows === modelRows) height += rowPadding;
+  if (height <= availableHeight) return { height, rows: visibleRows };
+  // The half row stays visible after cropping, so it joins the fixed chrome.
+  const fittedMinHeight = minHeight + (space === 0 ? rowHeight / 2 : space);
+  const rows = Math.max(1, Math.floor((availableHeight - fittedMinHeight) / rowHeight));
+  return { height: rows * rowHeight + fittedMinHeight, rows };
+}

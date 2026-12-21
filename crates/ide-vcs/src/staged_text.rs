@@ -100,7 +100,7 @@ fn updated_text(bytes: &[u8], text: &str, encoding: TextEncoding) -> IdeResult<O
     Ok(Some(encode(&updated, encoding, has_bom(bytes, encoding))?))
 }
 
-fn publish_index(mut lock: gix::lock::File, path: &Path, scratch: &TempIndex) -> IdeResult<()> {
+pub(crate) fn publish_index(mut lock: gix::lock::File, path: &Path, scratch: &TempIndex) -> IdeResult<()> {
     let permissions = fs::metadata(path)?.permissions();
     let mut result = File::open(scratch.path())?;
     lock.with_mut(|out| {

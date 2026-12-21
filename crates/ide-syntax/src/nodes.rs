@@ -32,15 +32,56 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
+/// Characters that can end an expression (`foo|)`, `new ArrayList<>()|`, `arr[0]|`, `"a"|`, `{a}|`).
+fn is_expr_end(c: char) -> bool {
+    is_word(c) || matches!(c, ')' | ']' | '}' | '"' | '\'' | '`')
+}
+
 /// The byte a caret query should probe: the char after the caret, or the one
-/// before it when the caret sits right after a word (`foo|)`).
+/// before it when the caret sits right after a word or closing delimiter
+/// (`foo|)`, `new ArrayList<>()|`).
 fn probe(text: &str, b: usize) -> usize {
     let after = text[b..].chars().next();
     let before = text[..b].chars().next_back();
     match (after, before) {
-        (Some(c), Some(p)) if !is_word(c) && is_word(p) => b - p.len_utf8(),
+        (Some(c), Some(p)) if !is_word(c) && is_expr_end(p) => b - p.len_utf8(),
         (None, Some(p)) => b - p.len_utf8(),
         _ => b,
+    }
+}
+
+fn expression_at_byte<'t>(cx: &Ctx<'t>, byte: usize) -> Option<Node<'t>> {
+    let text = cx.text();
+    let end = (byte + text[byte..].chars().next().map_or(0, char::len_utf8)).min(text.len());
+    let node = cx.tree.root_node().named_descendant_for_byte_range(byte, end.max(byte))?;
+    enclosing_expression(cx, node)
+}
+
+fn expression_at_caret<'t>(cx: &Ctx<'t>, byte: usize) -> Option<Node<'t>> {
+    let text = cx.text();
+    let p = probe(text, byte);
+    let expr = expression_at_byte(cx, p);
+    if p != byte {
+        return expr.or_else(|| (byte < text.len()).then(|| expression_at_byte(cx, byte)).flatten());
+    }
+    if expr.is_some() && text[byte..].chars().next().is_some_and(is_word) {
+        return expr;
+    }
+    let Some(prev) = text[..byte].chars().next_back().filter(|c| !c.is_whitespace()) else {
+        return expr;
+    };
+    let left = expression_at_byte(cx, byte - prev.len_utf8());
+    match (expr, left) {
+        (None, left) => left,
+        (Some(right), Some(left))
+            if left.end_byte() == byte
+                && left.start_byte() >= right.start_byte()
+                && left.end_byte() <= right.end_byte()
+                && left != right =>
+        {
+            Some(left)
+        }
+        (right, _) => right,
     }
 }
 
@@ -50,10 +91,7 @@ pub(crate) fn expression_at(cx: &Ctx, range: Range) -> ExpressionAt {
     let (a, b) = trim(text, a, b);
     let root = cx.tree.root_node();
     let (expression, exact) = if a == b {
-        let p = probe(text, a);
-        let end = (p + text[p..].chars().next().map_or(0, char::len_utf8)).min(text.len());
-        let node = root.named_descendant_for_byte_range(p, end.max(p));
-        (node.and_then(|n| enclosing_expression(cx, n)), false)
+        (expression_at_caret(cx, a), false)
     } else {
         match root.named_descendant_for_byte_range(a, b) {
             Some(node) => {
@@ -213,6 +251,19 @@ pub(crate) fn structural_ranges(cx: &Ctx, pos: Pos) -> StructuralRanges {
     }
 }
 
+// tree-sitter-html excludes `>` and bare `&` from text. Recovery can tokenize the
+// rest as attribute punctuation. Keep broken markup and malformed numeric references.
+fn is_html_text_error(cx: &Ctx, node: Node) -> bool {
+    cx.grammar == "html"
+        && cx.text()[node.byte_range()].starts_with(['>', '&'])
+        && node.parent().is_some_and(|p| matches!(p.kind(), "element" | "document"))
+        && node.children(&mut node.walk()).all(|child| match child.kind() {
+            ">" | "=" | "'" | "\"" | "comment" => true,
+            "ERROR" => child.child_count() == 0 && !cx.text()[child.byte_range()].contains("&#"),
+            _ => false,
+        })
+}
+
 pub(crate) fn syntax_errors(cx: &Ctx) -> StructureResult<SyntaxErrors> {
     let text = cx.text();
     let mut out = SyntaxErrors::default();
@@ -240,14 +291,16 @@ pub(crate) fn syntax_errors(cx: &Ctx) -> StructureResult<SyntaxErrors> {
             });
             descend = false;
         } else if node.is_error() {
-            let snippet: String = text[node.byte_range()].split_whitespace().collect::<Vec<_>>().join(" ");
-            let snippet: String = snippet.chars().take(32).collect();
-            out.errors.push(SyntaxError {
-                kind: SyntaxErrorKind::Unexpected,
-                range: cx.range(&node),
-                message: if snippet.is_empty() { "syntax error".into() } else { format!("unexpected `{snippet}`") },
-                expected: None,
-            });
+            if !is_html_text_error(cx, node) {
+                let snippet: String = text[node.byte_range()].split_whitespace().collect::<Vec<_>>().join(" ");
+                let snippet: String = snippet.chars().take(32).collect();
+                out.errors.push(SyntaxError {
+                    kind: SyntaxErrorKind::Unexpected,
+                    range: cx.range(&node),
+                    message: if snippet.is_empty() { "syntax error".into() } else { format!("unexpected `{snippet}`") },
+                    expected: None,
+                });
+            }
             descend = false;
         }
         if out.errors.len() > MAX_SYNTAX_ERRORS {

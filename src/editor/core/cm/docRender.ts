@@ -10,9 +10,11 @@
  *
  * Inline tags become placeholders before the Markdown runs and their HTML goes back
  * in afterwards: their text is code, not Markdown, and `{@code a_b_c}` must not come
- * out italicised. The HTML put back is built here from escaped text, so it is safe
- * although it never passes through the sanitizer.
+ * out italicised. The HTML put back is built here from escaped text and goes into text
+ * nodes of the sanitized tree, so it is safe although it never passes through the sanitizer.
  */
+
+import { isAllowedUri } from "@/editor/lsp/allowedUri";
 
 /** A doc comment's text, by the markers that open it. */
 export type DocStyle = "block" | "line";
@@ -267,9 +269,70 @@ function inlineTagHtml(tag: string, body: string): string {
   }
 }
 
-/** Puts the inline tags' HTML back where their placeholders are. */
+/** Attributes DOMPurify never reads as a link, so any text may go back into them. */
+const URI_SAFE_ATTRIBUTES = new Set([
+  "alt",
+  "class",
+  "for",
+  "id",
+  "label",
+  "name",
+  "pattern",
+  "placeholder",
+  "role",
+  "summary",
+  "title",
+  "value",
+  "style",
+  "xmlns",
+]);
+
+/**
+ * Puts the inline tags' HTML back where their placeholders are, in the text of the sanitized
+ * HTML only. A placeholder can also land in an attribute (`<img alt="{@link Foo}">`), where the
+ * tag's HTML would end the attribute and start markup the sanitizer never saw: there it
+ * becomes the tag's text, and the attribute goes when that text is a link the sanitizer
+ * would have refused.
+ */
 export function restoreInlineTags(html: string, tags: string[]): string {
-  return html.replace(PLACEHOLDER, (all, index: string) => tags[Number(index)] ?? all);
+  if (!html.includes("\uE000")) return html;
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const fragment = (tag: string) => {
+    const t = document.createElement("template");
+    t.innerHTML = tag;
+    return t.content;
+  };
+  for (const el of template.content.querySelectorAll("*")) {
+    for (const attr of Array.from(el.attributes)) {
+      if (!attr.value.includes("\uE000")) continue;
+      const value = attr.value.replace(PLACEHOLDER, (all, index: string) => {
+        const tag = tags[Number(index)];
+        return tag === undefined ? all : (fragment(tag).textContent ?? "");
+      });
+      if (URI_SAFE_ATTRIBUTES.has(attr.name.toLowerCase()) || isAllowedUri(value)) attr.value = value;
+      else el.removeAttribute(attr.name);
+    }
+  }
+  const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.nodeValue?.includes("\uE000")) texts.push(node as Text);
+  }
+  for (const node of texts) {
+    const value = node.nodeValue ?? "";
+    const parts = document.createDocumentFragment();
+    let last = 0;
+    for (const m of value.matchAll(PLACEHOLDER)) {
+      const tag = tags[Number(m[1])];
+      if (tag === undefined) continue;
+      parts.append(value.slice(last, m.index), fragment(tag));
+      last = m.index + m[0].length;
+    }
+    parts.append(value.slice(last));
+    node.replaceWith(parts);
+  }
+  return template.innerHTML;
 }
 
 export interface RenderedDoc {

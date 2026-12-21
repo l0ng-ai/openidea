@@ -17,11 +17,19 @@ import { copySelectionOnKeyDown } from "@/ui/selectableText";
 import { useSelectionVisibility } from "@/ui/useSelectionBoundary";
 import { spanStyle } from "@/ui/ansi";
 import clsx from "clsx";
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { LocalChangesView, StashContent, tabItems, useStashTabCounts } from "./CommitView";
 import styles from "./GitLog.module.css";
 import { WorktreesPanel } from "./WorktreesPanel";
-import { SvnIncomingPanel, SvnWorkingCopiesPanel } from "./svnPanels";
+import { SvnIncomingPanel } from "./svnIncoming";
+import { SvnWorkingCopiesPanel } from "./svnWorkingCopies";
+import { closeSvnUpdate, isSvnUpdateTab, SvnUpdateInfo, useSvnUpdates } from "./svnUpdateInfo";
+
+/** Closes a Subversion update's Update Info tab, showing the Log if it was shown. */
+function closeSvnUpdateTab(id: string) {
+  if (useGitLog.getState().tab === id) selectGitTab("log");
+  closeSvnUpdate(id);
+}
 import { gitTabs, shownTab } from "./gitTabs";
 import { BranchesPanel } from "./log/BranchesPanel";
 import { CommitDetails, useDiffLocation } from "./log/CommitDetails";
@@ -47,8 +55,25 @@ import {
 import { branchesByRepo } from "./multiRoot";
 import { stripSlash } from "./model";
 import { clearConsole, useVcsConsole } from "./ops";
-import { loadBranches, refreshNow, useAnyGit, useVcs } from "./store";
+import { loadBranches, refreshNow, useAnyGit, useVcs, vcsKindOf } from "./store";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
+
+/** Tab between the log's main widgets. Fields, toolbars and the ends keep native traversal. */
+function onLogTab(e: KeyboardEvent<HTMLDivElement>) {
+  if (e.key !== "Tab" || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.nativeEvent.isComposing) return;
+  const panes = Array.from(
+    e.currentTarget.querySelectorAll<HTMLElement>(
+      `.${styles.branchTree} [role="tree"], [data-vcs-log-commits], .${styles.fileTree} [role="tree"]`,
+    ),
+  );
+  const index = panes.findIndex((pane) => pane === e.target);
+  if (index < 0) return;
+  const next = panes[index + (e.shiftKey ? -1 : 1)];
+  if (!next) return;
+  e.preventDefault();
+  e.stopPropagation();
+  next.focus({ preventScroll: true });
+}
 
 /** The Git window's tabs (they depend on the commit interface) and the one shown. */
 function useGitTabs() {
@@ -60,7 +85,18 @@ function useGitTabs() {
   const tab = useGitLog((s) => s.tab);
   const logTabs = useGitLog((s) => s.logTabs);
   const counts = useStashTabCounts(available && modal);
-  const tabs = gitTabs({ modal, combine, tab, logTabs, ...counts, noGit: !anyGit, workingCopies: hasSvn, hasSvn });
+  const svnUpdates = useSvnUpdates((s) => s.updates);
+  const tabs = gitTabs({
+    modal,
+    combine,
+    tab,
+    logTabs,
+    ...counts,
+    noGit: !anyGit,
+    workingCopies: hasSvn,
+    hasSvn,
+    svnUpdates,
+  });
   return { tabs, shown: shownTab(tab, tabs, combine) };
 }
 
@@ -69,6 +105,7 @@ export function GitTabs() {
   const available = useVcs((s) => s.available);
   const external = useGitLog((s) => s.logTabs.some((t) => t.id === s.tab && t.readOnly));
   const { tabs, shown } = useGitTabs();
+  const system = useConsoleSystem();
   if (!available && !external) return null;
   return (
     <Tabs
@@ -76,8 +113,8 @@ export function GitTabs() {
       className={styles.headerTabs}
       activeId={shown}
       onSelect={selectGitTab}
-      onClose={closeLogTab}
-      aria-label="Git"
+      onClose={(id) => (isSvnUpdateTab(id) ? closeSvnUpdateTab(id) : closeLogTab(id))}
+      aria-label={system === "git" ? "Git" : system === "subversion" ? "Subversion" : tx("Version Control")}
       panelIdPrefix="openidea-git"
       items={tabItems(tabs)}
     />
@@ -127,6 +164,8 @@ export function GitToolWindow() {
         <WorktreesPanel className={styles.worktrees} listClassName={styles.worktreeList} />
       ) : shown === "svnInfo" ? (
         <SvnWorkingCopiesPanel />
+      ) : isSvnUpdateTab(shown) ? (
+        <SvnUpdateInfo key={shown} id={shown} />
       ) : null}
       {keptLog && (
         <div ref={logHost} className={clsx(styles.logHost, !logShown && styles.logHidden)} inert={!logShown}>
@@ -148,6 +187,7 @@ export function LogView() {
   const shown = useGitLog((s) => s.shownLog);
   const active = !scope || scope === shown;
   const version = useVcs((s) => s.version);
+  const refsVersion = useVcs((s) => s.refsVersion);
   const commits = useGitLog((s) => s.commits);
   const selection = useGitLog((s) => s.selection);
   const root = useVcs((s) => s.root);
@@ -182,10 +222,49 @@ export function LogView() {
     };
   }, [historyPath]);
   const branchesLoaded = useVcs((s) => s.branchesLoaded);
+  const statusLoaded = useVcs((s) => s.statusLoaded);
+  const storeLoading = useVcs((s) => s.loading);
+  const serverRefsKeys = useVcs((s) => s.serverRefsKeys);
+  const repoRefsVersion = useVcs((s) => s.repoRefsVersion);
+  const kinds = useVcs((s) => s.kinds);
+  const heads = useVcs((s) => s.heads);
+  const gitRepos = repo.filter((r) => (kinds[r] ?? vcsKindOf(r)) === "git");
+  const trackedByServer = !readOnly && gitRepos.length > 0 && gitRepos.every((r) => serverRefsKeys[r] !== undefined);
+  const serverRefsToken = trackedByServer
+    ? repo
+        .map((r) =>
+          (kinds[r] ?? vcsKindOf(r)) === "git"
+            ? `${r}:${serverRefsKeys[r]}#${repoRefsVersion[r] ?? 0}`
+            : `${r}:head=${heads[r]?.head ?? ""}`,
+        )
+        .join("\n")
+    : null;
+  const repoKey = `${root ?? ""}\0${repo.join("\n")}`;
   const lastRefs = useRef<string | null>(null);
   const allRefs = useRef<string | null>(null);
+  const lastServerToken = useRef<{ repoKey: string; token: string } | null>(null);
   const externalRefs = useRef<string | null>(null);
   useEffect(() => {
+    if (readOnly) {
+      allRefs.current = null;
+      lastServerToken.current = null;
+      return;
+    }
+    if (serverRefsToken !== null) {
+      allRefs.current = null;
+      const prev = lastServerToken.current;
+      if (prev && prev.repoKey === repoKey && prev.token !== serverRefsToken) {
+        const { branch, branches, heads } = useVcs.getState();
+        lastRefs.current = refsSignature(branch, branches) + JSON.stringify(heads);
+        invalidateLogDetails(repo);
+        void reloadLog({ preserve: true }, scope ?? undefined);
+      }
+      lastServerToken.current = { repoKey, token: serverRefsToken };
+      return;
+    }
+    lastServerToken.current = null;
+    // Wait for the initial vcsRoots scan so we do not issue legacy vcsLogRefs before refsVersion arrives.
+    if (!statusLoaded && storeLoading) return;
     let live = true;
     void Promise.all([
       branchesByRepo(repo),
@@ -199,28 +278,53 @@ export function LogView() {
           void reloadLog({ preserve: true }, scope ?? undefined);
         }
         allRefs.current = signature;
-        if (readOnly) externalRefs.current = JSON.stringify(refs.map(([, value]) => value));
       })
       .catch(() => undefined);
     return () => {
       live = false;
     };
-  }, [repo, version, readOnly, scope]);
+  }, [repo, repoKey, refsVersion, serverRefsToken, readOnly, scope, statusLoaded, storeLoading]);
   useEffect(() => {
     if (!readOnly) return;
     let live = true;
-    const timer = setInterval(() => {
-      void Promise.all(repo.map((root) => call(commands.vcsLogRefs(root))))
-        .then((refs) => {
-          if (!live) return;
-          const signature = JSON.stringify(refs);
-          if (externalRefs.current && externalRefs.current !== signature) {
+    let externalVersion: string | null = null;
+    let refsVersionSupported = typeof commands.vcsRefsVersion === "function";
+    externalRefs.current = null;
+    const poll = async () => {
+      if (refsVersionSupported) {
+        let unsupported = false;
+        const versions = await Promise.all(
+          repo.map((root) =>
+            call(commands.vcsRefsVersion(root)).catch(() => {
+              unsupported = true;
+              return null;
+            }),
+          ),
+        );
+        if (!live) return;
+        if (!unsupported && versions.every((v) => v !== null)) {
+          const sig = JSON.stringify(versions);
+          if (externalVersion !== null && externalVersion !== sig) {
             invalidateLogDetails(repo);
             void reloadLog({ preserve: true }, scope ?? undefined);
           }
-          externalRefs.current = signature;
-        })
-        .catch(() => undefined);
+          externalVersion = sig;
+          return;
+        }
+        if (unsupported) refsVersionSupported = false;
+      }
+      const refs = await Promise.all(repo.map((root) => call(commands.vcsLogRefs(root))));
+      if (!live) return;
+      const signature = JSON.stringify(refs);
+      if (externalRefs.current !== null && externalRefs.current !== signature) {
+        invalidateLogDetails(repo);
+        void reloadLog({ preserve: true }, scope ?? undefined);
+      }
+      externalRefs.current = signature;
+    };
+    void poll().catch(() => undefined);
+    const timer = setInterval(() => {
+      void poll().catch(() => undefined);
     }, 5000);
     return () => {
       live = false;
@@ -234,6 +338,7 @@ export function LogView() {
   useEffect(() => {
     lastRefs.current = null;
     allRefs.current = null;
+    if (!scope || scope === useGitLog.getState().shownLog) initLogBranchFilter();
     const state = logState(scope ?? undefined);
     if (mounted.current || !state.loading) void reloadLog({ preserve: state.commits.length > 0 }, scope ?? undefined);
     mounted.current = true;
@@ -256,6 +361,7 @@ export function LogView() {
   // HEAD or a branch tip moved (commit, undo, reset, rebase, fetch…): reload (keeps the selection).
   useEffect(() => {
     if (!active) return;
+    if (serverRefsToken !== null) return;
     const { branch, branches, branchesLoaded } = useVcs.getState();
     if (!branchesLoaded) return;
     const refs = refsSignature(branch, branches) + JSON.stringify(useVcs.getState().heads);
@@ -263,7 +369,7 @@ export function LogView() {
     lastRefs.current = refs;
     if (previous !== null && previous !== refs && useGitLog.getState().commits.length)
       void reloadLog({ preserve: true });
-  }, [version, active]);
+  }, [version, active, serverRefsToken]);
 
   if (historyPath && historyPath === filePath)
     return (
@@ -314,9 +420,10 @@ export function LogView() {
     <SplitGroup
       key={showBranches ? "branches" : "no-branches"}
       orientation="horizontal"
+      onKeyDown={onLogTab}
       id={showBranches ? "git-log" : "git-log-no-branches"}
       storageKey={`openidea.vcs.logSplit.${comparison ? "compare" : showBranches ? "branches" : "noBranches"}.${showDetails ? "details" : "noDetails"}`}
-      className={styles.split}
+      className={clsx(styles.split, styles.logPanes)}
     >
       {showBranches && (
         <>
@@ -352,6 +459,8 @@ export function LogView() {
                     disabled={vcsLoading}
                     onClick={() => {
                       void refreshNow();
+                      // Drops worktrees Git removed; the backend's VcsChanged refreshes again when it does.
+                      void call(commands.vcsRefreshRoots()).catch(() => undefined);
                       void executeAction("project.refresh");
                     }}
                   >
@@ -389,8 +498,18 @@ export function LogView() {
 // ---------------------------------------------------------------------------
 // Console
 
+/** The systems whose commands the console shows: the project's roots' (IntelliJ's console names none). */
+function useConsoleSystem(): "git" | "subversion" | "mixed" {
+  return useVcs((s) => {
+    const kinds = new Set(s.roots.map((root) => s.kinds[root] ?? "git"));
+    if (kinds.size > 1) return "mixed";
+    return kinds.has("subversion") ? "subversion" : kinds.has("git") || !kinds.size ? "git" : "mixed";
+  });
+}
+
 function ConsoleView() {
   const lines = useVcsConsole((s) => s.lines);
+  const system = useConsoleSystem();
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   useLayoutEffect(() => {
@@ -408,7 +527,13 @@ function ConsoleView() {
         tabIndex={0}
         role="log"
         onKeyDown={copySelectionOnKeyDown}
-        aria-label={tx("Git console")}
+        aria-label={
+          system === "git"
+            ? tx("Git console")
+            : system === "subversion"
+              ? tx("Subversion console")
+              : tx("Version control console")
+        }
         onScroll={(e) => {
           const el = e.currentTarget;
           stick.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
@@ -416,7 +541,13 @@ function ConsoleView() {
       >
         {!lines.length && (
           <div className={styles.muted}>
-            <T>Git commands run by the IDE appear here.</T>
+            {system === "git" ? (
+              <T>Git commands run by the IDE appear here.</T>
+            ) : system === "subversion" ? (
+              <T>Subversion commands run by the IDE appear here.</T>
+            ) : (
+              <T>Version control commands run by the IDE appear here.</T>
+            )}
           </div>
         )}
         {lines.map((l) => (

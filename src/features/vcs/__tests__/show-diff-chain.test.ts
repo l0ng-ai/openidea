@@ -152,6 +152,23 @@ it("opens the active editor file, not a Project view selection kept from earlier
   expect(separateWindow.mock.calls[0]![0]).toMatchObject({ path: "/repo/b.ts" });
 });
 
+it("opens the new window with the files of the change set it was opened from (issue #7433)", async () => {
+  // From the editor: the file's changelist, as Show Diff.
+  active.path = "/repo/b.ts";
+  await getAction("vcs.showDiffInNewWindow")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
+  const fromEditor = separateWindow.mock.calls[0]![0] as DiffData;
+  expect(fromEditor.path).toBe("/repo/b.ts");
+  expect(fromEditor.chain?.map((d) => d.path)).toEqual(["/repo/a.ts", "/repo/b.ts", "/repo/z.ts"]);
+
+  // From the Commit window's selection of several files: those files.
+  active.path = null;
+  setContext("activeToolWindow", "commit");
+  useCommit.setState({ selection: ["/repo/z.ts", "/repo/other.ts"] });
+  await getAction("vcs.showDiffInNewWindow")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
+  const fromSelection = separateWindow.mock.calls[1]![0] as DiffData;
+  expect(fromSelection.chain?.map((d) => d.path)).toEqual(["/repo/z.ts", "/repo/other.ts"]);
+});
+
 it("closes the front diff dialog once the diff moved to a window", async () => {
   modal();
   active.path = "/repo/b.ts";
@@ -177,6 +194,17 @@ it("opens a changelist-node selection of several changed files as one diff chain
   const data = opened.mock.calls[0]![0].data;
   expect(data.path).toBe("/repo/a.ts");
   expect(data.chain.map((d: { path: string }) => d.path)).toEqual(["/repo/a.ts", "/repo/b.ts", "/repo/z.ts"]);
+});
+
+it("opens the changelist chain in the preview tab so Next File reuses it (#11358)", async () => {
+  setContext("activeToolWindow", "commit");
+  useCommit.setState({ selection: ["/repo/a.ts", "/repo/b.ts", "/repo/z.ts"] });
+  await getAction("vcs.showDiff")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
+  // Next File steps through the chain in a preview tab (DiffEditor's openDiff with
+  // { preview: true }): the first diff must start in that same slot, like a single
+  // file's Show Diff, or it stays open behind the preview.
+  expect(opened).toHaveBeenCalledTimes(1);
+  expect(opened.mock.calls[0]![1]).toEqual({ preview: true, focus: true });
 });
 
 it("opens the front diff window from the modal Local Changes selection (⌘D)", async () => {
@@ -248,6 +276,24 @@ it("Compare with Local opens selected files as a chain in the front window under
   });
 });
 
+it("Compare with Local opens the chain in the preview tab without the modal interface (#11358)", async () => {
+  useProject.setState({ settings: null });
+  const change: LogChange = {
+    path: "b.ts",
+    repo: "/repo",
+    oldPath: null,
+    kind: "modified",
+    before: null,
+    after: "abc123",
+    statsFrom: "p",
+    statsTo: "c",
+    diff: { path: "/repo/b.ts", left: { type: "rev", rev: "p" }, right: { type: "rev", rev: "c" } },
+  };
+  await compareChangesWithLocal([change, { ...change, path: "z.ts", after: "def456" }]);
+  expect(opened).toHaveBeenCalledTimes(1);
+  expect(opened.mock.calls[0]![1]).toEqual({ preview: true, focus: true });
+});
+
 it("keeps the hunk's line when Show Diff opens the front window (gutter popup)", async () => {
   modal();
   await getAction("vcs.showDiff")!.run({ arg: { path: "/repo/b.ts", line: 42 }, ctx: { vcsAvailable: true } });
@@ -269,6 +315,15 @@ describe("a partially staged file under the staging groups", () => {
       left: { type: "rev", rev: "HEAD" },
       right: { type: "worktree" },
     });
+  });
+
+  it("tags each side of a selection of both its rows, for the files popup's Staged / Unstaged groups", async () => {
+    setContext("activeToolWindow", "git");
+    useGitLog.setState({ tab: "changes" });
+    useCommit.setState({ selection: ["/repo/b.ts"], selectionKeys: ["staged:/repo/b.ts", "unstaged:/repo/b.ts"] });
+    await getAction("vcs.showDiff")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
+    const data = diffWindow.mock.calls[0]![0] as DiffData;
+    expect(data.chain?.map((d) => d.tag)).toEqual([{ group: "staged" }, { group: "unstaged" }]);
   });
 
   it("opens the side selected in the changes tree", async () => {

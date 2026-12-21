@@ -1,7 +1,9 @@
 //! CMake targets come from the File API codemodel, including evaluated subdirectories.
+//! A Ninja build that was configured elsewhere is read from `build.ninja` until that reply exists.
 
 pub mod cache;
 pub mod file_api;
+mod ninja;
 pub mod presets;
 pub mod toolchain;
 
@@ -21,16 +23,29 @@ fn before(config: &mut RunConfig, id: &str) {
     });
 }
 
-/// Param set on a configure configuration whose build directory has no File API codemodel yet:
-/// the targets (and their run configurations) only show up once it has run, so the IDE runs it
+/// Param set on a configure configuration whose build directory has no described targets yet.
+/// The targets (and their run configurations) only show up once it has run, so the IDE runs it
 /// by itself, as CLion reloads the CMake project.
 pub const NEEDS_CONFIGURE: &str = "cmakeNeedsConfigure";
 
-/// `build` must be configured before building: not configured at all, or configured without the
-/// File API queries (by another tool, or before they were written), so the targets are unknown.
+/// `build` must be configured before its targets are known: not configured at all, or configured
+/// without a File API codemodel and without the Ninja file CMake already generated.
 /// `cmake --build` regenerates a configured directory by itself, but never answers new queries.
-fn needs_configure(build: &Path) -> bool {
-    !build.join("CMakeCache.txt").is_file() || file_api::read(build).and_then(|r| r.codemodel()).is_none()
+fn needs_configure(build: &Path, root: &Path) -> bool {
+    !build.join("CMakeCache.txt").is_file() || !described(build, root)
+}
+
+/// Targets the IDE can list without configuring again.
+fn described(build: &Path, root: &Path) -> bool {
+    file_api::read(build)
+        .and_then(|reply| reply.codemodel())
+        .is_some_and(|model| source_matches(model.source.as_deref(), root))
+        || ninja::codemodel(build, root).is_some()
+}
+
+fn source_matches(source: Option<&Path>, root: &Path) -> bool {
+    let source = source.unwrap_or(root);
+    source.canonicalize().ok() == root.canonicalize().ok()
 }
 
 #[derive(Default)]
@@ -121,7 +136,7 @@ fn detect_configs(root: &Path, profiles: Option<&[CMakeProfile]>, out: &mut Vec<
         }
         let mut configure = config(&configure_id, "CMake Configure", "cmake", "cmake", &args);
         configure.extras.params.insert("buildDir".into(), dir.clone());
-        let configured = !needs_configure(&build);
+        let configured = !needs_configure(&build, root);
         if !configured {
             configure.extras.params.insert(NEEDS_CONFIGURE.into(), "true".into());
         }
@@ -143,6 +158,15 @@ fn detect_configs(root: &Path, profiles: Option<&[CMakeProfile]>, out: &mut Vec<
         before(&mut test, &build_id);
         mark_ctest(&mut test);
         names.push(out, test, &dir, "");
+        let mut install = config(
+            format!("{prefix}:install"),
+            "CMake Install",
+            "cmake",
+            "cmake",
+            &["--install", &dir, "--config", &configuration],
+        );
+        before(&mut install, &build_id);
+        names.push(out, install, &dir, "");
         targets(root, &build, &dir, &prefix, None, out, names);
     }
 }
@@ -175,7 +199,7 @@ fn detect_profile(root: &Path, profile: &CMakeProfile, out: &mut Vec<RunConfig>,
     configure.args.push("-DCMAKE_EXPORT_COMPILE_COMMANDS=ON".into());
     configure.args.extend_from_slice(&profile.cmake_args);
     configure.extras.params.insert("buildDir".into(), dir.clone());
-    let configured = !needs_configure(&build);
+    let configured = !needs_configure(&build, root);
     if !configured {
         configure.extras.params.insert(NEEDS_CONFIGURE.into(), "true".into());
     }
@@ -205,10 +229,18 @@ fn detect_profile(root: &Path, profile: &CMakeProfile, out: &mut Vec<RunConfig>,
     before(&mut test, &build_id);
     mark_ctest(&mut test);
     names.push(out, test, &dir, &profile.name);
+    // CLion's Build › Install: `cmake --install` of the profile's build directory, built first.
+    let mut install = config(format!("{prefix}:install"), "CMake Install", "cmake", "cmake", &["--install", &dir]);
+    if !profile.build_type.is_empty() {
+        install.args.extend(["--config".into(), profile.build_type.clone()]);
+    }
+    before(&mut install, &build_id);
+    names.push(out, install, &dir, &profile.name);
     targets(root, &build, &dir, prefix, Some(profile), out, names);
     for config in &mut out[start..] {
         config.env = profile.env.clone();
         config.extras.params.insert("cmakeProfile".into(), profile.name.clone());
+        config.extras.params.insert("cmakeToolchain".into(), profile.toolchain.clone());
         // The toolchain's own cmake (and the ctest next to it).
         if let Some(cmake) = &profile.cmake_program {
             match config.command.as_str() {
@@ -258,6 +290,7 @@ pub(crate) fn refresh_saved(saved: &mut RunConfig, detected: &RunConfig) {
     for key in [
         "buildDir",
         "cmakeProfile",
+        "cmakeToolchain",
         NEEDS_CONFIGURE,
         "cmakeTargetKind",
         "cmakeSources",
@@ -319,17 +352,26 @@ fn targets(
     out: &mut Vec<RunConfig>,
     names: &mut Names,
 ) {
-    let Some(model) = file_api::read(build).and_then(|reply| reply.codemodel()) else { return };
+    let model = file_api::read(build)
+        .and_then(|reply| reply.codemodel())
+        .filter(|model| source_matches(model.source.as_deref(), root))
+        .or_else(|| ninja::codemodel(build, root));
+    let Some(model) = model else { return };
     let source_root = model.source.clone().unwrap_or_else(|| root.into());
-    if source_root.canonicalize().ok() != root.canonicalize().ok() {
-        return;
-    }
-    let canonical_root = dunce::canonicalize(&source_root).unwrap_or(source_root);
+    let canonical_root = ide_core::canonicalize(&source_root).unwrap_or(source_root);
+    let matched_name = profile.and_then(|profile| {
+        let names = model.configurations.iter().map(|configuration| configuration.name.as_str());
+        names.clone().find(|&name| name == profile.build_type).or_else(|| {
+            let mut matching = names.filter(|name| name.eq_ignore_ascii_case(&profile.build_type));
+            let name = matching.next()?;
+            matching.next().is_none().then_some(name)
+        })
+    });
     for (index, configuration) in model.configurations.iter().enumerate() {
         let name = configuration.name.as_str();
         // The profile's configuration; with CLion's "Default" build type (empty), the first one.
         let wanted = |p: &CMakeProfile| {
-            if p.build_type.is_empty() { index == 0 } else { name.is_empty() || name == p.build_type }
+            if p.build_type.is_empty() { index == 0 } else { name.is_empty() || Some(name) == matched_name }
         };
         if profile.is_some_and(|p| !wanted(p)) {
             continue;
@@ -337,7 +379,11 @@ fn targets(
         let label = profile.map_or(name, |p| p.name.as_str());
         for target in &configuration.targets {
             let runnable = target.kind == TargetKind::Executable;
-            if target.generator_provided || !(runnable || target.kind.is_buildable_library()) {
+            // Interface libraries with sources have a build rule even though they produce no artifact.
+            let interface_with_sources = target.kind == TargetKind::InterfaceLibrary && !target.sources.is_empty();
+            if target.generator_provided
+                || !(runnable || target.kind.is_buildable_library() || target.custom_target || interface_with_sources)
+            {
                 continue;
             }
             // One configuration per target for the active profile; automatic discovery can see
@@ -347,7 +393,9 @@ fn targets(
                 None => format!("{prefix}:{name}:{}", target.name),
             };
             let target_build_id = format!("{id}:build");
-            let mut build_config = config(&target_build_id, format!("Build {}", target.name), "cmake", "cmake", &[]);
+            let artifact = target.artifacts.first().filter(|_| runnable);
+            let build_name = if artifact.is_some() { format!("Build {}", target.name) } else { target.name.clone() };
+            let mut build_config = config(&target_build_id, build_name, "cmake", "cmake", &[]);
             build_config.args = build_head(profile, dir);
             build_config.args.extend(["--target".into(), target.name.clone()]);
             if !name.is_empty() {
@@ -365,7 +413,7 @@ fn targets(
             }
             append_default_jobs(&mut build_config.args);
             names.push(out, build_config, dir, label);
-            let (true, Some(artifact)) = (runnable, target.artifacts.first()) else { continue };
+            let Some(artifact) = artifact else { continue };
             let binary = build.join(artifact);
             let mut run =
                 config(&id, &target.name, "cmake-application", &binary.to_string_lossy(), &[]).debug("lldb-dap");
@@ -373,7 +421,8 @@ fn targets(
             let sources: Vec<String> =
                 target.sources.iter().map(|s| canonical_root.join(s).to_string_lossy().replace('\\', "/")).collect();
             // CLion's Google Test / Catch / Doctest configurations: a test executable's results fill the test tree.
-            if let Some(framework) = test_framework(&canonical_root, &target.sources) {
+            let framework = test_framework(&canonical_root, &target.sources).or(target.links_gtest.then_some("gtest"));
+            if let Some(framework) = framework {
                 run = run.test();
                 run.extras.test_runner = Some(framework.into());
             }
@@ -622,6 +671,17 @@ mod tests {
     }
 
     #[test]
+    fn configurations_carry_the_profile_toolchain_for_launch() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("CMakeLists.txt"), "project(app)").unwrap();
+        let profile = CMakeProfile { toolchain: "Visual Studio 2022".into(), ..Default::default() };
+        let mut configs = Vec::new();
+        detect(root.path(), Some(std::slice::from_ref(&profile)), &mut configs);
+        assert!(!configs.is_empty());
+        assert!(configs.iter().all(|c| c.extras.params.get("cmakeToolchain") == Some(&profile.toolchain)));
+    }
+
+    #[test]
     fn generator_change_clears_only_cmake_state_at_launch() {
         let root = tempfile::tempdir().unwrap();
         let build = root.path().join("cmake-build-debug");
@@ -719,6 +779,124 @@ mod tests {
     }
 
     #[test]
+    fn preset_targets_match_the_codemodel_configuration() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        fs::write(root.join("CMakeLists.txt"), "project(app)").unwrap();
+        fs::write(
+            root.join("CMakePresets.json"),
+            r#"{"version":3,"configurePresets":[{"name":"dev","binaryDir":"out","cacheVariables":{"CMAKE_BUILD_TYPE":"Debug"}}]}"#,
+        )
+        .unwrap();
+        let settings = ide_core::settings::CMakeSettings { enabled_presets: vec!["dev".into()], ..Default::default() };
+        let profiles = presets::profiles(root, &settings, &[]).unwrap();
+        assert_eq!(profiles[0].build_type, "Debug");
+
+        for (names, expected) in [
+            (&["Release", "debug"][..], Some("debug")),
+            (&["debug", "DEBUG", "Debug"][..], Some("Debug")),
+            (&["debug", "DEBUG"][..], None),
+            (&["Release"][..], None),
+            (&["Release", ""][..], Some("Debug")),
+        ] {
+            let configurations: Vec<_> = names
+                .iter()
+                .map(|name| serde_json::json!({"name": name, "targets": [{"jsonFile": "app.json"}]}))
+                .collect();
+            file_api::tests::write_reply(
+                &root.join("out"),
+                &[(
+                    "codemodel",
+                    2,
+                    "model.json",
+                    serde_json::json!({"paths": {"source": root}, "configurations": configurations}),
+                )],
+                &[(
+                    "app.json",
+                    serde_json::json!({"name": "app", "type": "EXECUTABLE", "artifacts": [{"path": "app"}]}),
+                )],
+            );
+            let mut configs = Vec::new();
+            detect(root, Some(&profiles), &mut configs);
+            let target_ids: Vec<_> =
+                configs.iter().filter(|c| c.id.starts_with("cmake:profile:target:")).map(|c| c.id.as_str()).collect();
+            if let Some(expected) = expected {
+                let id = "cmake:profile:target:app:build";
+                assert_eq!(target_ids, [id, "cmake:profile:target:app"], "{names:?}");
+                let build = configs.iter().find(|c| c.id == id).unwrap();
+                assert_eq!(build.args[..6], ["--build", "out", "--target", "app", "--config", expected]);
+            } else {
+                assert!(target_ids.is_empty(), "{names:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_preset_build_outside_the_source_tree_lists_its_ninja_targets() {
+        let root = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("CMakeLists.txt"), "project(app)").unwrap();
+        let include = external.path().join("toolchain.json");
+        fs::write(
+            &include,
+            r#"{"version":6,"configurePresets":[{"name":"mingw","hidden":true,"generator":"Ninja","toolchainFile":"tc.cmake"}]}"#,
+        )
+        .unwrap();
+        let binary = external.path().to_string_lossy().replace('\\', "/");
+        let include = include.to_string_lossy().replace('\\', "/");
+        fs::write(
+            root.path().join("CMakePresets.json"),
+            format!(
+                r#"{{"version":6,"include":["{include}"],"configurePresets":[
+                    {{"name":"common","hidden":true,"environment":{{"ENV_PROJECT_NAME":"app"}},
+                      "binaryDir":"{binary}/$env{{ENV_PROJECT_NAME}}/${{presetName}}"}},
+                    {{"name":"debug","inherits":["mingw","common"],"cacheVariables":{{"CMAKE_BUILD_TYPE":"Debug"}}}}
+                ],"buildPresets":[{{"name":"debug","configurePreset":"debug"}}]}}"#
+            ),
+        )
+        .unwrap();
+        let build = external.path().join("app").join("debug");
+        fs::create_dir_all(&build).unwrap();
+        fs::write(
+            build.join("CMakeCache.txt"),
+            format!("CMAKE_HOME_DIRECTORY:INTERNAL={}\n", root.path().to_string_lossy().replace('\\', "/")),
+        )
+        .unwrap();
+        let source = root.path().join("src").join("main.c");
+        let encoded = source.to_string_lossy().replace('\\', "/").replace(':', "$:");
+        fs::write(
+            build.join("build.ninja"),
+            format!(
+                r#"# Configurations: Debug
+CONFIGURATION = Debug
+build src/main.c.obj: C_COMPILER__demo_Debug {encoded}
+# Link build statements for EXECUTABLE target demo
+build demo: C_EXECUTABLE_LINKER__demo_Debug src/main.c.obj
+"#
+            ),
+        )
+        .unwrap();
+        let settings =
+            ide_core::settings::CMakeSettings { enabled_presets: vec!["debug".into()], ..Default::default() };
+        let profiles = presets::profiles(root.path(), &settings, &[]).unwrap();
+        assert_eq!(profiles[0].name, "debug");
+        assert!(profiles[0].build_dir.replace('\\', "/").ends_with("app/debug"), "{}", profiles[0].build_dir);
+        assert_eq!(profiles[0].generator, "Ninja");
+        assert_eq!(profiles[0].env["ENV_PROJECT_NAME"], "app");
+        assert_eq!(profiles[0].preset.as_ref().unwrap().build.as_deref(), Some("debug"));
+        let mut configs = Vec::new();
+        detect(root.path(), Some(&profiles), &mut configs);
+        let configure = configs.iter().find(|c| c.id == "cmake:profile:configure").unwrap();
+        assert!(!configure.extras.params.contains_key(NEEDS_CONFIGURE));
+        let run = configs.iter().find(|c| c.kind == "cmake-application").unwrap();
+        assert_eq!(run.name, "demo");
+        assert!(run.command.replace('\\', "/").ends_with("app/debug/demo"), "{}", run.command);
+        assert!(run.extras.params["cmakeSources"].replace('\\', "/").ends_with("src/main.c"));
+        let build_target = configs.iter().find(|c| c.id == "cmake:profile:target:demo:build").unwrap();
+        assert_eq!(build_target.args[..5], ["--build", "--preset", "debug", "--target", "demo"]);
+    }
+
+    #[test]
     fn the_default_build_type_passes_no_configuration() {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("CMakeLists.txt"), "project(app)").unwrap();
@@ -733,7 +911,7 @@ mod tests {
     }
 
     #[test]
-    fn libraries_get_build_configs_but_no_run_configs() {
+    fn libraries_and_custom_targets_get_only_build_configs() {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("CMakeLists.txt"), "project(app)").unwrap();
         let build = root.path().join("build");
@@ -750,7 +928,23 @@ mod tests {
             target("core", "STATIC_LIBRARY"),
             target("plugin", "MODULE_LIBRARY"),
             target("headers", "INTERFACE_LIBRARY"),
+            (
+                "fixtures.json".into(),
+                serde_json::json!({"id": "fixtures", "name": "fixtures", "type": "INTERFACE_LIBRARY",
+                    "sources": [{"path": "fixtures.hpp"}]}),
+            ),
+            (
+                "app-tests.json".into(),
+                serde_json::json!({"id": "app-tests", "name": "app-tests", "type": "EXECUTABLE",
+                    "artifacts": [{"path": "app-tests"}], "link": {"commandFragments": [
+                        {"role": "libraries", "fragment": "/deps/libgtest_main.a"}]}}),
+            ),
             target("app_autogen", "UTILITY"),
+            (
+                "format.json".into(),
+                serde_json::json!({"id": "format", "name": "format", "type": "UTILITY", "backtrace": 0,
+                    "backtraceGraph": {"nodes": [{"command": 0}], "commands": ["add_custom_target"]}}),
+            ),
             (
                 "ZERO_CHECK.json".into(),
                 serde_json::json!({"id": "z", "name": "ZERO_CHECK", "type": "EXECUTABLE", "isGeneratorProvided": true}),
@@ -770,13 +964,25 @@ mod tests {
         );
         let mut configs = Vec::new();
         detect(root.path(), None, &mut configs);
-        let builds: Vec<_> = configs.iter().filter_map(|c| c.name.strip_prefix("Build ")).collect();
-        assert_eq!(builds, ["app", "core", "plugin"]);
+        let builds: Vec<_> = configs
+            .iter()
+            .filter(|c| c.extras.params.contains_key("cmakeTargetKind"))
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(builds, ["Build app", "core", "plugin", "fixtures", "Build app-tests", "format"]);
         let runs: Vec<_> = configs.iter().filter(|c| c.kind == "cmake-application").map(|c| c.name.as_str()).collect();
-        assert_eq!(runs, ["app"]);
-        let core = configs.iter().find(|c| c.name == "Build core").unwrap();
+        assert_eq!(runs, ["app", "app-tests"]);
+        let tests = configs.iter().find(|c| c.name == "app-tests").unwrap();
+        assert!(tests.is_test);
+        assert_eq!(tests.extras.test_runner.as_deref(), Some("gtest"));
+        let core = configs.iter().find(|c| c.name == "core").unwrap();
         assert_eq!(core.extras.params["cmakeTargetKind"], "STATIC_LIBRARY");
         assert_eq!(build_configs(&configs, &core.id).unwrap().last().unwrap().id, core.id);
+        let format = configs.iter().find(|c| c.name == "format").unwrap();
+        assert_eq!(
+            build_configs(&configs, &format.id).unwrap().last().unwrap().args[..4],
+            ["--build", "build", "--target", "format"]
+        );
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 const ipc = vi.hoisted(() => ({
@@ -28,7 +28,8 @@ import { provideEditorService, provideNotificationService, type EditorService } 
 import { useDebug, type DebugSession } from "../state";
 import { closeInstances, showInstances, showReferrers, useInstances } from "../memory/instancesState";
 import { InstancesPane } from "../memory/InstancesPane";
-import { jumpToClass } from "../memory/jumpToClass";
+import { jumpToClass, jumpToTypeSource, typeSourceName } from "../memory/jumpToClass";
+import { clearObjectMarks, markObject, unmarkObject } from "../objectMarks";
 
 const CLASS = "com.x.Order";
 
@@ -287,6 +288,20 @@ describe("InstancesPane", () => {
     expect(screen.queryByRole("tree")).toBeNull();
   });
 
+  it("shows and clears marked object labels on matching instances", async () => {
+    try {
+      await open();
+      expect(screen.queryByText("[primary]")).toBeNull();
+      act(() => markObject(1, "12", "primary"));
+      expect(await screen.findByText("[primary]")).toBeTruthy();
+      expect(item("Order@12").textContent).toContain("[primary]");
+      act(() => unmarkObject(1, "12"));
+      expect(screen.queryByText("[primary]")).toBeNull();
+    } finally {
+      clearObjectMarks();
+    }
+  });
+
   it("shows Chinese text in zh", async () => {
     await setLocale("zh");
     try {
@@ -349,5 +364,127 @@ describe("jumpToClass", () => {
     expect(notify).toHaveBeenCalledWith(
       expect.objectContaining({ title: "Could not find the source of com.x.Order." }),
     );
+  });
+});
+
+describe("jumpToTypeSource", () => {
+  const symbol = (name: string, container: string | null, path: string, kind: WorkspaceSymbol["kind"] = "class") => ({
+    name,
+    kind,
+    container,
+    location: { path, range: { start: { line: 2, col: 6 }, end: { line: 2, col: 6 + name.length } } },
+  });
+  const openFile = vi.fn<EditorService["openFile"]>();
+  const notify = vi.fn();
+
+  beforeEach(() => {
+    openFile.mockReset().mockResolvedValue(undefined);
+    notify.mockReset();
+    provideEditorService({ openFile } as unknown as EditorService);
+    provideNotificationService({ notify });
+  });
+
+  it("reads the declared type out of the adapters' type names", () => {
+    expect(typeSourceName("ArrayList")).toEqual({ simple: "ArrayList", qualifier: "" });
+    expect(typeSourceName("com.x.Order$Line[][]")).toEqual({ simple: "Line", qualifier: "com.x.Order" });
+    expect(typeSourceName("com.x.Order$1")).toEqual({ simple: "Order", qualifier: "com.x" });
+    expect(typeSourceName("*github.com/go-chi/chi/v5.Mux")).toEqual({
+      simple: "Mux",
+      qualifier: "github.com/go-chi/chi/v5",
+    });
+    expect(typeSourceName("const struct Point *")).toEqual({ simple: "Point", qualifier: "" });
+    expect(typeSourceName("ns::Point &")).toEqual({ simple: "Point", qualifier: "ns" });
+    expect(typeSourceName("HashMap<String, List<Integer>>")).toEqual({ simple: "HashMap", qualifier: "" });
+    expect(typeSourceName("*main.Point")).toEqual({ simple: "Point", qualifier: "main" });
+    expect(typeSourceName("&mut app::model::Point")).toEqual({ simple: "Point", qualifier: "app::model" });
+    for (const composite of [
+      "[]int",
+      "map[string]int",
+      "func()",
+      "main.List[int]",
+      "",
+      "<lambda>",
+      "int[]",
+      "long[][]",
+    ])
+      expect(typeSourceName(composite), composite).toBeNull();
+  });
+
+  it("opens the only type with an unqualified name", async () => {
+    ipc.lspWorkspaceSymbols.mockReturnValue(
+      ok([
+        symbol("Order", "com.x", "/p/com/x/Order.java"),
+        symbol("Order", "com.x.Shop", "/p/com/x/Shop.java", "method"),
+        symbol("OrderLine", "com.x", "/p/com/x/OrderLine.java"),
+      ]),
+    );
+    await expect(jumpToTypeSource("Order")).resolves.toBe(true);
+    expect(ipc.lspWorkspaceSymbols).toHaveBeenCalledWith(expect.anything(), "Order");
+    expect(openFile).toHaveBeenCalledWith("/p/com/x/Order.java", { selection: { line: 2, col: 6 } });
+  });
+
+  it("picks the type in the qualifier's package, also by its last segment", async () => {
+    ipc.lspWorkspaceSymbols.mockReturnValue(
+      ok([symbol("Point", "example.com/geo", "/p/geo/point.go"), symbol("Point", "example.com/app", "/p/main.go")]),
+    );
+    await expect(jumpToTypeSource("*app.Point")).resolves.toBe(true);
+    expect(openFile).toHaveBeenCalledWith("/p/main.go", { selection: { line: 2, col: 6 } });
+  });
+
+  it("prefers the exact package over a container that only ends in the same segment", async () => {
+    ipc.lspWorkspaceSymbols.mockReturnValue(
+      ok([
+        symbol("Point", "other::model", "/p/other/model.rs", "struct"),
+        symbol("Point", "app::model", "/p/app/model.rs", "struct"),
+      ]),
+    );
+    await expect(jumpToTypeSource("app::model::Point")).resolves.toBe(true);
+    expect(openFile).toHaveBeenLastCalledWith("/p/app/model.rs", { selection: { line: 2, col: 6 } });
+    // Only the last segment matches, twice: no guess.
+    await expect(jumpToTypeSource("lib::model::Point")).resolves.toBe(false);
+    expect(openFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens a nested class, not its outer class", async () => {
+    ipc.lspWorkspaceSymbols.mockReturnValue(ok([symbol("Line", "com.x.Order", "/p/com/x/Order.java")]));
+    await expect(jumpToTypeSource("com.x.Order$Line")).resolves.toBe(true);
+    expect(ipc.lspWorkspaceSymbols).toHaveBeenLastCalledWith(expect.anything(), "Line");
+    expect(openFile).toHaveBeenCalledWith("/p/com/x/Order.java", { selection: { line: 2, col: 6 } });
+  });
+
+  it("keeps a package qualifier no container matches: another package's type is not the value's", async () => {
+    ipc.lspWorkspaceSymbols.mockReturnValue(ok([symbol("Date", "com.mine", "/p/com/mine/Date.java")]));
+    await expect(jumpToTypeSource("java.util.Date")).resolves.toBe(false);
+    expect(openFile).not.toHaveBeenCalled();
+  });
+
+  it("drops a qualifier no container matches when one type has the name", async () => {
+    ipc.lspWorkspaceSymbols.mockReturnValue(
+      ok([symbol("Point", "example.com/cmd/tool", "/p/cmd/tool/main.go", "struct")]),
+    );
+    await expect(jumpToTypeSource("main.Point")).resolves.toBe(true);
+    expect(openFile).toHaveBeenCalledWith("/p/cmd/tool/main.go", { selection: { line: 2, col: 6 } });
+  });
+
+  it("does not guess between same-named types, and says so", async () => {
+    ipc.lspWorkspaceSymbols.mockReturnValue(
+      ok([symbol("Order", "com.a", "/p/com/a/Order.java"), symbol("Order", "com.b", "/p/com/b/Order.java")]),
+    );
+    await expect(jumpToTypeSource("Order")).resolves.toBe(false);
+    await expect(jumpToTypeSource("com.ax.Order")).resolves.toBe(false);
+    expect(openFile).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: "Could not find the source of com.ax.Order." }),
+    );
+  });
+
+  it("says when a type name has no declaration to open", async () => {
+    ipc.lspWorkspaceSymbols.mockClear();
+    await expect(jumpToTypeSource("[]int")).resolves.toBe(false);
+    expect(ipc.lspWorkspaceSymbols).not.toHaveBeenCalled();
+    ipc.lspWorkspaceSymbols.mockReturnValue(Promise.reject(new Error("no server")));
+    await expect(jumpToTypeSource("Order")).resolves.toBe(false);
+    expect(openFile).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledTimes(2);
   });
 });

@@ -70,7 +70,7 @@ describe("Project tree code element icons", () => {
   it("keeps the code element icons without an icon theme", async () => {
     const tree = await setup();
     await waitFor(() => expect(rowOf(tree, `${MAIN}/Api.java`)).toHaveAttribute("data-project-icon", "interface"));
-    expect(rowOf(tree, `${MAIN}/Foo.kt`)).toHaveAttribute("data-project-icon", "class");
+    expect(rowOf(tree, `${MAIN}/Foo.kt`)).toHaveAttribute("data-project-icon", "kotlin-class");
     expect(rowOf(tree, `${MAIN}/App.java`)).toHaveAttribute("data-project-icon", "spring-boot");
     expect(rowOf(tree, `${TEST}/FooTest.java`)).toHaveAttribute("data-project-icon", "jvm-test");
     expect(tree.querySelector("[data-project-code-badge]")).toBeNull();
@@ -91,7 +91,7 @@ describe("Project tree code element icons", () => {
     );
     expect(rowOf(tree, `${MAIN}/Api.java`)).toHaveAttribute("data-project-icon", "ext:t/java");
     expect(rowOf(tree, `${MAIN}/Foo.kt`)).toHaveAttribute("data-project-icon", "ext:t/kotlin");
-    expect(rowOf(tree, `${MAIN}/Foo.kt`)).toHaveAttribute("data-project-code-badge", "class");
+    expect(rowOf(tree, `${MAIN}/Foo.kt`)).toHaveAttribute("data-project-code-badge", "kotlin-class");
     expect(rowOf(tree, `${MAIN}/App.java`)).toHaveAttribute("data-project-icon", "ext:t/java");
     expect(rowOf(tree, `${MAIN}/App.java`)).toHaveAttribute("data-project-code-badge", "spring-boot");
     expect(rowOf(tree, `${TEST}/FooTest.java`)).toHaveAttribute("data-project-icon", "ext:t/java");

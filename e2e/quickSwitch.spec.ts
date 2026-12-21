@@ -24,9 +24,9 @@ test("Quick Switch Scheme stays centered and opens its numbered choices without 
     }).toPass({ timeout: 3000 });
   }
   await expect(menu.getByText("Switch Scheme", { exact: true })).toBeVisible();
-  await expect(menu.getByRole("menuitem", { name: "Editor Color Scheme" })).toBeFocused();
+  await expect(menu.getByRole("menuitem", { name: "Theme" })).toBeFocused();
   await expect(menu.locator("[data-menu-number]")).toHaveText(["1", "2", "3", "4"]);
-  await page.keyboard.press("4");
+  await page.keyboard.press("1");
   const light = page.getByRole("menuitemcheckbox", { name: "Solarized Light" });
   await light.hover();
   await expect(root).toHaveAttribute("data-color-theme", "solarized-light");

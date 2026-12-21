@@ -26,6 +26,27 @@ export default defineConfig({
   },
   projects: [
     {
+      name: "webkit",
+      testMatch: [
+        "backgroundImage.spec.ts",
+        "commitMessageGuide.spec.ts",
+        "paneHighlightDrag.spec.ts",
+        "customEditorTabSplit.spec.ts",
+        "markdownLazyImages.spec.ts",
+        "markdownPreviewSelection.spec.ts",
+        "selectionDomDuringDrag.spec.ts",
+        "agentChipAlignment.spec.ts",
+        "agentSelectionDrag.spec.ts",
+        "debugValueLayout.spec.ts",
+        "findInFilesArrows.spec.ts",
+        "gitInlineBlameLayout.spec.ts",
+        "mobileAgentTasks.spec.ts",
+        "mobileWorkspaces.spec.ts",
+        "runConfigScrollbarGutter.spec.ts",
+      ],
+      use: { ...devices["Desktop Safari"], viewport: { width: 1400, height: 900 } },
+    },
+    {
       name: "chromium",
       use: {
         ...devices["Desktop Chrome"],

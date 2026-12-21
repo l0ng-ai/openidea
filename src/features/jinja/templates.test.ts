@@ -9,6 +9,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
   commands: { findFiles },
 }));
 
+import { navigationEpoch } from "@/editor/navigationProviders";
 import { forgetTemplates, resolveTemplate, templateCompletion, templateNameAt, templateNavigation } from "./templates";
 
 /** `|` marks the caret inside the string. */
@@ -36,6 +37,14 @@ describe("template names", () => {
     'templates.TemplateResponse("ba|se.html", {"request": request})',
     'templates.TemplateResponse(request, "ba|se.html")',
     'templates.TemplateResponse(request=request, name="ba|se.html")',
+    'return render(request, "ba|se.html", {"products": products})',
+    'shortcuts.render(self.request, template_name="ba|se.html")',
+    'django.shortcuts.render(request, "ba|se.html")',
+    'render(request, ["a.html", "ba|se.html"])',
+    'render_to_string("ba|se.html", {"order": order})',
+    'loader.render_to_string(template_name="ba|se.html")',
+    'class ProductList(ListView):\n    template_name = "ba|se.html"',
+    'path("", TemplateView.as_view(template_name="ba|se.html"))',
   ])("reads the call %s", (text) => expect(at("python", text)).toBe("base.html"));
 
   it.each([
@@ -48,6 +57,10 @@ describe("template names", () => {
     ["python", 'render_template("a.html", title="ba|se.html")'],
     ["python", 'my_render_template("ba|se.html")'],
     ["python", 'print("ba|se.html")'],
+    ["python", 'render("ba|se.html")'],
+    ["python", 'render(request, "a.html", {"page": "ba|se.html"})'],
+    ["python", 'self.render(request, "ba|se.html")'],
+    ["python", 'prerender(request, "ba|se.html")'],
   ])("leaves other strings alone: %s %s", (language, text) => expect(at(language, text)).toBeNull());
 
   const files = [
@@ -94,6 +107,23 @@ describe("template names", () => {
       )(new CompletionContext(EditorState.create({ doc }), doc.length, true));
       expect(result!.from).toBe(doc.length - 2);
       expect(result!.options.map((o) => o.label)).toEqual(["base.html", "shop/item.html"]);
+    });
+
+    it("leaves navigation alone when no template name was read", () => {
+      const epoch = navigationEpoch();
+      forgetTemplates();
+      expect(navigationEpoch()).toBe(epoch);
+    });
+
+    it("invalidates navigation once the names were read, and reads them again", async () => {
+      await templateNavigation("jinja-html", "/p/a.html", '{% extends "base.html" %}', 14);
+      const epoch = navigationEpoch();
+      forgetTemplates();
+      expect(navigationEpoch()).toBe(epoch + 1);
+      forgetTemplates();
+      expect(navigationEpoch()).toBe(epoch + 1);
+      await templateNavigation("jinja-html", "/p/a.html", '{% extends "base.html" %}', 14);
+      expect(findFiles).toHaveBeenCalledTimes(2);
     });
   });
 });

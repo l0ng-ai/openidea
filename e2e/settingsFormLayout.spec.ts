@@ -96,7 +96,7 @@ test("toolchain, encoding and Subversion settings align field frames across sect
     ["languages.java", "Java", 4],
     ["languages.rust", "Rust", 4],
     ["languages.node", "JavaScript Runtime", 4],
-    ["languages.php", "PHP", 4],
+    ["languages.php", "PHP", 7],
     ["build.maven", "Maven", 8],
     ["editor.fileEncodings", "File Encodings", 4],
     ["vcs.svn", "Subversion", 2],
@@ -137,7 +137,15 @@ for (const locale of ["en", "zh"]) {
       const path = "/src/platform/i18n.ts";
       await (await import(/* @vite-ignore */ path)).setLocale(locale);
     }, locale);
-    for (const id of ["appearance", "editor.font", "general", "general.httpProxy", "vcs.log"]) {
+    for (const id of [
+      "appearance",
+      "editor.font",
+      "general",
+      "general.httpProxy",
+      "build.compiler",
+      "vcs.log",
+      "agents.chat",
+    ]) {
       await selectPage(page, id);
       const body = page.locator("[class*='pageBody']");
       for (const width of [1000, 784, 640, 520]) {
@@ -179,7 +187,8 @@ test("Git Log settings group display and column options with aligned checkboxes"
   const tagNames = view.getByRole("checkbox", { name: "Show tag names" });
   const hash = columns.getByRole("checkbox", { name: "Hash" });
   await expect(view.getByRole("checkbox")).toHaveCount(4);
-  await expect(columns.getByRole("checkbox")).toHaveCount(4);
+  // Author, Hash, Revision (Subversion), Date and GitHub Commit Checks.
+  await expect(columns.getByRole("checkbox")).toHaveCount(5);
 
   for (const width of [1000, 520]) {
     await page.setViewportSize({ width, height: 760 });

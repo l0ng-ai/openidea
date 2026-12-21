@@ -1,7 +1,8 @@
 diff --git a/vim.js b/vim.js
+index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..5a63a2e5d2ff475c881093df50a0c95c091fc1df 100644
 --- a/vim.js
 +++ b/vim.js
-@@ -236,6 +236,8 @@
+@@ -236,6 +236,8 @@ export function initVim(CM) {
      { keys: '"<register>', type: 'action', action: 'setRegister' },
      { keys: '<C-r><register>', type: 'action', action: 'insertRegister', context: 'insert', isEdit: true },
      { keys: '<C-o>', type: 'action', action: 'oneNormalCommand', context: 'insert' },
@@ -10,7 +11,7 @@ diff --git a/vim.js b/vim.js
      { keys: 'zz', type: 'action', action: 'scrollToCursor', actionArgs: { position: 'center' }},
      { keys: 'z.', type: 'action', action: 'scrollToCursor', actionArgs: { position: 'center' }, motion: 'moveToFirstNonWhiteSpaceCharacter' },
      { keys: 'zt', type: 'action', action: 'scrollToCursor', actionArgs: { position: 'top' }},
-@@ -248,6 +250,11 @@
+@@ -248,6 +250,11 @@ export function initVim(CM) {
      { keys: '<C-t>', type: 'action', action: 'indent', actionArgs: { indentRight: true }, context: 'insert' },
      { keys: '<C-d>', type: 'action', action: 'indent', actionArgs: { indentRight: false }, context: 'insert' },
      // Text object motions
@@ -22,7 +23,44 @@ diff --git a/vim.js b/vim.js
      { keys: 'a<register>', type: 'motion', motion: 'textObjectManipulation' },
      { keys: 'i<register>', type: 'motion', motion: 'textObjectManipulation', motionArgs: { textObjectInner: true }},
      // Search
-@@ -2582,6 +2589,8 @@
+@@ -1974,6 +1981,8 @@ export function initVim(CM) {
+       if (command.type == 'keyToEx') {
+         // Handle user defined Ex to Ex mappings
+         exCommandDispatcher.processCommand(cm, command.exArgs.input);
++        // OpenIDEA: end the command like the `:` prompt does, so the typed keys leave the status.
++        if (cm.state.vim) clearInputState(cm);
+       } else {
+         /**@type{import("./types").PromptOptions} */
+         var promptOptions = {
+@@ -2416,14 +2425,21 @@ export function initVim(CM) {
+           vim.lastHPos = endCh;
+       }
+       var repeat = motionArgs.repeat+(motionArgs.repeatOffset||0);
+-      var line = motionArgs.forward ? cur.line + repeat : cur.line - repeat;
+       var first = cm.firstLine();
+       var last = cm.lastLine();
+-      var posV = cm.findPosV(cur, (motionArgs.forward ? repeat : -repeat), 'line', vim.lastHSPos);
+-      var hasMarkedText = motionArgs.forward ? posV.line > line : posV.line < line;
+-      if (hasMarkedText) {
+-        line = posV.line;
+-        endCh = posV.ch;
++      // OpenIDEA: a pixel hit test can overshoot a line even without a fold.
++      // Line blocks include folded text, wrapped rows, and block widgets.
++      var view = cm.cm6;
++      var line = cur.line;
++      var block = view.lineBlockAt(cm.indexFromPos(cur));
++      for (var step = 0; step < repeat; step++) {
++        var next = motionArgs.forward ? block.to + 1 : block.from - 1;
++        if (next < 0 || next > view.state.doc.length) {
++          if (line == (motionArgs.forward ? last : first)) line += motionArgs.forward ? 1 : -1;
++          break;
++        }
++        block = view.lineBlockAt(next);
++        line = view.state.doc.lineAt(block.from).number - 1;
+       }
+       // Vim go to line begin or line end when cursor at first/last line and
+       // move to previous/next line is triggered.
+@@ -2582,6 +2598,8 @@ export function initVim(CM) {
        if (head.sticky == "before") head.ch--;
        return head;
      },
@@ -31,7 +69,17 @@ diff --git a/vim.js b/vim.js
      textObjectManipulation: function(cm, head, motionArgs, vim) {
        // TODO: lots of possible exceptions that can be thrown here. Try da(
        //     outside of a () block.
-@@ -3423,6 +3432,8 @@
+@@ -2955,6 +2973,9 @@ export function initVim(CM) {
+       }
+       var repeat = actionArgs.repeat || 1;
+       var forward = actionArgs.forward;
++      var request = { forward: forward, repeat: repeat, handled: false };
++      CM.signal(cm, 'openidea-vim-jump-walk', request);
++      if (request.handled) return;
+       var jumpList = vimGlobalState.jumpList;
+ 
+       var mark = jumpList.move(cm, forward ? repeat : -repeat);
+@@ -3423,6 +3444,8 @@ export function initVim(CM) {
          cm.replaceSelection(text);
        }
      },
@@ -40,3 +88,98 @@ diff --git a/vim.js b/vim.js
      oneNormalCommand: function(cm, actionArgs, vim) {
        exitInsertMode(cm, true);
        vim.insertModeReturn = true;
+@@ -4138,6 +4161,7 @@ export function initVim(CM) {
+   function recordJumpPosition(cm, oldCur, newCur) {
+     if (!cursorEqual(oldCur, newCur)) {
+       vimGlobalState.jumpList.add(cm, oldCur, newCur);
++      CM.signal(cm, 'openidea-vim-jump', oldCur);
+     }
+   }
+ 
+@@ -5024,6 +5048,11 @@ export function initVim(CM) {
+ 
+   // Search functions
+   defineOption('pcre', true, 'boolean');
++  // As in Vim: searches and :s match case unless 'ignorecase' is on; 'smartcase' then matches
++  // case again for a pattern with an uppercase letter. \c / \C in a pattern and the :s flags
++  // i / I override both.
++  defineOption('ignorecase', false, 'boolean', ['ic']);
++  defineOption('smartcase', false, 'boolean', ['scs']);
+   
+   /**@type {SearchStateInterface} */
+   class SearchState {
+@@ -5243,7 +5272,7 @@ export function initVim(CM) {
+     // the regex string in the form /regex/flags
+     var slashes = findUnescapedSlashes(query);
+     var regexPart;
+-    var forceIgnoreCase;
++    var forceCase;
+     if (!slashes.length) {
+       // Query looks like 'regexp'
+       regexPart = query;
+@@ -5251,19 +5280,45 @@ export function initVim(CM) {
+       // Query looks like 'regexp/...'
+       regexPart = query.substring(0, slashes[0]);
+       var flagsPart = query.substring(slashes[0]);
+-      forceIgnoreCase = (flagsPart.indexOf('i') != -1);
++      // :s flags: i ignores case, I matches it.
++      var caseFlag = /[iI](?=[^iI]*$)/.exec(flagsPart.replace(/^\/[^\/]*\//, '/'));
++      if (caseFlag) forceCase = caseFlag[0] == 'I' ? 'match' : 'ignore';
+     }
+     if (!regexPart) {
+       return null;
+     }
++    // \c / \C anywhere in the pattern (not escaped itself) ignore or match case.
++    var stripped = '';
++    for (var i = 0; i < regexPart.length; i++) {
++      var ch = regexPart.charAt(i);
++      if (ch == '\\' && i + 1 < regexPart.length) {
++        var next = regexPart.charAt(i + 1);
++        if (next == 'c' || next == 'C') {
++          forceCase = forceCase || (next == 'c' ? 'ignore' : 'match');
++        } else {
++          stripped += ch + next;
++        }
++        i++;
++      } else {
++        stripped += ch;
++      }
++    }
++    regexPart = stripped;
++    if (!regexPart) {
++      return null;
++    }
+     if (!getOption('pcre')) {
+       regexPart = translateRegex(regexPart);
+     }
+-    if (smartCase) {
++    // `smartCase` is false for * and #, which use 'ignorecase' but not 'smartcase' (as in Vim).
++    ignoreCase = !!getOption('ignorecase');
++    if (ignoreCase && smartCase && getOption('smartcase')) {
+       ignoreCase = (/^[^A-Z]*$/).test(regexPart);
+     }
+-    var regexp = new RegExp(regexPart,
+-        (ignoreCase || forceIgnoreCase) ? 'im' : 'm');
++    if (forceCase) {
++      ignoreCase = forceCase == 'ignore';
++    }
++    var regexp = new RegExp(regexPart, ignoreCase ? 'im' : 'm');
+     return regexp;
+   }
+ 
+@@ -5870,6 +5925,15 @@ export function initVim(CM) {
+           };
+         }
+       } else {
++        // OpenIDEA: IdeaVim's `<Action>(id)` right-hand side runs the IDE action, as rc mappings do.
++        var ideAction = /^<Action>\(([^)\s]+)\)$/i.exec(rhs);
++        if (ideAction) {
++          /**@type {any} */
++          var exMapping = { keys: lhs, type: 'keyToEx', exArgs: { input: 'action ' + ideAction[1] } };
++          if (ctx) { exMapping.context = ctx; }
++          _mapCommand(exMapping);
++          return;
++        }
+         // Key to key or ex mapping
+         /**@type {vimKey} */
+         var mapping = {

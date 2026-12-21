@@ -15,6 +15,19 @@ async function choosePreviewLayout(page: Page, layout: "Side by side" | "Stacked
   await expect(settings).toBeHidden();
 }
 
+async function chooseSoftLineBreaks(page: Page, mode: "Standard Markdown" | "Break on single newline") {
+  await page.keyboard.press("Meta+,");
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("textbox", { name: "Search settings" }).fill("Soft line breaks");
+  await settings.getByRole("treeitem", { name: "Markdown", exact: true, level: 2 }).click();
+  const select = settings.getByRole("button", { name: "Soft line breaks", exact: true });
+  await expect(select).toBeVisible();
+  await select.click();
+  await page.getByRole("option", { name: mode, exact: true }).click();
+  await settings.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(settings).toBeHidden();
+}
+
 async function ratio(editor: Locator, preview: Locator, axis: "height" | "width") {
   const [source, rendered] = await Promise.all([editor.boundingBox(), preview.boundingBox()]);
   return source![axis] / (source![axis] + rendered![axis]);
@@ -108,6 +121,191 @@ test("follows explicit Markdown anchors before generated heading IDs", async ({ 
   await expect(heading).not.toBeInViewport();
   await preview.getByRole("link", { name: "Heading", exact: true }).click();
   await expect(heading).toBeInViewport();
+});
+
+test("finds rendered text in Markdown Preview Only", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicePath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(servicePath);
+    const path = "/dev/acme-api/preview-find.md";
+    docBackend().files.set(
+      path,
+      [
+        "# Search",
+        "A **blue** foxglove.",
+        ...Array.from({ length: 40 }, (_, index) => `Paragraph ${index + 1}`),
+        "A second Blue foxglove.",
+        "[Reference](#hidden-target)",
+      ].join("\n\n"),
+    );
+    await editorService().openFile(path);
+  });
+
+  const replace = page.getByRole("search", { name: "Replace in file" });
+  await page.getByRole("button", { name: "Editor Only", exact: true }).click();
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("Meta+R");
+  const sourceQuery = replace.getByRole("textbox", { name: "Find", exact: true });
+  const replacement = replace.getByRole("textbox", { name: "Replace", exact: true });
+  await sourceQuery.fill("Search");
+  await replacement.fill("New heading");
+  await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
+  await expect(replace).toBeVisible();
+  expect(await replace.evaluate((bar) => !!bar.closest("[data-panel]")?.querySelector(".cm-content"))).toBe(true);
+
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  await expect(preview).toBeVisible();
+  await expect(replace).toBeHidden();
+  await preview.focus();
+  await page.keyboard.press("Meta+R");
+  await expect(replace).toBeHidden();
+  expect(
+    await page.evaluate(async () => {
+      const actions = "/src/platform/actions.ts";
+      return (await import(actions)).executeAction("find.replaceInFile");
+    }),
+  ).toBe(false);
+
+  await page.keyboard.press("Meta+F");
+  const find = page.getByRole("search", { name: "Find in Preview" });
+  const field = find.getByRole("textbox", { name: "Find in Preview" });
+  const count = find.locator("[aria-live]");
+  await expect(field).toBeFocused();
+  await field.fill("blue foxglove");
+  await expect(count).toHaveText("1/2");
+  const second = preview.getByText("A second Blue foxglove.", { exact: true });
+  await expect(second).not.toBeInViewport();
+  await field.press("Enter");
+  await expect(count).toHaveText("2/2");
+  await expect(second).toBeInViewport();
+  await field.press("Shift+Enter");
+  await expect(count).toHaveText("1/2");
+  await field.press("Meta+g");
+  await expect(count).toHaveText("2/2");
+  await preview.focus();
+  await page.keyboard.press("Meta+Shift+g");
+  await expect(count).toHaveText("1/2");
+  await find.getByRole("button", { name: "Match Case", exact: true }).click();
+  await expect(count).toHaveText("1/1");
+  await find.getByRole("button", { name: "Match Case", exact: true }).click();
+  await find.getByRole("button", { name: "Regex", exact: true }).click();
+  await field.fill("blue fox(glove");
+  await expect(count).toHaveText("Bad regex");
+  await field.fill("blue fox\\w+");
+  await expect(count).toHaveText("1/2");
+  await find.getByRole("button", { name: "Regex", exact: true }).click();
+  await field.fill("hidden-target");
+  await expect(count).toHaveText("0 results");
+  await field.press("Escape");
+  await expect(find).toBeHidden();
+  await expect(replace).toBeHidden();
+  await expect(preview).toBeFocused();
+  await page.keyboard.press("Meta+F");
+  await expect(field).toBeFocused();
+
+  await page.getByRole("button", { name: "Editor Only", exact: true }).click();
+  await expect(find).toBeHidden();
+  await expect(sourceQuery).toHaveValue("Search");
+  await expect(replacement).toHaveValue("New heading");
+  await page.keyboard.press("Meta+F");
+  await expect(replace).toBeHidden();
+  const sourceFind = page.getByRole("search", { name: "Find in file" });
+  const sourceField = sourceFind.getByRole("textbox", { name: "Find", exact: true });
+  await sourceField.fill("second");
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  await expect(sourceFind).toBeHidden();
+  await expect(find).toBeHidden();
+  await page.getByRole("button", { name: "Editor Only", exact: true }).click();
+  await expect(sourceField).toHaveValue("second");
+  await sourceField.press("Escape");
+  await expect(sourceFind).toBeHidden();
+});
+
+test("finds in the focused pane of a Markdown split", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicePath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(servicePath);
+    const path = "/dev/acme-api/split-find.md";
+    docBackend().files.set(path, "# Search\n\nA **blue** foxglove.\n\nA second blue foxglove.");
+    await editorService().openFile(path);
+  });
+
+  await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
+  const editor = page.locator(".cm-content");
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  const sourceReplace = page.getByRole("search", { name: "Replace in file" });
+  const sourceFind = page.getByRole("search", { name: "Find in file" });
+  const sourceField = sourceFind.getByRole("textbox", { name: "Find", exact: true });
+  const previewFind = page.getByRole("search", { name: "Find in Preview" });
+  const previewField = previewFind.getByRole("textbox", { name: "Find in Preview" });
+
+  await preview.getByText("A blue foxglove.", { exact: true }).click();
+  await expect(preview).toBeFocused();
+  await page.keyboard.press("Meta+R");
+  await expect(sourceReplace).toBeHidden();
+  await expect(preview).toBeFocused();
+
+  await editor.click();
+  await page.keyboard.press("Meta+R");
+  const replacementField = sourceReplace.getByRole("textbox", { name: "Replace", exact: true });
+  await expect(replacementField).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sourceReplace).toBeHidden();
+  await page.keyboard.press("Meta+F");
+  await expect(sourceField).toBeFocused();
+  await sourceField.fill("Search");
+
+  await preview.getByText("A blue foxglove.", { exact: true }).click();
+  await page.keyboard.press("Meta+F");
+  await expect(previewField).toBeFocused();
+  await page.keyboard.press("Meta+R");
+  await expect(sourceReplace).toBeHidden();
+  await expect(previewField).toBeFocused();
+  await previewField.fill("blue foxglove");
+  await expect(previewFind.locator("[aria-live]")).toHaveText("1/2");
+  await previewField.press("Enter");
+  await expect(previewFind.locator("[aria-live]")).toHaveText("2/2");
+  await expect(sourceField).toHaveValue("Search");
+
+  await previewField.press("Escape");
+  await expect(previewFind).toBeHidden();
+  await expect(preview).toBeFocused();
+  await expect(sourceField).toHaveValue("Search");
+  await editor.focus();
+  await page.keyboard.press("Meta+F");
+  await expect(sourceField).toBeFocused();
+});
+
+test("a reassigned Replace shortcut still runs in the Markdown preview", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicePath = "/src/workbench/contributions.ts";
+    const actionsPath = "/src/platform/actions.ts";
+    const keymapPath = "/src/platform/keymap.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(servicePath);
+    const { onActionExecuted } = await import(actionsPath);
+    const { useKeymap } = await import(keymapPath);
+    const path = "/dev/acme-api/replace-override.md";
+    docBackend().files.set(path, "# Preview keyboard shortcuts");
+    await editorService().openFile(path);
+    useKeymap.setState({ overrides: { "file.save": ["Meta+R"] } });
+    onActionExecuted((id: string) => {
+      if (id === "file.save") document.body.dataset.saved = "true";
+    });
+  });
+  await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  await preview.getByRole("heading", { name: "Preview keyboard shortcuts" }).click();
+  await expect(preview).toBeFocused();
+  await page.keyboard.press("Meta+R");
+  await expect(page.locator("body")).toHaveAttribute("data-saved", "true");
+  await expect(page.getByRole("search", { name: "Replace in file" })).toBeHidden();
 });
 
 test("keeps unchanged preview blocks mounted while their source lines move", async ({ workbench: page }) => {
@@ -266,7 +464,8 @@ test("copies fenced Markdown code with hover or keyboard in both preview layouts
 
   const preview = page.getByRole("document", { name: "Markdown preview" });
   const copies = preview.getByRole("button", { name: /^(Copy Code|Copied!)$/ });
-  const readClipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  // Windows clipboard reads expose CRLF; keep all code whitespace except that platform newline spelling.
+  const readClipboard = () => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, "\n"));
   await expect(copies).toHaveCount(4);
   await expect(preview.locator("pre")).toHaveCount(6);
   await page.mouse.move(0, 0);
@@ -298,6 +497,33 @@ test("copies fenced Markdown code with hover or keyboard in both preview layouts
   await expect.poll(readClipboard).toBe(mermaid);
   await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
   await expect(copies).toHaveCount(4);
+});
+
+test("keeps the preview block width while switching layouts", async ({ workbench: page }) => {
+  await openFromTree(page, "README.md");
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  const width = () =>
+    preview.evaluate((el) => Number.parseFloat((el as HTMLElement).style.getPropertyValue("--markdown-block-width")));
+  await expect.poll(width).toBeGreaterThan(0);
+  const splitWidth = await width();
+  const widthChanges = await preview.evaluateHandle((el) => {
+    const records: MutationRecord[] = [];
+    const observer = new MutationObserver((changes) => records.push(...changes));
+    observer.observe(el, { attributes: true, attributeFilter: ["style"], attributeOldValue: true });
+    return { observer, records };
+  });
+
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  await expect.poll(width).toBeGreaterThan(splitWidth);
+  await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
+  await expect.poll(width).toBeCloseTo(splitWidth, 0);
+
+  const lostWidth = await widthChanges.evaluate(({ observer, records }) => {
+    const changes = [...records, ...observer.takeRecords()];
+    observer.disconnect();
+    return changes.some((record) => !record.oldValue?.includes("--markdown-block-width:"));
+  });
+  expect(lostWidth).toBe(false);
 });
 
 test("Markdown settings can stack the preview and remember each direction's split", async ({ workbench: page }) => {
@@ -337,6 +563,43 @@ test("Markdown settings can stack the preview and remember each direction's spli
   await page.getByRole("button", { name: "Editor and Preview" }).click();
   await expect(divider).toHaveAttribute("aria-orientation", "horizontal");
   await expect.poll(() => ratio(editor, preview, "height")).toBeCloseTo(stackedRatio, 2);
+});
+
+test("Markdown soft line breaks setting updates open previews and survives tab switches", async ({
+  workbench: page,
+}) => {
+  const path = "/dev/acme-api/soft-breaks.md";
+  const source = "First line\nSecond line\nThird line\n\nHard one  \nHard two\n\nSecond paragraph\n";
+  await page.evaluate(
+    async ({ path, source }) => {
+      const backendPath = "/src/editor/core/backend.ts";
+      const servicePath = "/src/workbench/contributions.ts";
+      const { docBackend } = await import(backendPath);
+      const { editorService } = await import(servicePath);
+      docBackend().files.set(path, source);
+      await editorService().openFile(path);
+    },
+    { path, source },
+  );
+
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  const paragraphs = preview.locator("p");
+  await expect(paragraphs).toHaveCount(3);
+  await expect(paragraphs.nth(0).locator("br")).toHaveCount(0);
+  await expect(paragraphs.nth(1).locator("br")).toHaveCount(1);
+
+  await chooseSoftLineBreaks(page, "Break on single newline");
+  await expect(paragraphs).toHaveCount(3);
+  await expect(paragraphs.nth(0).locator("br")).toHaveCount(2);
+  await expect(paragraphs.nth(1).locator("br")).toHaveCount(1);
+
+  await openFromTree(page, "App.tsx");
+  await page.getByRole("tab", { name: /soft-breaks\.md/ }).click();
+  await expect(paragraphs.nth(0).locator("br")).toHaveCount(2);
+
+  await chooseSoftLineBreaks(page, "Standard Markdown");
+  await expect(paragraphs.nth(0).locator("br")).toHaveCount(0);
+  await expect(paragraphs.nth(1).locator("br")).toHaveCount(1);
 });
 
 test("wrapped Markdown uses the source pane width beside the preview", async ({ workbench: page }) => {
@@ -547,6 +810,9 @@ for (const mode of ["Editor Only", "Editor and Preview"] as const) {
         (el, { section, column }) => {
           const view = (el as HTMLElement & { cmTile: { view: EditorView } }).cmTile.view;
           const line = view.state.doc.line(section * 4 + (column ? 3 : 1));
+
+          // Release the previous reveal as a user scroll would, then jump to the test position.
+          view.scrollDOM.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
           view.dispatch({
             effects: (view.constructor as typeof EditorView).scrollIntoView(line.from + column, {
               y: "start",
@@ -599,3 +865,160 @@ for (const mode of ["Editor Only", "Editor and Preview"] as const) {
     }
   });
 }
+
+test("a chord bound to Replace stays out of the Markdown preview", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicePath = "/src/workbench/contributions.ts";
+    const keymapPath = "/src/platform/keymap.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(servicePath);
+    const { useKeymap } = await import(keymapPath);
+    const path = "/dev/acme-api/chord.md";
+    docBackend().files.set(path, "# Replace shortcut");
+    await editorService().openFile(path);
+    useKeymap.setState({ overrides: { "find.replaceInFile": ["Meta+Shift+F9 Meta+Shift+F10"] } });
+  });
+  await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
+  const playChord = async () => {
+    await page.keyboard.press("Meta+Shift+F9");
+    await page.keyboard.press("Meta+Shift+F10");
+  };
+  const replace = page.getByRole("search", { name: "Replace in file" });
+  await page.locator(".cm-content").click();
+  await playChord();
+  await expect(replace).toBeVisible();
+  await page.keyboard.press("Escape");
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  await preview.getByRole("heading", { name: "Replace shortcut" }).click();
+  await playChord();
+  await expect(replace).toBeHidden();
+  await expect(preview).toBeFocused();
+
+  await page.keyboard.press("Meta+F");
+  const previewField = page.getByRole("textbox", { name: "Find in Preview" });
+  await expect(previewField).toBeFocused();
+  await playChord();
+  await expect(replace).toBeHidden();
+  await expect(previewField).toBeFocused();
+
+  await page.getByRole("button", { name: "Editor Only", exact: true }).click();
+  await page.locator(".cm-content").click();
+  await playChord();
+  await expect(replace).toBeVisible();
+});
+
+test("Select All and Copy follow the focused Markdown preview across tabs", async ({ context, workbench: page }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  const assertCopy = async (label: string) => {
+    await preview.getByRole("heading", { name: label, exact: true }).click();
+    await expect(preview).toBeFocused();
+    await page.keyboard.press("Meta+A");
+    await expect
+      .poll(() => page.evaluate(() => document.getSelection()?.toString().replace(/\s+/g, " ").trim()))
+      .toBe(label + " End.");
+    // The workbench keymap is faked as macOS, but Copy is a native browser shortcut.
+    await page.keyboard.press("ControlOrMeta+C");
+    await expect
+      .poll(() => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\s+/g, " ").trim()))
+      .toBe(label + " End.");
+  };
+  for (const [name, label] of [
+    ["first.md", "First preview"],
+    ["second.md", "Second preview"],
+  ] as const) {
+    await page.evaluate(
+      async ({ name, label }) => {
+        const backendPath = "/src/editor/core/backend.ts";
+        const servicePath = "/src/workbench/contributions.ts";
+        const { docBackend } = await import(backendPath);
+        const { editorService } = await import(servicePath);
+        const path = `/dev/acme-api/${name}`;
+        docBackend().files.set(path, `# ${label}\n\nEnd.`);
+        await editorService().openFile(path);
+      },
+      { name, label },
+    );
+    await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+    await assertCopy(label);
+  }
+  await page.getByRole("tab", { name: /first\.md/ }).click();
+  await assertCopy("First preview");
+});
+
+test("restores the reading position when a block above it grows after reopening", async ({ workbench: page }) => {
+  const source = [
+    "# Reading position",
+    "",
+    "A paragraph preceding the equations.",
+    "",
+    "$$",
+    "\\sum_{k=1}^{n} k = \\frac{n(n+1)}{2}",
+    "$$",
+    "",
+    ...Array.from({ length: 12 }, (_, i) => `Paragraph ${i + 1}. A few lines of text before the section.\n`),
+    "## 2. Target section",
+    "",
+    "The reader closes and reopens the tab here.",
+    "",
+    ...Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1}. Some text after the section.\n`),
+  ].join("\n");
+  const path = "/dev/acme-api/reading-position.md";
+  await page.evaluate(
+    async ({ path, source }) => {
+      const backend = "/src/editor/core/backend.ts",
+        service = "/src/workbench/contributions.ts";
+      const { docBackend } = await import(/* @vite-ignore */ backend);
+      const { editorService } = await import(/* @vite-ignore */ service);
+      docBackend().files.set(path, source);
+      await editorService().openFile(path);
+    },
+    { path, source },
+  );
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  const target = preview.locator("#user-content-2-target-section");
+  await expect(target).toHaveCount(1);
+  await expect(preview).toHaveAttribute("aria-busy", "false");
+  const top = await preview.evaluate((el) => {
+    const h = el.querySelector("#user-content-2-target-section")!;
+    el.scrollTop += h.getBoundingClientRect().top - el.getBoundingClientRect().top - 80;
+    return el.scrollTop;
+  });
+  await page.evaluate(async (path) => {
+    const live = "/src/features/viewers/markdown/live.ts";
+    const { useLiveMarkdown } = await import(/* @vite-ignore */ live);
+    (window as Window & { savedPreviewPosition?: () => number | undefined }).savedPreviewPosition = () =>
+      useLiveMarkdown.getState()[path]?.previewTop;
+  }, path);
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (window as Window & { savedPreviewPosition?: () => number | undefined }).savedPreviewPosition?.(),
+      ),
+    )
+    .toBe(top);
+  const tab = page.getByRole("tab", { name: "reading-position.md", exact: true });
+  await tab.locator("..").getByRole("button", { name: "Close Tab" }).click();
+  await expect(tab).toHaveCount(0);
+  await page.evaluate(async (path) => {
+    const service = "/src/workbench/contributions.ts";
+    const { editorService } = await import(/* @vite-ignore */ service);
+    await editorService().openFile(path);
+  }, path);
+  await expect(target).toHaveCount(1);
+  await expect(preview).toHaveAttribute("aria-busy", "false");
+  const offset = () =>
+    preview.evaluate(
+      (el) =>
+        el.querySelector("#user-content-2-target-section")!.getBoundingClientRect().top -
+        el.getBoundingClientRect().top,
+    );
+  await expect.poll(async () => Math.abs((await offset()) - 80)).toBeLessThan(2);
+  await preview.evaluate((el) => {
+    const block = el.querySelector<HTMLElement>("[data-preview-blocks] > [data-line]")!;
+    block.style.minHeight = `${block.offsetHeight + 300}px`;
+  });
+  await expect.poll(async () => Math.abs((await offset()) - 80)).toBeLessThan(2);
+});

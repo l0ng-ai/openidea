@@ -127,7 +127,7 @@ IDE 在项目中启动的所有进程都会以 `DEVELOPER_DIR` 得到它：sourc
 
 ### SwiftPM 包
 
-`Package.swift` 中的每个可执行产品都有一个 **swift run <product>** 运行配置。它的启动前任务执行 `swift build --product <product>`，然后 **运行** 在包所在文件夹中启动 `swift run --skip-build <product>`。`Tests/` 下的测试有装订区图标，点击执行 `swift test --filter`。
+`Package.swift` 中的每个可执行产品都有一个 **swift run \<product\>** 运行配置。它的启动前任务执行 `swift build --product <product>`，然后 **运行** 在包所在文件夹中启动 `swift run --skip-build <product>`。`Tests/` 下的测试有装订区图标，点击执行 `swift test --filter`。
 
 ### Xcode scheme
 
@@ -147,7 +147,7 @@ IDE 在项目中启动的所有进程都会以 `DEVELOPER_DIR` 得到它：sourc
 
 调试使用 lldb-dap。在 macOS 上，IDE 通过 `xcrun -f lldb-dap` 找到 Xcode 中的副本；其他平台使用 `PATH` 上 Swift 工具链自带的副本。
 
-用 **调试**（`⌃D` / `Shift+F9`）启动 **swift run <product>** 配置。启动前任务像 **运行** 一样构建产品，IDE 用 `swift build --show-bin-path`（带上配置中的构建选项，例如 `-c release`）找到产物所在位置，再由 lldb-dap 按配置的参数、环境变量和工作目录启动它。程序输出显示在 **调试** 控制台中。目前还不能调试 `swift test`。
+用 **调试**（`⌃D` / `Shift+F9`）启动 **swift run \<product\>** 配置。启动前任务像 **运行** 一样构建产品，IDE 用 `swift build --show-bin-path`（带上配置中的构建选项，例如 `-c release`）找到产物所在位置，再由 lldb-dap 按配置的参数、环境变量和工作目录启动它。程序输出显示在 **调试** 控制台中。目前还不能调试 `swift test`。
 
 要调试其他 Swift 可执行文件，添加一个 **程序** 配置，把 **可执行文件** 设为它的路径，**调试适配器** 设为 **lldb-dap (C, C++, Swift)**。未安装 CodeLLDB 时，**附加到进程…** 也会用 lldb-dap 附加到正在运行的 Swift 程序。断点、单步和变量视图见[调试](/zh/guide/debugging)。
 

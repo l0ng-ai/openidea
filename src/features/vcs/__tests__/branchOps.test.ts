@@ -25,6 +25,12 @@ const mocks = vi.hoisted(() => ({
   chooseRevision: vi.fn(),
   executeAction: vi.fn(),
   windowOpenRemote: vi.fn(),
+  rebase: vi.fn(),
+  freeze: vi.fn(),
+}));
+vi.mock("../store", async (original) => ({
+  ...(await original<typeof import("../store")>()),
+  freezeLocalChanges: mocks.freeze,
 }));
 vi.mock("../dialogs", async (original) => ({
   ...(await original<typeof import("../dialogs")>()),
@@ -69,6 +75,7 @@ vi.mock("@/platform/ipc", async (original) => {
       vcsMergeBase: mocks.mergeBase,
       vcsRenameBranch: mocks.rename,
       vcsCheckout: mocks.checkout,
+      vcsRebase: mocks.rebase,
       vcsHasCommit: mocks.hasCommit,
       windowOpenRemote: mocks.windowOpenRemote,
     },
@@ -84,6 +91,7 @@ import {
   deleteTag,
   newBranch,
   newBranchInRepos,
+  rebaseOnto,
   recentBranches,
   renameBranch,
 } from "../branchOps";
@@ -154,6 +162,64 @@ it("prefills nothing when HEAD is detached", async () => {
   useVcs.setState({ branch: branch(null) });
   await newBranch();
   expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("");
+});
+
+it("suggests the branch pointing at the selected commit", async () => {
+  const commit = "a".repeat(40);
+  useVcs.setState({
+    branches: [
+      local("feature/ui", true),
+      { ...local("origin/other"), remote: true },
+      { ...local("修复/限制"), commit },
+    ],
+  });
+  await newBranch(commit);
+  expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("修复/限制");
+});
+
+it("suggests nothing when the branches at the commit have different names", async () => {
+  const commit = "e".repeat(40);
+  useVcs.setState({
+    branches: [
+      local("feature/ui", true),
+      { ...local("origin/other"), remote: true, commit },
+      { ...local("fix"), commit },
+    ],
+  });
+  await newBranch(commit);
+  expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("");
+});
+
+it("strips configured remote names when only remote branches point at the commit", async () => {
+  const commit = "b".repeat(40);
+  useVcs.setState({
+    branches: ["team/ops", "origin"].map((remote) => ({
+      ...local(`${remote}/feature/ui`),
+      remote: true,
+      commit,
+    })),
+    branch: branch(null),
+  });
+  mocks.remotes.mockResolvedValue(ok([{ name: "team/ops" }, { name: "origin" }]));
+  await newBranch(commit);
+  expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("feature/ui");
+});
+
+it("suggests nothing for an older commit without a branch tip", async () => {
+  await newBranch("c".repeat(40));
+  expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("");
+});
+
+it("does not use the commit id or pick an arbitrary branch when detached", async () => {
+  const commit = "d".repeat(40);
+  useVcs.setState({ branch: branch(null), branches: [local("a"), local("b")].map((b) => ({ ...b, commit })) });
+  await newBranch(commit);
+  expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("");
+});
+
+it("keeps an explicit suggestion when creating from a local branch", async () => {
+  await newBranch(local("main"), "/p/front", { suggestedName: "issue-42" });
+  expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("issue-42");
 });
 
 it("still suggests a remote branch's name without the prefix", async () => {
@@ -669,7 +735,7 @@ it.each(["focused", "failed"])("opens a checked-out SSH branch without retrying 
   mocks.executeAction.mockClear();
   mocks.notify.mockClear();
   await checkoutBranch(local("feature/wt"));
-  expect(mocks.windowOpenRemote).toHaveBeenCalledExactlyOnceWith(target, path, true);
+  expect(mocks.windowOpenRemote).toHaveBeenCalledExactlyOnceWith(target, path, true, false);
   expect(mocks.checkout).toHaveBeenCalledTimes(1);
   expect(mocks.executeAction).not.toHaveBeenCalledWith("file.openProjectPath", expect.anything());
   if (outcome === "failed") {
@@ -744,4 +810,18 @@ describe("recent branches", () => {
     await checkoutBranch(local("develop"));
     expect(recentBranches()).toEqual(["develop", "feature/ui", "release"]);
   });
+});
+
+it("holds the Changes view while a rebase puts the local changes aside, so their change lists stay (#10696)", async () => {
+  const order: string[] = [];
+  mocks.freeze.mockImplementation(() => {
+    order.push("freeze");
+    return () => order.push("thaw");
+  });
+  mocks.rebase.mockImplementation(async () => {
+    order.push("rebase");
+    return ok(null);
+  });
+  await rebaseOnto("main");
+  expect(order).toEqual(["freeze", "rebase", "thaw"]);
 });

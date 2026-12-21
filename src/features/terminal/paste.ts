@@ -1,6 +1,6 @@
 import { pasteClipboardFiles, readClipboardPlainText, readClipboardPng, readClipboardText } from "@/platform/clipboard";
 import { toBase64 } from "@/platform/base64";
-import { call, commands, isTauri, type TerminalId } from "@/platform/ipc";
+import { call, callDesktop, commands, isTauri, type TerminalId } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { usePlatform } from "@/platform/platformInfo";
 import { notifications } from "@/workbench/contributions";
@@ -10,6 +10,7 @@ import { dialectOf, quoteForShell } from "./quote";
 export interface TerminalPasteTarget {
   id: TerminalId;
   supported: boolean;
+  desktopPty?: boolean;
   remote: boolean;
   shell: string;
   current: () => boolean;
@@ -71,7 +72,9 @@ async function pasteMedia(media: Blob, target: TerminalPasteTarget, paste: (text
     const data = toBase64(new Uint8Array(await media.arrayBuffer()));
     if (!target.current()) return;
     if (!target.supported) throw new Error(tx("Remote server does not support image paste."));
-    const path = await call(commands.termStoreImage(target.id, data, media.type));
+    const path = target.desktopPty
+      ? await callDesktop<string>("term_store_image", { id: target.id, data, mime: media.type })
+      : await call(commands.termStoreImage(target.id, data, media.type));
     if (target.current()) paste(pathsText([path], target));
   } catch (error) {
     pasteError(error, target);

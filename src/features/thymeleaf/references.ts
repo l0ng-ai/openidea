@@ -10,7 +10,6 @@ export type ThymeleafReference =
   | { kind: "message"; key: string; from: number; to: number };
 
 const ATTRIBUTE = /\b(?:th:|data-th-)([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-const INLINE = /\[\[(.*?)\]\]|\[\((.*?)\)\]/g;
 /** Attributes whose whole value may be a fragment expression without `~{…}`. */
 const FRAGMENT_ATTRIBUTES = new Set(["replace", "insert", "include", "substituteby"]);
 const TEMPLATE_NAME = /^(?:[\w.-]+\/)*[\w.-]+$/;
@@ -20,6 +19,25 @@ interface Region {
   from: number;
   /** The value is a fragment expression even without `~{…}`. */
   fragment: boolean;
+}
+
+function scanInline(text: string, open: string, close: string, out: Region[]): void {
+  let i = 0;
+  while (i < text.length) {
+    const start = text.indexOf(open, i);
+    if (start < 0) break;
+    const end = text.indexOf(close, start + 2);
+    if (end < 0) break;
+    const nl = text.indexOf("\n", start + 2);
+    const cr = text.indexOf("\r", start + 2);
+    const lineEnd = nl < 0 ? (cr < 0 ? text.length : cr) : cr < 0 ? nl : Math.min(nl, cr);
+    if (end >= lineEnd) {
+      i = lineEnd + 1;
+      continue;
+    }
+    out.push({ text: text.slice(start + 2, end), from: start + 2, fragment: false });
+    i = end + 2;
+  }
 }
 
 function regions(text: string): Region[] {
@@ -32,9 +50,8 @@ function regions(text: string): Region[] {
       fragment: FRAGMENT_ATTRIBUTES.has(m[1]!),
     });
   }
-  for (const m of text.matchAll(INLINE)) {
-    out.push({ text: m[1] ?? m[2] ?? "", from: m.index + 2, fragment: false });
-  }
+  scanInline(text, "[[", "]]", out);
+  scanInline(text, "[(", ")]", out);
   return out;
 }
 
@@ -61,12 +78,13 @@ function fragmentReferences(body: string, from: number): ThymeleafReference[] {
 }
 
 /** Every reference in a template, in document order. */
-export function thymeleafReferences(text: string): ThymeleafReference[] {
+export function thymeleafReferences(text: string, skipFallbacks = false): ThymeleafReference[] {
   const out: ThymeleafReference[] = [];
   for (const region of regions(text)) {
     let wrapped = false;
-    for (const m of region.text.matchAll(/~\{([^}]*)\}/g)) {
+    for (const m of region.text.matchAll(/~\{([^}]*)\}(\s*\?:)?/g)) {
       wrapped = true;
+      if (skipFallbacks && m[2]) continue;
       out.push(...fragmentReferences(m[1]!, region.from + m.index + 2));
     }
     if (!wrapped && region.fragment && !/[$*#@]\{/.test(region.text))
@@ -117,7 +135,7 @@ export function templatesRoot(path: string): string | null {
  */
 export function messageBasenames(application: string): string[] {
   const flat = /^[ \t]*spring\.messages\.basename[ \t]*[=:][ \t]*(.+)$/m.exec(application);
-  const nested = /^[ \t]*messages:[ \t]*\n[ \t]+basename:[ \t]*(.+)$/m.exec(application);
+  const nested = /^[ \t]*messages:[ \t]*\r?\n[ \t]+basename:[ \t]*(.+)$/m.exec(application);
   const value = (flat?.[1] ?? nested?.[1])?.trim().replace(/^["']|["']$/g, "");
   if (!value) return ["messages"];
   const bases = value.split(",").map((b) =>
@@ -144,16 +162,47 @@ export function templatePath(root: string, template: string): string {
 }
 
 const SPRING_TEMPLATES = "/src/main/resources/templates/";
-const COMMENT = /<!--[\s\S]*?-->/g;
-/** The rest of a `~{…}` followed by `?:`: Thymeleaf's fallback when the fragment does not exist. */
-const FALLBACK = /[^}]*\}\s*\?:/y;
+export interface ApplicationConfig {
+  properties: string;
+  yaml: string[];
+}
 
-/** Whether `application.properties` / `.yml` text sets `spring.thymeleaf.prefix` or `suffix`. */
-function customTemplateLocation(application: string): boolean {
-  return (
-    /spring\.thymeleaf\.(?:prefix|suffix)\b/.test(application) ||
-    /thymeleaf:[ \t]*\n(?:[ \t]+.*\n)*?[ \t]+(?:prefix|suffix)[ \t]*:/m.test(application)
-  );
+function commentRanges(text: string): Array<readonly [number, number]> {
+  const out: Array<readonly [number, number]> = [];
+  let i = 0;
+  while (i < text.length) {
+    const start = text.indexOf("<!--", i);
+    if (start < 0) break;
+    const end = text.indexOf("-->", start + 4);
+    if (end < 0) break;
+    out.push([start, end + 3]);
+    i = end + 3;
+  }
+  return out;
+}
+
+function customTemplateLocation({ properties, yaml }: ApplicationConfig): boolean {
+  if (/^[ \t]*spring\.thymeleaf\.(?:prefix|suffix)(?:[ \t=:\r]|$)/m.test(properties)) return true;
+  return yaml.some((document) => {
+    const parents: { indent: number; key: string }[] = [];
+    for (const raw of document.split("\n")) {
+      const line = raw.trim();
+      if (!line || line.startsWith("#")) continue;
+      if (line === "---" || line.startsWith("--- #")) {
+        parents.length = 0;
+        continue;
+      }
+      const indent = raw.length - raw.trimStart().length;
+      while (parents.length && parents[parents.length - 1]!.indent >= indent) parents.pop();
+      const key = /^([\w.-]+)[ \t]*:/.exec(line)?.[1] ?? "";
+      if (parents.length <= 2) {
+        const path = [...parents.map((parent) => parent.key), key].join(".");
+        if (path === "spring.thymeleaf.prefix" || path === "spring.thymeleaf.suffix") return true;
+      }
+      parents.push({ indent, key });
+    }
+    return false;
+  });
 }
 
 /** Whether `text` has a fragment `name` selects: `th:fragment`, `th:ref`, `id` or an element named so. */
@@ -169,30 +218,30 @@ function definesFragment(text: string, name: string): boolean {
  * The template and fragment references in the template `text` at `path` that name no template, or
  * a fragment the named template lacks; `read` gives a file's text, `null` when it does not exist.
  * Only where names resolve as Spring Boot's defaults resolve them (`templates/<name>.html`, no
- * `spring.thymeleaf.prefix` / `suffix` in `application`): elsewhere nothing is reported. A missing
+ * `spring.thymeleaf.prefix` / `suffix` in the application config): elsewhere nothing is reported. A missing
  * template is reported only in the project's own `src/main/resources/templates`: a nested module
  * may get templates from another module or a jar.
  */
 export async function unresolvedThymeleafReferences(
   path: string,
   text: string,
-  application: string,
+  readApplication: () => Promise<ApplicationConfig>,
   projectRoot: string | null,
   read: (path: string) => Promise<string | null>,
 ): Promise<Array<Exclude<ThymeleafReference, { kind: "message" }>>> {
   const spring = path.lastIndexOf(SPRING_TEMPLATES);
-  if (spring < 0 || customTemplateLocation(application)) return [];
+  if (spring < 0) return [];
   const root = path.slice(0, spring + SPRING_TEMPLATES.length - 1);
   const ownModule =
     projectRoot !== null && root === `${projectRoot.replace(/\/$/, "")}${SPRING_TEMPLATES.slice(0, -1)}`;
-  const comments = [...text.matchAll(COMMENT)].map((m) => [m.index, m.index + m[0].length] as const);
-  const refs = thymeleafReferences(text).filter(
-    (ref): ref is Exclude<ThymeleafReference, { kind: "message" }> =>
-      ref.kind !== "message" &&
+  const candidates = thymeleafReferences(text, true).filter((ref) => ref.kind !== "message");
+  if (!candidates.length || customTemplateLocation(await readApplication())) return [];
+  const comments = commentRanges(text);
+  const refs = candidates.filter(
+    (ref) =>
       ref.template !== "_" &&
       !ref.template.split("/").some((s) => s === "." || s === "..") &&
-      !comments.some(([from, to]) => from <= ref.from && ref.from < to) &&
-      !((FALLBACK.lastIndex = ref.to), FALLBACK.test(text)),
+      !comments.some(([from, to]) => from <= ref.from && ref.from < to),
   );
   const names = [...new Set(refs.map((ref) => ref.template).filter(Boolean))];
   // The edited template itself is checked against its unsaved text.

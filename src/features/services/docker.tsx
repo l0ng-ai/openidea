@@ -62,6 +62,7 @@ import { openContainerLogInEditor } from "./logEditor";
 import { hasComposeSource, jumpToComposeProjectSource, jumpToContainerComposeSource } from "./composeSource";
 import {
   canRemove,
+  canRemoveAll,
   canRestart,
   canStart,
   canStop,
@@ -69,6 +70,7 @@ import {
   nodeMenu,
   pullPrompt,
   remove,
+  removeAll,
   restart,
   start,
   stop,
@@ -235,6 +237,30 @@ function actions(item: ServiceTreeItem): ServiceItemAction[] {
       run: () => execShell(t),
     },
     { id: "pull", title: "Pull Image…", icon: "docker-pull", run: () => void pullPrompt(t.conn) },
+  ];
+}
+
+/** Delete on several selected nodes: one question for them all. */
+function batchTargets(items: ServiceTreeItem[]) {
+  return items.map((item) => resolveTarget(item.key));
+}
+
+function batchActions(items: ServiceTreeItem[]): ServiceItemAction[] {
+  const ts = batchTargets(items);
+  return [{ id: "delete", title: "Delete", icon: "trash", disabled: !canRemoveAll(ts), run: () => void removeAll(ts) }];
+}
+
+function batchMenu(items: ServiceTreeItem[]): MenuItem[] {
+  const ts = batchTargets(items);
+  return [
+    {
+      id: "delete",
+      label: ts.every((t) => t?.node.kind === "compose") ? "Compose Down" : "Delete…",
+      icon: "trash",
+      danger: true,
+      disabled: !canRemoveAll(ts),
+      run: () => void removeAll(ts),
+    },
   ];
 }
 
@@ -583,6 +609,8 @@ export const dockerProvider: ServiceProviderContribution = {
   watch,
   actions,
   menu,
+  batchActions,
+  batchMenu,
   context: (item) => {
     const t = resolveTarget(item.key);
     if (t?.node.kind !== "container") return null;

@@ -17,6 +17,8 @@ const signature: MethodSignature = {
     ["boolean", "includeTaxBreakdown"],
   ].map(([type, name], originalIndex) => ({ type: type!, name: name!, originalIndex, defaultValue: "" })),
   exceptions: [],
+  isConstructor: false,
+  delegateSupported: true,
 };
 
 test("keeps parameter rows and a long signature preview usable in a short dialog", async ({ workbench: page }) => {

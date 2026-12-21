@@ -11,6 +11,7 @@ import { create } from "zustand";
 import type {
   ApplyOutcome,
   ChangedFile,
+  Changelist,
   ChangelistState,
   FileStatus,
   ShelvedChangeList,
@@ -32,7 +33,6 @@ import {
   IconButton,
   Input,
   lazyComponent,
-  Select,
   SplitGroup,
   SplitHandle,
   SplitPanel,
@@ -45,7 +45,16 @@ import { notifications } from "@/workbench/contributions";
 import { groupOf, moduleOf } from "./changes";
 import { useChangeModules } from "./changeModules";
 import { buildFileTree, dirKeys, type FileTreeNode } from "./fileTree";
-import { activeList, listOf, moveFiles, relOf, updateChangelists, useChangelists } from "./changelists";
+import {
+  activeList,
+  listOf,
+  moveFiles,
+  moveFilesToNamedList,
+  relOf,
+  updateChangelists,
+  useChangelists,
+} from "./changelists";
+import { ChangelistNamePicker } from "./changelistsUi";
 import { useCommit } from "./commitStore";
 import { showLocalChanges } from "./commitUi";
 import { confirmDialog, openDialog, promptText } from "./dialogs";
@@ -113,6 +122,19 @@ export async function loadShelves(): Promise<ShelvedChangeList[]> {
       .catch(() => undefined);
   }
   return shelves;
+}
+
+/** Reloads the shelves only when the list on disk changed (cheap enough to run after each VCS refresh). */
+export async function syncShelves(): Promise<void> {
+  const root = useVcs.getState().root;
+  const shelves = await call(commands.vcsShelves());
+  const current = useShelf.getState();
+  if (
+    useVcs.getState().root !== root ||
+    (current.loaded && JSON.stringify(current.shelves) === JSON.stringify(shelves))
+  )
+    return;
+  await loadShelves();
 }
 
 export function showShelf() {
@@ -467,8 +489,18 @@ async function unshelveFiles(entry: ShelvedChangeList, paths: readonly string[],
   return outcome;
 }
 
-/** Unshelves `paths` of `entry` into the `target` changelist. */
-async function applyShelf(entry: ShelvedChangeList, paths: readonly string[], remove: boolean, target: string) {
+/** The changelist an unshelve goes to by default: the one named like the shelf, else the active one. */
+function shelfChangelist(state: ChangelistState, entry: ShelvedChangeList): Changelist {
+  return state.lists.find((l) => l.name === entry.name) ?? activeList(state);
+}
+
+/** Unshelves `paths` of `entry` into the `target` changelist; a target given by name is added when missing. */
+async function applyShelf(
+  entry: ShelvedChangeList,
+  paths: readonly string[],
+  remove: boolean,
+  target: { id: string } | { name: string },
+) {
   const outcome = await runOp(tx`Unshelve “${entry.name}”`, () => unshelveFiles(entry, paths, remove), {
     refresh: false,
   });
@@ -477,7 +509,10 @@ async function applyShelf(entry: ShelvedChangeList, paths: readonly string[], re
   if (!outcome) return;
   const base = shelfPathBase(entry);
   const rels = [...outcome.applied, ...outcome.conflicts].map((p) => relOf(repositoryPath(base, p)));
-  updateChangelists((s) => moveFiles(s, rels, target));
+  if (rels.length)
+    updateChangelists((s) =>
+      "id" in target ? moveFiles(s, rels, target.id) : moveFilesToNamedList(s, rels, target.name),
+    );
   await reportApply(outcome, `Unshelved “${entry.name}”`);
 }
 
@@ -488,15 +523,18 @@ async function applyShelf(entry: ShelvedChangeList, paths: readonly string[], re
 export async function unshelveSilently(entry: ShelvedChangeList, path?: string) {
   const paths = path === undefined ? entry.files.map((f) => f.path) : [path];
   if (!paths.length) return;
-  const state = useChangelists.getState().state;
-  const target = state.lists.find((l) => l.name === entry.name)?.id ?? state.active;
+  const target = { id: shelfChangelist(useChangelists.getState().state, entry).id };
   await saveAll();
   await applyShelf(entry, paths, workflowSettings().vcs.shelf.removeApplied, target);
 }
 
 function UnshelveDialog({ entry, path, onClose }: { entry: ShelvedChangeList; path?: string; onClose: () => void }) {
   const lists = useChangelists((s) => s.state);
-  const [target, setTarget] = useState(lists.active);
+  const listsLoaded = useChangelists((s) => s.loaded);
+  const [typed, setListName] = useState<string | null>(null);
+  const listName = typed ?? shelfChangelist(lists, entry).name;
+  const name = listName.trim();
+  const existing = lists.lists.find((l) => l.name.toLowerCase() === name.toLowerCase());
   const [remove, setRemove] = useState(() => workflowSettings().vcs.shelf.removeApplied);
   const base = shelfPathBase(entry);
   const files = useMemo<ChangedFile[]>(() => {
@@ -509,10 +547,10 @@ function UnshelveDialog({ entry, path, onClose }: { entry: ShelvedChangeList; pa
   const root = base ?? projectRoot ?? "";
   const run = async () => {
     const chosen = files.filter((f) => selected.has(f.path)).map((f) => f.path);
-    if (!chosen.length) return;
+    if (!chosen.length || !name) return;
     onClose();
     await saveAll();
-    await applyShelf(entry, chosen, remove, target);
+    await applyShelf(entry, chosen, remove, existing ? { id: existing.id } : { name });
   };
   return (
     <Dialog
@@ -521,7 +559,13 @@ function UnshelveDialog({ entry, path, onClose }: { entry: ShelvedChangeList; pa
       onClose={onClose}
       width={560}
       buttons={[
-        { label: "Unshelve", role: "default", autoFocus: true, disabled: !selected.size, onClick: () => void run() },
+        {
+          label: "Unshelve",
+          role: "default",
+          autoFocus: true,
+          disabled: !selected.size || !name,
+          onClick: () => void run(),
+        },
         { label: "Cancel", role: "cancel" },
       ]}
     >
@@ -541,14 +585,21 @@ function UnshelveDialog({ entry, path, onClose }: { entry: ShelvedChangeList; pa
         <label className={styles.fieldLabel}>
           <T>Changelist:</T>
         </label>
-        <Select
-          value={target}
-          aria-label="Target changelist"
-          onChange={setTarget}
+        <ChangelistNamePicker
+          field={{
+            "aria-label": "Target changelist",
+            value: listName,
+            disabled: !listsLoaded,
+            invalid: !name,
+            onChange: (event) => setListName(event.target.value),
+          }}
           options={lists.lists.map((l) => ({
-            value: l.id,
+            value: l.name,
             label: l.id === lists.active ? tx`${l.name} (active)` : l.name,
+            verbatim: true,
           }))}
+          newName={!!name && !existing}
+          onChoose={setListName}
         />
         <Checkbox checked={remove} onChange={setRemove} label="Remove successfully applied files from the shelf" />
       </div>
@@ -950,6 +1001,8 @@ export function ShelfPanel() {
       onKeyDown={(e) => {
         if (e.defaultPrevented || e.altKey || e.ctrlKey || !current) return;
         if (e.key !== "Delete" && !(e.key === "Backspace" && e.metaKey)) return;
+        // Only the tree's selection; the diff preview and toolbar keep their own keys.
+        if (!(e.target instanceof Element) || !e.target.closest('[role="tree"]')) return;
         e.preventDefault();
         void executeAction("vcs.shelf.delete", { id: current.entry.id, path: current.path });
       }}

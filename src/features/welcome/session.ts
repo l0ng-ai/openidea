@@ -7,7 +7,13 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { create } from "zustand";
 import { commands, isCancelled, isTauri, type Settings } from "@/platform/ipc";
 import { closeProject, openProject, startupLaunchHandled, useProject } from "@/platform/project";
-import { connectRemote, projectLocation, resolveRemoteLocation, useRemoteProgress } from "@/platform/remote";
+import {
+  cancelRemoteConnect,
+  connectRemote,
+  onRemoteConnectCancel,
+  projectLocation,
+  resolveRemoteLocation,
+} from "@/platform/remote";
 import { notifications } from "@/workbench/contributions";
 
 const SESSION_KEY = "openidea.session.openProject";
@@ -66,7 +72,14 @@ export function trackSession(): () => void {
     write(SESSION_KEY, root);
     windowProject(root);
   }
-  return useProject.subscribe((s, prev) => {
+  // Windows share SESSION_KEY. When another project window closes, the OS returns focus to
+  // one of the remaining windows; write this window's project so the last active one wins.
+  const onFocus = () => {
+    const active = projectLocation(useProject.getState().project?.root);
+    if (active && !useSession.getState().reopening) write(SESSION_KEY, active);
+  };
+  window.addEventListener("focus", onFocus);
+  const stopProject = useProject.subscribe((s, prev) => {
     // A remote project is remembered by its location (`ssh://…`), reopened over SSH.
     const now = projectLocation(s.project?.root);
     const before = projectLocation(prev.project?.root);
@@ -75,6 +88,10 @@ export function trackSession(): () => void {
     else if (before && !useSession.getState().reopening) write(SESSION_KEY, null);
     if (now || !useSession.getState().reopening) windowProject(now);
   });
+  return () => {
+    stopProject();
+    window.removeEventListener("focus", onFocus);
+  };
 }
 
 export function lastSessionProject(): string | null {
@@ -84,6 +101,14 @@ export function lastSessionProject(): string | null {
 let attempted = false;
 let reopenEpoch = 0;
 
+onRemoteConnectCancel(() => {
+  if (!useSession.getState().reopening) return;
+  reopenEpoch++;
+  write(SESSION_KEY, null);
+  windowProject(null);
+  useSession.setState({ reopening: null });
+});
+
 /** Cancels an in-flight startup project reopen or remote connection and returns to the Welcome screen. */
 export function cancelReopen() {
   reopenEpoch++;
@@ -91,11 +116,7 @@ export function cancelReopen() {
   windowProject(null);
   useSession.setState({ reopening: null });
   // A local open can't be interrupted; `reopen` closes it again once it finishes.
-  if (useRemoteProgress.getState().location) {
-    useRemoteProgress.setState({ progress: null, location: null });
-    useProject.setState({ opening: false, openingPath: null });
-    if (isTauri()) void commands.remoteDisconnect().catch(() => {});
-  }
+  cancelRemoteConnect();
 }
 
 /** On startup: reopens the project that was open at exit. Robust against a missing folder. */
@@ -150,9 +171,11 @@ async function reopen(path: string) {
     write(SESSION_KEY, opened);
     windowProject(opened);
   } catch (e) {
+    // Cancelling already cleared both records; they may now hold a project opened since.
+    if (reopenEpoch !== epoch) return;
     write(SESSION_KEY, null);
     windowProject(null);
-    if (reopenEpoch !== epoch || isCancelled(e)) return;
+    if (isCancelled(e)) return;
     notifications().notify({
       level: "warning",
       title: `Cannot reopen ${name}`,

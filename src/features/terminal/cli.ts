@@ -10,13 +10,14 @@ import { create } from "zustand";
 import {
   editorService,
   maybeEditorService,
+  notifyTabTitlesChanged,
   toolWindowService,
   type EditorDropTarget,
   type EditorInput,
 } from "@/workbench/contributions";
 import { useTx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
-import { isRemoteWindow } from "@/platform/remote";
+import { isRemoteWindow, useRemote } from "@/platform/remote";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { Badge } from "@/ui";
 import { loadTerminalRuntime } from "./loader";
@@ -38,8 +39,10 @@ export interface CliData {
   cwd?: string;
   /** Live backend PTY id in a persistent remote session. */
   terminalId?: number;
+  desktopPty?: boolean;
   /** Default tab name beneath `customName`, preserved when moving back to Terminal. */
   baseName?: string;
+  generatedName?: boolean;
   /** User rename preserved when moving back to Terminal. */
   customName?: string;
   /** Predefined shell path preserved when moving back to Terminal. */
@@ -58,7 +61,9 @@ export function cliData(input: EditorInput): CliData | null {
     command: typeof d.command === "string" ? d.command.trim() : "",
     ...(typeof d.cwd === "string" && d.cwd ? { cwd: d.cwd } : {}),
     ...(terminalId !== undefined ? { terminalId } : {}),
+    ...(d.desktopPty === true ? { desktopPty: true } : {}),
     ...(typeof d.baseName === "string" && d.baseName.trim() ? { baseName: d.baseName.trim() } : {}),
+    ...(typeof d.generatedName === "boolean" ? { generatedName: d.generatedName } : {}),
     ...(typeof d.customName === "string" && d.customName.trim() ? { customName: d.customName.trim() } : {}),
     ...(typeof d.shell === "string" && d.shell ? { shell: d.shell } : {}),
   };
@@ -81,6 +86,48 @@ export function cliInput(name: string, command: string, cwd?: string, terminalId
 
 /** Snapshots of the live editor sessions, by editor input key (an empty record: no live tab). */
 export const useClis = create<{ sessions: Record<string, SessionSnapshot> }>(() => ({ sessions: {} }));
+
+export const APP_TITLE_MAX = 30;
+
+/** Shortens `text` to `max` characters by eliding its middle. */
+export function trimMiddle(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const head = Math.ceil((max - 1) / 2);
+  return `${text.slice(0, head)}…${text.slice(text.length - (max - 1 - head))}`;
+}
+
+/**
+ * The title the program in session `s` set (OSC 0/2) that names its tab, per Settings › Terminal:
+ * by default only while a command runs (at the prompt it is the shell's own), as IDEA does.
+ */
+export function programTitle(s: SessionSnapshot | undefined): string | null {
+  const { appTitleAsTabName: when, keepSshTabName } = workflowSettings().terminal;
+  if (!s?.appTitle || when === "off" || (s.ssh && keepSshTabName)) return null;
+  return when === "always" || s.commandRunning ? s.appTitle : null;
+}
+
+/**
+ * A terminal editor tab's label, as the tool window names its tabs: a name the user gave it,
+ * else the title the running command set, else its default name.
+ */
+export function cliTitle(input: EditorInput): string {
+  const data = cliData(input);
+  if (!data) return "Terminal";
+  if (data.customName) return data.customName;
+  const app = programTitle(useClis.getState().sessions[input.key]);
+  return app ? trimMiddle(app, APP_TITLE_MAX) : (data.baseName ?? data.name);
+}
+
+/** Rename Session… for a terminal editor tab: an empty name restores the automatic title. */
+export function renameCli(input: EditorInput, name: string) {
+  if (!cliData(input)) return;
+  const data = input.data as CliData;
+  if (name) data.customName = name;
+  else delete data.customName;
+  notifyTabTitlesChanged();
+  // The tab state itself is unchanged, so nothing else schedules the save.
+  maybeEditorService()?.flushSession?.();
+}
 
 /** The editor tab's unseen-completion dot (#3712): a finished command, not seen yet. */
 export function CliDoneMark({ inputKey }: { inputKey: string }) {
@@ -121,12 +168,13 @@ export async function moveTerminalToEditor(id?: string, target?: EditorDropTarge
   if (!session) return;
   const tid = session.persistedTerminalId ?? session.state.terminalId ?? undefined;
   const input = cliInput(name, "", session.state.cwd ?? undefined, tid);
-  if (tab.customName || tab.shell) {
-    Object.assign(input.data as CliData, {
-      ...(tab.customName ? { baseName: tab.name, customName: tab.customName } : {}),
-      ...(tab.shell ? { shell: tab.shell } : {}),
-    });
-  }
+  Object.assign(input.data as CliData, {
+    ...(session.desktopPty ? { desktopPty: true } : {}),
+    baseName: tab.name,
+    generatedName: tab.generatedName,
+    ...(tab.customName ? { customName: tab.customName } : {}),
+    ...(tab.shell ? { shell: tab.shell } : {}),
+  });
   rt.adoptCli(input.key, session);
   trackCliTerminalId(input);
   if (rt.useTerminals.getState().tabs.length === 0) toolWindowService().hide("terminal");
@@ -143,14 +191,28 @@ export async function moveTerminalToEditor(id?: string, target?: EditorDropTarge
   });
 }
 
+/**
+ * Settings › Terminal › Default Tab name. "Local" would name a shell on this computer, so a remote
+ * window's shells take the host's name instead (as the status bar names it), unless they run here.
+ */
+export function defaultTabBase(desktop = false): string {
+  const configured = workflowSettings().terminal.tabName;
+  const host = desktop ? null : useRemote.getState().session?.host;
+  return configured === "Local" && host ? host : configured;
+}
+
 function nextCliTabName(rt: Awaited<ReturnType<typeof loadTerminalRuntime>>, base?: string): string {
   const openNames =
     maybeEditorService()
       ?.openTabs?.()
-      .flatMap((t) => (t.input.kind === CLI_KIND ? [cliData(t.input)?.name ?? t.title] : [])) ?? [];
+      .flatMap((t) => {
+        if (t.input.kind !== CLI_KIND) return [];
+        const data = cliData(t.input);
+        return [data ? (data.baseName ?? data.name) : t.title];
+      }) ?? [];
   return rt.nextTabName(
     [...rt.useTerminals.getState().tabs.map((t) => t.name), ...openNames],
-    base ?? workflowSettings().terminal.tabName,
+    base ?? defaultTabBase(),
   );
 }
 
@@ -226,6 +288,7 @@ export async function moveEditorToTerminal(keyOrInput?: string | EditorInput, ta
     session,
     {
       name: data.baseName ?? data.name,
+      ...(data.generatedName !== undefined ? { generatedName: data.generatedName } : {}),
       customName: data.customName ?? null,
       shell: data.shell ?? null,
     },
@@ -241,6 +304,7 @@ export async function startTab(input: EditorInput) {
   const root = useProject.getState().project?.root;
   if (!data || !root) return;
   const rt = await loadTerminalRuntime();
+  delete (input.data as CliData).desktopPty;
   rt.startCli(input.key, data.cwd ?? root, data.command, root);
   trackCliTerminalId(input);
 }
@@ -252,7 +316,7 @@ export async function reattachCliTab(input: EditorInput) {
   const root = useProject.getState().project?.root;
   if (!data?.terminalId || !root) return;
   const rt = await loadTerminalRuntime();
-  const ok = await rt.reattachCli(input.key, data.terminalId, data.cwd ?? root, root);
+  const ok = await rt.reattachCli(input.key, data.terminalId, data.cwd ?? root, root, data.desktopPty);
   if (!ok && input.data && typeof input.data === "object") {
     delete (input.data as CliData).terminalId;
   }

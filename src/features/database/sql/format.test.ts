@@ -71,6 +71,31 @@ describe("formatSql", () => {
     expect(edits).toEqual([{ from: sql.lastIndexOf("select"), to: sql.length, insert: "select 1;" }]);
   });
 
+  it("keeps PostgreSQL array overlap intact across repeated formatting", () => {
+    const sql = formatted("select 1 from t where tags && $1::int[];", "postgres");
+    expect(sql).toBe("select 1\nfrom t\nwhere tags && $1::int[];");
+    expect(formatted(sql, "postgres")).toBe(sql);
+  });
+
+  it("keeps PostgreSQL array types and subscripts written without spaces", () => {
+    expect(formatted("select a[1], a[1:2], '{1}'::text[] from t;", "postgres")).toBe(
+      "select a[1],\n       a[1:2],\n       '{1}'::text[]\nfrom t;",
+    );
+  });
+
+  it.each(["@>", "<@", "?|", "?&", "||"])("keeps PostgreSQL %s as a single operator", (op) => {
+    const sql = formatted(`select data${op}$1 from t;`, "postgres");
+    expect(sql).toBe(`select data ${op} $1\nfrom t;`);
+    expect(formatted(sql, "postgres")).toBe(sql);
+  });
+
+  it("does not join separate punctuation or reinterpret other dialects", () => {
+    const separate = "select a & & b @ > c < @ d ? | e ? & f;";
+    expect(formatted(separate, "postgres")).toBe(separate);
+    expect(formatted("select a<@limit", "mysql")).toBe("select a < @limit");
+    expect(formatted("select ?|mask", "sqlite")).toBe("select ? | mask");
+  });
+
   it("keeps DuckDB integer division, escaped strings and non-ASCII identifier letters", () => {
     expect(
       formatted(String.raw`from sales select Äscii // 2, E'it\'s ok' qualify row_number() over ()=1;`, "duckdb", {
@@ -127,4 +152,117 @@ describe("formatSql word case", () => {
   it("keeps the case by default", () => {
     expect(formatted("select id from t", "sqlite")).toBe("select id\nfrom t");
   });
+});
+
+describe("formatSql client commands", () => {
+  it("keeps SQL Server's GO lines as written and ends the statement before each", () => {
+    const sql = ["select a,b from t", "GO", "select 1", "go 2 -- twice", "  GO", "/* next */ select c from u;", "GO"];
+    expect(formatted(sql.join("\n"), "sqlServer", { keywords: "upper", identifiers: "keep" })).toBe(
+      [
+        "SELECT a,",
+        "       b",
+        "FROM t",
+        "GO",
+        "SELECT 1",
+        "go 2 -- twice",
+        "  GO",
+        "/* next */ SELECT c",
+        "FROM u;",
+        "GO",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps MySQL's DELIMITER lines and ends the statements between them at the delimiter", () => {
+    const sql = [
+      "delimiter //",
+      "create procedure p()",
+      "begin",
+      "  select a,b from t;",
+      "  update t set a=1;",
+      "end //",
+      "DELIMITER ;",
+      "select 1;",
+      "DELIMITER $$",
+      "create trigger tr before insert on t for each row begin set new.a=1; end$$",
+      "select '$$' as s /* $$ */ from t$$",
+      "DELIMITER ;",
+    ];
+    expect(formatted(sql.join("\n"), "mysql")).toBe(
+      [
+        "delimiter //",
+        "create procedure p() begin",
+        "select a,",
+        "       b",
+        "from t;",
+        "update t",
+        "set a = 1;",
+        "end //",
+        "DELIMITER ;",
+        "select 1;",
+        "DELIMITER $$",
+        "create trigger tr before insert on t for each row begin",
+        "set new.a = 1;",
+        "end$$",
+        "select '$$' as s /* $$ */",
+        "from t$$",
+        "DELIMITER ;",
+      ].join("\n"),
+    );
+    // A mysqldump trigger: its statement is all versioned comments.
+    const dump =
+      "DELIMITER ;;\n/*!50003 CREATE*/ /*!50003 TRIGGER tr BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1 */;;\nDELIMITER ;";
+    expect(formatted(dump, "mysql")).toBe(dump);
+    // Inside a statement it is a name, as the mysql client reads it.
+    expect(formatted("select a,\n  delimiter d\nfrom t;", "mysql")).toBe("select a,\n       delimiter d\nfrom t;");
+  });
+
+  it("keeps Oracle's SQL*Plus / lines as written and ends the statement before each", () => {
+    const sql = [
+      "select a,b from dual",
+      "/",
+      "begin",
+      "  null;",
+      "end;",
+      "  /  ",
+      "create or replace package p as",
+      "  procedure q;",
+      "end p;",
+      "/",
+    ];
+    expect(formatted(sql.join("\n"), "oracle")).toBe(
+      [
+        "select a,",
+        "       b",
+        "from dual",
+        "/",
+        "begin null;",
+        "end;",
+        "  /  ",
+        "create or replace package p as procedure q;",
+        "end p;",
+        "/",
+      ].join("\n"),
+    );
+    // A division, and a `/` alone on its line inside a string or a comment, stay where they are.
+    expect(formatted("select a / b, 'x\n/\ny' from t /* z\n/\n*/\n/", "oracle")).toBe(
+      "select a / b,\n       'x\n/\ny'\nfrom t /* z\n/\n*/\n/",
+    );
+    // Not alone on its line: a division, as `split.rs` of ide-db reads it too.
+    expect(formatted("select 1 /\n 2 from dual", "oracle")).toBe("select 1 / 2\nfrom dual");
+  });
+
+  it.each(["sqlite", "postgres", "mysql", "clickhouse", "oracle", "snowflake", "jdbc", "duckdb"] as const)(
+    "%s: a GO line is a name, as before",
+    (driver) => {
+      expect(formatted("select a\ngo\nfrom t;", driver)).toBe("select a go\nfrom t;");
+    },
+  );
+
+  it.each(["sqlite", "postgres", "mysql", "sqlServer", "clickhouse", "snowflake", "jdbc", "duckdb"] as const)(
+    "%s: a / line is a division, as before",
+    (driver) => {
+      expect(formatted("select a\n/\nb from t;", driver)).toBe("select a / b\nfrom t;");
+    },
+  );
 });

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EditorState, Prec } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
+import { codeFolding, foldEffect, StreamLanguage } from "@codemirror/language";
+import { go } from "@codemirror/legacy-modes/mode/go";
+import { EditorSelection, EditorState, Prec } from "@codemirror/state";
+import { Decoration, EditorView, keymap, WidgetType } from "@codemirror/view";
 import { history, selectAll } from "@codemirror/commands";
 import { getCM, Vim } from "@replit/codemirror-vim";
 import {
@@ -15,6 +17,7 @@ import { executeAction, registerAction } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { editCommand } from "../../app/appActions";
 import { _handleEx, applyRcCommands, vimExtension } from "../engine";
+import { closeVimActionList, useVimActionList } from "../ActionList";
 import { activate } from "../index";
 import { useVimMode } from "../mode";
 import { parseVimrc } from "../rc";
@@ -103,6 +106,34 @@ describe("Vim engine", () => {
     Vim.mapclear();
   });
 
+  it.each(["", "  "])(
+    "draws the Visual Line cursor at Vim's column before and after % (trailing space %j)",
+    async (space) => {
+      const doc = `func check() {${space}\n\tif ready() {\n\t\trun()\n\t}\n}`;
+      const view = new EditorView({
+        parent: document.body,
+        state: EditorState.create({ doc, extensions: [StreamLanguage.define(go), vimExtension()] }),
+      });
+      const press = (key: string, code: string) =>
+        view.contentDOM.dispatchEvent(
+          new KeyboardEvent("keydown", { key, code, shiftKey: true, bubbles: true, cancelable: true }),
+        );
+      const cursor = () => view.dom.querySelector(".cm-fat-cursor")?.textContent;
+      vi.spyOn(view, "coordsAtPos").mockReturnValue(new DOMRect(0, 0, 8, 16));
+      try {
+        press("V", "KeyV");
+        expect(view.state.selection.main).toMatchObject({ anchor: 0, head: doc.indexOf("\n") });
+        await until(() => cursor() === "f");
+
+        press("%", "Digit5");
+        await until(() => cursor() === ")");
+        expect(view.state.selection.main).toMatchObject({ anchor: 0, head: doc.indexOf("\n") });
+      } finally {
+        view.destroy();
+      }
+    },
+  );
+
   it("leaves IDE overrides to the editor for Select All and paste without a selection", () => {
     const view = makeView([vimExtension(), keymap.of([{ key: "Ctrl-a", run: selectAll }])]);
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "n 5" } });
@@ -126,6 +157,34 @@ describe("Vim engine", () => {
     }
   });
 
+  it(":s matches case unless ignorecase is set, with smartcase, \\c / \\C and the i / I flags (#11268)", () => {
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    const doc = "Xby xby XBY";
+    const view = new EditorView({ parent, state: EditorState.create({ doc, extensions: vimExtension() }) });
+    const sub = (cmd: string) => {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: doc } });
+      _handleEx(view, cmd);
+      return view.state.doc.toString();
+    };
+    try {
+      expect(sub("%s/xby/abc/g")).toBe("Xby abc XBY");
+      expect(sub("%s/xby/abc/gi")).toBe("abc abc abc");
+      expect(sub("%s/\\cxby/abc/g")).toBe("abc abc abc");
+      Vim.setOption("ignorecase", true);
+      expect(sub("%s/xby/abc/g")).toBe("abc abc abc");
+      expect(sub("%s/xby/abc/gI")).toBe("Xby abc XBY");
+      expect(sub("%s/\\Cxby/abc/g")).toBe("Xby abc XBY");
+      Vim.setOption("smartcase", true);
+      expect(sub("%s/Xby/abc/g")).toBe("abc xby XBY");
+      expect(sub("%s/xby/abc/g")).toBe("abc abc abc");
+    } finally {
+      Vim.setOption("ignorecase", false);
+      Vim.setOption("smartcase", false);
+      view.destroy();
+    }
+  });
+
   it(":action runs OpenIDEA actions by IdeaVim or OpenIDEA id", async () => {
     const view = makeView();
     _handleEx(view, "action GotoDeclaration");
@@ -134,6 +193,24 @@ describe("Vim engine", () => {
     await tick();
     expect(ran).toEqual(["navigate.declaration", "code.reformat"]);
     view.destroy();
+  });
+
+  it(":actionlist and :actionl open the action list dialog with the optional pattern", async () => {
+    closeVimActionList();
+    const view = makeView();
+    try {
+      _handleEx(view, "actionlist git merge");
+      await tick();
+      expect(useVimActionList.getState()).toMatchObject({ open: true, query: "git merge" });
+
+      closeVimActionList();
+      _handleEx(view, "actionl");
+      await tick();
+      expect(useVimActionList.getState()).toMatchObject({ open: true, query: "" });
+    } finally {
+      closeVimActionList();
+      view.destroy();
+    }
   });
 
   it(":w saves, :q closes the tab, :wq does both", async () => {
@@ -260,6 +337,57 @@ describe("Vim engine", () => {
     expect(cm.state.vim?.insertMode).toBe(true);
     expect(view.state.doc.toString()).toBe("<Esc>|\\one two\nthree");
     view.destroy();
+  });
+
+  it.each([
+    ["gd", "navigate.declaration"],
+    ["gi", "navigate.implementation"],
+  ])("ends the command after an <Action> mapping (%s)", async (lhs, id) => {
+    const d = registerAction({ id, title: id, run: () => void ran.push(id) });
+    const view = makeView();
+    const cm = getCM(view)!;
+    applyRcCommands(
+      parseVimrc(`nnoremap gd <Action>(GotoDeclaration)\nnnoremap gi <Action>(GotoImplementation)`).commands,
+    );
+    // Through keydown: the view plugin, not Vim.handleKey, keeps the typed keys in `status`.
+    const press = (key: string) =>
+      view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    press(lhs[0]!);
+    await tick();
+    // `g` alone is only a prefix of the mapping.
+    expect(ran).toEqual([]);
+    press(lhs[1]!);
+    await tick();
+    expect(ran).toEqual([id]);
+    // A leftover status draws the half-height pending cursor until the next command.
+    expect(cm.state.vim!.status).toBe("");
+    expect(cm.state.vim!.inputState.keyBuffer).toEqual([]);
+    expect(cm.state.vim!.insertMode).toBe(false);
+    applyRcCommands([]);
+    view.destroy();
+    d();
+  });
+
+  it.each(["nmap", "nnoremap", "map"])("runs an <Action> mapping made at the : prompt (%s)", async (cmd) => {
+    const d = registerAction({
+      id: "navigate.declaration",
+      title: "x",
+      run: () => void ran.push("navigate.declaration"),
+    });
+    const view = makeView();
+    const cm = getCM(view)!;
+    applyRcCommands([]);
+    const before = view.state.doc.toString();
+    _handleEx(view, `${cmd} X <Action>(GotoDeclaration)`);
+    Vim.handleKey(cm as never, "X", "user");
+    await tick();
+    expect(ran).toEqual(["navigate.declaration"]);
+    // Before: the right-hand side was replayed as keys, typing into the document.
+    expect(view.state.doc.toString()).toBe(before);
+    expect(cm.state.vim!.insertMode).toBe(false);
+    applyRcCommands([]);
+    view.destroy();
+    d();
   });
 
   it.each([
@@ -540,6 +668,37 @@ describe("Vim engine", () => {
     view.destroy();
   });
 
+  it("restores the focused cursor style when the window regains focus", async () => {
+    const view = makeView();
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    try {
+      const frame = () => new Promise((r) => setTimeout(r, 30));
+      vi.spyOn(view, "coordsAtPos").mockReturnValue(new DOMRect(0, 0, 8, 16));
+      view.focus();
+      await until(() => view.dom.classList.contains("cm-focused"));
+      await frame();
+      const beforeBlur = view.dom.querySelector(".cm-fat-cursor");
+      expect(beforeBlur).not.toBeNull();
+      hasFocus.mockReturnValue(false);
+      window.dispatchEvent(new Event("blur"));
+      await until(() => !view.dom.classList.contains("cm-focused"));
+      await frame();
+      const afterBlur = view.dom.querySelector(".cm-fat-cursor");
+      expect(afterBlur).not.toBeNull();
+      expect(afterBlur).not.toBe(beforeBlur);
+      hasFocus.mockReturnValue(true);
+      window.dispatchEvent(new Event("focus"));
+      await until(() => view.dom.classList.contains("cm-focused"));
+      await frame();
+      const afterFocus = view.dom.querySelector(".cm-fat-cursor");
+      expect(afterFocus).not.toBeNull();
+      expect(afterFocus).not.toBe(afterBlur);
+    } finally {
+      hasFocus.mockRestore();
+      view.destroy();
+    }
+  });
+
   it("publishes the mode and leaves Insert mode on the Escape that closes a popup", () => {
     let popupOpen = true;
     const closePopup = Prec.highest(
@@ -668,6 +827,80 @@ describe("Vim Ctrl+V", () => {
 
     expect(view.state.doc.toString()).toBe("PASTEDone two\nthree");
     expect(view.dom.getAttribute("data-vim-mode")).toBe("insert");
+  });
+});
+
+describe("Vim logical line motions", () => {
+  const key = (view: EditorView, k: string) =>
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+
+  it.each(['    println!("middle");', ""])("j and k stop on %j when the visual hit test overshoots", (middle) => {
+    const view = new EditorView({
+      parent: document.body,
+      doc: ['    println!("first");', middle, '    println!("last");'].join("\n"),
+      extensions: vimExtension(),
+    });
+    const { doc } = view.state;
+    try {
+      vi.spyOn(view, "moveVertically").mockImplementation((_range, forward) =>
+        EditorSelection.cursor(doc.line(forward ? 3 : 1).from + 4),
+      );
+      view.dispatch({ selection: { anchor: 4 } });
+      key(view, "j");
+      expect(view.state.selection.main.head).toBe(doc.line(2).from + (middle ? 4 : 0));
+      key(view, "j");
+      expect(view.state.selection.main.head).toBe(doc.line(3).from + 4);
+      key(view, "k");
+      expect(view.state.selection.main.head).toBe(doc.line(2).from + (middle ? 4 : 0));
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("counts a folded range as one line in both directions", () => {
+    const view = new EditorView({
+      parent: document.body,
+      doc: "first\nfn run() {\n    run();\n}\nafter\nlast",
+      extensions: [codeFolding(), vimExtension()],
+    });
+    const { doc } = view.state;
+    try {
+      view.dispatch({ selection: { anchor: 2 }, effects: foldEffect.of({ from: doc.line(2).to, to: doc.line(4).to }) });
+      key(view, "2");
+      key(view, "j");
+      expect(view.state.selection.main.head).toBe(doc.line(5).from + 2);
+      key(view, "k");
+      expect(view.state.selection.main.head).toBe(doc.line(2).from + 2);
+      key(view, "k");
+      expect(view.state.selection.main.head).toBe(2);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("dj deletes only two document lines across a block widget", () => {
+    class Lens extends WidgetType {
+      toDOM() {
+        return document.createElement("div");
+      }
+      get estimatedHeight() {
+        return 48;
+      }
+    }
+    const lens = Decoration.widget({ widget: new Lens(), block: true, side: -1 }).range(4);
+    const view = new EditorView({
+      parent: document.body,
+      doc: "one\ntwo\nthree",
+      extensions: [EditorView.decorations.of(Decoration.set([lens])), vimExtension()],
+    });
+    try {
+      vi.spyOn(view, "moveVertically").mockReturnValue(EditorSelection.cursor(8));
+      key(view, "d");
+      key(view, "j");
+      expect(view.state.doc.toString()).toBe("three");
+    } finally {
+      view.destroy();
+    }
   });
 });
 

@@ -19,6 +19,8 @@ const translated = Object.fromEntries(
 );
 
 export const vscodeWindows: Record<string, string[]> = {
+  "editor.copyPathWithLineNumber": [],
+  "editor.copyAbsolutePathWithLineNumber": [],
   ...translated,
   "navigate.back": ["Alt+Left", "Button4"],
   "navigate.forward": ["Alt+Right", "Button5"],
@@ -38,6 +40,17 @@ export const vscodeWindows: Record<string, string[]> = {
   "editor.closeTab": ["Ctrl+W", "Ctrl+F4"],
   "toolwindow.closeContent": ["Ctrl+W", "Ctrl+F4"],
   "editor.nextTab": ["Ctrl+PageDown"],
+  // VS Code's Windows defaults select a tab by position with Alt+1…9, the last one with Alt+0.
+  "editor.goToTab1": ["Alt+1"],
+  "editor.goToTab2": ["Alt+2"],
+  "editor.goToTab3": ["Alt+3"],
+  "editor.goToTab4": ["Alt+4"],
+  "editor.goToTab5": ["Alt+5"],
+  "editor.goToTab6": ["Alt+6"],
+  "editor.goToTab7": ["Alt+7"],
+  "editor.goToTab8": ["Alt+8"],
+  "editor.goToTab9": ["Alt+9"],
+  "editor.goToLastTab": ["Alt+0", "Ctrl+9"],
   "editor.prevTab": ["Ctrl+PageUp"],
   "db.nextResultTab": ["Ctrl+PageDown"],
   "db.previousResultTab": ["Ctrl+PageUp"],
@@ -65,7 +78,11 @@ export const vscodeWindows: Record<string, string[]> = {
   "image.actualSize": [],
   "image.fitToWindow": [],
   "image.toggleChessboard": [],
+  "image.toggleGrid": [],
+  "image.copyImage": [],
+  "image.showColorPicker": [],
   "markdown.editorOnly": [],
+  "markdown.livePreview": [],
   "markdown.editorAndPreview": ["Ctrl+K V"],
   "markdown.previewOnly": ["Ctrl+Shift+V"],
   // Agents (VS Code's chat: Ctrl+Shift+I)

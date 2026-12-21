@@ -1,8 +1,10 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BranchInfo } from "@/bindings";
+import { registerAction } from "@/platform/actions";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import { deferred } from "@/test/deferred";
+import { registerGitBranchAction } from "@/workbench/gitActions";
 
 const ipc = vi.hoisted(() => ({ branchInfo: vi.fn() }));
 vi.mock("@/platform/ipc", async (original) => {
@@ -26,7 +28,7 @@ vi.mock("@/workbench/contributions", async (original) => ({
 }));
 
 import { iconMarkup } from "@/ui";
-import { BranchWidget } from "../BranchWidget";
+import { BranchesPopupHost, BranchWidget, useBranchesPopup } from "../BranchWidget";
 import { showSyncCommitsForCurrent, useSyncCommits } from "../SyncCommitsPopup";
 import { useVcs } from "../store";
 
@@ -77,8 +79,69 @@ beforeEach(() => {
 
 afterEach(() => {
   useVcs.setState(initial);
+  useBranchesPopup.setState({ open: false });
   useSyncCommits.setState({ source: null });
   editor.path = null;
+});
+
+it("opens a contributed popup command with the current Git repositories", async () => {
+  const svn = "/app/wc";
+  useVcs.setState({ roots: [primary, service, svn], kinds: { [svn]: "subversion" } });
+  const id = "plugin.fixtures.compare-release";
+  const title = "Compare with Release Fixture";
+  const run = vi.fn();
+  const disposeContribution = registerGitBranchAction("git.branches.popup", { id, title });
+  let disposeAction = () => {};
+  try {
+    const { container } = render(
+      <>
+        <BranchWidget />
+        <BranchesPopupHost />
+      </>,
+    );
+    fireEvent.click(container.querySelector("[data-branches-widget]")!);
+    expect(screen.queryByText(title)).not.toBeInTheDocument();
+    act(() => {
+      disposeAction = registerAction({ id, title, run });
+    });
+    fireEvent.click(await screen.findByText(title));
+    await vi.waitFor(() =>
+      expect(run).toHaveBeenCalledWith(
+        expect.objectContaining({
+          arg: { gitAction: { repositories: [primary, service], branch: null } },
+        }),
+      ),
+    );
+    expect(useBranchesPopup.getState().open).toBe(false);
+  } finally {
+    disposeContribution();
+    disposeAction();
+  }
+});
+
+it("leaves an unavailable Git plugin command disabled without dismissing the popup", async () => {
+  const id = "plugin.fixtures.disabled";
+  const title = "Unavailable Git Fixture";
+  const run = vi.fn();
+  const disposeAction = registerAction({ id, title, when: "false", run });
+  const disposeContribution = registerGitBranchAction("git.branches.popup", { id, title });
+  try {
+    const { container } = render(
+      <>
+        <BranchWidget />
+        <BranchesPopupHost />
+      </>,
+    );
+    fireEvent.click(container.querySelector("[data-branches-widget]")!);
+    const label = await screen.findByText(title);
+    expect(label.closest('[aria-disabled="true"]')).toBeInTheDocument();
+    fireEvent.click(label);
+    expect(run).not.toHaveBeenCalled();
+    expect(useBranchesPopup.getState().open).toBe(true);
+  } finally {
+    disposeContribution();
+    disposeAction();
+  }
 });
 
 describe("Git toolbar repository", () => {

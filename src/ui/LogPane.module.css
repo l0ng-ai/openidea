@@ -23,6 +23,9 @@
   position: relative;
   overflow: hidden;
 }
+.output :global(.cm-scroller) {
+  overscroll-behavior-y: none;
+}
 .log {
   flex: 1;
   min-height: 0;
@@ -41,6 +44,17 @@
 }
 .log > div {
   cursor: text;
+}
+/* Virtualized rows: the container is the full scroll height, each row sits at its offset. */
+.rows {
+  position: relative;
+  width: 100%;
+}
+.row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  min-width: 100%;
 }
 .wrap {
   white-space: pre-wrap;

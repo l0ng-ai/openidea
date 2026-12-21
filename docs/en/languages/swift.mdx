@@ -127,7 +127,7 @@ A `.swift` file can be run with **Run Context Configuration** (`⌃⇧R` / `Ctrl
 
 ### SwiftPM packages
 
-Each executable product in `Package.swift` gets a **swift run <product>** run configuration. Its before launch task runs `swift build --product <product>`, then **Run** starts `swift run --skip-build <product>` in the package folder. Tests under `Tests/` get gutter icons that run `swift test --filter`.
+Each executable product in `Package.swift` gets a **swift run \<product\>** run configuration. Its before launch task runs `swift build --product <product>`, then **Run** starts `swift run --skip-build <product>` in the package folder. Tests under `Tests/` get gutter icons that run `swift test --filter`.
 
 ### Xcode schemes
 
@@ -147,7 +147,7 @@ As in Xcode, the Run console shows the app's output, not the build's. The `xcode
 
 Debugging uses lldb-dap. On macOS the IDE finds Xcode's copy through `xcrun -f lldb-dap`; elsewhere it comes with the Swift toolchain on `PATH`.
 
-Start a **swift run <product>** configuration with **Debug** (`⌃D` / `Shift+F9`). The before launch task builds the product as for **Run**, the IDE asks `swift build --show-bin-path` where it was written (with the configuration's build options, such as `-c release`), and lldb-dap launches it with the configuration's arguments, environment and working folder. Program output goes to the **Debug** console. Debugging `swift test` runs is not supported yet.
+Start a **swift run \<product\>** configuration with **Debug** (`⌃D` / `Shift+F9`). The before launch task builds the product as for **Run**, the IDE asks `swift build --show-bin-path` where it was written (with the configuration's build options, such as `-c release`), and lldb-dap launches it with the configuration's arguments, environment and working folder. Program output goes to the **Debug** console. Debugging `swift test` runs is not supported yet.
 
 To debug another Swift executable, add a **Program** configuration with **Executable** set to its path and **Debug adapter** set to **lldb-dap (C, C++, Swift)**. **Attach to Process…** also attaches to a running Swift program with lldb-dap when CodeLLDB is not installed. See [Debugging](/en/guide/debugging) for breakpoints, stepping and the variables view.
 

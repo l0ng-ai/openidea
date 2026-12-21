@@ -215,6 +215,12 @@ final class PlatformRunner implements TestExecutionListener {
             }
         }
 
+        /** A prompt printed without a newline (before reading stdin) shows as soon as it is flushed. */
+        @Override
+        public void flush() {
+            flushLines(true);
+        }
+
         /** The thread's complete lines, or with {@code all} its partial line too, as a message of its test. */
         void flushLines(boolean all) {
             String owner = owners.get().peek();

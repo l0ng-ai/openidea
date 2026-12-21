@@ -1,11 +1,14 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
+import { vue } from "@codemirror/lang-vue";
+import { syntaxTree } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
 import { act, fireEvent, screen } from "@testing-library/react";
 import type { DocumentColor } from "@/platform/ipc";
 const ipc = vi.hoisted(() => ({
   lspDocumentColors: vi.fn(),
   lspColorPresentations: vi.fn(),
+  pluginLanguageVisuals: vi.fn(),
 }));
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
@@ -13,9 +16,19 @@ vi.mock("@/platform/ipc", async (original) => ({
 }));
 const menu = vi.hoisted(() => vi.fn());
 vi.mock("@/ui", async (original) => ({ ...(await original<typeof import("@/ui")>()), showContextMenu: menu }));
+// The production budget is a time limit; a loaded test machine can exceed it on a long Vue file.
+vi.mock("./gutter", async (original) => {
+  const { ensureSyntaxTree } = await import("@codemirror/language");
+  return {
+    ...(await original<typeof import("./gutter")>()),
+    parseUpTo: (state: EditorState, pos: number) => void ensureSyntaxTree(state, pos, 10_000),
+  };
+});
 const { lspColorPreview, serverOnlyColors } = await import("./lspColors");
 const { disposeColorPicker } = await import("./ColorPicker");
 const { mapColors } = await import("./providerSwatch");
+const { colorPreviewGutter } = await import("./gutter");
+const { pluginColorPreview } = await import("./pluginColors");
 const { useProject } = await import("@/platform/project");
 const views: EditorView[] = [];
 afterEach(() => {
@@ -33,6 +46,7 @@ const color = (line: number, start: number, end: number, rgb: [number, number, n
   blue: rgb[2],
   alpha: 1,
   server: 7,
+  resource: false,
 });
 const CSS = "a { color: #ff0000; }\n.b { @apply bg-red-500; }";
 const literal = color(0, 11, 18, [1, 0, 0]);
@@ -50,8 +64,52 @@ function open(doc: string, language: string) {
   return view;
 }
 const swatches = (view: EditorView) => [
-  ...view.dom.querySelectorAll<HTMLButtonElement>(".cm-lsp-color-preview button"),
+  ...view.dom.querySelectorAll<HTMLButtonElement>('button[data-color-source^="lsp:"]'),
 ];
+
+it("shares the four gutter slots with server colors on literals and shows the others in the text", async () => {
+  vi.useFakeTimers();
+  ipc.pluginLanguageVisuals.mockResolvedValue({
+    status: "ok",
+    data: { version: 1, injections: [], gutterActions: [], colors: [["p", color(1, 8, 10, [1, 0, 0])]] },
+  });
+  ipc.lspDocumentColors.mockResolvedValue({
+    status: "ok",
+    data: [
+      ...Array.from({ length: 5 }, (_, i) => color(0, i * 8, i * 8 + 7, [1, 0, 0])),
+      ...Array.from({ length: 5 }, (_, i) => color(1, 11 + i * 3, 13 + i * 3, [1, 0, 0])),
+      ...Array.from({ length: 5 }, (_, i) => color(2, i * 3, i * 3 + 2, [1, 0, 0])),
+    ],
+  });
+  const ctx = { doc: 1, path: "/p/a.css", language: "css", uiMode: null, readOnly: false };
+  const view = new EditorView({
+    state: EditorState.create({
+      doc: `${Array(5).fill("#112233").join(" ")}\n#112233 p0 p1 p2 p3 p4 p5\np0 p1 p2 p3 p4`,
+      extensions: [colorPreviewGutter(ctx), pluginColorPreview(ctx), lspColorPreview(ctx)],
+    }),
+    parent: document.body,
+  });
+  views.push(view);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(view.dom.querySelectorAll(".cm-openidea-gutter-colors span[title]")).toHaveLength(5);
+  expect(view.dom.querySelectorAll('button[data-color-source^="plugin:"]')).toHaveLength(1);
+  expect(view.dom.querySelectorAll(".cm-gutter.cm-openidea-gutter-colors")).toHaveLength(1);
+  const rows = [...view.dom.querySelectorAll(".cm-openidea-gutter-colors .cm-gutterElement")].filter((row) =>
+    row.querySelector("[title]"),
+  );
+  // Line 1: its literals (built-in and server); line 2: a literal and the plugin color. The server
+  // colors on `p0`…`p4` aren't literals: they are swatches in the text, as WebStorm shows Tailwind
+  // classes' colors.
+  expect(rows.map((row) => row.querySelectorAll("[title]").length)).toEqual([4, 2]);
+  const inline = view.contentDOM.querySelectorAll('button[data-color-source^="lsp:"]');
+  expect(inline).toHaveLength(10);
+  expect(view.contentDOM.querySelectorAll(".cm-line")[2]!.firstElementChild).toBe(inline[5]);
+  const serverSwatch = inline[0]! as HTMLButtonElement;
+  await act(async () => fireEvent.mouseDown(serverSwatch, { button: 0 }));
+  expect(screen.queryByRole("dialog", { name: "Color picker" })).not.toBeInTheDocument();
+  await act(async () => fireEvent.click(serverSwatch));
+  expect(screen.getByRole("dialog", { name: "Color picker" })).toBeInTheDocument();
+});
 
 it("drops server colors the built-in literal preview already shows at the same range", () => {
   const state = EditorState.create({ doc: CSS });
@@ -65,10 +123,49 @@ it("drops server colors the built-in literal preview already shows at the same r
   expect(serverOnlyColors(state, "css", [tailwind, { ...tailwind, server: 8 }])).toEqual([tailwind]);
 });
 
-it("keeps the server's swatch for the second literal on a line", () => {
-  const state = EditorState.create({ doc: "a { color: #ff0000; background: #00ff00; }" });
+it("drops a server color on a style literal of a Vue file the parser hasn't reached yet", () => {
+  // A long template: the initial parse stops well before the style block (#9019).
+  const template = Array.from(
+    { length: 1500 },
+    (_, i) => `    <div class="row-${i}"><span>{{ item${i} }}</span></div>`,
+  );
+  const doc = [
+    "<template>",
+    "  <section>",
+    ...template,
+    "  </section>",
+    "</template>",
+    "<style>",
+    ".b { background: #ffffff; }",
+    "</style>",
+  ].join("\n");
+  const state = EditorState.create({ doc, extensions: vue() });
+  const line = state.doc.lines - 2;
+  // Precondition: the tree doesn't cover the style rule yet.
+  expect(syntaxTree(state).length).toBeLessThan(state.doc.line(line + 1).from);
+  const white = color(line, 17, 24, [1, 1, 1]);
+  expect(serverOnlyColors(state, "vue", [white])).toEqual([]);
+});
+
+it("drops server colors on every literal the gutter shows on a line", () => {
+  const state = EditorState.create({ doc: "a { color: #ff0000; background: #00ff00; border: 1px solid #0000ff; }" });
   const second = color(0, 32, 39, [0, 1, 0]);
-  expect(serverOnlyColors(state, "css", [literal, second])).toEqual([second]);
+  const third = color(0, 59, 66, [0, 0, 1]);
+  expect(serverOnlyColors(state, "css", [literal, second, third])).toEqual([]);
+});
+
+it("shows a Tailwind class's color in the text and a CSS value's in the gutter", async () => {
+  vi.useFakeTimers();
+  const second = color(0, 0, 1, [0, 0, 1]);
+  ipc.lspDocumentColors.mockResolvedValue({ status: "ok", data: [literal, tailwind, second] });
+  const view = open(CSS, "css");
+  await vi.advanceTimersByTimeAsync(300);
+  const inline = view.contentDOM.querySelectorAll<HTMLButtonElement>('button[data-color-source^="lsp:"]');
+  expect([...inline].map((b) => [view.posAtDOM(b), b.title])).toEqual([
+    [0, "rgba(0, 0, 255, 1)"],
+    [view.state.doc.line(2).from + 12, "rgba(239, 68, 68, 1)"],
+  ]);
+  expect(view.dom.querySelectorAll('.cm-gutters button[data-color-source^="lsp:"]')).toHaveLength(0);
 });
 
 it("keeps valid swatches when a server reports a range outside the document", async () => {
@@ -102,6 +199,27 @@ it("shows a swatch per server color and writes the server's presentation on comm
     expect.objectContaining({ range: tailwind.range, red: 0, green: 1, blue: 0, alpha: 1, server: 7 }),
   );
   expect(view.state.doc.line(2).text).toBe(".b { @apply bg-[#00ff00]; }");
+});
+
+it("shows a resource's color in the gutter, with no picker", async () => {
+  vi.useFakeTimers();
+  ipc.lspDocumentColors.mockResolvedValue({ status: "ok", data: [{ ...tailwind, resource: true }] });
+  const view = open(CSS, "xml");
+  await vi.advanceTimersByTimeAsync(300);
+  const swatch = view.dom.querySelector<HTMLElement>('.cm-gutters [data-color-source^="lsp:"]')!;
+  expect(swatch.getAttribute("role")).toBe("img");
+  await act(async () => swatch.click());
+  expect(document.querySelector('input[aria-label="Hexadecimal"]')).toBeNull();
+});
+
+it("takes colors in any order", async () => {
+  vi.useFakeTimers();
+  const second = { ...color(1, 0, 2, [1, 0, 0]), resource: true };
+  const first = { ...color(0, 0, 1, [0, 1, 0]), resource: true };
+  ipc.lspDocumentColors.mockResolvedValue({ status: "ok", data: [second, first] });
+  const view = open(CSS, "xml");
+  await vi.advanceTimersByTimeAsync(300);
+  expect(view.dom.querySelectorAll('.cm-gutters [data-color-source^="lsp:"]')).toHaveLength(2);
 });
 
 it("offers a choice when the server presents a color several ways", async () => {

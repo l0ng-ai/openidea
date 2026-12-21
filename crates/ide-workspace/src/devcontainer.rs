@@ -37,12 +37,28 @@ impl HostRequirements {
 pub enum ResourceLimitSource {
     #[default]
     None,
+    /// Per-project, per-machine override saved locally by OpenIDEA (never written to `devcontainer.json`).
+    LocalOverride,
     /// `runArgs` in `devcontainer.json` (`--cpus`, `--memory`, `-m`, `--cpu-quota`).
     DevcontainerRunArgs,
     /// `deploy.resources.limits` (or `cpus` / `mem_limit`) in a Docker Compose file.
     ComposeDeployLimits,
     /// The Docker daemon / VM ceiling (no per-container cap was configured).
     DockerVm,
+}
+
+/// Per-project, per-machine CPU / memory limit override persisted locally by OpenIDEA.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalResourceOverride {
+    pub cpus: Option<f64>,
+    pub memory_bytes: Option<u64>,
+}
+
+impl LocalResourceOverride {
+    pub fn is_empty(&self) -> bool {
+        self.cpus.is_none() && self.memory_bytes.is_none()
+    }
 }
 
 /// Read-only CPU / memory limits read from `devcontainer.json` (`runArgs`) or Compose.

@@ -10,13 +10,15 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · 简体中文
+  <a href="README.md">English</a> · 简体中文 · <a href="README.tr.md">Türkçe</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.ar.md">العربية</a>
 </p>
 
 <p align="center">
   <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>下载</b></a>
   &nbsp;·&nbsp;
-  <a href="https://openidea.sh/zh">文档</a>
+  <a href="https://openidea.sh/zh">官网</a>
+  &nbsp;·&nbsp;
+  <a href="https://openidea.sh/zh/introduction">文档</a>
   &nbsp;·&nbsp;
   <a href="#性能对比">性能对比</a>
   &nbsp;·&nbsp;
@@ -40,6 +42,15 @@ OpenIDEA 把 IntelliJ IDEA 的使用方式（快捷键、工具窗口、随处�
 ```bash
 brew install --cask l0ng-ai/tap/openidea
 ```
+
+## 项目赞助商
+
+<table>
+  <tr>
+    <td width="180" align="center"><a href="https://openidea.hualong-ai.com/"><img src=".github/assets/hualong.png" alt="华龙算力" width="150"></a></td>
+    <td>感谢 <strong>华龙算力（HuaLongAI）</strong> 赞助本项目！<br>华龙算力是一家稳定、高效的 API 中转服务商，主营 Codex、DeepSeek 与 Claude 系列模型。100% 官方源直供，不掺假，平均 SLA 高于 99.2%。计费透明，Token 级账单可逐笔核验，支持企业合同与发票。 <a href="https://openidea.hualong-ai.com/">通过 OpenIDEA 专属链接注册，即可获赠 2 美元使用额度。</a></td>
+  </tr>
+</table>
 
 ## 性能对比
 
@@ -65,14 +76,18 @@ brew install --cask l0ng-ai/tap/openidea
 WebAssembly 组件运行；主题、图标主题和语言无需编写代码。
 
 在“设置 › 插件”中安装，或用 `openidea-plugin new` 创建自己的插件：参见
-[编写 OpenIDEA 插件](https://openidea.sh/zh/plugins)和[官方插件](plugins/official)。插件 API 目前仍是预览版。
+[编写 OpenIDEA 插件](https://openidea.sh/zh/plugins)。插件 API 目前仍是预览版。
 
 ## 社区
 
 - [Discord](https://discord.gg/AsZqMgxZm)：提问、反馈和版本发布消息。
+- QQ 群（群号 `959996167`），扫码加入：
+
+  <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ 群二维码" width="200">
+
 - 微信群，扫码加入：
 
-  <img src=".github/assets/wechat-group-5.png" alt="微信群二维码" width="200">
+  <img src=".github/assets/wechat-group-8.png" alt="微信群二维码" width="200">
 
 - 参与贡献：参见 [CONTRIBUTING.md](CONTRIBUTING.md) 和[贡献者文档](https://openidea.sh/zh/contribute/setup)。
 

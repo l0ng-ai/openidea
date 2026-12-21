@@ -7,6 +7,14 @@ use ide_db::tools::{DbTool, DbToolJob, DumpInfo, ToolInstall, ToolLine};
 use tauri::ipc::Channel;
 use tauri::{State, Window};
 
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn db_import_global_sources(state: State<'_, AppState>, sources: Vec<ide_db::DataSource>) -> IdeResult<u32> {
+    let dir = state.host.data_dir.clone();
+    ide_host::ops::blocking(move || ide_db::source::import_global(&dir, sources)).await
+}
+
 /// Writes exported result data (CSV, JSON, SQL…) to `path`. Stays in the
 /// desktop shell: the path comes from a local save dialog, and a remote
 /// window exports through its local fs commands instead.
@@ -134,6 +142,7 @@ ide_command::desktop_domain!(
     db_test_external_tunnel,
     db_dump_info,
     db_export_file,
+    db_import_global_sources,
     db_run_tool,
     db_server_version,
     db_tool_installs,

@@ -3,7 +3,7 @@
  * latest task write the message. The agent and git are stubbed at the IPC layer.
  */
 import type { Page } from "@playwright/test";
-import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
+import { expect, fieldText, ipcCalls, stubDesktop, test } from "./fixtures";
 
 const ROOT = "/dev/acme-api";
 const PATCH =
@@ -110,11 +110,11 @@ test("the agent of the latest task writes the commit message of the included cha
   await page.keyboard.press("Meta+k");
   const panel = page.getByRole("region", { name: "Commit", exact: true });
   const message = panel.getByRole("textbox", { name: "Commit message" });
-  await expect(message).toHaveValue("");
+  await expect.poll(() => fieldText(message)).toBe("");
 
   await panel.getByRole("button", { name: "Generate Commit Message with Agent" }).click();
 
-  await expect(message).toHaveValue("Update the Gradle build\n\nBump the Kotlin plugin.");
+  await expect.poll(() => fieldText(message)).toBe("Update the Gradle build\n\nBump the Kotlin plugin.");
   const [request] = await ipcCalls(page, "agent_create");
   const created = request!.request as {
     provider: string;
@@ -153,5 +153,5 @@ test("a message typed while the agent works is not overwritten", async ({ workbe
   await message.fill("My own message");
 
   await expect(page.getByText("Commit message not replaced")).toBeVisible();
-  await expect(message).toHaveValue("My own message");
+  await expect.poll(() => fieldText(message)).toBe("My own message");
 });

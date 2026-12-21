@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { snippet } from "@codemirror/autocomplete";
 import { languages } from "@codemirror/language-data";
@@ -65,14 +65,151 @@ describe("expressions", () => {
     expect(unsupportedExpressionFunctions("broken(")).toEqual(["broken("]);
   });
 
+  it("replaces with regularExpression() as Java's String.replaceAll does", () => {
+    const re = (value: string, pattern: string, replacement: string) =>
+      evaluateExpression("regularExpression(V, P, R)", {}, { V: value, P: pattern, R: replacement });
+    expect(re("UserServiceTest", "Test$", "")).toBe("UserService");
+    expect(re("a.b.c", "\\.", "/")).toBe("a/b/c");
+    expect(re("john.smith", "(\\w+)\\.(\\w+)", "$2, $1")).toBe("smith, john");
+    expect(re("2026-12-18", "(?<y>\\d+)-(?<m>\\d+)-(?<d>\\d+)", "${d}.${m}.${y}")).toBe("18.12.2026");
+    // `\` quotes the next character; `$12` with one group is group 1 then "2".
+    expect(re("cost", "cost", "\\$5")).toBe("$5");
+    expect(re("ab", "(a)", "$12")).toBe("a2b");
+    // An optional group that took no part in the match adds nothing.
+    expect(re("ab", "(x)?b", "[$1]")).toBe("a[]");
+    expect(evaluateExpression('regularExpression("a-b", "-", "_")', {})).toBe("a_b");
+    // Java's leading inline flags.
+    expect(re("Foo foo", "(?i)foo", "x")).toBe("x x");
+    expect(re("a\nb", "(?s)a.b", "x")).toBe("x");
+  });
+
+  it("gives no value for an invalid regularExpression() pattern or replacement", () => {
+    const re = (pattern: string, replacement: string) =>
+      evaluateExpression("regularExpression(V, P, R)", {}, { V: "abc", P: pattern, R: replacement });
+    expect(re("(", "x")).toBe("");
+    expect(re("(b)", "$2")).toBe("");
+    expect(re("b", "$x")).toBe("");
+    expect(re("b", "${name}")).toBe("");
+    expect(re("b", "x\\")).toBe("");
+    expect(re("(?x)b", "")).toBe("");
+    expect(evaluateExpression('regularExpression("abc", "b")', {})).toBe("");
+  });
+
+  it("converts underscores, spaces and words like IDEA's string functions", () => {
+    const fn = (call: string, value: string) => evaluateExpression(`${call}(V)`, {}, { V: value });
+    expect(fn("underscoresToCamelCase", "foo_bar")).toBe("fooBar");
+    expect(fn("underscoresToCamelCase", "FOO_BAR_BAZ")).toBe("fooBarBaz");
+    expect(fn("underscoresToCamelCase", "_foo__bar_")).toBe("FooBar");
+    expect(fn("underscoresToCamelCase", "foo_-bar")).toBe("foo");
+    expect(fn("underscoresToCamelCase", "plain")).toBe("plain");
+    expect(fn("spaceSeparated", "fooBar")).toBe("foo Bar");
+    expect(fn("spaceSeparated", "user_name-field")).toBe("user name field");
+    expect(fn("spaceSeparated", "caféLatte")).toBe("café Latte");
+    expect(fn("spaceSeparated", "имяПользователя")).toBe("имя Пользователя");
+    expect(fn("spaceSeparated", "parseHTTPResponse")).toBe("parse HTTP Response");
+    expect(fn("underscoresToCamelCase", "foo_²bar")).toBe("foo");
+    expect(fn("spacesToUnderscores", "foo bar  baz")).toBe("foo_bar__baz");
+    expect(fn("underscoresToSpaces", "foo_bar__baz")).toBe("foo bar  baz");
+    expect(fn("firstWord", "hello big world")).toBe("hello");
+    expect(fn("firstWord", "single")).toBe("single");
+    expect(fn("firstWord", " leading")).toBe("");
+  });
+
+  it("escapes a value for a string literal with escapeString()", () => {
+    const esc = (value: string) => evaluateExpression("escapeString(V)", {}, { V: value });
+    expect(esc('say "hi"\\n')).toBe('say \\"hi\\"\\\\n');
+    expect(esc("a\tb\nc\rd\be\ff")).toBe("a\\tb\\nc\\rd\\be\\ff");
+    expect(esc("\u0001​ ")).toBe("\\u0001\\u200B\\u2028");
+    expect(esc("😀")).toBe("\\uD83D\\uDE00");
+    expect(esc("café ünï 文字")).toBe("café ünï 文字");
+  });
+
+  it("does not report IDEA's string functions as unsupported", () => {
+    for (const fn of [
+      "regularExpression",
+      "underscoresToCamelCase",
+      "spaceSeparated",
+      "spacesToUnderscores",
+      "underscoresToSpaces",
+      "firstWord",
+      "escapeString",
+    ])
+      expect(unsupportedExpressionFunctions(`${fn}(fileName())`)).toEqual([]);
+  });
+
   it("formats dates", () => {
     const d = new Date(2026, 0, 5, 9, 7, 3);
     expect(formatDate(d)).toBe("2026-01-05");
     expect(formatDate(d, "dd.MM.yy HH:mm:ss")).toBe("05.01.26 09:07:03");
   });
+
+  it("formats every SimpleDateFormat field a date() or time() pattern names", () => {
+    const morning = new Date(2026, 0, 5, 9, 7, 3, 42);
+    const afternoon = new Date(2026, 0, 4, 21, 5, 9, 500);
+    const midnight = new Date(2026, 0, 5, 0, 30);
+    expect(formatDate(morning, "yyyy-MM-dd HH:mm:ss.SSS")).toBe("2026-01-05 09:07:03.042");
+    expect(formatDate(morning, "h:mm a")).toBe("9:07 AM");
+    expect(formatDate(afternoon, "hh:mm:ss a")).toBe("09:05:09 PM");
+    expect(formatDate(midnight, "h:m a, k:mm, K:mm")).toBe("12:30 AM, 24:30, 0:30");
+    expect(formatDate(morning, "H:m:s.S")).toBe("9:7:3.42");
+    expect(formatDate(morning, "E EEEE u, MMM MMMM M, y yyyyy")).toBe("Mon Monday 1, Jan January 1, 2026 02026");
+    expect(formatDate(afternoon, "EEE u")).toBe("Sun 7");
+    expect(formatDate(morning, "G D DDD LLL")).toBe("AD 5 005 Jan");
+    expect(formatDate(new Date(2024, 11, 31), "D")).toBe("366");
+  });
+
+  it("reads quotes like SimpleDateFormat and keeps letters without a field", () => {
+    const d = new Date(2026, 0, 5, 9, 7);
+    expect(formatDate(d, "h 'o''clock' a")).toBe("9 o'clock AM");
+    expect(formatDate(d, "HH''mm")).toBe("09'07");
+    expect(formatDate(d, "'yyyy' yyyy")).toBe("yyyy 2026");
+    expect(formatDate(d, "dd 'of MMMM")).toBe("05 of MMMM");
+    expect(formatDate(d, "w W F Y z")).toBe("w W F Y z");
+  });
+
+  it("formats time zone offsets", () => {
+    const d = new Date(2026, 0, 5, 9, 7);
+    const zone = vi.spyOn(d, "getTimezoneOffset");
+    zone.mockReturnValue(-330);
+    expect(formatDate(d, "Z X XX XXX")).toBe("+0530 +05 +0530 +05:30");
+    zone.mockReturnValue(480);
+    expect(formatDate(d, "yyyy-MM-dd'T'HH:mmZ")).toBe("2026-01-05T09:07-0800");
+    expect(formatDate(d, "XXX")).toBe("-08:00");
+    zone.mockReturnValue(0);
+    expect(formatDate(d, "Z XXX")).toBe("+0000 Z");
+  });
 });
 
 describe("expansion", () => {
+  it("ships Unity JSON assembly templates for assembly files only", () => {
+    const templates = BUILTIN_TEMPLATES.filter((t) => t.group === "Unity JSON");
+    expect(templates.map((t) => t.abbrev)).toEqual(["asmdef", "asmref"]);
+    expect(templates.every((t) => t.id.startsWith("unity."))).toBe(true);
+    expect(templates.every((t) => t.contexts.length === 1 && t.contexts[0] === `unity-${t.abbrev}`)).toBe(true);
+    for (const lang of ["jsonc", "json", "csharp", "typescript", "rust", "plaintext"])
+      expect(applicableTemplates(BUILTIN_TEMPLATES, lang).some((t) => t.group === "Unity JSON")).toBe(false);
+    for (const t of templates) {
+      expect(t.description).toBeTruthy();
+      expect(t.body).toContain("$END$");
+      for (const name of bodyVariables(t.body)) expect(t.variables?.some((v) => v.name === name)).toBe(true);
+    }
+  });
+
+  it.each([
+    ["asmdef", { name: "Game.Core", references: [] }],
+    ["asmref", { reference: "Game.Core" }],
+  ] as const)("expands Unity %s as valid JSON named after the file", (abbrev, expected) => {
+    const template = applicableTemplates(BUILTIN_TEMPLATES, "jsonc", { contexts: [`unity-${abbrev}`] }).find(
+      (t) => t.abbrev === abbrev,
+    )!;
+    expect(template).toBeDefined();
+    const expanded = expandTemplate(template, { fns: { fileNameWithoutExtension: () => "Game.Core" } });
+    expect(expanded.fields).toEqual(["NAME"]);
+    expect(expanded.preview).toContain('"Game.Core"');
+    const result = apply(abbrev, expanded.snippet, 0, abbrev.length);
+    expect(JSON.parse(result.text)).toMatchObject(expected);
+  });
+
   it("numbers stops, links repeats and ends at $END$", () => {
     const e = expandTemplate({
       body: "for (let $I$ = 0; $I$ < $N$; $I$++) {\n\t$END$\n}",
@@ -170,6 +307,53 @@ describe("expansion", () => {
     for (const a of ["iter", "cout", "cl"]) expect(has("c", a)).toBe(false);
   });
 
+  it.each([
+    ["St", "String "],
+    ["psfi", "public static final int "],
+    ["soutc", "System.out::println"],
+    ["serrc", "System.err::println"],
+  ])("expands Java %s with the caret ready for typing", (abbrev, text) => {
+    const template = applicableTemplates(BUILTIN_TEMPLATES, "java").find((t) => t.abbrev === abbrev)!;
+    expect(template).toBeDefined();
+    expect(apply(abbrev, expandTemplate(template).snippet, 0, abbrev.length)).toEqual({
+      text,
+      sel: [[text.length, text.length]],
+    });
+  });
+
+  it("offers the case-sensitive String abbreviation only in Java code", () => {
+    const java = applicableTemplates(BUILTIN_TEMPLATES, "java");
+    expect(java.filter((t) => t.abbrev.toLowerCase() === "st").map((t) => t.abbrev)).toEqual(["St"]);
+    expect(applicableTemplates(BUILTIN_TEMPLATES, "java", { inCommentOrString: true })).not.toContainEqual(
+      expect.objectContaining({ abbrev: "St" }),
+    );
+    expect(applicableTemplates(BUILTIN_TEMPLATES, "kotlin").some((t) => t.abbrev === "St")).toBe(false);
+  });
+
+  it("stops in the Java else-if condition before entering its body", () => {
+    const template = BUILTIN_TEMPLATES.find((t) => t.id === "java.else-if")!;
+    expect(expandTemplate(template).snippet).toBe("else if (${1}) \\{\n\t${0}\n\\}");
+  });
+
+  it.each([
+    ["psvma", "fun main(args: Array<String>) {\n\t\n}", []],
+    ["maino", "@JvmStatic\nfun main(args: Array<String>) {\n\t\n}", []],
+    ["psvmo", "@JvmStatic\nfun main(args: Array<String>) {\n\t\n}", []],
+    ["void", "fun () {\n\t\n}", ["NAME", "PARAMS"]],
+    ["fun0", "fun (): Unit {\n\t\n}", ["NAME", "RETURN"]],
+    ["fun2", "fun (x: Any, y: Any): Unit {\n\t\n}", ["NAME", "PARAM1", "PARAM1TYPE", "PARAM2", "PARAM2TYPE", "RETURN"]],
+    ["interface", "interface  {\n\t\n}", ["NAME"]],
+    ["singleton", "object  {\n\t\n}", ["NAME"]],
+    ["closure", "{ x -> x }", ["PARAM", "PARAM_COPY"]],
+    ["exfun", "fun Any.f(): Unit {\n\t\n}", ["RECEIVER", "NAME", "PARAMS", "RETURN"]],
+    ["exval", "val Any.v: Any\n\tget() {\n\t\t\n\t}", ["RECEIVER", "NAME", "TYPE"]],
+    ["exvar", "var Any.v: Any\n\tget() {\n\t\t\n\t}\n\tset(value) {\n\t\t\n\t}", ["RECEIVER", "NAME", "TYPE"]],
+  ] as const)("expands Kotlin %s with its defaults and field order", (abbrev, preview, fields) => {
+    const template = applicableTemplates(BUILTIN_TEMPLATES, "kotlin").find((t) => t.abbrev === abbrev)!;
+    expect(template).toBeDefined();
+    expect(expandTemplate(template)).toMatchObject({ preview, fields });
+  });
+
   it("names a C / C++ include guard after the file", () => {
     const incg = BUILTIN_TEMPLATES.find((t) => t.id === "c.incg")!;
     const fns = { fileName: () => "my_widget.hpp" };
@@ -223,6 +407,117 @@ describe("expansion", () => {
     expect(fore.sel[0]).toEqual([9, 9]);
     expect(apply("", expandTemplate(php("forek")).snippet, 0).text).toBe("foreach ( as $key => $value) {\n  \n}");
     expect(apply("", expandTemplate(php("prosf")).snippet, 0).text).toBe("protected static function ()\n{\n  \n}");
+  });
+
+  it("ships the Unity C# catalogue for Unity C# only", () => {
+    const templates = BUILTIN_TEMPLATES.filter((t) => t.group === "Unity C#");
+    expect(templates.map((t) => t.abbrev)).toEqual([
+      "awake",
+      "start",
+      "update",
+      "fixedupdate",
+      "lateupdate",
+      "onenable",
+      "ondisable",
+      "ondestroy",
+      "onvalidate",
+      "reset",
+      "oncollisionenter",
+      "oncollisionexit",
+      "oncollisionstay",
+      "ontriggerenter",
+      "ontriggerexit",
+      "ontriggerstay",
+      "onmousedown",
+      "onmouseup",
+      "onmouseupasbutton",
+      "onmouseenter",
+      "onmouseexit",
+      "onmouseover",
+      "onmousedrag",
+      "onapplicationfocus",
+      "onapplicationpause",
+      "onapplicationquit",
+      "onbecamevisible",
+      "onbecameinvisible",
+      "ondrawgizmos",
+      "ondrawgizmosselected",
+      "ongui",
+      "serializefield",
+      "debuglog",
+      "ifnull",
+    ]);
+    expect(new Set(templates.map((t) => t.id)).size).toBe(templates.length);
+    expect(templates.every((t) => t.id.startsWith("unity."))).toBe(true);
+    expect(templates.every((t) => t.contexts.length === 1 && t.contexts[0] === "unity-csharp")).toBe(true);
+    expect(
+      applicableTemplates(BUILTIN_TEMPLATES, "csharp", { contexts: ["unity-csharp"] }).filter(
+        (t) => t.group === "Unity C#",
+      ),
+    ).toEqual(templates);
+    for (const lang of ["csharp", "typescript", "java", "rust", "cpp", "xml"])
+      expect(applicableTemplates(BUILTIN_TEMPLATES, lang).some((t) => t.group === "Unity C#")).toBe(false);
+    for (const t of templates) {
+      expect(t.description).toBeTruthy();
+      expect(t.body).toContain("$END$");
+      for (const name of bodyVariables(t.body)) expect(t.variables?.some((v) => v.name === name)).toBe(true);
+    }
+  });
+
+  it.each([
+    ["awake", "void Awake()\n{\n\t\n}", []],
+    ["start", "void Start()\n{\n\t\n}", []],
+    ["update", "void Update()\n{\n\t\n}", []],
+    ["fixedupdate", "void FixedUpdate()\n{\n\t\n}", []],
+    ["lateupdate", "void LateUpdate()\n{\n\t\n}", []],
+    ["onenable", "void OnEnable()\n{\n\t\n}", []],
+    ["ondisable", "void OnDisable()\n{\n\t\n}", []],
+    ["ondestroy", "void OnDestroy()\n{\n\t\n}", []],
+    ["onvalidate", "void OnValidate()\n{\n\t\n}", []],
+    ["reset", "void Reset()\n{\n\t\n}", []],
+    ["oncollisionenter", "void OnCollisionEnter(Collision collision)\n{\n\t\n}", ["COLLISION"]],
+    ["oncollisionexit", "void OnCollisionExit(Collision collision)\n{\n\t\n}", ["COLLISION"]],
+    ["oncollisionstay", "void OnCollisionStay(Collision collision)\n{\n\t\n}", ["COLLISION"]],
+    ["ontriggerenter", "void OnTriggerEnter(Collider other)\n{\n\t\n}", ["OTHER"]],
+    ["ontriggerexit", "void OnTriggerExit(Collider other)\n{\n\t\n}", ["OTHER"]],
+    ["ontriggerstay", "void OnTriggerStay(Collider other)\n{\n\t\n}", ["OTHER"]],
+    ["onmousedown", "void OnMouseDown()\n{\n\t\n}", []],
+    ["onmouseup", "void OnMouseUp()\n{\n\t\n}", []],
+    ["onmouseupasbutton", "void OnMouseUpAsButton()\n{\n\t\n}", []],
+    ["onmouseenter", "void OnMouseEnter()\n{\n\t\n}", []],
+    ["onmouseexit", "void OnMouseExit()\n{\n\t\n}", []],
+    ["onmouseover", "void OnMouseOver()\n{\n\t\n}", []],
+    ["onmousedrag", "void OnMouseDrag()\n{\n\t\n}", []],
+    ["onapplicationfocus", "void OnApplicationFocus(bool hasFocus)\n{\n\t\n}", ["HAS_FOCUS"]],
+    ["onapplicationpause", "void OnApplicationPause(bool pauseStatus)\n{\n\t\n}", ["PAUSE_STATUS"]],
+    ["onapplicationquit", "void OnApplicationQuit()\n{\n\t\n}", []],
+    ["onbecamevisible", "void OnBecameVisible()\n{\n\t\n}", []],
+    ["onbecameinvisible", "void OnBecameInvisible()\n{\n\t\n}", []],
+    ["ondrawgizmos", "void OnDrawGizmos()\n{\n\t\n}", []],
+    ["ondrawgizmosselected", "void OnDrawGizmosSelected()\n{\n\t\n}", []],
+    ["ongui", "void OnGUI()\n{\n\t\n}", []],
+    ["serializefield", "[SerializeField] private float value;", ["TYPE", "NAME"]],
+    ["debuglog", 'Debug.Log("message");', ["MESSAGE"]],
+    ["ifnull", "if (target == null)\n{\n\t\n}", ["VALUE"]],
+  ] as const)("expands Unity %s with editable fields and tab stops", (abbrev, preview, fields) => {
+    const template = applicableTemplates(BUILTIN_TEMPLATES, "csharp", { contexts: ["unity-csharp"] }).find(
+      (t) => t.abbrev === abbrev,
+    )!;
+    expect(template).toBeDefined();
+    const expanded = expandTemplate(template);
+    expect(expanded.preview).toBe(preview);
+    expect(expanded.fields).toEqual(fields);
+    const result = apply(abbrev, expanded.snippet, 0, abbrev.length);
+    expect(result.text).toBe(preview.replaceAll("\t", "  "));
+    expect(result.sel.length).toBeGreaterThan(0);
+  });
+
+  it("starts Unity callback expansion on the editable parameter name", () => {
+    const t = BUILTIN_TEMPLATES.find((x) => x.id === "unity.oncollisionenter")!;
+    const r = apply("oncollisionenter", expandTemplate(t).snippet, 0, "oncollisionenter".length);
+    const start = r.text.indexOf("collision");
+    expect(r.text).toBe("void OnCollisionEnter(Collision collision)\n{\n  \n}");
+    expect(r.sel).toEqual([[start, start + "collision".length]]);
   });
 
   it("merges user edits, deletions and user templates", () => {

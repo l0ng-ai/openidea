@@ -7,13 +7,20 @@ import { useProject } from "@/platform/project";
 import { useRunTargets } from "@/platform/pluginRunTargets";
 import { tx } from "@/platform/i18n";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
-import { call, commands, type ContainerPhp, type FlutterVersion, type Sdk } from "@/platform/ipc";
+import {
+  call,
+  commands,
+  type ContainerPhp,
+  type FlutterVersion,
+  type PhpFormatterChoice,
+  type Sdk,
+} from "@/platform/ipc";
 import { inContainer } from "@/platform/remoteSettings";
 import { IconButton, Input, type SelectOption, T } from "@/ui";
 import { JAVA_LANGUAGE_LEVELS, PHP_LANGUAGE_LEVELS } from "@/platform/languageSettings";
 import { FormGroup, GlobListEditor, Row, Section, Select, Toggle, type RowProps } from "../components/Form";
-import { choosePath } from "@/platform/choosePath";
 import { usePageContext, useSetting } from "../components/context";
+import { PageLink } from "../pages/workflowControls";
 import { SdkField, tildify, useDetected, useJdtlsJdk } from "./components";
 import { isMavenThreadCount } from "./mavenThreads";
 import { MavenSettingsFields } from "./MavenSettingsFields";
@@ -125,6 +132,13 @@ const PHP_LEVEL_OPTIONS: SelectOption[] = PHP_LANGUAGE_LEVELS.map((level) =>
   level ? { value: level, label: level } : { value: "", label: "Auto", detail: "from composer.json" },
 );
 
+const PHP_FORMATTER_OPTIONS: SelectOption<PhpFormatterChoice>[] = [
+  { value: "auto", label: "Auto" },
+  { value: "phpCsFixer", label: "PHP-CS-Fixer" },
+  { value: "pint", label: "Laravel Pint" },
+  { value: "languageServer", label: "Language server" },
+];
+
 /** The `php` on `PATH` (what the Default interpreter runs), looked up while `enabled`. */
 function usePathPhp(enabled: boolean): string | null {
   const [path, setPath] = useState<string | null>(null);
@@ -199,6 +213,7 @@ function useContainerPhp(target: string | null) {
 export function PhpPage() {
   const [interpreter] = useSetting<string>("languages.php.interpreter");
   const [level, setLevel] = useSetting<string>("languages.php.languageLevel");
+  const [formatter, setFormatter] = useSetting<PhpFormatterChoice>("languages.php.formatter");
   const [includePaths, setIncludePaths] = useSetting<string[]>("languages.php.includePaths");
   const [stubs, setStubs] = useSetting<string[]>("languages.php.stubs");
   const { list } = useDetected("php");
@@ -222,6 +237,20 @@ export function PhpPage() {
         >
           <Select value={level} options={PHP_LEVEL_OPTIONS} onChange={setLevel} aria-label="PHP language level" />
         </FieldRow>
+        <FieldRow
+          label="Reformat with"
+          hint="What Reformat Code and format on save run on PHP files. Auto uses PHP-CS-Fixer when the project has its configuration and vendor/bin/php-cs-fixer, else Laravel Pint when it has vendor/bin/pint and pint.json or the configuration file set below, else the language server."
+        >
+          <Select
+            value={formatter}
+            options={PHP_FORMATTER_OPTIONS}
+            onChange={setFormatter}
+            aria-label="Reformat with"
+          />
+        </FieldRow>
+        <PageLink page="editor.colorScheme.php">
+          <T>Configure PHP colors…</T>
+        </PageLink>
         <Row
           label="Include paths"
           stacked
@@ -252,6 +281,16 @@ export function PhpPage() {
           />
         </Row>
       </Section>
+      <Section title="Composer" stackFields>
+        <PathInput
+          k="languages.php.composerJson"
+          label="composer.json"
+          placeholder="composer.json"
+          hint="The composer.json used for the Composer install banner, Auto PHP language level, and Intelephense ext-* stubs. Empty finds composer.json automatically. Absolute, or relative to the project."
+          title="Select composer.json"
+          file
+        />
+      </Section>
       <Section title="PHPStan" stackFields>
         <PathInput
           k="languages.php.phpstanConfig"
@@ -259,6 +298,16 @@ export function PhpPage() {
           placeholder="phpstan.neon, phpstan.neon.dist or phpstan.dist.neon"
           hint="The configuration vendor/bin/phpstan checks saved files with. Empty uses phpstan.neon, phpstan.neon.dist or phpstan.dist.neon in the project root. Absolute, or relative to the project."
           title="Select PHPStan Configuration File"
+          file
+        />
+      </Section>
+      <Section title="Laravel Pint" stackFields>
+        <PathInput
+          k="languages.php.pintConfig"
+          label="Configuration file"
+          placeholder="pint.json"
+          hint="The configuration vendor/bin/pint reformats PHP files with. Empty uses the pint.json next to the vendor folder. Absolute, or relative to the project."
+          title="Select Laravel Pint Configuration File"
           file
         />
       </Section>
@@ -278,7 +327,7 @@ export function PhpPage() {
           <>
             <Row
               label="Version"
-              hint="The PHP of the run target, which runs PHP scripts, PHPUnit, Composer, artisan, PHPStan and PHP-CS-Fixer. The interpreter above still runs the PHP-based language servers."
+              hint="The PHP of the run target, which runs PHP scripts, PHPUnit, Composer, artisan, PHPStan, PHP-CS-Fixer and Laravel Pint. The interpreter above still runs the PHP-based language servers."
             >
               <span className={styles.alignedField}>
                 {container.info
@@ -336,6 +385,7 @@ export function RubyPage() {
 export function RustPage() {
   const [toolchain] = useSetting<string>("languages.rust.toolchain");
   const [checkOnSave, setCheckOnSave] = useSetting<boolean>("languages.rust.checkOnSave");
+  const [checkOnTheFly, setCheckOnTheFly] = useSetting<boolean>("languages.rust.checkOnTheFly");
   const [checkCommand, setCheckCommand] = useSetting<string>("languages.rust.checkCommand");
   const [rustfmtArgs, setRustfmtArgs] = useSetting<string>("languages.rust.rustfmtArgs");
   const { list } = useDetected("rust");
@@ -380,6 +430,13 @@ export function RustPage() {
           checked={checkOnSave}
           onChange={setCheckOnSave}
           hint="rust-analyzer runs the tool after each save and reports its diagnostics."
+        />
+        <Toggle
+          label="Run external linter on the fly"
+          checked={checkOnSave && checkOnTheFly}
+          disabled={!checkOnSave}
+          onChange={setCheckOnTheFly}
+          hint="Saves the files a moment after you stop typing in a Rust file, so the tool checks the code as you edit it."
         />
       </Section>
       <Section title="Rustfmt" stackFields>
@@ -535,6 +592,22 @@ export function JavaPage() {
 // ---------------------------------------------------------------------------
 // Build Tools › Gradle / Maven
 
+export function SbtPage() {
+  return (
+    <FormGroup className={styles.toolchainSettings}>
+      <Section stackFields>
+        <PathInput
+          k="languages.sbt.home"
+          label="sbt home"
+          placeholder="Auto (sbt script of the build, else sbt on PATH)"
+          title="Select sbt Home Directory"
+          hint="The sbt installation, or its sbt script, used for Reload, builds and run configurations. Empty uses the build's own sbt script, else sbt on PATH."
+        />
+      </Section>
+    </FormGroup>
+  );
+}
+
 export function GradlePage() {
   const [distribution, setDistribution] = useSetting<string>("languages.java.gradle.distribution");
   const [runUsing, setRunUsing] = useSetting<string>("languages.java.gradle.runUsing");
@@ -611,6 +684,8 @@ export function GradlePage() {
 }
 
 export function MavenPage() {
+  const { scope } = usePageContext();
+  const [autoDiscover, setAutoDiscover] = useSetting<boolean>("languages.java.maven.autoDiscover");
   const [delegateBuild, setDelegateBuild] = useSetting<boolean>("languages.java.maven.delegateBuild");
   const [runTestsUsing, setRunTestsUsing] = useSetting<string>("languages.java.maven.runTestsUsing");
   const [daemon, setDaemon] = useSetting<boolean>("languages.java.maven.daemon");
@@ -669,6 +744,14 @@ export function MavenPage() {
         />
       </Section>
       <Section title="Importing" stackFields>
+        {scope === "project" && (
+          <Toggle
+            label="Discover Maven projects automatically"
+            checked={autoDiscover}
+            onChange={setAutoDiscover}
+            hint="When off, Maven loads only projects you add and their modules."
+          />
+        )}
         <Toggle
           label="Automatically download sources"
           checked={downloadSources}
@@ -761,6 +844,13 @@ export function TypeScriptPage() {
   const workspace = list.find((s) => s.source === "workspace");
   const options = useMemo<SelectOption[]>(() => {
     const out: SelectOption[] = [
+      {
+        value: "auto",
+        label: "Auto",
+        detail: workspace
+          ? tx`uses ${workspace.name} in trusted projects, else bundled`
+          : "uses node_modules/typescript in trusted projects, else bundled",
+      },
       { value: "bundled", label: "Bundled", detail: "the language server's own TypeScript" },
       {
         value: "workspace",
@@ -768,10 +858,8 @@ export function TypeScriptPage() {
         detail: workspace ? tildify(workspace.path) : "not installed in this project",
       },
     ];
-    if (version && version !== "bundled" && version !== "workspace")
-      out.push({ value: version, label: tildify(version), detail: "custom" });
     return out;
-  }, [workspace, version]);
+  }, [workspace]);
   const memoryOptions = useMemo<SelectOption[]>(
     () => [
       { value: "0", label: "Auto", detail: "8192 MB in Vue hybrid mode, else the server default" },
@@ -790,18 +878,16 @@ export function TypeScriptPage() {
           label="TypeScript"
           hint="Version used by vtsls / typescript-language-server (typescript.tsdk, tsserver.path)."
         >
-          <span className={styles.pathRow}>
-            <Select value={version} options={options} onChange={setVersion} aria-label="TypeScript version" />
-            <IconButton
-              icon="folder-open"
-              size="small"
-              title="Browse…"
-              onClick={async () => {
-                const p = await choosePath({ directory: true, title: "Select TypeScript lib Directory" });
-                if (p) setVersion(p);
-              }}
-            />
-          </span>
+          <SdkField
+            kind="typeScript"
+            value={version || "auto"}
+            onChange={setVersion}
+            extra={options}
+            exclude={workspace ? [workspace.path] : []}
+            directory
+            browseTitle="Select TypeScript lib Directory"
+            aria-label="TypeScript version"
+          />
         </Row>
         <Row
           label="tsserver memory limit"
@@ -890,6 +976,25 @@ export function FlutterPage() {
         </Row>
       </Section>
     </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Unity
+
+export function UnityPage() {
+  const [refreshOnSave, setRefreshOnSave] = useSetting<boolean>("languages.unity.refreshOnSave");
+  return (
+    <FormGroup>
+      <Section>
+        <Toggle
+          label="Refresh Unity assets after saving a file"
+          checked={refreshOnSave}
+          onChange={setRefreshOnSave}
+          hint="The connected Unity Editor imports changes under Assets and Packages and compiles, unless Auto Refresh is off in its preferences."
+        />
+      </Section>
+    </FormGroup>
   );
 }
 

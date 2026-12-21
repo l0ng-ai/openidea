@@ -42,7 +42,6 @@
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: var(--space-0-5);
 }
 .indicator {
   position: absolute;
@@ -102,6 +101,16 @@
   color: var(--fg-muted);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.progress {
+  margin-top: 6px;
+  padding-left: 12px;
+}
+.progress .message {
+  padding-left: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .install {
   font-family: var(--font-mono);

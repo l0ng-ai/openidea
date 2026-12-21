@@ -1,26 +1,10 @@
+import { usePaneHighlights } from "@/ui/paneHighlights";
+import { usePaneShown } from "@/workbench/contributions";
 import { useTx } from "@/platform/i18n";
 import { IconButton, SearchField } from "@/ui";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import styles from "../Session.module.css";
 import { findRanges, isFindRangeShown } from "../conversation";
-
-interface RangeSet {
-  clear(): void;
-  add(range: Range): void;
-}
-
-function setHighlight(name: string, ranges: Range[]) {
-  const highlights = (globalThis as { CSS?: { highlights?: Map<string, RangeSet> } }).CSS?.highlights;
-  const HighlightCtor = (globalThis as { Highlight?: new () => RangeSet }).Highlight;
-  if (!highlights || !HighlightCtor) return;
-  let set = highlights.get(name);
-  if (!set) {
-    set = new HighlightCtor();
-    highlights.set(name, set);
-  }
-  set.clear();
-  for (const r of ranges) set.add(r);
-}
 
 /** Scrolls `range` into view in `stream`, opening the collapsed tool output or thought holding it. */
 function revealRange(range: Range, stream: HTMLElement) {
@@ -45,6 +29,8 @@ export function FindBar({
   onClose: () => void;
 }) {
   const tx = useTx();
+  const visible = usePaneShown();
+  const setPaneHighlights = usePaneHighlights();
   const input = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [ranges, setRanges] = useState<Range[]>([]);
@@ -58,7 +44,10 @@ export function FindBar({
   // Matches follow the conversation as it streams in (and as code gets highlighted).
   useEffect(() => {
     const stream = streamRef.current;
-    if (!stream) return;
+    if (!stream || !visible || !query.trim()) {
+      setRanges([]);
+      return;
+    }
     let frame = 0;
     const update = () => {
       cancelAnimationFrame(frame);
@@ -75,34 +64,28 @@ export function FindBar({
       cancelAnimationFrame(frame);
       observer.disconnect();
     };
-  }, [query, streamRef]);
+  }, [query, streamRef, visible]);
 
   const index = ranges.length ? Math.min(current, ranges.length - 1) : -1;
   // Expanding or collapsing a tool output shows or hides its matches.
   const [shown, setShown] = useState(0);
   useEffect(() => {
     const stream = streamRef.current;
+    if (!stream || !visible) return;
     const toggled = () => setShown((n) => n + 1);
-    stream?.addEventListener("toggle", toggled, true);
-    return () => stream?.removeEventListener("toggle", toggled, true);
-  }, [streamRef]);
+    stream.addEventListener("toggle", toggled, true);
+    return () => stream.removeEventListener("toggle", toggled, true);
+  }, [streamRef, visible]);
   useEffect(() => {
     const stream = streamRef.current;
-    if (!stream) return;
+    if (!stream || !visible) return;
     // Only rendered selectable matches outside closed <details>: WebKit paints unrendered
     // or user-select:none ranges in CSS.highlights over the next selectable row instead.
-    const visible = (r: Range) => isFindRangeShown(r, stream);
+    const shownRange = (r: Range) => isFindRangeShown(r, stream);
     const current = index >= 0 ? ranges[index]! : null;
-    setHighlight("agent-find", ranges.filter(visible));
-    setHighlight("agent-find-current", current && visible(current) ? [current] : []);
-  }, [ranges, index, shown, streamRef]);
-  useEffect(
-    () => () => {
-      setHighlight("agent-find", []);
-      setHighlight("agent-find-current", []);
-    },
-    [],
-  );
+    setPaneHighlights("agent-find", stream, ranges.filter(shownRange));
+    setPaneHighlights("agent-find-current", stream, current && shownRange(current) ? [current] : []);
+  }, [ranges, index, shown, streamRef, visible, setPaneHighlights]);
 
   const step = (dir: 1 | -1) => {
     const stream = streamRef.current;

@@ -4,20 +4,12 @@
  * shows its full text on the right instead; Enter / double-click / F4 opens
  * its source (as IDEA: selection shows, navigation jumps).
  */
+import { OutputConsole } from "@/ui/OutputConsole";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
-import { hasPrimaryModifier } from "@/platform/keymap";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type MouseEvent,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import clsx from "clsx";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { create } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import { basename, relativeDir, useProject } from "@/platform/project";
 import {
   EmptyState,
@@ -27,6 +19,7 @@ import {
   SplitHandle,
   SplitPanel,
   Spinner,
+  Tabs,
   Tree,
   fileIconName,
   type TreeHandle,
@@ -48,17 +41,21 @@ import {
 } from "./model";
 import { findOutputLinks, type OutputLink } from "@/features/run/links";
 import { openTarget, openUrl } from "@/features/run/navigate";
-import { navigateToMessage, rerunBuild, selectBuildNode, useBuildRun } from "./store";
+import { navigateToMessage, rerunBuild, selectBuildNode, useBuildRun, useBuildTab } from "./store";
+import { SyncView } from "./SyncView";
+import { useBuildSync } from "@/platform/buildSync";
 import styles from "./Build.module.css";
-import { WidestColumns } from "@/platform/consoleColumns";
 import { useConsoleFont } from "@/platform/consoleFont";
 import { tx } from "@/platform/i18n";
 
 const SEVERITY_ICON: Record<Severity, string> = { error: "error", warning: "warning", info: "info", hint: "info" };
 
-function firstLocated(n: BuildNode): BuildMessage | undefined {
+function firstLocated(n: BuildNode, showWarnings: boolean): BuildMessage | undefined {
   if (n.kind === "message") return n.message;
-  if (n.kind === "file") return n.messages[0];
+  if (n.kind === "file") {
+    const first = fileChildren(n, showWarnings)[0];
+    return first?.kind === "message" ? first.message : undefined;
+  }
   return undefined;
 }
 
@@ -68,32 +65,113 @@ function StatusIcon({ status }: { status: BuildStatus }) {
   return <Icon name={name} size={14} className={styles[`status-${status}`]} />;
 }
 
-function rootDetail(status: BuildStatus, errors: number, warnings: number): string {
-  if (status === "running") return "running…";
+function rootDetail(status: BuildStatus, errors: number, warnings: number, message: string | null): string {
+  if (status === "running") return message || "running…";
   if (status === "cancelled") return "cancelled";
   if (status === "success") return tx("Finished");
   const summary = finishSummary({ success: false, errors, warnings, durationMs: null });
   return summary.replace(/^Build failed:?\s*/, "") || "failed";
 }
 
+const FILTERS_KEY = "openidea.build.treeFilters";
+
+/** IDEA's Build › Show Warnings: on by default, kept across builds and restarts. */
+export const useBuildFilters = create<{ showWarnings: boolean }>(() => {
+  try {
+    const v = JSON.parse(globalThis.localStorage?.getItem(FILTERS_KEY) ?? "{}") as { showWarnings?: boolean };
+    return { showWarnings: v.showWarnings !== false };
+  } catch {
+    return { showWarnings: true };
+  }
+});
+
+useBuildFilters.subscribe((s) => {
+  try {
+    globalThis.localStorage?.setItem(FILTERS_KEY, JSON.stringify(s));
+  } catch {
+    /* storage unavailable */
+  }
+});
+
+/** The tab the window shows: Sync only once a Gradle sync ran, and Build until then. */
+function useShownTab(): "build" | "sync" {
+  const tab = useBuildTab((s) => s.tab);
+  const hasSync = useBuildSync((s) => s.run !== null);
+  const hasBuild = useBuildRun((s) => s.status !== null);
+  return hasSync && (tab === "sync" || !hasBuild) ? "sync" : "build";
+}
+
+/** Build and Sync, as IDEA's Build tool window shows them, once a Gradle sync ran. */
+export function BuildTabs() {
+  const hasSync = useBuildSync((s) => s.run !== null);
+  const tab = useShownTab();
+  if (!hasSync) return null;
+  return (
+    <Tabs
+      variant="compact"
+      aria-label={tx("Build views")}
+      className={styles.tabs}
+      activeId={tab}
+      onSelect={(id) => useBuildTab.setState({ tab: id === "sync" ? "sync" : "build" })}
+      items={[
+        { id: "build", label: "Build Output" },
+        { id: "sync", label: "Sync" },
+      ]}
+    />
+  );
+}
+
+function SyncHeaderActions() {
+  const running = useBuildSync((s) => s.run?.status === "running");
+  return (
+    <>
+      <IconButton icon="rerun" size="small" action="gradle.reload" disabled={running} />
+      <IconButton icon="stop" size="small" action="gradle.cancelReload" disabled={!running} />
+    </>
+  );
+}
+
 export function BuildHeaderActions() {
+  return useShownTab() === "sync" ? <SyncHeaderActions /> : <BuildRunHeaderActions />;
+}
+
+function BuildRunHeaderActions() {
   const running = useBuildRun((s) => s.status === "running");
+  const showWarnings = useBuildFilters((s) => s.showWarnings);
   return (
     <>
       <IconButton icon="rerun" size="small" title="Rebuild Last" onClick={() => void rerunBuild()} disabled={running} />
       <IconButton icon="stop" size="small" action="build.stop" disabled={!running} />
+      <IconButton
+        icon="warning"
+        size="small"
+        title="Show Warnings"
+        pressed={showWarnings}
+        onClick={() => useBuildFilters.setState((s) => ({ showWarnings: !s.showWarnings }))}
+      />
     </>
   );
 }
 
 function BuildTree() {
-  const { title, status, messages, durationMs, selected } = useBuildRun();
+  // Not the console `lines`: a build streams them on every output chunk.
+  const { title, status, message, messages, durationMs, selected } = useBuildRun(
+    useShallow(({ title, status, message, messages, durationMs, selected }) => ({
+      title,
+      status,
+      message,
+      messages,
+      durationMs,
+      selected,
+    })),
+  );
   const root = useProject((s) => s.project?.root ?? "");
+  const showWarnings = useBuildFilters((s) => s.showWarnings);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const tree = useRef<TreeHandle>(null);
   const selection = useMemo(() => new Set(selected ? [selected] : []), [selected]);
   const roots = useMemo(() => (status ? [rootNode(title, status, messages)] : []), [title, status, messages]);
-  const children = useMemo(() => rootChildren(messages), [messages]);
+  const children = useMemo(() => rootChildren(messages, showWarnings), [messages, showWarnings]);
   const expanded = useMemo(() => {
     const keys = new Set<string>([ROOT_KEY]);
     for (const c of children) if (c.kind === "file") keys.add(c.key);
@@ -118,19 +196,19 @@ function BuildTree() {
   }, [selected, expanded]);
 
   const navigate = (n: BuildNode) => {
-    const m = firstLocated(n);
+    const m = firstLocated(n, showWarnings);
     if (m) navigateToMessage(m, true);
   };
 
   const getChildren = useCallback(
     (n: BuildNode): BuildNode[] | undefined =>
-      n.kind === "root" ? children : n.kind === "file" ? fileChildren(n) : undefined,
-    [children],
+      n.kind === "root" ? children : n.kind === "file" ? fileChildren(n, showWarnings) : undefined,
+    [children, showWarnings],
   );
 
   const renderNode = (n: BuildNode, state: TreeRowState) => {
     if (n.kind === "root") {
-      const detail = rootDetail(n.status, n.errors, n.warnings);
+      const detail = rootDetail(n.status, n.errors, n.warnings, message);
       const elapsed = n.status !== "running" && durationMs != null ? formatDuration(durationMs) : null;
       return (
         <span className={styles.row} title={[n.title, detail, elapsed].filter(Boolean).join(" ")}>
@@ -191,7 +269,7 @@ function BuildTree() {
       className={styles.treeHost}
       onKeyDown={(e) => {
         if (e.key !== "F4" || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !selected) return;
-        const n = findNode(messages, selected);
+        const n = findNode(messages, selected, showWarnings);
         if (!n) return;
         e.preventDefault();
         e.stopPropagation();
@@ -236,7 +314,7 @@ function ConsoleLineText({ line, root }: { line: ConsoleLine; root: string }) {
   const links = useMemo(() => (line.kind === "system" ? [] : findOutputLinks(line.text)), [line.text, line.kind]);
   const activate = (e: MouseEvent, link: OutputLink) => {
     e.preventDefault();
-    if (window.getSelection()?.toString()) return;
+    if (e.currentTarget.ownerDocument.getSelection()?.toString()) return;
     if (link.kind === "url") void openUrl(link.url);
     else void openTarget(link.target, line.cwd ?? root);
   };
@@ -263,105 +341,16 @@ function ConsoleLineText({ line, root }: { line: ConsoleLine; root: string }) {
   return <>{out}</>;
 }
 
-function BuildConsole({ rowHeight }: { rowHeight: number }) {
+function BuildConsole() {
   const root = useProject((s) => s.project?.root ?? "/");
   const lines = useBuildRun((s) => s.lines);
-  const ref = useRef<HTMLDivElement>(null);
-  const innerRef = useRef<HTMLDivElement>(null);
-  const stick = useRef(true);
-  const [widest] = useState(() => new WidestColumns());
-  const columns = useMemo(() => widest.measure(lines), [widest, lines]);
-  const virtualizer = useVirtualizer({
-    count: lines.length,
-    getScrollElement: () => ref.current,
-    estimateSize: () => rowHeight,
-    overscan: 20,
-  });
-  useLayoutEffect(() => {
-    virtualizer.measure();
-  }, [rowHeight, virtualizer]);
-  useEffect(() => {
-    if (stick.current && lines.length) virtualizer.scrollToIndex(lines.length - 1, { align: "end" });
-  }, [lines.length, rowHeight, virtualizer]);
-
-  /** Rows are virtualized, so "everything" is a selection of the container, not of the mounted rows. */
-  const selectAll = () => {
-    const inner = innerRef.current;
-    if (inner) window.getSelection()?.selectAllChildren(inner);
-  };
-  const allSelected = () => {
-    const inner = innerRef.current;
-    const s = window.getSelection();
-    return (
-      !!inner &&
-      !!s &&
-      !s.isCollapsed &&
-      s.anchorNode === inner &&
-      s.focusNode === inner &&
-      s.anchorOffset === 0 &&
-      s.focusOffset === inner.childNodes.length
-    );
-  };
-  const allText = () => lines.map((l) => l.text).join("\n");
-  // macOS routes Cmd+A through the native Edit menu (no keydown reaches the webview); Select All
-  // asks the body with `selectstart` first, so with the output focused, select the output instead.
-  useEffect(() => {
-    const onSelectStart = (e: Event) => {
-      const el = ref.current;
-      if (e.target !== document.body || !el || !el.contains(document.activeElement)) return;
-      e.preventDefault();
-      const inner = innerRef.current;
-      if (inner) window.getSelection()?.selectAllChildren(inner);
-    };
-    document.addEventListener("selectstart", onSelectStart, true);
-    return () => document.removeEventListener("selectstart", onSelectStart, true);
-  }, []);
-
   return (
-    <div
-      ref={ref}
-      className={styles.console}
-      tabIndex={0}
-      role="log"
-      onKeyDown={(e) => {
-        if (hasPrimaryModifier(e) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "a") {
-          e.preventDefault();
-          selectAll();
-          return;
-        }
-        copySelectionOnKeyDown(e, (selection) => (allSelected() ? allText() : selection.toString()));
-      }}
-      onCopy={(e) => {
-        // Native copy (Edit menu, macOS) would take only the mounted rows.
-        if (!allSelected()) return;
-        e.preventDefault();
-        e.clipboardData.setData("text/plain", allText());
-      }}
-      aria-label={tx("Build output")}
-      onScroll={(e) => {
-        const el = e.currentTarget;
-        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < rowHeight * 2;
-      }}
-    >
-      <div
-        ref={innerRef}
-        className={styles.consoleInner}
-        style={{ height: virtualizer.getTotalSize(), minWidth: `calc(${columns}ch + 24px)` }}
-      >
-        {virtualizer.getVirtualItems().map((v) => {
-          const line = lines[v.index]!;
-          return (
-            <div
-              key={v.key}
-              className={clsx(styles.line, styles[line.kind])}
-              style={{ transform: `translateY(${v.start}px)` }}
-            >
-              <ConsoleLineText line={line} root={root} />
-            </div>
-          );
-        })}
-      </div>
-    </div>
+    <OutputConsole
+      lines={lines}
+      label={tx("Build output")}
+      lineClassName={(line) => styles[line.kind]}
+      renderLine={(line) => <ConsoleLineText line={line} root={root} />}
+    />
   );
 }
 
@@ -392,10 +381,14 @@ function MessageDetail({ message }: { message: BuildMessage }) {
   );
 }
 
-function BuildOutput({ rowHeight }: { rowHeight: number }) {
+function BuildOutput() {
   const selected = useBuildRun((s) => s.selected);
   const messages = useBuildRun((s) => s.messages);
-  const node = useMemo(() => (selected ? findNode(messages, selected) : undefined), [selected, messages]);
+  const showWarnings = useBuildFilters((s) => s.showWarnings);
+  const node = useMemo(
+    () => (selected ? findNode(messages, selected, showWarnings) : undefined),
+    [selected, messages, showWarnings],
+  );
   const dropped = useBuildRun((s) => s.dropped);
   if (node?.kind === "message") return <MessageDetail message={node.message} />;
   return (
@@ -403,12 +396,16 @@ function BuildOutput({ rowHeight }: { rowHeight: number }) {
       {dropped > 0 && (
         <div className={styles.notice}>{tx`${dropped.toLocaleString()} earlier lines were discarded`}</div>
       )}
-      <BuildConsole rowHeight={rowHeight} />
+      <BuildConsole />
     </>
   );
 }
 
 export function BuildView() {
+  return useShownTab() === "sync" ? <SyncView /> : <BuildRunView />;
+}
+
+function BuildRunView() {
   const hasBuild = useBuildRun((s) => s.status !== null);
   const font = useConsoleFont();
   if (!hasBuild) {
@@ -443,7 +440,7 @@ export function BuildView() {
             lineHeight: `${font.rowHeight}px`,
           }}
         >
-          <BuildOutput rowHeight={font.rowHeight} />
+          <BuildOutput />
         </SplitPanel>
       </SplitGroup>
     </div>

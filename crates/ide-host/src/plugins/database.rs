@@ -2,8 +2,11 @@
 use super::api::PluginApi;
 use super::{PluginHost, WindowRequest};
 use ide_core::{CancellationToken, IdeError, IdeEvent, IdeResult};
-use ide_db::{DataSource, DbDriver, DbProperty};
-use ide_plugin::{HostError, PluginDataSource};
+use ide_db::{DataSource, DbDriver, DbProperty, DbTableKind};
+use ide_plugin::{
+    HostError, PluginConnectedDataSource, PluginDataSource, PluginDatabaseQueryColumn, PluginDatabaseQueryResult,
+    PluginDatabaseTableSummary,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -250,6 +253,199 @@ pub(super) async fn table_schema(
                 referenced_columns: f.ref_columns,
             })
             .collect(),
+    })
+}
+
+fn driver_name(driver: DbDriver) -> &'static str {
+    match driver {
+        DbDriver::Sqlite => "sqlite",
+        DbDriver::Postgres => "postgres",
+        DbDriver::Mysql => "mysql",
+        DbDriver::SqlServer => "sqlServer",
+        DbDriver::Clickhouse => "clickhouse",
+        DbDriver::Oracle => "oracle",
+        DbDriver::Snowflake => "snowflake",
+        DbDriver::Jdbc => "jdbc",
+    }
+}
+
+fn table_kind_name(kind: DbTableKind) -> &'static str {
+    match kind {
+        DbTableKind::Table => "table",
+        DbTableKind::View => "view",
+        DbTableKind::MaterializedView => "materializedView",
+    }
+}
+
+fn valid_db_ident(value: &str, non_empty: bool) -> bool {
+    (!non_empty || !value.is_empty()) && value.len() <= 4096 && !value.contains('\0')
+}
+
+pub(super) fn connected_sources(db: &ide_db::DbManager) -> Result<Vec<PluginConnectedDataSource>, HostError> {
+    Ok(db
+        .connected_sources()
+        .into_iter()
+        .take(4096)
+        .map(|s| PluginConnectedDataSource {
+            source_id: s.source_id,
+            name: s.name,
+            driver: driver_name(s.driver).to_owned(),
+            database: s.database,
+        })
+        .collect())
+}
+
+pub(super) fn connected_sources_across(
+    dbs: &[Arc<ide_db::DbManager>],
+) -> Result<Vec<PluginConnectedDataSource>, HostError> {
+    let mut by_id = std::collections::BTreeMap::new();
+    for db in dbs {
+        for s in db.connected_sources() {
+            by_id.entry(s.source_id.clone()).or_insert_with(|| PluginConnectedDataSource {
+                source_id: s.source_id,
+                name: s.name,
+                driver: driver_name(s.driver).to_owned(),
+                database: s.database,
+            });
+            if by_id.len() >= 4096 {
+                break;
+            }
+        }
+        if by_id.len() >= 4096 {
+            break;
+        }
+    }
+    Ok(by_id.into_values().collect())
+}
+
+pub(super) async fn list_schemas(
+    db: &ide_db::DbManager,
+    source_id: &str,
+    cancel: &CancellationToken,
+    timeout: Duration,
+) -> Result<Vec<String>, HostError> {
+    if !valid_db_ident(source_id, true) {
+        return Err(HostError::Invalid("invalid database source id".into()));
+    }
+    if cancel.is_cancelled() {
+        return Err(HostError::Cancelled);
+    }
+    let read = db.connected_schemas(source_id);
+    let mut schemas = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err(HostError::Cancelled),
+        result = tokio::time::timeout(timeout, read) => result
+            .map_err(|_| HostError::Failed("Database schemas request timed out".into()))?.map_err(error)?,
+    };
+    schemas.truncate(4096);
+    Ok(schemas)
+}
+
+pub(super) async fn list_tables(
+    db: &ide_db::DbManager,
+    source_id: &str,
+    schema: &str,
+    cancel: &CancellationToken,
+    timeout: Duration,
+) -> Result<Vec<PluginDatabaseTableSummary>, HostError> {
+    if !valid_db_ident(source_id, true) || !valid_db_ident(schema, false) {
+        return Err(HostError::Invalid("invalid database schema reference".into()));
+    }
+    if cancel.is_cancelled() {
+        return Err(HostError::Cancelled);
+    }
+    let read = db.connected_tables(source_id, schema);
+    let tables = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err(HostError::Cancelled),
+        result = tokio::time::timeout(timeout, read) => result
+            .map_err(|_| HostError::Failed("Database tables request timed out".into()))?.map_err(error)?,
+    };
+    Ok(tables
+        .into_iter()
+        .take(4096)
+        .map(|t| PluginDatabaseTableSummary {
+            name: t.name,
+            kind: table_kind_name(t.kind).to_owned(),
+            comment: t.comment,
+        })
+        .collect())
+}
+
+pub(super) async fn execute_query(
+    db: &ide_db::DbManager,
+    source_id: &str,
+    sql: &str,
+    max_rows: Option<u32>,
+    cancel: &CancellationToken,
+    timeout: Duration,
+) -> Result<PluginDatabaseQueryResult, HostError> {
+    if !valid_db_ident(source_id, true) {
+        return Err(HostError::Invalid("invalid database source id".into()));
+    }
+    if sql.trim().is_empty() || sql.len() > 262_144 || sql.contains('\0') {
+        return Err(HostError::Invalid("invalid SQL statement".into()));
+    }
+    if cancel.is_cancelled() {
+        return Err(HostError::Cancelled);
+    }
+    let limit = max_rows.unwrap_or(100).clamp(1, 1000) as usize;
+    let query_cancel = cancel.child_token();
+    let timer_cancel = query_cancel.clone();
+    let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let timed_out_flag = timed_out.clone();
+    let timer = tokio::spawn(async move {
+        tokio::time::sleep(timeout).await;
+        timed_out_flag.store(true, std::sync::atomic::Ordering::Release);
+        timer_cancel.cancel();
+    });
+    // Allow a brief grace window after cancelling `query_cancel` so drivers can send server-side
+    // cancel (`pg_cancel_backend` / `KILL QUERY`) and discard the interrupted connection cleanly.
+    let grace = timeout.saturating_add(Duration::from_secs(2));
+    let run = db.connected_execute(source_id, sql, limit, &query_cancel);
+    let outcome = tokio::select! {
+        biased;
+        result = tokio::time::timeout(grace, run) => result,
+        _ = async {
+            cancel.cancelled().await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        } => {
+            timer.abort();
+            return Err(HostError::Cancelled);
+        }
+    };
+    timer.abort();
+    let mut result = match outcome {
+        Err(_) => {
+            return Err(if cancel.is_cancelled() {
+                HostError::Cancelled
+            } else {
+                HostError::Failed("Database query execution timed out".into())
+            });
+        }
+        Ok(Ok(result)) => result,
+        Ok(Err(err)) => {
+            if cancel.is_cancelled() {
+                return Err(HostError::Cancelled);
+            }
+            if timed_out.load(std::sync::atomic::Ordering::Acquire) && err.kind == ide_core::error::ErrorKind::Cancelled
+            {
+                return Err(HostError::Failed("Database query execution timed out".into()));
+            }
+            return Err(error(err));
+        }
+    };
+    result.cap_cells(8192);
+    Ok(PluginDatabaseQueryResult {
+        columns: result
+            .columns
+            .into_iter()
+            .map(|c| PluginDatabaseQueryColumn { name: c.name, type_name: c.type_name })
+            .collect(),
+        rows: result.rows,
+        affected: result.affected.and_then(|v| (v.is_finite() && v >= 0.0).then_some(v as u64)),
+        has_more: result.has_more,
+        elapsed_ms: if result.elapsed_ms.is_finite() { result.elapsed_ms.max(0.0) as u64 } else { 0 },
     })
 }
 

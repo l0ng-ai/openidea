@@ -116,6 +116,15 @@ public:
     expect(p).toMatchObject({ name: "real" });
     expect(src.slice(p!.from, p!.to)).toBe("real");
   });
+
+  it("matches a long tail of a declaration in linear time", () => {
+    // A run of spaces used to be split among repetitions of `\s+` in every possible way: 24 spaces
+    // already took seconds, and a chain of Q_PROPERTY macros (no `;` between them) never finished.
+    const src = `void f(int)${" ".repeat(24)}x;`;
+    const t0 = performance.now();
+    expect(names(src)).toEqual([]);
+    expect(performance.now() - t0).toBeLessThan(250);
+  });
 });
 
 describe("definition answers", () => {

@@ -17,14 +17,18 @@ const config: KnipConfig = {
     "e2e/**/*.ts",
     "smoke/**/*.ts",
   ],
-  // Plugins' web pages are projects of their own (own package.json, checked by plugins/build.sh and CI).
-  ignore: ["plugins/**/web-src/**"],
   ignoreExportsUsedInFile: true,
   // System tools used by formatting and language smoke fixtures.
-  ignoreBinaries: ["rustfmt", "composer", "make", "svn", "svnadmin"],
+  ignoreBinaries: ["rustfmt", "rustup", "composer", "make", "svn", "svnadmin", "p4"],
+  // Referenced from src/styles/fonts.css by @font-face url(), which the CSS compiler below
+  // does not see.
+  ignoreDependencies: ["@fontsource-variable/inter", "@fontsource-variable/jetbrains-mono"],
   compilers: {
-    // Fonts come in through `@import` in global.css.
-    css: (text: string) => [...text.matchAll(/(?<=@)import[^;]+/g)].join("\n"),
+    // Fonts come in through `@import` in global.css; class references come through CSS Modules `composes`.
+    css: (text: string) =>
+      [...text.matchAll(/(?<=@)import[^;]+/g), ...text.matchAll(/composes:[^;]*from\s+"([^"]+)"/g)]
+        .map((match) => (match[1] ? `import "${match[1]}";` : match[0]))
+        .join("\n"),
   },
 };
 

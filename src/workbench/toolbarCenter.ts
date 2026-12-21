@@ -29,11 +29,15 @@ export function useToolbarCenter(bar: HTMLElement | null, active: boolean) {
   useLayoutEffect(() => {
     if (!bar || !active || typeof ResizeObserver === "undefined") return;
     let frame = 0;
+    // The spacer sized last: by cleanup time the bar has already dropped its marker attribute.
+    let sized: HTMLElement | null = null;
     const place = () => {
       const center = bar.querySelector<HTMLElement>(":scope > [data-toolbar-center]");
       const before = bar.querySelector<HTMLElement>(":scope > [data-toolbar-center-spacer]");
       const after = center?.nextElementSibling as HTMLElement | null;
       if (!center || !before || !after?.hasAttribute("data-toolbar-spacer")) return;
+      if (sized !== before) sized?.style.removeProperty("flex");
+      sized = before;
       // Measure with both spacers sharing the room equally, then hand the left one its share.
       before.style.removeProperty("flex");
       const box = bar.getBoundingClientRect();
@@ -69,7 +73,7 @@ export function useToolbarCenter(bar: HTMLElement | null, active: boolean) {
       sizes.disconnect();
       content.disconnect();
       cancelAnimationFrame(frame);
-      bar.querySelector<HTMLElement>(":scope > [data-toolbar-center-spacer]")?.style.removeProperty("flex");
+      sized?.style.removeProperty("flex");
     };
   }, [bar, active]);
 }

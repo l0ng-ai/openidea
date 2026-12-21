@@ -12,6 +12,7 @@
 
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// How a drag ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +21,37 @@ pub enum Outcome {
     Dropped,
     /// Released where nothing accepted it, or cancelled with Escape.
     Cancelled,
+}
+
+/// One remote file or folder promised to a drop target before its bytes exist locally.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromiseItem {
+    /// Basename presented to the receiving app (must not contain path separators).
+    pub name: String,
+    pub is_dir: bool,
+}
+
+/// Invoked off the main thread when a drop target accepts the drag and requests item `index`
+/// to be materialized directly at `dest` (including any collision rename Finder chose).
+pub type PromiseWriter = Arc<dyn Fn(usize, PathBuf) -> io::Result<()> + Send + Sync>;
+
+/// Validates promised drag items before starting an OS file-promise drag.
+pub fn validate_promise_items(items: Vec<PromiseItem>) -> io::Result<Vec<PromiseItem>> {
+    if items.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "no files to drag"));
+    }
+    for item in &items {
+        let name = item.name.as_str();
+        if name.is_empty()
+            || matches!(name, "." | "..")
+            || name.contains('/')
+            || name.contains('\\')
+            || name.contains('\0')
+        {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("invalid promised file name: {name}")));
+        }
+    }
+    Ok(items)
 }
 
 /// The paths a drag may carry: at least one, each an absolute path to a file or folder
@@ -51,7 +83,17 @@ fn fits_max_path(path: &std::path::Path) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub use gtk_impl::start;
+pub use gtk_impl::{pointer_over_other_window, start};
+
+#[cfg(not(target_os = "macos"))]
+pub fn start_promised<W>(
+    _window: &W,
+    _items: Vec<PromiseItem>,
+    _writer: PromiseWriter,
+    _done: impl FnOnce(Outcome) + 'static,
+) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "promised remote file drags are only supported on macOS"))
+}
 
 #[cfg(target_os = "linux")]
 mod gtk_impl {
@@ -63,6 +105,16 @@ mod gtk_impl {
     use std::io;
     use std::path::PathBuf;
     use std::rc::Rc;
+
+    pub fn pointer_over_other_window(window: &gtk::ApplicationWindow) -> io::Result<bool> {
+        let pointer = window
+            .display()
+            .default_seat()
+            .and_then(|seat| seat.pointer())
+            .ok_or_else(|| io::Error::other("the display has no pointer"))?;
+        let (front, _, _) = pointer.window_at_position();
+        Ok(front.map(|front| front.toplevel()) != window.window())
+    }
 
     /// Starts dragging `paths` (see [`super::local_paths`]) from `window`; `done` runs on
     /// the UI thread when the drag ends.
@@ -125,12 +177,12 @@ mod gtk_impl {
 #[cfg(windows)]
 mod ole;
 #[cfg(windows)]
-pub use ole::start;
+pub use ole::{pointer_over_other_window, start};
 
 #[cfg(target_os = "macos")]
 mod appkit;
 #[cfg(target_os = "macos")]
-pub use appkit::start;
+pub use appkit::{pointer_over_other_window, start, start_promised};
 
 /// The `CF_HDROP` file list: each path in UTF-16 with `/` as `\\`, NUL-terminated, and a
 /// second NUL after the last.
@@ -185,6 +237,23 @@ mod tests {
         // One path that is not local fails the whole drag: none of it is half-copied.
         for bad in [PathBuf::from("a.txt"), dir.path().join("missing.txt")] {
             assert_eq!(local_paths([file.clone(), bad]).unwrap_err().kind(), io::ErrorKind::NotFound);
+        }
+    }
+
+    #[test]
+    fn validates_promised_item_names() {
+        let valid = vec![
+            PromiseItem { name: "README.md".into(), is_dir: false },
+            PromiseItem { name: "src".into(), is_dir: true },
+        ];
+        assert_eq!(validate_promise_items(valid.clone()).unwrap(), valid);
+        assert_eq!(validate_promise_items(Vec::new()).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        for bad in ["", ".", "..", "a/b", r"a\b", "a\0b"] {
+            assert_eq!(
+                validate_promise_items(vec![PromiseItem { name: bad.into(), is_dir: false }]).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput,
+                "{bad:?}"
+            );
         }
     }
 }

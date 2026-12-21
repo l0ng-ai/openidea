@@ -90,6 +90,20 @@ for (const id of ["vcs.compareWithRevision", "vcs.showCurrentRevision"]) {
       useVcs.setState({ statusLoaded: false });
       expect(isActionEnabled(action, { vcsAvailable: true })).toBe(false);
     });
+
+    it("offers a staged rename, whose history HEAD has under its old name", () => {
+      const action = getAction(id)!;
+      expect(isActionEnabled(action, { vcsAvailable: true }, "/repo/moved.txt")).toBe(false);
+      const moved = {
+        path: "/repo/moved.txt",
+        relPath: "moved.txt",
+        renamedFrom: "other.txt",
+        staged: "renamed",
+        unstaged: "modified",
+      } as const;
+      useVcs.setState({ byPath: new Map([["/repo/moved.txt", moved]]) });
+      expect(isActionEnabled(action, { vcsAvailable: true }, "/repo/moved.txt")).toBe(true);
+    });
   });
 }
 

@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { ConsoleRule } from "@/bindings";
-import { compileConsoleRules, matchConsoleRules, styleSpans } from "./consoleRules";
+import type { ConsoleLinkRule, ConsoleRule } from "@/bindings";
+import {
+  compileConsoleLinks,
+  compileConsoleRules,
+  matchConsoleLinks,
+  matchConsoleRules,
+  styleSpans,
+} from "./consoleRules";
 
 const rule = (pattern: string, extra: Partial<ConsoleRule> = {}): ConsoleRule => ({
   pattern,
@@ -82,5 +88,84 @@ describe("console highlight rules", () => {
       { text: "id=7", fg: "var(--ansi-red)", bold: true, underline: true },
       { text: " x", fg: "var(--ansi-red)", bold: true },
     ]);
+  });
+});
+
+const linkRule = (pattern: string, command: string, extra: Partial<ConsoleLinkRule> = {}): ConsoleLinkRule => ({
+  pattern,
+  ignoreCase: false,
+  command,
+  argument: null,
+  tooltip: null,
+  foreground: null,
+  styles: [],
+  enabled: true,
+  ...extra,
+});
+
+describe("console clickable link rules", () => {
+  it("matches enabled stdout/stderr link rules without overlaps and caches by line text", () => {
+    const set = compileConsoleLinks(
+      new Map([
+        [
+          "mybatis",
+          [
+            linkRule("sqlId=\\w+", "mybatis.jump", {
+              ignoreCase: true,
+              argument: "ctx",
+              tooltip: "Open SQL",
+              foreground: "cyan",
+              styles: ["underline"],
+            }),
+            linkRule("\\w+", "mybatis.fallback"),
+            linkRule("disabled", "mybatis.disabled", { enabled: false }),
+          ],
+        ],
+      ]),
+    );
+    const matches = matchConsoleLinks("Run SQLID=findAll ok disabled", "stdout", set);
+    expect(matches).toEqual([
+      {
+        kind: "plugin",
+        start: 0,
+        end: 3,
+        pluginId: "mybatis",
+        command: "mybatis.fallback",
+        argument: null,
+        tooltip: null,
+        style: undefined,
+      },
+      {
+        kind: "plugin",
+        start: 4,
+        end: 17,
+        pluginId: "mybatis",
+        command: "mybatis.jump",
+        argument: "ctx",
+        tooltip: "Open SQL",
+        style: { fg: "var(--ansi-cyan)", underline: true },
+      },
+      {
+        kind: "plugin",
+        start: 18,
+        end: 20,
+        pluginId: "mybatis",
+        command: "mybatis.fallback",
+        argument: null,
+        tooltip: null,
+        style: undefined,
+      },
+      {
+        kind: "plugin",
+        start: 21,
+        end: 29,
+        pluginId: "mybatis",
+        command: "mybatis.fallback",
+        argument: null,
+        tooltip: null,
+        style: undefined,
+      },
+    ]);
+    expect(matchConsoleLinks("Run SQLID=findAll ok disabled", "system", set)).toEqual([]);
   });
 });

@@ -552,3 +552,27 @@
   gap: var(--space-2);
   font-size: var(--fs-small);
 }
+
+/* Exposed IDE Tools: groups of checkboxes, one row per tool. */
+.ideToolGroups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.ideToolGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.ideToolGroupHead {
+  font-weight: 600;
+}
+.ideToolRow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  padding-left: 22px;
+}
+.ideToolRow .toolDesc {
+  padding-left: 22px;
+}

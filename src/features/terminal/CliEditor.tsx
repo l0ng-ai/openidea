@@ -7,10 +7,11 @@
 import { useEffect, useLayoutEffect, useRef, type FocusEvent } from "react";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
-import { useEditorShown, type EditorInput } from "@/workbench/contributions";
+import { usePaneShown, type EditorInput } from "@/workbench/contributions";
 import { Button, EmptyState, T } from "@/ui";
 import { cliData, reattachCliTab, startTab, useClis } from "./cli";
 import { cliSession } from "./cliSessions";
+import { TerminalFindBar } from "./FindBar";
 import styles from "./Cli.module.css";
 // The pane is the terminal tool window's own: same xterm layout, cursor and scrollbar.
 import terminalStyles from "./Terminal.module.css";
@@ -18,7 +19,7 @@ import terminalStyles from "./Terminal.module.css";
 export function CliEditor({ input }: { input: EditorInput }) {
   const data = cliData(input);
   const live = useClis((s) => !!s.sessions[input.key]);
-  const shown = useEditorShown();
+  const shown = usePaneShown();
   const project = useProject((s) => s.project);
   const remote = useRemote((s) => s.session !== null);
   const ref = useRef<HTMLDivElement>(null);
@@ -63,13 +64,16 @@ export function CliEditor({ input }: { input: EditorInput }) {
       </div>
     );
   return (
-    <div
-      ref={ref}
-      className={terminalStyles.pane}
-      tabIndex={-1}
-      onFocus={(e: FocusEvent<HTMLDivElement>) => {
-        if (e.target === e.currentTarget) cliSession(input.key)?.focus();
-      }}
-    />
+    <div className={terminalStyles.output}>
+      <TerminalFindBar sessionKey={input.key} session={cliSession(input.key)} />
+      <div
+        ref={ref}
+        className={terminalStyles.pane}
+        tabIndex={-1}
+        onFocus={(e: FocusEvent<HTMLDivElement>) => {
+          if (e.target === e.currentTarget) cliSession(input.key)?.focus();
+        }}
+      />
+    </div>
   );
 }

@@ -1,8 +1,10 @@
 import { activeEditor, editorsFor } from "@/editor/api";
 import { setContext } from "@/platform/context";
+import { useFormFactor } from "@/platform/formFactor";
 import { call, commands } from "@/platform/ipc";
 import { editorService, notifications, toolWindowService } from "@/workbench/contributions";
 import { isUncommitted } from "./blame";
+import { committedPath } from "./changes";
 import { revealCommit } from "./logStore";
 import { repoOf, statusOf, useVcs } from "./store";
 import { repositoryPath } from "./repositoryPaths";
@@ -12,6 +14,9 @@ let availabilityVersion = 0;
 
 /** Status omits ignored files, so only files in HEAD can offer committed history. */
 export function trackFileHistory(): () => void {
+  // HEAD's full file list is megabytes in a large repository, too much for a phone's link: there
+  // Git decides from the status, as other systems do.
+  if (phoneHistory()) return () => {};
   let alive = true;
   const refresh = () => {
     const { roots, heads, statusLoaded, kinds } = useVcs.getState();
@@ -41,6 +46,8 @@ export function trackFileHistory(): () => void {
   };
 }
 
+const phoneHistory = () => useFormFactor.getState().formFactor === "phone";
+
 export function hasFileHistory(path: string | null | undefined): boolean {
   if (!path || !useVcs.getState().statusLoaded) return false;
   const repo = repoOf(path);
@@ -48,8 +55,8 @@ export function hasFileHistory(path: string | null | undefined): boolean {
   // A working copy of another system lists every file it does not have as unversioned (or added):
   // the others have a committed revision.
   const git = (useVcs.getState().kinds[repo] ?? "git") === "git";
-  if (git && !historyFiles.get(repo)?.files.has(path)) return false;
   const status = statusOf(path);
+  if (git && !phoneHistory() && !historyFiles.get(repo)?.files.has(committedPath(status, path))) return false;
   return ![status?.staged, status?.unstaged].some(
     (kind) => kind === "untracked" || kind === "ignored" || kind === "added" || kind === "deleted",
   );

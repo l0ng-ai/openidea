@@ -798,6 +798,24 @@ mod tests {
     }
 
     #[test]
+    fn locate_finds_ols_named_after_its_platform() {
+        // The layout of OLS's release archives: the program, odinfmt and the `builtin` folder it reads.
+        for (program, odinfmt, names) in [
+            ("ols-x86_64-pc-windows-msvc.exe", "odinfmt-x86_64-pc-windows-msvc.exe", ["ols.exe", "ols-*.exe"]),
+            ("ols-x86_64-unknown-linux-gnu", "odinfmt-x86_64-unknown-linux-gnu", ["ols", "ols-*"]),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            fs::create_dir_all(root.join("builtin")).unwrap();
+            fs::write(root.join("builtin/builtin.odin"), "").unwrap();
+            fs::write(root.join(odinfmt), "").unwrap();
+            fs::write(root.join(program), "").unwrap();
+            let names = names.map(String::from);
+            assert_eq!(locate(root, &names).unwrap(), root.join(program));
+        }
+    }
+
+    #[test]
     fn windows_shims_name_the_tool_relative_to_themselves() {
         let tool = Path::new("/Users/张三/AppData/Local/ai.l0ng.openidea/tools/taplo");
         let bin = tool.join("bin");

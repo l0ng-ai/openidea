@@ -28,6 +28,7 @@ vi.mock("@/platform/ipc", async (orig) => {
   };
 });
 
+const { useBuildModel } = await import("@/platform/buildModel");
 const { usePlatform } = await import("@/platform/platformInfo");
 const { parseJavaArgs, joinJavaArgs, isJvmApplication, JDWP_AGENT } = await import("@/platform/javaLaunch");
 const { parseArgs } = await import("./configs");
@@ -306,6 +307,23 @@ describe("Maven / Gradle: VM options of the forked JVM", () => {
       "-Dspring.profiles.active=dev",
     ]);
     expect(gradleJvmArgs({ tasks: "build", vmOptions: "-Xmx1g" })).toEqual([]);
+    // A Test task of another name counts once Gradle reported it.
+    expect(gradleJvmArgs({ tasks: "functionalTest", vmOptions: "-Xmx1g" })).toEqual([]);
+    const gradleProject = { path: ":", name: "demo", dir: "", buildFile: null, tasks: [] };
+    const testTasks = [{ name: "functionalTest", sourceFolders: ["src/functionalTest/java"] }];
+    const gradleModel = {
+      dir: "",
+      projects: [{ ...gradleProject, testTasks }],
+      javaVersion: null,
+      command: "gradle",
+      env: {},
+    };
+    useBuildModel.setState({ model: { maven: null, sbt: [], gradle: [gradleModel] } } as never);
+    try {
+      expect(gradleJvmArgs({ tasks: "functionalTest", vmOptions: "-Xmx1g" })).toEqual(["-Xmx1g"]);
+    } finally {
+      useBuildModel.setState({ model: null });
+    }
     const c = withParams(cfg({ kind: "gradle" }), params);
     // Gradle's own command line is unchanged.
     expect(c.args).toEqual(["bootRun"]);

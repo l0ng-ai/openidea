@@ -239,6 +239,7 @@
   min-height: 0;
   padding: 4px;
 }
+/* Rows as tall as a horizontal tab, packed with the scroller's own gap. */
 .vertical .scroller {
   flex: 0 1 auto;
   flex-direction: column;
@@ -252,8 +253,8 @@
   display: initial;
 }
 .vertical .tab {
-  height: 24px;
-  min-height: 24px;
+  height: var(--h-tab);
+  min-height: var(--h-tab);
 }
 .vertical .tabButton {
   flex: 1 1 auto;
@@ -303,6 +304,10 @@
 }
 .editor:not(.vertical, .squeeze) .tabButton {
   min-inline-size: 0;
+}
+/* Editor Tabs › Use small font for labels: the strip sets --tab-label-font-size (EditorArea). */
+.editor .tabButton {
+  font-size: var(--tab-label-font-size, inherit);
 }
 /* Every closable tab keeps a close slot at one edge (IDEA), cut to what the close glyph needs: 18px, a 2px
    inset and the 16px button. The label side keeps the 8px inset, so the side doesn't change a tab's width. */

@@ -271,7 +271,7 @@ it.each([
   fireEvent.mouseDown(row);
   if (entry === "toolbar") fireEvent.click(screen.getByRole("button", { name: "Open in New Window" }));
   else fireEvent.doubleClick(row);
-  await waitFor(() => expect(windowOpenRemote).toHaveBeenCalledExactlyOnceWith(target, "/work/app", true));
+  await waitFor(() => expect(windowOpenRemote).toHaveBeenCalledExactlyOnceWith(target, "/work/app", true, false));
   expect(useProject.getState().project?.root).toBe("/work/app-feature");
 });
 

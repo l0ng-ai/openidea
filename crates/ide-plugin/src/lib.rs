@@ -10,6 +10,8 @@
 
 mod actor;
 pub mod indexing;
+mod limiter;
+mod plugin_stderr;
 mod runtime;
 mod sandbox;
 pub mod search;
@@ -17,6 +19,7 @@ mod types;
 mod wit_host;
 
 pub use actor::{Actor, ActorError, Pending};
+pub use runtime::review;
 pub use runtime::{
     API_VERSION, CANCELLED, CallCancel, CallError, GuestError, HostApi, MAX_CLIPBOARD_BYTES, PluginEngine, Runtime,
     RuntimeSetup, SettingsTarget, check_api, component_api, host_api,
@@ -28,6 +31,10 @@ pub use sandbox::{
 };
 pub use types::*;
 pub use wasmtime::component::Component;
+pub use wit_host::{
+    is_web_tab_svg_path, normalize_view_badge, validate_loopback_port, validate_web_tab, validate_web_tab_icon_data,
+    validate_web_tab_key, validate_web_tab_patch,
+};
 
 mod execution;
 pub use execution::*;

@@ -48,6 +48,33 @@ fn variant(work: &Path, src: &Path, n: usize, rename: &[(&str, String)]) -> Path
     dir
 }
 
+/// An icon theme package of about a hundred file icons, like a real icon pack.
+fn icon_theme(work: &Path) -> PathBuf {
+    const ICONS: usize = 106;
+    let dir = work.join("icons-src");
+    std::fs::create_dir_all(dir.join("icons")).unwrap();
+    let mut defs = serde_json::Map::new();
+    let mut exts = serde_json::Map::new();
+    for i in 0..ICONS {
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="1" y="1" width="14" height="14" rx="3" fill="#{:06x}"/><path fill="#fff" fill-opacity=".4" d="M4 1h5.6L13 4.4V14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1z"/></svg>"##,
+            i * 2654435 % 0xff_ffff
+        );
+        std::fs::write(dir.join(format!("icons/i{i}.svg")), svg).unwrap();
+        defs.insert(format!("i{i}"), format!("icons/i{i}.svg").into());
+        exts.insert(format!("x{i}"), format!("i{i}").into());
+    }
+    let theme = serde_json::json!({ "iconDefinitions": defs, "file": "i0", "fileExtensions": exts });
+    std::fs::write(dir.join("icons/theme.json"), theme.to_string()).unwrap();
+    std::fs::write(
+        dir.join("plugin.toml"),
+        "id = \"bench.icons\"\nname = \"Icons\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.0\"\n\
+         [[contributes.iconThemes]]\nid = \"material\"\nlabel = \"Icons\"\npath = \"icons/theme.json\"\n",
+    )
+    .unwrap();
+    dir
+}
+
 fn sink() -> Arc<dyn ide_host::plugins::PluginEventSink> {
     Arc::new(|_: Option<&str>, _| {})
 }
@@ -70,9 +97,9 @@ fn install_50(plugins: &Path, work: &Path) {
     }
     for i in 0..10 {
         install(
-            root.join("plugins/official/solidity"),
+            root.join("crates/ide-plugin/tests/fixtures/solidity"),
             vec![
-                ("openidea.solidity", format!("bench.solidity{i}")),
+                ("test.solidity", format!("bench.solidity{i}")),
                 ("id = \"solidity\"", format!("id = \"solidity{i}\"")),
                 ("extensions = [\"sol\"]", format!("extensions = [\"sol{i}\"]")),
                 ("on-language:solidity", format!("on-language:solidity{i}")),
@@ -81,13 +108,11 @@ fn install_50(plugins: &Path, work: &Path) {
             ],
         );
     }
+    let icons = icon_theme(work);
     for i in 0..10 {
         install(
-            root.join("plugins/official/material-icons"),
-            vec![
-                ("openidea.material-icons", format!("bench.icons{i}")),
-                ("id = \"material\"", format!("id = \"material{i}\"")),
-            ],
+            icons.clone(),
+            vec![("bench.icons", format!("bench.icons{i}")), ("id = \"material\"", format!("id = \"material{i}\""))],
         );
     }
     for i in 0..10 {

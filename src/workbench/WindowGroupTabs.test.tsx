@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { executeAction } from "@/platform/actions";
+import type { Settings } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 import { useWindowGroup } from "@/platform/windowGroups";
 import { setDragRequiresAlt } from "@/ui";
 import { useContextMenuStore } from "@/ui/Menu";
-import { projectColorVars } from "./projectColor";
-import { setTabColorOverride } from "./tabColors";
 import { projectTabDropTarget, WindowGroupTabs } from "./WindowGroupTabs";
 import styles from "./WindowGroupTabs.module.css";
 
@@ -17,6 +18,8 @@ vi.mock("@/platform/actions", async (importOriginal) => ({
 beforeEach(() => {
   vi.mocked(executeAction).mockClear();
   localStorage.clear();
+  useProject.setState({ settings: null });
+  useRemote.setState({ session: null, lost: null, takenOver: false, reconnecting: false, irohLink: null });
   useWindowGroup.setState({
     tabs: [
       { label: "main", name: "Frontend", root: "/front", current: true },
@@ -54,6 +57,12 @@ it("blurs a tab after mouse click so the outgoing window does not keep hover/foc
 
 it("removes the tab row when the group dissolves", () => {
   useWindowGroup.setState({ tabs: [] });
+  render(<WindowGroupTabs />);
+  expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+});
+
+it("hides the tab row when Show project window tabs is off", () => {
+  useProject.setState({ settings: { appearance: { showProjectTabs: false } } as unknown as Settings });
   render(<WindowGroupTabs />);
   expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
 });
@@ -105,7 +114,7 @@ it("offers Move Tab to New Window for every tab in its context menu", () => {
   expect(executeAction).toHaveBeenLastCalledWith("window.detachTab", "project-1");
 });
 
-it("offers Tab Color… in the context menu", () => {
+it("offers Change Project Color… in the context menu", () => {
   render(<WindowGroupTabs />);
   fireEvent.contextMenu(screen.getByRole("tab", { name: "Backend" }));
   const item = useContextMenuStore
@@ -117,38 +126,60 @@ it("offers Tab Color… in the context menu", () => {
   expect(executeAction).toHaveBeenLastCalledWith("window.setTabColor", "project-1");
 });
 
-it("tints only tabs with a stored colour override", () => {
-  setTabColorOverride("/back", "#112233");
-  render(<WindowGroupTabs />);
-  const front = screen.getByRole("tab", { name: "Frontend" }).parentElement!;
-  const back = screen.getByRole("tab", { name: "Backend" }).parentElement!;
-  expect(front.style.getPropertyValue("--project-color")).toBe(projectColorVars("Frontend")["--project-color"]);
-  expect(front.hasAttribute("data-tinted")).toBe(false);
-  expect(back.style.getPropertyValue("--project-color")).toBe("#112233");
-  expect(back.hasAttribute("data-tinted")).toBe(true);
-});
-
-it("keys remote project tab colours by remote location and hashes the remote folder name by default", () => {
-  const remoteRoot = "ssh://coder/home/coder/git/openidea_all";
+it("marks a dormant tab with a moon marker and a Sleeping tooltip", () => {
   useWindowGroup.setState({
     tabs: [
-      { label: "main", name: "openidea_all", root: "/Users/me/openidea_all", current: false },
-      { label: "project-1", name: "openidea_all [dengliu@deng-devbox]", root: remoteRoot, current: true },
+      { label: "main", name: "Frontend", root: "/front", current: true },
+      { label: "project-1", name: "Backend", root: "/back", current: false },
+      { label: "dormant-1", name: "Docs", root: "/docs", current: false, dormant: true },
     ],
   });
-  const { rerender } = render(<WindowGroupTabs />);
-  const remoteItem = document.querySelector('[data-project-tab="project-1"]') as HTMLElement;
-  expect(remoteItem.style.getPropertyValue("--project-color")).toBe(
-    projectColorVars("openidea_all")["--project-color"],
-  );
-  expect(remoteItem.hasAttribute("data-tinted")).toBe(false);
-
-  setTabColorOverride(remoteRoot, "#d24b8f");
-  rerender(<WindowGroupTabs />);
-  expect(remoteItem.style.getPropertyValue("--project-color")).toBe("#d24b8f");
-  expect(remoteItem.hasAttribute("data-tinted")).toBe(true);
+  render(<WindowGroupTabs />);
+  const docs = screen.getByRole("tab", { name: "Docs" });
+  expect(docs).toHaveAttribute("title", "/docs (Sleeping)");
+  const item = docs.closest("[data-project-tab='dormant-1']")!;
+  expect(item).toHaveAttribute("data-dormant", "");
+  expect(docs.querySelector(`.${styles.dormantIcon}`)).not.toBeNull();
+  // Live tabs carry neither the marker nor the state.
+  for (const name of ["Frontend", "Backend"]) {
+    const tab = screen.getByRole("tab", { name });
+    expect(tab.getAttribute("title")).not.toContain("Sleeping");
+    expect(tab.querySelector(`.${styles.dormantIcon}`)).toBeNull();
+    expect(tab.closest("[data-project-tab]")!.hasAttribute("data-dormant")).toBe(false);
+  }
+  // Selecting it is the same action as for any tab; the backend wakes the window in place.
+  fireEvent.click(docs);
+  expect(executeAction).toHaveBeenLastCalledWith("window.selectTab", "dormant-1");
 });
 
+it("offers Hibernate Tab on a live local background tab only", () => {
+  useWindowGroup.setState({
+    tabs: [
+      { label: "main", name: "Frontend", root: "/front", current: true },
+      { label: "project-1", name: "Backend", root: "/back", current: false },
+      { label: "project-2", name: "idea", root: "ssh://box/srv/idea", remoteHost: "box", current: false },
+      { label: "dormant-1", name: "Docs", root: "/docs", current: false, dormant: true },
+    ],
+  });
+  render(<WindowGroupTabs />);
+  const hibernate = () =>
+    useContextMenuStore.getState().menu!.items.find((i) => "label" in i && i.label === "Hibernate Tab") as
+      | { run?: () => unknown }
+      | undefined;
+  fireEvent.contextMenu(screen.getByRole("tab", { name: "Backend" }));
+  void hibernate()?.run?.();
+  expect(executeAction).toHaveBeenLastCalledWith("window.hibernateTab", "project-1");
+  const labels = useContextMenuStore.getState().menu!.items.map((i) => ("label" in i ? i.label : "separator"));
+  expect(labels[labels.indexOf("Hibernate Tab") + 1]).toBe("Close Tab");
+
+  // Not the active tab, a remote project or a tab that already sleeps.
+  for (const name of ["Frontend", "idea", "Docs"]) {
+    fireEvent.contextMenu(screen.getByRole("tab", { name: new RegExp(name) }));
+    expect(hibernate()).toBeUndefined();
+    // The tab's own actions stay available on a dormant tab.
+    expect(useContextMenuStore.getState().menu!.items.some((i) => "label" in i && i.label === "Close Tab")).toBe(true);
+  }
+});
 it("renders a flat remote host label on remote project tabs and leaves local tabs plain", () => {
   useWindowGroup.setState({
     tabs: [
@@ -171,6 +202,84 @@ it("renders a flat remote host label on remote project tabs and leaves local tab
   expect(remoteItem.querySelector('[role="tab"]')?.getAttribute("title")).toBe(
     "SSH: deng@deng-thinkpad.local — /home/deng/openidea_all",
   );
+});
+
+it("keeps direct P2P tabs quiet and surfaces relay state with warning tint and link tooltips", () => {
+  useWindowGroup.setState({
+    tabs: [
+      {
+        label: "main",
+        name: "acme-api",
+        root: "iroh://host-1/home/dev/acme-api",
+        remoteHost: "dev-box",
+        current: true,
+      },
+      {
+        label: "project-1",
+        name: "companion",
+        root: "iroh://host-1/home/dev/companion",
+        remoteHost: "dev-box",
+        current: false,
+      },
+      {
+        label: "project-2",
+        name: "other",
+        root: "iroh://host-2/home/dev/other",
+        remoteHost: "lab-box",
+        current: false,
+      },
+    ],
+  });
+
+  // Direct P2P: quiet chip label, no warning attribute, tooltip carries path & RTT.
+  useRemote.setState({
+    irohLink: { hostId: "host-1", direct: true, rttMs: 12, customRelay: false },
+  });
+  const { rerender } = render(<WindowGroupTabs />);
+  const mainChip = () => document.querySelector('[data-project-tab="main"] [data-remote-kind="iroh"]')!;
+  const siblingChip = () => document.querySelector('[data-project-tab="project-1"] [data-remote-kind="iroh"]')!;
+  const otherChip = () => document.querySelector('[data-project-tab="project-2"] [data-remote-kind="iroh"]')!;
+
+  expect(mainChip().textContent).toBe("P2P · dev-box");
+  expect(mainChip()).not.toHaveAttribute("data-remote-relayed");
+  expect(mainChip()).not.toHaveClass(styles.remoteChipRelayed!);
+  expect(document.querySelector('[data-project-tab="main"] [role="tab"]')).toHaveAttribute(
+    "title",
+    "P2P: dev-box — /home/dev/acme-api (Direct P2P, 12 ms)",
+  );
+
+  // Public relay: host-1 tabs show P2P (Relay) + warning class; other host stays unaffected.
+  useRemote.setState({
+    irohLink: { hostId: "host-1", direct: false, rttMs: 84, customRelay: false },
+  });
+  rerender(<WindowGroupTabs />);
+  expect(mainChip().textContent).toBe("P2P (Relay) · dev-box");
+  expect(mainChip()).toHaveAttribute("data-remote-relayed", "");
+  expect(mainChip()).toHaveClass(styles.remoteChipRelayed!);
+  expect(siblingChip().textContent).toBe("P2P (Relay) · dev-box");
+  expect(siblingChip()).toHaveAttribute("data-remote-relayed", "");
+  expect(otherChip().textContent).toBe("P2P · lab-box");
+  expect(otherChip()).not.toHaveAttribute("data-remote-relayed");
+  expect(document.querySelector('[data-project-tab="main"] [role="tab"]')).toHaveAttribute(
+    "title",
+    "P2P (Relay): dev-box — /home/dev/acme-api (Public iroh relay, 84 ms)",
+  );
+
+  // Custom relay without RTT omits the ms suffix.
+  useRemote.setState({
+    irohLink: { hostId: "host-1", direct: false, rttMs: null, customRelay: true },
+  });
+  rerender(<WindowGroupTabs />);
+  expect(document.querySelector('[data-project-tab="main"] [role="tab"]')).toHaveAttribute(
+    "title",
+    "P2P (Relay): dev-box — /home/dev/acme-api (Custom iroh relay)",
+  );
+
+  // Lost connection clears relay cue on the tab.
+  useRemote.setState({ lost: "dev-box" });
+  rerender(<WindowGroupTabs />);
+  expect(mainChip().textContent).toBe("P2P · dev-box");
+  expect(mainChip()).not.toHaveAttribute("data-remote-relayed");
 });
 
 describe("WindowGroupTabs drag reordering", () => {

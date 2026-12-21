@@ -8,6 +8,7 @@ import { findExtension, findResultLines, findScope, type FindOptions } from "@/e
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
 import { overviewLane } from "@/editor/core/cm/lanes";
 import { logLanguage } from "@/editor/core/cm/log";
+import { boundedAppend } from "@/editor/core/cm/logAppend";
 import { caretExtension, fontZoom, setFontZoom, softWrapActive, stepFontZoom } from "@/editor/core/cm/prefs";
 import { fontExtension, heavyExtension, lineNumbersExtension, prefsOf } from "@/editor/core/cm/setup";
 import { openideaTheme } from "@/editor/core/cm/theme";
@@ -22,7 +23,7 @@ import logStyles from "@/ui/LogPane.module.css";
 import type { EditorInput } from "@/workbench/contributions";
 import { usePlugins } from "../store";
 import { bindLogControls } from "./logActions";
-import { boundedLog, type PluginLogEditorData } from "./logTab";
+import type { PluginLogEditorData } from "./logTab";
 import { logTabPtyBackend, webPtyBackend } from "./ptyBackend";
 import { outputKey, usePluginOutput } from "./outputStore";
 import { ptyBridge } from "./ptyBridge";
@@ -358,22 +359,11 @@ function PluginLogEditorBody({ input, data }: { input: EditorInput; data: Plugin
     let frame = 0;
     const append = (text: string) => {
       if (stopped) return;
-      const previous = receivedRef.current ? view.state.doc.toString() : "";
+      const keep = receivedRef.current;
       receivedRef.current = true;
       const clean = text.replace(/\r\n/g, "\n").replace(ANSI, "");
-      const result = boundedLog(previous + clean);
-      const removed = previous.length + clean.length - result.length;
       const stick = stickRef.current;
-      if (view.state.doc.toString() !== previous || removed > previous.length) {
-        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: result } });
-      } else {
-        view.dispatch({
-          changes: [
-            { from: 0, to: removed, insert: "" },
-            { from: previous.length, insert: clean },
-          ],
-        });
-      }
+      view.dispatch({ changes: boundedAppend(view.state, clean, keep) });
       if (stick && !findOpenRef.current) view.scrollDOM.scrollTop = view.scrollDOM.scrollHeight;
     };
     const flush = () => {

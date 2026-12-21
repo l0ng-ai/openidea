@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { AgentEntry, AgentTask } from "@/bindings";
@@ -466,6 +466,10 @@ describe("Agent chat font size zoom", () => {
     expect(session.style.getPropertyValue("--agent-font-ui")).toBe("");
     expect(session.style.getPropertyValue("--agent-font-code")).toBe("");
     expect(session.style.getPropertyValue("--agent-fs-code-chosen")).toBe("");
+    expect(session.style.getPropertyValue("--fs-ui")).toBe("");
+    expect(session.style.getPropertyValue("--fs-code")).toBe("");
+    expect(session.hasAttribute("data-agent-custom-chat")).toBe(false);
+    expect(session.style.getPropertyValue("--agent-ui-fs")).toBe("");
 
     act(() =>
       useProject.setState((s) => ({
@@ -491,10 +495,172 @@ describe("Agent chat font size zoom", () => {
     expect(session.style.getPropertyValue("--agent-fs-code")).toBe("calc(15px + var(--agent-font-zoom, 0px))");
     expect(session.style.getPropertyValue("--agent-fs-code-chosen")).toBe("var(--agent-fs-code)");
     expect(session.style.getPropertyValue("--lh-code")).toBe("25px");
+    // The surface's own interface and code tokens follow the dedicated Agent sizes, not
+    // the global Appearance/Editor font sizes.
+    expect(session.style.getPropertyValue("--fs-ui")).toBe("16px");
+    expect(session.style.getPropertyValue("--fs-small")).toBe("15px");
+    expect(session.style.getPropertyValue("--fs-tiny")).toBe("14px");
+    expect(session.style.getPropertyValue("--fs-code")).toBe("15px");
+    // Fixed composer chrome keeps the global interface scale to match portaled popups.
+    expect(session.hasAttribute("data-agent-custom-chat")).toBe(true);
+    expect(session.style.getPropertyValue("--agent-ui-fs")).toBe("13px");
+    expect(session.style.getPropertyValue("--agent-ui-fs-small")).toBe("12px");
+    expect(session.style.getPropertyValue("--agent-ui-fs-tiny")).toBe("11px");
 
     // Keyboard zoom steps on top of the chosen chat size, not the interface size.
     act(() => stepAgentSurfaceFontZoom("agent:t1", 2));
     expect(session.style.getPropertyValue("--markdown-zoom-scale")).toBe("1.125");
+  });
+
+  it("shows the Agent font size indicator using the dedicated chat size, and resets or closes it", async () => {
+    act(() =>
+      useProject.setState((s) => ({
+        ...s,
+        settings: {
+          appearance: { useCustomFont: true, uiFontSize: 18 },
+          editor: { fontSize: 30, general: { wheelZoom: true } },
+          agents: {
+            chatUseUiFont: false,
+            chatFontSize: 16,
+            chatFontFamily: "Maple Mono NF CN",
+            chatFontFallback: "",
+            codeUseDefaultFont: false,
+            codeFontSize: 20,
+            codeFontFamily: "Hack",
+            codeFontFallback: "",
+          },
+        } as never,
+      })),
+    );
+    const { container } = render(
+      <SessionEditor
+        docked
+        input={{
+          kind: SESSION_KIND,
+          key: sessionKey("t1"),
+          data: { task: "t1" },
+        }}
+      />,
+    );
+    const session = container.querySelector<HTMLElement>(`.${styles.session}`)!;
+    const stream = container.querySelector<HTMLElement>(`.${styles.stream}`)!;
+
+    expect(within(session).queryByRole("group", { name: "Agent font size" })).toBeNull();
+    expect(session.style.getPropertyValue("--fs-ui")).toBe("16px");
+    expect(session.style.getPropertyValue("--fs-small")).toBe("15px");
+    expect(session.style.getPropertyValue("--fs-code")).toBe("20px");
+    expect(session.style.getPropertyValue("--agent-ui-fs")).toBe("18px");
+    expect(session.style.getPropertyValue("--agent-ui-fs-small")).toBe("17px");
+
+    // Changing the main interface size leaves the dedicated Agent tokens alone, while fixed
+    // composer chrome follows the global interface size to match portaled popups.
+    act(() =>
+      useProject.setState((s) => ({
+        ...s,
+        settings: { ...(s.settings as object), appearance: { useCustomFont: true, uiFontSize: 11 } } as never,
+      })),
+    );
+    expect(session.style.getPropertyValue("--fs-ui")).toBe("16px");
+    expect(session.style.getPropertyValue("--fs-code")).toBe("20px");
+    expect(session.style.getPropertyValue("--agent-ui-fs")).toBe("11px");
+    expect(session.style.getPropertyValue("--agent-ui-fs-small")).toBe("10px");
+    expect(session.style.getPropertyValue("--agent-ui-fs-tiny")).toBe("9px");
+
+    stream.focus();
+    fireEvent.wheel(stream, { ctrlKey: true, deltaY: -100 });
+    expect(session.style.getPropertyValue("--agent-font-zoom")).toBe("1px");
+    const indicator = within(session).getByRole("group", { name: "Agent font size" });
+    expect(within(indicator).getByRole("status")).toHaveTextContent("Font size: 17 px");
+    expect(within(indicator).getByRole("button", { name: "Open Agent Settings" })).toBeTruthy();
+
+    fireEvent.click(within(indicator).getByRole("button", { name: "Reset Font Size" }));
+    expect(useAgentFontZoom.getState().bySurface["docked:agent:t1"]).toBeUndefined();
+    expect(session.style.getPropertyValue("--agent-font-zoom")).toBe("0px");
+    expect(within(session).queryByRole("group", { name: "Agent font size" })).toBeNull();
+    expect(stream).toHaveFocus();
+
+    // Escape closes the indicator without resetting the zoom and returns focus to the chat.
+    fireEvent.wheel(stream, { ctrlKey: true, deltaY: -100 });
+    const again = within(session).getByRole("group", { name: "Agent font size" });
+    const resetButton = within(again).getByRole("button", { name: "Reset Font Size" });
+    resetButton.focus();
+    fireEvent.keyDown(resetButton, { key: "Escape" });
+    expect(within(session).queryByRole("group", { name: "Agent font size" })).toBeNull();
+    expect(useAgentFontZoom.getState().bySurface["docked:agent:t1"]).toBe(1);
+    expect(stream).toHaveFocus();
+  });
+
+  it("uses the interface size as the indicator base when the Agent chat follows the interface font", () => {
+    act(() =>
+      useProject.setState((s) => ({
+        ...s,
+        settings: {
+          appearance: { useCustomFont: true, uiFontSize: 18 },
+          editor: { general: { wheelZoom: true } },
+        } as never,
+      })),
+    );
+    const { container } = render(
+      <SessionEditor
+        docked
+        input={{
+          kind: SESSION_KIND,
+          key: sessionKey("t1"),
+          data: { task: "t1" },
+        }}
+      />,
+    );
+    const session = container.querySelector<HTMLElement>(`.${styles.session}`)!;
+    const stream = container.querySelector<HTMLElement>(`.${styles.stream}`)!;
+    expect(session.style.getPropertyValue("--fs-ui")).toBe("");
+
+    fireEvent.wheel(stream, { ctrlKey: true, deltaY: -100 });
+    const indicator = within(session).getByRole("group", { name: "Agent font size" });
+    expect(within(indicator).getByRole("status")).toHaveTextContent("Font size: 19 px");
+  });
+
+  it("shows the Agent font size indicator only on the most recently zoomed chat surface", () => {
+    act(() =>
+      useProject.setState((s) => ({
+        ...s,
+        settings: { editor: { general: { wheelZoom: true } } } as never,
+      })),
+    );
+    const { container } = render(
+      <div>
+        <EditorTabIdProvider value="tab-1">
+          <SessionEditor
+            input={{
+              kind: SESSION_KIND,
+              key: sessionKey("t1"),
+              data: { task: "t1" },
+            }}
+          />
+        </EditorTabIdProvider>
+        <EditorTabIdProvider value="tab-2">
+          <SessionEditor
+            input={{
+              kind: SESSION_KIND,
+              key: sessionKey("t2"),
+              data: { task: "t2" },
+            }}
+          />
+        </EditorTabIdProvider>
+      </div>,
+    );
+    const sessions = container.querySelectorAll<HTMLElement>(`.${styles.session}`);
+    const session1 = sessions[0]!;
+    const session2 = sessions[1]!;
+    const stream1 = session1.querySelector<HTMLElement>(`.${styles.stream}`)!;
+    const stream2 = session2.querySelector<HTMLElement>(`.${styles.stream}`)!;
+
+    fireEvent.wheel(stream1, { ctrlKey: true, deltaY: -100 });
+    expect(within(session1).getByRole("group", { name: "Agent font size" })).toBeTruthy();
+    expect(within(session2).queryByRole("group", { name: "Agent font size" })).toBeNull();
+
+    fireEvent.wheel(stream2, { ctrlKey: true, deltaY: -100 });
+    expect(within(session1).queryByRole("group", { name: "Agent font size" })).toBeNull();
+    expect(within(session2).getByRole("group", { name: "Agent font size" })).toBeTruthy();
   });
 
   it("prunes bySurface entries when a tab closes or a task is removed", () => {

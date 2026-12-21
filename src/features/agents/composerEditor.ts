@@ -161,14 +161,21 @@ class ChipWidget extends WidgetType {
     readonly path: string,
     readonly mention: Mention,
     readonly text: string,
+    readonly selected: boolean,
   ) {
     super();
   }
   eq(other: ChipWidget) {
-    return other.path === this.path && other.text === this.text;
+    return other.path === this.path && other.text === this.text && other.selected === this.selected;
+  }
+  updateDOM(dom: HTMLElement, _view: EditorView, from: ChipWidget) {
+    if (from.path !== this.path || from.text !== this.text) return false;
+    dom.classList.toggle(chipStyles.selected!, this.selected);
+    return true;
   }
   toDOM(view: EditorView) {
     const chip: HTMLElement = chipElement(this.path, this.mention, () => removeChip(view, chip));
+    chip.classList.toggle(chipStyles.selected!, this.selected);
     // Keep the editor's focus and caret; a click opens the file.
     chip.addEventListener("mousedown", (e) => e.preventDefault());
     chip.addEventListener("click", (e) => {
@@ -196,14 +203,21 @@ class LinkChipWidget extends WidgetType {
   constructor(
     readonly url: string,
     readonly label: string | null,
+    readonly selected: boolean,
   ) {
     super();
   }
   eq(other: LinkChipWidget) {
-    return other.url === this.url && other.label === this.label;
+    return other.url === this.url && other.label === this.label && other.selected === this.selected;
+  }
+  updateDOM(dom: HTMLElement, _view: EditorView, from: LinkChipWidget) {
+    if (from.url !== this.url || from.label !== this.label) return false;
+    dom.classList.toggle(chipStyles.selected!, this.selected);
+    return true;
   }
   toDOM(view: EditorView) {
     const chip: HTMLElement = linkChipElement(this.url, this.label, () => removeChip(view, chip));
+    chip.classList.toggle(chipStyles.selected!, this.selected);
     // Keep the editor's focus and caret.
     chip.addEventListener("mousedown", (e) => e.preventDefault());
     return chip;
@@ -271,7 +285,9 @@ class ArgHintWidget extends WidgetType {
 }
 
 const quoteMarker = Decoration.replace({});
-const codeLine = Decoration.line({ class: chipStyles.codeLine });
+/** A fence line hidden while the caret edits inside its block (the text stays in the draft). */
+const hiddenFenceLine = Decoration.line({ class: chipStyles.hiddenFence });
+const hiddenFence = Decoration.replace({});
 
 interface Painted {
   decorations: DecorationSet;
@@ -288,15 +304,36 @@ function paint(state: EditorState): Painted {
   const chips: Chip[] = [];
   const cards: { from: number; to: number }[] = [];
   const { doc } = state;
-  const head = state.selection.main.head;
+  const selection = state.selection.main;
+  const head = selection.head;
+  const selected = (token: LineToken) => !selection.empty && selection.from < token.to && selection.to > token.from;
   // Line numbers (1-based) inside ``` blocks: no chips or quotes there.
   const coded = new Set<number>();
   for (const fence of fencedBlocks(doc.toString().split("\n"))) {
     const from = doc.line(fence.open + 1).from;
     const to = doc.line(fence.close + 1).to;
     for (let n = fence.open + 1; n <= fence.close + 1; n++) coded.add(n);
-    if (head > from && head <= to) {
-      for (let n = fence.open + 1; n <= fence.close + 1; n++) decorations.push(codeLine.range(doc.line(n).from));
+    const isPlainMarkdown = fence.info.trim() === "";
+    if (isPlainMarkdown || (head > from && head <= to)) {
+      // Hide both fence lines while the caret edits inside the block (and always for plain
+      // markdown blocks, which stay as a shaded rounded zone instead of collapsing to a card).
+      for (let n = fence.open + 1; n <= fence.close + 1; n++) {
+        const line = doc.line(n);
+        const isFence = n === fence.open + 1 || n === fence.close + 1;
+        if (isFence) {
+          decorations.push(hiddenFenceLine.range(line.from));
+          if (line.length > 0) decorations.push(hiddenFence.range(line.from, line.to));
+          continue;
+        }
+        const cls = [
+          chipStyles.codeBlock,
+          n === fence.open + 2 ? chipStyles.codeBlockFirst : "",
+          n === fence.close ? chipStyles.codeBlockLast : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+        decorations.push(Decoration.line({ class: cls }).range(line.from));
+      }
       continue;
     }
     const body =
@@ -325,11 +362,13 @@ function paint(state: EditorState): Painted {
       }
       if (token.kind === "link") {
         // Still being typed or pasted (the caret at its end), or opened to edit: as text.
-        if (editing === token.from || (head > token.from && head <= token.to)) {
+        if (editing === token.from || (selection.empty && head > token.from && head <= token.to)) {
           decorations.push(Decoration.mark({ class: chipStyles.pending }).range(token.from, token.to));
           continue;
         }
-        const chip = Decoration.replace({ widget: new LinkChipWidget(token.url!, token.label ?? null) });
+        const chip = Decoration.replace({
+          widget: new LinkChipWidget(token.url!, token.label ?? null, selected(token)),
+        });
         decorations.push(chip.range(token.from, token.to));
         atomic.push(chip.range(token.from, token.to));
         chips.push({ from: token.from, to: token.to });
@@ -342,7 +381,7 @@ function paint(state: EditorState): Painted {
         continue;
       }
       const chip = Decoration.replace({
-        widget: new ChipWidget(ref.path, mention, token.value),
+        widget: new ChipWidget(ref.path, mention, token.value, selected(token)),
       });
       decorations.push(chip.range(token.from, token.to));
       atomic.push(chip.range(token.from, token.to));
@@ -371,6 +410,9 @@ const painted = StateField.define<Painted>({
     const changed =
       tr.docChanged ||
       selectionSensitive ||
+      (tr.selection &&
+        value.chips.length > 0 &&
+        (!tr.startState.selection.main.empty || !tr.newSelection.main.empty)) ||
       tr.effects.some((e) => e.is(setReferences) || e.is(setCommands) || e.is(unfold)) ||
       tr.startState.field(unfolded) !== tr.state.field(unfolded);
     return changed ? paint(tr.state) : value;
@@ -398,4 +440,18 @@ const unfoldOnBackspace = keymap.of([
 
 export function referenceExtensions(): Extension {
   return [references, commandsField, unfolded, painted, unfoldOnBackspace];
+}
+
+const autoDirectionLine = Decoration.line({ attributes: { dir: "auto" } });
+
+/** Each line takes the direction of its first strong character: Persian, Arabic or Hebrew lines run right to left. */
+export function lineDirectionExtensions(): Extension {
+  return [
+    EditorView.perLineTextDirection.of(true),
+    EditorView.decorations.compute(["doc"], (state) => {
+      const lines: Range<Decoration>[] = [];
+      for (let n = 1; n <= state.doc.lines; n++) lines.push(autoDirectionLine.range(state.doc.line(n).from));
+      return Decoration.set(lines);
+    }),
+  ];
 }

@@ -1,0 +1,62 @@
+/p/app/src/main/java/com/example/notes/Legacy.java:5: error: cannot find symbol
+    Missing m;
+    ^
+  symbol:   class Missing
+  location: class Legacy
+/p/app/src/main/java/com/example/notes/Legacy.java:4: error: incompatible types: String cannot be converted to int
+    int n = "s";
+            ^
+2 errors
+/p/app/src/main/java/com/example/notes/Legacy.java:5: error: cannot find symbol
+    Missing m;
+    ^
+  symbol:   class Missing
+  location: class Legacy
+/p/app/src/main/java/com/example/notes/Legacy.java:4: error: incompatible types: String cannot be converted to int
+    int n = "s";
+            ^
+2 errors
+
+FAILURE: Build completed with 2 failures.
+
+1: Task failed with an exception.
+-----------
+* What went wrong:
+Execution failed for task ':app:compileFreeDebugJavaWithJavac'.
+> Compilation failed; see the compiler output below.
+  /p/app/src/main/java/com/example/notes/Legacy.java:4: error: incompatible types: String cannot be converted to int
+      int n = "s";
+              ^
+  /p/app/src/main/java/com/example/notes/Legacy.java:5: error: cannot find symbol
+      Missing m;
+      ^
+    symbol:   class Missing
+    location: class Legacy
+  2 errors
+
+* Try:
+> Check your code and dependencies to fix the compilation error(s)
+> Run with --scan to get full insights.
+==============================================================================
+
+2: Task failed with an exception.
+-----------
+* What went wrong:
+Execution failed for task ':app:compilePaidDebugJavaWithJavac'.
+> Compilation failed; see the compiler output below.
+  /p/app/src/main/java/com/example/notes/Legacy.java:4: error: incompatible types: String cannot be converted to int
+      int n = "s";
+              ^
+  /p/app/src/main/java/com/example/notes/Legacy.java:5: error: cannot find symbol
+      Missing m;
+      ^
+    symbol:   class Missing
+    location: class Legacy
+  2 errors
+
+* Try:
+> Check your code and dependencies to fix the compilation error(s)
+> Run with --scan to get full insights.
+==============================================================================
+
+BUILD FAILED in 3s

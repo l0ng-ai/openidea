@@ -13,9 +13,18 @@
  * or the wheel direction (`WheelUp`, `WheelDown`), optionally with modifiers.
  */
 import { create } from "zustand";
-import { executeAction, executeActionFrom, getAction, isActionEnabled, isActionKeyEnabled } from "./actions";
+import {
+  executeAction,
+  executeActionFrom,
+  getAction,
+  isActionEnabled,
+  isActionKeyEnabled,
+  type Action,
+} from "./actions";
 import { evaluateWhen, getContext, type ContextKeys } from "./context";
+import { dispatchOverrides, shortcutFamilies, shortcutOverride, shortcutParent } from "./keymaps/shortcutInheritance";
 import { intellijMacos } from "./keymaps/intellij-macos";
+import { intellijClassicMacos } from "./keymaps/intellij-classic-macos";
 import { intellijWindows } from "./keymaps/intellij-windows";
 import { vscodeMacos } from "./keymaps/vscode-macos";
 import { vscodeWindows } from "./keymaps/vscode-windows";
@@ -23,9 +32,15 @@ import { eclipseMacos } from "./keymaps/eclipse-macos";
 import { eclipseWindows } from "./keymaps/eclipse-windows";
 import { netbeansMacos } from "./keymaps/netbeans-macos";
 import { netbeansWindows } from "./keymaps/netbeans-windows";
+import { visualStudioMacos } from "./keymaps/visualstudio-macos";
+import { visualStudioWindows } from "./keymaps/visualstudio-windows";
+import { resharperMacos } from "./keymaps/resharper-macos";
+import { resharperWindows } from "./keymaps/resharper-windows";
 import { usePlatform } from "./platformInfo";
 import { tx } from "./i18n";
 import { isImeKey } from "./ime";
+import { FIELD_EDIT_EVENT, fieldEditChange } from "./fieldEdit";
+import { insertPastCmdGuard } from "./webkitCmdInput";
 import { isPageSwipe, PAGE_SWIPE_EVENT } from "./pageSwipe";
 
 export type Keymap = Record<string, string[]>;
@@ -40,6 +55,7 @@ export function defaultPreset(): string {
 
 export const PRESETS: Record<string, Keymap> = {
   "intellij-macos": intellijMacos,
+  "intellij-classic-macos": intellijClassicMacos,
   "intellij-windows": intellijWindows,
   "vscode-macos": vscodeMacos,
   "vscode-windows": vscodeWindows,
@@ -47,11 +63,16 @@ export const PRESETS: Record<string, Keymap> = {
   "eclipse-windows": eclipseWindows,
   "netbeans-macos": netbeansMacos,
   "netbeans-windows": netbeansWindows,
+  "visualstudio-macos": visualStudioMacos,
+  "visualstudio-windows": visualStudioWindows,
+  "resharper-macos": resharperMacos,
+  "resharper-windows": resharperWindows,
 };
 
 /** Display names of the presets, in menu order. */
 export const PRESET_TITLES: Record<string, string> = {
   "intellij-macos": "macOS",
+  "intellij-classic-macos": "IntelliJ IDEA Classic",
   "intellij-windows": "Windows",
   "vscode-macos": "VS Code (macOS)",
   "vscode-windows": "VS Code (Windows)",
@@ -59,6 +80,10 @@ export const PRESET_TITLES: Record<string, string> = {
   "eclipse-windows": "Eclipse",
   "netbeans-macos": "NetBeans (macOS)",
   "netbeans-windows": "NetBeans",
+  "visualstudio-macos": "Visual Studio (macOS)",
+  "visualstudio-windows": "Visual Studio",
+  "resharper-macos": "ReSharper (macOS)",
+  "resharper-windows": "ReSharper",
 };
 
 /** ⌘ held on macOS, Ctrl elsewhere: the modifier of ⌘/Ctrl-click and copy/paste. */
@@ -238,9 +263,25 @@ function platformPreset(preset: string): Keymap {
   return { ...own, [id]: own[id].filter((binding) => binding !== "Button2") };
 }
 
+/**
+ * Whether `stroke` opens Find on a surface that has Find but no Replace (read-only previews, data
+ * views). Keymaps that fold Find into one Find/Replace dialog bind only `find.replaceInFile`
+ * (Eclipse: Ctrl+F) and leave `find.inFile` unbound; those strokes open Find too.
+ */
+export function isFindStroke(stroke: string): boolean {
+  const matches = (id: string) => bindingsFor(id).some((b) => normalizeBinding(b) === stroke);
+  if (matches("find.inFile")) return true;
+  return bindingsFor("find.inFile").length === 0 && matches("find.replaceInFile");
+}
+
 export function bindingsFor(actionId: string): string[] {
   const { preset, overrides, extensions } = useKeymap.getState();
-  return overrides[actionId] ?? platformPreset(preset)[actionId] ?? usableExtensionBindings(extensions)[actionId] ?? [];
+  return (
+    shortcutOverride(actionId, overrides) ??
+    platformPreset(preset)[actionId] ??
+    usableExtensionBindings(extensions)[actionId] ??
+    []
+  );
 }
 
 let bindingsCache: {
@@ -268,9 +309,10 @@ function cachedBindings() {
   const base: Keymap = { ...usableExtensionBindings(extensions), ...platformPreset(preset) };
   // Keep overridden actions after preset/extension entries even when the action id already exists in the preset,
   // so user overrides win over preset bindings on the same keystroke.
+  const dispatch = dispatchOverrides(overrides);
   const entries: Array<[string, string[]]> = [
-    ...Object.entries(base).filter(([id]) => !Object.hasOwn(overrides, id)),
-    ...Object.entries(overrides),
+    ...Object.entries(base).filter(([id]) => !shortcutFamilies.has(id) && !Object.hasOwn(dispatch, id)),
+    ...Object.entries(dispatch),
   ];
   const pairs = entries.flatMap(([id, keys]) => keys.map((k) => [normalizeBinding(k), id] as [string, string]));
   const hasWheel = pairs.some(([binding, id]) => isWheelBinding(binding) && supportsWheelShortcut(id));
@@ -305,7 +347,8 @@ function usableExtensionBindings(extensions: Keymap | undefined = {}): Keymap {
     extensionCache.overrides === overrides
   )
     return extensionCache.usable;
-  const builtIn: Keymap = { ...platformPreset(preset), ...overrides };
+  const builtIn: Keymap = { ...platformPreset(preset), ...dispatchOverrides(overrides) };
+  for (const id of shortcutFamilies.keys()) delete builtIn[id];
   const taken = new Set(Object.values(builtIn).flatMap((keys) => keys.map(normalizeBinding)));
   const usable: Keymap = {};
   for (const [id, keys] of Object.entries(extensions)) {
@@ -517,8 +560,12 @@ export function primaryKeyBinding(actionId: string): string | undefined {
   return bindingsFor(actionId).find((b) => !isMouseBinding(b) && !isPageSwipe(b));
 }
 
-export function shortcutLabel(actionId: string): string | undefined {
-  const b = primaryKeyBinding(actionId);
+export function hasShortcutOverride(actionId: string): boolean {
+  return shortcutOverride(actionId, useKeymap.getState().overrides) !== undefined;
+}
+
+export function shortcutLabel(actionId: string, fallback?: string): string | undefined {
+  const b = primaryKeyBinding(actionId) ?? (fallback && !hasShortcutOverride(actionId) ? fallback : undefined);
   return b ? formatBinding(b) : undefined;
 }
 
@@ -527,6 +574,16 @@ export function shortcutLabel(actionId: string): string | undefined {
 
 /** How long IDEA waits for the second stroke of a chord. */
 const CHORD_TIMEOUT = 2000;
+
+const STROKE_PARTS_RE = /^((?:(?:Ctrl|Alt|Shift|Meta)\+)*)(.+)$/;
+
+/** `stroke` without the modifiers `previous` also holds: `Ctrl+Shift+U` after `Ctrl+Shift+G` is `U`. */
+function withoutModifiersOf(stroke: string, previous: string): string {
+  const [, mods = "", key = stroke] = STROKE_PARTS_RE.exec(stroke) ?? [];
+  const held = new Set((STROKE_PARTS_RE.exec(previous)?.[1] ?? "").split("+").filter(Boolean));
+  return [...mods.split("+").filter((m) => m && !held.has(m)), key].join("+");
+}
+
 /** IDEA's double-modifier timing: each press/release step. */
 const DOUBLE_TAP_STEP_MS = 300;
 /** A modifier tap this soon after typing another key is part of typing, not a gesture. */
@@ -679,6 +736,44 @@ function moveFieldCaret(field: HTMLInputElement | HTMLTextAreaElement, key: stri
   return true;
 }
 
+/**
+ * Runs an editor action's `fieldEdit` on a writable text field: on its selection, or on the
+ * word at its caret. The new text is typed in, so the field's undo and change events see it.
+ * An editor-based field (`TextField`) gets it as an event and makes the change itself.
+ * False when there is nothing to change.
+ */
+function editField(target: EventTarget | null, fieldEdit: NonNullable<Action["fieldEdit"]>): boolean {
+  const editorField = target instanceof Element ? target.closest<HTMLElement>("[data-editor-text-field]") : null;
+  if (editorField) {
+    const event = new CustomEvent(FIELD_EDIT_EVENT, { detail: fieldEdit, cancelable: true });
+    const content = editorField.querySelector(".cm-content");
+    return !!content && !content.dispatchEvent(event);
+  }
+  if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) return false;
+  if (target.readOnly || target.disabled) return false;
+  if (target instanceof HTMLInputElement && !TEXT_INPUT_TYPES.has(target.type)) return false;
+  const change = fieldEditChange(
+    target.value,
+    target.selectionStart ?? 0,
+    target.selectionEnd ?? target.selectionStart ?? 0,
+    fieldEdit,
+  );
+  if (!change) return false;
+  const { from, to, text } = change;
+  target.setSelectionRange(from, to);
+  const typed =
+    typeof document.execCommand === "function" &&
+    insertPastCmdGuard(() => document.execCommand("insertText", false, text));
+  if (!typed) {
+    target.setRangeText(text, from, to);
+    target.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  target.setSelectionRange(from, from + text.length);
+  return true;
+}
+
+const TEXT_INPUT_TYPES: ReadonlySet<string> = new Set(["text", "search", "url", "tel", ""]);
+
 function isPlainTextField(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   if (!el || !el.tagName) return false;
@@ -694,14 +789,71 @@ function isPlainTextField(target: EventTarget | null): boolean {
 function whenContextForKey(e: KeyboardEvent, ctx: ContextKeys): ContextKeys {
   const node = e.composedPath()[0] ?? e.target;
   const el = node instanceof Element ? node : null;
-  if (el?.closest(".cm-editor")) return ctx;
+  // In a popup, TextField is a control. Diff editors and code previews keep their shortcuts.
+  const editor = el?.closest(".cm-editor");
+  if (editor && !editor.hasAttribute("data-editor-text-field")) return ctx;
   if (!isPlainTextField(node) && !ctx.popupOpen) return ctx;
-  return { ...ctx, editorTextFocus: false, diffEditorFocus: false, suspendEditorKeys: true };
+  return {
+    ...ctx,
+    editorTextFocus: false,
+    diffEditorFocus: false,
+    embeddedEditorFocus: false,
+    suspendEditorKeys: true,
+  };
+}
+
+/** A previously assigned standalone key keeps its original scope. A copy of a shared key stays local. */
+export function shortcutKeyWhen(
+  action: Pick<Action, "id" | "keyWhen" | "sharedKeyWhen">,
+  draft: KeymapDraft,
+  binding?: string,
+): string | undefined {
+  if (!action.sharedKeyWhen) return action.keyWhen;
+  const parent = shortcutParent(action.id);
+  if (!binding || !parent) return action.sharedKeyWhen;
+  const preset = PRESETS[draft.preset];
+  const shared = [preset?.[action.id], preset?.[parent], draft.overrides[parent]];
+  return shared.some((keys) => keys?.some((b) => normalizeBinding(b) === binding))
+    ? action.sharedKeyWhen
+    : action.keyWhen;
+}
+
+export function actionForShortcut(id: string, binding?: string): Action | undefined {
+  const action = getAction(id);
+  if (!action?.sharedKeyWhen) return action;
+  return { ...action, keyWhen: shortcutKeyWhen(action, useKeymap.getState(), binding) };
 }
 
 function actionEnabledForKey(action: NonNullable<ReturnType<typeof getAction>>, e: KeyboardEvent): boolean {
   const ctx = getContext();
   return isActionEnabled(action, whenContextForKey(e, ctx)) && evaluateWhen(action.keyWhen, ctx);
+}
+
+/**
+ * Whether the keymap gives `e`'s keystroke to an action that runs while a file editor has focus,
+ * whatever has focus now. An editor outside the editor tabs never edits its text with CodeMirror's
+ * own command for such a key (`embeddedEditorKeys`).
+ */
+export function isEditorActionKey(e: KeyboardEvent): boolean {
+  if (isImeKey(e) || isAltGrTyping(e)) return false;
+  const stroke = strokeOf(e);
+  if (!stroke) return false;
+  const editor: ContextKeys = {
+    ...getContext(),
+    editorTextFocus: true,
+    editorFocus: true,
+    textEditorActive: true,
+    toolWindowFocus: false,
+    popupOpen: false,
+    diffEditorFocus: false,
+    embeddedEditorFocus: false,
+    suspendEditorKeys: false,
+  };
+  return effectiveBindings().some(([binding, id]) => {
+    if (binding !== stroke) return false;
+    const action = actionForShortcut(id, binding);
+    return !!action && evaluateWhen(action.when, editor) && evaluateWhen(action.keyWhen, editor);
+  });
 }
 
 /** A character this key would have typed if the shortcut had not consumed it (⌥ on macOS, AltGr). */
@@ -734,8 +886,8 @@ export function isAltGrTyping(
   return e.key === "Dead" || e.key.toUpperCase() !== key;
 }
 
-function runIfEnabled(id: string): boolean {
-  const action = getAction(id);
+function runIfEnabled(id: string, binding: string): boolean {
+  const action = actionForShortcut(id, binding);
   if (!action || !isActionKeyEnabled(action)) return false;
   void executeActionFrom("keyboard", id);
   return true;
@@ -750,7 +902,7 @@ export function dispatchMouseShortcut(e: MouseEvent, prepare?: (id: string) => b
     .filter(([b]) => b === stroke)
     .map(([, id]) => id);
   for (const id of ids.reverse()) {
-    const action = getAction(id);
+    const action = actionForShortcut(id, stroke);
     if (!action || !isActionKeyEnabled(action)) continue;
     // A rectangular selection needs the drag; do not consume it as an ordinary click.
     if (id === "editor.createRectangularSelectionOnMouseDrag") return false;
@@ -801,6 +953,7 @@ export const FORWARDABLE_ACTIONS: ReadonlySet<string> = new Set([
   "navigate.superMethod",
   "navigate.callHierarchy",
   "navigate.typeHierarchy",
+  "navigate.methodHierarchy",
   "navigate.nextError",
   "navigate.prevError",
   "navigate.nextMethod",
@@ -828,6 +981,7 @@ export const FORWARDABLE_ACTIONS: ReadonlySet<string> = new Set([
   "toolwindow.resizeDown",
   "toolwindow.resizeLeft",
   "toolwindow.resizeRight",
+  "window.maximizeActiveView",
   "window.next",
   "window.previous",
   "window.nextTab",
@@ -881,7 +1035,7 @@ function runMouseBinding(stroke: string): boolean {
   const ids = effectiveBindings()
     .filter(([b]) => b === stroke)
     .map(([, id]) => id);
-  for (const id of ids.reverse()) if (runIfEnabled(id)) return true;
+  for (const id of ids.reverse()) if (runIfEnabled(id, stroke)) return true;
   return false;
 }
 
@@ -940,7 +1094,7 @@ export function installKeyboardDispatcher(
       .filter(([b]) => b === binding)
       .map(([, id]) => id);
     for (const id of ids.reverse()) {
-      const action = getAction(id);
+      const action = actionForShortcut(id, binding);
       if (!action || !actionEnabledForKey(action, e)) continue;
       return () => {
         e.preventDefault();
@@ -983,7 +1137,16 @@ export function installKeyboardDispatcher(
     }
 
     const bindings = effectiveBindings();
-    const physicalSeq = [...pending, stroke].join(" ");
+    let physicalSeq = [...pending, stroke].join(" ");
+    // A chord's next stroke typed while still holding the previous stroke's modifiers
+    // (Ctrl+Shift+G, then U with Ctrl+Shift down) finishes `Ctrl+Shift+G U`. A binding that
+    // names those modifiers itself (`Ctrl+K Ctrl+C`) is matched first.
+    if (chord && !bindings.some(([b]) => b === physicalSeq || b.startsWith(physicalSeq + " "))) {
+      const released = withoutModifiersOf(stroke, pending[pending.length - 1]!);
+      const relaxed = [...pending, released].join(" ");
+      if (released !== stroke && bindings.some(([b]) => b === relaxed || b.startsWith(relaxed + " ")))
+        physicalSeq = relaxed;
+    }
     // Preserve older presets' numeric-keypad aliases unless a preset distinguishes the physical key.
     const keypadAliases: Record<string, string> = {
       NumpadAdd: "+",
@@ -1003,10 +1166,8 @@ export function installKeyboardDispatcher(
     // in the project view instead of reaching the Git log's Edit Commit
     // Message. An unmatching `keyWhen` fails the enablement check below, and
     // when no `keyWhen` matches, the preset/override order decides as before.
-    const { overrides } = useKeymap.getState();
-    const isOverridden = (id: string) => Object.hasOwn(overrides, id);
     const keyWhenMatches = (id: string) => {
-      const action = getAction(id);
+      const action = actionForShortcut(id, seq);
       return !!action?.keyWhen && evaluateWhen(action.keyWhen, ctx);
     };
     const ordered = exact.reverse();
@@ -1016,11 +1177,11 @@ export function installKeyboardDispatcher(
     const presetFallback: string[] = [];
     for (const id of ordered) {
       const specific = keyWhenMatches(id);
-      if (isOverridden(id)) (specific ? overridePreferred : overrideFallback).push(id);
+      if (hasShortcutOverride(id)) (specific ? overridePreferred : overrideFallback).push(id);
       else (specific ? presetPreferred : presetFallback).push(id);
     }
     for (const id of [...overridePreferred, ...overrideFallback, ...presetPreferred, ...presetFallback]) {
-      const action = getAction(id);
+      const action = actionForShortcut(id, seq);
       // A caret action pressed where there is no text editor to move in: the key moves the
       // focused list, tree, popup or text field instead, ahead of other actions on the key.
       const navigation = NAVIGATION_KEYS[id];
@@ -1038,6 +1199,19 @@ export function installKeyboardDispatcher(
           reset();
           return;
         }
+      }
+      // An editor edit pressed in a text field changes the field's selected text the same way.
+      if (
+        action?.fieldEdit &&
+        !restricted &&
+        (!limit || limit(id)) &&
+        !actionEnabledForKey(action, e) &&
+        editField(e.composedPath()[0] ?? e.target, action.fieldEdit)
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        reset();
+        return;
       }
       if (
         action &&
@@ -1079,7 +1253,7 @@ export function installKeyboardDispatcher(
     const ids = effectiveBindings()
       .filter(([b]) => b === binding)
       .map(([, id]) => id);
-    for (const id of ids.reverse()) if (runIfEnabled(id)) return;
+    for (const id of ids.reverse()) if (runIfEnabled(id, binding)) return;
   };
 
   const onMouseDown = (e: MouseEvent) => {
@@ -1132,7 +1306,7 @@ export function installKeyboardDispatcher(
     wheelGesture = isDiscreteWheelEvent(e) ? null : { direction, at: e.timeStamp, binding: null };
     const match = effectiveBindings().findLast(([binding, id]) => {
       if (binding !== stroke || !supportsWheelShortcut(id)) return false;
-      const action = getAction(id);
+      const action = actionForShortcut(id, stroke);
       return !!action && isActionKeyEnabled(action);
     });
     if (!match) return;
@@ -1182,7 +1356,7 @@ export function installKeyboardDispatcher(
     const ids = effectiveBindings()
       .filter(([binding]) => binding === stroke)
       .map(([, id]) => id);
-    for (const id of ids.reverse()) if (runIfEnabled(id)) return;
+    for (const id of ids.reverse()) if (runIfEnabled(id, stroke)) return;
   };
   target.addEventListener(PAGE_SWIPE_EVENT, onSwipe);
   target.addEventListener("keydown", onKeyDown, true);
@@ -1229,11 +1403,12 @@ export function presetBindings(preset: string, id: string): string[] {
 
 const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
-/** Sets the full binding list of `id`; drops the override when it equals the preset. */
+/** For linked actions the presence of an override matters even when its keys match the preset. */
 export function withBindings(draft: KeymapDraft, id: string, bindings: readonly string[]): Keymap {
   const list = [...new Set(bindings.map(normalizeBinding))];
   const overrides = { ...draft.overrides };
-  if (sameList(list, presetBindings(draft.preset, id))) delete overrides[id];
+  if (!shortcutParent(id) && !shortcutFamilies.has(id) && sameList(list, presetBindings(draft.preset, id)))
+    delete overrides[id];
   else overrides[id] = list;
   return overrides;
 }

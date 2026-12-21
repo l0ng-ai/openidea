@@ -6,6 +6,7 @@
 import type { ActionContext } from "@/platform/actions";
 import { workflowSettings, type GitSettingsValid } from "@/platform/workflowSettings";
 import { call, commands } from "@/platform/ipc";
+import { isSameOrInside } from "@/platform/paths";
 import { toolWindowService } from "@/workbench/contributions";
 import { useCommit, type CommitTab } from "./commitStore";
 import type { FileStatus } from "@/bindings";
@@ -18,6 +19,7 @@ import { pushTargets, showPushDialog } from "./remoteUi";
 import { inspectPushTargets, selectedPushOperation } from "./pushInspection";
 import { runRemoteRound } from "./ops";
 import type { CommittedRepository } from "./changeOps";
+import { listOf, relOf, useChangelists } from "./changelists";
 import { repoName, useVcs, vcsKindOf } from "./store";
 
 export const isModalCommit = () => !workflowSettings().vcs.commit.nonModal;
@@ -35,9 +37,12 @@ export function showLocalChanges(tab: CommitTab = "changes", focus = true) {
 }
 
 /** Commit… (⌘K): focuses the commit message of the Commit window, or opens the Commit dialog. */
-export function openCommit() {
-  if (!isModalCommit()) return showLocalChanges("changes");
-  void import("./CommitDialog").then((m) => m.showCommitDialog());
+export function openCommit(preferredList: string | null = null) {
+  if (!isModalCommit()) {
+    useCommit.setState((s) => ({ messageFocus: true, focusTick: s.focusTick + 1 }));
+    return showLocalChanges("changes");
+  }
+  void import("./CommitDialog").then((m) => m.showCommitDialog(preferredList));
 }
 
 /**
@@ -45,33 +50,61 @@ export function openCommit() {
  * for either commit interface; otherwise the modal dialog keeps its Local Changes rule.
  */
 export function commitFromContext({ arg }: Pick<ActionContext, "arg"> = {}) {
-  const explicit = pathArgs(arg);
+  const explicit = parsePathArgs(arg);
   const fromLocalChanges = !!(document.activeElement as HTMLElement | null)?.closest?.('[data-changes-tree="local"]');
-  const selection = explicit.length ? explicit : fromLocalChanges ? useCommit.getState().selection : [];
-  if (explicit.length || isModalCommit())
-    useCommit.setState({ checks: selection.length ? includeOnly(useVcs.getState().status, selection) : new Map() });
-  openCommit();
+  const selection = (explicit ?? (fromLocalChanges ? useCommit.getState().selection : [])).map(stripSlash);
+  const { status } = useVcs.getState();
+  const modal = isModalCommit();
+  if (explicit !== null || modal)
+    useCommit.setState({ checks: explicit !== null || selection.length ? includeOnly(status, selection) : new Map() });
+  const first = modal ? firstSelectedChange(status, selection) : undefined;
+  openCommit(first ? listOf(useChangelists.getState().state, relOf(first.path)) : null);
 }
 
-/** Explicit Project view paths; keyboard and toolbar invocations have no scope of their own. */
-function pathArgs(arg: unknown): string[] {
-  return (Array.isArray(arg) ? arg : [arg]).filter(
-    (path): path is string => typeof path === "string" && path.length > 0,
-  );
+/**
+ * Explicit paths from the Project view or a plugin (`host::execute_command("vcs.commit", arg)`).
+ * Plugins pass a single string, so a JSON array string (`["a.rs","b.rs"]`) is parsed into an exact
+ * list of paths (including `[]` to uncheck all changes); non-JSON strings stay a single path.
+ * Returns `null` when no explicit scope was supplied.
+ */
+export function parsePathArgs(arg: unknown): string[] | null {
+  if (Array.isArray(arg)) {
+    const paths = arg.filter((path): path is string => typeof path === "string" && path.length > 0);
+    return paths.length ? paths : null;
+  }
+  if (typeof arg !== "string" || arg.length === 0) return null;
+  const trimmed = arg.trim();
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed) && parsed.every((p) => typeof p === "string")) {
+        return parsed.filter((path) => path.length > 0);
+      }
+    } catch {
+      // Not a JSON array; treat as a literal path below.
+    }
+  }
+  return [arg];
+}
+
+function firstSelectedChange(status: readonly FileStatus[], paths: readonly string[]): FileStatus | undefined {
+  for (const path of paths) {
+    const change = status.find((file) => {
+      const group = groupOf(file);
+      return (group === "changes" || group === "conflicts") && isSameOrInside(stripSlash(file.path), path);
+    });
+    if (change) return change;
+  }
 }
 
 /** Inclusion that commits only changes at or below `paths`; conflicts are left out. */
 export function includeOnly(status: readonly FileStatus[], paths: readonly string[]): Map<string, CheckState> {
-  const chosen = [...new Set(paths.map(stripSlash))];
-  const atOrBelow = (path: string) => {
-    const p = stripSlash(path);
-    return chosen.some((root) => p === root || p.startsWith(`${root}/`));
-  };
   const checks = new Map<string, CheckState>();
   for (const fs of status) {
     const group = groupOf(fs);
     if (!group || group === "conflicts") continue;
-    checks.set(fs.path, !atOrBelow(fs.path) ? "none" : commitsStagedPart(fs) ? "staged" : "all");
+    const selected = paths.some((path) => isSameOrInside(stripSlash(fs.path), path));
+    checks.set(fs.path, !selected ? "none" : commitsStagedPart(fs) ? "staged" : "all");
   }
   return checks;
 }

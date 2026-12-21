@@ -23,13 +23,13 @@ pub fn plan(root: &Path, model: &BuildModel, module: &Path, cache: &Path) -> Ide
     if manifest.exists() {
         fs::remove_file(&manifest)?;
     }
-    let module = dunce::canonicalize(root.join(module))?;
+    let module = ide_core::canonicalize(root.join(module))?;
     if let Some(p) = model.maven.as_ref().and_then(|m| m.projects.iter().find(|p| root.join(&p.dir) == module)) {
         let mut args = p.options.clone();
         let repo = crate::maven::local_repository_for(&p.options);
         args.extend([
             "process-resources".into(),
-            crate::maven::plugin_goal("help:evaluate", repo.as_deref()),
+            crate::maven::plugin_goal("help:evaluate", repo.as_deref(), crate::maven::maven_version(&p.command)),
             "-Dexpression=project.build.outputDirectory".into(),
             format!("-Doutput={}", manifest.display()),
         ]);
@@ -49,9 +49,8 @@ pub fn plan(root: &Path, model: &BuildModel, module: &Path, cache: &Path) -> Ide
             &script,
             format!(
                 r#"import org.gradle.util.GradleVersion
-
-gradle.projectsEvaluated {{
-    def p = gradle.rootProject.project({})
+{}
+def register = {{ p ->
     def update = {{ t ->
         t.dependsOn 'processResources'
         // Resolved here so the action holds no task or project (configuration cache).
@@ -63,9 +62,14 @@ gradle.projectsEvaluated {{
     if (GradleVersion.current() >= GradleVersion.version('4.9')) p.tasks.register('openideaUpdateResources', update)
     else p.tasks.create('openideaUpdateResources', update)
 }}
+// After the project's own `afterEvaluate` callbacks, as with `projectsEvaluated`; init scripts also
+// run in included builds, which may have a project at the same path.
+if (isolated) gradle.lifecycle.afterProject {{ p -> if (p.path == {path} && p.gradle.parent == null) p.afterEvaluate {{ register(p) }} }}
+else gradle.projectsEvaluated {{ register(gradle.rootProject.project({path})) }}
 "#,
-                literal(&p.path),
-                literal(&manifest.to_string_lossy())
+                crate::gradle::ISOLATED_PROJECTS_SCRIPT,
+                literal(&manifest.to_string_lossy()),
+                path = literal(&p.path),
             ),
         )?;
         return Ok(ResourceBuild {
@@ -90,12 +94,12 @@ pub fn publish(root: &Path, cache: &Path, class_paths: &[String], main_class: &s
         return Err(IdeError::invalid(invalid_output));
     }
     let output = match fs::metadata(&output) {
-        Ok(metadata) if metadata.is_dir() => Some(dunce::canonicalize(output)?),
+        Ok(metadata) if metadata.is_dir() => Some(ide_core::canonicalize(output)?),
         // Gradle's processResources can succeed with NO-SOURCE and never create its destination.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         _ => return Err(IdeError::invalid(invalid_output)),
     };
-    let paths: Vec<_> = class_paths.iter().filter_map(|p| dunce::canonicalize(root.join(p)).ok()).collect();
+    let paths: Vec<_> = class_paths.iter().filter_map(|p| ide_core::canonicalize(root.join(p)).ok()).collect();
     // A separate resource directory is already on the runtime classpath (e.g. build/resources/main).
     if output.as_ref().is_some_and(|dir| paths.contains(dir)) {
         return Ok(());
@@ -159,7 +163,7 @@ mod tests {
     #[test]
     fn resource_plans_use_the_selected_module_and_build_configuration() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         fs::create_dir(root.join("app")).unwrap();
         let mut model = BuildModel {
             maven: Some(crate::MavenModel {
@@ -202,6 +206,42 @@ mod tests {
         let action = &script[script.find("doLast").unwrap()..script.find("// `register`").unwrap()];
         assert!(!action.contains("p.") && !action.contains("tasks"), "{action}");
         assert!(!script.contains("build/resources/main")); // The task owns custom output locations.
+    }
+
+    /// The resource-update task's init script on a real Gradle, with and without Isolated Projects (#8261).
+    #[test]
+    fn gradle_resources_update_with_and_without_isolated_projects() {
+        let Some((gradle, version)) = crate::gradle::test_gradle() else {
+            eprintln!("skipped: needs JAVA_HOME and gradle (OPENIDEA_TEST_GRADLE)");
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
+        let builds = crate::gradle::write_test_builds(
+            &base,
+            // The build realizes tasks early and moves the resources in `afterEvaluate`.
+            "plugins { id 'java' }\ntasks.all {}\nafterEvaluate { sourceSets.main.output.resourcesDir = file('build/custom') }\n",
+            "plugins { java }\ntasks.all {}\nafterEvaluate { sourceSets[\"main\"].output.setResourcesDir(file(\"build/custom\")) }\n",
+            &[("src/main/resources/static/index.html", "after")],
+        );
+        for (root, isolated) in builds {
+            // Before Gradle 8.8 the script keeps reading the project from the root, as before.
+            if isolated && version < (8, 8) {
+                continue;
+            }
+            let cache = root.join("cache");
+            let mut model = crate::load(&root, &cache, None);
+            model.gradle[0].command = gradle.to_string_lossy().into_owned();
+            for pass in if isolated { &["miss", "hit"][..] } else { &["run"][..] } {
+                let plan = plan(&root, &model, Path::new("app"), &cache).unwrap();
+                let out = crate::gradle::run_test_gradle(&root, &plan.cwd, &plan.command, &plan.args)
+                    .unwrap_or_else(|e| panic!("{pass}:\n{e}"));
+                assert_eq!(out.contains("Reusing configuration cache."), *pass == "hit", "{out}");
+                let dir = fs::read_to_string(cache.join("resource-output.txt")).unwrap();
+                assert_eq!(Path::new(&dir), root.join("app/build/custom"));
+                assert_eq!(fs::read_to_string(Path::new(&dir).join("static/index.html")).unwrap(), "after");
+            }
+        }
     }
 
     #[test]

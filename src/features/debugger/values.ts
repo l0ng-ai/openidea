@@ -44,19 +44,16 @@ export function inlineValue(value: string, max = 60): string {
   return flat.length > max ? flat.slice(0, max - 1) + "…" : flat;
 }
 
+/** Identifier occurrences in a line, keeping UTF-16 offsets after masking quoted literals. */
+export function identifierOccurrences(text: string): { name: string; offset: number }[] {
+  // Skip string literal contents roughly so `"total"` doesn't count.
+  const code = text.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, (literal) => " ".repeat(literal.length));
+  return [...code.matchAll(/[A-Za-z_$][\w$]*/g)].map((m) => ({ name: m[0], offset: m.index }));
+}
+
 /** Identifiers in a line of code (for matching inline values). */
 export function identifiersIn(text: string): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  // Skip string literal contents roughly so `"total"` doesn't count.
-  const code = text.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, " ");
-  for (const m of code.matchAll(/[A-Za-z_$][\w$]*/g)) {
-    if (!seen.has(m[0])) {
-      seen.add(m[0]);
-      out.push(m[0]);
-    }
-  }
-  return out;
+  return [...new Set(identifierOccurrences(text).map((m) => m.name))];
 }
 
 const INDEX = /^\[?\d+\]?$/;
@@ -79,9 +76,60 @@ export interface ShownValue {
 }
 
 // `HashMap@10 size=1`, `String[0]@9`: a JVM object as the Java debugger writes it (type, then the object id).
-const JVM_OBJECT = /^([\w$.]+(?:\[\d*\])*)@(\d+)(?:\s+(.*))?$/s;
+const JVM_OBJECT = /^([A-Za-z_$][\w$.]*(?:\[\d*\])*)@(\d+)(?:\s+(.*))?$/s;
 // A map entry's key, at the start of `"a":"b"` or `1:"b"`.
 const ENTRY_KEY = /^("(?:[^"\\]|\\.)*"|[^:"]+?):(.*)$/s;
+const JVM_PRIMITIVES = new Set(["boolean", "byte", "char", "short", "int", "long", "float", "double", "void"]);
+
+const simpleType = (t: string) => t.replace(/\[\d*\]/g, "[]").replace(/^.*\./, "");
+
+/** Parsed identity of a JVM object value (`Order@1234`, `HashMap@10 size=1`, `String[0]@9`). */
+export interface JvmObjectIdentity {
+  /** Simple runtime type with array length if present (`Order`, `String[0]`, `HashMap$Node`). */
+  head: string;
+  /** Unique numeric object id from JDI (`ObjectReference.uniqueID()`). */
+  id: string;
+  /** Optional summary text after `@id` (`size=1`, `"Order(1)"`, `"a":"b"`). */
+  rest: string;
+}
+
+/**
+ * Extracts a JVM object's identity from an adapter value string, or `null` for primitives, `null`,
+ * quoted strings without an object id, and non-JVM values.
+ *
+ * With `allowTypeMismatch`, accepts values whose declared `typeName` is a supertype/interface or
+ * absent (e.g. `evaluate` responses in a JVM session), while still rejecting primitives and
+ * unquoted strings typed as `String`.
+ */
+export function parseJvmObject(
+  value: string,
+  typeName: string | null | undefined,
+  { allowTypeMismatch = false } = {},
+): JvmObjectIdentity | null {
+  const trimmedType = typeName?.trim() ?? "";
+  if (trimmedType && JVM_PRIMITIVES.has(trimmedType)) return null;
+  const object = JVM_OBJECT.exec(value);
+  if (!object) return null;
+  const [, rawHead, id, rest = ""] = object;
+  const head = rawHead!.replace(/^.*\./, "");
+  if (trimmedType) {
+    const simpleHead = simpleType(rawHead!);
+    const simpleDeclared = simpleType(trimmedType);
+    if (simpleDeclared === "String") {
+      if (simpleHead !== "String") return null;
+    } else if (simpleHead !== simpleDeclared && !allowTypeMismatch) {
+      return null;
+    }
+  } else if (!allowTypeMismatch) {
+    return null;
+  }
+  return { head, id: id!, rest };
+}
+
+/** Unique JVM object id (`"1234"` from `Order@1234`), or `null` if the value has none. */
+export function jvmObjectId(value: string, typeName?: string | null, jvmSession = false): string | null {
+  return parseJvmObject(value, typeName, { allowTypeMismatch: jvmSession })?.id ?? null;
+}
 
 /**
  * JVM objects read as `{HashMap@10} size = 1` and a map entry as `"a" -> "b"`; strings show without
@@ -91,13 +139,11 @@ export function shownValue(value: string, typeName: string | null | undefined): 
   const plain = { label: typeName ? `{${typeName}}` : null, text: value };
   if (!typeName) return plain;
   if (typeName === "String" && /^".*"$/s.test(value)) return { label: null, text: value };
-  const object = JVM_OBJECT.exec(value);
+  const object = parseJvmObject(value, typeName);
   if (!object) return plain;
-  const [, head, id, rest = ""] = object;
-  const simple = (t: string) => t.replace(/\[\d*\]/g, "[]").replace(/^.*\./, "");
-  if (simple(head!) !== simple(typeName)) return plain;
+  const { head, id, rest } = object;
   const entry = /(?:^|\$)\w*(?:Entry|Node)$/.test(typeName) ? ENTRY_KEY.exec(rest) : null;
   if (entry) return { label: null, text: `${entry[1]!.trim()} -> ${entry[2]!.trim()}`, entry: true };
-  const text = rest.replace(/\b(size|length)=(\d+)/g, "$1 = $2") || (/\[0\]/.test(head!) ? "[]" : "");
-  return { label: `{${head!.replace(/^.*\./, "")}@${id}}`, text };
+  const text = rest.replace(/\b(size|length)=(\d+)/g, "$1 = $2") || (/\[0\]/.test(head) ? "[]" : "");
+  return { label: `{${head}@${id}}`, text };
 }

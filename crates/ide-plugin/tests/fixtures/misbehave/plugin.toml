@@ -15,8 +15,16 @@ id = "echo"
 title = "echo"
 
 [[contributes.commands]]
+id = "message"
+title = "message"
+
+[[contributes.commands]]
 id = "panic"
 title = "panic"
+
+[[contributes.commands]]
+id = "stderr"
+title = "stderr"
 
 [[contributes.commands]]
 id = "spin"
@@ -57,6 +65,10 @@ title = "insert"
 [[contributes.commands]]
 id = "fork-session"
 title = "fork-session"
+
+[[contributes.commands]]
+id = "start-task"
+title = "start-task"
 
 [[contributes.commands]]
 id = "cancel"

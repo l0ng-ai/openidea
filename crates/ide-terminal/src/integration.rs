@@ -38,7 +38,19 @@ ZDOTDIR=$OPENIDEA_USER_ZDOTDIR
 [[ -f $ZDOTDIR/.zshrc ]] && . $ZDOTDIR/.zshrc
 OPENIDEA_USER_ZDOTDIR=$ZDOTDIR
 ZDOTDIR=$_openidea_dir
-_openidea_osc7() { printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a\e]133;OpenIDEA;Env;PATH=%s\a' "$?" "${HOST}" "${PWD}" "${VIRTUAL_ENV-}" "${CONDA_PREFIX-}" "${PATH}" }
+# $PWD as a URL path in _openidea_url: every byte outside [/._~A-Za-z0-9-] percent-encoded, so
+# `#`, `?` and `%` in a folder's name stay part of the path.
+_openidea_url_path() {
+  emulate -L zsh
+  local LC_ALL=C i c
+  _openidea_url=
+  for (( i = 1; i <= ${#PWD}; ++i )); do
+    c=$PWD[i]
+    if [[ $c == [/._~A-Za-z0-9-] ]]; then _openidea_url+=$c
+    else printf -v c '%%%02X' "'$c"; _openidea_url+=$c; fi
+  done
+}
+_openidea_osc7() { local _openidea_status=$?; _openidea_url_path; printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a\e]133;OpenIDEA;Env;PATH=%s\a' "$_openidea_status" "${HOST}" "${_openidea_url}" "${VIRTUAL_ENV-}" "${CONDA_PREFIX-}" "${PATH}" }
 _openidea_preexec() { printf '\e]133;C\a' }
 # First, so the command counts as finished before other hooks set the prompt's title.
 precmd_functions=(_openidea_osc7 ${precmd_functions:#_openidea_osc7})
@@ -81,7 +93,33 @@ if [ "${OPENIDEA_LOGIN:-}" = 1 ]; then
 else
   [ -f ~/.bashrc ] && . ~/.bashrc
 fi
-__openidea_osc7() { printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a\e]133;OpenIDEA;Env;PATH=%s\a' "$?" "${HOSTNAME}" "${PWD}" "${VIRTUAL_ENV-}" "${CONDA_PREFIX-}" "${PATH}"; }
+# Git Bash / MSYS2 (`pwd -W`): report the Windows directory, `/C:/dir` (no subshell for
+# drive paths). Their `PATH` is in MSYS form, which Windows programs can't use: not reported.
+if __openidea_root=$(builtin pwd -W 2>/dev/null) && [ -n "$__openidea_root" ]; then
+  __openidea_where() {
+    if [[ $PWD =~ ^/([a-zA-Z])(/.*)?$ ]]; then __openidea_dir="/${BASH_REMATCH[1]^^}:${BASH_REMATCH[2]:-/}"
+    else __openidea_dir="/$(builtin pwd -W)"; fi
+    __openidea_path=
+  }
+else
+  __openidea_where() { __openidea_dir=$PWD; __openidea_path=$PATH; }
+fi
+unset __openidea_root
+# __openidea_dir as a URL path in __openidea_url: every byte outside [/._~A-Za-z0-9-] percent-encoded,
+# so `#`, `?` and `%` in a folder's name stay part of the path. In the C locale a character is a
+# byte; bash 3.2 reads one above 127 as a negative number, hence the `& 255`.
+__openidea_url_path() {
+  local LC_ALL=C i c
+  __openidea_url=
+  for (( i = 0; i < ${#__openidea_dir}; i++ )); do
+    c=${__openidea_dir:i:1}
+    case $c in
+      [/._~A-Za-z0-9-]) __openidea_url+=$c ;;
+      *) printf -v c '%d' "'$c"; printf -v c '%%%02X' $((c & 255)); __openidea_url+=$c ;;
+    esac
+  done
+}
+__openidea_osc7() { local __openidea_status=$?; __openidea_where; __openidea_url_path; printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a\e]133;OpenIDEA;Env;PATH=%s\a' "$__openidea_status" "${HOSTNAME}" "${__openidea_url}" "${VIRTUAL_ENV-}" "${CONDA_PREFIX-}" "${__openidea_path}"; }
 case ";${PROMPT_COMMAND:-};" in
   *";__openidea_osc7;"*) ;;
   *) PROMPT_COMMAND="__openidea_osc7${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;;
@@ -123,7 +161,7 @@ fi
 "#;
 
 const FISH_INIT: &str = concat!(
-    r#"function __openidea_osc7 --on-event fish_prompt; printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a\e]133;OpenIDEA;Env;PATH=%s\a' "$status" "$hostname" $PWD "$VIRTUAL_ENV" "$CONDA_PREFIX" (string join : $PATH); end; "#,
+    r#"function __openidea_osc7 --on-event fish_prompt; printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a\e]133;OpenIDEA;Env;PATH=%s\a' "$status" "$hostname" (string escape --style=url -- $PWD) "$VIRTUAL_ENV" "$CONDA_PREFIX" (string join : $PATH); end; "#,
     r#"function __openidea_preexec --on-event fish_preexec; printf '\e]133;C\a'; end; "#,
     r#"if functions -q fish_prompt; functions -c fish_prompt __openidea_fish_prompt; "#,
     r#"function fish_prompt; __openidea_fish_prompt; printf '\e]133;B\a'; end; end; "#,
@@ -135,18 +173,16 @@ const FISH_INIT: &str = concat!(
 /// every Windows PowerShell 5.1 terminal reach its prompt ~90 ms later.
 const POWERSHELL_INIT: &str = r#"$global:__openideaClearHost = ${function:Clear-Host}; function global:Clear-Host { & $global:__openideaClearHost @args; [Console]::Write([char]27 + ']133;OpenIDEA;ClearScrollback' + [char]7) }"#;
 
+const POWERSHELL_ARGS: [&str; 4] = ["-ExecutionPolicy", "Bypass", "-NoExit", "-Command"];
+
 /// Directory holding the generated startup files (written on demand). Keyed by the scripts'
 /// content as well as the version, so builds with different scripts (a dev build next to a
 /// release, two checkouts on one machine) never rewrite each other's files under a starting shell.
-fn scripts_dir() -> PathBuf {
+fn scripts_dir(activation: Option<&str>) -> std::io::Result<PathBuf> {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::hash::DefaultHasher::new();
-    (ZSHENV, ZPROFILE, ZSHRC, ZLOGIN, BASHRC).hash(&mut hasher);
-    std::env::temp_dir().join(format!(
-        "openidea-shell-integration-{}-{:016x}",
-        env!("CARGO_PKG_VERSION"),
-        hasher.finish()
-    ))
+    (ZSHENV, ZPROFILE, ZSHRC, ZLOGIN, BASHRC, activation).hash(&mut hasher);
+    ide_core::private_temp::dir(&format!("shell-integration-{}-{:016x}", env!("CARGO_PKG_VERSION"), hasher.finish()))
 }
 
 /// Writes through a temporary file and a rename, so a shell (or another process doing the
@@ -168,27 +204,57 @@ fn write_if_changed(path: &Path, content: &str) -> std::io::Result<()> {
     })
 }
 
-/// Adjusts how `shell` is started so it reports its cwd. `args` are the
-/// resolved arguments; returns `false` (leaving everything untouched) for
-/// shells without integration or when the scripts cannot be written.
-pub(crate) fn apply(shell_name: &str, args: &mut Vec<String>, env: &mut BTreeMap<String, String>) -> bool {
-    if cfg!(windows) && (shell_name.eq_ignore_ascii_case("pwsh") || shell_name.eq_ignore_ascii_case("powershell")) {
+/// Install shell integration and any trusted activation command before the first prompt.
+/// On failure leave the arguments untouched so activation can fall back to PTY input.
+pub(crate) fn apply(
+    shell_name: &str,
+    args: &mut Vec<String>,
+    env: &mut BTreeMap<String, String>,
+    activation: Option<&str>,
+) -> bool {
+    if shell_name.eq_ignore_ascii_case("pwsh") || shell_name.eq_ignore_ascii_case("powershell") {
         if !args.is_empty() {
             return false;
         }
-        args.extend(["-NoExit".into(), "-Command".into(), POWERSHELL_INIT.into()]);
+        if !cfg!(windows) {
+            let Some(line) = activation else { return false };
+            args.extend(["-NoExit".into(), "-Command".into(), line.into()]);
+            return true;
+        }
+        // Process-scope Bypass, so npm.ps1 and other script shims run under the default
+        // Restricted policy; a Group Policy setting still takes precedence.
+        args.extend(POWERSHELL_ARGS.map(Into::into));
+        args.push(match activation {
+            Some(line) => format!("{POWERSHELL_INIT}; {line}"),
+            None => POWERSHELL_INIT.into(),
+        });
         return true;
     }
-    if !cfg!(unix) {
+    // Windows: Git Bash and MSYS2's bash read the same script. Its process tree can't tell
+    // whether a command runs (MSYS breaks the Windows parent chain): its marks do.
+    let windows_bash = cfg!(windows) && shell_name.eq_ignore_ascii_case("bash");
+    if !cfg!(unix) && !windows_bash {
         return false;
     }
-    let dir = scripts_dir();
+    let shell_name = if windows_bash { "bash" } else { shell_name };
+    // Explicit invocations can skip startup files (zsh -f) or run a script.
+    // Do not assume the activation hook will run in those shells.
+    let plain = args.iter().all(|arg| matches!(arg.as_str(), "-l" | "--login" | "-i" | "--interactive"));
+    if activation.is_some() && !plain && matches!(shell_name, "zsh" | "fish") {
+        return false;
+    }
+    // Keep commands out of the input stream and shell history. Use the SDK's already quoted
+    // command directly in the private startup script, never eval inherited environment data.
+    let write_rc = |path: &Path, rc: &str| match activation {
+        Some(line) => write_if_changed(path, &format!("{rc}\n{line}\n")),
+        None => write_if_changed(path, rc),
+    };
     let result = match shell_name {
         "zsh" => (|| -> std::io::Result<()> {
-            let zdir = dir.join("zsh");
+            let zdir = scripts_dir(activation)?.join("zsh");
             write_if_changed(&zdir.join(".zshenv"), ZSHENV)?;
             write_if_changed(&zdir.join(".zprofile"), ZPROFILE)?;
-            write_if_changed(&zdir.join(".zshrc"), ZSHRC)?;
+            write_rc(&zdir.join(".zshrc"), ZSHRC)?;
             write_if_changed(&zdir.join(".zlogin"), ZLOGIN)?;
             let user = env.get("ZDOTDIR").cloned().or_else(|| std::env::var("ZDOTDIR").ok()).filter(|v| !v.is_empty());
             if let Some(user) = user {
@@ -203,18 +269,28 @@ pub(crate) fn apply(shell_name: &str, args: &mut Vec<String>, env: &mut BTreeMap
                 return false;
             }
             (|| -> std::io::Result<()> {
-                let rc = dir.join("bash").join("openidea.bashrc");
-                write_if_changed(&rc, BASHRC)?;
+                let rc = scripts_dir(activation)?.join("bash").join("openidea.bashrc");
+                write_rc(&rc, BASHRC)?;
                 if args.iter().any(|a| a == "-l" || a == "--login") {
                     env.insert("OPENIDEA_LOGIN".into(), "1".into());
                 }
-                *args = vec!["--init-file".into(), rc.to_string_lossy().into_owned(), "-i".into()];
+                // MSYS bash reads `C:/dir/file`; backslashes would be escapes to it.
+                let rc = if cfg!(windows) {
+                    rc.to_string_lossy().replace('\\', "/")
+                } else {
+                    rc.to_string_lossy().into_owned()
+                };
+                *args = vec!["--init-file".into(), rc, "-i".into()];
                 Ok(())
             })()
         }
         "fish" => {
             args.push("--init-command".into());
-            args.push(FISH_INIT.into());
+            // Wrap the environment's fish_prompt, not the one it replaces.
+            args.push(match activation {
+                Some(line) => format!("{line}; {FISH_INIT}"),
+                None => FISH_INIT.into(),
+            });
             Ok(())
         }
         _ => return false,
@@ -238,8 +314,10 @@ mod tests {
         // a finished long-running command can be told from a failed one.
         // zsh and bash read `$?`, fish `$status`, each at hook entry before any
         // other command runs.
-        assert!(ZSHRC.contains(r"\e]133;D;%s\a") && ZSHRC.contains("\"$?\""));
-        assert!(BASHRC.contains(r"\e]133;D;%s\a") && BASHRC.contains("\"$?\""));
+        assert!(ZSHRC.contains(r"\e]133;D;%s\a") && ZSHRC.contains("_openidea_osc7() { local _openidea_status=$?;"));
+        assert!(
+            BASHRC.contains(r"\e]133;D;%s\a") && BASHRC.contains("__openidea_osc7() { local __openidea_status=$?;")
+        );
         assert!(FISH_INIT.contains(r"\e]133;D;%s\a") && FISH_INIT.contains("\"$status\""));
     }
 
@@ -257,42 +335,86 @@ mod tests {
     }
 
     #[test]
+    fn fish_percent_encodes_the_directory() {
+        // zsh and bash run with `cd` into such folders in lib.rs; fish encodes with its own escape.
+        assert!(FISH_INIT.contains(r"\e]7;file://%s%s\a") && FISH_INIT.contains("(string escape --style=url -- $PWD)"));
+    }
+
+    #[test]
     fn powershell_clear_integration_only_changes_plain_windows_starts() {
         for shell in ["pwsh", "powershell", "PwSh"] {
             let mut args = Vec::new();
             let mut env = BTreeMap::new();
-            assert_eq!(apply(shell, &mut args, &mut env), cfg!(windows));
+            assert_eq!(apply(shell, &mut args, &mut env, None), cfg!(windows));
             if cfg!(windows) {
-                assert_eq!(args, ["-NoExit", "-Command", POWERSHELL_INIT]);
+                assert_eq!(args, ["-ExecutionPolicy", "Bypass", "-NoExit", "-Command", POWERSHELL_INIT]);
             } else {
                 assert!(args.is_empty());
             }
             let mut explicit = vec!["-NoProfile".into()];
-            assert!(!apply(shell, &mut explicit, &mut env));
+            assert!(!apply(shell, &mut explicit, &mut env, None));
             assert_eq!(explicit, ["-NoProfile"]);
         }
     }
 
     #[test]
+    fn activation_is_scoped_to_one_startup_script() {
+        let init = |line| {
+            let mut args = Vec::new();
+            assert!(apply("bash", &mut args, &mut BTreeMap::new(), line));
+            args[1].clone()
+        };
+        let first = init(Some("source '/first/bin/activate'"));
+        let other = init(Some("source '/other/bin/activate'"));
+        let plain = init(None);
+        assert!(std::fs::read_to_string(first).unwrap().ends_with("source '/first/bin/activate'\n"));
+        assert!(std::fs::read_to_string(other).unwrap().ends_with("source '/other/bin/activate'\n"));
+        assert_eq!(std::fs::read_to_string(plain).unwrap(), BASHRC);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn fish_activates_before_wrapping_the_prompt() {
+        let line = "source '/project/.venv/bin/activate.fish'";
+        let mut args = vec!["-l".into()];
+        assert!(apply("fish", &mut args, &mut BTreeMap::new(), Some(line)));
+        assert_eq!(args, ["-l", "--init-command", &format!("{line}; {FISH_INIT}")]);
+    }
+
+    #[test]
+    fn powershell_activation_runs_in_the_startup_command() {
+        let mut args = Vec::new();
+        let line = "& 'project dir/Activate.ps1'";
+        assert!(apply("pwsh", &mut args, &mut BTreeMap::new(), Some(line)));
+        let expected = if cfg!(windows) { format!("{POWERSHELL_INIT}; {line}") } else { line.into() };
+        assert_eq!(&args[args.len() - 3..], ["-NoExit", "-Command", &expected]);
+    }
+
+    #[test]
     fn bash_gets_init_file_and_login_flag() {
-        if cfg!(windows) {
-            return; // Unix paths and shells
+        // Windows too: Git Bash and MSYS2 (`Bash.exe` names it as well).
+        for shell in ["bash", if cfg!(windows) { "Bash" } else { "bash" }] {
+            let mut args = vec!["-l".to_owned()];
+            let mut env = BTreeMap::new();
+            assert!(apply(shell, &mut args, &mut env, None));
+            assert_eq!(args[0], "--init-file");
+            assert!(Path::new(&args[1]).is_file());
+            // MSYS bash would read backslashes as escapes.
+            assert!(!args[1].contains('\\'), "{}", args[1]);
+            assert_eq!(env.get("OPENIDEA_LOGIN").map(String::as_str), Some("1"));
         }
-        let mut args = vec!["-l".to_owned()];
-        let mut env = BTreeMap::new();
-        assert!(apply("bash", &mut args, &mut env));
-        assert_eq!(args[0], "--init-file");
-        assert!(Path::new(&args[1]).is_file());
-        assert_eq!(env.get("OPENIDEA_LOGIN").map(String::as_str), Some("1"));
     }
 
     #[test]
     fn scripts_are_left_alone() {
         let mut args = vec!["-c".to_owned(), "echo hi".to_owned()];
         let mut env = BTreeMap::new();
-        assert!(!apply("bash", &mut args, &mut env));
+        assert!(!apply("bash", &mut args, &mut env, None));
         assert_eq!(args, vec!["-c", "echo hi"]);
-        assert!(!apply("tcsh", &mut args, &mut env));
+        assert!(!apply("tcsh", &mut args, &mut env, None));
+        let mut no_rc = vec!["-f".into()];
+        assert!(!apply("zsh", &mut no_rc, &mut env, Some("source activate")));
+        assert_eq!(no_rc, ["-f"]);
     }
 
     #[test]
@@ -302,7 +424,7 @@ mod tests {
         }
         let mut args = vec!["-l".to_owned()];
         let mut env = BTreeMap::from([("ZDOTDIR".to_owned(), "/home/me/zsh".to_owned())]);
-        assert!(apply("zsh", &mut args, &mut env));
+        assert!(apply("zsh", &mut args, &mut env, None));
         let dir = PathBuf::from(&env["ZDOTDIR"]);
         assert!(dir.join(".zshrc").is_file());
         assert_eq!(env["OPENIDEA_USER_ZDOTDIR"], "/home/me/zsh");
@@ -328,7 +450,7 @@ mod tests {
         }
         let mut args = vec!["-l".to_owned()];
         let mut env = BTreeMap::from([("ZDOTDIR".to_owned(), "/home/me/zsh".to_owned())]);
-        assert!(apply("zsh", &mut args, &mut env));
+        assert!(apply("zsh", &mut args, &mut env, None));
         let zshrc = std::fs::read_to_string(PathBuf::from(&env["ZDOTDIR"]).join(".zshrc")).unwrap();
         assert!(zshrc.contains("HISTFILE=${OPENIDEA_USER_ZDOTDIR:-$HOME}/.zsh_history"));
     }

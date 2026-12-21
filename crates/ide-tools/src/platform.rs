@@ -248,6 +248,29 @@ mod tests {
     }
 
     #[test]
+    fn ols_assets() {
+        let names = [
+            "ols-arm64-darwin.zip",
+            "ols-x86_64-darwin.zip",
+            "ols-arm64-unknown-linux-gnu.zip",
+            "ols-x86_64-unknown-linux-gnu.zip",
+            "ols-x86_64-pc-windows-msvc.zip",
+        ];
+        let rules = crate::registry::find("ols").unwrap().asset_rules();
+        for (os, arch, expected) in [
+            (Os::Mac, Arch::Arm64, names[0]),
+            (Os::Mac, Arch::X64, names[1]),
+            (Os::Linux, Arch::Arm64, names[2]),
+            (Os::Linux, Arch::X64, names[3]),
+            (Os::Windows, Arch::X64, names[4]),
+            // No Arm build for Windows: the x64 one runs emulated.
+            (Os::Windows, Arch::Arm64, names[4]),
+        ] {
+            assert_eq!(select_asset(&names, rules, Platform { os, arch }), Some(expected));
+        }
+    }
+
+    #[test]
     fn rosetta_fallback_and_missing() {
         let names = ["zls-x86_64-macos.tar.xz", "zls-x86_64-linux.tar.xz", "zls-x86_64-windows.zip"];
         let rules = crate::registry::find("zls").unwrap().asset_rules();

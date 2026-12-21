@@ -2,7 +2,7 @@
 //! remote server ([`crate::rpc`]). `db_export_file` stays in the desktop
 //! shell: its path comes from a local save dialog, so the export must land
 //! on the user's machine, not the side the project runs on.
-use super::Channel;
+use super::{Channel, blocking};
 use crate::Host;
 use ide_command::command;
 use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath, RequestId};
@@ -11,6 +11,7 @@ use ide_db::workspace::WorkspaceJoinPlan;
 use ide_db::{
     CompletionModel, ConsoleId, DataSource, Databases, DbObjectKind, DbRowEdit, DbSourceFolder, DbVisibilityChange,
     HistoryEntry, PlanNode, QueryResult, SchemaObjects, SortKey, TableDetails, TableGrant, TableInfo, TablePage,
+    TableSize,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -50,9 +51,27 @@ pub struct StatementOutcome {
 #[derive(Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ExecutionEvent {
+    Prepared { total: u32 },
     Started { index: u32 },
     Completed { index: u32, outcome: StatementOutcome },
     Done { error: Option<IdeError> },
+}
+
+/// Maximum characters of a file-script statement echoed back over IPC for Output logging.
+const FILE_STATEMENT_PREVIEW_CHARS: usize = 512;
+
+fn truncate_statement_preview(text: &str, max_chars: usize) -> String {
+    match text.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => format!("{}…", &text[..byte_idx]),
+        None => text.to_owned(),
+    }
+}
+
+fn cap_outcome_sql(outcome: &mut StatementOutcome) {
+    outcome.statement.text = truncate_statement_preview(&outcome.statement.text, FILE_STATEMENT_PREVIEW_CHARS);
+    if let Some(ref mut result) = outcome.result {
+        result.statement = truncate_statement_preview(&result.statement, FILE_STATEMENT_PREVIEW_CHARS);
+    }
 }
 
 #[command(trust = trusted)]
@@ -350,6 +369,12 @@ pub async fn db_tables(host: &Host, window: &str, id: String, schema: String) ->
 }
 
 #[command(trust = trusted)]
+pub async fn db_table_sizes(host: &Host, window: &str, id: String, schema: String) -> IdeResult<Vec<TableSize>> {
+    let db = host.project(window)?.db.clone();
+    db.connected_table_sizes(&id, &schema).await
+}
+
+#[command(trust = trusted)]
 pub async fn db_table_details(
     host: &Host,
     window: &str,
@@ -476,21 +501,34 @@ pub async fn db_completion(host: &Host, window: &str, id: String) -> IdeResult<C
 }
 
 #[command(trust = trusted)]
-pub fn db_statements(
+pub async fn db_statements(
     host: &Host,
     window: &str,
     id: String,
     text: String,
     from: u32,
     to: u32,
+    // Preview passes an id so a newer caret move can stop this split; a run may omit it.
+    #[default] request: Option<RequestId>,
 ) -> IdeResult<Vec<SqlStatement>> {
     // Statements a console runs: the selection's (`from < to`) or the one at the caret (`from`).
     let driver = host.project(window)?.db.source(&id)?.driver;
-    Ok(if from < to {
-        ide_db::split::statements_in(&text, from, to, driver)
-    } else {
-        ide_db::split::statement_at(&text, from, driver).into_iter().collect()
+    let cancel = request.map(|request| host.begin_project_read_request(window, request));
+    let result = blocking(move || {
+        if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+            return Err(IdeError::cancelled());
+        }
+        Ok(if from < to {
+            ide_db::split::statements_in_until(&text, from, to, driver, cancel.as_ref())?
+        } else {
+            ide_db::split::statement_at_until(&text, from, driver, cancel.as_ref())?.into_iter().collect()
+        })
     })
+    .await;
+    if let Some(request) = request {
+        host.end_request(request);
+    }
+    result
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -613,12 +651,75 @@ pub async fn db_execute_stream(
     on_progress.send(ExecutionEvent::Done { error: result.err() })
 }
 
+#[allow(clippy::too_many_arguments)]
+#[command(trust = trusted)]
+pub async fn db_execute_file_stream(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    id: String,
+    path: PathBuf,
+    max_rows: u32,
+    schema: Option<String>,
+    #[default] cell_limit: Option<u32>,
+    on_progress: Channel<ExecutionEvent>,
+) -> IdeResult<()> {
+    let cancel = host.begin_request(request);
+    let limits = Limits { skip: 0, max_rows, cell_limit };
+    let result = async {
+        let project = host.project(window)?;
+        let driver = project.db.source(&id)?.driver;
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let statements = {
+            let project = project.clone();
+            let path = path.clone();
+            host.blocking(move || {
+                let text = project.text_of(&path)?;
+                Ok(ide_db::split::split(&text, driver))
+            })
+            .await?
+        };
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        on_progress.send(ExecutionEvent::Prepared { total: statements.len() as u32 })?;
+        let run = format!("\0script {request}");
+        let script = script_console(window, &run, statements.len() > 1);
+        execute_statements_with_cancel(
+            &project.db,
+            &cancel,
+            &id,
+            statements,
+            limits,
+            schema.as_deref(),
+            None,
+            script,
+            |mut event| {
+                if let ExecutionEvent::Completed { ref mut outcome, .. } = event {
+                    cap_outcome_sql(outcome);
+                }
+                on_progress.send(event)
+            },
+        )
+        .await
+    }
+    .await;
+    host.end_request(request);
+    on_progress.send(ExecutionEvent::Done { error: result.err() })
+}
+
 /// What a run of statements returns of each result.
 #[derive(Clone, Copy)]
 struct Limits {
     skip: u32,
     max_rows: u32,
     cell_limit: Option<u32>,
+}
+
+fn script_console<'a>(window: &'a str, run: &'a str, active: bool) -> Option<ConsoleId<'a>> {
+    active.then(|| ConsoleId::script(window, run))
 }
 
 /// Runs in order on one request and stops on cancellation or the first error.
@@ -629,16 +730,38 @@ async fn execute_statements(
     request: RequestId,
     id: &str,
     statements: Vec<SqlStatement>,
-    Limits { skip, max_rows, cell_limit }: Limits,
+    limits: Limits,
     schema: Option<&str>,
     console: Option<&str>,
     console_manual: Option<bool>,
-    mut emit: impl FnMut(ExecutionEvent) -> IdeResult<()>,
+    emit: impl FnMut(ExecutionEvent) -> IdeResult<()>,
 ) -> IdeResult<()> {
     let db = host.project(window)?.db.clone();
     let (cancel, console) = console_request(host, window, request, console, console_manual)?;
+    // Without a console, several statements still share one connection and its session: what one
+    // sets, locks or begins holds for the next, and none of it is left on the pool afterwards.
+    let run = format!("\0script {request}");
+    let script = script_console(window, &run, console.is_none() && statements.len() > 1);
+    let result =
+        execute_statements_with_cancel(&db, &cancel, id, statements, limits, schema, console, script, emit).await;
+    host.end_request(request);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_statements_with_cancel(
+    db: &ide_db::DbManager,
+    cancel: &CancellationToken,
+    id: &str,
+    statements: Vec<SqlStatement>,
+    Limits { skip, max_rows, cell_limit }: Limits,
+    schema: Option<&str>,
+    console: Option<ConsoleId<'_>>,
+    script: Option<ConsoleId<'_>>,
+    mut emit: impl FnMut(ExecutionEvent) -> IdeResult<()>,
+) -> IdeResult<()> {
     let result = async {
-        db.validate_console_script(id, &statements, console).await?;
+        db.validate_console_script(id, &statements, console, cancel).await?;
         for (index, statement) in statements.into_iter().enumerate() {
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
@@ -650,9 +773,9 @@ async fn execute_statements(
                     &statement.text,
                     skip as usize,
                     max_rows.max(1) as usize,
-                    &cancel,
+                    cancel,
                     schema,
-                    console,
+                    console.or(script),
                 )
                 .await
             {
@@ -676,7 +799,12 @@ async fn execute_statements(
         Ok(())
     }
     .await;
-    host.end_request(request);
+    // Rolls back what the script left open and closes its connection.
+    if let Some(script) = script
+        && let Err(error) = db.release_target_console(script, Some(id)).await
+    {
+        tracing::warn!("closing the connection of a script on {id}: {}", error.message);
+    }
     result
 }
 
@@ -879,6 +1007,7 @@ ide_command::domain!(
     db_disconnect,
     db_drop_database,
     db_execute,
+    db_execute_file_stream,
     db_execute_stream,
     db_explain,
     db_finish_transaction,
@@ -913,6 +1042,7 @@ ide_command::domain!(
     db_table_details,
     db_table_grants,
     db_table_page,
+    db_table_sizes,
     db_tables,
     db_test,
     db_test_tunnel,
@@ -927,7 +1057,7 @@ mod tests {
 
     /// A trusted project with an empty SQLite data source `test`.
     async fn host_with_sqlite(temp: &tempfile::TempDir) -> Host {
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir(&root).unwrap();
         let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
@@ -963,6 +1093,17 @@ mod tests {
             }],
             projection: None,
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn db_statements_respects_an_early_cancel() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = host_with_sqlite(&temp).await;
+        let request = RequestId(1);
+        host.cancel_request(request);
+        let error =
+            db_statements(&host, "main", "test".into(), "SELECT 1;".into(), 0, 0, Some(request)).await.unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1175,6 +1316,162 @@ mod tests {
         assert_eq!(outcomes[0].result.as_ref().unwrap().rows, vec![vec![Some("0".into())]]);
     }
 
+    /// What Run SQL Script sends: every statement of `script` in one run, without a console.
+    async fn run_script(host: &Host, request: u32, id: &str, driver: DbDriver, script: &str) -> Vec<StatementOutcome> {
+        let statements = ide_db::split::split(script, driver);
+        db_execute(host, "main", RequestId(request), id.into(), statements, 0, 10, None, None, None, None)
+            .await
+            .unwrap()
+    }
+
+    fn errors(outcomes: &[StatementOutcome]) -> Vec<String> {
+        outcomes.iter().filter_map(|o| o.error.clone()).collect()
+    }
+
+    fn cell(outcome: &StatementOutcome) -> Option<String> {
+        outcome.result.as_ref().and_then(|r| r.rows.first()?.first()?.clone())
+    }
+
+    /// Leaves `n` idle connections in `id`'s pool, as the database tree's loading does.
+    async fn warm_pool(host: &Host, id: &str, n: usize) {
+        let pool = host.project("main").unwrap().db.pool(id).await.unwrap();
+        let mut held = Vec::new();
+        for _ in 0..n {
+            held.push(ide_db::Held::acquire(&pool).await.unwrap());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_script_runs_its_statements_on_one_connection() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = host_with_sqlite(&temp).await;
+        let id = "test";
+        run_script(&host, 1, id, DbDriver::Sqlite, "CREATE TABLE items (n INTEGER)").await;
+        warm_pool(&host, id, 4).await;
+        // A temporary table, a transaction and a setting belong to their connection.
+        let outcomes = run_script(
+            &host,
+            2,
+            id,
+            DbDriver::Sqlite,
+            "CREATE TEMP TABLE scratch (n INTEGER); INSERT INTO scratch VALUES (7); BEGIN; \
+             INSERT INTO items SELECT n FROM scratch; COMMIT; PRAGMA cache_size = -1234; PRAGMA cache_size",
+        )
+        .await;
+        assert_eq!(errors(&outcomes), Vec::<String>::new());
+        assert_eq!(cell(outcomes.last().unwrap()).as_deref(), Some("-1234"));
+        let items = run_script(&host, 3, id, DbDriver::Sqlite, "SELECT n FROM items").await;
+        assert_eq!(cell(&items[0]).as_deref(), Some("7"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_script_leaves_no_session_state_on_the_pool() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = host_with_sqlite(&temp).await;
+        let id = "test";
+        warm_pool(&host, id, 4).await;
+        let script = "PRAGMA cache_size = -1234; CREATE TEMP TABLE leftover (n INTEGER)";
+        assert_eq!(errors(&run_script(&host, 1, id, DbDriver::Sqlite, script).await), Vec::<String>::new());
+        // Each idle connection of the pool serves one of these in turn.
+        for request in 2..12 {
+            let probe = "PRAGMA cache_size; SELECT count(*) FROM sqlite_temp_master";
+            let outcomes = run_script(&host, request, id, DbDriver::Sqlite, probe).await;
+            assert_ne!(cell(&outcomes[0]).as_deref(), Some("-1234"), "request {request}");
+            assert_eq!(cell(&outcomes[1]).as_deref(), Some("0"), "request {request}");
+        }
+    }
+
+    /// A data source `id` on the server that `variable` (`host:port:user:password`) names.
+    async fn server_source(host: &Host, variable: &str, id: &str, driver: DbDriver, database: &str) -> bool {
+        let Ok(server) = std::env::var(variable) else { return false };
+        let mut parts = server.splitn(4, ':');
+        let source = DataSource {
+            id: id.into(),
+            name: id.into(),
+            driver,
+            host: parts.next().unwrap().into(),
+            port: Some(parts.next().unwrap().parse().unwrap()),
+            user: parts.next().unwrap().into(),
+            database: database.into(),
+            ..Default::default()
+        };
+        // The SQL Server test containers have no certificate the driver accepts.
+        let source = if driver == DbDriver::SqlServer {
+            DataSource { ssl: ide_db::DbSslMode::Disable, ..source }
+        } else {
+            source
+        };
+        let mut sources = host.project("main").unwrap().db.sources().unwrap();
+        sources.push(source);
+        db_save_sources(host, "main", sources).await.unwrap();
+        db_set_password(host, "main", id.into(), parts.next().map(str::to_owned), false).await.unwrap();
+        true
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn server_scripts_keep_their_settings_to_themselves() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = host_with_sqlite(&temp).await;
+        let mut failures = Vec::new();
+        for (variable, driver, database, set, show, value) in [
+            ("OPENIDEA_TEST_POSTGRES", DbDriver::Postgres, "postgres", "SET work_mem = '7MB'", "SHOW work_mem", "7MB"),
+            (
+                "OPENIDEA_TEST_MYSQL",
+                DbDriver::Mysql,
+                "",
+                "SET SESSION sql_mode = 'NO_ENGINE_SUBSTITUTION'",
+                "SELECT @@SESSION.sql_mode",
+                "NO_ENGINE_SUBSTITUTION",
+            ),
+            ("OPENIDEA_TEST_SQLSERVER", DbDriver::SqlServer, "tempdb", "SET DATEFIRST 3", "SELECT @@DATEFIRST", "3"),
+        ] {
+            let id = format!("{driver:?}");
+            if !server_source(&host, variable, &id, driver, database).await {
+                continue;
+            }
+            warm_pool(&host, &id, 4).await;
+            let outcomes = run_script(&host, 1, &id, driver, &format!("{set};\n{show}")).await;
+            assert_eq!(errors(&outcomes), Vec::<String>::new(), "{driver:?}");
+            let next = cell(&outcomes[1]);
+            // Each idle connection of the pool serves one of these in turn.
+            let mut leaked = Vec::new();
+            for request in 2..12 {
+                if cell(&run_script(&host, request, &id, driver, show).await[0]).as_deref() == Some(value) {
+                    leaked.push(request);
+                }
+            }
+            if next.as_deref() != Some(value) || !leaked.is_empty() {
+                failures.push(format!(
+                    "{driver:?}: the script's next statement got {next:?}; requests {leaked:?} got {value}"
+                ));
+            }
+        }
+        assert_eq!(failures, Vec::<String>::new());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_mysql_script_inserts_into_the_table_it_locked() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = host_with_sqlite(&temp).await;
+        if !server_source(&host, "OPENIDEA_TEST_MYSQL", "my", DbDriver::Mysql, "").await {
+            return;
+        }
+        let setup = "DROP DATABASE IF EXISTS oi_script_lock; CREATE DATABASE oi_script_lock; \
+                     CREATE TABLE oi_script_lock.t (n INT)";
+        assert_eq!(errors(&run_script(&host, 1, "my", DbDriver::Mysql, setup).await), Vec::<String>::new());
+        warm_pool(&host, "my", 4).await;
+        // How mysqldump writes a table's rows.
+        let rows = "LOCK TABLES oi_script_lock.t WRITE; INSERT INTO oi_script_lock.t VALUES (1); UNLOCK TABLES";
+        let run = run_script(&host, 2, "my", DbDriver::Mysql, rows);
+        let outcomes = tokio::time::timeout(std::time::Duration::from_secs(15), run)
+            .await
+            .expect("the INSERT waited for the LOCK TABLES of its own script");
+        assert_eq!(errors(&outcomes), Vec::<String>::new());
+        let counted = run_script(&host, 3, "my", DbDriver::Mysql, "SELECT count(*) FROM oi_script_lock.t").await;
+        assert_eq!(cell(&counted[0]).as_deref(), Some("1"));
+        run_script(&host, 4, "my", DbDriver::Mysql, "DROP DATABASE oi_script_lock").await;
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_page_with_a_cell_limit_carries_prefixes_and_each_whole_value_is_read_on_demand() {
         let temp = tempfile::tempdir().unwrap();
@@ -1227,5 +1524,135 @@ mod tests {
         let all = all[0].result.as_ref().unwrap();
         assert!(all.truncated.is_empty());
         assert_eq!(all.rows[2][1].as_deref(), Some(wide.as_str()));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn execute_file_stream_runs_large_sql_from_disk_and_caps_ipc_statement_previews() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = host_with_sqlite(&temp).await;
+        let (window, id) = ("main", "test");
+        let pad = "a".repeat(20_000);
+        let script = temp.path().join("seed.sql");
+        std::fs::write(
+            &script,
+            format!(
+                "CREATE TABLE file_items (id INTEGER PRIMARY KEY, note TEXT);\n\
+                 INSERT INTO file_items (id, note) VALUES (1, '{pad}');\n\
+                 SELECT count(*), length(note) FROM file_items;"
+            ),
+        )
+        .unwrap();
+
+        let events = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let sink = events.clone();
+        db_execute_file_stream(
+            &host,
+            window,
+            RequestId(10),
+            id.into(),
+            script,
+            10,
+            None,
+            None,
+            Channel::new(move |event| sink.lock().push(event)),
+        )
+        .await
+        .unwrap();
+
+        let captured = std::mem::take(&mut *events.lock());
+        assert!(matches!(captured.first(), Some(ExecutionEvent::Prepared { total: 3 })));
+        assert!(matches!(captured.last(), Some(ExecutionEvent::Done { error: None })));
+        let completed: Vec<_> = captured
+            .into_iter()
+            .filter_map(|e| match e {
+                ExecutionEvent::Completed { outcome, .. } => Some(outcome),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(completed.len(), 3);
+        assert!(completed[1].statement.text.chars().count() <= FILE_STATEMENT_PREVIEW_CHARS + 1);
+        assert!(completed[1].statement.text.ends_with('…'));
+        assert_eq!(completed[2].result.as_ref().unwrap().rows, vec![vec![Some("1".into()), Some("20000".into())]]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn execute_file_stream_stops_on_error_honors_cancel_and_reports_missing_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = host_with_sqlite(&temp).await;
+        let (window, id) = ("main", "test");
+
+        let failing_script = temp.path().join("failing.sql");
+        std::fs::write(
+            &failing_script,
+            "BEGIN; CREATE TABLE rolled_back (n INTEGER); SELECT * FROM missing_tbl; INSERT INTO rolled_back VALUES (1);",
+        )
+        .unwrap();
+        let events = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let sink = events.clone();
+        db_execute_file_stream(
+            &host,
+            window,
+            RequestId(20),
+            id.into(),
+            failing_script,
+            10,
+            None,
+            None,
+            Channel::new(move |event| sink.lock().push(event)),
+        )
+        .await
+        .unwrap();
+        let captured = std::mem::take(&mut *events.lock());
+        assert!(matches!(captured.first(), Some(ExecutionEvent::Prepared { total: 4 })));
+        let completed: Vec<_> = captured
+            .iter()
+            .filter_map(|e| match e {
+                ExecutionEvent::Completed { index, outcome } => Some((*index, outcome.error.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(completed.len(), 3);
+        assert!(completed[2].1.is_some());
+        assert!(matches!(captured.last(), Some(ExecutionEvent::Done { error: None })));
+
+        let ok_script = temp.path().join("ok.sql");
+        std::fs::write(&ok_script, "SELECT 1;").unwrap();
+        host.cancel_request(RequestId(21));
+        let cancel_events = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let cancel_sink = cancel_events.clone();
+        db_execute_file_stream(
+            &host,
+            window,
+            RequestId(21),
+            id.into(),
+            ok_script,
+            10,
+            None,
+            None,
+            Channel::new(move |event| cancel_sink.lock().push(event)),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            cancel_events.lock().last(),
+            Some(ExecutionEvent::Done { error: Some(e) }) if e.kind == ide_core::error::ErrorKind::Cancelled
+        ));
+
+        let missing_events = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let missing_sink = missing_events.clone();
+        db_execute_file_stream(
+            &host,
+            window,
+            RequestId(22),
+            id.into(),
+            temp.path().join("missing.sql"),
+            10,
+            None,
+            None,
+            Channel::new(move |event| missing_sink.lock().push(event)),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(missing_events.lock().last(), Some(ExecutionEvent::Done { error: Some(_) })));
     }
 }

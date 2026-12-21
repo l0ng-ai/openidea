@@ -5,7 +5,11 @@
  */
 import { intellijMacos } from "./intellij-macos";
 
+const jumpToSource = ["F3"];
+
 export const eclipseMacos: Record<string, string[]> = {
+  "editor.copyPathWithLineNumber": [],
+  "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijMacos,
   "agents.focusInput": ["Meta+L"],
   "agents.cycleEffort": ["Alt+T"],
@@ -30,10 +34,11 @@ export const eclipseMacos: Record<string, string[]> = {
   "project.copyElement": [],
   "project.delete": ["Meta+Backspace"],
   "run.debug": ["Meta+F11"],
-  "project.open": ["F3"],
-  "debug.jumpToSource": ["F3"],
-  "diff.jumpToSource": ["F3"],
-  "find.popup.openResult": ["F3"],
+  "view.jumpToSource": jumpToSource,
+  "project.open": jumpToSource,
+  "debug.jumpToSource": jumpToSource,
+  "diff.jumpToSource": jumpToSource,
+  "find.popup.openResult": jumpToSource,
   "editor.codeBlockEnd": ["Ctrl+]", "Shift+Ctrl+P"],
   "code.deleteLine": ["Meta+D"],
   "code.deleteToLineEnd": ["Shift+Meta+Delete"],
@@ -119,10 +124,12 @@ export const eclipseMacos: Record<string, string[]> = {
   "code.quickDocumentation": ["F2"],
   "db.quickDoc": ["F2"],
   "localHistory.recentChanges": [],
+  "localHistory.showSelectionHistory": [],
   "db.reformatValue": ["Shift+Meta+F"],
   "db.findInValue": [],
   "code.reformat": ["Shift+Meta+F"],
   "project.reformatCode": ["Shift+Meta+F"],
+  "vcs.reformatCommitMessage": ["Shift+Meta+F"],
   "code.unwrap": [],
   "find.replaceInFile": [],
   "find.replaceInPath": [],
@@ -156,6 +163,10 @@ export const eclipseMacos: Record<string, string[]> = {
   "navigate.navigationBar": ["Alt+Meta+B"],
   "code.moveLineDown": [],
   "code.moveLineUp": [],
+  "debug.moveWatchUp": [],
+  "debug.moveWatchDown": [],
+  "debug.jumpToTypeSource": [],
+  "debug.markObject": [],
   "code.cyclicExpandWord": ["Ctrl+."],
   "code.cyclicExpandWordBackward": [],
   "refactor.safeDelete": [],

@@ -21,7 +21,7 @@ const CONDA_ENV_LIST_TIMEOUT: Duration = Duration::from_secs(12);
 pub fn detect(kind: SdkKind, root: Option<&Path>) -> Vec<Sdk> {
     let mut out = match kind {
         SdkKind::Python => python(root, which),
-        SdkKind::Node => node(),
+        SdkKind::Node => detect_node(None),
         SdkKind::Php => php(),
         SdkKind::PackageManager => package_managers(),
         SdkKind::Rust => rust(),
@@ -182,7 +182,7 @@ fn pipenv_env_in(dir: &Path, homes: &[PathBuf], custom_name: Option<&OsStr>) -> 
             } else {
                 homes.first()?.join(path)
             };
-            return python_in(&dunce::canonicalize(home).ok()?);
+            return python_in(&ide_core::canonicalize(home).ok()?);
         }
     }
     if let Some(python) = python_in(&dot_venv) {
@@ -194,7 +194,7 @@ fn pipenv_env_in(dir: &Path, homes: &[PathBuf], custom_name: Option<&OsStr>) -> 
     }
 
     // Pipenv hashes the path it was started in, which may or may not have its symlinks resolved.
-    let mut names: Vec<String> = [Some(dir.to_path_buf()), dunce::canonicalize(dir).ok()]
+    let mut names: Vec<String> = [Some(dir.to_path_buf()), ide_core::canonicalize(dir).ok()]
         .into_iter()
         .flatten()
         .map(|d| pipenv_env_name(&d))
@@ -483,7 +483,7 @@ fn hatch_default_python(root: &Path) -> Option<PathBuf> {
     });
     if let Some(home) = custom {
         let home = PathBuf::from(home);
-        let home = if home.is_absolute() { home } else { dunce::canonicalize(project.join(home)).ok()? };
+        let home = if home.is_absolute() { home } else { ide_core::canonicalize(project.join(home)).ok()? };
         let python = home.join(bin_dir()).join(exe("python"));
         return (home.join("pyvenv.cfg").is_file() && python.is_file()).then_some(python);
     }
@@ -499,7 +499,7 @@ fn stored_hatch_env_pythons(project: &Path) -> Vec<PathBuf> {
 
 fn hatch_envs_in(root: &Path, storage: &Path, host: Host) -> Vec<PathBuf> {
     // Hatch hashes the path it was started in, which may or may not have its symlinks resolved.
-    let mut ids: Vec<String> = [Some(root.to_path_buf()), dunce::canonicalize(root).ok()]
+    let mut ids: Vec<String> = [Some(root.to_path_buf()), ide_core::canonicalize(root).ok()]
         .into_iter()
         .flatten()
         .map(|path| hatch_project_id(host, &path))
@@ -531,6 +531,32 @@ fn uv_python_dirs(host: Host, home: &Path, env: impl Fn(&str) -> Option<OsString
         }
     };
     var("UV_PYTHON_INSTALL_DIR").into_iter().chain(data.into_iter().map(|d| d.join("python"))).collect()
+}
+
+/// Where the python.org installer puts Python on Windows when it isn't added to `PATH` (the
+/// installer's default): `%LOCALAPPDATA%\Programs\Python` (per user), `%ProgramFiles%` and
+/// `%ProgramFiles(x86)%` (all users), and `C:\` (older installers). Each holds `Python3xx` folders.
+fn windows_python_install_dirs(home: &Path, env: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
+    let var = |key: &str| env(key).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let local = var("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData").join("Local"));
+    let drive =
+        PathBuf::from(format!("{}\\", var("SystemDrive").map_or_else(|| "C:".into(), |d| d.display().to_string())));
+    [Some(local.join("Programs").join("Python")), var("ProgramFiles"), var("ProgramFiles(x86)"), Some(drive)]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// The `python.exe` of each python.org install in `dirs` (`Python312`, `Python313-arm64`, …).
+fn windows_python_installs(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    dirs.iter()
+        .flat_map(|dir| subdirs(dir))
+        .filter(|d| {
+            d.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().starts_with("python"))
+        })
+        .map(|d| d.join("python.exe"))
+        .filter(|p| p.is_file())
+        .collect()
 }
 
 /// The interpreter of a uv-managed install: `python.exe` at its root on Windows, `bin/python3` elsewhere.
@@ -602,6 +628,10 @@ fn python(root: Option<&Path>, which_hatch: impl Fn(&str) -> Option<PathBuf>) ->
         }
         for (v, manager) in version_managers::installs(Tool::Python) {
             found.extend(pinned::python_in_install(&v).map(|p| (p, manager)));
+        }
+        if matches!(Host::current(), Host::Windows) {
+            let dirs = windows_python_install_dirs(&home, var);
+            found.extend(windows_python_installs(&dirs).into_iter().map(|p| (p, "system")));
         }
         let mut conda_roots = conda_install_guesses(&home, |key| host_var_os(key));
         if let Some(prefix) = std::env::var_os("CONDA_PREFIX") {
@@ -681,7 +711,7 @@ fn python(root: Option<&Path>, which_hatch: impl Fn(&str) -> Option<PathBuf>) ->
         .filter(|(p, source)| {
             if *source == "venv" || venv_of(p).is_some() {
                 let home = venv_of(p).unwrap_or_else(|| p.clone());
-                seen_venv.insert(dunce::canonicalize(&home).unwrap_or(home))
+                seen_venv.insert(ide_core::canonicalize(&home).unwrap_or(home))
             } else {
                 seen_real.insert(p.canonicalize().unwrap_or_else(|_| p.clone()))
             }
@@ -719,7 +749,8 @@ pub fn python_interpreter_sdk(path: &Path, root: Option<&Path>) -> Option<Sdk> {
     }
     let source = if let Some(home) = venv_of(&path) {
         let pipenv_home = root.and_then(pipenv_env_python).and_then(|p| venv_of(&p));
-        if pipenv_home.is_some_and(|p| dunce::canonicalize(p).is_ok_and(|p| dunce::canonicalize(&home).ok() == Some(p)))
+        if pipenv_home
+            .is_some_and(|p| ide_core::canonicalize(p).is_ok_and(|p| ide_core::canonicalize(&home).ok() == Some(p)))
         {
             "pipenv"
         } else {
@@ -924,6 +955,22 @@ pub(crate) fn versioned_php_in(dirs: impl IntoIterator<Item = PathBuf>) -> Vec<P
     found
 }
 
+fn php_sdk(path: &Path, source: &str) -> Option<Sdk> {
+    let version = query(path, &["-r", "echo PHP_VERSION;"], VERSION_TIMEOUT)?;
+    let version = version.trim();
+    if version.is_empty() {
+        return None;
+    }
+    Some(Sdk {
+        path: path.into(),
+        name: format!("PHP {version}"),
+        version: Some(version.to_owned()),
+        source: source.to_owned(),
+        home: path.parent().and_then(Path::parent).map(Into::into),
+        extra: None,
+    })
+}
+
 /// `php` CLIs: every one on `PATH` (also versioned ones, `php8.1`), Homebrew's versioned
 /// formulae, PHP version managers, Laravel Herd, and the usual Windows distributions (XAMPP, Laragon).
 fn php() -> Vec<Sdk> {
@@ -979,21 +1026,7 @@ fn php() -> Vec<Sdk> {
         }
     }
     let found = dedupe_by_real_path(found);
-    let mut sdks = par_map(&found, |(path, source)| {
-        let version = query(path, &["-r", "echo PHP_VERSION;"], VERSION_TIMEOUT)?;
-        let version = version.trim().to_owned();
-        if version.is_empty() {
-            return None;
-        }
-        Some(Sdk {
-            path: path.clone().into(),
-            name: format!("PHP {version}"),
-            version: Some(version),
-            source: (*source).to_owned(),
-            home: path.parent().and_then(Path::parent).map(Into::into),
-            extra: None,
-        })
-    });
+    let mut sdks = par_map(&found, |(path, source)| php_sdk(path, source));
     newest_first(&mut sdks);
     sdks
 }
@@ -1005,14 +1038,31 @@ pub(crate) fn newest_first(sdks: &mut [Sdk]) {
     sdks.sort_by_key(|s| std::cmp::Reverse(key(s)));
 }
 
-fn node() -> Vec<Sdk> {
+/// Installed Node SDKs, optionally including directories from a child's PATH.
+pub fn detect_node(child_path: Option<&OsStr>) -> Vec<Sdk> {
     let mut found: Vec<(PathBuf, &'static str)> = Vec::new();
+    #[cfg(windows)]
+    let nvm = {
+        let home = host_var_os("NVM_HOME").map(PathBuf::from);
+        let link = host_var_os("NVM_SYMLINK").map(PathBuf::from);
+        let appdata = host_var_os("APPDATA").map(PathBuf::from);
+        nvm_windows_nodes(home.as_deref(), link.as_deref(), appdata.as_deref())
+    };
     // Every Node on the search path, not only the first one `which` finds: an SSH
     // session's minimal PATH puts /usr/bin ahead of the user's own ~/.local/bin, so
     // /usr/bin/node would be the only install listed (#440).
-    for p in executables_in("node", std::env::split_paths(&search_path())) {
+    let search = search_path();
+    let dirs = child_path.into_iter().flat_map(std::env::split_paths).chain(std::env::split_paths(&search));
+    for p in executables_in("node", dirs.filter(|dir| dir.is_absolute())) {
         // A mise / asdf shim picks the version by directory: its installs are listed instead.
         if version_managers::is_shim(&p) {
+            continue;
+        }
+        #[cfg(windows)]
+        if let Ok(real) = ide_core::canonicalize(&p)
+            && nvm.iter().any(|node| ide_core::canonicalize(node).is_ok_and(|node| node == real))
+        {
+            found.push((real, "nvm"));
             continue;
         }
         let source = node_source(&p, home_dir().as_deref());
@@ -1032,18 +1082,78 @@ fn node() -> Vec<Sdk> {
     for (v, manager) in version_managers::installs(Tool::Node).into_iter().rev() {
         found.push((v.join("bin").join(exe("node")), manager));
     }
+    #[cfg(windows)]
+    found.extend(nvm.into_iter().map(|p| (p, "nvm")));
     let found = dedupe_by_real_path(found);
     par_map(&found, |(path, source)| {
-        let version = query(path, &["--version"], VERSION_TIMEOUT)?;
-        let version = version.trim_start_matches('v').to_owned();
+        let version = node_version(path, None, &[])?;
         Some(Sdk {
             path: path.clone().into(),
             name: format!("Node.js {version}"),
             version: Some(version),
             source: (*source).to_owned(),
-            home: path.parent().and_then(Path::parent).map(Into::into),
+            home: path
+                .parent()
+                .and_then(|bin| if cfg!(windows) && *source == "nvm" { Some(bin) } else { bin.parent() })
+                .map(Into::into),
             extra: None,
         })
+    })
+}
+
+/// Queries a resolved Node executable with the same timeout as SDK discovery.
+pub fn node_version(program: &Path, cwd: Option<&Path>, env: &[(String, String)]) -> Option<String> {
+    let mut command = std::process::Command::new(program);
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    command.args(["--version"]).envs(env.iter().map(|(key, value)| {
+        (if cfg!(windows) && key.eq_ignore_ascii_case("PATH") { "PATH" } else { key.as_str() }, value)
+    }));
+    crate::exec::query_command(command, VERSION_TIMEOUT).map(|version| version.trim_start_matches('v').to_owned())
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn nvm_windows_nodes(home: Option<&Path>, link: Option<&Path>, appdata: Option<&Path>) -> Vec<PathBuf> {
+    let default_home = appdata.map(|dir| dir.join("nvm"));
+    let active_root = link
+        .and_then(|link| ide_core::canonicalize(link).ok())
+        .filter(|real| real.file_name().and_then(OsStr::to_str).is_some_and(is_nvm_version));
+    let mut roots = [home, default_home.as_deref(), active_root.as_deref().and_then(Path::parent)]
+        .into_iter()
+        .flatten()
+        .map(Path::to_path_buf)
+        .collect::<Vec<_>>();
+    let settings_roots = roots.iter().map(PathBuf::as_path).chain(link).chain(link.and_then(Path::parent));
+    let configured = settings_roots
+        .filter_map(|dir| {
+            let settings = std::fs::read_to_string(dir.join("settings.txt")).ok()?;
+            settings.trim_start_matches('\u{feff}').lines().find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                (key.trim().eq_ignore_ascii_case("root") && !value.trim().is_empty())
+                    .then(|| PathBuf::from(value.trim()))
+            })
+        })
+        .collect::<Vec<_>>();
+    roots.extend(configured);
+    let mut seen = HashSet::new();
+    roots
+        .into_iter()
+        .filter(|root| root.is_absolute() && seen.insert(root.clone()))
+        .flat_map(|root| subdirs(&root))
+        .filter(|dir| dir.file_name().and_then(OsStr::to_str).is_some_and(is_nvm_version))
+        .map(|dir| dir.join("node.exe"))
+        .filter(|program| program.is_file())
+        .collect()
+}
+
+#[cfg(any(windows, test))]
+fn is_nvm_version(name: &str) -> bool {
+    name.strip_prefix('v').is_some_and(|version| {
+        let mut parts = version.split('.');
+        (0..3).all(|_| {
+            parts.next().is_some_and(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        }) && parts.next().is_none()
     })
 }
 
@@ -1271,6 +1381,53 @@ fn reads_xcodes_version_plist() {
     assert_eq!(plist_string(plist, "CFBundleVersion"), None);
 }
 
+/// Probe one manually selected installation with the same conventions used by discovery.
+pub fn inspect_sdk(kind: SdkKind, path: &Path, root: Option<&Path>) -> Option<Sdk> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let (label, version) = match kind {
+        SdkKind::Python => return python_interpreter_sdk(path, root),
+        SdkKind::Php => return php_sdk(path, "added"),
+        SdkKind::Ruby => return crate::ruby::ruby_sdk(path, "added"),
+        SdkKind::Rust => {
+            let mut sdk = rust_sdk(path, "Rust".into(), "added", None)?;
+            if let Some(v) = &sdk.version {
+                sdk.name = format!("Rust {v}");
+            }
+            return Some(sdk);
+        }
+        SdkKind::Go if path.join("bin").join(exe("go")).is_file() => ("Go", go_version(path)?),
+        SdkKind::Node => ("Node.js", node_version(path, None, &[])?),
+        SdkKind::Maven => return Some(maven_sdk(maven_home(path)?, "added")),
+        SdkKind::Zig => ("Zig", query(&path.join(exe("zig")), &["version"], VERSION_TIMEOUT)?),
+        SdkKind::Flutter if crate::flutter::flutter_script(path).is_file() => {
+            ("Flutter", std::fs::read_to_string(path.join("version")).unwrap_or_default())
+        }
+        SdkKind::TypeScript
+            if crate::npm::has_ts_api(path) || crate::npm::native_typescript(path.parent()?).is_some() =>
+        {
+            let file = std::fs::read_to_string(path.parent()?.join("package.json")).ok()?;
+            let package: serde_json::Value = serde_json::from_str(&file).ok()?;
+            ("TypeScript", package["version"].as_str()?.to_owned())
+        }
+        SdkKind::Xcode if path.join("Contents/Developer/usr/bin/xcodebuild").is_file() => {
+            let plist = std::fs::read_to_string(path.join("Contents/version.plist")).ok()?;
+            ("Xcode", plist_string(&plist, "CFBundleShortVersionString")?)
+        }
+        _ => return None,
+    };
+    let version = version.trim();
+    Some(Sdk {
+        path: path.into(),
+        name: format!("{label} {version}").trim_end().to_owned(),
+        version: (!version.is_empty()).then(|| version.to_owned()),
+        source: "added".into(),
+        home: None,
+        extra: None,
+    })
+}
+
 /// The SDKs `dotnet --list-sdks` reports, newest first: only the `dotnet` that runs
 /// `dotnet new` can use them.
 fn dotnet() -> Vec<Sdk> {
@@ -1279,7 +1436,7 @@ fn dotnet() -> Vec<Sdk> {
 }
 
 /// `10.0.401 [/usr/local/share/dotnet/sdk]` lines, oldest first, as SDKs newest first.
-fn dotnet_sdks(list: &str) -> Vec<Sdk> {
+pub(crate) fn dotnet_sdks(list: &str) -> Vec<Sdk> {
     list.lines()
         .filter_map(|line| {
             let (version, root) = line.trim().split_once(" [")?;
@@ -1435,6 +1592,18 @@ fn maven_home(dir: &Path) -> Option<PathBuf> {
         .find(|h| h.join("bin").join(mvn).is_file() && h.join("lib").is_dir())
 }
 
+fn maven_sdk(home: PathBuf, source: &str) -> Sdk {
+    let version = maven_version(&home);
+    Sdk {
+        path: home.clone().into(),
+        name: format!("Maven {}", version.clone().unwrap_or_default()).trim().to_owned(),
+        version,
+        source: source.to_owned(),
+        home: Some(home.into()),
+        extra: None,
+    }
+}
+
 fn maven() -> Vec<Sdk> {
     let mut found: Vec<(PathBuf, &'static str)> = Vec::new();
     // Windows' Maven ships `mvn.cmd` only (`which` looks for `mvn.exe`).
@@ -1481,15 +1650,7 @@ fn maven() -> Vec<Sdk> {
         if !seen.insert(home.clone()) {
             continue;
         }
-        let version = maven_version(&home);
-        out.push(Sdk {
-            path: home.clone().into(),
-            name: format!("Maven {}", version.clone().unwrap_or_default()).trim().to_owned(),
-            version,
-            source: source.to_owned(),
-            home: Some(home.into()),
-            extra: None,
-        });
+        out.push(maven_sdk(home, source));
     }
     out
 }
@@ -1554,7 +1715,7 @@ mod maven_path_tests {
         let drive = Subst::new(mapped.path());
         let home = drive.root.join("apache-maven");
         let launcher = home.join("bin/mvn.cmd");
-        assert_ne!(dunce::canonicalize(&home).unwrap(), home);
+        assert_ne!(ide_core::canonicalize(&home).unwrap(), home);
         assert_eq!(launch_path(&home).unwrap(), home);
         assert_eq!(launch_path(&launcher).unwrap(), launcher);
         assert_eq!(maven_home(&home), Some(home.clone()));
@@ -1581,9 +1742,9 @@ mod maven_path_tests {
             .unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let launcher = launch_path(&drive.root.join("shims/mvn.cmd")).unwrap();
-        assert_eq!(launcher, dunce::canonicalize(real.path().join("bin/mvn.cmd")).unwrap());
+        assert_eq!(launcher, ide_core::canonicalize(real.path().join("bin/mvn.cmd")).unwrap());
         let home = launcher.parent().and_then(Path::parent).and_then(maven_home).unwrap();
-        assert_eq!(home, dunce::canonicalize(real.path()).unwrap());
+        assert_eq!(home, ide_core::canonicalize(real.path()).unwrap());
     }
 }
 
@@ -1655,7 +1816,7 @@ mod hatch_tests {
         let pipenv = venv(&project.join(".venv"));
         assert_eq!(project_venv_python(&subdir), Some(pipenv));
         std::fs::remove_dir_all(project.join(".venv")).unwrap();
-        assert_eq!(project_venv_python(&subdir), Some(dunce::canonicalize(external).unwrap()));
+        assert_eq!(project_venv_python(&subdir), Some(ide_core::canonicalize(external).unwrap()));
     }
 
     #[cfg(unix)]
@@ -1707,7 +1868,7 @@ mod hatch_tests {
         let (shop, other) = (tmp.path().join("shop"), tmp.path().join("elsewhere").join("shop"));
         std::fs::create_dir_all(&shop).unwrap();
         let storage = tmp.path().join("data").join("env").join("virtual");
-        let id = hatch_project_id(Host::current(), &dunce::canonicalize(&shop).unwrap());
+        let id = hatch_project_id(Host::current(), &ide_core::canonicalize(&shop).unwrap());
         let ours = storage.join("shop").join(id);
         // Another project of the same name keeps its environments under its own id.
         let theirs = storage.join("shop").join(hatch_project_id(Host::current(), &other));
@@ -1760,7 +1921,7 @@ mod pipenv_tests {
     #[test]
     fn the_environment_named_for_the_pipfile_is_the_projects() {
         let tmp = tempfile::tempdir().unwrap();
-        let tmp = dunce::canonicalize(tmp.path()).unwrap();
+        let tmp = ide_core::canonicalize(tmp.path()).unwrap();
         let (shop, blog) = (tmp.join("shop"), tmp.join("blog"));
         for project in [&shop, &blog] {
             std::fs::create_dir_all(project.join("src/pkg")).unwrap();
@@ -1804,7 +1965,7 @@ mod pipenv_tests {
     #[test]
     fn pipenv_uses_the_explicit_environment_without_a_project_marker() {
         let tmp = tempfile::tempdir().unwrap();
-        let tmp = dunce::canonicalize(tmp.path()).unwrap();
+        let tmp = ide_core::canonicalize(tmp.path()).unwrap();
         let shop = tmp.join("shop");
         let subdir = shop.join("src");
         std::fs::create_dir_all(&subdir).unwrap();
@@ -2034,6 +2195,38 @@ mod env_manager_dir_tests {
         assert_eq!(
             poetry_venv_dirs(Host::Unix, home, env(&[("POETRY_VIRTUALENVS_PATH", ""), ("POETRY_CACHE_DIR", "")])),
             vec![home.join(".cache").join("pypoetry").join("virtualenvs")]
+        );
+    }
+
+    #[test]
+    fn windows_python_org_installs_off_path_are_found() {
+        let home = Path::new("C:/Users/me");
+        let dirs = windows_python_install_dirs(
+            home,
+            env(&[("LOCALAPPDATA", "C:/Users/me/AppData/Local"), ("ProgramFiles", "C:/Program Files")]),
+        );
+        assert_eq!(
+            dirs,
+            vec![
+                Path::new("C:/Users/me/AppData/Local").join("Programs").join("Python"),
+                PathBuf::from("C:/Program Files"),
+                PathBuf::from("C:\\"),
+            ]
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        for d in ["Python312", "Python313-arm64", "Python311", "PowerShell"] {
+            std::fs::create_dir_all(tmp.path().join(d)).unwrap();
+        }
+        for d in ["Python312", "Python313-arm64", "PowerShell"] {
+            std::fs::write(tmp.path().join(d).join("python.exe"), b"").unwrap();
+        }
+        // Python311 has no python.exe (an uninstalled leftover); PowerShell is no Python.
+        assert_eq!(
+            windows_python_installs(&[tmp.path().to_path_buf()]),
+            vec![
+                tmp.path().join("Python312").join("python.exe"),
+                tmp.path().join("Python313-arm64").join("python.exe")
+            ]
         );
     }
 

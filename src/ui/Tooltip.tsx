@@ -4,12 +4,14 @@
  * 600ms of hover. Hidden on scroll, key press, pointer down or leave.
  *
  * Text cut off with an ellipsis gets one too, showing it whole, while it is cut off and
- * has no tooltip or `title` of its own.
+ * has no tooltip or `title` of its own. An element with `data-tooltip-clipped` (a row whose
+ * end the panel cuts off, say) shows that text while its content is clipped or ellipsised.
  */
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { createPortal } from "react-dom";
 import { computePosition, flip, offset, shift } from "@floating-ui/react-dom";
+import { PopupDocument } from "./popupDocument";
 import styles from "./Tooltip.module.css";
 import { tx } from "@/platform/i18n";
 
@@ -34,7 +36,7 @@ function truncatedText(node: Element | null, stop: Element | null): HTMLElement 
   let found: HTMLElement | null = null;
   for (let el = node, depth = 0; el instanceof HTMLElement && depth < TRUNCATED_DEPTH; el = el.parentElement, depth++) {
     // A native tooltip shows instead, or the element opts out of auto-ellipsis tooltips.
-    if (el.hasAttribute("title") || el.hasAttribute("data-no-tooltip")) return null;
+    if (el.getAttribute("title") || el.hasAttribute("data-no-tooltip")) return null;
     if (!found && isTruncated(el)) found = el;
     if (el === stop) break;
   }
@@ -42,7 +44,24 @@ function truncatedText(node: Element | null, stop: Element | null): HTMLElement 
 }
 
 const isTruncated = (el: HTMLElement) =>
-  el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === "ellipsis" && !!el.textContent?.trim();
+  getComputedStyle(el).textOverflow === "ellipsis" && el.scrollWidth > el.clientWidth && !!el.textContent?.trim();
+
+/** Whether the content of `el` runs past the visible part of a scrolling or clipping ancestor, or is ellipsised. */
+function isClipped(el: HTMLElement): boolean {
+  const range = el.ownerDocument.createRange();
+  range.selectNodeContents(el);
+  const content = range.getBoundingClientRect();
+  let left = 0;
+  let right = el.ownerDocument.defaultView!.innerWidth;
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    if (getComputedStyle(p).overflowX === "visible") continue;
+    const box = p.getBoundingClientRect();
+    left = Math.max(left, box.left + p.clientLeft);
+    right = Math.min(right, box.left + p.clientLeft + p.clientWidth);
+  }
+  if (content.left < left - 0.5 || content.right > right + 0.5) return true;
+  return [...el.querySelectorAll<HTMLElement>("*")].some(isTruncated);
+}
 
 interface TooltipContent {
   text: string;
@@ -54,7 +73,13 @@ interface TooltipContent {
  * What the tooltip of `el` shows: its own text, and the whole of `cut`'s text while that is
  * cut off (with its own text beside it, when that says something else).
  */
-function tooltipText(el: HTMLElement, cut: HTMLElement | null): TooltipContent | undefined {
+function tooltipText(el: HTMLElement, cut: HTMLElement | null, owner: HTMLElement | null): TooltipContent | undefined {
+  const clipped = el.dataset.tooltipClipped;
+  if (clipped !== undefined) {
+    if (!isClipped(el)) return undefined;
+    const note = owner?.dataset.tooltip && tx(owner.dataset.tooltip);
+    return { text: clipped, note: note && note !== clipped ? note : undefined };
+  }
   const own = el.dataset.tooltipVerbatim === undefined ? tx(el.dataset.tooltip) : el.dataset.tooltip;
   const shortcut = el.dataset.tooltipShortcut;
   const whole = cut?.isConnected && isTruncated(cut) ? cut.textContent!.trim().replace(/\s+/g, " ") : undefined;
@@ -70,9 +95,13 @@ interface Shown {
   y: number;
   placed: boolean;
   stripe?: "left" | "right";
+  /** Below the anchor's start: a clipped row's start is the part in view. */
+  start?: boolean;
 }
 
 export function TooltipHost() {
+  const document = useContext(PopupDocument) ?? globalThis.document;
+  const window = document.defaultView!;
   const [shown, setShown] = useState<Shown | null>(null);
   const tipRef = useRef<HTMLDivElement>(null);
   const anchorRef = useRef<HTMLElement | null>(null);
@@ -90,8 +119,8 @@ export function TooltipHost() {
       setShown(null);
     };
 
-    const show = (el: HTMLElement, cut: HTMLElement | null) => {
-      const shows = el.isConnected ? tooltipText(el, cut) : undefined;
+    const show = (el: HTMLElement, cut: HTMLElement | null, owner: HTMLElement | null) => {
+      const shows = el.isConnected ? tooltipText(el, cut, owner) : undefined;
       if (!shows) return;
       visible = true;
       anchorRef.current = el;
@@ -104,6 +133,7 @@ export function TooltipHost() {
         y: -9999,
         placed: false,
         stripe: stripe === "left" || stripe === "right" ? stripe : undefined,
+        start: el.dataset.tooltipClipped !== undefined,
       });
     };
 
@@ -112,16 +142,18 @@ export function TooltipHost() {
       const owner = target?.closest?.<HTMLElement>("[data-tooltip]") ?? null;
       // Cut-off text inside an element with a tooltip shows in that tooltip.
       const cut = truncatedText(target, owner);
-      const el = owner ?? cut;
+      // A row cut off by its panel shows its whole text wherever it is hovered.
+      const row = target?.closest?.<HTMLElement>("[data-tooltip-clipped]") ?? null;
+      const el = (row && isClipped(row) ? row : null) ?? owner ?? cut;
       if (!el) return;
       if (el === anchorRef.current) return;
       clearTimeout(timer);
       if (visible) {
-        show(el, cut);
+        show(el, cut, owner);
         return;
       }
       const warm = performance.now() - lastHidden < WARM_MS;
-      timer = setTimeout(() => show(el, cut), warm ? 0 : TOOLTIP_DELAY);
+      timer = setTimeout(() => show(el, cut, owner), warm ? 0 : TOOLTIP_DELAY);
       anchorRef.current = el;
     };
 
@@ -150,7 +182,7 @@ export function TooltipHost() {
       document.removeEventListener("wheel", hide, true);
       window.removeEventListener("blur", hide);
     };
-  }, []);
+  }, [document, window]);
 
   useEffect(() => {
     if (!shown || shown.placed) return;
@@ -159,7 +191,8 @@ export function TooltipHost() {
     if (!anchor || !tip) return;
     let cancelled = false;
     void computePosition(anchor, tip, {
-      placement: shown.stripe === "right" ? "left" : shown.stripe === "left" ? "right" : "bottom",
+      placement:
+        shown.stripe === "right" ? "left" : shown.stripe === "left" ? "right" : shown.start ? "bottom-start" : "bottom",
       strategy: "fixed",
       middleware: [
         offset(6),

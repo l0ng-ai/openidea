@@ -431,12 +431,12 @@ function debugpyAttach(
 }
 
 /**
- * A Python or Node.js program debugged on a run target (SSH host or container), waiting for the
- * debugger (Run's `debugOnTarget`): debugpy, or Node's inspector for js-debug.
+ * A Python, Node.js or Go program debugged on a run target (SSH host or container), waiting for the
+ * debugger (Run's `debugOnTarget`): debugpy, Node's inspector for js-debug, or Delve's headless server.
  */
 export interface TargetAttach {
   name: string;
-  adapter: "debugpy" | "js-debug";
+  adapter: "debugpy" | "js-debug" | "delve";
   hostName: string;
   port: number;
   /** The project folder on the target. */
@@ -447,7 +447,7 @@ export function isTargetAttach(arg: unknown): arg is TargetAttach & { process?: 
   if (!arg || typeof arg !== "object") return false;
   const a = arg as Partial<TargetAttach>;
   return (
-    (a.adapter === "debugpy" || a.adapter === "js-debug") &&
+    (a.adapter === "debugpy" || a.adapter === "js-debug" || a.adapter === "delve") &&
     typeof a.port === "number" &&
     typeof a.remoteRoot === "string"
   );
@@ -491,6 +491,8 @@ export function targetAttachConfig(target: TargetAttach, root: string): LaunchCo
   if (target.adapter === "debugpy")
     return debugpyAttach(target.name, root, target.hostName, target.port, { local: root, remote: target.remoteRoot });
   const params = { host: target.hostName, port: String(target.port), remoteRoot: target.remoteRoot };
+  if (target.adapter === "delve")
+    return remoteAttachConfig({ name: target.name, kind: GO_REMOTE, params } as unknown as RunConfig, root)!;
   const launch = remoteAttachConfig({ name: target.name, kind: NODE_REMOTE, params } as unknown as RunConfig, root)!;
   // The program waits at its first line (`--inspect-brk`) only until the breakpoints are set.
   return { ...launch, extraJson: JSON.stringify({ ...JSON.parse(launch.extraJson!), continueOnAttach: true }) };

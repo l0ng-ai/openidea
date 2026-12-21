@@ -1,4 +1,5 @@
 import { useProject } from "@/platform/project";
+import { sandboxFrameUrl } from "@/platform/sandboxFrame";
 /**
  * Plugin host backend: `plugin_*` IPC + a `plugin_subscribe` event channel in the desktop
  * app; an in-memory simulation (the bundled samples) in plain-browser
@@ -7,6 +8,8 @@ import { useProject } from "@/platform/project";
 import { Channel } from "@tauri-apps/api/core";
 import type {
   ActiveTheme,
+  ReviewRequest,
+  ReviewReply,
   RunAnythingItem,
   CapabilityInfo,
   CatalogPlugin,
@@ -33,6 +36,7 @@ import type {
   PluginSecretState,
   PluginsSnapshot,
   PluginStatusItem,
+  PluginViewBadge,
   ServiceTab,
   UiContribution,
   View,
@@ -40,16 +44,20 @@ import type {
   Viewport,
   WorkbenchEvent,
 } from "@/bindings";
-import { toBase64 } from "@/platform/base64";
+import { fromBase64, toBase64 } from "@/platform/base64";
 import { choosePath } from "@/platform/choosePath";
 import { tx } from "@/platform/i18n";
 import { useRemote } from "@/platform/remote";
 import { call, commands, IpcError, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
+import type { GitActionContext } from "@/workbench/gitActions";
+import type { ProjectViewNativeNode, ProjectViewProjectionNode } from "@/workbench/projectViewPanes";
 import { editorContext } from "./editorContext";
 
 export interface PluginsBackend {
   list(): Promise<PluginsSnapshot>;
   setEnabled(id: string, enabled: boolean): Promise<void>;
+  /** Sets or clears a per-project enablement override for this window's project. */
+  setProjectEnabled(id: string, enabled: boolean | null, onlyThisProject?: boolean): Promise<void>;
   /** Validates a package for the install page; nothing is copied. */
   previewInstall(path: string): Promise<InstallPreview>;
   installDir(path: string, consent: Consent): Promise<PluginInfo>;
@@ -91,16 +99,32 @@ export interface PluginsBackend {
     /** Aborting rejects the call and cancels that backend request. */
     signal?: AbortSignal,
   ): Promise<string | null>;
+  runGitCommand(
+    pluginId: string,
+    commandId: string,
+    context: GitActionContext,
+    editor: PluginEditor | null,
+  ): Promise<string | null>;
   /** Run Anything entries of the plugin declaring `prefix`, for the field's text (API 1.18). */
   runAnythingSuggest(pluginId: string, prefix: string, text: string): Promise<RunAnythingItem[]>;
   /** Runs a Run Anything line starting with the plugin's `prefix` (API 1.18): whether it claimed it. */
   runAnythingRun(pluginId: string, prefix: string, line: string): Promise<boolean>;
+  projectViewModify(
+    pluginId: string,
+    viewId: string,
+    parent: ProjectViewNativeNode,
+    children: ProjectViewNativeNode[],
+    settings: string,
+    signal: AbortSignal,
+  ): Promise<ProjectViewProjectionNode[] | null>;
   /** Workbench events plugins subscribed to (see `eventKinds`). */
   postEvents(events: WorkbenchEvent[]): Promise<void>;
   /** Kinds of workbench events plugins want; re-fetch on `subscriptionsChanged`. */
   eventKinds(): Promise<EventKind[]>;
   /** Plugin status bar items (later changes arrive as `statusItemChanged`). */
   statusItems(): Promise<PluginStatusItem[]>;
+  /** Active stripe badges of plugin views in this window (later changes arrive as `viewBadgeChanged`). */
+  viewBadges(): Promise<PluginViewBadge[]>;
   contextKeys(): Promise<PluginContextKey[]>;
   cancelTask(taskId: string): Promise<void>;
   /** Reports the answer to a plugin's `promptRequested`: keys, `[text]`, anything for OK, `null` when dismissed. */
@@ -117,6 +141,11 @@ export interface PluginsBackend {
     output: Channel<string>,
   ): Promise<import("@/bindings").TerminalInfo>;
   finishOperation(id: string, status: number | null, stopped: boolean): Promise<void>;
+  diffReviewAction(
+    session: string,
+    action: import("@/bindings").DiffReviewAction,
+  ): Promise<import("@/bindings").DiffReview>;
+  closeDiffReview(session: string): Promise<void>;
   contentTabAction(pluginId: string, action: import("@/bindings").ContentTabAction): Promise<void>;
   answerCommit(requestId: string, answer: CommitAnswer): Promise<void>;
   /** This window's clipboard for a plugin's `clipboardRequested`. */
@@ -131,6 +160,7 @@ export interface PluginsBackend {
   marketDownload(id: string): Promise<string>;
   /** Unpacks a package file (`.oiplugin` or `.zip`); the folder to install from. */
   unpackPackage(path: string): Promise<string>;
+  releasePackagePreview(path: string): Promise<void>;
   /** Goes back to the version the last update replaced. */
   rollBack(id: string): Promise<PluginInfo>;
   /** File picker for a package: an `.oiplugin`, a `.zip` or a folder's `plugin.toml`; `null` when cancelled. */
@@ -143,6 +173,7 @@ export interface PluginsBackend {
   installedIntellijThemes(): Promise<InstalledIntellijTheme[]>;
   /** Writes a generated package (`name`: its id); the folder to install from. */
   stagePackage(name: string, files: { path: string; text: string }[]): Promise<string>;
+  review(pluginId: string, view: string, mount: string, request: ReviewRequest): Promise<ReviewReply>;
   /** Content of a plugin view (`doc`: the document of a custom editor). */
   renderView(pluginId: string, view: string, viewport: Viewport | null, doc: number | null): Promise<View>;
   viewEvent(pluginId: string, view: string, event: ViewEvent, doc: number | null, editor?: PluginEditor): Promise<void>;
@@ -194,6 +225,8 @@ export interface PluginsBackend {
   pickFolder(): Promise<string | null>;
   /** Subscribes to backend plugin events (this window only). */
   onEvent(handler: (e: PluginEvent) => void): () => void;
+  /** Native subscription acknowledgement, needed before a frame asks its actor for a reply. */
+  eventsReady?(): Promise<boolean>;
 }
 
 /** A file type choice of the save / open dialogs. */
@@ -206,17 +239,7 @@ export interface FileFilter {
  * `path` under the `openidea-plugin` scheme, as the platform's webview spells
  * custom schemes (WebView2 maps them onto `http://<scheme>.localhost`).
  */
-export function webSchemeUrl(path: string, windows = /windows/i.test(navigator.userAgent)): string {
-  const encoded = path.split("/").map(encodeURIComponent).join("/");
-  return windows ? `http://openidea-plugin.localhost/${encoded}` : `openidea-plugin://localhost/${encoded}`;
-}
-
-function fromBase64(b64: string): Uint8Array {
-  const binary = atob(b64);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
-  return out;
-}
+export const webSchemeUrl = sandboxFrameUrl;
 
 let windowEventChain: Promise<void> = Promise.resolve();
 
@@ -231,6 +254,9 @@ export const tauriPluginsBackend: PluginsBackend = {
   list: () => call(commands.pluginList()),
   setEnabled: async (id, enabled) => {
     await call(commands.pluginSetEnabled(id, enabled));
+  },
+  setProjectEnabled: async (id, enabled, onlyThisProject = false) => {
+    await call(commands.pluginSetProjectEnabled(id, enabled, onlyThisProject));
   },
   previewInstall: (path) => call(commands.pluginPreviewInstall(path)),
   installDir: (path, consent) => call(commands.pluginInstallDir(path, consent)),
@@ -260,7 +286,20 @@ export const tauriPluginsBackend: PluginsBackend = {
   },
   reload: (id) => call(commands.pluginReload(id)),
   runAnythingSuggest: (pluginId, prefix, text) => call(commands.pluginRunAnythingSuggest(pluginId, prefix, text)),
+  runGitCommand: (pluginId, commandId, context, editor) =>
+    call(commands.pluginRunGitCommand(pluginId, commandId, context, editor)),
   runAnythingRun: (pluginId, prefix, line) => call(commands.pluginRunAnythingRun(pluginId, prefix, line)),
+  projectViewModify: async (pluginId, viewId, parent, children, settings, signal) => {
+    signal.throwIfAborted();
+    const request = nextRequestId();
+    const cancel = () => void commands.cancelRequest(request).catch(() => {});
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      return await call(commands.pluginProjectViewModify(pluginId, viewId, parent, children, settings, request));
+    } finally {
+      signal.removeEventListener("abort", cancel);
+    }
+  },
   runCommand: async (pluginId, commandId, arg, editor, paths, settingsScope, commandChain, signal) => {
     signal?.throwIfAborted();
     const request = signal ? nextRequestId() : null;
@@ -301,6 +340,7 @@ export const tauriPluginsBackend: PluginsBackend = {
   },
   eventKinds: () => commands.pluginEventKinds(),
   statusItems: () => commands.pluginStatusItems(),
+  viewBadges: () => commands.pluginViewBadges(),
   contextKeys: () => commands.pluginContextKeys(),
   cancelTask: async (taskId) => {
     await commands.pluginCancelTask(taskId);
@@ -317,6 +357,10 @@ export const tauriPluginsBackend: PluginsBackend = {
     call(commands.pluginTerminalSessionSpawn(operation, cols, rows, output)),
   finishOperation: async (id, status, stopped) => {
     await call(commands.pluginFinishOperation(id, status, stopped));
+  },
+  diffReviewAction: (session, action) => call(commands.pluginDiffReviewAction(session, action)),
+  closeDiffReview: async (session) => {
+    await call(commands.pluginCloseDiffReview(session));
   },
   contentTabAction: async (pluginId, action) => {
     await call(commands.pluginContentTabAction(pluginId, action));
@@ -338,6 +382,9 @@ export const tauriPluginsBackend: PluginsBackend = {
   },
   marketDownload: (id) => call(commands.pluginMarketDownload(id)),
   unpackPackage: (path) => call(commands.pluginUnpackPackage(path)),
+  releasePackagePreview: async (path) => {
+    await call(commands.pluginReleasePackagePreview(path));
+  },
   rollBack: (id) => call(commands.pluginRollBack(id)),
   pickPackage: async () => {
     const { open } = await import("@/platform/dialog");
@@ -360,6 +407,7 @@ export const tauriPluginsBackend: PluginsBackend = {
   readIntellijTheme: (path) => call(commands.pluginReadIntellijTheme(path)),
   installedIntellijThemes: () => call(commands.pluginInstalledIntellijThemes()),
   stagePackage: (name, files) => call(commands.pluginStagePackage(name, files)),
+  review: (pluginId, view, mount, request) => call(commands.pluginReview(pluginId, view, mount, request)),
   // A tool window's calls (no `doc`) carry the window's active editor.
   renderView: (pluginId, view, viewport, doc) =>
     call(commands.pluginViewRender(pluginId, view, viewport, doc, doc == null ? editorContext() : null)),
@@ -425,31 +473,38 @@ export const tauriPluginsBackend: PluginsBackend = {
   },
   onEvent: (handler) => {
     tauriListeners.add(handler);
-    ensureSubscribed();
+    void ensureSubscribed();
     return () => void tauriListeners.delete(handler);
   },
+  eventsReady: ensureSubscribed,
 };
 
 const tauriListeners = new Set<(e: PluginEvent) => void>();
-let subscribed = false;
+let subscription: Promise<boolean> | undefined;
 
 /** One channel per window; the backend addresses notifications and consent requests to the invoking window. */
-function ensureSubscribed() {
-  if (subscribed) return;
-  subscribed = true;
+function ensureSubscribed(): Promise<boolean> {
+  if (subscription) return subscription;
   const channel = new Channel<PluginEvent>();
   channel.onmessage = (e) => tauriListeners.forEach((l) => l(e));
-  commands
-    .pluginSubscribe(channel)
-    // Anything that changed before the channel existed is picked up by a refresh.
-    .then(() => tauriListeners.forEach((l) => l({ type: "commandsChanged" })))
-    .catch(() => (subscribed = false));
+  subscription = commands.pluginSubscribe(channel).then(
+    () => {
+      // Pick up anything that changed before the channel existed.
+      tauriListeners.forEach((l) => l({ type: "commandsChanged" }));
+      return true;
+    },
+    () => {
+      subscription = undefined;
+      return false;
+    },
+  );
+  return subscription;
 }
 
 // ---------------------------------------------------------------------------
 // Browser simulation: the bundled sample plugins, with `hello` implemented in JS.
 
-// plugins/official/harbor-night, abridged.
+// The theme template (crates/ide-host/src/bin/openidea-plugin/theme-template), abridged.
 const SAMPLE_THEMES: ActiveTheme["theme"][] = [
   {
     id: "harbor-night",
@@ -498,6 +553,8 @@ function samplePlugins(): PluginInfo[] {
     javaAgent: null,
     source: "installed" as const,
     enabled: true,
+    globalEnabled: true,
+    projectOverride: null as boolean | null,
     error: null,
     capabilities: [],
     netHosts: [],
@@ -639,8 +696,31 @@ export function createMemoryPluginsBackend(
     list: async () => ({ plugins: plugins.map((p) => ({ ...p })), activeTheme: activeTheme(), ui: ui() }),
     setEnabled: async (id, enabled) => {
       const p = find(id);
+      p.globalEnabled = enabled;
+      p.projectOverride = null;
       p.enabled = enabled;
       p.status = enabled ? (p.hasCode ? "inactive" : "static") : "disabled";
+      p.error = null;
+      emit({ type: "commandsChanged" });
+      if (theme?.pluginId === id) emit({ type: "themeChanged", theme: activeTheme() });
+    },
+    setProjectEnabled: async (id, enabled, onlyThisProject = false) => {
+      const p = find(id);
+      if (onlyThisProject) {
+        p.globalEnabled = false;
+        p.projectOverride = true;
+        p.enabled = true;
+      } else {
+        const globalEnabled = p.globalEnabled ?? p.enabled;
+        if (enabled === null || enabled === globalEnabled) {
+          p.projectOverride = null;
+          p.enabled = globalEnabled;
+        } else {
+          p.projectOverride = enabled;
+          p.enabled = enabled;
+        }
+      }
+      p.status = p.enabled ? (p.hasCode ? "inactive" : "static") : "disabled";
       p.error = null;
       emit({ type: "commandsChanged" });
       if (theme?.pluginId === id) emit({ type: "themeChanged", theme: activeTheme() });
@@ -726,7 +806,9 @@ export function createMemoryPluginsBackend(
     },
     reload: async (id) => find(id),
     runAnythingSuggest: async () => [],
+    runGitCommand: async () => null,
     runAnythingRun: async () => false,
+    projectViewModify: async () => null,
     runCommand: async (pluginId, commandId) => {
       const p = find(pluginId);
       if (p.status !== "active" && p.status !== "inactive")
@@ -751,6 +833,7 @@ export function createMemoryPluginsBackend(
     postEvents: async () => {},
     eventKinds: async () => [],
     statusItems: async () => [],
+    viewBadges: async () => [],
     contextKeys: async () => [],
     cancelTask: async () => {},
     answerPrompt: async () => {},
@@ -765,6 +848,7 @@ export function createMemoryPluginsBackend(
     unpackPackage: async (path) => {
       throw new IpcError({ kind: "unavailable", message: `unpacking ${path} requires the desktop app` });
     },
+    releasePackagePreview: async () => {},
     rollBack: async (id) => {
       throw new IpcError({ kind: "notFound", message: `${id} has no earlier version to roll back to` });
     },
@@ -777,6 +861,7 @@ export function createMemoryPluginsBackend(
     stagePackage: async () => {
       throw new IpcError({ kind: "unavailable", message: "installing a generated plugin requires the desktop app" });
     },
+    review: async () => ({ kind: "fallback" }),
     renderView: async (pluginId, view) => ({
       toolbar: [],
       body: { kind: "message", value: `${pluginId} · ${view} (plugin views need the desktop app)` },
@@ -796,6 +881,10 @@ export function createMemoryPluginsBackend(
     },
     parseTestResults: async () => null,
     selectTests: async () => null,
+    diffReviewAction: async () => {
+      throw new Error("Unknown review session");
+    },
+    closeDiffReview: async () => {},
     contentTabAction: async () => {},
     answerCommit: async () => {},
     answerClipboard: async () => {},

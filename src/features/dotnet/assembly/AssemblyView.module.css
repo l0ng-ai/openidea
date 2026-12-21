@@ -1,0 +1,12 @@
+.view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  background: var(--bg-editor, var(--bg-app));
+}
+
+.tree {
+  flex: 1;
+  min-height: 0;
+}

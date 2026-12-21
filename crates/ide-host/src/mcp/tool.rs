@@ -4,6 +4,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 /// The argument that names the project a call is for; the server routes the call by it.
 pub(crate) const PROJECT_PATH: &str = "projectPath";
@@ -22,9 +24,15 @@ pub struct Call {
     pub window: String,
     pub args: Value,
     pub cancel: CancellationToken,
+    pub confirm_wait_ms: Arc<AtomicU64>,
 }
 
 impl Call {
+    pub(crate) fn record_confirm_wait(&self, elapsed: Duration) {
+        let ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+        self.confirm_wait_ms.fetch_add(ms, Ordering::Relaxed);
+    }
+
     pub fn opt_str(&self, name: &str) -> IdeResult<Option<String>> {
         self.args
             .get(name)
@@ -106,7 +114,7 @@ impl Call {
             subject: subject.into(),
             project: ide_core::ipc_path::to_ipc(self.root()),
             detail,
-            background: super::BackgroundProjects::is_key(&self.window),
+            background: !Host::is_project_window(&self.window),
         })
         .await?;
         self.project.require_trust()
@@ -114,7 +122,7 @@ impl Call {
     /// Refuses a tool that works through the project's window (its editors, Problems view, Run
     /// tool window or breakpoints) when the project is served in the background without one.
     pub fn needs_window(&self) -> IdeResult<()> {
-        if !super::BackgroundProjects::is_key(&self.window) {
+        if Host::is_project_window(&self.window) {
             return Ok(());
         }
         let (tool, root) = (&self.tool, self.root().display());
@@ -147,11 +155,14 @@ impl Call {
             .map(|v| v.as_i64().ok_or_else(|| IdeError::invalid(format!("{name} must be an integer"))))
             .transpose()
     }
-    pub fn flag(&self, name: &str, default: bool) -> IdeResult<bool> {
+    pub fn opt_bool(&self, name: &str) -> IdeResult<Option<bool>> {
         self.args
             .get(name)
             .map(|v| v.as_bool().ok_or_else(|| IdeError::invalid(format!("{name} must be a boolean"))))
-            .unwrap_or(Ok(default))
+            .transpose()
+    }
+    pub fn flag(&self, name: &str, default: bool) -> IdeResult<bool> {
+        Ok(self.opt_bool(name)?.unwrap_or(default))
     }
     pub fn str_list(&self, name: &str) -> IdeResult<Vec<String>> {
         match self.args.get(name) {
@@ -172,18 +183,21 @@ impl Call {
     }
     pub async fn resolve_readable(&self, path: &str) -> IdeResult<PathBuf> {
         let root = self.root().to_path_buf();
-        let mut roots = self.project.content_roots();
-        roots.extend(self.host.mcp_reports.libraries(&self.host.mcp_windows(self.root())));
-        roots.extend(
-            self.project
-                .settings
-                .effective()
-                .project_structure
-                .libraries
-                .iter()
-                .flat_map(|l| l.sources.iter().chain(&l.classes).chain(&l.javadocs))
-                .map(|p| self.root().join(p)),
-        );
+        let mut roots = Vec::new();
+        if self.project.is_trusted() {
+            roots = self.project.content_roots();
+            roots.extend(self.host.mcp_reports.libraries(&self.host.windows_for_root(self.root())));
+            roots.extend(
+                self.project
+                    .settings
+                    .effective()
+                    .project_structure
+                    .libraries
+                    .iter()
+                    .flat_map(|l| l.sources.iter().chain(&l.classes).chain(&l.javadocs))
+                    .map(|p| self.root().join(p)),
+            );
+        }
         let path = path.to_owned();
         self.host
             .blocking(move || {
@@ -195,19 +209,19 @@ impl Call {
                 let path = if path.is_absolute() { path } else { root.join(path) };
                 let (local, entry) =
                     ide_vfs::split_archive_path(&path).map_or((path.clone(), None), |(p, e)| (p, Some(e)));
-                let real = if let Ok(real) = dunce::canonicalize(&local) {
+                let real = if let Ok(real) = ide_core::canonicalize(&local) {
                     real
                 } else {
                     let parent =
                         local.ancestors().find(|p| p.exists()).ok_or_else(|| IdeError::not_found("path not found"))?;
                     normalize(
-                        &dunce::canonicalize(parent)?
+                        &ide_core::canonicalize(parent)?
                             .join(local.strip_prefix(parent).map_err(|e| IdeError::invalid(e.to_string()))?),
                     )
                 };
                 if !std::iter::once(root).chain(roots).any(|r| {
                     let r = ide_vfs::split_archive_path(&r).map_or(r.clone(), |(archive, _)| archive);
-                    dunce::canonicalize(r).is_ok_and(|r| real.starts_with(r))
+                    ide_core::canonicalize(r).is_ok_and(|r| real.starts_with(r))
                 }) {
                     return Err(IdeError::invalid(
                         "path is outside the project's content roots: ask the user before reading anything else outside the project",
@@ -334,29 +348,24 @@ pub fn resolve_inside(root: &Path, raw: &str) -> IdeResult<PathBuf> {
         PathBuf::from(raw)
     };
     let path = if path.is_absolute() { path } else { root.join(path) };
-    if path.components().any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(".git")) {
+    if ide_core::real_path::names_git_dir(&path) {
         return Err(IdeError::invalid("VCS metadata cannot be changed"));
     }
     let path = normalize(&path);
     let ancestor =
         path.ancestors().find(|p| p.exists()).ok_or_else(|| IdeError::invalid("path has no existing parent"))?;
-    let mut real = dunce::canonicalize(ancestor)?;
+    let mut real = ide_core::canonicalize(ancestor)?;
     let suffix = path.strip_prefix(ancestor).map_err(|e| IdeError::invalid(e.to_string()))?;
     if !suffix.as_os_str().is_empty() {
         real.push(suffix);
     }
-    let root = dunce::canonicalize(root)?;
+    let root = ide_core::canonicalize(root)?;
     if !real.starts_with(&root) {
         return Err(IdeError::invalid(
             "path is outside the project: these tools change files inside it only; ask the user before touching anything outside it",
         ));
     }
-    if real
-        .strip_prefix(&root)
-        .unwrap()
-        .components()
-        .any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(".git"))
-    {
+    if ide_core::real_path::reaches_git_dir(&root, &real) {
         return Err(IdeError::invalid("VCS metadata cannot be changed"));
     }
     Ok(real)

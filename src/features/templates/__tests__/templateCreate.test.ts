@@ -3,6 +3,7 @@ import { createFromTemplate } from "../files/create";
 import { renderFileTemplate, type FileTemplate } from "../files/model";
 import { BUILTIN_FILE_TEMPLATES } from "../files/builtins";
 import { activate as activateTemplates } from "../index";
+import { getAction } from "@/platform/actions";
 import { menuGroupItems } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
 
@@ -41,9 +42,11 @@ vi.mock("@/platform/ipc", async (original) => ({
   },
 }));
 
+vi.mock("@tauri-apps/api/path", () => ({ homeDir: async () => "C:\\Users\\ann\\" }));
+
 vi.mock("@/editor/api", async (original) => ({
   ...(await original<typeof import("@/editor/api")>()),
-  editorsFor: (path: string) => (/\.py$/.test(path) ? [{ view }] : []),
+  editorsFor: (path: string) => (/\.(?:py|asmdef|asmref)$/.test(path) ? [{ view }] : []),
   activeEditor: () => null,
 }));
 
@@ -139,6 +142,14 @@ describe("createFromTemplate", () => {
     expect(calls.notify).not.toHaveBeenCalled();
   });
 
+  it("fills $USER$ with the OS account, not a name parsed from the project path", async () => {
+    useProject.setState({ project: { root: "D:/work/p", name: "p" } as never });
+    const header: FileTemplate = { ...notebook, kinds: [{ id: "by", label: "By", body: "// by $USER$\n" }] };
+    const path = await createFromTemplate(header, header.kinds[0]!, "D:/work/p", "by");
+
+    expect(files.get(path)).toBe("// by ann\n");
+  });
+
   it("creates an empty file when the template renders nothing", async () => {
     const empty: FileTemplate = { ...notebook, kinds: [{ id: "blank", label: "Empty", body: "" }] };
     const path = await createFromTemplate(empty, empty.kinds[0]!, "/p", "blank");
@@ -180,6 +191,55 @@ describe("built-in Jupyter Notebook", () => {
       const actions = items.filter((i) => i.kind === "action");
       const row = actions.find((i) => i.kind === "action" && i.action === "templates.new.jupyter");
       expect(row).toMatchObject({ label: "Jupyter Notebook", icon: "file-jupyter" });
+      const ids = actions.map((i) => i.action);
+      expect(new Set(ids).size).toBe(ids.length);
+    } finally {
+      dispose();
+    }
+  });
+});
+
+describe("built-in Unity assembly templates", () => {
+  it.each([
+    ["asmdef", "Game.Core", "name"],
+    ["asmref", "Game.Core", "reference"],
+  ] as const)("creates .%s files from the New File action", async (id, name, field) => {
+    const builtin = BUILTIN_FILE_TEMPLATES.find((t) => t.id === id)!;
+    const path = await createFromTemplate(builtin, builtin.kinds[0]!, "/p/Assets/Core", name);
+
+    expect(path).toBe(`/p/Assets/Core/${name}.${id}`);
+    expect(calls.empty).toHaveBeenCalledWith(path);
+    expect(calls.bytes).not.toHaveBeenCalled();
+    expect(calls.notify).not.toHaveBeenCalled();
+    const insert = (vi.mocked(view.dispatch).mock.calls.at(-1)?.[0] as { changes?: { insert?: string } } | undefined)
+      ?.changes?.insert;
+    expect(typeof insert).toBe("string");
+    expect(JSON.parse(insert!)[field]).toBe(name);
+  });
+
+  it("lists both in the New menu with the JSON icon", () => {
+    const dispose = activateTemplates();
+    try {
+      useProject.setState({ project: { root: "/p" } as never });
+      for (const id of ["asmdef", "asmref"]) {
+        expect(getAction(`templates.new.${id}`)).toBeUndefined();
+        expect(menuGroupItems("new", { paths: ["/p"] })).not.toContainEqual(
+          expect.objectContaining({ action: `templates.new.${id}` }),
+        );
+      }
+      useProject.setState({ project: { root: "/p", unity: {} } as never });
+      expect(getAction("templates.new.asmdef")).toBeDefined();
+      expect(getAction("templates.new.asmref")).toBeDefined();
+      const actions = menuGroupItems("new", { paths: ["/p"] }).filter((i) => i.kind === "action");
+      for (const [id, label] of [
+        ["asmdef", "Unity Assembly Definition"],
+        ["asmref", "Unity Assembly Reference"],
+      ] as const) {
+        expect(actions.find((i) => i.kind === "action" && i.action === `templates.new.${id}`)).toMatchObject({
+          label,
+          icon: "file-json",
+        });
+      }
       const ids = actions.map((i) => i.action);
       expect(new Set(ids).size).toBe(ids.length);
     } finally {

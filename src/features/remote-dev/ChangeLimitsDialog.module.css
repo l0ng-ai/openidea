@@ -1,0 +1,94 @@
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.sourceBanner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: 8px 10px;
+  border-radius: var(--radius-small);
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+  line-height: 1.4;
+}
+
+.sourceBannerOverride {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-elev));
+}
+
+.sourceHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.overrideBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  height: 16px;
+  border-radius: var(--radius-small);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+  font-size: var(--fs-tiny);
+  font-weight: 600;
+}
+
+.pendingBanner {
+  padding: 7px 10px;
+  border-radius: var(--radius-small);
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border));
+  background: color-mix(in srgb, var(--warning) 10%, var(--bg-elev));
+  color: var(--fg);
+  font-size: var(--fs-small);
+  line-height: 1.4;
+}
+
+.fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.label {
+  font-size: var(--fs-small);
+  font-weight: 500;
+  color: var(--fg);
+}
+
+.hint {
+  font-size: var(--fs-tiny);
+  color: var(--fg-subtle);
+  line-height: 1.35;
+}
+
+.fieldError {
+  font-size: var(--fs-tiny);
+  color: var(--danger);
+  line-height: 1.35;
+}
+
+.submitError {
+  padding: 7px 10px;
+  border-radius: var(--radius-small);
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+  font-size: var(--fs-small);
+  line-height: 1.4;
+}

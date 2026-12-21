@@ -83,26 +83,13 @@
   white-space: nowrap;
 }
 .link {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--link);
-  font: inherit;
-  cursor: pointer;
-}
-.link:hover:not(:disabled) {
-  text-decoration: underline;
-}
-.link:disabled {
-  color: var(--fg-faint);
-  cursor: default;
+  composes: link from "../../../../workbench/review/review.module.css";
 }
 .secondary {
-  color: var(--fg-secondary);
+  composes: secondary from "../../../../workbench/review/review.module.css";
 }
 .error {
-  color: var(--danger);
-  white-space: pre-wrap;
+  composes: error from "../../../../workbench/review/review.module.css";
 }
 
 /* --- Status line (StatusMessageComponentFactory) ------------------------ */
@@ -136,81 +123,6 @@
 .status[data-type="ERROR"],
 .status[data-type="WARNING"] {
   --line: var(--gh-status-error);
-}
-
-/* --- Comment editor (CodeReviewCommentTextFieldFactory) ----------------- */
-
-.editorRow {
-  display: flex;
-  gap: var(--gap, 14px);
-  min-width: 0;
-}
-.editor {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: var(--space-1-5);
-  min-width: 0;
-  max-width: var(--gh-content-width, 42em);
-}
-.field {
-  position: relative;
-  display: flex;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
-  background: var(--bg-input);
-}
-.field:focus-within {
-  border-color: var(--focus-ring);
-}
-.textarea {
-  flex: 1;
-  min-height: 22px;
-  max-height: 320px;
-  padding: 4px 8px;
-  overflow-y: auto;
-  border: 0;
-  outline: none;
-  background: transparent;
-  color: var(--fg);
-  font: inherit;
-  line-height: 1.4;
-  resize: none;
-}
-.editorFooter {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-3);
-}
-.hints {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-3);
-  min-width: 0;
-  color: var(--fg-secondary);
-  font-size: var(--fs-small);
-}
-.buttons {
-  display: flex;
-  gap: var(--space-2);
-}
-.mentions {
-  max-height: 240px;
-  min-width: 220px;
-  padding: 4px 0;
-  overflow-y: auto;
-}
-.mention {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  padding: 2px 8px;
-  white-space: nowrap;
-}
-.mention[data-active] {
-  background: var(--bg-list-selected);
 }
 
 /* --- Reactions ---------------------------------------------------------- */
@@ -270,9 +182,9 @@
 /* --- Threads ------------------------------------------------------------ */
 
 .thread {
-  display: flex;
-  flex-direction: column;
+  composes: thread from "../../../../workbench/review/review.module.css";
 }
+
 .threadContent {
   display: flex;
   flex-direction: column;
@@ -363,14 +275,6 @@
   align-items: center;
   gap: var(--space-2);
 }
-.compactFooter {
-  display: flex;
-  gap: 14px;
-  padding: 4px 10px 6px 40px;
-}
-.moreReplies {
-  padding: 2px 10px 2px 40px;
-}
 .replyBox {
   padding: 6px 16px 6px 60px;
 }
@@ -379,6 +283,10 @@
 }
 
 /* --- Suggested change (GHPRReviewSuggestedChangeComponentFactory) -------- */
+
+.buttons {
+  composes: buttons from "../../../../workbench/review/review.module.css";
+}
 
 .suggestion {
   margin: 4px 0;

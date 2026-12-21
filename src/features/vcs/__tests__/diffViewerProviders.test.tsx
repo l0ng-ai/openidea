@@ -21,7 +21,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 
 import { DiffEditor } from "../DiffEditor";
 import { registerDiffViewerProvider, type DiffViewerHost } from "../diffViewerProviders";
-import { lineInlays, setLineInlays } from "../lineInlays";
+import { lineInlays, setLineInlays } from "@/workbench/review/lineInlays";
 import {
   EMPTY_REVIEW_GUTTER,
   canCreateComment,
@@ -29,7 +29,7 @@ import {
   reviewGutter,
   setReviewGutterState,
   type ReviewGutterState,
-} from "../reviewGutter";
+} from "@/workbench/review/reviewGutter";
 
 const input = (context?: { kind: string }) =>
   ({

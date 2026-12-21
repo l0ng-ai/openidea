@@ -7,12 +7,113 @@
 //! `test-annotations`) is left out: jdtls compiles it itself, and adding it as a source
 //! folder makes the processor emit the same file twice.
 
-use std::collections::HashSet;
+use parking_lot::Mutex;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::SystemTime;
 
 const MAX_DEPTH: usize = 16;
 const MAX_JAVA_FILES: usize = 4_000;
 const MAX_PARENTS: usize = 8;
+
+#[cfg(test)]
+thread_local! {
+    static MODULE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn note_module_walk() {
+    MODULE_WALKS.with(|walks| walks.set(walks.get() + 1));
+}
+
+#[cfg(test)]
+fn module_walks() -> usize {
+    MODULE_WALKS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn reset_module_walks() {
+    MODULE_WALKS.with(|walks| walks.set(0));
+}
+
+#[derive(Clone)]
+struct CachedModule {
+    build: PathBuf,
+}
+
+#[derive(Clone)]
+struct CachedModules {
+    modules: Vec<CachedModule>,
+    stamps: Vec<(PathBuf, Option<SystemTime>)>,
+    dirs: Vec<(PathBuf, Option<SystemTime>)>,
+}
+
+fn module_cache() -> &'static Mutex<HashMap<PathBuf, CachedModules>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedModules>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn path_mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok().and_then(|meta| meta.modified().ok())
+}
+
+fn stamps_match(stamps: &[(PathBuf, Option<SystemTime>)]) -> bool {
+    stamps.iter().all(|(path, stamp)| path_mtime(path) == *stamp)
+}
+
+/// Cached Maven modules for `root`. Empty results are reused only when `reuse_empty`
+/// is set, so a later scan still notices a POM that appeared after a non-Maven walk.
+/// Directory mtimes fingerprint the walked tree so a new or removed POM invalidates
+/// the cache even when every previously recorded POM is unchanged.
+fn cached_modules(root: &Path, reuse_empty: bool) -> Option<Vec<CachedModule>> {
+    let cache = module_cache().lock();
+    let cached = cache.get(root)?;
+    if cached.modules.is_empty() {
+        return reuse_empty.then(|| cached.modules.clone());
+    }
+    (stamps_match(&cached.stamps) && stamps_match(&cached.dirs)).then(|| cached.modules.clone())
+}
+
+fn modules_for(root: &Path, reuse_empty: bool) -> Vec<CachedModule> {
+    if let Some(modules) = cached_modules(root, reuse_empty) {
+        return modules;
+    }
+    let discovered = discover_modules(root);
+    let modules = discovered.modules.clone();
+    module_cache().lock().insert(root.to_path_buf(), discovered);
+    modules
+}
+
+fn discover_modules(root: &Path) -> CachedModules {
+    let mut dirs = Vec::new();
+    let mut dir_stamps = Vec::new();
+    collect_modules(root, 0, &mut dirs, &mut dir_stamps);
+    let mut stamps = Vec::new();
+    let mut seen = HashSet::new();
+    let modules = dirs
+        .into_iter()
+        .map(|dir| {
+            record_pom_chain(&dir, &mut stamps, &mut seen);
+            CachedModule { build: build_dir(&dir) }
+        })
+        .collect();
+    CachedModules { modules, stamps, dirs: dir_stamps }
+}
+
+fn record_pom_chain(module: &Path, stamps: &mut Vec<(PathBuf, Option<SystemTime>)>, seen: &mut HashSet<PathBuf>) {
+    let mut pom = module.join("pom.xml");
+    for _ in 0..MAX_PARENTS {
+        if !seen.insert(pom.clone()) {
+            break;
+        }
+        stamps.push((pom.clone(), path_mtime(&pom)));
+        let Ok(text) = std::fs::read_to_string(&pom) else { break };
+        let text = strip_comments(&text);
+        let Some(parent) = parent_pom(pom.parent().unwrap_or(module), &text) else { break };
+        pom = parent;
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct GeneratedRoot {
@@ -39,23 +140,56 @@ pub(crate) fn is_processor_output(path: &Path) -> bool {
 
 /// Generated Java source folders under `root` (a reactor or one module).
 pub(crate) fn scan(root: &Path) -> GeneratedScan {
-    let mut modules = Vec::new();
-    collect_modules(root, 0, &mut modules);
+    let modules = modules_for(root, false);
     let mut roots = Vec::new();
     for module in &modules {
-        let build = build_dir(module);
-        collect_tree(&build.join("generated-sources"), false, &mut roots);
-        collect_tree(&build.join("generated-test-sources"), true, &mut roots);
+        collect_tree(&module.build.join("generated-sources"), false, &mut roots);
+        collect_tree(&module.build.join("generated-test-sources"), true, &mut roots);
     }
     roots.sort();
     roots.dedup();
     GeneratedScan { maven: !modules.is_empty(), roots }
 }
 
-fn collect_modules(dir: &Path, depth: usize, modules: &mut Vec<PathBuf>) {
+/// Every generated Java file below the Maven build folders under `root` with its modification
+/// time, annotation-processor output included; `None` outside a Maven project. Also whether
+/// the listing stopped at the file limit.
+pub(crate) fn java_files(root: &Path) -> Option<(Vec<(PathBuf, SystemTime)>, bool)> {
+    let modules = modules_for(root, true);
+    if modules.is_empty() {
+        return None;
+    }
+    let mut files = Vec::new();
+    for module in &modules {
+        for tree in ["generated-sources", "generated-test-sources"] {
+            walk_java(&module.build.join(tree), 0, true, &mut files);
+        }
+    }
+    files.sort();
+    files.dedup();
+    let truncated = files.len() >= MAX_JAVA_FILES;
+    let stamped = files
+        .into_iter()
+        .filter_map(|file| {
+            let modified = std::fs::metadata(&file).and_then(|m| m.modified()).ok()?;
+            Some((file, modified))
+        })
+        .collect();
+    Some((stamped, truncated))
+}
+
+fn collect_modules(
+    dir: &Path,
+    depth: usize,
+    modules: &mut Vec<PathBuf>,
+    dir_stamps: &mut Vec<(PathBuf, Option<SystemTime>)>,
+) {
     if depth > MAX_DEPTH {
         return;
     }
+    #[cfg(test)]
+    note_module_walk();
+    dir_stamps.push((dir.to_path_buf(), path_mtime(dir)));
     let has_pom = dir.join("pom.xml").is_file();
     if has_pom {
         modules.push(dir.to_path_buf());
@@ -72,16 +206,19 @@ fn collect_modules(dir: &Path, depth: usize, modules: &mut Vec<PathBuf>) {
         if shown.starts_with('.') || shown == "node_modules" || shown == "target" {
             continue;
         }
+        if has_pom && shown == "src" {
+            continue;
+        }
         if build_name.as_ref().is_some_and(|build| build == &name) {
             continue;
         }
-        collect_modules(&entry.path(), depth + 1, modules);
+        collect_modules(&entry.path(), depth + 1, modules, dir_stamps);
     }
 }
 
 fn collect_tree(tree: &Path, test: bool, roots: &mut Vec<GeneratedRoot>) {
     let mut files = Vec::new();
-    walk_java(tree, 0, &mut files);
+    walk_java(tree, 0, false, &mut files);
     let mut found = HashSet::new();
     for file in files {
         let Some(package) = package_name(&read_head(&file)) else { continue };
@@ -92,7 +229,7 @@ fn collect_tree(tree: &Path, test: bool, roots: &mut Vec<GeneratedRoot>) {
     }
 }
 
-fn walk_java(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
+fn walk_java(dir: &Path, depth: usize, processor_output: bool, files: &mut Vec<PathBuf>) {
     if depth > MAX_DEPTH || files.len() >= MAX_JAVA_FILES {
         return;
     }
@@ -108,10 +245,13 @@ fn walk_java(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
         let path = entry.path();
         if kind.is_dir() {
             // The compiler's own output. jdtls already consumes it as annotation processing.
-            if depth == 0 && matches!(entry.file_name().to_str(), Some("annotations" | "test-annotations")) {
+            if !processor_output
+                && depth == 0
+                && matches!(entry.file_name().to_str(), Some("annotations" | "test-annotations"))
+            {
                 continue;
             }
-            walk_java(&path, depth + 1, files);
+            walk_java(&path, depth + 1, processor_output, files);
         } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "java") {
             files.push(path);
         }
@@ -429,6 +569,66 @@ mod tests {
         assert_eq!(
             scan.roots,
             vec![GeneratedRoot { path: root.join("app/target/generated-sources/protobuf/java"), test: false }]
+        );
+    }
+
+    #[test]
+    fn a_repeated_scan_does_not_walk_the_tree_when_poms_are_unchanged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        grpc(root);
+        for i in 0..40 {
+            write(root, &format!("vendor/pkg{i}/nested/file.txt"), "x");
+        }
+        reset_module_walks();
+        let first = scan(root);
+        let after_first = module_walks();
+        assert!(first.maven);
+        assert_eq!(
+            first.roots,
+            vec![
+                GeneratedRoot { path: root.join("target/generated-sources/protobuf/grpc-java"), test: false },
+                GeneratedRoot { path: root.join("target/generated-sources/protobuf/java"), test: false },
+            ]
+        );
+        assert!(after_first > 40, "first scan should visit the unrelated tree, walked {after_first}");
+        let second = scan(root);
+        let after_second = module_walks();
+        assert_eq!(second.roots, first.roots);
+        assert_eq!(after_second, after_first, "repeated scan walked the tree again");
+    }
+
+    #[test]
+    fn a_new_module_pom_is_seen_without_touching_tracked_poms() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        grpc(root);
+        let first = scan(root);
+        assert!(first.maven);
+        assert_eq!(
+            first.roots,
+            vec![
+                GeneratedRoot { path: root.join("target/generated-sources/protobuf/grpc-java"), test: false },
+                GeneratedRoot { path: root.join("target/generated-sources/protobuf/java"), test: false },
+            ]
+        );
+        let tracked = root.join("pom.xml");
+        let tracked_mtime = path_mtime(&tracked);
+        write(root, "extra/pom.xml", "<project><artifactId>extra</artifactId></project>");
+        write(
+            root,
+            "extra/target/generated-sources/protobuf/java/com/example/extra/Extra.java",
+            "package com.example.extra;\nclass Extra {}",
+        );
+        assert_eq!(path_mtime(&tracked), tracked_mtime, "tracked pom must stay untouched");
+        let second = scan(root);
+        assert_eq!(
+            second.roots,
+            vec![
+                GeneratedRoot { path: root.join("extra/target/generated-sources/protobuf/java"), test: false },
+                GeneratedRoot { path: root.join("target/generated-sources/protobuf/grpc-java"), test: false },
+                GeneratedRoot { path: root.join("target/generated-sources/protobuf/java"), test: false },
+            ]
         );
     }
 

@@ -28,22 +28,45 @@ function composition(view: EditorView, type: string, data: string) {
   view.contentDOM.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
 }
 
+/** `typedImeCommit` for a composition that keys were typed in. */
+const typed = (commit: string, composition: string, quoteTyped: boolean) =>
+  typedImeCommit(commit, composition, { keyTyped: true, quoteTyped });
+
+/** A key going down while composing, as WebKit reports it to the editor. */
+function imeKey(view: EditorView, key: string) {
+  view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key, keyCode: 229, bubbles: true }));
+}
+
 describe("typedImeCommit", () => {
   it("drops the syllable spaces of a commit that is the raw composition text", () => {
-    expect(typedImeCommit("ni hao", "ni hao")).toBe("nihao");
-    expect(typedImeCommit("con so le", "con so le")).toBe("console");
+    expect(typed("ni hao", "ni hao", false)).toBe("nihao");
+    expect(typed("con so le", "con so le", false)).toBe("console");
+  });
+
+  it("drops a ' the input method inserted between syllables, but not one the user typed", () => {
+    // WeChat Input Method shows `ni'hao` for the five letters n-i-h-a-o (#9035).
+    expect(typed("ni'hao", "ni'hao", false)).toBe("nihao");
+    expect(typed("xi'an", "xi'an", true)).toBe("xi'an");
+    expect(typed("don't", "don't", true)).toBe("don't");
+    expect(typed("'a'", "'a'", false)).toBe("'a'");
   });
 
   it("keeps candidates and non-ASCII commits", () => {
-    expect(typedImeCommit("你好", "ni hao")).toBe("你好");
-    expect(typedImeCommit("nihao", "ni hao")).toBe("nihao");
-    expect(typedImeCommit("に ほ", "に ほ")).toBe("に ほ");
+    expect(typed("你好", "ni hao", false)).toBe("你好");
+    expect(typed("nihao", "ni hao", false)).toBe("nihao");
+    expect(typed("に ほ", "に ほ", false)).toBe("に ほ");
+  });
+
+  it("keeps the spaces of a composition no key went down in (macOS Dictation)", () => {
+    const phrase = "By the way, that is the problem";
+    expect(typedImeCommit(phrase, phrase, { keyTyped: false, quoteTyped: false })).toBe(phrase);
+    expect(typedImeCommit("don't stop", "don't stop", { keyTyped: false, quoteTyped: false })).toBe("don't stop");
   });
 
   it("keeps a Space the input method commits on its own", () => {
     // macOS Korean 2-Set commits a Space typed after Hangul as a one-character composition.
-    expect(typedImeCommit(" ", " ")).toBe(" ");
-    expect(typedImeCommit("  ", "  ")).toBe("  ");
+    expect(typed(" ", " ", false)).toBe(" ");
+    expect(typed("  ", "  ", false)).toBe("  ");
   });
 });
 
@@ -52,11 +75,42 @@ describe("editor IME commit", () => {
     vi.useFakeTimers();
     const view = editor("x ni hao", [8]);
     composition(view, "compositionstart", "");
+    imeKey(view, "o");
     composition(view, "compositionupdate", "ni hao");
     composition(view, "compositionend", "ni hao");
     vi.runAllTimers();
     expect(view.state.doc.toString()).toBe("x nihao");
     expect(view.state.selection.main.head).toBe(7);
+  });
+
+  it("drops the ' WeChat Input Method inserts, and keeps one typed during the composition", () => {
+    vi.useFakeTimers();
+    const view = editor("x ni'hao", [8]);
+    composition(view, "compositionstart", "");
+    imeKey(view, "o");
+    composition(view, "compositionupdate", "ni'hao");
+    composition(view, "compositionend", "ni'hao");
+    vi.runAllTimers();
+    expect(view.state.doc.toString()).toBe("x nihao");
+    const typed = editor("x xi'an", [7]);
+    composition(typed, "compositionstart", "");
+    typed.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "'", code: "Quote", bubbles: true }));
+    composition(typed, "compositionupdate", "xi'an");
+    composition(typed, "compositionend", "xi'an");
+    vi.runAllTimers();
+    expect(typed.state.doc.toString()).toBe("x xi'an");
+  });
+
+  it("keeps the spaces macOS Dictation commits", () => {
+    // Dictation composes each phrase it hears, without a key going down.
+    vi.useFakeTimers();
+    const view = editor("By the way, that is the problem", [31]);
+    composition(view, "compositionstart", "");
+    composition(view, "compositionupdate", "By the way,");
+    composition(view, "compositionupdate", "By the way, that is the problem");
+    composition(view, "compositionend", "By the way, that is the problem");
+    vi.runAllTimers();
+    expect(view.state.doc.toString()).toBe("By the way, that is the problem");
   });
 
   it("keeps a Space committed as a composition (macOS Korean IME)", () => {

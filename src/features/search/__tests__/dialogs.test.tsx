@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { deferred } from "@/test/deferred";
 import { registerAction } from "@/platform/actions";
 import { clearContext, getContext, setContext, type ContextKeys } from "@/platform/context";
 import { useProject } from "@/platform/project";
@@ -10,11 +11,13 @@ const defaultFindFiles: SeDeps["findFiles"] = async (q) =>
   q ? [{ path: "/p/src/OrderController.kt", relPath: "src/OrderController.kt", score: 1, indices: [4, 5, 6] }] : [];
 let findFiles = defaultFindFiles;
 let findSymbols: SeDeps["findSymbols"] = async () => [];
+let workspaceSymbols: SeDeps["workspaceSymbols"] = undefined;
 let settings: NonNullable<SeDeps["settings"]> = async () => [];
 const textSearch = vi.fn<SeDeps["searchText"]>(async () => {});
 const fakeDeps = (): SeDeps => ({
   findFiles: (...args) => findFiles(...args),
   findSymbols: (...args) => findSymbols(...args),
+  ...(workspaceSymbols ? { workspaceSymbols } : {}),
   settings: () => settings(),
   categories: () => contributions.searchCategories(),
   searchText: (...args) => textSearch(...args),
@@ -70,19 +73,28 @@ const { usePlatform } = await import("@/platform/platformInfo");
 const { allActions } = await import("@/platform/actions");
 (globalThis as unknown as { __actions: typeof allActions }).__actions = allActions;
 const { SearchEverywhereOverlay } = await import("../everywhere/SearchEverywhere");
-const { showSearchEverywhere, hideSearchEverywhere, useSearchEverywhere, pushSearchHistory, searchHistory } =
-  await import("../everywhere/store");
+const {
+  showSearchEverywhere,
+  hideSearchEverywhere,
+  setIncludeNonProject,
+  useSearchEverywhere,
+  pushSearchHistory,
+  searchHistory,
+} = await import("../everywhere/store");
 const { FindInFilesOverlay } = await import("../find/FindInFiles");
 const { TEXT_SEARCH_OPTIONS_KEY, loadTextSearchOptions, showFindPopup, hideFindPopup, useFindPopup } =
   await import("../find/store");
 const { defaultPreset, useKeymap } = await import("@/platform/keymap");
+const { resetLibrarySourceOrigins, useLibrarySourceOrigins } = await import("@/platform/libraryOrigin");
 
 const tick = () => act(() => new Promise((r) => setTimeout(r, 100)));
 
 beforeEach(() => {
   findFiles = defaultFindFiles;
   findSymbols = async () => [];
+  workspaceSymbols = undefined;
   settings = async () => [];
+  resetLibrarySourceOrigins();
   textSearch.mockClear();
   useFindPopup.setState({ caseSensitive: false, wholeWord: false, isRegex: false });
   localStorage.removeItem(TEXT_SEARCH_OPTIONS_KEY);
@@ -450,6 +462,53 @@ function clickOption(index: number, modifiers = {}) {
   fireEvent.mouseDown(row, modifiers);
   fireEvent.click(row, modifiers);
 }
+
+describe("Search Everywhere streaming results", () => {
+  it("opens the first visible file on Enter while workspace symbols are pending", async () => {
+    workspaceSymbols = () => new Promise(() => {});
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("all", { query: "" }));
+    const input = screen.getByLabelText("Search query");
+    fireEvent.change(input, { target: { value: "OrderController" } });
+    await tick();
+    expect(selectedOptions()[0]).toHaveTextContent("OrderController.kt");
+    fireEvent.keyDown(input, { key: "Enter" });
+    await tick();
+    expect(openLocation).toHaveBeenCalledExactlyOnceWith("/p/src/OrderController.kt", null, { side: false });
+  });
+
+  it("waits when the visible file still belongs to the previous query", async () => {
+    const next = deferred<Awaited<ReturnType<typeof findFiles>>>();
+    const input = await showDuplicateFiles();
+    findFiles = () => next.promise;
+    fireEvent.change(input, { target: { value: "Order" } });
+    await tick();
+    expect(selectedOptions()[0]).toHaveTextContent("index.ts");
+    fireEvent.keyDown(input, { key: "Enter" });
+    await tick();
+    expect(openLocation).not.toHaveBeenCalled();
+    await act(async () => next.resolve(await defaultFindFiles("Order", 1)));
+    await tick();
+    expect(openLocation).toHaveBeenCalledExactlyOnceWith("/p/src/OrderController.kt", null, { side: false });
+  });
+
+  it("keeps the keyboard selection when a better match arrives above it", async () => {
+    const late = deferred<Awaited<ReturnType<typeof settings>>>();
+    settings = () => late.promise;
+    findFiles = async () => duplicateFiles;
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("all", { query: "index" }));
+    await tick();
+    const input = screen.getByLabelText("Search query");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(selectedOptions()).toEqual([resultOptions()[1]]);
+    await act(async () => late.resolve([{ pageId: "editor", title: "Index", path: ["Editor"] }]));
+    expect(selectedOptions()).toEqual([resultOptions()[2]]);
+    fireEvent.keyDown(input, { key: "Enter" });
+    await tick();
+    expect(openLocation).toHaveBeenCalledExactlyOnceWith("/p/two/index.ts", null, { side: false });
+  });
+});
 
 describe("Search Everywhere result actions", () => {
   it.each(["keyboard", "right click"] as const)("selects a file in the Project view from the %s menu", async (how) => {
@@ -868,7 +927,7 @@ describe("Recent Files window chrome", () => {
     fireEvent.pointerDown(header, { button: 0, clientX: 10, clientY: 10 });
     fireEvent.pointerMove(window, { buttons: 1, clientX: 60, clientY: 40 });
     fireEvent.pointerUp(window);
-    expect(dialog.style.translate).not.toBe("");
+    expect([dialog.style.left, dialog.style.top]).toEqual(["80px", "30px"]);
 
     fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize" }), {
       button: 0,
@@ -1070,5 +1129,45 @@ describe("Search Everywhere resize", () => {
     const dialog = screen.getByRole("dialog", { name: "Search Everywhere" });
     expect(dialog).toHaveAttribute("data-resized");
     expect([dialog.style.width, dialog.style.height]).toEqual(["480px", "240px"]);
+  });
+
+  it("updates library symbol row location reactively once sourceOrigin resolves", async () => {
+    const cached = "/Users/u/Library/Caches/java-analyzer/sources/src/0123456789abcdef/java/util/ArrayList.java";
+    workspaceSymbols = async () => [
+      {
+        name: "ArrayList",
+        kind: "class",
+        container: "java.util",
+        location: { path: cached, uri: null, range: { start: { line: 10, col: 0 }, end: { line: 10, col: 9 } } },
+      },
+    ];
+    render(<SearchEverywhereOverlay />);
+    act(() => {
+      setIncludeNonProject(true);
+      showSearchEverywhere("classes", { query: "ArrayList" });
+    });
+    await tick();
+
+    const results = within(document.getElementById("se-results")!);
+    // Before sourceOrigin arrives, only the fallback package is shown.
+    expect(results.getByText("ArrayList")).toBeInTheDocument();
+    expect(results.queryByText("java.base")).toBeNull();
+
+    // Once sourceOrigin resolves, the symbol row updates in place to the JDK module / archive name.
+    act(() => {
+      useLibrarySourceOrigins.setState({
+        byPath: {
+          [cached]: {
+            archive: "/jdk-21/lib/src.zip",
+            entry: "java.base/java/util/ArrayList.java",
+            binaryArchive: "/jdk-21/lib/modules",
+            decompiled: false,
+          },
+        },
+        version: 1,
+      });
+    });
+    expect(results.getByText("java.base")).toBeInTheDocument();
+    act(() => setIncludeNonProject(false));
   });
 });

@@ -5,18 +5,26 @@
  * `startPointerDrag` (or drive a `DragSession` themselves); targets register
  * an element with `registerDropTarget` and are told about drags over it.
  */
+import { pointerOverOtherWindow } from "@/platform/dragOut";
 import styles from "./pointerDrag.module.css";
 
 /** What is dragged: `type` is matched by targets (e.g. `application/x-openidea-editor-tab`). */
 export interface DragData {
   type: string;
   payload: string;
+  /** Lossless list of dragged paths for path drags (preserves POSIX filenames containing `\n`). */
+  paths?: readonly string[];
 }
 
 /** Project files dragged from the Project view: `payload` is the paths joined by `\n`, folders ending with `/`. */
 export const FILES_DRAG = "application/x-openidea-files";
 /** Files and folders dragged from Remote Host: `payload` is JSON `{ server, paths }` (remote paths). */
 export const REMOTE_FILES_DRAG = "application/x-openidea-remote-files";
+/**
+ * Changed files dragged from the Commit tool window's Changes tree: `payload` is the absolute
+ * paths joined by `\n`. A change list takes them into it; the agent composer references them.
+ */
+export const CHANGES_DRAG = "application/x-openidea-changes";
 
 export interface DropTarget {
   accepts(type: string, data: DragData): boolean;
@@ -64,6 +72,44 @@ export function isOutsideWindow(
   y: number,
 ): boolean {
   return x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom;
+}
+
+export interface WindowLeaveWatch {
+  move(x: number, y: number): boolean;
+  stop(): void;
+}
+
+export function watchWindowLeave(onLeave: () => void): WindowLeaveWatch {
+  let watching = true;
+  let mayAsk = true;
+  const leave = () => {
+    watching = false;
+    onLeave();
+  };
+  const askWhichWindowIsInFront = async () => {
+    mayAsk = false;
+    try {
+      const overOther = await pointerOverOtherWindow();
+      mayAsk = true;
+      if (overOther && watching) leave();
+    } catch (e) {
+      console.warn("could not tell which window is under the pointer", e);
+    }
+  };
+  return {
+    move(x, y) {
+      const viewport = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+      if (isOutsideWindow(viewport, x, y)) {
+        leave();
+        return true;
+      }
+      if (mayAsk) void askWhichWindowIsInFront();
+      return false;
+    },
+    stop() {
+      watching = false;
+    },
+  };
 }
 
 export type DropEdge = "left" | "right" | "top" | "bottom";
@@ -121,11 +167,12 @@ const DRAG_THRESHOLD = 4;
  * editable text the pointer passes over even when the press selected nothing
  * (#3334), so every pointer-driven drag, built on `startPointerDrag` or not, uses this.
  */
-export function beginDrag(): () => void {
+export function beginDrag(cursor: "grabbing" | "default" = "grabbing"): () => void {
   window.getSelection()?.removeAllRanges();
   const html = document.documentElement;
   html.classList.add(styles.dragging!);
-  return () => html.classList.remove(styles.dragging!);
+  if (cursor === "default") html.classList.add(styles.defaultCursor!);
+  return () => html.classList.remove(styles.dragging!, styles.defaultCursor!);
 }
 
 /** Settings › Appearance › "Drag-and-drop with Alt pressed only" for tabs and stripe buttons. */
@@ -150,7 +197,7 @@ export interface PointerDrop {
  * (an editor tab released outside the window detaches into a new window).
  */
 export function startPointerDrag(
-  e: { button: number; clientX: number; clientY: number; altKey: boolean },
+  e: { button: number; pointerType?: string; clientX: number; clientY: number; altKey: boolean },
   source: HTMLElement,
   data: DragData,
   opts: {
@@ -163,34 +210,61 @@ export function startPointerDrag(
      * `display: contents` element carrying them, so the container's descendant rules still match it.
      */
     ghostContext?: string;
+    /**
+     * Builds the ghost node instead of cloning `source` — e.g. a compact list of the dragged names
+     * rather than the full-width row. `null` falls back to the clone. Placed at the press point.
+     */
+    ghost?: () => HTMLElement | null;
+    /**
+     * Called when the pointer leaves the window while the drag is active, past its edges or over
+     * another window in front of it; returning `true` hands ownership to an OS drag and tears
+     * down the in-window drag ghost.
+     */
+    onLeaveWindow?: () => boolean;
   } = {},
 ) {
   if (e.button !== 0 || (!opts.always && requiresAlt() && !e.altKey)) return;
+  // A finger panning a phone tree or tab strip must not start a desktop drag.
+  if (e.pointerType === "touch" && source.closest("[data-mobile-shell]")) return;
   const start = { x: e.clientX, y: e.clientY };
   let ghost: HTMLElement | null = null;
   let context: HTMLElement | null = null;
   let endDrag: (() => void) | null = null;
   const session = dragSession(data);
+  const { onLeaveWindow } = opts;
+  const windowLeave = onLeaveWindow
+    ? watchWindowLeave(() => {
+        session.cancel();
+        cleanup();
+        if (onLeaveWindow()) opts.onEnd?.(true);
+      })
+    : null;
   const onMove = (ev: PointerEvent) => {
     if (!ghost) {
       // macOS WebKit can deliver a tap's pointerup before its pointerdown, so a
       // press with no button held would otherwise start a phantom drag.
       if (!(ev.buttons & 1)) return onCancel();
       if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < DRAG_THRESHOLD) return;
-      const r = source.getBoundingClientRect();
-      ghost = source.cloneNode(true) as HTMLElement;
-      ghost.removeAttribute("id");
-      ghost.querySelectorAll("[id]").forEach((n) => n.removeAttribute("id"));
+      const custom = opts.ghost?.() ?? null;
+      ghost = custom ?? (source.cloneNode(true) as HTMLElement);
       ghost.classList.add(styles.ghost!);
       ghost.setAttribute("aria-hidden", "true");
-      Object.assign(ghost.style, {
+      if (custom) {
         // Inline: the copied classes (a tab's `position: relative`) can load after `.ghost`.
-        position: "fixed",
-        left: `${r.left}px`,
-        top: `${r.top}px`,
-        width: `${r.width}px`,
-        height: `${r.height}px`,
-      });
+        Object.assign(ghost.style, { position: "fixed", left: `${start.x}px`, top: `${start.y}px` });
+      } else {
+        ghost.removeAttribute("id");
+        ghost.querySelectorAll("[id]").forEach((n) => n.removeAttribute("id"));
+        const r = source.getBoundingClientRect();
+        Object.assign(ghost.style, {
+          // Inline: the copied classes (a tab's `position: relative`) can load after `.ghost`.
+          position: "fixed",
+          left: `${r.left}px`,
+          top: `${r.top}px`,
+          width: `${r.width}px`,
+          height: `${r.height}px`,
+        });
+      }
       if (opts.ghostContext) {
         context = document.createElement("div");
         context.className = opts.ghostContext;
@@ -203,6 +277,7 @@ export function startPointerDrag(
     }
     // Late moves after release may still precede the pointerup; ignore, don't cancel the drop.
     if (!(ev.buttons & 1)) return;
+    if (windowLeave?.move(ev.clientX, ev.clientY)) return;
     ghost.style.transform = `translate(${ev.clientX - start.x}px, ${ev.clientY - start.y}px)`;
     ghost.classList.toggle(styles.noTarget!, !session.move(ev.clientX, ev.clientY));
   };
@@ -225,6 +300,8 @@ export function startPointerDrag(
     opts.onEnd?.(true);
   };
   const cleanup = () => {
+    windowLeave?.stop();
+    window.removeEventListener("pointerdown", onCancel, true);
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);
     window.removeEventListener("pointercancel", onCancel);
@@ -238,6 +315,7 @@ export function startPointerDrag(
     cleanup();
     opts.onEnd?.(dragged);
   };
+  window.addEventListener("pointerdown", onCancel, true);
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onUp);
   window.addEventListener("pointercancel", onCancel);

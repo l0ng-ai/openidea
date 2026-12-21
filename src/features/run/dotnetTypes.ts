@@ -1,11 +1,13 @@
 import { call, commands, type RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { hostOs } from "@/platform/remote";
 import type { RunConfigTypeContribution } from "@/workbench/contributions";
 import { formatArgs, parseArgs } from "./configs";
 import { commandName } from "./commandName";
-import { prepareDotnetTest } from "@/platform/dotnet";
+import { dotnetLaunchArgs, prepareDotnetTest } from "@/platform/dotnet";
 
 function profile(p: Readonly<Record<string, string>>): {
+  commandName?: string;
   applicationUrl?: string;
   environmentVariables?: Record<string, string>;
 } {
@@ -20,6 +22,8 @@ export function dotnetCommand(p: Readonly<Record<string, string>>, test = false)
   return {
     command: p.executable || "dotnet",
     args: [
+      // Without `--non-interactive`, an edit hot reload can't apply stops to ask before restarting.
+      ...(!test && p.watch ? ["watch", "--non-interactive"] : []),
       ...(test ? ["test", p.project || ""] : ["run", "--project", p.project || ""]),
       ...(p.framework ? ["--framework", p.framework] : []),
       ...(p.configuration ? ["--configuration", p.configuration] : []),
@@ -36,9 +40,11 @@ export function dotnetCommand(p: Readonly<Record<string, string>>, test = false)
  */
 function dotnetRunParams(c: RunConfig): Record<string, string> | null {
   if (!/^dotnet(\.exe)?$/i.test(commandName(c.command))) return null;
-  const [verb, ...rest] = c.args;
+  const watch = c.args[0] === "watch";
+  const [verb, ...rest] = watch ? c.args.slice(c.args[1] === "--non-interactive" ? 2 : 1) : c.args;
   if (verb !== "run") return null;
   const p: Record<string, string> = c.command === "dotnet" ? {} : { executable: c.command };
+  if (watch) p.watch = "true";
   const flags: Record<string, string> = {
     "--project": "project",
     "--framework": "framework",
@@ -140,6 +146,13 @@ export const dotnetProjectType: RunConfigTypeContribution = {
       hint: "Empty uses the launch profile's arguments",
     },
     {
+      key: "watch",
+      label: "Run with dotnet watch",
+      control: "checkbox",
+      hint: "Applies saved changes with hot reload or restarts the app. Debug runs without it",
+      visible: (p) => profile(p).commandName !== "Executable",
+    },
+    {
       key: "applicationUrl",
       label: "Application URL",
       control: "output",
@@ -162,9 +175,13 @@ export const dotnetProjectType: RunConfigTypeContribution = {
     const resolved = await call(commands.runDotnetResolve(config, false));
     const p = resolved.params ?? {};
     // Materialize the profile so explicit environment/cwd edits also apply on older SDKs.
-    const args = parseArgs(p.programArgs?.trim() ? p.programArgs : p.profileArgs || "");
+    const args = dotnetLaunchArgs(p, hostOs() === "windows");
+    if (p.profileExecutable) return { ...resolved, command: p.profileExecutable, args };
     return {
       ...resolved,
+      // With a piped stdin, dotnet watch outlives Stop's interrupt once an ASP.NET Core app has
+      // shut down; on a terminal it ends with the app.
+      ...(p.watch && !resolved.stdinFile ? { emulateTerminal: true } : {}),
       args: [
         ...dotnetCommand({ ...p, launchProfile: "", programArgs: "" }).args,
         ...(args.length ? ["--", ...args] : []),
@@ -178,6 +195,7 @@ export const dotnetTestType: RunConfigTypeContribution = {
   label: "dotnet test",
   icon: "file-csharp",
   description: "Run .NET tests",
+  debugAdapter: "netcoredbg",
   fields: [...dotnetProjectType.fields.slice(0, 2), { key: "programArgs", label: "Test arguments", mono: true }],
   commandLine(p) {
     const line = dotnetCommand({ ...p, programArgs: "" }, true);
@@ -217,6 +235,11 @@ export const dotnetTestType: RunConfigTypeContribution = {
             ];
       const boundary = extra.indexOf("--");
       extra.splice(boundary < 0 ? extra.length : boundary, 0, ...selection);
+    }
+    // Run with Coverage: VSTest options go before `--` (RunSettings), testing-platform ones at the end.
+    if (p.coverageArgs) {
+      const boundary = !p.runner || p.runner === "vstest" ? extra.indexOf("--") : -1;
+      extra.splice(boundary < 0 ? extra.length : boundary, 0, ...(JSON.parse(p.coverageArgs) as string[]));
     }
     return {
       ...line,

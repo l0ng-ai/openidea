@@ -6,7 +6,7 @@ import { executeAction } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
 import { monoFontFamily } from "@/platform/fonts";
 import { isImeKey } from "@/platform/ime";
-import { formatBinding, hostBinding } from "@/platform/keymap";
+import { formatBinding, hostBinding, shortcutLabel } from "@/platform/keymap";
 import { basename, useProject } from "@/platform/project";
 import { call, commands, isTauri, type Scope, type Variable } from "@/platform/ipc";
 import {
@@ -32,7 +32,7 @@ import {
 import type { SelectOption } from "@/ui/Select";
 import { revealVertically } from "@/ui/Tabs";
 import { setMuted, useBreakpoints } from "../breakpoints/store";
-import { frameLabel, groupFrames } from "../frames";
+import { frameLabel, frameSourceNote, groupFrames } from "../frames";
 import { blurDebugView, focusDebugView } from "./focusedView";
 import { useActionEnabled } from "./useActionEnabled";
 import {
@@ -70,8 +70,8 @@ import { useExpressionCompletion } from "./ExpressionCompletion";
 import { pushHistory, readHistory } from "./expressionHistory";
 import { sortVariables } from "../values";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { useDebugSessionExtensions, useToolWindowShown } from "@/workbench/contributions";
-import { useToolWindowLayout } from "@/workbench/toolwindows/store";
+import { useDebugSessionExtensions, usePaneShown } from "@/workbench/contributions";
+import { useToolWindowPanelAnchor } from "@/workbench/toolwindows/store";
 import styles from "./DebugToolWindow.module.css";
 import { tx, useTx } from "@/platform/i18n";
 
@@ -105,6 +105,8 @@ const MORE_ITEMS: MenuItem[] = [
   { kind: "action", action: "debug.resetFrame", icon: "reset-frame" },
   { kind: "separator" },
   { kind: "action", action: "debug.dumpThreads", icon: "thread-dump" },
+  { kind: "action", action: "debug.dotnetCounters", icon: "counters" },
+  { kind: "action", action: "debug.dotnetHeapSnapshot", icon: "heap-snapshot" },
 ];
 
 function MoreActions() {
@@ -218,7 +220,7 @@ export function DebugServiceView({ sessionId, console: consolePane }: { sessionI
 }
 
 export function DebugToolWindow() {
-  const sideDocked = useToolWindowLayout((s) => (s.placements.debug?.anchor ?? "bottom") !== "bottom");
+  const sideDocked = useToolWindowPanelAnchor("debug", "bottom") !== "bottom";
   return <DebugView sideDocked={sideDocked} />;
 }
 
@@ -584,6 +586,11 @@ function FramesPane({ session }: { session: DebugSession }) {
           </div>
         )}
         {stopNote(session) && <div className={styles.note}>{stopNote(session)}</div>}
+        {paused && frameSourceNote(session) && (
+          <div className={styles.note} role="status">
+            {frameSourceNote(session)}
+          </div>
+        )}
         {paused && session.framesError && session.selectedThread != null && (
           <div className={clsx(styles.note, styles.framesError)} role="alert">
             <span>{tx`Could not load the frames: ${session.framesError}`}</span>
@@ -622,7 +629,7 @@ function FramesPane({ session }: { session: DebugSession }) {
                 showContextMenu(e, [
                   {
                     label: "Jump to Source",
-                    shortcut: "F4",
+                    shortcut: shortcutLabel("debug.jumpToSource", "F4"),
                     disabled: !item.frame.path,
                     run: () => void revealFrame(item.frame, true),
                   },
@@ -668,6 +675,13 @@ function FramesPane({ session }: { session: DebugSession }) {
                   )}
                 </span>
                 {item.frame.path && <span className={styles.frameFile}>, {basename(item.frame.path)}</span>}
+                {item.frame.missingSource && (
+                  <span className={styles.frameFile}>
+                    {`${item.frame.module && !item.frame.path ? `, ${item.frame.module}` : ""} (${
+                      item.frame.missingSource === "symbols" ? tx("no symbols") : tx("no source")
+                    })`}
+                  </span>
+                )}
               </span>
             </button>
           ),
@@ -715,7 +729,7 @@ function VariablesPane({ session }: { session: DebugSession }) {
   const editor = settings?.editor;
   const live = liveWatchesApply(session);
   // A hidden tool window stays mounted: its watches must not go on running in the page.
-  const liveWatches = useLiveWatches(session, watches, useToolWindowShown());
+  const liveWatches = useLiveWatches(session, watches, usePaneShown());
   // Same thread and stack depth across stops: compare like with like.
   const changeScope = `${session.id}:${session.selectedThread}:${session.frames.findIndex((f) => f.id === frame)}`;
 
@@ -741,6 +755,8 @@ function VariablesPane({ session }: { session: DebugSession }) {
     };
   }, [session.id, frame, generation]);
 
+  // Rows are matched by expression, so Move Watch Up / Down doesn't evaluate them again (a watch can have side effects).
+  const watchSet = useMemo(() => JSON.stringify([...watches].sort()), [watches]);
   // Watches are re-evaluated on every stop / frame change, and when the adapter has new values (kotlin-lsp first
   // answers "Collecting data…").
   useEffect(() => {
@@ -764,7 +780,7 @@ function VariablesPane({ session }: { session: DebugSession }) {
     };
     // `session` identity changes on every patch; frame/stopSeq capture what matters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session.id, frame, stopSeq, variablesEpoch, watches]);
+  }, [session.id, frame, stopSeq, variablesEpoch, watchSet]);
 
   const roots = useMemo<VarRoot[]>(() => {
     const out: VarRoot[] = [];

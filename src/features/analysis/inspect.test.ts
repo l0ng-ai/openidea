@@ -126,3 +126,10 @@ it("reruns the file the results are for, not the file now active", async () => {
   ]);
   expect(useInspection.getState().scopeLabel).toBe("File /p/a.ts");
 });
+
+it("starts every run with groups at the default depth", async () => {
+  useInspection.setState({ expandAll: false, toggled: new Map([["kind\u0000ts(2322)", true]]) });
+  await runInspection({ kind: "project", directory: "" }, "default");
+  expect(useInspection.getState().expandAll).toBeNull();
+  expect(useInspection.getState().toggled.size).toBe(0);
+});

@@ -34,6 +34,24 @@ pub struct NotebookSnapshot {
     pub cells: Vec<NotebookCell>,
 }
 
+/// Compact reply for a source edit: enough to advance the UI without resending outputs.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NotebookEditAck {
+    pub version: u32,
+    pub dirty: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
+/// Cell identity and source for observers that do not need outputs.
+#[derive(Clone, Debug)]
+pub struct NotebookCellText {
+    pub id: String,
+    pub cell_type: String,
+    pub source: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct NotebookCell {
@@ -220,6 +238,28 @@ impl NotebookDocument {
         }
     }
 
+    pub fn edit_ack(&self) -> NotebookEditAck {
+        NotebookEditAck {
+            version: self.version,
+            dirty: self.is_dirty(),
+            can_undo: !self.execution_active && !self.undo.is_empty(),
+            can_redo: !self.execution_active && !self.redo.is_empty(),
+        }
+    }
+
+    /// Sources for language-server sync. Does not convert outputs or metadata.
+    pub fn cell_texts(&self) -> Vec<NotebookCellText> {
+        self.nodes()
+            .iter()
+            .zip(&self.cells)
+            .map(|(node, state)| NotebookCellText {
+                id: state.id.clone(),
+                cell_type: string_field(node, "cell_type").expect("validated type").into(),
+                source: source(node).expect("validated source"),
+            })
+            .collect()
+    }
+
     /// Byte equality, not a sticky flag. Unchanged raw siblings short-circuit
     /// without serializing the notebook on each source edit or output chunk.
     pub fn is_dirty(&self) -> bool {
@@ -259,13 +299,19 @@ impl NotebookDocument {
         }
         if self.is_dirty() {
             let text = self.to_text();
-            ide_vfs::write_atomic_strict(&self.path, text.as_bytes())?;
+            ide_vfs::save_file_strict(&self.path, text.as_bytes())?;
             self.baseline_text = text.into();
             self.baseline = self.root.clone();
         }
         // A save is a typing-group boundary; undo after it must become dirty.
         self.break_typing_group();
         Ok(self.snapshot())
+    }
+
+    /// Whether the file on disk differs from what was last loaded or saved here (a missing
+    /// or unreadable file counts as unchanged: there is nothing to take from it).
+    pub fn changed_on_disk(&self) -> bool {
+        std::fs::read(&self.path).is_ok_and(|disk| disk != self.baseline_text.as_bytes())
     }
 
     pub fn reload(&mut self) -> IdeResult<NotebookSnapshot> {
@@ -432,6 +478,13 @@ fn validate_notebook(root: &Node) -> IdeResult<()> {
 
 impl NotebookDocument {
     pub fn edit(&mut self, base_version: u32, edit: NotebookEdit) -> IdeResult<NotebookSnapshot> {
+        self.apply_edit(base_version, edit)?;
+        Ok(self.snapshot())
+    }
+
+    /// Applies an edit without building a snapshot. `SetSource` uses this so a
+    /// keystroke does not convert every cell output into a fresh JSON value.
+    pub fn apply_edit(&mut self, base_version: u32, edit: NotebookEdit) -> IdeResult<()> {
         if base_version < self.last_user_revision || base_version > self.version {
             return Err(out_of_sync("Notebook was edited elsewhere; refresh and rebase pending edits"));
         }
@@ -454,7 +507,7 @@ impl NotebookDocument {
                 self.cells[index].pending_clear = false;
                 self.version += 1;
             }
-            return Ok(self.snapshot());
+            return Ok(());
         }
         let typing_cell = match &edit {
             NotebookEdit::SetSource { cell, .. } => Some(cell.clone()),
@@ -464,7 +517,7 @@ impl NotebookDocument {
             NotebookEdit::SetSource { cell, source: text } => {
                 let index = self.index(&cell)?;
                 if self.nodes()[index].get("source").is_some_and(|old| text_matches(old, &text)) {
-                    return Ok(self.snapshot());
+                    return Ok(());
                 }
                 let before = Fields::capture(&self.nodes()[index], &["source"]);
                 let value = rewritten_source(self.nodes()[index].get("source"), text);
@@ -505,7 +558,7 @@ impl NotebookDocument {
                 let target = target.map_or(Ok(self.cells.len()), |id| self.index(&id))?;
                 let to = if target > from { target - 1 } else { target };
                 if from == to {
-                    return Ok(self.snapshot());
+                    return Ok(());
                 }
                 let before = self.root.get("cells").expect("cells").layout();
                 self.move_cell(from, to);
@@ -516,9 +569,9 @@ impl NotebookDocument {
                 validate_cell_type(&cell_type)?;
                 let index = self.index(&cell)?;
                 if string_field(&self.nodes()[index], "cell_type") == Some(cell_type.as_str()) {
-                    return Ok(self.snapshot());
+                    return Ok(());
                 }
-                let keys = ["cell_type", "outputs", "execution_count"];
+                let keys = ["cell_type", "outputs", "execution_count", "metadata"];
                 let before = Fields::capture(&self.nodes()[index], &keys);
                 let node = self.cell_mut(index);
                 node.set("cell_type", Some(Node::new(json!(cell_type))));
@@ -529,6 +582,7 @@ impl NotebookDocument {
                     node.set("outputs", None);
                     node.set("execution_count", None);
                 }
+                self.clear_timing(index);
                 self.cells[index].display_ids.clear();
                 self.cells[index].pending_clear = false;
                 let after = Fields::capture(&self.nodes()[index], &keys);
@@ -561,7 +615,7 @@ impl NotebookDocument {
                 self.undo.remove(0);
             }
         }
-        Ok(self.snapshot())
+        Ok(())
     }
 
     pub fn undo(&mut self) -> IdeResult<NotebookSnapshot> {
@@ -678,7 +732,8 @@ impl NotebookDocument {
     pub fn begin_execution(&mut self, cell: &str) -> IdeResult<()> {
         let index = self.code_index(cell)?;
         self.ensure_revision()?;
-        let changed = self.clear_outputs(index);
+        let outputs_cleared = self.clear_outputs(index);
+        let changed = self.clear_timing(index) || outputs_cleared;
         let count_changed = !self.nodes()[index].get("execution_count").expect("code count").is_null();
         if count_changed {
             self.cell_mut(index).set("execution_count", Some(Node::new(Value::Null)));
@@ -697,6 +752,18 @@ impl NotebookDocument {
         let content = &event.content;
         let mut changed = Vec::new();
         match event.kind.as_str() {
+            "execution_timing" => {
+                let field = |name| content.get(name).and_then(Value::as_str);
+                let (Some(key), Some(date)) = (field("key"), field("date")) else {
+                    return Err(IdeError::invalid("Kernel timing lacks a key or date"));
+                };
+                let metadata = self.cell_mut(index).get_mut("metadata").expect("code metadata");
+                if metadata.get("execution").is_none_or(|node| node.members().is_none()) {
+                    metadata.set("execution", Some(Node::new(json!({}))));
+                }
+                metadata.get_mut("execution").expect("just set").set(key, Some(Node::new(json!(date))));
+                changed.push(cell.to_owned());
+            }
             "execute_input" => {
                 let count = content
                     .get("execution_count")
@@ -863,6 +930,15 @@ impl NotebookDocument {
 
     fn clear_pending(&mut self, index: usize) -> bool {
         if self.cells[index].pending_clear { self.clear_outputs(index) } else { false }
+    }
+
+    /// Drops the previous run's `metadata.execution` times.
+    fn clear_timing(&mut self, index: usize) -> bool {
+        let timed = self.nodes()[index].get("metadata").is_some_and(|metadata| metadata.get("execution").is_some());
+        if timed {
+            self.cell_mut(index).get_mut("metadata").expect("timed metadata").set("execution", None);
+        }
+        timed
     }
 
     fn clear_outputs(&mut self, index: usize) -> bool {

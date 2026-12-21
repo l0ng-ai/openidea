@@ -11,13 +11,13 @@ use std::path::{Path, PathBuf};
 const STATUS_DEFAULT_LIMIT: usize = 100;
 
 pub fn tools() -> Vec<Tool> {
-    vec![get_repositories(), git_status(), git_diff()]
+    vec![get_repositories(), git_status(), git_diff(), set_git_log_filter()]
 }
 
 /// `path` with symbolic links resolved (macOS `/var` is `/private/var`), as given when it
 /// does not exist.
 fn canonical(path: &Path) -> PathBuf {
-    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// A path relative to the project root with `/`; empty for the root itself. Either may
@@ -162,7 +162,10 @@ fn parse_status(out: &str) -> Vec<StatusEntry> {
         let mut chars = field.chars();
         let (Some(index), Some(work_tree)) = (chars.next(), chars.next()) else { continue };
         let path = field.get(3..).unwrap_or_default().to_owned();
-        let orig_path = matches!(index, 'R' | 'C').then(|| fields.next().map(str::to_owned)).flatten();
+        // Git can pair an intent-to-add file with a source in the worktree column too.
+        let orig_path = (matches!(index, 'R' | 'C') || matches!(work_tree, 'R' | 'C'))
+            .then(|| fields.next().map(str::to_owned))
+            .flatten();
         entries.push(StatusEntry { index, work_tree, path, orig_path });
     }
     entries
@@ -394,6 +397,62 @@ fn git_diff() -> Tool {
     .param(Param::optional("staged", ParamType::Boolean, "Show staged changes"))
 }
 
+fn set_git_log_filter() -> Tool {
+    Tool::new(
+        "set_git_log_filter",
+        "Sets the Branch and Paths filters of the project's Git Log view, changing which commits the Log panel shows; the choice is remembered with the project. \
+         Use it when the user asks to change, narrow or clear what the Git Log shows. It returns no history: to read history, use `git log`. \
+         Each argument replaces that filter: omitted keeps it, an empty list clears it; pass at least one.",
+        |call| async move {
+            call.needs_window()?;
+            let branches = list_arg(&call, "branches")?;
+            let paths = list_arg(&call, "paths")?
+                .map(|paths| paths.iter().map(|p| log_filter_path(&call, p)).collect::<IdeResult<Vec<_>>>())
+                .transpose()?;
+            if branches.is_none() && paths.is_none() {
+                return Err(IdeError::invalid("pass `branches`, `paths`, or both"));
+            }
+            call.project().sink.emit(ide_core::IdeEvent::VcsLogFilterChanged {
+                root: call.root().to_path_buf().into(),
+                branches: branches.clone(),
+                paths: paths.clone(),
+            });
+            let paths = paths.map(|paths| paths.iter().map(|p| relative_to_project(&call, p)).collect::<Vec<_>>());
+            Output::json(json!({ "branches": branches, "paths": paths }))
+        },
+    )
+    .write()
+    .param(Param::optional("branches", ParamType::StringList, "Branch names to show; an empty list shows every branch"))
+    .param(Param::optional(
+        "paths",
+        ParamType::StringList,
+        "Repository roots, files or directories to show history of, relative to the project root or absolute; an empty list clears the filter",
+    ))
+}
+
+/// A Paths filter entry: inside the project (or a trusted attached one), spelled from the
+/// project root as the Log view spells its own paths.
+fn log_filter_path(call: &Call, raw: &str) -> IdeResult<ide_core::IpcPath> {
+    let real = call.resolve_inside(raw)?;
+    let rel = relative_to_project(call, &real);
+    let path = if Path::new(&rel).is_absolute() {
+        real
+    } else if rel.is_empty() {
+        call.root().to_path_buf()
+    } else {
+        call.root().join(rel)
+    };
+    Ok(path.into())
+}
+
+/// The list argument `name`: `None` when it was not passed, `Some` (possibly empty) when it was.
+fn list_arg(call: &Call, name: &str) -> IdeResult<Option<Vec<String>>> {
+    if call.args.get(name).is_none() {
+        return Ok(None);
+    }
+    call.str_list(name).map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,11 +469,31 @@ mod tests {
         assert!(e[3].conflicted() && !e[3].staged() && !e[3].unstaged());
     }
 
+    #[test]
+    fn parses_a_worktree_rename_with_its_source() {
+        // git's answer after `mv b.txt a.txt && git add -N a.txt`.
+        let e = parse_status(" R a.txt\0b.txt\0M  c.txt\0");
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert_eq!((e[0].path.as_str(), e[0].orig_path.as_deref()), ("a.txt", Some("b.txt")));
+        assert!(e[0].unstaged() && !e[0].staged());
+        assert_eq!(e[1].path, "c.txt");
+    }
+
+    #[test]
+    fn parses_a_worktree_copy_with_its_source() {
+        // With status.renames=copies, an intent-to-add copy of a modified file.
+        let e = parse_status(" C a.txt\0b.txt\0 M b.txt\0");
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert_eq!((e[0].path.as_str(), e[0].orig_path.as_deref()), ("a.txt", Some("b.txt")));
+        assert_eq!(e[1].path, "b.txt");
+        assert!(e[1].unstaged());
+    }
+
     /// Security audit lead 2 (variant): reading status or a diff must not run the repository's filters.
     #[test]
     fn status_and_diff_do_not_run_repository_filters() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         let git = |args: &[&str]| {
             let out = std::process::Command::new("git").current_dir(&root).args(args).output().unwrap();
             assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -541,7 +620,7 @@ mod tests {
         ];
         for (case, configure) in cases {
             let dir = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(dir.path()).unwrap().join("repo");
+            let root = ide_core::canonicalize(dir.path()).unwrap().join("repo");
             let marker = root.with_file_name("marker");
             repository(&root, b"*.txt filter=marker\n");
             configure(&root, &leaves(&marker));
@@ -558,7 +637,7 @@ mod tests {
     fn status_and_diff_refuse_a_repository_filter_git_cannot_be_told_to_skip() {
         for name in [&b"x=y"[..], &[0xE9]] {
             let dir = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(dir.path()).unwrap().join("repo");
+            let root = ide_core::canonicalize(dir.path()).unwrap().join("repo");
             let marker = root.with_file_name("marker");
             repository(&root, &[b"*.txt filter=", name, b"\n"].concat());
             let section =
@@ -575,7 +654,7 @@ mod tests {
     #[test]
     fn status_and_diff_do_not_run_filters_of_a_submodule() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap().join("repo");
+        let root = ide_core::canonicalize(dir.path()).unwrap().join("repo");
         let (sub, marker) = (root.join("sub"), root.with_file_name("marker"));
         repository(&root, b"");
         repository(&sub, b"*.txt filter=marker\n");
@@ -594,7 +673,7 @@ mod tests {
     #[test]
     fn status_and_diff_do_not_run_hooks_of_the_repository_s_config() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap().join("repo");
+        let root = ide_core::canonicalize(dir.path()).unwrap().join("repo");
         let marker = root.with_file_name("marker");
         repository(&root, b"");
         git(&root, &["config", "hook.marker.event", "post-index-change"]);
@@ -636,7 +715,7 @@ mod tests {
     #[test]
     fn diff_does_not_run_a_diff_driver_of_a_submodule() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap().join("repo");
+        let root = ide_core::canonicalize(dir.path()).unwrap().join("repo");
         let (sub, marker) = (root.join("sub"), root.with_file_name("marker"));
         repository(&root, b"");
         repository(&sub, b"*.txt diff=marker\n");
@@ -661,7 +740,7 @@ mod tests {
     fn paths_through_a_symlinked_root_compare_canonically() {
         // As macOS `/var` → `/private/var`: the project opened through the link, git reporting real paths.
         let dir = tempfile::tempdir().unwrap();
-        let real = dunce::canonicalize(dir.path()).unwrap().join("real");
+        let real = ide_core::canonicalize(dir.path()).unwrap().join("real");
         std::fs::create_dir_all(real.join("sub/.git")).unwrap();
         std::fs::write(real.join("sub/f.txt"), "x").unwrap();
         let link = dir.path().join("link");

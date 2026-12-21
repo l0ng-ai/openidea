@@ -4,6 +4,7 @@
  * Results are matched to gutter targets by their test path (the trailing name
  * parts), plus the file for frameworks whose results are rooted at the file (or its module).
  */
+import { jvmMethodName } from "./jvm";
 import { nodeStatus, type TestNode, type TestResults } from "./results";
 import type { TestStatus } from "./types";
 
@@ -57,12 +58,16 @@ export function clearTestStates() {
   for (const l of listeners) l();
 }
 
-/** `name()`, `name(int)`, `test_x[param]` → `name` / `test_x`. */
-const norm = (s: string) => s.replace(/\s*(\(.*\)|\[.*\])$/, "").trim();
+/**
+ * `name()`, `name(int)`, `test_x[param]` → `name` / `test_x`. A JVM name loses only its parameter types
+ * (`jvmMethodName`) and a JUnit 4 parameter set: `parse (empty input)` is a Kotlin or Spock test of its own.
+ */
+const norm = (s: string, jvm: boolean) =>
+  (jvm ? jvmMethodName(s).replace(/\s*\[.*\]$/, "") : s.replace(/\s*(\(.*\)|\[.*\])$/, "")).trim();
 
-function segmentMatches(result: string, target: string): boolean {
-  const a = norm(result);
-  const b = norm(target);
+function segmentMatches(result: string, target: string, jvm: boolean): boolean {
+  const a = norm(result, jvm);
+  const b = norm(target, jvm);
   // JVM results name the class by its fully qualified name, gutter targets by the simple one.
   return a === b || a.endsWith(`.${b}`) || b.endsWith(`.${a}`);
 }
@@ -93,13 +98,15 @@ export interface StateQuery {
   path: string[];
   /** Project-relative path of the file, checked when results are rooted at their file. */
   file?: string;
+  /** A test in a JVM language (Java, Kotlin, Groovy, Scala). */
+  jvm?: boolean;
 }
 
 /** Whether a result's test path is the gutter target's. */
-export function matchesTarget(result: string[], { path, file }: StateQuery): boolean {
+export function matchesTarget(result: string[], { path, file, jvm = false }: StateQuery): boolean {
   if (!path.length || result.length < path.length) return false;
   const offset = result.length - path.length;
-  if (!path.every((p, i) => segmentMatches(result[offset + i]!, p))) return false;
+  if (!path.every((p, i) => segmentMatches(result[offset + i]!, p, jvm))) return false;
   return file === undefined || (offset > 0 && sameFile(result[0]!, file));
 }
 
@@ -107,11 +114,11 @@ export function matchesTarget(result: string[], { path, file }: StateQuery): boo
  * Last state of a gutter target: failed when any matching result failed (a
  * parameterised test failed for one of its parameters), else passed.
  */
-export function testState({ path, file }: StateQuery): TestState | null {
-  if (!path.length) return null;
+export function testState(query: StateQuery): TestState | null {
+  if (!query.path.length) return null;
   let passed = false;
   for (const e of entries.values()) {
-    if (!matchesTarget(e.path, { path, file })) continue;
+    if (!matchesTarget(e.path, query)) continue;
     if (e.state === "failed") return "failed";
     passed = true;
   }

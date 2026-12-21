@@ -25,13 +25,13 @@ import {
 import {
   SERVICES_WINDOW,
   useServiceProviders,
-  useToolWindowShown,
+  usePaneShown,
   serviceProviders,
   type ServiceProviderContribution,
   type ServiceTreeItem,
   type ServiceItemAction,
 } from "@/workbench/contributions";
-import { useToolWindowLayout } from "@/workbench/toolwindows/store";
+import { useToolWindowPanelAnchor } from "@/workbench/toolwindows/store";
 import {
   addServiceMenu,
   clearProviderRoots,
@@ -102,6 +102,7 @@ function Row({
               iconSize={13}
               tone={a.tone}
               title={a.title}
+              shortcut={a.shortcut}
               disabled={a.disabled}
               tabIndex={-1}
               className={styles.rowActionBtn}
@@ -127,7 +128,7 @@ export function ServicesTreeView() {
   const selectedKey = useServicesTree((s) => s.selectedKey);
   const selectedKeys = useServicesTree((s) => s.selectedKeys);
   const expanded = useServicesTree((s) => s.expanded);
-  const anchor = useToolWindowLayout((s) => s.placements[SERVICES_WINDOW]?.anchor ?? "bottom");
+  const anchor = useToolWindowPanelAnchor(SERVICES_WINDOW, "bottom");
   const sideDocked = anchor !== "bottom";
   const orientation = sideDocked ? "vertical" : "horizontal";
   const addRef = useRef<HTMLButtonElement>(null);
@@ -191,7 +192,7 @@ export function ServicesTreeView() {
 
   const Detail = owner?.detail;
   // A hidden tool window stays mounted: drop the pane so a log it follows stops.
-  const shown = useToolWindowShown();
+  const shown = usePaneShown();
   const add = shortcutLabel("services.addService");
 
   return (
@@ -247,6 +248,7 @@ export function ServicesTreeView() {
             iconSize={16}
             tone={a.tone}
             title={a.title}
+            shortcut={a.shortcut}
             disabled={a.disabled}
             onClick={a.run}
           />
@@ -274,6 +276,7 @@ export function ServicesTreeView() {
               <Tree<ServiceTreeItem>
                 key={location}
                 focusContext={SERVICES_VIEW_FOCUS}
+                jumpToSourceAction={owner?.id === "docker" ? "docker.jumpToSource" : undefined}
                 reorder={reorder}
                 roots={roots}
                 getKey={(n) => n.key}

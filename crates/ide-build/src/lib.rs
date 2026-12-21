@@ -5,6 +5,10 @@
 //! and merges what the last sync ([`sync_maven`] / [`sync_gradle`], which run
 //! Maven / Gradle in the background) cached for the project.
 
+pub mod android;
+pub mod android_attrs;
+pub mod android_preview;
+pub mod android_resources;
 pub mod application_update;
 pub mod compile;
 pub mod gradle;
@@ -27,8 +31,8 @@ pub use gradle_deps::{GradleDependency, GradleReport, gradle_dependencies, gradl
 pub use maven::{MavenDependency, MavenModel, MavenPlugin, MavenProfile, MavenProject, Omission};
 pub use sbt::{SbtBuild, SbtProject};
 pub use sync::{
-    SyncOptions, SyncProgress, maven_offline, maven_profiles, save_maven_offline, save_maven_profiles, sync_gradle,
-    sync_gradle_model, sync_maven,
+    BuildSyncEvent, BuildSyncFailure, BuildSyncOutcome, SyncOptions, SyncProgress, maven_offline, maven_profiles,
+    save_maven_offline, save_maven_profiles, sync_gradle, sync_gradle_model, sync_maven, sync_maven_skipping, sync_sbt,
 };
 
 use serde::{Deserialize, Serialize};
@@ -74,6 +78,7 @@ pub fn load(root: &Path, cache_dir: &Path, maven_repo: Option<PathBuf>) -> Build
         maven_repo,
         &ide_core::settings::MavenSettings::default(),
         &ide_core::settings::GradleSettings::default(),
+        &ide_core::settings::SbtSettings::default(),
     )
 }
 
@@ -84,41 +89,89 @@ pub fn load_linked(
     maven_repo: Option<PathBuf>,
     settings: &ide_core::settings::MavenSettings,
     gradle_settings: &ide_core::settings::GradleSettings,
+    sbt_settings: &ide_core::settings::SbtSettings,
 ) -> BuildModel {
-    load_linked_with_jdk(root, cache_dir, maven_repo, settings, gradle_settings, None)
+    load_linked_with_jdk(
+        root,
+        cache_dir,
+        maven_repo,
+        settings,
+        gradle_settings,
+        sbt_settings,
+        None,
+        &Default::default(),
+        |_| false,
+    )
 }
 
-/// [`load_linked`] with the JDK Maven runs on, for JDK-activated Maven profiles.
+/// [`load_linked`] with the JDK Maven runs on, for JDK-activated Maven profiles, and the Android
+/// build variants (`languages.android.buildVariants`) whose unit test tasks come first.
+#[allow(clippy::too_many_arguments)]
 pub fn load_linked_with_jdk(
     root: &Path,
     cache_dir: &Path,
     maven_repo: Option<PathBuf>,
     settings: &ide_core::settings::MavenSettings,
     gradle_settings: &ide_core::settings::GradleSettings,
+    sbt_settings: &ide_core::settings::SbtSettings,
     maven_jdk_version: Option<u32>,
+    android_variants: &std::collections::BTreeMap<String, String>,
+    skip_build_dir: impl Fn(&Path) -> bool,
 ) -> BuildModel {
-    let maven = maven::has_projects(root, settings).then(|| {
-        let profiles = settings.profiles(&sync::maven_profiles(cache_dir));
-        let repo = maven_repo.or_else(maven::default_local_repo);
-        let mut m = maven::load_with_linked_jdk(root, repo, &profiles, maven_jdk_version, &settings.linked_projects);
-        maven::UnlinkedProjects::from_model(&m, settings).filter(&mut m);
-        // The user settings' profiles can be chosen too (`-P` applies to them as well).
-        for p in maven::user_settings_file(root, settings).map(|f| maven::settings_profiles(&f)).unwrap_or_default() {
-            if !m.profiles.iter().any(|x| x.id == p.id) {
-                m.profiles.push(p);
+    let maven =
+        load_declared_maven(root, cache_dir, maven_repo, settings, maven_jdk_version, &skip_build_dir).map(|mut m| {
+            // The user settings' profiles can be chosen too (`-P` applies to them as well).
+            if let Some(settings_file) = maven::user_settings_file(root, settings) {
+                for p in maven::settings_profiles(&settings_file) {
+                    if let Some(existing) = m.profiles.iter_mut().find(|x| x.id == p.id) {
+                        existing.active_by_default |= p.active_by_default;
+                    } else {
+                        m.profiles.push(p);
+                    }
+                }
             }
-        }
-        sync::apply_maven_cache(root, cache_dir, &mut m);
-        m
-    });
-    let gradle = gradle::load_linked(root, gradle_settings)
+            sync::apply_maven_cache(root, cache_dir, &mut m);
+            m
+        });
+    let gradle = gradle::load_linked_skipping(root, gradle_settings, skip_build_dir)
         .into_iter()
         .map(|mut g| {
-            sync::apply_gradle_cache(root, &gradle::cache_dir(cache_dir, &g.dir), &mut g);
+            let cache = gradle::cache_dir(cache_dir, &g.dir);
+            sync::apply_gradle_cache(root, &cache, &mut g);
+            android::add_unit_test_tasks(root, &mut g, &sync::reported_gradle_projects(&cache), android_variants);
             g
         })
         .collect();
-    BuildModel { maven, gradle, sbt: sbt::load(root) }
+    let mut sbt: Vec<_> = sbt::load_linked(root, sbt_settings)
+        .into_iter()
+        .map(|mut b| {
+            sync::apply_sbt_cache(root, cache_dir, &mut b);
+            b
+        })
+        .collect();
+    sync::apply_sbt_dependencies(cache_dir, &mut sbt);
+    BuildModel { maven, gradle, sbt }
+}
+
+/// The linked Maven projects of `root` as their POMs declare them under the profiles of the last
+/// sync: no user settings profiles and no cached sync results.
+pub fn load_declared_maven(
+    root: &Path,
+    cache_dir: &Path,
+    maven_repo: Option<PathBuf>,
+    settings: &ide_core::settings::MavenSettings,
+    maven_jdk_version: Option<u32>,
+    skip_maven_dir: impl Fn(&Path) -> bool,
+) -> Option<MavenModel> {
+    let poms = maven::project_poms(root, &settings.linked_projects, settings.auto_discover, skip_maven_dir);
+    (!poms.is_empty()).then(|| {
+        let activation =
+            maven::ProfileActivation::new(root, settings, &sync::maven_profiles(cache_dir), maven_jdk_version);
+        let repo = maven_repo.or_else(maven::default_local_repo);
+        let mut m = maven::load_from_poms(root, repo, &activation, &settings.linked_projects, poms);
+        maven::UnlinkedProjects::from_model(&m, settings).filter(&mut m);
+        m
+    })
 }
 
 /// Gradle project folders outside `root` as of the last sync (`includeFlat` siblings):
@@ -156,26 +209,122 @@ pub fn maven_external_roots(
     trusted: bool,
 ) -> Vec<PathBuf> {
     let mut dirs = maven::external_pom_dirs(root, &settings.linked_projects);
-    if trusted {
-        let profiles = settings.profiles(&sync::maven_profiles(cache_dir));
-        dirs.extend(maven::reactor_external_dirs(root, &profiles, &settings.unlinked_projects));
+    if trusted
+        && (settings.auto_discover
+            || maven::normalize_linked_poms(root, &settings.linked_projects).iter().any(|p| p == "pom.xml"))
+    {
+        let activation = maven::ProfileActivation::new(root, settings, &sync::maven_profiles(cache_dir), None);
+        dirs.extend(maven::reactor_external_dirs(root, &activation, &settings.unlinked_projects));
     }
     let owned: Vec<String> = dirs.iter().map(|dir| dir.to_string_lossy().into_owned()).collect();
     gradle::external_roots(root, owned.iter().map(String::as_str))
 }
 
+/// Linked sbt build folders outside `root` (builds linked from outside the project):
+/// extra content roots, as Gradle's and Maven's. Discovery without links only finds
+/// builds under `root`, so there are none then.
+pub fn sbt_external_roots(root: &Path, settings: &ide_core::settings::SbtSettings) -> Vec<PathBuf> {
+    let Some(linked) = &settings.linked_projects else {
+        return Vec::new();
+    };
+    let owned: Vec<String> = linked.iter().map(|dir| root.join(dir).to_string_lossy().into_owned()).collect();
+    gradle::external_roots(root, owned.iter().map(String::as_str))
+}
+
 /// Source, resource and build folders of the last Gradle sync, with the folder of the
-/// project reporting each; all absolute.
+/// project reporting each; all absolute. Android modules give the folders of the build variant
+/// `variants` maps their Gradle path to (else their first `debug` one).
 pub fn gradle_source_roots(
     root: &Path,
     cache_dir: &Path,
     settings: &ide_core::settings::GradleSettings,
+    variants: &std::collections::BTreeMap<String, String>,
 ) -> Vec<(PathBuf, gradle::ReportedRoot, PathBuf)> {
-    let reported = gradle::linked_dirs_cached(root, settings)
+    gradle::reported_source_roots(&reported_gradle_projects(root, cache_dir, settings), variants)
+}
+
+/// The projects every linked Gradle build reported at its last sync.
+pub fn reported_gradle_projects(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::GradleSettings,
+) -> Vec<gradle::ReportedProject> {
+    reported_gradle_builds(root, cache_dir, settings).iter().flat_map(|b| b.projects.iter().cloned()).collect()
+}
+
+/// A linked Gradle build and the projects it reported at its last sync.
+pub struct ReportedBuild {
+    /// [`GradleModel::dir`].
+    pub dir: String,
+    pub projects: std::sync::Arc<Vec<gradle::ReportedProject>>,
+}
+
+/// [`reported_gradle_projects`] by linked build: two builds may each have an `:app`, and a
+/// project's folder may lie outside its build's.
+pub fn reported_gradle_builds(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::GradleSettings,
+) -> Vec<ReportedBuild> {
+    gradle::linked_dirs_cached(root, settings)
+        .into_iter()
+        .map(|dir| ReportedBuild { projects: sync::reported_gradle_projects(&gradle::cache_dir(cache_dir, &dir)), dir })
+        .collect()
+}
+
+/// Whether the linked Gradle build `dir` of `root` is an Android build: its last sync reported an
+/// Android module or, when that sync can't tell or `trust_sync` is off (a build script may have
+/// changed since: before a sync), one of its scripts names an Android plugin.
+pub fn gradle_build_is_android(root: &Path, cache_dir: &Path, dir: &str, trust_sync: bool) -> bool {
+    match sync::reported_android(&gradle::cache_dir(cache_dir, dir)) {
+        Some(true) => true,
+        Some(false) if trust_sync => false,
+        _ => android::build_names_android_plugin(&root.join(dir)),
+    }
+}
+
+/// The `android-<level>` platform folders the Android modules of the last Gradle sync compile
+/// against. Reads no manifest, unlike [`android_modules`].
+pub fn android_compile_platforms(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::GradleSettings,
+) -> Vec<String> {
+    let mut platforms: Vec<String> = Vec::new();
+    for p in reported_gradle_projects(root, cache_dir, settings) {
+        if let Some(platform) = p.android.as_ref().and_then(|a| a.compile_sdk.as_deref()).map(android::platform_dir)
+            && !platforms.contains(&platform)
+        {
+            platforms.push(platform);
+        }
+    }
+    platforms
+}
+
+/// The Android modules of the last Gradle sync, with their selected build variants.
+pub fn android_modules(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::Settings,
+) -> Vec<android::AndroidModule> {
+    android::modules(
+        &reported_gradle_projects(root, cache_dir, &settings.languages.java.gradle),
+        &settings.languages.android.build_variants,
+    )
+}
+
+/// Source, resource and build folders of the last sbt sync of every linked build,
+/// with the folder of the project reporting each; all absolute.
+pub fn sbt_source_roots(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::SbtSettings,
+) -> Vec<(PathBuf, gradle::ReportedRoot, PathBuf)> {
+    let reported = sbt::load_linked(root, settings)
         .iter()
-        .flat_map(|dir| sync::reported_gradle_projects(&gradle::cache_dir(cache_dir, dir)).as_ref().clone())
+        .flat_map(|b| sync::reported_sbt_projects(&sbt::cache_dir(cache_dir, &b.dir)).as_ref().clone())
         .collect::<Vec<_>>();
-    gradle::reported_source_roots(&reported)
+    sbt::reported_source_roots(&reported)
 }
 
 /// A library the project depends on, as `groupId:artifactId:version`.
@@ -190,9 +339,22 @@ pub struct DependencyCoordinate {
 
 /// The external libraries of `model`, sorted and deduplicated: Maven dependencies
 /// (with the transitive ones the last sync read), except the build's own modules,
-/// `pom` imports and `system` scope; dependencies declared in the Gradle build scripts,
-/// including the scripts they pull in with `apply from`.
-pub fn dependency_coordinates(root: &Path, model: &BuildModel) -> Vec<DependencyCoordinate> {
+/// `pom` imports and `system` scope; dependencies declared in the Gradle build scripts
+/// (including the scripts they pull in with `apply from`). Gradle builds add what the
+/// Dependency Analyzer's cached `dependencies` reports ([`gradle_deps::gradle_reports`])
+/// resolved: BOM-managed versions, Gradle's conflict selections and the transitive
+/// dependencies of the reported configurations. Nothing runs Gradle here.
+pub fn dependency_coordinates(root: &Path, model: &BuildModel, build_cache: &Path) -> Vec<DependencyCoordinate> {
+    dependency_coordinates_with_classpaths(root, model, build_cache, &Default::default())
+}
+
+/// As [`dependency_coordinates`], with the imported Java test classpath per Gradle module.
+pub fn dependency_coordinates_with_classpaths(
+    root: &Path,
+    model: &BuildModel,
+    build_cache: &Path,
+    classpaths: &std::collections::HashMap<PathBuf, Vec<PathBuf>>,
+) -> Vec<DependencyCoordinate> {
     let mut out = Vec::new();
     if let Some(m) = &model.maven {
         let modules: std::collections::HashSet<String> = m.projects.iter().map(MavenProject::key).collect();
@@ -221,7 +383,35 @@ pub fn dependency_coordinates(root: &Path, model: &BuildModel) -> Vec<Dependency
         }
     }
     for g in &model.gradle {
+        // What the Dependency Analyzer resolved for this build (its cached `dependencies`
+        // reports): BOM-managed coordinates, Gradle's conflict selections and the transitive
+        // dependencies of the reported configurations.
+        let reports = gradle_deps::gradle_reports(root, &gradle::cache_dir(build_cache, &g.dir), g);
+        let catalogs = gradle::read_version_catalogs(&root.join(&g.dir));
+        let mut reported = std::collections::HashSet::new();
+        for report in &reports {
+            // An explicit request can be replaced, substituted or unresolved. The script
+            // is a fallback only for declarations the analyzer has not seen.
+            for dep in &report.dependencies {
+                if !dep.constraint {
+                    reported.insert((report.project.as_str(), dep.group.as_str(), dep.name.as_str()));
+                }
+            }
+            report_gradle_dependencies(report, &mut out);
+        }
         for p in &g.projects {
+            // An analyzer selection wins for the same project. An imported version wins
+            // over the script's request, which can be absent or overridden by a BOM.
+            let mut imported = std::collections::HashSet::new();
+            if let Some(jars) = classpaths.get(&root.join(&p.dir)) {
+                for jar in jars {
+                    let Some(dep) = gradle_cache_coordinate(jar) else { continue };
+                    if !reported.contains(&(p.path.as_str(), dep.group_id.as_str(), dep.artifact_id.as_str())) {
+                        imported.insert((dep.group_id.clone(), dep.artifact_id.clone()));
+                        out.push(dep);
+                    }
+                }
+            }
             let Some(build_file) = p.build_file.as_deref() else { continue };
             let build_dir = gradle::project_build_dir(root, g, p);
             let scripts = gradle::scripts_of(root, &root.join(&p.dir), &build_dir, Path::new(build_file));
@@ -232,20 +422,70 @@ pub fn dependency_coordinates(root: &Path, model: &BuildModel) -> Vec<Dependency
             }
             properties.extend(gradle::file_properties(&build_dir));
             for (_, text) in &scripts {
-                out.extend(gradle::script_dependencies(text, &properties).into_iter().map(
-                    |(group_id, artifact_id, version)| DependencyCoordinate {
-                        gradle: true,
-                        group_id,
-                        artifact_id,
-                        version,
-                    },
-                ));
+                for (group_id, artifact_id, version) in gradle::script_dependencies(text, &properties, &catalogs) {
+                    if !version.starts_with("latest.")
+                        && !reported.contains(&(p.path.as_str(), group_id.as_str(), artifact_id.as_str()))
+                        && !imported.contains(&(group_id.clone(), artifact_id.clone()))
+                    {
+                        out.push(DependencyCoordinate { gradle: true, group_id, artifact_id, version });
+                    }
+                }
             }
         }
     }
     out.sort();
     out.dedup();
     out
+}
+
+/// Only module-cache artifacts have a coordinate. Outputs and file dependencies do not.
+fn gradle_cache_coordinate(jar: &Path) -> Option<DependencyCoordinate> {
+    let mut parts = jar.iter().rev().map(|s| s.to_str());
+    let file = parts.next()??;
+    let _hash = parts.next()??;
+    let version = parts.next()??;
+    let artifact = parts.next()??;
+    let group = parts.next()??;
+    (parts.next()?? == "files-2.1" && parts.next()?? == "modules-2" && file == format!("{artifact}-{version}.jar"))
+        .then(|| DependencyCoordinate {
+            gradle: true,
+            group_id: group.to_owned(),
+            artifact_id: artifact.to_owned(),
+            version: version.to_owned(),
+        })
+}
+
+/// Adds the external dependencies of one cached report: every occurrence that carries a
+/// version (the selected one when Gradle notes a conflict resolution), skipping the build's
+/// own modules, constraints and unresolved entries. Report coordinates are exact versions,
+/// so they complement the script scan and repair what it cannot know (BOM management,
+/// `->` selections) and extend it with the transitive dependencies of the configuration.
+fn report_gradle_dependencies(report: &gradle_deps::GradleReport, out: &mut Vec<DependencyCoordinate>) {
+    fn walk(d: &gradle_deps::GradleDependency, out: &mut Vec<DependencyCoordinate>) {
+        if !d.project && !d.constraint && !d.unresolved && !d.group.is_empty() {
+            // A substitution can change the entire coordinate (`g:old:1 -> g:new:2`).
+            let selected = d.selected.as_deref().or(d.requested.as_deref()).unwrap_or_default();
+            let mut parts = selected.split(':');
+            let (group, name, version) = match (parts.next(), parts.next(), parts.next()) {
+                (Some(group), Some(name), Some(version)) => (group, name, version),
+                _ => (d.group.as_str(), d.name.as_str(), selected),
+            };
+            if !version.is_empty() && !version.contains('+') && !version.starts_with("latest.") {
+                out.push(DependencyCoordinate {
+                    gradle: true,
+                    group_id: group.to_owned(),
+                    artifact_id: name.to_owned(),
+                    version: version.to_owned(),
+                });
+            }
+        }
+        for child in &d.children {
+            walk(child, out);
+        }
+    }
+    for dep in &report.dependencies {
+        walk(dep, out);
+    }
 }
 
 /// Whether a created / changed / removed project-relative path can change the build model.
@@ -275,16 +515,98 @@ mod tests {
         };
         assert_eq!(
             gradle_external_roots(&root, &temp.path().join("cache"), &settings),
-            [dunce::canonicalize(&external).unwrap()]
+            [ide_core::canonicalize(&external).unwrap()]
         );
         settings.linked_projects = Some(vec![]);
         assert!(gradle_external_roots(&root, &temp.path().join("cache"), &settings).is_empty());
     }
 
     #[test]
+    fn jvm_discovery_skips_nested_git_files_but_accepts_an_opened_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["app", "lib", "wt1", "sub/wt2/app", "src"] {
+            let dir = root.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("pom.xml"), "<project><artifactId>app</artifactId></project>").unwrap();
+            std::fs::write(dir.join("settings.gradle"), "").unwrap();
+        }
+        for dir in ["wt1", "sub/wt2", "src"] {
+            std::fs::write(root.join(dir).join(".git"), "gitdir: ../.git/worktrees/topic").unwrap();
+        }
+        std::fs::create_dir(root.join("app/.git")).unwrap();
+        // A submodule's .git file points into `modules/`: it is part of the project.
+        std::fs::write(root.join("lib/.git"), "gitdir: ../.git/modules/lib").unwrap();
+        let model = load(root, &root.join("cache"), None);
+        let maven = model.maven.unwrap();
+        assert_eq!(maven.projects.iter().map(|p| p.pom.as_str()).collect::<Vec<_>>(), ["app/pom.xml", "lib/pom.xml"]);
+        assert_eq!(model.gradle.iter().map(|g| g.dir.as_str()).collect::<Vec<_>>(), ["app", "lib"]);
+        assert_eq!(gradle::linked_dirs_cached(root, &Default::default()), ["app", "lib"]);
+        assert_eq!(maven::load(&root.join("wt1")).projects[0].pom, "pom.xml");
+        assert_eq!(gradle::build_dir(&root.join("wt1")), Some(root.join("wt1")));
+    }
+
+    #[test]
+    fn maven_root_keeps_its_module_beside_a_nested_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["wt1", "core"] {
+            std::fs::create_dir(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("pom.xml"), "<project/>").unwrap();
+        }
+        std::fs::write(root.join("wt1/.git"), "gitdir: ../.git/worktrees/wt1").unwrap();
+        std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
+        let model = maven::load(root);
+        assert_eq!(model.projects.len(), 1);
+        assert_eq!(model.projects[0].pom, "pom.xml");
+        std::fs::write(root.join("pom.xml"), "<project><modules><module>core</module></modules></project>").unwrap();
+        let model = maven::load(root);
+        assert_eq!(model.projects.iter().map(|p| p.pom.as_str()).collect::<Vec<_>>(), ["pom.xml", "core/pom.xml"]);
+    }
+
+    #[test]
+    fn maven_discovery_can_be_disabled_without_losing_explicit_reactors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for (dir, body) in [("example", ""), ("app", "<modules><module>core</module></modules>"), ("app/core", "")] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("pom.xml"), format!("<project>{body}</project>")).unwrap();
+        }
+        let mut settings: ide_core::settings::MavenSettings =
+            serde_json::from_value(serde_json::json!({"autoDiscover": false})).unwrap();
+        assert!(!maven::has_projects(root, &settings));
+        let load = |settings: &ide_core::settings::MavenSettings| {
+            load_linked_with_jdk(
+                root,
+                &root.join("cache"),
+                None,
+                settings,
+                &Default::default(),
+                &Default::default(),
+                None,
+                &Default::default(),
+                |_| panic!("automatic discovery is off"),
+            )
+        };
+        assert!(load(&settings).maven.is_none());
+        std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
+        assert!(!maven::has_projects(root, &settings));
+        assert!(load(&settings).maven.is_none());
+        settings.linked_projects.push("app/pom.xml".into());
+        assert!(maven::has_projects(root, &settings));
+        let model = load(&settings).maven.unwrap();
+        assert_eq!(
+            model.projects.iter().map(|p| p.pom.as_str()).collect::<Vec<_>>(),
+            ["app/pom.xml", "app/core/pom.xml"]
+        );
+        let legacy = serde_json::from_value(serde_json::json!({"linkedProjects": []})).unwrap();
+        assert!(maven::has_projects(root, &legacy));
+    }
+
+    #[test]
     fn reactor_modules_outside_the_root_are_content_roots_of_a_trusted_project() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("workspace");
         let cache = base.join("cache");
         let write = |rel: &str, text: &str| {
@@ -316,6 +638,12 @@ mod tests {
             (base.join("service-a"), base.join("service-c"), base.join("service-d"), base.join("service-e"));
         assert_eq!(roots(&settings, true), [a.clone(), d.clone(), e.clone()]);
         assert!(roots(&settings, false).is_empty(), "Restricted Mode does not widen the index");
+        settings.auto_discover = false;
+        assert!(roots(&settings, true).is_empty());
+        settings.linked_projects.push("pom.xml".into());
+        assert_eq!(roots(&settings, true), [a.clone(), d.clone(), e.clone()]);
+        settings.linked_projects.clear();
+        settings.auto_discover = true;
 
         settings.active_profiles = "extra".into();
         assert_eq!(roots(&settings, true), [a.clone(), c.clone(), d.clone(), e.clone()]);
@@ -335,6 +663,48 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_maven_turns_on_by_itself_is_shown_on_and_unticking_it_turns_it_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for module in ["extras", "it"] {
+            std::fs::create_dir(root.join(module)).unwrap();
+            std::fs::write(root.join(module).join("pom.xml"), "<project><artifactId>m</artifactId></project>").unwrap();
+        }
+        std::fs::write(
+            root.join("pom.xml"),
+            r#"<project><artifactId>root</artifactId><packaging>pom</packaging><profiles>
+            <profile><id>dev</id><activation><activeByDefault>true</activeByDefault></activation></profile>
+            <profile><id>full</id><activation><property><name>!quick</name></property></activation><modules><module>extras</module></modules></profile>
+            <profile><id>ci</id><modules><module>it</module></modules></profile>
+            </profiles></project>"#,
+        )
+        .unwrap();
+        std::fs::create_dir(root.join(".mvn")).unwrap();
+        std::fs::write(root.join(".mvn/maven.config"), "-Pci\n").unwrap();
+        let cache = root.join("cache");
+        let settings = ide_core::settings::MavenSettings {
+            user_settings: root.join("settings.xml").to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let load =
+            || load_linked(root, &cache, None, &settings, &Default::default(), &Default::default()).maven.unwrap();
+        let flags =
+            |m: &maven::MavenModel| m.profiles.iter().map(|p| (p.id.clone(), p.active_by_default)).collect::<Vec<_>>();
+        let pair = |id: &str, on: bool| (id.to_owned(), on);
+
+        // On by default (the tool window's grey check), so `dev` steps aside as it does in Maven.
+        let model = load();
+        assert_eq!(flags(&model), [pair("dev", false), pair("full", true), pair("ci", true)]);
+        assert_eq!(model.projects[0].modules, ["extras/pom.xml", "it/pom.xml"]);
+
+        // Unticked: off in the model, still on by default so the tool window keeps passing `-P !id`.
+        save_maven_profiles(&cache, &["!full".into(), "!ci".into()]).unwrap();
+        let model = load();
+        assert_eq!(flags(&model), [pair("dev", true), pair("full", true), pair("ci", true)]);
+        assert!(model.projects[0].modules.is_empty());
+    }
+
+    #[test]
     fn settings_profiles_and_checkbox_choices_control_modules_before_sync() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -349,13 +719,60 @@ mod tests {
         let cache = root.join("cache");
         let settings = ide_core::settings::MavenSettings { active_profiles: "extra".into(), ..Default::default() };
         let modules = |settings: &ide_core::settings::MavenSettings| {
-            load_linked(root, &cache, None, settings, &Default::default()).maven.unwrap().projects[0].modules.clone()
+            load_linked(root, &cache, None, settings, &Default::default(), &Default::default()).maven.unwrap().projects
+                [0]
+            .modules
+            .clone()
         };
         assert!(modules(&Default::default()).is_empty());
         assert_eq!(modules(&settings), ["extra/pom.xml"]);
         assert_eq!(maven::load_linked(root, &settings).projects[0].modules, ["extra/pom.xml"]);
         save_maven_profiles(&cache, &["!extra".into()]).unwrap();
         assert!(modules(&settings).is_empty());
+    }
+
+    #[test]
+    fn settings_xml_active_profiles_mark_pom_profiles_active_by_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join("child")).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            r#"<project><groupId>demo</groupId><artifactId>root</artifactId><version>1.0</version><packaging>pom</packaging>
+            <modules><module>child</module></modules>
+            <profiles>
+              <profile><id>test3</id></profile>
+              <profile><id>dev</id><activation><activeByDefault>TRUE</activeByDefault></activation></profile>
+            </profiles></project>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("child/pom.xml"),
+            r#"<project><parent><groupId>demo</groupId><artifactId>root</artifactId><version>1.0</version></parent>
+            <artifactId>child</artifactId>
+            <profiles><profile><id>child-default</id><activation><activeByDefault>TRUE</activeByDefault></activation></profile></profiles></project>"#,
+        )
+        .unwrap();
+        let settings_xml = root.join("settings.xml");
+        std::fs::write(
+            &settings_xml,
+            r#"<settings><activeProfiles><activeProfile>test3</activeProfile></activeProfiles></settings>"#,
+        )
+        .unwrap();
+        let cache = root.join("cache");
+        let settings = ide_core::settings::MavenSettings {
+            user_settings: settings_xml.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let model = load_linked(root, &cache, None, &settings, &Default::default(), &Default::default()).maven.unwrap();
+        let flags: Vec<(&str, bool)> = model.profiles.iter().map(|p| (p.id.as_str(), p.active_by_default)).collect();
+        assert!(
+            flags.contains(&("test3", true)),
+            "activeProfile from settings.xml marks POM profile active: {flags:?}"
+        );
+        // As in Maven, `dev` steps aside: settings.xml turns on test3 of the same POM.
+        assert!(flags.contains(&("dev", false)), "activeByDefault beside an active profile: {flags:?}");
+        assert!(flags.contains(&("child-default", true)), "case-insensitive activeByDefault of a module: {flags:?}");
     }
 
     #[test]
@@ -418,11 +835,45 @@ mod tests {
         };
         let gradle = gradle::load(root).into_iter().collect();
         let model = BuildModel { maven: Some(maven), gradle, sbt: Vec::new() };
-        let names: Vec<String> = dependency_coordinates(root, &model)
+        let names: Vec<String> = dependency_coordinates(root, &model, root)
             .into_iter()
             .map(|c| format!("{}{}:{}:{}", if c.gradle { "G " } else { "M " }, c.group_id, c.artifact_id, c.version))
             .collect();
         assert_eq!(names, ["M org.b:y:2", "M org.c:z:3", "G org.a:x:1.0"]);
+    }
+
+    #[test]
+    fn dependency_coordinates_resolve_version_catalog_aliases() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("gradle")).unwrap();
+        std::fs::write(
+            root.join("build.gradle.kts"),
+            "dependencies { implementation(libs.spring.boot.starter.web) implementation(libs.bundles.tools) }",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("gradle/libs.versions.toml"),
+            "[versions]\nspringboot = \"3.5.16\"\n\
+             [libraries]\nspring-boot-starter-web = { group = \"org.springframework.boot\", artifact = \"spring-boot-starter-web\", version.ref = \"springboot\" }\n\
+             slf4j = \"org.slf4j:slf4j-api:2.0.9\"\n\
+             guava = { module = \"com.google.guava:guava\", version = \"33.0.0-jre\" }\n\
+             [bundles]\ntools = [\"slf4j\", \"guava\"]\n",
+        )
+        .unwrap();
+        let model = BuildModel { maven: None, gradle: gradle::load(root).into_iter().collect(), sbt: Vec::new() };
+        let names: Vec<String> = dependency_coordinates(root, &model, root)
+            .into_iter()
+            .map(|c| format!("{}:{}:{}", c.group_id, c.artifact_id, c.version))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "com.google.guava:guava:33.0.0-jre",
+                "org.slf4j:slf4j-api:2.0.9",
+                "org.springframework.boot:spring-boot-starter-web:3.5.16",
+            ]
+        );
     }
 
     #[test]
@@ -437,7 +888,7 @@ mod tests {
         )
         .unwrap();
         let model = BuildModel { maven: None, gradle: gradle::load(root).into_iter().collect(), sbt: Vec::new() };
-        let names: Vec<String> = dependency_coordinates(root, &model)
+        let names: Vec<String> = dependency_coordinates(root, &model, root)
             .into_iter()
             .map(|c| format!("{}:{}:{}", c.group_id, c.artifact_id, c.version))
             .collect();
@@ -456,7 +907,163 @@ mod tests {
         .unwrap();
         std::fs::write(root.join("gradle.properties"), "# versions\nv = 1.2\nonlyInProperties: 2.3\n").unwrap();
         let model = BuildModel { maven: None, gradle: gradle::load(root).into_iter().collect(), sbt: Vec::new() };
-        let versions: Vec<_> = dependency_coordinates(root, &model).into_iter().map(|c| c.version).collect();
+        let versions: Vec<_> = dependency_coordinates(root, &model, root).into_iter().map(|c| c.version).collect();
         assert_eq!(versions, ["1.2", "2.3"]);
+    }
+
+    /// Saves a `dependencies` report for `root`'s Gradle build as the Dependency Analyzer
+    /// would after analyzing a configuration.
+    fn save_report(root: &Path, configuration: &str, tree: &str) {
+        let model = gradle::load(root).unwrap();
+        let cache = root.join(".cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let report = gradle_deps::GradleReport {
+            project: ":".into(),
+            configuration: configuration.into(),
+            dependencies: gradle_deps::parse_report(tree),
+        };
+        gradle_deps::save_gradle_report(root, &cache, &model, &report).unwrap();
+    }
+
+    #[test]
+    fn imported_gradle_classpaths_supply_bom_versions_before_any_analysis() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle"), "rootProject.name = 'bom-repro'").unwrap();
+        std::fs::write(
+            root.join("build.gradle"),
+            r#"
+plugins {
+    id 'java'
+    id 'org.springframework.boot' version '3.4.6'
+    id 'io.spring.dependency-management' version '1.1.7'
+}
+repositories { mavenCentral() }
+dependencies {
+    implementation 'org.springframework.boot:spring-boot-starter'
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    implementation 'g:lib:1'
+}
+"#,
+        )
+        .unwrap();
+        let model = BuildModel { gradle: gradle::load(root).into_iter().collect(), maven: None, sbt: vec![] };
+        let cache = root.join(".cache");
+        let jar = |gav: &str| {
+            let [group, name, version]: [&str; 3] = gav.split(':').collect::<Vec<_>>().try_into().unwrap();
+            root.join(format!("caches/modules-2/files-2.1/{group}/{name}/{version}/abc123/{name}-{version}.jar"))
+        };
+        let mut jars = vec![
+            jar("org.springframework.boot:spring-boot-starter:3.4.6"),
+            jar("org.springframework.boot:spring-boot-starter-web:3.4.6"),
+            jar("org.springframework.boot:spring-boot-starter-test:3.4.6"),
+            jar("org.springframework:spring-core:6.2.7"),
+            jar("g:lib:2"),
+            root.join("build/classes/java/test"),
+            root.join("lib/g/foo/1/hash/foo-1.jar"),
+            root.join("modules-2/files-2.1/g/foo/1/hash/foo-1.pom"),
+            root.join("modules-2/files-2.1/g/foo/1/foo-1.jar"),
+        ];
+        jars.push(jars[0].clone());
+        let module = root.join(&model.gradle[0].projects[0].dir);
+        let paths = std::collections::HashMap::from([(module, jars)]);
+        let names = || {
+            dependency_coordinates_with_classpaths(root, &model, &cache, &paths)
+                .into_iter()
+                .map(|c| format!("{}:{}:{}", c.group_id, c.artifact_id, c.version))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(),
+            [
+                "g:lib:2",
+                "org.springframework:spring-core:6.2.7",
+                "org.springframework.boot:spring-boot-starter:3.4.6",
+                "org.springframework.boot:spring-boot-starter-test:3.4.6",
+                "org.springframework.boot:spring-boot-starter-web:3.4.6",
+            ]
+        );
+        save_report(root, "runtimeClasspath", "+--- g:lib:1 -> 3\n");
+        assert_eq!(names()[0], "g:lib:3");
+        assert_eq!(names().len(), 5);
+    }
+
+    #[test]
+    fn gradle_reports_override_requested_versions_only_in_the_analyzed_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle"), "include ':other'").unwrap();
+        std::fs::create_dir(root.join("other")).unwrap();
+        std::fs::write(root.join("other/build.gradle"), "implementation 'g:lib:3'").unwrap();
+        std::fs::write(
+            root.join("build.gradle"),
+            "implementation 'g:lib:2'\nimplementation 'g:dyn:latest.release'\nimplementation 'g:missing:1'",
+        )
+        .unwrap();
+        save_report(
+            root,
+            "runtimeClasspath",
+            "+--- g:lib:2 -> 1\n+--- g:dyn:latest.release -> 4\n+--- g:missing:1 FAILED\n+--- g:constraint:1 (c)\n+--- g:old:1 -> g:new:2\n",
+        );
+        let model = BuildModel { maven: None, gradle: gradle::load(root).into_iter().collect(), sbt: Vec::new() };
+        let names: Vec<_> = dependency_coordinates(root, &model, &root.join(".cache"))
+            .into_iter()
+            .map(|c| format!("{}:{}", c.artifact_id, c.version))
+            .collect();
+        assert_eq!(names, ["dyn:4", "lib:1", "lib:3", "new:2"]);
+    }
+
+    #[test]
+    fn gradle_reports_of_the_dependency_analyzer_extend_the_script_scan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("build.gradle"),
+            "implementation 'com.example:plain:1.0'\nimplementation 'com.example:bare'\n",
+        )
+        .unwrap();
+        let model = BuildModel { maven: None, gradle: gradle::load(root).into_iter().collect(), sbt: Vec::new() };
+        let cache = root.join(".cache");
+        let names: Vec<_> = dependency_coordinates(root, &model, &cache)
+            .into_iter()
+            .map(|c| format!("{}:{}:{}", c.group_id, c.artifact_id, c.version))
+            .collect();
+        // Without a report: the exact declaration; the bare one has no version until a
+        // report resolves it (an empty version matches no jar, so it is not listed).
+        assert_eq!(names, ["com.example:plain:1.0"]);
+
+        // The Dependency Analyzer read the configuration: Gradle resolved `bare` through the
+        // build's platform and reports the transitive dependencies with the selected versions.
+        save_report(
+            root,
+            "runtimeClasspath",
+            "runtimeClasspath - Runtime classpath of source set 'main'.\n\
+             +--- com.example:plain:1.0\n\
+             +--- com.example:bare: -> 2.5\n\
+             |    \\--- org.other:transitive:9.1 -> 9.2\n\
+             \\--- com.example:platform:1.0\n",
+        );
+        let names: Vec<_> = dependency_coordinates(root, &model, &cache)
+            .into_iter()
+            .map(|c| format!("{}:{}:{}", c.group_id, c.artifact_id, c.version))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "com.example:bare:2.5", // the version Gradle selected
+                "com.example:plain:1.0",
+                "com.example:platform:1.0", // from the report
+                "org.other:transitive:9.2", // transitive, with the conflict resolution
+            ]
+        );
+
+        // Editing a build file invalidates the reports; the scan remains.
+        std::fs::write(root.join("build.gradle"), "implementation 'com.example:plain:1.0'\n").unwrap();
+        let names: Vec<_> = dependency_coordinates(root, &model, &cache)
+            .into_iter()
+            .map(|c| format!("{}:{}:{}", c.group_id, c.artifact_id, c.version))
+            .collect();
+        assert_eq!(names, ["com.example:plain:1.0"]);
     }
 }

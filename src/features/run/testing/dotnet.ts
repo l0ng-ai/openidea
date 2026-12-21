@@ -55,7 +55,9 @@ export function trxEvents(xml: string): TestEvent[] {
     const method = definitions.get(attr(result, "testId"));
     if (!method) continue;
     const className = attr(method, "className").split(",")[0]!;
-    const name = attr(method, "name").replace(/\(.*$/s, "").trim();
+    // xUnit v3 on Microsoft.Testing.Platform names the method with its class: `Ns.Class.Method`.
+    const full = attr(method, "name").replace(/\(.*$/s, "").trim();
+    const name = full.startsWith(`${className}.`) ? full.slice(className.length + 1) : full;
     const source = attr(method, "codeBase").replace(/\\/g, "/");
     if (!className || !name || !source) continue;
     const display = (attr(result, "testName") || name).replace(

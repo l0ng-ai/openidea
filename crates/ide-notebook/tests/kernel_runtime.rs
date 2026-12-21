@@ -293,6 +293,107 @@ async fn process_death_and_output_overflow_fail_explicitly_and_can_restart() {
     manager.shutdown().await;
 }
 
+/// A flood past the output budget finishes, keeps the kernel, and leaves `kept` readable.
+async fn truncation_keeps_the_kernel(code: &str, reason: &str) {
+    let root = tempfile::tempdir().unwrap();
+    let statuses = Arc::new(Mutex::new(Vec::<KernelState>::new()));
+    let recorded = statuses.clone();
+    let manager = Arc::new(KernelManager::new(
+        root.path().join("runtime"),
+        Arc::new(move |_, state, _| recorded.lock().unwrap().push(state)),
+    ));
+    let notebook = root.path().join("limit.ipynb");
+    let python = python();
+    let outputs: Outputs = Arc::new(Mutex::new(Vec::new()));
+    let sink = outputs.clone();
+    let result = tokio::time::timeout(
+        Duration::from_secs(180),
+        manager.execute(
+            &notebook,
+            &python,
+            code,
+            CancellationToken::new(),
+            Arc::new(move |output| sink.lock().unwrap().push(output)),
+        ),
+    )
+    .await
+    .expect("real kernel request exceeded test deadline");
+    let outputs = std::mem::take(&mut *outputs.lock().unwrap());
+    let result = result.expect("output limit must not stop the kernel");
+    assert_eq!(result.status, "ok");
+    let truncated: Vec<_> = outputs.iter().filter(|output| output.kind == "output_truncated").collect();
+    assert_eq!(truncated.len(), 1, "one truncation marker per execution");
+    assert_eq!(truncated[0].content["reason"], reason);
+    let forwarded = outputs
+        .iter()
+        .filter(|output| {
+            matches!(
+                output.kind.as_str(),
+                "stream" | "display_data" | "execute_result" | "execute_input" | "clear_output" | "update_display_data"
+            )
+        })
+        .count();
+    assert!(forwarded <= 10_000, "forwarded {forwarded} output messages");
+    assert!(
+        outputs.iter().any(|output| output.kind == "execution_timing" && output.content["key"] == "iopub.status.idle")
+    );
+    assert!(
+        outputs
+            .iter()
+            .any(|output| output.kind == "execution_timing" && output.content["key"] == "shell.execute_reply")
+    );
+    assert!(!statuses.lock().unwrap().contains(&KernelState::Dead));
+    let (next, kept) = run(
+        &manager,
+        &notebook,
+        &python,
+        "from IPython.display import display\ndisplay({'application/json': {'kept': kept}}, raw=True)",
+    )
+    .await;
+    assert_eq!(next.unwrap().status, "ok");
+    assert_eq!(json_display(&kept)["kept"], 42);
+    {
+        let states = statuses.lock().unwrap();
+        assert!(!states.contains(&KernelState::Dead));
+        assert_eq!(states.last().copied(), Some(KernelState::Idle));
+    }
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "requires OPENIDEA_TEST_PYTHON with real ipykernel"]
+async fn output_limit_message_flood_truncates_and_keeps_the_kernel() {
+    truncation_keeps_the_kernel(
+        r#"
+import time
+kept = 42
+for i in range(12000):
+    print(i, flush=True)
+    time.sleep(0.001)
+"#,
+        "messages",
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires OPENIDEA_TEST_PYTHON with real ipykernel"]
+async fn output_limit_byte_flood_truncates_and_keeps_the_kernel() {
+    truncation_keeps_the_kernel(
+        r#"
+import time
+from IPython.display import display
+kept = 42
+chunk = "x" * (5 * 1024 * 1024)
+for _ in range(7):
+    display({"text/plain": chunk}, raw=True)
+    time.sleep(0.05)
+"#,
+        "bytes",
+    )
+    .await;
+}
+
 #[tokio::test]
 #[ignore = "requires OPENIDEA_TEST_PYTHON and OPENIDEA_TEST_PYTHON_SECOND"]
 async fn changing_selected_python_recreates_kernel_instead_of_reusing_old_environment() {
@@ -454,6 +555,8 @@ async fn remote_kernel_runs_interrupts_restarts_and_is_deleted() {
     let (result, outputs) = run("answer = 6 * 7\nanswer").await;
     assert_eq!(result.unwrap().status, "ok");
     assert!(outputs.iter().any(|o| o.kind == "execute_result" && o.content["data"]["text/plain"] == "42"));
+    let times = timings(&outputs);
+    assert!(times.contains_key("iopub.status.busy") && times.contains_key("shell.execute_reply"), "{times:?}");
     let sleeping = tokio::spawn(run("import time\ntime.sleep(30)"));
     tokio::time::sleep(Duration::from_secs(2)).await;
     manager.interrupt(&notebook).await.unwrap();
@@ -811,5 +914,74 @@ async fn interrupting_a_run_paused_at_a_breakpoint_keeps_the_kernel() {
     let (result, outputs) = run(&manager, &notebook, &python, "kept").await;
     assert_eq!(result.unwrap().status, "ok", "the kernel and its state survive");
     assert!(outputs.iter().any(|o| o.kind == "execute_result" && o.content["data"]["text/plain"] == "7"));
+    manager.shutdown().await;
+}
+
+/// `metadata.execution` keys timed for one run, with their dates.
+fn timings(outputs: &[KernelOutput]) -> std::collections::BTreeMap<String, String> {
+    let text = |value: &Value| value.as_str().expect("timing text").to_owned();
+    outputs
+        .iter()
+        .filter(|output| output.kind == "execution_timing")
+        .map(|output| (text(&output.content["key"]), text(&output.content["date"])))
+        .collect()
+}
+
+/// Not ignored: CI sets OPENIDEA_TEST_PYTHON; without it there is nothing to run against.
+#[tokio::test]
+async fn real_kernel_times_successful_failed_and_interrupted_runs() {
+    if std::env::var_os("OPENIDEA_TEST_PYTHON").is_none() {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let manager = manager(root.path());
+    let notebook = root.path().join("timing.ipynb");
+    let python = python();
+    let keys = ["iopub.execute_input", "iopub.status.busy", "iopub.status.idle", "shell.execute_reply"];
+    // An unknown magic fails without publishing an `error` output.
+    for (code, status) in [("import time\ntime.sleep(0.3)", "ok"), ("1 / 0", "error"), ("%notamagic", "error")] {
+        let (result, outputs) = run(&manager, &notebook, &python, code).await;
+        assert_eq!(result.unwrap().status, status);
+        let replied = outputs.iter().find(|o| o.content["key"] == "shell.execute_reply").unwrap();
+        assert_eq!(replied.content["status"], status);
+        assert_eq!(outputs.iter().any(|o| o.kind == "error"), code == "1 / 0");
+        let times = timings(&outputs);
+        assert_eq!(times.keys().map(String::as_str).collect::<Vec<_>>(), keys);
+        // Same-format UTC dates from one clock sort as text.
+        assert!(times["iopub.status.busy"] <= times["shell.execute_reply"], "{times:?}");
+        assert!(times.values().all(|date| date.contains('T')));
+    }
+
+    let outputs: Outputs = Arc::new(Mutex::new(Vec::new()));
+    let sink = outputs.clone();
+    let (ready, received) = oneshot::channel();
+    let ready = Mutex::new(Some(ready));
+    let task = tokio::spawn({
+        let (manager, notebook, python) = (manager.clone(), notebook.clone(), python.clone());
+        async move {
+            manager
+                .execute(
+                    &notebook,
+                    &python,
+                    // On Windows one long `time.sleep` does not wake for ipykernel's interrupt.
+                    "import time\nprint('READY', flush=True)\nfor _ in range(600): time.sleep(0.1)",
+                    CancellationToken::new(),
+                    Arc::new(move |output| {
+                        if output.kind == "stream"
+                            && let Some(ready) = ready.lock().unwrap().take()
+                        {
+                            let _ = ready.send(());
+                        }
+                        sink.lock().unwrap().push(output);
+                    }),
+                )
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(45), received).await.unwrap().unwrap();
+    manager.interrupt(&notebook).await.unwrap();
+    assert_eq!(task.await.unwrap().unwrap_err().kind, ErrorKind::Cancelled);
+    let times = timings(&outputs.lock().unwrap());
+    assert!(times.contains_key("iopub.status.busy") && times.contains_key("shell.execute_reply"), "{times:?}");
     manager.shutdown().await;
 }

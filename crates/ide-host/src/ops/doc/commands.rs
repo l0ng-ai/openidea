@@ -8,24 +8,34 @@ use ide_text::LineEnding;
 use ide_workspace::settings::SettingsScope;
 use ide_workspace::{DocumentEncoding, DocumentInfo, DocumentLanguage, FileDefaults, HistoryEntry};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Opens a read-only virtual document (see `lsp_virtual_document`) as an
 /// editor buffer, so syntax features and language-server requests work in it.
 #[command(trust = always)]
 pub async fn doc_open_virtual(host: &Host, window: &str, uri: String) -> IdeResult<DocumentInfo> {
     let project = host.project(window)?;
-    let vd = crate::ops::lsp::lsp_virtual_document(host, window, uri).await?;
-    blocking(move || {
-        project.documents.open_virtual(
+    let revisions = project.revision_documents.clone();
+    // A repository change published while a revision is read finds no document to refresh yet.
+    let changes = uri.starts_with("git-revision:").then(|| revisions.changes());
+    let content = crate::ops::lsp::virtual_document_content(host, window, &uri).await?;
+    let opened = blocking(move || {
+        let vd = content.document;
+        project.documents.open_virtual_from(
             &vd.uri,
             vd.language_id,
             &vd.text,
             &vd.encoding,
             vd.has_bom,
             vd.can_reload_encoding,
+            content.provider,
         )
     })
-    .await
+    .await?;
+    if let Some(changes) = changes {
+        revisions.refresh_if_changed_since(changes);
+    }
+    Ok(opened)
 }
 
 /// The language and CodeMirror mode `path` is shown with in an editor, without opening
@@ -58,12 +68,17 @@ pub async fn doc_set_encoding(
         && !project.documents.is_untitled(doc)?
         && let Some(uri) = project.documents.virtual_uri(doc)?
     {
-        let vd = if uri.starts_with("git-revision:") {
-            crate::ops::vcs::revision_virtual_document(host, window, &uri, Some(&encoding)).await?
+        let (vd, provider) = if uri.starts_with("git-revision:") {
+            (crate::ops::vcs::revision_virtual_document(host, window, &uri, Some(&encoding)).await?, None)
         } else {
-            project.lsp.reload_virtual(&uri, &encoding).await?
+            let content = project.lsp.reload_virtual_with_provider(&uri, &encoding, Some(doc)).await?;
+            (content.document, content.provider)
         };
-        return host.blocking(move || project.documents.replace_virtual(doc, &vd.text, &vd.encoding, vd.has_bom)).await;
+        return host
+            .blocking(move || {
+                project.documents.reload_virtual_with_encoding(doc, &vd.text, &vd.encoding, vd.has_bom, provider)
+            })
+            .await;
     }
     host.blocking(move || project.documents.set_encoding(doc, &encoding, reload)).await
 }
@@ -106,7 +121,7 @@ fn remember_encoding(project: &Project, path: &Path, encoding: &str) -> IdeResul
         return Ok(());
     }
     let settings = project.settings.set_map_entry(SettingsScope::Project, MAPPINGS, &file, encoding.into())?;
-    project.documents.set_file_defaults(FileDefaults::from_settings(&settings, Some(&project.root)));
+    project.documents.set_settings_defaults(FileDefaults::from_settings(&settings, Some(&project.root)));
     project.sink.emit(IdeEvent::SettingsChanged { key: MAPPINGS.into() });
     Ok(())
 }
@@ -160,12 +175,13 @@ pub async fn doc_outline(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec
                     let syntax = syntax();
                     ide_language::merge_visibility(&mut items, &syntax);
                     ide_language::merge_kinds(&mut items, &syntax);
+                    ide_language::merge_flavors(&mut items, &syntax);
                     ide_language::merge_impl_traits(&mut items, &syntax);
                 }
                 items
             }
             None if snap.large && !matches!(snap.language.as_str(), "markdown" | "mdx") => Vec::new(),
-            None => syntax(),
+            None => Arc::unwrap_or_clone(syntax()),
         })
     })
     .await
@@ -186,7 +202,7 @@ pub async fn doc_folding(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec
         if snap.large {
             return Ok(Vec::new());
         }
-        let mut folds = project.syntax.folding(doc, &snap.language, snap.version, &snap.text);
+        let mut folds = Arc::unwrap_or_clone(project.syntax.folding(doc, &snap.language, snap.version, &snap.text));
         if let Some(plugins) = crate::plugins::editor_providers_for(crate::plugins::ProviderKind::Folding) {
             let d = ide_plugin::ProviderDocument {
                 path: project.documents.identity(doc)?.0,
@@ -211,8 +227,8 @@ pub async fn doc_folding(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec
     .await
 }
 
-/// Tree-sitter highlighting for languages the UI has no CodeMirror mode for;
-/// empty when the grammar has no highlights query or the document is large.
+/// Tree-sitter/built-in highlighting for languages the UI has no CodeMirror
+/// mode for (or supplements); empty without a query/parser or on large documents.
 #[command(trust = always)]
 pub async fn doc_highlights(host: &Host, window: &str, doc: DocId) -> IdeResult<SyntaxHighlights> {
     let project = host.project(window)?;
@@ -222,6 +238,23 @@ pub async fn doc_highlights(host: &Host, window: &str, doc: DocId) -> IdeResult<
             return Ok(SyntaxHighlights::default());
         }
         Ok(project.syntax.highlights(doc, &snap.language, snap.version, &snap.text))
+    })
+    .await
+}
+
+/// Highlighting of a text that is not an open document (a diff side, another revision), as
+/// an editor of `path` colours it: the language detected for `path` and the text's first
+/// line, then its grammar, a plugin's syntax provider or the built-in parser.
+#[command(trust = always)]
+pub async fn text_highlights(host: &Host, window: &str, path: PathBuf, text: String) -> IdeResult<SyntaxHighlights> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    blocking(move || {
+        if text.len() > ide_language::MAX_PARSE_BYTES {
+            return Ok(SyntaxHighlights::default());
+        }
+        let language = project.documents.language_of(&path, Some(text.lines().next().unwrap_or_default())).language;
+        Ok(syntax.highlights(&language, &text).unwrap_or_default())
     })
     .await
 }
@@ -316,4 +349,5 @@ ide_command::domain!(
     doc_set_line_ending,
     history_content,
     history_list,
+    text_highlights,
 );

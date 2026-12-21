@@ -119,8 +119,18 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--bg-island);
+  background-color: var(--bg-island);
   border-radius: var(--island-radius);
+}
+.anchor {
+  composes: surface from "../../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-island);
+}
+/* The editor island is its own glass layer; panels docked beside it keep theirs. */
+:global(:root[data-glass]) .editorIsland {
+  background-color: var(--glass-ui-tint);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
 }
 
 /*
@@ -260,7 +270,7 @@
      The first button sits one pitch below the toolbar buttons, which keep --titlebar-pad-top above the bar's centre line. */
   --stripe-gap: calc(var(--h-titlebar) - var(--stripe-icon-button));
   gap: var(--stripe-gap);
-  padding: calc((var(--stripe-gap) + var(--titlebar-pad-top)) / 2) 0 calc(var(--stripe-gap) / 2);
+  padding: calc((var(--stripe-gap) + var(--titlebar-pad-top)) / 2) 0;
   /* Transparent: stripes sit on the window frame so the project-colour wash flows from the title bar. */
   background: transparent;
   /* Short windows: scroll the buttons instead of clipping the last ones. */
@@ -320,10 +330,9 @@
 /* Between a stripe group's primary and split windows. */
 .stripeSeparator {
   flex: none;
-  width: 16px;
+  width: calc(var(--stripe-icon-button) - 6px);
   height: 1px;
-  margin: 2px 0;
-  background: var(--border);
+  background: var(--border-strong);
 }
 .stripeButton {
   position: relative;
@@ -482,6 +491,9 @@
   border-radius: var(--radius-small);
   transition: background var(--dur-fast) var(--ease);
 }
+:global(:root[data-form-factor="phone"]) .titleButton {
+  height: var(--h-list-row);
+}
 .titleButton:hover,
 .titleButton[aria-expanded="true"] {
   background: var(--bg-toolbar-hover);
@@ -501,6 +513,7 @@
   margin-left: 0;
 }
 .headerActions {
+  composes: toolWindowActions from "../../ui/Toolbar.module.css";
   display: flex;
   align-items: center;
   gap: var(--space-0-5);
@@ -534,6 +547,10 @@
 .window:hover .headerActions,
 .window:focus-within .headerActions,
 .headerActions:has([aria-expanded="true"]) {
+  opacity: 1;
+}
+/* No hover on a touch screen: the header actions stay visible. */
+:global(:root[data-touch]) .headerActions {
   opacity: 1;
 }
 .body {
@@ -586,11 +603,25 @@
 
 /* Settings › Appearance › "Different tool window background". */
 :global(:root[data-tool-window-bg="different"]) .anchor {
-  background: var(--bg-elev);
+  --background-image-surface: var(--bg-elev);
+  background-color: var(--background-image-surface);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .stripeButton {
     transition: none;
   }
+}
+
+.surface {
+  display: contents;
+}
+.detached {
+  composes: surface from "../../styles/BackgroundImage.module.css";
+  --workbench-background-image: var(--background-image);
+  --background-image-surface: var(--bg-island);
+  display: flex;
+  height: 100vh;
+  min-width: 0;
+  background-color: var(--bg-island);
 }

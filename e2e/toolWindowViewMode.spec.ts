@@ -4,7 +4,7 @@ import { expect, openFromTree, test } from "./fixtures";
 const project = (page: Page) => page.locator('[data-toolwindow="project"]');
 const editorArea = (page: Page) => page.locator("[data-editor-area]");
 
-async function setViewMode(page: Page, mode: "Dock Pinned" | "Dock Unpinned" | "Undock") {
+async function setViewMode(page: Page, mode: "Dock Pinned" | "Dock Unpinned" | "Undock" | "Float" | "Window") {
   await project(page).getByRole("button", { name: "Options" }).click();
   await page.getByRole("menuitem", { name: "View Mode" }).click();
   await page.getByRole("menuitemcheckbox", { name: mode }).click();
@@ -73,3 +73,16 @@ test("Dock Unpinned docks the window and hides it when another tool window takes
   await page.keyboard.press("Meta+6");
   await expect(project(page)).toBeVisible();
 });
+
+for (const mode of ["Float", "Window"] as const) {
+  test(`${mode} moves the live Project tree to a separate window and docks it again`, async ({ workbench: page }) => {
+    const popup = page.waitForEvent("popup");
+    await setViewMode(page, mode);
+    const child = await popup;
+    await expect(project(child).getByRole("tree", { name: "Project" })).toBeVisible();
+    await expect(project(page)).toHaveCount(0);
+    await setViewMode(child, "Dock Pinned");
+    await expect(project(page).getByRole("tree", { name: "Project" })).toBeVisible();
+    await expect.poll(() => child.isClosed()).toBe(true);
+  });
+}

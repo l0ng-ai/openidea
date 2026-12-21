@@ -58,10 +58,16 @@ import { syntaxTree } from "@codemirror/language";
 import { gutterIconMarkup } from "@/ui/icons";
 import { iconAreaSource } from "./iconArea";
 import { tx, useI18n } from "@/platform/i18n";
-import { loadMarkdown, markupToHtml } from "@/editor/lsp/markdown";
+import { loadMarkdown, markupToHtml, openDocLink } from "@/editor/lsp/markdown";
+import type { RenderedDocMenuContext } from "@/workbench/contributions";
+import { clipboardDocumentPath } from "./clipboard";
 import { hasContent, renderDoc, type DocComment, type DocStyle, type RenderedDoc } from "./docRender";
 import { LINE_INSET } from "./lineInset";
+import { peekRenderedDoc, watchRenderedDoc, type RenderedDocQuery } from "./renderedDocPlugins";
 import { SPACE, spaceWidth } from "./spaceWidth";
+
+/** The editor's language id (`java`, `typescript`…), for services that name the document to plugins. */
+export const documentLanguage = Facet.define<string, string>({ combine: (values) => values[0] ?? "" });
 
 /** The file's default: render its doc comments or not. */
 export const renderDocComments = Facet.define<boolean, boolean>({
@@ -280,6 +286,17 @@ const sectionTitle = (section: RenderedDoc["sections"][number]) =>
 /** Bumped when the UI language changes: widgets made before draw their titles in the old one. */
 let labelEpoch = 0;
 
+/** The doc comment behind each rendered widget, as the editor context menu needs it. */
+const renderedDocElements = new WeakMap<HTMLElement, () => RenderedDocMenuContext>();
+/** Unsubscribes a rendered widget's plugin answer. */
+const renderedDocStops = new WeakMap<HTMLElement, () => void>();
+
+/** The rendered doc comment under `target` (a right-click in the editor), or null. */
+export function renderedDocAtTarget(target: EventTarget | null): RenderedDocMenuContext | null {
+  const dom = target instanceof Element ? target.closest?.(".cm-openidea-renderedDoc") : null;
+  return dom instanceof HTMLElement ? (renderedDocElements.get(dom)?.() ?? null) : null;
+}
+
 /** Whether the Markdown parser has loaded: widgets made before drew their text as plain text. */
 let markdownIsLoaded = false;
 
@@ -300,9 +317,14 @@ class DocWidget extends WidgetType {
     readonly text: string,
     /** The comment's indent, in columns. */
     readonly indent: number,
+    /** The comment's range in the document. */
+    readonly from: number,
+    readonly to: number,
+    readonly path: string,
+    readonly language: string,
   ) {
     super();
-    this.key = `${indent}\u0000${labelEpoch}\u0000${markdownIsLoaded ? 1 : 0}\u0000${style}\u0000${text}`;
+    this.key = `${indent}\u0000${labelEpoch}\u0000${markdownIsLoaded ? 1 : 0}\u0000${style}\u0000${text}\u0000${path}\u0000${language}\u0000${from}\u0000${to}`;
   }
 
   override eq(other: DocWidget): boolean {
@@ -325,14 +347,16 @@ class DocWidget extends WidgetType {
     // size change or zoom, which does not draw the widget again.
     const left = `(${this.indent} * ${SPACE} + ${LINE_INSET}px)`;
     dom.style.marginLeft = `calc${left}`;
-    // The content is as wide as its longest line; the comment wraps at the visible width instead.
-    dom.style.maxWidth = `calc(var(--openidea-doc-width, 100%) - ${left} - ${DOC_RIGHT_GAP}px)`;
+    // The content is as wide as its longest line; the comment wraps at `docBlockWidth` instead,
+    // which its indent is part of, as in IDEA. The widest one until the editor is measured.
+    dom.style.maxWidth = `calc(var(--openidea-doc-width, ${DOC_MAX_WIDTH}px) - ${left})`;
     dom.setAttribute("role", "note");
+    const content = document.createElement("div");
     if (doc.description) {
       const body = document.createElement("div");
       body.className = "cm-openidea-renderedDocBody";
       body.innerHTML = doc.description;
-      dom.appendChild(body);
+      content.appendChild(body);
     }
     if (doc.sections.length) {
       const list = document.createElement("dl");
@@ -364,8 +388,50 @@ class DocWidget extends WidgetType {
           list.appendChild(value);
         });
       });
-      dom.appendChild(list);
+      content.appendChild(list);
     }
+    const html = content.innerHTML;
+    const query: RenderedDocQuery | null =
+      markdownIsLoaded && this.path && this.language
+        ? {
+            path: this.path,
+            language: this.language,
+            style: this.style,
+            start: this.from,
+            end: this.to,
+            text: this.text,
+            html,
+          }
+        : null;
+    const cached = query ? peekRenderedDoc(query) : undefined;
+    dom.innerHTML = cached ?? html;
+    if (query) {
+      const menu: RenderedDocMenuContext = {
+        path: this.path,
+        language: this.language,
+        style: this.style,
+        start: this.from,
+        end: this.to,
+        text: this.text,
+        html,
+        translated: cached != null,
+      };
+      renderedDocElements.set(dom, () => menu);
+      renderedDocStops.set(
+        dom,
+        watchRenderedDoc(query, (next) => {
+          menu.translated = next !== null;
+          dom.innerHTML = next ?? html;
+        }),
+      );
+    }
+    dom.addEventListener("click", (e) => {
+      const a = (e.target as Element | null)?.closest?.("a[href]");
+      if (!a) return;
+      e.preventDefault();
+      const href = a.getAttribute("href") ?? "";
+      if (href) openDocLink(href);
+    });
     return dom;
   }
 
@@ -375,6 +441,12 @@ class DocWidget extends WidgetType {
    */
   override ignoreEvent(): boolean {
     return true;
+  }
+
+  override destroy(dom: HTMLElement): void {
+    renderedDocStops.get(dom)?.();
+    renderedDocStops.delete(dom);
+    renderedDocElements.delete(dom);
   }
 }
 
@@ -531,10 +603,18 @@ function build(state: EditorState): DocsView {
     if (!rendered) continue;
     const indent = countColumn(first.text.slice(0, first.text.length - first.text.trimStart().length), state.tabSize);
     decorations.push(
-      Decoration.replace({ widget: new DocWidget(comment.style, comment.text, indent), block: true }).range(
-        first.from,
-        last.to,
-      ),
+      Decoration.replace({
+        widget: new DocWidget(
+          comment.style,
+          comment.text,
+          indent,
+          comment.from,
+          comment.to,
+          state.facet(clipboardDocumentPath),
+          state.facet(documentLanguage),
+        ),
+        block: true,
+      }).range(first.from, last.to),
     );
   }
   return { decorations: Decoration.set(decorations), comments, stale: false };
@@ -824,13 +904,24 @@ export function toggleRenderedViewAtCaret(view: EditorView): boolean {
  * are a tag value's (`--syn-doc-comment-tag-value`). So the rendered comment reads like
  * the source one, and follows the theme and any Color Scheme edit.
  */
-/** Space kept right of a rendered comment, before the visible edge. */
-const DOC_RIGHT_GAP = 24;
+/** IDEA's narrowest and (by default) widest rendered comment, DocRendererAppearanceSettings MIN_WIDTH / DEFAULT_MAX_WIDTH. */
+const DOC_MIN_WIDTH = 350;
+const DOC_MAX_WIDTH = 680;
 
 /**
- * Publishes on the content the visible width of the text area, `--openidea-doc-width`.
- * A block widget is as wide as the content, which without soft wraps is as wide as the
- * longest line, so a rendered comment needs it to wrap where the reader can see.
+ * How wide a rendered comment is, its indent included, in a text area `visible` pixels
+ * wide: IDEA's DocRenderer.calcWidth. Prose is read best in a column, so a wide editor
+ * doesn't stretch it to the edge; a narrow one doesn't squeeze it below 350.
+ */
+export function docBlockWidth(visible: number): number {
+  return Math.min(Math.max(visible, DOC_MIN_WIDTH), DOC_MAX_WIDTH);
+}
+
+/**
+ * Publishes on the content the width of a rendered comment, `--openidea-doc-width`, from
+ * the visible width of the text area (`docBlockWidth`). A block widget is as wide as the
+ * content, which without soft wraps is as wide as the longest line, so a rendered comment
+ * needs it to wrap where the reader can see.
  * Scrolling leaves it unchanged, so lines are not restyled while scrolling.
  */
 const docMetrics = ViewPlugin.fromClass(
@@ -847,7 +938,7 @@ const docMetrics = ViewPlugin.fromClass(
         read: (view) => view.scrollDOM.clientWidth - view.contentDOM.offsetLeft,
         write: (width, view) => {
           const style = view.contentDOM.style;
-          const value = `${Math.max(0, Math.floor(width))}px`;
+          const value = `${docBlockWidth(Math.floor(width))}px`;
           if (style.getPropertyValue("--openidea-doc-width") !== value)
             style.setProperty("--openidea-doc-width", value);
         },
@@ -862,11 +953,16 @@ const docsTheme = EditorView.theme({
     // margin would push every line below it away from its line number.
     margin: "0",
     // The content keeps its whitespace (`pre`); prose reflows instead, so the comment's
-    // own line breaks do not carry over and its paragraphs wrap at the visible width.
+    // own line breaks do not carry over and its paragraphs wrap at the comment's width.
     whiteSpace: "normal",
     overflowWrap: "break-word",
-    padding: "4px 0 6px 12px",
-    borderLeft: "2px solid var(--border)",
+    // IDEA's insets: the text starts 14px from the guide's left edge (the 2px guide and 12)
+    // and ends 12px before the comment's right edge.
+    padding: "4px 12px 6px 12px",
+    // The colour scheme's Doc comment guide (DOC_COMMENT_GUIDE).
+    borderLeftWidth: "2px",
+    borderLeftStyle: "solid",
+    borderLeftColor: "var(--border-doc-comment-guide, var(--border))",
     color: "var(--syn-doc-comment)",
     fontFamily: "var(--font-ui)",
     fontSize: "var(--fs-ui)",

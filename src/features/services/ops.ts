@@ -2,13 +2,14 @@
 import { writeClipboardText } from "@/platform/clipboard";
 import { tx, txTemplate } from "@/platform/i18n";
 import type { PruneTarget } from "@/platform/ipc";
+import { shortcutLabel } from "@/platform/keymap";
 import { executeAction } from "@/platform/actions";
 import type { MenuItem } from "@/ui";
 import { confirm, confirmChecked } from "@/workbench/messages";
 import { promptText } from "./dialogs";
 import { openContainerLogInEditor } from "./logEditor";
 import { hasComposeSource, jumpToComposeProjectSource, jumpToContainerComposeSource } from "./composeSource";
-import { devContainerConfigOf, devContainerFolderOf } from "./containerResources";
+import { devContainerConfigOf, devContainerFolderOf, openServiceDevContainerLimitsDialog } from "./containerResources";
 import {
   isDevContainer,
   isRunning,
@@ -26,6 +27,7 @@ import {
   containerOp,
   prune,
   pullImage,
+  pushImage,
   refresh,
   removeObjects,
   setDockerFilters,
@@ -147,8 +149,92 @@ export async function remove(t: DockerTarget | null) {
   await removeObjects(t.conn, what, [id], running || answer.checked);
 }
 
-/** Opens a terminal tab with a shell in the container (bash when present, else sh). */
-export function execShell(t: DockerTarget | null) {
+type Removable = Extract<ServiceNode, { kind: "container" | "image" | "volume" | "network" }>["kind"];
+
+function deleteManyQuestion(kinds: Set<Removable>, count: number, running: boolean) {
+  const [only] = kinds.size === 1 ? [...kinds] : [];
+  switch (only) {
+    case "container":
+      return {
+        title: "Delete Containers",
+        message: running
+          ? tx`Delete ${count} containers? The running ones will be stopped.`
+          : tx`Delete ${count} containers?`,
+      };
+    case "image":
+      return { title: "Delete Images", message: tx`Delete ${count} images?` };
+    case "volume":
+      return { title: "Delete Volumes", message: tx`Delete ${count} volumes?` };
+    case "network":
+      return { title: "Delete Networks", message: tx`Delete ${count} networks?` };
+    default:
+      return {
+        title: "Delete Docker Objects",
+        message: running
+          ? tx`Delete ${count} Docker objects? The running containers will be stopped.`
+          : tx`Delete ${count} Docker objects?`,
+      };
+  }
+}
+
+/** Several targets go together: all Compose projects (Compose Down), or none (Delete). */
+export function canRemoveAll(ts: (DockerTarget | null)[]): boolean {
+  if (!ts.length || !ts.every(canRemove)) return false;
+  const compose = ts.filter((t) => t!.node.kind === "compose").length;
+  return compose === 0 || compose === ts.length;
+}
+
+/** Delete… on several selected nodes: one question for them all, one removal per connection and kind. */
+export async function removeAll(ts: (DockerTarget | null)[]) {
+  if (!canRemoveAll(ts)) return;
+  const targets = ts as DockerTarget[];
+  if (targets.length === 1) return remove(targets[0]!);
+  if (targets[0]!.node.kind === "compose") {
+    const ok = await confirm({
+      title: "Compose Down",
+      message: tx`Stop and remove the containers and networks of ${targets.length} Compose projects?`,
+      ok: "Down",
+    });
+    // One Docker task runs at a time.
+    if (ok) for (const t of targets) if (t.node.kind === "compose") await composeAction(t.conn, t.node, "down");
+    return;
+  }
+  const groups = new Map<string, { conn: string; kind: Removable; ids: string[]; running: boolean }>();
+  for (const { conn, node: n } of targets) {
+    if (n.kind !== "container" && n.kind !== "image" && n.kind !== "volume" && n.kind !== "network") continue;
+    const id =
+      n.kind === "container"
+        ? n.container.id
+        : n.kind === "image"
+          ? n.image.id
+          : n.kind === "volume"
+            ? n.volume.name
+            : n.network.id;
+    const key = `${conn}\n${n.kind}`;
+    const group = groups.get(key) ?? { conn, kind: n.kind, ids: [], running: false };
+    if (!group.ids.includes(id)) group.ids.push(id);
+    group.running ||= n.kind === "container" && isRunning(n.container);
+    groups.set(key, group);
+  }
+  const all = [...groups.values()];
+  const kinds = new Set(all.map((g) => g.kind));
+  const running = all.some((g) => g.running);
+  const answer = await confirmChecked({
+    ...deleteManyQuestion(kinds, targets.length, running),
+    ok: "Delete",
+    checkbox: kinds.has("image") ? "Force (also untag / remove when used by stopped containers)" : undefined,
+  });
+  if (!answer) return;
+  // Containers first: an image they use can go once they are gone.
+  const order: Removable[] = ["container", "image", "volume", "network"];
+  all.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
+  for (const g of all)
+    // oxlint-disable-next-line no-await-in-loop -- in order: an image goes only once the containers using it have
+    await removeObjects(g.conn, g.kind, g.ids, g.running || (g.kind === "image" && answer.checked));
+}
+
+/** Opens a terminal tab with a shell in the container (bash when present, else sh), as its own user or as root. */
+export function execShell(t: DockerTarget | null, root = false) {
   const c = t?.node.kind === "container" ? t.node.container : null;
   if (!t || !c || !isRunning(c)) return;
   const snap = connectionState(t.conn).snapshot;
@@ -158,13 +244,21 @@ export function execShell(t: DockerTarget | null) {
       ...(snap?.globalArgs ?? []),
       "exec",
       "-it",
+      // By id: an image without /etc/passwd has no "root" name.
+      ...(root ? ["-u", "0"] : []),
       c.id,
       "sh",
       "-c",
       "command -v bash >/dev/null 2>&1 && exec bash || exec sh",
     ],
-    name: c.name,
+    name: root ? `${c.name} (root)` : c.name,
   });
+}
+
+/** Push Image…: the image under another repository or tag when the name is changed. */
+export async function pushPrompt(conn: string, image: string) {
+  const target = await promptText("Push Image", "Push as:", "e.g. registry.example.com/team/app:1.0", image);
+  if (target) await pushImage(conn, image, target);
 }
 
 export async function pullPrompt(conn: string) {
@@ -252,7 +346,7 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
       {
         label: "Jump to Source",
         icon: "autoscroll-to-source",
-        shortcut: "F4",
+        shortcut: shortcutLabel("docker.jumpToSource", "F4"),
         run: () => void jumpToComposeProjectSource(n.project, n.containers),
       },
     );
@@ -275,16 +369,26 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
             {
               label: "Jump to Source",
               icon: "autoscroll-to-source",
-              shortcut: "F4",
+              shortcut: shortcutLabel("docker.jumpToSource", "F4"),
               run: () => void jumpToContainerComposeSource(n.container),
             },
           ]
         : []),
       ...(isDevContainer(n.container) && (devContainerConfigOf(n.container) || devContainerFolderOf(n.container))
         ? [
+            ...(devContainerFolderOf(n.container)
+              ? [
+                  {
+                    label: "Change Limits…",
+                    icon: "settings" as const,
+                    disabled: !running,
+                    run: () => void openServiceDevContainerLimitsDialog(conn, n.container),
+                  },
+                ]
+              : []),
             {
               label: "Open Dev Container Configuration",
-              icon: "autoscroll-to-source",
+              icon: "autoscroll-to-source" as const,
               run: () => {
                 const folder = devContainerFolderOf(n.container);
                 const cfg = devContainerConfigOf(n.container) || `${folder}/.devcontainer/devcontainer.json`;
@@ -302,6 +406,7 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
       { label: "Show Processes", icon: "list", disabled: !running, run: () => showDetail("processes") },
       { label: "Inspect", icon: "info", run: () => showDetail("inspect") },
       { label: "Create Terminal", icon: "terminal", disabled: !running, run: () => execShell(t) },
+      { label: "Create Terminal as Root", icon: "terminal", disabled: !running, run: () => execShell(t, true) },
       { kind: "separator" },
       { label: "Copy Container ID", icon: "copy", run: () => copy(n.container.id) },
       { label: "Copy Image Name", run: () => copy(n.container.image) },
@@ -320,6 +425,12 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
           icon: "docker-pull",
           disabled: n.image.repository === "<none>",
           run: () => void pullImage(conn, nodeLabel(n)),
+        },
+        {
+          label: "Push Image…",
+          icon: "docker-push",
+          disabled: n.image.repository === "<none>",
+          run: () => void pushPrompt(conn, nodeLabel(n)),
         },
         { label: "Copy Image ID", icon: "copy", run: () => copy(shortId(n.image.id)) },
       );
@@ -366,6 +477,7 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
     items.push(
       { kind: "separator" },
       {
+        id: "delete",
         label: n.kind === "compose" ? "Compose Down" : "Delete…",
         icon: "trash",
         danger: true,

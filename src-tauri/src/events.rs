@@ -139,11 +139,11 @@ pub fn coalescing_sink(sink: SharedSink, runtime: tokio::runtime::Handle) -> Sha
     })
 }
 
-/// A debug session stopped on a breakpoint, or a background project asks for confirmation:
+/// A debug session stopped on a breakpoint, an agent or a background project asks for confirmation:
 /// bounce/flash the taskbar icon (IDEA) unless the user is already looking at an OpenIDEA window.
 /// The focus check and the request both touch the windowing system, so they run on the main
 /// thread; `emit` itself can come from any worker thread.
-fn flash_taskbar_unless_focused(app: &AppHandle, owner: Option<&str>) {
+pub fn flash_taskbar_unless_focused(app: &AppHandle, owner: Option<&str>) {
     let handle = app.clone();
     let owner = owner.map(str::to_owned);
     let _ = app.run_on_main_thread(move || {
@@ -161,6 +161,12 @@ fn flash_taskbar_unless_focused(app: &AppHandle, owner: Option<&str>) {
 /// Windows each one flashes its own taskbar button), or every window when the event has none.
 fn attention_windows<'a>(labels: impl Iterator<Item = &'a String>, owner: Option<&str>) -> Vec<&'a String> {
     labels.filter(|label| owner.is_none_or(|owner| label.as_str() == owner)).collect()
+}
+
+/// The project events its Settings window follows too, although it shows no documents: what a page
+/// says of the project (the Android SDK in use) changes with them.
+fn concerns_settings(event: &IdeEvent) -> bool {
+    matches!(event, IdeEvent::AndroidSdkChanged { .. } | IdeEvent::ProjectTrustChanged { .. })
 }
 
 /// Sends `event` to `peers` (failures ignored: a window may be closing) and then to `owner`,
@@ -211,14 +217,34 @@ impl EventSink for TauriSink {
         }
         let result = match &self.window {
             Some(label) => {
-                let peers = if matches!(&event, IdeEvent::McpRequest { .. } | IdeEvent::McpRequestClosed { .. }) {
+                let target =
+                    if matches!(&event, IdeEvent::Askpass { .. }) && self.app.get_webview_window(label).is_none() {
+                        crate::windows::primary_main_window(&self.app)
+                    } else {
+                        None
+                    };
+                let owner = target.as_deref().unwrap_or(label);
+                let mut peers = if matches!(&event, IdeEvent::McpRequest { .. } | IdeEvent::McpRequestClosed { .. })
+                    || target.is_some()
+                {
                     Vec::new()
                 } else {
-                    crate::windows::document_windows(&self.app, label)
+                    crate::windows::document_windows(&self.app, owner)
                 };
-                fan_out(&event, &peers, label, |window, json| self.app.emit_str_to(window, IDE_EVENT, json))
+                if concerns_settings(&event) {
+                    peers.push(crate::windows::settings_label(owner));
+                }
+                fan_out(&event, &peers, owner, |window, json| self.app.emit_str_to(window, IDE_EVENT, json))
             }
-            None => self.app.emit(IDE_EVENT, &event),
+            None => {
+                if matches!(&event, IdeEvent::CloneFinished { .. })
+                    && let Some(target) = crate::windows::primary_main_window(&self.app)
+                {
+                    self.app.emit_to(&target, IDE_EVENT, &event)
+                } else {
+                    self.app.emit(IDE_EVENT, &event)
+                }
+            }
         };
         if let Err(e) = result {
             tracing::warn!("failed to emit ide event: {e}");
@@ -283,6 +309,16 @@ mod tests {
             done,
             cancellable: !done,
         }
+    }
+
+    #[test]
+    fn the_settings_window_hears_of_the_android_sdk_and_trust_only() {
+        let root = || IpcPath::from("/p");
+        assert!(concerns_settings(&IdeEvent::AndroidSdkChanged { root: root() }));
+        assert!(!concerns_settings(&IdeEvent::ProjectRootsChanged { root: root() }));
+        assert!(concerns_settings(&IdeEvent::ProjectTrustChanged { root: root(), trusted: true }));
+        assert!(!concerns_settings(&IdeEvent::VcsChanged { root: root() }));
+        assert!(!concerns_settings(&diagnostics("/p/a.rs", "rust-analyzer", "unused")));
     }
 
     /// Counts how often it is serialised.

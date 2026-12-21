@@ -30,6 +30,7 @@ import { SdkField, tildify } from "./components";
 import { interpreterIcon, sameInterpreterPath, usePythonInterpreters } from "./interpreters";
 import styles from "./Sdk.module.css";
 import { tx } from "@/platform/i18n";
+import { useSettingsPageFocus } from "@/workbench/contributions";
 
 type Op = "install" | "upgrade" | "uninstall";
 
@@ -101,6 +102,8 @@ export function PythonInterpreterPage() {
   const [created, setCreated] = useState(0);
   // Detected interpreters plus the ones added to (or hidden from) the IDE-wide list.
   const { detected, rows, hidden } = usePythonInterpreters({ withProjects: false });
+  const [registered, setRegistered] = useSetting<string[]>("languages.python.interpreters", "global");
+  const [hiddenPaths, setHiddenPaths] = useSetting<string[]>("languages.python.hiddenInterpreters", "global");
   const extras = useMemo(
     () =>
       rows
@@ -176,6 +179,16 @@ export function PythonInterpreterPage() {
   const [log, setLog] = useState<string[]>([]);
   const [jobError, setJobError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  // Opened as `python.interpreter#add` (Add New Interpreter… in the status bar popup).
+  const { focus, consume } = useSettingsPageFocus();
+  useEffect(() => {
+    if (focus !== "add") return;
+    const frame = requestAnimationFrame(() => {
+      consume();
+      if (root) setAdding(true);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focus, consume, root]);
 
   const shown = useMemo(() => filterPackages(packages ?? [], query), [packages, query]);
 
@@ -478,6 +491,9 @@ export function PythonInterpreterPage() {
           root={root}
           onClose={() => setAdding(false)}
           onAdded={(path) => {
+            const same = (candidate: string) => sameInterpreterPath(candidate, path, null);
+            setHiddenPaths((hiddenPaths ?? []).filter((candidate) => !same(candidate)));
+            setRegistered([...(registered ?? []).filter((candidate) => !same(candidate)), path]);
             setInterpreter(path);
             setCreated((n) => n + 1);
             reload();

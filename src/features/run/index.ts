@@ -4,6 +4,7 @@
  */
 import { registerEditorContribution } from "@/editor/api";
 import { executeAction, executeActionOrThrow, getAction, registerActions } from "@/platform/actions";
+import { initAndroidModules } from "@/platform/android";
 import { useBuildModel } from "@/platform/buildModel";
 import { getContext, setContext, useContextKeys } from "@/platform/context";
 import { call, commands, onIdeEvent, type RunConfig } from "@/platform/ipc";
@@ -14,6 +15,8 @@ import { isSameOrInside } from "@/platform/paths";
 import { agentRunSettings, onWorkflowSettingsChange } from "@/platform/workflowSettings";
 import { showContextMenu, lazyComponent, lazyWhen, type MenuItem } from "@/ui";
 import {
+  SERVICES_WINDOW,
+  maybeServicesActionService,
   menuGroupItems,
   parsePluginJavaDebug,
   useDebugRunSessions,
@@ -29,12 +32,30 @@ import {
   registerRunConfigType,
   registerRunningProcessesProvider,
   registerServiceProvider,
+  registerServiceSelectionItems,
   registerTitleItem,
   registerToolWindow,
+  onBuildCompleted,
+  onRunConfigurationsChanged,
 } from "@/workbench/contributions";
 import { useFlutterRunApps } from "@/workbench/flutterRunApps";
-import { restartFlutterDaemon, selectFlutterDevice, useFlutterDevices } from "@/workbench/flutterDevices";
+import {
+  onFlutterDevice,
+  restartFlutterDaemon,
+  selectFlutterDevice,
+  useFlutterDevices,
+} from "@/workbench/flutterDevices";
 import { chooserJustClosed, ConfigChooserOverlay } from "./ConfigChooser";
+import {
+  discover,
+  resetUnitTests,
+  runUnitTests,
+  stopDiscovery,
+  UNIT_TESTS,
+  unitTestsSelection,
+  useUnitTests,
+  watchTestRuns,
+} from "./unitTests";
 import {
   compiledDebugPlan,
   contextMenuItems,
@@ -45,21 +66,27 @@ import {
   runContextAction,
 } from "./contextRun";
 import { runWithExecutor } from "./executors";
-import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
+import { notifyMacroError, withExpandedRunMacros } from "./cwdMacros";
 import { debugPluginJava, debugWithAgent, jdwpLaunch } from "./javaDebug";
+import { debugDotnetTest } from "./dotnetDebug";
 import { debugXcodeApp } from "./xcodeDebug";
+import { androidDebugRefused, debugAndroidRun } from "./androidDebug";
+import { ANDROID_KIND } from "./androidType";
 import { attachesToChild, debugAttachingToChild } from "./pluginAttach";
 import { RunDialogsOverlay } from "./dialogs";
 import { registerExternalTools } from "./externalTools";
 import { openImport } from "./importConfigs";
+import { watchJetbrainsImportOffer } from "./importOffer";
 import { registerComposerInstall } from "./composerInstall";
 import { registerNpmInstall } from "./npmInstall";
+import { registerInstallDependencies } from "./installDependencies";
 import { registerXcodeFiles } from "./xcodeFiles";
 import { registerPubspecCommands } from "./pubspec";
 import { registerGoActions } from "./goActions";
 import { registerSwiftPackageActions } from "./swiftpmActions";
 import { registerCocoaPodsActions } from "./cocoapodsActions";
 import { registerRunTabActions } from "./runTabs";
+import { invalidateCargoTargets } from "./cargoTargets";
 import { invalidateGoModules } from "./goModules";
 import { invalidatePythonPackages } from "./pythonPackages";
 import { RunWidget } from "./RunWidget";
@@ -71,10 +98,11 @@ import {
   cleanupRemovedProject,
   registerRunServiceActions,
   runServiceProvider,
+  runServiceSelection,
   watchServiceRunningCount,
 } from "./services";
 import { tomcatDebugExtension } from "./TomcatSessionPanel";
-import { liveServiceSession, serviceSessions } from "./serviceSessions";
+import { liveServiceSession, serviceSessions, withoutAttachedDebug } from "./serviceSessions";
 import { ServiceImportHost } from "./serviceImport";
 import { selectedBuildTarget } from "./buildTarget";
 import { configurationChecks } from "./configurationChecks";
@@ -93,9 +121,20 @@ import {
 } from "./applicationUpdate";
 import { hotReload, hotReloadSession, hotRestart, syncFlutterRunApps } from "./flutterHotReload";
 import { registerFlutterBuildActions } from "./flutterBuild";
+import { selectAndroidVariant, toggleAndroidVariants } from "./AndroidVariantChooser";
+import {
+  avdOf,
+  chosenAndroidDevice,
+  initAndroidDeviceProvider,
+  launchAvd,
+  refreshAndroidDevices,
+  stopEmulator,
+} from "./androidDevices";
+import { openAndroidPairDialog } from "./AndroidPairDialog";
 import { selectCMakeProfile, toggleCMakeProfiles } from "./CMakeProfileChooser";
-import { cmakeConfigureConfigs, reloadCMakeProject, reloadCMakeProjects } from "./cmake";
+import { cmakeConfigureConfigs, cmakeDebugUnavailable, reloadCMakeProject, reloadCMakeProjects } from "./cmake";
 import { registerXcodeCleanActions } from "./xcodeClean";
+import { makeGutter } from "./makeGutter";
 import { npmGutter } from "./npmGutter";
 import { syncClangdDatabase } from "./clangdDatabase";
 import { launchSettingsGutter } from "./launchSettingsGutter";
@@ -104,6 +143,7 @@ import { markdownCommandGutter } from "./markdownCommands";
 import { gradleDelegation } from "./gradleRun";
 import { activateStackTrace, useStackTraces } from "./stackTrace";
 import { activateThreadDumps } from "./threadDump/actions";
+import { activateDotnetDiagnostics } from "./dotnetDiagnostics/actions";
 import { clearRuntimeCache } from "./runtimes";
 import {
   adoptTemporary,
@@ -118,6 +158,7 @@ import {
   baseConfigOf,
   onRunExited,
   rerunFailed,
+  rerunConfig,
   rerunSession,
   resetRuns,
   runningSessions,
@@ -137,9 +178,12 @@ import {
 import { rerunFailedConfigs } from "./testing/rerun";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
 import { startAgentRun, trimAgentArchive, type AgentRunRequest } from "./agentRuns";
-import { compoundTargets, selectedTarget } from "./sessionTargets";
+import { selectedTarget } from "./sessionTargets";
+import { withChosenVariant } from "./androidVariantRun";
+import { loadDeviceProviders, onDevice } from "./devices";
 import { tx } from "@/platform/i18n";
-import { UNITY_CONFIG_KIND, showUnityAttach } from "./unity";
+import { UNITY_CONFIG_KIND, UNITY_TEST_KIND, showUnityAttach } from "./unity";
+import { registerUnityTestActions } from "./unityActions";
 
 function trackFailedTestSelection(): () => void {
   let signature = "";
@@ -182,7 +226,14 @@ async function ensureConfigs() {
   if (!useRun.getState().loaded) await loadConfigs();
 }
 
-async function runSelected() {
+function triggerFocusedServices(ids: readonly string[], options?: { onlyEnabled?: boolean }): boolean {
+  const ctx = getContext();
+  if (!ctx.toolWindowFocus || ctx.activeToolWindow !== SERVICES_WINDOW) return false;
+  return maybeServicesActionService()?.trigger(ids, options) ?? false;
+}
+
+async function runSelected(arg?: unknown) {
+  if (arg !== "widget" && triggerFocusedServices(["run", "run-all", "start"])) return;
   await ensureConfigs();
   if (currentFileSelected()) return runCurrentFile(false);
   const config = selectedConfig();
@@ -194,7 +245,7 @@ async function runSelected() {
   // otherwise it restarts the running one.
   const target = config.allowParallel
     ? null
-    : selectedTarget(config.id, useRun.getState().sessions, useDebugRunSessions.getState().sessions);
+    : selectedTarget(config.id, useRun.getState().sessions, useDebugRunSessions.getState().sessions, config);
   if (target) {
     target.rerun?.();
     return;
@@ -203,6 +254,7 @@ async function runSelected() {
 }
 
 async function debugConfig(config: RunConfig, chain: readonly string[] = [], show?: boolean) {
+  if (cmakeDebugUnavailable(config)) return;
   if (config.kind === "compound") {
     if (!(await prepareLaunch(config, chain, show))) return;
     const children = compoundChildren(config, useRun.getState().configs);
@@ -210,14 +262,31 @@ async function debugConfig(config: RunConfig, chain: readonly string[] = [], sho
     return;
   }
   if (remoteDebugBlocked(config)) return;
+  config = onFlutterDevice(config);
   await debugSingleInstance(config, () => debugLaunch(config, chain, show));
 }
 
 async function debugLaunch(config: RunConfig, chain: readonly string[], show?: boolean): Promise<void> {
+  // An Android App is refused (remote development, no debugger) before an emulator is started for it.
+  const android = config.kind === ANDROID_KIND;
+  if (android && (await androidDebugRefused(config, show))) return;
+  config = await withChosenVariant(config);
   try {
-    config = await withExpandedCwd(config);
+    config = await withExpandedRunMacros(config);
   } catch (e) {
-    return notifyCwdError(config, e);
+    return notifyMacroError(config, e);
+  }
+  try {
+    // An Android App's run gets the device ready itself, where Stop can end the wait for an emulator.
+    if (!android) config = await onDevice(config, "debug");
+  } catch (e) {
+    notifications().notify({
+      group: "run",
+      level: "error",
+      title: tx`Cannot prepare the device for '${config.name}'`,
+      body: e instanceof Error ? e.message : String(e),
+    });
+    return;
   }
   if (!(await prepareLaunch(config, chain, show))) return;
   const originalConfig = config;
@@ -242,7 +311,7 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
     : show === false
       ? { config, show: false }
       : config;
-  if (config.kind === UNITY_CONFIG_KIND) return showUnityAttach(config);
+  if (config.kind === UNITY_CONFIG_KIND || config.kind === UNITY_TEST_KIND) return showUnityAttach(config);
   // Python on an SSH / Docker / Compose target: debugpy there, the debugger attaches.
   if (targetDebuggable(config) && getAction("debug.attach")) {
     await debugOnTarget(config);
@@ -258,9 +327,20 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
     await debugAttachingToChild(config, { show, prepared: true, typePrepared });
     return;
   }
+  // An Android App: started with `am start -D` on the chosen device, the JDWP debugger attaches to it.
+  if (android && getAction("debug.androidApp")) {
+    await debugAndroidRun(config, show);
+    return;
+  }
   // An Xcode scheme: the app is launched suspended on the simulator and lldb-dap attaches to it.
   if (config.kind === "xcode" && getAction("debug.attach")) {
     await debugXcodeApp(config, show);
+    return;
+  }
+  // .NET tests: vstest pauses testhost (`VSTEST_HOST_DEBUG=1`) and MTP pauses with `--debug`;
+  // netcoredbg attaches to each test host pid while the test tree stays in the Run tab.
+  if (config.kind === "dotnet-test" && getAction("debug.attach")) {
+    await debugDotnetTest(config, show);
     return;
   }
   // Remote JVM Debug, Go Remote…: the debugger attaches, nothing is launched here.
@@ -325,7 +405,8 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
   await startRun(config, undefined, undefined, { prepared: true, typePrepared, show });
 }
 
-async function debugSelected() {
+async function debugSelected(arg?: unknown) {
+  if (arg !== "widget" && triggerFocusedServices(["debug", "debug-all"])) return;
   await ensureConfigs();
   if (currentFileSelected()) return runCurrentFile(true);
   const config = selectedConfig();
@@ -342,7 +423,7 @@ async function runContext(debug: boolean, arg?: unknown) {
 
 /** "Current File" stays selected after running the file's context (which adopts a temporary configuration). */
 async function runCurrentFile(debug: boolean) {
-  await runContext(debug);
+  await runContext(debug, CURRENT_FILE);
   selectConfig(CURRENT_FILE);
 }
 
@@ -366,7 +447,7 @@ async function flutterAttachSelected() {
 const CMAKE_BUILD_SLOT = "cmakeBuild";
 
 /**
- * Lists Reload CMake Project, Reset Cache and Reload and CMake Settings in Build › CMake while the
+ * Lists Install, Reload CMake Project, Reset Cache and Reload and CMake Settings in Build › CMake while the
  * project has CMake configure configurations: the title-bar switcher only shows with a profile.
  */
 function syncCMakeBuildMenu(): () => void {
@@ -377,6 +458,7 @@ function syncCMakeBuildMenu(): () => void {
     inMenu.forEach((d) => d());
     inMenu = cmake
       ? [
+          registerMenuSlotItem(CMAKE_BUILD_SLOT, { action: "run.cmakeInstall", label: "Install" }),
           registerMenuSlotItem(CMAKE_BUILD_SLOT, { action: "run.cmakeReload", label: "Reload CMake Project" }),
           registerMenuSlotItem(CMAKE_BUILD_SLOT, {
             action: "run.cmakeResetCache",
@@ -440,22 +522,25 @@ function configFromArg(arg: unknown): RunConfig | undefined {
   if (typeof arg === "string") return useRun.getState().configs.find((c) => c.id === arg);
   if (!arg || typeof arg !== "object") return undefined;
   if ("config" in arg) {
-    const { config, temporary, saved } = arg as { config: RunConfig; temporary?: boolean; saved?: boolean };
-    // `saved`: a rerun launches the configuration as saved now, edited since it started.
-    if (saved) return useRun.getState().configs.find((c) => c.id === config.id) ?? config;
-    return temporary ? adoptTemporary(config) : config;
+    const { config, temporary, saved, select, mavenGoal } = arg as {
+      config: RunConfig;
+      temporary?: boolean;
+      saved?: boolean;
+      select?: boolean;
+      mavenGoal?: boolean;
+    };
+    // Maven reruns keep the arguments chosen at launch, including a tool-window goal's profiles.
+    if (saved) return rerunConfig({ config });
+    // `select: false` (a tool-window goal run): the temporary configuration doesn't become selected.
+    return temporary ? adoptTemporary(config, select, mavenGoal) : config;
   }
   return arg as RunConfig;
 }
 
 /**
- * Stop: in the Run or Debug tool window, the selected tab's process; otherwise the selected
- * configuration's session, or a chooser of every running process.
- */
-/**
- * Stop. In the Run tool window: its active tab. From the run widget (`arg` "widget"): the selected
- * configuration's process. Elsewhere (shortcut, menu, Find Action), like IDEA's Stop: the only
- * stoppable process, or a list of them with Stop All when there are several.
+ * Stop. In the Run tool window: its active tab. Elsewhere (the run widget, shortcut, menu, Find
+ * Action), like IDEA's Stop: the only stoppable process, or a list of them with Stop All when
+ * there are several (under the widget's Stop when it was clicked).
  */
 function stopAction(arg?: unknown) {
   const ctx = getContext();
@@ -463,6 +548,7 @@ function stopAction(arg?: unknown) {
     void executeAction("debug.stop");
     return;
   }
+  if (arg !== "widget" && triggerFocusedServices(["stop", "stop-all"], { onlyEnabled: true })) return;
   const running = runningSessions();
   if (ctx.toolWindowFocus && ctx.activeToolWindow === "run") {
     const active = running.find((s) => s.id === useRun.getState().activeSession);
@@ -472,20 +558,8 @@ function stopAction(arg?: unknown) {
     }
   }
   const debug = useDebugRunSessions.getState().sessions;
-  if (arg === "widget") {
-    const compound = compoundTargets(selectedConfig(), running, debug);
-    if (compound.length) {
-      compound.forEach((s) => s.stop());
-      return;
-    }
-    const target = selectedTarget(useRun.getState().selectedId, running, debug);
-    if (target) {
-      target.stop();
-      return;
-    }
-  }
   const items = [
-    ...running.map((s): MenuItem => ({
+    ...withoutAttachedDebug(running, useDebugRunSessions.getState().serviceSessions).map((s): MenuItem => ({
       label: s.config.name,
       verbatim: true,
       icon: "run",
@@ -505,8 +579,7 @@ function stopAction(arg?: unknown) {
       debug[0]!.stop();
       return;
     }
-    const anchor = document.querySelector("[data-run-chooser]")?.getBoundingClientRect();
-    const at = anchor ? { x: anchor.left, y: anchor.bottom + 4 } : { x: window.innerWidth / 2 - 120, y: 44 };
+    const at = stopMenuAt(arg === "widget");
     showContextMenu(at, [
       { kind: "header", label: "Stop Process" },
       ...debug.map((s): MenuItem => ({ label: s.name, verbatim: true, icon: "debug", run: () => s.stop() })),
@@ -517,8 +590,7 @@ function stopAction(arg?: unknown) {
     items[0]!.run();
     return;
   }
-  const anchor = document.querySelector("[data-run-chooser]")?.getBoundingClientRect();
-  const at = anchor ? { x: anchor.left, y: anchor.bottom + 4 } : { x: window.innerWidth / 2 - 120, y: 44 };
+  const at = stopMenuAt(arg === "widget");
   showContextMenu(at, [
     { kind: "header", label: "Stop Process" },
     ...items,
@@ -527,8 +599,20 @@ function stopAction(arg?: unknown) {
   ]);
 }
 
-/** IDEA's Rerun (⌘R / Ctrl+F5 in the Run tool window): restarts the selected tab without asking. */
+/** Under the run widget's Stop when it was clicked, else under the configuration chooser. */
+function stopMenuAt(fromWidget: boolean) {
+  const anchor =
+    (fromWidget && document.querySelector("[data-run-stop]")) || document.querySelector("[data-run-chooser]");
+  const box = anchor?.getBoundingClientRect();
+  return box ? { x: box.left, y: box.bottom + 4 } : { x: window.innerWidth / 2 - 120, y: 44 };
+}
+
+/** IDEA's Rerun (⌘R / Ctrl+F5 in Run or Services): restarts the active tab or selected service. */
 function rerunActive() {
+  if (getContext().activeToolWindow === SERVICES_WINDOW) {
+    maybeServicesActionService()?.trigger(["run", "restart-all", "restart"]);
+    return;
+  }
   const { activeSession, sessions } = useRun.getState();
   const id = activeSession ?? sessions[sessions.length - 1]?.id;
   if (id) rerunSession(id);
@@ -541,10 +625,21 @@ function useRunningCount(): number | null {
 const CONFIG_FILES =
   /(?:^|\/)(?:\.openidea\/run(?:\.local)?\.toml|package\.json|deno\.jsonc?|Cargo\.toml|build\.gradle(?:\.kts)?|pom\.xml|go\.(?:mod|work)|pyproject\.toml|setup\.cfg|pytest\.ini|manage\.py|Makefile|justfile|CMakeLists\.txt|CMakeCache\.txt|index-[^/]+\.json)$/;
 
+const RELOAD_DEBOUNCE_MS = 300;
+const RELOAD_MAX_WAIT_MS = 1000;
 let reloadTimer: ReturnType<typeof setTimeout> | undefined;
+let reloadFirstAt: number | undefined;
 function scheduleReload() {
   clearTimeout(reloadTimer);
-  reloadTimer = setTimeout(() => void loadConfigs(), 300);
+  const now = Date.now();
+  reloadFirstAt ??= now;
+  const remaining = Math.max(0, RELOAD_MAX_WAIT_MS - (now - reloadFirstAt));
+  const delay = Math.min(RELOAD_DEBOUNCE_MS, remaining);
+  reloadTimer = setTimeout(() => {
+    reloadTimer = undefined;
+    reloadFirstAt = undefined;
+    void loadConfigs();
+  }, delay);
 }
 
 const useEditConfigsOpen = () => useRun((s) => s.editorOpen);
@@ -567,6 +662,70 @@ export function activate(): () => void {
         ])
       : () => {},
     registerToolWindow({
+      id: UNIT_TESTS,
+      title: "Unit Tests",
+      icon: "toolwindow-unit-tests",
+      anchor: "bottom",
+      // Listed under the stripe's "…" until first opened: most projects are not .NET ones.
+      stripe: "onUse",
+      order: 7,
+      component: lazyComponent(() => import("./UnitTestsView").then((m) => m.UnitTestsView)),
+    }),
+    registerActions([
+      {
+        id: "unitTests.run",
+        title: "Run Unit Tests",
+        description: "Runs the tests selected in the Unit Tests window, or all of them.",
+        category: "Run",
+        icon: "run",
+        when: "projectOpen",
+        run: () => runUnitTests(unitTestsSelection.ids, "run"),
+      },
+      {
+        id: "unitTests.debug",
+        title: "Debug Unit Tests",
+        description: "Debugs the tests selected in the Unit Tests window, or all of them.",
+        category: "Run",
+        icon: "debug",
+        when: "projectOpen",
+        run: () => runUnitTests(unitTestsSelection.ids, "debug"),
+      },
+      {
+        id: "unitTests.runWithCoverage",
+        title: "Run Unit Tests with Coverage",
+        description: "Runs the tests selected in the Unit Tests window, or all of them, with coverage.",
+        category: "Run",
+        icon: "run-coverage",
+        when: "projectOpen",
+        run: () => runUnitTests(unitTestsSelection.ids, "coverage"),
+      },
+      {
+        id: "unitTests.refresh",
+        title: "Refresh Unit Tests",
+        description: "Builds the .NET test projects and lists their tests again.",
+        category: "Run",
+        icon: "refresh",
+        when: "projectOpen",
+        run: () => discover(true),
+      },
+      {
+        id: "unitTests.stopDiscovery",
+        title: "Stop Test Discovery",
+        category: "Run",
+        icon: "stop",
+        when: "projectOpen",
+        run: () => stopDiscovery(),
+      },
+    ]),
+    watchTestRuns(),
+    // A build refreshes the window once it has listed the tests.
+    onBuildCompleted((e) => {
+      if (useUnitTests.getState().loaded && e.system === "dotnet") void discover();
+    }),
+    useProject.subscribe((s, prev) => {
+      if (prev.project?.root && s.project?.root !== prev.project.root) resetUnitTests();
+    }),
+    registerToolWindow({
       id: "run",
       title: "Run",
       icon: "toolwindow-run",
@@ -578,13 +737,21 @@ export function activate(): () => void {
       headerContent: lazyComponent(() => import("./RunView").then((m) => m.RunTabs)),
       useBadge: useRunningCount,
     }),
-    registerTitleItem({ id: "run.widget", title: "Run Widget", align: "right", priority: 0, component: RunWidget }),
+    registerTitleItem({
+      id: "run.widget",
+      title: "Run Widget",
+      icon: "run",
+      align: "right",
+      priority: 0,
+      component: RunWidget,
+    }),
     registerRunAnythingProvider(runConfigsRunAnything),
     registerRunAnythingProvider(packageBinsRunAnything),
     registerRunAnythingProvider(commandLinesRunAnything),
     watchPackageBinsChanges(),
     registerBuiltinTypes(),
     registerRunConfigType(junitType),
+    registerUnityTestActions(),
     registerGoActions(),
     registerSwiftPackageActions(),
     registerFlutterBuildActions(),
@@ -594,6 +761,7 @@ export function activate(): () => void {
     registerRunTabActions(),
     registerComposerInstall(),
     registerNpmInstall(),
+    registerInstallDependencies(),
     syncClangdDatabase(),
     registerXcodeFiles(),
     registerPubspecCommands(),
@@ -606,6 +774,7 @@ export function activate(): () => void {
     registerOverlay({ id: "run.serviceImport", component: ServiceImportHost }),
     registerOverlay({ id: "run.serviceImport", component: ServiceImportHost }),
     registerServiceProvider(runServiceProvider),
+    registerServiceSelectionItems(runServiceSelection),
     registerDebugSessionExtension("tomcat", tomcatDebugExtension),
     registerRunServiceActions(),
     watchServiceRunningCount(),
@@ -634,6 +803,7 @@ export function activate(): () => void {
     registerExternalTools(),
     activateStackTrace(),
     activateThreadDumps(),
+    activateDotnetDiagnostics(),
     listenForApplicationDeactivation(),
     installBuildTomcatSync(),
     trackRecentConfigurations(),
@@ -649,6 +819,7 @@ export function activate(): () => void {
       for (const root of before) if (!after.includes(root)) void cleanupRemovedProject(root);
     }),
     registerEditorContribution({ id: "run.targets", order: 55, extensions: runGutter }),
+    registerEditorContribution({ id: "run.makeTargets", order: 58, extensions: makeGutter }),
     registerEditorContribution({ id: "run.npmScripts", order: 58, extensions: npmGutter }),
     registerEditorContribution({ id: "run.markdownCommands", order: 58, extensions: markdownCommandGutter }),
     registerEditorContribution({ id: "run.launchSettings", order: 58, extensions: launchSettingsGutter }),
@@ -673,7 +844,7 @@ export function activate(): () => void {
         category: "Run",
         icon: "run",
         when: "projectOpen",
-        run: () => runSelected(),
+        run: ({ arg }) => runSelected(arg),
       },
       {
         id: "run.debug",
@@ -681,7 +852,7 @@ export function activate(): () => void {
         category: "Run",
         icon: "debug",
         when: "projectOpen",
-        run: () => debugSelected(),
+        run: ({ arg }) => debugSelected(arg),
       },
       {
         id: "run.attachUnity",
@@ -743,7 +914,7 @@ export function activate(): () => void {
         title: "Rerun",
         category: "Run",
         icon: "rerun",
-        when: "projectOpen && activeToolWindow == 'run'",
+        when: "projectOpen && (activeToolWindow == 'run' || activeToolWindow == 'services')",
         run: () => rerunActive(),
       },
       {
@@ -768,6 +939,76 @@ export function activate(): () => void {
         },
       },
       {
+        id: "run.androidChooseVariant",
+        title: "Select Build Variant…",
+        category: "Build",
+        keywords: ["android", "build variant", "flavor", "build type", "debug", "release"],
+        when: "projectOpen && androidProject",
+        run: () => toggleAndroidVariants(),
+      },
+      {
+        id: "run.androidSelectVariant",
+        title: "Use Build Variant",
+        category: "Build",
+        hidden: true,
+        run: async ({ arg }) => {
+          const { module, variant } = (arg ?? {}) as { module?: string | null; variant?: string };
+          if (typeof variant !== "string" || !variant) return;
+          try {
+            await selectAndroidVariant(module ?? null, variant);
+          } catch (e) {
+            notifications().notify({ level: "error", title: tx("Cannot select the build variant"), body: String(e) });
+          }
+        },
+      },
+      {
+        id: "run.androidLaunchAvd",
+        title: "Launch Emulator",
+        category: "Run",
+        keywords: ["android", "avd", "emulator", "virtual device", "start"],
+        when: "projectOpen && androidProject",
+        run: ({ arg }) => void startAvd(arg, false),
+      },
+      {
+        id: "run.androidColdBootAvd",
+        title: "Cold Boot Emulator",
+        category: "Run",
+        keywords: ["android", "avd", "emulator", "snapshot", "no-snapshot-load"],
+        when: "projectOpen && androidProject",
+        run: ({ arg }) => void startAvd(arg, true),
+      },
+      {
+        id: "run.androidStopEmulator",
+        title: "Stop Emulator",
+        category: "Run",
+        keywords: ["android", "avd", "emulator", "kill", "shut down"],
+        when: "projectOpen && androidProject",
+        run: async ({ arg }) => {
+          const id = typeof arg === "string" && arg ? arg : chosenAndroidDevice()?.id;
+          if (!id) return;
+          try {
+            await stopEmulator(id);
+          } catch (e) {
+            notifications().notify({ level: "error", title: tx("Cannot stop the emulator"), body: String(e) });
+          }
+        },
+      },
+      {
+        id: "run.androidPairWifi",
+        title: "Pair Devices Using Wi-Fi…",
+        category: "Run",
+        keywords: ["android", "adb", "wireless", "wifi", "pair", "connect"],
+        when: "projectOpen && androidProject",
+        run: () => openAndroidPairDialog(() => void refreshAndroidDevices()),
+      },
+      {
+        id: "run.androidSdkSettings",
+        title: "Android SDK Settings…",
+        category: "Build",
+        keywords: ["android", "sdk", "android_home", "sdkmanager"],
+        run: () => void executeAction("file.settings", "languages.android"),
+      },
+      {
         id: "run.cmakeSettings",
         title: "CMake Settings…",
         category: "Run",
@@ -780,6 +1021,23 @@ export function activate(): () => void {
         icon: "refresh",
         keywords: ["cmake", "configure", "reload", "compile_commands"],
         run: () => void reloadCMake(false),
+      },
+      {
+        id: "run.cmakeInstall",
+        title: "Install",
+        description: "Installs the CMake project (cmake --install) after building it",
+        category: "Build",
+        keywords: ["cmake", "install", "make install"],
+        when: "projectOpen && run.cmakeBuild",
+        run: () => {
+          const build = getContext()["run.cmakeBuild"];
+          const configs = useRun.getState().configs;
+          // The selected profile's install, else the first one detected.
+          const install =
+            (typeof build === "string" && configs.find((c) => c.id === build.replace(/:build$/, ":install"))) ||
+            configs.find((c) => c.kind === "cmake" && c.args[0] === "--install");
+          if (install) void startRun(install);
+        },
       },
       {
         id: "run.cmakeResetCache",
@@ -1004,6 +1262,15 @@ export function activate(): () => void {
         run: () => testTree.toggleSelectFirstFailed?.(),
       },
       {
+        id: "run.toggleNavigateWithSingleClick",
+        title: "Navigate with Single Click",
+        category: "Run",
+        when: "projectOpen",
+        enabled: () => testTree.toggleNavigateOnClick !== null,
+        toggled: () => testTree.navigateOnClick === true,
+        run: () => testTree.toggleNavigateOnClick?.(),
+      },
+      {
         id: "run.reloadConfigs",
         title: "Reload Run Configurations",
         category: "Run",
@@ -1011,6 +1278,7 @@ export function activate(): () => void {
         when: "projectOpen",
         run: () => {
           clearRuntimeCache();
+          invalidateCargoTargets();
           return loadConfigs();
         },
       },
@@ -1212,7 +1480,7 @@ export function activate(): () => void {
           }
           await ensureConfigs();
           if (config === undefined && currentFileSelected()) {
-            if (!(await executeContext(executor, undefined))) nothingToRun();
+            if (!(await executeContext(executor, CURRENT_FILE))) nothingToRun();
             return;
           }
           const target = config !== undefined ? configFromArg(config) : selectedConfig();
@@ -1244,7 +1512,10 @@ export function activate(): () => void {
       },
     ]),
     onIdeEvent("runExited", (e) => onRunExited(e.run, e.code)),
-    onIdeEvent("projectRootsChanged", scheduleReload),
+    onIdeEvent("projectRootsChanged", () => {
+      invalidateCargoTargets();
+      scheduleReload();
+    }),
     // Lets other title items follow the selected configuration (e.g. Build targets the selected run configuration).
     (() => {
       const syncBuildTarget = () => {
@@ -1293,10 +1564,15 @@ export function activate(): () => void {
         const wasRemote = !!prevLocation && parseRemoteLocation(prevLocation) !== null;
         prevLocation = nextLocation;
         resetRuns(!wasRemote);
+        invalidateCargoTargets();
         useStackTraces.setState({ tabs: [], dialog: null });
+        void loadDeviceProviders();
         if (s.project) void loadConfigs();
       });
     })(),
+    // Here, not in the title bar: runs use the chosen device with the toolbar hidden too.
+    initAndroidModules(),
+    initAndroidDeviceProvider(),
   ];
 
   setBeforeLaunchRunner(runBeforeLaunch);
@@ -1317,9 +1593,11 @@ export function activate(): () => void {
     });
   });
   disposers.push(() => provideRunConfigurationLookup(undefined));
+  void loadDeviceProviders();
   if (hasProject()) void loadConfigs();
 
   disposers.push(watchSavesForAutoRerun());
+  disposers.push(watchJetbrainsImportOffer());
 
   // Reload when run.toml or build files change on disk (cheap; detection is fast).
   disposers.push(
@@ -1327,10 +1605,16 @@ export function activate(): () => void {
       const paths = [...e.created, ...e.modified, ...e.removed];
       // A file that moved or was deleted leaves its context configuration behind.
       dropStaleContextConfigs(e.removed);
+      if (
+        paths.some((p) => /(?:^|\/)(?:Cargo\.toml|rust-toolchain(?:\.toml)?|\.cargo\/config(?:\.toml)?)$/.test(p)) ||
+        [...e.created, ...e.removed].some((p) => p.endsWith(".rs"))
+      )
+        invalidateCargoTargets();
       if (paths.some((p) => /(?:^|\/)go\.(?:mod|work)$/.test(p))) invalidateGoModules();
       if (paths.some((p) => p.endsWith("/__init__.py"))) invalidatePythonPackages();
       if (paths.some((p) => CONFIG_FILES.test(p))) scheduleReload();
     }),
+    onRunConfigurationsChanged(() => scheduleReload()),
     useContextKeys.subscribe((s, prev) => {
       if (prev["build.running"] && !s["build.running"]) scheduleReload();
     }),
@@ -1367,7 +1651,20 @@ export function activate(): () => void {
 
   return () => {
     clearTimeout(reloadTimer);
+    reloadTimer = undefined;
+    reloadFirstAt = undefined;
     disposers.reverse().forEach((d) => d());
     resetRuns();
   };
+}
+
+/** Starts AVD `arg` (else the chosen one) and chooses it once it is online. */
+async function startAvd(arg: unknown, cold: boolean): Promise<void> {
+  const name = typeof arg === "string" && arg ? arg : avdOf(chosenAndroidDevice()?.id ?? "");
+  if (!name) return;
+  try {
+    await launchAvd(name, cold);
+  } catch (e) {
+    notifications().notify({ level: "error", title: tx`Cannot start ${name}`, body: String(e) });
+  }
 }

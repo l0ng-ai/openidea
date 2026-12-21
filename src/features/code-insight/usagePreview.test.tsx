@@ -35,7 +35,7 @@ it("shows a plain count for unclassified searches after a Java access mode was s
   const { useUsages } = await import("./usages");
   const { useUsageAccessOptions } = await import("./UsageAccessFilter");
   const rows = [0, 1].map((line) => ({ path: "/p/a.ts", line, col: 0, endCol: 3, text: "foo()" }));
-  useUsageAccessOptions.setState({ read: true, write: false });
+  useUsageAccessOptions.setState({ read: true, write: false, imports: true });
   useUsages.setState({
     tabs: [
       {
@@ -55,6 +55,6 @@ it("shows a plain count for unclassified searches after a Java access mode was s
   expect(screen.getByText("2 results")).toBeInTheDocument();
   expect(screen.queryByRole("group", { name: "Usage access filters" })).toBeNull();
   view.unmount();
-  useUsageAccessOptions.setState({ read: true, write: true });
+  useUsageAccessOptions.setState({ read: true, write: true, imports: true });
   useUsages.setState({ tabs: [], active: null });
 });

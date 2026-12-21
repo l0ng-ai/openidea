@@ -15,13 +15,7 @@
 }
 
 .toolbar {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-0-5);
-  padding-inline-end: var(--space-1);
-  border-inline-end: 1px solid var(--border);
+  composes: toolWindowRail from "../../ui/Toolbar.module.css";
 }
 
 .tree {

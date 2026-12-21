@@ -10,6 +10,7 @@
  */
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { tx, txPart, useTx } from "@/platform/i18n";
+import { isImeKey } from "@/platform/ime";
 import { Icon, IconButton, Menu, SearchField, showContextMenu, type MenuItem } from "@/ui";
 import type { GHLabel, GHUser } from "../api/types";
 import { filterCount, type PrSearchValue } from "../data/model";
@@ -38,25 +39,40 @@ type Apply = (v: PrSearchValue) => void;
 // ---------------------------------------------------------------------------
 // Search field
 
-function SearchTextField({ search, apply }: { search: PrSearchValue; apply: Apply }) {
-  const applied = search.searchQuery ?? "";
-  const [text, setText] = useState(applied);
+export function SearchTextField<H>({
+  value,
+  onApply,
+  loadHistory,
+  formatHistory,
+  onSelectHistory,
+  ariaLabel,
+  placeholder,
+}: {
+  value: string;
+  onApply: (text: string) => void;
+  loadHistory: () => H[];
+  formatHistory: (item: H) => string;
+  onSelectHistory: (item: H) => void;
+  ariaLabel: string;
+  placeholder?: string;
+}) {
+  const [text, setText] = useState(value);
   // The text follows the search when it changes elsewhere (history, Quick Filters, Clear).
-  const [shown, setShown] = useState(applied);
-  if (shown !== applied) {
-    setShown(applied);
-    setText(applied);
+  const [shown, setShown] = useState(value);
+  if (shown !== value) {
+    setShown(value);
+    setText(value);
   }
   const field = useRef<HTMLDivElement>(null);
   const showHistory = () => {
     const r = field.current?.getBoundingClientRect();
-    const history = loadSearchHistory();
+    const history = loadHistory();
     const items: MenuItem[] = history.length
       ? history.map((v, i) => ({
           id: `h${i}`,
-          label: searchHistoryText(v),
+          label: formatHistory(v),
           verbatim: true,
-          run: () => apply(v),
+          run: () => onSelectHistory(v),
         }))
       : [{ label: "Nothing to show", disabled: true }];
     showContextMenu({ x: (r?.left ?? 0) + 2, y: r?.bottom ?? 0 }, items);
@@ -68,12 +84,13 @@ function SearchTextField({ search, apply }: { search: PrSearchValue; apply: Appl
         onChange={setText}
         onHistory={showHistory}
         clearable={false}
+        placeholder={placeholder}
         onKeyDown={(e) => {
-          if (e.key !== "Enter") return;
+          if (e.key !== "Enter" || isImeKey(e.nativeEvent)) return;
           e.preventDefault();
-          apply(withQuery(search, text));
+          onApply(text);
         }}
-        aria-label="Search pull requests"
+        aria-label={ariaLabel}
       />
     </div>
   );
@@ -82,20 +99,34 @@ function SearchTextField({ search, apply }: { search: PrSearchValue; apply: Appl
 // ---------------------------------------------------------------------------
 // Quick Filters
 
-function QuickFilterButton({ search, apply, login }: { search: PrSearchValue; apply: Apply; login: string }) {
+export interface QuickFilterMenuItem {
+  id: string;
+  title: string;
+  selected: boolean;
+  run: () => void;
+}
+
+export function QuickFilterButton({
+  quickItems,
+  count,
+  onClear,
+}: {
+  quickItems: readonly QuickFilterMenuItem[];
+  count: number;
+  onClear: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLSpanElement>(null);
-  const count = filterCount(search);
   const items: MenuItem[] = [
     { kind: "header", label: "Quick Filters" },
-    ...quickFilters(login).map((q): MenuItem => ({
+    ...quickItems.map((q): MenuItem => ({
       id: q.id,
       label: q.title,
-      checked: isQuickFilterSelected(search, q),
-      run: () => apply(q.filter),
+      checked: q.selected,
+      run: q.run,
     })),
     { kind: "separator" },
-    ...(count > 0 ? [{ id: "clear", label: tx`Clear ${count} Filters`, verbatim: true, run: () => apply({}) }] : []),
+    ...(count > 0 ? [{ id: "clear", label: tx`Clear ${count} Filters`, verbatim: true, run: onClear }] : []),
   ];
   return (
     <span ref={anchor} className={styles.quickFilter}>
@@ -111,17 +142,21 @@ function QuickFilterButton({ search, apply, login }: { search: PrSearchValue; ap
 
 type PopupRender = (anchor: HTMLElement, done: (value: string | undefined) => void) => ReactNode;
 
-function FilterChip({
+export function FilterChip({
   title,
   value,
   onChange,
   popup,
+  disabled,
+  disabledTooltip,
 }: {
   title: string;
   /** The chip's text for the current value; undefined when unset. */
   value: string | undefined;
   onChange: (value: string | undefined) => void;
   popup: PopupRender;
+  disabled?: boolean;
+  disabledTooltip?: string;
 }) {
   const t = useTx();
   const chip = useRef<HTMLSpanElement>(null);
@@ -129,19 +164,27 @@ function FilterChip({
   const set = value !== undefined;
   const name = t(title);
   const onKeyDown = (e: KeyboardEvent) => {
+    if (disabled) return;
     if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault();
       onChange(undefined);
     }
   };
   return (
-    <span ref={chip} className={styles.chip} data-set={set || undefined} data-tooltip={title}>
+    <span
+      ref={chip}
+      className={styles.chip}
+      data-set={set || undefined}
+      data-disabled={disabled || undefined}
+      data-tooltip={disabled && disabledTooltip ? disabledTooltip : title}
+    >
       <button
         type="button"
         className={styles.chipMain}
         aria-haspopup="dialog"
-        aria-expanded={!!anchor}
-        onClick={() => setAnchor(chip.current)}
+        aria-expanded={!!anchor && !disabled}
+        disabled={disabled}
+        onClick={() => !disabled && setAnchor(chip.current)}
         onKeyDown={onKeyDown}
       >
         <span className={styles.chipText}>{set ? value : name}</span>
@@ -152,6 +195,7 @@ function FilterChip({
           type="button"
           className={styles.chipReset}
           aria-label={t`Reset ${txPart(title)}`}
+          disabled={disabled}
           onClick={() => onChange(undefined)}
           onKeyDown={onKeyDown}
           tabIndex={-1}
@@ -160,6 +204,7 @@ function FilterChip({
         />
       )}
       {anchor &&
+        !disabled &&
         popup(anchor, (v) => {
           setAnchor(null);
           onChange(v);
@@ -210,23 +255,29 @@ function Chooser<T>({
   );
 }
 
-function OptionChip<V extends string>({
+export function OptionChip<V extends string>({
   title,
   options,
   value,
   text,
   onChange,
+  disabled,
+  disabledTooltip,
 }: {
   title: string;
   options: readonly ChipOption<V>[];
   value: V | undefined;
   text: (v: V) => string;
   onChange: (v: V | undefined) => void;
+  disabled?: boolean;
+  disabledTooltip?: string;
 }) {
   return (
     <FilterChip
       title={title}
       value={value === undefined ? undefined : text(value)}
+      disabled={disabled}
+      disabledTooltip={disabledTooltip}
       onChange={(v) => onChange(v as V | undefined)}
       popup={(anchor, done) => (
         <Chooser<ChipOption<V>>
@@ -246,7 +297,7 @@ function OptionChip<V extends string>({
 const presentUser = (u: GHUser): ChooserItemPresentation => ({ text: u.login, detail: u.name, avatarUrl: u.avatarUrl });
 const userKey = (u: GHUser) => u.id || u.login;
 
-function AuthorChooser({ anchor, done }: { anchor: HTMLElement; done: (v: string | undefined) => void }) {
+export function AuthorChooser({ anchor, done }: { anchor: HTMLElement; done: (v: string | undefined) => void }) {
   const authors = useAuthorCandidates();
   return (
     <Chooser<GHUser>
@@ -261,7 +312,7 @@ function AuthorChooser({ anchor, done }: { anchor: HTMLElement; done: (v: string
   );
 }
 
-function AssigneeChooser({ anchor, done }: { anchor: HTMLElement; done: (v: string | undefined) => void }) {
+export function AssigneeChooser({ anchor, done }: { anchor: HTMLElement; done: (v: string | undefined) => void }) {
   const assignees = useRepositoryList("assignees");
   return (
     <Chooser<GHUser>
@@ -276,7 +327,7 @@ function AssigneeChooser({ anchor, done }: { anchor: HTMLElement; done: (v: stri
   );
 }
 
-function LabelChooser({ anchor, done }: { anchor: HTMLElement; done: (v: string | undefined) => void }) {
+export function LabelChooser({ anchor, done }: { anchor: HTMLElement; done: (v: string | undefined) => void }) {
   const labels = useRepositoryList("labels");
   return (
     <Chooser<GHLabel>
@@ -292,7 +343,7 @@ function LabelChooser({ anchor, done }: { anchor: HTMLElement; done: (v: string 
 }
 
 /** The chips' row: scrolls horizontally, fading the clipped edges (`GradientViewport`). */
-function ChipsRow({ children }: { children: ReactNode }) {
+export function ChipsRow({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const [fade, setFade] = useState<"left" | "right" | "both" | undefined>(undefined);
   const update = () => {
@@ -339,9 +390,25 @@ export function SearchPanel({ search, apply, login }: { search: PrSearchValue; a
   };
   return (
     <div className={styles.search}>
-      <SearchTextField search={search} apply={apply} />
+      <SearchTextField
+        value={search.searchQuery ?? ""}
+        onApply={(text) => apply(withQuery(search, text))}
+        loadHistory={loadSearchHistory}
+        formatHistory={searchHistoryText}
+        onSelectHistory={apply}
+        ariaLabel="Search pull requests"
+      />
       <div className={styles.filterRow}>
-        <QuickFilterButton search={search} apply={apply} login={login} />
+        <QuickFilterButton
+          quickItems={quickFilters(login).map((q) => ({
+            id: q.id,
+            title: q.title,
+            selected: isQuickFilterSelected(search, q),
+            run: () => apply(q.filter),
+          }))}
+          count={filterCount(search)}
+          onClear={() => apply({})}
+        />
         <ChipsRow>
           <OptionChip
             title="State"

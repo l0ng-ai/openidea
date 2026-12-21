@@ -19,7 +19,8 @@ describe("which version control system a root is", () => {
       const content = window().component;
       // A mixed project follows the selected root.
       useVcs.setState({ repo: "/p/wc" });
-      expect([window().title, window().icon]).toEqual(["SVN", "subversion"]);
+      // IntelliJ's stripe has the version control icon for every system.
+      expect([window().title, window().icon]).toEqual(["SVN", "toolwindow-git"]);
       expect(window().component).toBe(content);
       useVcs.setState({ repo: "/p/app" });
       expect([window().title, window().icon]).toEqual(["Git", "toolwindow-git"]);

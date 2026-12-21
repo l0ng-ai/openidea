@@ -146,9 +146,22 @@ export async function extractInterface(
       );
       if (signal?.aborted) return { status: "stay" };
       const fatal = extracted.problems.find((p) => p.severity === "fatal");
-      if (fatal || (!extracted.edit && !extracted.confirmation))
-        return { status: "stay", error: fatal?.message ?? "Nothing to change" };
-      if (!extracted.confirmation) break;
+      if (fatal) return { status: "stay", error: fatal.message };
+      if (!extracted.edit && !extracted.confirmation) {
+        // java-analyzer is stateless: a problem that blocks the edit has no token, so show its message.
+        const blocking = extracted.problems.find((p) => p.severity === "error") ?? extracted.problems[0];
+        return { status: "stay", error: blocking?.message ?? "Nothing to change" };
+      }
+      if (!extracted.confirmation) {
+        // Servers without a confirmation token return the edit together with warnings to confirm.
+        if (
+          extracted.problems.length &&
+          // oxlint-disable-next-line no-await-in-loop -- the confirmation gates applying the edit
+          (!(await confirmProblems(extracted.problems.map((p) => p.message))) || signal?.aborted)
+        )
+          return { status: "stay" };
+        break;
+      }
       // oxlint-disable-next-line no-await-in-loop -- the confirmation gates the next request
       if (!(await confirmProblems(extracted.problems.map((p) => p.message))) || signal?.aborted)
         return { status: "stay" };

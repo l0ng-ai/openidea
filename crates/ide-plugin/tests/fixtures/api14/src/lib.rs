@@ -73,6 +73,17 @@ impl Plugin for Api14 {
                 let response = host::fetch(&openidea_plugin::HttpRequest::get(arg))?;
                 Ok(Some(String::from_utf8_lossy(&response.body).into()))
             }
+            "appearance" => Ok(Some(format!("{:?}", host::appearance()))),
+            "websocket" => {
+                // A text frame, then a binary one, to the server at `arg`.
+                let request =
+                    host::WebSocketRequest { url: arg.into(), headers: Vec::new(), subprotocol: String::new() };
+                let socket = host::WebSocket::connect(&ctx.project().unwrap(), &request)?;
+                socket.send_text(r#"{"type":"hello"}"#)?;
+                socket.send(b"binary")?;
+                socket.close()?;
+                Ok(None)
+            }
             "fetch-stream" => {
                 // `<count> <url>`: the first `count` events, then the stream is dropped.
                 let (count, url) = arg.split_once(' ').unwrap_or(("1", arg));
@@ -174,6 +185,7 @@ impl Plugin for Api14 {
                             .into_iter()
                             .map(|r| [r.start.line, r.start.character, r.end.line, r.end.character])
                             .collect::<Vec<_>>(),
+                        e.visible_lines().unwrap(),
                     )
                 });
                 received.push(serde_json::json!({ "kind": kind, "data": data, "editor": editor }));
@@ -191,3 +203,19 @@ impl openidea_plugin::TestResults for Api14 {
     }
 }
 register_plugin!(Api14, test_results);
+
+#[test]
+fn ipc_command_reads_the_peers_reply() {
+    use openidea_plugin::mock::MockHost;
+
+    let mock = MockHost::install().with_capabilities(&["ipc:$TMPDIR/api14-*"]);
+    mock.on_ipc("$TMPDIR/api14-demo", |_, request| {
+        assert_eq!(request, b"echo");
+        Ok(b"pong".to_vec())
+    });
+    let result = Api14.run_command("ipc", &mock.invocation(), Some("/tmp/api14-demo")).unwrap();
+    assert_eq!(result.as_deref(), Some("pong"));
+    let connections = mock.ipc_connections();
+    assert_eq!(connections[0].reads, [(4, 2000)]);
+    assert!(connections[0].closed);
+}

@@ -168,6 +168,16 @@ function lookupStroke(
 }
 
 /**
+ * Escape in a Vim field of a tool window (the commit message) outside Normal mode: Vim leaves
+ * Insert or Visual mode, as in the editor, before the tool window's Escape (Focus Editor) can move
+ * the focus. In Normal mode the tool window keeps it.
+ */
+function toolWindowEscape(e: KeyboardEvent, stroke: string, mode: string | null): boolean {
+  if (normalizeBinding(stroke) !== "Escape" || !mode || mode === "normal") return false;
+  return !!(e.target as Element | null)?.closest?.("[data-toolwindow]");
+}
+
+/**
  * Dispatcher claim: keystrokes whose handler is Vim go to a focused Vim editor. A stroke the
  * mode gives to the IDE is claimed too: the editor runs that IDE action itself, so an unrelated
  * keymap binding on the same stroke (VCS Operations on macOS's Ctrl+V) cannot run instead.
@@ -181,7 +191,8 @@ export function vimKeyClaim(settings: () => VimSettings): KeyClaim {
       inVimEditor(e.target) &&
       (handlerFor(stroke, s.handlers, mode) === "vim" ||
         modeMovedToIde(stroke, s.handlers, mode) ||
-        lookupStroke(e, stroke, s.handlers, mode))
+        lookupStroke(e, stroke, s.handlers, mode) ||
+        toolWindowEscape(e, stroke, mode))
     );
   };
 }

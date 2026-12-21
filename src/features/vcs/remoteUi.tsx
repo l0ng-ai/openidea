@@ -1,5 +1,5 @@
 /** Update Project and Push dialogs. */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   Branch,
   BranchInfo,
@@ -18,11 +18,12 @@ import { tx, txPart } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { workflowSettings, type UpdateMethod } from "@/platform/workflowSettings";
 import { notifications } from "@/workbench/contributions";
-import { Button, Checkbox, Dialog, List, Radio, Select, Spinner, T, Tree } from "@/ui";
+import { Button, Checkbox, Dialog, List, Radio, Select, Spinner, T, Tree, type TreeHandle } from "@/ui";
 import { ask } from "@/workbench/messages";
+import { activeRepository } from "./activeRepository";
 import { isProtectedBranch } from "./branches";
 import { validateBranchName } from "./branchOps";
-import { openDialog } from "./dialogs";
+import { isDialogOpen, openDialog } from "./dialogs";
 import { useBranches } from "./gitMenuDialogs";
 import { saveVcsSetting } from "./settingsUi";
 import { formatTime } from "./model";
@@ -43,7 +44,8 @@ import {
 import { PushChanges, pushChangesKey } from "./PushChanges";
 import { PushCheckStatus } from "./PushCheckStatus";
 import { PushTagOptions, projectPushStorageKey, usePushTagOptions } from "./PushTagOptions";
-import { PushReview, usePushDiff } from "./PushDiff";
+import { RepoColor } from "./RepoColor";
+import { MULTI_REPO_SIDES, PushReview, usePushDiff } from "./PushDiff";
 import {
   PushInspectionBanner,
   pushesCurrentUpstream,
@@ -293,10 +295,24 @@ function targetOnRemote(choices: PushTargetChoices | null | undefined, remote: s
 interface TargetEdit {
   text: string;
   remote: string | null;
+  /** The user selected a branch from the suggestions. */
+  branch?: boolean;
+}
+
+const branchRefPrefix = "refs/heads/";
+
+// A typed full ref is independent of the remote branch list. Selecting a branch from the
+// list or typing its full refs/heads/ name uses the normal branch checks.
+function typedSpecialRef(edit: TargetEdit) {
+  const text = edit.text.trim();
+  return !edit.branch && text.startsWith("refs/") && !text.startsWith(branchRefPrefix);
 }
 
 function editedTarget(edit: TargetEdit) {
-  return stripRemotePrefix(edit.text.trim(), edit.remote);
+  const text = edit.text.trim();
+  if (edit.branch || typedSpecialRef(edit)) return text;
+  if (text.startsWith(branchRefPrefix)) return text.slice(branchRefPrefix.length);
+  return stripRemotePrefix(text, edit.remote);
 }
 
 function targetField(edit: TargetEdit | undefined | null, remote: string | null, initial: string) {
@@ -329,31 +345,105 @@ export interface PushReviewTarget extends InspectionTarget {
   repo: string;
 }
 
-export async function showPushDialog(target: PushTarget = {}) {
+const PUSH_DIALOG = "push";
+
+/**
+ * Opens the Push dialog at once and refreshes the repository state inside it, like IDEA. While a
+ * Push dialog is open (or still loading), invoking Push again keeps that one: the request, even
+ * with another branch or revision, opens no second dialog. Resolves once the refresh is done.
+ */
+export function showPushDialog(target: PushTarget = {}): Promise<void> {
   const project = useProject.getState().project;
   const roots = target.review?.map(({ repo }) => repo) ?? target.repositories;
   const repositories = roots ? [...new Set(roots)] : undefined;
-  if (repositories?.length === 0) return;
+  if (repositories?.length === 0) return Promise.resolve();
   const only = repositories?.length === 1 ? repositories[0] : target.repo;
   const repo = only === undefined ? undefined : (only ?? currentRepoRoot() ?? undefined);
-  await refreshNow();
-  if (useProject.getState().project !== project) return;
-  const multi = repositories
-    ? repositories.length > 1
-    : useVcs.getState().roots.length > 1 && !target.branch && !target.revision;
-  openDialog((close) =>
-    multi ? (
-      <MultiPushDialog
-        only={target.review ? undefined : repo}
+  if (isDialogOpen(PUSH_DIALOG)) return Promise.resolve();
+  const refreshed = refreshNow();
+  openDialog(
+    (close) => (
+      <RefreshedPushDialog
+        refreshed={refreshed}
+        project={project}
+        target={target}
         repositories={repositories}
-        branch={target.branch}
-        selected={target.selected}
-        review={target.review}
+        repo={repo}
         onClose={close}
       />
-    ) : (
-      <PushDialog target={{ ...target, repo }} reviewed={target.review?.[0]?.selection} onClose={close} />
     ),
+    PUSH_DIALOG,
+  );
+  return refreshed;
+}
+
+function RefreshedPushDialog({
+  refreshed,
+  project,
+  target,
+  repositories,
+  repo,
+  onClose,
+}: {
+  refreshed: Promise<void>;
+  project: unknown;
+  target: PushTarget;
+  repositories: string[] | undefined;
+  repo: string | undefined;
+  onClose: () => void;
+}) {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    const done = () => {
+      if (!alive) return;
+      if (useProject.getState().project !== project) onClose();
+      else setReady(true);
+    };
+    void refreshed.then(done, done);
+    return () => {
+      alive = false;
+    };
+  }, [refreshed, project, onClose]);
+  const isMulti = () =>
+    repositories ? repositories.length > 1 : useVcs.getState().roots.length > 1 && !target.branch && !target.revision;
+  // The single or multi size, from the repositories known before the refresh.
+  const [multi] = useState(isMulti);
+  const [initialSize] = useState(() => loadPushDialogSize(multi));
+  if (!ready)
+    return (
+      <Dialog
+        open
+        title="Push Commits"
+        onClose={onClose}
+        minWidth={PUSH_DIALOG_MIN_WIDTH}
+        minHeight={PUSH_DIALOG_MIN_HEIGHT}
+        resizable="both"
+        initialSize={initialSize}
+        onResized={(size) => savePushDialogSize(multi, size)}
+        className={styles.pushDialog}
+        buttons={[
+          { label: "Push", role: "default", disabled: true },
+          { label: "Cancel", role: "cancel" },
+        ]}
+      >
+        <div className={styles.empty} aria-busy="true">
+          <Spinner size={14} />
+        </div>
+      </Dialog>
+    );
+  // Read after the refresh: the repositories and branches are the ones it found.
+  return isMulti() ? (
+    <MultiPushDialog
+      only={target.review ? undefined : repo}
+      repositories={repositories}
+      branch={target.branch}
+      selected={target.selected}
+      review={target.review}
+      onClose={onClose}
+    />
+  ) : (
+    <PushDialog target={{ ...target, repo }} reviewed={target.review?.[0]?.selection} onClose={onClose} />
   );
 }
 
@@ -397,10 +487,42 @@ interface PushNode {
   children?: PushNode[];
 }
 
-const PUSH_DIALOG_MAX_HEIGHT = 720;
 const PUSH_DIALOG_WIDTH = 800;
+/** Each repository row names the repository, its branch, the remote and the target branch. */
+const MULTI_PUSH_DIALOG_WIDTH = 1000;
+const PUSH_DIALOG_HEIGHT = 500;
 const PUSH_DIALOG_MIN_WIDTH = 420;
+const PUSH_DIALOG_MIN_HEIGHT = 340;
 const EMPTY_PUSH_COMMITS: Commit[] = [];
+
+const pushDialogSizeKey = (multi: boolean) =>
+  multi ? "openidea.vcs.multiPushDialogSize" : "openidea.vcs.pushDialogSize";
+
+/**
+ * Like IDEA's Push dialog, one size from the loading spinner to the loaded commits: the last one
+ * it was resized to, else the default. Single and multi-repository dialogs remember theirs apart.
+ */
+function loadPushDialogSize(multi: boolean): { w: number; h: number } {
+  try {
+    const v = JSON.parse(localStorage.getItem(pushDialogSizeKey(multi)) ?? "null") as {
+      w?: unknown;
+      h?: unknown;
+    } | null;
+    if (typeof v?.w === "number" && typeof v.h === "number" && v.w > 0 && v.h > 0)
+      return { w: Math.max(PUSH_DIALOG_MIN_WIDTH, v.w), h: Math.max(PUSH_DIALOG_MIN_HEIGHT, v.h) };
+  } catch {
+    // Unreadable: the default size.
+  }
+  return { w: multi ? MULTI_PUSH_DIALOG_WIDTH : PUSH_DIALOG_WIDTH, h: PUSH_DIALOG_HEIGHT };
+}
+
+function savePushDialogSize(multi: boolean, size: { w: number; h: number }) {
+  try {
+    localStorage.setItem(pushDialogSizeKey(multi), JSON.stringify({ w: Math.round(size.w), h: Math.round(size.h) }));
+  } catch {
+    // Private mode etc.: the size just isn't remembered.
+  }
+}
 
 function PushCommitSubject({ commit }: { commit: Commit }) {
   const metadata = [commit.shortId, commit.author, formatTime(commit.timeMs)].filter(Boolean).join(" · ");
@@ -471,6 +593,7 @@ function MultiPushDialog({
   onClose,
 }: MultiPushDialogProps) {
   const rowHeight = useRowHeight(22);
+  const [initialSize] = useState(() => loadPushDialogSize(true));
   const allRoots = useVcs((s) => s.roots);
   const kinds = useVcs((s) => s.kinds);
   const roots = useMemo(
@@ -482,8 +605,11 @@ function MultiPushDialog({
   const [expanded, setExpanded] = useState<Set<string>>(
     () => new Set(repositories ?? (only === undefined ? [] : [only])),
   );
-  // The selected row: a repository shows all its outgoing changes, a commit its own.
-  const [shown, setShown] = useState<PushNode | null>(null);
+  // The selected row's key: a repository shows all its outgoing changes, a commit its own.
+  const [selection, setSelection] = useState<{ root: string; commit: string | null } | null>(null);
+  const tree = useRef<TreeHandle>(null);
+  // One current repository for the initial ticks and the selected row, as IntelliJ's PushController.
+  const [current] = useState(activeRepository);
   const [loadErrors, setLoadErrors] = useState<Array<{ root: string; message: string }>>([]);
   const [project] = useState(() => useProject.getState().project);
   const [force, setForce] = useState(false);
@@ -492,12 +618,7 @@ function MultiPushDialog({
   const [runHooks, setRunHooks] = useState(true);
   const [remotesOf, setRemotesOf] = useState<Record<string, string[]>>({});
   const [edits, setEdits] = useState<Record<string, { remote?: string; target?: TargetEdit }>>(() =>
-    Object.fromEntries(
-      (review ?? []).map(({ repo, selection }) => [
-        repo,
-        { remote: selection.remote, target: { text: selection.target, remote: null } },
-      ]),
-    ),
+    Object.fromEntries((review ?? []).map(({ repo, selection }) => [repo, { remote: selection.remote }])),
   );
   const edit = (root: string, change: { remote?: string; target?: TargetEdit }) =>
     setEdits((prev) => ({ ...prev, [root]: { ...prev[root], ...change } }));
@@ -548,7 +669,6 @@ function MultiPushDialog({
       setRepos(list);
       // Push all checks what has outgoing commits, plus a new branch of the current repository;
       // Push… from one repository checks it unless it is up to date.
-      const current = currentRepo();
       setChecked(
         new Set(
           list
@@ -568,7 +688,7 @@ function MultiPushDialog({
       alive = false;
       for (const request of requests) void commands.cancelRequest(request).catch(() => undefined);
     };
-  }, [roots, only, repositories, selected, selectedBranch, review]);
+  }, [roots, only, repositories, selected, selectedBranch, review, current]);
 
   const toggle = (root: string) =>
     setChecked((prev) => {
@@ -595,17 +715,18 @@ function MultiPushDialog({
     "detached";
   const targetNameOf = (r: RepoPush) => {
     const target = edits[r.root]?.target;
-    return target ? editedTarget(target) : targetOf(r);
+    return target ? editedTarget(target) : (r.review?.target ?? targetOf(r));
   };
   const specialTarget = (r: RepoPush) => {
-    const reviewed = r.review;
-    if (reviewed && reviewed.remote === shownRemoteOf(r) && reviewed.target === targetNameOf(r)) {
-      return reviewed.specialRef;
-    }
-    return targetNameOf(r) === targetOf(r) && destinationOf(r)?.selection.specialRef;
+    const typed = edits[r.root]?.target;
+    if (typed) return typedSpecialRef(typed);
+    return r.review ? !!r.review.specialRef : !!destinationOf(r)?.selection.specialRef;
   };
+  // A typed ref is checked like a branch name; a refspec destination is taken as configured.
   const targetError = (r: RepoPush) =>
-    shownRemoteOf(r) && !specialTarget(r) ? validateBranchName(targetNameOf(r), true, []) : null;
+    shownRemoteOf(r) && (!specialTarget(r) || edits[r.root]?.target)
+      ? validateBranchName(targetNameOf(r), true, [])
+      : null;
   const reloadDestination = async (r: RepoPush) => {
     if (useProject.getState().project !== project) return;
     try {
@@ -629,11 +750,15 @@ function MultiPushDialog({
     forceWithLease: force && !isProtectedBranch(targetNameOf(r)) && !specialTarget(r),
     setUpstream:
       !!r.branch.head &&
+      !specialTarget(r) &&
       (targetNameOf(r) === targetOf(r) ? (destinationOf(r)?.setUpstream ?? !r.branch.upstream) : !r.branch.upstream),
     tags,
     noVerify: hasHook && !runHooks,
   });
-  const retargetedRepo = (r: RepoPush) => shownRemoteOf(r) !== defaultRemoteOf(r) || targetNameOf(r) !== targetOf(r);
+  const retargetedRepo = (r: RepoPush) =>
+    shownRemoteOf(r) !== defaultRemoteOf(r) ||
+    targetNameOf(r) !== targetOf(r) ||
+    specialTarget(r) !== !!destinationOf(r)?.selection.specialRef;
   // Push… from one repository always pushes it, like the single-repository dialog: an up-to-date
   // branch may still go to another target or carry tags.
   const picked = only === undefined ? (repos ?? []).filter((r) => checked.has(r.root)) : (repos ?? []);
@@ -742,14 +867,35 @@ function MultiPushDialog({
     repo,
     children: outgoingOf(repo).map((commit) => ({ key: `${repo.root}:${commit.id}`, repo, commit })),
   }));
+  // Read from the latest nodes; a commit missing while its repository's commits reload shows
+  // its repository until it is back.
+  const shownNode = selection ? nodes.find((n) => n.repo.root === selection.root) : undefined;
+  const shown =
+    (selection?.commit && shownNode?.children?.find((n) => n.commit?.id === selection.commit)) || shownNode || null;
+  // Like IntelliJ's PushController: Push for the whole project selects the current repository (or
+  // the first); Push for given repositories selects one that is included and has commits, the
+  // current one first. Through the tree, so its keyboard lead follows.
+  const candidates =
+    only === undefined && !repositories && !selected
+      ? nodes
+      : nodes.filter((n) => n.children?.length && (only !== undefined || checked.has(n.repo.root)));
+  const preselect = !shownNode
+    ? ((candidates.find((n) => n.repo.root === current) ?? candidates[0])?.key ?? null)
+    : // A selected commit gone once its repository's commits have reloaded: select its repository.
+      selection?.commit && !shown?.commit && outgoing?.key === outgoingKey
+      ? shownNode.key
+      : null;
+  useLayoutEffect(() => {
+    if (preselect) tree.current?.reveal(preselect);
+  }, [preselect]);
 
   const shownRepo = shown?.repo ?? (only !== undefined ? (repos?.[0] ?? null) : null);
   const repoCommits = shownRepo ? outgoingOf(shownRepo) : EMPTY_PUSH_COMMITS;
-  const shownCommits = useMemo(
-    () =>
-      shown?.commit && repoCommits.some((commit) => commit.id === shown.commit?.id) ? [shown.commit] : repoCommits,
-    [shown, repoCommits],
-  );
+  const shownCommitId = shown?.commit?.id;
+  const shownCommits = useMemo(() => {
+    const commit = shownCommitId && repoCommits.find((c) => c.id === shownCommitId);
+    return commit ? [commit] : repoCommits;
+  }, [shownCommitId, repoCommits]);
   const {
     diff,
     show: showDiff,
@@ -761,12 +907,13 @@ function MultiPushDialog({
       open
       title={only === undefined ? "Push Commits" : tx`Push Commits to ${repoName(only)}`}
       onClose={onClose}
-      width={PUSH_DIALOG_WIDTH}
+      primaryEnter
       minWidth={PUSH_DIALOG_MIN_WIDTH}
-      minHeight={340}
-      maxHeight={PUSH_DIALOG_MAX_HEIGHT}
+      minHeight={PUSH_DIALOG_MIN_HEIGHT}
       className={styles.pushDialog}
       resizable="both"
+      initialSize={initialSize}
+      onResized={(size) => savePushDialogSize(true, size)}
       footerStart={
         <div className={styles.pushOptions}>
           <Checkbox
@@ -809,14 +956,16 @@ function MultiPushDialog({
       <PushReview
         diff={diff}
         onClose={closeDiff}
+        sides={MULTI_REPO_SIDES}
         commits={
           <div
             className={styles.pushTreeWrap}
             onKeyDown={(e) => {
               // Space on a selected repository row includes or excludes it, as its checkbox does.
               const target = e.target as HTMLElement;
-              if (e.key !== " " || e.metaKey || e.ctrlKey || e.altKey || only !== undefined) return;
-              if (!shown || shown.commit || target.closest("input, button, textarea, [contenteditable]")) return;
+              if (e.defaultPrevented || e.key !== " " || e.metaKey || e.ctrlKey || e.altKey || only !== undefined)
+                return;
+              if (!shown || selection?.commit || target.closest("input, button, textarea, [contenteditable]")) return;
               e.preventDefault();
               toggle(shown.repo.root);
             }}
@@ -858,7 +1007,10 @@ function MultiPushDialog({
                 }
                 selected={new Set(shown ? [shown.key] : [])}
                 multiSelect={false}
-                onSelectionChange={(_sel, lead) => setShown(lead)}
+                onSelectionChange={(_sel, lead) =>
+                  setSelection(lead ? { root: lead.repo.root, commit: lead.commit?.id ?? null } : null)
+                }
+                handleRef={tree}
                 rowHeight={rowHeight}
                 aria-label="Outgoing commits"
                 className={styles.boxList}
@@ -883,12 +1035,17 @@ function MultiPushDialog({
                           aria-label={repoName(n.repo.root)}
                         />
                       )}
+                      <RepoColor root={n.repo.root} className={styles.pushRepoColor} />
                       <span className={styles.pushRepoLabel} title={repoName(n.repo.root)}>
                         {repoName(n.repo.root)}
                       </span>
                       <span
                         className={styles.pushSourceBranch}
                         title={n.repo.review?.revision ?? n.repo.branch.head ?? detachedTitle(n.repo.branch.headCommit)}
+                        // A proportional font: about half an em a letter, so a short name gets no more room than its text.
+                        style={{
+                          minWidth: `min(4em, ${((n.repo.review?.revision?.slice(0, 8) ?? sourceLabel(n.repo.branch))?.length ?? 0) / 2}em)`,
+                        }}
                       >
                         {n.repo.review?.revision?.slice(0, 8) ?? sourceLabel(n.repo.branch)}
                       </span>
@@ -902,8 +1059,10 @@ function MultiPushDialog({
                         remotes={remotesOf[n.repo.root] ?? []}
                         remote={shownRemoteOf(n.repo)}
                         onRemote={(remote) => edit(n.repo.root, { remote })}
-                        target={targetField(edits[n.repo.root]?.target, shownRemoteOf(n.repo), targetOf(n.repo))}
-                        onTarget={(text) => edit(n.repo.root, { target: { text, remote: shownRemoteOf(n.repo) } })}
+                        target={targetField(edits[n.repo.root]?.target, shownRemoteOf(n.repo), targetNameOf(n.repo))}
+                        onTarget={(text, branch) =>
+                          edit(n.repo.root, { target: { text, remote: shownRemoteOf(n.repo), branch } })
+                        }
                         changed={retargetedRepo(n.repo)}
                         error={targetError(n.repo)}
                         onDefine={() =>
@@ -917,9 +1076,9 @@ function MultiPushDialog({
                           if (canPush) void push();
                         }}
                       />
-                      {shownRemoteOf(n.repo) && !n.repo.branch.upstream && (
+                      {shownRemoteOf(n.repo) && !n.repo.branch.upstream && !specialTarget(n.repo) && (
                         <span className={styles.pushSourceBranch} title={tx("new remote branch")}>
-                          {tx("new remote branch")}
+                          {tx("New")}
                         </span>
                       )}
                     </span>
@@ -997,7 +1156,7 @@ function PushRowTarget(props: {
   remote: string | null;
   onRemote: (remote: string) => void;
   target: string;
-  onTarget: (target: string) => void;
+  onTarget: (target: string, branch?: boolean) => void;
   /** Pushed elsewhere than to the upstream: the field is marked so the difference is not missed. */
   changed: boolean;
   error: string | null;
@@ -1058,6 +1217,7 @@ function PushDialog({
   onClose: () => void;
 }) {
   const rowHeight = useRowHeight(22);
+  const [initialSize] = useState(() => loadPushDialogSize(false));
   const [project] = useState(() => useProject.getState().project);
   const [repo] = useState(() => pushTarget.repo ?? currentRepo());
   const [root] = useState(() => repo ?? currentRepoRoot());
@@ -1152,15 +1312,20 @@ function PushDialog({
     (remote === trackedRemote ? trackedBranch : null) ??
     head ??
     (revision ? "detached" : null);
-  const [targetOverride, setTargetName] = useState<TargetEdit | null>(
-    reviewed ? { text: reviewed.target, remote: null } : null,
-  );
-  const targetName = targetField(targetOverride, remote, defaultTarget ?? "");
-  const target = targetOverride ? editedTarget(targetOverride) : defaultTarget;
-  const retarget = targetOverride !== null && target !== defaultTarget;
-  const sameReview = reviewed && remote === reviewed.remote && target === reviewed.target;
-  const specialRef = sameReview ? !!reviewed.specialRef : !retarget && !!remoteDestination?.selection.specialRef;
-  const targetError = remote && target !== null && !specialRef ? validateBranchName(target, true, []) : null;
+  const [targetOverride, setTargetName] = useState<TargetEdit | null>(null);
+  const proposedTarget = reviewed?.target ?? defaultTarget;
+  const targetName = targetField(targetOverride, remote, proposedTarget ?? "");
+  const target = targetOverride ? editedTarget(targetOverride) : proposedTarget;
+  const remoteBranchNames = useMemo(() => remoteTargetNames(branches, remote), [branches, remote]);
+  const specialRef = targetOverride
+    ? typedSpecialRef(targetOverride)
+    : reviewed
+      ? !!reviewed.specialRef
+      : !!remoteDestination?.selection.specialRef;
+  const retarget = target !== defaultTarget || specialRef !== !!remoteDestination?.selection.specialRef;
+  // A typed ref is checked like a branch name; a refspec destination is taken as configured.
+  const targetError =
+    remote && target !== null && (!specialRef || targetOverride !== null) ? validateBranchName(target, true, []) : null;
   const setUpstream =
     !!head &&
     !revision &&
@@ -1177,14 +1342,13 @@ function PushDialog({
   const checked = inspection.resultOf(selection);
   const inspectedTip = checked?.state === "fetchRequired" ? null : checked?.remoteTip;
 
-  const remoteBranchNames = useMemo(() => remoteTargetNames(branches, remote), [branches, remote]);
-  const isTrackedTarget = remote === trackedRemote && target === trackedBranch;
+  const isTrackedTarget = !specialRef && remote === trackedRemote && target === trackedBranch;
   const sourceOutgoing =
     branch && "outgoing" in branch && branch.head === head
       ? branch.outgoing
       : branches.find((b) => !b.remote && b.name === head)?.outgoing;
   const configuredTrackingRef = specialRef ? null : knownPushRef(sourceOutgoing, remote, target);
-  const hasTrackingRef = !!configuredTrackingRef || (!!target && remoteBranchNames.includes(target));
+  const hasTrackingRef = !!configuredTrackingRef || (!specialRef && !!target && remoteBranchNames.includes(target));
 
   useEffect(() => {
     if (waitingForCommit) return;
@@ -1295,12 +1459,13 @@ function PushDialog({
           : "Push"
       }
       onClose={onClose}
-      width={commits?.length ? PUSH_DIALOG_WIDTH : 620}
+      primaryEnter
       minWidth={PUSH_DIALOG_MIN_WIDTH}
-      minHeight={340}
-      maxHeight={PUSH_DIALOG_MAX_HEIGHT}
+      minHeight={PUSH_DIALOG_MIN_HEIGHT}
       className={styles.pushDialog}
       resizable="both"
+      initialSize={initialSize}
+      onResized={(size) => savePushDialogSize(false, size)}
       footerStart={
         <div className={styles.pushOptions}>
           <span
@@ -1383,7 +1548,7 @@ function PushDialog({
                 </span>
                 <TargetBranchInput
                   value={targetName}
-                  onChange={(text) => setTargetName({ text, remote })}
+                  onChange={(text, branch) => setTargetName({ text, remote, branch })}
                   branches={remoteBranchNames}
                   remote={remote}
                   repo={root}
@@ -1392,9 +1557,11 @@ function PushDialog({
                 />
               </>
             )}
-            {retarget && (checked?.remoteTip === "" || (checked?.remoteTip == null && !hasTrackingRef)) && (
-              <span className={styles.hint}>{tx("New")}</span>
-            )}
+            {retarget &&
+              !specialRef &&
+              (checked?.remoteTip === "" || (checked?.remoteTip == null && !hasTrackingRef)) && (
+                <span className={styles.hint}>{tx("New")}</span>
+              )}
           </div>
         )}
       </div>

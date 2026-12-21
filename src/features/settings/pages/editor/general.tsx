@@ -7,7 +7,7 @@
  */
 import { useEffect, useId, useState } from "react";
 import clsx from "clsx";
-import { MAX_CODE_INSIGHT_FILE_SIZE_MB } from "@/platform/editorSettings";
+import { MAX_CODE_INSIGHT_FILE_SIZE_MB, OPT_IN_GUTTER_ICON_GROUPS, gutterIconGroupOn } from "@/platform/editorSettings";
 import { commands, isTauri } from "@/platform/ipc";
 import { Checkbox, Icon, Radio, type IconName } from "@/ui";
 import { Row, SearchLabel, Select } from "../../components/Form";
@@ -297,7 +297,7 @@ const APPEARANCE = editorPage({
   id: "editor.general.appearance",
   title: "Appearance",
   order: 1,
-  keywords: ["caret", "line numbers", "whitespace", "indent guides", "distraction free", "zen"],
+  keywords: ["caret", "line numbers", "whitespace", "indent guides", "distraction free", "zen", "color preview"],
   sections: [
     {
       title: "Caret",
@@ -348,11 +348,19 @@ const APPEARANCE = editorPage({
           },
         },
         { t: "check", key: `${P}.appearance.methodSeparators`, label: "Show method separators" },
+        { t: "check", key: `${P}.appearance.colorPreviewBackground`, label: "Show CSS color preview as background" },
         {
           t: "check",
           key: `${P}.appearance.indentGuides`,
           label: "Show indent guides",
-          children: [{ t: "check", key: `${P}.appearance.rainbowIndentGuides`, label: "Rainbow indent guides" }],
+          children: [
+            {
+              t: "check",
+              key: `${P}.appearance.rainbowIndentGuides`,
+              label: "Rainbow indent guides",
+              children: [{ t: "check", key: `${P}.appearance.rainbowIndentGuidesFill`, label: "Fill indent levels" }],
+            },
+          ],
         },
       ],
     },
@@ -539,6 +547,7 @@ const FOLDING = editorPage({
           t: "check",
           key: `${P}.folding.showOutline`,
           label: "Show code folding outline",
+          children: [{ t: "check", key: `${P}.folding.showBottomArrows`, label: "Show bottom arrows" }],
           inline: {
             kind: "select",
             key: `${P}.folding.outlineVisibility`,
@@ -590,6 +599,7 @@ const TABS = editorPage({
           component: TabRows,
         },
         { t: "check", key: `${P}.tabs.pinnedSeparateRow`, label: "Show pinned tabs in a separate row" },
+        { t: "check", key: `${P}.tabs.smallLabels`, label: "Use small font for labels" },
         { t: "check", key: `${P}.tabs.showFileIcon`, label: "Show file icon" },
         { t: "check", key: `${P}.tabs.showExtension`, label: "Show file extension" },
         {
@@ -747,6 +757,14 @@ const GUTTER_OPTIONS: ReadonlyArray<{ id: string; label: string; icon?: IconName
     keywords: ["Implementing and overriding", "super method", "overrides", "implements"],
   },
   { id: "colors", label: "Color preview", keywords: ["color", "swatch", "colour"] },
+  {
+    id: "springRequests",
+    label: "Spring request mappings",
+    icon: "gutter-spring-request",
+    keywords: ["Spring", "HTTP", "API"],
+  },
+  { id: "recursion", label: "Recursive call", icon: "gutter-recursive", keywords: ["recursion", "recursive"] },
+  { id: "lambda", label: "Lambda", icon: "gutter-lambda", keywords: ["lambda", "functional interface"] },
 ];
 
 const GUTTER = editorPage({
@@ -769,7 +787,8 @@ const GUTTER = editorPage({
 });
 
 function GutterIconList() {
-  const [disabled, set] = useSetting<string[]>(`${P}.gutterIconsDisabled`);
+  const [disabled, setDisabled] = useSetting<string[]>(`${P}.gutterIconsDisabled`);
+  const [enabled, setEnabled] = useSetting<string[]>(`${P}.gutterIconsEnabled`);
   const [master] = useSetting<boolean>(`${P}.showGutterIcons`);
   const query = useSearchQuery();
   return (
@@ -787,10 +806,14 @@ function GutterIconList() {
             </span>
             <Checkbox
               className={styles.gutterIconChoice}
-              checked={!disabled.includes(id)}
+              checked={gutterIconGroupOn({ gutterIconsDisabled: disabled, gutterIconsEnabled: enabled }, id)}
               disabled={!master}
               label={<SearchLabel text={label} />}
-              onChange={(on) => set(on ? disabled.filter((x) => x !== id) : [...disabled, id])}
+              onChange={(on) => {
+                const optIn = OPT_IN_GUTTER_ICON_GROUPS.includes(id);
+                const [list, set] = optIn ? [enabled, setEnabled] : [disabled, setDisabled];
+                set(on === optIn ? [...list, id] : list.filter((x) => x !== id));
+              }}
             />
           </li>
         );
@@ -833,6 +856,8 @@ const SMART_KEYS = editorPage({
     "paste",
     "whitespace",
     "indent",
+    "brace",
+    "reformat",
     "semicolon",
     "case",
     "snake case",
@@ -864,6 +889,7 @@ const SMART_KEYS = editorPage({
           hint: "In foo(bar|), typing ; gives foo(bar);|. Only when nothing but ) follows the caret; not in for headers, strings or comments.",
         },
         { t: "check", key: `${P}.smartKeys.simultaneousTagEditing`, label: "Simultaneous <tag></tag> editing" },
+        { t: "check", key: `${P}.smartKeys.reformatBlockOnTypingBrace`, label: "Reformat block on typing '}'" },
       ],
     },
     {
@@ -1004,7 +1030,7 @@ const CODE_EDITING = editorPage({
   id: "editor.codeEditing",
   title: "Code Editing",
   order: 21,
-  keywords: ["highlight", "quick documentation", "hover", "error"],
+  keywords: ["highlight", "quick documentation", "hover", "error", "diagnostic", "source", "tooltip"],
   sections: [
     {
       title: "Highlight on Caret Movement",
@@ -1042,6 +1068,12 @@ const CODE_EDITING = editorPage({
           key: `${P}.codeEditing.nextErrorErrorsOnly`,
           label: "Next error action goes to high priority problems only",
         },
+        {
+          t: "check",
+          key: `${P}.codeEditing.showDiagnosticSourceOnHover`,
+          label: "Show diagnostic source and code on hover",
+          hint: "Shows the language server and rule code beneath each problem in editor tooltips. The Problems tool window always shows them.",
+        },
       ],
     },
   ],
@@ -1056,7 +1088,17 @@ const INLAY_HINTS = editorPage({
   id: "editor.inlayHints",
   title: "Inlay Hints",
   order: 33,
-  keywords: ["hints", "code vision", "code lens", "usages", "code author", "parameter hints", "type hints"],
+  keywords: [
+    "hints",
+    "code vision",
+    "code lens",
+    "usages",
+    "inheritors",
+    "implementations",
+    "code author",
+    "parameter hints",
+    "type hints",
+  ],
   sections: [
     {
       items: [
@@ -1090,6 +1132,11 @@ const INLAY_HINTS = editorPage({
                 },
                 { t: "check", key: `${P}.inlay.codeVisionNoUsages`, label: "Show “no usages”" },
               ],
+            },
+            {
+              t: "check",
+              key: `${P}.inlay.codeVisionInheritors`,
+              label: "Inheritors",
             },
             {
               t: "check",

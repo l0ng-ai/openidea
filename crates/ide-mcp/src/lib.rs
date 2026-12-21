@@ -44,6 +44,7 @@ pub const SESSION_NONCE_HEADER: &str = "x-openidea-mcp-nonce";
 /// Environment variable passed to `--mcp-stdio` holding the per-session capability nonce.
 pub const SESSION_NONCE_ENV: &str = "OPENIDEA_MCP_NONCE";
 /// The command-line flag that runs the executable as the stdio bridge.
+pub const SWARM_STDIO_FLAG: &str = "--swarm-mcp-stdio";
 pub const STDIO_FLAG: &str = "--mcp-stdio";
 
 /// Mints a fresh 256-bit OS CSPRNG hex capability nonce for a single live agent session.
@@ -74,6 +75,24 @@ pub enum ToolCallError {
     Failed(String),
 }
 
+/// A private MCP endpoint. Each bearer credential identifies a live member session.
+pub trait SessionTools: Send + Sync + 'static {
+    fn name(&self) -> &'static str;
+    fn accepts(&self, credential: &str) -> bool;
+    fn tools(&self) -> Vec<Tool>;
+    fn call(
+        &self,
+        credential: &str,
+        name: &str,
+        arguments: serde_json::Value,
+        cancel: CancellationToken,
+    ) -> Result<String, ToolCallError>;
+}
+
+/// A stdio bridge with these variables connects only to its private loopback endpoint.
+pub const SWARM_PORT_ENV: &str = "OPENIDEA_SWARM_MCP_PORT";
+pub const SWARM_TOKEN_ENV: &str = "OPENIDEA_SWARM_MCP_TOKEN";
+
 /// Where the tools come from (the IDE host). Calls block; the server runs
 /// them off its async threads.
 pub trait ToolRegistry: Send + Sync + 'static {
@@ -89,6 +108,15 @@ pub trait ToolRegistry: Send + Sync + 'static {
     /// The tools callable for `project` (one of [`Self::projects`] or a root
     /// [`Self::resolve`] gave). `Err` says why there are none (an unsupported project).
     fn tools(&self, project: &Path) -> Result<Vec<Tool>, String>;
+    /// Whether `project` has other trusted projects attached to its workspace.
+    fn has_attached_projects(&self, _project: &Path) -> bool {
+        false
+    }
+    /// Like [`Self::tools`], scoped to the live OpenIDEA agent session identified by
+    /// `session_nonce` when the request came from one.
+    fn tools_for_session(&self, project: &Path, _session_nonce: Option<&str>) -> Result<Vec<Tool>, String> {
+        self.tools(project)
+    }
     /// The tools listed on a connection whose project doesn't resolve (a folder no project
     /// serves, or no folder and not exactly one window): those a trusted project gets. Each
     /// call still resolves its project and refuses by that project's trust.

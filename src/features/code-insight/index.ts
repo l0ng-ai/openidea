@@ -3,8 +3,10 @@
  * type hierarchies, and language server status. Editor-side LSP features live
  * in `editor/lsp`; the two talk only through actions.
  */
+import { alsoInDiff } from "@/editor/lsp/lsp";
 import { registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 import {
   registerAgentContextSource,
   registerMenuGroup,
@@ -30,14 +32,16 @@ import {
   showUsageResults,
   showUsagesPopup,
 } from "./usages";
+import { viewContext, type CaretContext } from "./ipc";
 import { HierarchyTabs, HierarchyView } from "./HierarchyView";
+import { showBytecode } from "./bytecode";
 import { resetHierarchy, showHierarchy } from "./hierarchy";
 import { installServerEvents, linterCovers } from "./servers";
 import { ServerStatus } from "./ServerStatus";
 import { reportProblems } from "./problemsReport";
 import { installWorkspaceEditUndo } from "./workspaceUndo";
 
-const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus)";
+const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus";
 
 /** Recent Find Usages: IDEA's list of the last searches; the chosen one runs again in the tool window. */
 function showRecentUsages() {
@@ -56,17 +60,25 @@ function useErrorBadge(): number | null {
 
 export function activate(): () => void {
   let root = useProject.getState().project?.root ?? null;
+  const resetProject = () => {
+    clearProblems();
+    resetUsages();
+    resetHierarchy();
+  };
   const unsubProject = useProject.subscribe((s) => {
     const r = s.project?.root ?? null;
     if (r !== root) {
       root = r;
-      clearProblems();
-      resetUsages();
-      resetHierarchy();
+      resetProject();
     }
+  });
+  const unsubRemote = useRemote.subscribe((s, prev) => {
+    if (!prev.session) return;
+    if (s.session !== prev.session || (s.lost !== null && prev.lost === null)) resetProject();
   });
   const disposers = [
     unsubProject,
+    unsubRemote,
     installProblemsEvents(),
     registerAgentContextSource({
       id: "problems",
@@ -142,14 +154,26 @@ export function activate(): () => void {
     }),
     registerOverlay({ id: "code-insight.usagesPopup", component: UsagesPopup }),
     registerActions([
-      { id: "find.usages", title: "Find Usages", category: "Find", when: EDITOR_WHEN, run: () => findUsages() },
-      {
-        id: "find.showUsages",
-        title: "Show Usages",
-        category: "Find",
-        when: EDITOR_WHEN,
-        run: () => showUsagesPopup(),
-      },
+      alsoInDiff(
+        {
+          id: "find.usages",
+          title: "Find Usages",
+          category: "Find",
+          when: EDITOR_WHEN,
+          run: ({ arg }: { arg?: unknown }) => findUsages(arg as CaretContext | undefined),
+        },
+        (view) => findUsages(viewContext(view)),
+      ),
+      alsoInDiff(
+        {
+          id: "find.showUsages",
+          title: "Show Usages",
+          category: "Find",
+          when: `${EDITOR_WHEN} || usagesWidenable`,
+          run: () => showUsagesPopup(),
+        },
+        (view) => showUsagesPopup(viewContext(view)),
+      ),
       {
         id: "find.recentUsages",
         title: "Recent Find Usages",
@@ -201,6 +225,22 @@ export function activate(): () => void {
         category: "Navigate",
         when: EDITOR_WHEN,
         run: () => showHierarchy("type"),
+      },
+      {
+        id: "navigate.methodHierarchy",
+        title: "Method Hierarchy",
+        category: "Navigate",
+        when: EDITOR_WHEN,
+        run: () => showHierarchy("method"),
+      },
+      {
+        id: "view.showBytecode",
+        title: "Show Bytecode",
+        description: "Shows the javap output of the compiled class at the caret",
+        category: "View",
+        when: `${EDITOR_WHEN} && editorLangId == java`,
+        keywords: ["javap", "class file", "disassemble"],
+        run: () => showBytecode(),
       },
     ]),
   ];

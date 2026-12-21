@@ -4,9 +4,18 @@
  * requests into the `generated-requests.http` scratch and open it.
  */
 import { RangeSet, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
-import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import {
+  Decoration,
+  EditorView,
+  GutterMarker,
+  ViewPlugin,
+  WidgetType,
+  type DecorationSet,
+  type ViewUpdate,
+} from "@codemirror/view";
 import {
   activeEditor,
+  gutterIconsOn,
   iconAreaSource,
   intentionProviders,
   mapLineStart,
@@ -14,21 +23,35 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import { appendGeneratedRequests } from "../generatedRequests";
+import { applyHostVariable } from "../hostVariable";
+import { executeAction } from "@/platform/actions";
+import { writeClipboardText } from "@/platform/clipboard";
+import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
-import { gutterIconMarkup, showContextMenu, type MenuItem } from "@/ui";
-import { notifications, type MenuGroupContext } from "@/workbench/contributions";
+import { gutterIconMarkup, iconMarkup, showContextMenu, type MenuItem } from "@/ui";
+import { notifications, onEndpointsChanged, type MenuGroupContext } from "@/workbench/contributions";
+import {
+  invalidateJaxrsEditorMemo,
+  jaxrsControllersForEditor,
+  jaxrsControllersSync,
+  mayHaveJaxrsControllers,
+} from "../jaxrs/routeIndex";
 import { constantPool } from "./constants";
 import { springAt, springControllers, type Controller, type Endpoint } from "./endpoints";
 import { findClientItems } from "./feignNavigation";
-import { bodyLookup, findHost, renderRequest, skeleton, type SourceReader } from "./request";
+import { bodyLookup, findHost, renderRequest, requestAddress, skeleton, type SourceReader } from "./request";
 import { parseSource } from "./source";
 import styles from "../HttpClient.module.css";
 
 export const SPRING_LANGUAGES = new Set(["java", "kotlin"]);
 export const GENERATE_REQUEST = "http.generateSpringRequest";
 export const GENERATE_CONTROLLER_REQUESTS = "http.generateSpringControllerRequests";
+
+export const URL_ACTIONS = "http.springUrlActions";
+export const COPY_URL = "http.copySpringUrl";
+export const MODULE_ENDPOINTS = "http.showModuleEndpoints";
 
 export const sourceReader: SourceReader = {
   read: async (path) => {
@@ -44,6 +67,14 @@ export const sourceReader: SourceReader = {
 /** Controllers of `text`, with the other classes' constants loaded so far. */
 function controllersIn(text: string): Controller[] {
   return springControllers(text, (file) => constantPool().resolverFor(file));
+}
+
+function allControllersIn(sourcePath: string, text: string): { spring: Controller[]; jaxrs: Controller[] } {
+  const root = useProject.getState().project?.root ?? null;
+  return {
+    spring: controllersIn(text),
+    jaxrs: jaxrsControllersSync(root, sourcePath, text),
+  };
 }
 
 /** One request per endpoint (`paths[i]` picks another path of the mapping). */
@@ -73,7 +104,7 @@ export async function generateRequests(sourcePath: string, text: string, targets
         body: endpoint.bodyType ? skeleton(endpoint.bodyType, lookup) : undefined,
       }),
     );
-    await appendGeneratedRequests(blocks);
+    await appendGeneratedRequests(await applyHostVariable(blocks, host));
   } catch (err) {
     notifications().notify({
       level: "error",
@@ -112,16 +143,33 @@ function controllerItems(sourcePath: string, text: string, c: Controller): MenuI
     : [];
 }
 
+/** Innermost controller and endpoint across Spring and JAX-RS at `offset` (Spring wins range ties). */
+function controllerAt(
+  spring: Controller[],
+  jaxrs: Controller[],
+  offset: number,
+): { controller: Controller | null; endpoint: Endpoint | null; framework: "spring" | "jaxrs" } {
+  const s = springAt(spring, offset);
+  const j = springAt(jaxrs, offset);
+  if (s.controller && j.controller) {
+    const sSpan = s.controller.range.to - s.controller.range.from;
+    const jSpan = j.controller.range.to - j.controller.range.from;
+    return jSpan < sSpan ? { ...j, framework: "jaxrs" } : { ...s, framework: "spring" };
+  }
+  return s.controller ? { ...s, framework: "spring" } : { ...j, framework: "jaxrs" };
+}
+
 /** Editor context menu items for the caret at `offset`: the generate actions (a path choice for several paths). */
 export function springMenuItems(sourcePath: string, text: string, offset: number): MenuItem[] {
-  const { controller, endpoint } = springAt(controllersIn(text), offset);
+  const { spring, jaxrs } = allControllersIn(sourcePath, text);
+  const { controller, endpoint, framework } = controllerAt(spring, jaxrs, offset);
   const items: MenuItem[] = [];
   if (endpoint)
     items.push(
       endpoint.paths.length > 1
         ? generateRequestItem(sourcePath, text, endpoint)
         : { kind: "action", action: GENERATE_REQUEST, icon: "file-http" },
-      ...findClientItems(sourcePath, text, endpoint.offset),
+      ...(framework === "spring" ? findClientItems(sourcePath, text, endpoint.offset) : []),
     );
   if (controller?.endpoints.length)
     items.push({ kind: "action", action: GENERATE_CONTROLLER_REQUESTS, icon: "file-http" });
@@ -137,12 +185,23 @@ export function menuGroupItems(ctx: MenuGroupContext): MenuItem[] {
   return springMenuItems(path, ctx.text, e.view.state.selection.main.head);
 }
 
-/** The generate actions at the caret of the active editor. */
-export async function generateAtCaret(scope: "endpoint" | "controller"): Promise<void> {
+/** Where an action works: `arg.offset` (the URL icon that was clicked), else the caret. */
+export function springTarget(arg?: unknown) {
   const e = activeEditor();
-  if (!e || !SPRING_LANGUAGES.has(e.ctx.language)) return;
+  if (!e || !SPRING_LANGUAGES.has(e.ctx.language)) return null;
+  const { offset, path } = (arg ?? {}) as { offset?: number; path?: string };
   const text = e.view.state.doc.toString();
-  const { controller, endpoint } = springAt(controllersIn(text), e.view.state.selection.main.head);
+  const at = offset ?? e.view.state.selection.main.head;
+  const { spring, jaxrs } = allControllersIn(e.ctx.path, text);
+  const { controller, endpoint } = controllerAt(spring, jaxrs, at);
+  return { view: e.view, sourcePath: e.ctx.path, text, at, path, controller, endpoint };
+}
+
+/** The generate actions at the caret of the active editor. */
+export async function generateAtCaret(scope: "endpoint" | "controller", arg?: unknown): Promise<void> {
+  const target = springTarget(arg);
+  if (!target) return;
+  const { sourcePath, text, controller, endpoint, path } = target;
   const endpoints = scope === "endpoint" ? (endpoint ? [endpoint] : []) : (controller?.endpoints ?? []);
   if (!endpoints.length) {
     notifications().notify({
@@ -153,9 +212,9 @@ export async function generateAtCaret(scope: "endpoint" | "controller"): Promise
     return;
   }
   await generateRequests(
-    e.ctx.path,
+    sourcePath,
     text,
-    endpoints.map((x) => ({ endpoint: x })),
+    endpoints.map((x) => ({ endpoint: x, path })),
   );
 }
 
@@ -164,6 +223,7 @@ export async function generateAtCaret(scope: "endpoint" | "controller"): Promise
 interface Mark {
   pos: number;
   offset: number;
+  framework: "spring" | "jaxrs";
   /** Endpoint key or the controller's name. */
   key: string;
   title: string;
@@ -181,30 +241,148 @@ const marksField = StateField.define<Mark[]>({
   },
 });
 
-function computeMarks(state: EditorState): Mark[] {
+function computeMarks(state: EditorState, spring: Controller[], jaxrs: Controller[]): Mark[] {
   const doc = state.doc;
   const marks: Mark[] = [];
   const lineStart = (offset: number) => doc.lineAt(Math.min(offset, doc.length)).from;
-  for (const c of controllersIn(doc.toString())) {
-    if (c.endpoints.length)
-      marks.push({
-        pos: lineStart(c.offset),
-        offset: c.offset,
-        key: `class:${c.name}`,
-        title: "Generate Requests for Controller",
-        items: (path, text) => controllerItems(path, text, c),
-      });
-    for (const e of c.endpoints)
-      marks.push({
-        pos: lineStart(e.offset),
-        offset: e.offset,
-        key: `${e.httpMethod} ${e.paths.join(",")}`,
-        title: `${e.httpMethod} ${e.paths[0] ?? "/"}`,
-        items: (path, text) => [generateRequestItem(path, text, e), ...findClientItems(path, text, e.offset)],
-      });
-  }
+  const push = (controllers: Controller[], framework: "spring" | "jaxrs") => {
+    for (const c of controllers) {
+      if (c.endpoints.length)
+        marks.push({
+          pos: lineStart(c.offset),
+          offset: c.offset,
+          framework,
+          key: `${framework}:class:${c.name}`,
+          title: "Generate Requests for Controller",
+          items: (path, text) => controllerItems(path, text, c),
+        });
+      for (const e of c.endpoints)
+        marks.push({
+          pos: lineStart(e.offset),
+          offset: e.offset,
+          framework,
+          key: `${framework}:${e.httpMethod} ${e.paths.join(",")}`,
+          title: `${e.httpMethod} ${e.paths[0] ?? "/"}`,
+          items: (path, text) => [
+            generateRequestItem(path, text, e),
+            ...(framework === "spring" ? findClientItems(path, text, e.offset) : []),
+          ],
+        });
+    }
+  };
+  push(spring, "spring");
+  push(jaxrs, "jaxrs");
   // One icon per line (the first wins).
   return marks.filter((m, i) => marks.findIndex((x) => x.pos === m.pos) === i);
+}
+
+// --- URL icons -------------------------------------------------------------------
+
+/** The globe before a mapping's path string. */
+class UrlWidget extends WidgetType {
+  override eq() {
+    return true;
+  }
+  override toDOM(view: EditorView) {
+    const el = document.createElement("button");
+    el.type = "button";
+    // Alt+Enter and Find Action are the keyboard's way in; Tab stays with the editor.
+    el.tabIndex = -1;
+    el.className = styles.urlIcon ?? "";
+    el.title = tx("Actions for URL");
+    el.setAttribute("aria-label", el.title);
+    el.innerHTML = (iconMarkup("web", 14) ?? "") + (iconMarkup("chevron-down", 10) ?? "");
+    el.addEventListener("mousedown", (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      // The popup's actions work in the active editor: make it this one, and get focus back on close.
+      view.focus();
+      const rect = el.getBoundingClientRect();
+      showUrlActions(view.posAtDOM(el), { x: rect.left, y: rect.bottom + 2 });
+    });
+    return el;
+  }
+  override ignoreEvent() {
+    return true;
+  }
+}
+
+const urlWidget = Decoration.widget({ widget: new UrlWidget(), side: -1 });
+
+const setUrls = StateEffect.define<DecorationSet>();
+
+const urlsField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(setUrls)) return e.value;
+    return value.map(tr.changes);
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+function computeUrls(state: EditorState, controllers: Controller[]): DecorationSet {
+  const offsets = controllers.flatMap((c) => [...c.urls, ...c.endpoints.flatMap((e) => e.urls)]);
+  return Decoration.set(
+    offsets.filter((at) => at <= state.doc.length).map((at) => urlWidget.range(at)),
+    true,
+  );
+}
+
+/** "Actions for URL" of the mapping at `offset` (the method's, else the controller's class mapping). */
+function showUrlActions(offset: number, at: { x: number; y: number }): boolean {
+  const target = springTarget({ offset });
+  const { controller, endpoint } = target ?? {};
+  const paths = endpoint?.paths ?? (controller?.urls.length ? controller.paths : []);
+  if (!paths.length) return false;
+  const item = (action: string, label: string, icon: string): MenuItem =>
+    paths.length > 1
+      ? {
+          label,
+          icon,
+          submenu: paths.map((path) => ({
+            label: path,
+            verbatim: true,
+            run: () => void executeAction(action, { offset, path }),
+          })),
+        }
+      : { kind: "action", action, label, icon, arg: { offset } };
+  const items: MenuItem[] = [item(COPY_URL, "Copy Full URL", "copy")];
+  if (endpoint) items.push(item(GENERATE_REQUEST, "Generate Request in HTTP Client", "file-http"));
+  else if (controller!.endpoints.length)
+    items.push({ kind: "action", action: GENERATE_CONTROLLER_REQUESTS, icon: "file-http", arg: { offset } });
+  items.push({ kind: "action", action: MODULE_ENDPOINTS, icon: "toolwindow-endpoints", arg: { offset } });
+  showContextMenu(at, items, { title: "Actions for URL" });
+  return true;
+}
+
+/** The action "Actions for URL": the popup at the caret. */
+export function urlActionsAtCaret(): void {
+  const target = springTarget();
+  if (!target) return;
+  const coords = target.view.coordsAtPos(target.at);
+  if (!showUrlActions(target.at, { x: coords?.left ?? 0, y: (coords?.bottom ?? 0) + 2 }))
+    notifications().notify({ level: "info", title: "No Spring request mapping at the caret", key: "http-generate" });
+}
+
+export async function copyUrlAtCaret(arg?: unknown): Promise<void> {
+  const target = springTarget(arg);
+  if (!target) return;
+  const path = target.path ?? target.endpoint?.paths[0] ?? target.controller?.paths[0];
+  if (path === undefined) {
+    notifications().notify({ level: "info", title: "No Spring request mapping at the caret", key: "http-generate" });
+    return;
+  }
+  try {
+    const root = useProject.getState().project?.root ?? null;
+    await writeClipboardText(requestAddress(await findHost(target.sourcePath, root, sourceReader), path));
+  } catch (err) {
+    notifications().notify({
+      level: "error",
+      title: "Cannot copy the URL",
+      body: err instanceof Error ? err.message : String(err),
+      key: "http-generate",
+    });
+  }
 }
 
 class SpringMarker extends GutterMarker {
@@ -212,16 +390,22 @@ class SpringMarker extends GutterMarker {
     super();
   }
   override eq(other: GutterMarker): boolean {
-    return other instanceof SpringMarker && other.mark.key === this.mark.key && other.mark.title === this.mark.title;
+    return (
+      other instanceof SpringMarker &&
+      other.mark.framework === this.mark.framework &&
+      other.mark.key === this.mark.key &&
+      other.mark.title === this.mark.title
+    );
   }
   override toDOM(): Node {
     const el = document.createElement("div");
     el.className = styles.runMarker ?? "";
-    el.dataset.iconSource = "spring";
+    el.dataset.iconSource = this.mark.framework;
     el.title = this.mark.title;
     el.setAttribute("role", "button");
     el.setAttribute("aria-label", this.mark.title);
-    el.innerHTML = gutterIconMarkup("file-http") ?? "";
+    el.innerHTML =
+      gutterIconMarkup(this.mark.framework === "spring" ? "gutter-spring-request" : "gutter-endpoint") ?? "";
     return el;
   }
 }
@@ -233,8 +417,20 @@ export function springEditorExtension(ctx: EditorDocContext): Extension {
   const path = ctx.path;
   const detector = ViewPlugin.fromClass(
     class {
+      seq = 0;
       timer: ReturnType<typeof setTimeout> | undefined;
+      unsubscribeEndpoints: () => void;
+      unsubscribeProject: () => void;
       constructor(readonly view: EditorView) {
+        this.unsubscribeEndpoints = onEndpointsChanged(() => {
+          const text = this.view.state.doc.toString();
+          const root = useProject.getState().project?.root ?? null;
+          // Both frameworks can take a path from a dependency, even with the editor text unchanged.
+          if (this.view.state.field(marksField).length || mayHaveJaxrsControllers(root, path, text)) this.schedule(0);
+        });
+        this.unsubscribeProject = useProject.subscribe((state, previous) => {
+          if (state.project?.root !== previous.project?.root) this.schedule(0);
+        });
         this.schedule(0);
       }
       update(u: ViewUpdate) {
@@ -242,19 +438,47 @@ export function springEditorExtension(ctx: EditorDocContext): Extension {
       }
       schedule(delay: number) {
         clearTimeout(this.timer);
+        // Bump seq immediately so an in-flight async JAX-RS resolution cannot apply stale offsets after a new edit.
+        const seq = ++this.seq;
         this.timer = setTimeout(() => {
-          const found = computeMarks(this.view.state);
-          const cur = this.view.state.field(marksField);
-          const same =
-            cur.length === found.length &&
-            cur.every((m, i) => m.pos === found[i]!.pos && m.offset === found[i]!.offset && m.key === found[i]!.key);
-          if (!same) this.view.dispatch({ effects: setMarks.of(found) });
-          // Paths built from other classes' constants: load those classes, then mark again.
-          if (found.length) {
-            const pool = constantPool();
-            void pool.load([parseSource(this.view.state.doc.toString())]).then((loaded) => {
-              if (loaded && pool === constantPool() && !this.destroyed) this.schedule(0);
-            });
+          const doc = this.view.state.doc;
+          const text = doc.toString();
+          const root = useProject.getState().project?.root ?? null;
+          const spring = controllersIn(text);
+          const apply = (jaxrs: Controller[]) => {
+            if (this.destroyed || seq !== this.seq || this.view.state.doc !== doc) return;
+            const found = computeMarks(this.view.state, spring, jaxrs);
+            const urls = computeUrls(this.view.state, [...spring, ...jaxrs]);
+            if (!RangeSet.eq([this.view.state.field(urlsField)], [urls]))
+              this.view.dispatch({ effects: setUrls.of(urls) });
+            const cur = this.view.state.field(marksField);
+            const same =
+              cur.length === found.length &&
+              cur.every(
+                (m, i) =>
+                  m.pos === found[i]!.pos &&
+                  m.offset === found[i]!.offset &&
+                  m.framework === found[i]!.framework &&
+                  m.key === found[i]!.key,
+              );
+            if (!same) this.view.dispatch({ effects: setMarks.of(found) });
+            // Paths built from other classes' constants: load those classes, then mark again.
+            if (found.length || urls.size > 0 || text.includes("jakarta.ws.rs") || text.includes("javax.ws.rs")) {
+              const pool = constantPool();
+              void pool.load([parseSource(text)]).then((loaded) => {
+                if (loaded && pool === constantPool() && !this.destroyed) {
+                  invalidateJaxrsEditorMemo();
+                  this.schedule(0);
+                }
+              });
+            }
+          };
+          const hadJaxrs = this.view.state.field(marksField).some((m) => m.framework === "jaxrs");
+          apply(jaxrsControllersSync(root, path, text));
+          if (root && (hadJaxrs || mayHaveJaxrsControllers(root, path, text))) {
+            void jaxrsControllersForEditor(root, path, text)
+              .then(apply)
+              .catch(() => undefined);
           }
         }, delay);
       }
@@ -262,15 +486,32 @@ export function springEditorExtension(ctx: EditorDocContext): Extension {
       destroy() {
         this.destroyed = true;
         clearTimeout(this.timer);
+        this.unsubscribeEndpoints();
+        this.unsubscribeProject();
       }
     },
   );
   const intentions = (view: EditorView): ContributedIntention[] => {
-    // Only files that have mappings (the gutter found some) are parsed again here.
-    if (!view.state.field(marksField, false)?.length) return [];
+    // Only files that have mappings (the gutter or URL icons found some) are parsed again here.
+    if (!view.state.field(marksField, false)?.length && view.state.field(urlsField, false)?.size === 0) return [];
     const text = view.state.doc.toString();
-    const { controller, endpoint } = springAt(controllersIn(text), view.state.selection.main.head);
+    const { spring, jaxrs } = allControllersIn(path, text);
+    const { controller, endpoint } = controllerAt(spring, jaxrs, view.state.selection.main.head);
     const out: ContributedIntention[] = [];
+    // "Actions for URL" on the lines that show the globe.
+    const line = view.state.doc.lineAt(view.state.selection.main.head);
+    let url: number | null = null;
+    view.state.field(urlsField).between(line.from, line.to, (from) => {
+      url = from;
+      return false;
+    });
+    if (url !== null)
+      out.push({
+        id: URL_ACTIONS,
+        label: "Actions for URL",
+        icon: "web",
+        run: () => urlActionsAtCaret(),
+      });
     if (endpoint)
       out.push({
         id: GENERATE_REQUEST,
@@ -294,20 +535,32 @@ export function springEditorExtension(ctx: EditorDocContext): Extension {
   };
   return [
     marksField,
+    urlsField,
     detector,
     intentionProviders.of(intentions),
     // In the shared icon area, after the run icons.
     iconAreaSource.of({
       order: 30,
-      markers: (view) =>
-        RangeSet.of(
-          view.state.field(marksField).map((m) => new SpringMarker(m).range(m.pos)),
-          true,
-        ),
+      markers: (view) => {
+        if (!gutterIconsOn(view.state)) return RangeSet.empty;
+        const springOn = gutterIconsOn(view.state, "springRequests");
+        const visible = view.state.field(marksField).filter((m) => m.framework !== "spring" || springOn);
+        return visible.length
+          ? RangeSet.of(
+              visible.map((m) => new SpringMarker(m).range(m.pos)),
+              true,
+            )
+          : RangeSet.empty;
+      },
       mousedown: (view, block, event) => {
-        if (event.button !== 0) return false;
-        const el = (event.target as HTMLElement).closest?.('[data-icon-source="spring"]') as HTMLElement | null;
-        const mark = el && view.state.field(marksField).find((m) => m.pos === block.from);
+        if (event.button !== 0 || !gutterIconsOn(view.state)) return false;
+        const springOn = gutterIconsOn(view.state, "springRequests");
+        const el = (event.target as HTMLElement).closest?.(
+          '[data-icon-source="spring"], [data-icon-source="jaxrs"]',
+        ) as HTMLElement | null;
+        const mark =
+          el &&
+          view.state.field(marksField).find((m) => m.pos === block.from && (m.framework !== "spring" || springOn));
         if (!el || !mark) return false;
         const rect = el.getBoundingClientRect();
         event.preventDefault();

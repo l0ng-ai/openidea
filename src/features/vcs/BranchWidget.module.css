@@ -99,12 +99,24 @@
   align-items: center;
   gap: var(--space-2);
 }
+.disabledAction {
+  color: var(--fg-faint);
+  cursor: default;
+}
 .rowIcon {
   flex: none;
   color: var(--fg-icon);
 }
 .currentIcon {
   color: var(--accent);
+}
+/* A 14px icon in the 16px column of the branch star, so the icons and names of a level line up. */
+.treeIcon {
+  margin: 0 1px;
+}
+/* A folder's chevron hangs to the left of that column, as in IDEA. */
+.folderChevron {
+  margin-inline: calc(-12px - var(--space-1)) calc(var(--space-1) - var(--space-2));
 }
 .label {
   flex: 0 1 auto;
@@ -189,12 +201,9 @@
   margin: 0 4px;
   background: var(--border-popup);
 }
-.repoColor {
-  flex: none;
-  width: 10px;
-  height: 10px;
+/* In a 14px row icon's place. */
+.row > .repoColor {
   margin: 0 2px;
-  border-radius: 2px;
 }
 .subChevron {
   flex: none;
@@ -202,4 +211,17 @@
 }
 .groupRow {
   color: var(--fg-secondary);
+}
+
+:global(:root[data-form-factor="phone"]) .keys,
+:global(:root[data-form-factor="phone"]) .branchIcon {
+  display: none;
+}
+:global(:root[data-form-factor="phone"]) .star {
+  width: var(--h-list-row);
+  height: var(--h-list-row);
+  margin-inline-start: calc(-1 * var(--space-2));
+}
+:global(:root[data-form-factor="phone"]) .star .starIcon {
+  visibility: visible;
 }

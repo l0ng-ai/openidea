@@ -4,13 +4,22 @@
  * workbench events it subscribed to (`events.subscribe`), reported in
  * batches.
  */
+import { clearDiffReviews } from "@/workbench/review/diffSession";
 import { readClipboardPlainText, readClipboardPng, writeClipboardText } from "@/platform/clipboard";
 import { choosePath, chooseSavePath } from "@/platform/choosePath";
-import { providePluginTestParser, providePluginTestSelector } from "@/workbench/contributions";
+import {
+  onBuildSynced,
+  onJavaClassesRedefined,
+  onProjectViewExpanded,
+  projectViewExpanded,
+  providePluginTestParser,
+  providePluginTestSelector,
+} from "@/workbench/contributions";
 import {
   contentTabData,
   contentTabKey,
   handleContentTabReplyText,
+  openPluginReviewDiff,
   openPluginDiffRequest,
   PLUGIN_CONTENT_EDITOR_KIND,
   WASM_CONTENT_VIEW,
@@ -35,11 +44,12 @@ import { useRef, useState } from "react";
 import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { setPluginDecorations } from "./decorations";
-import { setPluginConsoleRules } from "./consoleRules";
+import { setPluginConsoleLinks, setPluginConsoleRules } from "./consoleRules";
 import { editorsFor, onEditorEvent, useEditorRegistry, type TextEditorHandle } from "@/editor/api";
+import { openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, executeActionOrThrow, getAction, onActionExecuted } from "@/platform/actions";
 import { clearContext, setContext, type ContextValue } from "@/platform/context";
-import { isTauri, onIdeEvent } from "@/platform/ipc";
+import { callDesktop, isTauri, onIdeEvent, type InputMethodState } from "@/platform/ipc";
 import { onLocalDiagnostics } from "@/platform/localDiagnostics";
 import { isOpenable, openExternalUrl } from "@/platform/openUrl";
 import { tx, VerbatimTextContext } from "@/platform/i18n";
@@ -49,9 +59,20 @@ import { ipcPath } from "@/platform/paths";
 import { shortcutLabel } from "@/platform/keymap";
 import { BarButton } from "@/ui/BarButton";
 import { Icon, Menu, type MenuItem } from "@/ui";
-import { notifications, maybeCommitService, maybeEditorService, registerStatusItem } from "@/workbench/contributions";
+import {
+  notifications,
+  maybeAgentsService,
+  maybeCommitService,
+  maybeDatabaseService,
+  maybeEditorService,
+  maybeHttpClientEnvironmentService,
+  notifyMergeResolved,
+  onHttpEnvironmentChanged,
+  registerStatusItem,
+} from "@/workbench/contributions";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
-import { confirm } from "@/workbench/messages";
+import { openRevisionComparison } from "@/workbench/gitActions";
+import { ask, confirm } from "@/workbench/messages";
 import { removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import { editorContext } from "./editorContext";
 import { pluginsBackend } from "./backend";
@@ -61,11 +82,31 @@ import { usePluginT } from "./pluginText";
 import { setPluginOutput } from "./views/outputStore";
 import { PLUGIN_LOG_EDITOR_KIND } from "./views/logEditor";
 import type { PluginLogEditorData } from "./views/logTab";
-import { bumpView, deliverViewMessage } from "./views/viewStore";
+import {
+  PLUGIN_WEB_TAB_EDITOR_KIND,
+  clearPendingWebTabMessages,
+  clearWebTabs,
+  deliverWebTabMessage,
+  patchWebTab,
+  upsertWebTab,
+  webTabInputData,
+  webTabInputKey,
+} from "./views/webTab";
+import {
+  bumpView,
+  clearPendingViewMessages,
+  clearViewBadges,
+  deliverViewMessage,
+  replaceViewBadges,
+  setViewBadge,
+} from "./views/viewStore";
+import { revealCustomEditorTab, selectTextBottomTabForPath } from "./views/editorLayout";
 import { revealWindowView } from "./views/viewWindows";
-import { openPluginDialog } from "./views/dialog";
+import { deferPluginDialog, openPluginDialog } from "./views/dialog";
 import { openPluginSettings } from "./settings";
-import { runPluginCommand, usePlugins } from "./store";
+import { pluginIconName } from "./pluginIcon";
+import { isLive, runPluginCommand, usePlugins } from "./store";
+import { gutterButtonRect } from "./gutterAnchor";
 
 // --- status bar items ---------------------------------------------------------
 
@@ -77,6 +118,8 @@ export const usePluginStatusItems = create<{ items: Map<ItemKey, { pluginId: str
 
 let statusRevision = 0;
 let statusRequest = 0;
+let viewBadgesRevision = 0;
+let viewBadgesRequest = 0;
 const globalStatus = new Map<ItemKey, { pluginId: string; item: StatusItem }>();
 const windowStatus = new Map<ItemKey, { pluginId: string; item: StatusItem }>();
 
@@ -220,10 +263,20 @@ function statusItemTitle(key: ItemKey, declared: Declared | undefined): string {
 /** One status bar contribution per plugin item (declared or set by code), registered while it exists. */
 function projectStatusItems(): () => void {
   const registered = new Map<ItemKey, { dispose: () => void; sig: string }>();
+  const isDisabledHere = (pluginId: string) => {
+    const plugin = usePlugins.getState().plugins.find((p) => p.id === pluginId);
+    return !!plugin && !isLive(plugin.status);
+  };
   const sync = () => {
     const running = usePluginStatusItems.getState().items;
     const declared = useDeclaredStatusItems.getState().items;
-    const live = new Set<ItemKey>([...running.keys(), ...declared.keys()]);
+    const live = new Set<ItemKey>();
+    for (const [key, entry] of running) {
+      if (!isDisabledHere(entry.pluginId)) live.add(key);
+    }
+    for (const [key, entry] of declared) {
+      if (!isDisabledHere(entry.pluginId)) live.add(key);
+    }
     for (const [key, r] of registered) {
       const d = declared.get(key);
       const sig = d ? `${d.align}/${d.priority}` : "";
@@ -251,8 +304,15 @@ function projectStatusItems(): () => void {
   const unsubscribe = [
     usePluginStatusItems.subscribe((s, prev) => s.items !== prev.items && sync()),
     useDeclaredStatusItems.subscribe((s, prev) => s.items !== prev.items && sync()),
+    usePlugins.subscribe((s, prev) => {
+      if (s.plugins === prev.plugins) return;
+      sync();
+      refreshViewBadges();
+      refreshContextKeys();
+    }),
   ];
   refreshStatusItems();
+  refreshViewBadges();
   refreshContextKeys();
   return () => {
     unsubscribe.forEach((u) => u());
@@ -281,6 +341,22 @@ function refreshStatusItems() {
       windowStatus.clear();
       usePluginStatusItems.setState({ items: new Map() });
       items.forEach((i) => setStatusItem(i.pluginId, i.id, i.item, i.window));
+    })
+    .catch(() => {});
+}
+
+function refreshViewBadges() {
+  const request = ++viewBadgesRequest;
+  const revision = viewBadgesRevision;
+  void pluginsBackend()
+    .viewBadges()
+    .then((items) => {
+      if (request !== viewBadgesRequest) return;
+      if (revision !== viewBadgesRevision) {
+        refreshViewBadges();
+        return;
+      }
+      replaceViewBadges(items);
     })
     .catch(() => {});
 }
@@ -380,6 +456,8 @@ const POST_INTERVAL_MS = 500;
 const CARET_FLUSH_MS = 120;
 /** The caret is at rest after this long; conversation loads wait for it. */
 const CARET_SETTLE_MS = 600;
+/** How often the focused window's OS input state is sampled while a plugin watches it. */
+const INPUT_METHOD_POLL_MS = 250;
 
 let wanted = new Set<EventKind>();
 let queue: WorkbenchEvent[] = [];
@@ -387,6 +465,10 @@ let postTimer: ReturnType<typeof setTimeout> | null = null;
 let postDue = 0;
 let settleTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingCaret: { editor: TextEditorHandle; project: ProjectInfo | null; doc: number; path: string } | null = null;
+let inputMethodTimer: ReturnType<typeof setInterval> | null = null;
+let inputMethodRead = false;
+let inputMethodAnnounce = false;
+let inputMethodState: InputMethodState | null = null;
 
 function invalidateCaret() {
   if (settleTimer) clearTimeout(settleTimer);
@@ -427,6 +509,15 @@ export function refreshEventKinds() {
     .then((kinds) => {
       wanted = new Set(kinds);
       if (wanted.has("settings-changed")) post({ kind: "settingsChanged", value: [] });
+      // A plugin that just subscribed learns the folders already open.
+      postProjectTreeExpanded(projectViewExpanded());
+      if (wanted.has("http-environment-changed")) {
+        const envByFile = maybeHttpClientEnvironmentService()?.environmentsByFile() ?? {};
+        for (const [path, environment] of Object.entries(envByFile)) {
+          post({ kind: "httpEnvironmentChanged", value: { path, environment: environment ?? null } });
+        }
+      }
+      syncInputMethodWatch(true);
     })
     .catch(() => {});
 }
@@ -437,6 +528,24 @@ function post(event: WorkbenchEvent) {
   if (event.kind === "caretMoved") {
     const queued = queue.findIndex((queued) => queued.kind === "caretMoved" && queued.value.path === event.value.path);
     if (queued >= 0) queue.splice(queued, 1);
+  }
+  // Project-tree expand notes must appear with the folder, not after the 500ms
+  // workbench batch — flush this event (and anything already queued) immediately.
+  // Vim mode and OS input-method consumers (e.g. IMEs) also need to react
+  // before the next keystroke.
+  if (
+    event.kind === "projectTreeExpanded" ||
+    event.kind === "inputModeChanged" ||
+    event.kind === "inputMethodChanged" ||
+    event.kind === "httpEnvironmentChanged"
+  ) {
+    queue.push(event);
+    if (postTimer) {
+      clearTimeout(postTimer);
+      postTimer = null;
+    }
+    flush();
+    return;
   }
   queue.push(event);
   const delay = event.kind === "caretMoved" ? CARET_FLUSH_MS : POST_INTERVAL_MS;
@@ -450,9 +559,71 @@ function post(event: WorkbenchEvent) {
   postTimer = setTimeout(flush, delay);
 }
 
+/** Project view folders whose contents just became visible (absolute paths). */
+function postProjectTreeExpanded(paths: readonly string[]) {
+  if (!wanted.has("project-tree-expanded") || !paths.length) return;
+  post({ kind: "projectTreeExpanded", value: [...paths] });
+}
+
+function sameInputMethod(a: InputMethodState | null, b: InputMethodState): boolean {
+  return a !== null && a.language === b.language && a.hkl === b.hkl && a.ime_open === b.ime_open;
+}
+
+function stopInputMethodWatch() {
+  if (inputMethodTimer) clearInterval(inputMethodTimer);
+  inputMethodTimer = null;
+  inputMethodAnnounce = false;
+  inputMethodState = null;
+}
+
+async function pollInputMethod() {
+  // The command reads the IDE's UI thread, which every window shares: only the focused
+  // window reports it, and one that gains focus reads it at once.
+  if (inputMethodRead || !document.hasFocus()) return;
+  inputMethodRead = true;
+  const announce = inputMethodAnnounce;
+  inputMethodAnnounce = false;
+  try {
+    const state = await callDesktop<InputMethodState>("input_method_state", {});
+    if (!inputMethodTimer) return;
+    const changed = !sameInputMethod(inputMethodState, state);
+    inputMethodState = state;
+    // Windows only. Post every transition, plus the current state once for a new subscriber.
+    if ((changed || announce) && wanted.has("input-method-changed")) {
+      post({
+        kind: "inputMethodChanged",
+        value: { language: state.language, hkl: state.hkl, imeOpen: state.ime_open },
+      });
+    }
+  } catch {
+    // Not available on this platform (non-Windows) or the window is gone: stop until
+    // the wanted kinds change again instead of polling a failing command.
+    stopInputMethodWatch();
+  } finally {
+    inputMethodRead = false;
+  }
+}
+
+/** Samples the OS input state while any plugin wants `input-method-changed`. */
+function syncInputMethodWatch(announce = false) {
+  if (!wanted.has("input-method-changed") || !isTauri()) {
+    stopInputMethodWatch();
+    return;
+  }
+  if (announce) inputMethodAnnounce = true;
+  if (!inputMethodTimer) {
+    inputMethodTimer = setInterval(() => void pollInputMethod(), INPUT_METHOD_POLL_MS);
+  }
+  void pollInputMethod();
+}
+
 /** Reports the events plugins subscribed to: files opened and saved, actions run, repositories changed. */
 function trackWorkbenchEvents(): () => void {
   refreshEventKinds();
+  const onWindowFocus = () => {
+    if (inputMethodTimer) void pollInputMethod();
+  };
+  window.addEventListener("focus", onWindowFocus);
   const offActive = useEditorRegistry.subscribe((s, prev) => {
     if (s.active !== prev.active) invalidateCaret();
   });
@@ -512,6 +683,10 @@ function trackWorkbenchEvents(): () => void {
   };
   const offProblems = onIdeEvent("diagnostics", problemsChanged);
   const offLocalProblems = onLocalDiagnostics(problemsChanged);
+  const offHttpEnv = onHttpEnvironmentChanged((path, environment) => {
+    if (!wanted.has("http-environment-changed")) return;
+    post({ kind: "httpEnvironmentChanged", value: { path, environment } });
+  });
   return () => {
     offEditor();
     offActive();
@@ -521,6 +696,9 @@ function trackWorkbenchEvents(): () => void {
     offSettings();
     offProblems();
     offLocalProblems();
+    offHttpEnv();
+    window.removeEventListener("focus", onWindowFocus);
+    stopInputMethodWatch();
     if (postTimer) clearTimeout(postTimer);
     postTimer = null;
     invalidateCaret();
@@ -561,10 +739,14 @@ async function askUser(prompt: Prompt, signal: AbortSignal): Promise<string[] | 
         return null;
       }
     }
-    case "quickPick":
+    case "quickPick": {
       // A plugin asks for a pick precisely so the user can choose from what it searched; the
       // list is often longer than a screen, and even a short one is easier to narrow than to
       // arrow through. So the field is always there, not gated on the item count.
+      if (prompt.anchor && !prompt.multiple) {
+        const anchored = await anchoredPick(prompt, signal);
+        if (anchored) return anchored.answer;
+      }
       return pickItems({
         title: prompt.title,
         items: prompt.items,
@@ -573,6 +755,7 @@ async function askUser(prompt: Prompt, signal: AbortSignal): Promise<string[] | 
         verbatim: true,
         filter: true,
       });
+    }
     case "input": {
       const text = await promptInput({
         title: prompt.prompt,
@@ -589,6 +772,19 @@ async function askUser(prompt: Prompt, signal: AbortSignal): Promise<string[] | 
       return (await confirm({ title: prompt.title, message: prompt.message, ok: tx("OK"), signal, verbatim: true }))
         ? []
         : null;
+    case "message": {
+      const result = await ask({
+        title: prompt.title,
+        body: prompt.message,
+        presentation: "message",
+        icon: prompt.level,
+        cancel: false,
+        buttons: [{ id: "ok", label: tx("OK"), primary: true }],
+        signal,
+        verbatim: true,
+      });
+      return result.button === "ok" ? [] : null;
+    }
     case "netPermission":
       // The host's own question: answered before this (`answerPrompt`).
       return null;
@@ -680,7 +876,7 @@ async function answerCommand(e: Extract<PluginEvent, { type: "executeCommand" }>
       );
       answer = { kind: "value", value };
     } else if (getAction(e.id)) {
-      await executeAction(e.id, e.arg);
+      await executeActionOrThrow(e.id, e.arg);
       answer = { kind: "value", value: null };
     } else answer = { kind: "notFound" };
   } catch (error) {
@@ -689,6 +885,77 @@ async function answerCommand(e: Extract<PluginEvent, { type: "executeCommand" }>
   await pluginsBackend()
     .answerCommand(e.requestId, answer)
     .catch(() => {});
+}
+
+/**
+ * Shows a plugin's `pick-at` list at the gutter edge of `line` of `path` when that
+ * editor is visible, resolving with the chosen key (or `null` when dismissed).
+ * Returns `null` without opening when no visible editor shows `path` or the line
+ * is out of range, so the caller falls back to the centred `pick`.
+ */
+function anchoredPick(
+  prompt: Extract<Prompt, { kind: "quickPick" }>,
+  signal: AbortSignal,
+): Promise<{ answer: string[] | null } | null> {
+  const anchor = prompt.anchor;
+  if (!anchor) return Promise.resolve(null);
+  const editor = editorsFor(anchor.path)[0];
+  if (!editor) return Promise.resolve(null);
+  const view = editor.view;
+  const doc = view.state.doc;
+  if (anchor.line >= doc.lines) return Promise.resolve(null);
+  const docLine = doc.line(anchor.line + 1);
+  const coords = view.coordsAtPos(docLine.from);
+  // Opened by a gutter button's action on this line: the list drops down from that button.
+  const button = gutterButtonRect(view, anchor.line);
+  const x =
+    button?.left ??
+    view.dom.querySelector<HTMLElement>(".cm-gutters")?.getBoundingClientRect().left ??
+    coords?.left ??
+    view.dom.getBoundingClientRect().left;
+  let y: number;
+  if (button) {
+    y = button.bottom;
+  } else if (coords) {
+    y = coords.bottom + 2;
+  } else {
+    // The line is outside the rendered viewport: clamp to the visible content edge
+    // instead of falling back to the top of the window. Decide above/below from the
+    // lines CodeMirror currently renders (viewport.from/to), not from screen pixels.
+    const visible = view.contentDOM.getBoundingClientRect();
+    const firstRendered = doc.lineAt(view.viewport.from).number;
+    const lastRendered = doc.lineAt(view.viewport.to).number;
+    y =
+      docLine.number <= firstRendered ? visible.top : docLine.number > lastRendered ? visible.bottom - 2 : visible.top;
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: string[] | null) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      resolve({ answer: value });
+    };
+    const onAbort = () => finish(null);
+    if (signal.aborted) {
+      finish(null);
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+    openPopup({
+      kind: "list",
+      anchor: { x, y },
+      title: prompt.title,
+      compact: !!button,
+      items: prompt.items.map((item) => ({
+        id: item.key,
+        label: item.label,
+        detail: item.description ?? undefined,
+        run: () => finish([item.key]),
+      })),
+      onClose: () => finish(null),
+    });
+  });
 }
 
 /** Handles the runtime UI events; returns whether `e` was one. */
@@ -703,8 +970,25 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
     case "consoleRulesChanged":
       setPluginConsoleRules(e.pluginId, e.rules);
       return true;
+    case "openDatabaseConsole":
+      if (e.sql) void maybeDatabaseService()?.openConsoleWith(e.sourceId, e.sql, e.schema ?? undefined);
+      else void maybeDatabaseService()?.openConsole(e.sourceId, e.schema ?? undefined);
+      return true;
+    case "openDatabaseTable":
+      maybeDatabaseService()?.openTableData(e.sourceId, e.schema, e.table, e.catalog ?? undefined);
+      return true;
+    case "openAgentTask":
+      maybeAgentsService()?.openTaskWithPrompt(e.taskId, e.prompt);
+      return true;
+    case "consoleLinksChanged":
+      setPluginConsoleLinks(e.pluginId, e.rules);
+      return true;
+    case "conflictResolved":
+      notifyMergeResolved(e.path);
+      return true;
     case "editorOpen": {
       const r = e.selection;
+      if (e.asText || r) selectTextBottomTabForPath(e.path);
       void maybeEditorService()?.openFile(e.path, {
         focus: true,
         selection: r ? { line: r.start.line, col: r.start.col, endLine: r.end.line, endCol: r.end.col } : undefined,
@@ -735,6 +1019,17 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
     case "contextChanged":
       refreshContextKeys();
       return true;
+    case "httpEnvironmentChanged": {
+      const httpEnv = maybeHttpClientEnvironmentService();
+      if (!httpEnv) return true;
+      const activePath = useEditorRegistry.getState().active?.ctx.path ?? null;
+      const targetPath =
+        e.path ?? (activePath && (activePath.endsWith(".http") || activePath.endsWith(".rest")) ? activePath : null);
+      // Without a path, only the active `.http` editor, as `set-http-environment` documents.
+      if (targetPath && (httpEnv.environmentsByFile()[targetPath] ?? null) !== (e.environment ?? null))
+        httpEnv.setEnvironment(targetPath, e.environment ?? null);
+      return true;
+    }
     case "windowStatusItemChanged":
       setStatusItem(e.pluginId, e.id, e.item, true);
       return true;
@@ -771,12 +1066,16 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
         }),
       );
       return true;
+    case "openReviewDiff":
+      openPluginReviewDiff(e);
+      return true;
     case "openDiff":
       try {
-        const { diff, fileName } = e;
+        const { diff, fileName, at } = e;
         openPluginDiffRequest(
           {
             ...diff,
+            at: at ?? undefined,
             leftLabel: diff.leftLabel ?? undefined,
             rightLabel: diff.rightLabel ?? undefined,
             title: diff.title ?? undefined,
@@ -835,7 +1134,45 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
         } satisfies PluginLogEditorData,
       });
       return true;
+    case "openWebTab": {
+      upsertWebTab(e.pluginId, e.tab, e.iconSvg);
+      const edge =
+        e.tab.placement === "splitLeft"
+          ? "left"
+          : e.tab.placement === "splitRight"
+            ? "right"
+            : e.tab.placement === "splitBottom"
+              ? "bottom"
+              : undefined;
+      const beside =
+        e.tab.placement === "besideLeft"
+          ? "left"
+          : e.tab.placement === "besideRight"
+            ? "right"
+            : e.tab.placement === "besideBottom"
+              ? "bottom"
+              : undefined;
+      void maybeEditorService()?.openInput(
+        {
+          kind: PLUGIN_WEB_TAB_EDITOR_KIND,
+          key: webTabInputKey(e.pluginId, e.tab.tabId, e.tab.key),
+          data: webTabInputData(e.pluginId, e.tab),
+        },
+        beside ? { focus: e.tab.focus, beside, singleton: true, refreshData: true } : { focus: e.tab.focus, edge },
+      );
+      return true;
+    }
+    case "updateWebTab":
+      patchWebTab(e.pluginId, e.tabId, e.key, e.patch, e.iconSvg);
+      return true;
+    case "closeWebTab":
+      void maybeEditorService()?.closeInput?.(webTabInputKey(e.pluginId, e.tabId, e.key));
+      return true;
+    case "webTabMessage":
+      deliverWebTabMessage(e.pluginId, e.tabId, e.key, e.message);
+      return true;
     case "openLocation":
+      selectTextBottomTabForPath(e.path);
       void maybeEditorService()?.openFile(e.path, { selection: { line: e.line, col: e.column }, focus: true });
       return true;
     case "copyToClipboard":
@@ -849,6 +1186,57 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       if (isRemoteWindow()) void openRemoteUrl(e.pluginId, e.url);
       else void openExternalUrl(e.url);
       return true;
+    case "commitRequested":
+      void answerCommit(e.requestId, e.request);
+      return true;
+    case "clipboardRequested":
+      void answerClipboard(e.requestId, e.pluginId);
+      return true;
+    case "revealView":
+      if (
+        !openPluginDialog(e.pluginId, e.view) &&
+        !revealCustomEditorTab(e.pluginId, e.view) &&
+        !revealWindowView(e.pluginId, e.view)
+      )
+        deferPluginDialog(e.pluginId, e.view);
+      return true;
+    case "viewBadgeChanged":
+      viewBadgesRevision++;
+      setViewBadge(e.pluginId, e.view, e.badge);
+      return true;
+    case "openSettings":
+      openPluginSettings(e.pluginId, e.page ?? null, e.permissions);
+      return true;
+    default:
+      return handlePluginRequest(e);
+  }
+}
+
+/**
+ * What a plugin asks of the window that ran its command: the balloon it reports with, or an
+ * answer to its question. The Settings window mounts only this (`settingsPages.ts`) — a
+ * settings-page action needs it and nothing else of the workbench runtime.
+ */
+export function handlePluginRequest(e: PluginEvent): boolean {
+  switch (e.type) {
+    case "notification": {
+      const plugin = usePlugins.getState().plugins.find((p) => p.id === e.pluginId);
+      const name = plugin?.name ?? e.pluginId;
+      const icon = e.level === "info" && plugin?.icon ? pluginIconName(e.pluginId, plugin.icon) : undefined;
+      notifications().notify({
+        group: "plugins",
+        level: e.level,
+        ...(icon ? { icon } : {}),
+        title: e.title || name,
+        body: e.body || undefined,
+        verbatim: true,
+        actions: e.actions.map((a) => ({
+          label: a.label,
+          run: () => void runPluginCommand(e.pluginId, a.command, a.argument),
+        })),
+      });
+      return true;
+    }
     case "promptRequested":
       void answerPrompt(e.promptId, e.prompt, e.pluginId);
       return true;
@@ -858,18 +1246,6 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     case "promptWaiting":
       bringWindowToFront();
-      return true;
-    case "commitRequested":
-      void answerCommit(e.requestId, e.request);
-      return true;
-    case "clipboardRequested":
-      void answerClipboard(e.requestId, e.pluginId);
-      return true;
-    case "revealView":
-      if (!openPluginDialog(e.pluginId, e.view)) revealWindowView(e.pluginId, e.view);
-      return true;
-    case "openSettings":
-      openPluginSettings(e.pluginId, e.page ?? null, e.permissions);
       return true;
     default:
       return false;
@@ -908,11 +1284,18 @@ function refreshOnProjectChange(): () => void {
   return useProject.subscribe((s, prev) => {
     if (s.project === prev.project) return;
     statusRevision++;
+    viewBadgesRevision++;
     globalStatus.clear();
     windowStatus.clear();
     usePluginStatusItems.setState({ items: new Map() });
+    clearViewBadges();
+    clearPendingViewMessages();
+    clearDiffReviews();
+    clearWebTabs();
+    clearPendingWebTabMessages();
     refreshEventKinds();
     refreshStatusItems();
+    refreshViewBadges();
     refreshContextKeys();
   });
 }
@@ -926,12 +1309,34 @@ export function startRuntimeUi(): () => void {
     projectStatusItems(),
     trackWorkbenchEvents(),
     refreshOnProjectChange(),
+    onProjectViewExpanded(postProjectTreeExpanded),
+    onBuildSynced((tool, ok) => {
+      if (wanted.has("build-synced")) post({ kind: "buildSynced", value: { tool, ok } });
+    }),
+    onJavaClassesRedefined((value) => {
+      if (wanted.has("java-classes-redefined")) post({ kind: "javaClassesRedefined", value });
+    }),
   ];
   return () => disposers.reverse().forEach((d) => d());
 }
 
 async function handleWindowRequest(e: Extract<PluginEvent, { type: "windowRequest" }>) {
   const r = e.request;
+  if (r.kind === "revisionComparison") {
+    let answer: CommandAnswer;
+    try {
+      const { project, opening } = useProject.getState();
+      if (opening || r.project !== project?.root) throw new Error(tx("Could not open comparison"));
+      openRevisionComparison(r.comparison);
+      answer = { kind: "value", value: null };
+    } catch (error) {
+      answer = { kind: "failed", value: String(error) };
+    }
+    await pluginsBackend()
+      .answerCommand(e.requestId, answer)
+      .catch((error) => console.warn("cannot answer revision comparison request", error));
+    return;
+  }
   try {
     if (r.kind === "databaseConnect") {
       if (!getAction("db.pluginConnect")) throw new Error(tx("Database service unavailable"));
@@ -947,6 +1352,7 @@ async function handleWindowRequest(e: Extract<PluginEvent, { type: "windowReques
       await editor.openInput({
         kind: PLUGIN_CONTENT_EDITOR_KIND,
         key: contentTabKey(e.pluginId, WASM_CONTENT_VIEW, data.key),
+        ...(data.session ? { skipReopen: true } : {}),
         data,
       });
       await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: null });
@@ -974,6 +1380,24 @@ async function handleWindowRequest(e: Extract<PluginEvent, { type: "windowReques
     if (r.kind === "openEditConfigurations") {
       if (!getAction("run.editConfigs")) throw new Error("Run service unavailable");
       await executeActionOrThrow("run.editConfigs", r.configId ?? undefined);
+      if (e.requestId) await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: null });
+      return;
+    }
+    if (r.kind === "mavenReload") {
+      if (!getAction("maven.reload")) throw new Error("Maven service unavailable");
+      await executeActionOrThrow("maven.reload");
+      if (e.requestId) await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: null });
+      return;
+    }
+    if (r.kind === "mavenRun") {
+      if (!getAction("maven.pluginRun")) throw new Error("Maven service unavailable");
+      await executeActionOrThrow("maven.pluginRun", {
+        pom: r.pom,
+        goals: r.goals,
+        debug: r.debug,
+        name: r.name ?? undefined,
+        saveConfiguration: r.saveConfiguration,
+      });
       if (e.requestId) await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: null });
       return;
     }

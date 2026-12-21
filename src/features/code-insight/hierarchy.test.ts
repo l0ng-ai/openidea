@@ -62,13 +62,13 @@ const typeItem = (name: string, line: number): HierarchyItem => ({
   path: "/p/Types.java",
   selectionRange: range(line, 0, line, name.length),
 });
-const typeHierarchy = vi.fn((pos: { line: number; col: number }): HierarchyItem[] =>
+const subtypesByLine = (pos: { line: number; col: number }): HierarchyItem[] =>
   pos.line === 40
     ? [typeItem("LongAdder", 50)]
     : pos.line < 30
       ? [typeItem("Long", 30), typeItem("Striped64", 40)]
-      : [],
-);
+      : [];
+const typeHierarchy = vi.fn(subtypesByLine);
 // The positions a hierarchy request is answered at; anything else is "no symbol".
 let servedAt = (pos: { line: number; col: number }) => pos.line === 2 && pos.col === 7;
 // Python: basedpyright and pyrefly declare no type hierarchy; the IDE's inheritance graph answers.
@@ -90,9 +90,13 @@ vi.mock("@/editor/navigation/inheritanceGraph", async (orig) => {
   };
 });
 let serverUnavailable = false;
+/** How long a document takes to open before a hierarchy request. */
+let openDocument: (path: string) => Promise<void> = async () => {};
 /** A partial answer a Python server gives (it resolved only its own root). */
 let servedOverride: HierarchyItem[] | null = null;
 let caret = { doc: 1, path: "/p/Orders.java", line: 4, col: 10, word: "x", view: null };
+/** Every document's outline (the classes of Types.java sit below Orders' lines). */
+let outline: OutlineItem[] = OUTLINE;
 
 vi.mock("@/platform/ipc", async (orig) => {
   const real = await orig<typeof import("@/platform/ipc")>();
@@ -101,9 +105,9 @@ vi.mock("@/platform/ipc", async (orig) => {
     call: async <T>(p: Promise<T>) => p,
     commands: {
       ...real.commands,
-      docOutline: async () => OUTLINE,
+      docOutline: async () => outline,
       cancelRequest,
-      lspTypeHierarchy: async (_doc: number, pos: { line: number; col: number }) => {
+      lspTypeHierarchy: async (_request: number, _doc: number, pos: { line: number; col: number }) => {
         if (serverUnavailable) throw new real.IpcError({ kind: "unavailable", message: "no type hierarchy" });
         return servedOverride ?? typeHierarchy(pos);
       },
@@ -118,7 +122,10 @@ vi.mock("@/platform/ipc", async (orig) => {
 vi.mock("./ipc", async (orig) => ({
   ...(await orig<typeof import("./ipc")>()),
   caretContext: () => caret,
-  withDocument: async <T>(_path: string, fn: (doc: number) => Promise<T>) => fn(1),
+  withDocument: async <T>(path: string, fn: (doc: number) => Promise<T>) => {
+    await openDocument(path);
+    return fn(1);
+  },
   lspRequest: async <T>(run: () => Promise<T>) => run(),
   hint: (...a: unknown[]) => hint(...a),
 }));
@@ -127,12 +134,14 @@ const {
   enclosingDeclaration,
   hierarchyTarget,
   loadChildren,
+  prefetchLevel,
   refreshHierarchy,
   resetHierarchy,
   showHierarchy,
   useHierarchy,
   ROOT_ID,
 } = await import("./hierarchy");
+const { foregroundStarted } = await import("@/editor/lsp/foreground");
 
 describe("hierarchy", () => {
   it("finds the innermost enclosing declaration of the wanted kinds", () => {
@@ -188,6 +197,21 @@ describe("hierarchy", () => {
     answer({ items: [item("stale")], incomplete: null });
   });
 
+  it("cancels the type hierarchy requests of a tree that is replaced", async () => {
+    useHierarchy.setState({ mode: "type", direction: "outgoing" });
+    await showHierarchy("type");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    cancelRequest.mockClear();
+    let answer: (v: HierarchyItem[]) => void = () => {};
+    typeHierarchy.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)) as never);
+    refreshHierarchy();
+    await vi.waitFor(() => expect(typeHierarchy).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve));
+    resetHierarchy();
+    expect(cancelRequest).toHaveBeenCalled();
+    answer([]);
+  });
+
   it("keeps a caller that repeats an ancestor a recursion leaf", async () => {
     servedAt = () => true; // `main` calls itself: every level answers with the same item.
     try {
@@ -210,23 +234,198 @@ describe("hierarchy", () => {
 });
 
 describe("type hierarchy", () => {
-  it("loads each shown type's level ahead, so a type without subtypes shows no expand arrow", async () => {
+  const typeTree = async () => {
     servedAt = () => true;
+    useHierarchy.setState({ mode: "type", direction: "outgoing" });
+    await showHierarchy("type");
+    return useHierarchy.getState().children.get(ROOT_ID) ?? [];
+  };
+  const restore = () => {
+    servedAt = (pos) => pos.line === 2 && pos.col === 7;
+    typeHierarchy.mockReset();
+    typeHierarchy.mockImplementation(subtypesByLine);
+    useHierarchy.setState({ mode: "call", direction: "incoming" });
+  };
+
+  it("loads a shown row's level ahead, so a type without subtypes shows no expand arrow", async () => {
     try {
-      useHierarchy.setState({ mode: "type", direction: "outgoing" });
-      await showHierarchy("type");
-      const [long, striped] = useHierarchy.getState().children.get(ROOT_ID) ?? [];
+      const [long, striped] = await typeTree();
+      prefetchLevel(long!);
+      prefetchLevel(striped!);
       await vi.waitFor(() => {
         const { children } = useHierarchy.getState();
         expect(children.get(long!.id)).toEqual([]);
         expect(children.get(striped!.id)?.map((n) => n.item.name)).toEqual(["LongAdder"]);
       });
       const { children } = useHierarchy.getState();
-      // Only the shown levels: LongAdder's subtypes wait until Striped64 is expanded.
+      // Only the shown levels: LongAdder's subtypes wait until its row is shown.
       expect(children.has(children.get(striped!.id)![0]!.id)).toBe(false);
     } finally {
-      servedAt = (pos) => pos.line === 2 && pos.col === 7;
-      useHierarchy.setState({ mode: "call", direction: "incoming" });
+      restore();
+    }
+  });
+
+  it("asks only for the rows on screen, not every subtype of the root", async () => {
+    try {
+      // A JDK interface with hundreds of subtypes, each a search of the whole workspace.
+      const many = Array.from({ length: 200 }, (_, i) => typeItem(`Impl${i}`, 100 + i));
+      typeHierarchy.mockImplementation((pos) => (pos.line < 30 ? many : []));
+      const nodes = await typeTree();
+      expect(nodes).toHaveLength(200);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(typeHierarchy).toHaveBeenCalledTimes(1);
+      for (const n of nodes.slice(0, 3)) prefetchLevel(n);
+      await vi.waitFor(() => expect(useHierarchy.getState().children.has(nodes[2]!.id)).toBe(true));
+      expect(typeHierarchy).toHaveBeenCalledTimes(4);
+    } finally {
+      restore();
+    }
+  });
+
+  it("drops a row scrolled away before its turn", async () => {
+    try {
+      const many = Array.from({ length: 6 }, (_, i) => typeItem(`Impl${i}`, 100 + i));
+      const held: Array<() => void> = [];
+      typeHierarchy.mockImplementation((pos) =>
+        pos.line < 30 ? many : (new Promise<HierarchyItem[]>((r) => held.push(() => r([]))) as never),
+      );
+      const nodes = await typeTree();
+      const releases = nodes.map((n) => prefetchLevel(n));
+      await vi.waitFor(() => expect(held).toHaveLength(4));
+      releases[4]!();
+      held.splice(0).forEach((answer) => answer());
+      await vi.waitFor(() => expect(useHierarchy.getState().children.has(nodes[5]!.id)).toBe(false));
+      await vi.waitFor(() => expect(held).toHaveLength(1));
+      held.splice(0).forEach((answer) => answer());
+      await vi.waitFor(() => expect(useHierarchy.getState().children.has(nodes[5]!.id)).toBe(true));
+      expect(useHierarchy.getState().children.has(nodes[4]!.id)).toBe(false);
+      expect(typeHierarchy).toHaveBeenCalledTimes(6);
+    } finally {
+      restore();
+    }
+  });
+
+  it("holds a look-ahead whose document opened while a request the user waits for runs", async () => {
+    try {
+      const nodes = await typeTree();
+      let opened: () => void = () => {};
+      openDocument = (path) => (path === "/p/Types.java" ? new Promise<void>((r) => (opened = r)) : Promise.resolve());
+      prefetchLevel(nodes[0]!);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      const done = foregroundStarted();
+      opened();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(typeHierarchy).toHaveBeenCalledTimes(1);
+      done();
+      await vi.waitFor(() => expect(useHierarchy.getState().children.get(nodes[0]!.id)).toEqual([]));
+      expect(typeHierarchy).toHaveBeenCalledTimes(2);
+    } finally {
+      openDocument = async () => {};
+      restore();
+    }
+  });
+
+  it("keeps a replaced tree's look-ahead slots until they settle, and asks again for a reused node", async () => {
+    try {
+      const many = Array.from({ length: 8 }, (_, i) => typeItem(`Impl${i}`, 100 + i));
+      const opens: Array<() => void> = [];
+      typeHierarchy.mockImplementation((pos) => (pos.line < 30 ? many : []));
+      const nodes = await typeTree();
+      openDocument = (path) => (path === "/p/Types.java" ? new Promise<void>((r) => opens.push(r)) : Promise.resolve());
+      nodes.slice(0, 4).forEach((n) => prefetchLevel(n));
+      await vi.waitFor(() => expect(opens).toHaveLength(4));
+      // Refresh while the four are still opening their documents: the new tree waits for slots.
+      refreshHierarchy();
+      await vi.waitFor(() => expect(useHierarchy.getState().children.get(ROOT_ID)).toHaveLength(8));
+      const fresh = useHierarchy.getState().children.get(ROOT_ID)!;
+      fresh.slice(0, 4).forEach((n) => prefetchLevel(n));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(opens).toHaveLength(4);
+      openDocument = async () => {};
+      opens.splice(0).forEach((open) => open());
+      await vi.waitFor(() =>
+        expect(fresh.slice(0, 4).every((n) => useHierarchy.getState().children.has(n.id))).toBe(true),
+      );
+      // The replaced tree's loads sent nothing: one root request each, then the fresh rows.
+      expect(typeHierarchy).toHaveBeenCalledTimes(2 + 4);
+    } finally {
+      openDocument = async () => {};
+      restore();
+    }
+  });
+
+  it("asks once for a row whose level loads again while its look-ahead runs", async () => {
+    try {
+      const [, striped] = await typeTree();
+      const held: Array<() => void> = [];
+      typeHierarchy.mockImplementation((pos) =>
+        pos.line === 40
+          ? (new Promise<HierarchyItem[]>((r) => held.push(() => r([typeItem("LongAdder", 50)]))) as never)
+          : pos.line === 50
+            ? (new Promise<HierarchyItem[]>(() => {}) as never)
+            : subtypesByLine(pos),
+      );
+      prefetchLevel(striped!);
+      await vi.waitFor(() => expect(held).toHaveLength(1));
+      // The user expands Striped64 before its look-ahead answers.
+      const expanded = loadChildren(striped!);
+      await vi.waitFor(() => expect(held).toHaveLength(2));
+      held[1]!();
+      await expanded;
+      const first = useHierarchy.getState().children.get(striped!.id)![0]!;
+      prefetchLevel(first);
+      await vi.waitFor(() => expect(typeHierarchy.mock.calls.filter(([p]) => p.line === 50)).toHaveLength(1));
+      held[0]!();
+      await vi.waitFor(() => expect(useHierarchy.getState().children.get(striped!.id)![0]).not.toBe(first));
+      // The look-ahead's answer gave the row a new node: its level is not asked again.
+      prefetchLevel(useHierarchy.getState().children.get(striped!.id)![0]!);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(typeHierarchy.mock.calls.filter(([p]) => p.line === 50)).toHaveLength(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it("drops a held look-ahead whose level the user loaded meanwhile", async () => {
+    try {
+      const nodes = await typeTree();
+      let opened: () => void = () => {};
+      openDocument = (path) => (path === "/p/Types.java" ? new Promise<void>((r) => (opened = r)) : Promise.resolve());
+      prefetchLevel(nodes[0]!);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      openDocument = async () => {};
+      await loadChildren(nodes[0]!);
+      expect(typeHierarchy).toHaveBeenCalledTimes(2);
+      opened();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(typeHierarchy).toHaveBeenCalledTimes(2);
+    } finally {
+      openDocument = async () => {};
+      restore();
+    }
+  });
+
+  it("starts no look-ahead while a request the user waits for runs", async () => {
+    try {
+      const nodes = await typeTree();
+      let answer: (items: HierarchyItem[]) => void = () => {};
+      typeHierarchy.mockImplementationOnce(() => new Promise((r) => (answer = r)) as never);
+      cancelRequest.mockClear();
+      prefetchLevel(nodes[0]!);
+      await vi.waitFor(() => expect(typeHierarchy).toHaveBeenCalledTimes(2));
+      const done = foregroundStarted();
+      prefetchLevel(nodes[1]!);
+      answer([]);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      // The search in flight is not cancelled (the server may go on searching); none starts.
+      expect(cancelRequest).not.toHaveBeenCalled();
+      expect(useHierarchy.getState().children.get(nodes[0]!.id)).toEqual([]);
+      expect(typeHierarchy).toHaveBeenCalledTimes(2);
+      done();
+      await vi.waitFor(() => expect(useHierarchy.getState().children.has(nodes[1]!.id)).toBe(true));
+      expect(typeHierarchy).toHaveBeenCalledTimes(3);
+    } finally {
+      restore();
     }
   });
 });
@@ -282,6 +481,7 @@ describe("Python type hierarchy", () => {
       const top = useHierarchy.getState().children.get(ROOT_ID) ?? [];
       expect(top.map((n) => n.item.name)).toEqual(["Middle", "Base"]);
       const middle = top.find((n) => n.item.name === "Middle")!;
+      prefetchLevel(middle); // its row is shown
       await vi.waitFor(() =>
         expect(
           useHierarchy
@@ -346,5 +546,66 @@ describe("hierarchy tabs", () => {
     expect(names()).toEqual(["type:pinned"]);
     closeHierarchyTab(first);
     expect(useHierarchy.getState()).toMatchObject({ root: null, tabs: [], active: null });
+  });
+});
+
+describe("method hierarchy", () => {
+  it("shows the class hierarchy of the method's class, marking the classes that define it", async () => {
+    resetHierarchy();
+    outline = [
+      ...OUTLINE,
+      // Long overrides list(); Striped64 declares only size().
+      outlineItem(
+        "Long",
+        "class",
+        range(30, 0, 35, 1),
+        [30, 0],
+        [outlineItem("list", "method", range(31, 2, 33, 3), [31, 7])],
+      ),
+      outlineItem(
+        "Striped64",
+        "class",
+        range(40, 0, 45, 1),
+        [40, 0],
+        [outlineItem("size", "method", range(41, 2, 43, 3), [41, 6])],
+      ),
+    ];
+    try {
+      await showHierarchy("method");
+      await vi.waitFor(() => expect(useHierarchy.getState().presence.size).toBe(2));
+      const s = useHierarchy.getState();
+      expect(s).toMatchObject({ mode: "method", direction: "outgoing" });
+      expect(s.root).toMatchObject({ name: "Orders", path: "/p/Orders.java", line: 0, col: 6, method: "list" });
+      const [long, striped] = s.children.get(ROOT_ID)!;
+      expect(long!.item.name).toBe("Long");
+      expect(s.presence.get(long!.id)).toBe("defines");
+      expect(s.presence.get(striped!.id)).toBe("absent");
+    } finally {
+      outline = OUTLINE;
+    }
+  });
+
+  it("leaves a class unmarked when its outline can't tell", async () => {
+    resetHierarchy();
+    await showHierarchy("method");
+    await vi.waitFor(() => expect(useHierarchy.getState().loading).toBe(false));
+    // Types.java's classes are not in the outline: no verdict rather than a wrong one.
+    await Promise.resolve();
+    expect(useHierarchy.getState().children.get(ROOT_ID)).toHaveLength(2);
+    expect(useHierarchy.getState().presence.size).toBe(0);
+  });
+
+  it("asks for a method when the caret is outside one", async () => {
+    resetHierarchy();
+    hint.mockClear();
+    const at = caret;
+    caret = { ...caret, line: 8, col: 4 };
+    try {
+      await showHierarchy("method");
+      expect(hint).toHaveBeenCalledWith("No method at the caret to show the method hierarchy of");
+      expect(useHierarchy.getState().root).toBeNull();
+    } finally {
+      caret = at;
+    }
   });
 });

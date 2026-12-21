@@ -56,7 +56,7 @@ beforeEach(() => {
   useProject.setState({ project: null });
   resetRuns();
   useRun.setState({ configs: [app, npm], selectedId: app.id, loaded: true });
-  useDebugRunSessions.setState({ sessions: [] });
+  useDebugRunSessions.setState({ sessions: [], serviceSessions: [] });
   setContext("projectOpen", true);
   dispose = activate();
 });
@@ -64,7 +64,7 @@ afterEach(() => {
   cleanup();
   dispose();
   useProject.setState({ project: null });
-  useDebugRunSessions.setState({ sessions: [] });
+  useDebugRunSessions.setState({ sessions: [], serviceSessions: [] });
 });
 
 function openUnity() {
@@ -75,7 +75,7 @@ function openUnity() {
       trusted: true,
       isGit: false,
       settings: {} as ProjectInfo["settings"],
-      unity: { editorVersion: "6000.0.1f1", projects: [], solutions: [] },
+      unity: { editorVersion: "6000.0.1f1", projects: [], solutions: [], package: "installed" },
     },
   });
 }
@@ -108,11 +108,20 @@ it("attaches when the Unity configuration is debugged", async () => {
   }
 });
 
-it("reruns and stops the selected configuration among several running sessions", () => {
+/** With several processes the widget's Stop lists them (IDEA): picks `label` there. */
+async function stopFromList(label: string) {
+  fireEvent.click(screen.getByRole("button", { name: /^Stop \(\d+ running\)$/ }));
+  await vi.waitFor(() => expect(useContextMenuStore.getState().menu).toBeTruthy());
+  const item = useContextMenuStore.getState().menu!.items.find((i) => "label" in i && i.label === label);
+  act(() => useContextMenuStore.setState({ menu: null }));
+  (item as { run: () => void }).run();
+}
+
+it("reruns the selected configuration among several running sessions and lists them on Stop", async () => {
   useRun.setState({ sessions: [run(app), run(npm, 3)] });
   render(<RunWidget />);
   expect(screen.getByRole("button", { name: `Rerun '${app.name}'` })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: `Stop '${app.name}'` }));
+  await stopFromList(app.name);
   expect(useRun.getState().sessions.map((s) => !!s.stopped)).toEqual([true, false]);
 });
 
@@ -150,6 +159,90 @@ it("offers Stop while a build runs in the Build window, as CLion", () => {
   }
 });
 
+it("does not count a build before launch as a second process", () => {
+  setContext("build.running", true);
+  try {
+    useRun.setState({ sessions: [run(npm)] });
+    const { unmount } = render(<RunWidget />);
+    expect(screen.getByRole("button", { name: `Stop '${npm.name}'` })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Stop \(/ })).toBeNull();
+    expect(screen.getByRole("button", { name: `Stop '${npm.name}'` }).closest("[data-run-stop]")).toHaveTextContent("");
+    unmount();
+
+    useRun.setState({ sessions: [run(npm), run(config("other"))] });
+    render(<RunWidget />);
+    const button = screen.getByRole("button", { name: "Stop (2 running)" });
+    expect(button.closest("[data-run-stop]")).toHaveTextContent("2");
+  } finally {
+    setContext("build.running", false);
+  }
+});
+
+it("counts a process with an attached debugger once (#10381)", () => {
+  useRun.setState({ sessions: [{ ...run(app), runId: 7 }] });
+  useDebugRunSessions.setState({
+    sessions: [debug(app)],
+    serviceSessions: [
+      {
+        id: 1,
+        config: app,
+        startedAt: 2,
+        status: "running",
+        processId: 7,
+        rerun: null,
+        stop: async () => {},
+        show: () => {},
+      },
+    ],
+  });
+  render(<RunWidget />);
+  expect(screen.getByRole("button", { name: `Stop '${app.name}'` })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Stop \(/ })).toBeNull();
+});
+
+it("lists a debugged run process once in the stop menu (#10697)", async () => {
+  const session = debug(app);
+  useRun.setState({ sessions: [{ ...run(app), runId: 7 }, run(npm, 3)] });
+  useDebugRunSessions.setState({
+    sessions: [session],
+    serviceSessions: [
+      {
+        id: 1,
+        config: app,
+        startedAt: 2,
+        status: "running",
+        processId: 7,
+        rerun: null,
+        stop: async () => {},
+        show: () => {},
+      },
+    ],
+  });
+  const unregister = registerMenuGroup({
+    id: "test.stopDebugMenu",
+    menus: ["stopProcess"],
+    items: () => [{ label: app.name, run: () => session.stop() }],
+  });
+  try {
+    render(<RunWidget />);
+    await executeAction("run.stop");
+    const items = useContextMenuStore.getState().menu!.items;
+    expect(items.map((i) => ("label" in i ? i.label : i.kind))).toEqual([
+      "Stop Process",
+      npm.name,
+      app.name,
+      "separator",
+      "Stop All",
+    ]);
+    (items[2] as { run: () => void }).run();
+    expect(session.stop).toHaveBeenCalledOnce();
+    expect(useRun.getState().sessions[0]?.stopped).toBeUndefined();
+  } finally {
+    unregister();
+    useContextMenuStore.setState({ menu: null });
+  }
+});
+
 it("offers a stop list when the selection is idle and several other sessions run", () => {
   useRun.setState({ sessions: [run(npm), run(config("other"))] });
   render(<RunWidget />);
@@ -157,7 +250,23 @@ it("offers a stop list when the selection is idle and several other sessions run
   expect(screen.queryByRole("button", { name: /Rerun/ })).toBeNull();
 });
 
-it("targets the selected debug session while npm runs, through buttons and shortcut actions", async () => {
+it("keeps the full-size stop glyph when the count sits in its corner", () => {
+  useRun.setState({ sessions: [run(npm), run(config("other"))] });
+  render(<RunWidget />);
+  const button = screen.getByRole("button", { name: "Stop (2 running)" });
+  expect(button.querySelector("svg")).toHaveAttribute("width", "16");
+  expect(button.closest("[data-run-stop]")).toHaveTextContent("2");
+});
+
+it("keeps the full-size stop glyph for one process", () => {
+  useRun.setState({ sessions: [run(npm)] });
+  render(<RunWidget />);
+  const button = screen.getByRole("button", { name: `Stop '${npm.name}'` });
+  expect(button.querySelector("svg")).toHaveAttribute("width", "16");
+  expect(button.closest("[data-run-stop]")).toHaveTextContent("");
+});
+
+it("targets the selected debug session while npm runs, and Stop lists both", async () => {
   const session = debug(app);
   useRun.setState({ sessions: [run(npm, 3)] });
   useDebugRunSessions.setState({ sessions: [session] });
@@ -166,10 +275,32 @@ it("targets the selected debug session while npm runs, through buttons and short
   await vi.waitFor(() => expect(session.rerun).toHaveBeenCalledOnce());
   await executeAction("run.run");
   expect(session.rerun).toHaveBeenCalledTimes(2);
-  await vi.waitFor(() => expect(screen.getByRole("button", { name: `Stop '${app.name}'` })).toBeEnabled());
-  fireEvent.click(screen.getByRole("button", { name: `Stop '${app.name}'` }));
-  await vi.waitFor(() => expect(session.stop).toHaveBeenCalledOnce());
-  expect(useRun.getState().sessions[0]?.stopped).toBeUndefined();
+  // Two processes: Stop lists them under the button, as IDEA's does, with a count badge.
+  const unregister = registerMenuGroup({
+    id: "test.stopDebugWidget",
+    menus: ["stopProcess"],
+    items: () => [{ label: app.name, run: () => session.stop() }],
+  });
+  try {
+    const stopButton = await screen.findByRole("button", { name: "Stop (2 running)" });
+    expect(stopButton.closest("[data-run-stop]")?.textContent).toBe("2");
+    fireEvent.click(stopButton);
+    await vi.waitFor(() => expect(useContextMenuStore.getState().menu).toBeTruthy());
+    const items = useContextMenuStore.getState().menu!.items;
+    expect(items.map((i) => ("label" in i ? i.label : i.kind))).toEqual([
+      "Stop Process",
+      npm.name,
+      app.name,
+      "separator",
+      "Stop All",
+    ]);
+    (items[2] as { run: () => void }).run();
+    expect(session.stop).toHaveBeenCalledOnce();
+    expect(useRun.getState().sessions[0]?.stopped).toBeUndefined();
+  } finally {
+    unregister();
+    useContextMenuStore.setState({ menu: null });
+  }
 });
 
 it("turns Stop into Kill process while the process is shutting down", () => {
@@ -272,12 +403,12 @@ it("does not replay startup feedback when selecting an already running debugger"
   expect(screen.getByRole("button", { name: `Rerun '${npm.name}'` })).toBeEnabled();
 });
 
-it("stops the selected starting process while other Run and Debug sessions remain live", () => {
+it("stops the selected starting process while other Run and Debug sessions remain live", async () => {
   const session = debug(npm);
   useRun.setState({ sessions: [{ ...run(app), status: "starting" }, run(npm)] });
   useDebugRunSessions.setState({ sessions: [session] });
   render(<RunWidget />);
-  fireEvent.click(screen.getByRole("button", { name: `Stop '${app.name}'` }));
+  await stopFromList(app.name);
   expect(useRun.getState().sessions.map((s) => !!s.stopped)).toEqual([true, false]);
   expect(session.stop).not.toHaveBeenCalled();
 });
@@ -291,14 +422,23 @@ it("stops every child of a starting compound, including its starting debugger", 
     sessions: [{ ...run(app), status: "starting" }],
   });
   useDebugRunSessions.setState({ sessions: [session] });
-  render(<RunWidget />);
-  expect(screen.getByRole("status", { name: "Starting…" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: `Stop '${compound.name}'` }));
-  await vi.waitFor(() => expect(session.stop).toHaveBeenCalledOnce());
-  expect(useRun.getState().sessions[0]?.stopped).toBe(true);
+  const unregister = registerMenuGroup({
+    id: "test.stopCompoundDebug",
+    menus: ["stopProcess"],
+    items: () => [{ label: session.name, run: () => session.stop() }],
+  });
+  try {
+    render(<RunWidget />);
+    expect(screen.getByRole("status", { name: "Starting…" })).toBeTruthy();
+    await stopFromList("Stop All");
+    await vi.waitFor(() => expect(session.stop).toHaveBeenCalledOnce());
+    expect(useRun.getState().sessions[0]?.stopped).toBe(true);
+  } finally {
+    unregister();
+  }
 });
 
-it("keeps the selected starting session stoppable after switching configurations", () => {
+it("keeps the selected starting session stoppable after switching configurations", async () => {
   useRun.setState({ sessions: [{ ...run(app), status: "starting" }, run(npm)] });
   render(<RunWidget />);
   act(() => useRun.setState({ selectedId: npm.id }));
@@ -306,7 +446,7 @@ it("keeps the selected starting session stoppable after switching configurations
   expect(screen.getByRole("button", { name: `Rerun '${npm.name}'` })).toBeEnabled();
   act(() => useRun.setState({ selectedId: app.id }));
   expect(screen.getByRole("status", { name: "Starting…" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: `Stop '${app.name}'` }));
+  await stopFromList(app.name);
   expect(useRun.getState().sessions.map((s) => !!s.stopped)).toEqual([true, false]);
 });
 

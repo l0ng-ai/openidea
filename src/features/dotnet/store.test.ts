@@ -10,13 +10,38 @@ import {
   selectDotnet,
   useDotnet,
 } from "./store";
+import { registerActions } from "@/platform/actions";
 import * as platform from "@/platform/dotnet";
 import { useProject } from "@/platform/project";
 import { EditorService, provideEditorService, provideProjectViewSelection } from "@/workbench/contributions";
 
+/** What the .NET tool window asked the Build window to run; each one succeeds unless `buildFails`. */
+interface DotnetCommandArg {
+  file: string;
+  command: string;
+  options: string[];
+  onDone: (success: boolean) => unknown;
+}
+const dotnetCommands: DotnetCommandArg[] = [];
+let buildFails = false;
+registerActions([
+  {
+    id: "build.dotnetCommand",
+    title: "Run dotnet build, clean or restore",
+    run: async ({ arg }) => {
+      const a = arg as DotnetCommandArg;
+      dotnetCommands.push(a);
+      await a.onDone(!buildFails);
+    },
+  },
+]);
+const ran = () => dotnetCommands.map(({ file, command, options }) => ({ file, command, options }));
+
 afterEach(() => {
   resetDotnet();
   vi.restoreAllMocks();
+  dotnetCommands.length = 0;
+  buildFails = false;
 });
 
 it("recovers a project that failed the initial workspace scan", async () => {
@@ -102,8 +127,6 @@ describe("reloading a .NET workspace", () => {
     const evaluate = vi
       .spyOn(platform, "evaluateProject")
       .mockImplementation(async (_path, _config, framework) => (framework === "net9.0" ? selected : release));
-    const command = vi.spyOn(platform, "dotnet").mockResolvedValue("");
-
     await reloadDotnet();
 
     expect(useDotnet.getState()).toMatchObject({
@@ -114,11 +137,11 @@ describe("reloading a .NET workspace", () => {
     });
     expect(evaluate).toHaveBeenLastCalledWith(path, "Release", "net9.0", expect.any(AbortSignal));
     await buildDotnet("build");
-    expect(command).toHaveBeenCalledWith(
-      ["build", path, "--configuration", "Release", "--framework", "net9.0"],
-      "/repo",
-      expect.any(AbortSignal),
-    );
+    expect(ran()).toEqual([
+      { file: path, command: "build", options: ["--configuration", "Release", "--framework", "net9.0"] },
+    ]);
+    // The built project is evaluated again with the same selection.
+    expect(evaluate).toHaveBeenLastCalledWith(path, "Release", "net9.0", expect.any(AbortSignal));
   });
 
   it("uses a supported configuration and framework when the saved choices were removed", async () => {
@@ -232,22 +255,18 @@ describe("acting on the context before the model was ever loaded (#5635)", () =>
   it("loads the workspace once, then builds the project of the active editor's file", async () => {
     const scan = vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({ projects: [project], solutions: [] });
     vi.spyOn(platform, "evaluateProject").mockResolvedValue(project);
-    const command = vi.spyOn(platform, "dotnet").mockResolvedValue("");
 
     await buildDotnet("build");
 
     expect(scan).toHaveBeenCalledTimes(1);
-    expect(command).toHaveBeenCalledWith(
-      ["build", path, "--configuration", "Debug", "--framework", "net9.0"],
-      "/repo/src/App",
-      expect.any(AbortSignal),
-    );
+    expect(ran()).toEqual([
+      { file: path, command: "build", options: ["--configuration", "Debug", "--framework", "net9.0"] },
+    ]);
   });
 
   it("shares one workspace load between concurrent context actions", async () => {
     const scan = vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({ projects: [project], solutions: [] });
     vi.spyOn(platform, "evaluateProject").mockResolvedValue(project);
-    vi.spyOn(platform, "dotnet").mockResolvedValue("");
 
     await Promise.all([buildDotnet("build"), buildDotnet("build")]);
 
@@ -270,27 +289,21 @@ describe("acting on the context before the model was ever loaded (#5635)", () =>
   it("builds a project selected in the Project view without loading the model", async () => {
     selectInProjectView(path);
     const scan = vi.spyOn(platform, "dotnetWorkspace");
-    const command = vi.spyOn(platform, "dotnet").mockResolvedValue("");
 
     await buildDotnet("build");
 
     expect(scan).not.toHaveBeenCalled();
-    expect(command).toHaveBeenCalledWith(
-      ["build", path, "--configuration", "Debug"],
-      "/repo/src/App",
-      expect.any(AbortSignal),
-    );
+    expect(ran()).toEqual([{ file: path, command: "build", options: ["--configuration", "Debug"] }]);
   });
 
   it("scans once and stays a no-op in a workspace without .NET projects", async () => {
     const scan = vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({ projects: [], solutions: [] });
-    const command = vi.spyOn(platform, "dotnet").mockResolvedValue("");
 
     await buildDotnet("build");
     await buildDotnet("build");
 
     expect(scan).toHaveBeenCalledTimes(1);
-    expect(command).not.toHaveBeenCalled();
+    expect(ran()).toEqual([]);
   });
 
   it("retries the workspace load on the next action after a failed scan", async () => {
@@ -299,7 +312,6 @@ describe("acting on the context before the model was ever loaded (#5635)", () =>
       .mockRejectedValueOnce(new Error("scan failed"))
       .mockResolvedValue({ projects: [project], solutions: [] });
     vi.spyOn(platform, "evaluateProject").mockResolvedValue(project);
-    const command = vi.spyOn(platform, "dotnet").mockResolvedValue("");
 
     await buildDotnet("build");
     expect(useDotnet.getState().error).toContain("scan failed");
@@ -309,10 +321,64 @@ describe("acting on the context before the model was ever loaded (#5635)", () =>
 
     expect(scan).toHaveBeenCalledTimes(2);
     expect(useDotnet.getState().error).toBe("");
-    expect(command).toHaveBeenCalledWith(
-      ["build", path, "--configuration", "Debug", "--framework", "net9.0"],
-      "/repo/src/App",
-      expect.any(AbortSignal),
-    );
+    expect(ran()).toEqual([
+      { file: path, command: "build", options: ["--configuration", "Debug", "--framework", "net9.0"] },
+    ]);
+  });
+});
+
+describe("Build, Clean and Restore run in the Build window (#7853)", () => {
+  const path = "/repo/App/App.csproj";
+  const project: platform.DotnetProject = {
+    path,
+    name: "App",
+    frameworks: ["net9.0"],
+    configurations: ["Debug", "Release"],
+    references: [],
+    packages: [],
+    test: false,
+    runner: "vstest",
+    adapter: "mstest",
+    trx: false,
+  };
+  beforeEach(() => {
+    useDotnet.setState({
+      model: { projects: [project], solutions: [], errors: [] },
+      selected: path,
+      configuration: "Release",
+      framework: "net9.0",
+    });
+  });
+
+  it("builds a whole solution with the chosen configuration and evaluates no project after it", async () => {
+    const evaluate = vi.spyOn(platform, "evaluateProject");
+    const command = vi.spyOn(platform, "dotnet");
+
+    await buildDotnet("build", "/repo/Big.sln");
+    await buildDotnet("clean", "/repo/Big.slnx");
+
+    expect(ran()).toEqual([
+      { file: "/repo/Big.sln", command: "build", options: ["--configuration", "Release"] },
+      { file: "/repo/Big.slnx", command: "clean", options: ["--configuration", "Release"] },
+    ]);
+    expect(evaluate).not.toHaveBeenCalled();
+    expect(command).not.toHaveBeenCalled();
+    expect(useDotnet.getState().output).toBe("");
+  });
+
+  it("audits after a restore that succeeded, and neither evaluates nor audits after a failure", async () => {
+    const evaluate = vi.spyOn(platform, "evaluateProject").mockResolvedValue(project);
+    const audit = vi.fn(async () => {});
+
+    buildFails = true;
+    await buildDotnet("restore", path, audit);
+    expect(ran()).toEqual([{ file: path, command: "restore", options: ["-p:Configuration=Release"] }]);
+    expect(evaluate).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
+
+    buildFails = false;
+    await buildDotnet("restore", path, audit);
+    expect(evaluate).toHaveBeenCalledWith(path, "Release", "net9.0", expect.any(AbortSignal));
+    expect(audit).toHaveBeenCalledWith(path);
   });
 });

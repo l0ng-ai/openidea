@@ -1,7 +1,7 @@
 import type { Branch, Commit } from "@/bindings";
 import { getAction } from "@/platform/actions";
 import { maybeEditorService, provideEditorService } from "@/workbench/contributions";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const vcsCommitFiles = vi.fn();
@@ -354,14 +354,26 @@ describe("changed files model", () => {
 describe("rename label", () => {
   it("names the original directory of a move, relative to the file's new directory (#3529)", () => {
     // The issue's scenario: `git mv old/original.txt new/moved.txt`.
-    expect(renameFrom("new/moved.txt", "old/original.txt")).toBe("moved from ../old/original.txt");
+    expect(renameFrom("new/moved.txt", "old/original.txt")).toBe("- moved from ../old/original.txt");
     // A rename within one directory stays as written.
-    expect(renameFrom("old/renamed.txt", "old/original.txt")).toBe("renamed from original.txt");
-    expect(renameFrom("b.ts", "a.ts")).toBe("renamed from a.ts");
+    expect(renameFrom("old/renamed.txt", "old/original.txt")).toBe("- renamed from original.txt");
+    expect(renameFrom("b.ts", "a.ts")).toBe("- renamed from a.ts");
     // Moves across the repository root climb with `..` or stay below it.
-    expect(renameFrom("moved.txt", "old/original.txt")).toBe("moved from old/original.txt");
-    expect(renameFrom("new/moved.txt", "original.txt")).toBe("moved from ../original.txt");
-    expect(renameFrom("a/b/c.txt", "a/c.txt")).toBe("moved from ../c.txt");
+    expect(renameFrom("moved.txt", "old/original.txt")).toBe("- moved from old/original.txt");
+    expect(renameFrom("new/moved.txt", "original.txt")).toBe("- moved from ../original.txt");
+  });
+
+  it("follows IDEA's RelativePathCalculator (#8832)", () => {
+    // A file that keeps its name shows only the old directory.
+    expect(renameFrom("src/b/Foo.java", "src/a/Foo.java")).toBe("- moved from ../a/");
+    expect(renameFrom("a/b/c.txt", "a/c.txt")).toBe("- moved from ../");
+    // A new name too: the old path.
+    expect(renameFrom("src/b/Bar.java", "src/a/Foo.java")).toBe("- moved from ../a/Foo.java");
+    // Three or more levels up collapse to `…/`.
+    expect(renameFrom("p/q/r/Foo.java", "s/Foo.java")).toBe("- moved from …/s/");
+    // More than four levels down: the whole old path.
+    expect(renameFrom("Qux.java", "src/c/d/e/f/Qux.java")).toBe("- moved from src/c/d/e/f/Qux.java");
+    expect(renameFrom("Qux.java", "src/c/d/e/Qux.java")).toBe("- moved from src/c/d/e/");
   });
 });
 
@@ -399,6 +411,39 @@ describe("changed files pane", () => {
     useVcs.setState(previous);
   });
 
+  it("copies the selected rows' names as IntelliJ's changes tree does (#7433)", async () => {
+    const previous = useVcs.getState();
+    useVcs.setState({ root: "/repo", repo: "/repo", roots: ["/repo"] });
+    vcsCommitFiles.mockResolvedValue({
+      status: "ok",
+      data: [
+        { path: "src/app/a.ts", kind: "modified", oldPath: null },
+        { path: "src/app/b.ts", kind: "added", oldPath: null },
+        { path: "README.md", kind: "modified", oldPath: null },
+      ],
+    });
+    useGitLog.setState({ commits: [commit], selected: commit.id, selection: [commit.id] });
+    const { unmount } = render(<CommitDetails commits={[commit]} />);
+    const tree = await screen.findByRole("tree", { name: "Changed files" });
+    const copy = () => {
+      const data = new Map<string, string>();
+      const event = createEvent.copy(tree, {
+        clipboardData: { setData: (type: string, text: string) => data.set(type, text), getData: () => "" },
+      });
+      fireEvent(tree, event);
+      return { text: data.get("text/plain"), prevented: event.defaultPrevented };
+    };
+    // A file: its name, not its path.
+    fireEvent.mouseDown(screen.getByText("b.ts"));
+    expect(copy()).toEqual({ text: "b.ts", prevented: true });
+    // Several rows: one per line, in the tree's order; a folder is its label.
+    fireEvent.mouseDown(screen.getByText("README.md"));
+    fireEvent.mouseDown(screen.getByText("src/app"), { shiftKey: true });
+    expect(copy().text).toBe("src/app\na.ts\nb.ts\nREADME.md");
+    unmount();
+    useVcs.setState(previous);
+  });
+
   it("shows added and deleted lines when the log option is on", async () => {
     vcsCommitFiles.mockResolvedValue({
       status: "ok",
@@ -418,11 +463,11 @@ describe("changed files pane", () => {
     useGitLog.setState({ commits: [commit], selected: commit.id, selection: [commit.id] });
     render(<CommitDetails commits={[commit]} />);
     expect(await screen.findByLabelText("2 lines added")).toBeInTheDocument();
-    // The file, its directory and the toolbar each report the deleted line.
-    expect(screen.getAllByLabelText("1 line deleted")).toHaveLength(3);
-    expect(screen.getAllByLabelText("6 lines added")).toHaveLength(2);
+    // The file, its directory, the changes root and the toolbar each report the deleted line.
+    expect(screen.getAllByLabelText("1 line deleted")).toHaveLength(4);
+    // The directory, the changes root and the toolbar each aggregate the files' added lines.
+    expect(screen.getAllByLabelText("6 lines added")).toHaveLength(3);
     expect(vcsDiffNumstat.mock.calls[0]!.slice(1)).toEqual([commit.parents[0], commit.id, ["src/a.ts", "src/b.ts"]]);
-
     useLogOptions.setState({ showLineStats: false });
     await waitFor(() => expect(screen.queryByLabelText("2 lines added")).not.toBeInTheDocument());
   });
@@ -438,9 +483,9 @@ describe("changed files pane", () => {
     });
     useGitLog.setState({ commits: [commit], selected: commit.id, selection: [commit.id] });
     render(<CommitDetails commits={[commit]} />);
-    expect(await screen.findByText("moved from ../old/original.txt")).toBeInTheDocument();
+    expect(await screen.findByText("- moved from ../old/original.txt")).toBeInTheDocument();
     // A rename within one directory keeps naming just the file.
-    expect(screen.getByText("renamed from original.txt")).toBeInTheDocument();
+    expect(screen.getByText("- renamed from original.txt")).toBeInTheDocument();
   });
 
   it("marks symbolic links with the target's folder or file icon and the link arrow (#3777)", async () => {
@@ -558,5 +603,7 @@ describe("Settings › Version Control › Log", () => {
     expect(useLogOptions.getState().tagNames).toBe(!DEFAULT_LOG_OPTIONS.tagNames);
     fireEvent.click(screen.getByLabelText("Hash"));
     expect(useLogOptions.getState().showHash).toBe(!DEFAULT_LOG_OPTIONS.showHash);
+    fireEvent.click(screen.getByLabelText("Update branch filter on single click"));
+    expect(useLogOptions.getState().branchClickFilters).toBe(!DEFAULT_LOG_OPTIONS.branchClickFilters);
   });
 });

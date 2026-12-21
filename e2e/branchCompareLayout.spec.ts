@@ -39,6 +39,7 @@ test("Branch comparison reuses one editor tab and keeps both commit ranges indep
       h.vcs_log_refs = () => ({});
       h.vcs_config_get = () => null;
       h.vcs_commit_files = () => [];
+      h.vcs_diff_revisions = () => [{ path: "src/ledger.ts", kind: "modified", oldPath: null }];
       h.vcs_log_details_batch = ({ revisions }) =>
         (revisions as string[]).map(() => ({ message: "", containingBranches: [], signature: "N" }));
       h.vcs_log = ({ query }) => {
@@ -96,17 +97,20 @@ test("Branch comparison reuses one editor tab and keeps both commit ranges indep
   await expect(incoming.getByRole("option")).toBeVisible();
   await expect(outgoing.getByRole("option")).toBeVisible();
   await page.getByRole("button", { name: "Show Branch Diff", exact: true }).click();
-  await expect
-    .poll(() => ipcCalls(page, "window_open_comparison"))
-    .toMatchObject([
-      {
-        comparison: {
-          from: { rev: `refs/heads/${branch}` },
-          to: { rev: `refs/heads/${current}` },
-          repo: "/dev/acme-api",
-        },
-      },
-    ]);
+  // The comparison opens as a tab of the Compare tool window, not a separate window.
+  await expect(
+    page
+      .getByRole("tablist", { name: "Comparisons" })
+      .getByRole("tab", { name: new RegExp(`^Changes between .*${branch}`) }),
+  ).toBeVisible();
+  expect(await ipcCalls(page, "window_open_comparison")).toEqual([]);
+  await page.getByRole("tree", { name: "Changed files" }).getByText("ledger.ts").click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  await expect(menu.getByRole("menuitem", { name: "Show Diff in a New Tab" })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Create Patch…" })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Get", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
   await page.getByRole("tablist", { name: "Editor tabs" }).getByRole("button", { name: "Close Tab" }).click();
   await expect(incomingPane).toHaveCount(0);
   await expect(outgoingPane).toHaveCount(0);

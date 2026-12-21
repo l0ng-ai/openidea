@@ -3,9 +3,9 @@
 //!
 //! Each ACP session runs its own `claude` process, whose session id is the ACP one.
 //! The CLI writes a session's transcript only once it has a message, so a fork or an
-//! undo that has not been prompted yet is kept as a pending start (`<temp>/openidea-claude/
-//! <id>.json`): loading that session, from this connection or a fresh one, starts it that
-//! way.
+//! undo that has not been prompted yet is kept as a pending start (`claude/<id>.json` in this
+//! user's temporary folder, `ide_core::private_temp`): loading that session, from this
+//! connection or a fresh one, starts it that way.
 
 pub(crate) mod cli;
 pub(crate) mod history;
@@ -22,19 +22,23 @@ use ide_jsonrpc::{Handler, Peer, RpcError, codes};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use settings::Settings;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use translate::{Translator, Update};
 
+use crate::SESSION_STATE_UPDATE;
 use crate::provider::ProviderSpec;
 
 /// How long the CLI gets to answer a control request.
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long command and model discovery may take. Claude Code loads its plugins, hooks and
+/// settings before it answers `initialize`, which takes well over five seconds on some setups.
+const DISCOVER_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(15) } else { Duration::from_secs(60) };
 /// A stop that arrives this long before its prompt (the two race) still stops it.
 const EARLY_CANCEL: Duration = Duration::from_secs(2);
 
@@ -58,62 +62,110 @@ pub(crate) fn connect(
     on_stderr: Box<dyn Fn(String) + Send + Sync>,
 ) -> std::io::Result<Peer> {
     let config = Config {
-        program: super::newest_install(spec.executable()),
+        program: spec.executable().to_owned(),
         args: spec.args.clone(),
         env: spec.env.clone(),
         config_dir: cli::config_dir(&spec.env),
-        pending_dir: std::env::temp_dir().join("openidea-claude"),
+        pending_dir: ide_core::private_temp::dir("claude")?,
         cwd: cwd.to_path_buf(),
+        remote: false,
     };
     let shim = Shim::new(config, Arc::new(cli::Process), Arc::from(on_stderr));
+    let pid = shim.pid.clone();
+    Ok(super::serve_with_pid(shim, client, pid))
+}
+
+/// [`connect`] to `claude` on another machine, started in `cwd` there by `start`.
+pub(crate) fn connect_remote(
+    spec: &ProviderSpec,
+    cwd: &str,
+    client: Arc<dyn Handler>,
+    on_stderr: Box<dyn Fn(String) + Send + Sync>,
+    start: cli::StartRemote,
+) -> std::io::Result<Peer> {
+    let config = Config {
+        program: spec.executable().to_owned(),
+        args: spec.args.clone(),
+        env: spec.env.clone(),
+        // Its transcripts are on that machine.
+        config_dir: None,
+        pending_dir: ide_core::private_temp::dir("claude")?,
+        cwd: PathBuf::from(cwd),
+        remote: true,
+    };
+    let shim = Shim::new(config, Arc::new(cli::Remote(start)), Arc::from(on_stderr));
     Ok(super::serve(shim, client))
 }
 
 /// What discovery found: ACP `availableCommands`, `configOptions` for the configured model,
-/// and each model's effort option by model value (`None`: none).
+/// and each model's settings (effort, ultracode) by model value.
 pub(crate) struct Discovered {
     pub commands: Vec<Value>,
     pub options: Value,
-    pub efforts: Vec<(String, Option<Value>)>,
+    pub settings: Vec<(String, Vec<Value>)>,
 }
 
-/// Discover the slash commands and the model, mode and effort options without a prompt,
-/// ACP session, or pending session file.
+/// Discover the slash commands and the model, mode, effort and ultracode options without a
+/// prompt, ACP session, or pending session file.
 pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discovered, String> {
-    tokio::time::timeout(Duration::from_secs(5), async move {
-        let spec = tokio::task::spawn_blocking(move || (spec.resolve_for_launch(&cwd), cwd));
-        let (spec, cwd) = spec.await.map_err(|e| e.to_string())?;
+    tokio::time::timeout(DISCOVER_TIMEOUT, async move {
+        let spec = tokio::task::spawn_blocking(move || {
+            let spec = spec.resolve_for_launch(&cwd).prepare_node(&cwd)?;
+            Ok::<_, ide_core::IdeError>((spec, cwd))
+        });
+        let (spec, cwd) = spec.await.map_err(|e| e.to_string())?.map_err(|e| e.message)?;
         let mut args = spec.args;
         args.extend(Start::New { id: uuid::Uuid::new_v4().to_string() }.args());
         // Metadata discovery must not launch project-configured MCP servers.
         args.extend(["--strict-mcp-config".into(), "--mcp-config".into(), "{\"mcpServers\":{}}".into()]);
-        let launch = Launch { program: spec.command, args, cwd, env: spec.env };
-        let mut io = cli::Process.launch(&launch, Arc::new(|_| {})).map_err(|e| e.to_string())?;
-        let _stop = io.kill.clone().drop_guard();
-        let mut lines = BufReader::new(io.stdout).lines();
-        let init = control(
-            &mut io.stdin,
-            &mut lines,
-            "commands",
-            json!({ "subtype": "initialize", "perTaskStopAffordance": true }),
-        )
-        .await?
-        .ok_or("Claude Code did not initialize")?;
+        let mut launch = Launch { program: spec.command, args, cwd, env: spec.env };
+        let mut no_bypass = false;
+        let (init, mut stdin, _stop, mut reader, mut line_buf) = loop {
+            let output = Arc::new(Mutex::new(VecDeque::new()));
+            let on_stderr: OnStderr = {
+                let output = output.clone();
+                Arc::new(move |line: String| keep_output(&output, &line))
+            };
+            let mut io = cli::Process.launch(&launch, on_stderr.clone()).map_err(|e| e.to_string())?;
+            let stop = io.kill.clone().drop_guard();
+            let mut reader = BufReader::new(io.stdout);
+            let mut line_buf = Vec::new();
+            let init = control(
+                &mut io.stdin,
+                &mut reader,
+                &mut line_buf,
+                "commands",
+                json!({ "subtype": "initialize", "perTaskStopAffordance": true }),
+                Some(&on_stderr),
+            )
+            .await;
+            match init {
+                Err(_) if !no_bypass && refused_root(&output).await => {
+                    no_bypass = true;
+                    launch.args.retain(|a| a != cli::ALLOW_BYPASS);
+                }
+                init => {
+                    let init = init?.ok_or("Claude Code did not initialize")?;
+                    break (init, io.stdin, stop, reader, line_buf);
+                }
+            }
+        };
         // The effort and model the user configured; without them the options show the defaults.
         let applied = tokio::time::timeout(
             Duration::from_secs(2),
-            control(&mut io.stdin, &mut lines, "settings", json!({ "subtype": "get_settings" })),
+            control(&mut stdin, &mut reader, &mut line_buf, "settings", json!({ "subtype": "get_settings" }), None),
         )
         .await
         .ok()
         .and_then(Result::ok)
         .flatten()
         .unwrap_or_default();
-        let settings = Settings::from_cli(&init, &applied);
+        let mut settings = Settings::from_cli(&init, &applied);
+        settings.no_bypass = no_bypass;
         Ok(Discovered {
             commands: settings.commands.clone(),
             options: settings.options(),
-            efforts: settings.efforts_by_model(),
+            settings: settings.settings_by_model(),
         })
     })
     .await
@@ -121,23 +173,52 @@ pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discove
 }
 
 /// Sends one control request and waits for its response; `None` when the CLI answered with an error.
-async fn control(
+async fn control<R: AsyncRead + Unpin>(
     stdin: &mut (impl AsyncWriteExt + Unpin),
-    lines: &mut tokio::io::Lines<impl AsyncBufReadExt + Unpin>,
+    reader: &mut BufReader<R>,
+    line_buf: &mut Vec<u8>,
     id: &str,
     request: Value,
+    log: Option<&OnStderr>,
 ) -> Result<Option<Value>, String> {
     let line = json!({ "type": "control_request", "request_id": id, "request": request });
     stdin.write_all(format!("{line}\n").as_bytes()).await.map_err(|e| e.to_string())?;
     stdin.flush().await.map_err(|e| e.to_string())?;
-    while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+    while read_stdout_line(reader, line_buf).await {
+        let Ok(msg) = serde_json::from_slice::<Value>(line_buf) else {
+            if let Some(on_stderr) = log {
+                emit_stdout_diagnostic(line_buf, on_stderr);
+            }
+            continue;
+        };
         if msg["type"] == "control_response" && msg["response"]["request_id"] == id {
             let response = &msg["response"];
             return Ok((response["subtype"] == "success").then(|| response["response"].clone()));
         }
     }
     Err("Claude Code exited".into())
+}
+
+/// Arguments before the claude entry script when the program is `node`.
+fn node_version_prefix(program: &str, args: &[String]) -> Vec<String> {
+    if Path::new(program).file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case("node")) {
+        let prefix_len = args.iter().take_while(|arg| arg.starts_with('-')).count();
+        args.get(..=prefix_len).map(<[String]>::to_vec).unwrap_or_default()
+    } else {
+        Vec::new()
+    }
+}
+
+fn version_probe_env(cwd: &Path, extra: &[(String, String)]) -> Vec<(String, String)> {
+    let mut env: HashMap<String, String> = ide_core::process::shell_env_in(cwd)
+        .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
+        .collect();
+    for (k, v) in extra {
+        env.insert(k.clone(), v.clone());
+    }
+    let mut pairs: Vec<_> = env.into_iter().collect();
+    pairs.sort();
+    pairs
 }
 
 struct Config {
@@ -150,6 +231,8 @@ struct Config {
     /// Pending starts of sessions not written yet.
     pub pending_dir: PathBuf,
     pub cwd: PathBuf,
+    /// `true` when the CLI runs on another machine ([`connect_remote`]).
+    pub remote: bool,
 }
 
 pub(super) struct Shim {
@@ -160,10 +243,15 @@ pub(super) struct Shim {
     cli: Arc<dyn Cli>,
     on_stderr: OnStderr,
     client: OnceLock<Peer>,
+    /// Live local OS PID of the active `claude` CLI process (`0` = none / remote).
+    pid: Arc<AtomicU32>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     /// The client shows subagents as sessions (`clientCapabilities.subagents`).
     subagents: AtomicBool,
     closed: AtomicBool,
+    /// Claude Code refused `--allow-dangerously-skip-permissions` (it runs as root): later
+    /// processes start without it.
+    no_bypass: AtomicBool,
 }
 
 struct Session {
@@ -174,13 +262,9 @@ struct Session {
     mcp_off: Vec<String>,
     /// The staged skills folder passed as `--add-dir` (its `.claude/skills` holds the copies).
     skills_add_dir: Option<PathBuf>,
-    /// The staged memory rules folder passed as `--add-dir` (its `.claude/rules` holds shared rules).
-    memory_add_dir: Option<PathBuf>,
-    /// Load `.claude/rules` from `--add-dir` folders (`CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`).
-    additional_dirs_claude_md: bool,
     /// The workspace's other roots, each passed as `--add-dir`.
     additional_dirs: Vec<String>,
-    /// Combined `--settings` JSON (`skillOverrides`, `autoMemoryEnabled`, `claudeMdExcludes`, `instructionFiles`).
+    /// Combined `--settings` JSON (`skillOverrides`, `autoMemoryEnabled`).
     cli_settings: Option<String>,
     /// `_meta.openidea.ephemeral`: `--no-session-persistence`, nothing saved under `~/.claude`.
     ephemeral: bool,
@@ -201,22 +285,50 @@ struct State {
     chosen: Vec<(String, String)>,
     tr: Translator,
     turn: Option<Turn>,
+    /// Claude is working without a client prompt to own the turn.
+    autonomous: bool,
     /// A stop that came while no turn ran.
     cancel_at: Option<Instant>,
     /// When the usage limit the CLI last reported as reached resets.
     limit_resets_ms: Option<f64>,
+    subscription: Option<String>,
     terminal_only: Vec<String>,
     titled: bool,
     /// A title is being read or generated.
     titling: bool,
+    /// The CLI reports when a queued message starts (`msg_lifecycle_v1`).
+    tracks_steers: bool,
+    /// The CLI runs a queued message at once when asked (`interrupt_send_now_v1`).
+    sends_now: bool,
 }
 
 struct Turn {
     /// The uuids of its messages: the prompt, then steers.
     uuids: Vec<String>,
+    /// The uuids of the messages the CLI finished.
+    finished: Vec<String>,
+    /// Steers the CLI has not started yet.
+    waiting: Vec<Waiting>,
     done: Option<oneshot::Sender<TurnEnd>>,
     cancelled: bool,
     failure: Option<TurnEnd>,
+}
+
+struct Waiting {
+    uuid: String,
+    /// The client's id for it.
+    id: String,
+    /// The CLI was asked to run it at once.
+    now: bool,
+}
+
+impl Turn {
+    /// Whether the turn is over once message `uuid` is done: every steer started (unless the
+    /// turn was stopped), and the messages sent after it are done too.
+    fn over_after(&self, uuid: &str) -> bool {
+        let Some(i) = self.uuids.iter().position(|u| u == uuid) else { return false };
+        (self.cancelled || self.waiting.is_empty()) && self.uuids[i + 1..].iter().all(|u| self.finished.contains(u))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -227,12 +339,70 @@ enum TurnEnd {
 
 struct Proc {
     tx: mpsc::UnboundedSender<String>,
+    /// The process's last lines of output that aren't protocol messages (stderr, a crash).
+    output: Arc<Mutex<VecDeque<String>>>,
     pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>,
     /// Client permission requests in flight, by the CLI's request id.
     asks: Mutex<HashMap<String, CancellationToken>>,
     kill: CancellationToken,
+    pid: Option<u32>,
+    shim_pid: Arc<AtomicU32>,
     next: AtomicU64,
     gone: AtomicBool,
+}
+
+/// Lines of the process's own output kept for the message when it exits.
+const OUTPUT_TAIL: usize = 20;
+
+fn keep_output(output: &Mutex<VecDeque<String>>, line: &str) {
+    let mut output = output.lock();
+    if output.len() == OUTPUT_TAIL {
+        output.pop_front();
+    }
+    output.push_back(line.trim_end().to_owned());
+}
+
+/// One stdout line as raw bytes. `false` on EOF or I/O error (not on invalid UTF-8).
+async fn read_stdout_line<R: AsyncRead + Unpin>(reader: &mut BufReader<R>, buf: &mut Vec<u8>) -> bool {
+    buf.clear();
+    match reader.read_until(b'\n', buf).await {
+        Ok(0) => false,
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+fn stdout_diagnostic(line: &[u8]) -> Option<String> {
+    let text = ide_jsonrpc::output::decode(ide_jsonrpc::output::trim_line_end(line));
+    if text.trim().is_empty() { None } else { Some(text) }
+}
+
+fn emit_stdout_diagnostic(line: &[u8], on_stderr: &OnStderr) {
+    if let Some(text) = stdout_diagnostic(line) {
+        on_stderr(text);
+    }
+}
+
+/// Whether the exited process said it refuses bypass mode as root. Its stderr is read apart from
+/// stdout, so the line may arrive just after stdout ended.
+async fn refused_root(output: &Mutex<VecDeque<String>>) -> bool {
+    for _ in 0..10 {
+        if cli::refuses_root(output.lock().iter()) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+/// "Claude Code exited.", with its last lines of output when it printed any (why it stopped:
+/// not signed in, a crash, a missing dependency).
+fn exit_message(output: &VecDeque<String>) -> String {
+    if output.is_empty() {
+        "Claude Code exited.".into()
+    } else {
+        format!("Claude Code exited:\n{}", output.iter().map(String::as_str).collect::<Vec<_>>().join("\n"))
+    }
 }
 
 type RpcResult = Result<Value, (i64, String, Option<Value>)>;
@@ -243,6 +413,32 @@ fn invalid(message: impl Into<String>) -> (i64, String, Option<Value>) {
 
 fn internal(message: impl Into<String>) -> (i64, String, Option<Value>) {
     (codes::INTERNAL_ERROR, message.into(), None)
+}
+
+/// Kills a process started in [`Session::launch`] when the handshake fails before it is stored.
+struct LaunchGuard {
+    proc: Arc<Proc>,
+    kill: CancellationToken,
+    armed: bool,
+}
+
+impl LaunchGuard {
+    fn new(proc: Arc<Proc>, kill: CancellationToken) -> Self {
+        Self { proc, kill, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for LaunchGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.kill.cancel();
+            self.proc.end();
+        }
+    }
 }
 
 impl Proc {
@@ -270,6 +466,9 @@ impl Proc {
 
     fn end(&self) {
         self.gone.store(true, Ordering::Release);
+        if let Some(pid) = self.pid {
+            let _ = self.shim_pid.compare_exchange(pid, 0, Ordering::Release, Ordering::Relaxed);
+        }
         for (_, tx) in self.pending.lock().drain() {
             let _ = tx.send(Err("Claude Code exited".into()));
         }
@@ -288,9 +487,11 @@ impl Shim {
             cli,
             on_stderr,
             client: OnceLock::new(),
+            pid: Arc::new(AtomicU32::new(0)),
             sessions: Mutex::new(HashMap::new()),
             subagents: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            no_bypass: AtomicBool::new(false),
         })
     }
 
@@ -299,6 +500,13 @@ impl Shim {
         for u in updates {
             let _ = client.notify("session/update", json!({ "sessionId": u.session, "update": u.update }));
         }
+    }
+
+    /// Tells the client that the CLI took (or dropped) the steer it sent as `id`.
+    fn notify_steer(&self, session: &str, taken: bool, id: &str) {
+        let Some(client) = self.client.get() else { return };
+        let method = if taken { crate::STEER_TAKEN_NOTIFICATION } else { crate::STEER_DROPPED_NOTIFICATION };
+        let _ = client.notify(method, json!({ "sessionId": session, "id": id }));
     }
 
     fn session(&self, params: &Value) -> Result<Arc<Session>, (i64, String, Option<Value>)> {
@@ -313,13 +521,15 @@ impl Shim {
     }
 
     fn pending_path(&self, id: &str) -> PathBuf {
-        self.config.pending_dir.join(format!("{id}.json"))
+        let name: String =
+            id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+        self.config.pending_dir.join(format!("{name}.json"))
     }
 
     fn save_pending(&self, id: &str, start: Option<&Start>) {
         let path = self.pending_path(id);
         let result = match start {
-            Some(s) => std::fs::create_dir_all(&self.config.pending_dir)
+            Some(s) => create_private_dir(&self.config.pending_dir)
                 .and_then(|()| std::fs::write(&path, serde_json::to_vec(&start_json(s)).unwrap_or_default())),
             None => std::fs::remove_file(&path).or_else(|e| match e.kind() {
                 std::io::ErrorKind::NotFound => Ok(()),
@@ -400,11 +610,6 @@ impl Shim {
             mcp_config,
             mcp_off,
             skills_add_dir: skills.and_then(|s| s.get("claudeAddDir")).and_then(Value::as_str).map(PathBuf::from),
-            memory_add_dir: memory.and_then(|m| m.get("claudeAddDir")).and_then(Value::as_str).map(PathBuf::from),
-            additional_dirs_claude_md: memory
-                .and_then(|m| m.get("claudeAdditionalDirsClaudeMd"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
             additional_dirs: additional_dirs(params),
             cli_settings,
             ephemeral: params.pointer("/_meta/openidea/ephemeral").and_then(Value::as_bool).unwrap_or(false),
@@ -417,11 +622,15 @@ impl Shim {
                 chosen: Vec::new(),
                 tr: Translator::new(id, cwd.clone(), self.subagents.load(Ordering::Acquire)),
                 turn: None,
+                autonomous: false,
                 cancel_at: None,
                 limit_resets_ms: None,
+                subscription: None,
                 terminal_only: Vec::new(),
                 titled: false,
                 titling: false,
+                tracks_steers: false,
+                sends_now: false,
             }),
             cwd,
             starting: tokio::sync::Mutex::new(()),
@@ -435,9 +644,30 @@ impl Shim {
     /// `claude --version`: "2.1.312 (Claude Code)" → "2.1.312". Sessions start their own
     /// processes later, so `initialize` asks the CLI directly.
     fn version(&self) -> Option<String> {
+        let key = super::TextVersionCacheKey::new(
+            self.config.remote,
+            self.config.program.clone(),
+            node_version_prefix(&self.config.program, &self.config.args),
+            self.config.cwd.clone(),
+            version_probe_env(&self.config.cwd, &self.config.env),
+        );
+        super::cached_text_version(key, || self.probe_version())
+    }
+
+    fn probe_version(&self) -> Option<String> {
         let mut cmd = std::process::Command::new(&self.config.program);
-        ide_core::process::prepare(&mut cmd);
-        let out = cmd.arg("--version").envs(ide_core::process::shell_env()).output().ok()?;
+        cmd.args(node_version_prefix(&self.config.program, &self.config.args))
+            .current_dir(&self.config.cwd)
+            .envs(ide_core::process::shell_env_in(&self.config.cwd))
+            .envs(self.config.env.iter().map(|(key, value)| (key, value)));
+        ide_core::process::prepare_tool(&mut cmd, None);
+        let out = super::bounded_command_output(
+            ide_core::process::own_group(&mut cmd)
+                .arg("--version")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped()),
+        )?;
         let text = ide_core::output_encoding::decode_tool_output(&out.stdout);
         text.split_whitespace().next().filter(|v| out.status.success() && !v.is_empty()).map(str::to_owned)
     }
@@ -455,7 +685,7 @@ impl Shim {
                         "promptCapabilities": { "image": true, "embeddedContext": true },
                         "sessionCapabilities": { "fork": {}, "additionalDirectories": {} },
                         "mcpCapabilities": { "stdio": true, "http": true, "sse": true },
-                        "_meta": { "openidea": { "rollback": true, "steer": true, "backgroundTasks": true, "contextUsage": true } },
+                        "_meta": { "openidea": { "rollback": true, "steer": true, "steerWaits": true, "backgroundTasks": true, "contextUsage": true, "documents": true } },
                     },
                     "agentInfo": { "name": "claude", "title": "Claude Code", "version": self.version() },
                     "authMethods": [],
@@ -559,8 +789,14 @@ impl Shim {
                         params.get("value"),
                     ),
                 };
-                let value = value.and_then(Value::as_str).ok_or_else(|| invalid("no value"))?.to_owned();
-                rt.block_on(session.set(&option, &value)).map_err(internal)?;
+                // A boolean option arrives as a JSON bool (ACP v2), or as its two value strings.
+                let value = match value {
+                    Some(Value::Bool(b)) if option == settings::ULTRACODE => b.to_string(),
+                    Some(Value::String(s)) => s.clone(),
+                    _ => return Err(invalid("no value")),
+                };
+                let unlisted_model = crate::config::asks_for_unlisted_model(&params);
+                rt.block_on(session.set(&option, &value, unlisted_model)).map_err(internal)?;
                 Ok(match method {
                     "session/set_mode" => json!({}),
                     _ => json!({ "configOptions": session.st.lock().settings.options() }),
@@ -576,8 +812,29 @@ impl Shim {
             }
             "_openidea/steer" => {
                 let session = self.session(&params)?;
-                session.steer(params.get("prompt").cloned().unwrap_or_default()).map_err(invalid)?;
-                Ok(json!({}))
+                let id = params.get("id").and_then(Value::as_str).map(str::to_owned);
+                let now = params.get("now").and_then(Value::as_bool) == Some(true);
+                let waits =
+                    session.steer(params.get("prompt").cloned().unwrap_or_default(), id, now).map_err(invalid)?;
+                Ok(json!({ "waits": waits }))
+            }
+            "_openidea/steer_now" => {
+                let session = self.session(&params)?;
+                let id = params.get("id").and_then(Value::as_str).ok_or_else(|| invalid("no id"))?;
+                // Taken, dropped or asked for already: the client hears how it settles.
+                let Some((proc, uuid)) = session.send_now(id).map_err(invalid)? else { return Ok(json!({})) };
+                rt.block_on(proc.control(json!({ "subtype": "interrupt", "send_now": true, "message_uuid": uuid })))
+                    .map_err(internal)
+            }
+            "_openidea/usage_limits" => {
+                let session = self.session(&params)?;
+                let proc = session.st.lock().proc.clone().ok_or_else(|| internal("Claude Code is not running"))?;
+                let response = rt
+                    .block_on(proc.control(json!({"subtype": "get_usage", "skip_behaviors": true})))
+                    .map_err(internal)?;
+                let mut update = translate::usage_limits(&response);
+                update["plan"] = json!(session.st.lock().subscription);
+                Ok(update)
             }
             "_openidea/context_usage" => {
                 let session = self.session(&params)?;
@@ -734,6 +991,13 @@ impl Session {
 
     fn fail_turn(&self, message: &str) {
         let turn = self.st.lock().turn.take();
+        if let Some(t) = &turn
+            && let Some(shim) = self.shim()
+        {
+            for w in &t.waiting {
+                shim.notify_steer(&self.id, false, &w.id);
+            }
+        }
         if let Some(mut t) = turn
             && let Some(done) = t.done.take()
         {
@@ -774,11 +1038,6 @@ impl Session {
         if let Some(dir) = &self.skills_add_dir {
             args.extend(["--add-dir".to_owned(), dir.to_string_lossy().into_owned()]);
         }
-        if let Some(dir) = &self.memory_add_dir
-            && self.skills_add_dir.as_ref() != Some(dir)
-        {
-            args.extend(["--add-dir".to_owned(), dir.to_string_lossy().into_owned()]);
-        }
         for dir in &self.additional_dirs {
             args.extend(["--add-dir".to_owned(), dir.clone()]);
         }
@@ -789,26 +1048,40 @@ impl Session {
             args.push("--no-session-persistence".to_owned());
         }
         args.extend(start.args());
-        let mut env = shim.config.env.clone();
-        if self.additional_dirs_claude_md
-            && !env.iter().any(|(k, _)| k == "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD")
-        {
-            env.push(("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD".to_owned(), "1".to_owned()));
+        let no_bypass = shim.no_bypass.load(Ordering::Acquire);
+        if no_bypass {
+            args.retain(|a| a != cli::ALLOW_BYPASS);
         }
+        let env = shim.config.env.clone();
         let launch = Launch { program: shim.config.program.clone(), args, cwd: self.cwd.clone(), env };
+        let output = Arc::new(Mutex::new(VecDeque::new()));
+        let on_stderr: OnStderr = {
+            let (output, forward) = (output.clone(), shim.on_stderr.clone());
+            Arc::new(move |line: String| {
+                keep_output(&output, &line);
+                forward(line);
+            })
+        };
         let io = shim
             .cli
-            .launch(&launch, shim.on_stderr.clone())
+            .launch(&launch, on_stderr)
             .map_err(|e| format!("Couldn't start Claude Code (`{}`): {e}", shim.config.program))?;
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         let proc = Arc::new(Proc {
             tx,
+            output,
             pending: Mutex::new(HashMap::new()),
             asks: Mutex::new(HashMap::new()),
             kill: io.kill.clone(),
+            pid: io.pid,
+            shim_pid: shim.pid.clone(),
             next: AtomicU64::new(1),
             gone: AtomicBool::new(false),
         });
+        if let Some(pid) = io.pid {
+            shim.pid.store(pid, Ordering::Release);
+        }
+        let mut guard = LaunchGuard::new(proc.clone(), io.kill.clone());
         let mut stdin = io.stdin;
         let kill = io.kill.clone();
         tokio::spawn(async move {
@@ -832,18 +1105,22 @@ impl Session {
         let stdout = io.stdout;
         let kill = io.kill.clone();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
+            let mut reader = BufReader::new(stdout);
+            let mut line_buf = Vec::new();
             loop {
-                let line = tokio::select! {
-                    l = lines.next_line() => l.ok().flatten(),
-                    _ = kill.cancelled() => None,
+                let read = tokio::select! {
+                    r = read_stdout_line(&mut reader, &mut line_buf) => r,
+                    _ = kill.cancelled() => false,
                 };
-                let Some(line) = line else { break };
-                let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-                    if !line.trim().is_empty()
-                        && let Some(s) = weak.upgrade().and_then(|s| s.shim())
-                    {
-                        (s.on_stderr)(line);
+                if !read {
+                    break;
+                }
+                let Ok(msg) = serde_json::from_slice::<Value>(&line_buf) else {
+                    if let Some(text) = stdout_diagnostic(&line_buf) {
+                        keep_output(&reader_proc.output, &text);
+                        if let Some(s) = weak.upgrade().and_then(|s| s.shim()) {
+                            (s.on_stderr)(text);
+                        }
                     }
                     continue;
                 };
@@ -856,15 +1133,27 @@ impl Session {
             }
         });
         // Stop ends the turn only: the client stops background tasks one by one.
-        let init = proc.control(json!({ "subtype": "initialize", "perTaskStopAffordance": true })).await?;
+        let init = match proc.control(json!({ "subtype": "initialize", "perTaskStopAffordance": true })).await {
+            Ok(init) => init,
+            Err(_) if !no_bypass && refused_root(&proc.output).await => {
+                tracing::info!("claude session {}: Claude Code runs as root; starting it without bypass mode", self.id);
+                shim.no_bypass.store(true, Ordering::Release);
+                drop(guard);
+                return Box::pin(self.launch(start)).await;
+            }
+            Err(e) => return Err(e),
+        };
         let applied = proc.control(json!({ "subtype": "get_settings" })).await.unwrap_or_default();
         let chosen = {
             let mut st = self.st.lock();
+            st.subscription = init.pointer("/account/subscriptionType").and_then(Value::as_str).map(str::to_owned);
             st.settings = Settings::from_cli(&init, &applied);
+            st.settings.no_bypass = no_bypass;
             st.proc = Some(proc.clone());
             st.start = start;
             st.chosen.clone()
         };
+        guard.disarm();
         for (option, value) in chosen {
             if let Err(e) = self.apply(&proc, &option, &value).await {
                 tracing::warn!("claude session {}: setting {option} to {value}: {e}", self.id);
@@ -881,6 +1170,10 @@ impl Session {
                 let level = if value == "default" { Value::Null } else { json!(value) };
                 json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": level } })
             }
+            settings::ULTRACODE => json!({
+                "subtype": "apply_flag_settings",
+                "settings": { settings::ULTRACODE: value == "true" }
+            }),
             _ => return Err(format!("no setting {option}")),
         };
         proc.control(request).await?;
@@ -888,14 +1181,20 @@ impl Session {
         match option {
             settings::MODE => st.settings.mode = value.to_owned(),
             settings::MODEL => st.settings.set_model(value),
+            settings::ULTRACODE => {
+                if let Some(u) = st.settings.ultracode.as_mut() {
+                    u.on = value == "true";
+                }
+            }
             _ => st.settings.effort = value.to_owned(),
         }
         Ok(())
     }
 
-    async fn set(self: &Arc<Self>, option: &str, value: &str) -> Result<(), String> {
+    async fn set(self: &Arc<Self>, option: &str, value: &str, unlisted_model: bool) -> Result<(), String> {
         let proc = self.ensure().await?;
-        if !self.st.lock().settings.valid(option, value) {
+        // Claude Code also runs models it doesn't list, and answers for itself when it can't.
+        if !(unlisted_model && option == settings::MODEL) && !self.st.lock().settings.valid(option, value) {
             return Err(format!("{option} has no value {value}"));
         }
         self.apply(&proc, option, value).await?;
@@ -969,7 +1268,14 @@ impl Session {
                 return Ok(TurnEnd::Stop("cancelled"));
             }
             let (tx, rx) = oneshot::channel();
-            st.turn = Some(Turn { uuids: vec![uuid], done: Some(tx), cancelled: false, failure: None });
+            st.turn = Some(Turn {
+                uuids: vec![uuid],
+                finished: Vec::new(),
+                waiting: Vec::new(),
+                done: Some(tx),
+                cancelled: false,
+                failure: None,
+            });
             if !proc.send(&message) {
                 st.turn = None;
                 return Err(internal("Claude Code is not running"));
@@ -979,33 +1285,51 @@ impl Session {
         Ok(rx.await.unwrap_or_else(|_| TurnEnd::Fail { message: "Claude Code exited.".into(), data: None }))
     }
 
-    fn steer(&self, prompt: Value) -> Result<(), String> {
+    /// Sends `prompt` into the running turn: at Claude's next step, or `now`. Whether the
+    /// client hears (by `id`) when the CLI takes or drops it.
+    fn steer(&self, prompt: Value, id: Option<String>, now: bool) -> Result<bool, String> {
         let uuid = new_uuid(true);
         let mut message = user_message(&prompt, &uuid, true);
-        message["priority"] = json!("next");
+        message["priority"] = json!(if now { "now" } else { "next" });
         let mut st = self.st.lock();
+        let st = &mut *st;
         let proc = st.proc.clone().ok_or("Claude Code is not running")?;
         let turn = st.turn.as_mut().filter(|t| !t.cancelled).ok_or("no turn is running")?;
-        turn.uuids.push(uuid);
+        let id = id.filter(|_| st.tracks_steers);
+        turn.uuids.push(uuid.clone());
         if !proc.send(&message) {
             return Err("Claude Code is not running".into());
         }
-        Ok(())
+        let waits = id.is_some();
+        turn.waiting.extend(id.map(|id| Waiting { uuid, id, now: false }));
+        Ok(waits)
+    }
+
+    /// The process and the uuid to run steer `id` at once, when it still waits and the CLI
+    /// was not asked yet.
+    fn send_now(&self, id: &str) -> Result<Option<(Arc<Proc>, String)>, String> {
+        let mut st = self.st.lock();
+        if !st.sends_now {
+            return Err("Claude Code can't take a waiting message at once".into());
+        }
+        let proc = st.proc.clone().ok_or("Claude Code is not running")?;
+        let waiting = st.turn.as_mut().and_then(|t| t.waiting.iter_mut().find(|w| w.id == id && !w.now));
+        Ok(waiting.map(|w| {
+            w.now = true;
+            (proc, w.uuid.clone())
+        }))
     }
 
     fn cancel(&self) {
         let proc = {
             let mut st = self.st.lock();
-            match st.turn.as_mut() {
-                Some(t) => {
-                    t.cancelled = true;
-                    st.proc.clone()
-                }
-                None => {
-                    st.cancel_at = Some(Instant::now());
-                    None
-                }
+            if let Some(turn) = st.turn.as_mut() {
+                turn.cancelled = true;
+            } else if !st.autonomous {
+                st.cancel_at = Some(Instant::now());
+                return;
             }
+            st.proc.clone()
         };
         if let (Some(proc), Some(shim)) = (proc, self.shim()) {
             shim.rt.spawn(async move {
@@ -1065,7 +1389,7 @@ impl Session {
         let updates = self.st.lock().tr.stop_children();
         let Some(shim) = self.shim() else { return };
         shim.notify(updates);
-        self.fail_turn("Claude Code exited.");
+        self.fail_turn(&exit_message(&proc.output.lock()));
         if !shim.closed.load(Ordering::Acquire)
             && let Some(client) = shim.client.get()
         {
@@ -1104,12 +1428,24 @@ impl Session {
             _ => {}
         }
         let mut updates = Vec::new();
+        let mut steers = Vec::new();
         let mut finished = None;
         let mut read_title = false;
         let mut refresh_usage = false;
         {
             let mut st = self.st.lock();
             let st = &mut *st;
+            if st.turn.is_none()
+                && let Some(running) = autonomous_state(&msg)
+                && running != st.autonomous
+            {
+                st.autonomous = running;
+                let state = if running { "running" } else { "idle" };
+                updates.push(Update {
+                    session: self.id.clone(),
+                    update: json!({ "sessionUpdate": SESSION_STATE_UPDATE, "state": state }),
+                });
+            }
             match kind {
                 "system" => match msg.get("subtype").and_then(Value::as_str) {
                     Some("compact_boundary") => {
@@ -1118,6 +1454,9 @@ impl Session {
                     }
                     Some("init") => {
                         st.terminal_only = strings(msg.get("terminal_slash_commands"));
+                        let capabilities = strings(msg.get("capabilities"));
+                        st.tracks_steers = capabilities.iter().any(|c| c == "msg_lifecycle_v1");
+                        st.sends_now = capabilities.iter().any(|c| c == "interrupt_send_now_v1");
                     }
                     Some("status") => {
                         if let Some(mode) = msg.get("permissionMode").and_then(Value::as_str)
@@ -1141,9 +1480,10 @@ impl Session {
                             update: json!({ "sessionUpdate": "available_commands_update", "availableCommands": st.settings.commands }),
                         });
                     }
-                    Some("session_state_changed") if msg.get("state").and_then(Value::as_str) == Some("idle") => {
-                        // A stopped turn whose result never came (stopped before it started).
-                        if st.turn.as_ref().is_some_and(|t| t.cancelled) {
+                    Some("session_state_changed") => {
+                        let state = msg.get("state").and_then(Value::as_str);
+                        if state == Some("idle") && st.turn.as_ref().is_some_and(|t| t.cancelled) {
+                            // A stopped turn whose result never came (stopped before it started).
                             finished = st.turn.take().map(|t| (t, TurnEnd::Stop("cancelled")));
                         }
                     }
@@ -1154,13 +1494,31 @@ impl Session {
                     if info.get("status").and_then(Value::as_str) == Some("rejected") {
                         st.limit_resets_ms = info.get("resetsAt").and_then(Value::as_f64).map(|s| s * 1000.0);
                     }
-                    updates.extend(st.tr.on_rate_limit(&info));
+                    if let Some(mut report) = st.tr.on_rate_limit(&info) {
+                        report.update["plan"] = json!(st.subscription);
+                        updates.push(report);
+                    }
                 }
                 "command_lifecycle" => {
                     let uuid = msg.get("command_uuid").and_then(Value::as_str);
                     let state = msg.get("state").and_then(Value::as_str);
-                    let last = st.turn.as_ref().and_then(|t| t.uuids.last()).map(String::as_str);
-                    if uuid.is_some() && uuid == last && matches!(state, Some("completed" | "cancelled")) {
+                    let taken = match state {
+                        Some("started" | "completed") => Some(true),
+                        Some("cancelled") => Some(false),
+                        _ => None,
+                    };
+                    let done = matches!(state, Some("completed" | "cancelled"));
+                    if let (Some(uuid), Some(turn)) = (uuid, st.turn.as_mut()) {
+                        if let Some(taken) = taken
+                            && let Some(i) = turn.waiting.iter().position(|w| w.uuid == uuid)
+                        {
+                            steers.push((taken, turn.waiting.remove(i).id));
+                        }
+                        if done && turn.uuids.iter().any(|u| u == uuid) {
+                            turn.finished.push(uuid.to_owned());
+                        }
+                    }
+                    if done && uuid.is_some_and(|uuid| st.turn.as_ref().is_some_and(|t| t.over_after(uuid))) {
                         let stop = if state == Some("cancelled") || st.turn.as_ref().is_some_and(|t| t.cancelled) {
                             "cancelled"
                         } else {
@@ -1208,8 +1566,22 @@ impl Session {
                 _ => updates.extend(st.tr.on_message(&msg)),
             }
         }
+        // Steers the CLI still holds when the turn ends must not run on their own later.
+        let left = finished.as_mut().map(|(turn, _): &mut (Turn, TurnEnd)| std::mem::take(&mut turn.waiting));
+        for Waiting { uuid, id, .. } in left.into_iter().flatten() {
+            let proc = proc.clone();
+            tokio::spawn(async move {
+                if let Err(e) = proc.control(json!({ "subtype": "cancel_async_message", "message_uuid": uuid })).await {
+                    tracing::debug!("cancelling a steer claude did not take: {e}");
+                }
+            });
+            steers.push((false, id));
+        }
         if let Some(shim) = self.shim() {
             shim.notify(updates);
+            for (taken, id) in steers {
+                shim.notify_steer(&self.id, taken, &id);
+            }
         }
         if let Some((mut turn, end)) = finished
             && let Some(done) = turn.done.take()
@@ -1454,8 +1826,26 @@ fn join_answers(items: &[&str]) -> String {
         .join(", ")
 }
 
-/// Whether `result` ends `turn`: it answers the turn's last message, or (stopped) any of
-/// its messages, or names none (the CLI's own error before the turn began).
+/// Some CLI versions omit `session_state_changed`. A background notification alone
+/// needn't wake Claude, but a new model request does. Its result also ends a stopped turn.
+fn autonomous_state(msg: &Value) -> Option<bool> {
+    if msg.get("parent_tool_use_id").is_some_and(|id| !id.is_null()) {
+        return None;
+    }
+    match (msg["type"].as_str()?, msg["subtype"].as_str()) {
+        ("system", Some("session_state_changed")) => match msg["state"].as_str()? {
+            "running" => Some(true),
+            "idle" => Some(false),
+            _ => None,
+        },
+        ("system", Some("status")) if msg["status"] == "requesting" => Some(true),
+        ("result", _) if msg["origin"]["kind"] != "human" => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether `result` ends `turn`: it answers a message after which the turn is over, or
+/// (stopped) any of its messages, or names none (the CLI's own error before the turn began).
 fn belongs(turn: &Turn, result: &Value) -> bool {
     // Prompts are sent with the origin `human`, and their results echo it.
     if result.get("origin").is_some_and(|o| !o.is_null() && o.get("kind").and_then(Value::as_str) != Some("human")) {
@@ -1466,8 +1856,7 @@ fn belongs(turn: &Turn, result: &Value) -> bool {
     if uuids.is_empty() {
         return true;
     }
-    let last = turn.uuids.last();
-    uuids.iter().any(|u| Some(u) == last) || turn.cancelled && uuids.iter().any(|u| turn.uuids.contains(u))
+    uuids.iter().any(|u| turn.over_after(u)) || turn.cancelled && uuids.iter().any(|u| turn.uuids.contains(u))
 }
 
 /// How `result` ends `turn`.
@@ -1563,11 +1952,27 @@ fn user_message(prompt: &Value, uuid: &str, steer: bool) -> Value {
             "resource" => {
                 let r = block.get("resource").cloned().unwrap_or_default();
                 let uri = r.get("uri").and_then(Value::as_str).unwrap_or_default();
-                if let Some(text) = r.get("text").and_then(Value::as_str) {
+                if let Some(blob) = r.get("blob").and_then(Value::as_str).filter(|b| !b.is_empty())
+                    && r.get("mimeType").and_then(Value::as_str) == Some("application/pdf")
+                {
+                    let mut doc = json!({
+                        "type": "document",
+                        "source": { "type": "base64", "media_type": "application/pdf", "data": blob },
+                    });
+                    let decoded = crate::images::uri_path(uri);
+                    if let Some(title) =
+                        Path::new(&decoded).file_name().and_then(|n| n.to_str()).filter(|t| !t.is_empty())
+                    {
+                        doc["title"] = json!(title);
+                    }
+                    content.push(doc);
+                } else if let Some(text) = r.get("text").and_then(Value::as_str) {
                     content.push(json!({ "type": "text", "text": link(uri) }));
                     context.push(
                         json!({ "type": "text", "text": format!("\n<context ref=\"{uri}\">\n{text}\n</context>") }),
                     );
+                } else if !uri.is_empty() {
+                    content.push(json!({ "type": "text", "text": link(uri) }));
                 }
             }
             "image" if !s("data").is_empty() => content.push(json!({
@@ -1657,8 +2062,8 @@ fn write_mcp_config(json: &str) -> std::io::Result<tempfile::TempPath> {
 /// The servers switched off for the session (`_meta.openidea.mcpServersOff`) as Claude Code
 /// permission rules that deny all of a server's tools (`mcp__<server>`), so a server of
 /// Claude Code's own configuration stays off too.
-/// Combines `skillOverrides` from `_meta.openidea.skills.claudeSettings` with memory
-/// settings (`autoMemoryEnabled`, `claudeMdExcludes`, `instructionFiles`) into one `--settings` JSON.
+/// Combines `skillOverrides` from `_meta.openidea.skills.claudeSettings` with
+/// `autoMemoryEnabled` from `_meta.openidea.memory` into one `--settings` JSON.
 fn build_cli_settings(skills: Option<&Value>, memory: Option<&Value>) -> Option<String> {
     let mut root = skills
         .and_then(|s| s.get("claudeSettings"))
@@ -1666,27 +2071,8 @@ fn build_cli_settings(skills: Option<&Value>, memory: Option<&Value>) -> Option<
         .and_then(|raw| serde_json::from_str::<serde_json::Map<String, Value>>(raw).ok())
         .unwrap_or_default();
 
-    if let Some(mem) = memory {
-        if let Some(auto) = mem.get("claudeAutoMemory").and_then(Value::as_bool) {
-            root.insert("autoMemoryEnabled".into(), json!(auto));
-        }
-        if let Some(excludes) = mem.get("claudeMdExcludes").and_then(Value::as_array) {
-            let clean: Vec<Value> =
-                excludes.iter().filter_map(Value::as_str).filter(|s| !s.is_empty()).map(|s| json!(s)).collect();
-            if !clean.is_empty() {
-                root.insert("claudeMdExcludes".into(), Value::Array(clean));
-            }
-        }
-        if let Some(inst) = mem.get("claudeInstructionFiles").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            root.insert(
-                "pluginConfigs".into(),
-                json!({
-                    "cc-plugin-agents-md@builtin": {
-                        "options": { "instructionFiles": inst }
-                    }
-                }),
-            );
-        }
+    if let Some(auto) = memory.and_then(|m| m.get("claudeAutoMemory")).and_then(Value::as_bool) {
+        root.insert("autoMemoryEnabled".into(), json!(auto));
     }
 
     (!root.is_empty()).then(|| serde_json::to_string(&Value::Object(root)).expect("settings serialize"))
@@ -1739,4 +2125,12 @@ fn mcp_config(params: &Value) -> Option<String> {
         out.insert(name.to_owned(), entry);
     }
     (!out.is_empty()).then(|| json!({ "mcpServers": out }).to_string())
+}
+
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
 }

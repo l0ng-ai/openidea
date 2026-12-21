@@ -11,6 +11,7 @@ const STORAGE_PREFIX = "openidea.terminal.tabs.v1:";
 export interface StoredTab {
   id: string;
   name: string;
+  generatedName?: boolean;
   customName: string | null;
   cwd: string;
   group: string;
@@ -18,6 +19,7 @@ export interface StoredTab {
   shell: string | null;
   /** Backend PTY id for reattaching across persistent remote sessions. */
   terminalId?: number | null;
+  desktopPty?: boolean;
 }
 
 export interface StoredTerminals {
@@ -94,11 +96,13 @@ function decodeTab(item: unknown, groups: Set<string>, fallback: string): Stored
   return {
     id: t.id,
     name: t.name.trim(),
+    ...(typeof t.generatedName === "boolean" ? { generatedName: t.generatedName } : {}),
     customName,
     cwd: t.cwd,
     group,
     shell,
     ...(terminalId !== null ? { terminalId } : {}),
+    ...(t.desktopPty === true ? { desktopPty: true } : {}),
   };
 }
 

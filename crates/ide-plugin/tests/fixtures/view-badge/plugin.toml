@@ -1,0 +1,33 @@
+id = "test.view-badge"
+name = "View badge fixture"
+version = "0.1.0"
+engines.openidea = "^1.21"
+wasm = "dist/plugin.wasm"
+
+[[contributes.views]]
+id = "findings"
+title = "Findings"
+icon = "warning"
+location = "bottom"
+
+[[contributes.views]]
+id = "errors"
+title = "Errors"
+icon = "error"
+location = "right"
+group = "checks"
+
+[[contributes.views]]
+id = "warnings"
+title = "Warnings"
+icon = "warning"
+location = "right"
+group = "checks"
+
+[[contributes.commands]]
+id = "set"
+title = "Set view badge"
+
+[[contributes.commands]]
+id = "set-undeclared"
+title = "Set undeclared view badge"

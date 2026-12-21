@@ -32,12 +32,16 @@ vi.mock("@/platform/ipc", async (original) => {
       projectTrustAddLocation: (...args: unknown[]) => addLocation(...args),
       remoteTrustStatus: () => remoteStatus(),
       remoteTrustSet: (...args: unknown[]) => remoteDecide(...args),
+      projectTrustRemoveLocation: (...args: unknown[]) => removeLocation(...args),
+      remoteTrustRemoveLocation: (...args: unknown[]) => remoteRemoveLocation(...args),
       projectCurrent: async () => null,
     },
   };
 });
 const remoteStatus = vi.fn();
 const remoteDecide = vi.fn();
+const removeLocation = vi.fn();
+const remoteRemoveLocation = vi.fn();
 let dispose: () => void;
 beforeEach(() => {
   vi.mocked(invokeLocal).mockReset();
@@ -49,6 +53,8 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ status: "ok", data: { root: "/srv/app", trusted: false, decided: false } });
   remoteDecide.mockReset().mockResolvedValue({ status: "ok", data: null });
+  removeLocation.mockReset().mockResolvedValue({ status: "ok", data: null });
+  remoteRemoveLocation.mockReset().mockResolvedValue({ status: "ok", data: null });
   addLocation.mockReset().mockResolvedValue({ status: "ok", data: null });
   listDecisions.mockReset().mockResolvedValue({ status: "ok", data: { projects: [], locations: [], restricted: [] } });
   pickFolder.mockReset().mockResolvedValue(null);
@@ -57,7 +63,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   dispose();
-  useRemote.setState({ session: null });
+  useRemote.setState({ session: null, lost: null });
 });
 
 function remoteSession() {
@@ -75,7 +81,80 @@ it("asks in a remote window when only the server has a trust decision, and recor
   fireEvent.click(screen.getByRole("button", { name: "Preview in Restricted Mode" }));
   await act(async () => opening);
   expect(decide).toHaveBeenCalledWith("/srv/app", false, false);
-  expect(remoteDecide).toHaveBeenCalledWith(false);
+  expect(remoteDecide).toHaveBeenCalledWith(false, false);
+});
+
+it("returns a timed out trust decision to the remote open for retry", async () => {
+  remoteSession();
+  render(<OverlayHost />);
+  decide.mockResolvedValueOnce({ status: "error", error: { kind: "timedOut", message: "timeout" } });
+  const opening = confirmProjectTrust("/srv/app").catch((error: unknown) => error);
+  await screen.findByRole("dialog");
+  fireEvent.click(screen.getByRole("button", { name: "Trust Project" }));
+  await act(async () => {
+    expect(await opening).toMatchObject({ kind: "timedOut" });
+  });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("answers a remote open's prompt while the window is already opening the project (#8302)", async () => {
+  remoteSession();
+  useProject.setState({ openingPath: "/srv/app" });
+  try {
+    render(<OverlayHost />);
+    const trusted = confirmProjectTrust("/srv/app");
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("button", { name: "Trust Project" }));
+    await act(async () => trusted);
+    expect(remoteDecide).toHaveBeenCalledWith(true, false);
+    const preview = confirmProjectTrust("/srv/app");
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("button", { name: "Preview in Restricted Mode" }));
+    await act(async () => preview);
+    expect(remoteDecide).toHaveBeenLastCalledWith(false, false);
+    const cancelled = confirmProjectTrust("/srv/app").catch(() => "cancelled");
+    await screen.findByRole("dialog");
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(await cancelled).toBe("cancelled");
+  } finally {
+    useProject.setState({ openingPath: null });
+  }
+});
+
+it("discards a remote attachment trust decision after the connection is lost", async () => {
+  remoteSession();
+  render(<OverlayHost />);
+  const opening = confirmProjectTrust("/srv/new", "current", true, () => !useRemote.getState().lost).then(
+    () => "trusted",
+    () => "cancelled",
+  );
+  await screen.findByRole("dialog");
+  useRemote.setState({ lost: "box" });
+  fireEvent.click(screen.getByRole("button", { name: "Trust Project" }));
+  expect(await opening).toBe("cancelled");
+  expect(decide).not.toHaveBeenCalled();
+  expect(remoteDecide).not.toHaveBeenCalled();
+});
+
+it("trusts a remote project's folder on this machine too", async () => {
+  remoteSession();
+  render(<OverlayHost />);
+  const opening = confirmProjectTrust("/srv/app");
+  await screen.findByRole("dialog");
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: "Trust Folder" }));
+  await act(async () => opening);
+  expect(decide).toHaveBeenCalledWith("/srv/app", true, true);
+  expect(remoteDecide).toHaveBeenCalledWith(true, true);
+});
+
+it("removes a remote window's trusted folder on this machine too", async () => {
+  await act(async () => executeAction("project.removeTrustedLocation", "/srv"));
+  expect(removeLocation).toHaveBeenCalledWith("/srv");
+  expect(remoteRemoveLocation).not.toHaveBeenCalled();
+  remoteSession();
+  await act(async () => executeAction("project.removeTrustedLocation", "/srv"));
+  expect(remoteRemoveLocation).toHaveBeenCalledWith("/srv");
 });
 
 it("reuses a remote project's decision once this machine has the same one", async () => {
@@ -93,7 +172,7 @@ it("revokes a remote project's trust on this machine too", async () => {
   useProject.setState({ project: { root: "/srv/app", name: "app", isGit: false, trusted: true, settings: {} } });
   await act(async () => executeAction("project.revokeTrust"));
   expect(decide).toHaveBeenCalledWith("/srv/app", false, false);
-  expect(remoteDecide).toHaveBeenCalledWith(false);
+  expect(remoteDecide).toHaveBeenCalledWith(false, false);
 });
 
 it("offers three choices, cancels without a trust decision, and supports restricted preview", async () => {

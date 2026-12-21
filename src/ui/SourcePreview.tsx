@@ -50,6 +50,8 @@ export interface SourcePreviewProps {
   colorize?: SourceColorizer;
   /** Fit the gutter to the line numbers and keep the selected line visible when the pane resizes. */
   editorLayout?: boolean;
+  /** Columns a tab spans: the file's tab size in its editor. */
+  tabSize?: number;
   className?: string;
 }
 
@@ -61,6 +63,7 @@ export function SourcePreview({
   version = 0,
   colorize,
   editorLayout,
+  tabSize,
   className,
 }: SourcePreviewProps) {
   const [text, setText] = useState<{ path: string; lines: string[] } | null>(null);
@@ -166,6 +169,7 @@ export function SourcePreview({
       tokensByLine={tokensByLine}
       highlights={highlights}
       editorLayout={editorLayout}
+      tabSize={tabSize}
       className={className}
     />
   );
@@ -183,6 +187,7 @@ function PreviewBody({
   tokensByLine,
   highlights,
   editorLayout,
+  tabSize,
   className,
 }: {
   path: string;
@@ -191,6 +196,7 @@ function PreviewBody({
   tokensByLine: Map<number, SourceToken[]> | null;
   highlights: readonly SourceHighlight[];
   editorLayout?: boolean;
+  tabSize?: number;
   className?: string;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -238,11 +244,12 @@ function PreviewBody({
       <pre
         className={styles.pre}
         style={
-          editorLayout
-            ? ({
-                "--source-preview-gutter-width": `calc(${String(lines.length).length}ch + var(--space-4))`,
-              } as CSSProperties)
-            : undefined
+          {
+            tabSize,
+            ...(editorLayout && {
+              "--source-preview-gutter-width": `calc(${String(lines.length).length}ch + var(--space-4))`,
+            }),
+          } as CSSProperties
         }
       >
         {rows}

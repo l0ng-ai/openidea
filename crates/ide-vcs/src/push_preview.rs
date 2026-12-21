@@ -30,12 +30,6 @@ pub struct DefaultPushTarget {
     pub set_upstream: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct CommitPushTarget {
-    pub branch: Option<String>,
-    pub destination: Option<DefaultPushTarget>,
-}
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct PushTargetChoices {
     pub branch: Option<String>,
@@ -96,19 +90,17 @@ impl PushSelection {
 }
 
 fn commit_id(repo: &Repo, rev: &str, cancel: &CancellationToken) -> IdeResult<String> {
+    // No `--end-of-options`: `rev-parse` takes it only from Git 2.30, and older Git reads it as a
+    // second revision ("Needed a single revision"). A revision can't be read as an option either.
+    if rev.starts_with('-') {
+        return Err(IdeError::invalid(format!("Invalid revision: {rev}")));
+    }
     let rev = format!("{rev}^{{commit}}");
-    let output = cli::run_cancellable(repo.root(), &["rev-parse", "--verify", "--end-of-options", &rev], cancel)?;
+    let output = cli::run_cancellable(repo.root(), &["rev-parse", "--verify", &rev], cancel)?;
     Ok(output.stdout_str().trim().to_owned())
 }
 
 impl Repo {
-    /// Prefer the checked-out branch if it contains the selected commit, then another
-    /// containing local branch. A tag or remote branch alone is a detached source.
-    pub fn commit_push_target(&self, revision: &str, cancel: &CancellationToken) -> IdeResult<CommitPushTarget> {
-        let choices = self.resolve_push_targets(None, Some(revision), cancel, false)?;
-        Ok(CommitPushTarget { branch: choices.branch, destination: choices.destination })
-    }
-
     /// The destination shown by Push and used by Commit and Push for a local source.
     pub fn default_push_target(&self, branch: Option<&str>) -> IdeResult<Option<DefaultPushTarget>> {
         self.resolve_push_targets(branch, None, &CancellationToken::new(), false).map(|choices| choices.destination)
@@ -124,6 +116,8 @@ impl Repo {
         self.resolve_push_targets(branch, commit, cancel, true)
     }
 
+    /// Prefer the checked-out branch if it contains the selected commit, then another
+    /// containing local branch. A tag or remote branch alone is a detached source.
     fn commit_push_source(&self, revision: &str, cancel: &CancellationToken) -> IdeResult<(Option<String>, String)> {
         let revision = commit_id(self, revision, cancel)?;
         let refs = cli::run_cancellable(
@@ -226,13 +220,20 @@ fn branch_push_target(
         repo.branch_remote_ref_name(source, gix::remote::Direction::Fetch).transpose().map_err(crate::repo::gx)?;
     let remote_name = remote.to_str_lossy().into_owned();
     let specs = configured.refspecs(gix::remote::Direction::Push);
+    // A rename carries the previous upstream over to the new branch name. Follow it only
+    // while a remote branch is still behind it: once that branch is gone (deleting it also
+    // prunes the remote-tracking ref), the stale config would push the renamed branch back
+    // under its old name instead of its own (#9486).
+    let upstream_target = (upstream_remote.as_ref().map(|upstream| upstream.as_bstr()) == Some(remote))
+        .then_some(upstream.as_ref())
+        .flatten()
+        .map(|name| name.as_bstr().to_str_lossy().into_owned())
+        .filter(|name| {
+            let short = name.strip_prefix("refs/heads/").unwrap_or(name.as_str());
+            push_tracking_tip(configured, short).is_some()
+        });
     let target = configured_destination(repo, source, &branch, specs)
-        .or_else(|| {
-            (upstream_remote.as_ref().map(|upstream| upstream.as_bstr()) == Some(remote))
-                .then_some(upstream.as_ref())
-                .flatten()
-                .map(|name| name.as_bstr().to_str_lossy().into_owned())
-        })
+        .or(upstream_target)
         .unwrap_or_else(|| source.as_bstr().to_str_lossy().into_owned());
     let tracking_prefix = format!("refs/remotes/{remote_name}/");
     let (target, special_ref) =
@@ -252,13 +253,11 @@ fn branch_push_target(
     })
 }
 
+/// The remote-tracking ref (and its tip) the fetch refspec maps `target` to. Push URLs don't
+/// matter here: a mirror push URL still pushes the branch the tracking ref follows. Whether the
+/// tip also describes the push endpoint is `inspect_push`'s own check.
 fn push_tracking_tip(remote: &gix::Remote<'_>, target: &str) -> Option<(String, gix::ObjectId)> {
-    use gix::remote::Direction::{Fetch, Push};
-    let fetch_url = remote.url(Fetch)?;
-    let mut push_urls = remote.urls(Push);
-    if push_urls.next()? != fetch_url || push_urls.next().is_some() {
-        return None;
-    }
+    use gix::remote::Direction::Fetch;
     let target_ref = format!("refs/heads/{target}");
     let null = remote.repo().object_hash().null();
     let group =

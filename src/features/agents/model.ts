@@ -1,12 +1,24 @@
 /** Pure helpers: task grouping, entry updates, labels. */
-import type { AgentEntry, AgentStatus, AgentSubagentStatus, AgentTask, InterruptionReason } from "@/bindings";
-import { isIconName } from "@/ui/icons";
+import { firstTurn } from "./historyPage";
+import type {
+  AgentEntry,
+  AgentIcon,
+  AgentStatus,
+  AgentSubagentStatus,
+  AgentTask,
+  AutomationRunStatus,
+  InterruptionReason,
+} from "@/bindings";
+import { isIconName, logoIcon, type IconName } from "@/ui/icons";
 
 export const SESSION_KIND = "agent-session";
+export const COMPARE_KIND = "agent-compare";
 export const HOME_KIND = "agent-home";
 export const HOME_KEY = "agent:new";
 export const AUTOMATIONS_KIND = "agent-automations";
 export const AUTOMATIONS_KEY = "agent:automations";
+export const OBSERVABILITY_KIND = "agent-observability";
+export const OBSERVABILITY_KEY = "agent:observability";
 export const TOOL_WINDOW = "agents";
 /** MIME of a dragged agent task (a tree row or the docked conversation bar): the payload is the task id. */
 export const TASK_DRAG = "application/x-openidea-agent-task";
@@ -30,13 +42,23 @@ export const SKILLS_PAGE = "agents.skills";
 export const MEMORY_PAGE = "agents.memory";
 /** Settings › Agents › Automations: background scheduler, OS login service, misfire & worktree GC. */
 export const AUTOMATIONS_PAGE = "agents.automations";
+/** Settings › Agents › Observability: local usage index, dead-weight thresholds, and OTLP export. */
+export const OBSERVABILITY_PAGE = "agents.observability";
 /** Settings › Agents › Command Rules. */
+export const SWARM_PAGE = "agents.swarm";
+
 export const POLICY_PAGE = "agents.policy";
 
 export const sessionKey = (task: string) => `agent:${task}`;
+export const compareKey = (batchId: string) => `agent-compare:${batchId}`;
 /** A task's Changes editor tab: its changed files and their diffs. */
+export const USAGE_KIND = "agent-usage";
+export const usageKey = (task: string) => `agent-usage:${task}`;
 export const CHANGES_KIND = "agent-changes";
 export const changesKey = (task: string) => `agent-changes:${task}`;
+
+export const SWARM_KIND = "agent-swarm";
+export const swarmKey = (id: string) => `agent-swarm:${id}`;
 
 /** Key of a conversation in the entries store: the task's own, or its subagent `subagent`'s. */
 export const entriesKey = (task: string, subagent: string | null) => (subagent ? `${task}/${subagent}` : task);
@@ -81,18 +103,60 @@ export const hermesAgentId = (profile: string) => (profile === "default" ? "herm
 /** Providers whose logo is another provider's: legacy and ACP-adapter ids of the same agent. */
 const ICON_ALIASES: Record<string, string> = {
   "claude-acp": "claude",
+  codebuddy: "codebuddy-code",
   "codex-acp": "codex",
   "kimi-code": "kimi",
   "opencode-v2": "opencode",
 };
 
-/** The agent's logo; custom agents get the generic agents icon, Hermes profiles Hermes'. */
-export function providerIcon(provider: string): string {
+/**
+ * The agent's logo; custom agents get the generic agents icon, Hermes profiles Hermes'. A copy of
+ * a built-in agent (`base`) shows the logo of the agent it copies.
+ */
+export function providerIcon(provider: string, base?: string | null): string {
+  if (base) return providerIcon(base);
   const id = ICON_ALIASES[provider] ?? (provider.startsWith("hermes-") ? "hermes" : provider);
   return isIconName(`agent-${id}`) ? `agent-${id}` : "toolwindow-agents";
 }
 
+type LogoSource = Partial<Pick<AgentIcon, "url" | "urlDark" | "registryUrl">>;
+
+/** Logo names by agent entry, then by bundled logo: naming an image reads all of it. */
+const logoNames = new WeakMap<LogoSource, Map<string, string>>();
+
+/**
+ * The icon name of an agent's logo: the image its agent file names, else the bundled logo, else the
+ * ACP Registry's icon, else the generic agents icon. An image that does not load shows the next one.
+ */
+export function providerLogo(agent: { id: string; base?: string | null; icon?: LogoSource | null }): string {
+  const bundled = providerIcon(agent.id, agent.base);
+  if (!agent.icon) return bundled;
+  let names = logoNames.get(agent.icon);
+  if (!names) logoNames.set(agent.icon, (names = new Map()));
+  let name = names.get(bundled);
+  if (name === undefined) names.set(bundled, (name = imageLogo(agent.icon, bundled)));
+  return name;
+}
+
+function imageLogo({ url, urlDark, registryUrl }: LogoSource, bundled: string): string {
+  let name = bundled;
+  if (registryUrl && name === "toolwindow-agents")
+    name = logoIcon({ light: registryUrl, dark: registryUrl, fallback: name, black: true });
+  const light = url ?? urlDark;
+  return light ? logoIcon({ light, dark: urlDark ?? light, fallback: name }) : name;
+}
+
 export const isBusy = (s: AgentStatus) => s === "running" || s === "starting" || s === "needsInput";
+
+/** Work that outlives the turn: shells and monitors, not subagents (they show as their own chips). */
+export const backgroundTasks = (task: Pick<AgentTask, "background">) =>
+  (task.background ?? []).filter((background) => background.kind !== "local_agent");
+
+export const hasBackgroundTasks = (task: Pick<AgentTask, "background">) => backgroundTasks(task).length > 0;
+
+export function backgroundTaskIcon(task: Pick<AgentTask, "background">): IconName {
+  return backgroundTasks(task).some((background) => background.kind === "local_bash") ? "terminal" : "eye";
+}
 
 export const isInterrupted = (t: Pick<AgentTask, "status" | "interrupted"> | null | undefined) =>
   t?.status === "ready" && !!t.interrupted;
@@ -100,8 +164,46 @@ export const isInterrupted = (t: Pick<AgentTask, "status" | "interrupted"> | nul
 export const isWaitingForNetwork = (t: Pick<AgentTask, "status" | "retry"> | null | undefined) =>
   !!t && isBusy(t.status) && t.retry?.deadlineMs != null;
 
+type AttentionTone = "neutral" | "success" | "warning" | "danger";
+
+export function taskAttentionTone(
+  task: Pick<AgentTask, "status" | "interrupted" | "retry">,
+  unread: boolean,
+): Exclude<AttentionTone, "neutral"> | null {
+  if (task.status === "failed" || task.status === "limited") return "danger";
+  if (task.status === "needsInput" || isWaitingForNetwork(task) || isInterrupted(task)) return "warning";
+  if (task.status === "ready" && unread) return "success";
+  return null;
+}
+
+export function automationRunTone(status: AutomationRunStatus): AttentionTone {
+  switch (status) {
+    case "completed":
+      return "success";
+    case "needsInput":
+      return "warning";
+    case "failed":
+      return "danger";
+    case "running":
+    case "cancelled":
+      return "neutral";
+  }
+}
+
+/** Team status used only for sorting and displaying a coordinator in the task list. */
+export type TaskListState = { swarmStatus?: "running" | "needsInput" | "failed" | "limited" | "stopped" };
+
 export interface TaskGroup {
-  status: "needsInput" | "failed" | "limited" | "running" | "interrupted" | "ready" | "automated" | "archived";
+  status:
+    | "needsInput"
+    | "failed"
+    | "limited"
+    | "running"
+    | "interrupted"
+    | "ready"
+    | "automated"
+    | "archived"
+    | "stopped";
   label: string;
   tasks: AgentTask[];
 }
@@ -113,6 +215,7 @@ const GROUPS: Array<[TaskGroup["status"], string, AgentStatus[]]> = [
   ["limited", "Usage Limit", ["limited"]],
   ["running", "Running", ["running", "starting"]],
   ["interrupted", "Interrupted", []],
+  ["stopped", "Stopped", []],
   ["ready", "Ready to Review", ["ready"]],
   ["automated", "Automations", []],
   ["archived", "Archived", ["archived"]],
@@ -138,15 +241,16 @@ export const isUrgentTask = (task: Pick<AgentTask, "status">): boolean =>
 
 /** The group a task is shown in (`ready` with `interrupted` goes to `interrupted`; non-urgent, non-archived automated tasks go to `automated`). */
 export const taskGroupStatus = (
-  task: Pick<AgentTask, "status" | "interrupted" | "automation">,
+  task: Pick<AgentTask, "status" | "interrupted" | "automation"> & TaskListState,
 ): TaskGroup["status"] => {
   if (task.status === "archived") return "archived";
+  if (task.swarmStatus) return task.swarmStatus;
   if (task.automation && !isUrgentTask(task)) return "automated";
   return isInterrupted(task) ? "interrupted" : groupStatus(task.status);
 };
 
-export const taskAttentionRank = (task: Pick<AgentTask, "status" | "interrupted">): number =>
-  isInterrupted(task) ? 4 : (STATUS_RANK[task.status] ?? 6);
+export const taskAttentionRank = (task: Pick<AgentTask, "status" | "interrupted"> & TaskListState): number =>
+  task.swarmStatus === "stopped" || isInterrupted(task) ? 4 : (STATUS_RANK[task.swarmStatus ?? task.status] ?? 6);
 
 /** Display title in the task list: strips auto-generated `(#N)` suffix on automated tasks since `#runNumber` is shown separately. */
 export function taskDisplayTitle(task: Pick<AgentTask, "title" | "automation">): string {
@@ -204,6 +308,24 @@ function grown(shown: string, from: number, text: string): string | null {
 }
 
 /**
+ * `entry` with `text` appended, which read its first `from` UTF-16 units when the backend last
+ * sent it: the entry itself when it already holds the text, `null` when it can't take it.
+ */
+function appendedEntry(entry: AgentEntry | undefined, from: number, text: string): AgentEntry | null {
+  if (entry?.type === "tool") {
+    const output = grown(entry.output ?? "", from, text);
+    if (output === null) return null;
+    return output === entry.output ? entry : { ...entry, output };
+  }
+  if (entry?.type === "agent" || entry?.type === "thought") {
+    const added = grown(entry.text, from, text);
+    if (added === null) return null;
+    return added === entry.text ? entry : { ...entry, text: added };
+  }
+  return null;
+}
+
+/**
  * `entries` with `text` appended to the message at `index` (or to the output of the tool call
  * there), which read its first `from` UTF-16 units when the backend last sent it; `null` when
  * the copy here can't take it (a gap, or another kind of entry), so the conversation is
@@ -211,23 +333,91 @@ function grown(shown: string, from: number, text: string): string | null {
  */
 export function appendEntry(entries: AgentEntry[], index: number, from: number, text: string): AgentEntry[] | null {
   const entry = entries[index];
-  let next: AgentEntry;
-  if (entry?.type === "tool") {
-    const output = grown(entry.output ?? "", from, text);
-    if (output === null) return null;
-    if (output === entry.output) return entries;
-    next = { ...entry, output };
-  } else if (entry?.type === "agent" || entry?.type === "thought") {
-    const added = grown(entry.text, from, text);
-    if (added === null) return null;
-    if (added === entry.text) return entries;
-    next = { ...entry, text: added };
-  } else {
-    return null;
-  }
+  const next = appendedEntry(entry, from, text);
+  if (!next) return null;
+  if (next === entry) return entries;
   const copy = entries.slice();
   copy[index] = next;
   return copy;
+}
+
+/**
+ * `appendEntry` writing into `entries` itself: the conversation keeps its identity, so its
+ * subscribers read it again by revision instead. `null` when it can't take the text, `false`
+ * when it already holds it.
+ */
+export function appendEntryInPlace(entries: AgentEntry[], index: number, from: number, text: string): boolean | null {
+  const entry = entries[index];
+  const next = appendedEntry(entry, from, text);
+  if (!next) return null;
+  if (next === entry) return false;
+  entries[index] = next;
+  return true;
+}
+
+function sameAttribution(
+  a: Extract<AgentEntry, { type: "tool" }>["attribution"],
+  b: Extract<AgentEntry, { type: "tool" }>["attribution"],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.category === b.category &&
+    a.mcpServer === b.mcpServer &&
+    a.mcpTool === b.mcpTool &&
+    a.skillName === b.skillName &&
+    a.memoryOp === b.memoryOp &&
+    a.memoryEntryId === b.memoryEntryId
+  );
+}
+
+/**
+ * Whether replacing `have` with `next` at the same index leaves conversation structure,
+ * row grouping, turn/reply numbering, thought durations, and composer/header usage counts
+ * unchanged, so it can mutate `entries` in place and notify subscribers by revision.
+ */
+export function canUpdateEntryInPlace(have: AgentEntry, next: AgentEntry): boolean {
+  if (have === next) return true;
+  if (have.type !== next.type) return false;
+  switch (have.type) {
+    case "agent": {
+      const n = next as Extract<AgentEntry, { type: "agent" }>;
+      return Boolean(have.text.trim()) === Boolean(n.text.trim());
+    }
+    case "thought": {
+      const n = next as Extract<AgentEntry, { type: "thought" }>;
+      return have.startedMs === n.startedMs;
+    }
+    case "tool": {
+      const n = next as Extract<AgentEntry, { type: "tool" }>;
+      return (
+        have.id === n.id &&
+        have.kind === n.kind &&
+        have.title === n.title &&
+        have.startedMs === n.startedMs &&
+        (have.status === "failed") === (n.status === "failed") &&
+        have.diffs.length === 0 &&
+        n.diffs.length === 0 &&
+        have.locations.length === n.locations.length &&
+        have.locations.every((loc, i) => loc === n.locations[i]) &&
+        sameAttribution(have.attribution, n.attribution)
+      );
+    }
+    default:
+      return false;
+  }
+}
+
+/**
+ * Replaces `entries[index]` in place when `canUpdateEntryInPlace` holds. Returns `true` when
+ * mutated, `false` when callers must publish a new list (append, structural change, or gap).
+ */
+export function updateEntryInPlace(entries: AgentEntry[], index: number, entry: AgentEntry): boolean {
+  if (index < 0 || index >= entries.length) return false;
+  const have = entries[index]!;
+  if (!canUpdateEntryInPlace(have, entry)) return false;
+  entries[index] = entry;
+  return true;
 }
 
 /** "agent/fix-lexer" → "fix-lexer". */
@@ -274,7 +464,7 @@ export function interruptionBannerText(reason: InterruptionReason, wasWaitingFor
     case "unexpectedExit":
       return "Interrupted when OpenIDEA exited unexpectedly.";
     case "cursorCapacity":
-      return "Cursor is still at capacity. Automatic retries have stopped.";
+      return "Cursor requests kept failing. Automatic retries have stopped.";
     case "networkTimeout":
       return "Paused after the network retry window expired.";
   }
@@ -295,7 +485,7 @@ export function recoveryDividerLabel(reason: InterruptionReason): string {
     case "unexpectedExit":
       return "Resumed after unexpected exit";
     case "cursorCapacity":
-      return "Retry after Cursor capacity limit";
+      return "Retry after a Cursor error";
     case "networkTimeout":
       return "Resumed after network drop";
   }
@@ -304,8 +494,9 @@ export function recoveryDividerLabel(reason: InterruptionReason): string {
 /** Index of each turn-starting message in `entries`: its turn's number (messages steered into a running turn don't start one). */
 export function turnNumbers(entries: AgentEntry[]): Map<number, number> {
   const out = new Map<number, number>();
+  const offset = firstTurn(entries);
   entries.forEach((e, i) => {
-    if (e.type === "user" && !e.steered) out.set(i, out.size);
+    if (e.type === "user" && !e.steered) out.set(i, offset + out.size);
   });
   return out;
 }
@@ -341,7 +532,7 @@ export function replyTurns(entries: AgentEntry[]): Map<number, ReplyTurn> {
   const out = new Map<number, ReplyTurn>();
   let current: ReplyTurn | null = null;
   let previous: number | null = null;
-  let turn = 0;
+  let turn = firstTurn(entries);
   entries.forEach((entry, i) => {
     if (entry.type === "user") {
       if (!entry.steered) {
@@ -357,7 +548,11 @@ export function replyTurns(entries: AgentEntry[]): Map<number, ReplyTurn> {
   return out;
 }
 
-type ForkTask = Pick<AgentTask, "status" | "capabilities">;
+type ForkTask = Pick<AgentTask, "status" | "capabilities" | "expiredCheckpoints">;
+
+export function fileCheckpointExpired(task: Pick<AgentTask, "expiredCheckpoints">, turn: number): boolean {
+  return turn < (task.expiredCheckpoints?.turns ?? 0);
+}
 
 /** Whether the task can be copied now: while a turn runs, the copy drops it, which needs rollback. */
 export function canForkTask(task: ForkTask): boolean {
@@ -383,6 +578,7 @@ export function replyOperations(task: ForkTask, reply: ReplyTurn | undefined, tu
       idle &&
       latest &&
       rollback &&
+      !fileCheckpointExpired(task, reply.turn) &&
       !reply.steered &&
       !!reply.prompt.text.trim() &&
       reply.prompt.attachments.length === (reply.prompt.images?.length ?? 0),

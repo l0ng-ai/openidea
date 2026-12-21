@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "@/test/deferred";
 import { renderMarkdown } from "./render";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { hasMermaid, renderMermaidIn, resetMermaidForTests } from "./mermaid";
+import { findMatchesInNode } from "./highlight";
 
 const m = vi.hoisted(() => ({
   loads: 0,
@@ -27,6 +29,11 @@ vi.mock("mermaid", () => {
   return { default: { initialize: m.initialize, render: m.render } };
 });
 
+// jsdom runs no module scripts in frames: Mermaid draws in this document.
+vi.mock("./mermaidRealm", () => ({
+  loadMermaidRealm: async () => ({ mermaid: (await import("mermaid")).default, document }),
+}));
+
 const files = vi.hoisted(() => ({ save: vi.fn(async (_options: unknown): Promise<string | null> => null) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save: files.save }));
 
@@ -35,6 +42,11 @@ vi.mock("@/platform/tauriCore", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/platform/tauriCore")>()),
   invokeLocal: backend.invokeLocal,
 }));
+
+/** The drawings under `root`, from the shadow roots that hold them. */
+function drawn(root: ParentNode): SVGSVGElement[] {
+  return [...root.querySelectorAll(".mermaid-drawing")].map((host) => host.shadowRoot!.querySelector("svg")!);
+}
 
 function preview(md: string): HTMLElement {
   const root = document.createElement("div");
@@ -49,7 +61,7 @@ async function renderedSvg(svg: string): Promise<SVGSVGElement> {
   m.render.mockResolvedValueOnce({ svg });
   const root = preview(SEQ);
   await renderMermaidIn(root).done;
-  return root.querySelector("svg")!;
+  return drawn(root)[0]!;
 }
 
 describe("mermaid in the markdown preview", () => {
@@ -92,7 +104,7 @@ describe("mermaid in the markdown preview", () => {
     );
     const block = root.querySelector<HTMLElement>("[data-mermaid]")!;
     expect(block.getAttribute("data-mermaid-state")).toBe("ok");
-    expect(block.querySelector(".mermaid-output svg")).not.toBeNull();
+    expect(drawn(block.querySelector(".mermaid-output")!)).toHaveLength(1);
     // Temporary nodes mermaid leaves under <body> are removed.
     expect(document.body.querySelector(":scope > [id^='d']")).toBeNull();
   });
@@ -129,14 +141,14 @@ describe("mermaid in the markdown preview", () => {
     const again = preview(SEQ);
     const pass = renderMermaidIn(again, previous);
     expect(pass.async).toBe(false);
-    expect(again.querySelector("[data-mermaid-state='ok'] svg")).not.toBeNull();
+    expect(drawn(again.querySelector("[data-mermaid-state='ok']")!)).toHaveLength(1);
     expect(m.render).toHaveBeenCalledTimes(1);
 
     // Edited diagram: the previous drawing stands in until the new one is ready.
     const edited = preview(SEQ.replace("test", "edited"));
     const next = renderMermaidIn(edited, previous);
     expect(next.async).toBe(true);
-    expect(edited.querySelector(".mermaid-output svg text")?.textContent).toBe("sequenceDiagram");
+    expect(drawn(edited)[0]?.querySelector("text")?.textContent).toBe("sequenceDiagram");
     await next.done;
     expect(m.render).toHaveBeenCalledTimes(2);
     ids.add(m.render.mock.calls[1]![0]);
@@ -154,7 +166,7 @@ describe("mermaid in the markdown preview", () => {
     await held.done;
     expect(held.async).toBe(false);
     expect(m.render).toHaveBeenCalledTimes(1);
-    expect(edited.querySelector(".mermaid-output svg text")?.textContent).toBe("sequenceDiagram");
+    expect(drawn(edited)[0]?.querySelector("text")?.textContent).toBe("sequenceDiagram");
 
     const released = renderMermaidIn(edited, previous, () => false);
     await released.done;
@@ -164,19 +176,75 @@ describe("mermaid in the markdown preview", () => {
     ]);
   });
 
+  it("gives each uncached diagram a frame and skips a pass cancelled during the yield", async () => {
+    const frames = [deferred<FrameRequestCallback>(), deferred<FrameRequestCallback>()];
+    let requested = 0;
+    const requestFrame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      frames[requested++]?.resolve(callback);
+      return requested;
+    });
+    try {
+      const root = preview(SEQ + SEQ.replace("test", "next"));
+      const pass = renderMermaidIn(root);
+      const first = await frames[0]!.promise;
+      expect(m.render).toHaveBeenCalledTimes(0);
+      first(0);
+      const second = await frames[1]!.promise;
+      const source = root.querySelector("pre code")!.textContent!.trimEnd();
+      expect(m.render.mock.calls.map(([, input]) => input)).toEqual([source]);
+      pass.cancel();
+      second(0);
+      await pass.done;
+      expect(m.render.mock.calls.map(([, input]) => input)).toEqual([source]);
+      expect(
+        [...root.querySelectorAll("[data-mermaid-state]")].map((el) => el.getAttribute("data-mermaid-state")),
+      ).toEqual(["ok", "pending"]);
+    } finally {
+      requestFrame.mockRestore();
+    }
+  });
+
   it("leaves a diagram it already drew in place on the next pass", async () => {
     const root = preview(SEQ);
     await renderMermaidIn(root, []).done;
-    const svg = root.querySelector("svg");
+    const [svg] = drawn(root);
     expect(renderMermaidIn(root, []).async).toBe(false);
-    expect(root.querySelector("svg")).toBe(svg);
+    expect(drawn(root)[0]).toBe(svg);
+  });
+
+  it("keeps each drawing's stylesheet in its own shadow root, out of the document", async () => {
+    const root = preview(SEQ);
+    const previous: Node[] = [];
+    await renderMermaidIn(root, previous).done;
+    // The stand-in for an edited diagram, and the full-screen copy.
+    renderMermaidIn(preview(SEQ.replace("test", "edited")), previous, () => true);
+    root.querySelector<HTMLButtonElement>('[data-mermaid-tools] button[aria-label="Full screen"]')!.click();
+    const drawings = drawn(document);
+    expect(drawings).toHaveLength(3);
+    for (const svg of drawings) expect(svg.querySelector("style")).not.toBeNull();
+    expect(document.body.querySelectorAll("style")).toHaveLength(0);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  });
+
+  it("lets Find in Preview match the labels of a drawing", async () => {
+    const root = preview(SEQ);
+    await renderMermaidIn(root).done;
+    const [match, ...rest] = findMatchesInNode(root, {
+      search: "sequenceDiagram",
+      caseSensitive: false,
+      wholeWord: false,
+      regexp: false,
+    });
+    expect(rest).toHaveLength(0);
+    expect(match!.startContainer.parentElement?.localName).toBe("text");
+    expect(match!.startContainer.getRootNode()).toBe(root.querySelector(".mermaid-drawing")!.shadowRoot);
   });
 
   it("renders repeated diagrams with math labels once in the same pass", async () => {
     const diagram = '```mermaid\nflowchart LR\n A["$$x^2$$"] --> B\n```\n';
     const root = preview([diagram, diagram, diagram.replace("x^2", "x^3")].join("\n"));
     await renderMermaidIn(root).done;
-    const drawings = [...root.querySelectorAll(".mermaid-output svg")];
+    const drawings = drawn(root);
     expect(m.render).toHaveBeenCalledTimes(2);
     expect(drawings).toHaveLength(3);
     expect(new Set(drawings.map((drawing) => drawing.id)).size).toBe(3);
@@ -193,8 +261,8 @@ describe("mermaid in the markdown preview", () => {
     await pass.done;
     expect(m.render).toHaveBeenCalledTimes(1);
     const idsOf = (svg: Element) => [svg, ...svg.querySelectorAll("[id]")].map((el) => el.getAttribute("id"));
-    const a = first.querySelector("svg")!;
-    const b = second.querySelector("svg")!;
+    const a = drawn(first)[0]!;
+    const b = drawn(second)[0]!;
     const idsA = idsOf(a);
     const idsB = idsOf(b);
     expect(idsA).toHaveLength(3);
@@ -466,9 +534,9 @@ describe("mermaid in the markdown preview", () => {
     const overlay = document.querySelector<HTMLElement>("[data-mermaid-preview]")!;
     expect(overlay).not.toBeNull();
     expect(overlay.getAttribute("role")).toBe("dialog");
-    expect(overlay.querySelector("svg")).not.toBeNull();
+    expect(drawn(overlay)).toHaveLength(1);
     // The copy gets fresh ids, so it doesn't resolve its markers against the diagram behind it.
-    expect(overlay.querySelector("svg")!.getAttribute("id")).not.toBe(root.querySelector("svg")!.getAttribute("id"));
+    expect(drawn(overlay)[0]!.getAttribute("id")).not.toBe(drawn(root)[0]!.getAttribute("id"));
 
     // The canvas fills the window and the fitted drawing is centred in it.
     const pan = overlay.querySelector<HTMLElement>(".pan-zoom-content")!;
@@ -545,7 +613,7 @@ describe("mermaid in the markdown preview", () => {
       root.querySelector<HTMLButtonElement>('[data-mermaid-tools] button[aria-label="Full screen"]')!.click();
       const overlay = document.querySelector<HTMLElement>("[data-mermaid-preview]")!;
       const pan = overlay.querySelector<HTMLElement>(".pan-zoom-content")!;
-      const before = overlay.querySelector("svg")!;
+      const before = drawn(overlay)[0]!;
       pan.parentElement!.dispatchEvent(
         new WheelEvent("wheel", { deltaY: -120, ctrlKey: true, bubbles: true, cancelable: true }),
       );
@@ -554,10 +622,10 @@ describe("mermaid in the markdown preview", () => {
       html.dataset.colorTheme = "solarized-dark";
       m.render.mockImplementationOnce(async (id: string) => ({ svg: `<svg id="${id}"><text>redrawn</text></svg>` }));
       await renderMermaidIn(root).done;
-      const after = overlay.querySelector("svg")!;
+      const after = drawn(overlay)[0]!;
       expect(after).not.toBe(before);
       expect(after.textContent).toBe("redrawn");
-      expect(after.parentElement).toBe(pan);
+      expect(overlay.querySelector(".mermaid-drawing")!.parentElement).toBe(pan);
       expect(pan.style.transform).toBe(zoomed);
 
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));

@@ -11,6 +11,7 @@ import {
   hasEdits,
   idleTargets,
   matchesPattern,
+  parseGridPaste,
   parseSourceUrl,
   schemaSwitchable,
   shownNames,
@@ -36,6 +37,24 @@ describe("clipboard formats", () => {
       ),
     ).toBe("a\tb\n1\t\nx y\tline break");
     expect(toTsv(null, [["1"]])).toBe("1");
+  });
+
+  it("preserves literal leading quotes and cell boundaries when pasting copied TSV", () => {
+    const rows = [
+      ['"hello"', "4"],
+      ['"ABC', "1"],
+      ['AB"C', "2"],
+    ];
+    expect(parseGridPaste(toTsv(null, rows), 2)).toEqual(rows);
+    expect(parseGridPaste(toTsv(null, [['"hello"']]), 1)).toEqual([['"hello"']]);
+  });
+
+  it("preserves a trailing empty cell when copying one TSV column", () => {
+    const rows = [["Alice"], [""]];
+    expect(parseGridPaste(toTsv(null, rows), 1)).toEqual(rows);
+    expect(parseGridPaste(toTsv(null, [[""]]), 1)).toEqual([[""]]);
+    expect(parseGridPaste(toTsv(["name"], [[null]]), 1)).toEqual([["name"], [""]]);
+    expect(parseGridPaste("Alice\n", 1)).toEqual([["Alice"]]);
   });
 
   it("copies RFC 4180 CSV", () => {
@@ -152,7 +171,18 @@ describe("connection errors", () => {
       "sshSecret",
     );
     expect(connectRemedy("permissionDenied", "SSH authentication failed for me@bastion:22", ssh("openSsh"))).toBeNull();
+    expect(
+      connectRemedy("permissionDenied", "SSH server password rejected for me@bastion:22", ssh("keyPair")),
+    ).toBeNull();
+    expect(
+      connectRemedy(
+        "permissionDenied",
+        "SSH server requires a password after public key authentication",
+        ssh("keyPair"),
+      ),
+    ).toBeNull();
     expect(connectRemedy("permissionDenied", "[28P01] password authentication failed")).toBe("password");
+    expect(connectRemedy("permissionDenied", "Login failed", { auth: "windows" })).toBeNull();
     expect(connectRemedy("io", "connection refused")).toBeNull();
   });
 

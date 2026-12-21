@@ -47,10 +47,12 @@ pub fn is_xcode_project(root: &Path) -> bool {
     })
 }
 
-/// `com.apple.CoreSimulator.SimRuntime.iOS-27-0` → its version parts, for iOS runtimes only.
+/// `com.apple.CoreSimulator.SimRuntime.iOS-27-0` → its version parts, for iOS runtimes only. A
+/// device-specific runtime (`iOS-27-2-iPhone19-4`) counts by its leading numbers.
 fn ios_version(runtime: &str) -> Option<Vec<u32>> {
     let version = runtime.rsplit('.').next()?.strip_prefix("iOS-")?;
-    version.split('-').map(|p| p.parse().ok()).collect()
+    let parts: Vec<u32> = version.split('-').map_while(|p| p.parse().ok()).collect();
+    (!parts.is_empty()).then_some(parts)
 }
 
 /// The iOS simulators in `simctl list devices available --json` output: booted first, then
@@ -128,7 +130,8 @@ pub fn parse_devices(json: &str) -> IdeResult<Vec<IosSimulator>> {
 /// `devicectl` (Xcode 15 and later) is missing or fails. `dir` picks the project's Xcode.
 pub fn devices(dir: &Path) -> Vec<IosSimulator> {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let file = std::env::temp_dir().join(format!("openidea-devicectl-{}-{stamp}.json", std::process::id()));
+    let Ok(out) = ide_core::private_temp::dir("devicectl") else { return Vec::new() };
+    let file = out.join(format!("{}-{stamp}.json", std::process::id()));
     let path = file.to_string_lossy().into_owned();
     let listed = run_in(Some(dir), "xcrun", &["devicectl", "list", "devices", "--quiet", "--json-output", &path]);
     let json = std::fs::read_to_string(&file);
@@ -171,14 +174,39 @@ pub fn shutdown(udid: &str) -> IdeResult<()> {
     run_in(None, "xcrun", &["simctl", "shutdown", udid]).map(drop)
 }
 
-/// Brings Simulator.app to the front, which shows the booted simulators.
-pub fn open_app() -> IdeResult<()> {
-    run_in(None, "open", &["-a", "Simulator"]).map(drop)
+/// The app of the Xcode at `developer_dir` that shows the booted simulators: Simulator.app, or in
+/// Xcode 27 Device Hub (`Contents/Applications`).
+fn simulator_app(developer_dir: &Path) -> Option<std::path::PathBuf> {
+    [developer_dir.join("Applications/Simulator.app"), developer_dir.join("../Applications/DeviceHub.app")]
+        .into_iter()
+        .find(|app| app.exists())
+}
+
+/// Brings the app that shows the booted simulators to the front, from the Xcode the project at
+/// `root` uses; where that has none, whatever app is registered as Simulator.
+pub fn open_app(root: &Path) -> IdeResult<()> {
+    let developer_dir = run_in(Some(root), "xcode-select", &["-p"]).ok();
+    match developer_dir.and_then(|dir| simulator_app(Path::new(dir.trim()))) {
+        Some(app) => run_in(Some(root), "open", &[&app.to_string_lossy()]).map(drop),
+        None => run_in(Some(root), "open", &["-a", "Simulator"]).map(drop),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_simulator_or_device_hub_in_an_xcode() {
+        let xcode = tempfile::tempdir().unwrap();
+        let developer = xcode.path().join("Contents/Developer");
+        std::fs::create_dir_all(&developer).unwrap();
+        assert_eq!(simulator_app(&developer), None);
+        std::fs::create_dir_all(xcode.path().join("Contents/Applications/DeviceHub.app")).unwrap();
+        assert_eq!(simulator_app(&developer), Some(developer.join("../Applications/DeviceHub.app")));
+        std::fs::create_dir_all(developer.join("Applications/Simulator.app")).unwrap();
+        assert_eq!(simulator_app(&developer), Some(developer.join("Applications/Simulator.app")));
+    }
 
     const LIST: &str = r#"{"devices": {
         "com.apple.CoreSimulator.SimRuntime.iOS-26-4": [
@@ -208,6 +236,21 @@ mod tests {
         );
         assert_eq!(devices[0].name, "iPhone 18");
         assert_eq!(devices[0].state, "Booted");
+    }
+
+    #[test]
+    fn lists_simulators_of_a_device_specific_runtime() {
+        let json = r#"{"devices": {
+            "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4": [
+                {"udid": "D1", "name": "iPhone Duo", "state": "Booted"}
+            ],
+            "com.apple.CoreSimulator.SimRuntime.iOS-bogus": [
+                {"udid": "X1", "name": "Skipped", "state": "Shutdown"}
+            ]
+        }}"#;
+        let devices = parse_list(json).unwrap();
+        let listed: Vec<_> = devices.iter().map(|d| (d.name.as_str(), d.runtime.as_str())).collect();
+        assert_eq!(listed, [("iPhone Duo", "iOS 27.2")]);
     }
 
     #[test]

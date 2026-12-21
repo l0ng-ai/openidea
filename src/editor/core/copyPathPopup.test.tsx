@@ -307,6 +307,8 @@ describe("editor Copy Path/Reference chooser", () => {
       kind: "action",
       action: "editor.copyPathReference",
     });
+    for (const action of ["editor.copyPathWithLineNumber", "editor.copyAbsolutePathWithLineNumber"])
+      expect(special && "submenu" in special && special.submenu).toContainEqual({ kind: "action", action });
   });
 
   it.each(["intellij-macos", "intellij-windows"])("routes %s shortcuts by focus", (preset) => {

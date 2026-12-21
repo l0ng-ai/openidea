@@ -1,0 +1,201 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import type { commands, ProjectInfo } from "@/platform/ipc";
+import { registerAction } from "@/platform/actions";
+import { resetNavigationModifier } from "@/platform/navigationModifier";
+import { usePlatform } from "@/platform/platformInfo";
+import { useProject } from "@/platform/project";
+import { useProjectRoots } from "@/platform/projectRoots";
+
+const fsFindPackageDir = vi.hoisted(() => vi.fn<typeof commands.fsFindPackageDir>());
+const lspGoto = vi.hoisted(() => vi.fn<typeof commands.lspGoto>());
+const indexDefinitions = vi.hoisted(() => vi.fn(async (): Promise<unknown[]> => []));
+vi.mock("@/platform/ipc", async (orig) => {
+  const real = await orig<typeof import("@/platform/ipc")>();
+  return { ...real, isTauri: () => true, commands: { ...real.commands, fsFindPackageDir, lspGoto } };
+});
+vi.mock("./syntaxFallback", async (orig) => ({
+  ...(await orig<object>()),
+  indexDefinitions,
+}));
+
+const { packageRoots, packageSegmentAt } = await import("./javaPackageNavigation");
+const { gotoTargets, navigationExtension } = await import("./navigation");
+const { invalidateConfigurationNavigation } = await import("./configurationNavigation");
+const { lspDoc } = await import("./lsp");
+const { setLibraryRoots } = await import("@/editor/api");
+
+// #9071: ⌘-click on a package segment selects the package in the Project view, as in IDEA.
+describe("Java package segments", () => {
+  const pkg = "package ruiseki.okcore.client.model.unbaked;";
+  const imp = "import ruiseki.okcore.client.model.unbaked.CableModel;";
+  const at = (line: string, col: number) => packageSegmentAt(line, col)?.name ?? null;
+
+  it("names the package up to the clicked segment", () => {
+    expect(at(pkg, pkg.indexOf("unbaked") + 2)).toBe("ruiseki.okcore.client.model.unbaked");
+    expect(at(pkg, pkg.indexOf("okcore"))).toBe("ruiseki.okcore");
+    expect(at(imp, imp.indexOf("client") + 6)).toBe("ruiseki.okcore.client");
+    expect(at("import static a.b.Util.max;", 16)).toBe("a.b");
+    expect(at("import java.util.*;", 13)).toBe("java.util");
+  });
+
+  it("tells the whole package of the line, to find the library it comes from", () => {
+    const within = (line: string, col: number) => packageSegmentAt(line, col)?.within;
+    expect(within(imp, imp.indexOf("ruiseki"))).toBe("ruiseki.okcore.client.model.unbaked");
+    expect(within(pkg, pkg.indexOf("ruiseki"))).toBe("ruiseki.okcore.client.model.unbaked");
+    expect(within("import java.util.Map.Entry;", 8)).toBe("java.util");
+    expect(within("import java.util.*;", 8)).toBe("java.util");
+    expect(within("import static a.b.Util.max;", 14)).toBe("a.b");
+  });
+
+  it("leaves types and other lines to the server", () => {
+    expect(at(imp, imp.indexOf("CableModel") + 1)).toBeNull();
+    expect(at("import static a.b.Util.max;", 20)).toBeNull();
+    expect(at("import static a.b.Util.inner.max;", 25)).toBeNull();
+    expect(at("String unbaked = model;", 3)).toBeNull();
+    expect(at(pkg, 2)).toBeNull();
+  });
+
+  it("finds the source root from the file's package line, with the main / test counterpart", () => {
+    const text = `${pkg}\nclass A {}`;
+    expect(packageRoots("/p/src/main/java/ruiseki/okcore/client/model/unbaked/A.java", text)).toEqual([
+      "/p/src/main/java",
+      "/p/src/test/java",
+    ]);
+    expect(packageRoots("/p/src/A.java", "class A {}")).toEqual(["/p/src"]);
+    expect(packageRoots("/p/elsewhere/A.java", text)).toEqual([]);
+  });
+});
+
+describe("Go to Declaration on a Java package", () => {
+  const JDK = "/jdk/lib/src.zip!";
+  const GUAVA = "/m2/guava.jar!";
+  /** The deepest package folder of each root, and where it starts (a module folder of the JDK's sources). */
+  const PACKAGES: Record<string, { base: string; path: string }> = {
+    "/p/app/src/main/java": { base: "", path: "com/acme/app" },
+    "/p/core/src/main/java": { base: "", path: "com/acme/core" },
+    [JDK]: { base: "/java.base", path: "java/util" },
+    [GUAVA]: { base: "", path: "com/google/common/collect" },
+  };
+  const TEXT = [
+    "package com.acme.app;",
+    "import java.util.Collections;",
+    "import com.google.common.collect.*;",
+    "import static com.acme.core.Util.max;",
+    "import org.missing.Type;",
+    "class Main {}",
+  ].join("\n");
+  const select = vi.fn();
+  let view: EditorView;
+  let disposers: (() => void)[];
+
+  const open = (path = "/p/app/src/main/java/com/acme/app/Main.java", language = "java") =>
+    new EditorView({
+      state: EditorState.create({
+        doc: TEXT,
+        extensions: [lspDoc.of({ doc: 1, path, language, uiMode: "Java", readOnly: false }), navigationExtension()],
+      }),
+      parent: document.body,
+    });
+  /** The offset inside `segment` of the line starting with `line`. */
+  const offsetOf = (line: string, segment: string) => TEXT.indexOf(segment, TEXT.indexOf(line)) + 1;
+  const mouse = (type: string, offset: number) => {
+    vi.spyOn(view, "posAtCoords").mockReturnValue(offset);
+    view.contentDOM.dispatchEvent(
+      new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, ctrlKey: true, clientX: offset }),
+    );
+  };
+  const underlined = () => view.dom.querySelector(".cm-lsp-link")?.textContent ?? null;
+
+  beforeEach(() => {
+    usePlatform.setState({ os: "windows" });
+    resetNavigationModifier();
+    invalidateConfigurationNavigation();
+    vi.clearAllMocks();
+    lspGoto.mockResolvedValue({ status: "ok", data: [] });
+    fsFindPackageDir.mockImplementation(async (roots, name, within) => {
+      const dir = (pkg: string) => pkg.replaceAll(".", "/");
+      const has = (root: string, pkg: string) => `${PACKAGES[root]?.path}/`.startsWith(`${dir(pkg)}/`);
+      const root = roots.find((r) => within && has(r, within)) ?? roots.find((r) => has(r, name));
+      return { status: "ok", data: root ? `${root}${PACKAGES[root]!.base}/${dir(name)}` : null };
+    });
+    useProject.setState({ project: { root: "/p", name: "p" } as ProjectInfo });
+    useProjectRoots.setState({
+      root: "/p",
+      detected: [
+        { path: "app/src/main/java", kind: "source", detectedFrom: "app/pom.xml" },
+        { path: "core/src/main/java", kind: "source", detectedFrom: "core/pom.xml" },
+        { path: "core/src/main/resources", kind: "resources", detectedFrom: "core/pom.xml" },
+      ],
+    });
+    disposers = [
+      setLibraryRoots("test", [JDK, GUAVA], [JDK, GUAVA]),
+      registerAction({
+        id: "navigate.selectInProjectView",
+        title: "Select in Project View",
+        run: ({ arg }) => select(arg),
+      }),
+    ];
+    view = open();
+  });
+  afterEach(() => {
+    view.destroy();
+    for (const dispose of disposers) dispose();
+    document.body.replaceChildren();
+    useProject.setState({ project: null });
+    useProjectRoots.setState({ root: null, detected: [] });
+    resetNavigationModifier();
+    usePlatform.setState({ os: "macos" });
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ["the JDK", "import java", "util", `${JDK}/java.base/java/util`],
+    ["the JDK, first segment", "import java", "java", `${JDK}/java.base/java`],
+    ["a dependency jar", "import com.google", "collect", `${GUAVA}/com/google/common/collect`],
+    ["a dependency jar, middle segment", "import com.google", "google", `${GUAVA}/com/google`],
+    ["the file's own module", "package", "acme", "/p/app/src/main/java/com/acme"],
+    ["another module, static import", "import static", "core", "/p/core/src/main/java/com/acme/core"],
+  ])("selects and underlines a package of %s", async (_, line, segment, dir) => {
+    const offset = offsetOf(line, segment);
+    mouse("mousemove", offset);
+    await vi.waitFor(() => expect(underlined()).toBe(segment));
+    expect(select).not.toHaveBeenCalled();
+
+    mouse("mousedown", offset);
+    await vi.waitFor(() => expect(select).toHaveBeenCalledExactlyOnceWith(dir));
+
+    // Declaration or Usages from the keyboard.
+    select.mockClear();
+    view.dispatch({ selection: { anchor: offset } });
+    await gotoTargets(view, "definition");
+    expect(select).toHaveBeenCalledExactlyOnceWith(dir);
+  });
+
+  it("neither underlines nor follows a package nothing has, even when a symbol has its name", async () => {
+    indexDefinitions.mockResolvedValue([{ path: "/p/A.java", name: "missing" }]);
+    mouse("mousemove", offsetOf("import org", "missing"));
+    await vi.waitFor(() => expect(lspGoto).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(underlined()).toBeNull();
+    await gotoTargets(view, "definition", offsetOf("import org", "missing"));
+    expect(select).not.toHaveBeenCalled();
+    expect(indexDefinitions).not.toHaveBeenCalled();
+    expect(document.querySelector(".cm-lsp-hint")?.textContent).toContain("Cannot find declaration");
+  });
+
+  it("finds a package while the language server is unavailable", async () => {
+    lspGoto.mockResolvedValue({ status: "error", error: { kind: "unsupported", message: "no server" } as never });
+    await gotoTargets(view, "definition", offsetOf("import java", "util"));
+    expect(select).toHaveBeenCalledExactlyOnceWith(`${JDK}/java.base/java/util`);
+  });
+
+  it("looks a package of an unpacked library class up in the libraries, not next to the file", async () => {
+    view.destroy();
+    view = open("/cache/com/acme/app/Main.java");
+    await gotoTargets(view, "definition", offsetOf("import java", "util"));
+    expect(fsFindPackageDir.mock.calls.flatMap(([roots]) => roots)).not.toContain("/cache");
+    expect(select).toHaveBeenCalledExactlyOnceWith(`${JDK}/java.base/java/util`);
+  });
+});

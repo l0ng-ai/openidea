@@ -17,7 +17,7 @@ fn smoke(generator: &str, values: &[(&str, &str)], build: &[&str]) {
         git: true,
         values: values.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
     };
-    let dir = create(&req, &CancellationToken::new(), &|e| match e {
+    let dir = create(&req, None, &CancellationToken::new(), &|e| match e {
         ScaffoldEvent::Step { text } => eprintln!("== {text}"),
         ScaffoldEvent::Line { text } => eprintln!("   {text}"),
     })
@@ -54,6 +54,7 @@ smoke! {
     java_gradle: "java", [("build", "gradle")], ["./gradlew", "-q", "compileJava"];
     kotlin: "kotlin", [], ["./gradlew", "-q", "compileKotlin"];
     kotlin_maven: "kotlin", [("build", "maven")], ["mvn", "-q", "compile"];
+    android: "android", [], ["./gradlew", "-q", "assembleDebug"];
     ktor: "ktor", [], ["./gradlew", "-q", "compileKotlin"];
     spring_boot: "spring-boot", [("type", "maven-project"), ("language", "java"), ("dependencies", "web")], ["./mvnw", "-q", "compile"];
     quarkus: "quarkus", [("dependencies", "io.quarkus:quarkus-rest")], ["./mvnw", "-q", "compile"];
@@ -72,6 +73,9 @@ smoke! {
     astro: "astro", [], ["npm", "run", "build"];
     nestjs: "nestjs", [], ["npm", "run", "build"];
     express: "express", [], ["node", "--check", "index.js"];
+    fastify: "fastify", [], ["npm", "test"];
+    hono: "hono", [], ["npm", "run", "build"];
+    elysia: "elysia", [], ["bun", "build", "src/index.ts", "--target", "bun", "--outdir", "dist"];
     vue: "vue", [("router", "true"), ("pinia", "true"), ("vitest", "true"), ("eslint", "true")], ["npm", "run", "build"];
     expo: "expo", [], ["npx", "tsc", "--noEmit"];
     electron: "electron", [], ["npx", "tsc", "--noEmit"];
@@ -84,10 +88,13 @@ smoke! {
     cpp_static_library: "cpp", [("kind", "library")], ["cmake", "-S", ".", "-B", "build"];
     cpp_c_shared_library: "cpp", [("lang", "c"), ("kind", "library"), ("libtype", "shared")], ["cmake", "-S", ".", "-B", "build"];
     zig: "zig", [], ["zig", "build"];
+    odin: "odin", [], ["odin", "build", ".", "-o:minimal"];
     dotnet: "dotnet", [], ["dotnet", "build"];
     php: "php", [], ["php", "public/index.php"];
     laravel: "laravel", [], ["php", "artisan", "--version"];
     symfony: "symfony", [], ["php", "bin/console", "about"];
+    codeigniter: "codeigniter", [], ["php", "spark", "--version"];
+    cakephp: "cakephp", [], ["bin/cake", "--version"];
     ruby: "ruby", [], ["ruby", "main.rb"];
     rails: "rails", [], ["bin/rails", "about"];
     dart: "dart", [], ["dart", "analyze"];
@@ -99,6 +106,8 @@ smoke! {
     elixir: "elixir", [], ["mix", "compile"];
     phoenix: "phoenix", [("database", "none")], [];
     haskell: "haskell", [], ["cabal", "build"];
+    openidea_plugin_theme: "openidea-plugin", [("template", "theme")], ["openidea-plugin", "check", "."];
+    openidea_plugin_language: "openidea-plugin", [("template", "language"), ("id", "acme.smoke")], ["openidea-plugin", "check", "."];
 }
 
 /// Every generator has a smoke test.

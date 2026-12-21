@@ -64,6 +64,9 @@ test("changes left out of a commit stay unchecked (#1539)", async ({ workbench: 
     "true",
   );
 
+  // IDEA's CommitStatusPanel: the count of what is included, beside the message toolbar (#7433).
+  await expect(panel.getByRole("status", { name: "Included changes" })).toHaveAttribute("title", "5 modified");
+
   await panel.getByRole("textbox", { name: "Commit message" }).fill("Commit 5 of 20");
   await panel.getByRole("button", { name: "Commit", exact: true }).click();
   await expect(page.getByText(/5 files committed: Commit 5 of 20/)).toBeVisible();
@@ -84,4 +87,26 @@ test("changes left out of a commit stay unchecked (#1539)", async ({ workbench: 
       "false",
     );
   }
+});
+
+test.describe("phone changes", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 320, height: 568 } });
+  test("tapping a checkbox or opening the file menu keeps the commit page open", async ({ page }) => {
+    await page.goto("/");
+    await page.locator("[data-mobile-shell]").waitFor();
+    await stubTwentyChanges(page);
+    await page.getByRole("button", { name: /Git$/ }).tap();
+    const changes = page.getByRole("tree", { name: "Changes", exact: true });
+    const check = changes.getByRole("checkbox", { name: "Include f0.ts in commit" });
+    await expect(check).toHaveAttribute("aria-checked", "true");
+    await check.tap();
+    await expect(check).toHaveAttribute("aria-checked", "false");
+    const row = changes
+      .getByRole("treeitem")
+      .filter({ has: page.getByRole("checkbox", { name: "Include f0.ts in commit" }) });
+    await expect(row.getByRole("button", { name: /Actions for/ })).toHaveCount(0);
+    await row.click({ button: "right" });
+    await expect(page.getByRole("menu", { name: "Context menu" })).toBeVisible();
+    await expect(changes).toBeVisible();
+  });
 });

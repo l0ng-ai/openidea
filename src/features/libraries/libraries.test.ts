@@ -1,7 +1,31 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { isLibraryPath, setLibraryRoots } from "@/editor/api";
-import { librariesRoot, openedLibraryGroup, rootDetail, touchesManifest } from "./index";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { isLibraryPath, setLibraryRoots, useEditorRegistry } from "@/editor/api";
+import { commands } from "@/bindings";
+import { emitLocalIdeEvent } from "@/platform/ipc";
 import { mergeLibraryGroups } from "@/platform/libraries";
+import { resetLibrarySourceOrigins } from "@/platform/libraryOrigin";
+import { useProject } from "@/platform/project";
+import { useProjectViewRoots } from "@/workbench/contributions";
+import {
+  activate,
+  librariesRoot,
+  openedLibraryGroup,
+  openedOriginLibraryGroup,
+  packageRoots,
+  rootDetail,
+  touchesManifest,
+} from "./index";
+
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  Channel: class {
+    onmessage: (msg: unknown) => void = () => {};
+  },
+}));
+vi.mock("@/platform/ipc", async (original) => ({
+  ...(await original<typeof import("@/platform/ipc")>()),
+  isTauri: () => true,
+}));
 
 describe("External Libraries", () => {
   let dispose = () => {};
@@ -56,7 +80,7 @@ describe("External Libraries", () => {
       cargo: "file-cargo",
       "< go >": "file-go",
       goModules: "file-gomod",
-      maven: "maven-project",
+      maven: "folder-library",
       gradle: "file-gradle",
       "< zig >": "file-zig",
       zigPackages: "file-zig",
@@ -111,9 +135,53 @@ describe("External Libraries", () => {
     expect(root.children?.[0]?.children?.map((c) => c.icon)).toEqual(["folder-library", "file-archive"]);
     // As in IDEA: SDKs in angle brackets, dependencies without.
     expect(root.children?.[0]).toMatchObject({ label: "< temurin-21 >" });
-    expect(root.children?.[1]).toMatchObject({ label: "Maven: g:a:1", icon: "maven-project" });
+    expect(root.children?.[1]).toMatchObject({ label: "Maven: g:a:1", icon: "folder-library" });
     dispose = setLibraryRoots("test", ["/jdk/lib/src.zip!"]);
     expect(isLibraryPath("/jdk/lib/src.zip!/java.base/java/lang/String.java")).toBe(true);
+  });
+
+  it("looks for Java packages in the JDK's sources, then in the dependencies", () => {
+    const group = (kind: string, ...paths: string[]) => ({
+      name: kind,
+      kind,
+      roots: paths.map((path) => ({ name: path, path })),
+    });
+    expect(
+      packageRoots([
+        group("maven", "/m2/guava.jar!"),
+        group("nodeModules", "/p/node_modules/java"),
+        group("library", "/p/lib/classes"),
+        group("jdk", "/jdk", "/jdk/lib/src.zip!", "/jdk/lib/src.zip!/java.base"),
+      ]),
+    ).toEqual(["/jdk/lib/src.zip!", "/jdk/lib/src.zip!/java.base", "/m2/guava.jar!", "/p/lib/classes"]);
+  });
+
+  it("lists JDK modules directly under the full-name group, with no home / src.zip container", () => {
+    // The backend emits one root per src.zip module; IDEA shows them straight under `< SDK name >`.
+    const root = librariesRoot([
+      {
+        name: "temurin-21",
+        kind: "jdk",
+        roots: [
+          { name: "java.base", path: "/jdk/lib/src.zip!/java.base" },
+          { name: "java.desktop", path: "/jdk/lib/src.zip!/java.desktop" },
+        ],
+      },
+    ])!;
+    expect(root.children?.[0]).toMatchObject({ label: "< temurin-21 >", icon: "file-java" });
+    expect(root.children?.[0]?.children?.map((c) => c.label)).toEqual(["java.base", "java.desktop"]);
+    expect(root.children?.[0]?.children?.every((c) => c.icon === "folder-library")).toBe(true);
+  });
+
+  it("does not duplicate a JDK archive already listed as module roots", () => {
+    const uri =
+      "jdt://contents/src.zip/java.base/java/lang/String.class?=demo/%5C/jdk%5C/lib%5C/src.zip%3Cjava.base%28String.class";
+    const jdk = {
+      name: "temurin-21",
+      kind: "jdk",
+      roots: [{ name: "java.base", path: "/jdk/lib/src.zip!/java.base" }],
+    };
+    expect(openedLibraryGroup(uri, [jdk])).toBeNull();
   });
 
   it("adds the classifier jar opened from a library class when the build model omits it", () => {
@@ -240,5 +308,64 @@ describe("External Libraries", () => {
       expect(kids.map((c) => c.detail)).toEqual(Array(4).fill("library root"));
       expect(kids.map((c) => c.note)).toEqual(["cpython-3.12-windows-x86_64-none", ".venv", undefined, undefined]);
     });
+  });
+
+  it("surfaces unlisted jars from java-analyzer sourceOrigin", () => {
+    const origin = {
+      archive: "/m2/org/demo/demo-1.0-sources.jar",
+      entry: "org/demo/Bar.java",
+      binaryArchive: "/m2/org/demo/demo-1.0.jar",
+    };
+    expect(openedOriginLibraryGroup(origin, [])).toEqual({
+      name: "demo-1.0.jar",
+      kind: "classpath",
+      roots: [{ name: "demo-1.0.jar", path: "/m2/org/demo/demo-1.0.jar!" }],
+    });
+    expect(
+      openedOriginLibraryGroup(origin, [
+        {
+          name: "Maven: org.demo:demo:1.0",
+          kind: "maven",
+          roots: [{ name: "demo-1.0.jar", path: "/m2/org/demo/demo-1.0.jar!" }],
+        },
+      ]),
+    ).toBeNull();
+  });
+
+  it("surfaces a restored materialized library tab when java-analyzer becomes ready", async () => {
+    const stub = "/Users/u/Library/Caches/java-analyzer/sources/stubs/0123456789abcdef/org/demo/Bar.java";
+    const origin = {
+      archive: "/m2/org/demo/demo-1.0-sources.jar",
+      entry: "org/demo/Bar.java",
+      binaryArchive: "/m2/org/demo/demo-1.0.jar",
+      decompiled: false,
+    };
+    let serverReady = false;
+    vi.spyOn(commands, "sdkProjectLibraries").mockResolvedValue({ status: "ok", data: [] });
+    vi.spyOn(commands, "lspLibrarySourceOrigin").mockImplementation(async () => ({
+      status: "ok",
+      data: serverReady ? origin : null,
+    }));
+    useProject.setState({ project: { root: "/proj", name: "proj", trusted: true } as never });
+    useEditorRegistry.setState({ active: { ctx: { path: stub } } as never });
+
+    const stop = activate();
+    dispose = () => {
+      stop();
+      useEditorRegistry.setState({ active: null });
+      useProject.setState({ project: null });
+      resetLibrarySourceOrigins();
+      vi.restoreAllMocks();
+    };
+
+    await new Promise((r) => setTimeout(r, 10));
+    expect(useProjectViewRoots.getState().roots.get("externalLibraries")).toBeUndefined();
+
+    serverReady = true;
+    emitLocalIdeEvent({ type: "languageServer", server: 1, name: "java-analyzer", status: "ready", message: null });
+    await new Promise((r) => setTimeout(r, 10));
+
+    const ext = useProjectViewRoots.getState().roots.get("externalLibraries");
+    expect(ext?.children?.map((c) => c.label)).toEqual(["demo-1.0.jar"]);
   });
 });

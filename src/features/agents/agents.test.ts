@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import type { AgentConfigOption, AgentEntry, AgentStatus, AgentTask } from "@/bindings";
+import { describe, expect, it, vi } from "vitest";
+import { iconMarkup } from "@/ui/icons";
+import type { AgentConfigOption, AgentEntry, AgentProvider, AgentStatus, AgentTask } from "@/bindings";
 import {
   applyCompletion,
   approvalDefaults,
@@ -45,16 +46,19 @@ import {
 import {
   age,
   appendEntry,
+  appendEntryInPlace,
   branchLabel,
   entriesKey,
   findSubagent,
   groupTasks,
   providerIcon,
+  providerLogo,
   subagentTitle,
   turnNumbers,
   upsertEntry,
   type SubagentEntry,
 } from "./model";
+import { agentIcon } from "./store";
 import { markdownHtml } from "./Markdown";
 
 function task(id: string, status: AgentStatus, createdMs: number, updatedMs = createdMs): AgentTask {
@@ -89,11 +93,73 @@ const option = (category: string, values: string[], current: string | null): Age
   via: "option",
 });
 
+describe("providerLogo", () => {
+  const svg = (name: string) => `data:image/svg+xml;base64,${btoa(name)}`;
+
+  it("is the bundled or generic icon without an image", () => {
+    expect(providerLogo({ id: "claude" })).toBe("agent-claude");
+    expect(providerLogo({ id: "work", base: "claude", icon: null })).toBe("agent-claude");
+    // The file is named but cannot be used.
+    expect(providerLogo({ id: "mine", icon: { url: null, urlDark: null } })).toBe("toolwindow-agents");
+  });
+
+  it("is one name per image, whichever agent shows it", () => {
+    const name = providerLogo({ id: "mine", icon: { url: svg("a") } });
+    expect(name).toBe(providerLogo({ id: "other", icon: { url: svg("a") } }));
+    expect(name).not.toBe(providerLogo({ id: "mine", icon: { url: svg("b") } }));
+    expect(name).not.toBe(providerLogo({ id: "mine", icon: { url: svg("a"), urlDark: svg("b") } }));
+  });
+
+  it("reads an entry's images once, and names the same image alike in a refreshed entry", () => {
+    const entry = () => ({ id: "mine", icon: { url: svg("once"), urlDark: svg("once dark") } });
+    const agent = entry();
+    const name = providerLogo(agent);
+    const stringify = vi.spyOn(JSON, "stringify");
+    try {
+      expect(providerLogo(agent)).toBe(name);
+      expect(providerLogo({ ...agent })).toBe(name);
+      expect(stringify).not.toHaveBeenCalled();
+    } finally {
+      stringify.mockRestore();
+    }
+    expect(providerLogo(entry())).toBe(name);
+  });
+
+  it("keeps each agent's own fallback when agents share an icon object", () => {
+    const icon = { url: svg("shared") };
+    const mine = providerLogo({ id: "mine", icon });
+    const copy = providerLogo({ id: "work", base: "claude", icon });
+    expect(iconMarkup(mine)?.replace(/data-icon="[^"]*"/, "")).toBe(
+      iconMarkup("toolwindow-agents")?.replace(/data-icon="[^"]*"/, ""),
+    );
+    expect(copy).not.toBe(mine);
+    expect(providerLogo({ id: "mine", icon })).toBe(mine);
+    expect(providerLogo({ id: "claude", icon })).toBe(copy);
+  });
+
+  it("uses the registry's icon only for agents without a bundled logo", () => {
+    const icon = { registryUrl: "https://cdn.example.com/x.svg" };
+    expect(providerLogo({ id: "cline", icon })).toBe("agent-cline");
+    expect(providerLogo({ id: "unbundled", icon })).not.toBe("toolwindow-agents");
+  });
+
+  it("follows the agent list for tasks, also for a copy or a removed agent", () => {
+    const providers = [
+      { id: "mine", icon: { url: svg("a") } },
+      { id: "work", base: "claude" },
+    ] as AgentProvider[];
+    expect(agentIcon("mine", providers)).toBe(providerLogo({ id: "mine", icon: { url: svg("a") } }));
+    expect(agentIcon("work", providers)).toBe("agent-claude");
+    expect(agentIcon("gone", providers)).toBe("toolwindow-agents");
+  });
+});
+
 describe("providerIcon", () => {
   it("uses the agent's logo, shared by its legacy and adapter ids", () => {
     expect(providerIcon("devin")).toBe("agent-devin");
     expect(providerIcon("amp-acp")).toBe("agent-amp-acp");
     expect(providerIcon("claude-acp")).toBe("agent-claude");
+    expect(providerIcon("codebuddy")).toBe("agent-codebuddy-code");
     expect(providerIcon("codex-acp")).toBe("agent-codex");
     expect(providerIcon("kimi-code")).toBe("agent-kimi");
     expect(providerIcon("opencode-v2")).toBe("agent-opencode");
@@ -102,6 +168,13 @@ describe("providerIcon", () => {
 
   it("falls back to the generic agents icon", () => {
     expect(providerIcon("my-agent")).toBe("toolwindow-agents");
+    expect(providerIcon("my-agent", null)).toBe("toolwindow-agents");
+  });
+
+  it("shows a copy of a built-in agent with the logo of the agent it copies", () => {
+    expect(providerIcon("claude-work", "claude")).toBe("agent-claude");
+    expect(providerIcon("copilot-2", "copilot")).toBe("agent-copilot");
+    expect(providerIcon("claude-acp-2", "claude-acp")).toBe("agent-claude");
   });
 });
 
@@ -195,6 +268,24 @@ describe("agent composer", () => {
       { kind: "text", value: "。then " },
       { kind: "command", value: "/review" },
       { kind: "text", value: "." },
+    ]);
+  });
+
+  it("keeps full-width parentheses in a reference's file name", () => {
+    expect(messageTokens("路由 /my-route @设计文档-库存管理（终稿）.md")).toEqual([
+      { kind: "text", value: "路由 " },
+      { kind: "command", value: "/my-route" },
+      { kind: "text", value: " " },
+      { kind: "file", value: "@设计文档-库存管理（终稿）.md" },
+    ]);
+  });
+
+  it("ends a reference at a full-width parenthetical note after the path", () => {
+    expect(messageTokens("看 @a.md（见附件） 和 @报告（终稿）")).toEqual([
+      { kind: "text", value: "看 " },
+      { kind: "file", value: "@a.md" },
+      { kind: "text", value: "（见附件） 和 " },
+      { kind: "file", value: "@报告（终稿）" },
     ]);
   });
 
@@ -476,6 +567,14 @@ describe("agent composer", () => {
     });
   });
 
+  it("does not apply the global bypass default to task-only client approvals", () => {
+    const clientApproval = {
+      ...option("openidea.approval", ["ask", "bypass"], "ask"),
+      category: "approval",
+    };
+    expect(approvalDefaults([clientApproval], "bypass")).toEqual({});
+  });
+
   it("picks the main settings and cycles the mode", () => {
     const config = [option("fast", ["on"], null), option("mode", ["ask", "code"], "code"), option("model", ["m"], "m")];
     expect(mainOptions(config).map((o) => o.id)).toEqual(["model", "mode", "fast"]);
@@ -510,11 +609,12 @@ describe("agent composer", () => {
         "bypassPermissions",
         "auto_edit",
         "read-only",
+        "auto-review",
         "x",
         "https://agentclientprotocol.com/protocol/session-modes#agent",
         "https://agentclientprotocol.com/protocol/session-modes#autopilot",
       ].map(modeIcon),
-    ).toEqual(["lock", "edit", "todo", "run", "unlock", "edit", "eye", "lock", "run", "run"]);
+    ).toEqual(["lock", "edit", "todo", "run", "unlock", "edit", "eye", "toolwindow-inspection", "lock", "run", "run"]);
     expect(bypassDefaults([...config, permissions])).toEqual({
       allow_all: "on",
     });
@@ -529,6 +629,26 @@ describe("agent composer", () => {
       name: "a.png",
     });
     expect(imageFromDataUrl("data:text/plain;base64,AAA")).toBeNull();
+  });
+
+  it("renders an ACP boolean config option as a two-state setting", () => {
+    // What `config::parse_options` makes of a `type: "boolean"` option.
+    const thinking: AgentConfigOption = {
+      id: "show_thinking",
+      name: "Show thinking",
+      description: null,
+      category: "model_config",
+      current: "true",
+      defaultValue: "false",
+      values: [
+        { value: "false", name: "Off", description: null },
+        { value: "true", name: "On", description: null },
+      ],
+      via: "option",
+    };
+    // `model_config` puts it in the composer's settings popup, next to `fast` and `context`.
+    expect(modelConfigOptions([thinking]).map((o) => o.id)).toEqual(["show_thinking"]);
+    expect(nextValue(thinking)).toBe("false");
   });
 });
 
@@ -676,6 +796,19 @@ describe("agents model", () => {
     expect(appendEntry([u, a], 2, 0, "x")).toBeNull();
   });
 
+  it("grows streamed text in place, keeping the conversation's identity", () => {
+    const u: AgentEntry = { type: "user", text: "q", attachments: [] };
+    const entries: AgentEntry[] = [u, { type: "agent", text: "He" }];
+    expect(appendEntryInPlace(entries, 1, 2, "llo")).toBe(true);
+    expect(entries).toEqual([u, { type: "agent", text: "Hello" }]);
+    // Already holds the text: nothing to write, no revision needed.
+    expect(appendEntryInPlace(entries, 1, 2, "llo")).toBe(false);
+    // Can't take it: the caller reloads the conversation.
+    expect(appendEntryInPlace(entries, 1, 6, "!")).toBeNull();
+    expect(appendEntryInPlace(entries, 2, 0, "x")).toBeNull();
+    expect(entries).toHaveLength(2);
+  });
+
   it("finds subagent cards and keys their conversations apart", () => {
     const card: SubagentEntry = {
       type: "subagent",
@@ -717,9 +850,9 @@ describe("agents model", () => {
 
   it("gives the text of a list item with a nested list its own block", () => {
     const html = markdownHtml("- **parent** text:\n  - child\n- plain");
-    expect(html).toContain("<li><div><strong>parent</strong> text:</div><ul>");
-    expect(html).toContain("<li>child</li>");
-    expect(html).toContain("<li>plain</li>");
+    expect(html).toContain('<li dir="ltr"><div><strong>parent</strong> text:</div><ul dir="ltr">');
+    expect(html).toContain('<li dir="ltr">child</li>');
+    expect(html).toContain('<li dir="ltr">plain</li>');
   });
 });
 
@@ -779,6 +912,25 @@ describe("typed path references", () => {
 });
 
 describe("new task defaults", () => {
+  it("lets only the draft opt in to task-only approvals", async () => {
+    const { draftConfig } = await import("./store");
+    const { defaultOptions } = await import("./AgentList");
+    const approval = {
+      id: "openidea.approval",
+      name: "Approvals",
+      category: "approval",
+      current: "ask",
+      values: [{ value: "ask" }, { value: "bypass" }],
+    } as AgentConfigOption;
+    const provider = { id: "triage-acp", config: [approval] } as AgentProvider;
+    const defaults = { [approval.id]: "bypass" };
+    expect(defaultOptions(provider, defaults)).toEqual([]);
+    expect(draftConfig(provider, [], defaults, "bypass")[0]?.current).toBe("ask");
+    expect(draftConfig(provider, [{ id: approval.id, value: "bypass" }], defaults, "bypass")[0]?.current).toBe(
+      "bypass",
+    );
+  });
+
   it("start a draft with the agent's defaults until the draft picks", async () => {
     const { draftConfig } = await import("./store");
     const option = (id: string, current: string, values: string[]) =>

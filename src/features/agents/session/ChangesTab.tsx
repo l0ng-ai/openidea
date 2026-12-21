@@ -2,23 +2,48 @@
  * A task's Changes editor tab: its changed files in a tree beside one scrolling diff of
  * them all, with the actions on the task's work (accept, rollback).
  */
+import { firstTurn } from "../historyPage";
 import type { AgentChange, AgentCommit, AgentTask } from "@/bindings";
 import { CombinedDiffView, type CombinedDiffHandle, type CombinedDiffItem } from "@/features/vcs/CombinedDiff";
 import { commitFileDiffData, diffInput, openDiff, withChain, type DiffData } from "@/features/vcs/diffInput";
 import { repositoryPath } from "@/features/vcs/repositoryPaths";
+import { useFormFactor } from "@/platform/formFactor";
 import { tx } from "@/platform/i18n";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
 import { isSameOrInside } from "@/platform/paths";
 import { basename, dirname, relativeDir, useProject } from "@/platform/project";
-import { EmptyState, fileIconName, Icon, IconButton, showContextMenu, Spinner, T, Tabs, Tree } from "@/ui";
+import {
+  Button,
+  EmptyState,
+  fileIconName,
+  Icon,
+  IconButton,
+  type MenuItem,
+  Select,
+  showContextMenu,
+  Spinner,
+  T,
+  Tabs,
+  Tree,
+} from "@/ui";
 import { editorService, notifications, type EditorInput } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { useEffect, useMemo, useRef, useState } from "react";
 import styles from "../Session.module.css";
+import compareStyles from "../ParallelComparison.module.css";
 import { setChangesOptions, useChangesOptions, type ChangesScope } from "../changesOptions";
+import { attemptDisplayLabel } from "../compareModel";
 import { formatSentAt } from "../conversation";
-import { branchLabel, CHANGES_KIND, changesKey } from "../model";
-import { acceptChanges, refreshChanges, rollbackChanges, scheduleChanges, useAgents } from "../store";
+import { branchLabel, CHANGES_KIND, changesKey, isBusy, turnNumbers } from "../model";
+import {
+  acceptChanges,
+  refreshChanges,
+  refreshSinceStartChanges,
+  rollbackChanges,
+  scheduleChanges,
+  unacceptChanges,
+  useAgents,
+} from "../store";
 
 /**
  * Current branch of the project's repository for a local-checkout task (`status` is
@@ -86,7 +111,7 @@ export function useChangesRefresh(id: string) {
   useEffect(() => {
     if (!connected) return;
     return onIdeEvent("vcsChanged", (e) => {
-      if (!refreshRoot || !isSameOrInside(refreshRoot, e.root)) return;
+      if (!refreshRoot || (!isSameOrInside(refreshRoot, e.root) && !isSameOrInside(e.root, refreshRoot))) return;
       scheduleChanges(id);
     });
   }, [id, connected, refreshRoot]);
@@ -203,10 +228,18 @@ export function ChangesTab({ input }: { input: EditorInput }) {
 }
 
 function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
+  const phone = useFormFactor((s) => s.formFactor === "phone");
   useChangesRefresh(task.id);
   const { grouped: groupedView, changes: taskChanges, commits: taskCommits } = useTaskChanges(task.id);
   const scope = useChangesOptions((s) => s.scope);
   const lastTurn = useAgents((s) => s.turnChanges.get(task.id));
+  const entries = useAgents((s) => s.entries.get(task.id));
+  const expired = task.expiredCheckpoints;
+  const turnCount = useMemo(
+    () => (expired && entries ? firstTurn(entries) + turnNumbers(entries).size : 0),
+    [entries, expired],
+  );
+  const rollbackExpired = scope === "turn" ? !!expired?.turns && turnCount <= expired.turns : !!expired?.baseline;
   const project = useProject((s) => s.project);
   const head = useLocalHead(
     task.isolation === "local" ? task.status : null,
@@ -244,7 +277,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
   const removed = changes?.reduce((n, c) => n + c.removed, 0) ?? 0;
   const rollback = async () => {
     const count = picked.length || changes?.length || 0;
-    if (!count) return;
+    if (!count || rollbackExpired) return;
     const ok = await confirm({
       title: "Rollback Changes",
       message: (
@@ -453,6 +486,92 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
       ),
     [loading, view, rows, grouped, selected, diffTask],
   );
+  const changeScope = (id: string) => {
+    if (id === scope) return;
+    setChangesOptions({ scope: id === "turn" ? "turn" : "task" });
+    void refreshChanges(task.id);
+  };
+  const scopes = [
+    { id: "task", label: "Whole Task" },
+    { id: "turn", label: "Last Turn" },
+  ];
+  const comparisonBase = grouped ? "HEAD" : (head ?? task.base);
+  type ReviewAction = {
+    icon: string;
+    label: string;
+    disabled?: boolean;
+    run: () => void;
+  };
+  const actions: ReviewAction[] = [];
+  if (task.isolation === "worktree") {
+    actions.push({
+      icon: "check",
+      label: picked.length ? "Accept Selected Changes…" : "Accept All Changes…",
+      disabled: (!changes?.length && !commits.length) || busy,
+      run: () => void accept(),
+    });
+    if (task.applied)
+      actions.push({
+        icon: "diff-revert",
+        label: "Undo Accept",
+        disabled: busy,
+        run: () => {
+          void unacceptChanges(task.id)
+            .then((out) => {
+              if (out.skipped.length) {
+                const skippedNames = out.skipped.map((s) => s.path).join(", ");
+                notifications().notify({
+                  level: "warning",
+                  title: tx("Reverted accepted changes, some files kept"),
+                  body: tx`You changed them yourself, revert them by hand: ${skippedNames}.`,
+                });
+              } else {
+                notifications().notify({
+                  level: "info",
+                  title: tx("Reverted accepted changes"),
+                });
+              }
+            })
+            .catch((e: unknown) =>
+              notifications().notify({
+                level: "error",
+                title: tx("Cannot revert accepted changes"),
+                body: e instanceof Error ? e.message : String(e),
+              }),
+            );
+        },
+      });
+  }
+  const rollbackAction = {
+    icon: "revert",
+    label: rollbackExpired
+      ? "File rollback is unavailable because this checkpoint expired."
+      : picked.length
+        ? "Rollback Selected Changes…"
+        : "Rollback All Changes…",
+    disabled: rollbackExpired || !changes?.length || busy,
+    run: () => void rollback(),
+  };
+  const refreshAction: ReviewAction = {
+    icon: "refresh",
+    label: "Refresh",
+    run: () => void refreshChanges(task.id),
+  };
+  const grouping: MenuItem[] =
+    task.isolation === "worktree" && scope === "task"
+      ? [
+          { kind: "header", label: "Group By" },
+          {
+            id: "groupByCommit",
+            label: "Commit",
+            checked: grouped,
+            run: () => {
+              setChangesOptions({ groupByCommit: !grouped });
+              void refreshChanges(task.id);
+            },
+          },
+        ]
+      : [];
   return (
     <section className={styles.changes} aria-label={tx("Changes")}>
       <CombinedDiffView
@@ -471,78 +590,66 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
         }
         toolbarStart={
           <>
-            <Tabs
-              variant="compact"
-              aria-label="Changes to show"
-              activeId={scope}
-              onSelect={(id) => {
-                if (id === scope) return;
-                setChangesOptions({ scope: id === "turn" ? "turn" : "task" });
-                void refreshChanges(task.id);
-              }}
-              items={[
-                { id: "task", label: "Whole Task" },
-                { id: "turn", label: "Last Turn" },
-              ]}
-            />
-            {(scope === "turn" || grouped || head || task.base) && (
+            {phone ? (
+              <Select
+                variant="ghost"
+                aria-label="Changes to show"
+                className={styles.phoneScope}
+                value={scope}
+                onChange={changeScope}
+                options={scopes.map(({ id, label }) => ({ value: id, label }))}
+              />
+            ) : (
+              <Tabs
+                variant="compact"
+                aria-label="Changes to show"
+                activeId={scope}
+                onSelect={changeScope}
+                items={scopes}
+              />
+            )}
+            {(phone || scope === "turn" || comparisonBase) && (
               <span className={styles.changesSummary}>
-                {scope === "turn" ? (
-                  <T>Since the last turn started</T>
-                ) : (
-                  <>
-                    <T>vs</T> {grouped ? "HEAD" : (head ?? task.base)}
-                  </>
-                )}
+                {scope === "turn"
+                  ? !phone && <T>Since the last turn started</T>
+                  : comparisonBase && (
+                      <span className={styles.changesBase} title={comparisonBase}>
+                        <T>vs</T> {comparisonBase}
+                      </span>
+                    )}
                 {changes && changes.length > 0 && (
-                  <>
-                    {"  "}
+                  <span className={styles.changeStat}>
                     <span className={styles.added}>+{added}</span> <span className={styles.removed}>−{removed}</span>
-                  </>
+                  </span>
                 )}
               </span>
             )}
           </>
         }
+        phoneActions={
+          phone
+            ? [refreshAction, ...actions, ...grouping, { kind: "separator" }, { ...rollbackAction, danger: true }]
+            : undefined
+        }
         toolbarEnd={
           <>
-            {task.isolation === "worktree" && (
+            {[...actions, rollbackAction, refreshAction].map((action) => (
               <IconButton
+                key={action.icon}
                 size="small"
-                icon="check"
-                title={picked.length ? "Accept Selected Changes…" : "Accept All Changes…"}
-                disabled={(!changes?.length && !commits.length) || busy}
-                onClick={() => void accept()}
+                icon={action.icon}
+                title={action.label}
+                disabled={action.disabled}
+                onClick={action.run}
               />
-            )}
-            <IconButton
-              size="small"
-              icon="revert"
-              title={picked.length ? "Rollback Selected Changes…" : "Rollback All Changes…"}
-              disabled={!changes?.length || busy}
-              onClick={() => void rollback()}
-            />
-            <IconButton icon="refresh" title="Refresh" size="small" onClick={() => void refreshChanges(task.id)} />
-            {task.isolation === "worktree" && scope === "task" && (
+            ))}
+            {grouping.length > 0 && (
               <IconButton
                 size="small"
                 icon="eye"
                 title="View Options"
                 aria-haspopup="menu"
-                onClick={(e) =>
-                  showContextMenu(e, [
-                    { kind: "header", label: "Group By" },
-                    {
-                      id: "groupByCommit",
-                      label: "Commit",
-                      checked: grouped,
-                      run: () => {
-                        setChangesOptions({ groupByCommit: !grouped });
-                        void refreshChanges(task.id);
-                      },
-                    },
-                  ])
-                }
+                onClick={(e) => showContextMenu(e, grouping)}
               />
             )}
           </>
@@ -642,14 +749,19 @@ async function changeDiffData(
   const right = task.isolation === "worktree" ? branchLabel(task.branch) : "Working tree";
   // A file the task added or deleted has one side only, shown alone.
   const added = kind === "added" || kind === "untracked";
-  const base = added
-    ? null
-    : await call(commands.agentBaseText(task.id, path, scope === "turn" ? "lastTurn" : null)).catch(() => null);
+  let left: DiffData["left"];
+  if (added) {
+    left = { type: "text", text: "", label: baseLabel, absent: true };
+  } else if (scope === "turn") {
+    // The last turn can change while the diff is open. Keep its snapshot for the whole chain.
+    const base = await call(commands.agentBaseText(task.id, path, "lastTurn")).catch(() => null);
+    left = { type: "text", text: base ?? "", label: baseLabel };
+  } else {
+    left = { type: "agentBase", task: task.id, label: baseLabel };
+  }
   return {
     path,
-    left: added
-      ? { type: "text", text: "", label: baseLabel, absent: true }
-      : { type: "text", text: base ?? "", label: baseLabel },
+    left,
     right:
       kind === "deleted"
         ? { type: "text", text: "", label: right, absent: true }
@@ -667,6 +779,97 @@ export async function openChangeDiff(task: DiffTask, path: string, scope: Change
   const kinds = new Map(listed.map((change) => [change.path, change.kind]));
   const diffs = await Promise.all(paths.map((file) => changeDiffData(task, file, scope, kinds.get(file))));
   await openDiff(withChain(diffs, paths.indexOf(path)));
+}
+
+/** Confirms and rolls back a single changed file for `task` back to task start. */
+export async function rollbackTaskFile(
+  task: Pick<AgentTask, "id" | "isolation">,
+  relPaths: string | readonly string[],
+): Promise<boolean> {
+  const paths = typeof relPaths === "string" ? [relPaths] : [...relPaths];
+  if (!paths.length) return false;
+  const ok = await confirm({
+    title: "Rollback Changes",
+    message: (
+      <>
+        <p>
+          {paths.length === 1
+            ? tx`Roll back the changes to ${basename(paths[0]!)}?`
+            : tx`Roll back the changes to ${paths.length} files?`}
+        </p>
+        <p>
+          {task.isolation === "worktree"
+            ? tx("They go back to how they were when the task started, in the task's worktree.")
+            : tx(
+                "They go back to how they were when the task started. Edits of yours made to them since then are lost too; edits from before the task are kept.",
+              )}
+        </p>
+      </>
+    ),
+    ok: "Rollback",
+    icon: "warning",
+  });
+  if (!ok) return false;
+  try {
+    await rollbackChanges(task.id, paths, "sinceStart");
+    return true;
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: tx("Cannot roll back the changes"),
+      body: e instanceof Error ? e.message : String(e),
+    });
+    return false;
+  }
+}
+
+/** Confirms and copies changed files from a worktree task into the local checkout. */
+export async function acceptTaskFile(
+  task: Pick<AgentTask, "id">,
+  relPaths: string | readonly string[],
+): Promise<boolean> {
+  const paths = typeof relPaths === "string" ? [relPaths] : [...relPaths];
+  if (!paths.length) return false;
+  const ok = await confirm({
+    title: "Accept Changes",
+    message: (
+      <>
+        <p>
+          {paths.length === 1
+            ? tx`Copy the changes to ${basename(paths[0]!)} into the local checkout?`
+            : tx`Copy the changes to ${paths.length} files into the local checkout?`}
+        </p>
+        <p>{tx("They land uncommitted. Files you changed yourself since the task started are left alone.")}</p>
+      </>
+    ),
+    ok: "Accept",
+    icon: "warning",
+  });
+  if (!ok) return false;
+  try {
+    const outcome = await acceptChanges(task.id, paths);
+    if (outcome.skipped.length) {
+      const skippedNames = outcome.skipped.map((s) => s.path).join(", ");
+      notifications().notify({
+        level: "warning",
+        title: tx("Changes accepted, some files kept"),
+        body: tx`You changed them yourself, accept them by hand: ${skippedNames}.`,
+      });
+    } else {
+      notifications().notify({
+        level: "info",
+        title: tx("Changes accepted"),
+      });
+    }
+    return true;
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: tx("Cannot accept the changes"),
+      body: e instanceof Error ? e.message : String(e),
+    });
+    return false;
+  }
 }
 
 /** Diff of `path` in the grouped view: `HEAD` ↔ the working file. */
@@ -707,5 +910,289 @@ function commitFileDiff(task: DiffTask, commit: AgentCommit, file: AgentChange):
       repo: task.cwd,
     },
     { path: file.relPath, kind: file.kind, oldPath: file.oldPath },
+  );
+}
+
+interface MatrixRow {
+  relPath: string;
+  byAttempt: Array<AgentChange | undefined>;
+  diverges: boolean;
+}
+
+/** Direct worktree-to-worktree file diff (`Attempt A ↔ Attempt B`). */
+function crossWorktreeFileDiff(
+  leftTask: AgentTask,
+  leftLabel: string,
+  leftChange: AgentChange | undefined,
+  rightTask: AgentTask,
+  rightLabel: string,
+  rightChange: AgentChange | undefined,
+  relPath: string,
+): DiffData {
+  const leftAddedOnlyInRight = !leftChange && (rightChange?.kind === "added" || rightChange?.kind === "untracked");
+  const rightAddedOnlyInLeft = !rightChange && (leftChange?.kind === "added" || leftChange?.kind === "untracked");
+  const leftAbsent = leftChange?.kind === "deleted" || leftAddedOnlyInRight;
+  const rightAbsent = rightChange?.kind === "deleted" || rightAddedOnlyInLeft;
+  const leftPath = leftChange?.path ?? repositoryPath(leftTask.cwd, relPath);
+  const rightPath = rightChange?.path ?? repositoryPath(rightTask.cwd, relPath);
+  return {
+    path: rightPath,
+    left: leftAbsent
+      ? { type: "text", text: "", label: leftLabel, absent: true }
+      : { type: "file", path: leftPath, label: leftLabel },
+    right: rightAbsent
+      ? { type: "text", text: "", label: rightLabel, absent: true }
+      : { type: "file", path: rightPath, label: rightLabel },
+    title: `${basename(relPath)} (${leftLabel} ↔ ${rightLabel})`,
+  };
+}
+
+export function ComparisonChangesView({
+  batchId,
+  attempts,
+  focusTaskId,
+  acceptedTaskId,
+  onAcceptOrSwap,
+  onUnaccept,
+}: {
+  batchId: string;
+  attempts: readonly AgentTask[];
+  focusTaskId?: string | null;
+  acceptedTaskId?: string | null;
+  onAcceptOrSwap: (task: AgentTask) => void;
+  onUnaccept: (task: AgentTask) => void;
+}) {
+  const changesMap = useAgents((s) => s.changes);
+  const [mode, setMode] = useState<"base" | "pairwise">("base");
+  const [selectedTaskId, setSelectedTaskId] = useState<string>(() => focusTaskId ?? attempts[0]?.id ?? "");
+  const [leftId, setLeftId] = useState<string>(() => attempts[0]?.id ?? "");
+  const [rightId, setRightId] = useState<string>(() => attempts[1]?.id ?? attempts[0]?.id ?? "");
+  const [selectedRelPath, setSelectedRelPath] = useState<string | null>(null);
+  const diffRef = useRef<CombinedDiffHandle>(null);
+
+  useEffect(() => {
+    if (focusTaskId && attempts.some((a) => a.id === focusTaskId)) {
+      setSelectedTaskId(focusTaskId);
+    }
+  }, [focusTaskId, attempts]);
+
+  const attemptIdsKey = attempts.map((a) => a.id).join(",");
+  useEffect(() => {
+    for (const a of attempts) {
+      void refreshSinceStartChanges(a.id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attemptIdsKey]);
+
+  const activeAttempt = attempts.find((a) => a.id === selectedTaskId) ?? attempts[0] ?? null;
+  const leftAttempt = attempts.find((a) => a.id === leftId) ?? attempts[0] ?? null;
+  const rightAttempt =
+    attempts.find((a) => a.id === rightId) ?? attempts.find((a) => a.id !== leftAttempt?.id) ?? attempts[0] ?? null;
+
+  const matrixRows = useMemo<MatrixRow[]>(() => {
+    const allPaths = new Set<string>();
+    const perAttempt = attempts.map((a) => {
+      const list = changesMap.get(a.id) ?? [];
+      for (const c of list) allPaths.add(c.relPath);
+      return new Map(list.map((c) => [c.relPath, c]));
+    });
+    return [...allPaths].sort().map((relPath) => {
+      const byAttempt = perAttempt.map((m) => m.get(relPath));
+      const signatures = new Set(byAttempt.map((c) => (c ? `${c.kind}:${c.added}:${c.removed}` : "none")));
+      return { relPath, byAttempt, diverges: signatures.size > 1 };
+    });
+  }, [attempts, changesMap]);
+
+  const [diffItems, setDiffItems] = useState<CombinedDiffItem[]>([]);
+  useEffect(() => {
+    let live = true;
+    const run = async () => {
+      if (mode === "pairwise" && leftAttempt && rightAttempt) {
+        const leftIdx = attempts.indexOf(leftAttempt);
+        const rightIdx = attempts.indexOf(rightAttempt);
+        const leftLabel = `#${leftIdx + 1} ${attemptDisplayLabel(leftAttempt)}`;
+        const rightLabel = `#${rightIdx + 1} ${attemptDisplayLabel(rightAttempt)}`;
+        const leftMap = new Map((changesMap.get(leftAttempt.id) ?? []).map((c) => [c.relPath, c]));
+        const rightMap = new Map((changesMap.get(rightAttempt.id) ?? []).map((c) => [c.relPath, c]));
+        const union = [...new Set([...leftMap.keys(), ...rightMap.keys()])].sort();
+        const built: CombinedDiffItem[] = union.map((relPath) => ({
+          key: relPath,
+          detail: relPath.includes("/") ? dirname(relPath) : "",
+          data: crossWorktreeFileDiff(
+            leftAttempt,
+            leftLabel,
+            leftMap.get(relPath),
+            rightAttempt,
+            rightLabel,
+            rightMap.get(relPath),
+            relPath,
+          ),
+        }));
+        if (live) setDiffItems(built);
+        return;
+      }
+      if (!activeAttempt) {
+        if (live) setDiffItems([]);
+        return;
+      }
+      const list = changesMap.get(activeAttempt.id) ?? [];
+      const built = await Promise.all(
+        list.map(async (c) => ({
+          key: c.relPath,
+          detail: c.relPath.includes("/") ? dirname(c.relPath) : "",
+          data: await changeDiffData(activeAttempt, c.path, "task", c.kind),
+        })),
+      );
+      if (live) setDiffItems(built);
+    };
+    void run();
+    return () => {
+      live = false;
+    };
+  }, [mode, activeAttempt, leftAttempt, rightAttempt, attempts, changesMap]);
+
+  const attemptOptions = attempts.map((a, idx) => ({
+    value: a.id,
+    label: `#${idx + 1} · ${attemptDisplayLabel(a)}`,
+    verbatim: true,
+  }));
+
+  const canPairwise = attempts.filter((a) => a.isolation === "worktree").length >= 2;
+  const targetForAccept = mode === "pairwise" ? rightAttempt : activeAttempt;
+  const targetChangesCount = targetForAccept ? (changesMap.get(targetForAccept.id)?.length ?? 0) : 0;
+
+  const matrixTree = (
+    <div className={compareStyles.matrixScroller}>
+      {matrixRows.length === 0 ? (
+        <EmptyState title="No changes" />
+      ) : (
+        matrixRows.map((row) => (
+          <button
+            key={row.relPath}
+            type="button"
+            className={`${compareStyles.matrixRow}${selectedRelPath === row.relPath ? ` ${compareStyles.matrixRowSelected}` : ""}`}
+            onClick={() => {
+              setSelectedRelPath(row.relPath);
+              diffRef.current?.reveal(row.relPath);
+            }}
+          >
+            <span className={compareStyles.matrixFileTop}>
+              <Icon name={fileIconName(basename(row.relPath))} size={14} />
+              <span className={compareStyles.matrixFileName} title={row.relPath}>
+                {basename(row.relPath)}
+              </span>
+              {row.diverges && (
+                <span className={compareStyles.matrixDiffers}>
+                  <T>differs</T>
+                </span>
+              )}
+            </span>
+            <span className={compareStyles.matrixBadges}>
+              {row.byAttempt.map((c, idx) => (
+                <span
+                  key={attempts[idx]?.id ?? idx}
+                  className={`${compareStyles.matrixBadge}${c ? "" : ` ${compareStyles.matrixBadgeUntouched}`}`}
+                >
+                  {c ? `#${idx + 1} +${c.added} -${c.removed}` : `#${idx + 1} —`}
+                </span>
+              ))}
+            </span>
+          </button>
+        ))
+      )}
+    </div>
+  );
+
+  return (
+    <section className={styles.changes} aria-label={tx("Changes")}>
+      <CombinedDiffView
+        handle={diffRef}
+        items={diffItems}
+        tabKey={`agent-compare-changes:${batchId}:${mode}:${activeAttempt?.id ?? ""}:${leftAttempt?.id ?? ""}:${rightAttempt?.id ?? ""}`}
+        toolbarStart={
+          <>
+            {canPairwise && (
+              <Select
+                variant="ghost"
+                aria-label="Diff comparison mode"
+                value={mode}
+                options={[
+                  { value: "base", label: tx("Attempt vs Base") },
+                  { value: "pairwise", label: tx("Attempt A vs Attempt B") },
+                ]}
+                onChange={(v) => setMode(v as "base" | "pairwise")}
+              />
+            )}
+            {mode === "pairwise" && canPairwise ? (
+              <>
+                <Select
+                  variant="framed"
+                  aria-label="Left attempt"
+                  value={leftAttempt?.id ?? null}
+                  options={attemptOptions}
+                  onChange={setLeftId}
+                />
+                <span className={compareStyles.pairwiseArrow}>↔</span>
+                <Select
+                  variant="framed"
+                  aria-label="Right attempt"
+                  value={rightAttempt?.id ?? null}
+                  options={attemptOptions}
+                  onChange={setRightId}
+                />
+              </>
+            ) : (
+              <Select
+                variant="framed"
+                aria-label="Attempt"
+                value={activeAttempt?.id ?? null}
+                options={attemptOptions}
+                onChange={setSelectedTaskId}
+              />
+            )}
+          </>
+        }
+        toolbarEnd={
+          <>
+            {targetForAccept && targetForAccept.isolation === "worktree" && (
+              <>
+                {targetForAccept.applied ? (
+                  <Button
+                    variant="secondary"
+                    size="small"
+                    icon="diff-revert"
+                    disabled={isBusy(targetForAccept.status)}
+                    onClick={() => onUnaccept(targetForAccept)}
+                  >
+                    Undo Accept
+                  </Button>
+                ) : (
+                  <Button
+                    variant="primary"
+                    size="small"
+                    icon="check"
+                    disabled={targetChangesCount === 0 || isBusy(targetForAccept.status)}
+                    onClick={() => onAcceptOrSwap(targetForAccept)}
+                  >
+                    {acceptedTaskId && acceptedTaskId !== targetForAccept.id ? "Swap to Attempt" : "Accept Attempt"}
+                  </Button>
+                )}
+              </>
+            )}
+            <IconButton
+              size="small"
+              icon="refresh"
+              title="Refresh"
+              onClick={() => attempts.forEach((a) => void refreshSinceStartChanges(a.id))}
+            />
+          </>
+        }
+        files={{
+          content: matrixTree,
+          label: tx("Resize changed files"),
+          storageKey: "openidea.agents.compareChanges.files",
+        }}
+      />
+    </section>
   );
 }

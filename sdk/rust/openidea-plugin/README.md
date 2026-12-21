@@ -18,8 +18,29 @@ The outgoing and incoming
 queues are bounded (256 frames, 8 MiB total, 1 MiB per frame). A full queue
 rejects the new frame explicitly instead of reporting it as sent.
 
+`send` sends a binary frame and `send_text` (API 1.26) a text frame, for servers
+that only accept text; both go through the same queue, in order.
+
 Declare `activation = ["on-event:websocket-ready"]` and handle that event to
 call `drain` without polling. Inbound frames are plugin protocol data.
+
+## Light or dark (API 1.26)
+
+`host::appearance()` returns `Appearance::Light` or `Appearance::Dark`: the
+active theme's appearance, the same value HTML views get in `data-theme`
+(High Contrast is dark). It needs no capability and follows theme and OS
+changes, so read it when choosing colours. `MockHost::set_appearance` sets it
+in tests.
+
+## Merge editors (API 1.26)
+
+A plugin that declares `[[contributes.mergeEditor]]` and is chosen in Settings ›
+Version Control gets each conflicted file's absolute path as its command's
+argument and `Invocation::selected_paths()`. `Project::vcs_mark_resolved(path)`
+(`vcs.write`, trusted projects) then marks the file resolved as the built-in
+merge editor's Apply does; it fails with `Error::Invalid` for a file outside
+the project or not in conflict. `MockHost::set_conflicts` and
+`MockHost::resolved_conflicts` cover it in tests.
 
 ## Background document edits
 

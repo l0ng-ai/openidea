@@ -94,7 +94,7 @@ describe("Commit tool window Preview Diff (#1599)", () => {
     // Side by side with the changes: the splitter between the panels is vertical.
     expect(previewHandle()).toBeTruthy();
     expect(screen.getByTestId("diff-preview")).toHaveAttribute("data-path", "/p/a.ts");
-    expect(screen.getByPlaceholderText("Commit Message")).toBeTruthy();
+    expect(screen.getByText("Commit Message")).toBeTruthy();
   });
 
   it("previews the selected file and follows the selection", () => {
@@ -118,7 +118,7 @@ describe("Commit tool window Preview Diff (#1599)", () => {
     act(() => setCommitDiffPreview(true));
     expect(screen.getByTestId("diff-preview")).toBeTruthy();
     expect(screen.getByRole("tree", { name: "Changes" })).toBeTruthy();
-    expect(screen.getByPlaceholderText("Commit Message")).toBeTruthy();
+    expect(screen.getByText("Commit Message")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Commit" })).toBeTruthy();
   });
 
@@ -163,12 +163,35 @@ describe("Commit tool window Preview Diff (#1599)", () => {
     expect(screen.getByText("Select a file to preview its changes")).toBeTruthy();
   });
 
+  it.each([
+    { remaining: [], message: "No changes to preview" },
+    { remaining: [modified("/p/b.ts")], message: "Select a file to preview its changes" },
+  ])("clears the committed file's preview and shows '$message' after refresh", ({ remaining, message }) => {
+    useVcs.setState({ status: [modified("/p/a.ts"), ...remaining] });
+    render(<CommitToolWindow />);
+    act(() => setCommitDiffPreview(true));
+    selectFirstFile();
+    expect(screen.getByTestId("diff-preview")).toHaveAttribute("data-path", "/p/a.ts");
+
+    act(() => useVcs.setState({ status: remaining }));
+    expect(screen.queryByTestId("diff-preview")).toBeNull();
+    expect(screen.getByText(message)).toBeTruthy();
+  });
+
   it("shows an empty state when there are no changes to preview", () => {
     render(<CommitToolWindow />);
     act(() => setCommitDiffPreview(true));
     expect(screen.getByText("No changes to preview")).toBeTruthy();
     expect(screen.queryByTestId("diff-preview")).toBeNull();
   });
+});
+
+it("keeps a Local Changes selection outside the published chain as a standalone preview", () => {
+  useVcs.setState({ root: "/p", repo: "/p", roots: ["/p"], status: [modified("/p/a.ts"), modified("/p/b.ts")] });
+  useCommit.setState({ diffPreview: true, selection: ["/p/c.ts"] });
+  render(<LocalChangesView />);
+  expect(screen.getByTestId("diff-preview")).toHaveAttribute("data-path", "/p/c.ts");
+  expect(preview.props!.input.data.chain).toBeUndefined();
 });
 
 it("follows the active working diff without following other revisions or taking focus", () => {
@@ -181,7 +204,9 @@ it("follows the active working diff without following other revisions or taking 
     status: [modified("/p/a.ts"), modified("/p/b.ts")],
   });
   render(<CommitToolWindow />);
-  const message = screen.getByPlaceholderText("Commit Message");
+  // The field is an editor; its focusable element is the CodeMirror content.
+  const message = document.querySelector<HTMLElement>('[aria-label="Commit message"]');
+  if (!message) throw new Error("message field not rendered");
   message.focus();
   act(() => editor.follow?.(diffInput(workingDiffData("/p/b.ts"))));
   expect(useCommit.getState().selection).toEqual(["/p/b.ts"]);

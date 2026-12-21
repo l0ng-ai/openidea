@@ -3,11 +3,13 @@ import { create } from "zustand";
 import { executeAction, registerActions } from "@/platform/actions";
 import { call, callDesktop, commands, onIdeEvent, type TrustDecisions, type TrustStatus } from "@/platform/ipc";
 import { dirname, useProject } from "@/platform/project";
-import { initializeRemoteTrustMigration, isRemoteRoot } from "@/platform/remote";
+import { initializeRemoteTrustMigration, isRemoteRoot, isRemoteWindow } from "@/platform/remote";
 import { provideProjectTrustPrompt, type ProjectTrustScope } from "@/platform/projectTrust";
 import { askOverSplash } from "@/platform/splash";
 import { registerOverlay, registerSettingsPage, registerWorkbenchBanner } from "@/workbench/contributions";
 import { Button, Checkbox, Dialog, T } from "@/ui";
+import { activateFileTrust } from "./fileTrust";
+import { PathLine } from "./PathLine";
 import styles from "./trust.module.css";
 
 const usePrompt = create<{
@@ -15,7 +17,8 @@ const usePrompt = create<{
   scope: ProjectTrustScope;
   requireTrust: boolean;
   folder: boolean;
-  finish: ((open: boolean) => void) | null;
+  isCurrent?: () => boolean;
+  finish: ((open: boolean, error?: unknown) => void) | null;
 }>(() => ({
   path: null,
   scope: "current",
@@ -23,17 +26,6 @@ const usePrompt = create<{
   folder: false,
   finish: null,
 }));
-
-/** One line; a long path loses its middle, so the final folder stays visible. */
-function PathLine({ path }: { path: string }) {
-  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-  return (
-    <span className={styles.pathLine} title={path}>
-      <span className={styles.pathHead}>{path.slice(0, Math.max(cut, 0))}</span>
-      <span className={styles.pathTail}>{path.slice(Math.max(cut, 0))}</span>
-    </span>
-  );
-}
 
 function TrustDialog() {
   const { path, folder, requireTrust } = usePrompt();
@@ -235,6 +227,27 @@ function TrustSettings() {
           </Button>
         </div>
       ))}
+      {decisions?.files?.length ? (
+        <>
+          <h3>
+            <T>Trusted files</T>
+          </h3>
+          <p className={styles.hint}>
+            <T>
+              Files you trusted when opening them without a project. Files in a trusted project or location need no
+              entry here.
+            </T>
+          </p>
+          {decisions.files.map((path) => (
+            <div className={styles.row} key={path}>
+              <span className={styles.path}>{path}</span>
+              <Button onClick={() => void revoke("lightEdit.revokeFileTrust", path)}>
+                <T>Revoke Trust</T>
+              </Button>
+            </div>
+          ))}
+        </>
+      ) : null}
     </div>
   );
 }
@@ -243,35 +256,58 @@ async function decide(trusted: boolean) {
   const pending = usePrompt.getState();
   const path = pending.path ?? useProject.getState().project?.root;
   if (!path || (pending.requireTrust && !trusted)) return;
+  const stillPending = () => usePrompt.getState().finish === pending.finish;
+  const cancelIfStale = () => {
+    if (pending.isCurrent?.() !== false) return false;
+    if (stillPending()) pending.finish?.(false);
+    return true;
+  };
+  if (cancelIfStale()) return;
   const folder = trusted && pending.folder;
-  if (pending.scope === "local") {
-    await callDesktop("project_trust_set", { path, trusted, folder });
-  } else {
-    await call(commands.projectTrustSet(path, trusted, folder));
-    if (isRemoteRoot(path)) await call(commands.remoteTrustSet(trusted));
-    const project = await commands.projectCurrent();
-    if (project) useProject.setState({ project, settings: project.settings });
+  try {
+    if (pending.scope === "local") {
+      await callDesktop("project_trust_set", { path, trusted, folder });
+    } else {
+      await call(commands.projectTrustSet(path, trusted, folder));
+      if (cancelIfStale()) return;
+      if (isRemoteRoot(path)) await call(commands.remoteTrustSet(trusted, folder));
+      const project = await commands.projectCurrent();
+      if (cancelIfStale()) return;
+      if (project) useProject.setState({ project, settings: project.settings });
+    }
+  } catch (error) {
+    if (!pending.finish || !stillPending()) throw error;
+    pending.finish(false, error);
+    return;
   }
-  pending.finish?.(true);
+  if (stillPending()) pending.finish?.(true);
 }
 
-function promptForTrust(status: TrustStatus, scope: ProjectTrustScope, requireTrust = false): Promise<boolean> {
+function promptForTrust(
+  status: TrustStatus,
+  scope: ProjectTrustScope,
+  requireTrust = false,
+  isCurrent?: () => boolean,
+): Promise<boolean> {
   usePrompt.getState().finish?.(false);
-  const answer = new Promise<boolean>((resolve) =>
+  const answer = new Promise<boolean>((resolve, reject) =>
     usePrompt.setState({
       path: status.root,
       scope,
       requireTrust,
       folder: false,
-      finish: (open) => {
+      isCurrent,
+      finish: (open, error) => {
         usePrompt.setState({
           path: null,
           scope: "current",
           requireTrust: false,
           finish: null,
           folder: false,
+          isCurrent: undefined,
         });
-        resolve(open);
+        if (error) reject(error);
+        else resolve(open);
       },
     }),
   );
@@ -293,19 +329,20 @@ async function trustProject() {
 export function activate(): () => void {
   initializeRemoteTrustMigration();
   const disposers = [
-    provideProjectTrustPrompt(async (path, scope, requireTrust) => {
+    provideProjectTrustPrompt(async (path, scope, requireTrust, isCurrent) => {
       const status = await (scope === "local"
         ? callDesktop<TrustStatus>("project_trust_status", { path })
         : call(commands.projectTrustStatus(path)));
-      if (requireTrust) return status.trusted || promptForTrust(status, scope, true);
+      if (isCurrent?.() === false) return false;
+      if (requireTrust) return status.trusted || promptForTrust(status, scope, true, isCurrent);
       if (scope === "current" && isRemoteRoot(path)) {
         // The server's answer covers what runs there; commands run here need this machine's own.
         const desktop = await call(commands.remoteTrustStatus());
         if (status.decided && desktop.decided && status.trusted === desktop.trusted) return true;
-        return promptForTrust(status, scope);
+        return promptForTrust(status, scope, false, isCurrent);
       }
       if (status.decided) return true;
-      return promptForTrust(status, scope);
+      return promptForTrust(status, scope, false, isCurrent);
     }),
     registerOverlay({ id: "project.trustDialog", component: TrustDialog }),
     registerWorkbenchBanner({
@@ -324,12 +361,15 @@ export function activate(): () => void {
         id: "project.trust",
         title: "Trust Project",
         category: "Project",
+        // A remote open asks while it is already opening.
+        whileProjectOpens: true,
         run: trustProject,
       },
       {
         id: "project.previewRestricted",
         title: "Preview in Restricted Mode",
         category: "Project",
+        whileProjectOpens: true,
         hidden: true,
         run: () => decide(false),
       },
@@ -337,6 +377,7 @@ export function activate(): () => void {
         id: "project.dontOpen",
         title: "Don't Open",
         category: "Project",
+        whileProjectOpens: true,
         hidden: true,
         run: () => usePrompt.getState().finish?.(false),
       },
@@ -348,7 +389,7 @@ export function activate(): () => void {
           const path = typeof arg === "string" ? arg : useProject.getState().project?.root;
           if (!path) return;
           await call(commands.projectTrustSet(path, false, false));
-          if (isRemoteRoot(path)) await call(commands.remoteTrustSet(false));
+          if (isRemoteRoot(path)) await call(commands.remoteTrustSet(false, false));
         },
       },
       {
@@ -357,10 +398,14 @@ export function activate(): () => void {
         category: "Project",
         hidden: true,
         run: async ({ arg }) => {
-          if (typeof arg === "string") await call(commands.projectTrustRemoveLocation(arg));
+          if (typeof arg !== "string") return;
+          await call(commands.projectTrustRemoveLocation(arg));
+          // A remote window's folder is trusted on this machine too.
+          if (isRemoteWindow()) await call(commands.remoteTrustRemoveLocation(arg));
         },
       },
     ]),
+    activateFileTrust(),
     onIdeEvent("projectTrustChanged", (e) => {
       const project = useProject.getState().project;
       if (project?.root === e.root) useProject.setState({ project: { ...project, trusted: e.trusted } });

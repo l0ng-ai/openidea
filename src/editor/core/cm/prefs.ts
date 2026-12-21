@@ -11,6 +11,7 @@ import {
   StateEffect,
   StateField,
   type Extension,
+  type SelectionRange,
   type Transaction,
   type TransactionSpec,
 } from "@codemirror/state";
@@ -45,7 +46,8 @@ import { markdownImages } from "./markdownImages";
 import { selectionMarks } from "./selectionMarks";
 import { seamlessSelection } from "./selectionLayer";
 import { changeMarkerDisplay, useEditorRegistry } from "@/editor/api";
-import { editorPrefs, type EditorExtras } from "@/platform/editorSettings";
+import { editorPrefs, gutterIconGroupOn, type EditorExtras } from "@/platform/editorSettings";
+import { reformatOnBrace } from "./reformatOnBrace";
 import { openideaHighlightStyle } from "./highlight";
 import {
   cursorHumpLeft,
@@ -65,18 +67,20 @@ import {
   enterInStringLiteral,
   semicolonAtStatementEnd,
   skipClosingQuote,
+  tripleQuotePairs,
   smartAngleBrackets,
   smartBackspace,
   smartBackspaceApplies,
   tabOut,
   templateBrace,
 } from "./smartKeys";
+import { lineLiteralAt } from "./literals";
 import { linkedTags } from "./linkedTags";
 import { textDrag } from "./textDrag";
 import { stringClipboard } from "./stringClipboard";
 import { filterCopiedText } from "./clipboard";
 import { clipboardHistoryExtension } from "../clipboardHistory";
-import { LINE_INSET } from "./lineInset";
+import { hangingIndentStyle, hangsWrappedLines, LINE_INSET } from "./lineInset";
 import { codeLensPositions } from "./codeLens";
 import { stickyMove } from "./stickySelection";
 import { wheelZoomStep } from "@/platform/wheelZoom";
@@ -88,8 +92,14 @@ export {
   type LocalAppearanceKey,
   type LocalAppearanceOverride,
 } from "./localAppearance";
-import { GUTTER_ICON_GROUPS, type EffectiveAppearance, type LocalAppearanceOverride } from "./localAppearance";
+import {
+  colorPreviewBackground,
+  GUTTER_ICON_GROUPS,
+  type EffectiveAppearance,
+  type LocalAppearanceOverride,
+} from "./localAppearance";
 import { shownLineNumbers } from "./lineNumberOptions";
+import { languageInfo } from "./languages";
 
 // --- soft wraps ---------------------------------------------------------------
 
@@ -116,14 +126,12 @@ export function softWrapActive(softWrap: boolean | undefined, prefs: EditorExtra
   return (softWrap ?? true) && matchesFilePatterns(prefs.general.softWrapFiles || "*", path);
 }
 
-const wrapIndentCache = new Map<number, Decoration>();
-function wrapIndentDeco(cols: number) {
-  let d = wrapIndentCache.get(cols);
+const wrapIndentCache = new Map<string, Decoration>();
+function wrapIndentDeco(style: string) {
+  let d = wrapIndentCache.get(style);
   if (!d) {
-    d = Decoration.line({
-      attributes: { style: `padding-left: calc(${LINE_INSET}px + ${cols}ch); text-indent: -${cols}ch` },
-    });
-    wrapIndentCache.set(cols, d);
+    d = Decoration.line({ attributes: { style } });
+    wrapIndentCache.set(style, d);
   }
   return d;
 }
@@ -144,14 +152,8 @@ const wrapIndent = ViewPlugin.fromClass(
       for (const { from, to } of view.visibleRanges) {
         for (let pos = from; pos <= to;) {
           const line = view.state.doc.lineAt(pos);
-          let cols = 0;
-          for (let i = 0; i < line.length; i++) {
-            const ch = line.text.charCodeAt(i);
-            if (ch === 32) cols++;
-            else if (ch === 9) cols += tab - (cols % tab);
-            else break;
-          }
-          if (cols > 0 && cols < line.length + tab) b.add(line.from, line.from, wrapIndentDeco(cols));
+          const style = hangingIndentStyle(line.text, tab);
+          if (style) b.add(line.from, line.from, wrapIndentDeco(style));
           pos = line.to + 1;
         }
       }
@@ -160,6 +162,26 @@ const wrapIndent = ViewPlugin.fromClass(
   },
   { decorations: (v) => v.decorations },
 );
+
+/**
+ * Soft wraps of a code view (the editor, diff panes, notebook cells): the one place wrapping is
+ * built, so every code view gets "Use original line's indent for wrapped parts" (`indent`).
+ * Plain-text views (logs, prompts, fields) use `EditorView.lineWrapping`; `softWrapGuard.test.ts`
+ * keeps it out of code views.
+ */
+export function codeSoftWraps(on: boolean, indent: boolean): Extension {
+  return on ? (indent ? WRAPS_INDENTED : WRAPS) : [];
+}
+// One value per state, so reconfiguring to the same wraps is a no-op.
+const WRAPS: Extension = [EditorView.lineWrapping];
+const WRAPS_INDENTED: Extension = [
+  EditorView.lineWrapping,
+  wrapIndent,
+  hangsWrappedLines.of(true),
+  // An inline-block inherits the line's negative `text-indent` and would draw its text left of
+  // its box (diff word highlights, inlay hints); only the line itself hangs.
+  EditorView.baseTheme({ ".cm-line *": { textIndent: "0" } }),
+];
 
 // --- whitespace ---------------------------------------------------------------
 
@@ -201,13 +223,16 @@ export function whitespaceMarks(o: { leading: boolean; inner: boolean; trailing:
 export function marginGuides(columns: readonly number[]): Extension {
   const cols = [...new Set(columns.filter((c) => c > 0 && c < 1000))].sort((a, b) => a - b);
   if (!cols.length) return [];
-  const image = cols
-    .map(
-      (c) =>
-        `linear-gradient(to right, transparent calc(${LINE_INSET}px + ${c}ch), var(--border-right-margin, var(--border)) calc(${LINE_INSET}px + ${c}ch), var(--border-right-margin, var(--border)) calc(${LINE_INSET + 1}px + ${c}ch), transparent calc(${LINE_INSET + 1}px + ${c}ch))`,
-    )
-    .join(", ");
-  return EditorView.contentAttributes.of({ style: `background-image: ${image}` });
+  // 1px layers placed by position, not hard colour stops: WebKit paints a band's colour over the
+  // whole content once the band ends past its right edge (content narrower than the guide).
+  const line = "linear-gradient(var(--border-right-margin, var(--border)), var(--border-right-margin, var(--border)))";
+  const style = [
+    `background-image: ${cols.map(() => line).join(", ")}`,
+    `background-position: ${cols.map((c) => `calc(${LINE_INSET}px + ${c}ch) 0`).join(", ")}`,
+    "background-size: 1px 100%",
+    "background-repeat: no-repeat",
+  ].join("; ");
+  return EditorView.contentAttributes.of({ style });
 }
 
 // --- method separators --------------------------------------------------------
@@ -429,7 +454,13 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Ext
 
 // --- rich-text copy -----------------------------------------------------------
 
-const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+// Rich-text paste targets may discard the pre wrapper, so encode line breaks explicitly.
+const clipboardHtmlText = (s: string) =>
+  s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\r\n?|\n/g, "<br>");
 
 /** HTML of `[from, to)` with the editor's syntax colours inlined (Copy as rich text). */
 export function richTextHtml(view: EditorView, from: number, to: number): string {
@@ -459,8 +490,8 @@ export function richTextHtml(view: EditorView, from: number, to: number): string
         const s = Math.max(a, from);
         const e = Math.min(b, to);
         if (e <= s) return;
-        if (s > pos) html += escapeHtml(state.sliceDoc(pos, s));
-        html += `<span style="${resolve(cls)}">${escapeHtml(state.sliceDoc(s, e))}</span>`;
+        if (s > pos) html += clipboardHtmlText(state.sliceDoc(pos, s));
+        html += `<span style="${resolve(cls)}">${clipboardHtmlText(state.sliceDoc(s, e))}</span>`;
         pos = e;
       },
       from,
@@ -469,7 +500,7 @@ export function richTextHtml(view: EditorView, from: number, to: number): string
   } finally {
     probe.remove();
   }
-  if (pos < to) html += escapeHtml(state.sliceDoc(pos, to));
+  if (pos < to) html += clipboardHtmlText(state.sliceDoc(pos, to));
   const cs = getComputedStyle(view.contentDOM);
   const bg = getComputedStyle(view.dom).backgroundColor;
   return `<pre style="font-family:${cs.fontFamily.replace(/"/g, "'")};font-size:${cs.fontSize};color:${cs.color};background:${bg}">${html}</pre>`;
@@ -524,6 +555,28 @@ export function richTextCopyExtension(byDefault: boolean): Extension {
  * same value (#2480), so editors opened afterwards match the others.
  */
 let sharedFontZoom = 0;
+const sharedFontZoomListeners = new Set<(zoom: number, reset: boolean) => void>();
+
+export function getSharedFontZoom(): number {
+  return sharedFontZoom;
+}
+
+export function subscribeSharedFontZoom(listener: (zoom: number, reset: boolean) => void): () => void {
+  sharedFontZoomListeners.add(listener);
+  return () => void sharedFontZoomListeners.delete(listener);
+}
+
+/** Updates the shared font zoom (for `wheelZoomScope === "all"`) across all open editors and listeners. */
+export function setSharedFontZoom(value: number): void {
+  const next = Math.max(-6, Math.min(36, value));
+  const changed = next !== sharedFontZoom;
+  sharedFontZoom = next;
+  for (const ed of useEditorRegistry.getState().editors) {
+    if (ed.view.state.field(fontZoom, false) === undefined) continue;
+    if (ed.view.state.field(fontZoom) !== next) ed.view.dispatch({ effects: setFontZoom.of(next) });
+  }
+  if (changed) for (const listener of sharedFontZoomListeners) listener(next, false);
+}
 
 const fontZoomListeners = new WeakMap<EditorView, (zoom: number | null) => void>();
 let activeFontZoomListener: ((zoom: number | null) => void) | undefined;
@@ -571,16 +624,12 @@ export function stepAllEditorsFontZoom(origin: EditorView, delta: number): void 
   if (current === undefined) return;
   const next = Math.max(-6, Math.min(36, current + delta));
   if (next === current) return;
-  setEveryEditorFontZoom(next);
+  setSharedFontZoom(next);
 }
 
 /** Sets the font zoom of every open editor, and the value new editors start from. */
 function setEveryEditorFontZoom(zoom: number): void {
-  sharedFontZoom = zoom;
-  for (const ed of useEditorRegistry.getState().editors) {
-    if (ed.view.state.field(fontZoom, false) === undefined) continue;
-    if (ed.view.state.field(fontZoom) !== zoom) ed.view.dispatch({ effects: setFontZoom.of(zoom) });
-  }
+  setSharedFontZoom(zoom);
 }
 
 /** Resets one editor's font zoom to 0. */
@@ -597,6 +646,7 @@ export function resetEditorFontZoom(view: EditorView): void {
 export function resetAllEditorsFontZoom(): void {
   sharedFontZoom = 0;
   for (const ed of useEditorRegistry.getState().editors) resetEditorFontZoom(ed.view);
+  for (const listener of sharedFontZoomListeners) listener(0, true);
 }
 
 /** Steps font zoom according to `editor.general.wheelZoomScope` (`active` editor by default, or `all` editors). */
@@ -682,6 +732,32 @@ const noSurround = EditorView.inputHandler.of((view, from, to, text) => {
 });
 
 /**
+ * Typing `<` over a selection wraps it in `<>` in any language, as IDEA does. `closeBrackets()`
+ * can't: with `<` in its bracket list it would also pair the `<` of a comparison. A selected
+ * operator (`>=`, `!=`) is replaced instead, except in a string or comment.
+ */
+const surroundWithAngles = EditorView.inputHandler.of((view, from, to, text) => {
+  const { state } = view;
+  const { main, ranges } = state.selection;
+  if (text !== "<" || state.readOnly || view.composing || from !== main.from || to !== main.to) return false;
+  if (ranges.some((r) => r.empty)) return false;
+  const operator = (r: SelectionRange) =>
+    /^[<>=!]{1,3}$/.test(state.sliceDoc(r.from, r.to)) && !lineLiteralAt(state, r.from);
+  if (ranges.some(operator)) return false;
+  view.dispatch(
+    state.changeByRange((r) => ({
+      changes: [
+        { from: r.from, insert: "<" },
+        { from: r.to, insert: ">" },
+      ],
+      range: EditorSelection.range(r.anchor + 1, r.head + 1),
+    })),
+    { scrollIntoView: true, userEvent: "input.type" },
+  );
+  return true;
+});
+
+/**
  * Languages whose outer parser is `@lezer/html`, plus JSX / TSX, where
  * simultaneous `<tag></tag>` editing works from the syntax tree. Angular
  * templates carry the `html` backend id (the Angular mode is picked per
@@ -716,9 +792,6 @@ export function effectiveAppearance(
 export interface PrefsOptions {
   prefs: EditorExtras;
   path: string;
-  softWrap: boolean | undefined;
-  /** Soft wraps toggled for the file, overriding `softWrap` and the file patterns. */
-  wrapOverride?: boolean | null;
   /** Rendered doc comments toggled for the file, overriding `appearance.renderDocComments`. */
   renderedDocsOverride?: boolean | null;
   /** Decoration switches toggled on this editor only; unset keys follow the global settings. */
@@ -743,7 +816,7 @@ function caretOnScreen(view: EditorView, pos: number): boolean {
 }
 
 /** Movement in px that turns an editor press into a drag rather than a click. */
-const POINTER_DRAG_SLOP = 4;
+export const POINTER_DRAG_SLOP = 4;
 
 /** The caret position transitions the glide adds; nothing else on a caret is ours to cancel. */
 const CARET_MOVE_PROPERTIES = new Set(["left", "top", "width", "height"]);
@@ -879,7 +952,13 @@ const PYTHON_PREFIXES = ["f", "r", "u", "b", "fr", "rf", "br", "rb"].flatMap((p)
 /** The quotes that pair in `language`, and the string prefixes that may come before them. */
 function languageQuotes(language: string | undefined): { quotes: string[]; prefixes?: string[] } {
   if (language === "python") return { quotes: ["'", '"', "'''", '"""'], prefixes: PYTHON_PREFIXES };
-  return { quotes: BACKTICK_LANGS.has(language ?? "") ? ["'", '"', "`"] : ["'", '"'] };
+  const quotes = BACKTICK_LANGS.has(language ?? "") ? ["'", '"', "`"] : ["'", '"'];
+  // A definition's `[editing]` pairs (plugin languages): triple quotes and string prefixes.
+  const editing = language ? languageInfo(language)?.editing : undefined;
+  if (!editing?.pairs?.length && !editing?.stringPrefixes?.length) return { quotes };
+  const extra = (editing.pairs ?? []).filter((q) => !quotes.includes(q));
+  const prefixes = editing.stringPrefixes?.length ? editing.stringPrefixes : undefined;
+  return { quotes: [...quotes, ...extra], prefixes };
 }
 
 export function prefsExtension(o: PrefsOptions): Extension {
@@ -896,7 +975,6 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (!o.readOnly)
     out.push(markdownImages({ path: o.path, folder: g.markdownImageFolder, pattern: g.markdownImageNamePattern }));
   if (g.scrollPastEnd) out.push(scrollPastEnd());
-  if ((o.wrapOverride ?? softWrapActive(o.softWrap, prefs, o.path)) && g.softWrapIndent) out.push(wrapIndent);
   if (appearance.whitespaces) {
     const a = prefs.appearance;
     out.push(
@@ -908,9 +986,8 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (prefs.appearance.methodSeparators)
     out.push(EditorView.editorAttributes.of({ class: "cm-openidea-methodSeparators" }));
   if (o.renderedDocsOverride ?? prefs.appearance.renderDocComments) out.push(renderDocComments.of(true));
-  const hidden = GUTTER_ICON_GROUPS.filter(
-    (grp) => !appearance.gutterIcons || prefs.gutterIconsDisabled.includes(grp.id),
-  );
+  if (prefs.appearance.colorPreviewBackground) out.push(colorPreviewBackground.of(true));
+  const hidden = GUTTER_ICON_GROUPS.filter((grp) => !appearance.gutterIcons || !gutterIconGroupOn(prefs, grp.id));
   if (hidden.length)
     out.push(
       EditorView.editorAttributes.of({ class: hidden.map((grp) => `cm-openidea-hideGutter-${grp.id}`).join(" ") }),
@@ -941,7 +1018,10 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (k.pairBrackets && !o.readOnly) out.push(smartAngleBrackets(o.language));
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(templateBrace(o.language ?? "")));
   if (!k.surroundSelection) out.push(Prec.highest(noSurround));
+  else if (!o.readOnly) out.push(surroundWithAngles);
   if (k.pairQuotes) out.push(Prec.highest(skipClosingQuote));
+  if (k.pairQuotes && !o.readOnly && o.language)
+    out.push(Prec.highest(tripleQuotePairs(languageInfo(o.language)?.editing?.pairs ?? [])));
   if (k.pairQuotes && !o.readOnly && o.language === "rust") out.push(Prec.highest(rustLifetimeQuote));
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(skipClosingBracket));
   if (k.tabOutOfPair) out.push(tabOut);
@@ -951,6 +1031,22 @@ export function prefsExtension(o: PrefsOptions): Extension {
   // templates, JSP, Django, Razor and Astro; Angular templates carry the `html` backend id),
   // and JSX / TSX. ERB is token-based (no syntax tree), so it stays out.
   if (!o.readOnly && k.simultaneousTagEditing && LINKED_TAG_LANGUAGES.has(o.language ?? "")) out.push(linkedTags);
+  if (!o.readOnly && k.reformatBlockOnTypingBrace) {
+    const cs = prefs.codeStyle;
+    out.push(
+      reformatOnBrace({
+        path: o.path,
+        language: o.language,
+        guard: {
+          doNotFormat: cs.doNotFormat,
+          formatterTagsEnabled: cs.formatterTagsEnabled,
+          formatterOffTag: cs.formatterOffTag,
+          formatterOnTag: cs.formatterOnTag,
+          formatterTagsRegexp: cs.formatterTagsRegexp,
+        },
+      }),
+    );
+  }
   if (o.commentStyle) out.push(lineCommentStyle.of(o.commentStyle));
 
   const keys = [];
@@ -977,8 +1073,9 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (!o.readOnly)
     keys.push(
       { key: "Enter", run: enterInBlockComment },
-      { key: "Enter", run: enterInLineComment },
+      // Before the plain line comment, which would continue a split C# `///` line as `//`.
       { key: "Enter", run: enterAfterDocLineComment(o.language ?? "") },
+      { key: "Enter", run: enterInLineComment },
       { key: "Enter", run: enterInStringLiteral(o.language ?? "") },
     );
   if (!k.smartIndent) keys.push({ key: "Enter", run: insertNewlineKeepIndent });

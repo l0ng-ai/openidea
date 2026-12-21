@@ -10,7 +10,7 @@ test("rebound caret keys move the project tree, Go to File's list and text field
       overrides: {
         "editor.up": ["Meta+K"],
         "editor.down": ["Meta+J"],
-        "editor.left": ["Control+H"],
+        "editor.left": ["Ctrl+H"],
         "editor.lineStart": ["Meta+H"],
       },
     });
@@ -48,6 +48,8 @@ test("rebound caret keys move the project tree, Go to File's list and text field
   await page.keyboard.press("Meta+k");
   await expect(lead).toHaveText(first!);
   await page.keyboard.press("Control+h");
+  // Moved, not deleted: macOS also maps ⌃H to Delete Backward in text fields.
+  await expect(field).toHaveValue("Order");
   expect(await field.evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd])).toEqual([4, 4]);
   await page.keyboard.press("Meta+h");
   expect(await field.evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd])).toEqual([0, 0]);

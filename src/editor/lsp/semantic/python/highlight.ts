@@ -459,6 +459,7 @@ export function pythonSymbolKinds(tree: Tree, doc: Text): Map<string, PythonSymb
   tree.iterate({
     enter(cursor) {
       const node = cursor.node;
+      if (node.from === node.to) return;
       if (node.name !== "VariableName" && node.name !== "PropertyName") return;
       const kind = kindFor(node);
       if (kind) out.set(`${node.from}:${node.to}`, kind);
@@ -479,6 +480,8 @@ export function pythonSyntaxRanges(
   tree.iterate({
     enter(cursor) {
       const node = cursor.node;
+      // Incomplete declarations may contain zero-width recovery nodes.
+      if (node.from === node.to) return;
       if (
         ![
           "VariableName",
@@ -766,6 +769,7 @@ export function pythonFallbackRanges(
   tree.iterate({
     enter(cursor) {
       const node = cursor.node;
+      if (node.from === node.to) return;
       if (node.name !== "VariableName" && node.name !== "PropertyName") return;
       const name = doc.sliceString(node.from, node.to);
       const kind =

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 
 const mocks = vi.hoisted(() => ({
   pullRequestDiff: vi.fn(),
@@ -22,13 +23,17 @@ vi.mock("@/features/vcs/diffInput", async (original) => ({
 vi.mock("@/features/vcs/DiffWindow", () => ({ showDiffWindow: mocks.diffWindow }));
 
 import { registerVcsActions } from "@/features/vcs/actions";
-import type { DiffData } from "@/features/vcs/diffInput";
+import { registerCompareActions } from "@/features/vcs/compare";
+import { chainNeighbour, diffInput, type DiffData } from "@/features/vcs/diffInput";
+import { initialTabsState, openTab } from "@/editor/core/model/tabs";
 import { useVcs } from "@/features/vcs/store";
 import type { Commit } from "@/platform/ipc";
 import { setContext } from "@/platform/context";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
-import type { GHCommitFile } from "./api/types";
+import type { GHCommitFile, GHPullRequest } from "./api/types";
+import { clearPullRequests, setPullRequestData } from "./data/pullRequest";
+import { useGhRepository, type GHConnection } from "./data/repository";
 import { ChangesPanel } from "./create/ChangesPanel";
 import { useCreatePr, type CreateChange } from "./create/store";
 import { ChangesTree } from "./details/ChangesTree";
@@ -80,6 +85,8 @@ describe("Show Diff in a pull request's changes", () => {
     previousFilename: null,
   });
   const files = [file("src/a.ts"), file("src/b.ts")];
+  // The chain (F7) follows the tree's order.
+  const chain = { order: ["src/a.ts", "src/b.ts"], preview: true };
   const show = (commitSha: string | null) =>
     render(
       <ChangesTree
@@ -95,7 +102,33 @@ describe("Show Diff in a pull request's changes", () => {
   it("opens the pull request's diff of the selected file", async () => {
     show(null);
     press("b.ts");
-    await waitFor(() => expect(mocks.pullRequestDiff).toHaveBeenCalledWith(7, "src/b.ts"));
+    await waitFor(() => expect(mocks.pullRequestDiff).toHaveBeenCalledWith(7, "src/b.ts", chain));
+  });
+
+  it("reuses the first diff tab when stepping to the next file", async () => {
+    const local = await vi.importActual<typeof import("./data/local")>("./data/local");
+    mocks.pullRequestDiff.mockImplementationOnce(local.openPullRequestFileDiff);
+    mockIPC(() => ({ root: "/p", base: "base", head: "head", files: [] }));
+    useGhRepository.setState({ connection: { root: "/p", coordinates: { owner: "o", name: "r" } } as GHConnection });
+    setPullRequestData(7, "details", () => ({ number: 7, baseRefName: "main", headRefName: "topic" }) as GHPullRequest);
+    setPullRequestData(7, "changes", () => [...files].reverse());
+    setContext("projectOpen", true);
+    cleanups.push(registerCompareActions(), () => {
+      clearMocks();
+      clearPullRequests();
+      local.clearDiffCache();
+      useGhRepository.setState({ connection: null });
+      setContext("projectOpen", false);
+    });
+    show(null);
+    press("a.ts");
+    await waitFor(() => expect(mocks.openDiff).toHaveBeenCalledOnce());
+    const [data, options] = mocks.openDiff.mock.calls[0]!;
+    const empty = initialTabsState();
+    const first = openTab(empty, empty.activePane, diffInput(data), options).state;
+    const next = diffInput(chainNeighbour(data, 1)!);
+    const { state } = openTab(first, first.activePane, next, { preview: true });
+    expect(state.panes[state.activePane]!.tabs.map((tab) => tab.input.path)).toEqual(["/p/src/b.ts"]);
   });
 
   it("opens the selected file's diff in the chosen commit", async () => {
@@ -107,20 +140,22 @@ describe("Show Diff in a pull request's changes", () => {
   it("opens the first file of a selected directory", async () => {
     show(null);
     press("src");
-    await waitFor(() => expect(mocks.pullRequestDiff).toHaveBeenCalledWith(7, "src/a.ts"));
+    await waitFor(() => expect(mocks.pullRequestDiff).toHaveBeenCalledWith(7, "src/a.ts", chain));
   });
 
   it("opens the first file when nothing is selected", async () => {
     show(null);
     press();
-    await waitFor(() => expect(mocks.pullRequestDiff).toHaveBeenCalledWith(7, "src/a.ts"));
+    await waitFor(() => expect(mocks.pullRequestDiff).toHaveBeenCalledWith(7, "src/a.ts", chain));
   });
 
   it("opens the same diff from Show Diff in New Window", async () => {
     bind("vcs.showDiffInNewWindow");
     show(null);
     press("b.ts");
-    await waitFor(() => expect(mocks.pullRequestDiff).toHaveBeenCalledWith(7, "src/b.ts"));
+    await waitFor(() =>
+      expect(mocks.pullRequestDiff).toHaveBeenCalledWith(7, "src/b.ts", { ...chain, preview: false }),
+    );
   });
 });
 
@@ -147,6 +182,7 @@ describe("Show Diff in a new pull request's changes", () => {
     await waitFor(() => expect(mocks.openDiff).toHaveBeenCalledOnce());
     const data = mocks.openDiff.mock.calls[0]![0] as DiffData;
     expect(data.path).toBe("/p/src/b.ts");
+    expect(mocks.openDiff.mock.calls[0]![1]).toEqual({ preview: true });
     expect(data.chain?.map((d) => d.path)).toEqual(["/p/src/a.ts", "/p/src/b.ts"]);
   });
 

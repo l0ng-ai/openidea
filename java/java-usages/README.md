@@ -92,7 +92,7 @@ is not a claim of full IntelliJ feature parity.
 ## Rebuild and delivery
 
 The checked-in jar is embedded by ide-sdk `include_bytes!`, installed as
-`java-usages-1.20.1.jar`, and added alongside existing initialization bundles.
+`java-usages-1.20.2.jar`, and added alongside existing initialization bundles.
 Users need no compiler, Maven or Python. Manifest/install version must change
 when replacing the bundle because OSGi caches bundles.
 
@@ -150,6 +150,10 @@ Version 1.20.1 adds `openidea.java.methodReferenceDefinition`, which resolves in
 references from their AST binding instead of JDT's selection result. Lombok-generated accessors
 without a source range fall back to their field or declaring type; its reproducible SHA-256 is
 `a111a9359b8f13dcd06e14e72fa287943cfe953325bff6f940912cae199caec7`.
+Version 1.20.2 corrects [m2e's compact3 selection](https://github.com/eclipse-m2e/m2e-core/issues/2273)
+for Maven modules with a matching Java 8 VM. It leaves explicit compiler profiles, project-owned
+`.classpath` files and other Java versions alone. Its reproducible SHA-256 is
+`76830d1785ae6f114febfa0d1b521bb443ab378587150c2fb6eddf0006213416`.
 
 ```sh
 export PATH=/path/to/jdk25/bin:$PATH
@@ -182,6 +186,7 @@ python3 java/java-usages/tests/hierarchy.py /path/to/jdtls
 python3 java/java-usages/tests/implementations.py /path/to/jdtls
 python3 java/java-usages/tests/exception-type.py /path/to/jdtls
 python3 java/java-usages/tests/method-reference.py /path/to/jdtls
+python3 java/java-usages/tests/maven-java8.py /path/to/jdtls /path/to/jdk8 /path/to/jdk21
 ```
 
 The harnesses select the JDT LS configuration for the current platform. The first

@@ -12,15 +12,13 @@ pub mod app;
 pub mod caches;
 pub mod clipboard;
 pub mod db;
-pub mod debug;
 pub mod doc;
 pub mod file_dialog;
 pub mod fonts;
 pub mod fs;
 pub mod hotkeys;
 pub mod http;
-pub mod lsp;
-pub mod nav;
+pub mod input_method;
 pub mod notification;
 pub mod perf;
 pub mod plugin;
@@ -34,7 +32,9 @@ pub mod window_group;
 pub mod workspace;
 pub mod wsl;
 
+use crate::mobile;
 use crate::remote_dev;
+use crate::remote_iroh;
 use ide_host::catalogue::{Command, Placement, TrustClass};
 use std::sync::LazyLock;
 
@@ -46,6 +46,7 @@ use app::{
 };
 use doc::doc_edit;
 use plugin::plugin_event_kinds;
+use workspace::{workspace_attach, workspace_update};
 
 /// A Tauri channel as the shared implementation's streaming argument.
 pub(crate) fn sender<T: tauri::ipc::IpcResponse + Send + Sync + 'static>(
@@ -193,26 +194,25 @@ fn catalogue() -> (tauri_specta::Commands<tauri::Wry>, Vec<Command>) {
         desktop caches;
         desktop clipboard;
         desktop db;
-        desktop debug;
         desktop file_dialog;
         desktop fonts;
         desktop fs;
         desktop hotkeys;
         desktop http;
-        desktop lsp;
-        desktop nav;
+        desktop input_method;
+        desktop mobile;
         desktop notification;
         desktop perf;
         desktop plugin;
         desktop profiler;
         desktop remote_dev;
+        desktop remote_iroh;
         desktop ssh;
         desktop vcs;
         desktop web;
         desktop window;
         desktop window_drag;
         desktop window_group;
-        desktop workspace;
         desktop wsl;
         host;
         // Its raw response isn't a JSON type: `lib.rs` registers it outside the bindings.
@@ -260,6 +260,33 @@ mod tests {
         for name in ["clipboard_text", "clipboard_image", "clipboard_file_list"] {
             assert_eq!(super::trust_of(name), Some(super::TrustClass::Always), "{name}");
         }
+    }
+
+    /// A plugin's settings page shows whether its secrets are stored in a window with no
+    /// project too (the welcome and clone windows). Reading the flag and storing a value
+    /// touch no project, so they are allowed there and still gated once a project is open.
+    #[test]
+    fn plugin_secrets_are_reachable_without_a_project() {
+        for name in ["plugin_secrets", "plugin_set_secret"] {
+            assert_eq!(super::trust_of(name), Some(super::TrustClass::OutsideRestricted), "{name}");
+        }
+    }
+
+    /// What a window editing loose files gets beyond Restricted Mode's without trusting a file: a
+    /// plugin's page comes from its package and the tools are the IDE's own, never from the folder of
+    /// the file; language servers run there only for a trusted one.
+    #[test]
+    fn loose_files_allow_nothing_from_their_folder() {
+        let mut allowed: Vec<_> = super::declarations()
+            .iter()
+            .filter(|c| c.trust == super::TrustClass::OutsideProject)
+            .map(|c| c.name)
+            .collect();
+        allowed.sort_unstable();
+        assert_eq!(
+            allowed,
+            ["lsp_message_request_answer", "lsp_restart", "lsp_stop", "plugin_web_page", "tools_install", "tools_list"]
+        );
     }
 
     /// `openidea-server --web` serves the desktop's shell commands itself: each must be one the

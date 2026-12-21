@@ -4,7 +4,7 @@
  * scrolling the page; drag pans once zoomed in (or always, with `panAlways`),
  * double-click resets. Listeners live as long as `viewport`.
  */
-import { clampZoom, zoomAt, type View } from "./imageZoom";
+import { clampZoom, wheelZoomFactor, zoomAt, type View } from "./imageZoom";
 
 const IDENTITY: View = { z: 1, x: 0, y: 0 };
 
@@ -56,11 +56,7 @@ export function attachPanZoom(viewport: HTMLElement, options: PanZoomOptions = {
         viewport.scrollTop = 0;
       }
       const rect = viewport.getBoundingClientRect();
-      // One wheel notch (~100 px, 3 lines or a page) zooms about 15%; a trackpad
-      // sends small pixel deltas, so zooming follows the gesture continuously.
-      // The clamp keeps a fast flick from jumping too far in one event.
-      const speed = e.deltaMode === 0 ? 0.0015 : e.deltaMode === 1 ? 0.05 : 0.15;
-      const factor = Math.min(1.5, Math.max(2 / 3, Math.exp(-e.deltaY * speed)));
+      const factor = wheelZoomFactor(e.deltaY, e.deltaMode);
       apply(zoomAt(view, clampZoom(view.z * factor), e.clientX - rect.left, e.clientY - rect.top));
     },
     { passive: false },

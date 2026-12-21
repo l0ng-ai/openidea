@@ -74,7 +74,7 @@ chmod +x OpenIDEA_<version>_amd64.AppImage
 
 </CodeGroup>
 
-The app needs WebKitGTK 4.1; the `.deb` and `.rpm` packages pull it in as a dependency.
+The app needs glibc 2.35 or later and WebKitGTK 4.1, as in Ubuntu 22.04 and Debian 12 or later; the `.deb` and `.rpm` packages pull WebKitGTK in as a dependency. The AppImage bundles WebKitGTK but uses the system's glibc and libstdc++, so it doesn't start on older systems either (the loader reports a missing `GLIBC_2.xx` version). Red Hat Enterprise Linux 9 and its rebuilds, Debian 11 and the distributions based on Debian 11 or older are not supported: they ship an older glibc and no WebKitGTK 4.1.
 
 <Note>
   Keep an AppImage in a permanent location. The `openidea` shell command points at the AppImage file, so after moving

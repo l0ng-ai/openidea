@@ -3,6 +3,7 @@
  * with the platform's title bar, after IntelliJ's DialogWrapper. The plugin's code opens it with
  * `views.reveal(id)` in the invoking window; the user resizes it (the size is remembered) and
  * closes it with the close button or Escape, or the page closes it with `openidea.dialog.close()`.
+ * A `popup` dialog (API 1.21) is a lightweight popup instead, closed by a click outside it too.
  * The plugin hears of the close as a `closed` view event. Messages travel as in any web view.
  */
 import { useMemo, useState } from "react";
@@ -20,6 +21,10 @@ export interface DialogDecl {
   /** Pixels, 320–1600 and 200–1200 (checked by the backend). */
   width: number;
   height: number;
+  /** API 1.21: popup chrome; closes on a click outside it or when the window loses focus. */
+  popup?: boolean;
+  /** Persistent and non-modal, including on the welcome screen. */
+  modeless?: boolean;
 }
 
 const MIN_WIDTH = 320;
@@ -31,6 +36,12 @@ const dialogKey = (pluginId: string, id: string) => `${pluginId}/${id}`;
 const useOpenDialogs = create<{ open: ReadonlySet<string> }>(() => ({ open: new Set() }));
 /** The dialogs declared by live plugins, so `revealView` knows a dialog from a tool window. */
 const declared = new Set<string>();
+const pending = new Set<string>();
+
+/** A background reveal may arrive before the initial plugin declarations. */
+export function deferPluginDialog(pluginId: string, id: string) {
+  if (pending.size < 32) pending.add(dialogKey(pluginId, id));
+}
 
 function setOpen(key: string, open: boolean) {
   const current = useOpenDialogs.getState().open;
@@ -88,7 +99,7 @@ function OpenPluginDialog({
   dialogKey: string;
 }) {
   const [initialSize] = useState(() => rememberedDialogSize(key) ?? { w: decl.width, h: decl.height });
-  const frame = useMemo<FrameDialog>(() => ({ close: () => close() }), []);
+  const frame = useMemo<FrameDialog>(() => ({ close: () => close(), takesFocus: !decl.modeless }), [decl.modeless]);
   function close() {
     setOpen(key, false);
     pluginsBackend()
@@ -100,6 +111,8 @@ function OpenPluginDialog({
       open
       title={decl.title}
       onClose={close}
+      popup={decl.popup}
+      modeless={decl.modeless}
       resizable="both"
       width={initialSize.w}
       initialSize={initialSize}
@@ -123,6 +136,7 @@ export function projectDialog(pluginId: string, decl: DialogDecl): () => void {
     return <PluginDialog pluginId={pluginId} decl={decl} />;
   }
   declared.add(key);
+  if (pending.delete(key) && decl.modeless) setOpen(key, true);
   const remove = registerOverlay({ id: `plugin.${pluginId}.dialog.${decl.id}`, component: Overlay });
   return () => {
     remove();

@@ -8,7 +8,7 @@
 //!   forerunners (JDK 8–18) on the command line, plus `file.encoding=UTF-8` for a
 //!   UTF-8 console, the default charset of JDK 18+, which logging frameworks' console
 //!   appenders write in on older JDKs too.
-//! - Build tools and launcher scripts (Maven, Gradle, sbt, …): the same `std*.encoding`
+//! - Build tools and launcher scripts (Maven, Gradle, sbt, …): standard stream encoding
 //!   properties in `JAVA_TOOL_OPTIONS`, the one variable every JVM reads, so the JVMs
 //!   they fork get them too (`spring-boot:run`, Surefire, `bootRun`, test workers).
 //!   Each JVM then reports "Picked up JAVA_TOOL_OPTIONS: …" on stderr (which a build tool
@@ -52,28 +52,55 @@ pub fn strip_ansi(s: &str) -> String {
 /// Callers must buffer incomplete lines so multibyte characters are never split.
 /// Run consoles and protocol streams have their own encoding contracts.
 pub fn decode_tool_output(bytes: &[u8]) -> String {
-    #[cfg(windows)]
-    // SAFETY: GetACP is an argument-less query with no preconditions.
-    let code_page = unsafe { windows_sys::Win32::Globalization::GetACP() };
-    #[cfg(not(windows))]
-    let code_page = 65001;
-    decode_tool_output_with_code_page(bytes, code_page)
+    decode_tool_output_with_code_pages(bytes, ansi_code_page(), None)
 }
 
-fn decode_tool_output_with_code_page(bytes: &[u8], code_page: u32) -> String {
+/// Decodes tool diagnostics that can come from a console launcher such as `cmd.exe`.
+/// Prefers UTF-8, then the OEM code page Windows console programs use, then ANSI.
+pub fn decode_console_tool_output(bytes: &[u8]) -> String {
+    decode_tool_output_with_code_pages(bytes, ansi_code_page(), console_code_page())
+}
+
+fn ansi_code_page() -> u32 {
+    #[cfg(windows)]
+    // SAFETY: GetACP is an argument-less query with no preconditions.
+    return unsafe { windows_sys::Win32::Globalization::GetACP() };
+    #[cfg(not(windows))]
+    65001
+}
+
+fn decode_tool_output_with_code_pages(bytes: &[u8], code_page: u32, console_page: Option<u32>) -> String {
     if let Ok(text) = std::str::from_utf8(bytes) {
         return text.to_owned();
     }
     let encoding = encoding_for_code_page(code_page).unwrap_or(encoding_rs::UTF_8);
+    let console_page = console_page.filter(|&page| page != code_page);
     // Collected output can mix UTF-8 JVM lines with native launcher diagnostics.
     let mut text = String::new();
     for line in bytes.split_inclusive(|b| *b == b'\n') {
         match std::str::from_utf8(line) {
             Ok(line) => text.push_str(line),
-            Err(_) => text.push_str(&encoding.decode_without_bom_handling(line).0),
+            Err(_) => {
+                if let Some(decoded) = console_page.and_then(|page| decode_console_line(line, page)) {
+                    text.push_str(&decoded);
+                } else {
+                    text.push_str(&encoding.decode_without_bom_handling(line).0);
+                }
+            }
         }
     }
     text
+}
+
+fn decode_console_line(bytes: &[u8], page: u32) -> Option<std::borrow::Cow<'_, str>> {
+    if let Some(encoding) = encoding_for_code_page(page) {
+        return encoding.decode_without_bom_handling_and_without_replacement(bytes);
+    }
+    #[cfg(windows)]
+    return decode_windows_code_page(bytes, page, windows_sys::Win32::Globalization::MB_ERR_INVALID_CHARS)
+        .map(std::borrow::Cow::Owned);
+    #[cfg(not(windows))]
+    None
 }
 
 /// The `encoding_rs` encoding of a Windows code page, when it has one.
@@ -134,25 +161,30 @@ pub fn is_single_byte_code_page(cp: u32) -> bool {
 /// like the OEM pages 437, 850 or 852).
 #[cfg(windows)]
 pub fn decode_code_page(bytes: &[u8], cp: u32) -> String {
+    decode_windows_code_page(bytes, cp, 0).unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
+}
+
+#[cfg(windows)]
+fn decode_windows_code_page(bytes: &[u8], cp: u32, flags: u32) -> Option<String> {
     use windows_sys::Win32::Globalization::MultiByteToWideChar;
-    let Ok(len) = i32::try_from(bytes.len()) else {
-        return String::from_utf8_lossy(bytes).into_owned();
-    };
+    let len = i32::try_from(bytes.len()).ok()?;
     if len == 0 {
-        return String::new();
+        return Some(String::new());
     }
     // SAFETY: `bytes` holds `len` bytes; no output buffer asks for the length needed.
-    let needed = unsafe { MultiByteToWideChar(cp, 0, bytes.as_ptr(), len, std::ptr::null_mut(), 0) };
+    let needed = unsafe { MultiByteToWideChar(cp, flags, bytes.as_ptr(), len, std::ptr::null_mut(), 0) };
     if needed <= 0 {
-        return String::from_utf8_lossy(bytes).into_owned();
+        return None;
     }
     let mut wide = vec![0u16; needed as usize];
     // SAFETY: `wide` holds `needed` units.
-    let written = unsafe { MultiByteToWideChar(cp, 0, bytes.as_ptr(), len, wide.as_mut_ptr(), needed) };
-    String::from_utf16_lossy(&wide[..written.max(0) as usize])
+    let written = unsafe { MultiByteToWideChar(cp, flags, bytes.as_ptr(), len, wide.as_mut_ptr(), needed) };
+    (written > 0).then(|| String::from_utf16_lossy(&wide[..written as usize]))
 }
 
-const STD_PROPERTIES: &[&str] = &["stdout.encoding", "stderr.encoding", "sun.stdout.encoding", "sun.stderr.encoding"];
+const STREAM_PROPERTIES: &[&str] = &["stdout.encoding", "stderr.encoding"];
+const STD_PROPERTIES: &[&str] =
+    &[STREAM_PROPERTIES[0], STREAM_PROPERTIES[1], "sun.stdout.encoding", "sun.stderr.encoding"];
 const FILE_ENCODING: &str = "file.encoding";
 const TOOL_OPTIONS: &str = "JAVA_TOOL_OPTIONS";
 const SPRING_BOOT_JVM_ARGS: &str = "-Dspring-boot.run.jvmArguments=";
@@ -170,8 +202,24 @@ pub const GRADLE_FILE_ENCODING_SCRIPT: &str = "\
 import org.gradle.util.GradleVersion
 // `configureEach` (lazy) is Gradle 4.9+; older ones configure each task as it is added.
 def each = { tasks, Closure action -> GradleVersion.current() >= GradleVersion.version('4.9') ? tasks.configureEach(action) : tasks.all(action) }
-allprojects {
-    each(tasks.withType(JavaExec)) { t -> t.defaultCharacterEncoding = 'UTF-8' }
+// Isolated Projects forbids reading other projects (`allprojects`, `projectsEvaluated`): there
+// (Gradle 8.8+) each project is configured on its own instead. Its `BuildFeatures` (8.5+) is
+// only injected, so a class compiled here reads it.
+def isolated = false
+// When that fails, the build is treated as one without Isolated Projects.
+if (GradleVersion.current() >= GradleVersion.version('8.8')) try {
+    def features = new GroovyClassLoader(Gradle.classLoader).parseClass('''
+        abstract class OpenideaIsolatedProjects implements org.gradle.api.Plugin<org.gradle.api.invocation.Gradle> {
+            @javax.inject.Inject abstract org.gradle.api.configuration.BuildFeatures getFeatures()
+            boolean active
+            void apply(org.gradle.api.invocation.Gradle gradle) { active = features.isolatedProjects.active.getOrElse(false) }
+        }''')
+    gradle.pluginManager.apply(features)
+    isolated = gradle.plugins.getPlugin(features).active
+} catch (Throwable ignored) {}
+def eachProject = { Closure action -> isolated ? gradle.lifecycle.beforeProject(action) : allprojects(action) }
+eachProject { p ->
+    each(p.tasks.withType(JavaExec)) { t -> t.defaultCharacterEncoding = 'UTF-8' }
 }
 ";
 
@@ -310,7 +358,15 @@ fn fix_kind(
                 }
             }
             if !sets(&tool_options, STD_PROPERTIES) {
-                let added = options(STD_PROPERTIES, encoding).join(" ");
+                // On JDK 17 setting both sun.* streams can change when the JVM resolves its
+                // default charset, changing how javac reads sources without an explicit encoding.
+                // UTF-8 consoles already accept native output from older build JVMs on Windows.
+                let properties = if matches!(kind, Kind::Maven | Kind::Gradle) && is_utf8(encoding) {
+                    STREAM_PROPERTIES
+                } else {
+                    STD_PROPERTIES
+                };
+                let added = options(properties, encoding).join(" ");
                 let value = match tool_options.trim() {
                     "" => {
                         out.notice = Some(format!("Picked up {TOOL_OPTIONS}: {added}"));
@@ -350,8 +406,9 @@ fn spring_boot_file_encoding(args: &[String]) -> Option<Vec<String>> {
 }
 
 /// `vmArgs` of a launch by java-debug, which decodes the JVM's output as `encoding`
-/// (its launch attribute, UTF-8 when unset). java-debug sets `file.encoding` only
-/// when that attribute is nonblank; use the same defaults and user overrides as [`fix`].
+/// (its launch attribute; when unset, the default charset of the jdtls JVM, see
+/// [`java_debug_encoding`]). java-debug sets `file.encoding` only when that attribute
+/// is nonblank; use the same defaults and user overrides as [`fix`].
 pub fn java_debug_vm_args(
     vm_args: &str,
     vars: &BTreeMap<String, String>,
@@ -369,6 +426,36 @@ pub fn java_debug_vm_args(
         "" => added,
         own => format!("{own} {added}"),
     })
+}
+
+/// The `encoding` attribute for a java-debug launch whose `vm_args` (with
+/// [`java_debug_vm_args`] applied) and Java options in the environment give
+/// `file.encoding` and every standard stream property the same charset; `None` when they
+/// don't. Without the attribute java-debug decodes the debuggee's output in the default
+/// charset of the jdtls JVM, which need not be the one the debuggee writes. With it,
+/// java-debug appends `-Dfile.encoding=<encoding>`, which then changes nothing.
+pub fn java_debug_encoding(
+    vm_args: &str,
+    vars: &BTreeMap<String, String>,
+    inherited: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let current = |key: &str| vars.get(key).cloned().or_else(|| inherited(key)).unwrap_or_default();
+    // The JVM reads JAVA_TOOL_OPTIONS, then JDK_JAVA_OPTIONS, then the command line; the last value wins.
+    let text = format!("{} {} {vm_args}", current(TOOL_OPTIONS), current("JDK_JAVA_OPTIONS"));
+    let value = |property: &str| {
+        let prefix = format!("-D{property}=");
+        text.split_whitespace().filter_map(|a| a.trim_matches('"').strip_prefix(prefix.as_str())).next_back()
+    };
+    let file = value(FILE_ENCODING).filter(|v| !v.is_empty())?;
+    let same = |v: &str| v.eq_ignore_ascii_case(file) || (is_utf8(v) && is_utf8(file));
+    STD_PROPERTIES.iter().all(|p| value(p).is_some_and(same)).then(|| file.to_owned())
+}
+
+/// The UTF-8 stream options java-analyzer's debugger puts on the command line of a JVM whose
+/// `vm_args` (one line) leave them out, space-separated.
+pub fn java_analyzer_options(vm_args: &str) -> String {
+    let own = |property: &str| vm_args.split_whitespace().any(|a| a.starts_with(&format!("-D{property}=")));
+    STD_PROPERTIES.iter().filter(|p| !own(p)).map(|p| format!("-D{p}=UTF-8")).collect::<Vec<_>>().join(" ")
 }
 
 /// `python`, `python3`, `python3.12`, `py`, and the runners that start one.
@@ -435,10 +522,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn java_analyzer_options_leave_the_users_choice() {
+        assert_eq!(
+            java_analyzer_options("-Dstdout.encoding=GBK -Xmx1g"),
+            "-Dstderr.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8"
+        );
+        assert_eq!(java_analyzer_options("").matches("=UTF-8").count(), 4);
+        // What a pseudo-console in code page 936 makes of the UTF-8 bytes of 应用 (#9059).
+        let (mojibake, ..) = encoding_rs::GBK.decode("应用".as_bytes());
+        assert_eq!(mojibake, "搴旂敤");
+    }
+
+    #[test]
     fn tool_output_prefers_utf8() {
         for cp in [936, 1252, 65001, 0] {
             for text in ["", "plain ASCII\r\n", "中文 café 🦀\n"] {
-                assert_eq!(decode_tool_output_with_code_page(text.as_bytes(), cp), text);
+                assert_eq!(decode_tool_output_with_code_pages(text.as_bytes(), cp, None), text);
             }
         }
     }
@@ -446,14 +545,34 @@ mod tests {
     #[test]
     fn tool_output_decodes_native_diagnostics_and_mixed_lines() {
         const GBK: &[u8] = b"\xcf\xb5\xcd\xb3\xd5\xd2\xb2\xbb\xb5\xbd\xd6\xb8\xb6\xa8\xb5\xc4\xc2\xb7\xbe\xb6\xa1\xa3";
-        assert_eq!(decode_tool_output_with_code_page(GBK, 936), "系统找不到指定的路径。");
+        assert_eq!(decode_tool_output_with_code_pages(GBK, 936, None), "系统找不到指定的路径。");
         let mut mixed = "JVM: 中文\r\n".as_bytes().to_vec();
         mixed.extend_from_slice(GBK);
         mixed.extend_from_slice(b"\r\nlast");
-        assert_eq!(decode_tool_output_with_code_page(&mixed, 936), "JVM: 中文\r\n系统找不到指定的路径。\r\nlast");
-        assert_eq!(decode_tool_output_with_code_page(b"caf\xe9", 1252), "café");
+        assert_eq!(
+            decode_tool_output_with_code_pages(&mixed, 936, None),
+            "JVM: 中文\r\n系统找不到指定的路径。\r\nlast"
+        );
+        assert_eq!(decode_tool_output_with_code_pages(b"caf\xe9", 1252, None), "café");
         for cp in [65001, 0] {
-            assert_eq!(decode_tool_output_with_code_page(b"a\xffb", cp), "a�b");
+            assert_eq!(decode_tool_output_with_code_pages(b"a\xffb", cp, None), "a�b");
+        }
+    }
+
+    #[test]
+    fn console_diagnostics_keep_utf8_and_fall_back_to_oem_then_ansi() {
+        let mut mixed = "Prettier: UTF-8 输出\r\n".as_bytes().to_vec();
+        mixed.extend_from_slice(b"\xd6\xd0\xce\xc4\r\ncaf\xe9");
+        assert_eq!(decode_tool_output_with_code_pages(&mixed, 1252, Some(936)), "Prettier: UTF-8 输出\r\n中文\r\ncafé",);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn console_diagnostics_prefer_native_oem_pages_to_ansi() {
+        let mut stderr = "UTF-8 输出\r\n".as_bytes().to_vec();
+        stderr.extend_from_slice(b"caf\x82\r\n");
+        for page in [437, 850] {
+            assert_eq!(decode_tool_output_with_code_pages(&stderr, 1252, Some(page)), "UTF-8 输出\r\ncafé\r\n");
         }
     }
 
@@ -463,6 +582,7 @@ mod tests {
         "-Dsun.stdout.encoding=UTF-8",
         "-Dsun.stderr.encoding=UTF-8",
     ];
+    const BUILD_UTF8: &str = "-Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8";
     const TOOL_UTF8: &str =
         "-Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8";
 
@@ -536,30 +656,24 @@ mod tests {
     /// that never see `MAVEN_OPTS` / `GRADLE_OPTS`: the options go where every JVM reads them.
     #[test]
     fn build_tools_reach_the_jvms_they_fork() {
-        for program in [
-            "mvn.cmd",
-            "mvnw.cmd",
-            r"C:\maven\bin\mvn.cmd",
-            "mvnd.cmd",
-            "gradlew.bat",
-            "gradle.bat",
-            "sbt.bat",
-            "kotlinc.bat",
-        ] {
+        for program in ["mvn.cmd", "mvnw.cmd", r"C:\maven\bin\mvn.cmd", "mvnd.cmd", "gradlew.bat", "gradle.bat"] {
             let f = run(program, &["spring-boot:run"], &[], "UTF-8", true);
-            assert_eq!(tool_env(&f), Some(TOOL_UTF8), "{program}");
-            assert_eq!(f.notice.as_deref(), Some(format!("Picked up JAVA_TOOL_OPTIONS: {TOOL_UTF8}").as_str()));
+            assert_eq!(tool_env(&f), Some(BUILD_UTF8), "{program}");
+            assert_eq!(f.notice.as_deref(), Some(format!("Picked up JAVA_TOOL_OPTIONS: {BUILD_UTF8}").as_str()));
             assert!(f.java_args.is_empty());
             assert!(!tool_env(&f).unwrap().contains("file.encoding"), "a build's source encoding is left alone");
         }
         // Existing options are kept, from the configuration or the inherited environment; the
         // JVMs then print the user's own variable, which stays visible.
         let f = run("mvn.cmd", &[], &[(TOOL_OPTIONS, "-javaagent:a.jar")], "UTF-8", true);
-        assert_eq!(tool_env(&f), Some(format!("-javaagent:a.jar {TOOL_UTF8}").as_str()));
+        assert_eq!(tool_env(&f), Some(format!("-javaagent:a.jar {BUILD_UTF8}").as_str()));
         assert!(f.notice.is_none());
         let inherited =
             fix("gradlew.bat", &[], &BTreeMap::new(), |k| (k == TOOL_OPTIONS).then(|| "-Xss4m".into()), "UTF-8", true);
-        assert_eq!(tool_env(&inherited), Some(format!("-Xss4m {TOOL_UTF8}").as_str()));
+        assert_eq!(tool_env(&inherited), Some(format!("-Xss4m {BUILD_UTF8}").as_str()));
+        for program in ["sbt.bat", "kotlinc.bat"] {
+            assert_eq!(tool_env(&run(program, &[], &[], "UTF-8", true)), Some(TOOL_UTF8));
+        }
         for program in ["python.exe", "python3", "python3.12", "py.exe", "uv.exe", "poetry"] {
             assert_eq!(
                 run(program, &[], &[], "UTF-8", true).env,
@@ -589,6 +703,18 @@ mod tests {
         assert!(boot(&["package"], &[]).is_none());
         assert!(run("mvn", &["spring-boot:run"], &[], "GBK", true).args.is_none());
         assert!(run("mvn", &["spring-boot:run"], &[], "UTF-8", false).args.is_none());
+    }
+
+    #[test]
+    fn build_console_does_not_change_the_compilers_default_charset() {
+        for (program, key, goal) in [("mvnw.cmd", "MAVEN_OPTS", "compile"), ("gradlew.bat", "GRADLE_OPTS", "build")] {
+            let args = &[goal];
+            let env = &[(key, "-Dfile.encoding=MS936")];
+            let fix = run(program, args, env, "UTF-8", true);
+            assert_eq!(fix.env, [(TOOL_OPTIONS.to_owned(), BUILD_UTF8.to_owned())]);
+            let gbk = run(program, args, env, "GBK", true);
+            assert_eq!(tool_env(&gbk), Some(TOOL_UTF8.replace("UTF-8", "GBK").as_str()));
+        }
     }
 
     #[test]
@@ -622,7 +748,7 @@ mod tests {
     #[test]
     fn gradle_script_respects_the_builds_own_file_encoding() {
         let s = GRADLE_FILE_ENCODING_SCRIPT;
-        assert!(s.contains("each(tasks.withType(JavaExec))"), "{s}");
+        assert!(s.contains("each(p.tasks.withType(JavaExec))"), "{s}");
         assert!(s.contains("t.defaultCharacterEncoding = 'UTF-8'"), "{s}");
         assert!(!s.contains("doFirst"), "the build must be able to override the default: {s}");
         assert!(!s.contains("withType(Test)") && !s.contains("JavaCompile"), "{s}");
@@ -636,12 +762,13 @@ mod tests {
         for l in [
             "mvn spring-boot:run -pl ruoyi-admin",
             "\"C:\\Program Files\\Maven\\bin\\mvn.cmd\" test",
-            "java -jar app.jar",
+            "gradlew.bat build",
         ] {
             let f = line(l);
-            assert_eq!(tool_env(&f), Some(TOOL_UTF8), "{l}");
+            assert_eq!(tool_env(&f), Some(BUILD_UTF8), "{l}");
             assert!(f.java_args.is_empty());
         }
+        assert_eq!(tool_env(&line("java -jar app.jar")), Some(TOOL_UTF8));
         assert_eq!(line("python manage.py runserver").env[0].0, "PYTHONIOENCODING");
         assert_eq!(line("npm run dev && echo done"), EncodingFix::default());
         assert_eq!(fix_command_line("mvn test", &BTreeMap::new(), |_| None, "UTF-8", false), EncodingFix::default());
@@ -694,6 +821,38 @@ mod tests {
                     true
                 ),
                 Some(format!("{TOOL_UTF8} -Dfile.encoding=UTF-8"))
+            );
+        }
+    }
+
+    #[test]
+    fn java_debug_encoding_follows_resolved_options() {
+        let encoding = |args: &str| java_debug_encoding(args, &BTreeMap::new(), |_| None);
+        let utf8 = java_debug_vm_args("", &BTreeMap::new(), |_| None, None, true).unwrap();
+        assert_eq!(encoding(&utf8), Some("UTF-8".to_owned()));
+        assert_eq!(encoding(&format!("-Xmx1g {utf8}")), Some("UTF-8".to_owned()));
+        let gbk = format!("{} -Dfile.encoding=GBK", options(STD_PROPERTIES, "GBK").join(" "));
+        assert_eq!(encoding(&gbk), Some("GBK".to_owned()));
+        assert_eq!(encoding(&gbk.replace("=GBK", "=gbk")), Some("gbk".to_owned()));
+        assert_eq!(
+            encoding(&format!("\"-Dfile.encoding=utf8\" {}", options(STD_PROPERTIES, "UTF-8").join(" "))),
+            Some("utf8".to_owned())
+        );
+        // Streams and file.encoding disagree, or one is unknown: java-debug keeps its default.
+        assert_eq!(encoding(""), None);
+        assert_eq!(encoding("-Dfile.encoding=UTF-8"), None);
+        assert_eq!(encoding(&format!("-Dfile.encoding=GBK {}", options(STD_PROPERTIES, "UTF-8").join(" "))), None);
+        assert_eq!(encoding(&format!("{utf8} -Dsun.stdout.encoding=GBK")), None);
+        assert_eq!(encoding(&format!("{} -Dfile.encoding=", options(STD_PROPERTIES, "UTF-8").join(" "))), None);
+        // The command line overrides the environment's Java options, which count when it is silent.
+        for key in ["JDK_JAVA_OPTIONS", TOOL_OPTIONS] {
+            let env = vars(&[(key, &gbk)]);
+            assert_eq!(java_debug_encoding(&utf8, &env, |_| None), Some("UTF-8".to_owned()));
+            assert_eq!(java_debug_encoding("-Xmx1g", &env, |_| None), Some("GBK".to_owned()));
+            assert_eq!(java_debug_encoding("-Dfile.encoding=UTF-8", &env, |_| None), None);
+            assert_eq!(
+                java_debug_encoding("", &BTreeMap::new(), |k| (k == key).then(|| gbk.clone())),
+                Some("GBK".to_owned())
             );
         }
     }

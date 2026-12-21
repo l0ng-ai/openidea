@@ -1,4 +1,5 @@
 import type { ComponentType } from "react";
+import { activateDiffLsp } from "./editor/lsp";
 import { activate as editor } from "./editor/core";
 import { confirmLeave } from "./features/app/closeGuard";
 import { installLocaleSync } from "./features/app/locale";
@@ -19,6 +20,7 @@ export function bootComparisonWindow(parent: string): ComponentType {
     ["settings", trackRuntimeSettings],
     ["menu", installMenuBridge],
     ["editor", editor],
+    ["lsp", activateDiffLsp],
     ["vcs", vcs],
     ["comparison", () => activateComparisonWindow(parent, (project) => confirmLeave(undefined, project))],
   ]);

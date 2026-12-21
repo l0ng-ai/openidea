@@ -9,6 +9,7 @@ import { previewExtensions } from "@/editor/core/cm/preview";
 import { attachDocument } from "@/editor/core/model/attachment";
 import { DocumentManager, useDocMeta } from "@/editor/core/model/document";
 import { EditorSlot, type SlotHost } from "@/editor/core/model/slot";
+import { defaultPreset, installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { useBookmarks } from "../bookmarks/store";
 
 let manager: DocumentManager;
@@ -33,7 +34,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
-  for (const model of manager.byPath.values()) {
+  for (const model of manager.byId.values()) {
     model.setMeta({ dirty: false });
     _emitEditorEvent({ type: "docSaved", path: model.path, doc: model.doc });
     for (const slot of model.slots) slot.dispose();
@@ -60,6 +61,60 @@ async function preview(container: HTMLElement): Promise<EditorView> {
 const { CodePreview, previewDecorations } = await import("../find/parts");
 
 describe("CodePreview", () => {
+  it("opens a find bar on the previewed file from the results beside it, and Escape closes it", async () => {
+    useKeymap.setState({ overrides: { "find.inFile": ["Ctrl+F"] } });
+    const uninstall = installKeyboardDispatcher(window);
+    try {
+      const scope = { current: null as HTMLElement | null };
+      const { container, getByRole } = render(
+        <>
+          <button ref={(b) => void (scope.current = b)}>results</button>
+          <CodePreview path={path} line={1} highlights={[]} findScope={scope} />
+        </>,
+      );
+      const view = await preview(container);
+      const results = getByRole("button", { name: "results" });
+      results.focus();
+      fireEvent.keyDown(results, { key: "f", code: "KeyF", ctrlKey: true });
+      const field = await waitFor(() => {
+        const input = container.querySelector<HTMLTextAreaElement>("[role=region] textarea");
+        expect(input).toBeTruthy();
+        return input!;
+      });
+      fireEvent.change(field, { target: { value: "order" } });
+      await waitFor(() => expect(container.textContent).toContain("/2"));
+      fireEvent.keyDown(view.contentDOM, { key: "Escape", code: "Escape" });
+      await waitFor(() => expect(container.querySelector("[role=region] textarea")).toBeNull());
+    } finally {
+      uninstall();
+      useKeymap.setState({ overrides: {} });
+    }
+  });
+
+  it.each(["eclipse-windows", "intellij-windows"])(
+    "opens the preview's own Find with Ctrl+F under the %s keymap",
+    async (preset) => {
+      useKeymap.setState({ preset, overrides: {} });
+      const uninstall = installKeyboardDispatcher(window);
+      try {
+        const { container } = render(<CodePreview path={path} line={1} highlights={[]} />);
+        const view = await preview(container);
+        act(() => view.focus());
+        fireEvent.keyDown(view.contentDOM, { key: "f", code: "KeyF", ctrlKey: true });
+        const field = await waitFor(() => {
+          const input = container.querySelector<HTMLTextAreaElement>("[role=region] textarea");
+          expect(input).toBeTruthy();
+          return input!;
+        });
+        fireEvent.change(field, { target: { value: "order" } });
+        await waitFor(() => expect(container.textContent).toContain("/2"));
+      } finally {
+        uninstall();
+        useKeymap.setState({ preset: defaultPreset(), overrides: {} });
+      }
+    },
+  );
+
   it("marks matches and the current line", () => {
     const doc = Text.of(["ab", "order order", "x"]);
     const set = previewDecorations(doc, 1, [

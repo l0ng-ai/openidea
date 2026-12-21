@@ -7,13 +7,13 @@
 pub mod commands;
 
 use crate::plugins::remote::{RemotePluginLanguages, SYNC_COMMAND};
-use crate::rpc::{self, ChannelSignal, ChannelSink, Dispatcher, ServerInfo};
+use crate::rpc::{self, ChannelSignal, Dispatcher, ServerInfo};
 use crate::{Host, HostConfig};
 use bytes::Bytes;
 use commands::WebShellState;
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use futures::{SinkExt, StreamExt};
+use futures::{Sink, SinkExt, StreamExt};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::header::{self, HeaderValue};
@@ -21,18 +21,20 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
-use ide_core::{EventSink, IdeError, IdeEvent, IdeResult, RequestId, SharedSink};
+use ide_core::{CancellationToken, EventSink, IdeError, IdeEvent, IdeResult, RequestId, SharedSink};
 use ide_language::LanguageRegistry;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::WebSocketStream;
@@ -42,6 +44,13 @@ use tokio_tungstenite::tungstenite::protocol::Role;
 
 /// Keepalive ping interval so reverse proxies do not drop idle WebSocket sessions.
 const WS_PING_INTERVAL: Duration = Duration::from_secs(25);
+/// Same outbound budget as the daemon transport: 64 KiB slots, one maximum frame in total.
+/// A full queue disconnects the client. Events are not dropped one by one.
+const WS_SLOT_BYTES: usize = 64 * 1024;
+const WS_WRITE_SLOTS: usize = ide_jsonrpc::framing::MAX_MESSAGE_LEN / WS_SLOT_BYTES;
+/// Disconnect when a write, flush, or shutdown accepts no bytes for this long.
+/// A large frame that keeps making progress is not cut off.
+const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Minimum uncompressed asset size (bytes) before applying gzip compression.
 const GZIP_MIN_BYTES: usize = 1024;
 const AUTH_COOKIE_NAME: &str = "openidea_token";
@@ -64,9 +73,20 @@ pub struct WebServerConfig {
     pub trust_project: bool,
     /// Optional bearer/cookie authentication token; `None` disables authentication.
     pub auth_token: Option<String>,
+    /// Username and password the sign-in form accepts besides the token; `None` keeps the
+    /// token-only form. Only consulted while `auth_token` is set.
+    pub credentials: Option<WebCredentials>,
+}
+
+/// Username/password accepted by the web login form.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WebCredentials {
+    pub username: String,
+    pub password: String,
 }
 
 /// Handle to a running web server instance (useful for tests and graceful shutdown).
+#[derive(Debug)]
 pub struct RunningWebServer {
     pub addr: SocketAddr,
     shutdown_tx: Option<oneshot::Sender<()>>,
@@ -134,8 +154,70 @@ enum ServerMessage {
     Pong,
 }
 
-type Outbound = mpsc::UnboundedSender<ServerMessage>;
-type Subscriber = (u64, Outbound);
+type Subscriber = (u64, SessionOut);
+
+enum WsFrame {
+    Text { text: String, superseded: bool },
+    Ping,
+}
+
+struct QueuedFrame {
+    frame: WsFrame,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+/// Outbound frames for one WebSocket session. Cloning shares the queue and its byte budget.
+#[derive(Clone)]
+struct SessionOut {
+    tx: mpsc::UnboundedSender<QueuedFrame>,
+    slots: Arc<tokio::sync::Semaphore>,
+    stop: CancellationToken,
+}
+
+impl SessionOut {
+    fn send(&self, message: ServerMessage) -> bool {
+        let superseded = matches!(message, ServerMessage::Superseded);
+        let text = match serde_json::to_string(&message) {
+            Ok(text) => text,
+            Err(error) => {
+                tracing::warn!("failed to serialize WebSocket message: {error}");
+                return true;
+            }
+        };
+        let bytes = text.len();
+        self.enqueue(WsFrame::Text { text, superseded }, bytes)
+    }
+
+    fn enqueue(&self, frame: WsFrame, bytes: usize) -> bool {
+        let Some(permit) = self.acquire(bytes) else { return false };
+        if self.tx.send(QueuedFrame { frame, _permit: permit }).is_err() {
+            self.stop.cancel();
+            return false;
+        }
+        true
+    }
+
+    /// Reserves `bytes` against the session budget. Overflow cancels the session.
+    fn acquire(&self, bytes: usize) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        if self.stop.is_cancelled() {
+            return None;
+        }
+        let slots = bytes.div_ceil(WS_SLOT_BYTES).max(1);
+        if slots > WS_WRITE_SLOTS {
+            tracing::warn!("websocket message of {bytes} bytes exceeds the outbound budget, disconnecting client");
+            self.stop.cancel();
+            return None;
+        }
+        match self.slots.clone().try_acquire_many_owned(u32::try_from(slots).expect("slot count fits u32")) {
+            Ok(permit) => Some(permit),
+            Err(_) => {
+                tracing::warn!("websocket outbound queue full, disconnecting client");
+                self.stop.cancel();
+                None
+            }
+        }
+    }
+}
 
 /// Fans out [`IdeEvent`]s emitted by [`Host`] to active WebSocket connections per window label.
 #[derive(Default)]
@@ -146,7 +228,7 @@ struct WebEventHub {
 }
 
 impl WebEventHub {
-    fn subscribe(&self, window: &str, tx: Outbound) -> u64 {
+    fn subscribe(&self, window: &str, tx: SessionOut) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let displaced = {
             let mut map = self.subscribers.write();
@@ -215,7 +297,14 @@ struct ServerState {
     web_dir: PathBuf,
     base_path: Option<String>,
     auth_token: Option<String>,
+    credentials: Option<WebCredentials>,
+    login_attempts: LoginAttempts,
+    /// Per-run session credential issued by password sign-in: unlike the fixed
+    /// `auth_token`, it dies with this server instance, so a cookie from before a
+    /// Stop never authenticates after a Start.
+    session: String,
     instance: String,
+    shutdown: tokio::sync::watch::Receiver<bool>,
 }
 
 /// Starts the web server bound to `config.host:config.port` and returns a handle immediately.
@@ -225,7 +314,7 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
         std::fs::create_dir_all(dir)
             .map_err(|e| IdeError::internal(format!("cannot create {}: {e}", dir.display())))?;
     }
-    let web_dir = dunce::canonicalize(&config.web_dir).map_err(|e| {
+    let web_dir = ide_core::canonicalize(&config.web_dir).map_err(|e| {
         IdeError::invalid(format!(
             "web assets directory {} is not readable: {e} (build the frontend with `pnpm build` or pass --web-dir)",
             config.web_dir.display()
@@ -266,7 +355,7 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
         tracing::warn!("cannot trust {}: {e}", root.to_string_lossy());
     }
 
-    let default_project = config.project.as_ref().map(|p| dunce::canonicalize(p).unwrap_or_else(|_| p.clone()));
+    let default_project = config.project.as_ref().map(|p| ide_core::canonicalize(p).unwrap_or_else(|_| p.clone()));
     if config.trust_project
         && let Some(ref root) = default_project
         && let Err(e) = host.trust.inherit(root)
@@ -279,7 +368,7 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
     dispatcher.add(SYNC_COMMAND, crate::catalogue::TrustClass::Trusted, move |c| {
         let remote = plugin_languages.clone();
         async move {
-            let report = remote.sync(c.arg("languages")?);
+            let report = remote.sync(c.arg("languages")?, c.arg::<Option<_>>("servers")?.unwrap_or_default());
             c.host.plugin_languages_changed();
             Ok(report)
         }
@@ -291,6 +380,7 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
         TcpListener::bind(&bind_addr).await.map_err(|e| IdeError::internal(format!("cannot bind {bind_addr}: {e}")))?;
     let addr = listener.local_addr().map_err(|e| IdeError::internal(e.to_string()))?;
 
+    let (conn_shutdown_tx, conn_shutdown_rx) = tokio::sync::watch::channel(false);
     let state = Arc::new(ServerState {
         host: host.clone(),
         dispatcher,
@@ -299,7 +389,11 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
         web_dir,
         base_path: config.base_path.as_deref().and_then(normalize_base_path),
         auth_token: config.auth_token,
+        credentials: config.credentials,
+        login_attempts: LoginAttempts::default(),
+        session: generate_token()[..32].to_owned(),
         instance: generate_token()[..16].to_owned(),
+        shutdown: conn_shutdown_rx,
     });
 
     if state.auth_token.is_none() && !addr.ip().is_loopback() {
@@ -311,10 +405,12 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
 
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
     let join = tokio::spawn(async move {
+        let mut connections = tokio::task::JoinSet::new();
         loop {
             tokio::select! {
                 _ = &mut shutdown_rx => break,
                 accepted = listener.accept() => {
+                    while connections.try_join_next().is_some() {}
                     let (stream, peer_addr) = match accepted {
                         Ok(pair) => pair,
                         Err(e) => {
@@ -323,18 +419,36 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
                         }
                     };
                     let state = state.clone();
-                    tokio::spawn(async move {
+                    connections.spawn(async move {
                         let io = TokioIo::new(stream);
+                        let mut conn_shutdown = state.shutdown.clone();
                         let svc = service_fn(move |req| {
                             let state = state.clone();
-                            async move { Ok::<_, std::convert::Infallible>(handle_http(req, state).await) }
+                            let peer_addr = peer_addr;
+                            async move { Ok::<_, std::convert::Infallible>(handle_http(req, peer_addr, state).await) }
                         });
-                        if let Err(e) = http1::Builder::new().serve_connection(io, svc).with_upgrades().await {
-                            tracing::debug!("HTTP connection {peer_addr} ended: {e}");
+                        let conn = http1::Builder::new().serve_connection(io, svc).with_upgrades();
+                        let mut conn = std::pin::pin!(conn);
+                        tokio::select! {
+                            res = conn.as_mut() => {
+                                if let Err(e) = res {
+                                    tracing::debug!("HTTP connection {peer_addr} ended: {e}");
+                                }
+                            }
+                            _ = wait_for_shutdown(&mut conn_shutdown) => {
+                                conn.as_mut().graceful_shutdown();
+                                let _ = tokio::time::timeout(Duration::from_secs(2), conn).await;
+                            }
                         }
                     });
                 }
             }
+        }
+        drop(listener);
+        let _ = conn_shutdown_tx.send(true);
+        let drain = async { while connections.join_next().await.is_some() {} };
+        if tokio::time::timeout(Duration::from_secs(2), drain).await.is_err() {
+            connections.abort_all();
         }
         host.mcp.stop(&host);
         if tokio::time::timeout(Duration::from_secs(10), host.shutdown()).await.is_err() {
@@ -379,6 +493,10 @@ pub async fn run(config: WebServerConfig, base: PathBuf) -> i32 {
     0
 }
 
+async fn wait_for_shutdown(rx: &mut tokio::sync::watch::Receiver<bool>) {
+    let _ = rx.wait_for(|&stopped| stopped).await;
+}
+
 async fn wait_for_shutdown_signal() {
     #[cfg(unix)]
     {
@@ -420,7 +538,7 @@ pub fn default_web_dir() -> PathBuf {
 /// Generates a random 24-byte URL-safe hex authentication token.
 pub fn generate_token() -> String {
     let mut bytes = [0u8; 24];
-    let _ = getrandom::fill(&mut bytes);
+    getrandom::fill(&mut bytes).expect("OS randomness unavailable");
     let mut out = String::with_capacity(48);
     for b in bytes {
         use std::fmt::Write;
@@ -460,6 +578,100 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+/// Fixed-window failed-login throttle: 5 failures inside a 60s window lock
+/// that client's logins out until the window elapses. In-memory only, per
+/// process; one client's failures never lock out another.
+#[derive(Default)]
+struct LoginAttempts {
+    inner: Mutex<HashMap<IpAddr, (Option<Instant>, u32)>>,
+}
+
+const LOGIN_FAILURE_WINDOW: Duration = Duration::from_secs(60);
+const LOGIN_MAX_FAILURES: u32 = 5;
+/// Upper bound on tracked clients so a flood of spoofed addresses cannot grow
+/// the map without limit; on overflow the entry whose window started first is
+/// evicted, so every client stays throttled.
+const LOGIN_MAX_TRACKED_CLIENTS: usize = 1024;
+
+impl LoginAttempts {
+    fn locked(&self, client: &IpAddr) -> bool {
+        let map = self.inner.lock();
+        matches!(
+            map.get(client),
+            Some((Some(s), f)) if s.elapsed() < LOGIN_FAILURE_WINDOW && *f >= LOGIN_MAX_FAILURES,
+        )
+    }
+
+    fn record_failure(&self, client: IpAddr) {
+        let mut map = self.inner.lock();
+        // A window that has elapsed starts a fresh count; expired entries are
+        // dropped while we are here, which also keeps the map bounded in practice.
+        map.retain(|_, (start, _)| start.is_none_or(|s| s.elapsed() < LOGIN_FAILURE_WINDOW));
+        if map.len() >= LOGIN_MAX_TRACKED_CLIENTS && !map.contains_key(&client) {
+            // Compare starts directly. Sampling elapsed time per entry can make a later
+            // window look older simply because it was visited later in the scan.
+            let oldest = map.iter().filter_map(|(ip, (start, _))| start.map(|s| (s, *ip))).min();
+            if let Some((_, victim)) = oldest {
+                map.remove(&victim);
+            }
+        }
+        let entry = map.entry(client).or_insert((None, 0));
+        if entry.0.is_none_or(|s| s.elapsed() >= LOGIN_FAILURE_WINDOW) {
+            *entry = (Some(Instant::now()), 0);
+        }
+        entry.1 += 1;
+    }
+
+    fn reset(&self, client: &IpAddr) {
+        self.inner.lock().remove(client);
+    }
+
+    fn retry_after_secs(&self, client: &IpAddr) -> u64 {
+        let map = self.inner.lock();
+        match map.get(client) {
+            Some((Some(s), f)) if *f >= LOGIN_MAX_FAILURES && s.elapsed() < LOGIN_FAILURE_WINDOW => {
+                LOGIN_FAILURE_WINDOW.as_secs().saturating_sub(s.elapsed().as_secs()).max(1)
+            }
+            _ => LOGIN_FAILURE_WINDOW.as_secs(),
+        }
+    }
+
+    #[cfg(test)]
+    fn tracked_clients(&self) -> Vec<IpAddr> {
+        self.inner.lock().keys().copied().collect()
+    }
+}
+
+#[cfg(test)]
+mod login_attempts_tests {
+    use super::*;
+
+    #[test]
+    fn overflow_evicts_the_oldest_window_and_keeps_newer_locks() {
+        let attempts = LoginAttempts::default();
+        let client = |i: usize| IpAddr::from([10, 0, (i >> 8) as u8, i as u8]);
+        let oldest = client(LOGIN_MAX_TRACKED_CLIENTS - 1);
+        let newest = client(0);
+        let now = Instant::now();
+        {
+            let mut map = attempts.inner.lock();
+            for i in 0..LOGIN_MAX_TRACKED_CLIENTS {
+                let age = Duration::from_millis(i as u64);
+                map.insert(client(i), (Some(now - age), LOGIN_MAX_FAILURES));
+            }
+        }
+
+        // One more failure from a new client evicts the oldest window, not the newest.
+        let newcomer = IpAddr::from([10, 1, 0, 0]);
+        attempts.record_failure(newcomer);
+        let tracked = attempts.tracked_clients();
+        assert_eq!(tracked.len(), LOGIN_MAX_TRACKED_CLIENTS);
+        assert!(!tracked.contains(&oldest), "the oldest window must be evicted on overflow");
+        assert!(attempts.locked(&newest), "the newest lock must survive");
+        assert!(tracked.contains(&newcomer), "the overflowing client must be tracked");
+    }
 }
 
 fn query_param(query: Option<&str>, key: &str) -> Option<String> {
@@ -508,15 +720,10 @@ enum AuthStatus {
     Unauthorized,
 }
 
-fn check_auth(req: &Request<Incoming>, expected: Option<&str>) -> AuthStatus {
+fn check_auth(req: &Request<Incoming>, expected: Option<&str>, session: &str) -> AuthStatus {
     let Some(expected) = expected else { return AuthStatus::Authorized };
     if let Some(token) = bearer_token(req)
         && constant_time_eq(token, expected)
-    {
-        return AuthStatus::Authorized;
-    }
-    if let Some(cookie) = cookie_value(req, AUTH_COOKIE_NAME)
-        && constant_time_eq(&cookie, expected)
     {
         return AuthStatus::Authorized;
     }
@@ -525,16 +732,23 @@ fn check_auth(req: &Request<Incoming>, expected: Option<&str>) -> AuthStatus {
     {
         return AuthStatus::QueryTokenValid;
     }
+    // A sign-in cookie carries the per-run session credential, not the fixed
+    // token: it must stop working when the server restarts.
+    if let Some(cookie) = cookie_value(req, AUTH_COOKIE_NAME)
+        && (constant_time_eq(&cookie, expected) || constant_time_eq(&cookie, session))
+    {
+        return AuthStatus::Authorized;
+    }
     AuthStatus::Unauthorized
 }
 
-fn is_https_request(req: &Request<Incoming>) -> bool {
-    if let Some(proto) = req.headers().get("x-forwarded-proto").and_then(|v| v.to_str().ok())
+fn is_https_request(headers: &hyper::HeaderMap) -> bool {
+    if let Some(proto) = headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok())
         && proto.split(',').next().is_some_and(|p| p.trim().eq_ignore_ascii_case("https"))
     {
         return true;
     }
-    if let Some(fwd) = req.headers().get(header::FORWARDED).and_then(|v| v.to_str().ok())
+    if let Some(fwd) = headers.get(header::FORWARDED).and_then(|v| v.to_str().ok())
         && fwd.to_ascii_lowercase().contains("proto=https")
     {
         return true;
@@ -559,11 +773,17 @@ fn cookie_scope_path(raw_path: &str) -> String {
     out
 }
 
-fn auth_cookie_header(req: &Request<Incoming>, raw_path: &str, token: &str) -> HeaderValue {
+/// 30-day session lifetime: the cookie is minted at sign-in and the `?token=`
+/// redirect; it is not re-issued on ordinary navigation.
+const SESSION_MAX_AGE_SECONDS: u64 = 30 * 24 * 60 * 60;
+
+fn auth_cookie_header(headers: &hyper::HeaderMap, raw_path: &str, token: &str) -> HeaderValue {
+    let secure = if is_https_request(headers) { "; Secure" } else { "" };
     let path = cookie_scope_path(raw_path);
-    let secure = if is_https_request(req) { "; Secure" } else { "" };
-    HeaderValue::from_str(&format!("{AUTH_COOKIE_NAME}={token}; Path={path}; HttpOnly; SameSite=Lax{secure}"))
-        .unwrap_or_else(|_| HeaderValue::from_static(""))
+    HeaderValue::from_str(&format!(
+        "{AUTH_COOKIE_NAME}={token}; Path={path}; Max-Age={SESSION_MAX_AGE_SECONDS}; HttpOnly; SameSite=Lax{secure}"
+    ))
+    .unwrap_or_else(|_| HeaderValue::from_static(""))
 }
 
 fn normalize_authority(raw: &str, default_port: Option<&str>) -> String {
@@ -624,7 +844,8 @@ fn is_websocket_upgrade(req: &Request<Incoming>) -> bool {
     has_upgrade && has_key
 }
 
-async fn handle_http(req: Request<Incoming>, state: Arc<ServerState>) -> Response<Full<Bytes>> {
+async fn handle_http(req: Request<Incoming>, peer_addr: SocketAddr, state: Arc<ServerState>) -> Response<Full<Bytes>> {
+    let client = peer_addr.ip();
     let raw_path = req.uri().path().to_owned();
     let effective_path = strip_base_path(&raw_path, state.base_path.as_deref()).to_owned();
 
@@ -640,7 +861,7 @@ async fn handle_http(req: Request<Incoming>, state: Arc<ServerState>) -> Respons
 
     // Token login POST endpoint when auth is enabled.
     if req.method() == Method::POST && is_endpoint(&effective_path, "/api/auth") {
-        return handle_auth_post(req, &raw_path, &state).await;
+        return handle_auth_post(req, &raw_path, client, &state).await;
     }
 
     // WebSocket RPC upgrade endpoint.
@@ -652,7 +873,13 @@ async fn handle_http(req: Request<Incoming>, state: Arc<ServerState>) -> Respons
             tracing::warn!("rejected cross-origin WebSocket upgrade (origin={origin:?}, host={host:?})");
             return text_response(StatusCode::FORBIDDEN, "application/json", r#"{"error":"cross-origin rejected"}"#);
         }
-        if matches!(check_auth(&req, state.auth_token.as_deref()), AuthStatus::Unauthorized) {
+        if matches!(check_auth(&req, state.auth_token.as_deref(), &state.session), AuthStatus::Unauthorized) {
+            if bearer_token(&req).is_some() || query_param(req.uri().query(), "token").is_some() {
+                state.login_attempts.record_failure(client);
+                if state.login_attempts.locked(&client) {
+                    return too_many_attempts_response(state.login_attempts.retry_after_secs(&client));
+                }
+            }
             return text_response(StatusCode::UNAUTHORIZED, "application/json", r#"{"error":"unauthorized"}"#);
         }
         return handle_ws_upgrade(req, state);
@@ -665,6 +892,38 @@ async fn handle_http(req: Request<Incoming>, state: Arc<ServerState>) -> Respons
     let head_only = req.method() == Method::HEAD;
     let gzip = accepts_gzip(&req);
 
+    // Static assets and the entry page share the same auth gate: without it the
+    // whole dist stays downloadable with zero credentials.
+    match check_auth(&req, state.auth_token.as_deref(), &state.session) {
+        AuthStatus::Unauthorized => {
+            // A wrong token guess counts toward the throttle; a plain navigation does not.
+            if bearer_token(&req).is_some() || query_param(req.uri().query(), "token").is_some() {
+                state.login_attempts.record_failure(client);
+                if state.login_attempts.locked(&client) {
+                    return too_many_attempts_response(state.login_attempts.retry_after_secs(&client));
+                }
+            }
+            return login_page_response(state.credentials.is_some());
+        }
+        AuthStatus::QueryTokenValid => {
+            if let Some(ref token) = state.auth_token {
+                let rest = strip_query_param(req.uri().query(), "token");
+                // Collapse leading slashes so `//evil.example/?token=...` cannot become a protocol-relative redirect.
+                let safe_path = format!("/{}", raw_path.trim_start_matches('/'));
+                let target =
+                    if safe_path.ends_with('/') { format!("{safe_path}{rest}") } else { format!("{safe_path}/{rest}") };
+                return Response::builder()
+                    .status(StatusCode::FOUND)
+                    .header(header::LOCATION, target)
+                    .header(header::SET_COOKIE, auth_cookie_header(req.headers(), &safe_path, token))
+                    .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                    .body(Full::new(Bytes::new()))
+                    .unwrap();
+            }
+        }
+        AuthStatus::Authorized => {}
+    }
+
     // Resolve static assets inside `web_dir` (supporting reverse-proxy subpaths even when rewrite=false).
     if let Some((file_path, rel_path)) = resolve_static_asset(&state.web_dir, &effective_path) {
         if rel_path != "index.html" {
@@ -672,26 +931,6 @@ async fn handle_http(req: Request<Incoming>, state: Arc<ServerState>) -> Respons
         }
     } else if looks_like_asset_path(&effective_path) {
         return text_response(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "Not Found");
-    }
-
-    // Entry HTML page: enforce auth if configured.
-    match check_auth(&req, state.auth_token.as_deref()) {
-        AuthStatus::Unauthorized => return login_page_response(),
-        AuthStatus::QueryTokenValid => {
-            if let Some(ref token) = state.auth_token {
-                let rest = strip_query_param(req.uri().query(), "token");
-                let target =
-                    if raw_path.ends_with('/') { format!("{raw_path}{rest}") } else { format!("{raw_path}/{rest}") };
-                return Response::builder()
-                    .status(StatusCode::FOUND)
-                    .header(header::LOCATION, target)
-                    .header(header::SET_COOKIE, auth_cookie_header(&req, &raw_path, token))
-                    .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-                    .body(Full::new(Bytes::new()))
-                    .unwrap();
-            }
-        }
-        AuthStatus::Authorized => {}
     }
 
     // Ensure a trailing slash on subpath entry URLs so relative `./boot.js`, `./assets/...`,
@@ -711,38 +950,85 @@ async fn handle_http(req: Request<Incoming>, state: Arc<ServerState>) -> Respons
     serve_index_html(&state.web_dir, head_only, gzip).await
 }
 
-async fn handle_auth_post(req: Request<Incoming>, raw_path: &str, state: &ServerState) -> Response<Full<Bytes>> {
+async fn handle_auth_post(
+    req: Request<Incoming>,
+    raw_path: &str,
+    client: IpAddr,
+    state: &ServerState,
+) -> Response<Full<Bytes>> {
     let Some(expected) = state.auth_token.as_deref() else {
         return text_response(StatusCode::OK, "application/json", r#"{"ok":true}"#);
     };
-    let cookie_hdr = auth_cookie_header(&req, raw_path, expected);
-    let body = match req.into_body().collect().await {
-        Ok(b) => b.to_bytes(),
-        Err(_) => return text_response(StatusCode::BAD_REQUEST, "text/plain; charset=utf-8", "Bad Request"),
-    };
-    let supplied = serde_json::from_slice::<Value>(&body)
-        .ok()
-        .and_then(|v| v.get("token").and_then(Value::as_str).map(str::to_owned))
-        .or_else(|| {
-            let text = std::str::from_utf8(&body).ok()?;
-            query_param(Some(text), "token")
-        });
-    if let Some(token) = supplied
-        && constant_time_eq(&token, expected)
+    let (parts, body_stream) = req.into_parts();
+    const MAX_AUTH_BODY_BYTES: u64 = 64 * 1024;
+    if let Some(len) =
+        parts.headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok())
+        && len > MAX_AUTH_BODY_BYTES
     {
-        return Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::SET_COOKIE, cookie_hdr)
-            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-            .body(Full::new(Bytes::from_static(br#"{"ok":true}"#)))
-            .unwrap();
+        return text_response(StatusCode::PAYLOAD_TOO_LARGE, "application/json", r#"{"error":"body too large"}"#);
     }
-    text_response(StatusCode::UNAUTHORIZED, "application/json", r#"{"error":"invalid token"}"#)
+    // Drain the body first so an early reply cannot desync a keep-alive connection.
+    let body = match http_body_util::Limited::new(body_stream, MAX_AUTH_BODY_BYTES as usize).collect().await {
+        Ok(b) => b.to_bytes(),
+        Err(_) => {
+            return text_response(StatusCode::PAYLOAD_TOO_LARGE, "application/json", r#"{"error":"body too large"}"#);
+        }
+    };
+    if state.login_attempts.locked(&client) {
+        return too_many_attempts_response(state.login_attempts.retry_after_secs(&client));
+    }
+    // Password sign-in issues the per-run session credential, not the fixed token.
+    let cookie_hdr = auth_cookie_header(&parts.headers, raw_path, &state.session);
+    let json = serde_json::from_slice::<Value>(&body).ok();
+    let form_text = if json.is_none() { std::str::from_utf8(&body).ok().map(str::to_owned) } else { None };
+    let token = json
+        .as_ref()
+        .and_then(|v| v.get("token").and_then(Value::as_str).map(str::to_owned))
+        .or_else(|| form_text.as_deref().and_then(|t| query_param(Some(t), "token")));
+    let username = json
+        .as_ref()
+        .and_then(|v| v.get("username").and_then(Value::as_str).map(str::to_owned))
+        .or_else(|| form_text.as_deref().and_then(|t| query_param(Some(t), "username")));
+    let password = json
+        .as_ref()
+        .and_then(|v| v.get("password").and_then(Value::as_str).map(str::to_owned))
+        .or_else(|| form_text.as_deref().and_then(|t| query_param(Some(t), "password")));
+    let valid = if let Some(token) = token {
+        constant_time_eq(&token, expected)
+    } else if let (Some(user), Some(pass), Some(expected)) = (username, password, state.credentials.as_ref()) {
+        // Both compared, so a wrong username takes as long as a wrong password.
+        let user_ok = constant_time_eq(&user, &expected.username);
+        let pass_ok = constant_time_eq(&pass, &expected.password);
+        user_ok && pass_ok
+    } else {
+        false
+    };
+    if !valid {
+        state.login_attempts.record_failure(client);
+        return text_response(StatusCode::UNAUTHORIZED, "application/json", r#"{"error":"invalid credentials"}"#);
+    }
+    state.login_attempts.reset(&client);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::SET_COOKIE, cookie_hdr)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(Full::new(Bytes::from_static(br#"{"ok":true}"#)))
+        .unwrap()
 }
 
-fn login_page_response() -> Response<Full<Bytes>> {
-    const HTML: &str = r#"<!doctype html>
+fn too_many_attempts_response(retry_after: u64) -> Response<Full<Bytes>> {
+    Response::builder()
+        .status(StatusCode::TOO_MANY_REQUESTS)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::RETRY_AFTER, retry_after.to_string())
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(Full::new(Bytes::from_static(br#"{"error":"too many attempts, try again shortly"}"#)))
+        .unwrap()
+}
+
+fn login_page_response(password: bool) -> Response<Full<Bytes>> {
+    const PASSWORD_HTML: &str = r#"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -754,7 +1040,48 @@ fn login_page_response() -> Response<Full<Bytes>> {
   h1 { margin: 0; font-size: 16px; font-weight: 600; }
   p { margin: 0; font-size: 13px; color: #9da0a8; }
   input { background: #1e1f22; border: 1px solid #4e5157; border-radius: 4px; color: #dfe1e5; padding: 8px 10px; font-size: 13px; }
-  button { background: #3574f0; border: none; border-radius: 4px; color: #fff; padding: 8px 12px; font-size: 13px; font-weight: 500; cursor: pointer; }
+  button { background: #3574f0; border: none; border-radius: 4px; color: #fff; padding: 8px 12px; font-size: 13px; font-weight: 500; }
+  #err { color: #f75464; font-size: 12px; min-height: 16px; }
+</style>
+</head>
+<body>
+<form id="f">
+  <h1>OpenIDEA Web</h1>
+  <p>Sign in to continue to the IDE.</p>
+  <input id="u" name="username" type="text" placeholder="Username" autocomplete="username" autofocus required />
+  <input id="p" name="password" type="password" placeholder="Password" autocomplete="current-password" required />
+  <button type="submit">Sign In</button>
+  <div id="err" role="alert"></div>
+</form>
+<script>
+document.getElementById("f").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const username = document.getElementById("u").value;
+  const password = document.getElementById("p").value;
+  const res = await fetch(new URL("api/auth", location.href), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password }),
+  });
+  if (res.ok) location.reload();
+  else document.getElementById("err").textContent = res.status === 429 ? "Too many attempts, wait a minute" : "Invalid username or password";
+});
+</script>
+</body>
+</html>"#;
+    const TOKEN_HTML: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>OpenIDEA — Sign In</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #1e1f22; color: #dfe1e5; display: grid; place-items: center; min-height: 100vh; }
+  form { background: #2b2d30; border: 1px solid #393b40; border-radius: 8px; padding: 24px; width: min(360px, 90vw); display: flex; flex-direction: column; gap: 12px; }
+  h1 { margin: 0; font-size: 16px; font-weight: 600; }
+  p { margin: 0; font-size: 13px; color: #9da0a8; }
+  input { background: #1e1f22; border: 1px solid #4e5157; border-radius: 4px; color: #dfe1e5; padding: 8px 10px; font-size: 13px; }
+  button { background: #3574f0; border: none; border-radius: 4px; color: #fff; padding: 8px 12px; font-size: 13px; font-weight: 500; }
   #err { color: #f75464; font-size: 12px; min-height: 16px; }
 </style>
 </head>
@@ -776,17 +1103,28 @@ document.getElementById("f").addEventListener("submit", async (e) => {
     body: JSON.stringify({ token }),
   });
   if (res.ok) location.reload();
-  else document.getElementById("err").textContent = "Invalid token";
+  else document.getElementById("err").textContent = res.status === 429 ? "Too many attempts, wait a minute" : "Invalid token";
 });
 </script>
 </body>
 </html>"#;
-    Response::builder()
+    page_headers(Response::builder())
         .status(StatusCode::UNAUTHORIZED)
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
         .header(header::CACHE_CONTROL, "no-store")
-        .body(Full::new(Bytes::from_static(HTML.as_bytes())))
+        .body(Full::new(Bytes::from_static(if password { PASSWORD_HTML } else { TOKEN_HTML }.as_bytes())))
         .unwrap()
+}
+
+/// Headers of the pages the browser shows (the workbench and the sign-in page): no other site
+/// may frame them, which would let it trick a click into the IDE, and nothing is guessed from
+/// content or leaked through `Referer`.
+fn page_headers(builder: hyper::http::response::Builder) -> hyper::http::response::Builder {
+    builder
+        .header(header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'; object-src 'none'; base-uri 'self'")
+        .header(header::X_FRAME_OPTIONS, "DENY")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::REFERRER_POLICY, "no-referrer")
 }
 
 fn handle_ws_upgrade(req: Request<Incoming>, state: Arc<ServerState>) -> Response<Full<Bytes>> {
@@ -797,10 +1135,7 @@ fn handle_ws_upgrade(req: Request<Incoming>, state: Arc<ServerState>) -> Respons
     let accept = derive_accept_key(key.as_bytes());
     tokio::spawn(async move {
         match hyper::upgrade::on(req).await {
-            Ok(upgraded) => {
-                let ws = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, None).await;
-                serve_ws_session(ws, state).await;
-            }
+            Ok(upgraded) => serve_ws_session(TokioIo::new(upgraded), state).await,
             Err(e) => tracing::warn!("WebSocket upgrade failed: {e}"),
         }
     });
@@ -813,80 +1148,60 @@ fn handle_ws_upgrade(req: Request<Incoming>, state: Arc<ServerState>) -> Respons
         .unwrap()
 }
 
-fn collect_arg_channels(val: &Value, out: &mut Vec<u64>) {
-    match val {
-        Value::Object(map) => {
-            if map.len() == 1
-                && let Some(id) = map.get("$channel").and_then(Value::as_u64)
-            {
-                out.push(id);
-                return;
-            }
-            for v in map.values() {
-                collect_arg_channels(v, out);
-            }
-        }
-        Value::Array(items) => {
-            for v in items {
-                collect_arg_channels(v, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-async fn serve_ws_session<S>(ws: WebSocketStream<S>, state: Arc<ServerState>)
+async fn serve_ws_session<S>(io: S, state: Arc<ServerState>)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
+    // The timeout is per write that accepts no bytes, so a large frame still in progress stays up.
+    let ws = WebSocketStream::from_raw_socket(WriteProgress::new(io, WS_WRITE_TIMEOUT), Role::Server, None).await;
     let (mut ws_tx, mut ws_rx) = ws.split();
-    // Unbounded like the stdio transport's writer: a dropped channel message or event would
-    // leave a terminal, run console or tool window silently out of step.
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<ServerMessage>();
+    let stop = CancellationToken::new();
+    let (tx, mut out_rx) = mpsc::unbounded_channel();
+    let out_tx = SessionOut { tx, slots: Arc::new(tokio::sync::Semaphore::new(WS_WRITE_SLOTS)), stop: stop.clone() };
     let (superseded_tx, mut superseded_rx) = oneshot::channel::<()>();
     let active_requests: Arc<Mutex<HashSet<RequestId>>> = Arc::new(Mutex::new(HashSet::new()));
 
     // Writer task forwards queued server messages and emits periodic keepalive pings.
+    let writer_stop = stop.clone();
+    let writer_out = out_tx.clone();
     let writer = tokio::spawn(async move {
         let mut ping = tokio::time::interval(WS_PING_INTERVAL);
+        ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         ping.tick().await;
         let mut superseded_tx = Some(superseded_tx);
         loop {
             tokio::select! {
-                msg = out_rx.recv() => {
-                    let Some(msg) = msg else { break };
-                    let is_superseded = matches!(msg, ServerMessage::Superseded);
-                    match serde_json::to_string(&msg) {
-                        Ok(text) => {
-                            if ws_tx.send(WsMessage::Text(text.into())).await.is_err() {
-                                break;
-                            }
-                        }
-                        Err(e) => tracing::warn!("failed to serialize WebSocket message: {e}"),
-                    }
-                    if is_superseded {
-                        let _ = ws_tx.send(WsMessage::Close(None)).await;
-                        if let Some(tx) = superseded_tx.take() {
-                            let _ = tx.send(());
-                        }
+                biased;
+                _ = writer_stop.cancelled() => break,
+                queued = out_rx.recv() => {
+                    let Some(QueuedFrame { frame, _permit }) = queued else { break };
+                    let ok = deliver_frame(&mut ws_tx, &writer_out, &writer_stop, frame, &mut superseded_tx).await;
+                    drop(_permit);
+                    if !ok {
                         break;
                     }
                 }
                 _ = ping.tick() => {
-                    if ws_tx.send(WsMessage::Ping(Bytes::new())).await.is_err() {
+                    // Ping shares the byte budget. A full queue disconnects instead of queueing forever.
+                    if !writer_out.enqueue(WsFrame::Ping, 1) {
                         break;
                     }
                 }
             }
         }
+        writer_stop.cancel();
     });
 
     let mut window_label: Option<String> = None;
     let mut sub_id: Option<u64> = None;
+    let mut shutdown_rx = state.shutdown.clone();
 
     loop {
         let frame = tokio::select! {
+            biased;
+            _ = stop.cancelled() => break,
             _ = &mut superseded_rx => break,
+            _ = wait_for_shutdown(&mut shutdown_rx) => break,
             next = ws_rx.next() => match next {
                 Some(f) => f,
                 None => break,
@@ -913,7 +1228,9 @@ where
 
         match parsed {
             ClientMessage::Ping => {
-                let _ = out_tx.send(ServerMessage::Pong);
+                if !out_tx.send(ServerMessage::Pong) {
+                    break;
+                }
             }
             ClientMessage::Hello { window, project } => {
                 if let (Some(old_w), Some(old_id)) = (window_label.take(), sub_id.take()) {
@@ -925,14 +1242,11 @@ where
                 state.shell.seed_launch(&state.host, &label, requested);
                 window_label = Some(label.clone());
                 sub_id = Some(id);
-                if out_tx
-                    .send(ServerMessage::Ready {
-                        window: label,
-                        instance: state.instance.clone(),
-                        server: rpc::server_info(None),
-                    })
-                    .is_err()
-                {
+                if !out_tx.send(ServerMessage::Ready {
+                    window: label,
+                    instance: state.instance.clone(),
+                    server: rpc::server_info(None),
+                }) {
                     break;
                 }
             }
@@ -948,8 +1262,7 @@ where
                         label
                     }
                 };
-                let mut arg_channels = Vec::new();
-                collect_arg_channels(&args, &mut arg_channels);
+                let channels = rpc::ArgChannels::nested(&args);
                 let req_id = args.get("request").and_then(|v| serde_json::from_value::<RequestId>(v.clone()).ok());
                 if let Some(req) = req_id {
                     active_requests.lock().insert(req);
@@ -958,13 +1271,9 @@ where
                 let tx = out_tx.clone();
                 let active_requests = active_requests.clone();
                 tokio::spawn(async move {
-                    let opened_channels: Arc<Mutex<HashSet<u64>>> = Arc::new(Mutex::new(HashSet::new()));
                     let ch_tx = tx.clone();
-                    let opened_for_sink = opened_channels.clone();
-                    let channel_sink: ChannelSink = Arc::new(move |signal: ChannelSignal| match signal {
-                        ChannelSignal::Opened(cid) => {
-                            opened_for_sink.lock().insert(cid);
-                        }
+                    let channel_sink = channels.sink(move |signal: ChannelSignal| match signal {
+                        ChannelSignal::Opened(_) => {}
                         ChannelSignal::Data(msg) => {
                             let _ = ch_tx.send(ServerMessage::Channel { id: msg.id, data: msg.data });
                         }
@@ -981,13 +1290,8 @@ where
                         active_requests.lock().remove(&req);
                     }
                     // Close any channel arguments the command never claimed (e.g. validation or trust error).
-                    if !arg_channels.is_empty() {
-                        let opened = opened_channels.lock();
-                        for cid in arg_channels {
-                            if !opened.contains(&cid) {
-                                let _ = tx.send(ServerMessage::ChannelEnd { id: cid });
-                            }
-                        }
+                    for cid in channels.unclaimed() {
+                        let _ = tx.send(ServerMessage::ChannelEnd { id: cid });
                     }
                     let _ = tx.send(reply);
                 });
@@ -995,6 +1299,8 @@ where
         }
     }
 
+    // Unblock a writer stuck on a socket the client is no longer reading.
+    stop.cancel();
     // Cancel any cancellable requests still running for this disconnected session.
     let pending_reqs: Vec<RequestId> = active_requests.lock().drain().collect();
     for req in pending_reqs {
@@ -1006,6 +1312,129 @@ where
     }
     drop(out_tx);
     let _ = writer.await;
+}
+
+async fn deliver_frame<S>(
+    ws_tx: &mut S,
+    out: &SessionOut,
+    stop: &CancellationToken,
+    frame: WsFrame,
+    superseded_tx: &mut Option<oneshot::Sender<()>>,
+) -> bool
+where
+    S: Sink<WsMessage> + Unpin,
+    S::Error: std::fmt::Display,
+{
+    match frame {
+        WsFrame::Text { text, superseded } => {
+            if !send_ws(ws_tx, stop, WsMessage::Text(text.into())).await {
+                return false;
+            }
+            if !superseded {
+                return true;
+            }
+            // Close is part of the same budget. The Superseded text is already written.
+            if let Some(permit) = out.acquire(1) {
+                let _ = send_ws(ws_tx, stop, WsMessage::Close(None)).await;
+                drop(permit);
+            }
+            if let Some(tx) = superseded_tx.take() {
+                let _ = tx.send(());
+            }
+            false
+        }
+        WsFrame::Ping => send_ws(ws_tx, stop, WsMessage::Ping(Bytes::new())).await,
+    }
+}
+
+async fn send_ws<S>(ws_tx: &mut S, stop: &CancellationToken, message: WsMessage) -> bool
+where
+    S: Sink<WsMessage> + Unpin,
+    S::Error: std::fmt::Display,
+{
+    tokio::select! {
+        biased;
+        _ = stop.cancelled() => false,
+        result = ws_tx.send(message) => match result {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::debug!("websocket write failed: {error}");
+                stop.cancel();
+                false
+            }
+        },
+    }
+}
+
+/// Fails a write that accepts no bytes for `limit`. Bytes that do land reset the deadline,
+/// so one large WebSocket frame may take longer than `limit`.
+struct WriteProgress<S> {
+    inner: S,
+    limit: Duration,
+    deadline: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl<S> WriteProgress<S> {
+    fn new(inner: S, limit: Duration) -> Self {
+        Self { inner, limit, deadline: None }
+    }
+}
+
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for WriteProgress<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for WriteProgress<S> {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+        let this = self.get_mut();
+        poll_with_progress(&mut this.inner, &mut this.deadline, this.limit, cx, |inner, cx| {
+            Pin::new(inner).poll_write(cx, buf)
+        })
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        poll_with_progress(&mut this.inner, &mut this.deadline, this.limit, cx, |inner, cx| {
+            Pin::new(inner).poll_flush(cx)
+        })
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        poll_with_progress(&mut this.inner, &mut this.deadline, this.limit, cx, |inner, cx| {
+            Pin::new(inner).poll_shutdown(cx)
+        })
+    }
+}
+
+fn poll_with_progress<S, T>(
+    inner: &mut S,
+    deadline: &mut Option<Pin<Box<tokio::time::Sleep>>>,
+    limit: Duration,
+    cx: &mut Context<'_>,
+    poll: impl FnOnce(&mut S, &mut Context<'_>) -> Poll<std::io::Result<T>>,
+) -> Poll<std::io::Result<T>> {
+    match poll(inner, cx) {
+        Poll::Ready(result) => {
+            *deadline = None;
+            Poll::Ready(result)
+        }
+        Poll::Pending => {
+            let sleep = deadline.get_or_insert_with(|| Box::pin(tokio::time::sleep(limit)));
+            if std::future::Future::poll(sleep.as_mut(), cx).is_ready() {
+                *deadline = None;
+                Poll::Ready(Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "websocket write made no progress")))
+            } else {
+                Poll::Pending
+            }
+        }
+    }
 }
 
 fn sanitize_window_label(raw: Option<&str>) -> String {
@@ -1076,7 +1505,7 @@ fn resolve_static_asset(web_dir: &Path, request_path: &str) -> Option<(PathBuf, 
         if candidate.components().any(|c| matches!(c, Component::ParentDir)) {
             continue;
         }
-        if let Ok(canon) = dunce::canonicalize(&candidate)
+        if let Ok(canon) = ide_core::canonicalize(&candidate)
             && canon.starts_with(web_dir)
             && canon.is_file()
         {
@@ -1228,7 +1657,7 @@ async fn serve_index_html(web_dir: &Path, head_only: bool, gzip: bool) -> Respon
     };
     let len = payload.len();
     let body = if head_only { Bytes::new() } else { payload };
-    let mut builder = Response::builder()
+    let mut builder = page_headers(Response::builder())
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
         .header(header::CONTENT_LENGTH, len.to_string())
@@ -1244,10 +1673,21 @@ async fn serve_index_html(web_dir: &Path, head_only: bool, gzip: bool) -> Respon
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn pages_cannot_be_framed_by_other_sites() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("index.html"), "<html><head></head><body></body></html>").unwrap();
+        let response = serve_index_html(dir.path(), false, false).await;
+        let headers = response.headers();
+        assert_eq!(headers[header::X_FRAME_OPTIONS], "DENY");
+        assert!(headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("frame-ancestors 'none'"));
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    }
+
     #[test]
     fn resolves_direct_and_reverse_proxy_prefixed_assets_safely() {
         let dir = tempfile::tempdir().unwrap();
-        let web_dir = dunce::canonicalize(dir.path()).unwrap();
+        let web_dir = ide_core::canonicalize(dir.path()).unwrap();
         std::fs::create_dir_all(web_dir.join("assets")).unwrap();
         std::fs::write(web_dir.join("boot.js"), "console.log('boot');").unwrap();
         std::fs::write(web_dir.join("assets/app.js"), "export {};").unwrap();
@@ -1333,6 +1773,7 @@ mod tests {
                 project: Some(project_dir.clone()),
                 trust_project: true,
                 auth_token: None,
+                credentials: None,
             },
             home_dir,
         )
@@ -1458,6 +1899,7 @@ mod tests {
                 project: None,
                 trust_project: true,
                 auth_token: Some("secret-token-123".into()),
+                credentials: None,
             },
             home_dir,
         )
@@ -1480,6 +1922,236 @@ mod tests {
         let (status, _, html) = http_get(server.addr, "/", &[("Authorization", "Bearer secret-token-123")]).await;
         assert_eq!(status, 200);
         assert!(html.contains(WEB_META_TAG));
+
+        server.shutdown().await;
+    }
+
+    async fn http_post(addr: SocketAddr, path: &str, body: &str) -> (u16, HashMap<String, String>, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        let (head, resp_body) = text.split_once("\r\n\r\n").unwrap();
+        let mut lines = head.split("\r\n");
+        let status: u16 = lines.next().unwrap().split_whitespace().nth(1).unwrap().parse().unwrap();
+        let mut headers = HashMap::new();
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+            }
+        }
+        (status, headers, resp_body.to_owned())
+    }
+
+    #[tokio::test]
+    async fn username_password_login_issues_session_cookie() {
+        let tmp = tempfile::tempdir().unwrap();
+        let web_dir = tmp.path().join("dist");
+        let home_dir = tmp.path().join("home");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>").unwrap();
+
+        let server = start(
+            WebServerConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+                base_path: None,
+                web_dir,
+                project: None,
+                trust_project: true,
+                auth_token: Some("server-token".into()),
+                credentials: Some(WebCredentials { username: "user".into(), password: "user".into() }),
+            },
+            home_dir,
+        )
+        .await
+        .unwrap();
+
+        // Unauthenticated entry shows the sign-in form.
+        let (status, _, html) = http_get(server.addr, "/", &[]).await;
+        assert_eq!(status, 401);
+        assert!(html.contains("name=\"username\""));
+
+        // Wrong password is rejected.
+        let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"nope"}"#).await;
+        assert_eq!(status, 401);
+
+        // Correct credentials issue the per-run session credential, not the fixed token,
+        // as a long-lived HttpOnly cookie.
+        let (status, headers, body) =
+            http_post(server.addr, "/api/auth", r#"{"username":"user","password":"user"}"#).await;
+        assert_eq!(status, 200, "body={body}");
+        let cookie = headers.get("set-cookie").unwrap();
+        assert!(!cookie.contains("openidea_token=server-token"), "cookie={cookie}");
+        assert!(cookie.contains("Max-Age="), "cookie={cookie}");
+        assert!(cookie.contains("HttpOnly"), "cookie={cookie}");
+        let session =
+            cookie.split(';').find_map(|part| part.trim().strip_prefix("openidea_token=")).unwrap().to_owned();
+
+        // The issued session cookie alone authorizes the entry page.
+        let (status, _, html) = http_get(server.addr, "/", &[("Cookie", &format!("openidea_token={session}"))]).await;
+        assert_eq!(status, 200);
+        assert!(html.contains(WEB_META_TAG));
+
+        // The legacy token POST still works.
+        let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"token":"server-token"}"#).await;
+        assert_eq!(status, 200);
+
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn repeated_failed_logins_are_throttled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let web_dir = tmp.path().join("dist");
+        let home_dir = tmp.path().join("home");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>").unwrap();
+
+        let server = start(
+            WebServerConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+                base_path: None,
+                web_dir,
+                project: None,
+                trust_project: true,
+                auth_token: Some("server-token".into()),
+                credentials: Some(WebCredentials { username: "user".into(), password: "user".into() }),
+            },
+            home_dir,
+        )
+        .await
+        .unwrap();
+
+        for _ in 0..LOGIN_MAX_FAILURES {
+            let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"bad"}"#).await;
+            assert_eq!(status, 401);
+        }
+        let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"user"}"#).await;
+        assert_eq!(status, 429);
+
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn throttle_lockout_includes_retry_after_and_success_resets_counter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let web_dir = tmp.path().join("dist");
+        let home_dir = tmp.path().join("home");
+        std::fs::create_dir_all(web_dir.join("assets")).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>").unwrap();
+        std::fs::write(web_dir.join("assets").join("app.js"), "window.__APP=1;").unwrap();
+
+        let server = start(
+            WebServerConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+                base_path: None,
+                web_dir,
+                project: None,
+                trust_project: true,
+                auth_token: Some("server-token".into()),
+                credentials: Some(WebCredentials { username: "user".into(), password: "user".into() }),
+            },
+            home_dir,
+        )
+        .await
+        .unwrap();
+
+        // Fewer failures than the lockout, then a successful login clears the counter:
+        // one more failure right after stays at 401 instead of locking the user out.
+        for _ in 0..(LOGIN_MAX_FAILURES - 1) {
+            let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"bad"}"#).await;
+            assert_eq!(status, 401);
+        }
+        let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"user"}"#).await;
+        assert_eq!(status, 200);
+        let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"bad"}"#).await;
+        assert_eq!(status, 401);
+
+        // Lock out from a clean slate and check the Retry-After header.
+        let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"user"}"#).await;
+        assert_eq!(status, 200);
+        for _ in 0..LOGIN_MAX_FAILURES {
+            let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"bad"}"#).await;
+            assert_eq!(status, 401);
+        }
+        let (status, headers, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"bad"}"#).await;
+        assert_eq!(status, 429);
+        let retry_after = headers.get("retry-after").expect("Retry-After on 429");
+        assert!(retry_after.parse::<u64>().is_ok_and(|v| (1..=60).contains(&v)), "retry-after={retry_after}");
+
+        // Static assets are gated by the same auth as the entry page.
+        let (status, _, _) = http_get(server.addr, "/assets/app.js", &[]).await;
+        assert_eq!(status, 401);
+        let (status, _, _) =
+            http_get(server.addr, "/assets/app.js", &[("Cookie", "openidea_token=server-token")]).await;
+        assert_eq!(status, 200);
+
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn auth_body_size_is_capped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let web_dir = tmp.path().join("dist");
+        let home_dir = tmp.path().join("home");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>").unwrap();
+
+        let server = start(
+            WebServerConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+                base_path: None,
+                web_dir,
+                project: None,
+                trust_project: true,
+                auth_token: Some("server-token".into()),
+                credentials: None,
+            },
+            home_dir,
+        )
+        .await
+        .unwrap();
+
+        // Oversized Content-Length is rejected before the body is read; the server
+        // closes early, so tolerate a connection reset while draining.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let big = format!("{}{}", "{\"username\":\"user\",\"password\":\"", "x".repeat(100 * 1024));
+        let mut stream = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+        let req = format!(
+            "POST /api/auth HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            server.addr,
+            big.len(),
+            big
+        );
+        let _ = stream.write_all(req.as_bytes()).await;
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            match stream.read(&mut chunk).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.starts_with(b"HTTP/1.1 413") {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => break,
+                Err(e) => panic!("read failed: {e}"),
+            }
+        }
+        let head = String::from_utf8_lossy(&buf);
+        let status: u16 = head.split_whitespace().nth(1).expect("status line").parse().unwrap();
+        assert_eq!(status, 413, "head={head}");
 
         server.shutdown().await;
     }
@@ -1507,6 +2179,7 @@ mod tests {
                 project: None,
                 trust_project: true,
                 auth_token: None,
+                credentials: None,
             },
             home_dir,
         )
@@ -1554,6 +2227,7 @@ mod tests {
                 project: Some(proj_dir),
                 trust_project: true,
                 auth_token: None,
+                credentials: None,
             },
             home_dir,
         )
@@ -1618,6 +2292,7 @@ mod tests {
                 project: None,
                 trust_project: true,
                 auth_token: None,
+                credentials: None,
             },
             home_dir,
         )
@@ -1658,6 +2333,7 @@ mod tests {
                 project: None,
                 trust_project: true,
                 auth_token: None,
+                credentials: None,
             },
             home_dir,
         )
@@ -1697,6 +2373,102 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn password_sign_in_is_off_without_credentials() {
+        let tmp = tempfile::tempdir().unwrap();
+        let web_dir = tmp.path().join("dist");
+        let home_dir = tmp.path().join("home");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>").unwrap();
+
+        let server = start(
+            WebServerConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+                base_path: None,
+                web_dir,
+                project: None,
+                trust_project: false,
+                auth_token: Some("server-token".into()),
+                credentials: None,
+            },
+            home_dir,
+        )
+        .await
+        .unwrap();
+
+        // The entry page asks for the token, not a username and password.
+        let (status, _, html) = http_get(server.addr, "/", &[]).await;
+        assert_eq!(status, 401);
+        assert!(html.contains("name=\"token\""));
+        assert!(!html.contains("name=\"username\""));
+
+        // No username and password gets in, not even the old built-in default.
+        let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"user"}"#).await;
+        assert_eq!(status, 401);
+        let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"","password":""}"#).await;
+        assert_eq!(status, 401);
+        let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"token":"server-token"}"#).await;
+        assert_eq!(status, 200);
+
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn repeated_wrong_query_tokens_are_throttled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let web_dir = tmp.path().join("dist");
+        let home_dir = tmp.path().join("home");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>").unwrap();
+
+        let server = start(
+            WebServerConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+                base_path: None,
+                web_dir,
+                project: None,
+                trust_project: false,
+                auth_token: Some("server-token".into()),
+                credentials: Some(WebCredentials { username: "user".into(), password: "user".into() }),
+            },
+            home_dir,
+        )
+        .await
+        .unwrap();
+
+        for _ in 0..(LOGIN_MAX_FAILURES - 1) {
+            let (status, _, _) = http_get(server.addr, "/?token=wrong", &[]).await;
+            assert_eq!(status, 401);
+        }
+        // The final failure trips the lock: the token-carrying GET itself gets 429.
+        let (status, headers, _) = http_get(server.addr, "/?token=wrong", &[]).await;
+        assert_eq!(status, 429);
+        let retry_after = headers.get("retry-after").expect("Retry-After on 429");
+        assert!(retry_after.parse::<u64>().is_ok_and(|v| (1..=60).contains(&v)), "retry-after={retry_after}");
+
+        // While locked, even the correct password is refused for the window.
+        let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"user"}"#).await;
+        assert_eq!(status, 429);
+
+        // A further token-carrying GET on a static path is also refused with 429 + Retry-After.
+        let (status, headers, _) = http_get(server.addr, "/assets/app.js?token=wrong", &[]).await;
+        assert_eq!(status, 429);
+        let retry_after = headers.get("retry-after").expect("Retry-After on 429");
+        assert!(retry_after.parse::<u64>().is_ok_and(|v| (1..=60).contains(&v)), "retry-after={retry_after}");
+
+        // A correct token still passes even while locked.
+        let (status, _, _) = http_get(server.addr, "/?token=server-token", &[]).await;
+        assert_eq!(status, 302);
+
+        // Plain navigation without a token never counted and still gets the login page.
+        let (status, _, _) = http_get(server.addr, "/", &[]).await;
+        assert_eq!(status, 401);
+
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn scopes_auth_cookie_path_and_sets_secure_behind_https_proxy() {
         assert_eq!(cookie_scope_path("/"), "/");
         assert_eq!(cookie_scope_path("/user/proj/r/session/1/"), "/user/proj/r/session/1/");
@@ -1717,6 +2489,7 @@ mod tests {
                 project: None,
                 trust_project: true,
                 auth_token: Some("tok-abc".into()),
+                credentials: None,
             },
             home_dir,
         )
@@ -1732,5 +2505,282 @@ mod tests {
         assert!(cookie.contains("HttpOnly"), "cookie={cookie}");
 
         server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn shutdown_closes_idle_keep_alive_and_websocket_connections() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let web_dir = tmp.path().join("dist");
+        let home_dir = tmp.path().join("home");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>").unwrap();
+
+        let server1 = start(
+            WebServerConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+                base_path: None,
+                web_dir: web_dir.clone(),
+                project: None,
+                trust_project: true,
+                auth_token: Some("token-run-1".into()),
+                credentials: None,
+            },
+            home_dir.clone(),
+        )
+        .await
+        .unwrap();
+        let port = server1.addr.port();
+
+        // Keep an HTTP/1.1 keep-alive connection open to server1 (mirrors a browser's connection pool).
+        let mut keep_alive = tokio::net::TcpStream::connect(server1.addr).await.unwrap();
+        let req = format!(
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {AUTH_COOKIE_NAME}=token-run-1\r\nConnection: keep-alive\r\n\r\n"
+        );
+        keep_alive.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = [0u8; 4096];
+        let n = keep_alive.read(&mut buf).await.unwrap();
+        let resp = String::from_utf8_lossy(&buf[..n]);
+        assert!(resp.starts_with("HTTP/1.1 200"), "first request on keep-alive should succeed: {resp}");
+
+        // Also hold an active WebSocket connection to server1.
+        let mut ws_req = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(format!(
+            "ws://127.0.0.1:{port}/api/ws"
+        ))
+        .unwrap();
+        ws_req.headers_mut().insert(header::COOKIE, HeaderValue::from_static("openidea_token=token-run-1"));
+        let (mut ws, _) = tokio_tungstenite::connect_async(ws_req).await.unwrap();
+
+        server1.shutdown().await;
+
+        // The idle keep-alive TCP socket must be closed by shutdown so a browser cannot reuse it
+        // against the stopped instance after a restart on the same port.
+        let eof = tokio::time::timeout(Duration::from_secs(2), keep_alive.read(&mut buf)).await.unwrap();
+        assert!(matches!(eof, Ok(0) | Err(_)), "keep-alive socket should be closed after shutdown, got {eof:?}");
+
+        // The active WebSocket must also terminate on shutdown.
+        let ws_end = tokio::time::timeout(Duration::from_secs(2), ws.next()).await.unwrap();
+        assert!(
+            matches!(ws_end, None | Some(Ok(WsMessage::Close(_))) | Some(Err(_))),
+            "websocket should close after shutdown, got {ws_end:?}"
+        );
+
+        // Restarting on the same port with a new token works cleanly even when the client still sends the old cookie.
+        let server2 = start(
+            WebServerConfig {
+                host: "127.0.0.1".into(),
+                port,
+                base_path: None,
+                web_dir,
+                project: None,
+                trust_project: true,
+                auth_token: Some("token-run-2".into()),
+                credentials: None,
+            },
+            home_dir,
+        )
+        .await
+        .unwrap();
+
+        let (status, headers, _) =
+            http_get(server2.addr, "/?token=token-run-2", &[("Cookie", "openidea_token=token-run-1")]).await;
+        assert_eq!(status, 302);
+        assert!(headers.get("set-cookie").is_some_and(|c| c.contains("openidea_token=token-run-2")));
+
+        // Even with an already-valid cookie, a valid ?token= URL still redirects to strip the token from the address bar.
+        let (status, _, _) =
+            http_get(server2.addr, "/?token=token-run-2", &[("Cookie", "openidea_token=token-run-2")]).await;
+        assert_eq!(status, 302);
+
+        server2.shutdown().await;
+    }
+
+    /// A client that finishes Hello and then stops reading must be disconnected once the
+    /// outbound byte budget is full. The subscription is dropped and an in-flight request
+    /// is cancelled. Queueing past that budget means the session is still unbounded.
+    #[tokio::test]
+    async fn stopped_reader_is_unsubscribed_within_the_outbound_byte_budget() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let budget_slots = WS_WRITE_SLOTS;
+        let started = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut dispatcher = Dispatcher::default();
+        {
+            let started = started.clone();
+            let cancelled = cancelled.clone();
+            dispatcher.add("block_until_cancel", crate::catalogue::TrustClass::Always, move |call| {
+                let started = started.clone();
+                let cancelled = cancelled.clone();
+                async move {
+                    let id = call.arg::<ide_core::RequestId>("request")?;
+                    let token = call.host.begin_request(id);
+                    started.store(true, Ordering::Release);
+                    token.cancelled().await;
+                    cancelled.store(true, Ordering::Release);
+                    Ok(())
+                }
+            });
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let hub = Arc::new(WebEventHub::default());
+        let host = Arc::new(Host::new(HostConfig {
+            sink_for: Box::new({
+                let hub = hub.clone();
+                move |window| hub.sink_for(window.to_owned())
+            }),
+            ..HostConfig::for_test(tmp.path())
+        }));
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let state = Arc::new(ServerState {
+            host,
+            dispatcher,
+            shell: Arc::new(commands::WebShellState::new(tmp.path(), None, false)),
+            hub: hub.clone(),
+            web_dir: tmp.path().to_path_buf(),
+            base_path: None,
+            auth_token: None,
+            credentials: None,
+            login_attempts: LoginAttempts::default(),
+            session: "test-session".into(),
+            instance: "test-instance".into(),
+            shutdown: shutdown_rx,
+        });
+
+        // Small buffer: the writer blocks as soon as the client stops reading, so further
+        // events sit in the session queue instead of draining.
+        let (client_io, server_io) = tokio::io::duplex(64);
+        let session = tokio::spawn(serve_ws_session(server_io, state.clone()));
+        let mut client = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            client
+                .send(WsMessage::Text(json!({ "type": "hello", "window": "main" }).to_string().into()))
+                .await
+                .unwrap();
+            let ready = next_text(&mut client).await;
+            let ready: Value = serde_json::from_str(&ready).unwrap();
+            assert_eq!(ready["type"], "ready");
+            client
+                .send(WsMessage::Text(
+                    json!({
+                        "type": "invoke",
+                        "id": 1,
+                        "cmd": "block_until_cancel",
+                        "args": { "request": 7 }
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+        })
+        .await
+        .expect("websocket hello");
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !started.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("request started");
+        assert_eq!(window_subscribers(&hub, "main"), 1);
+
+        // Stop reading. Hold the socket open so the server is not told the client left.
+        let sent = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut sent = 0usize;
+            loop {
+                if window_subscribers(&hub, "main") == 0 {
+                    return sent;
+                }
+                hub.emit(
+                    Some("main"),
+                    IdeEvent::Notify {
+                        level: ide_core::event::NotifyLevel::Info,
+                        title: "tick".into(),
+                        body: Some("x".repeat(128)),
+                    },
+                );
+                sent += 1;
+                if sent > budget_slots + 1 {
+                    return sent;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("event flood");
+
+        assert_eq!(
+            window_subscribers(&hub, "main"),
+            0,
+            "still subscribed after {sent} events; budget is {budget_slots} slots"
+        );
+        assert!(sent <= budget_slots + 1, "queued {sent} events past the {budget_slots}-slot outbound budget");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !cancelled.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("in-flight request cancelled");
+        tokio::time::timeout(Duration::from_secs(2), session).await.expect("session ended").unwrap();
+        drop(client);
+        drop(shutdown_tx);
+    }
+
+    fn window_subscribers(hub: &WebEventHub, window: &str) -> usize {
+        hub.subscribers.read().get(window).map(|list| list.len()).unwrap_or(0)
+    }
+
+    async fn next_text<S>(client: &mut WebSocketStream<S>) -> String
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        loop {
+            match client.next().await.unwrap().unwrap() {
+                WsMessage::Text(text) => return text.to_string(),
+                WsMessage::Ping(_) | WsMessage::Pong(_) => continue,
+                other => panic!("expected a text frame, got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn write_progress_timeout_fires_when_no_bytes_are_accepted() {
+        use tokio::io::AsyncWriteExt;
+
+        let (_client, server) = tokio::io::duplex(1);
+        let mut writer = WriteProgress::new(server, Duration::from_secs(10));
+        let started = tokio::time::Instant::now();
+        let error = writer.write_all(&[0u8; 64]).await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() >= WS_WRITE_TIMEOUT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn write_progress_timeout_allows_a_frame_that_keeps_making_progress() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        const CHUNK: usize = 64 * 1024;
+        let (mut client, server) = tokio::io::duplex(CHUNK);
+        let payload = vec![b'x'; 8 * CHUNK];
+        let len = payload.len();
+        let write = tokio::spawn(async move {
+            let mut writer = WriteProgress::new(server, Duration::from_secs(1));
+            writer.write_all(&payload).await.unwrap();
+            writer.flush().await.unwrap();
+        });
+        let mut received = vec![0u8; len];
+        for chunk in received.chunks_mut(CHUNK) {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            client.read_exact(chunk).await.unwrap();
+        }
+        write.await.unwrap();
+        assert_eq!(received, vec![b'x'; len]);
     }
 }

@@ -180,13 +180,35 @@ describe("Send to Agent from the editor", () => {
     expect(sent().text).toBe("@pom.xml @pom.xml:2 @src/");
   });
 
-  it("the whole file without a selection; a file outside the projects shows the notice", () => {
+  it("the whole file without a selection; a file outside the projects is attached", () => {
     setup({ members: [BACK, FRONT], homeRoot: BACK });
     openEditor(`${BACK}/pom.xml`);
     sendSelection();
     expect(sent().text).toBe("@pom.xml");
-    openEditor("/tmp/scratch.txt");
-    expect(sendSelection()).toBe(false);
-    expect(mocks.notify).toHaveBeenCalledWith({ level: "info", title: NOTICE });
+    openEditor("/usr/lib/python3.12/logging/__init__.py");
+    expect(sendSelection()).toBe(true);
+    expect(composerDraft(HOME).files).toContainEqual({
+      path: "/usr/lib/python3.12/logging/__init__.py",
+      rel: "__init__.py",
+      attached: true,
+    });
+    expect(mocks.notify).not.toHaveBeenCalled();
+  });
+
+  it("selected code of a file outside the projects goes into the message (#11479)", () => {
+    setup({ members: [BACK, FRONT], homeRoot: BACK });
+    const lib = "/usr/lib/python3.12/logging/__init__.py";
+    openEditor(lib, 2, 5);
+    expect(sendSelection()).toBe(true);
+    expect(sent()).toEqual({ text: `${lib}:2-3\n\`\`\`\nb\nc\n\`\`\``, files: [] });
+    expect(mocks.notify).not.toHaveBeenCalled();
+  });
+
+  it("a snippet's fence is longer than any backtick run in it", () => {
+    setup({});
+    const state = EditorState.create({ doc: "x = '```'\n", selection: EditorSelection.single(0, 9) });
+    mocks.editor = { ctx: { path: "/opt/lib/m.py" }, view: { state } };
+    sendSelection();
+    expect(sent().text).toBe("/opt/lib/m.py:1\n````\nx = '```'\n````");
   });
 });

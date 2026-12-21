@@ -428,6 +428,26 @@ fn script_class_change(body: Node, text: &str) -> Option<Change> {
         return None;
     }
     let ranges: Vec<Range<usize>> = blocks.into_iter().map(|b| b.3).collect();
+    // A method moved to the top would continue a field left open above it when it starts with an
+    // operator: `x = 1` then `*gen() {}` reads as `1 * gen()`.
+    let children: Vec<Node> = body.children(&mut body.walk()).filter(|n| n.kind() != "comment").collect();
+    let top = children.iter().find(|n| n.start_byte() >= ranges[order[0]].start);
+    let above = children.iter().rev().find(|n| n.end_byte() <= ranges[0].start);
+    if order[0] != 0
+        && top.is_some_and(|n| n.child(0).is_some_and(|c| matches!(&text[c.byte_range()], "*" | "in" | "instanceof")))
+        && !above.is_some_and(|n| n.kind() == "class_static_block" || text[n.byte_range()].ends_with(['{', ';']))
+    {
+        return None;
+    }
+    // Whole lines move: what shares the last method's last line (the closing brace, a comment
+    // running on below it) stays at the end, so the last method must too.
+    let end = ranges.last()?.end;
+    if order.last() != Some(&(ranges.len() - 1))
+        && (end >= body.end_byte()
+            || body.children(&mut body.walk()).any(|n| n.start_byte() < end && n.end_byte() > end))
+    {
+        return None;
+    }
     let mut gaps = Vec::new();
     for pair in ranges.windows(2) {
         // Only blank lines between methods; anything else stays with the class.
@@ -650,10 +670,23 @@ mod tests {
             "class A {\n  // #region helpers\n  b() {}\n  // #endregion\n  constructor() {}\n}\n",
             // Two members on one line.
             "class A {\n  b() {} constructor() {}\n}\n",
+            // The closing brace on the last method's line would move with it.
+            "class A {\n  b() {}\n  constructor() {} }\n",
+            "const A = class {\n  b() {}\n  constructor() {} };",
+            // So would the first line of a comment running on below it.
+            "class A {\n  b() {}\n  constructor() {}; /* note\n  */\n}\n",
+            // A generator moved below a field without a semicolon would continue its initializer,
+            // and so would one moved above the semicolon ending it.
+            "class A {\n  x = 1\n  #p() {}\n  *gen() {}\n}\n",
+            "class A {\n  x = {}\n  #p() {}\n  *gen() {}\n}\n",
+            "class A {\n  x = 1\n  #p() {}\n  in(a) {}\n}\n",
+            "class A {\n  x = 1\n  #p() {}\n  instanceof(a) {}\n}\n",
+            "class A {\n  x = 1\n  /* c */ ;\n  #p() {}\n  *gen() {}\n}\n",
             // A syntax error anywhere in the file.
             "class A {\n  b() {}\n  constructor() {}\n}\nlet = ;\n",
         ] {
             assert_eq!(script("typescript", text), None, "{text}");
+            assert_eq!(script("javascript", text), None, "{text}");
         }
     }
 
@@ -661,6 +694,38 @@ mod tests {
     fn decorators_on_the_method_line_and_trailing_comments_move_with_their_method() {
         let text = "class A {\n  @log b() {} // second\n  constructor() {}\n}\n";
         let expected = "class A {\n  constructor() {}\n  @log b() {} // second\n}\n";
+        assert_eq!(script("typescript", text).as_deref(), Some(expected));
+        assert_eq!(script("javascript", text).as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn a_last_method_sharing_its_line_stays_last() {
+        let text = "class A {\n  b() {}\n  static of() {}\n  c() {} }";
+        assert_eq!(script("typescript", text).as_deref(), Some("class A {\n  static of() {}\n  b() {}\n  c() {} }"));
+        let text = "class A {\n  b() {}\n  static of() {}\n  c() {} /* note\n  */\n}\n";
+        let expected = "class A {\n  static of() {}\n  b() {}\n  c() {} /* note\n  */\n}\n";
+        assert_eq!(script("javascript", text).as_deref(), Some(expected));
+        // Below the last method's line: an empty class element, or a space only JavaScript knows.
+        let text = "class A {\n  b() {}\n  constructor() {}\n  ;\n}\n";
+        assert_eq!(script("typescript", text).as_deref(), Some("class A {\n  constructor() {}\n  b() {}\n  ;\n}\n"));
+        let text = "class A {\n  b() {}\n  constructor() {}\n  \u{feff}}\n";
+        assert_eq!(
+            script("javascript", text).as_deref(),
+            Some("class A {\n  constructor() {}\n  b() {}\n  \u{feff}}\n")
+        );
+    }
+
+    #[test]
+    fn a_generator_moves_to_the_top_only_below_a_closed_member() {
+        let text = "class A {\n  x = 1;\n  #p() {}\n  *gen() {}\n}\n";
+        let expected = "class A {\n  x = 1;\n  *gen() {}\n  #p() {}\n}\n";
+        assert_eq!(script("javascript", text).as_deref(), Some(expected));
+        let text = "class A {\n  static {}\n  #p() {}\n  *gen() {}\n}\n";
+        let expected = "class A {\n  static {}\n  *gen() {}\n  #p() {}\n}\n";
+        assert_eq!(script("javascript", text).as_deref(), Some(expected));
+        // The first method stays first, so the field's line ending is untouched.
+        let text = "class A {\n  x = 1\n  /* c */ ;\n  constructor() {}\n  #p() {}\n  *gen() {}\n}\n";
+        let expected = "class A {\n  x = 1\n  /* c */ ;\n  constructor() {}\n  *gen() {}\n  #p() {}\n}\n";
         assert_eq!(script("typescript", text).as_deref(), Some(expected));
         assert_eq!(script("javascript", text).as_deref(), Some(expected));
     }

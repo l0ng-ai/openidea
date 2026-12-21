@@ -191,17 +191,33 @@ describe("ownTerminalInput", () => {
   });
 
   it.each([
-    ["aw d", "awd"],
-    ["claude co de", "claudecode"],
-    ["xi'an", "xi'an"],
-  ])("commits the letters typed for %j without the IME's syllable spaces", (shown, typed) => {
+    ["aw d", "awd", false],
+    ["claude co de", "claudecode", false],
+    // WeChat Input Method inserts the `'` itself (#9035); a `'` typed as a separator stays.
+    ["ni'hao", "nihao", false],
+    ["xi'an", "xi'an", true],
+  ])("commits the letters typed for %j without the IME's syllable separators", (shown, typed, quote) => {
     const { textarea } = setup();
     textarea.value = "ls ";
     composition(textarea, "compositionstart", "");
+    keydown(textarea, { key: shown.at(-1)!, keyCode: 229, isComposing: true });
+    if (quote) keydown(textarea, { key: "'", keyCode: 229, isComposing: true });
     composition(textarea, "compositionupdate", shown);
     textarea.value = `ls ${shown}`;
     composition(textarea, "compositionend", shown);
     expect(textarea.value).toBe(`ls ${typed}`);
+  });
+
+  it("keeps the spaces of a phrase macOS Dictation commits", () => {
+    // Dictation composes each phrase it hears, without a key going down.
+    const { textarea } = setup();
+    const phrase = "git status and then git log";
+    textarea.value = "";
+    composition(textarea, "compositionstart", "");
+    composition(textarea, "compositionupdate", phrase);
+    textarea.value = phrase;
+    composition(textarea, "compositionend", phrase);
+    expect(textarea.value).toBe(phrase);
   });
 
   it.each([

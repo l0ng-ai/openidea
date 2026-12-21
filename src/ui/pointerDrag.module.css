@@ -18,9 +18,27 @@
   user-select: none !important;
 }
 
+/* Pressing a tree row blurs the editor (the row takes focus) and CodeMirror hides an
+   unfocused editor's carets. Keep them visible while a drag is in flight: multi-caret
+   drops are aimed against them. The `.cm-editor` ancestor raises specificity above
+   CodeMirror's own `.cm-cursor { display: none }`. */
+.dragging :global(.cm-editor .cm-cursor) {
+  display: block;
+}
+
+.dragging.defaultCursor,
+.dragging.defaultCursor * {
+  cursor: default !important;
+}
+
 /* WebKit keeps editable text selectable whatever its user-select, so the pointer passing over
    the editor or a text field during a drag selected text there (#3334). Take them out of hit
    testing; drop targets are their containers. */
 .dragging :is(input, textarea, [contenteditable]) {
+  pointer-events: none !important;
+}
+
+/* An iframe would receive pointer events in its own document during the drag. */
+.dragging iframe {
   pointer-events: none !important;
 }

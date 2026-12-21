@@ -299,6 +299,14 @@
   gap: var(--space-2);
   margin-bottom: 10px;
 }
+.schemeField {
+  flex: 1;
+  min-width: 0;
+}
+/* Keep the gear beside the scheme list; a long name truncates the list instead. */
+.schemeField > div {
+  flex-wrap: nowrap;
+}
 /* Landing links of the Color Scheme root page (JetBrains-style sub-page list). */
 .schemeLinks {
   display: flex;
@@ -456,7 +464,7 @@
 .previewCaretLine .previewGutter {
   color: var(--fg-line-number-current, var(--fg-muted));
 }
-.clickable:hover {
+.clickable:hover .tokenCore {
   outline: 1px dashed var(--fg-subtle);
   outline-offset: 1px;
 }
@@ -557,7 +565,7 @@
   min-width: 0;
   margin-left: 6px;
   overflow: hidden;
-  color: var(--git-local-branch, var(--accent));
+  color: var(--git-local-branch, var(--fg-muted));
   white-space: nowrap;
 }
 .gitSuffixSegment {

@@ -1,6 +1,7 @@
 /** Jinja2: template names in tags and rendering calls complete and navigate. */
 import { registerEditorContribution, registerNavigationProvider } from "@/editor/api";
 import { docOf } from "@/editor/lsp/lsp";
+import { onIndexListChanged } from "@/platform/indexState";
 import { onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { forgetTemplates, isTemplateSource, templateCompletionExtension, templateNavigation } from "./templates";
@@ -21,7 +22,7 @@ export function activate(): () => void {
     onIdeEvent("fsChanged", (e) => {
       if ([...e.created, ...e.removed].some((p) => /[\\/]templates([\\/]|$)/.test(String(p)))) forgetTemplates();
     }),
-    onIdeEvent("indexState", (e) => !e.indexing && forgetTemplates()),
+    onIndexListChanged(forgetTemplates),
     useProject.subscribe((s, prev) => s.project?.root !== prev.project?.root && forgetTemplates()),
   ];
   return () => {

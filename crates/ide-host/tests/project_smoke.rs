@@ -52,7 +52,7 @@ fn copy_dir(from: &Path, to: &Path) {
 
 async fn open(fixture: &str) -> Opened {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join(fixture);
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join(fixture);
     let manifest_dir =
         std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from);
     copy_dir(&manifest_dir.join("../../fixtures").join(fixture), &root);
@@ -230,9 +230,11 @@ async fn kotlin_gradle() {
 async fn sync(fixture: &str, tool: ide_build::BuildTool) -> ide_build::BuildModel {
     let p = open(fixture).await;
     let progress = ops::Channel::new(|_: ide_build::SyncProgress| {});
-    let model = ops::build::build_sync(&p.host, WINDOW, tool, ide_core::RequestId(1), false, vec![], None, progress)
-        .await
-        .unwrap();
+    let model =
+        ops::build::build_sync(&p.host, WINDOW, tool, ide_core::RequestId(1), false, vec![], None, progress, false)
+            .await
+            .unwrap()
+            .unwrap();
     // The cached sync is what the next open shows.
     let reloaded = ops::build::build_model(&p.host, WINDOW).await.unwrap();
     assert_eq!(reloaded, model);
@@ -310,6 +312,7 @@ fn maven_launch_classpath_uses_the_runner_jdk_classifier() {
         &model,
         root,
         false,
+        false,
         None,
         &root.join("classpath-cache"),
         &ide_core::CancellationToken::new(),
@@ -334,6 +337,117 @@ async fn gradle_sync() {
     for task in ["run", "compileKotlin", "test"] {
         assert!(tasks.contains(&task), "no {task} in {tasks:?}");
     }
+}
+
+/// `fixtures/android-app` without `local.properties`: the SDK reaches Gradle as `ANDROID_HOME` only
+/// through the project environment; the sync reports both modules, and switching the build
+/// variant moves the source roots.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "project smoke: needs Gradle 8.13–8.14, a JDK 17+ and an Android SDK with platforms;android-36"]
+async fn android_gradle_sync() {
+    let p = open("android-app").await;
+    let _ = std::fs::remove_file(p.root.join("local.properties"));
+    let sdk = ide_core::project_env::for_dir(&p.root)
+        .iter()
+        .find(|(k, _)| k == "ANDROID_HOME")
+        .and_then(|(_, v)| v.clone())
+        .expect("an Android SDK (ANDROID_HOME or the default folder)");
+    let sync = async || {
+        let progress = ops::Channel::new(|_: ide_build::SyncProgress| {});
+        let model = ops::build::build_sync(
+            &p.host,
+            WINDOW,
+            ide_build::BuildTool::Gradle,
+            ide_core::RequestId(1),
+            false,
+            vec![],
+            None,
+            progress,
+            false,
+        )
+        .await
+        .unwrap()
+        .expect("a Gradle sync returns the workspace model");
+        assert_eq!(model.gradle[0].sync_error, None, "SDK {sdk:?}");
+        ops::build::android_modules(&p.host, WINDOW).await.unwrap()
+    };
+    let first = sync().await;
+
+    // With Isolated Projects the modules are the same. The settings script counts the configurations.
+    let files = ["settings.gradle.kts", "gradle.properties"].map(|f| p.root.join(f));
+    let [settings, properties] = files.each_ref().map(|f| std::fs::read_to_string(f).unwrap());
+    let counting = format!("{settings}\njava.io.File(settingsDir, \"configured.txt\").appendText(\"x\")\n");
+    let isolated = "org.gradle.configuration-cache=true\norg.gradle.unsafe.isolated-projects=true\n";
+    std::fs::write(&files[1], format!("{properties}\n{isolated}")).unwrap();
+    let configured = || std::fs::read_to_string(p.root.join("configured.txt")).unwrap().len();
+    // AGP 8 breaks the rules for an app depending on a library: tried once, then read without them.
+    std::fs::write(&files[0], &counting).unwrap();
+    assert_eq!(format!("{:?}", sync().await), format!("{first:?}"));
+    assert_eq!(configured(), 2);
+    assert_eq!(format!("{:?}", sync().await), format!("{first:?}"));
+    assert_eq!(configured(), 3);
+    // The library alone keeps them: the second sync reuses the configuration cache.
+    std::fs::write(&files[0], counting.replace("\":app\", ", "")).unwrap();
+    for _ in 0..2 {
+        assert_eq!(format!("{:?}", sync().await), format!("{:?}", &first[1..]));
+        assert_eq!(configured(), 4);
+    }
+    std::fs::write(&files[0], settings).unwrap();
+    std::fs::write(&files[1], properties).unwrap();
+    sync().await;
+
+    // The first `Test` task running `app/src/test`: the selected variant's.
+    let unit_test_task = |model: &ide_build::BuildModel| {
+        let app = model.gradle[0].projects.iter().find(|p| p.path == ":app").unwrap();
+        let tasks = app.test_tasks.as_ref().unwrap();
+        tasks
+            .iter()
+            .find(|t| t.source_folders.iter().any(|f| f == "app/src/test/kotlin"))
+            .map(|t| t.name.clone())
+            .unwrap()
+    };
+    let model = ops::build::build_model(&p.host, WINDOW).await.unwrap();
+    assert_eq!(unit_test_task(&model), "testFreeDebugUnitTest");
+
+    let modules = ops::build::android_modules(&p.host, WINDOW).await.unwrap();
+    let selected: Vec<_> = modules.iter().map(|m| (m.path.as_str(), m.selected.as_str())).collect();
+    assert_eq!(selected, [(":app", "freeDebug"), (":core", "debug")]);
+    assert_eq!(modules[0].launcher_activity.as_deref(), Some("com.example.notes.MainActivity"));
+    let source_roots = &modules[0].source_roots;
+    assert!(source_roots.iter().any(|r| r.ends_with("app/src/free/kotlin")), "{source_roots:?}");
+    assert!(!source_roots.iter().any(|r| r.contains("app/src/paid")), "{source_roots:?}");
+    let status = ops::build::android_sdk_status(&p.host, WINDOW).await.unwrap();
+    assert_eq!(status.missing, Vec::<String>::new(), "{status:?}");
+
+    let kind = |roots: &[ide_workspace::roots::SourceFolder], path: &str| {
+        roots.iter().find(|r| r.path == path).map(|r| r.kind)
+    };
+    let roots = ops::project::project_roots(&p.host, WINDOW).unwrap().roots;
+    assert_eq!(kind(&roots, "app/src/free/kotlin"), Some(RootKind::Source));
+    assert_eq!(kind(&roots, "app/src/debug/kotlin"), Some(RootKind::Source));
+    assert_eq!(kind(&roots, "app/src/androidTest/kotlin"), Some(RootKind::Test));
+    assert_eq!(kind(&roots, "app/src/paid/kotlin"), None, "another variant's folder");
+    assert_eq!(kind(&roots, "app/src/release/res"), None);
+
+    ops::project::settings_set(
+        &p.host,
+        WINDOW,
+        ide_workspace::settings::SettingsScope::Project,
+        "languages.android.buildVariants".into(),
+        r#"{":app":"paidRelease"}"#.into(),
+    )
+    .await
+    .unwrap();
+    let roots = ops::project::project_roots(&p.host, WINDOW).unwrap().roots;
+    assert_eq!(kind(&roots, "app/src/paid/kotlin"), Some(RootKind::Source));
+    assert_eq!(kind(&roots, "app/src/release/res"), Some(RootKind::Resources));
+    assert_eq!(kind(&roots, "app/src/free/kotlin"), None);
+    assert_eq!(kind(&roots, "app/src/androidTest/kotlin"), None, "release is not the test build type");
+    let app = ops::build::android_modules(&p.host, WINDOW).await.unwrap().remove(0);
+    assert_eq!(app.assemble_task.as_deref(), Some(":app:assemblePaidRelease"));
+    assert_eq!(app.application_id.as_deref(), Some("com.example.notes"));
+    let model = ops::build::build_model(&p.host, WINDOW).await.unwrap();
+    assert_eq!(unit_test_task(&model), "testPaidReleaseUnitTest");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

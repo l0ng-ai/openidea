@@ -1,7 +1,8 @@
 ---
 title: "OpenIDEA"
+"og:title": "OpenIDEA — Open-Source IDE Built in Rust for 60+ Languages"
 sidebarTitle: "Home"
-description: "The IDE you know, rebuilt in Rust. Open source, native, and fast on macOS, Windows and Linux."
+description: "Download OpenIDEA for macOS, Windows and Linux. Get IntelliJ IDEA-style shortcuts, code intelligence, debugging and Git in a native, open-source IDE."
 mode: "custom"
 ---
 
@@ -12,7 +13,8 @@ export const Kbd = ({ children }) => <span className="oi-kbd">{children}</span>;
 
 <div className="oi-home">
 
-<section className="oi-hero">
+<section className="oi-hero" itemScope itemType="https://schema.org/SoftwareApplication">
+  <span itemProp="applicationCategory" hidden>DeveloperApplication</span>
   <div className="oi-hero-glow" aria-hidden="true" />
   <div className="oi-grid-bg" aria-hidden="true" />
   <div className="oi-wrap oi-hero-inner">
@@ -27,18 +29,22 @@ export const Kbd = ({ children }) => <span className="oi-kbd">{children}</span>;
       <span className="oi-title-accent">rebuilt in Rust.</span>
     </h1>
     <p className="oi-lead">
-      Keymap, tool windows and search-everything habits you already have, in a native desktop app that opens in
-      under a second and idles at a fraction of the memory.
+      <span itemProp="name">OpenIDEA</span> brings familiar IntelliJ IDEA shortcuts, tool windows and
+      Search Everywhere to a native desktop app for 60+ languages.
     </p>
-    <div className="oi-actions">
-      <a className="oi-btn oi-btn-primary" href="https://github.com/l0ng-ai/openidea/releases/latest">
-        Download
+    <div className="oi-actions" itemProp="offers" itemScope itemType="https://schema.org/Offer">
+      <a className="oi-btn oi-btn-primary" itemProp="url" href="https://github.com/l0ng-ai/openidea/releases/latest">
+        Free download
+        <span itemProp="price" hidden>0</span>
+        <span itemProp="priceCurrency" hidden>USD</span>
       </a>
       <a className="oi-btn oi-btn-ghost" href="/en/introduction">
         Read the docs
       </a>
     </div>
-    <p className="oi-platforms">macOS · Windows · Linux</p>
+    <p className="oi-platforms">
+      <span itemProp="operatingSystem">macOS</span> · <span itemProp="operatingSystem">Windows</span> · <span itemProp="operatingSystem">Linux</span>
+    </p>
   </div>
 
   <div className="oi-wrap">
@@ -50,6 +56,22 @@ export const Kbd = ({ children }) => <span className="oi-kbd">{children}</span>;
       height="1800"
       noZoom
     />
+  </div>
+</section>
+
+<section id="sponsors" className="oi-wrap oi-sponsors" aria-labelledby="sponsors-title">
+  <h2 id="sponsors-title" className="oi-eyebrow">
+    Sponsors
+  </h2>
+  <div className="oi-sponsor-row">
+    <img src="/images/hualong.png" alt="" width="64" height="64" noZoom />
+    <div>
+      <h3>HuaLongAI</h3>
+      <p>API access to Codex, DeepSeek and Claude models.</p>
+    </div>
+    <a className="oi-link" href="https://openidea.hualong-ai.com/" rel="sponsored">
+      Sign up for $2 in credit →
+    </a>
   </div>
 </section>
 

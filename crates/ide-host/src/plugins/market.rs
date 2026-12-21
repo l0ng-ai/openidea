@@ -8,17 +8,18 @@
 
 use super::icons::{MAX_PLUGIN_ICON, sanitize_svg};
 use super::{PackageFile, PluginEvent, PluginHost, PluginSource, PluginStatus, PluginUpdate, install};
+use ide_core::error::ErrorKind;
 use ide_core::{IdeError, IdeResult};
 use ide_extension::package::{self, Index, IndexEntry, PackageSignature, PluginIcon, SIGNATURE_FILE};
-use ide_extension::{MANIFEST_FILE, Manifest};
+use ide_extension::{Capability, MANIFEST_FILE, Manifest, Package};
 use ide_tools::mirror;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
-/// The official marketplace: the index the release workflow publishes with
-/// the app, next to the signed packages of the official plugins.
+/// The default marketplace: the index the release workflow publishes with the app.
 pub const OFFICIAL_INDEX: &str = "https://github.com/l0ng-ai/openidea/releases/latest/download/plugins-index.json";
 
 /// The publisher of the official plugins.
@@ -34,6 +35,14 @@ const MAX_STAGED_BYTES: usize = 16 << 20;
 /// `moved` links followed before giving up (a loop, or a misconfiguration).
 const MAX_MOVES: usize = 3;
 const MAX_SUGGESTIONS: usize = 8;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct CachedMarketIndex {
+    source_url: Option<String>,
+    #[serde(flatten)]
+    pub(super) index: Index,
+}
 
 /// A marketplace entry with what is installed.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type)]
@@ -82,10 +91,12 @@ fn safe_icon(icon: PluginIcon) -> Option<PluginIcon> {
     Some(PluginIcon { light: clean(icon.light)?, dark: icon.dark.and_then(clean) })
 }
 
-/// Paths an index suggests a plugin for, as the UI may look them up: relative,
-/// inside the project, and few.
+/// What an index suggests a plugin for, as the UI may look it up: paths that are
+/// relative and inside the project, or `*.<extension>`; and few.
 fn safe_suggestions(paths: Vec<String>) -> Vec<String> {
     let ok = |p: &String| {
+        // `*.pio`: any indexed file with that last extension.
+        let p = p.strip_prefix("*.").filter(|ext| !ext.contains(['.', '/'])).unwrap_or(p);
         !p.is_empty()
             && p.len() <= 128
             && !p.starts_with('/')
@@ -120,7 +131,13 @@ pub fn read_url(url: &str, max: usize) -> Result<Vec<u8>, String> {
         return read_remote(url, max, READ_GRACE + Duration::from_secs((max / SLOWEST_READ) as u64));
     }
     let path = url.strip_prefix("file://").unwrap_or(url);
-    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    if file.metadata().is_ok_and(|m| m.len() > max as u64) {
+        return Err(format!("{path}: larger than {} MiB", max >> 20));
+    }
+    let mut bytes = Vec::new();
+    file.take(max as u64 + 1).read_to_end(&mut bytes).map_err(|e| format!("{path}: {e}"))?;
     if bytes.len() > max {
         return Err(format!("{path}: larger than {} MiB", max >> 20));
     }
@@ -131,7 +148,21 @@ pub fn read_url(url: &str, max: usize) -> Result<Vec<u8>, String> {
 /// sends, and within `deadline` from the request to the last byte. The marketplace is read
 /// with nobody asking, so its server decides neither how much is kept nor for how long.
 fn read_remote(url: &str, max: usize, deadline: Duration) -> Result<Vec<u8>, String> {
-    let client = ide_http::client::shared().map_err(|e| e.message)?;
+    let policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error("too many redirects");
+        }
+        let target = attempt.url();
+        if !matches!(target.scheme(), "http" | "https") {
+            return attempt.error("unsupported redirect scheme");
+        }
+        if attempt.previous().iter().any(|prev| prev.scheme() == "https") && target.scheme() != "https" {
+            return attempt.error("refusing HTTPS to HTTP redirect");
+        }
+        attempt.follow()
+    });
+    let client =
+        ide_http::client::build_with_redirect(&ide_core::proxy_settings::proxy(), policy).map_err(|e| e.message)?;
     super::api::net_runtime().block_on(async move {
         let failed = |e: reqwest::Error| match e.is_timeout() {
             true => format!("{url}: no answer in time"),
@@ -216,10 +247,16 @@ pub fn resolve(base: &str, href: &str) -> String {
 }
 
 impl PluginHost {
-    pub(super) fn load_market_index(dir: &Path, official_keys: &[String]) -> Option<Index> {
+    pub(super) fn load_market_index(dir: &Path, official_keys: &[String]) -> Option<CachedMarketIndex> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct CacheSource {
+            source_url: Option<String>,
+        }
         let text = std::fs::read_to_string(dir.join(INDEX_FILE)).ok()?;
         let index = Index::parse(&text).map_err(|e| tracing::warn!("{INDEX_FILE}: {e}")).ok()?;
-        Some(pinned(index, official_keys))
+        let source_url = serde_json::from_str::<CacheSource>(&text).ok().and_then(|cache| cache.source_url);
+        Some(CachedMarketIndex { source_url, index: pinned(index, official_keys) })
     }
 
     /// Pins the official publisher to `keys` (base64) instead of the built-in
@@ -251,7 +288,8 @@ impl PluginHost {
     /// The marketplace's plugins: read again when `refresh`, else the last index
     /// read. Reads it when none has been read yet (first run, nothing cached).
     pub fn market_listing(&self, refresh: bool) -> IdeResult<Vec<MarketPlugin>> {
-        if refresh || (self.market.read().is_none() && self.market_url().is_some()) {
+        let has_index = self.market.read().is_some();
+        if refresh || (!has_index && self.market_url().is_some()) {
             self.refresh_market()
         } else {
             Ok(self.market_plugins())
@@ -262,12 +300,28 @@ impl PluginHost {
     /// updates of installed plugins it hasn't announced yet.
     pub fn refresh_market(&self) -> IdeResult<Vec<MarketPlugin>> {
         let url = self.market_url().ok_or_else(|| IdeError::unavailable("no plugin marketplace is configured"))?;
-        let index = read_index(&url)?;
-        if let Ok(json) = serde_json::to_string(&index) {
-            let _ = std::fs::write(self.plugins_dir.join(INDEX_FILE), json);
-        }
+        self.refresh_market_at(&url).map(|(_, plugins)| plugins)
+    }
+
+    fn refresh_market_at(&self, url: &str) -> IdeResult<(Arc<CachedMarketIndex>, Vec<MarketPlugin>)> {
+        let index = read_index(url)?;
         let newer = index.is_newer().then_some(index.format);
-        *self.market.write() = Some(pinned(index, &self.official_keys.read()));
+        let mut cache = CachedMarketIndex { source_url: Some(url.to_owned()), index };
+        let json = serde_json::to_vec(&cache);
+        cache.index = pinned(cache.index, &self.official_keys.read());
+        let cache = Arc::new(cache);
+        // Keep the source stable while publishing the index to disk and memory.
+        {
+            let state = self.state.lock();
+            let default_url = self.default_market_url.read();
+            if state.market_url.as_deref().or(default_url.as_deref()) != Some(url) {
+                return Err(IdeError::unavailable("the plugin marketplace changed during refresh"));
+            }
+            if let Ok(json) = json {
+                let _ = ide_vfs::write_atomic_strict(&self.plugins_dir.join(INDEX_FILE), &json);
+            }
+            *self.market.write() = Some(cache.clone());
+        }
         // Trust may have changed: who signed what, what is revoked.
         let installed: Vec<_> =
             self.plugins.read().values().filter(|p| p.source == PluginSource::Installed).cloned().collect();
@@ -283,7 +337,7 @@ impl PluginHost {
         }
         let plugins = self.market_plugins();
         self.announce_updates(&plugins);
-        Ok(plugins)
+        Ok((cache, plugins))
     }
 
     /// Tells the windows about updates once per set of versions: a later
@@ -310,12 +364,17 @@ impl PluginHost {
     pub(super) fn signer_changed(&self, id: &str, src: &Path) -> bool {
         let Some(current) = install::active_dir(&self.plugins_dir.join(id)) else { return false };
         let market = self.market.read();
-        !package::signer_continues(market.as_ref(), read_signature(&current).as_ref(), read_signature(src).as_ref())
+        !package::signer_continues(
+            market.as_ref().map(|cache| &cache.index),
+            read_signature(&current).as_ref(),
+            read_signature(src).as_ref(),
+        )
     }
 
     /// The plugins of the last index read.
     pub fn market_plugins(&self) -> Vec<MarketPlugin> {
-        let Some(index) = self.market.read().clone() else { return Vec::new() };
+        let Some(cache) = self.market.read().clone() else { return Vec::new() };
+        let index = &cache.index;
         let plugins = self.plugins.read();
         index
             .offered()
@@ -336,15 +395,39 @@ impl PluginHost {
 
     /// Downloads a marketplace plugin, checks it against the index (digest and
     /// signature), and unpacks it for the install page. Returns the folder to
-    /// install from.
+    /// install from. A download that fails because what it names is gone (the
+    /// marketplace has since pruned that version's asset) reads the marketplace
+    /// again and tries once more from the fresh entry.
     pub fn download_market_plugin(&self, id: &str) -> IdeResult<PathBuf> {
         let url = self.market_url().ok_or_else(|| IdeError::unavailable("no plugin marketplace is configured"))?;
-        let index = self.market.read().clone().ok_or_else(|| IdeError::unavailable("refresh the marketplace first"))?;
+        let cache = self.market.read().clone().ok_or_else(|| IdeError::unavailable("refresh the marketplace first"))?;
+        let source = cache.source_url.as_deref();
+        if source.is_some_and(|source| source != url.as_str()) {
+            return Err(IdeError::unavailable("refresh the marketplace first"));
+        }
+        let kept = Self::market_download_entry(&cache.index, id)?;
+        let error = match self.download_market_entry(&url, kept) {
+            Err(e) if e.kind == ErrorKind::Unavailable => e,
+            result => return result,
+        };
+        // Older caches have no source. A new index establishes where retries may go.
+        if let Some(source) = source
+            && self.market_url().as_deref() == Some(source)
+            && let Ok((refreshed, _)) = self.refresh_market_at(source)
+            && let Ok(fresh) = Self::market_download_entry(&refreshed.index, id)
+            && (fresh.version != kept.version || fresh.download != kept.download)
+            && self.market_url().as_deref() == Some(source)
+        {
+            return self.download_market_entry(source, fresh);
+        }
+        Err(error)
+    }
+
+    fn market_download_entry<'a>(index: &'a Index, id: &str) -> IdeResult<&'a IndexEntry> {
         let (entry, compatible) = index
             .offered()
             .into_iter()
             .find(|(e, _)| e.id == id)
-            .map(|(e, ok)| (e.clone(), ok))
             .ok_or_else(|| IdeError::not_found(format!("{id} is not in the marketplace")))?;
         if !compatible {
             return Err(IdeError::unavailable(format!(
@@ -352,10 +435,14 @@ impl PluginHost {
                 entry.name, entry.version, entry.engine
             )));
         }
-        let download = resolve(&url, &entry.download);
+        Ok(entry)
+    }
+
+    fn download_market_entry(&self, url: &str, entry: &IndexEntry) -> IdeResult<PathBuf> {
+        let download = resolve(url, &entry.download);
         // An index read by this version holds only downloads it may reach. The one kept by an
         // earlier version does not say where it was read: it is judged against the marketplace in use.
-        if !reachable_from(&url, &download) {
+        if !reachable_from(url, &download) {
             return Err(IdeError::invalid(format!(
                 "the marketplace's download of {} {} is not on the network",
                 entry.id, entry.version
@@ -364,12 +451,7 @@ impl PluginHost {
         let candidates = mirror::candidates(&download, &self.downloads.read());
         let downloads = self.plugins_dir.join(DOWNLOADS);
         std::fs::create_dir_all(&downloads)?;
-        let archive = downloads.join(format!("{}-{}.{}", entry.id, entry.version, package::PACKAGE_EXTENSION));
         let picked = try_sources(&candidates, |index, candidate| {
-            // Bytes a failed source left behind must not be unpacked as the next one's.
-            if index > 0 {
-                let _ = std::fs::remove_file(&archive);
-            }
             // Which source a package comes from is the first thing to look at when an install
             // is slow or fails (a mirror is one of several candidates), so it goes in the log.
             tracing::info!(
@@ -384,7 +466,7 @@ impl PluginHost {
                     String::new()
                 }
             );
-            let fetched = self.fetch_market_package(&candidate.url, &entry, &archive);
+            let fetched = self.fetch_market_package(&candidate.url, entry, &downloads);
             if let Some(mirror) = &candidate.mirror {
                 mirror::report(mirror, fetched.is_ok());
             }
@@ -396,7 +478,7 @@ impl PluginHost {
         match picked {
             Ok((dir, index)) => {
                 tracing::info!(
-                    "plugins: {} {} installed from {}",
+                    "plugins: {} {} prepared for install from {}",
                     entry.id,
                     entry.version,
                     candidates[index].describe()
@@ -416,17 +498,14 @@ impl PluginHost {
     /// files of a source that does **not** check are therefore kept out of reach until they
     /// pass: they go to a staging folder of this attempt, and every exit but the verified one
     /// removes it, so nothing a mirror served is ever left where the install page reads from.
-    fn fetch_market_package(&self, url: &str, entry: &IndexEntry, archive: &Path) -> IdeResult<PathBuf> {
+    fn fetch_market_package(&self, url: &str, entry: &IndexEntry, downloads: &Path) -> IdeResult<PathBuf> {
         let bytes = read_url(url, MAX_PACKAGE).map_err(IdeError::unavailable)?;
-        std::fs::write(archive, bytes)?;
-        let unpacked = self.unpack_package(archive);
-        // The archive is needed only until it is unpacked; a failed source leaves none behind.
-        let _ = std::fs::remove_file(archive);
-        let dir = unpacked?;
-        self.verify_market_package(&dir, entry).inspect_err(|_| {
-            let _ = std::fs::remove_dir_all(&dir);
-        })?;
-        Ok(dir)
+        let download = tempfile::tempdir_in(downloads)?;
+        let archive = download.path().join("package.oiplugin");
+        std::fs::write(&archive, bytes)?;
+        let dir = self.extract_package(&archive)?;
+        self.verify_market_package(dir.path(), entry)?;
+        Ok(self.retain_preview(dir))
     }
 
     /// Whether the unpacked package in `dir` is the one `entry` names: same id, version and
@@ -451,26 +530,32 @@ impl PluginHost {
     /// A package that fails to unpack leaves nothing: the folder is removed, so a half-written
     /// zip is never mistaken for a package (a mirror's bytes reach here before they are checked).
     pub fn unpack_package(&self, archive: &Path) -> IdeResult<PathBuf> {
-        let stem = archive.file_stem().and_then(|s| s.to_str()).unwrap_or("package");
-        let dir = self.plugins_dir.join(DOWNLOADS).join(format!("{stem}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let unpacked = match package::unpack(archive, &dir) {
-            Ok(unpacked) => unpacked,
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&dir);
-                return Err(IdeError::invalid(e));
-            }
-        };
+        self.extract_package(archive).map(|dir| self.retain_preview(dir))
+    }
+
+    fn extract_package(&self, archive: &Path) -> IdeResult<tempfile::TempDir> {
+        let downloads = self.plugins_dir.join(DOWNLOADS);
+        std::fs::create_dir_all(&downloads)?;
+        let dir = tempfile::tempdir_in(downloads)?;
+        let unpacked = package::unpack(archive, dir.path()).map_err(IdeError::invalid)?;
         // Kept with the files: install checks it and keeps it with the installed copy.
         if let Some(sig) = unpacked.signature {
-            let json = serde_json::to_string_pretty(&sig).map_err(|e| IdeError::internal(e.to_string()));
-            let written = json.and_then(|json| std::fs::write(dir.join(SIGNATURE_FILE), json).map_err(IdeError::from));
-            if let Err(e) = written {
-                let _ = std::fs::remove_dir_all(&dir);
-                return Err(e);
-            }
+            let json = serde_json::to_string_pretty(&sig).map_err(|e| IdeError::internal(e.to_string()))?;
+            std::fs::write(dir.path().join(SIGNATURE_FILE), json)?;
         }
         Ok(dir)
+    }
+
+    fn retain_preview(&self, dir: tempfile::TempDir) -> PathBuf {
+        let path = dir.path().to_path_buf();
+        self.unpacked_packages.lock().insert(path.clone(), std::sync::Arc::new(dir));
+        path
+    }
+
+    /// Releases a preview returned by this host. An in-flight preview or install keeps it alive.
+    pub fn release_package_preview(&self, path: &Path) {
+        let owned = self.unpacked_packages.lock().remove(path);
+        drop(owned);
     }
 
     /// Writes a package the UI generated (an imported IntelliJ theme) into a
@@ -520,19 +605,30 @@ impl PluginHost {
 
     pub(super) fn package_files_in(&self, dir: &Path) -> IdeResult<Vec<PathBuf>> {
         let manifest = Manifest::load(dir).map_err(IdeError::invalid)?;
-        let pkg = ide_extension::Package::new(manifest, dir.to_path_buf());
-        let set = self.prepare(&pkg).map_err(IdeError::invalid)?;
-        Ok(set.files.into_iter().chain(pkg.manifest.wasm.clone()).collect())
+        let pkg = Package::new(manifest, dir.to_path_buf());
+        self.package_files_and_contribution_capabilities(&pkg).map(|(files, _)| files)
+    }
+
+    /// Validates package contributions and returns the package files and the
+    /// capabilities those contributions bring.
+    pub fn package_files_and_contribution_capabilities(
+        &self,
+        pkg: &Package,
+    ) -> IdeResult<(Vec<PathBuf>, Vec<Capability>)> {
+        let set = self.prepare(pkg).map_err(IdeError::invalid)?;
+        let files = set.files.into_iter().chain(pkg.manifest.wasm.clone()).collect();
+        Ok((files, set.capabilities))
     }
 
     /// The publisher whose valid, trusted signature the package in `dir` carries.
     pub(super) fn verified_publisher(&self, dir: &Path) -> Option<String> {
         let sig = read_signature(dir)?;
-        let index = self.market.read().clone()?;
+        let cache = self.market.read().clone()?;
         let manifest = Manifest::load(dir).ok()?;
         let files = self.package_files_in(dir).ok()?;
         let digest = package::package_digest(dir, &files).ok()?;
-        index
+        cache
+            .index
             .verify(&sig, &manifest.id, &manifest.version, &digest)
             .map_err(|e| tracing::warn!("{}: {e}", dir.display()))
             .ok()
@@ -548,14 +644,14 @@ impl PluginHost {
         if let Err(e) = sig.check(&manifest.id, &manifest.version, &digest) {
             return Some(e);
         }
-        let index = self.market.read().clone()?;
-        index.verify(&sig, &manifest.id, &manifest.version, &digest).err()
+        let cache = self.market.read().clone()?;
+        cache.index.verify(&sig, &manifest.id, &manifest.version, &digest).err()
     }
 
     /// Why an installed plugin must not run (index revocations, revoked signing key).
     pub(super) fn revoked_reason(&self, id: &str, version: &str, dir: &Path) -> Option<String> {
         let market = self.market.read();
-        let index = market.as_ref()?;
+        let index = &market.as_ref()?.index;
         if let Some(r) = index.revocation(id, version) {
             return Some(r.reason.clone());
         }
@@ -601,7 +697,7 @@ impl PluginHost {
                         meta.status = PluginStatus::Inactive;
                         meta.error = None;
                     }
-                    if !self.state.lock().disabled.contains(plugin.id()) {
+                    if self.should_start_in_host(&plugin) {
                         self.start(&plugin);
                     }
                     changed = true;
@@ -645,13 +741,6 @@ fn try_sources<T>(
     Err(IdeError::unavailable(format!("could not download ({})", failures.join("; "))))
 }
 
-/// Keeps the signature of a package with its installed copy.
-pub(super) fn copy_signature(src: &Path, installed: &Path) {
-    if src.join(SIGNATURE_FILE).is_file() {
-        let _ = std::fs::copy(src.join(SIGNATURE_FILE), installed.join(SIGNATURE_FILE));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -670,9 +759,11 @@ mod tests {
 
     #[test]
     fn suggestions_stay_inside_the_project() {
-        let paths = ["pom.xml", "config/routes.rb", "/etc/passwd", "../x", "a//b", "C:x", "*.php", ""];
+        let paths = ["pom.xml", "config/routes.rb", "/etc/passwd", "../x", "a//b", "C:x", "src/*.php", ""];
         assert_eq!(safe_suggestions(paths.iter().map(|p| p.to_string()).collect()), ["pom.xml", "config/routes.rb"]);
         assert_eq!(safe_suggestions(vec!["a".into(); 20]).len(), MAX_SUGGESTIONS);
+        let patterns = ["*.pio", "*.", "*", "*.tar.gz", "src/*.pio", "*.a/b", "**.pio", "*.p?o"];
+        assert_eq!(safe_suggestions(patterns.iter().map(|p| p.to_string()).collect()), ["*.pio"]);
     }
 
     #[test]
@@ -691,6 +782,40 @@ mod tests {
         }
         // A local index names what whoever put it there chose.
         assert!(reachable_from("/srv/market/index.json", "/srv/market/a.oiplugin"));
+    }
+
+    #[test]
+    fn unpacking_another_package_with_the_same_name_preserves_the_first_preview() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = PluginHost::new(
+            tmp.path().join("plugins"),
+            std::sync::Arc::new(|_: Option<&str>, _| {}),
+            Default::default(),
+        )
+        .unwrap();
+        let package = tmp.path().join("test.oiplugin");
+        let manifest = tmp.path().join(MANIFEST_FILE);
+        std::fs::write(&manifest, "first copy").unwrap();
+        package::pack(tmp.path(), &[], &package, None).unwrap();
+        let first = host.unpack_package(&package).unwrap();
+
+        std::fs::write(&manifest, "second copy").unwrap();
+        package::pack(tmp.path(), &[], &package, None).unwrap();
+        let second = host.unpack_package(&package).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read_to_string(first.join(MANIFEST_FILE)).unwrap(), "first copy");
+        assert_eq!(std::fs::read_to_string(second.join(MANIFEST_FILE)).unwrap(), "second copy");
+
+        let reading = host.unpacked_packages.lock().get(&first).cloned().unwrap();
+        host.release_package_preview(&first);
+        host.release_package_preview(tmp.path());
+        assert!(first.is_dir(), "an in-flight reader keeps its package");
+        drop(reading);
+        assert!(!first.exists(), "release cleans up when the reader finishes");
+        assert!(second.is_dir(), "releasing one preview leaves the other available");
+        assert!(package.is_file(), "the selected archive is not owned by the host");
+        host.release_package_preview(&second);
+        assert!(!second.exists());
     }
 
     #[test]

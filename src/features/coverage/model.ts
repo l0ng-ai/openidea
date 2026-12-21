@@ -16,12 +16,16 @@ const runsJvmTests = (args: readonly string[]) =>
 /**
  * Whether a coverage runner is known for `config` (cheap; the backend decides for real):
  * cargo test / run / nextest, go test, Maven / Gradle tests, package.json test scripts,
- * Node.js programs, Python and Ruby (scripts, rspec, test rake tasks).
+ * Node.js programs, PHPUnit and Pest, Python and Ruby (scripts, rspec, test rake tasks).
  */
 export function coverageSupports(config: Pick<RunConfig, "command" | "args" | "kind" | "isTest">): boolean {
   if (config.kind === "xcode-test") return true;
   const program = programName(config.command);
   const args = config.args;
+  if (config.kind === "phpunit") {
+    const runner = /(^|[/\\])php(\.exe)?$/.test(config.command) ? args[0] : config.command;
+    if (runner && /(^|[/\\])(phpunit|pest)(\.phar|\.bat)?$/.test(runner)) return true;
+  }
   switch (program) {
     case "cargo": {
       const sub = args.find((a) => !a.startsWith("+"));
@@ -29,6 +33,8 @@ export function coverageSupports(config: Pick<RunConfig, "command" | "args" | "k
     }
     case "go":
       return args[0] === "test";
+    case "dotnet":
+      return config.kind === "dotnet-test" || args[0] === "test";
     case "mvn":
     case "mvnw":
     case "gradle":
@@ -91,9 +97,18 @@ const join = (a: string, b: string) => (a ? `${a.replace(/\/$/, "")}/${b}` : b);
 /**
  * The files of `suite` as a directory tree relative to `root` (files elsewhere
  * under their absolute directories); single-child directory chains are compacted
- * (`src/main/java/com/x`) and every directory sums its files.
+ * (`src/main/java/com/x`) and every directory sums its files. `hideFullyCovered` (IDEA's Hide Fully Covered
+ * Classes) leaves out files whose lines and branches are all covered or that have nothing to cover, `onlyFiles`
+ * (IDEA's Show Only Modified) the files not in it, and both the directories left empty; directories still sum
+ * all their files.
  */
-export function coverageTree(suite: CoverageSuite, root: string, compactDirs = true): CoverageNode[] {
+export function coverageTree(
+  suite: CoverageSuite,
+  root: string,
+  compactDirs = true,
+  hideFullyCovered = false,
+  onlyFiles: ReadonlySet<string> | null = null,
+): CoverageNode[] {
   const top: CoverageNode = {
     path: root,
     name: "",
@@ -156,8 +171,18 @@ export function coverageTree(suite: CoverageSuite, root: string, compactDirs = t
     }
     return { ...cur, children: cur.children.map(compact) };
   };
+  const keep = (n: CoverageNode) =>
+    (!hideFullyCovered || n.linesCovered < n.linesTotal || n.branchesCovered < n.branchesTotal) &&
+    (!onlyFiles || onlyFiles.has(n.path));
+  const filter = (nodes: CoverageNode[]): CoverageNode[] =>
+    nodes.flatMap((n) => {
+      if (!n.dir) return keep(n) ? [n] : [];
+      const children = filter(n.children);
+      return children.length ? [{ ...n, children }] : [];
+    });
   sum(top);
-  return compactDirs ? top.children.map(compact) : top.children;
+  const shown = hideFullyCovered || onlyFiles ? filter(top.children) : top.children;
+  return compactDirs ? shown.map(compact) : shown;
 }
 
 export type SortKey = "name" | "lines" | "branches";

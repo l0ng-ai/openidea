@@ -43,6 +43,19 @@ class TrialTests(unittest.TestCase):
         self.assertNotEqual(result["status"], "valid")
         self.assertTrue(any(reason in r for r in result["reasons"]), result)
 
+    def test_log_marker_with_utf8_character_split_between_polls(self):
+        log = self.out / "idea.log"
+        tail = bench.LogTail([], [log])
+        marker = "exit dumb mode [示例]"
+        data = (marker + "\n").encode("utf-8")
+        split = data.index("示".encode("utf-8")) + 1
+        log.write_bytes(data[:split])
+        self.assertEqual(tail.lines(), [])
+        with log.open("ab") as stream:
+            stream.write(data[split:])
+        self.assertEqual(tail.lines(), [marker])
+        self.assertEqual(tail.lines(), [])
+
     def test_crash_preserves_attempt(self):
         result = bench.run_once(self.app("import sys; print('before crash', flush=True); sys.exit(7)"),
             self.args, self.out, "crash")

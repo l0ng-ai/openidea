@@ -1,4 +1,5 @@
 /** Built-in live templates (IDEA-style sets for the major languages). */
+import { ASMDEF_BODY, ASMREF_BODY } from "../assemblyTemplates";
 import type { LiveTemplate, TemplateVariable } from "./model";
 
 export const TS_LANGS = ["typescript", "typescriptreact", "javascript", "javascriptreact", "vue", "svelte"];
@@ -15,6 +16,22 @@ const v = (name: string, expression?: string, defaultValue?: string, skipIfDefin
 function group(name: string, key: string, contexts: string[], defs: Def[]): LiveTemplate[] {
   return defs.map((d) => ({ ...d, id: `${key}.${d.id ?? d.abbrev}`, group: name, contexts }));
 }
+
+const unityJson = Object.entries({ asmdef: ASMDEF_BODY, asmref: ASMREF_BODY }).flatMap(([abbrev, body]) =>
+  group(
+    "Unity JSON",
+    "unity.json",
+    [`unity-${abbrev}`],
+    [
+      {
+        abbrev,
+        description: `.${abbrev}`,
+        body: body.trimEnd(),
+        variables: [v("NAME", "fileNameWithoutExtension()", '"Assembly"')],
+      },
+    ],
+  ),
+);
 
 const rust = group(
   "Rust",
@@ -390,8 +407,10 @@ const java = group(
     { abbrev: "psvm", description: "main() method", body: "public static void main(String[] args) {\n\t$END$\n}" },
     { abbrev: "main", description: "main() method", body: "public static void main(String[] args) {\n\t$END$\n}" },
     { abbrev: "sout", description: "System.out.println", body: "System.out.println($END$);" },
+    { abbrev: "soutc", description: "System.out::println", body: "System.out::println" },
     { abbrev: "souf", description: "System.out.printf", body: 'System.out.printf("$END$");' },
     { abbrev: "serr", description: "System.err.println", body: "System.err.println($END$);" },
+    { abbrev: "serrc", description: "System.err::println", body: "System.err::println" },
     {
       abbrev: "soutm",
       description: "Print class and method name",
@@ -410,9 +429,12 @@ const java = group(
       body: "for ($TYPE$ $ITEM$ : $ITER$) {\n\t$END$\n}",
       variables: [v("ITER"), v("TYPE", undefined, '"var"'), v("ITEM", "suggestVariableName()", '"item"')],
     },
+    { abbrev: "St", description: "String", body: "String $END$" },
     { abbrev: "psf", description: "public static final", body: "public static final $END$" },
+    { abbrev: "psfi", description: "public static final int", body: "public static final int $END$" },
     { abbrev: "psfs", description: "public static final String", body: "public static final String $END$" },
     { abbrev: "prsf", description: "private static final", body: "private static final $END$" },
+    { abbrev: "else-if", description: "Add else-if branch", body: "else if ($CONDITION$) {\n\t$END$\n}" },
     { abbrev: "ifn", description: "if (x == null)", body: "if ($VAR$ == null) {\n\t$END$\n}" },
     { abbrev: "inn", description: "if (x != null)", body: "if ($VAR$ != null) {\n\t$END$\n}" },
     { abbrev: "thr", description: "throw new", body: "throw new $END$" },
@@ -432,8 +454,68 @@ const kotlin = group(
   [
     { abbrev: "main", description: "main() function", body: "fun main() {\n\t$END$\n}" },
     { abbrev: "maina", description: "main(args) function", body: "fun main(args: Array<String>) {\n\t$END$\n}" },
+    { abbrev: "psvma", description: "main(args) function", body: "fun main(args: Array<String>) {\n\t$END$\n}" },
+    {
+      abbrev: "maino",
+      description: "main(args) function",
+      body: "@JvmStatic\nfun main(args: Array<String>) {\n\t$END$\n}",
+    },
+    {
+      abbrev: "psvmo",
+      description: "main(args) function",
+      body: "@JvmStatic\nfun main(args: Array<String>) {\n\t$END$\n}",
+    },
     { abbrev: "fun", description: "Function", body: "fun $NAME$($PARAMS$) {\n\t$END$\n}" },
+    { abbrev: "void", description: "Function returning nothing", body: "fun $NAME$($PARAMS$) {\n\t$END$\n}" },
+    {
+      abbrev: "fun0",
+      description: "Function with no parameters",
+      body: "fun $NAME$(): $RETURN$ {\n\t$END$\n}",
+      variables: [v("NAME"), v("RETURN", undefined, '"Unit"')],
+    },
     { abbrev: "fun1", description: "Function with return type", body: "fun $NAME$($PARAMS$): $RET$ {\n\t$END$\n}" },
+    {
+      abbrev: "fun2",
+      description: "Function with two parameters",
+      body: "fun $NAME$($PARAM1$: $PARAM1TYPE$, $PARAM2$: $PARAM2TYPE$): $RETURN$ {\n\t$END$\n}",
+      variables: [
+        v("NAME"),
+        v("PARAM1", undefined, '"x"'),
+        v("PARAM1TYPE", undefined, '"Any"'),
+        v("PARAM2", undefined, '"y"'),
+        v("PARAM2TYPE", undefined, '"Any"'),
+        v("RETURN", undefined, '"Unit"'),
+      ],
+    },
+    {
+      abbrev: "closure",
+      description: "Closure (function without name)",
+      body: "{ $PARAM$ -> $PARAM_COPY$ }",
+      variables: [v("PARAM", undefined, '"x"'), v("PARAM_COPY", "PARAM")],
+    },
+    {
+      abbrev: "exfun",
+      description: "Extension function",
+      body: "fun $RECEIVER$.$NAME$($PARAMS$): $RETURN$ {\n\t$END$\n}",
+      variables: [
+        v("RECEIVER", undefined, '"Any"'),
+        v("NAME", undefined, '"f"'),
+        v("PARAMS"),
+        v("RETURN", undefined, '"Unit"'),
+      ],
+    },
+    {
+      abbrev: "exval",
+      description: "Extension read-only property",
+      body: "val $RECEIVER$.$NAME$: $TYPE$\n\tget() {\n\t\t$END$\n\t}",
+      variables: [v("RECEIVER", undefined, '"Any"'), v("NAME", undefined, '"v"'), v("TYPE", undefined, '"Any"')],
+    },
+    {
+      abbrev: "exvar",
+      description: "Extension read-write property",
+      body: "var $RECEIVER$.$NAME$: $TYPE$\n\tget() {\n\t\t$END$\n\t}\n\tset(value) {\n\t\t\n\t}",
+      variables: [v("RECEIVER", undefined, '"Any"'), v("NAME", undefined, '"v"'), v("TYPE", undefined, '"Any"')],
+    },
     { abbrev: "val", description: "val declaration", body: "val $NAME$ = $END$" },
     { abbrev: "var", description: "var declaration", body: "var $NAME$ = $END$" },
     { abbrev: "sout", description: "println", body: "println($END$)" },
@@ -453,10 +535,116 @@ const kotlin = group(
     { abbrev: "ifn", description: "if (x == null)", body: "if ($VAR$ == null) {\n\t$END$\n}" },
     { abbrev: "inn", description: "if (x != null)", body: "if ($VAR$ != null) {\n\t$END$\n}" },
     { abbrev: "cls", description: "Class", body: "class $NAME$ {\n\t$END$\n}" },
+    { abbrev: "interface", description: "Interface", body: "interface $NAME$ {\n\t$END$\n}" },
+    { abbrev: "singleton", description: "Singleton", body: "object $NAME$ {\n\t$END$\n}" },
     { abbrev: "dcls", description: "Data class", body: "data class $NAME$($PARAMS$)$END$" },
     { abbrev: "obj", description: "Object", body: "object $NAME$ {\n\t$END$\n}" },
     { abbrev: "comp", description: "Companion object", body: "companion object {\n\t$END$\n}" },
     { abbrev: "test", description: "JUnit test", body: "@Test\nfun $NAME$() {\n\t$END$\n}" },
+  ],
+);
+
+/** Unity messages and common idioms, for C# scripts. */
+const unityMessage = (name: string): Def => ({
+  abbrev: name.toLowerCase(),
+  description: `void ${name}()`,
+  body: `void ${name}()\n{\n\t$END$\n}`,
+});
+
+const unity = group(
+  "Unity C#",
+  "unity",
+  ["unity-csharp"],
+  [
+    unityMessage("Awake"),
+    unityMessage("Start"),
+    unityMessage("Update"),
+    unityMessage("FixedUpdate"),
+    unityMessage("LateUpdate"),
+    unityMessage("OnEnable"),
+    unityMessage("OnDisable"),
+    unityMessage("OnDestroy"),
+    unityMessage("OnValidate"),
+    unityMessage("Reset"),
+    {
+      abbrev: "oncollisionenter",
+      description: "void OnCollisionEnter(Collision)",
+      body: "void OnCollisionEnter(Collision $COLLISION$)\n{\n\t$END$\n}",
+      variables: [v("COLLISION", undefined, '"collision"')],
+    },
+    {
+      abbrev: "oncollisionexit",
+      description: "void OnCollisionExit(Collision)",
+      body: "void OnCollisionExit(Collision $COLLISION$)\n{\n\t$END$\n}",
+      variables: [v("COLLISION", undefined, '"collision"')],
+    },
+    {
+      abbrev: "oncollisionstay",
+      description: "void OnCollisionStay(Collision)",
+      body: "void OnCollisionStay(Collision $COLLISION$)\n{\n\t$END$\n}",
+      variables: [v("COLLISION", undefined, '"collision"')],
+    },
+    {
+      abbrev: "ontriggerenter",
+      description: "void OnTriggerEnter(Collider)",
+      body: "void OnTriggerEnter(Collider $OTHER$)\n{\n\t$END$\n}",
+      variables: [v("OTHER", undefined, '"other"')],
+    },
+    {
+      abbrev: "ontriggerexit",
+      description: "void OnTriggerExit(Collider)",
+      body: "void OnTriggerExit(Collider $OTHER$)\n{\n\t$END$\n}",
+      variables: [v("OTHER", undefined, '"other"')],
+    },
+    {
+      abbrev: "ontriggerstay",
+      description: "void OnTriggerStay(Collider)",
+      body: "void OnTriggerStay(Collider $OTHER$)\n{\n\t$END$\n}",
+      variables: [v("OTHER", undefined, '"other"')],
+    },
+    unityMessage("OnMouseDown"),
+    unityMessage("OnMouseUp"),
+    unityMessage("OnMouseUpAsButton"),
+    unityMessage("OnMouseEnter"),
+    unityMessage("OnMouseExit"),
+    unityMessage("OnMouseOver"),
+    unityMessage("OnMouseDrag"),
+    {
+      abbrev: "onapplicationfocus",
+      description: "void OnApplicationFocus(bool)",
+      body: "void OnApplicationFocus(bool $HAS_FOCUS$)\n{\n\t$END$\n}",
+      variables: [v("HAS_FOCUS", undefined, '"hasFocus"')],
+    },
+    {
+      abbrev: "onapplicationpause",
+      description: "void OnApplicationPause(bool)",
+      body: "void OnApplicationPause(bool $PAUSE_STATUS$)\n{\n\t$END$\n}",
+      variables: [v("PAUSE_STATUS", undefined, '"pauseStatus"')],
+    },
+    unityMessage("OnApplicationQuit"),
+    unityMessage("OnBecameVisible"),
+    unityMessage("OnBecameInvisible"),
+    unityMessage("OnDrawGizmos"),
+    unityMessage("OnDrawGizmosSelected"),
+    unityMessage("OnGUI"),
+    {
+      abbrev: "serializefield",
+      description: "[SerializeField] private …",
+      body: "[SerializeField] private $TYPE$ $NAME$;$END$",
+      variables: [v("TYPE", undefined, '"float"'), v("NAME", undefined, '"value"')],
+    },
+    {
+      abbrev: "debuglog",
+      description: "Debug.Log(…)",
+      body: 'Debug.Log("$MESSAGE$");$END$',
+      variables: [v("MESSAGE", undefined, '"message"')],
+    },
+    {
+      abbrev: "ifnull",
+      description: "if (… == null)",
+      body: "if ($VALUE$ == null)\n{\n\t$END$\n}",
+      variables: [v("VALUE", undefined, '"target"')],
+    },
   ],
 );
 
@@ -687,6 +875,7 @@ const sqlCode = group(
 );
 
 export const BUILTIN_TEMPLATES: readonly LiveTemplate[] = [
+  ...unityJson,
   ...rust,
   ...ts,
   ...reactComponents(false),
@@ -698,6 +887,7 @@ export const BUILTIN_TEMPLATES: readonly LiveTemplate[] = [
   ...cpp,
   ...java,
   ...kotlin,
+  ...unity,
   ...php,
   ...sqlQuery,
   ...sqlStatement,

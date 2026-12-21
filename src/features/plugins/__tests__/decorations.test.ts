@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EditorState, StateEffect } from "@codemirror/state";
 import { EditorView, activateHover, getTooltip, hoverTooltip, showTooltip, tooltips } from "@codemirror/view";
-import type { DecorationSet, PluginInfo } from "@/bindings";
+import type { CardAction, DecorationSet, PluginInfo } from "@/bindings";
 import { _addEditor, _removeEditor, type EditorDocContext, type TextEditorHandle } from "@/editor/api";
 import { useProject } from "@/platform/project";
 import { loadMarkdown, renderMarkup } from "@/editor/lsp/markdown";
@@ -13,6 +13,9 @@ import { createMemoryPluginsBackend, setPluginsBackend, tauriPluginsBackend } fr
 import { usePlugins } from "../store";
 import { capabilityDescription } from "../consent";
 import { handleRuntimeEvent } from "../runtimeUi";
+import { defineCoreUiPoints } from "../corePoints";
+import { syncUiContributions } from "../projection";
+import { projectMarkerIcon } from "../markerIcons";
 
 const { openUrl } = vi.hoisted(() => ({ openUrl: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl }));
@@ -76,6 +79,134 @@ it("renders plain annotations, maps them through edits, and withdraws them", () 
   expect(editor.view.dom.querySelector('[title="hover"]')?.textContent).toBe("te");
   setPluginDecorations("test", []);
   expect(editor.view.dom.textContent).not.toContain("<plain>");
+});
+
+it("draws inline labels over the character they mark without adding text, and maps them through edits", async () => {
+  const at = (col: number) => ({ line: 0, col });
+  const label = (
+    text: string,
+    col: number,
+    colors: { foreground: string | null; background: string | null } | null = null,
+  ) => ({
+    range: { start: at(col), end: at(col) },
+    style: "",
+    hover: null,
+    after: null,
+    markdownHover: null,
+    colors,
+    label: text,
+  });
+  setPluginDecorations("test", [
+    {
+      ...set(),
+      items: [label("a", 2), label("sd", 0, { foreground: "#ffffff", background: "#d32f2f" }), label("e", 6)],
+    },
+  ]);
+  const drawn = () =>
+    [...editor.view.contentDOM.querySelectorAll<HTMLElement>("[data-label]")].map((el) => [
+      el.dataset.label,
+      el.textContent,
+    ]);
+  // The emoji carries "sd", "t" carries "a", and the line end gets an empty span.
+  await vi.waitFor(() =>
+    expect(drawn()).toEqual([
+      ["sd", "😀"],
+      ["a", "t"],
+      ["e", ""],
+    ]),
+  );
+  const colored = editor.view.contentDOM.querySelector<HTMLElement>('[data-label="sd"]')!;
+  expect(colored.style.getPropertyValue("--label-bg")).toBe("#d32f2f");
+  expect(editor.view.contentDOM.textContent).toBe("😀text");
+  // An edit before a label moves it with its character.
+  editor.view.dispatch({ changes: { from: 0, insert: "xy" } });
+  await vi.waitFor(() =>
+    expect(drawn()).toEqual([
+      ["sd", "😀"],
+      ["a", "t"],
+      ["e", ""],
+    ]),
+  );
+  // A label covers the whole grapheme: an emoji sequence, a letter with its accent.
+  editor.view.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: "👩‍💻e\u0301x" } });
+  setPluginDecorations("test", [{ ...set(), items: [label("a", 0), label("b", 5)] }]);
+  await vi.waitFor(() =>
+    expect(drawn()).toEqual([
+      ["a", "👩‍💻"],
+      ["b", "e\u0301"],
+    ]),
+  );
+  // Deleting a labelled character drops its label; Enter at a line end keeps that label on its line.
+  editor.view.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: "ab" } });
+  setPluginDecorations("test", [{ ...set(), items: [label("a", 0), label("e", 2)] }]);
+  await vi.waitFor(() =>
+    expect(drawn()).toEqual([
+      ["a", "a"],
+      ["e", ""],
+    ]),
+  );
+  editor.view.dispatch({ changes: { from: 0, to: 1 } });
+  editor.view.dispatch({ changes: { from: 1, insert: "\n" } });
+  await vi.waitFor(() => expect(drawn()).toEqual([["e", ""]]));
+  expect(
+    editor.view.state.doc.lineAt(editor.view.posAtDOM(editor.view.contentDOM.querySelector("[data-label]")!)).number,
+  ).toBe(1);
+  // A position inside a surrogate pair marks the whole emoji.
+  editor.view.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: "😀x" } });
+  setPluginDecorations("test", [{ ...set(), items: [label("a", 1)] }]);
+  await vi.waitFor(() => expect(drawn()).toEqual([["a", "😀"]]));
+  setPluginDecorations("test", []);
+  await vi.waitFor(() => expect(drawn()).toEqual([]));
+});
+
+it("draws a label that would cross the text's right edge leftwards from its character", async () => {
+  const label = (text: string, col: number) => ({
+    range: { start: { line: 0, col }, end: { line: 0, col } },
+    style: "",
+    hover: null,
+    after: null,
+    markdownHover: null,
+    colors: null,
+    label: text,
+  });
+  // jsdom has no layout: a 100px wide text area with 10px characters, the long label's character at `edge`.
+  let edge = 60;
+  const view = editor.view;
+  Object.defineProperty(view, "defaultCharacterWidth", { configurable: true, get: () => 10 });
+  Object.defineProperty(view, "scaleX", { configurable: true, get: () => 1 });
+  Object.defineProperty(view.contentDOM, "getBoundingClientRect", {
+    configurable: true,
+    value: () => ({ left: 0, right: 100, top: 0, bottom: 20, width: 100, height: 20 }),
+  });
+  const styles = vi
+    .spyOn(window, "getComputedStyle")
+    .mockImplementation(() => ({ width: "auto" }) as CSSStyleDeclaration);
+  const boxes = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    const left = this.dataset.label === "abcdefgh" ? edge : 0;
+    return { left, right: left + 10, top: 0, bottom: 20, width: 10, height: 20, x: left, y: 0 } as DOMRect;
+  });
+  const flipped = () =>
+    [...view.contentDOM.querySelectorAll<HTMLElement>("[data-label]")]
+      .filter((el) => el.className.includes("labelFlip"))
+      .map((el) => el.dataset.label);
+  try {
+    setPluginDecorations("test", [{ ...set(), items: [label("ab", 0), label("abcdefgh", 2)] }]);
+    await vi.waitFor(() => expect(flipped()).toEqual(["abcdefgh"]));
+    // Something else moves the character (an inlay hint before it, say) without editing the text.
+    edge = 20;
+    view.dispatch({ effects: StateEffect.define<null>().of(null) });
+    await vi.waitFor(() => expect(flipped()).toEqual([]));
+    edge = 60;
+    view.dispatch({ changes: { from: 0, insert: "x" } });
+    await vi.waitFor(() => expect(flipped()).toEqual(["abcdefgh"]));
+    setPluginDecorations("test", []);
+    await vi.waitFor(() => expect(view.contentDOM.querySelectorAll("[data-label]").length).toBe(0));
+  } finally {
+    styles.mockRestore();
+    boxes.mockRestore();
+  }
 });
 
 it.each(["initial hover", "warm initial hover", "live refresh"])(
@@ -181,10 +312,10 @@ it("reports a failed Markdown load without retrying or inserting plugin resource
   }
 });
 
-it("leaves the shared documentation image policy unchanged", async () => {
+it("strips external images in shared documentation Markdown by default", async () => {
   await loadMarkdown();
   const dom = renderMarkup({ kind: "markdown", value: "![docs](https://docs.example.invalid/image)" });
-  expect(dom.querySelector("img")?.getAttribute("src")).toBe("https://docs.example.invalid/image");
+  expect(dom.querySelector("img")).toBeNull();
 });
 
 it("renders a Markdown hover card instead of the native tooltip", async () => {
@@ -647,6 +778,200 @@ it("does not run plugin commands for file-fragment links in a hover card", async
     setPluginsBackend(null);
     usePlugins.setState({ plugins: [], ui: [] });
     vi.restoreAllMocks();
+  }
+});
+
+// --- API 1.21 hover-card actions ---
+
+const cardAction = (overrides: Partial<CardAction> = {}): CardAction => ({
+  icon: null,
+  label: "Open",
+  tooltip: "Open the decoration",
+  command: "open-decoration",
+  argument: "token-0",
+  ...overrides,
+});
+
+async function openActionHover(actions: CardAction[], markdown = "**model** conversation") {
+  setPluginDecorations("test", [
+    {
+      ...set(),
+      items: [{ range, style: "highlight", hover: null, after: " + model", markdownHover: markdown, actions }],
+    },
+  ]);
+  vi.useFakeTimers();
+  try {
+    const label = [...editor.view.dom.querySelectorAll("span")].find((span) => span.textContent === " + model")!;
+    label.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 1, clientY: 1 }));
+    await vi.advanceTimersByTimeAsync(400);
+  } finally {
+    vi.useRealTimers();
+  }
+  const card = document.querySelector<HTMLElement>(".cm-tooltip .cm-lsp-hover")!;
+  expect(card).not.toBeNull();
+  return card;
+}
+
+/** Open a card whose plugin has the declared command registered, the way Find Action sees it. */
+async function openCardWithCommand(actions: CardAction[]) {
+  const info: PluginInfo = {
+    ...(await createMemoryPluginsBackend().list()).plugins[0]!,
+    id: "test",
+    enabled: true,
+    hasCode: true,
+    status: "active",
+    activation: [],
+    capabilities: [],
+  };
+  const ui = [
+    {
+      pluginId: "test",
+      point: "commands",
+      key: "open-decoration",
+      decl: { id: "open-decoration", title: "Open decoration" },
+    },
+  ];
+  usePlugins.setState({ plugins: [info], ui });
+  const undefine = defineCoreUiPoints();
+  syncUiContributions(ui, [info]);
+  setPluginsBackend(tauriPluginsBackend);
+  const run = vi.spyOn(commands, "pluginRunCommand").mockResolvedValue({ status: "ok", data: null });
+  const card = await openActionHover(actions);
+  const cleanup = () => {
+    syncUiContributions([], []);
+    undefine();
+    setPluginsBackend(null);
+    usePlugins.setState({ plugins: [], ui: [] });
+    vi.restoreAllMocks();
+  };
+  return { card, run, cleanup };
+}
+
+it("renders a card's actions as a row of focusable buttons above the Markdown", async () => {
+  const card = await openActionHover([
+    cardAction(),
+    cardAction({ icon: "run", label: "Run", tooltip: null, command: "run-decoration", argument: null }),
+  ]);
+  const buttons = [...card.querySelectorAll<HTMLButtonElement>("button.cm-plugin-card-action")];
+  expect(buttons).toHaveLength(2);
+  const [open, run] = buttons;
+  expect(open!.type).toBe("button");
+  expect(open!.tabIndex).toBe(0);
+  expect(open!.textContent).toBe("Open");
+  expect(open!.title).toBe("Open the decoration");
+  expect(open!.getAttribute("aria-label")).toBe("Open");
+  // An icon action draws the inline SVG; its label remains the accessible name.
+  expect(run!.querySelector("svg")).not.toBeNull();
+  expect(run!.title).toBe("Run");
+  expect(run!.getAttribute("aria-label")).toBe("Run");
+  // The row sits inside the card region, above the plugin's Markdown.
+  const region = card.querySelector('[role="region"]')!;
+  const row = open!.parentElement!;
+  expect(region.firstElementChild).toBe(row);
+  expect(row.nextElementSibling?.classList.contains("cm-lsp-markdown")).toBe(true);
+});
+
+it("resolves a card action's declared manifest SVG path through the plugin icon registry", async () => {
+  setPluginsBackend({
+    ...createMemoryPluginsBackend(),
+    assets: async () => [
+      ["markerIcon/x/light", '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>'] as [string, string],
+    ],
+  });
+  const off = projectMarkerIcon("test", { id: "x", icon: "icons/x.svg" });
+  try {
+    const card = await openActionHover([cardAction({ icon: "icons/x.svg" })]);
+    const button = card.querySelector<HTMLButtonElement>("button.cm-plugin-card-action");
+    expect(button).not.toBeNull();
+    await vi.waitFor(() =>
+      expect(button!.querySelector("svg")?.getAttribute("data-icon")).toMatch(/^ext:pluginIcon\/test\//),
+    );
+  } finally {
+    off();
+    setPluginsBackend(null);
+  }
+});
+
+it("runs the declared plugin command with its argument and closes the card", async () => {
+  const { card, run, cleanup } = await openCardWithCommand([cardAction()]);
+  try {
+    const button = card.querySelector<HTMLButtonElement>("button.cm-plugin-card-action");
+    expect(button).not.toBeNull();
+    button!.click();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0]!.slice(0, 3)).toEqual(["test", "open-decoration", "token-0"]);
+    expect(card.isConnected).toBe(false);
+  } finally {
+    cleanup();
+  }
+});
+
+it("does not run a card action after the document changed", async () => {
+  const { card, run, cleanup } = await openCardWithCommand([cardAction()]);
+  try {
+    const button = card.querySelector<HTMLButtonElement>("button.cm-plugin-card-action");
+    expect(button).not.toBeNull();
+    editor.view.dispatch({ changes: { from: 0, insert: "x" } });
+    button!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(run).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+  }
+});
+
+it("renders a card without actions exactly as before", async () => {
+  const card = await openActionHover([]);
+  const region = card.querySelector('[role="region"]')!;
+  expect(region.querySelector("button")).toBeNull();
+  expect(region.firstElementChild?.classList.contains("cm-lsp-markdown")).toBe(true);
+  expect(card.textContent).toContain("model");
+});
+
+it("activates a focused card action from the keyboard", async () => {
+  const { card, run, cleanup } = await openCardWithCommand([cardAction()]);
+  try {
+    const button = card.querySelector<HTMLButtonElement>("button.cm-plugin-card-action");
+    expect(button).not.toBeNull();
+    button!.focus();
+    expect(document.activeElement).toBe(button);
+    // A real button turns Enter/Space into a click; jsdom does not synthesize that click.
+    button!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0]!.slice(0, 3)).toEqual(["test", "open-decoration", "token-0"]);
+    expect(card.isConnected).toBe(false);
+  } finally {
+    cleanup();
+  }
+});
+
+it("keeps the action row when the plugin republishes the conversation", async () => {
+  const { card, run, cleanup } = await openCardWithCommand([cardAction()]);
+  try {
+    setPluginDecorations("test", [
+      {
+        ...set(),
+        items: [
+          {
+            range,
+            style: "highlight",
+            hover: null,
+            after: " + model",
+            markdownHover: "the real conversation",
+            actions: [cardAction()],
+          },
+        ],
+      },
+    ]);
+    expect(card.isConnected).toBe(true);
+    expect(card.textContent).toContain("the real conversation");
+    const button = card.querySelector<HTMLButtonElement>("button.cm-plugin-card-action");
+    expect(button).not.toBeNull();
+    button!.click();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(card.isConnected).toBe(false);
+  } finally {
+    cleanup();
   }
 });
 

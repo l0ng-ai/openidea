@@ -143,15 +143,23 @@ export function fileDiffData(
   };
 }
 
+/** `files` sorted by their position in `order` (paths); files not listed keep their order, last. */
+export function inOrder<F extends { filename: string }>(files: readonly F[], order: readonly string[] = []): F[] {
+  if (!order.length) return [...files];
+  const rank = new Map(order.map((p, i) => [p, i]));
+  return [...files].sort((a, b) => (rank.get(a.filename) ?? rank.size) - (rank.get(b.filename) ?? rank.size));
+}
+
 /**
  * Opens `path` of pull request `number` in the diff viewer (fetching what it needs first),
  * revealing the 0-based `line` of `side` (default right) when given (a review thread's line).
- * The pull request's other files follow in the chain (F7 past the last change).
+ * The pull request's other files follow in the chain (F7 past the last change), in `opts.order`'s
+ * order (paths, e.g. the changes tree's) when given.
  */
 export async function openPullRequestFileDiff(
   number: number,
   path: string,
-  opts: { line?: number; side?: "left" | "right" } = {},
+  opts: { line?: number; side?: "left" | "right"; order?: readonly string[]; preview?: boolean } = {},
 ): Promise<void> {
   const [pr, files] = await Promise.all([
     loadPullRequestData(number, "details"),
@@ -164,12 +172,14 @@ export async function openPullRequestFileDiff(
     status: "modified" as const,
     previousFilename: null,
   };
-  const all = files.some((f) => f.filename === path) ? files : [...files, file];
+  const known = files.some((f) => f.filename === path) ? files : [...files, file];
+  const all = inOrder(known, opts.order);
   const data = withChain(
     all.map((f) => fileDiffData(pr, f, revs)),
     all.findIndex((f) => f.filename === path),
   );
-  await executeAction("vcs.openDiff", opts.line == null ? data : { ...data, line: opts.line, lineSide: opts.side });
+  const target = opts.line == null ? data : { ...data, line: opts.line, lineSide: opts.side };
+  await executeAction("vcs.openDiff", opts.preview ? { ...target, preview: true } : target);
 }
 
 /** "View Pull Request in Browser" and other links. */

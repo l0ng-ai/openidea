@@ -244,8 +244,16 @@ test("manages multi-level MCP servers in Settings and per-session overrides via 
         durationMs: 1,
         error: null,
         tools: [
-          { name: "check_files", description: "Checks files with the language servers and returns their problems" },
-          { name: "search_text", description: "Searches for a text substring within project files" },
+          {
+            name: "check_files",
+            description: "Checks files with the language servers and returns their problems",
+            category: "Code Insight",
+          },
+          {
+            name: "search_text",
+            description: "Searches for a text substring within project files",
+            category: "Search",
+          },
         ],
       });
       handlers.mcp_server_status = () => ({
@@ -378,12 +386,12 @@ test("manages multi-level MCP servers in Settings and per-session overrides via 
   await settingsDialog.getByRole("button", { name: "Import to Global" }).click();
   await expect(settingsDialog.getByText("Imported linear.")).toBeVisible();
 
-  // Switch to the sibling IDE Server sub-page and inspect exposed IDE tools.
+  // Switch to the sibling IDE Server sub-page: its exposed IDE tools are listed by area, each with a checkbox.
   await settingsDialog.getByRole("treeitem", { name: "IDE Server", exact: true }).click();
   await expect(settingsDialog.getByText("Running on port 26371")).toBeVisible();
-  await settingsDialog.getByRole("button", { name: "Inspect Tools" }).click();
-  await expect(settingsDialog.getByText("Tools (2)")).toBeVisible();
-  await expect(settingsDialog.getByText("check_files")).toBeVisible();
+  await expect(settingsDialog.getByText("Code Insight (1/1)")).toBeVisible();
+  await expect(settingsDialog.getByRole("checkbox", { name: "check_files" })).toBeChecked();
+  await expect(settingsDialog.getByRole("checkbox", { name: "search_text" })).toBeChecked();
 });
 
 const svgDataIcon = (bg: string, label: string) =>

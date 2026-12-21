@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
 import { Terminal, type IDecoration, type IDecorationOptions } from "@xterm/xterm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { findTerminalLinks } from "./links";
-import { installLinkHighlights, xtermLink } from "./linkHighlights";
+import { installLinkHighlights, xtermLinksAt } from "./linkHighlights";
 import { buildLinkColor } from "./theme";
 
 const mock = vi.hoisted(() => ({ highlightHyperlinks: true }));
@@ -147,17 +146,46 @@ describe("terminal link highlights", () => {
   it("builds click ranges in cells and skips the hover underline on highlighted URLs", async () => {
     const term = createTerm();
     await write(term, "访问 https://a.dev src/main.rs:10");
-    const line = term.buffer.active.getLine(0)!;
-    const [url, file] = findTerminalLinks(line.translateToString(true)).map((l) =>
-      xtermLink(term, line, 1, l, () => {}),
-    );
+    const [url, file] = xtermLinksAt(term, 1, () => {})!;
     expect(url!.range).toEqual({ start: { x: 6, y: 1 }, end: { x: 18, y: 1 } });
     expect(url!.decorations).toEqual({ underline: false, pointerCursor: true });
     expect(file!.decorations).toEqual({ underline: true, pointerCursor: true });
     mock.highlightHyperlinks = false;
-    expect(xtermLink(term, line, 1, findTerminalLinks("https://a.dev")[0]!, () => {}).decorations?.underline).toBe(
-      true,
-    );
+    expect(xtermLinksAt(term, 1, () => {})![0]!.decorations?.underline).toBe(true);
+  });
+
+  it("finds a URL the terminal wrapped onto the next rows as one link", async () => {
+    const term = createTerm(20, 6);
+    // `gh auth login`'s tip: the URL runs past the right edge and wraps.
+    await write(term, "Tip: generate here https://github.com/settings/tokens/new ok\r\nnext");
+    const activated: string[] = [];
+    const rows = [1, 2, 3, 4].map((y) => xtermLinksAt(term, y, (l) => activated.push(l.text)) ?? []);
+    for (const y of [1, 2, 3]) {
+      expect(rows[y - 1]!.map((l) => l.text)).toEqual(["https://github.com/settings/tokens/new"]);
+      expect(rows[y - 1]![0]!.range).toEqual({ start: { x: 20, y: 1 }, end: { x: 17, y: 3 } });
+    }
+    expect(rows[3]).toEqual([]);
+    rows[1]![0]!.activate(new MouseEvent("click"), rows[1]![0]!.text);
+    expect(activated).toEqual(["https://github.com/settings/tokens/new"]);
+  });
+
+  it("does not join a URL with the text after a hard line break", async () => {
+    const term = createTerm(20, 4);
+    await write(term, "https://a.dev/x\r\nyz/more");
+    expect(xtermLinksAt(term, 1, () => {})!.map((l) => l.text)).toEqual(["https://a.dev/x"]);
+    expect(xtermLinksAt(term, 2, () => {})).toBeUndefined();
+  });
+
+  it("highlights each row of a wrapped URL", async () => {
+    const term = createTerm(20, 6);
+    const links = installLinkHighlights(term, () => "#112233");
+    await write(term, "Tip: generate here https://github.com/settings/tokens/new ok");
+    links.update();
+    expect(live()).toEqual([
+      { line: 0, x: 19, width: 1, fg: "#112233" },
+      { line: 1, x: 0, width: 20, fg: "#112233" },
+      { line: 2, x: 0, width: 17, fg: "#112233" },
+    ]);
   });
 
   it("reads the link colour from the theme's --link token, else the accent", () => {

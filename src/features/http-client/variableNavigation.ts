@@ -5,11 +5,17 @@
  * or none of these, the key `name` in each environment and the `@name = …` line.
  */
 import type { Text } from "@codemirror/state";
-import { invalidateNavigationProviders, registerNavigationProvider } from "@/editor/api";
+import { invalidateNavigationProviders, onEditorEvent, registerNavigationProvider } from "@/editor/api";
 import { docOf } from "@/editor/lsp/lsp";
-import { call, commands, type Location } from "@/platform/ipc";
+import { call, commands, onIdeEvent, type Location } from "@/platform/ipc";
 import { HTTP_LANGUAGE } from "./editor";
-import { effectiveEnvironment, useHttpClient } from "./store";
+import {
+  effectiveEnvironment,
+  effectiveEnvironmentSource,
+  ensureEnvironmentsLoaded,
+  isEnvironmentFile,
+  useHttpClient,
+} from "./store";
 
 /** The `{{name}}` reference whose name covers document `offset`, as document offsets. */
 export function variableAt(doc: Text, offset: number): { name: string; from: number; to: number } | null {
@@ -38,9 +44,23 @@ export function fileVariableDefinitions(doc: Text, path: string, name: string): 
 }
 
 export function registerVariableNavigation(): () => void {
-  // Results are cached per document: the ones found for another environment no longer apply.
+  // Results are cached per document: the ones found for another environment or an older
+  // environment file no longer apply.
   const offEnvironment = useHttpClient.subscribe((s, prev) => {
-    if (s.envByFile !== prev.envByFile) invalidateNavigationProviders();
+    if (
+      s.envByFile !== prev.envByFile ||
+      s.envSourceByFile !== prev.envSourceByFile ||
+      s.environmentSources !== prev.environmentSources
+    ) {
+      invalidateNavigationProviders();
+    }
+  });
+  const offFiles = onIdeEvent("fsChanged", (e) => {
+    if ([...e.created, ...e.modified, ...e.removed].some(isEnvironmentFile)) invalidateNavigationProviders();
+  });
+  // A save may have no watcher event.
+  const offSaves = onEditorEvent((e) => {
+    if (e.type === "docSaved" && isEnvironmentFile(e.path)) invalidateNavigationProviders();
   });
   const offProvider = registerNavigationProvider(async (view, offset) => {
     const doc = docOf(view);
@@ -51,13 +71,18 @@ export function registerVariableNavigation(): () => void {
     const inFile = fileVariableDefinitions(text, doc.path, at.name);
     const match = (targets: Location[]) => ({ from: at.from, to: at.to, targets });
     try {
-      const env = effectiveEnvironment(doc.path);
+      const state = useHttpClient.getState();
+      if (state.envSourceByFile[doc.path] && !state.environmentSources[doc.path] && !state.environments[doc.path]) {
+        await ensureEnvironmentsLoaded(doc.path);
+      }
+      const envDir = effectiveEnvironmentSource(doc.path);
+      const env = effectiveEnvironment(doc.path, undefined, envDir);
       if (env) {
-        const used = await call(commands.httpVariableDefinitions(doc.path, at.name, env));
+        const used = await call(commands.httpVariableDefinitions(doc.path, at.name, env, envDir));
         if (used.length) return match(used);
         if (inFile.length) return match(inFile.slice(-1));
       }
-      return match([...(await call(commands.httpVariableDefinitions(doc.path, at.name, null))), ...inFile]);
+      return match([...(await call(commands.httpVariableDefinitions(doc.path, at.name, null, envDir))), ...inFile]);
     } catch {
       // No project or unreadable environment files: the file's own definitions still count.
       return match(inFile);
@@ -65,6 +90,8 @@ export function registerVariableNavigation(): () => void {
   });
   return () => {
     offEnvironment();
+    offFiles();
+    offSaves();
     offProvider();
   };
 }

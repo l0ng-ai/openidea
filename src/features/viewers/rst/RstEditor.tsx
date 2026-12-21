@@ -5,11 +5,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import clsx from "clsx";
 import { editorsFor } from "@/editor/api";
+import { useTabErrors } from "@/editor/core/controller";
 import { highlightInto } from "@/editor/lsp/markdown";
 import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
-import { maybeEditorService, useEditorShown } from "@/workbench/contributions";
+import { maybeEditorService, usePaneShown } from "@/workbench/contributions";
 import { EmptyState, FloatingToolbar, Spinner, SplitGroup, SplitHandle, SplitPanel, selectableText } from "@/ui";
 import { modeOf } from "../layoutModes";
 import { ANCHOR_PREFIX, resolveLink, sanitizePreviewHtml } from "../markdown/render";
@@ -141,7 +142,8 @@ export function RstEditor({
   actionsInTabs?: boolean;
 }) {
   const mode = rstModes.useModes((s) => modeOf(s, tabId));
-  const shown = useEditorShown();
+  const tabError = useTabErrors((s) => s[tabId]);
+  const shown = usePaneShown();
   const sourcePath = usePreviewSourcePath(path, tabId, shown && mode !== "editor");
   useEffect(() => rstModes.pin(tabId), [tabId]);
   const ref = useRef<HTMLDivElement>(null);
@@ -166,6 +168,15 @@ export function RstEditor({
   }, [sourcePath, tabId]);
 
   const splitBounds = mode === "split" ? { minSize: "10%", maxSize: "90%" } : {};
+  if (tabError) {
+    return (
+      <div ref={ref} className={styles.split}>
+        <div ref={editorRef} className={styles.editor}>
+          {children}
+        </div>
+      </div>
+    );
+  }
   return (
     <div ref={ref} className={clsx(styles.split, styles[`mode-${mode}`])}>
       <SplitGroup

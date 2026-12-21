@@ -15,8 +15,9 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tree_sitter::{Node, Tree};
 
-/// Index symbol kinds of web definitions; names carry the CSS sigil.
-pub const CSS_CLASS: SymbolKind = SymbolKind::Class;
+/// Index symbol kinds of web definitions; names carry the CSS sigil. None is type-like:
+/// like IDEA, Go to Class leaves selectors to Go to Symbol.
+pub const CSS_CLASS: SymbolKind = SymbolKind::Property;
 pub const CSS_ID: SymbolKind = SymbolKind::Field;
 pub const CSS_VARIABLE: SymbolKind = SymbolKind::Variable;
 
@@ -130,7 +131,7 @@ pub(crate) fn definitions(g: &Grammar, css: Option<&Grammar>, tree: &Tree, text:
             };
             if let Some((name, kind, container)) = def {
                 let range = idx.range(base + n.start_byte(), base + n.end_byte());
-                out.push(SymbolTag { name, kind, container, range, definition: true, bases: Vec::new() });
+                out.push(SymbolTag { name, kind, container, range, definition: true, bases: Vec::new(), flavor: None });
             }
             true
         });

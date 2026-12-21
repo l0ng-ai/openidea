@@ -1,12 +1,19 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentConfigOption } from "@/bindings";
-import { useI18n } from "@/platform/i18n";
-import { ConfigPickers, computeOverflowLayout, configPickerOptions } from "./ConfigPickers";
+import { useFormFactor } from "@/platform/formFactor";
+import { setLocale, useI18n } from "@/platform/i18n";
+import {
+  ComposerConfigPickers,
+  ConfigPickers,
+  computeOverflowLayout,
+  configPickerOptions,
+  isLongModelList,
+} from "./ConfigPickers";
 import { useAgents } from "./store";
 
 beforeEach(() => {
-  useAgents.setState({ pinnedModels: [] });
+  useAgents.setState({ pinnedModels: [], limits: new Map() });
 });
 
 const config = (values: AgentConfigOption["values"], category = "model"): AgentConfigOption => ({
@@ -21,6 +28,17 @@ const config = (values: AgentConfigOption["values"], category = "model"): AgentC
 const value = (id: string, name = id, description: string | null = null) => ({ value: id, name, description });
 
 describe("configPickerOptions", () => {
+  it("localizes OpenIDEA approvals while preserving agent-supplied labels and details", () => {
+    const approval = config(
+      [value("bypass", "Bypass approvals", "Automatically approve tool requests in this conversation")],
+      "approval",
+    );
+    const owned = configPickerOptions({ ...approval, id: "openidea.approval" });
+    const reported = configPickerOptions({ ...approval, id: "vendor-approval" });
+    expect(owned[0]).toMatchObject({ verbatim: false, verbatimDetail: false });
+    expect(reported[0]).toMatchObject({ verbatim: true, verbatimDetail: true });
+  });
+
   it("groups nested paths by their first provider and preserves the full value and description", () => {
     expect(configPickerOptions(config([value("9router/cmc/Beam", "Beam display", "Fast")]))).toEqual([
       { value: "9router", label: "9router", verbatim: true, section: true },
@@ -69,6 +87,20 @@ describe("configPickerOptions", () => {
         verbatimDetail: true,
         keywords: "opencode",
       },
+    ]);
+  });
+  it("lists models of a generated provider id under their names, without a group (#9097)", () => {
+    const id = "qoder-custom-d767cc2f-568a-43d5-9412-99623d969541/deepseek-ai/DeepSeek-V4.1-Flash";
+    expect(configPickerOptions(config([value(id, "guiji-DeepSeek-V4.1-Flash"), value("qwen3-coder-plus")]))).toEqual([
+      {
+        value: id,
+        label: "guiji-DeepSeek-V4.1-Flash",
+        verbatim: true,
+        detail: "deepseek-ai/DeepSeek-V4.1-Flash",
+        verbatimDetail: true,
+        keywords: "",
+      },
+      { value: "qwen3-coder-plus", label: "qwen3-coder-plus", verbatim: true, verbatimDetail: true, keywords: "" },
     ]);
   });
   it("falls back to the compact id tail when the agent echoes the id as its name", () => {
@@ -143,6 +175,84 @@ describe("configPickerOptions", () => {
       },
     ]);
   });
+  it("disambiguates colliding model names even when descriptions are suppressed", () => {
+    const options = configPickerOptions(
+      config([
+        { value: "claude-opus-5-5", name: "Opus 5.5", description: "200K context" },
+        { value: "claude-opus-5-5-1m", name: "Opus 5.5", description: "1M context" },
+        { value: "claude-opus-5-5-fast", name: "Opus 5.5", description: null },
+        { value: "claude-fable", name: "Fable", description: "Everyday tasks" },
+      ]),
+      [],
+      false,
+    );
+    expect(options).toEqual([
+      {
+        value: "claude-opus-5-5",
+        label: "Opus 5.5",
+        verbatim: true,
+        detail: "200K context",
+        verbatimDetail: true,
+        keywords: "",
+      },
+      {
+        value: "claude-opus-5-5-1m",
+        label: "Opus 5.5",
+        verbatim: true,
+        detail: "1M context",
+        verbatimDetail: true,
+        keywords: "",
+      },
+      {
+        value: "claude-opus-5-5-fast",
+        label: "Opus 5.5",
+        verbatim: true,
+        detail: "claude-opus-5-5-fast",
+        verbatimDetail: true,
+        keywords: "",
+      },
+      {
+        value: "claude-fable",
+        label: "Fable",
+        verbatim: true,
+        detail: undefined,
+        verbatimDetail: true,
+        keywords: "",
+      },
+    ]);
+  });
+  it("treats >8 models or multi-provider catalogs as long model lists", () => {
+    expect(isLongModelList(config([value("a"), value("b")]))).toBe(false);
+    expect(isLongModelList(config([value("openai/gpt-5")]))).toBe(true);
+    expect(isLongModelList(config(Array.from({ length: 9 }, (_, i) => value(`m${i}`))))).toBe(true);
+  });
+});
+
+it("localizes the OpenIDEA approval summary and help when tucked into a Mode popup", async () => {
+  await setLocale("zh");
+  try {
+    const mode = {
+      ...config([value("ask", "Agent Ask"), value("code", "Agent Code")], "mode"),
+      id: "mode",
+      name: "Mode",
+      current: "ask",
+    };
+    const approval = {
+      ...config([value("ask", "Ask for approval"), value("bypass", "Bypass approvals")], "approval"),
+      id: "openidea.approval",
+      name: "Approvals",
+      description: "Tool approvals for this conversation",
+      current: "ask",
+    };
+    render(<ConfigPickers config={[mode, approval]} onChange={vi.fn()} />);
+    const button = screen.getByRole("button", { name: "模式" });
+    expect.soft(button).toHaveAttribute("title", "模式: Agent Ask · 审批: 每次询问");
+    fireEvent.click(button);
+    expect(screen.getByRole("switch", { name: "跳过审批" })).toBeVisible();
+    expect.soft(screen.getByText("跳过审批")).toHaveAttribute("title", "此对话的工具审批");
+  } finally {
+    await setLocale("en");
+  }
 });
 
 it("tucks Cursor approvals into the mode popup as a switch and sends the choice", () => {
@@ -317,6 +427,45 @@ it("edits secondary settings from the compact popup and restores focus when dism
   expect(trigger).toHaveFocus();
 });
 
+it.each([
+  ["mode", "Mode", "full-access", "Full Access", "ask"],
+  ["permissions", "Allow All", "on", "On", "off"],
+  ["approval", "Approvals", "bypass", "Bypass approvals", "ask"],
+])("keeps %s in the phone's model sheet with a single toolbar button", (category, name, on, label, off) => {
+  const previous = useFormFactor.getState();
+  useFormFactor.setState({ formFactor: "phone", touch: true });
+  try {
+    const onChange = vi.fn();
+    const model = { ...config([value("gpt", "GPT")]), current: "gpt" };
+    const permission = { ...config([value(off), value(on, label)], category), id: category, name, current: off };
+    const view = render(
+      <ComposerConfigPickers
+        agentName="Codex"
+        agentPicker={() => null}
+        config={[model, permission]}
+        values={{ [category]: on }}
+        onChange={onChange}
+      />,
+    );
+    const trigger = screen.getByRole("button");
+    expect(trigger).toHaveAccessibleName("Agent settings: GPT");
+    expect(trigger).toHaveAccessibleDescription();
+    trigger.focus();
+    fireEvent.click(trigger);
+    const sheet = screen.getByRole("dialog", { name: "Agent settings" });
+    const picker = within(sheet).getByRole("button", { name });
+    expect(picker).toHaveTextContent(label);
+    fireEvent.click(picker);
+    fireEvent.click(screen.getByRole("option", { name: off }));
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(category, off);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(trigger).toHaveFocus();
+    view.unmount();
+  } finally {
+    useFormFactor.setState(previous);
+  }
+});
+
 describe("model settings", () => {
   const copilotConfig = (effortLevels: string[] | null = ["low", "medium", "high", "xhigh"]): AgentConfigOption[] => [
     {
@@ -462,6 +611,44 @@ describe("model settings", () => {
     }
   });
 
+  it.each([
+    ["Run a dynamic workflow on every task, at any effort level", "超级模式", true],
+    ["Dynamic workflows on every task, at any effort level", "Ultracode", false],
+  ] as const)("keeps the native Claude switch distinct from ACP for %s", (description, label, native) => {
+    const previous = useI18n.getState().texts;
+    useI18n.setState({ texts: { ...previous, Ultracode: "超级模式", [description]: "动态工作流" } });
+    try {
+      const config = [
+        ...copilotConfig().filter((o) => o.category !== "thought_level"),
+        {
+          id: "ultracode",
+          name: "Ultracode",
+          category: "model_config",
+          description,
+          current: "false",
+          via: "option" as const,
+          boolean: true,
+          values: [value("false", "Off"), value("true", "On")],
+        },
+      ];
+      const onChange = vi.fn();
+      render(<ConfigPickers config={config} onChange={onChange} />);
+      fireEvent.click(screen.getByRole("button", { name: `Model settings: ${label}: Off` }));
+      const dialog = within(screen.getByRole("dialog"));
+      const toggle = dialog.getByRole("switch", { name: label });
+      expect(toggle).toHaveAttribute("aria-checked", "false");
+      if (native) expect(dialog.getByText("动态工作流")).toBeVisible();
+      else {
+        expect(dialog.getByText(label)).toHaveAttribute("title", description);
+        expect(dialog.queryByText("动态工作流")).toBeNull();
+      }
+      fireEvent.click(toggle);
+      expect(onChange).toHaveBeenCalledExactlyOnceWith("ultracode", "true");
+    } finally {
+      useI18n.setState({ texts: previous });
+    }
+  });
+
   it("tucks Fast into the model popup", () => {
     const config = [
       ...copilotConfig().filter((o) => o.category !== "thought_level"),
@@ -480,6 +667,31 @@ describe("model settings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Model settings: Fast: Off" }));
     const dialog = screen.getByRole("dialog", { name: "Model settings" });
     expect(within(dialog).getByRole("switch", { name: "Fast" })).toHaveAttribute("aria-checked", "false");
+  });
+
+  it.each([null, "custom"])("shows a boolean session option with category %s as a toggle", (category) => {
+    const option: AgentConfigOption = {
+      id: "show_thinking",
+      name: "Show thinking",
+      category,
+      description: null,
+      current: "false",
+      via: "option",
+      boolean: true,
+      values: [value("false", "Off"), value("true", "On")],
+    };
+    const cfg = [...copilotConfig(null), option];
+    const onChange = vi.fn();
+    const { rerender } = render(<ConfigPickers config={cfg} onChange={onChange} />);
+    const toggle = screen.getByRole("switch", { name: option.name });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(toggle);
+    expect(onChange).toHaveBeenLastCalledWith(option.id, "true");
+
+    rerender(<ConfigPickers config={cfg} values={{ [option.id]: "true" }} onChange={onChange} />);
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(toggle);
+    expect(onChange).toHaveBeenLastCalledWith(option.id, "false");
   });
 
   it("keeps the model list to models and the settings chip to every model setting", () => {
@@ -516,10 +728,9 @@ describe("model settings", () => {
     expect(within(models).getByText("Medium cost")).toBeVisible();
     expect(within(models).queryByRole("radio")).not.toBeInTheDocument();
     expect(within(models).queryByRole("button", { name: /^Configure/ })).not.toBeInTheDocument();
-    fireEvent.click(within(models).getAllByRole("button", { name: "Pin model" })[0]!);
-    const listbox = within(models).getByRole("listbox", { name: "Model" });
-    expect(within(listbox).getByText("Pinned")).toBeVisible();
-    expect(within(listbox).getByText("Models")).toBeVisible();
+    // Short model lists omit search and pin clutter.
+    expect(within(models).queryByPlaceholderText("Search…")).not.toBeInTheDocument();
+    expect(within(models).queryByRole("button", { name: "Pin model" })).not.toBeInTheDocument();
     fireEvent.click(within(models).getByRole("option", { name: /GPT-6 Sol/ }));
     expect(onChange).toHaveBeenCalledExactlyOnceWith("model", "gpt-6-sol");
     expect(screen.queryByRole("dialog", { name: "Model" })).not.toBeInTheDocument();
@@ -538,10 +749,23 @@ describe("model settings", () => {
     expect(screen.getByRole("dialog", { name: "Model settings" })).toBeInTheDocument();
   });
 
-  it("filters the model list and picks the highlighted model with the keyboard", () => {
+  it("shows search and pin on long model lists and filters with the keyboard", () => {
     const onChange = vi.fn();
-    render(<ConfigPickers config={copilotConfig()} onChange={onChange} />);
+    const longCfg = copilotConfig().map((o) =>
+      o.category === "model"
+        ? {
+            ...o,
+            values: [...o.values, ...Array.from({ length: 8 }, (_, i) => value(`extra-${i}`, `Extra Model ${i}`))],
+          }
+        : o,
+    );
+    render(<ConfigPickers config={longCfg} onChange={onChange} />);
     fireEvent.click(screen.getByRole("button", { name: "Model" }));
+    const models = screen.getByRole("dialog", { name: "Model" });
+    fireEvent.click(within(models).getAllByRole("button", { name: "Pin model" })[0]!);
+    const listbox = within(models).getByRole("listbox", { name: "Model" });
+    expect(within(listbox).getByText("Pinned")).toBeVisible();
+    expect(within(listbox).getByText("Models")).toBeVisible();
     const search = screen.getByPlaceholderText("Search…");
     expect(search).toHaveFocus();
     fireEvent.change(search, { target: { value: "sol" } });
@@ -549,6 +773,34 @@ describe("model settings", () => {
     fireEvent.keyDown(search, { key: "ArrowDown" });
     fireEvent.keyDown(search, { key: "Enter" });
     expect(onChange).toHaveBeenLastCalledWith("model", "gpt-6-sol");
+  });
+
+  it("omits reported usage limits from the model popup", () => {
+    useAgents.setState({
+      limits: new Map([
+        [
+          "claude",
+          [
+            { window: "5h", usedPercent: 42, resetsMs: null },
+            { window: "7d", usedPercent: 85, resetsMs: null },
+          ],
+        ],
+      ]),
+    });
+    render(
+      <ComposerConfigPickers
+        agentName="Claude Code"
+        agentPicker={() => null}
+        config={copilotConfig()}
+        provider="claude"
+        onChange={vi.fn()}
+        modelRefresh={{ refreshing: false, retryAtMs: null, error: null, onRefresh: vi.fn() }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Model" }));
+    const popup = within(screen.getByRole("dialog", { name: "Model" }));
+    expect(popup.queryByLabelText("Usage limits")).not.toBeInTheDocument();
+    expect(popup.getByRole("button", { name: "Refresh models" })).toBeEnabled();
   });
 
   it("treats Cursor context option id as Context Size in chip summary and popup", () => {

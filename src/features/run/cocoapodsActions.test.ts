@@ -18,7 +18,8 @@ describe("CocoaPods actions", () => {
     expect(podCommand("update", "/work/a\0b/Podfile")).toBeNull();
   });
   it("offers the actions only on a single Podfile", () => {
-    expect(podMenu({ paths: ["/p/Podfile"] }).map((m) => m.action)).toEqual(["cocoapods.install", "cocoapods.update"]);
+    // Pod Install is the shared install item.
+    expect(podMenu({ paths: ["/p/Podfile"] }).map((m) => m.action)).toEqual(["cocoapods.update"]);
     expect(podMenu({ paths: ["/p/Podfile", "/q/Podfile"] })).toEqual([]);
     expect(podMenu({ paths: ["/p/App/AppDelegate.swift"] })).toEqual([]);
   });

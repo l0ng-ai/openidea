@@ -9,14 +9,22 @@ import { executeAction, type Action } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
 import { uiFontFamily, uiIconFaces } from "@/platform/fonts";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { hasMachineRoute } from "@/platform/tauriCore";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { loadSystemFonts, useSystemFontStore } from "@/platform/systemFonts";
 import { setDragRequiresAlt } from "@/ui";
 import { setCompactMode } from "@/ui/density";
+import { setTreeStickyScroll } from "@/ui/treeStickyScroll";
 import { ZOOM_LIMITS } from "@/platform/zoom";
+import type { ThemeAppearance } from "@/platform/themes";
 import { DEFAULT_SETTINGS, validateSettings, type ValidSettings } from "./model/schema";
-import type { BackgroundImageValid } from "./model/behaviorSchema";
+import {
+  effectiveBackgroundImage,
+  effectiveGlass,
+  type BackgroundImageValid,
+  type GlassSettingsValid,
+} from "./model/behaviorSchema";
 
 const FONT_VARS = [
   ["--fs-ui", 0],
@@ -32,8 +40,41 @@ function flag(root: HTMLElement, name: string, on: boolean, value = "") {
 /** The per-level indent `ui/Tree` reads when "Use smaller indents in trees" is on (IDEA parity). */
 export const SMALL_TREE_INDENT = "12px";
 
-/** Root attributes and CSS variables for the Appearance options. */
-export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = document.documentElement): void {
+const GLASS_VARS = ["--glass-ui-solidity", "--glass-popup-solidity", "--glass-blur", "--glass-saturation"] as const;
+
+/** Appearance › Glass: sets the glass variables, or clears them when glass is off. Never touches
+ *  the background image variables. */
+export function applyGlassAppearance(glass: GlassSettingsValid, root: HTMLElement = document.documentElement): void {
+  if (!glass.enabled) {
+    delete root.dataset.glass;
+    for (const name of GLASS_VARS) root.style.removeProperty(name);
+    return;
+  }
+  root.dataset.glass = "";
+  root.style.setProperty("--glass-ui-solidity", String(glass.uiSolidity / 100));
+  root.style.setProperty("--glass-popup-solidity", String(glass.popupSolidity / 100));
+  root.style.setProperty("--glass-blur", `${glass.blur}px`);
+  root.style.setProperty("--glass-saturation", `${glass.saturation}%`);
+}
+
+/** The background image and glass in effect: the user's, or the selected theme's. Glass needs an image. */
+export function applyThemeAppearance(
+  s: ValidSettings,
+  theme: ThemeAppearance | undefined,
+  root: HTMLElement = document.documentElement,
+): void {
+  const image = effectiveBackgroundImage(s.appearance.backgroundImage, theme?.backgroundImage);
+  applyBackgroundImage(image, root);
+  const glass = effectiveGlass(s.appearance.glass, theme?.glass);
+  applyGlassAppearance({ ...glass, enabled: glass.enabled && !!image.path }, root);
+}
+
+/** Root attributes and CSS variables for the Appearance options; `theme` is the selected theme's. */
+export function applyAppearanceOptions(
+  s: ValidSettings,
+  root: HTMLElement = document.documentElement,
+  theme?: ThemeAppearance,
+): void {
   const a = s.appearance;
   // "Use custom font": family + size; otherwise the theme's.
   const size = a.useCustomFont ? a.uiFontSize : DEFAULT_SETTINGS.appearance.uiFontSize;
@@ -42,16 +83,24 @@ export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = doc
     else root.style.setProperty(name, `${size + delta}px`);
   }
   if (a.useCustomFont) {
-    root.style.setProperty("--font-ui", `${uiFontFamily(a.uiFontFamily, a.uiFontFallback)}, var(--font-icons)`);
-  } else root.style.removeProperty("--font-ui");
+    const family = `${uiFontFamily(a.uiFontFamily, a.uiFontFallback)}, var(--font-icons)`;
+    root.style.setProperty("--font-ui", family);
+    root.style.setProperty("--font-message-dialog", family);
+  } else {
+    root.style.removeProperty("--font-ui");
+    root.style.removeProperty("--font-message-dialog");
+  }
 
   flag(root, "compact", a.compactMode);
   setCompactMode(a.compactMode);
+  setTreeStickyScroll({ enabled: a.treeStickyScroll, maxRows: a.treeStickyScrollMaxRows });
   flag(root, "contrastScrollbars", a.contrastScrollbars);
   flag(root, "redGreen", a.redGreenVision);
   flag(root, "reduceMotion", a.reduceMotion);
   flag(root, "toolWindowBg", a.differentToolWindowBackground, "different");
-  flag(root, "projectColors", !a.projectColorsInToolbar, "off");
+  if (a.projectColorsInToolbar) flag(root, "projectColors", a.projectColorFullWidth, "full-width");
+  else root.dataset.projectColors = "off";
+  flag(root, "projectTabs", a.projectTabsFitNames, "fit");
   if (a.projectColorStrength === DEFAULT_SETTINGS.appearance.projectColorStrength)
     root.style.removeProperty("--project-gradient-strength");
   else root.style.setProperty("--project-gradient-strength", `${a.projectColorStrength}%`);
@@ -63,12 +112,12 @@ export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = doc
   root.dataset.aaEditor = a.editorAntialiasing;
   applyZoom(a.zoom, root);
   applySmoothScrolling(a.smoothScrolling);
-  applyBackgroundImage(a.backgroundImage, root);
+  applyThemeAppearance(s, theme, root);
 }
 
 // ---------------------------------------------------------------------------
-// Background image (IDEA: Appearance › Background Image): drawn over the workbench
-// by `Workbench.module.css` from these variables, under dialogs and popups.
+// Background image (IDEA: Appearance › Background Image): editor and tool window
+// surfaces use these variables to paint the image beneath their content.
 
 const FILLS = {
   scale: { size: "cover", repeat: "no-repeat" },
@@ -81,14 +130,40 @@ const BG_LAYOUT_VARS = ["--background-image-repeat", "--background-image-positio
 
 let bgPath = "";
 let bgLoad = 0;
+let bgObjectUrl: string | null = null;
+
+/**
+ * A `blob:` URL for the image in `dataUrl`. Chromium (WebView2) drops a custom property value
+ * over 2 MiB, so a data URL in `--background-image` fails silently for images over ~1.5 MiB.
+ */
+export function blobUrlOf(dataUrl: string): string {
+  const comma = dataUrl.indexOf(",");
+  const header = dataUrl.slice(5, comma);
+  const type = header.split(";")[0] ?? "";
+  const body = dataUrl.slice(comma + 1);
+  const bytes = header.endsWith(";base64")
+    ? Uint8Array.from(atob(body), (c) => c.charCodeAt(0))
+    : new TextEncoder().encode(decodeURIComponent(body));
+  return URL.createObjectURL(new Blob([bytes], { type }));
+}
+
+function setBackgroundUrl(root: HTMLElement, url: string | null) {
+  if (bgObjectUrl) URL.revokeObjectURL(bgObjectUrl);
+  bgObjectUrl = url;
+  if (url) root.style.setProperty("--background-image", `url("${url}")`);
+  else root.style.removeProperty("--background-image");
+}
 
 export function applyBackgroundImage(bg: BackgroundImageValid, root: HTMLElement = document.documentElement): void {
   if (!bg.path || bg.opacity === 0) {
     bgPath = "";
     bgLoad++;
     for (const name of [...BG_VARS, ...BG_LAYOUT_VARS]) root.style.removeProperty(name);
+    delete root.dataset.backgroundImageScope;
+    setBackgroundUrl(root, null);
     return;
   }
+  root.dataset.backgroundImageScope = bg.scope;
   const fill = FILLS[bg.fill];
   root.style.setProperty("--background-image-opacity", String(bg.opacity / 100));
   root.style.setProperty("--background-image-size", fill.size);
@@ -97,10 +172,10 @@ export function applyBackgroundImage(bg: BackgroundImageValid, root: HTMLElement
   if (bg.path === bgPath) return;
   bgPath = bg.path;
   const load = ++bgLoad;
-  root.style.removeProperty("--background-image");
+  setBackgroundUrl(root, null);
   call(commands.fsReadImage(bg.path))
     .then((url) => {
-      if (load === bgLoad) root.style.setProperty("--background-image", `url("${url}")`);
+      if (load === bgLoad) setBackgroundUrl(root, blobUrlOf(url));
     })
     .catch((e) => {
       if (load === bgLoad) console.warn("cannot load the background image", e);
@@ -115,6 +190,7 @@ export function applyLigatures(raw: unknown, root: HTMLElement = document.docume
 let lastZoom = 100;
 
 function applyZoom(percent: number, root: HTMLElement) {
+  if (hasMachineRoute()) return;
   if (percent === lastZoom && (isTauri() || !root.style.zoom)) return;
   lastZoom = percent;
   if (isTauri()) {
@@ -129,7 +205,8 @@ let lastSmoothScrolling: boolean | undefined;
 
 /** WebKitGTK only smooth scrolling */
 function applySmoothScrolling(enabled: boolean) {
-  if (enabled === lastSmoothScrolling || !isTauri() || usePlatform.getState().os !== "linux") return;
+  if (enabled === lastSmoothScrolling || !isTauri() || hasMachineRoute() || usePlatform.getState().os !== "linux")
+    return;
   lastSmoothScrolling = enabled;
   call(commands.windowSetSmoothScrolling(enabled)).catch((e) => console.warn("cannot set smooth scrolling", e));
 }
@@ -157,7 +234,17 @@ async function setZoom(percent: number) {
   useProject.setState({ settings });
 }
 
-const currentZoom = () => validateSettings(useProject.getState().settings).appearance.zoom;
+let cachedSettingsRaw: unknown = Symbol();
+let cachedValidatedSettings: ReturnType<typeof validateSettings> | null = null;
+
+function currentValidatedSettings() {
+  const raw = useProject.getState().settings;
+  if (cachedValidatedSettings && raw === cachedSettingsRaw) return cachedValidatedSettings;
+  cachedSettingsRaw = raw;
+  return (cachedValidatedSettings = validateSettings(raw));
+}
+
+const currentZoom = () => currentValidatedSettings().appearance.zoom;
 
 export function zoomActions(): Action[] {
   return [
@@ -190,10 +277,9 @@ export function zoomActions(): Action[] {
 
 type AppearanceFlag = "compactMode" | "showMainToolbar" | "showToolWindowBars" | "showStatusBar";
 
-const appearanceFlag = (key: AppearanceFlag) => validateSettings(useProject.getState().settings).appearance[key];
+const appearanceFlag = (key: AppearanceFlag) => currentValidatedSettings().appearance[key];
 
-const navigationBarPosition = (): NavigationBarPosition =>
-  validateSettings(useProject.getState().settings).appearance.navigationBar;
+const navigationBarPosition = (): NavigationBarPosition => currentValidatedSettings().appearance.navigationBar;
 
 function appearanceToggle(id: string, title: string, key: AppearanceFlag, keywords: string[]): Action {
   return {
@@ -227,7 +313,7 @@ export function appearanceToggleActions(): Action[] {
 
 /** View › Appearance › Presentation Assistant. */
 export function presentationAssistantAction(): Action {
-  const enabled = () => validateSettings(useProject.getState().settings).appearance.presentationAssistant.enabled;
+  const enabled = () => currentValidatedSettings().appearance.presentationAssistant.enabled;
   return {
     id: "view.togglePresentationAssistant",
     title: "Presentation Assistant",
@@ -293,13 +379,42 @@ export function installIdleSave(config: () => { enabled: boolean; seconds: numbe
     clearTimeout(timer);
     const { enabled, seconds } = config();
     if (!enabled || !useProject.getState().project) return;
-    // Only after input: an idle IDE with nothing typed has nothing to save.
-    timer = setTimeout(() => void executeAction("file.save"), seconds * 1000);
+    // Only after input: an idle IDE with nothing typed has nothing to save. Untitled buffers have
+    // no file yet: saving one asks where, which an idle save must not.
+    timer = setTimeout(() => void executeAction("file.save", { skipUntitled: true }), seconds * 1000);
   };
   for (const ev of INPUT_EVENTS) window.addEventListener(ev, arm, { capture: true, passive: true });
   return () => {
     clearTimeout(timer);
     for (const ev of INPUT_EVENTS) window.removeEventListener(ev, arm, { capture: true });
+  };
+}
+
+/** How long after the last edit of a Rust file "Run external linter on the fly" saves. */
+export const LINTER_ON_THE_FLY_DELAY_MS = 1000;
+
+/**
+ * Languages › Rust › Run external linter on the fly: rust-analyzer's linter runs on save, so
+ * the files are saved a moment after typing in a Rust file stops (all of them, as RustRover's
+ * on-the-fly linter does before it runs).
+ */
+export function installLinterOnTheFly(enabled: () => boolean): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let off: (() => void) | undefined;
+  let disposed = false;
+  // Loaded on demand: the Settings window shares this module and must not pull in the editor.
+  void import("@/editor/api").then(({ onEditorEvent }) => {
+    if (disposed) return;
+    off = onEditorEvent((e) => {
+      if (e.type !== "docChanged" || !/\.rs$/i.test(e.path) || !enabled()) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => void executeAction("file.save"), LINTER_ON_THE_FLY_DELAY_MS);
+    });
+  });
+  return () => {
+    disposed = true;
+    clearTimeout(timer);
+    off?.();
   };
 }
 

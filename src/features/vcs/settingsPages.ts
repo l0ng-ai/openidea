@@ -16,7 +16,7 @@ export function activateSettingsPages(): () => void {
     id: "vcs.log",
     title: "Log",
     order: 6,
-    keywords: ["git log", "references", "tags", "columns", "commit time"],
+    keywords: ["git log", "references", "tags", "columns", "commit time", "branches", "branch filter", "single click"],
     component: lazyComponent(() => import("./LogSettingsPage").then((m) => m.LogSettingsPage)),
   });
   return () => {

@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { TitleItemContribution } from "./contributions";
-import { defaultToolbar, editableToolbar, resolveToolbar, SEARCH_ENTRY, toggleWidget, VCS_WIDGET } from "./mainToolbar";
+import {
+  defaultToolbar,
+  editableToolbar,
+  PROJECT_WIDGET,
+  resolveToolbar,
+  SEARCH_ENTRY,
+  toggleWidget,
+  VCS_WIDGET,
+  widgetIcon,
+} from "./mainToolbar";
 
 const item = (id: string, align: "left" | "right", priority: number): TitleItemContribution => ({
   id,
@@ -22,13 +31,22 @@ describe("main toolbar layout", () => {
     expect(defaultToolbar([]).left).toEqual(["project", VCS_WIDGET]);
   });
 
-  it("keeps the saved order and appends widgets registered since", () => {
+  it("keeps the saved order and places widgets registered since next to their default neighbours", () => {
     const saved = { left: ["project"], right: [SEARCH_ENTRY, "run.widget"], hidden: [VCS_WIDGET] };
     expect(resolveToolbar(saved, items)).toEqual({
       left: ["project"],
       center: [],
-      right: [SEARCH_ENTRY, "run.widget", "build.project"],
+      right: [SEARCH_ENTRY, "build.project", "run.widget"],
     });
+    // A widget added after Run lands before Search Everywhere, not after it.
+    const withAgents = [...items, item("agents.newTask", "right", 20)];
+    const before = { left: ["project", VCS_WIDGET], right: ["build.project", "run.widget", SEARCH_ENTRY], hidden: [] };
+    expect(resolveToolbar(before, withAgents).right).toEqual([
+      "build.project",
+      "run.widget",
+      "agents.newTask",
+      SEARCH_ENTRY,
+    ]);
   });
 
   it("keeps widgets moved to the Center group there, and hides them from it", () => {
@@ -38,7 +56,7 @@ describe("main toolbar layout", () => {
     expect(resolveToolbar({ left: ["project"], right: [] }, items).center).toEqual([]);
     expect(shown.center).toEqual(["project", VCS_WIDGET]);
     expect(shown.left).toEqual([]);
-    expect(shown.right).toEqual([SEARCH_ENTRY, "build.project", "run.widget"]);
+    expect(shown.right).toEqual(["build.project", "run.widget", SEARCH_ENTRY]);
     const hidden = toggleWidget(editableToolbar(saved, items), "project", "left");
     expect(hidden.center).toEqual([VCS_WIDGET]);
     expect(hidden.hidden).toEqual(["project"]);
@@ -56,5 +74,15 @@ describe("main toolbar layout", () => {
     expect(toggleWidget(layout, SEARCH_ENTRY, "right").hidden).toEqual([]);
     // A hidden widget stays hidden after reload.
     expect(resolveToolbar(hidden, items).right).not.toContain("run.widget");
+  });
+
+  it("lists each widget with its own icon in Customize Main Toolbar", () => {
+    const byId = new Map(items.map((i) => [i.id, i]));
+    byId.set("build.project", { ...byId.get("build.project")!, icon: "build-project" });
+    expect(widgetIcon(PROJECT_WIDGET, byId)).toBe("toolwindow-project");
+    expect(widgetIcon("build.project", byId)).toBe("build-project");
+    // The "Version Control" fallback shown before a repository is detected.
+    expect(widgetIcon(VCS_WIDGET, new Map())).toBe("branch");
+    expect(widgetIcon("run.widget", byId)).toBe("main-menu");
   });
 });

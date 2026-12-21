@@ -86,6 +86,14 @@ function ImportDialog(props: {
         { label: "Cancel", role: "cancel" },
       ]}
     >
+      <div className={styles.importAll}>
+        <Checkbox
+          checked={picked.size === props.configs.length}
+          indeterminate={picked.size > 0 && picked.size < props.configs.length}
+          onChange={(checked) => setPicked(new Set(checked ? props.configs.map((c) => c.id) : []))}
+          label="Select All"
+        />
+      </div>
       <div className={styles.importList}>
         {props.configs.map((c) => (
           <Checkbox key={c.id} checked={picked.has(c.id)} onChange={() => toggle(c.id)} label={<span>{c.name}</span>} />

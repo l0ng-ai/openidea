@@ -131,8 +131,8 @@ export function activate(): () => void {
     registerFileEditorProvider({
       id: "notebook",
       order: 5,
+      matches: (path) => /\.ipynb$/i.test(path),
       resolve: async (path, context) => {
-        if (!/\.ipynb$/i.test(path)) return null;
         let canonical = path;
         if (isTauri()) {
           try {

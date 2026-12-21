@@ -50,6 +50,30 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.pathBar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 6px 4px;
+}
+.homeButton {
+  min-width: 22px;
+  padding: 0 4px;
+  font-family: var(--font-mono);
+}
+.pathInput {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  font-size: var(--fs-small);
+}
+.emptyActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-1);
+}
 .treeHost {
   flex: 1;
   min-height: 0;
@@ -344,4 +368,20 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+/* A link's icon with IDEA's link arrow over it, in the space of a plain tree icon. */
+.linkIcon {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  width: var(--oi-tree-icon-size, 16px);
+  height: var(--oi-tree-icon-size, 16px);
+  margin-right: 2px;
+  color: var(--fg-icon);
+}
+.linkMark {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
 }

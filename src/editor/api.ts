@@ -30,12 +30,14 @@ import {
   type Text,
   type Transaction,
 } from "@codemirror/state";
-import { GutterMarker, ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
+import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import type { LanguageDescription } from "@codemirror/language";
 import type { HunkKind } from "@/bindings";
 import type { CodeAction, LineEnding } from "@/platform/ipc";
 import { create } from "zustand";
+import { setContext } from "@/platform/context";
 import { maybeEditorService, type EditorInput, type MenuGroupContext } from "@/workbench/contributions";
+import { notifyEach } from "@/platform/listeners";
 import { isSameOrInside } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { rootOfPath } from "@/platform/projectRoots";
@@ -43,6 +45,7 @@ import { isVirtualUri } from "@/platform/virtualDocs";
 import { cornerInset } from "@/editor/core/cm/cornerInset";
 export { iconAreaSource, mapLineStart, type IconAreaSource } from "@/editor/core/cm/iconArea";
 export { lineNumberOption, setLineNumberOptions, type LineNumberOptions } from "@/editor/core/cm/lineNumberOptions";
+export { gutterIconsOn } from "@/editor/core/cm/localAppearance";
 export {
   invalidateNavigationProviders,
   navigationEpoch,
@@ -62,6 +65,8 @@ export { offsetsToRange, offsetToPos, posToOffset, rangeToOffsets, textEditsToCh
 
 /** Documents above this size (UTF-16 units) skip per-line decorations. */
 export const HEAVY_LIMIT = 8_000_000;
+
+export { sqlEditorLanguage } from "./sqlEditorLanguage";
 
 export interface EditorDocContext {
   doc: number;
@@ -97,12 +102,26 @@ export interface EditorContribution {
    * language-server document and URI (see {@link cellEditorExtensions}).
    */
   cellExtensions?: (ctx: EditorDocContext) => Extension | Extension[];
+  /** Extensions for the source editor in the Find in Files dialog. */
+  findPreviewExtensions?: (ctx: EditorDocContext) => Extension;
   /**
    * Extensions for a diff viewer pane that shows a file's open document (the working copy,
    * Compare Files): `ctx` is that document's (see {@link diffSideExtensions}).
    */
   diffExtensions?: (ctx: EditorDocContext) => Extension | Extension[];
+  /**
+   * Extensions for an editable diff viewer pane that shows a file's open document
+   * (the working copy, Compare Files): editing features the text editor has,
+   * such as code completion and live templates. `ctx` is that document's.
+   */
+  diffEditExtensions?: (ctx: EditorDocContext) => Extension | Extension[];
+  /** Extensions for a diff pane that shows a past revision: it navigates through the working copy. */
+  revisionExtensions?: (target: WorkingCopyResolver) => Extension | Extension[];
 }
+
+/** Where a revision pane's `offset` continues in the working copy: its file and position, or why not. */
+export type WorkingCopyTarget = { path: string; line: number; col: number } | { hint: string };
+export type WorkingCopyResolver = (view: EditorView, offset: number) => Promise<WorkingCopyTarget>;
 
 /**
  * Editor extensions whose code loads with the first editor that wants them: `wants`
@@ -150,6 +169,8 @@ export interface TextEditorHandle {
   ctx: EditorDocContext;
   /** The editor tab it shows, for the editors of tabs (not diff sides, previews…). */
   tabId?: string;
+  /** Path shown by this tab when it differs from the shared document's path. */
+  tabPath?: string;
 }
 
 interface EditorRegistry {
@@ -233,6 +254,28 @@ export function diffSideExtensions(ctx: EditorDocContext): Extension[] {
   return out;
 }
 
+/**
+ * The `diffEditExtensions` of every contribution, for an editable diff pane
+ * showing the open document of `ctx`.
+ */
+export function diffEditSideExtensions(ctx: EditorDocContext): Extension[] {
+  const out: Extension[] = [];
+  for (const c of editorContributions()) {
+    if (!c.diffEditExtensions) continue;
+    try {
+      out.push(c.diffEditExtensions(ctx));
+    } catch (e) {
+      console.error(`editor contribution ${c.id} failed`, e);
+    }
+  }
+  return out;
+}
+
+/** The `revisionExtensions` of every contribution, for a diff pane showing a past revision of a file. */
+export function revisionSideExtensions(target: WorkingCopyResolver): Extension[] {
+  return editorContributions().flatMap((c) => c.revisionExtensions?.(target) ?? []);
+}
+
 /** The `cellExtensions` of every contribution, for the editor of a notebook code cell. */
 export function cellEditorExtensions(ctx: EditorDocContext): Extension[] {
   const out: Extension[] = [];
@@ -278,6 +321,42 @@ let focusedCell: EditorView | null = null;
 export function focusedCellEditor(): EditorView | null {
   return focusedCell;
 }
+
+/**
+ * The text pane that has focus in a diff or merge editor, or a preview (`embeddedEditorFocus`)
+ * (`editable`: only one that can be edited). Text actions that need nothing but the view run
+ * there, as in a file editor.
+ */
+export function focusedDiffPane(editable: boolean): EditorView | null {
+  const el = typeof document === "undefined" ? null : document.activeElement;
+  const view = el instanceof HTMLElement ? EditorView.findFromDOM(el) : null;
+  return view && !(editable && view.state.readOnly) ? view : null;
+}
+
+/**
+ * For a preview of a file outside the editor tabs (TODO, Find in Files): while it has focus it
+ * publishes `embeddedEditorFocus`, so the text actions that need only the view run on it, as in a
+ * diff pane, and the others stay off instead of running on the editor tab behind it.
+ */
+export const embeddedEditorFocus: Extension = ViewPlugin.fromClass(
+  class {
+    private focused: boolean;
+    constructor(readonly view: EditorView) {
+      this.focused = view.hasFocus;
+    }
+    update(update: ViewUpdate) {
+      if (!update.focusChanged) return;
+      this.focused = update.view.hasFocus;
+      setContext("embeddedEditorFocus", this.focused);
+    }
+    destroy() {
+      // A preview torn down with focus (Escape in Find in Files) leaves no blur update, and by then
+      // its DOM may be gone so `view.hasFocus` already reads false: clear the key it published, or
+      // every editor action gated on `!embeddedEditorFocus` (Find, Replace…) stays off.
+      if (this.focused) setContext("embeddedEditorFocus", false);
+    }
+  },
+);
 
 /** Published by the custom editor owning the cell editors (a notebook); `null` once none has focus. */
 export function _setFocusedCellEditor(view: EditorView | null) {
@@ -334,6 +413,40 @@ export const transientChange = Annotation.define<boolean>();
  * copy, so position-based requests that edit (format, rename) await it first.
  */
 export const documentSynced = Facet.define<() => Promise<void>, (() => Promise<void>) | null>({
+  combine: (values) => values[0] ?? null,
+});
+
+/**
+ * Marks the follow-up transaction that reformats a multi-line block when typing
+ * its closing `}`, so CodeMirror's undo history merges it into the `}` keystroke.
+ */
+export const reformatOnBraceAnnotation = Annotation.define<boolean>();
+
+/**
+ * Context passed to {@link BlockRangeFormatter} when a typed `}` closes a
+ * multi-line block. Callers must check {@link isCurrent} after every `await`
+ * before dispatching edits.
+ */
+export interface BlockFormatContext {
+  /** Start of the opening `{` line. */
+  from: number;
+  /** End of the typed `}` (`head`). */
+  to: number;
+  /** Timestamp of the `}` typing transaction, for merging into its undo step. */
+  typedTime?: number;
+  /** False once the view is destroyed, a newer brace edit started, or doc/selection/readOnly changed. */
+  isCurrent(): boolean;
+}
+
+/**
+ * Optional range formatter (contributed by LSP) tried before syntax-tree
+ * re-indentation when a typed `}` closes a multi-line block. Resolves `true`
+ * when handled (even with zero edits, or when {@link BlockFormatContext.isCurrent}
+ * became false while waiting), and `false` to fall back to syntax-tree re-indentation.
+ */
+export type BlockRangeFormatter = (view: EditorView, ctx: BlockFormatContext) => Promise<boolean>;
+
+export const blockRangeFormatter = Facet.define<BlockRangeFormatter, BlockRangeFormatter | null>({
   combine: (values) => values[0] ?? null,
 });
 
@@ -517,7 +630,7 @@ export function editorCorner(view: EditorView): HTMLElement {
   Object.assign(el.style, {
     position: "absolute",
     top: "4px",
-    right: "16px",
+    right: "calc(var(--cm-overview-width, 12px) + 4px)",
     zIndex: "5",
     display: "flex",
     alignItems: "center",
@@ -549,9 +662,12 @@ export type ContributedFormatter = (
 /** Go to Declaration / ⌘-click: `true` when it handled `pos`. May be async when
  * the answer needs a lookup; `false` hands the position back to the language server. */
 export interface ContributedDefinition {
-  (view: EditorView, pos: number): boolean | Promise<boolean>;
+  /** `superseded`: true once a later gesture or an edit outdated this one (check it after a lookup). */
+  (view: EditorView, pos: number, superseded?: () => boolean): boolean | Promise<boolean>;
   /** Cheap, side-effect-free eligibility for hover underline and navigation probing. */
   canHandle?(state: EditorState, pos: number): boolean;
+  /** The reference at `pos` it reads, which ⌘-hover underlines instead of guessing a link there. */
+  referenceAt?(state: EditorState, pos: number): { from: number; to: number } | null;
 }
 /** Hover and Quick Documentation: Markdown about the symbol at `pos`. */
 export type ContributedHover = (
@@ -678,6 +794,9 @@ export async function contributedIntentionsAsync(
 }
 
 // --- navigation history ------------------------------------------------------
+
+/** A Vim motion records its origin in the jump list without adding an IDE Back stop. */
+export const vimJumpOrigin = Annotation.define<{ line: number; col: number }>();
 
 /** One entry of the Back/Forward (⌘[ / ⌘]) history. 0-based line, UTF-16 col. */
 export interface NavigationLocation {
@@ -843,6 +962,12 @@ export interface CodeLens {
   order?: number;
   /** The Code Vision setting that places it ("usages", "author"); a lens without one goes above the line. */
   kind?: string;
+  /**
+   * Holds the row for a lens still on its way, drawn invisibly at its height (IDEA's Code Vision
+   * placeholders), so the code below does not move down when the lens arrives. A line with any
+   * other lens above it draws that one instead.
+   */
+  placeholder?: boolean;
 }
 
 export const codeLenses = Facet.define<readonly CodeLens[], readonly CodeLens[]>({
@@ -890,24 +1015,45 @@ export function _provideOpenEditorPaths(provider: () => string[]) {
 
 // --- library sources -----------------------------------------------------------------
 
-const libraryRoots = new Map<string, readonly string[]>();
+const libraryRoots = new Map<string, { roots: readonly string[]; packages: readonly string[] }>();
+const libraryRootListeners = new Set<() => void>();
+
+export function onLibraryRootsChanged(listener: () => void): () => void {
+  libraryRootListeners.add(listener);
+  return () => libraryRootListeners.delete(listener);
+}
 
 /**
  * Folders of library / SDK sources ("External Libraries") contributed by `owner`;
- * files below them open read-only, like IDEA's library sources. Replaces the
- * owner's previous roots; returns a disposer.
+ * files below them open read-only, like IDEA's library sources. `packages` are the ones
+ * among them that hold Java packages. Replaces the owner's previous roots; returns a disposer.
  */
-export function setLibraryRoots(owner: string, roots: readonly string[]): () => void {
-  libraryRoots.set(owner, roots);
+export function setLibraryRoots(owner: string, roots: readonly string[], packages: readonly string[] = []): () => void {
+  const entry = { roots, packages };
+  libraryRoots.set(owner, entry);
+  notifyEach(libraryRootListeners, (l) => l(), "library roots");
   return () => {
-    if (libraryRoots.get(owner) === roots) libraryRoots.delete(owner);
+    if (libraryRoots.get(owner) !== entry) return;
+    libraryRoots.delete(owner);
+    notifyEach(libraryRootListeners, (l) => l(), "library roots");
   };
+}
+
+/** Every library root ("External Libraries"), folders and archives (`<archive>!`). */
+export function libraryRootPaths(): string[] {
+  return [...libraryRoots.values()].flatMap((entry) => entry.roots);
+}
+
+/** The library roots that hold Java packages: the JDK's sources, then the dependencies. */
+export function packageLibraryRoots(): string[] {
+  return [...libraryRoots.values()].flatMap((entry) => entry.packages);
 }
 
 export function isLibraryPath(path: string): boolean {
   if (navigatedLibraryFiles.has(path)) return true;
-  for (const roots of libraryRoots.values())
-    for (const r of roots) if (path === r || path.startsWith(r.endsWith("/") ? r : `${r}/`)) return true;
+  for (const { roots } of libraryRoots.values())
+    for (const r of roots)
+      if (path === r || (path.startsWith(r) && (r.endsWith("/") || path.charCodeAt(r.length) === 47))) return true;
   return false;
 }
 
@@ -921,6 +1067,20 @@ function outsideProject(path: string): boolean {
 
 /** Files outside the project that code navigation opened: library sources, shown read-only. */
 const navigatedLibraryFiles = new Set<string>();
+
+/** Per library file: the project file the navigation that last opened it started from. */
+const libraryNavigationOrigins = new Map<string, string>();
+/** The project the origins belong to: another project's open starts them afresh. */
+let originsRoot: string | null = null;
+const currentRoot = () => useProject.getState().project?.root ?? null;
+
+/**
+ * The project file the navigation that last opened library file `path` started from: through
+ * other library files, the one it began in (Select In then picks that file's .NET project).
+ */
+export function libraryNavigationOrigin(path: string): string | null {
+  return (originsRoot === currentRoot() && libraryNavigationOrigins.get(path)) || null;
+}
 
 /** Marks `path` as a library source again, for a tab restored from a saved session. */
 export function markLibraryFile(path: string): void {
@@ -936,10 +1096,23 @@ export function markLibraryFile(path: string): void {
 export async function openCodeLocation(
   path: string,
   selection?: { line: number; col: number; endLine?: number; endCol?: number },
-  options: { focus?: boolean } = {},
+  options: { focus?: boolean; scroll?: "center" | "visible" } = {},
 ): Promise<void> {
-  if (!isVirtualUri(path) && outsideProject(path)) navigatedLibraryFiles.add(path);
-  await maybeEditorService()?.openFile(path, { selection, focus: options.focus ?? true });
+  if (!isVirtualUri(path) && outsideProject(path)) {
+    if (originsRoot !== currentRoot()) {
+      libraryNavigationOrigins.clear();
+      originsRoot = currentRoot();
+    }
+    const from = maybeEditorService()?.activePath() ?? null;
+    // A csharp: or other virtual document is no project file: its navigation keeps no origin.
+    const origin =
+      from &&
+      !isVirtualUri(from) &&
+      (libraryNavigationOrigins.get(from) ?? (navigatedLibraryFiles.has(from) ? null : from));
+    if (origin && origin !== path) libraryNavigationOrigins.set(path, origin);
+    navigatedLibraryFiles.add(path);
+  }
+  await maybeEditorService()?.openFile(path, { selection, scroll: options.scroll, focus: options.focus ?? true });
 }
 
 /**
@@ -997,8 +1170,10 @@ export interface DocumentAttachment {
   /** Add to the view (one view at a time). */
   extension: Extension;
   save(options?: { exact?: boolean }): Promise<void>;
-  /** Resolves once local edits have reached the backend. */
+  /** Wait for the current sync attempt to settle, including recoverable failures. */
   synced(): Promise<void>;
+  /** Confirm the backend has the local text without saving the document to disk. */
+  flushDraft(): Promise<boolean>;
   /** Unsaved changes. */
   dirty(): boolean;
   /**

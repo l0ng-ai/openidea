@@ -6,7 +6,7 @@ use ide_command::command;
 use super::blocking;
 use ide_core::settings::SpellingSettings;
 use ide_core::{DocId, IdeError, IdeResult, RequestId};
-use ide_language::SpellingKind;
+use ide_language::{SpellingKind, TreeError};
 use ide_spell::{Region, RegionKind, SpellScope, Speller, Typo};
 use std::path::{Path, PathBuf};
 
@@ -50,19 +50,26 @@ pub async fn spell_check(
     request: RequestId,
 ) -> IdeResult<Vec<Typo>> {
     let project = host.project(window)?;
-    let syntax = host.syntax();
     let cancel = host.begin_request(request);
     let result = blocking(move || {
         let path = project.documents.snapshot(doc)?.path.0.clone();
         let snap = project.documents.text_snapshot(doc)?;
-        if snap.large {
+        if snap.large
+            || path.strip_prefix(project.root_of(&path)).is_ok_and(ide_vfs::is_generated_source)
+            || ide_spell::generated_header(&snap.text)
+        {
             return Ok((path, Vec::new()));
         }
         let regions = if PROSE.contains(&snap.language.as_str()) {
             ide_spell::prose_regions(&snap.text)
         } else {
-            let Some(found) = syntax.spelling_regions(&snap.language, &snap.text) else {
-                return Ok((path, Vec::new()));
+            let found = match project
+                .syntax
+                .spelling_regions(doc, &snap.language, snap.version, &snap.text, &|| cancel.is_cancelled())
+            {
+                Ok(found) => found,
+                Err(TreeError::Cancelled) => return Err(IdeError::cancelled()),
+                Err(TreeError::Unsupported | TreeError::TooLarge) => return Ok((path, Vec::new())),
             };
             found
                 .into_iter()

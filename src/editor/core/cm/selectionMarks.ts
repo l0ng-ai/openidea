@@ -1,6 +1,6 @@
 import { Prec, RangeSetBuilder, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
-import { inlineBackground } from "./inlineBg";
+import { FULL_ROW_PADDING, inlineBackground } from "./inlineBg";
 
 /**
  * `drawSelection` paints the selection in a layer behind the text, so any mark with its own
@@ -40,12 +40,21 @@ const theme = EditorView.baseTheme({
   ".cm-openidea-selected": {
     "--openidea-selected-bg": "var(--editor-selection-inactive, var(--bg-editor-selection-inactive))",
     ...inlineBackground("var(--openidea-selected-bg)"),
+    // Chromium paints glyphs a pixel lower with half-pixel padding. Round up to keep the full
+    // row covered. Style-mod emits this after the fallback for engines without CSS round().
+    paddingBlock_rounded: `round(up, ${FULL_ROW_PADDING}, 1px)`,
     // Unset (the default `inherit`): the declaration drops and the syntax colours show through.
     color: "var(--fg-editor-selection)",
     WebkitTextFillColor: "var(--fg-editor-selection)",
   },
   "&.cm-focused .cm-openidea-selected": {
     "--openidea-selected-bg": "var(--editor-selection, var(--bg-editor-selection))",
+  },
+  // A find match's own foreground goes with its fill (dark text on yellow): over the selection's
+  // fill, selected text takes the selection foreground, or the editor's when the scheme sets none.
+  ".cm-openidea-findMatch .cm-openidea-selected": {
+    color: "var(--fg-editor-selection, var(--fg-editor))",
+    WebkitTextFillColor: "var(--fg-editor-selection, var(--fg-editor))",
   },
   // Leave the 1px frame painted by `inlineFramedModern` visible around selected text inside it.
   "@supports (height: 1lh)": {

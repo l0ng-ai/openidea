@@ -127,6 +127,23 @@ describe("renameBranchInLogFilters", () => {
     expect(rememberedLogBranches("/mem-rename")).toEqual(["renamed"]);
   });
 
+  it("renames heads/<name>, the filter of a branch a tag shares its name with", () => {
+    project("/mem-rename-heads");
+    useGitLog.setState({
+      filters: {
+        ...emptyFilters(),
+        branches: ["heads/feature", "refs/heads/feature", "tags/feature", "heads/heads/feature"],
+      },
+    });
+    renameBranchInLogFilters("/mem-rename-heads", "feature", "renamed");
+    expect(useGitLog.getState().filters.branches).toEqual([
+      "heads/renamed",
+      "refs/heads/renamed",
+      "tags/feature",
+      "heads/heads/feature",
+    ]);
+  });
+
   it("rewrites parked views and Log: branch tabs, leaving other branches alone", () => {
     project("/mem-rename-tabs");
     openLogTab("branch", "feature");
@@ -157,7 +174,33 @@ describe("renameBranchInLogFilters", () => {
     selectGitTab("log");
     renameBranchInLogFilters("/A", "feature", "renamed");
     const record = useGitLog.getState().logTabs.find((t) => t.id === tab)!;
-    expect([record.repo, record.target, logState(tab).filters.branches]).toEqual(["/B", "feature", ["feature"]]);
+    expect([record.branchRepo, record.target, logState(tab).filters.branches]).toEqual(["/B", "feature", ["feature"]]);
+  });
+
+  it("opens a branch tab over every repository with the Paths filter on the branch's (#10425)", () => {
+    project("/B");
+    useVcs.setState({ roots: ["/A", "/B"] });
+    const tab = openLogTab("branch", "feature");
+    const record = useGitLog.getState().logTabs.find((t) => t.id === tab)!;
+    expect([record.repo, record.repositories, record.branchRepo]).toEqual([null, undefined, "/B"]);
+    expect(logState(tab).filters.repositories).toEqual(["/B"]);
+    selectGitTab("log");
+    // The same branch of the same repository selects the tab; of another repository, a new one.
+    expect(openLogTab("branch", "feature")).toBe(tab);
+    selectGitTab("log");
+    useVcs.setState({ repo: "/A" });
+    expect(openLogTab("branch", "feature")).not.toBe(tab);
+  });
+
+  it("keeps a single repository's branch tab on that repository", () => {
+    project("/solo");
+    const tab = openLogTab("branch", "feature");
+    const record = useGitLog.getState().logTabs.find((t) => t.id === tab)!;
+    expect([record.repo, record.branchRepo, logState(tab).filters.repositories]).toEqual([
+      "/solo",
+      undefined,
+      undefined,
+    ]);
   });
 
   it("renames the tab of a linked worktree sharing the repository's branches", () => {

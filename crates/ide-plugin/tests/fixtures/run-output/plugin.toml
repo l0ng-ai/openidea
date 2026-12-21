@@ -1,0 +1,28 @@
+id = "test.run-output"
+name = "Run output and console links fixture"
+version = "0.1.0"
+engines.openidea = "^1.21"
+wasm = "dist/plugin.wasm"
+
+[capabilities]
+optional = ["run.output"]
+
+[[contributes.commands]]
+id = "open"
+title = "Open linked target"
+
+[[contributes.commands]]
+id = "subscribe"
+title = "Subscribe to run-output"
+
+[[contributes.commands]]
+id = "set-links"
+title = "Set declared console link rules"
+
+[[contributes.commands]]
+id = "set-bad-link"
+title = "Try undeclared command link rule"
+
+[[contributes.commands]]
+id = "drain"
+title = "Drain received run-output events"

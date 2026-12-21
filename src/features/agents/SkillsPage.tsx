@@ -26,6 +26,7 @@ import {
   SKILL_SOURCE_GROUPS,
   defaultSkillsBackend,
   isDiscoveredSource,
+  skillMarkdownPath,
   useSkillsCatalog,
   type SkillsBackend,
 } from "./skillsModel";
@@ -160,9 +161,8 @@ export function SkillsPage({ backend = defaultSkillsBackend }: { backend?: Skill
   };
 
   const openSkillFile = useCallback((skillDir: string) => {
-    const clean = skillDir.replace(/[\\/]+$/, "");
-    const sep = clean.includes("\\") && !clean.includes("/") ? "\\" : "/";
-    const filePath = `${clean}${sep}SKILL.md`;
+    const filePath = skillMarkdownPath(skillDir);
+    if (!filePath) return;
     void openAgentSettingsFile(filePath).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
   }, []);
 

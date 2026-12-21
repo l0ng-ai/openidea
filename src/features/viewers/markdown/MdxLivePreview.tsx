@@ -10,6 +10,7 @@ import clsx from "clsx";
 import guestBundleCode from "virtual:mdx-guest-bundle";
 import { tx } from "@/platform/i18n";
 import { isTauri, onIdeEvent } from "@/platform/ipc";
+import { dispatchForwardedKey } from "@/platform/keymap";
 import { isOpenable, openExternalUrl } from "@/platform/openUrl";
 import { dirname, useProject } from "@/platform/project";
 import {
@@ -88,11 +89,11 @@ aside[data-mdx-callout="danger"]{border-left-color:var(--openidea-danger)}
 [data-mdx-step-title]{margin:0 0 4px;font-weight:600;color:var(--openidea-fg-strong)}
 [data-mdx-tabs]{margin:0 0 1em;border:1px solid var(--openidea-border);border-radius:6px;overflow:hidden}
 .mdx-guest-tabbar{display:flex;gap:2px;padding:4px 8px 0;background:var(--openidea-bg-elevated);border-bottom:1px solid var(--openidea-border)}
-.mdx-guest-tabbar button{appearance:none;border:none;border-bottom:2px solid transparent;background:transparent;color:var(--openidea-fg-muted);padding:5px 10px;font:inherit;font-size:0.9em;cursor:pointer}
+.mdx-guest-tabbar button{appearance:none;border:none;border-bottom:2px solid transparent;background:transparent;color:var(--openidea-fg-muted);padding:5px 10px;font:inherit;font-size:0.9em}
 .mdx-guest-tabbar button.active{color:var(--openidea-fg-strong);border-bottom-color:var(--openidea-accent);font-weight:600}
 .mdx-guest-tabpanel{padding:10px 12px}
 details{margin:0 0 0.75em;border:1px solid var(--openidea-border);border-radius:6px;padding:8px 12px;background:var(--openidea-bg-elevated)}
-summary{font-weight:600;cursor:pointer;color:var(--openidea-fg-strong)}
+summary{font-weight:600;cursor:default;color:var(--openidea-fg-strong)}
 [data-mdx-badge]{display:inline-block;padding:1px 7px;border-radius:999px;font-size:0.8em;font-weight:600;border:1px solid var(--openidea-border);background:var(--openidea-bg-elevated)}
 [data-mdx-update]{margin:0 0 1.2em;padding:10px 14px;border-left:2px solid var(--openidea-accent);background:var(--openidea-bg-elevated);border-radius:0 6px 6px 0}
 [data-mdx-update-head]{display:flex;align-items:baseline;gap:8px;margin:0 0 6px}
@@ -298,6 +299,15 @@ export function MdxLivePreview({
       lastFramePointerDownAtRef.current = 0;
     };
 
+    /** Whether the frame has the focus and the user just pressed a key or clicked in it. */
+    const frameHasUserInput = () => {
+      const frame = frameRef.current;
+      if (!frame) return false;
+      const host = frame.ownerDocument;
+      const activation = host.defaultView?.navigator.userActivation;
+      return host.activeElement === frame && host.hasFocus() && (!activation || activation.isActive);
+    };
+
     const handlePortMessage = (activePort: MessagePort, e: MessageEvent) => {
       if (portRef.current !== activePort) return;
       const d = e.data as {
@@ -308,6 +318,12 @@ export function MdxLivePreview({
         reqId?: unknown;
         src?: unknown;
         source?: unknown;
+        key?: unknown;
+        code?: unknown;
+        metaKey?: unknown;
+        ctrlKey?: unknown;
+        altKey?: unknown;
+        shiftKey?: unknown;
         error?: MdxPreviewError;
       } | null;
       if (!d || d.tag !== MDX_FRAME_TAG) return;
@@ -334,7 +350,7 @@ export function MdxLivePreview({
         if (dialogOpenRef.current || usedClickIdsRef.current.has(d.clickId)) return;
         const hasFramePointer =
           pointerInFrameRef.current || Date.now() - lastFramePointerDownAtRef.current <= FRAME_GESTURE_WINDOW_MS;
-        if (!hasFramePointer) return;
+        if (!hasFramePointer || !frameHasUserInput()) return;
         usedClickIdsRef.current.add(d.clickId);
         lastFramePointerDownAtRef.current = 0;
 
@@ -381,6 +397,23 @@ export function MdxLivePreview({
             ),
           () => postToGuest({ op: "mediaResolved", reqId, bytes: null, mime: null }, activePort),
         );
+      } else if (d.op === "keydown" && typeof d.key === "string" && typeof d.code === "string") {
+        // The guest runs the document's own code, which can post a key at any time: it counts
+        // only while the user is typing in the frame.
+        if (frameRef.current && frameHasUserInput()) {
+          dispatchForwardedKey(
+            frameRef.current,
+            {
+              key: d.key,
+              code: d.code,
+              metaKey: d.metaKey === true,
+              ctrlKey: d.ctrlKey === true,
+              altKey: d.altKey === true,
+              shiftKey: d.shiftKey === true,
+            },
+            false,
+          );
+        }
       } else if (d.op === "renderMermaid" && typeof d.reqId === "number" && typeof d.source === "string") {
         const reqId = d.reqId;
         void renderMermaidSvg(d.source).then(

@@ -15,6 +15,7 @@ import { call, commands, type OutlineItem } from "@/platform/ipc";
 import { monoFontFamily } from "@/platform/fonts";
 import { shortcutLabel } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
+import { materializedLibraryContainer, useLibrarySourceOrigins } from "@/platform/libraryOrigin";
 import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
 import {
   Checkbox,
@@ -57,6 +58,7 @@ import {
   switcherPaths,
   switcherSelection,
   switcherToolWindows,
+  withListedEditors,
   type RecentFileItem,
 } from "./model";
 import { showSearchEverywhere } from "../everywhere/store";
@@ -148,10 +150,14 @@ function RecentFilesDialog() {
   );
   const toolWindows = useContributions((s) => s.toolWindows);
   const [paths, setPaths] = useState<string[] | null>(null);
-  // Switcher: the open editor tabs (files and others), when the editor service lists them.
-  const [tabs] = useState<OpenEditorTab[] | null>(() =>
-    switcher ? (maybeEditorService()?.openTabs?.() ?? null) : null,
+  const editorKinds = useContributions((s) => s.editorKinds);
+  const listedKinds = useMemo(
+    () => new Set([...editorKinds.values()].filter((k) => k.listedInRecent).map((k) => k.kind)),
+    [editorKinds],
   );
+  // The open editor tabs (files and others), when the editor service lists them: the Switcher
+  // shows all of them, Recent Files the kinds listed in it (agent sessions).
+  const [tabs] = useState<OpenEditorTab[] | null>(() => maybeEditorService()?.openTabs?.() ?? null);
   const [removed, setRemoved] = useState<ReadonlySet<string>>(() => new Set());
   const [query, setQuery] = useState("");
   const [column, setColumn] = useState<"files" | "tools">("files");
@@ -170,9 +176,10 @@ function RecentFilesDialog() {
   // The current editor: a file path, or the key of a non-file editor (Switcher lists those too).
   const activePath = useMemo(() => {
     const top = tabs?.[0];
-    if (top && top.lastActive > 0 && top.input.kind !== "file" && top.input.kind !== "virtual") return top.input.key;
+    const shown = top && (switcher || listedKinds.has(top.input.kind));
+    if (shown && top.lastActive > 0 && top.input.kind !== "file" && top.input.kind !== "virtual") return top.input.key;
     return maybeEditorService()?.activePath() ?? null;
-  }, [tabs]);
+  }, [tabs, switcher, listedKinds]);
 
   useEffect(() => {
     let alive = true;
@@ -188,17 +195,21 @@ function RecentFilesDialog() {
     };
   }, [switcher]);
 
-  const files = useMemo(
-    () =>
-      tabs
-        ? switcherItems(paths ?? [], tabs, query, root, labelled).filter((f) => !removed.has(f.path))
-        : filterRecentFiles(
-            (paths ?? []).filter((p) => !removed.has(p)),
-            query,
-            { root, labelled, edited, editedOnly },
-          ),
-    [paths, tabs, removed, query, root, labelled, edited, editedOnly],
-  );
+  const originVersion = useLibrarySourceOrigins((s) => s.version);
+  const files = useMemo(() => {
+    void originVersion;
+    if (switcher && tabs)
+      return switcherItems(paths ?? [], tabs, query, root, labelled).filter((f) => !removed.has(f.path));
+    const recent = filterRecentFiles(
+      (paths ?? []).filter((p) => !removed.has(p)),
+      query,
+      { root, labelled, edited, editedOnly },
+    );
+    // Sessions are never "edited files": the edited-only view leaves them out.
+    return tabs && !editedOnly
+      ? withListedEditors(recent, tabs, listedKinds, query).filter((f) => !removed.has(f.path))
+      : recent;
+  }, [paths, tabs, switcher, listedKinds, removed, query, root, labelled, edited, editedOnly, originVersion]);
   const sharedNames = useMemo(() => sharedFileNames(files), [files]);
   const fileRows = useMemo(() => files.map((f) => ({ ...f, key: f.path })), [files]);
   const tools = useMemo(() => switcherToolWindows(toolWindows.values(), !!root, query), [toolWindows, root, query]);
@@ -239,7 +250,10 @@ function RecentFilesDialog() {
     void openInListOrder(
       chosen,
       fileRows[fIndex],
-      (f, options) => openLocation(f.path, null, options),
+      (f, options) =>
+        f.editor
+          ? (maybeEditorService()?.openInput(f.editor.input, options) ?? Promise.resolve())
+          : openLocation(f.path, null, options),
       side,
       () => new Promise((resolve) => afterClose(resolve)),
     );
@@ -262,7 +276,7 @@ function RecentFilesDialog() {
       ? await maybeEditorService()?.closeInput?.(item.path)
       : await maybeEditorService()?.closePath?.(item.path);
     if (closed === false) return;
-    if (!switcher) void call(commands.removeRecent(item.path)).catch(() => {});
+    if (!switcher && !item.editor) void call(commands.removeRecent(item.path)).catch(() => {});
     setRemoved((r) => new Set(r).add(item.path));
     setFileIndex(fIndex);
     setFileSelection({ lead: fIndex, anchor: fIndex, keys: null });
@@ -627,6 +641,7 @@ function SnippetCode({
 }
 
 function RecentLocationsDialog() {
+  useLibrarySourceOrigins((s) => s.version);
   const changedOnly = useRecentPopup((s) => s.changedOnly);
   const recorded = useTracking((s) => s.locations);
   const dismissed = useTracking((s) => s.dismissed);
@@ -734,7 +749,9 @@ function RecentLocationsDialog() {
           renderItem={(l) => {
             const name = basename(l.rel);
             const breadcrumb = breadcrumbOf(outlines.get(l.path), l);
-            const directory = isVirtualUri(l.path) ? virtualContainer(l.path) : relDir(l.rel);
+            const directory = isVirtualUri(l.path)
+              ? virtualContainer(l.path)
+              : (materializedLibraryContainer(l.path) ?? relDir(l.rel));
             const context = breadcrumb && breadcrumb !== name ? breadcrumb : directory;
             return (
               <div className={styles.location}>

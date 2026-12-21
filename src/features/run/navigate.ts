@@ -1,8 +1,10 @@
 /** Opens file locations printed in run output (resolving relative and bare names). */
 import { executeAction, getAction } from "@/platform/actions";
 import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
+import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
-import { useRemote } from "@/platform/remote";
+import { isAbsolutePath, isSameOrInside } from "@/platform/paths";
+import { hostSupports } from "@/platform/hostCommands";
 import { editorService, notifications } from "@/workbench/contributions";
 import { streamSearch } from "@/platform/textSearch";
 import { useBuildModel } from "@/platform/buildModel";
@@ -30,7 +32,11 @@ const packageOf = (className: string) =>
 /** Whether a JVM source file declares `pkg` (Kotlin files needn't sit in their package's directory). */
 async function declaresPackage(path: string, pkg: string): Promise<boolean> {
   try {
-    const text = (await call(commands.fsReadText(path))).slice(0, 20_000);
+    // Comments first: a commented-out `package` line is not the file's package.
+    const text = (await call(commands.fsReadText(path)))
+      .slice(0, 20_000)
+      // One pass, so a `/*` inside a line comment does not start a block comment.
+      .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
     const declared = /^\s*package\s+([\w.`]+)/m.exec(text)?.[1]?.replace(/`/g, "") ?? "";
     return declared === pkg;
   } catch {
@@ -38,31 +44,82 @@ async function declaresPackage(path: string, pkg: string): Promise<boolean> {
   }
 }
 
-async function findByName(target: FileTarget, module?: string | null): Promise<string | null> {
-  const name = target.path.split("/").pop() ?? target.path;
+async function indexedNamedPaths(name: string, module?: string | null): Promise<string[]> {
+  // Older remote servers only have fuzzy search: request the whole inventory before filtering.
+  const found = !hostSupports("find_files_named")
+    ? (await call(commands.findFiles(name, (await call(commands.indexStatus())).files)))
+        .filter((h) => h.relPath.split("/").pop() === name)
+        .map((h) => h.path)
+    : await call(commands.findFilesNamed(name));
+  // A multi-module build compiles the same class in several modules; the run only has the
+  // one on its classpath, so its module's folder decides before the name does.
+  const build = useBuildModel.getState();
+  return scopeToRunModule(found, build.root, module, build.model);
+}
+
+/** The project's files named like the target: those under the printed path (a JVM frame's package directory), and the others. */
+async function namedHits(target: FileTarget, module?: string | null): Promise<{ exact: string[]; rest: string[] }> {
+  const hits = await indexedNamedPaths(target.path.split("/").pop() ?? target.path, module);
+  const tail = target.path.replace(/^\.?\//, "");
+  const isExact = (path: string) => path === tail || path.endsWith(`/${tail}`);
+  return { exact: hits.filter(isExact), rest: hits.filter((path) => !isExact(path)) };
+}
+
+/**
+ * The project files a bare-name target can be, best first: those under the printed path, then the
+ * others declaring the frame's package; without a class, the files under the printed path, else
+ * every same-named file.
+ */
+export async function nameCandidates(target: FileTarget, module?: string | null): Promise<string[]> {
   try {
-    const remote = useRemote.getState().session;
-    // Older remote servers only have fuzzy search: request the whole inventory before filtering.
-    const found =
-      remote && !remote.commands.includes("find_files_named")
-        ? (await call(commands.findFiles(name, (await call(commands.indexStatus())).files)))
-            .filter((h) => h.relPath.split("/").pop() === name)
-            .map((h) => h.path)
-        : await call(commands.findFilesNamed(name));
-    // A multi-module build compiles the same class in several modules; the run only has the
-    // one on its classpath, so its module's folder decides before the name does.
-    const build = useBuildModel.getState();
-    const hits = scopeToRunModule(found, build.root, module, build.model);
-    const tail = target.path.replace(/^\.?\//, "");
-    const exact = hits.find((path) => path === tail || path.endsWith(`/${tail}`));
-    if (exact) return exact;
-    // A stack frame names its class: a same-named file of another package is not it.
+    const { exact, rest } = await namedHits(target, module);
+    // A stack frame names its class: a same-named file of another package is not it, but one of
+    // the same package outside its package directory (another source set) still is.
     if (target.className) {
       const pkg = packageOf(target.className);
-      for (const path of hits) if (await declaresPackage(path, pkg)) return path;
-      return null;
+      const declaring = await Promise.all(rest.map((path) => declaresPackage(path, pkg)));
+      return [...exact, ...rest.filter((_, i) => declaring[i])];
     }
-    return hits[0] ?? null;
+    return exact.length ? exact : rest;
+  } catch {
+    return [];
+  }
+}
+
+/** The best of `nameCandidates`, reading other files only when none is under the printed path. */
+export async function findByName(target: FileTarget, module?: string | null): Promise<string | null> {
+  try {
+    const { exact, rest } = await namedHits(target, module);
+    if (exact.length) return exact[0]!;
+    if (!target.className) return rest[0] ?? null;
+    const pkg = packageOf(target.className);
+    for (const path of rest) if (await declaresPackage(path, pkg)) return path;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** Resolve the full module in the run's import roots, never an arbitrary tests.py of another package. */
+async function findPythonModule(dotted: string, cwd: string, module?: string | null): Promise<string | null> {
+  const stem = dotted.replace(/\./g, "/");
+  const relative = [`${stem}/__init__.py`, `${stem}.py`];
+  const root = useProject.getState().project?.root;
+  const roots = root && root !== cwd ? [cwd, root] : [cwd];
+  const direct = roots.flatMap((base) => relative.map((file) => joinPath(base, file)));
+  const present = await Promise.all(direct.map(exists));
+  const first = present.indexOf(true);
+  if (first >= 0) return direct[first]!;
+  // src-layout packages may be below another source root; the indexed suffix must be unique.
+  try {
+    const matches = await Promise.all(
+      relative.map(async (file) => {
+        const paths = await indexedNamedPaths(file.split("/").pop()!, module);
+        return paths.filter((path) => path.endsWith(`/${file}`));
+      }),
+    );
+    const unique = [...new Set(matches.flat())];
+    return unique.length === 1 ? unique[0]! : null;
   } catch {
     return null;
   }
@@ -93,6 +150,17 @@ export function runDirectory(cwd: string | null | undefined): string {
   return cwd ? joinPath(root, cwd) : root;
 }
 
+/** Try the run directory first, then the project root (e.g. Cargo in a workspace member). */
+async function exactPath(path: string, cwd: string, within?: string): Promise<string | null> {
+  const present = (file: string) => (!within || isSameOrInside(file, within)) && exists(file);
+  const candidate = joinPath(cwd, path);
+  if (await present(candidate)) return candidate;
+  const root = within ?? useProject.getState().project?.root;
+  if (!root || isAbsolutePath(path)) return null;
+  const fromRoot = joinPath(root, path);
+  return fromRoot !== candidate && (await present(fromRoot)) ? fromRoot : null;
+}
+
 /**
  * `cwd` resolves relative paths; `module` is the run configuration's owning module (RunConfig
  * `module`), which picks between same-named files of a multi-module build.
@@ -103,19 +171,24 @@ export async function resolveTarget(
   module?: string | null,
   container?: string | null,
 ): Promise<string | null> {
+  if (target.resolve === "pythonModule") return findPythonModule(target.path, cwd, module);
   // An absolute path a container printed: the project folder it mounts or the copy of its
   // libraries. A file of this machine or of the same name elsewhere would be another file.
   if (container && target.resolve === "path" && target.path.startsWith("/")) {
-    return call(commands.runContainerPath(target.path, container)).catch(() => null);
+    const mapped = await call(commands.runContainerPath(target.path, container)).catch(() => null);
+    if (mapped || !target.fallbackPath) return mapped;
+    // The absolute prefix may be prose. Only accept an exact relative path inside the project.
+    const root = useProject.getState().project?.root;
+    if (!root || isAbsolutePath(target.fallbackPath)) return null;
+    return exactPath(target.fallbackPath, cwd, root);
   }
   if (target.resolve === "path") {
-    const candidate = joinPath(cwd, target.path);
-    if (await exists(candidate)) return candidate;
-    // Paths printed relative to the project root (cargo in a workspace member, etc.).
-    const root = useProject.getState().project?.root;
-    if (root && !target.path.startsWith("/")) {
-      const fromRoot = joinPath(root, target.path);
-      if (fromRoot !== candidate && (await exists(fromRoot))) return fromRoot;
+    const found = await exactPath(target.path, cwd);
+    if (found) return found;
+    // A message can look like a directory with spaces. Try the original token before a name search.
+    if (target.fallbackPath) {
+      const path = target.fallbackPath;
+      return (await exactPath(path, cwd)) ?? findByName({ ...target, path }, module);
     }
   }
   return (await findByName(target, module)) ?? (target.className ? findLibraryClass(target.className) : null);
@@ -141,7 +214,7 @@ async function searchRuby(pattern: string, files?: string[]) {
   return out.sort((a, b) => a.relPath.localeCompare(b.relPath));
 }
 
-/** 1-based line declaring the JS test (or suite) with this describe chain and name. */
+/** 1-based declaration line of a test (or suite) identified by its name chain. */
 export async function declarationLine(path: string, test: string[]): Promise<number | undefined> {
   try {
     const { detectRunTargets } = await import("./targets");
@@ -221,12 +294,7 @@ export function debugConsoleUrl(e: { metaKey: boolean; ctrlKey: boolean; shiftKe
 
 export async function openUrl(url: string): Promise<void> {
   try {
-    if (isTauri()) {
-      const opener = await import("@tauri-apps/plugin-opener");
-      await opener.openUrl(url);
-    } else {
-      window.open(url, "_blank", "noopener");
-    }
+    await openExternalUrl(url);
   } catch (e) {
     notifications().notify({ group: "run", level: "error", title: "Cannot open link", body: String(e) });
   }

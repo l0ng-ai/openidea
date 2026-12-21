@@ -7,6 +7,7 @@ import { useWorkbenchSlots } from "./contributions";
 import { ErrorBoundary, Slot } from "./ErrorBoundary";
 import { usePlatform } from "@/platform/platformInfo";
 import { TitleBar } from "./TitleBar";
+import { WindowGroupTabs } from "./WindowGroupTabs";
 import styles from "./Welcome.module.css";
 
 function WelcomeFallback() {
@@ -55,6 +56,7 @@ export function Welcome() {
   return (
     <div className={styles.root}>
       <TitleBar minimal title="Welcome to OpenIDEA" />
+      <WindowGroupTabs />
       <main className={styles.main}>
         {Provided ? (
           <ErrorBoundary name="welcome view" fallback={<WelcomeFallback />}>

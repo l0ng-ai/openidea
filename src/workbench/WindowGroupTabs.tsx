@@ -1,19 +1,19 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import type { RemoteTarget } from "@/platform/ipc";
-import { basename } from "@/platform/project";
-import { parseRemoteLocation, recentRemotes, sameTarget, targetName } from "@/platform/remote";
+import { useProject } from "@/platform/project";
+import { parseRemoteLocation, recentRemotes, sameTarget, targetName, useRemote } from "@/platform/remote";
 import { refreshWindowGroup, reorderedTabs, useWindowGroup } from "@/platform/windowGroups";
 import { dropIndex, Icon, IconButton, registerDropTarget, showContextMenu, startPointerDrag } from "@/ui";
 import { notifications } from "./contributions";
-import { subscribeTabColors, tabColorOverride, tabColorVars, tabColorsVersion } from "./tabColors";
 import styles from "./WindowGroupTabs.module.css";
 
 const REMOTE_KIND_LABEL: Record<RemoteTarget["kind"], string> = {
   ssh: "SSH",
   wsl: "WSL",
   devContainer: "Dev Container",
+  iroh: "P2P",
 };
 
 function resolveTabRemote(root: string | null, remoteHost: string | null | undefined) {
@@ -25,6 +25,7 @@ function resolveTabRemote(root: string | null, remoteHost: string | null | undef
     targetName(parsed.target);
   return {
     kind: parsed.target.kind,
+    hostId: parsed.target.kind === "iroh" ? parsed.target.host : null,
     kindLabel: REMOTE_KIND_LABEL[parsed.target.kind],
     host,
     path: parsed.path,
@@ -54,7 +55,8 @@ function run(work: Promise<unknown>) {
 
 export function WindowGroupTabs() {
   const tabs = useWindowGroup((state) => state.tabs);
-  useSyncExternalStore(subscribeTabColors, tabColorsVersion);
+  const hidden = useProject((s) => s.settings?.appearance?.showProjectTabs === false);
+  const irohLink = useRemote((s) => (s.lost === null ? s.irohLink : null));
   const [dragging, setDragging] = useState<string | null>(null);
   const [drop, setDrop] = useState<number | null>(null);
   const tx = useTx();
@@ -140,7 +142,7 @@ export function WindowGroupTabs() {
     };
   }, [grouped]);
 
-  if (tabs.length < 2) return null;
+  if (hidden || tabs.length < 2) return null;
   return (
     <div ref={bar} className={styles.bar} data-window-group>
       <div
@@ -151,8 +153,28 @@ export function WindowGroupTabs() {
       >
         {tabs.map((tab, index) => {
           const remote = resolveTabRemote(tab.root, tab.remoteHost);
-          const colorName = remote ? basename(remote.path) || tab.name : tab.name;
-          const tabTitle = remote ? `${remote.kindLabel}: ${remote.host} — ${remote.path}` : (tab.root ?? tab.name);
+          const activeIrohLink =
+            !tab.dormant && remote?.kind === "iroh" && irohLink?.hostId === remote.hostId ? irohLink : null;
+          const relayed = Boolean(activeIrohLink && !activeIrohLink.direct);
+          const kindLabel = remote ? (relayed ? tx("P2P (Relay)") : remote.kindLabel) : null;
+          const rttMs = activeIrohLink?.rttMs;
+          const linkDetail = activeIrohLink
+            ? activeIrohLink.direct
+              ? rttMs != null
+                ? tx`Direct P2P, ${rttMs} ms`
+                : tx("Direct P2P")
+              : activeIrohLink.customRelay
+                ? rttMs != null
+                  ? tx`Custom iroh relay, ${rttMs} ms`
+                  : tx("Custom iroh relay")
+                : rttMs != null
+                  ? tx`Public iroh relay, ${rttMs} ms`
+                  : tx("Public iroh relay")
+            : null;
+          const baseTitle = remote
+            ? `${kindLabel}: ${remote.host} — ${remote.path}${linkDetail ? ` (${linkDetail})` : ""}`
+            : (tab.root ?? tab.name);
+          const tabTitle = tab.dormant ? `${baseTitle} (${tx("Sleeping")})` : baseTitle;
           return (
             <div
               ref={(el) => {
@@ -162,8 +184,7 @@ export function WindowGroupTabs() {
               className={`${styles.item} ${tab.current ? styles.selected : ""} ${dragging === tab.label ? styles.dragging : ""} ${drop === index ? styles.dropBefore : ""} ${drop === tabs.length && index === tabs.length - 1 ? styles.dropAfter : ""}`}
               key={tab.label}
               data-project-tab={tab.label}
-              data-tinted={tab.root && tabColorOverride(tab.root) ? "" : undefined}
-              style={tabColorVars(colorName, tab.root ? tabColorOverride(tab.root) : null) as CSSProperties}
+              data-dormant={tab.dormant ? "" : undefined}
               onPointerDown={(e) => {
                 if (!(e.target as Element).closest('[role="tab"]')) return;
                 cancelDrag.current = startPointerDrag(
@@ -198,6 +219,14 @@ export function WindowGroupTabs() {
                     run: () => executeAction("window.setTabColor", tab.label),
                   },
                   { kind: "separator" },
+                  ...(!tab.current && !tab.dormant && !remote
+                    ? [
+                        {
+                          label: tx("Hibernate Tab"),
+                          run: () => executeAction("window.hibernateTab", tab.label),
+                        },
+                      ]
+                    : []),
                   {
                     label: "Close Tab",
                     run: () => executeAction("window.closeTab", tab.label),
@@ -243,12 +272,17 @@ export function WindowGroupTabs() {
                   run(executeAction("window.selectTab", tabs[next]!.label));
                 }}
               >
+                {tab.dormant && <Icon name="moon" size={12} className={styles.dormantIcon} />}
                 <span className={styles.name}>{tab.name}</span>
                 {remote && (
-                  <span className={styles.remoteChip} data-remote-kind={remote.kind}>
-                    <Icon name="remote" size={12} />
+                  <span
+                    className={`${styles.remoteChip} ${relayed ? styles.remoteChipRelayed : ""}`}
+                    data-remote-kind={remote.kind}
+                    data-remote-relayed={relayed ? "" : undefined}
+                  >
+                    <Icon name={remote.kind === "iroh" ? "p2p" : "remote"} size={12} />
                     <span className={styles.remoteHost}>
-                      {remote.kindLabel} · {remote.host}
+                      {kindLabel} · {remote.host}
                     </span>
                   </span>
                 )}

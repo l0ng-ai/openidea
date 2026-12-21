@@ -10,7 +10,7 @@ import type { DbCellValue, DbCompletion, DbDriver, DbRowEdit } from "@/platform/
 import { quoteIdent } from "./sql/complete";
 import { CLAUSE_WORDS, functions } from "./sql/dialect";
 import { identName, lex, type Token } from "./sql/lexer";
-import { sqlLiteral } from "./sqlLiteral";
+import { sqlLiteral, type LiteralKind } from "./sqlLiteral";
 
 const sqlName = (token: Token, driver: DbDriver): string => {
   const name = identName(token);
@@ -291,33 +291,43 @@ export function pkResultColumns(
   return out;
 }
 
-const conditionOf = (driver: DbDriver, key: readonly DbCellValue[]): string =>
+type KindOf = (column: string) => LiteralKind;
+
+const conditionOf = (driver: DbDriver, key: readonly DbCellValue[], kindOf: KindOf): string =>
   key
     .map((c) =>
       c.value === null
         ? `${quoteIdent(c.column, driver)} IS NULL`
-        : `${quoteIdent(c.column, driver)} = ${sqlLiteral(c.value, driver)}`,
+        : `${quoteIdent(c.column, driver)} = ${sqlLiteral(c.value, driver, kindOf(c.column))}`,
     )
     .join(" AND ");
 
 /**
  * The statements `dbApplyEdits` runs for `edits`, for the console's Output
- * log: the same `UPDATE` / `INSERT` / `DELETE` the backend generates.
+ * log: the same `UPDATE` / `INSERT` / `DELETE` the backend generates, which
+ * writes the `0x…` hex of a binary column (`kindOf`) as its bytes.
  */
-export function editStatements(driver: DbDriver, schema: string, table: string, edits: readonly DbRowEdit[]): string[] {
+export function editStatements(
+  driver: DbDriver,
+  schema: string,
+  table: string,
+  edits: readonly DbRowEdit[],
+  kindOf: KindOf = () => "text",
+): string[] {
   const quoted = (name: string) => quoteIdent(name, driver);
   const target = schema ? `${quoted(schema)}.${quoted(table)}` : quoted(table);
+  const value = (c: DbCellValue) => sqlLiteral(c.value, driver, kindOf(c.column));
   return edits.map((e) => {
-    const literal = (c: DbCellValue) => `${quoted(c.column)} = ${sqlLiteral(c.value, driver)}`;
+    const literal = (c: DbCellValue) => `${quoted(c.column)} = ${value(c)}`;
     switch (e.kind) {
       case "update":
-        return `UPDATE ${target} SET ${e.values.map(literal).join(", ")} WHERE ${conditionOf(driver, e.key)}`;
+        return `UPDATE ${target} SET ${e.values.map(literal).join(", ")} WHERE ${conditionOf(driver, e.key, kindOf)}`;
       case "delete":
-        return `DELETE FROM ${target} WHERE ${conditionOf(driver, e.key)}`;
+        return `DELETE FROM ${target} WHERE ${conditionOf(driver, e.key, kindOf)}`;
       default:
         return e.values.length
           ? `INSERT INTO ${target} (${e.values.map((c) => quoted(c.column)).join(", ")}) VALUES (${e.values
-              .map((c) => sqlLiteral(c.value, driver))
+              .map(value)
               .join(", ")})`
           : driver === "mysql"
             ? `INSERT INTO ${target} () VALUES ()`

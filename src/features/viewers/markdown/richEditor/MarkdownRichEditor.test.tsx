@@ -1,0 +1,426 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import type { Editor } from "@tiptap/react";
+import { _addEditor, _removeEditor, type TextEditorHandle } from "@/editor/api";
+import { useProject } from "@/platform/project";
+import { imageUrl } from "../../previewImages";
+import { SELECTION_MATCH_HIGHLIGHT } from "../highlight";
+import { useLiveMarkdown } from "../live";
+import { renderMermaidSvg } from "../mermaid";
+import { PREVIEW_SOURCE_EDIT_DELAY } from "../previewTasks";
+import { MarkdownRichEditor } from "./MarkdownRichEditor";
+
+vi.mock("../mermaid", () => ({
+  renderMermaidSvg: vi.fn(async (src: string) => ({
+    svg: `<svg data-test-mermaid="1"><text>${src.trim()}</text></svg>`,
+  })),
+}));
+
+vi.mock("../../previewImages", () => ({
+  imageUrl: vi.fn(),
+}));
+
+const PATH = "/project/docs/guide.md";
+const handles: TextEditorHandle[] = [];
+
+function mountBackedEditor(initialDoc: string, readOnly = false) {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const view = new EditorView({
+    state: EditorState.create({
+      doc: initialDoc,
+      extensions: [EditorState.readOnly.of(readOnly)],
+    }),
+    parent: host,
+  });
+  const handle: TextEditorHandle = {
+    view,
+    ctx: { doc: 1, path: PATH, language: "markdown", uiMode: "Markdown", readOnly },
+    tabId: "tab-1",
+  };
+  _addEditor(handle);
+  handles.push(handle);
+  useLiveMarkdown.setState({
+    [PATH]: {
+      text: view.state.doc,
+      topLine: 0,
+      sourceAtEnd: false,
+      scrollSeq: 0,
+      fontZoom: 0,
+      caretLine: 0,
+      caretSeq: 0,
+      previewTop: 0,
+    },
+  });
+  const rendered = render(<MarkdownRichEditor path={PATH} filePath={PATH} tabId="tab-1" />);
+  return { view, rendered };
+}
+
+afterEach(() => {
+  cleanup();
+  while (handles.length) {
+    const h = handles.pop()!;
+    _removeEditor(h);
+    const parent = h.view.dom.parentElement;
+    h.view.destroy();
+    parent?.remove();
+  }
+  useLiveMarkdown.setState({}, true);
+  useProject.setState({ settings: null });
+  window.getSelection()?.removeAllRanges();
+  vi.clearAllMocks();
+  vi.useRealTimers();
+});
+
+describe("MarkdownRichEditor (TipTap strictly-Markdown WYSIWYG)", () => {
+  it("renders rich Markdown without exposing raw syntax tokens and omits non-Markdown toolbar controls", () => {
+    const doc = "# Getting started\n\nSome **bold** and *italic* text.\n";
+    const { view, rendered } = mountBackedEditor(doc);
+
+    const toolbar = screen.getByRole("toolbar", { name: "Markdown formatting" });
+    expect(toolbar).toBeInTheDocument();
+
+    // Strictly Markdown-only toolbar: no underline, highlight, text color, subscript, superscript, or paragraph alignment.
+    expect(
+      screen.queryByRole("button", { name: /Underline|Highlight|Superscript|Subscript|Text color|Justify/i }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Bold" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Italic" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Strikethrough" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Inline code" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Task list" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Insert Table" })).toBeInTheDocument();
+
+    // Heading renders cleanly without `# ` syntax in the DOM.
+    const h1 = rendered.container.querySelector("h1");
+    expect(h1?.textContent).toBe("Getting started");
+    expect(rendered.container.textContent).not.toContain("# Getting started");
+    expect(rendered.container.textContent).not.toContain("**bold**");
+
+    // Opening in Live Preview does not dirty or rewrite the backing document.
+    expect(view.state.doc.toString()).toBe(doc);
+  });
+
+  it("toggles task list checkboxes and syncs the updated GFM Markdown back to the backing CodeMirror document", async () => {
+    const doc = "- [ ] Buy milk\n- [x] Ship PR\n";
+    const { view, rendered } = mountBackedEditor(doc);
+
+    const checkboxes = rendered.container.querySelectorAll<HTMLInputElement>(
+      'ul[data-type="taskList"] input[type="checkbox"]',
+    );
+    expect(checkboxes).toHaveLength(2);
+    expect(checkboxes[0]!.checked).toBe(false);
+    expect(checkboxes[1]!.checked).toBe(true);
+
+    act(() => {
+      fireEvent.click(checkboxes[0]!);
+    });
+
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("- [x] Buy milk\n- [x] Ship PR\n");
+    });
+  });
+
+  it("renders KaTeX math, Mermaid diagrams, and data-URL images inline", async () => {
+    const pixel = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+    const doc = [
+      `Inline $x^2$ and ![dot](${pixel}).`,
+      "",
+      "$$",
+      "E = mc^2",
+      "$$",
+      "",
+      "```mermaid",
+      "graph LR",
+      "  A --> B",
+      "```",
+      "",
+    ].join("\n");
+    const { rendered } = mountBackedEditor(doc);
+
+    await waitFor(() => {
+      expect(rendered.container.querySelector('[data-md-math="inline"] .katex')).not.toBeNull();
+      expect(rendered.container.querySelector('[data-md-math="display"] .katex')).not.toBeNull();
+      const img = rendered.container.querySelector<HTMLImageElement>("img");
+      expect(img?.alt).toBe("dot");
+      expect(img?.getAttribute("src")).toBe(pixel);
+      expect(rendered.container.querySelector('[data-test-mermaid="1"]')).not.toBeNull();
+    });
+  });
+
+  it("keeps the current Mermaid SVG through debounce and a failed render", async () => {
+    const first = "graph LR\nA --> B";
+    const invalid = "graph LR\nA -->";
+    const fixed = "graph LR\nA --> C";
+    const { rendered } = mountBackedEditor(`\`\`\`mermaid\n${first}\n\`\`\`\n`);
+    const svg = () => rendered.container.querySelector("svg[data-test-mermaid]");
+    await waitFor(() => expect(svg()?.textContent).toBe(first));
+    const original = svg();
+    const { editor } = screen.getByLabelText("Rich Markdown editor") as HTMLElement & { editor: Editor };
+    const edit = (before: string, after: string) =>
+      act(() => editor.view.dispatch(editor.state.tr.insertText(after, 1, 1 + before.length)));
+    vi.useFakeTimers();
+    vi.mocked(renderMermaidSvg).mockResolvedValueOnce({ error: "Invalid diagram" });
+
+    edit(first, invalid);
+    await act(() => vi.advanceTimersByTimeAsync(PREVIEW_SOURCE_EDIT_DELAY - 1));
+    expect(renderMermaidSvg).toHaveBeenCalledTimes(1);
+    expect(svg()).toBe(original);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(screen.getByRole("alert")).toHaveTextContent("Invalid diagram");
+    expect(svg()).toBe(original);
+
+    edit(invalid, fixed);
+    expect(svg()).toBe(original);
+    await act(() => vi.advanceTimersByTimeAsync(PREVIEW_SOURCE_EDIT_DELAY));
+    expect(svg()?.textContent).toBe(fixed);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it.each([
+    { label: "Inline math TeX", initial: "Formula $x^2$.\n", updated: "Formula $y^3$.\n", mode: "inline" },
+    { label: "Display math TeX", initial: "$$\nx^2\n$$\n", updated: "$$\ny^3\n$$\n", mode: "display" },
+  ])(
+    "focuses $label and keeps the last valid render until a new result is ready",
+    async ({ label, initial, updated, mode }) => {
+      const { view, rendered } = mountBackedEditor(initial);
+      const equation = () => rendered.container.querySelector(`[data-md-math="${mode}"]`);
+      const displayedSource = () => equation()?.querySelector('annotation[encoding="application/x-tex"]')?.textContent;
+      await waitFor(() => expect(displayedSource()).toBe("x^2"));
+      vi.useFakeTimers();
+      fireEvent.click(equation()!);
+
+      const input = screen.getByLabelText<HTMLInputElement | HTMLTextAreaElement>(label);
+      expect(input).toHaveFocus();
+      expect([input.value, input.selectionStart, input.selectionEnd]).toEqual(["x^2", 3, 3]);
+      fireEvent.change(input, { target: { value: "\\frac{" } });
+      await act(() => vi.advanceTimersByTimeAsync(PREVIEW_SOURCE_EDIT_DELAY));
+      expect(displayedSource()).toBe("x^2");
+
+      fireEvent.change(input, { target: { value: "y^3" } });
+      await act(() => vi.advanceTimersByTimeAsync(PREVIEW_SOURCE_EDIT_DELAY - 1));
+      expect(displayedSource()).toBe("x^2");
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(displayedSource()).toBe("y^3");
+
+      fireEvent.keyDown(input, { key: "Escape" });
+      expect(equation()?.closest("button")).toHaveFocus();
+      fireEvent.click(equation()!);
+      const reopened = screen.getByLabelText<HTMLInputElement | HTMLTextAreaElement>(label);
+      expect(reopened.value).toBe("x^2");
+      expect(displayedSource()).toBe("x^2");
+
+      fireEvent.change(reopened, { target: { value: "y^3" } });
+      fireEvent.keyDown(reopened, { key: "Enter", metaKey: mode === "display" });
+      expect(equation()?.closest("button")).toHaveFocus();
+      expect(view.state.doc.toString()).toBe(updated);
+    },
+  );
+
+  it("loads a local relative image once without re-triggering imageUrl in a render loop", async () => {
+    const svgDataUrl = "data:image/svg+xml;base64,PHN2Zy8+";
+    const resolved = Promise.resolve(svgDataUrl);
+    vi.mocked(imageUrl).mockReturnValue(resolved);
+
+    const doc = "![Architecture](./diagram.svg)\n";
+    const { rendered } = mountBackedEditor(doc);
+
+    await waitFor(() => {
+      const img = rendered.container.querySelector<HTMLImageElement>("img:not(.ProseMirror-separator)");
+      expect(img?.alt).toBe("Architecture");
+      expect(img?.getAttribute("src")).toBe(svgDataUrl);
+    });
+
+    // Allow any stray microtasks/effects to settle and ensure imageUrl is not re-invoked.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+
+    expect(imageUrl).toHaveBeenCalledTimes(1);
+    expect(imageUrl).toHaveBeenCalledWith("/project/docs/diagram.svg");
+  });
+
+  it("renders a fallback once when a local relative image fails to load", async () => {
+    vi.mocked(imageUrl).mockRejectedValue(new Error("ENOENT"));
+
+    const doc = "![Missing](./missing.png)\n";
+    const { rendered } = mountBackedEditor(doc);
+
+    await waitFor(() => {
+      expect(rendered.container.textContent).toContain("Missing (./missing.png)");
+    });
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+
+    expect(imageUrl).toHaveBeenCalledTimes(1);
+    expect(imageUrl).toHaveBeenCalledWith("/project/docs/missing.png");
+  });
+
+  it("discards edited inline math on Escape even when blur fires right after", async () => {
+    const doc = "Formula $x^2$.\n";
+    const { view, rendered } = mountBackedEditor(doc);
+
+    const math = await waitFor(() => {
+      const el = rendered.container.querySelector<HTMLElement>('[data-md-math="inline"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    fireEvent.click(math);
+
+    const input = screen.getByLabelText("Inline math TeX");
+    fireEvent.change(input, { target: { value: "y^3" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    fireEvent.blur(input);
+
+    expect(view.state.doc.toString()).toBe(doc);
+  });
+
+  it("applies Preview Only natural-width sizing to SVG images in Live Preview", async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1540 1112" width="1540" height="1112"></svg>';
+    const svgDataUrl = `data:image/svg+xml;base64,${btoa(svg)}`;
+    vi.mocked(imageUrl).mockReturnValue(Promise.resolve(svgDataUrl));
+
+    const { rendered } = mountBackedEditor("![Sidecar](./arch.excalidraw.svg)\n");
+
+    await waitFor(() => {
+      const img = rendered.container.querySelector<HTMLImageElement>("img:not(.ProseMirror-separator)");
+      expect(img?.getAttribute("src")).toBe(svgDataUrl);
+      const wrap = img?.closest<HTMLElement>("[data-natural-width]");
+      expect(wrap).not.toBeNull();
+      expect(wrap?.style.getPropertyValue("--image-width")).toBe("1540px");
+    });
+  });
+
+  it("previews a drag at the displayed zoom, cancels cleanly, and commits only on release", async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"></svg>';
+    vi.mocked(imageUrl).mockResolvedValue(`data:image/svg+xml;base64,${btoa(svg)}`);
+    const source = '![Diagram](./flow.svg "Steps")\n';
+    const { view } = mountBackedEditor(source);
+    const handle = await screen.findByRole("slider", { name: "Image width (px)" });
+    const image = screen.getByRole("img", { name: "Diagram" });
+    const wrap = image.closest<HTMLElement>("[data-natural-width]")!;
+    // The 800px original is fitted to a 400px column, then zoomed to 150%.
+    vi.spyOn(image, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 300));
+    Object.defineProperty(image.closest("p")!, "clientWidth", { value: 400 });
+    handle.style.setProperty("--markdown-zoom-scale", "1.5");
+    handle.setPointerCapture = vi.fn();
+    const start = { pointerId: 1, button: 0, clientX: 600, clientY: 300 };
+    const end = { ...start, clientX: 450, clientY: 225 };
+
+    fireEvent.pointerDown(handle, start);
+    fireEvent.pointerMove(handle, end);
+    expect(wrap.style.getPropertyValue("--image-width")).toBe("300px");
+    expect(view.state.doc.toString()).toBe(source);
+    fireEvent.pointerCancel(handle, end);
+    expect(wrap.style.getPropertyValue("--image-width")).toBe("800px");
+    expect(view.state.doc.toString()).toBe(source);
+
+    fireEvent.pointerDown(handle, start);
+    fireEvent.pointerMove(handle, { ...start, clientX: 900 });
+    fireEvent.pointerUp(handle, { ...start, clientX: 900 });
+    expect(view.state.doc.toString()).toBe(source);
+
+    fireEvent.pointerDown(handle, start);
+    fireEvent.pointerMove(handle, end);
+    fireEvent.pointerUp(handle, end);
+    expect(view.state.doc.toString()).toBe('<img src="./flow.svg" alt="Diagram" title="Steps" width="300">\n');
+    expect(imageUrl).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(view.state.doc.toString()).toBe(source);
+  });
+
+  it("shows saved widths without enabling edits or loading remote images in read-only files", async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"></svg>';
+    vi.mocked(imageUrl).mockResolvedValue(`data:image/svg+xml;base64,${btoa(svg)}`);
+    const source = [
+      '<img src="diagram.svg" alt="Diagram" width="200">',
+      "",
+      '<img src="https://example.com/cover.png" alt="Cover" width="160">',
+      "",
+    ].join("\n");
+    const { view } = mountBackedEditor(source, true);
+    const image = await screen.findByRole("img", { name: "Diagram" });
+    expect(image.closest<HTMLElement>("[data-natural-width]")?.style.getPropertyValue("--image-width")).toBe("200px");
+    expect(screen.queryByRole("slider")).toBeNull();
+    expect(screen.queryByRole("img", { name: "Cover" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Load image from example.com" })).toBeInTheDocument();
+    expect(view.state.doc.toString()).toBe(source);
+  });
+
+  it("highlights matching occurrences when selecting a word in Live Preview according to highlightSelection", async () => {
+    const doc = "Across yolo, mango, and ops.\n\nSee yolo/lib/blobfile and yolo/lib/boostedblob.\n";
+    const { rendered } = mountBackedEditor(doc);
+
+    const paragraphs = rendered.container.querySelectorAll("p");
+    const firstText = paragraphs[0]?.firstChild;
+    expect(firstText?.nodeType).toBe(Node.TEXT_NODE);
+
+    const range = document.createRange();
+    range.setStart(firstText!, 7);
+    range.setEnd(firstText!, 11); // "yolo"
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+    act(() => {
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+
+    const registry = (globalThis as unknown as { CSS: { highlights: Map<string, Set<Range>> } }).CSS.highlights;
+    expect([...(registry.get(SELECTION_MATCH_HIGHLIGHT) ?? [])].map((r) => r.toString())).toEqual(["yolo", "yolo"]);
+
+    // Respects disabling editor.codeEditing.highlightSelection.
+    act(() => {
+      useProject.setState({ settings: { editor: { codeEditing: { highlightSelection: false } } } as never });
+    });
+    expect([...(registry.get(SELECTION_MATCH_HIGHLIGHT) ?? [])]).toEqual([]);
+  });
+
+  it("strips disallowed javascript: link hrefs when rendering and rejects them in the Link toolbar", async () => {
+    const doc = "Check [bad](javascript:alert(1)) and [ok](https://example.com).\n";
+    const { rendered } = mountBackedEditor(doc);
+
+    await waitFor(() => {
+      const anchors = [...rendered.container.querySelectorAll<HTMLAnchorElement>("a")];
+      expect(anchors).toHaveLength(2);
+      expect(anchors[0]!.getAttribute("href")).toBe("");
+      expect(anchors[1]!.getAttribute("href")).toBe("https://example.com");
+    });
+
+    // Submitting a disallowed scheme via the toolbar popover leaves no javascript: link in the DOM.
+    fireEvent.click(screen.getByRole("button", { name: "Link" }));
+    const urlInput = screen.getByLabelText("Link URL");
+    fireEvent.change(urlInput, { target: { value: "javascript:alert(2)" } });
+    fireEvent.keyDown(urlInput, { key: "Enter" });
+    expect(rendered.container.querySelector('a[href^="javascript:"]')).toBeNull();
+  });
+
+  it("disables formatting mutations in read-only mode", () => {
+    const doc = "# Committed heading\n\nRead-only text.\n";
+    mountBackedEditor(doc, true);
+
+    expect(screen.getByRole("button", { name: "Bold" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Insert Table" })).toBeDisabled();
+    expect(screen.getByRole("textbox", { name: "Rich Markdown editor" })).toHaveAttribute("aria-readonly", "true");
+  });
+
+  it("closes the heading dropdown on Escape and outside pointer down", () => {
+    mountBackedEditor("Hello\n");
+
+    const trigger = screen.getByRole("button", { name: "Text style" });
+    fireEvent.click(trigger);
+    expect(screen.getByRole("menu", { name: "Text style" })).toBeInTheDocument();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu", { name: "Text style" })).not.toBeInTheDocument();
+
+    fireEvent.click(trigger);
+    expect(screen.getByRole("menu", { name: "Text style" })).toBeInTheDocument();
+
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole("menu", { name: "Text style" })).not.toBeInTheDocument();
+  });
+});

@@ -6,14 +6,16 @@
 // `commands::catalogue!` recurses once per command, so the limit grows with the command count.
 #![recursion_limit = "1024"]
 
+mod app_icon;
 mod application_focus;
-#[cfg(target_os = "macos")]
-mod background_tab;
 mod built_in_server;
 mod cli;
 mod commands;
 #[cfg(debug_assertions)]
 mod dev;
+mod dictation;
+#[cfg(target_os = "macos")]
+mod dock_menu;
 mod events;
 mod jump_list;
 #[cfg(any(target_os = "linux", test))]
@@ -24,6 +26,7 @@ mod logging;
 #[cfg(target_os = "macos")]
 mod macos;
 mod menu;
+mod mobile;
 #[cfg(target_os = "macos")]
 mod page_swipe;
 mod plugin_web;
@@ -31,6 +34,7 @@ mod plugin_web;
 mod relaunch;
 mod remote_container;
 mod remote_dev;
+mod remote_iroh;
 mod remote_wsl;
 mod system_notifications;
 
@@ -38,7 +42,9 @@ mod state;
 mod theme_frame;
 #[cfg(target_os = "macos")]
 mod titlebar;
+mod tray;
 mod updates;
+mod web_server;
 #[cfg(any(windows, test))]
 mod window_display;
 mod window_groups;
@@ -98,6 +104,9 @@ pub fn run() {
     ide_workspace::process::mark_start();
     #[cfg(windows)]
     windows_error_mode::quiet_error_dialogs();
+    if std::env::args().nth(1).as_deref() == Some(ide_mcp::SWARM_STDIO_FLAG) {
+        std::process::exit(ide_mcp::stdio::run_swarm());
+    }
     let context = tauri::generate_context!();
     #[cfg(debug_assertions)]
     let context = dev::configure(context);
@@ -115,6 +124,7 @@ pub fn run() {
     // Before the first window: one taskbar identity for every launch path.
     jump_list::set_app_id(&context.config().identifier);
     logging::init(&context.config().identifier);
+    ide_core::process::raise_open_file_limit();
     #[cfg(target_os = "linux")]
     linux_webkit::configure();
 
@@ -149,7 +159,8 @@ pub fn run() {
     let app = app
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_dialog::init());
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(app_icon::init());
     #[cfg(windows)]
     let app = app.plugin(windows_webview_keys::init());
     #[cfg(windows)]
@@ -200,7 +211,13 @@ pub fn run() {
             let authorized = match commands::trust_of(command) {
                 Some(trust) => match state.remote_dev.get(label) {
                     Some(connection) => connection.authorize(&state.host.trust, trust),
-                    None => state.host.authorize(webview.label(), trust),
+                    None => {
+                        let args = match request.message.payload() {
+                            tauri::ipc::InvokeBody::Json(args) => args,
+                            tauri::ipc::InvokeBody::Raw(_) => &serde_json::Value::Null,
+                        };
+                        state.host.authorize_call(webview.label(), trust, args)
+                    }
                 },
                 // Tauri's own commands (events, channels, windows, the plugins `lib.rs` adds).
                 None if command.starts_with("plugin:") => Ok(()),
@@ -253,6 +270,7 @@ pub fn run() {
         let menu_state = menu::MenuState::default();
         menu::install(app.handle(), &menu_state, &state.recent.list());
         app.manage(state);
+        mobile::start_if_paired(app.handle());
         {
             let state = app.state::<AppState>();
             state.host.mcp.apply(&state.host);
@@ -268,6 +286,8 @@ pub fn run() {
         #[cfg(target_os = "macos")]
         macos::intercept_system_quit(app.handle());
         #[cfg(target_os = "macos")]
+        dock_menu::install(app.handle());
+        #[cfg(target_os = "macos")]
         if let Some(mtm) = objc2::MainThreadMarker::new() {
             macos::prepare_window_tabbing(mtm);
         }
@@ -281,11 +301,15 @@ pub fn run() {
         app.on_menu_event(on_menu_event);
         windows::create_main_window(app.handle())?;
         windows::ready_for_cli(app.handle());
+        window_groups::spawn_hibernation_loop(app.handle().clone());
         jump_list::refresh(app.handle(), app.state::<AppState>().recent.list());
         Ok(())
     })
     .on_window_event(|window, event| match event {
         tauri::WindowEvent::CloseRequested { .. } => {
+            // Close and exit paths are logged: a window that closes on its own is otherwise silent.
+            let quitting = window.try_state::<WindowsState>().is_some_and(|w| w.quitting());
+            tracing::info!(window = window.label(), quitting, "window close requested");
             // A dead web engine never answers the page's close handler: close the window here.
             #[cfg(windows)]
             if windows_webview_recovery::browser_failed(window.app_handle()) {
@@ -294,12 +318,6 @@ pub fn run() {
             }
             #[cfg(target_os = "linux")]
             linux_window_state::save_before_close(window.app_handle());
-            // A background tab's detached page is suspended: it would never answer the close, and a
-            // prompt it shows would stay off screen while the rest of the group closes around it.
-            #[cfg(target_os = "macos")]
-            if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
-                macos::attach(&webview);
-            }
             if let Some(w) = window.try_state::<WindowsState>() {
                 w.close_requested(window.label());
             }
@@ -324,28 +342,43 @@ pub fn run() {
         }
         tauri::WindowEvent::Destroyed => {
             // Also release a view that failed during startup, before the parent could watch it.
-            if let Some(state) = window.try_state::<AppState>()
-                && let Ok(project) = state.host.project(window.label())
-            {
-                project.agents.unsubscribe(window.label());
+            if let Some(state) = window.try_state::<AppState>() {
+                if let Ok(project) = state.host.project(window.label()) {
+                    project.agents.unsubscribe(window.label());
+                }
+                // Any window can be the one a plugin is asking, an auxiliary one included:
+                // without this its prompt survives the window and the plugin waits forever.
+                state.plugins.forget_client(window.label());
             }
             window_zoom::forget(window.label());
+            if let Some(menu_state) = window.try_state::<menu::MenuState>() {
+                menu_state.disabled_by_window.lock().remove(window.label());
+            }
             #[cfg(target_os = "macos")]
             {
                 page_swipe::forget(window.label());
-                macos::forget_background(window.label());
                 titlebar::forget(window);
             }
             if windows::auxiliary_parent(window.label()).is_none() {
+                tracing::info!(window = window.label(), "project window closed");
                 window_groups::destroyed(window.app_handle(), window.label());
                 windows::close_auxiliary_windows(window.app_handle(), window.label());
                 if let Some(state) = window.try_state::<AppState>() {
-                    #[cfg(target_os = "macos")]
                     if let Some(w) = window.try_state::<WindowsState>() {
-                        let settings = ide_host::ops::project::settings_get(&state.host, window.label());
                         let keep_for_automations = state.host.automations.keeps_local_host_alive(&state.host);
+                        let keep_for_web = state.web_server.is_running();
+                        let keep_for_update = state.updates.is_installing();
+                        // Only macOS apps live on without windows by `closeWithoutWelcome` (the Dock).
+                        // Read that flag alone: `settings_get` would also query the credential store.
+                        let keep_for_dock = cfg!(target_os = "macos")
+                            && match state.host.project(window.label()) {
+                                Ok(project) => project.settings.read_effective(|s| s.general.close_without_welcome),
+                                Err(_) => {
+                                    state.host.global_settings.read_effective(|s| s.general.close_without_welcome)
+                                }
+                            };
                         w.keep_alive.store(
-                            settings.general.close_without_welcome || keep_for_automations,
+                            keep_for_dock || keep_for_automations || keep_for_web || keep_for_update,
                             std::sync::atomic::Ordering::SeqCst,
                         );
                     }
@@ -354,10 +387,10 @@ pub fn run() {
                         Some(w) if w.quitting() => ide_agent::AgentShutdownReason::Quit,
                         _ => ide_agent::AgentShutdownReason::WindowClose,
                     };
-                    state.updates.forget_window(window.label());
+                    crate::updates::forget_window(window.app_handle(), window.label());
                     state.close_project_with(window.label(), reason);
-                    state.plugins.forget_client(window.label());
                 }
+                tray::sync(window.app_handle());
             }
             if let Some(w) = window.try_state::<WindowsState>() {
                 w.forget(window.label());
@@ -371,14 +404,15 @@ pub fn run() {
     .build(context)
     .expect("error while running OpenIDEA")
     .run(move |app, event| {
-        #[cfg(target_os = "macos")]
         match &event {
             tauri::RunEvent::ExitRequested { code: None, api, .. }
-                if app.state::<WindowsState>().keep_alive.load(std::sync::atomic::Ordering::SeqCst)
+                if (app.state::<WindowsState>().keep_alive.load(std::sync::atomic::Ordering::SeqCst)
+                    || app.state::<WindowsState>().is_waking_successor())
                     && !app.state::<WindowsState>().quitting() =>
             {
                 api.prevent_exit();
             }
+            #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { has_visible_windows: false, .. }
                 if windows::project_window_labels(app).is_empty() =>
             {
@@ -397,10 +431,14 @@ pub fn run() {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = &early_opens;
+        if let tauri::RunEvent::ExitRequested { code, .. } = &event {
+            tracing::info!(?code, "exit requested");
+        }
         if let tauri::RunEvent::Exit = event {
             #[cfg(target_os = "macos")]
             windows::flush_auxiliary_geometry(app);
             let restart = app.try_state::<WindowsState>().is_some_and(|w| w.restart_requested());
+            tracing::info!(restart, "exiting");
             if let Some(state) = app.try_state::<AppState>() {
                 let reason = if restart {
                     ide_agent::AgentShutdownReason::Restart
@@ -408,11 +446,13 @@ pub fn run() {
                     ide_agent::AgentShutdownReason::Quit
                 };
                 ide_db::stop_external_tunnels_on_exit();
+                state.web_server.stop_within(&state.host.runtime, std::time::Duration::from_secs(3));
                 state.host.stop_processes_on_exit();
                 state.host.mcp.stop(&state.host);
                 state.host.clear_workspace_edit_history_on_exit();
                 state.host.shutdown_notebooks_on_exit_with(reason);
             }
+            logging::flush_before_exit();
             // Cleanup must finish before update/restart replaces this process.
             if restart {
                 #[cfg(target_os = "macos")]
@@ -447,11 +487,21 @@ fn on_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
     let id = event.id().as_ref();
     menu::restore_check(app, &app.state::<menu::MenuState>(), id);
     // A keymap accelerator only draws the shortcut: its key reached the menu because the keymap declined it.
+    // Not for an item that never runs in the focused window's page (an application action chosen in a
+    // diff window), whose page has no action to decline it with.
     #[cfg(target_os = "macos")]
-    if !menu::fires_natively(&menu::spec(menu::Os::Mac), id)
-        && (macos::handling_key_press() || macos::native_modal_open())
     {
-        return;
+        let spec = menu::spec(menu::Os::Mac);
+        let key_runs = || {
+            menu::route(&spec, id)
+                .zip(windows::target_window(app))
+                .is_some_and(|(route, w)| windows::key_equivalent_runs(w.label(), &route.action))
+        };
+        if !menu::fires_natively(&spec, id)
+            && ((macos::handling_key_press() && !key_runs()) || macos::native_modal_open())
+        {
+            return;
+        }
     }
     dispatch_menu_action(app, id);
 }
@@ -481,6 +531,10 @@ pub(crate) fn dispatch_menu_action(app: &tauri::AppHandle, id: &str) {
                     let _ = w.close();
                     return;
                 }
+                windows::MenuDestination::CycleWindows { forward } => {
+                    windows::cycle(app, w.label(), forward);
+                    return;
+                }
             };
             let event = menu::MenuEvent { route: &route, return_to };
             if let Err(e) = app.emit_to(label, menu::MENU_EVENT, &event) {
@@ -499,6 +553,7 @@ pub(crate) fn dispatch_menu_action(app: &tauri::AppHandle, id: &str) {
 
 fn run_headless_scheduler(identifier: &str) -> i32 {
     logging::init(identifier);
+    ide_core::process::raise_open_file_limit();
     let _ = ide_host::shell_env::inherit_login_shell_path(identifier);
     let Ok(config_dir) = ide_host::data_dirs::config_dir(identifier) else { return 1 };
     let Ok(data_dir) = ide_host::data_dirs::data_dir(identifier) else { return 1 };
@@ -512,7 +567,7 @@ fn run_headless_scheduler(identifier: &str) -> i32 {
     };
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
     runtime.block_on(async move {
-        let host = Arc::new(ide_host::Host::new(ide_host::HostConfig {
+        let host = ide_host::Host::new(ide_host::HostConfig {
             config_dir,
             data_dir,
             local_data_dir,
@@ -522,7 +577,8 @@ fn run_headless_scheduler(identifier: &str) -> i32 {
             owner: |w| w,
             runtime: tokio::runtime::Handle::current(),
             project_environment: false,
-        }));
+        })
+        .shared();
         host.mcp.apply(&host);
         host.automations.set_headless_worker_mode(true);
         host.automations.start(&host);

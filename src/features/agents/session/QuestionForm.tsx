@@ -1,9 +1,21 @@
 import type { AgentEntry, AgentQuestion } from "@/bindings";
+import { useActiveWorkspace, type TaskTarget } from "@/platform/phoneWorkspace";
 import { useTx } from "@/platform/i18n";
 import { Button, Checkbox, Icon, Input, Radio, T, Tabs } from "@/ui";
 import clsx from "clsx";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { FormCard } from "../FormCard";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FocusEventHandler,
+  type ReactNode,
+  type Ref,
+  type RefObject,
+} from "react";
+import { FormCard, UrlElicitationCard } from "../FormCard";
+import { Markdown } from "../Markdown";
 import styles from "../Session.module.css";
 import {
   asksInCard,
@@ -13,24 +25,54 @@ import {
   permissionResult,
   type PermissionEntry,
 } from "../permission";
-import { answerQuestion, respond } from "../store";
+import { answerQuestion, openTask, respond } from "../store";
+import { Fold } from "./Folds";
 import { providerName, type RowTask, shortTitle } from "./shared";
+
+export type SubmitDecision = (value: string | null) => Promise<void>;
+
+/** A comparison or other secondary view must not bypass live review on a phone. */
+function ReviewTask({ task, entry }: { task: RowTask; entry: PermissionEntry | AsyncQuestionEntry }) {
+  const review = () => {
+    const request: TaskTarget["request"] =
+      entry.type === "permission" ? { type: "permission", id: entry.id } : { type: "question", id: entry.id };
+    useActiveWorkspace.setState({ target: { task: task.id, request } });
+    openTask(task.id);
+  };
+  return (
+    <Button icon="toolwindow-agents" onClick={review}>
+      Open Agent Task
+    </Button>
+  );
+}
 
 /**
  * The answers to an open permission request. A request without options (some agents send
  * none) can still be cancelled, so the agent doesn't wait for an answer it can't get.
  */
-function PermissionAnswers({ task, entry, className }: { task: RowTask; entry: PermissionEntry; className?: string }) {
+function PermissionAnswers({
+  task,
+  entry,
+  className,
+  onReply,
+}: {
+  task: RowTask;
+  entry: PermissionEntry;
+  className?: string;
+  onReply?: SubmitDecision;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pending = useRef(false);
+  const phone = useActiveWorkspace((s) => !!s.current);
+  if (phone && !onReply) return <ReviewTask task={task} entry={entry} />;
   const { command } = permissionDetails(entry);
   const answer = (option: string | null) => {
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
     setError(null);
-    void respond(task.id, entry.id, option)
+    void (onReply ? onReply(option) : respond(task.id, entry.id, option))
       .catch((e: unknown) => setError(String(e)))
       .finally(() => {
         pending.current = false;
@@ -71,8 +113,221 @@ function PermissionAnswers({ task, entry, className }: { task: RowTask; entry: P
   );
 }
 
+const SHORT_QUESTION_CHARS = 100;
+
+interface QuestionContextItem {
+  header?: string;
+  text: string;
+}
+
+const collapseWhitespace = (text: string) => text.replace(/\s+/g, " ").trim();
+
+/**
+ * Compact record for a settled question or form: always wraps the user's chosen answer(s)
+ * inline in full, while folding long or multi-item question context behind a disclosure row.
+ */
+export function QuestionRecord({
+  task,
+  entry,
+  regionRef,
+  onFocusCapture,
+  onBlurCapture,
+  onDiagramDrawn,
+}: {
+  task: RowTask;
+  entry: PermissionEntry | AsyncQuestionEntry;
+  regionRef?: Ref<HTMLDivElement>;
+  onFocusCapture?: FocusEventHandler<HTMLDivElement>;
+  onBlurCapture?: FocusEventHandler<HTMLDivElement>;
+  onDiagramDrawn?: () => void;
+}) {
+  const tx = useTx();
+  const chosen = entry.chosen ?? "";
+  let answered: boolean;
+  let answerText: string;
+  if (entry.type === "question") {
+    answered = chosen !== "Skipped";
+    if (!answered) {
+      answerText = tx("Skipped");
+    } else if (entry.questions.length === 1) {
+      const single = entry.questions[0]!.question;
+      answerText = chosen.startsWith(`${single}: `) ? chosen.slice(single.length + 2) : chosen;
+    } else {
+      answerText = chosen;
+    }
+  } else {
+    const result = permissionResult(entry);
+    answered = result.allowed;
+    answerText = result.label ?? "";
+  }
+
+  const questions = entry.questions ?? [];
+  const form = entry.type === "permission" ? (entry.form ?? null) : null;
+  const fallbackTitle = shortTitle(task, entry.title.trim());
+
+  let items: QuestionContextItem[] = [];
+  let leadMessage = "";
+  let needsFold = false;
+  let collapsedSummary = "";
+  let expandedSummary = "";
+
+  if (questions.length > 0) {
+    items = questions
+      .map((q) => ({ header: q.header?.trim() || undefined, text: shortTitle(task, q.question.trim()) }))
+      .filter((item) => item.text);
+    if (!items.length && fallbackTitle) items = [{ text: fallbackTitle }];
+    const single = items.length === 1 ? items[0]! : null;
+    needsFold =
+      items.length > 1 || (!!single && (single.text.includes("\n") || single.text.length > SHORT_QUESTION_CHARS));
+    if (needsFold) {
+      if (single) {
+        collapsedSummary = collapseWhitespace(single.text);
+        expandedSummary = single.header && single.header.toLowerCase() !== "question" ? single.header : tx("Question");
+      } else {
+        const count = items.length;
+        const countLabel = tx`${count} questions`;
+        const headers = items.map((item) => item.header).filter((header): header is string => !!header);
+        collapsedSummary = headers.length
+          ? `${countLabel} · ${headers.join(", ")}`
+          : `${countLabel} · ${collapseWhitespace(items[0]!.text)}`;
+        expandedSummary = countLabel;
+      }
+    }
+  } else if (form && form.fields.length > 0) {
+    const fields = form.fields;
+    const message =
+      fallbackTitle && !fields.some((field) => shortTitle(task, field.title.trim()) === fallbackTitle)
+        ? fallbackTitle
+        : "";
+    if (fields.length === 1 && !message) {
+      const field = fields[0]!;
+      const description = field.description?.trim();
+      const singleText = description
+        ? `${field.title.trim()} — ${shortTitle(task, description)}`
+        : shortTitle(task, field.title.trim());
+      items = [{ text: singleText }];
+      needsFold = singleText.includes("\n") || singleText.length > SHORT_QUESTION_CHARS;
+      collapsedSummary = collapseWhitespace(singleText);
+      expandedSummary = tx("Form");
+    } else {
+      leadMessage = message;
+      items = fields.map((field) => ({
+        header: field.title.trim(),
+        text: shortTitle(task, field.description?.trim() || field.title.trim()),
+      }));
+      needsFold = true;
+      const count = fields.length;
+      const countLabel = count > 1 ? tx`${count} fields` : tx("Form");
+      collapsedSummary = message
+        ? `${collapseWhitespace(message)} · ${countLabel}`
+        : `${countLabel} · ${fields.map((field) => field.title.trim()).join(", ")}`;
+      expandedSummary = countLabel;
+    }
+  } else if (fallbackTitle || (entry.type === "permission" && entry.urlElicitation)) {
+    const text = fallbackTitle || (entry.type === "permission" ? (entry.urlElicitation?.url ?? "") : "");
+    items = [{ text }];
+    needsFold = text.includes("\n") || text.length > SHORT_QUESTION_CHARS;
+    collapsedSummary = collapseWhitespace(text);
+    expandedSummary = tx("Question");
+  }
+
+  return (
+    <div
+      ref={regionRef}
+      role="region"
+      aria-label={entry.title || tx("Question")}
+      tabIndex={-1}
+      onFocusCapture={onFocusCapture}
+      onBlurCapture={onBlurCapture}
+      className={clsx(styles.permissionLine, styles.permissionDone, styles.questionRecord)}
+    >
+      <Icon name={answered ? "check" : "minus"} size={14} />
+      <div className={styles.questionRecordBody}>
+        {needsFold ? (
+          <Fold
+            id={`question:${entry.type}:${entry.id}`}
+            className={styles.questionRecordFold}
+            summary={
+              <summary className={styles.questionRecordSummary}>
+                <Icon name="chevron-right" size={12} className={styles.questionRecordChevron} />
+                <span className={styles.questionRecordPreview}>{collapsedSummary}</span>
+                <span className={styles.questionRecordOpenLabel}>{expandedSummary}</span>
+              </summary>
+            }
+          >
+            <div className={styles.questionRecordContext}>
+              {leadMessage && (
+                <div className={styles.questionRecordPrompt}>
+                  <Markdown
+                    text={leadMessage}
+                    cwd={task.cwd}
+                    projectRoot={task.projectRoot}
+                    isolation={task.isolation}
+                    sessionKey={task.id}
+                    onDiagramDrawn={onDiagramDrawn}
+                  />
+                </div>
+              )}
+              {items.map((item, i) => {
+                const showHeader = !!item.header && (items.length > 1 || !!leadMessage);
+                const showPrompt = !showHeader || item.text !== item.header;
+                return (
+                  // oxlint-disable-next-line react/no-array-index-key -- question/field wording can repeat; position is identity
+                  <div key={i} className={styles.questionRecordContextItem}>
+                    {showHeader && <span className={styles.questionRecordContextHeader}>{item.header}</span>}
+                    {showPrompt && (
+                      <div className={styles.questionRecordPrompt}>
+                        <Markdown
+                          text={item.text}
+                          cwd={task.cwd}
+                          projectRoot={task.projectRoot}
+                          isolation={task.isolation}
+                          sessionKey={task.id}
+                          onDiagramDrawn={onDiagramDrawn}
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </Fold>
+        ) : (
+          items[0] && (
+            <div className={styles.questionRecordInlinePrompt}>
+              <Markdown
+                text={items[0].text}
+                cwd={task.cwd}
+                projectRoot={task.projectRoot}
+                isolation={task.isolation}
+                sessionKey={task.id}
+                onDiagramDrawn={onDiagramDrawn}
+              />
+            </div>
+          )
+        )}
+        <span className={clsx(styles.questionRecordAnswer, !answered && styles.questionRecordDismissed)}>
+          {answerText}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 /** A single inline decision, reduced to a compact record after it is answered. */
-export function PermissionLine({ task, entry }: { task: RowTask; entry: PermissionEntry }) {
+export function PermissionLine({
+  task,
+  entry,
+  onDiagramDrawn,
+  onReply,
+  children,
+}: {
+  task: RowTask;
+  entry: PermissionEntry;
+  onDiagramDrawn?: () => void;
+  onReply?: SubmitDecision;
+  children?: ReactNode;
+}) {
   const tx = useTx();
   const ref = useRef<HTMLDivElement>(null);
   const hadFocus = useRef(false);
@@ -82,6 +337,22 @@ export function PermissionLine({ task, entry }: { task: RowTask; entry: Permissi
     if (entry.chosen && hadFocus.current && document.activeElement === document.body)
       ref.current?.focus({ preventScroll: true });
   }, [entry.chosen]);
+  if (entry.chosen && asksInCard(entry)) {
+    return (
+      <QuestionRecord
+        regionRef={ref}
+        task={task}
+        entry={entry}
+        onDiagramDrawn={onDiagramDrawn}
+        onFocusCapture={() => {
+          hadFocus.current = true;
+        }}
+        onBlurCapture={(e) => {
+          if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget as Node)) hadFocus.current = false;
+        }}
+      />
+    );
+  }
   return (
     <div
       ref={ref}
@@ -115,7 +386,10 @@ export function PermissionLine({ task, entry }: { task: RowTask; entry: Permissi
             ) : (
               <span className={styles.permissionDetail}>{shortTitle(task, detail)}</span>
             )}
-            {!asksInCard(entry) && <PermissionAnswers task={task} entry={entry} className={styles.permissionAnswers} />}
+            {children}
+            {!asksInCard(entry) && (
+              <PermissionAnswers task={task} entry={entry} className={styles.permissionAnswers} onReply={onReply} />
+            )}
           </>
         )}
       </div>
@@ -152,6 +426,7 @@ export function QuestionCard({
   entries: AgentEntry[] | null;
   drafts: RefObject<Map<string, QuestionAnswer[]>>;
 }) {
+  const phone = useActiveWorkspace((s) => !!s.current);
   useEffect(() => {
     const open = new Set(
       entries
@@ -167,11 +442,14 @@ export function QuestionCard({
   const entry =
     entries?.find(
       (candidate): candidate is PermissionEntry =>
-        candidate.type === "permission" && !candidate.chosen && !!candidate.form,
+        candidate.type === "permission" && !candidate.chosen && (!!candidate.form || !!candidate.urlElicitation),
     ) ??
     entries?.find((candidate): candidate is AsyncQuestionEntry => candidate.type === "question" && !candidate.chosen);
+  if (entry && phone) return <ReviewTask task={task} entry={entry} />;
   if (entry?.type === "permission" && entry.form)
     return <FormCard key={entry.id} task={task} entry={entry} form={entry.form} />;
+  if (entry?.type === "permission" && entry.urlElicitation)
+    return <UrlElicitationCard key={entry.id} task={task} entry={entry} elicitation={entry.urlElicitation} />;
   return entry?.questions ? (
     <QuestionForm
       key={`${entry.type}:${entry.id}`}
@@ -190,6 +468,8 @@ export function QuestionForm({
   questions,
   drafts,
   pinned = false,
+  onDiagramDrawn,
+  onReply,
 }: {
   task: RowTask;
   entry: PermissionEntry | AsyncQuestionEntry;
@@ -197,8 +477,11 @@ export function QuestionForm({
   drafts: RefObject<Map<string, QuestionAnswer[]>>;
   /** Above the composer rather than in the conversation. */
   pinned?: boolean;
+  onDiagramDrawn?: () => void;
+  onReply?: SubmitDecision;
 }) {
   const cacheKey = `${entry.type}:${entry.id}`;
+  const phone = useActiveWorkspace((s) => !!s.current);
   const [answers, setAnswers] = useState<QuestionAnswer[]>(
     () =>
       drafts.current.get(cacheKey) ??
@@ -225,14 +508,17 @@ export function QuestionForm({
     focusPanel.current = false;
     panelRef.current?.focus();
   }, [position]);
+  if (phone && !onReply) return <ReviewTask task={task} entry={entry} />;
   const send = (option: string) => {
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
     setError(null);
-    const sent =
-      entry.type === "question"
-        ? answerQuestion(task.id, entry.id, option === "reject" ? null : option)
+    const value = entry.type === "question" && option === "reject" ? null : option;
+    const sent = onReply
+      ? onReply(value)
+      : entry.type === "question"
+        ? answerQuestion(task.id, entry.id, value)
         : respond(task.id, entry.id, option);
     void sent
       .catch((error: unknown) => setError(String(error)))
@@ -293,7 +579,7 @@ export function QuestionForm({
       }}
       onKeyDown={(event) => {
         const typing = event.target instanceof HTMLInputElement && event.target.type === "text";
-        if (event.key === "Escape") send("reject");
+        if (event.key === "Escape" && !onReply) send("reject");
         else if (!typing && !event.ctrlKey && !event.metaKey && !event.altKey && /^[1-9]$/.test(event.key)) {
           event.preventDefault();
           chooseByNumber(Number(event.key));
@@ -381,13 +667,20 @@ export function QuestionForm({
               tabIndex={multiple && current ? 0 : -1}
               className={clsx(styles.questionPanel, !current && styles.questionPanelHidden)}
             >
-              <fieldset className={styles.question} disabled={busy}>
-                <legend className={styles.questionText}>
+              <fieldset className={styles.question} disabled={busy} aria-labelledby={questionId("prompt", index)}>
+                <div id={questionId("prompt", index)} className={styles.questionPrompt}>
                   {!multiple && item.question.header && (
                     <span className={styles.questionTag}>{item.question.header}</span>
                   )}
-                  {item.question.question}
-                </legend>
+                  <Markdown
+                    text={item.question.question}
+                    cwd={task.cwd}
+                    projectRoot={task.projectRoot}
+                    isolation={task.isolation}
+                    sessionKey={task.id}
+                    onDiagramDrawn={onDiagramDrawn}
+                  />
+                </div>
                 <div className={clsx(styles.questionBody, hasPreviews && styles.questionBodyWithPreview)}>
                   <div className={styles.questionChoices}>
                     {choices.map((choice, choiceIndex) => {
@@ -424,7 +717,7 @@ export function QuestionForm({
                     })}
                     {item.other !== null && (
                       <Input
-                        autoFocus={entry.type === "permission" || item.question.options.length > 0}
+                        autoFocus={(!onReply && entry.type === "permission") || item.question.options.length > 0}
                         className={clsx(item.question.options.length > 0 && styles.questionOther)}
                         value={item.other}
                         placeholder="Type your answer"
@@ -492,7 +785,7 @@ export function QuestionForm({
           </div>
         )}
         <Button type="submit" variant="primary" disabled={busy || !complete}>
-          Submit
+          {onReply ? <T>Send Answer</T> : <T>Submit</T>}
         </Button>
       </div>
     </form>

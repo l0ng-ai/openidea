@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { LogPane, type LogLine } from "./LogPane";
+import { PopupDocument } from "./popupDocument";
 
 type Push = (l: LogLine) => void;
 
@@ -39,10 +41,13 @@ const runFrames = () =>
 beforeEach(() => {
   frames = [];
   vi.spyOn(window, "requestAnimationFrame").mockImplementation((fn) => frames.push(fn));
+  // jsdom has no layout: the setup makes every element 600px tall, but a log row is one code line.
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(22);
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
+  window.getSelection()?.removeAllRanges();
   useProject.setState({ settings: null });
 });
 
@@ -77,9 +82,65 @@ describe("LogPane", () => {
     render(<LogPane start={s.start} sourceKey="a" live ariaLabel="Log" />);
     for (let i = 0; i <= 5000; i++) s.push(`line ${i}`);
     runFrames();
-    const lines = screen.getByRole("log").children;
-    expect(lines).toHaveLength(5000);
-    expect(lines[0]?.textContent).toBe("line 1");
+    // Rows are virtualized: the container is as tall as the buffer, and the first mounted row is line 1.
+    const rows = screen.getByRole("log").firstElementChild as HTMLElement;
+    expect(rows.style.height).toBe(`${5000 * 22}px`);
+    expect(rows.firstElementChild?.textContent).toBe("line 1");
+  });
+
+  it("mounts only the rows near the viewport", () => {
+    const s = source();
+    render(<LogPane start={s.start} sourceKey="a" live ariaLabel="Log" />);
+    for (let i = 0; i < 500; i++) s.push(`line ${i}`);
+    runFrames();
+    const rows = screen.getByRole("log").firstElementChild!.children;
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.length).toBeLessThan(100);
+    expect(screen.queryByText("line 499")).toBeNull();
+  });
+
+  it("copies the whole buffer after Select All, though only the visible rows are mounted", () => {
+    usePlatform.setState({ os: "macos" });
+    const s = source();
+    render(<LogPane start={s.start} sourceKey="a" live ariaLabel="Log" />);
+    for (let i = 0; i < 500; i++) s.push(`line ${i}`);
+    runFrames();
+    const log = screen.getByRole("log");
+    fireEvent.keyDown(log, { key: "a", code: "KeyA", metaKey: true });
+    const setData = vi.fn();
+    fireEvent.copy(log, { clipboardData: { setData } });
+    expect(setData).toHaveBeenCalledWith("text/plain", Array.from({ length: 500 }, (_, i) => `line ${i}`).join("\n"));
+  });
+
+  it("selects and copies the whole buffer after the pane moves into a detached window's document", () => {
+    usePlatform.setState({ os: "macos" });
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    try {
+      const doc = frame.contentDocument!;
+      const s = source();
+      const view = (owner: Document) => (
+        <PopupDocument.Provider value={owner}>
+          <LogPane start={s.start} sourceKey="a" live ariaLabel="Log" />
+        </PopupDocument.Provider>
+      );
+      const { container, rerender } = render(view(document));
+      for (let i = 0; i < 500; i++) s.push(`line ${i}`);
+      runFrames();
+      // ToolWindowSurface moves the mounted panel into the child window's document without remounting it.
+      doc.body.append(container);
+      rerender(view(doc));
+      const log = container.querySelector<HTMLElement>("[role=log]")!;
+      log.focus();
+      // macOS Edit › Select All asks the body with `selectstart` first.
+      const selectStart = new Event("selectstart", { bubbles: true, cancelable: true });
+      doc.body.dispatchEvent(selectStart);
+      expect(selectStart.defaultPrevented).toBe(true);
+      const setData = vi.fn();
+      fireEvent.copy(log, { clipboardData: { setData } });
+      expect(setData).toHaveBeenCalledWith("text/plain", Array.from({ length: 500 }, (_, i) => `line ${i}`).join("\n"));
+    } finally {
+      frame.remove();
+    }
   });
 
   it("restarts the source when a toggle flips", () => {

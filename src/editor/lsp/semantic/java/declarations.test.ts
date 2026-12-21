@@ -23,14 +23,26 @@ const named = (ranges: Array<{ from: number; to: number; className: string }>) =
   Object.fromEntries(ranges.map((r) => [SRC.slice(r.from, r.to), r.className]));
 
 describe("javaDeclarationRanges", () => {
+  it.each([
+    "class A { void (){} }",
+    "class A { () {} }",
+    "class A { static int = 1; }",
+    "class A { int x, = 2; }",
+    "interface I { int = 1; }",
+    "record R() { void (){} }",
+  ])("does not color zero-width recovery nodes in %j", (source) => {
+    const ranges = javaDeclarationRanges(javaLanguage.parser.parse(source));
+    expect(ranges.filter((range) => range.from >= range.to)).toEqual([]);
+  });
+
   it("colours declaration names as jdtls does, and nothing else", () => {
     expect(named(javaDeclarationRanges(tree))).toEqual({
-      count: "cm-sem-property cm-sem-declaration",
-      total: "cm-sem-property cm-sem-declaration",
-      name: "cm-sem-property cm-sem-static cm-sem-declaration",
-      code: "cm-sem-property cm-sem-declaration",
-      SERIAL: "cm-sem-property cm-sem-static cm-sem-declaration",
-      MAX: "cm-sem-property cm-sem-static cm-sem-declaration",
+      count: "cm-sem-property cm-sem-declaration cm-sem-java-instance-field",
+      total: "cm-sem-property cm-sem-declaration cm-sem-java-instance-field",
+      name: "cm-sem-property cm-sem-static cm-sem-declaration cm-sem-java-static-field",
+      code: "cm-sem-property cm-sem-declaration cm-sem-java-instance-final-field",
+      SERIAL: "cm-sem-property cm-sem-static cm-sem-declaration cm-sem-java-constant",
+      MAX: "cm-sem-property cm-sem-static cm-sem-declaration cm-sem-java-constant",
       A: "cm-sem-function cm-sem-declaration",
       helper: "cm-sem-function cm-sem-static cm-sem-declaration",
       id: "cm-sem-function cm-sem-declaration",
@@ -38,7 +50,7 @@ describe("javaDeclarationRanges", () => {
       HIGH: "cm-sem-constant cm-sem-static cm-sem-declaration",
       f: "cm-sem-function cm-sem-declaration",
       Level: "cm-sem-function cm-sem-declaration",
-      C: "cm-sem-property cm-sem-static cm-sem-declaration",
+      C: "cm-sem-property cm-sem-static cm-sem-declaration cm-sem-java-constant",
       m: "cm-sem-function cm-sem-declaration",
       s: "cm-sem-function cm-sem-static cm-sem-declaration",
     });
@@ -46,11 +58,13 @@ describe("javaDeclarationRanges", () => {
 
   it("is shown without server tokens and gives way to them", () => {
     const empty = { data: [], tokenTypes: [], tokenModifiers: [] };
-    expect(named(semanticRanges(doc, empty, false, "java", tree)).count).toBe("cm-sem-property cm-sem-declaration");
+    expect(named(semanticRanges(doc, empty, false, "java", tree)).count).toBe(
+      "cm-sem-property cm-sem-declaration cm-sem-java-instance-field",
+    );
     // A jdtls token over `count` (line 1, col 14) replaces the fallback.
     const tokens = { data: [1, 14, 5, 0, 0], tokenTypes: ["property"], tokenModifiers: [] };
     const count = semanticRanges(doc, tokens, false, "java", tree).filter((r) => SRC.slice(r.from, r.to) === "count");
-    expect(count.map((r) => r.className)).toEqual(["cm-sem-property"]);
+    expect(count.map((r) => r.className)).toEqual(["cm-sem-property cm-sem-java-instance-field"]);
   });
 
   it("matches the classes of jdtls's own declaration tokens", () => {

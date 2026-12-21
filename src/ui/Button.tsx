@@ -82,6 +82,8 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
     <button
       ref={ref}
       type={type}
+      // Suppress inherited native ancestor `title` tooltips; TooltipHost renders `data-tooltip`.
+      title=""
       aria-label={tx(ariaLabel) ?? label}
       aria-pressed={pressed}
       aria-keyshortcuts={keys}

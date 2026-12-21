@@ -3,12 +3,19 @@
  * and the flat row list (section headers + "more" rows) the dialog renders.
  */
 import type { Action } from "@/platform/actions";
-import type { FileMatch, LineMatch, SymbolMatch, WorkspaceSymbol } from "@/platform/ipc";
-import { searchCategories, type SearchCategoryId, type SettingsSearchEntry } from "@/workbench/contributions";
+import type { FileMatch, LineMatch, SymbolMatch, TypeFlavor, WorkspaceSymbol } from "@/platform/ipc";
+import {
+  type DatabaseSearchObject,
+  searchCategories,
+  type SearchCategoryId,
+  type SettingsSearchEntry,
+} from "@/workbench/contributions";
 import { tx } from "@/platform/i18n";
 import { basename, isTypeKind, relDir, symbolDisplayName } from "../common/open";
 import { byScore, matchText } from "../common/rank";
 import { wordMatch } from "@/ui";
+import { materializedLibraryContainer } from "@/platform/libraryOrigin";
+import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
 
 export type SeTab = "all" | "classes" | "files" | "symbols" | "endpoints" | "actions" | "text" | SearchCategoryId;
 export const isCustomTab = (tab: string): tab is SearchCategoryId => tab.startsWith("plugin:");
@@ -24,6 +31,7 @@ export type SectionId =
   | "classes"
   | "files"
   | "symbols"
+  | "database"
   | "endpoints"
   | "actions"
   | "text"
@@ -45,6 +53,7 @@ export const SECTION_ORDER: readonly SectionId[] = [
   "classes",
   "files",
   "symbols",
+  "database",
   "endpoints",
   "actions",
   "text",
@@ -56,6 +65,7 @@ export const SECTION_TITLES: Record<Exclude<SectionId, SearchCategoryId>, string
   classes: "Classes",
   files: "Files",
   symbols: "Symbols",
+  database: "Database",
   endpoints: "Endpoints",
   actions: "Actions",
   text: "Text",
@@ -76,10 +86,11 @@ export function sectionsFor(tab: SeTab, emptyQuery: boolean): SectionId[] {
         return [];
     }
   }
-  return tab === "all" ? ["classes", "files", "symbols", "endpoints", "actions", "text"] : [tab];
+  if (tab === "symbols") return ["symbols", "database"];
+  return tab === "all" ? [...MIXED] : [tab];
 }
 
-export const ALL_TAB_LIMIT = 6;
+export const ALL_TAB_LIMIT = 15;
 export const TAB_LIMIT = 50;
 export const MORE_STEP_ALL = 15;
 export const MORE_STEP_TAB = 50;
@@ -97,6 +108,8 @@ export interface FileItem {
   col: number | null;
   /** A directory: choosing it selects it in the Project view. */
   folder?: boolean;
+  /** An entry of a library archive: the archive's file name, shown on the right. */
+  archive?: string;
 }
 
 export interface SymbolItem {
@@ -105,6 +118,8 @@ export interface SymbolItem {
   name: string;
   display: string;
   symbolKind: string;
+  /** Kotlin `object`, `annotation class` or `abstract class` (the kind is `class`). */
+  symbolFlavor?: TypeFlavor | null;
   container: string | null;
   path: string;
   rel: string;
@@ -115,6 +130,28 @@ export interface SymbolItem {
   lsp?: boolean;
   /** Pre-computed relevance (endpoints: the request path matched `n` segments up). */
   score?: number;
+}
+
+export function matchDatabaseObjects(objects: readonly DatabaseSearchObject[], query: string): ActionItem[] {
+  const items: ActionItem[] = [];
+  for (const object of objects) {
+    const match = matchText(object.name, query);
+    if (!match) continue;
+    const key = `db:${object.key}`;
+    items.push({
+      kind: "action",
+      key,
+      id: key,
+      title: object.name,
+      category: object.container,
+      description: `${object.name} · ${object.container}`,
+      icon: object.icon,
+      enabled: true,
+      run: object.open,
+      ...match,
+    });
+  }
+  return byScore(items);
 }
 
 export interface ActionItem {
@@ -165,6 +202,8 @@ export type SeRow =
   | (SeItem & { section: SectionId });
 
 export interface SectionState {
+  /** Previous results kept visible until the first response to a new request. */
+  stale?: boolean;
   items: SeItem[];
   hasMore: boolean;
   loading: boolean;
@@ -254,6 +293,7 @@ export function symbolItem(m: SymbolMatch): SymbolItem {
     name: m.name,
     display: symbolDisplayName(m.name, m.kind),
     symbolKind: m.kind,
+    symbolFlavor: m.flavor,
     container: m.container,
     path: m.path,
     rel: m.relPath,
@@ -295,6 +335,13 @@ const dedupeKey = (path: string, line: number, name: string) => `${path}\u0000${
  * index doesn't know are scored locally and appended (or interleaved when they
  * clearly match better, e.g. an exact name hit).
  */
+/** A library class (`jdt://`, `jar:`, or java-analyzer cache) by its archive or JDK module, e.g. `spring-boot-4.1.1.jar`. */
+function libraryLocation(path: string): string {
+  if (isVirtualUri(path)) return virtualContainer(path).split(" › ")[0] ?? path;
+  const container = materializedLibraryContainer(path);
+  return container ? (container.split(" › ")[0] ?? container) : path;
+}
+
 export function mergeSymbols(
   index: readonly SymbolMatch[],
   lsp: readonly WorkspaceSymbol[],
@@ -325,7 +372,7 @@ export function mergeSymbols(
     if (!hit) continue;
     if (qualified.container && !(s.container && matchText(containerTail(s.container), qualified.container))) continue;
     seen.add(k);
-    const rel = opts.root && inProject ? path.slice(opts.root.length + 1) : path;
+    const rel = opts.root && inProject ? path.slice(opts.root.length + 1) : libraryLocation(path);
     scored.push({
       item: {
         kind: "symbol",
@@ -488,7 +535,7 @@ export function textItems(path: string, rel: string, matches: readonly LineMatch
 // Rows
 
 /** Sections the All tab mixes into one relevance-ordered list. */
-const MIXED: readonly SectionId[] = ["classes", "files", "symbols", "endpoints", "actions", "text"];
+const MIXED: readonly SectionId[] = ["classes", "files", "symbols", "database", "endpoints", "actions", "text"];
 
 /**
  * Weight of a text hit: a literal substring in a line ranks below name
@@ -496,15 +543,44 @@ const MIXED: readonly SectionId[] = ["classes", "files", "symbols", "endpoints",
  */
 export const TEXT_WEIGHT = 350;
 
+/**
+ * A Files, Classes or Symbols query without IDEA's `*` wildcard, when it has one and a name is
+ * left to search for. Those searches match a subsequence already, so `*` needs no character of its
+ * own; the query as typed is searched first, so a name that really contains `*` is still found.
+ */
+export function withoutWildcards(query: string, root?: string | null): string | null {
+  if (!query.includes("*")) return null;
+  const q = query.replaceAll("*", "");
+  // What the index would search for (`normalize_file_query`): an empty query lists recent files instead.
+  let rest = q.replace(/\s+/g, "").replace(/(:\d+)+$/, "");
+  // A drive-letter root compares like Windows, where case does not matter.
+  const base = root?.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (base && rest.toLowerCase().startsWith(base.toLowerCase())) rest = rest.slice(base.length);
+  return rest.replace(/^(\.?\/)+/, "") ? q : null;
+}
+
 /** Comparable match degree of an item's name against the query (IDEA's `MatchingDegree`). */
 export function itemWeight(item: SeItem, query: string): number {
-  const name = (text: string) => matchText(text, query)?.score;
   switch (item.kind) {
-    case "file":
-      return name(item.name) ?? (name(item.rel) ?? 0) - 200;
-    case "symbol":
+    case "file": {
+      // As file search does: the query as typed, else without its `*` wildcards.
+      const weigh = (q: string) => {
+        const byName = matchText(item.name, q)?.score;
+        if (byName !== undefined) return byName;
+        const byPath = matchText(item.rel, q)?.score;
+        return byPath === undefined ? undefined : byPath - 200;
+      };
+      const bare = withoutWildcards(query);
+      return weigh(query) ?? (bare === null ? undefined : weigh(bare)) ?? -200;
+    }
+    case "symbol": {
       if (item.score !== undefined) return item.score;
-      return name(item.name) ?? (item.container ? name(`${item.container}.${item.name}`) : undefined) ?? 0;
+      const weigh = (q: string) =>
+        matchText(item.name, q)?.score ??
+        (item.container ? matchText(`${item.container}.${item.name}`, q)?.score : undefined);
+      const bare = withoutWildcards(query);
+      return weigh(query) ?? (bare === null ? undefined : weigh(bare)) ?? 0;
+    }
     case "action":
     case "setting":
       return item.score;

@@ -7,7 +7,7 @@
 import { EditorSelection } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { openCodeLocation, activeEditor, editorsFor, whenSynced, type EditorDocContext } from "@/editor/api";
-import { docOf, lspRequest } from "@/editor/lsp/lsp";
+import { alsoInDiff, docOf, lspRequest } from "@/editor/lsp/lsp";
 import { offsetToPos, posToOffset } from "@/editor/lsp/positions";
 import { caretAnchor, openPopup } from "@/editor/lsp/popupStore";
 import { dedupeLocations, locationItems, navigateTo } from "@/editor/lsp/navigation";
@@ -26,10 +26,19 @@ import { createPythonTest } from "./pythonCreateTest";
 import { headerSourceItems, switchHeaderSource } from "./headerSource";
 import { stubRelatedItems } from "./pythonStubs";
 import { projectPythonHierarchy, pythonSuperDeps } from "./pythonHierarchy";
-import { baseName, memberAt, methodStop, superMethods, topLevelTypeAt, type SuperDeps } from "./structureNav";
+import {
+  baseName,
+  memberAt,
+  methodSignature,
+  methodStop,
+  superMethods,
+  topLevelTypeAt,
+  withdrawnLevelsEmpty,
+  type SuperDeps,
+} from "./structureNav";
 import { tx } from "@/platform/i18n";
 
-const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus)";
+const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus";
 
 /** A backend document id for `path` while `fn` runs (open editors are reused). */
 async function withDoc<T>(path: string, fn: (doc: number) => Promise<T>): Promise<T> {
@@ -74,7 +83,7 @@ async function gotoMethod(view: EditorView, dir: 1 | -1) {
 async function superFallback(ctx: EditorDocContext, pos: Pos): Promise<Location[]> {
   const kind = ctx.language === "go" ? "implementation" : ctx.language === "rust" ? "declaration" : null;
   if (!kind) return [];
-  const locs = await lspRequest(() => commands.lspGoto(ctx.doc, pos, kind)).catch(() => [] as Location[]);
+  const locs = await lspRequest(() => commands.lspGoto(ctx.doc, pos, kind, true)).catch(() => [] as Location[]);
   return dedupeLocations(locs).filter((l) => !(l.path === ctx.path && l.range.start.line === pos.line));
 }
 
@@ -87,7 +96,7 @@ async function superDeps(ctx: EditorDocContext): Promise<SuperDeps> {
   }
   return {
     supertypes: (path: string, pos: Pos) =>
-      withDoc(path, (doc) => lspRequest(() => commands.lspTypeHierarchy(doc, pos, "incoming"))),
+      withDoc(path, (doc) => lspRequest(() => commands.lspTypeHierarchy(nextRequestId(), doc, pos, "incoming"))),
     outline,
   };
 }
@@ -100,7 +109,13 @@ async function superMethod(view: EditorView) {
   const { method, type } = memberAt(at.outline, at.caret);
   const deps = await superDeps(ctx);
   let locs: Location[] = [];
-  if (method && type) locs = await superMethods(ctx.path, type.selection_range.start, method.name, deps);
+  if (method && type)
+    locs = await superMethods(
+      ctx.path,
+      type.selection_range.start,
+      methodSignature(method.name, method.detail),
+      withdrawnLevelsEmpty(deps),
+    );
   else if (type) {
     const supers = await deps.supertypes(ctx.path, type.selection_range.start).catch(() => []);
     locs = supers.map((s) => ({ path: s.path, range: s.selectionRange, uri: s.uri ?? null }));
@@ -119,6 +134,7 @@ async function superMethod(view: EditorView) {
   openPopup({
     kind: "list",
     anchor: caretAnchor(view, head),
+    targetKind: method ? "superMethod" : "superClass",
     title: method
       ? tx`Choose Super Method of ${baseName(method.name)} (${locs.length} found)`
       : tx`Choose Super Class or Interface (${locs.length} found)`,
@@ -144,6 +160,7 @@ function testDeps(view: EditorView, ctx: EditorDocContext): TestNavDeps {
         kind: "list",
         anchor: caretAnchor(view, view.state.selection.main.head),
         title,
+        targetKind: items.some((item) => item.kind === "create") ? "test" : "testSubject",
         items: items.map((it, i) => ({
           id: `${i}`,
           label: it.label,
@@ -308,9 +325,12 @@ export function registerNavigationActions(): () => void {
     editorAction("navigate.createTest", "Create Test…", createTest, {
       keywords: ["new test", "generate test", "pytest"],
     }),
-    editorAction("navigate.superMethod", "Super Method", superMethod, {
-      keywords: ["go to super", "overridden", "parent"],
-    }),
+    alsoInDiff(
+      editorAction("navigate.superMethod", "Super Method", superMethod, {
+        keywords: ["go to super", "overridden", "parent"],
+      }),
+      superMethod,
+    ),
     editorAction("navigate.nextMethod", "Next Method", (v) => gotoMethod(v, 1)),
     editorAction("navigate.previousMethod", "Previous Method", (v) => gotoMethod(v, -1)),
     editorAction("navigate.relatedSymbol", "Related Symbol…", gotoRelated, {
@@ -345,5 +365,9 @@ export function registerNavigationActions(): () => void {
 }
 
 export { implementationGutter } from "./implementationGutter";
+export { springAopGutter } from "./springAopGutter";
+export { springEventGutter } from "./springEventGutter";
+export { recursionGutter } from "./recursionGutter";
+export { lambdaGutter } from "./lambdaGutter";
 export { springBeanGutter } from "./springBeanGutter";
 export { pythonStubGutter } from "./pythonStubs";

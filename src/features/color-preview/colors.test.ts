@@ -6,6 +6,25 @@ const isName = (w: string) => NAMES.has(w.toLowerCase());
 const texts = (line: string, language: string) => findColors(line, language, isName).map((c) => c.text);
 
 describe("findColors", () => {
+  it("recognizes CSS color functions regardless of case and preserves the spelling when edited", () => {
+    const line = "color: RGB(255, 0, 0); background: HsL(120deg 100% 50%);";
+    const colors = findColors(line, "css", isName);
+    expect(colors.map((c) => c.format)).toEqual(["rgb", "hsl"]);
+    expect(formatColor([0, 0, 255, 1], colors[0]!)).toBe("RGB(0, 0, 255)");
+    expect(formatColor([0, 0, 255, 1], colors[1]!)).toBe("HsL(240 100% 50%)");
+  });
+
+  it("accepts hue angles in turns, radians and gradians", () => {
+    const hsl = ["hsl(.5turn 100% 50%)", "hsla(3.14rad, 100%, 50%, .5)", "hsl(200grad 100% 50%)"];
+    expect(texts(hsl.join("; "), "css")).toEqual(hsl);
+    expect(texts("color: hsl(1foo 20% 30%); background: rgb(1turn 2 3)", "css")).toEqual([]);
+  });
+
+  it("accepts angle units in modern hue positions", () => {
+    const colors = ["hwb(.5turn 0% 0%)", "lch(50% 30 2rad)", "oklch(60% .1 100grad)"];
+    expect(texts(colors.join("; "), "css")).toEqual(colors);
+  });
+
   it("finds every format in style sheets", () => {
     expect(texts("  background-color: #1b766c;", "css")).toEqual(["#1b766c"]);
     expect(texts("  border: 1px solid #FFF8;", "scss")).toEqual(["#FFF8"]);
@@ -22,6 +41,11 @@ describe("findColors", () => {
     expect(texts("@media screen { }", "css")).toEqual([]);
     expect(texts("  color: $white; background: var(--off-white) off-white;", "scss")).toEqual([]);
     expect(texts("  color: #12345;", "css")).toEqual([]);
+    // A property name after an earlier declaration on the line (WebKit takes `background` as a system color).
+    expect(texts(".one { color: var(--brand); white: 0; }", "css")).toEqual([]);
+    expect(texts('<p style="color: var(--a); white: 0">', "html")).toEqual([]);
+    expect(texts("a:hover { white: 0 }", "css")).toEqual([]);
+    expect(texts(".one { color: var(--brand); border: 1px solid white; }", "css")).toEqual(["white"]);
   });
 
   it("takes only quoted hex values in code, and no names", () => {
@@ -36,7 +60,7 @@ describe("findColors", () => {
       "axaml",
       isName,
     );
-    expect([wide!.argb, short!.argb, opaque!.argb]).toEqual([true, true, undefined]);
+    expect([wide!.argb, short!.argb, opaque!.argb]).toEqual([true, true, true]);
     expect([cssColor(wide!), cssColor(short!), cssColor(opaque!)]).toEqual(["#2B5797FF", "#F008", "#1b766c"]);
     // Elsewhere an eight-digit hex is CSS's #RRGGBBAA.
     const [css] = findColors('const c = "#FF2B5797";', "typescript", isName);
@@ -69,6 +93,27 @@ describe("findColors", () => {
   it("leaves prose alone", () => {
     expect(texts("Fixed in #123, color `#fff`", "markdown")).toEqual([]);
   });
+
+  it("detects modern color function syntaxes as non-editable swatches", () => {
+    expect(texts("  color: oklch(0.7 0.1 200);", "css")).toEqual(["oklch(0.7 0.1 200)"]);
+    expect(texts("  color: oklch(70%, 0.1, 200);", "css")).toEqual(["oklch(70%, 0.1, 200)"]);
+    expect(texts("  color: oklab(0.5 0.1 0.2 / 0.5);", "css")).toEqual(["oklab(0.5 0.1 0.2 / 0.5)"]);
+    expect(texts("  color: lch(52.2% 72.2 50);", "css")).toEqual(["lch(52.2% 72.2 50)"]);
+    expect(texts("  color: lab(52.2% 40.1 59.5);", "css")).toEqual(["lab(52.2% 40.1 59.5)"]);
+    expect(texts("  color: hwb(120deg 30% 40%);", "css")).toEqual(["hwb(120deg 30% 40%)"]);
+    expect(texts("  background: color(srgb 1 0 0);", "css")).toEqual(["color(srgb 1 0 0)"]);
+    expect(texts("  background: color(--accent 1 0 0);", "css")).toEqual(["color(--accent 1 0 0)"]);
+    expect(texts("  color: color-mix(in srgb, red 50%, blue);", "css")).toEqual(["color-mix(in srgb, red 50%, blue)"]);
+    expect(texts("  color: color-mix(in oklab, var(--a) 70%, white);", "scss")).toEqual([
+      "color-mix(in oklab, var(--a) 70%, white)",
+    ]);
+    expect(findColors("  color: oklch(0.7 0.1 200);", "css", isName)[0]).toMatchObject({ format: "function" });
+    // No plain `color(` calls, no malformed values, no `color-mix` without `in`:
+    expect(texts("const c = color(x);", "typescript")).toEqual([]);
+    expect(texts("  color: oklch(garbage);", "css")).toEqual([]);
+    expect(texts("  color: color();", "css")).toEqual([]);
+    expect(texts("  color: color-mix(red, blue);", "css")).toEqual([]);
+  });
 });
 
 describe("formatColor", () => {
@@ -85,6 +130,22 @@ describe("formatColor", () => {
     expect(formatColor([18, 52, 86, 1], match("#1B766C", "hex"))).toBe("#123456".toUpperCase());
     expect(formatColor([18, 52, 86, 0.5], match("#1b766c80", "hex"))).toBe("#12345680");
     expect(formatColor([18, 52, 86, 1], match("red", "name"))).toBe("#123456");
+  });
+
+  it("adds alpha in the language's hex order when the original is opaque", () => {
+    for (const input of ["#112233", "#123"]) {
+      for (const [language, expected] of [
+        ["axaml", "#80112233"],
+        ["css", "#11223380"],
+      ] as const) {
+        const [original] = findColors('Fill="' + input + '"', language, isName);
+        expect(cssColor(original!)).toBe(input);
+        const written = formatColor([17, 34, 51, 0.5], original!);
+        expect(written).toBe(expected);
+        const [reopened] = findColors('Fill="' + written + '"', language, isName);
+        expect(cssColor(reopened!)).toBe("#11223380");
+      }
+    }
   });
 
   it("writes an alpha-first hex back with the alpha first", () => {

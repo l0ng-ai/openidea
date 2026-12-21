@@ -22,7 +22,7 @@
 //! below; error codes are matched where svn has them) and a UTF-8 `LC_CTYPE`, so
 //! non-ASCII paths are neither escaped nor rejected.
 
-use ide_core::process::{own_group, own_session, prepare, terminate_tree};
+use ide_core::process::{own_group, own_session, prepare_tool, terminate_tree};
 use ide_core::{CancellationToken, IdeError, IdeResult, error::ErrorKind};
 use parking_lot::{Mutex, RwLock};
 use std::cell::RefCell;
@@ -190,6 +190,22 @@ thread_local! {
     /// The last svn this thread stopped had to be killed: it could not release a working-copy
     /// lock it held. Read (and cleared) by [`take_killed`].
     static KILLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by [`quietly`]: svn asks nothing, and a missing login fails the command.
+    static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with this thread's svn commands non-interactive and without the login dialog: a
+/// read the IDE starts by itself (Incoming on opening) reports a missing login as an error
+/// instead of asking for it.
+pub fn quietly<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            QUIET.with(|q| q.set(self.0));
+        }
+    }
+    let _restore = Restore(QUIET.with(|q| q.replace(true)));
+    f()
 }
 
 /// Whether the last svn command this thread stopped (cancelled, timed out) was killed before
@@ -398,7 +414,7 @@ impl Svn {
             result => return result,
         };
         let handler = self.ctx.prompts.read().clone();
-        let signing_in = CREDENTIALS.with(|c| c.borrow().is_some());
+        let signing_in = CREDENTIALS.with(|c| c.borrow().is_some()) || QUIET.with(|q| q.get());
         let (Some(handler), false, false) = (handler, interactive(&self.ctx.settings()), signing_in) else {
             return Err(error);
         };
@@ -444,7 +460,8 @@ impl Svn {
             // svn reads the line up to APR's line end, CRLF on Windows (an LF would stay in it).
             stdin = Some(format!("{password}{}", if cfg!(windows) { "\r\n" } else { "\n" }));
         }
-        let prompts = self.ctx.prompts.read().clone().filter(|_| interactive(&settings) && stdin.is_none());
+        let quiet = QUIET.with(|q| q.get());
+        let prompts = self.ctx.prompts.read().clone().filter(|_| interactive(&settings) && stdin.is_none() && !quiet);
         argv.push(if prompts.is_some() { "--force-interactive" } else { "--non-interactive" }.into());
         let split = args.len().min(1);
         let argv: Vec<OsString> =
@@ -491,10 +508,18 @@ fn exec(
 ) -> IdeResult<Vec<u8>> {
     // Only what this command does counts: a kill before (a checkout, a discovery) is no news.
     KILLED.with(|k| k.set(false));
+    prepare_tool(&mut cmd, cancel);
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err(IdeError::cancelled());
+    }
     let piped_stdin = input.is_some() || prompts.is_some();
     cmd.stdin(if piped_stdin { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     // Interactive svn must not find the app's terminal: it would prompt there, not on its pipes.
-    prepare(if prompts.is_some() { own_session(&mut cmd) } else { own_group(&mut cmd) });
+    if prompts.is_some() {
+        own_session(&mut cmd);
+    } else {
+        own_group(&mut cmd);
+    }
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound { IdeError::missing_tool("svn") } else { IdeError::from(e) }
     })?;
@@ -838,6 +863,12 @@ const LOGIN_REQUIRED: &str = "Subversion login required";
 /// dialog and retry inside [`with_credentials`].
 pub fn is_login_required(error: &IdeError) -> bool {
     error.message.starts_with(LOGIN_REQUIRED)
+}
+
+/// True when `-r` was asked of a path added here and not committed yet (E195002): it has no
+/// history to follow back. Not [`is_absent`]: the repository may have the path.
+pub(crate) fn not_committed(error: &IdeError) -> bool {
+    error.message.contains("E195002")
 }
 
 /// True for "that path is not there" (as opposed to a missing `svn`).

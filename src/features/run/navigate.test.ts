@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { jvmFrameTarget } from "./links";
+import { findOutputLinks, jvmFrameTarget } from "./links";
 import { useBuildModel } from "@/platform/buildModel";
+import { useProject } from "@/platform/project";
 import type { MavenModel, MavenProject } from "@/platform/ipc";
 import { useRemote } from "@/platform/remote";
 
@@ -15,6 +16,8 @@ const files: Record<string, string> = {
     'describe("cart", () => {\n  it("adds", () => {});\n  context("totals", () => {\n    it("adds", () => {});\n  });\n});',
 };
 const symbols = vi.hoisted(() => ({ list: [] as unknown[] }));
+/** The files read to look for a package declaration. */
+const reads = vi.hoisted(() => [] as string[]);
 
 vi.mock("@/platform/ipc", () => ({
   isTauri: () => true,
@@ -23,8 +26,15 @@ vi.mock("@/platform/ipc", () => ({
   commands: {
     // A host file at a container path (Homebrew's Python on an Intel Mac has this folder too).
     fsReadDir: async (dir: string) =>
-      dir === "/usr/lib/site-packages/requests" ? [{ name: "api.py", kind: "file" }] : [],
-    fsReadText: async (path: string) => files[path] ?? "",
+      dir === "/usr/lib/site-packages/requests"
+        ? [{ name: "api.py", kind: "file" }]
+        : Object.keys(files)
+            .filter((path) => path.slice(0, path.lastIndexOf("/")) === dir)
+            .map((path) => ({ name: path.split("/").pop(), kind: "file" })),
+    fsReadText: async (path: string) => {
+      reads.push(path);
+      return files[path] ?? "";
+    },
     findFilesNamed: async (name: string) => Object.keys(files).filter((p) => p.endsWith(`/${name}`)),
     indexStatus: async () => ({ files: Object.keys(files).length }),
     findFiles: async (name: string, limit: number) =>
@@ -43,7 +53,77 @@ vi.mock("@/platform/ipc", () => ({
   },
 }));
 
-const { declarationLine, resolveTarget } = await import("./navigate");
+const { declarationLine, nameCandidates, resolveTarget } = await import("./navigate");
+
+describe("ambiguous paths in console output", () => {
+  it("keeps the local name search when neither candidate exists", async () => {
+    const [link] = findOutputLinks("at fn (/proj/lib in missing/main.py:10:2)");
+    if (link?.kind !== "file") throw new Error("missing link");
+    expect(await resolveTarget(link.target, "/p")).toBe("/p/aaa/main.py");
+  });
+
+  it.each([
+    ["Compiling /proj/lib in src/foo.rs:10", "/p/src/foo.rs"],
+    ["Compiling /proj/lib in src/foo.rs:10:2", "/p/src/foo.rs"],
+    ["/p/My Project/src/foo.rs:10:2", "/p/My Project/src/foo.rs"],
+    ["at tests/My Project/src/foo.rs:10", "/p/tests/My Project/src/foo.rs"],
+  ])("opens the existing path in %s before looking up the file name", async (text, expected) => {
+    const paths = ["/p/other/foo.rs", "/p/src/foo.rs", "/p/Project/src/foo.rs", expected];
+    for (const path of paths) files[path] = "";
+    try {
+      const [link] = findOutputLinks(text);
+      if (link?.kind !== "file") throw new Error(text);
+      expect(await resolveTarget(link.target, "/p")).toBe(expected);
+    } finally {
+      for (const path of paths) delete files[path];
+    }
+  });
+});
+
+describe("JVM frame candidates", () => {
+  it("lists every project file a frame can be, for a chooser", async () => {
+    const free = "/p/app/src/free/java/com/acme/flavor/Config.kt";
+    const paid = "/p/app/src/paid/java/com/acme/flavor/Config.kt";
+    const moved = "/p/app/src/main/kotlin/Config.kt";
+    files[free] = files[paid] = "package com.acme.flavor\nobject Config";
+    files[moved] = "package com.acme.moved\nobject Config";
+    const header = "/p/core/src/main/kotlin/Config.kt";
+    files[header] = "// Sources: src/main/*.kt\npackage com.acme.header\n/** Configuration. */\nobject Config";
+    const commented = "/p/lib/src/main/kotlin/Config.kt";
+    files[commented] = "/*\npackage com.acme.flavor\n*/\n// package com.acme.flavor\npackage org.other\nobject Config";
+    try {
+      expect((await nameCandidates(jvmFrameTarget("com.acme.flavor.Config", "Config.kt", 9))).sort()).toEqual([
+        free,
+        paid,
+      ]);
+      // Not under its package directory: the declared package decides.
+      expect(await nameCandidates(jvmFrameTarget("com.acme.moved.Config", "Config.kt", 9))).toEqual([moved]);
+      // Under its package directory in one source set, outside it in another: both, path first.
+      const paidFlat = "/p/app/src/paid/kotlin/Config.kt";
+      files[paidFlat] = "package com.acme.flavor\nobject Config";
+      delete files[paid];
+      try {
+        expect(await nameCandidates(jvmFrameTarget("com.acme.flavor.Config", "Config.kt", 9))).toEqual([
+          free,
+          paidFlat,
+        ]);
+      } finally {
+        delete files[paidFlat];
+        files[paid] = files[free];
+      }
+      // A `/*` inside a line comment does not hide the package line after it.
+      expect(await nameCandidates(jvmFrameTarget("com.acme.header.Config", "Config.kt", 9))).toEqual([header]);
+      // A framework class the project does not have.
+      expect(await nameCandidates(jvmFrameTarget("android.app.Activity", "Activity.java", 1))).toEqual([]);
+    } finally {
+      delete files[free];
+      delete files[paid];
+      delete files[moved];
+      delete files[commented];
+      delete files[header];
+    }
+  });
+});
 
 describe("JS tests without a line", () => {
   it("are found in their file by describe chain and name", async () => {
@@ -54,8 +134,64 @@ describe("JS tests without a line", () => {
   }, 60_000);
 });
 
+describe("Django test modules without a reported file", () => {
+  const at = (path: string) => ({ path, resolve: "pythonModule" as const, test: ["ProductPagesTests", "test_detail"] });
+
+  it("resolves the full module and declaration, not a same-named file", async () => {
+    const source = "/p/website/shop/tests.py";
+    files[source] =
+      "from django.test import SimpleTestCase\n\nclass ProductPagesTests(SimpleTestCase):\n    def test_detail(self):\n        pass";
+    files["/p/other/tests.py"] = files[source]!;
+    files["/p/other/shop/tests.py"] = files[source]!;
+    try {
+      expect(await resolveTarget(at("shop.tests"), "/p/website")).toBe(source);
+      expect(await declarationLine(source, at("shop.tests").test)).toBe(4);
+      expect(await resolveTarget(at("shop.tests"), "/p")).toBeNull();
+      expect(await resolveTarget(at("missing.tests"), "/p/website")).toBeNull();
+    } finally {
+      delete files[source];
+      delete files["/p/other/tests.py"];
+      delete files["/p/other/shop/tests.py"];
+    }
+  });
+
+  it("finds the package module's __init__.py in a src layout", async () => {
+    const source = "/p/src/shop/tests/__init__.py";
+    files[source] = "class ProductPagesTests(SimpleTestCase):\n    def test_detail(self):\n        pass";
+    try {
+      expect(await resolveTarget(at("shop.tests"), "/p")).toBe(source);
+      expect(await declarationLine(source, at("shop.tests").test)).toBe(2);
+    } finally {
+      delete files[source];
+    }
+  });
+});
+
 describe("paths printed in a container", () => {
   const at = (path: string) => ({ path, line: 3, resolve: "path" as const });
+
+  it("tries only an exact project path when the spaced container path cannot be mapped", async () => {
+    const previous = useProject.getState().project;
+    useProject.setState({ project: { root: "/p" } as NonNullable<typeof previous> });
+    files["/p/src/foo.rs"] = files["/outside/foo.rs"] = "";
+    try {
+      const [link] = findOutputLinks("Compiling /proj/lib in src/foo.rs:10");
+      if (link?.kind !== "file") throw new Error("missing link");
+      expect(await resolveTarget(link.target, "/p/module", null, "web")).toBe("/p/src/foo.rs");
+      expect(await resolveTarget({ ...at("/app/pkg/main.py"), fallbackPath: "src/foo.rs" }, "/p", null, "web")).toBe(
+        "/p/pkg/main.py",
+      );
+      const missing = ["missing/foo.rs", "dir/../../outside/foo.rs", "/outside/foo.rs"];
+      const resolved = await Promise.all(
+        missing.map((fallbackPath) => resolveTarget({ ...link.target, fallbackPath }, "/p", null, "web")),
+      );
+      expect(resolved).toEqual([null, null, null]);
+    } finally {
+      useProject.setState({ project: previous });
+      delete files["/p/src/foo.rs"];
+      delete files["/outside/foo.rs"];
+    }
+  });
 
   it("open the mounted project file or the copied library, not any file of that name", async () => {
     expect(await resolveTarget(at("/app/pkg/main.py"), "/p", null, "web")).toBe("/p/pkg/main.py");
@@ -109,7 +245,10 @@ describe("JVM stack frame resolution", () => {
       },
     ];
     try {
+      reads.length = 0;
       expect(await resolveTarget(jvmFrameTarget("com.example.AService", `AService.${ext}`, 52), "/p")).toBe(source);
+      // The file is in its package directory: the others aren't read.
+      expect(reads).toEqual([]);
     } finally {
       for (const path of [...otherPaths, source]) delete files[path];
     }
@@ -184,6 +323,7 @@ function moduleProject(dir: string, artifactId: string, dependsOn: string[] = []
     })),
     profiles: [],
     javaVersion: 8,
+    sourceEncoding: null,
     command: "mvn",
     options: [],
     env: {},

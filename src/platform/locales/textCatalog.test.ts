@@ -102,7 +102,10 @@ const UNTRANSLATED = new Set<string>([
   "Cypress",
   "IntelliJ IDEA",
   "GitHub",
+  "Composer",
   "PHPStan",
+  "PHP-CS-Fixer",
+  "Laravel Pint",
   "Xdebug",
   "Zig",
   // Resource kinds of a browser's network panel
@@ -118,6 +121,9 @@ const UNTRANSLATED = new Set<string>([
   // Docker run target placeholder values
   "compose.yaml",
   "python:3.12",
+  // The Laravel Pint configuration file placeholder.
+  "pint.json",
+  "composer.json",
   // Go environment variables and placeholder values
   "CGO",
   "GOPROXY",
@@ -130,12 +136,15 @@ const UNTRANSLATED = new Set<string>([
   "GOTOOLCHAIN",
   "GOWORK",
   "go1.22",
+  "_test.go",
   "integration debug",
   "loopvar,rangefunc",
   // SSH and run-target placeholders
   "SSH",
   "WSL",
   "example.com",
+  // The WebDAV settings username placeholder.
+  "user@example.com",
   "java",
   "node",
   "php",
@@ -283,6 +292,7 @@ const UNTRANSLATED = new Set<string>([
   "git pull --rebase",
   "go env GOPATH",
   "java.lang.IllegalStateException, com.example.Outer$Failure",
+  "System.IO.IOException",
   "kebab-case",
   "KEY=value; OTHER=value",
   "main.py",
@@ -331,6 +341,7 @@ const COMPLETE_LOCALES = new Set(["zh"]);
 const TEMPLATES_AS_WRITTEN = new Set<string>([
   "{name} (#[cfg(test)])", // Rust attribute after a module name
   "HEAD ({renamedFrom})", // Git revision and a path
+  "var({m}) = {fill}", // a CSS custom property and the color it resolves to
 ]);
 
 /**

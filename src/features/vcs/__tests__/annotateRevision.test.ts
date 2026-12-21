@@ -280,6 +280,63 @@ describe("show diff from the annotate gutter", () => {
     );
   });
 
+  it("reads only the commit when the caller already has the file's name at it (the blame's origin)", async () => {
+    mocks.commitFileChange.mockResolvedValue({
+      status: "ok",
+      data: { path: "old.py", kind: "modified", oldPath: null },
+    });
+    await showRevisionDiff("/repo/old.py", sha, 3, { pathAtCommit: true });
+    expect(mocks.log).toHaveBeenCalledTimes(1);
+    expect(mocks.log).toHaveBeenCalledWith("/repo", expect.objectContaining({ branch: sha, path: null, limit: 1 }));
+    expect(mocks.commitFileChange).toHaveBeenCalledWith("/repo", sha, "old.py");
+    expect(mocks.openDiff).toHaveBeenCalledWith(
+      {
+        path: "/repo/old.py",
+        left: { type: "rev", rev: parent, path: undefined, label: parent.slice(0, 8) },
+        right: { type: "rev", rev: sha, label: sha.slice(0, 8) },
+        line: 3,
+        lineSide: "right",
+      },
+      { preview: false },
+    );
+  });
+
+  it("looks the name up in the file's history when the given one finds no change at the commit", async () => {
+    const nfd = "café.py";
+    mocks.log
+      .mockResolvedValueOnce({ status: "ok", data: [commit([parent])] })
+      .mockResolvedValueOnce({ status: "ok", data: [{ ...commit([parent]), historyPath: nfd }] });
+    mocks.commitFileChange
+      .mockResolvedValueOnce({ status: "ok", data: null })
+      .mockResolvedValueOnce({ status: "ok", data: { path: nfd, kind: "modified", oldPath: null } });
+    await showRevisionDiff("/repo/café.py", sha, null, { pathAtCommit: true });
+    expect(mocks.log).toHaveBeenLastCalledWith(
+      "/repo",
+      expect.objectContaining({ branch: sha, path: "/repo/café.py", follow: true, limit: 1 }),
+    );
+    expect(mocks.commitFileChange).toHaveBeenLastCalledWith("/repo", sha, nfd);
+    expect(mocks.openDiff).toHaveBeenCalledTimes(1);
+    expect(mocks.openDiff).toHaveBeenCalledWith(expect.objectContaining({ path: `/repo/${nfd}` }), {
+      preview: false,
+    });
+  });
+
+  it("looks the name up in the file's history when the given one reads as deleted at the commit", async () => {
+    // Renamed name.txt -> Name.txt in that commit; the disk still spells it name.txt.
+    mocks.log
+      .mockResolvedValueOnce({ status: "ok", data: [commit([parent])] })
+      .mockResolvedValueOnce({ status: "ok", data: [{ ...commit([parent]), historyPath: "Name.txt" }] });
+    mocks.commitFileChange
+      .mockResolvedValueOnce({ status: "ok", data: { path: "name.txt", kind: "deleted", oldPath: null } })
+      .mockResolvedValueOnce({ status: "ok", data: { path: "Name.txt", kind: "renamed", oldPath: "name.txt" } });
+    await showRevisionDiff("/repo/name.txt", sha, null, { pathAtCommit: true });
+    expect(mocks.commitFileChange).toHaveBeenLastCalledWith("/repo", sha, "Name.txt");
+    expect(mocks.openDiff).toHaveBeenCalledTimes(1);
+    expect(mocks.openDiff).toHaveBeenCalledWith(expect.objectContaining({ path: "/repo/Name.txt" }), {
+      preview: false,
+    });
+  });
+
   it("falls back to the current path when the commit doesn't change the file", async () => {
     mocks.commitFileChange.mockResolvedValue({ status: "ok", data: null });
     await showRevisionDiff("/repo/a.py", sha);

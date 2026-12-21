@@ -6,6 +6,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.DisplayName
 
 class LibraryTest {
     private val day = LocalDate.of(2024, 3, 1)
@@ -22,6 +23,7 @@ class LibraryTest {
     }
 
     @Test
+    @DisplayName("second loan is rejected")
     fun `cannot lend a book twice`() {
         val lib = library()
         assertIs<LoanResult.Ok>(lib.lend("1", "alice", day))
@@ -37,6 +39,7 @@ class LibraryTest {
     }
 
     @Test
+    @DisplayName("intentional result")
     fun `intentionally failing`() {
         assumeTrue(System.getProperty("openidea.fail") == "true", "run with -PopenideaFail")
         // FIXME: wrong on purpose (QA: failing test in the test tree)

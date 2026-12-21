@@ -130,7 +130,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "scala",
         language: tree_sitter_scala::LANGUAGE,
         outline: outline!("scala"),
-        highlights: None,
+        highlights: Some(Highlights { query: highlights!("scala"), first_wins: false }),
         fold_nodes: &["string"],
         fold_bodies: &["indented_block", "template_body"],
         imports: &["import_declaration"],
@@ -277,6 +277,38 @@ pub(crate) static SPECS: &[Spec] = &[
         fold_nodes: NONE,
         fold_bodies: NONE,
         imports: NONE,
+        constructors: NONE,
+    },
+    Spec {
+        name: "odin",
+        language: tree_sitter_odin::LANGUAGE,
+        outline: outline!("odin"),
+        highlights: Some(Highlights { query: tree_sitter_odin::HIGHLIGHTS_QUERY, first_wins: false }),
+        fold_nodes: NONE,
+        fold_bodies: NONE,
+        imports: &["import_declaration"],
+        constructors: NONE,
+    },
+    Spec {
+        name: "gleam",
+        language: tree_sitter_gleam::LANGUAGE,
+        outline: outline!("gleam"),
+        // The 1.0.0 query lists specific patterns before `(identifier) @variable`.
+        highlights: Some(Highlights { query: tree_sitter_gleam::HIGHLIGHT_QUERY, first_wins: true }),
+        // These own their braces after a leading keyword, which the bracket fold skips;
+        // `#(` tuples and `<<` bit arrays have no bracket pair.
+        fold_nodes: &[
+            "function",
+            "anonymous_function",
+            "case",
+            "type_definition",
+            "target_group",
+            "tuple",
+            "bit_string",
+            "string",
+        ],
+        fold_bodies: NONE,
+        imports: &["import"],
         constructors: NONE,
     },
     Spec {

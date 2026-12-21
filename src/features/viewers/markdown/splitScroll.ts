@@ -9,6 +9,8 @@ export function followMarkdownSource(path: string, root: HTMLElement, offsetForL
   let applied = position;
   let paused = false;
   let navigated = false;
+  let settled = 0;
+  const needsSettle = () => !!root.querySelector(":scope > [data-preview-blocks] > [data-preview-contained]");
   const target = () => {
     const state = useLiveMarkdown.getState()[path];
     const max = Math.max(0, root.scrollHeight - root.clientHeight);
@@ -17,11 +19,21 @@ export function followMarkdownSource(path: string, root: HTMLElement, offsetForL
   const stop = () => {
     cancelAnimationFrame(frame);
     frame = 0;
+    settled = 0;
+  };
+  const settle = () => {
+    frame = 0;
+    if (paused || Math.abs(root.scrollTop - applied) > 1) return;
+    root.scrollTop = target();
+    applied = root.scrollTop;
+    if (++settled < 3) frame = requestAnimationFrame(settle);
   };
   const align = () => {
     if (paused) return;
     stop();
     root.scrollTop = target();
+    applied = root.scrollTop;
+    if (needsSettle()) frame = requestAnimationFrame(settle);
   };
   const step = (time: number) => {
     frame = 0;
@@ -32,6 +44,9 @@ export function followMarkdownSource(path: string, root: HTMLElement, offsetForL
     position += (destination - position) * -Math.expm1(-elapsed / 40);
     if (Math.abs(position - destination) < 0.5 || reducedMotion()) {
       root.scrollTop = destination;
+      applied = root.scrollTop;
+      // Near-target blocks can replace estimates after this scroll was written.
+      if (needsSettle()) frame = requestAnimationFrame(settle);
       return;
     }
     root.scrollTop = position;
@@ -45,7 +60,12 @@ export function followMarkdownSource(path: string, root: HTMLElement, offsetForL
       if (a?.caretSeq !== b?.caretSeq) navigated = true;
       return;
     }
-    if (!a || (a.topLine === b?.topLine && a.scrollSeq === b?.scrollSeq && a.sourceAtEnd === b?.sourceAtEnd)) return;
+    if (!a) return;
+    const navChanged = (a.navSeq ?? 0) !== (b?.navSeq ?? 0);
+    const scrollChanged =
+      !a.scrollFromPreview &&
+      (a.topLine !== b?.topLine || a.scrollSeq !== b?.scrollSeq || a.sourceAtEnd !== b?.sourceAtEnd);
+    if (!navChanged && !scrollChanged) return;
     if (reducedMotion()) return align();
     if (frame) return;
     applied = position = root.scrollTop;
@@ -54,6 +74,7 @@ export function followMarkdownSource(path: string, root: HTMLElement, offsetForL
   });
   root.addEventListener("wheel", stop, { passive: true });
   root.addEventListener("touchstart", stop, { passive: true });
+  root.addEventListener("pointerdown", stop, { passive: true });
   return {
     align,
     pause() {
@@ -72,6 +93,7 @@ export function followMarkdownSource(path: string, root: HTMLElement, offsetForL
       off();
       root.removeEventListener("wheel", stop);
       root.removeEventListener("touchstart", stop);
+      root.removeEventListener("pointerdown", stop);
     },
   };
 }

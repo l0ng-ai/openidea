@@ -148,12 +148,16 @@ export function parseExpression(src: string): Expr | null {
 /** Functions available to variable expressions; return `""` when unknown. */
 export type TemplateFunctions = Record<string, (...args: string[]) => string>;
 
+// Letters of any script are word characters: `战车DaPo` is `战车`, `Da`, `Po`.
 const words = (s: string): string[] =>
   s
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-    .split(/[^A-Za-z0-9]+/)
+    .replace(/([\p{Ll}\p{Lo}\p{N}])(\p{Lu})/gu, "$1 $2")
+    .replace(/(\p{Lu}+)(\p{Lu}\p{Ll})/gu, "$1 $2")
+    .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean);
+
+/** Already a PascalCase name: starts with an upper-case or uncased letter (`APIClient`, `战车DaPo`), no separators. */
+export const isPascalName = (s: string) => /^[\p{Lu}\p{Lo}][\p{L}\p{N}]*$/u.test(s);
 
 export const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 export const decapitalize = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
@@ -164,7 +168,7 @@ export const camelCase = (s: string) =>
 export const pascalCase = (s: string) => capitalize(camelCase(s));
 /** A component / class name from a file name: kept when already PascalCase (`APIClient`), prefixed when it starts with a digit. */
 export const componentName = (s: string) => {
-  const name = /^[A-Z][A-Za-z0-9]*$/.test(s) ? s : pascalCase(s);
+  const name = isPascalName(s) ? s : pascalCase(s);
   return /^[0-9]/.test(name) ? `Component${name}` : name;
 };
 export const snakeCase = (s: string) =>
@@ -176,32 +180,134 @@ export const kebabCase = (s: string) =>
     .map((w) => w.toLowerCase())
     .join("-");
 
-/** `SimpleDateFormat`-style subset: yyyy yy MM M dd d HH H mm ss EEE MMM. */
+/**
+ * `SimpleDateFormat` patterns, as IDEA's `date()` / `time()` take them: a run of one letter is one
+ * field, its length the minimum number of digits (or, for `M` and `E`, short or long text), `'…'`
+ * is literal text and `''` a quote. Letters without a field here (week fields, zone name) stay as written.
+ */
 export function formatDate(d: Date, format?: string): string {
-  if (!format) {
-    const p = (n: number) => String(n).padStart(2, "0");
-    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-  }
   const pad = (n: number, w = 2) => String(n).padStart(w, "0");
-  const map: Record<string, () => string> = {
-    yyyy: () => String(d.getFullYear()),
-    yy: () => pad(d.getFullYear() % 100),
-    MMMM: () => d.toLocaleString("en", { month: "long" }),
-    MMM: () => d.toLocaleString("en", { month: "short" }),
-    MM: () => pad(d.getMonth() + 1),
-    M: () => String(d.getMonth() + 1),
-    dd: () => pad(d.getDate()),
-    d: () => String(d.getDate()),
-    HH: () => pad(d.getHours()),
-    H: () => String(d.getHours()),
-    mm: () => pad(d.getMinutes()),
-    ss: () => pad(d.getSeconds()),
-    EEEE: () => d.toLocaleString("en", { weekday: "long" }),
-    EEE: () => d.toLocaleString("en", { weekday: "short" }),
+  if (!format) return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const hours = d.getHours();
+  const offset = (iso: number) => {
+    const minutes = -d.getTimezoneOffset();
+    if (iso && !minutes) return "Z";
+    const sign = minutes < 0 ? "-" : "+";
+    const hh = pad(Math.floor(Math.abs(minutes) / 60));
+    const mm = pad(Math.abs(minutes) % 60);
+    return iso === 1 ? sign + hh : sign + hh + (iso === 3 ? ":" : "") + mm;
   };
-  return format.replace(/yyyy|yy|MMMM|MMM|MM|M|dd|d|HH|H|mm|ss|EEEE|EEE|'[^']*'/g, (t) =>
-    t.startsWith("'") ? t.slice(1, -1) : (map[t]?.() ?? t),
+  const field = (letter: string, n: number): string | null => {
+    switch (letter) {
+      case "y":
+        return n === 2 ? pad(d.getFullYear() % 100) : pad(d.getFullYear(), n);
+      case "G":
+        return d.getFullYear() > 0 ? "AD" : "BC";
+      case "M":
+      case "L":
+        if (n >= 3) return d.toLocaleString("en", { month: n === 3 ? "short" : "long" });
+        return pad(d.getMonth() + 1, n);
+      case "d":
+        return pad(d.getDate(), n);
+      case "D":
+        return pad(
+          (Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(d.getFullYear(), 0, 1)) / 86_400_000 + 1,
+          n,
+        );
+      case "E":
+        return d.toLocaleString("en", { weekday: n >= 4 ? "long" : "short" });
+      case "u":
+        return pad(d.getDay() || 7, n);
+      case "a":
+        return hours < 12 ? "AM" : "PM";
+      case "H":
+        return pad(hours, n);
+      case "k":
+        return pad(hours || 24, n);
+      case "K":
+        return pad(hours % 12, n);
+      case "h":
+        return pad(hours % 12 || 12, n);
+      case "m":
+        return pad(d.getMinutes(), n);
+      case "s":
+        return pad(d.getSeconds(), n);
+      case "S":
+        return pad(d.getMilliseconds(), n);
+      case "Z":
+        return offset(0);
+      case "X":
+        return offset(Math.min(n, 3));
+      default:
+        return null;
+    }
+  };
+  // An unclosed quote runs to the end of the pattern.
+  return format.replace(/''|'((?:[^']|'')*)'?|([A-Za-z])\2*/g, (t, quoted?: string, letter?: string) =>
+    letter ? (field(letter, t.length) ?? t) : quoted === undefined ? "'" : quoted.replaceAll("''", "'"),
   );
+}
+
+/**
+ * Java's `String.replaceAll` (IDEA's `regularExpression()`): in the replacement `$n` and `${name}`
+ * insert groups and `\` quotes the next character. Throws on an invalid pattern or replacement.
+ */
+function replaceAll(text: string, pattern: string, replacement: string): string {
+  // Java's leading inline flags (`(?i)`), which JavaScript only takes as RegExp flags.
+  const inline = /^\(\?([ims]+)\)/.exec(pattern);
+  const re = new RegExp(inline ? pattern.slice(inline[0].length) : pattern, `g${inline?.[1] ?? ""}`);
+  return text.replace(re, (...match: unknown[]) => {
+    const named = typeof match.at(-1) === "object" ? (match.pop() as Record<string, string | undefined>) : undefined;
+    const groups = match.slice(0, -2) as (string | undefined)[];
+    let out = "";
+    for (let i = 0; i < replacement.length; i++) {
+      const c = replacement[i]!;
+      if (c === "\\") {
+        if (++i === replacement.length) throw new Error("character to be escaped is missing");
+        out += replacement[i];
+      } else if (c !== "$") {
+        out += c;
+      } else if (replacement[i + 1] === "{") {
+        const end = replacement.indexOf("}", i);
+        const name = end < 0 ? "" : replacement.slice(i + 2, end);
+        if (!named || !(name in named)) throw new Error(`no group ${name}`);
+        out += named[name] ?? "";
+        i = end;
+      } else {
+        // Java takes further digits only while they still name an existing group.
+        let n = Number.parseInt(replacement[i + 1] ?? "", 10);
+        if (!(n < groups.length)) throw new Error("no such group");
+        for (i++; /\d/.test(replacement[i + 1] ?? "") && n * 10 + Number(replacement[i + 1]) < groups.length; i++)
+          n = n * 10 + Number(replacement[i + 1]);
+        out += groups[n] ?? "";
+      }
+    }
+    return out;
+  });
+}
+
+/** IntelliJ's `StringUtil.isPrintableUnicode`, for one UTF-16 code unit. */
+const NOT_PRINTABLE = /^[\p{Cn}\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\uFE00-\uFE0F]$/u;
+const STRING_ESCAPES: Record<string, string> = {
+  "\b": "b",
+  "\t": "t",
+  "\n": "n",
+  "\f": "f",
+  "\r": "r",
+  "\\": "\\",
+  '"': '"',
+};
+
+/** IDEA's `escapeString()`: the text as the body of a Java string literal. */
+function escapeString(s: string): string {
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]!;
+    if (c in STRING_ESCAPES) out += `\\${STRING_ESCAPES[c]}`;
+    else if (NOT_PRINTABLE.test(c)) out += `\\u${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
+    else out += c;
+  }
+  return out;
 }
 
 const PURE_FUNCTIONS: TemplateFunctions = {
@@ -218,6 +324,25 @@ const PURE_FUNCTIONS: TemplateFunctions = {
   lowerCase: (s) => s.toLowerCase(),
   concat: (...a) => a.join(""),
   substringBefore: (s, d) => (d && s.includes(d) ? s.slice(0, s.indexOf(d)) : s),
+  regularExpression: (...a) => (a.length === 3 ? replaceAll(a[0]!, a[1]!, a[2]!) : ""),
+  // IDEA lower-cases each part and drops a part that does not start with a letter or digit.
+  underscoresToCamelCase: (s) =>
+    s
+      .split("_")
+      .map((w, i) => (i === 0 ? w.toLowerCase() : /^[\p{L}\p{Nd}]/u.test(w) ? capitalize(w.toLowerCase()) : ""))
+      .join(""),
+  // Words as `snakeCase` splits them, for any script; their case is kept.
+  spaceSeparated: (s) =>
+    s
+      .replace(/([\p{Ll}\p{Nd}])(\p{Lu})/gu, "$1 $2")
+      .replace(/(\p{Lu}+)(\p{Lu}\p{Ll})/gu, "$1 $2")
+      .split(/[^\p{L}\p{Nd}]+/u)
+      .filter(Boolean)
+      .join(" "),
+  spacesToUnderscores: (s) => s.replaceAll(" ", "_"),
+  underscoresToSpaces: (s) => s.replaceAll("_", " "),
+  firstWord: (s) => s.split(" ", 1)[0]!,
+  escapeString,
   date: (f) => formatDate(new Date(), f || undefined),
   time: (f) => formatDate(new Date(), f || "HH:mm"),
   // Interactive helpers: no value, the field stays a plain tab stop.

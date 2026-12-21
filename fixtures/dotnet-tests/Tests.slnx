@@ -1,0 +1,8 @@
+<Solution>
+  <Project Path="Shop/Shop.csproj" />
+  <Project Path="XUnit.Tests/XUnit.Tests.csproj" />
+  <Project Path="NUnit.Tests/NUnit.Tests.csproj" />
+  <Project Path="MSTest.Tests/MSTest.Tests.csproj" />
+  <Project Path="Mtp.Tests/Mtp.Tests.csproj" />
+  <Project Path="Broken.Tests/Broken.Tests.csproj" />
+</Solution>

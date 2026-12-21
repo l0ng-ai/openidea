@@ -68,14 +68,18 @@ export function resolveChangeModules({
   if (cleanProjectRoot) {
     for (const r of detected) {
       if (!r.detectedFrom) continue;
-      add(absPath(cleanProjectRoot, detectedModuleDir(r.detectedFrom)));
+      const dir = detectedModuleDir(r.detectedFrom);
+      if (r.kind === "excluded" && stripSlash(r.path) === dir) continue;
+      add(absPath(cleanProjectRoot, dir));
     }
   }
   for (const m of attached) {
     add(m.root);
     for (const r of m.detected) {
       if (!r.detectedFrom) continue;
-      add(absPath(m.root, detectedModuleDir(r.detectedFrom)));
+      const dir = detectedModuleDir(r.detectedFrom);
+      if (r.kind === "excluded" && stripSlash(r.path) === dir) continue;
+      add(absPath(m.root, dir));
     }
   }
   for (const memberRoot of workspaceProjects ?? []) {

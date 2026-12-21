@@ -127,6 +127,10 @@ pub struct TerminalOptions {
     #[serde(default)]
     #[specta(optional)]
     pub shell_integration: bool,
+    /// Only interactive project shells opt into the selected local SDKs.
+    #[serde(default)]
+    #[specta(optional)]
+    pub use_project_sdks: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -147,6 +151,10 @@ pub struct TerminalSessionInfo {
     pub cwd: String,
     pub app_title: Option<String>,
     pub command_running: bool,
+    /// The window that listed it already shows its output (it opened or attached it); another
+    /// window of the same project may adopt the rest.
+    #[serde(default)]
+    pub shown: bool,
 }
 
 /// Snapshot and live binding returned when reattaching to an existing session.
@@ -234,13 +242,31 @@ enum Io {
     },
 }
 
+type OutputFn = Box<dyn Fn(String) + Send>;
+
 struct OutputState {
     scrollback: scrollback::Scrollback,
-    on_output: Box<dyn Fn(String) + Send>,
+    /// Where the output goes, by viewer (a window showing the terminal).
+    viewers: Vec<(String, OutputFn)>,
+}
+
+impl OutputState {
+    fn new(cwd: String, viewer: String, on_output: OutputFn) -> Self {
+        Self { scrollback: scrollback::Scrollback::new(cwd), viewers: vec![(viewer, on_output)] }
+    }
+
+    fn show(&mut self, viewer: &str, on_output: OutputFn) {
+        self.viewers.retain(|(v, _)| v != viewer);
+        self.viewers.push((viewer.to_owned(), on_output));
+    }
+
+    fn shown_to(&self, viewer: &str) -> bool {
+        self.viewers.iter().any(|(v, _)| v == viewer)
+    }
 }
 
 struct Session {
-    /// The window that opened it: closing that window's project closes its terminals.
+    /// The project (or window without one) it belongs to: closing that project closes it.
     key: String,
     info: TerminalInfo,
     io: Io,
@@ -250,6 +276,9 @@ struct Session {
     started: Instant,
     /// The first input was logged (startup diagnostics, see `spawn`).
     input_logged: AtomicBool,
+    /// The process started is a launcher of the real shell (see [`is_git_launcher`]).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    launcher: bool,
 }
 
 type Sessions = Arc<Mutex<HashMap<TerminalId, Arc<Session>>>>;
@@ -267,6 +296,11 @@ enum Msg {
 /// Runs when a PTY exits, before the exit event is forwarded to the current sink.
 pub type TerminalExitHook = Arc<dyn Fn(Option<i32>) + Send + Sync>;
 
+enum Launch<'a> {
+    Shell(Option<&'a str>),
+    Program,
+}
+
 impl TerminalManager {
     pub fn new() -> Self {
         Self::default()
@@ -275,15 +309,29 @@ impl TerminalManager {
     /// Starts a shell; output goes to `on_output` from a reader thread, batched
     /// (~4ms) to limit IPC chatter and always split on UTF-8 boundaries.
     /// Calls `on_exit` if supplied and emits `IdeEvent::TerminalExited` to the current sink.
+    /// `key` is what it is filed under ([`Self::list_key`]), `viewer` the window that shows it.
     pub fn spawn(
         &self,
         options: TerminalOptions,
-        key: String,
+        (key, viewer): (String, String),
         sink: SharedSink,
         on_output: Box<dyn Fn(String) + Send>,
         on_exit: Option<TerminalExitHook>,
     ) -> IdeResult<TerminalInfo> {
-        self.spawn_impl(options, key, sink, on_output, on_exit, false)
+        self.spawn_impl(options, (key, viewer), sink, on_output, on_exit, Launch::Shell(None))
+    }
+
+    /// Activate a trusted project's environment before the first prompt where the shell supports it.
+    /// The command comes from the host, never from the terminal's IPC options.
+    pub fn spawn_shell(
+        &self,
+        options: TerminalOptions,
+        activation: Option<&str>,
+        owner: (String, String),
+        sink: SharedSink,
+        on_output: Box<dyn Fn(String) + Send>,
+    ) -> IdeResult<TerminalInfo> {
+        self.spawn_impl(options, owner, sink, on_output, None, Launch::Shell(activation))
     }
 
     /// Runs an approved absolute executable with exact arguments and cwd.
@@ -291,7 +339,7 @@ impl TerminalManager {
     pub fn spawn_program(
         &self,
         options: TerminalOptions,
-        key: String,
+        (key, viewer): (String, String),
         sink: SharedSink,
         on_output: Box<dyn Fn(String) + Send>,
         on_exit: Option<TerminalExitHook>,
@@ -302,18 +350,22 @@ impl TerminalManager {
         {
             return Err(IdeError::invalid("a program PTY requires an absolute executable and an existing cwd"));
         }
-        self.spawn_impl(options, key, sink, on_output, on_exit, true)
+        self.spawn_impl(options, (key, viewer), sink, on_output, on_exit, Launch::Program)
     }
 
     fn spawn_impl(
         &self,
         options: TerminalOptions,
-        key: String,
+        (key, viewer): (String, String),
         sink: SharedSink,
         on_output: Box<dyn Fn(String) + Send>,
         on_exit: Option<TerminalExitHook>,
-        exact: bool,
+        launch: Launch<'_>,
     ) -> IdeResult<TerminalInfo> {
+        let (exact, mut activation) = match launch {
+            Launch::Shell(line) => (false, line),
+            Launch::Program => (true, None),
+        };
         let spawn_started = Instant::now();
         let size = pty_size(options.cols, options.rows);
         let pair = native_pty_system().openpty(size).map_err(|e| IdeError::internal(format!("openpty failed: {e}")))?;
@@ -332,7 +384,10 @@ impl TerminalManager {
             env.insert("CHERE_INVOKING".to_owned(), "1".to_owned());
         }
         if options.shell_integration && !exact {
-            integration::apply(&shell_kind(&shell), &mut args, &mut env);
+            let kind = shell_kind(&shell);
+            if integration::apply(&kind, &mut args, &mut env, activation) {
+                activation = None;
+            }
         }
         let mut cmd = CommandBuilder::new(&shell);
         cmd.args(&args);
@@ -359,6 +414,13 @@ impl TerminalManager {
             }
         }
         apply_powershell_env(&shell, &mut cmd);
+        #[cfg(windows)]
+        if let Some(path) = cmd
+            .get_env("PATH")
+            .and_then(|path| ide_core::process::windows_child_path(std::ffi::OsStr::new(&shell), path))
+        {
+            cmd.env("PATH", path);
+        }
 
         #[cfg(unix)]
         let wait_writable = ide_core::input::nonblocking(
@@ -395,10 +457,7 @@ impl TerminalManager {
             let _ = child.kill();
             let _ = child.wait();
         })?;
-        let output = Arc::new(Mutex::new(OutputState {
-            scrollback: scrollback::Scrollback::new(cwd.to_string_lossy().into_owned()),
-            on_output,
-        }));
+        let output = Arc::new(Mutex::new(OutputState::new(cwd.to_string_lossy().into_owned(), viewer, on_output)));
         let sink = Arc::new(Mutex::new(sink));
         let session = Arc::new(Session {
             key,
@@ -409,6 +468,7 @@ impl TerminalManager {
             exited: exited.clone(),
             started: Instant::now(),
             input_logged: AtomicBool::new(false),
+            launcher: cfg!(windows) && is_git_launcher(&shell),
         });
         self.sessions.lock().insert(id, session);
 
@@ -446,6 +506,10 @@ impl TerminalManager {
         // `ms`: the PTY and the shell process (not the shell's own start-up, see "first output").
         let ms = spawn_started.elapsed().as_millis();
         tracing::info!(%id, shell, pid = ?info.pid, cols = size.cols, rows = size.rows, ms, "terminal spawned");
+        // Keep the existing input path for shells without startup hooks or with integration disabled.
+        if let Some(line) = activation {
+            let _ = self.write(id, &format!(" {line}\r"));
+        }
         Ok(info)
     }
 
@@ -458,15 +522,14 @@ impl TerminalManager {
         size: (u16, u16),
         channel: Box<dyn TerminalChannel>,
         feed: FeedReceiver,
-        key: String,
+        (key, viewer): (String, String),
         sink: SharedSink,
         on_output: Box<dyn Fn(String) + Send>,
     ) -> IdeResult<TerminalInfo> {
         let id = TerminalId::next();
         let info = TerminalInfo { id, title, pid: None };
         let exited = Arc::new(AtomicBool::new(false));
-        let output =
-            Arc::new(Mutex::new(OutputState { scrollback: scrollback::Scrollback::new(String::new()), on_output }));
+        let output = Arc::new(Mutex::new(OutputState::new(String::new(), viewer, on_output)));
         let sink = Arc::new(Mutex::new(sink));
         let session = Arc::new(Session {
             key,
@@ -477,6 +540,7 @@ impl TerminalManager {
             exited: exited.clone(),
             started: Instant::now(),
             input_logged: AtomicBool::new(false),
+            launcher: false,
         });
         self.sessions.lock().insert(id, session);
         let receiver = feed.into_parts();
@@ -549,9 +613,45 @@ impl TerminalManager {
         if session.exited.load(Ordering::Acquire) {
             return Ok(false);
         }
-        let Some(pid) = session.info.pid else { return Ok(false) };
-        Ok(foreground_busy(&session, pid))
+        Ok(busy_sessions(std::slice::from_ref(&session))[0])
     }
+
+    /// For each live terminal of `key` whose program reads keys itself, which of `pids` run in its
+    /// foreground. On Unix: the PTY's foreground process group, while the terminal is out of line
+    /// mode (a program that only prints would leave the input to the shell). On Windows: the
+    /// shell's descendants, since a console has no foreground group.
+    pub fn foreground_jobs(&self, key: &str, pids: &[u32]) -> Vec<ForegroundJob> {
+        let sessions: Vec<Arc<Session>> = self
+            .sessions
+            .lock()
+            .values()
+            .filter(|s| s.key == key && !s.exited.load(Ordering::Acquire))
+            .cloned()
+            .collect();
+        #[cfg(windows)]
+        let processes = win::processes();
+        let mut jobs: Vec<ForegroundJob> = sessions
+            .iter()
+            .filter_map(|session| {
+                #[cfg(unix)]
+                let pids = foreground_of(session, pids);
+                #[cfg(windows)]
+                let pids = session.info.pid.map(|shell| descendants_of(&processes, shell, pids)).unwrap_or_default();
+                #[cfg(not(any(unix, windows)))]
+                let pids: Vec<u32> = Vec::new();
+                let cwd = session.output.lock().scrollback.cwd.clone();
+                (!pids.is_empty()).then_some(ForegroundJob { id: session.info.id, cwd, pids })
+            })
+            .collect();
+        jobs.sort_by_key(|j| j.id);
+        jobs
+    }
+
+    /// What terminal `id` is filed under ([`Self::list_key`]).
+    pub fn key_of(&self, id: TerminalId) -> Option<String> {
+        self.sessions.lock().get(&id).map(|s| s.key.clone())
+    }
+
     /// Whether a terminal session is still registered.
     pub fn contains(&self, id: TerminalId) -> bool {
         self.sessions.lock().contains_key(&id)
@@ -564,8 +664,8 @@ impl TerminalManager {
     }
 
     /// Live sessions belonging to `key`, with their current working directory,
-    /// running-program title and busy state.
-    pub fn list_key(&self, key: &str) -> Vec<TerminalSessionInfo> {
+    /// running-program title, busy state and whether `viewer` shows them.
+    pub fn list_key(&self, key: &str, viewer: &str) -> Vec<TerminalSessionInfo> {
         let sessions: Vec<Arc<Session>> = self
             .sessions
             .lock()
@@ -573,17 +673,22 @@ impl TerminalManager {
             .filter(|s| s.key == key && !s.exited.load(Ordering::Acquire))
             .cloned()
             .collect();
-        let mut out: Vec<TerminalSessionInfo> = sessions.iter().map(|s| session_info(s)).collect();
+        let busy = busy_sessions(&sessions);
+        let mut out: Vec<TerminalSessionInfo> =
+            sessions.iter().zip(busy).map(|(s, busy)| session_info(s, busy, viewer)).collect();
         out.sort_by_key(|i| i.id);
         out
     }
 
-    /// Rebinds `id`'s output stream to `on_output`, returning its buffered scrollback
-    /// and current state without dropping or duplicating bytes between them.
+    /// Sends `id`'s output to `viewer`'s `on_output` (instead of its earlier one), returning its
+    /// buffered scrollback and current state without dropping or duplicating bytes between them.
+    /// Other viewers keep getting it.
+    #[allow(clippy::too_many_arguments)]
     pub fn reattach(
         &self,
         id: TerminalId,
         key: &str,
+        viewer: &str,
         cols: u16,
         rows: u16,
         sink: SharedSink,
@@ -601,7 +706,7 @@ impl TerminalManager {
             let app_title = out.scrollback.app_title.clone();
             let osc_running = out.scrollback.command_running;
             let alt_screen = out.scrollback.is_alt_screen();
-            out.on_output = on_output;
+            out.show(viewer, on_output);
             (buffered, cwd, app_title, osc_running, alt_screen)
         };
         if cols > 0 && rows > 0 {
@@ -619,7 +724,7 @@ impl TerminalManager {
         }
         #[cfg(not(unix))]
         let _ = alt_screen;
-        let busy = session.info.pid.is_some_and(|pid| foreground_busy(&session, pid));
+        let busy = busy_sessions(std::slice::from_ref(&session))[0];
         Ok(TerminalAttach {
             session: TerminalSessionInfo {
                 id: session.info.id,
@@ -628,9 +733,25 @@ impl TerminalManager {
                 cwd,
                 app_title,
                 command_running: osc_running || busy,
+                shown: true,
             },
             buffered,
         })
+    }
+
+    /// Stops sending `id`'s output to `viewer`, keeping the session.
+    pub fn drop_viewer_of(&self, id: TerminalId, viewer: &str) {
+        if let Ok(session) = self.session(id) {
+            session.output.lock().viewers.retain(|(v, _)| v != viewer);
+        }
+    }
+
+    /// Stops sending output to `viewer` (a window that left the project), keeping the sessions.
+    pub fn drop_viewer(&self, viewer: &str) {
+        let sessions: Vec<Arc<Session>> = self.sessions.lock().values().cloned().collect();
+        for s in sessions {
+            s.output.lock().viewers.retain(|(v, _)| v != viewer);
+        }
     }
 
     /// Drops live client output callbacks when a remote window disconnects, while
@@ -638,7 +759,7 @@ impl TerminalManager {
     pub fn detach_output(&self) {
         let sessions: Vec<Arc<Session>> = self.sessions.lock().values().cloned().collect();
         for s in sessions {
-            s.output.lock().on_output = Box::new(|_| {});
+            s.output.lock().viewers.clear();
         }
     }
 
@@ -677,21 +798,124 @@ fn not_found(id: TerminalId) -> IdeError {
     IdeError::not_found(format!("no such terminal: {id}"))
 }
 
+/// Whether each of `sessions` runs a command (see [`TerminalManager::is_busy`]). On Windows
+/// this takes one process snapshot for all of them.
+fn busy_sessions(sessions: &[Arc<Session>]) -> Vec<bool> {
+    #[cfg(windows)]
+    let processes = if sessions.iter().any(|s| s.info.pid.is_some()) { win::processes() } else { Vec::new() };
+    sessions
+        .iter()
+        .map(|session| {
+            let Some(pid) = session.info.pid else { return false };
+            #[cfg(unix)]
+            {
+                let Io::Pty { master, .. } = &session.io else { return false };
+                let leader = master.lock().process_group_leader();
+                leader.is_some_and(|fg| u32::try_from(fg).ok() != Some(pid))
+            }
+            #[cfg(windows)]
+            {
+                runs_command(&processes, pid, session.launcher)
+            }
+            #[cfg(not(any(unix, windows)))]
+            {
+                let _ = pid;
+                false
+            }
+        })
+        .collect()
+}
+
+/// The processes in the foreground of one terminal ([`TerminalManager::foreground_jobs`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForegroundJob {
+    pub id: TerminalId,
+    /// The shell's directory, as it last reported it.
+    pub cwd: String,
+    pub pids: Vec<u32>,
+}
+
 #[cfg(unix)]
-fn foreground_busy(session: &Session, pid: u32) -> bool {
-    let Io::Pty { master, .. } = &session.io else { return false };
-    let leader = master.lock().process_group_leader();
-    leader.is_some_and(|fg| u32::try_from(fg).ok() != Some(pid))
+fn foreground_of(session: &Session, pids: &[u32]) -> Vec<u32> {
+    let Io::Pty { master, .. } = &session.io else { return Vec::new() };
+    let master = master.lock();
+    let (Some(group), Some(fd)) = (master.process_group_leader(), master.as_raw_fd()) else { return Vec::new() };
+    // SAFETY: an all-zero termios is a valid value, filled in by the call; `fd` is the open PTY master.
+    let line_mode = unsafe {
+        let mut termios: libc::termios = std::mem::zeroed();
+        libc::tcgetattr(fd, &mut termios) != 0 || termios.c_lflag & libc::ICANON != 0
+    };
+    if line_mode {
+        return Vec::new();
+    }
+    // SAFETY: plain libc call; a dead pid returns -1.
+    pids.iter().copied().filter(|&pid| unsafe { libc::getpgid(pid as libc::pid_t) } == group).collect()
 }
 
-#[cfg(windows)]
-fn foreground_busy(_session: &Session, pid: u32) -> bool {
-    win::has_child_processes(pid)
+/// Those of `pids` that descend from `root` (or are it), given every process as `(pid, parent pid)`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn descendants_of(processes: &[(u32, u32)], root: u32, pids: &[u32]) -> Vec<u32> {
+    let parents: HashMap<u32, u32> = processes.iter().copied().collect();
+    // Windows reuses pids, so parent links may form a cycle: the walk is bounded.
+    let descends = |pid: u32| {
+        std::iter::successors(Some(pid), |p| parents.get(p).copied().filter(|&pp| pp != 0)).take(64).any(|p| p == root)
+    };
+    pids.iter().copied().filter(|&pid| descends(pid)).collect()
 }
 
-#[cfg(not(any(unix, windows)))]
-fn foreground_busy(_session: &Session, _pid: u32) -> bool {
-    false
+/// The directory process `pid` works in; `None` where the OS does not tell.
+pub fn process_cwd(pid: u32) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        // SAFETY: an all-zero proc_vnodepathinfo is a valid value of this plain C struct.
+        let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of_val(&info) as libc::c_int;
+        // SAFETY: `info` is a writable buffer of `size` bytes for PROC_PIDVNODEPATHINFO.
+        let got = unsafe {
+            libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDVNODEPATHINFO, 0, (&raw mut info).cast(), size)
+        };
+        if got != size {
+            return None;
+        }
+        let path: Vec<u8> = info.pvi_cdir.vip_path.iter().flatten().map(|&c| c as u8).take_while(|&b| b != 0).collect();
+        (!path.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&path)))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// Whether the shell `pid` runs a command, given every process as `(pid, parent pid)`: it
+/// has a child. A `launcher` runs the real shell as its only child, whose children count.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn runs_command(processes: &[(u32, u32)], pid: u32, launcher: bool) -> bool {
+    let children = |parent: u32| processes.iter().filter(move |&&(p, pp)| pp == parent && p != parent).map(|&(p, _)| p);
+    if launcher {
+        let mut direct = children(pid);
+        if let (Some(shell), None) = (direct.next(), direct.next()) {
+            return children(shell).next().is_some();
+        }
+    }
+    children(pid).next().is_some()
+}
+
+/// Whether `shell` is Git for Windows' `bin\bash.exe` (or `bin\sh.exe`): a small launcher
+/// that runs `usr\bin\bash.exe` as its child, so that child, not the launcher, is the shell
+/// whose children mean a command runs. Relative names are looked up on `PATH`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_git_launcher(shell: &str) -> bool {
+    let path = if Path::new(shell).is_absolute() { Some(PathBuf::from(shell)) } else { find_in_path(shell) };
+    let Some(path) = path else { return false };
+    let (Some(name), Some(bin)) = (path.file_name(), path.parent()) else { return false };
+    bin.file_name().is_some_and(|b| b.eq_ignore_ascii_case("bin"))
+        && bin.parent().is_some_and(|git| git.join("usr").join("bin").join(name).is_file())
 }
 
 #[cfg(windows)]
@@ -724,27 +948,25 @@ mod win {
         fn CloseHandle(handle: *mut c_void) -> i32;
     }
 
-    pub fn has_child_processes(pid: u32) -> bool {
+    /// `(pid, parent pid)` of every running process, from one snapshot.
+    pub fn processes() -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
         // SAFETY: plain Win32 calls on a locally owned snapshot handle and entry buffer.
         unsafe {
             let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
             if snapshot.is_null() || snapshot as isize == INVALID_HANDLE_VALUE {
-                return false;
+                return out;
             }
             let mut entry: ProcessEntry32W = std::mem::zeroed();
             entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
-            let mut found = false;
             let mut ok = Process32FirstW(snapshot, &mut entry);
             while ok != 0 {
-                if entry.th32_parent_process_id == pid && entry.th32_process_id != pid {
-                    found = true;
-                    break;
-                }
+                out.push((entry.th32_process_id, entry.th32_parent_process_id));
                 ok = Process32NextW(snapshot, &mut entry);
             }
             CloseHandle(snapshot);
-            found
         }
+        out
     }
 }
 
@@ -752,6 +974,14 @@ mod win {
 pub struct DetachedTerminals(Vec<Arc<Session>>);
 
 impl DetachedTerminals {
+    pub fn extend(&mut self, other: DetachedTerminals) {
+        self.0.extend(other.0);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub fn terminate(self) {
         for session in self.0 {
             terminate(&session);
@@ -793,12 +1023,26 @@ fn terminate(session: &Session) {
                 std::thread::sleep(Duration::from_millis(25));
             }
             if !exited.load(Ordering::Acquire) {
-                unsafe {
-                    libc::kill(-pid, libc::SIGKILL);
-                    libc::kill(pid, libc::SIGKILL);
-                }
+                force_kill_group(pid);
             }
         });
+    }
+}
+
+/// SIGKILL the shell's process group. The bare pid is not signaled: after the leader
+/// is reaped that id may already belong to another process.
+#[cfg(unix)]
+fn force_kill_group(pid: i32) {
+    unix_kill(-pid, libc::SIGKILL);
+}
+
+#[cfg(unix)]
+fn unix_kill(pid: libc::pid_t, sig: libc::c_int) {
+    #[cfg(test)]
+    tests::record_kill(pid, sig);
+    // SAFETY: plain syscall; a stale pid yields ESRCH rather than affecting this process.
+    unsafe {
+        libc::kill(pid, sig);
     }
 }
 
@@ -864,12 +1108,16 @@ fn spawn_waiter(
     Ok(())
 }
 
-fn session_info(session: &Session) -> TerminalSessionInfo {
-    let (cwd, app_title, osc_running) = {
+fn session_info(session: &Session, busy: bool, viewer: &str) -> TerminalSessionInfo {
+    let (cwd, app_title, osc_running, shown) = {
         let out = session.output.lock();
-        (out.scrollback.cwd.clone(), out.scrollback.app_title.clone(), out.scrollback.command_running)
+        (
+            out.scrollback.cwd.clone(),
+            out.scrollback.app_title.clone(),
+            out.scrollback.command_running,
+            out.shown_to(viewer),
+        )
     };
-    let busy = session.info.pid.is_some_and(|pid| foreground_busy(session, pid));
     TerminalSessionInfo {
         id: session.info.id,
         title: session.info.title.clone(),
@@ -877,6 +1125,7 @@ fn session_info(session: &Session) -> TerminalSessionInfo {
         cwd,
         app_title,
         command_running: osc_running || busy,
+        shown,
     }
 }
 
@@ -901,7 +1150,12 @@ fn spawn_pump(
             }
             let mut out = output.lock();
             out.scrollback.push(&text);
-            (out.on_output)(text);
+            if let Some(((_, last), rest)) = out.viewers.split_last() {
+                for (_, show) in rest {
+                    show(text.clone());
+                }
+                last(text);
+            }
         };
         let mut decoder = Utf8Decoder::new();
         let mut pending = String::new();
@@ -918,6 +1172,9 @@ fn spawn_pump(
 
         loop {
             let now = Instant::now();
+            if drain_deadline.is_some_and(|d| now >= d) {
+                break;
+            }
             let batch_wait = batch_started.map(|t| (t + batch_interval()).saturating_duration_since(now));
             let drain_wait = drain_deadline.map(|t| t.saturating_duration_since(now));
             let wait = match (batch_wait, drain_wait) {
@@ -1188,6 +1445,17 @@ fn default_chere_invoking(shell: &str, user: &BTreeMap<String, String>, inherite
 mod tests {
     use super::*;
 
+    static KILL_TRACE: Mutex<Vec<(libc::pid_t, libc::c_int)>> = Mutex::new(Vec::new());
+    static KILL_TRACE_LOCK: Mutex<()> = Mutex::new(());
+
+    pub(super) fn record_kill(pid: libc::pid_t, sig: libc::c_int) {
+        KILL_TRACE.lock().push((pid, sig));
+    }
+
+    fn take_kill_trace() -> Vec<(libc::pid_t, libc::c_int)> {
+        std::mem::take(&mut *KILL_TRACE.lock())
+    }
+
     #[test]
     fn output_past_the_byte_budget_blocks_the_producer_until_the_pump_drains() {
         let (feed, receiver) = feed();
@@ -1298,6 +1566,7 @@ mod tests {
             cols: 80,
             rows: 24,
             shell_integration: false,
+            use_project_sdks: false,
         }
     }
 
@@ -1307,7 +1576,7 @@ mod tests {
             .manager
             .spawn(
                 opts,
-                "test".into(),
+                ("test".into(), "test".into()),
                 h.sink.clone(),
                 Box::new(move |s| {
                     let _ = tx.send(s);
@@ -1338,6 +1607,77 @@ mod tests {
             }
         }
         all
+    }
+
+    #[test]
+    fn drain_deadline_finishes_the_pump_while_output_keeps_arriving() {
+        use std::collections::HashMap;
+        use std::sync::atomic::AtomicBool;
+
+        let id = TerminalId::next();
+        let (events_tx, events_rx) = mpsc::channel();
+        let sink: SharedSink = Arc::new(move |e: IdeEvent| {
+            let _ = events_tx.send(e);
+        });
+        let output = Arc::new(Mutex::new(OutputState::new(String::new(), "test".into(), Box::new(|_| {}))));
+        let exited = Arc::new(AtomicBool::new(false));
+        let sessions: Sessions = Arc::new(Mutex::new(HashMap::new()));
+        let (feed, feed_receiver) = feed();
+        spawn_pump(id, feed_receiver.into_parts(), output, exited, sessions, Arc::new(Mutex::new(sink)), None)
+            .expect("pump");
+        let flood = feed;
+        std::thread::spawn(move || {
+            flood.exited(Some(0));
+            let chunk = vec![b'y'; 16 * 1024];
+            // Saturate the feed before output stops fitting, like a noisy descendant.
+            for _ in 0..4096 {
+                flood.output(&chunk);
+            }
+            loop {
+                flood.output(&chunk);
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match events_rx.recv_timeout(left) {
+                Ok(IdeEvent::TerminalExited { terminal, code }) if terminal == id => {
+                    assert_eq!(code, Some(0));
+                    assert!(Instant::now() < deadline, "TerminalExited took longer than 2s");
+                    return;
+                }
+                Ok(_) => {}
+                Err(RecvTimeoutError::Timeout) => panic!("TerminalExited did not arrive within 2s"),
+                Err(RecvTimeoutError::Disconnected) => panic!("event channel disconnected"),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn descendant_output_after_exit_does_not_hold_terminal_open() {
+        let h = harness();
+        let (info, _output) = spawn_collect(&h, sh("(yes) & exit 0"));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let code = wait_exit_bounded(&h, info.id, deadline);
+        assert_eq!(code, Some(0), "TerminalExited did not arrive within 2s");
+        assert!(Instant::now() < deadline, "TerminalExited arrived only after the drain deadline window");
+    }
+
+    fn wait_exit_bounded(h: &Harness, id: TerminalId, deadline: Instant) -> Option<i32> {
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            match h.events.recv_timeout(left.min(Duration::from_millis(50))) {
+                Ok(IdeEvent::TerminalExited { terminal, code }) if terminal == id => return code,
+                Ok(_) => {}
+                Err(RecvTimeoutError::Timeout) if Instant::now() >= deadline => return None,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return None,
+            }
+        }
     }
 
     #[cfg(unix)]
@@ -1379,14 +1719,26 @@ mod tests {
         let h = harness();
         let mut options = sh("exit 0");
         options.shell = None;
-        assert!(h.manager.spawn_program(options, "test".into(), h.sink.clone(), Box::new(|_| {}), None).is_err());
+        assert!(
+            h.manager
+                .spawn_program(options, ("test".into(), "test".into()), h.sink.clone(), Box::new(|_| {}), None)
+                .is_err()
+        );
         let mut options = sh("exit 0");
         options.shell = Some("sh".into());
-        assert!(h.manager.spawn_program(options, "test".into(), h.sink.clone(), Box::new(|_| {}), None).is_err());
+        assert!(
+            h.manager
+                .spawn_program(options, ("test".into(), "test".into()), h.sink.clone(), Box::new(|_| {}), None)
+                .is_err()
+        );
         let mut options = sh("exit 0");
         options.cwd = std::env::temp_dir().join(format!("openidea-missing-{}", std::process::id())).into();
         assert!(!options.cwd.exists());
-        assert!(h.manager.spawn_program(options, "test".into(), h.sink.clone(), Box::new(|_| {}), None).is_err());
+        assert!(
+            h.manager
+                .spawn_program(options, ("test".into(), "test".into()), h.sink.clone(), Box::new(|_| {}), None)
+                .is_err()
+        );
         assert!(h.manager.list().is_empty());
     }
 
@@ -1415,6 +1767,51 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn activation_precedes_the_first_prompt_without_echo_or_history() {
+        let home = std::env::temp_dir().join(format!("openidea-activation-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("activate me"), "export VIRTUAL_ENV=/test/env\necho activation-output >&2\n").unwrap();
+        for shell in ["/bin/bash", "/bin/zsh"] {
+            if !Path::new(shell).exists() {
+                continue;
+            }
+            let h = harness();
+            let mut opts = sh("");
+            opts.shell = Some(shell.into());
+            opts.args = vec!["-i".into()];
+            opts.cwd = home.clone().into();
+            opts.shell_integration = true;
+            for key in ["HOME", "ZDOTDIR"] {
+                opts.env.insert(key.into(), home.to_string_lossy().into_owned());
+            }
+            let (tx, rx) = mpsc::channel();
+            let info = h
+                .manager
+                .spawn_shell(
+                    opts,
+                    Some("source './activate me'"),
+                    ("test".into(), "test".into()),
+                    h.sink.clone(),
+                    Box::new(move |chunk| {
+                        let _ = tx.send(chunk);
+                    }),
+                )
+                .unwrap();
+            let first = read_until(&rx, "\x1b]133;B\x07");
+            h.manager.write(info.id, "history\n").unwrap();
+            let history = read_until(&rx, "\x1b]133;B\x07");
+            h.manager.write(info.id, "exit\n").unwrap();
+            wait_exit(&h, info.id);
+            assert!(first.contains("VIRTUAL_ENV=/test/env\x07"), "{shell}: {first:?}");
+            assert_eq!(first.matches("activation-output").count(), 1, "{shell}: {first:?}");
+            assert!(!first.contains("activate me"), "{shell}: {first:?}");
+            assert!(!history.contains("activate me"), "{shell}: {history:?}");
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn bash_integration_reports_cwd() {
         if !Path::new("/bin/bash").exists() {
             return;
@@ -1432,6 +1829,55 @@ mod tests {
         let _ = wait_exit(&h, info.id);
         let rest: String = rx.try_iter().collect();
         assert!(format!("{out}{rest}").contains("\x1b]7;file://"), "{out:?}");
+    }
+
+    /// Real shells `cd` into folders whose names hold URL syntax (`#`, `?`, `%`), a space or
+    /// non-ASCII letters: the integration prints them percent-encoded in the OSC 7 URL, and the
+    /// session's working directory is the folder.
+    #[cfg(unix)]
+    #[test]
+    fn integration_reports_folders_named_with_url_characters() {
+        let root = std::env::temp_dir().join(format!("openidea-osc7-test-{}", std::process::id()));
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let folders = [
+            ("C#/Demo", "/C%23/Demo"),
+            ("what?", "/what%3F"),
+            ("100% done", "/100%25%20done"),
+            ("caf\u{e9} \u{4e2d}\u{6587}", "/caf%C3%A9%20%E4%B8%AD%E6%96%87"),
+        ];
+        for (name, _) in folders {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        let mut wrong = Vec::new();
+        for shell in ["/bin/zsh", "/bin/bash"] {
+            if !Path::new(shell).exists() {
+                continue;
+            }
+            let h = harness();
+            let mut opts = sh("");
+            opts.shell = Some(shell.into());
+            opts.args = Vec::new();
+            opts.shell_integration = true;
+            opts.env.insert("HOME".into(), home.to_string_lossy().into_owned());
+            opts.env.insert("ZDOTDIR".into(), home.to_string_lossy().into_owned());
+            let (info, rx) = spawn_collect(&h, opts);
+            read_until(&rx, "\x1b]133;B\x07");
+            for (name, encoded) in folders {
+                let dir = root.join(name).to_string_lossy().into_owned();
+                h.manager.write(info.id, &format!("cd '{dir}'\n")).unwrap();
+                let out = read_until(&rx, "\x1b]133;B\x07");
+                let url = out.rsplit_once("\x1b]7;").and_then(|(_, rest)| rest.split_once('\x07')).map(|(url, _)| url);
+                let cwd = h.manager.list_key("test", "test").first().map(|s| s.cwd.clone());
+                if !url.is_some_and(|url| url.ends_with(encoded)) || cwd.as_deref() != Some(dir.as_str()) {
+                    wrong.push(format!("{shell} {name:?}: url {url:?}, session cwd {cwd:?}"));
+                }
+            }
+            h.manager.write(info.id, "exit\n").unwrap();
+            let _ = wait_exit(&h, info.id);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// Shell integration in a real shell: OSC 133 B after the prompt, the Python environment at
@@ -1582,6 +2028,53 @@ mod tests {
         assert!(h.manager.is_busy(info.id).is_err());
     }
 
+    /// `foreground_jobs` as `(pids, cwd)` of the test's only terminal, for the test's own children.
+    #[cfg(unix)]
+    fn foreground_pids(h: &Harness) -> Vec<u32> {
+        let out = std::process::Command::new("ps").args(["-x", "-o", "pid="]).output().unwrap();
+        let pids: Vec<u32> =
+            String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse().ok()).collect();
+        assert!(h.manager.foreground_jobs("other", &pids).is_empty());
+        h.manager.foreground_jobs("test", &pids).into_iter().flat_map(|j| j.pids).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn foreground_jobs_are_the_programs_that_read_keys() {
+        let h = harness();
+        let mut opts = sh("");
+        opts.args = vec!["-i".into()];
+        opts.env.insert("ENV".into(), "/dev/null".into());
+        let (info, _rx) = spawn_collect(&h, opts);
+        let wait_for = |what: &str, want: &dyn Fn(&[u32]) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let pids = foreground_pids(&h);
+                if want(&pids) {
+                    return pids;
+                }
+                assert!(Instant::now() < deadline, "{what}: {pids:?}");
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        };
+        let shell = info.pid.unwrap();
+        // A program in line mode (it prints, or reads lines) gets nothing typed into it.
+        h.manager.write(info.id, "stty icanon; sleep 30\n").unwrap();
+        while !h.manager.is_busy(info.id).unwrap() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        wait_for("line mode", &|pids| pids.is_empty());
+        h.manager.write(info.id, "\u{3}").unwrap();
+        while h.manager.is_busy(info.id).unwrap() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        h.manager.write(info.id, "cd / && sh -c 'stty -icanon; sleep 30; :'\n").unwrap();
+        let pids = wait_for("key mode", &|pids| !pids.is_empty() && !pids.contains(&shell));
+        assert_eq!(process_cwd(pids[0]), Some(PathBuf::from("/")));
+        h.manager.kill(info.id).unwrap();
+        assert!(foreground_pids(&h).is_empty());
+    }
+
     #[test]
     fn large_output_is_batched_and_complete() {
         let h = harness();
@@ -1602,7 +2095,10 @@ mod tests {
         let h = harness();
         let (other_sink, other_events) = channel_sink();
         let (mine, _rx) = spawn_collect(&h, sh("exit 1"));
-        let theirs = h.manager.spawn(sh("exit 2"), "other".into(), other_sink, Box::new(|_| {}), None).expect("spawn");
+        let theirs = h
+            .manager
+            .spawn(sh("exit 2"), ("other".into(), "other".into()), other_sink, Box::new(|_| {}), None)
+            .expect("spawn");
         match h.events.recv_timeout(Duration::from_secs(10)).expect("exit event") {
             IdeEvent::TerminalExited { terminal, code } => assert_eq!((terminal, code), (mine.id, Some(1))),
             e => panic!("unexpected {e:?}"),
@@ -1623,7 +2119,7 @@ mod tests {
             .manager
             .spawn_program(
                 sh("read _; exit 7"),
-                "test".into(),
+                ("test".into(), "test".into()),
                 h.sink.clone(),
                 Box::new(|_| {}),
                 Some(Arc::new(move |code| {
@@ -1632,7 +2128,7 @@ mod tests {
             )
             .unwrap();
         let (sink, events) = channel_sink();
-        h.manager.reattach(info.id, "test", 80, 24, sink, Box::new(|_| {})).unwrap();
+        h.manager.reattach(info.id, "test", "test", 80, 24, sink, Box::new(|_| {})).unwrap();
         h.manager.write(info.id, "\n").unwrap();
 
         match events.recv_timeout(Duration::from_secs(10)).expect("exit event after reattach") {
@@ -1641,6 +2137,51 @@ mod tests {
         }
         assert_eq!(completed.try_recv(), Ok(Some(7)));
         assert!(h.events.try_recv().is_err(), "exit delivered to the old sink");
+    }
+
+    #[test]
+    fn every_window_attached_to_a_terminal_sees_its_output() {
+        let h = harness();
+        let collect = || {
+            let (tx, rx) = mpsc::channel::<String>();
+            let on_output: OutputFn = Box::new(move |s| {
+                let _ = tx.send(s);
+            });
+            (on_output, rx)
+        };
+        let until = |rx: &Receiver<String>, needle: &str| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut seen = String::new();
+            while !seen.contains(needle) {
+                let left = deadline.saturating_duration_since(Instant::now());
+                seen.push_str(&rx.recv_timeout(left).unwrap_or_else(|_| panic!("no {needle:?} in {seen:?}")));
+            }
+        };
+        let (desktop_out, desktop) = collect();
+        let info = h
+            .manager
+            .spawn(
+                sh("read a; echo got-$a; read b; echo got-$b; read _"),
+                ("project".into(), "desktop".into()),
+                h.sink.clone(),
+                desktop_out,
+                None,
+            )
+            .unwrap();
+        let listed = h.manager.list_key("project", "phone");
+        assert_eq!(listed.iter().map(|s| (s.id, s.shown)).collect::<Vec<_>>(), [(info.id, false)]);
+        let (phone_out, phone) = collect();
+        let attached = h.manager.reattach(info.id, "project", "phone", 0, 0, h.sink.clone(), phone_out).unwrap();
+        assert!(attached.session.shown);
+        h.manager.write(info.id, "one\n").unwrap();
+        until(&desktop, "got-one");
+        until(&phone, "got-one");
+        h.manager.drop_viewer("phone");
+        assert!(!h.manager.list_key("project", "phone")[0].shown);
+        h.manager.write(info.id, "two\n").unwrap();
+        until(&desktop, "got-two");
+        assert!(phone.try_recv().is_err(), "a window that left still gets output");
+        h.manager.kill(info.id).unwrap();
     }
 
     #[test]
@@ -1712,7 +2253,7 @@ mod tests {
                 (80, 24),
                 Box::new(channel),
                 rx,
-                "test".into(),
+                ("test".into(), "test".into()),
                 h.sink.clone(),
                 Box::new(move |s| {
                     let _ = tx.send(s);
@@ -1742,21 +2283,94 @@ mod tests {
         let (feed, rx) = feed();
         let info = h
             .manager
-            .attach("host".into(), (80, 24), Box::new(channel), rx, "test".into(), h.sink.clone(), Box::new(|_| {}))
+            .attach(
+                "host".into(),
+                (80, 24),
+                Box::new(channel),
+                rx,
+                ("test".into(), "test".into()),
+                h.sink.clone(),
+                Box::new(|_| {}),
+            )
             .unwrap();
         h.manager.kill(info.id).unwrap();
         assert_eq!(*log.lock(), ["close"]);
         drop(feed);
         assert_eq!(wait_exit(&h, info.id), None);
     }
+
+    /// After the shell is reaped its process group is gone. Escalation must not
+    /// SIGKILL the bare pid: that id may already belong to another process.
+    #[test]
+    fn force_kill_does_not_signal_a_pid_after_its_group_is_gone() {
+        use std::os::unix::process::CommandExt;
+        let mut cmd = std::process::Command::new("true");
+        cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        cmd.process_group(0);
+        let mut child = cmd.spawn().expect("true");
+        let pid = child.id() as i32;
+        child.wait().expect("reap group leader");
+        let _trace_guard = KILL_TRACE_LOCK.lock();
+        let _ = take_kill_trace();
+        force_kill_group(pid);
+        let trace = take_kill_trace();
+        let bare: Vec<_> = trace.iter().copied().filter(|(target, _)| *target == pid).collect();
+        assert!(bare.is_empty(), "force_kill_group signaled pid {pid} after its process group was gone: {trace:?}");
+        assert!(
+            trace.iter().any(|(target, sig)| *target == -pid && *sig == libc::SIGKILL),
+            "force_kill_group should still signal the process group: {trace:?}"
+        );
+    }
 }
 
 /// `resolve_shell` / `default_msystem` / `default_chere_invoking` behave the
 /// same on every platform, so their Windows side (Git Bash login start-up,
-/// MSYSTEM, CHERE_INVOKING) is tested everywhere.
+/// MSYSTEM, CHERE_INVOKING) is tested everywhere. So is the process tree that
+/// Windows uses in place of a foreground process group.
 #[cfg(test)]
 mod shell_start_on_every_platform {
     use super::*;
+
+    #[test]
+    fn descendants_survive_parent_cycles() {
+        let processes = [(10, 1), (11, 10), (12, 11), (20, 1), (30, 31), (31, 30)];
+        assert_eq!(descendants_of(&processes, 10, &[10, 12, 20, 30, 99]), [10, 12]);
+    }
+
+    #[test]
+    fn a_shell_runs_a_command_while_it_has_a_child() {
+        // (pid, parent): 10 is an idle shell, 20 runs 21, 30 is a launcher of 31.
+        let processes = [(10, 1), (20, 1), (21, 20), (30, 1), (31, 30)];
+        assert!(!runs_command(&processes, 10, false));
+        assert!(runs_command(&processes, 20, false));
+        // The launcher's own shell child is not a command; that shell's children are.
+        assert!(runs_command(&processes, 30, false));
+        assert!(!runs_command(&processes, 30, true));
+        let running = [(30, 1), (31, 30), (32, 31)];
+        assert!(runs_command(&running, 30, true));
+        // A launcher that started more than its shell runs something.
+        assert!(runs_command(&[(30, 1), (31, 30), (33, 30)], 30, true));
+        // A process listed as its own parent (the idle process) is not its child.
+        assert!(!runs_command(&[(0, 0)], 0, false));
+    }
+
+    #[test]
+    fn git_for_windows_bash_is_a_launcher() {
+        let root = std::env::temp_dir().join(format!("openidea-git-launcher-{}", std::process::id()));
+        let exe = |path: &Path| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"").unwrap();
+        };
+        exe(&root.join("Git").join("bin").join("bash.exe"));
+        exe(&root.join("Git").join("usr").join("bin").join("bash.exe"));
+        exe(&root.join("msys64").join("usr").join("bin").join("bash.exe"));
+        let text = |p: PathBuf| p.to_string_lossy().into_owned();
+        assert!(is_git_launcher(&text(root.join("Git").join("bin").join("bash.exe"))));
+        // The real shell, and an MSYS2 bash without a launcher, are shells themselves.
+        assert!(!is_git_launcher(&text(root.join("Git").join("usr").join("bin").join("bash.exe"))));
+        assert!(!is_git_launcher(&text(root.join("msys64").join("usr").join("bin").join("bash.exe"))));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn powershell_update_notifications_default_to_off_on_windows() {
@@ -1877,6 +2491,7 @@ mod windows_sessions {
             cols: 120,
             rows: 30,
             shell_integration,
+            use_project_sdks: false,
         }
     }
 
@@ -1886,7 +2501,7 @@ mod windows_sessions {
         let on_output = Box::new(move |s| {
             let _ = tx.send(s);
         });
-        (manager.spawn(opts, "test".into(), sink, on_output, None).unwrap(), rx)
+        (manager.spawn(opts, ("test".into(), "test".into()), sink, on_output, None).unwrap(), rx)
     }
 
     /// Output until `needle`, answering ConPTY's start-up queries as xterm.js does: it
@@ -1981,6 +2596,7 @@ mod windows_environment {
             cols: 120,
             rows: 30,
             shell_integration: false,
+            use_project_sdks: false,
         }
     }
 
@@ -1991,7 +2607,7 @@ mod windows_environment {
         let info = manager
             .spawn(
                 opts,
-                "test".into(),
+                ("test".into(), "test".into()),
                 sink,
                 Box::new(move |s| {
                     let _ = tx.send(s);
@@ -2052,5 +2668,95 @@ mod windows_environment {
         let (info, rx) = spawn(&manager, cmd(&format!("echo value=%{name}%")));
         let out = read_until(&manager, info.id, &rx, "value=installed-later");
         assert!(out.contains("value=installed-later"), "{out:?}");
+    }
+}
+
+/// Real ConPTY sessions on Windows.
+#[cfg(all(test, windows))]
+mod windows_busy {
+    use super::*;
+    use std::sync::mpsc::Receiver;
+
+    fn spawn(manager: &TerminalManager, shell: &str, shell_integration: bool) -> (TerminalInfo, Receiver<String>) {
+        let (tx, rx) = mpsc::channel();
+        let opts = TerminalOptions {
+            cwd: std::env::temp_dir().into(),
+            shell: Some(shell.into()),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            cols: 120,
+            rows: 30,
+            shell_integration,
+            use_project_sdks: false,
+        };
+        let on_output = Box::new(move |s| {
+            let _ = tx.send(s);
+        });
+        (manager.spawn(opts, ("test".into(), "test".into()), Arc::new(|_| {}), on_output, None).unwrap(), rx)
+    }
+
+    /// Output for `wait`, or until `needle` shows, answering ConPTY's start-up queries as
+    /// xterm.js does.
+    fn pump(manager: &TerminalManager, id: TerminalId, rx: &Receiver<String>, needle: &str, wait: Duration) -> String {
+        let until = Instant::now() + wait;
+        let mut out = String::new();
+        while Instant::now() < until && (needle.is_empty() || !out.contains(needle)) {
+            let Ok(chunk) = rx.recv_timeout(Duration::from_millis(20)) else { continue };
+            if chunk.contains("\x1b[6n") {
+                let _ = manager.write(id, "\x1b[1;1R");
+            }
+            if chunk.contains("\x1b[c") {
+                let _ = manager.write(id, "\x1b[?1;2c");
+            }
+            out.push_str(&chunk);
+        }
+        out
+    }
+
+    /// Git for Windows' `bin\bash.exe` runs the real bash as its child: an idle Git Bash
+    /// must not count as running a command (closing its tab asked every time).
+    #[test]
+    fn idle_git_bash_is_not_busy() {
+        let Some(bash) = ["ProgramFiles", "ProgramW6432"]
+            .iter()
+            .filter_map(std::env::var_os)
+            .map(|dir| PathBuf::from(dir).join("Git").join("bin").join("bash.exe"))
+            .find(|p| p.is_file())
+        else {
+            eprintln!("Git for Windows is not installed: skipped");
+            return;
+        };
+        let manager = TerminalManager::new();
+        let (info, rx) = spawn(&manager, &bash.to_string_lossy(), true);
+        let prompt = "\x1b]133;B\x07";
+        let out = pump(&manager, info.id, &rx, prompt, Duration::from_secs(20));
+        assert!(out.contains(prompt), "no prompt: {out:?}");
+        assert!(!manager.is_busy(info.id).unwrap(), "an idle Git Bash counts as busy");
+        assert_eq!(manager.list_key("test", "test").iter().map(|s| s.command_running).collect::<Vec<_>>(), [false]);
+        // MSYS programs are no Windows children of bash: the integration's marks tell.
+        manager.write(info.id, "sleep 2\r").unwrap();
+        pump(&manager, info.id, &rx, "\x1b]133;C\x07", Duration::from_secs(5));
+        assert!(manager.is_busy(info.id).unwrap(), "`sleep` in Git Bash is a command");
+        pump(&manager, info.id, &rx, prompt, Duration::from_secs(10));
+        assert!(!manager.is_busy(info.id).unwrap(), "the command finished");
+        // Its directory is reported as a Windows path.
+        manager.write(info.id, "cd /c/Windows\r").unwrap();
+        let out = pump(&manager, info.id, &rx, "file://", Duration::from_secs(5));
+        pump(&manager, info.id, &rx, prompt, Duration::from_secs(5));
+        assert_eq!(manager.list_key("test", "test")[0].cwd, "C:/Windows", "{out:?}");
+        let _ = manager.kill(info.id);
+    }
+
+    #[test]
+    fn cmd_is_busy_while_a_program_runs() {
+        let comspec = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into());
+        let manager = TerminalManager::new();
+        let (info, rx) = spawn(&manager, &comspec, false);
+        pump(&manager, info.id, &rx, "", Duration::from_millis(500));
+        assert!(!manager.is_busy(info.id).unwrap());
+        manager.write(info.id, "ping -n 20 127.0.0.1\r").unwrap();
+        pump(&manager, info.id, &rx, "", Duration::from_millis(500));
+        assert!(manager.is_busy(info.id).unwrap());
+        let _ = manager.kill(info.id);
     }
 }

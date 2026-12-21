@@ -29,10 +29,13 @@ test("Search Everywhere finds and runs an action", async ({ workbench: page }) =
 const ROOT = "/dev/acme-api";
 const SERVICE = `${ROOT}/src/main/kotlin/com/acme/orders/service/OrderService.kt`;
 
-test("Search Everywhere finds a file and opens it", async ({ workbench: page }) => {
+test("Search Everywhere opens the first file on Enter while workspace symbols are pending", async ({
+  workbench: page,
+}) => {
   // The project's file index is stubbed at the IPC layer.
   await stubDesktop(page);
   await page.evaluate((path) => {
+    window.__ipc.handlers.lsp_workspace_symbols = () => new Promise(() => {});
     window.__ipc.handlers.find_files = (args) =>
       String(args.query).startsWith("OrderSer")
         ? [{ path, relPath: path.slice("/dev/acme-api/".length), score: 100, indices: [] }]
@@ -45,6 +48,89 @@ test("Search Everywhere finds a file and opens it", async ({ workbench: page }) 
   await page.keyboard.press("Enter");
   await expect(page.getByRole("tab", { name: "OrderService.kt" })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("textbox", { name: `Editor for ${SERVICE}` })).toBeVisible();
+});
+
+test("a trailing slash narrows All and Files to folders and Enter selects the folder", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate((root) => {
+    const folder = "src/commission";
+    const file = `${folder}/LICENSE`;
+    const hit = (rel: string) => ({ path: `${root}/${rel}`, relPath: rel, score: 100, indices: [] });
+    window.__ipc.handlers.find_files = ({ query }) => (file.includes(String(query)) ? [hit(file)] : []);
+    window.__ipc.handlers.find_dirs = ({ query }) =>
+      `${folder}/`.includes(String(query)) ? [{ ...hit(folder), relPath: `${folder}/` }] : [];
+    window.__ipc.handlers.fs_read_dir = ({ path }) =>
+      path === `${root}/src` ? [{ name: "commission", path: `${root}/${folder}`, kind: "dir" }] : [];
+  }, ROOT);
+  await doubleShift(page);
+  const dialog = page.getByRole("dialog", { name: "Search Everywhere" });
+  const input = dialog.getByRole("combobox");
+  const rows = dialog.getByRole("option");
+  await input.fill("/");
+  await expect(rows.filter({ hasText: "/files" })).toBeVisible();
+  await input.fill("commission/");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.getByText("commission", { exact: true })).toBeVisible();
+  await input.press("Backspace");
+  await expect(rows.filter({ hasText: "LICENSE" })).toBeVisible();
+  await input.fill("commission/LIC");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("LICENSE");
+  await dialog.getByRole("tab", { name: "Files", exact: true }).click();
+  await input.fill("src/commission/");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.getByText("commission", { exact: true })).toBeVisible();
+  await dialog.getByRole("tab", { name: "All", exact: true }).click();
+  await input.fill("commission/");
+  await input.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("treeitem", { name: "commission", exact: true })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+});
+
+test("Find in Files from the Project tree searches the selected excluded folder", async ({ workbench: page }) => {
+  const editor = await openFromTree(page, "settings.gradle.kts");
+  // The sample project marks build and generated as excluded.
+  const folder = page.getByRole("treeitem", { name: "build", exact: true });
+  await folder.click();
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const keymapModule = "/src/platform/keymap.ts";
+    const platformModule = "/src/platform/platformInfo.ts";
+    const { usePlatform } = await import(/* @vite-ignore */ platformModule);
+    const { applyKeymapSettings } = await import(/* @vite-ignore */ keymapModule);
+    usePlatform.setState({ os: "linux" });
+    applyKeymapSettings("intellij-windows", {});
+    window.__ipc.handlers.search_validate = () => null;
+    window.__ipc.handlers.search_start = () => null;
+  });
+  const dialog = page.getByRole("dialog", { name: "Find in Files" });
+  const query = dialog.getByRole("textbox", { name: "Text to find" });
+  const scopeFor = async (pattern: string) =>
+    (await ipcCalls(page, "search_start"))
+      .map((args) => args.query as SearchQuery)
+      .find((sent) => sent.pattern === pattern)?.scope;
+
+  // Ctrl+F in the tree stays its speed search.
+  await expect(page.getByRole("tree", { name: "Project" })).toBeFocused();
+  await page.keyboard.press("Control+f");
+  await expect(dialog).toBeHidden();
+  await page.keyboard.press("Escape");
+
+  await editor.locator(".cm-content").click();
+  await page.keyboard.press("Control+Shift+f");
+  await query.fill("project probe");
+  await expect.poll(() => scopeFor("project probe")).toEqual({ kind: "project" });
+  await page.keyboard.press("Escape");
+
+  await folder.click();
+  await expect(page.getByRole("tree", { name: "Project" })).toBeFocused();
+  await page.keyboard.press("Control+Shift+f");
+  await expect(dialog.getByRole("textbox", { name: "Directory" })).toHaveValue(`${ROOT}/build`);
+  await query.fill("folder probe");
+  await expect.poll(() => scopeFor("folder probe")).toEqual({ kind: "directory", path: `${ROOT}/build` });
 });
 
 test("Find in Files streams matches by file and opens the chosen one at its line", async ({ workbench: page }) => {
@@ -273,4 +359,46 @@ test("the Find tool window keeps the selected preview and replacement actions wh
   await expect(confirmation).toBeVisible();
   await confirmation.getByRole("button", { name: "Cancel" }).click();
   await expect(confirmation).toBeHidden();
+});
+
+test("Files with All Places lists a dependency jar's entries with the jar's name and opens them", async ({
+  workbench: page,
+}) => {
+  await stubDesktop(page);
+  await page.evaluate(async (root) => {
+    const jar = "/m2/org/demo/demo-core/1.0/demo-core-1.0.jar";
+    const hit = (path: string, relPath: string, score: number) => ({ path, relPath, score, indices: [] });
+    window.__ipc.handlers.find_files = () => [
+      hit(`${root}/src/main/resources/demo.yml`, "src/main/resources/demo.yml", 90),
+    ];
+    window.__ipc.handlers.find_library_files = ({ roots }) =>
+      (roots as string[]).includes(`${jar}!`)
+        ? [hit(`${jar}!/META-INF/demo.properties`, "META-INF/demo.properties", 80)]
+        : [];
+  }, ROOT);
+  await doubleShift(page);
+  const dialog = page.getByRole("dialog", { name: "Search Everywhere" });
+  await dialog.getByRole("tab", { name: "Files", exact: true }).click();
+  const input = dialog.getByRole("combobox", { name: "Search query" });
+  await input.fill("demo");
+  const rows = dialog.getByRole("option");
+  await expect(rows.filter({ hasText: "demo.yml" })).toBeVisible();
+  await expect(rows.filter({ hasText: "demo.properties" })).toHaveCount(0);
+
+  await dialog.getByRole("button", { name: "Search scope" }).click();
+  await page.getByRole("option", { name: "All Places" }).click();
+  const entry = rows.filter({ hasText: "demo.properties" });
+  await expect(rows.filter({ hasText: "demo.yml" })).toBeVisible();
+  await expect(entry).toHaveCount(0);
+  // External Libraries list the jar after the search ran: the results follow.
+  await page.evaluate(async () => {
+    const apiPath = "/src/editor/api.ts";
+    (await import(/* @vite-ignore */ apiPath)).setLibraryRoots("externalLibraries", [
+      "/m2/org/demo/demo-core/1.0/demo-core-1.0.jar!",
+    ]);
+  });
+  await expect(entry).toContainText("demo-core-1.0.jar");
+  await expect(rows.nth(1)).toContainText("demo.properties");
+  await entry.click();
+  await expect(page.getByRole("tab", { name: "demo.properties" })).toHaveAttribute("aria-selected", "true");
 });

@@ -88,7 +88,7 @@ test("the Usages preview match covers the whole row", async ({ workbench: page }
   });
   const popup = page.getByRole("dialog", { name: "Usages", exact: true });
   await expect(popup.getByRole("option")).toHaveCount(2);
-  await popup.getByRole("button", { name: /Open in Find Window/ }).click();
+  await popup.getByRole("button", { name: "Open in Find Tool Window" }).click();
   const view = page.getByRole("region", { name: "Find Usages", exact: true });
   const mark = view.locator("mark").first();
   await expect(mark).toHaveText("settlement");

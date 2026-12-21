@@ -1,5 +1,6 @@
 //! Native notebook operations shared by desktop IPC and the remote dispatcher.
 use crate::Host;
+use crate::notebook::NotebookEditResult;
 pub use crate::notebook::NotebookOutputEvent;
 use crate::ops::Channel;
 use ide_command::command;
@@ -14,7 +15,8 @@ pub async fn notebook_open(host: &Host, window: &str, path: String) -> IdeResult
     let path = PathBuf::from(path);
     let path = if path.is_absolute() { path } else { project.root.join(path) };
     let notebooks = project.notebooks.clone();
-    host.blocking(move || notebooks.open(&path)).await
+    let window = window.to_owned();
+    host.blocking(move || notebooks.open_for(&path, &window)).await
 }
 
 #[command(trust = always)]
@@ -37,7 +39,7 @@ pub async fn notebook_edit(
     id: String,
     version: u32,
     edit: NotebookEdit,
-) -> IdeResult<NotebookSnapshot> {
+) -> IdeResult<NotebookEditResult> {
     let notebooks = host.project(window)?.notebooks.clone();
     host.blocking(move || notebooks.edit(&id, version, edit)).await
 }
@@ -69,6 +71,14 @@ pub async fn notebook_reload(host: &Host, window: &str, id: String) -> IdeResult
         .map_err(|error| IdeError::internal(error.to_string()))?
 }
 
+/// Takes the notebook file another program changed, unless it has unsaved changes or is
+/// running here; `None` when nothing was taken.
+#[command(trust = always)]
+pub async fn notebook_reload_external(host: &Host, window: &str, id: String) -> IdeResult<Option<NotebookSnapshot>> {
+    let notebooks = host.project(window)?.notebooks.clone();
+    host.blocking(move || notebooks.reload_external(&id)).await
+}
+
 #[command(trust = trusted)]
 pub async fn notebook_restart(host: &Host, window: &str, id: String) -> IdeResult<NotebookSnapshot> {
     host.require_trust(window)?;
@@ -81,7 +91,8 @@ pub async fn notebook_restart(host: &Host, window: &str, id: String) -> IdeResul
 #[command(trust = always)]
 pub async fn notebook_close(host: &Host, window: &str, id: String) -> IdeResult<()> {
     let notebooks = host.project(window)?.notebooks.clone();
-    tokio::spawn(async move { notebooks.close(&id).await })
+    let window = window.to_owned();
+    tokio::spawn(async move { notebooks.close_for(&id, &window).await })
         .await
         .map_err(|error| IdeError::internal(error.to_string()))?
 }
@@ -275,6 +286,7 @@ ide_command::domain!(
     notebook_open,
     notebook_redo,
     notebook_reload,
+    notebook_reload_external,
     notebook_restart,
     notebook_save,
     notebook_undo,

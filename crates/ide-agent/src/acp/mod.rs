@@ -71,6 +71,11 @@ pub(crate) fn service_warming_up(error: &RpcError) -> bool {
     lower.contains("did not finish activating") || lower.contains("opencode server is unavailable")
 }
 
+/// The elicitation modes this client renders (`elicitation/create`).
+fn elicitation_capabilities() -> Value {
+    json!({ "form": {}, "url": {} })
+}
+
 /// The capabilities this client offers, in v1 form.
 fn client_capabilities() -> Value {
     json!({
@@ -78,11 +83,45 @@ fn client_capabilities() -> Value {
         "terminal": false,
         // Subagents as sessions of their own (ACP subagents RFD; v2 baseline).
         "subagents": {},
-        // Forms the agent asks the user to fill in (`elicitation/create`); not URL mode.
-        "elicitation": { "form": {} },
+        "elicitation": elicitation_capabilities(),
+        "session": session_capabilities(),
         // Cursor exposes model parameters (e.g. Composer `fast`) as separate config options
         // only when the client advertises this flag (undocumented Cursor ACP extension).
+        // Junie (JetBrains Air) omits the `model` configOption from `session/new` unless
+        // the client advertises JetBrains Air model-list capabilities.
+        "_meta": {
+            "parameterizedModelPicker": true,
+            // Cursor's initialize schema drops the top-level subagents capability.
+            "subagents": {},
+            "jetbrains": {
+                "air": {
+                    "capabilities": ["modelList", "knownModels", "providerModels"],
+                },
+            },
+        },
+    })
+}
+
+/// The capabilities this client offers, in v2 form.
+fn v2_capabilities() -> Value {
+    json!({
+        "auth": { "terminal": {} },
+        "elicitation": elicitation_capabilities(),
+        "session": session_capabilities(),
         "_meta": { "parameterizedModelPicker": true },
+    })
+}
+
+/// The `session` capabilities: ghost-text suggestions, `type: "boolean"` config options
+/// (nested under `configOptions` per spec and flat `booleanConfig` for legacy bindings),
+/// session notices, and compaction updates.
+fn session_capabilities() -> Value {
+    json!({
+        "promptSuggestions": {},
+        "booleanConfig": true,
+        "configOptions": { "boolean": {} },
+        "notices": {},
+        "compaction": {},
     })
 }
 
@@ -94,7 +133,7 @@ pub(crate) fn initialize_params(client_info: &Value) -> Value {
     json!({
         "protocolVersion": 2,
         "info": client_info,
-        "capabilities": {},
+        "capabilities": v2_capabilities(),
         "clientCapabilities": client_capabilities(),
         "clientInfo": client_info,
     })
@@ -149,13 +188,14 @@ impl Negotiated {
             "promptCapabilities": {
                 "image": has(prompt, "image"),
                 "audio": has(prompt, "audio"),
+                "documents": has(prompt, "documents"),
                 "embeddedContext": has(prompt, "embeddedContext"),
             },
             "mcpCapabilities": { "http": has(mcp, "http"), "sse": false, "stdio": has(mcp, "stdio") },
         });
         if session.is_some() {
             let mut sc = json!({ "list": {}, "resume": {}, "close": {} });
-            for key in ["fork", "delete", "additionalDirectories"] {
+            for key in ["fork", "delete", "additionalDirectories", "options"] {
                 if has(session, key) {
                     sc[key] = json!({});
                 }
@@ -224,8 +264,7 @@ impl Negotiated {
     }
 }
 
-/// The client side of one agent connection: wraps the task's [`Handler`] and, once
-/// `initialize` has chosen v2, translates what the agent sends.
+/// Wraps the task's [`Handler`] to translate AIR subagent events and ACP v2 messages.
 pub(crate) struct Dialect {
     inner: Arc<dyn Handler>,
     /// 0 until `initialize` answers; then 1 or 2.
@@ -275,7 +314,14 @@ impl Dialect {
     /// Settles the running prompt of `session` on a v2 `state_update`.
     fn on_state(&self, session: &str, update: &Value) {
         let mut turns = self.turns.lock();
-        let Some(turn) = turns.get_mut(session) else { return };
+        let Some(turn) = turns.get_mut(session) else {
+            // The agent can start a turn of its own after our prompt has settled.
+            drop(turns);
+            if let Some(state @ ("running" | "idle")) = update["state"].as_str() {
+                self.deliver(session, json!({"sessionUpdate": crate::SESSION_STATE_UPDATE, "state": state}));
+            }
+            return;
+        };
         let stop = update.get("stopReason").and_then(Value::as_str);
         match update.get("state").and_then(Value::as_str) {
             Some("idle") if turn.started || stop.is_some() => {}
@@ -324,9 +370,57 @@ impl Dialect {
     }
 }
 
+// Cursor can send AIR events even on v1 connections, which bypass the v2 normalizer.
+fn translate_air_subagent(mut params: Value) -> Option<Value> {
+    let update = &params["update"];
+    let spawn = match update["sessionUpdate"].as_str() {
+        Some("subagent_spawned") => true,
+        Some("subagent_state_update") => false,
+        _ => return Some(params),
+    };
+    let child = update["subagentSessionId"].as_str()?;
+    if child.trim().is_empty() || params["sessionId"] == child {
+        return None;
+    }
+    let mut out = json!({ "sessionUpdate": "subagent_update", "sessionId": child });
+    if update["_meta"].is_object() {
+        out["_meta"] = update["_meta"].clone();
+    }
+    if spawn {
+        for (source, target) in [("name", "title"), ("task", "description"), ("capabilities", "capabilities")] {
+            if let Some(value) = update.get(source) {
+                out[target] = value.clone();
+            }
+        }
+        out["state"] = json!({ "state": "running" });
+        if !out["_meta"]["openidea"].is_object() {
+            out["_meta"]["openidea"] = json!({});
+        }
+        out["_meta"]["openidea"]["announce"] = json!(true);
+    } else {
+        let reason = match update["state"].as_str()? {
+            "completed" => "end_turn",
+            "failed" => "error",
+            "cancelled" | "disconnected" => "cancelled",
+            _ => return None,
+        };
+        // Omitted fields leave the card's title and description intact.
+        out["state"] = json!({ "state": "idle", "stopReason": reason });
+        if let Some(meta) = out.pointer_mut("/_meta/openidea").and_then(Value::as_object_mut) {
+            meta.remove("announce");
+        }
+    }
+    params["update"] = out;
+    Some(params)
+}
+
 impl Handler for Dialect {
     fn on_notification(&self, method: &str, params: Value) {
-        if !self.v2() || method != "session/update" {
+        if method != "session/update" {
+            return self.inner.on_notification(method, params);
+        }
+        let Some(params) = translate_air_subagent(params) else { return };
+        if !self.v2() {
             return self.inner.on_notification(method, params);
         }
         let (Some(session), Some(update)) = (params.get("sessionId").and_then(Value::as_str), params.get("update"))
@@ -359,7 +453,7 @@ impl Handler for Dialect {
 
     fn on_request_raw(&self, method: &str, params: Value, raw: &[u8]) -> Result<Value, (i64, String, Option<Value>)> {
         if self.v2() && method == "session/request_permission" {
-            return self.on_request_with_data(method, params);
+            return self.inner.on_request_raw(method, v1_permission_request(params), raw);
         }
         self.inner.on_request_raw(method, params, raw)
     }
@@ -423,14 +517,21 @@ impl Conn {
         params: P,
         cancel: Option<ide_core::CancellationToken>,
     ) -> Result<R, RpcError> {
-        let params = serde_json::to_value(params).map_err(|e| RpcError::Protocol(e.to_string()))?;
+        let mut params = serde_json::to_value(params).map_err(|e| RpcError::Protocol(e.to_string()))?;
         let value = if self.dialect.v2() {
             self.request_v2(method, params, cancel).await?
-        } else if method == "session/load" && self.dialect.resume_load() {
-            // Same request shape, without a replay and without v2's setup translation.
-            self.peer.request("session/resume", params, cancel).await?
         } else {
-            self.peer.request(method, params, cancel).await?
+            if matches!(method, "session/load" | "session/resume")
+                && let Some(obj) = params.as_object_mut()
+            {
+                obj.remove("replayFrom");
+            }
+            if method == "session/load" && self.dialect.resume_load() {
+                // Same request shape, without a replay and without v2's setup translation.
+                self.peer.request("session/resume", params, cancel).await?
+            } else {
+                self.peer.request(method, params, cancel).await?
+            }
         };
         serde_json::from_value(value).map_err(|e| RpcError::Protocol(format!("{method}: {e}")))
     }

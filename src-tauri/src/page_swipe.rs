@@ -33,10 +33,9 @@ fn stroke(window: &WebviewWindow, right: bool) {
 
 pub fn install(window: &WebviewWindow) {
     let target = window.clone();
-    let _ = crate::macos::with_web_view(window, move |webview| {
-        let view = unsafe { Retained::retain(webview.cast::<NSView>()).unwrap() };
-        let Ok(native) = target.ns_window() else { return };
-        let native = native as usize;
+    let _ = window.with_webview(move |webview| {
+        let view = unsafe { Retained::retain(webview.inner().cast::<NSView>()).unwrap() };
+        let native = webview.ns_window() as usize;
         let window = target.clone();
         let block = block2::RcBlock::new(move |event: NonNull<NSEvent>| {
             let event = unsafe { event.as_ref() };

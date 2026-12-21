@@ -11,7 +11,6 @@ node_modules
 dist
 dist-ssr
 # Plugin components are checked in (plugins/build.sh --check keeps them current).
-!plugins/official/*/dist
 !crates/ide-plugin/tests/fixtures/*/dist
 *.local
 
@@ -27,6 +26,7 @@ dist-ssr
 
 # Rust
 target/
+!/crates/ide-ssh/src/target/
 # Tauri generated schemas
 /src-tauri/gen/schemas
 *.tsbuildinfo
@@ -43,3 +43,4 @@ CLAUDE.local.md
 
 # Local reference screenshots
 pycharm-screenshots/
+dist-phone

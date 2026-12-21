@@ -18,6 +18,10 @@ vi.mock("@tauri-apps/api/webview", () => ({
 
 const mermaid = vi.hoisted(() => ({ initialize: vi.fn(), render: vi.fn() }));
 vi.mock("mermaid", () => ({ default: { initialize: mermaid.initialize, render: mermaid.render } }));
+// jsdom runs no module scripts in frames: Mermaid draws in this document.
+vi.mock("@/features/viewers/markdown/mermaidRealm", () => ({
+  loadMermaidRealm: async () => ({ mermaid: (await import("mermaid")).default, document }),
+}));
 
 import { SessionEditor } from "./SessionEditor";
 import { resetMermaidForTests } from "../viewers/markdown/mermaid";
@@ -95,6 +99,7 @@ it.each([false, true])("preserves scroll ownership when a diagram finishes (away
   const block = await waitFor(() => {
     const el = container.querySelector("[data-mermaid]");
     expect(el).not.toBeNull();
+    expect(mermaid.render).toHaveBeenCalled();
     return el as HTMLElement;
   });
   // The stream holds the conversation at the end (the default when no offset was kept).

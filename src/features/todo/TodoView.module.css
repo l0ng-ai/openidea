@@ -3,15 +3,6 @@
   display: flex;
   min-height: 0;
 }
-.toolbar {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  padding: var(--space-1);
-  border-inline-end: 1px solid var(--border);
-  overflow-y: auto;
-}
 .content {
   flex: 1;
   min-width: 0;

@@ -10,6 +10,21 @@ ui-mode = "PowerShell"
 [[language-servers]]
 name = "powershell-editor-services"
 command = "pwsh"
-args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "& \"$env:PSES_BUNDLE_PATH/PowerShellEditorServices/Start-EditorServices.ps1\" -BundledModulesPath $env:PSES_BUNDLE_PATH -LogPath ([IO.Path]::Combine([IO.Path]::GetTempPath(), 'openidea-pses.log')) -SessionDetailsPath ([IO.Path]::Combine([IO.Path]::GetTempPath(), 'openidea-pses.json')) -FeatureFlags @() -AdditionalModules @() -HostName openidea -HostProfileId openidea -HostVersion 1.0.0 -Stdio -LogLevel Normal"]
+args = [
+  "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+  """
+  $bundle = $env:PSES_BUNDLE_PATH; \
+  $start = [IO.Path]::Combine($bundle, 'PowerShellEditorServices', 'Start-EditorServices.ps1'); \
+  if (![IO.File]::Exists($start)) { \
+    $start = [IO.Path]::Combine($bundle, 'Start-EditorServices.ps1'); \
+    if (![IO.File]::Exists($start)) { throw 'Start-EditorServices.ps1 not found under PSES_BUNDLE_PATH' }; \
+    $bundle = ([IO.FileInfo]$start).Directory.Parent.FullName; \
+  }; \
+  & $start -BundledModulesPath $bundle \
+    -LogPath ([IO.Path]::Combine([IO.Path]::GetTempPath(), 'openidea-pses.log')) \
+    -SessionDetailsPath ([IO.Path]::Combine([IO.Path]::GetTempPath(), 'openidea-pses.json')) \
+    -FeatureFlags @() -AdditionalModules @() -HostName openidea -HostProfileId openidea \
+    -HostVersion 1.0.0 -Stdio -LogLevel Normal""",
+]
 requires-env = ["PSES_BUNDLE_PATH"]
 install-hint = "Install PowerShell 7 (pwsh), unzip PowerShellEditorServices.zip from https://github.com/PowerShell/PowerShellEditorServices/releases and set PSES_BUNDLE_PATH to that folder"

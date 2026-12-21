@@ -163,6 +163,7 @@ pub(super) struct ConsoleSession {
 
 impl ConsoleSession {
     /// Runs `statement` on the console's connection; `None` when it has none and needs none.
+    /// `pinned`: a script's, which every statement needs.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn execute(
         &self,
@@ -173,6 +174,7 @@ impl ConsoleSession {
         max_rows: usize,
         request: &CancellationToken,
         schema: Option<&str>,
+        pinned: bool,
     ) -> IdeResult<Option<QueryResult>> {
         let cancel = self.retired.child_token();
         let mut slot = tokio::select! {
@@ -189,7 +191,7 @@ impl ConsoleSession {
         }
         let schema = schema.filter(|s| !s.is_empty());
         if slot.open.is_none() {
-            if !needs_session(statement, pool.driver()) {
+            if !pinned && !needs_session(statement, pool.driver()) {
                 return Ok(None);
             }
             slot.open = Some(tokio::select! {

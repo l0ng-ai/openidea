@@ -27,6 +27,17 @@ fn raw_hunks(old: &[&str], new: &[&str]) -> Vec<(Range<u32>, Range<u32>)> {
     diff.hunks().map(|h| (h.before, h.after)).collect()
 }
 
+/// Lines added and removed from `old` to `new`, like `git diff --numstat`; binary content counts 0.
+pub(crate) fn line_counts(old: &[u8], new: &[u8]) -> (u32, u32) {
+    if old.contains(&0) || new.contains(&0) {
+        return (0, 0);
+    }
+    let (old, new) = (String::from_utf8_lossy(old), String::from_utf8_lossy(new));
+    raw_hunks(&split_lines(&old), &split_lines(&new))
+        .into_iter()
+        .fold((0, 0), |(added, removed), (before, after)| (added + after.len() as u32, removed + before.len() as u32))
+}
+
 /// Gutter hunks of `new` against `old` (both are normalised to LF first).
 pub fn line_hunks(old: &str, new: &str) -> Vec<LineHunk> {
     let old = normalize_eol(old);

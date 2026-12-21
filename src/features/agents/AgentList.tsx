@@ -8,6 +8,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type {
   AgentConfigOption,
+  AgentExecutable,
+  AgentExecutables,
   AgentModelCatalog,
   AgentProvider,
   AgentRegistry,
@@ -16,15 +18,19 @@ import type {
   RegistryAgent,
   RequestId,
 } from "@/bindings";
+import { useFormFactor } from "@/platform/formFactor";
+import { PhoneStack } from "@/ui/PhoneStack";
 import { isCancelled, nextRequestId } from "@/platform/ipc";
 import { tx, useTxTemplate } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
+import { hostSupports } from "@/platform/hostCommands";
 import { useRemote } from "@/platform/remote";
 import clsx from "clsx";
 import {
   Button,
   copyText,
   Dialog,
+  EditableCombo,
   Icon,
   IconButton,
   Input,
@@ -32,15 +38,24 @@ import {
   ProgressBar,
   SearchField,
   Select,
+  useSheetNav,
   Spinner,
   T,
+  type SelectOption,
 } from "@/ui";
 import { useSettingsForm } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { CliSignInDialog, type SignInTarget } from "@/workbench/CliSignInDialog";
 import { AgentCliInstall, AgentCliUpdate } from "./AgentCli";
-import { approvalDefaults, cursorModelDefaults, isPerModelOption } from "./composerModel";
-import { providerIcon, slugifyId } from "./model";
+import {
+  approvalDefaults,
+  cursorModelDefaults,
+  isPerModelOption,
+  TASK_ONLY_APPROVAL,
+  withCustomModels,
+} from "./composerModel";
+import { findableById, typedModelSearch } from "./ConfigPickers";
+import { providerLogo, slugifyId } from "./model";
 import { useAgents } from "./store";
 import {
   DISTRIBUTION_LABEL,
@@ -53,6 +68,8 @@ import {
   type CommandsBackend,
   type RegistryBackend,
 } from "./registry";
+import { Row } from "./AgentSettingsRow";
+import { ModelServiceRow } from "./ModelService";
 import styles from "./AgentList.module.css";
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -60,6 +77,26 @@ const COPILOT_GITHUB_ACCOUNT_ENV = "OPENIDEA_COPILOT_GITHUB_ACCOUNT";
 
 const launchEnv = (env: Record<string, string>) =>
   Object.fromEntries(Object.entries(env).filter(([name]) => name !== COPILOT_GITHUB_ACCOUNT_ENV));
+
+/** The variable that gives a copy of a built-in agent its own configuration directory and sign-in. */
+const CONFIG_DIR_ENV: Record<string, string> = {
+  claude: "CLAUDE_CONFIG_DIR",
+  copilot: "COPILOT_HOME",
+};
+
+/** Paths in environment variables reach the agent as written: nothing expands `~`. */
+function copyEnvHint(base: string): string {
+  const variable = CONFIG_DIR_ENV[base];
+  return variable
+    ? tx`Set ${variable} to give this copy its own configuration and sign-in. Paths must be absolute: ~ is not expanded.`
+    : tx(
+        "Variables this copy starts with, such as its own configuration directory. Paths must be absolute: ~ is not expanded.",
+      );
+}
+
+/** The name of agent `id` in the list, else the id itself. */
+const providerName = (providers: readonly AgentProvider[], id: string | null | undefined) =>
+  id ? (providers.find((p) => p.id === id)?.name ?? id) : null;
 
 /** How often the page checks on installs it did not start. */
 const BACKGROUND_POLL_MS = 1500;
@@ -76,8 +113,8 @@ interface Agent {
   registry: RegistryAgent | null;
 }
 
-type Row = { section: string } | Agent;
-const isSection = (r: Row): r is { section: string } => "section" in r;
+type AgentRow = { section: string } | Agent;
+const isSection = (r: AgentRow): r is { section: string } => "section" in r;
 
 interface Job {
   id: string;
@@ -86,6 +123,9 @@ interface Job {
   fraction: number | null;
   message: string;
 }
+
+const agentLogo = ({ id, provider, registry }: Agent) =>
+  providerLogo(provider ?? { id, icon: { registryUrl: registry?.iconUrl } });
 
 const runnable = (a: Agent) =>
   a.provider
@@ -103,7 +143,7 @@ function matches(a: Agent, query: string): boolean {
  * The list's rows: runnable agents in the order the backend gives them, then the ones that
  * can be installed (built-ins not found first, then the registry's), each under a header.
  */
-export function agentRows(providers: AgentProvider[], registry: RegistryAgent[], query: string): Row[] {
+export function agentRows(providers: AgentProvider[], registry: RegistryAgent[], query: string): AgentRow[] {
   const byId = new Map(registry.map((r) => [r.id, r]));
   const known = new Set(providers.map((p) => p.id));
   const all: Agent[] = [
@@ -141,7 +181,7 @@ export function agentStatus(
   return null;
 }
 
-function AgentItem({ agent, working }: { agent: Agent; working: boolean }) {
+function AgentItem({ agent, working, phone }: { agent: Agent; working: boolean; phone: boolean }) {
   const status = agent.provider
     ? agentStatus(agent.provider, agent.registry)
     : registryUpdate(null, agent.registry)
@@ -149,7 +189,7 @@ function AgentItem({ agent, working }: { agent: Agent; working: boolean }) {
       : null;
   return (
     <div className={clsx(styles.agentRow, !runnable(agent) && styles.agentMissing)}>
-      <Icon name={providerIcon(agent.id)} size={16} />
+      <Icon name={agentLogo(agent)} size={16} />
       <span className={styles.agentName}>{agent.name}</span>{" "}
       {working ? (
         <Spinner size={12} />
@@ -160,6 +200,7 @@ function AgentItem({ agent, working }: { agent: Agent; working: boolean }) {
           </span>
         )
       )}
+      {phone && <Icon name="chevron-right" size={16} />}
     </div>
   );
 }
@@ -186,10 +227,14 @@ export function AgentList({
   const [registryError, setRegistryError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
+  const phone = useFormFactor((s) => s.formFactor === "phone");
+  const [showAgent, setShowAgent] = useState(false);
   const [job, setJob] = useState<Job | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [adding, setAdding] = useState(false);
+  const [duplicating, setDuplicating] = useState<AgentProvider | null>(null);
+  const master = useRef<HTMLDivElement>(null);
   const [importing, setImporting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -228,10 +273,29 @@ export function AgentList({
     if (backend === tauriCommands) cachedProviders = list;
     setProviders(list);
   }, [backend]);
+  const retryProviders = useCallback(() => {
+    setError(null);
+    setProviders(null);
+    void refresh().catch((e: unknown) => setError(errorText(e)));
+  }, [refresh]);
   const changed = useCallback(() => {
     void refresh().catch((e: unknown) => setError(errorText(e)));
     onChanged?.();
   }, [refresh, onChanged]);
+  // Return focus once the list is interactive again after a duplicate or a phone detail.
+  const focusList = useRef(false);
+  useEffect(() => {
+    if (!focusList.current || duplicating) return;
+    focusList.current = false;
+    master.current?.querySelector<HTMLElement>('[role="listbox"]')?.focus();
+  }, [duplicating, showAgent]);
+  const duplicated = (id: string) => {
+    setDuplicating(null);
+    setShowAgent(false);
+    setSelected(id);
+    focusList.current = true;
+    changed();
+  };
 
   // Installs started before the page opened: follow them until they end.
   const background = registry?.agents.some((a) => a.installing) ?? false;
@@ -266,12 +330,37 @@ export function AgentList({
     [providers, registry, query],
   );
 
+  const found = rows.findIndex((r) => !isSection(r) && r.id === selected);
+  const index = found >= 0 ? found : rows.findIndex((r) => !isSection(r));
+  const agent = index >= 0 ? (rows[index] as Agent) : null;
+  const name = phone && showAgent && found >= 0 && !error ? agent?.name : undefined;
+  const nav = useMemo(
+    () =>
+      name
+        ? {
+            title: name,
+            backLabel: "Coding Agents",
+            back: () => {
+              focusList.current = true;
+              setShowAgent(false);
+            },
+          }
+        : null,
+    [name],
+  );
+  useSheetNav(nav);
+
   if (error)
     return (
       <div className={styles.pageError}>
         <p className={styles.error} role="alert">
           {error}
         </p>
+        <div className={styles.pageErrorActions}>
+          <Button size="small" variant="secondary" onClick={retryProviders}>
+            <T>Retry</T>
+          </Button>
+        </div>
       </div>
     );
 
@@ -328,6 +417,7 @@ export function AgentList({
     setRemoving(agent.id);
     try {
       await backend.removeCustom(agent.id);
+      setShowAgent(false);
       changed();
     } catch (e) {
       setAgentError(agent.id, errorText(e));
@@ -373,6 +463,7 @@ export function AgentList({
     setRemoving(agent.id);
     try {
       await registryBackend.remove(agent.id);
+      setShowAgent(false);
       setRegistry((r) => r && { ...r, agents: afterRemove(r.agents, agent.id) });
       changed();
     } catch (e) {
@@ -382,9 +473,6 @@ export function AgentList({
     }
   };
 
-  const found = rows.findIndex((r) => !isSection(r) && r.id === selected);
-  const index = found >= 0 ? found : rows.findIndex((r) => !isSection(r));
-  const agent = index >= 0 ? (rows[index] as Agent) : null;
   const jobOf = (a: Agent): Job | null =>
     job?.id === a.id
       ? job
@@ -393,98 +481,115 @@ export function AgentList({
         : null;
   const busy = job != null || removing != null || background;
 
+  const list = (
+    <div ref={master} className={styles.master}>
+      <SearchField
+        className={styles.search}
+        value={query}
+        onChange={setQuery}
+        placeholder={tx("Search agents")}
+        aria-label="Search agents"
+        clearable
+      />
+      {rows.length ? (
+        <List
+          className={styles.list}
+          items={rows}
+          getKey={(r) => (isSection(r) ? `section:${r.section}` : r.id)}
+          isSection={isSection}
+          renderSection={(r) => (
+            <div className={styles.listSection}>
+              <T>{(r as { section: string }).section}</T>
+            </div>
+          )}
+          activeIndex={index}
+          onActiveChange={(i) => {
+            const r = rows[i];
+            if (r && !isSection(r)) setSelected(r.id);
+          }}
+          onActivate={(row) => {
+            if (!phone || isSection(row)) return;
+            setSelected(row.id);
+            setShowAgent(true);
+          }}
+          rowHeight={phone ? 44 : 28}
+          sectionHeight={26}
+          aria-label={tx("Agents")}
+          renderItem={(r) => <AgentItem phone={phone} agent={r as Agent} working={jobOf(r as Agent) != null} />}
+        />
+      ) : !providers ? (
+        <div className={styles.loadingList}>
+          <Spinner size={12} />
+          <T>Loading…</T>
+        </div>
+      ) : (
+        query && (
+          <p className={styles.empty}>
+            <T>No agents match</T>
+          </p>
+        )
+      )}
+      <div className={styles.customActions}>
+        <Button size="small" variant="secondary" disabled={busy} onClick={() => setAdding(true)}>
+          <T>Add Custom Agent…</T>
+        </Button>
+        <Button size="small" variant="secondary" disabled={busy || importing} onClick={() => void importAcpJson()}>
+          {importing ? <T>Importing…</T> : <T>Import acp.json</T>}
+        </Button>
+      </div>
+      {notice && (
+        <p className={styles.customNotice} role="status">
+          {notice}
+        </p>
+      )}
+      {(!registry || registry.warning) && (
+        <div className={styles.registryState}>
+          {registryError ? (
+            <span className={styles.error} role="alert">
+              {tx`Cannot load the ACP Registry: ${registryError}`}
+            </span>
+          ) : registry?.warning ? (
+            <span className={styles.warning} role="status">
+              {registry.warning}
+            </span>
+          ) : (
+            <>
+              <Spinner size={12} />
+              <T>Loading the ACP Registry…</T>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+  const details = agent && (
+    <Details
+      key={agent.id}
+      agent={agent}
+      backend={backend}
+      refresh={refresh}
+      onChanged={onChanged}
+      job={jobOf(agent)}
+      busy={busy}
+      removing={removing === agent.id}
+      error={errors[agent.id] ?? null}
+      baseName={providerName(providers ?? [], agent.provider?.base)}
+      onDuplicate={() => setDuplicating(agent.provider)}
+      onInstall={() => void install(agent)}
+      onRemove={() => void remove(agent)}
+      onRemoveCustom={() => void removeCustom(agent)}
+      onCancel={(request) => registryBackend.cancel(request)}
+    />
+  );
   return (
     <div className={styles.split}>
-      <div className={styles.master}>
-        <SearchField
-          className={styles.search}
-          value={query}
-          onChange={setQuery}
-          placeholder={tx("Search agents")}
-          aria-label="Search agents"
-          clearable
-        />
-        {rows.length ? (
-          <List
-            className={styles.list}
-            items={rows}
-            getKey={(r) => (isSection(r) ? `section:${r.section}` : r.id)}
-            isSection={isSection}
-            renderSection={(r) => (
-              <div className={styles.listSection}>
-                <T>{(r as { section: string }).section}</T>
-              </div>
-            )}
-            activeIndex={index}
-            onActiveChange={(i) => {
-              const r = rows[i];
-              if (r && !isSection(r)) setSelected(r.id);
-            }}
-            rowHeight={28}
-            sectionHeight={26}
-            aria-label={tx("Agents")}
-            renderItem={(r) => <AgentItem agent={r as Agent} working={jobOf(r as Agent) != null} />}
-          />
-        ) : !providers ? (
-          <div className={styles.loadingList}>
-            <Spinner size={12} />
-            <T>Loading…</T>
-          </div>
-        ) : (
-          query && (
-            <p className={styles.empty}>
-              <T>No agents match</T>
-            </p>
-          )
-        )}
-        <div className={styles.customActions}>
-          <Button size="small" variant="secondary" disabled={busy} onClick={() => setAdding(true)}>
-            <T>Add Custom Agent…</T>
-          </Button>
-          <Button size="small" variant="secondary" disabled={busy || importing} onClick={() => void importAcpJson()}>
-            {importing ? <T>Importing…</T> : <T>Import acp.json</T>}
-          </Button>
-        </div>
-        {notice && (
-          <p className={styles.customNotice} role="status">
-            {notice}
-          </p>
-        )}
-        {(!registry || registry.warning) && (
-          <div className={styles.registryState}>
-            {registryError ? (
-              <span className={styles.error} role="alert">
-                {tx`Cannot load the ACP Registry: ${registryError}`}
-              </span>
-            ) : registry?.warning ? (
-              <span className={styles.warning} role="status">
-                {registry.warning}
-              </span>
-            ) : (
-              <>
-                <Spinner size={12} />
-                <T>Loading the ACP Registry…</T>
-              </>
-            )}
-          </div>
-        )}
-      </div>
-      {agent && (
-        <Details
-          key={agent.id}
-          agent={agent}
-          backend={backend}
-          refresh={refresh}
-          onChanged={onChanged}
-          job={jobOf(agent)}
-          busy={busy}
-          removing={removing === agent.id}
-          error={errors[agent.id] ?? null}
-          onInstall={() => void install(agent)}
-          onRemove={() => void remove(agent)}
-          onRemoveCustom={() => void removeCustom(agent)}
-          onCancel={(request) => registryBackend.cancel(request)}
-        />
+      {phone ? (
+        <PhoneStack detail={name ? details : null}>{list}</PhoneStack>
+      ) : (
+        <>
+          {list}
+          {details}
+        </>
       )}
       {adding && (
         <CustomAgentModal
@@ -494,6 +599,15 @@ export function AgentList({
             setAdding(false);
             changed();
           }}
+        />
+      )}
+      {duplicating && (
+        <DuplicateAgentModal
+          base={duplicating}
+          providers={providers ?? []}
+          backend={backend}
+          onClose={() => setDuplicating(null)}
+          onSaved={duplicated}
         />
       )}
     </div>
@@ -513,33 +627,6 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-/** "Label: control", with an optional hint under the control. */
-function Row({
-  label,
-  htmlFor,
-  hint,
-  children,
-}: {
-  label: ReactNode;
-  htmlFor?: string;
-  hint?: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <>
-      {htmlFor ? (
-        <label className={styles.label} htmlFor={htmlFor}>
-          {label}
-        </label>
-      ) : (
-        <span className={styles.label}>{label}</span>
-      )}
-      <div className={styles.control}>{children}</div>
-      {hint && <p className={styles.rowHint}>{hint}</p>}
-    </>
-  );
-}
-
 function Details({
   agent,
   backend,
@@ -549,6 +636,8 @@ function Details({
   busy,
   removing,
   error,
+  baseName,
+  onDuplicate,
   onInstall,
   onRemove,
   onRemoveCustom,
@@ -562,6 +651,9 @@ function Details({
   busy: boolean;
   removing: boolean;
   error: string | null;
+  /** The name of the built-in agent this one is a copy of. */
+  baseName: string | null;
+  onDuplicate: () => void;
   onInstall: () => void;
   onRemove: () => void;
   onRemoveCustom: () => void;
@@ -574,7 +666,7 @@ function Details({
   const hasCliInstall = !!provider?.cliInstallCommand;
   const update = registryUpdate(provider, registry);
   const facts = provider
-    ? [providerStatus(provider)]
+    ? [baseName ? tx`Based on ${baseName}` : null, providerStatus(provider)]
     : [
         registry?.version,
         registry?.distribution ? tx(DISTRIBUTION_LABEL[registry.distribution]) : null,
@@ -584,7 +676,7 @@ function Details({
   return (
     <section className={styles.details} aria-label={agent.name}>
       <header className={styles.header}>
-        <Icon name={providerIcon(agent.id)} size={24} />
+        <Icon name={agentLogo(agent)} size={24} />
         <div className={styles.heading}>
           <h3>{agent.name}</h3>
           <div className={styles.facts}>
@@ -624,6 +716,11 @@ function Details({
               {installed && update && canInstall && (
                 <Button size="small" variant="primary" disabled={busy} onClick={onInstall}>
                   Update
+                </Button>
+              )}
+              {provider?.canDuplicate && (
+                <Button size="small" disabled={busy} onClick={onDuplicate}>
+                  Duplicate…
                 </Button>
               )}
               {installed && (
@@ -666,7 +763,15 @@ function Details({
           )}
         </div>
       )}
-      {provider && <ProviderSettings agent={provider} backend={backend} refresh={refresh} onChanged={onChanged} />}
+      {provider && (
+        <ProviderSettings
+          agent={provider}
+          baseName={baseName}
+          backend={backend}
+          refresh={refresh}
+          onChanged={onChanged}
+        />
+      )}
       {registry && (
         <p className={styles.thirdParty}>
           <T>
@@ -720,19 +825,15 @@ function CustomAgentModal({
   onSaved: () => void;
 }) {
   const uid = useId();
-  const [name, setName] = useState("");
-  const [id, setId] = useState("");
-  const [idTouched, setIdTouched] = useState(false);
+  const { name, id, changeName, changeId } = useNamedId("");
   const [command, setCommand] = useState("");
   const [argsText, setArgsText] = useState("");
   const [envText, setEnvText] = useState("");
+  const [icon, setIcon] = useState("");
+  const [iconDark, setIconDark] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const changeName = (next: string) => {
-    setName(next);
-    if (!idTouched) setId(slugifyId(next));
-  };
   const canSave = name.trim().length > 0 && id.trim().length > 0 && command.trim().length > 0 && !saving;
 
   const browse = async () => {
@@ -758,6 +859,8 @@ function CustomAgentModal({
         command: command.trim(),
         args: parseArgs(argsText),
         env: parseEnv(envText),
+        ...(icon.trim() && { icon: icon.trim() }),
+        ...(iconDark.trim() && { iconDark: iconDark.trim() }),
       };
       await backend.saveCustom(input);
       onSaved();
@@ -802,16 +905,7 @@ function CustomAgentModal({
           hint={<T>Letters, digits, dashes and underscores only; names the agent file.</T>}
         >
           <div className={styles.field}>
-            <Input
-              id={`${uid}-id`}
-              mono
-              value={id}
-              placeholder="my-agent"
-              onChange={(e) => {
-                setId(e.target.value);
-                setIdTouched(true);
-              }}
-            />
+            <Input id={`${uid}-id`} mono value={id} placeholder="my-agent" onChange={(e) => changeId(e.target.value)} />
           </div>
         </Row>
         <Row label={<T>Command</T>} htmlFor={`${uid}-command`}>
@@ -852,6 +946,195 @@ function CustomAgentModal({
             />
           </div>
         </Row>
+        {hostSupports("agent_custom_set_icon") && (
+          <IconRows
+            id={uid}
+            name={name.trim()}
+            backend={backend}
+            light={{ value: icon, set: setIcon, saving }}
+            dark={{ value: iconDark, set: setIconDark, saving }}
+            onError={setError}
+          />
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
+/** The image files shown as a custom agent's logo: one for every theme, one for dark themes. */
+function IconRows({
+  id,
+  name,
+  backend,
+  light,
+  dark,
+  onError,
+}: {
+  id: string;
+  name: string;
+  backend: CommandsBackend;
+  light: IconFile;
+  dark: IconFile;
+  onError: (message: string | null) => void;
+}) {
+  const row = (label: string, suffix: string, file: IconFile, hint: string) => (
+    <Row label={<T>{label}</T>} htmlFor={`${id}-${suffix}`} hint={<T>{hint}</T>}>
+      <div className={styles.field}>
+        <Input
+          id={`${id}-${suffix}`}
+          mono
+          value={file.value}
+          disabled={file.saving}
+          onChange={(e) => file.set(e.target.value)}
+        />
+        <IconButton
+          icon="folder-open"
+          title="Browse…"
+          disabled={file.saving}
+          onClick={() =>
+            backend.chooseIcon(name ? tx`Select an icon for ${name}` : tx("Select an icon"), file.value).then(
+              (path) => {
+                if (path) file.set(path);
+                onError(null);
+              },
+              (e: unknown) => onError(errorText(e)),
+            )
+          }
+        />
+        {file.value && <IconButton icon="close" title="Clear" disabled={file.saving} onClick={() => file.set("")} />}
+      </div>
+    </Row>
+  );
+  return (
+    <>
+      {row("Icon", "icon", light, "SVG or PNG file, up to 64 KiB. Empty: the default icon.")}
+      {row("Icon in dark themes", "icon-dark", dark, "Empty: the same icon as in light themes.")}
+    </>
+  );
+}
+
+interface IconFile {
+  value: string;
+  saving: boolean;
+  set: (path: string) => void;
+}
+
+/** A name and the agent-file id suggested from it, until the id is edited. */
+function useNamedId(initialName: string) {
+  const [name, setName] = useState(initialName);
+  const [id, setId] = useState(() => slugifyId(initialName));
+  const [idTouched, setIdTouched] = useState(false);
+  return {
+    name,
+    id,
+    changeName: (next: string) => {
+      setName(next);
+      if (!idTouched) setId(slugifyId(next));
+    },
+    changeId: (next: string) => {
+      setId(next);
+      setIdTouched(true);
+    },
+  };
+}
+
+/** "Claude Code 2", or the first higher number whose name and id are free. */
+function copyName(base: AgentProvider, providers: readonly AgentProvider[]): string {
+  const ids = new Set(providers.map((p) => p.id));
+  const names = new Set(providers.map((p) => p.name));
+  for (let n = 2; ; n++) {
+    const name = `${base.name} ${n}`;
+    if (!ids.has(slugifyId(name)) && !names.has(name)) return name;
+  }
+}
+
+/** Adds a copy of a built-in agent: its launch, with its own name, id and environment. */
+function DuplicateAgentModal({
+  base,
+  providers,
+  backend,
+  onClose,
+  onSaved,
+}: {
+  base: AgentProvider;
+  providers: readonly AgentProvider[];
+  backend: CommandsBackend;
+  onClose: () => void;
+  onSaved: (id: string) => void;
+}) {
+  const uid = useId();
+  const { name, id, changeName, changeId } = useNamedId(copyName(base, providers));
+  const [envText, setEnvText] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const saved = useRef(false);
+  const canSave = name.trim().length > 0 && id.trim().length > 0 && !saving;
+
+  const save = async () => {
+    if (!canSave) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const input: CustomAgentInput = {
+        id: id.trim(),
+        name: name.trim(),
+        command: "",
+        base: base.id,
+        env: parseEnv(envText),
+      };
+      await backend.saveCustom(input);
+      saved.current = true;
+      onSaved(input.id);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={tx`Duplicate ${base.name}`}
+      width={560}
+      restoreFocus={() => !saved.current}
+      buttons={[
+        { label: "Duplicate", role: "default", disabled: !canSave, onClick: () => void save() },
+        { label: "Cancel", role: "cancel", onClick: onClose },
+      ]}
+    >
+      <div className={`${styles.form} ${styles.dialogForm}`}>
+        {error && (
+          <p className={styles.error} role="alert" style={{ gridColumn: "1 / -1" }}>
+            {error}
+          </p>
+        )}
+        <Row label={<T>Name</T>} htmlFor={`${uid}-name`}>
+          <div className={styles.field}>
+            <Input id={`${uid}-name`} data-autofocus value={name} onChange={(e) => changeName(e.target.value)} />
+          </div>
+        </Row>
+        <Row
+          label={<T>ID</T>}
+          htmlFor={`${uid}-id`}
+          hint={<T>Letters, digits, dashes and underscores only; names the agent file.</T>}
+        >
+          <div className={styles.field}>
+            <Input id={`${uid}-id`} mono value={id} onChange={(e) => changeId(e.target.value)} />
+          </div>
+        </Row>
+        <Row label={<T>Environment variables</T>} htmlFor={`${uid}-env`} hint={copyEnvHint(base.id)}>
+          <div className={styles.field}>
+            <Input
+              id={`${uid}-env`}
+              mono
+              value={envText}
+              placeholder="NAME=value; OTHER=value"
+              onChange={(e) => setEnvText(e.target.value)}
+            />
+          </div>
+        </Row>
       </div>
     </Dialog>
   );
@@ -874,13 +1157,39 @@ function providerStatus(agent: AgentProvider): string {
   return agent.installed ? tx("Found on PATH") : tx("Not found on PATH");
 }
 
+/** Reload the executable choices when the provider settings refresh. */
+function useExecutables(backend: CommandsBackend, agent: AgentProvider): AgentExecutables | null {
+  const [found, setFound] = useState<{ agent: AgentProvider; executables: AgentExecutables } | null>(null);
+  const load = agent.commandEditable || (agent.id !== "copilot" && agent.canSignIn) ? backend.executables : undefined;
+  useEffect(() => {
+    if (!load) return;
+    let live = true;
+    load(agent.id).then(
+      (next) => live && setFound({ agent, executables: next }),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [load, agent]);
+  return found?.agent === agent ? found.executables : null;
+}
+
+function executableDetail(install: AgentExecutable): string | undefined {
+  return (
+    [install.version, install.managed ? tx("Installed by OpenIDEA") : null].filter(Boolean).join(" · ") || undefined
+  );
+}
+
 function ProviderSettings({
   agent,
+  baseName,
   backend,
   refresh,
   onChanged,
 }: {
   agent: AgentProvider;
+  baseName: string | null;
   backend: CommandsBackend;
   refresh: () => Promise<void>;
   onChanged?: () => void;
@@ -936,6 +1245,15 @@ function ProviderSettings({
     onChanged?.();
     return formatEnv(launchEnv(parsed));
   });
+  const saveIcon = (dark: boolean) => async (draft: string) => {
+    const path = draft.trim();
+    await backend.setCustomIcon(agent.id, dark, path || null);
+    await refresh();
+    onChanged?.();
+    return path;
+  };
+  const icon = form.useExternal(`agents.${agent.id}.icon`, agent.icon?.file ?? "", saveIcon(false));
+  const iconDark = form.useExternal(`agents.${agent.id}.iconDark`, agent.icon?.fileDark ?? "", saveIcon(true));
   const [error, setError] = useState<string | null>(null);
   const [signInTarget, setSignInTarget] = useState<SignInTarget | null>(null);
   const [copilotStatus, setCopilotStatus] = useState<CopilotAuthStatus | null>(null);
@@ -981,10 +1299,11 @@ function ProviderSettings({
     }
   }, [args.current, argsBase, base, current, saving, refresh]);
   const launch =
-    agent.additionalArgs == null && !usesManagedCli(agent)
+    agent.defaultProgram && agent.additionalArgs == null && !usesManagedCli(agent)
       ? [agent.defaultProgram, ...agent.defaultArgs].join(" ")
       : formatArgs([agent.program, ...agent.args]);
-  const envEditable = agent.commandReadOnlyReason !== "registry" && agent.commandReadOnlyReason !== "customAgent";
+  const envEditable =
+    agent.base != null || (agent.commandReadOnlyReason !== "registry" && agent.commandReadOnlyReason !== "customAgent");
   const canSignInInIde = agent.installed && (agent.canSignIn ?? false);
   const signIn = useRef<HTMLButtonElement>(null);
   const focusSignIn = useRef(false);
@@ -1004,7 +1323,27 @@ function ProviderSettings({
     }
   }, [canSignInInIde]);
   const installCommand = value.trim() === current ? agent.cliInstallCommand : undefined;
-  const commandSpan = agent.loginHint ? (/`([^`]+)`/.exec(agent.loginHint)?.[1] ?? null) : null;
+  const executables = useExecutables(backend, agent);
+  const autoInstall = executables?.installs.find((install) => install.auto);
+  const autoPath =
+    autoInstall && (autoInstall.version ? `${autoInstall.path} (${autoInstall.version})` : autoInstall.path);
+  const autoLabel = tx`Auto-detect (${agent.defaultProgram})`;
+  const executableOptions: SelectOption[] = [
+    { value: "", label: autoLabel, verbatim: true, detail: autoInstall?.path, verbatimDetail: true },
+    ...(executables?.installs ?? []).map((install) => ({
+      value: install.path,
+      label: install.path,
+      verbatim: true,
+      detail: executableDetail(install),
+      verbatimDetail: true,
+    })),
+  ];
+  const loginProgram = executables?.loginProgram;
+  const signInWithEnvironment = canSignInInIde && Object.keys(agent.env).length > 0;
+  const commandSpan =
+    !loginProgram && !signInWithEnvironment && agent.loginHint
+      ? (/`([^`]+)`/.exec(agent.loginHint)?.[1] ?? null)
+      : null;
   const defaultAccountLabel =
     activeCopilotStatus?.authenticated && activeCopilotStatus.login
       ? activeCopilotStatus.authType === "gh-cli"
@@ -1052,7 +1391,17 @@ function ProviderSettings({
   return (
     <>
       {value.trim() === current && agent.installed && agent.canCheckCliUpdate && (
-        <AgentCliUpdate key={agent.program} agent={agent} backend={backend} />
+        <AgentCliUpdate
+          key={agent.id}
+          agent={agent}
+          backend={backend}
+          managed={usesManagedCli(agent)}
+          onChanged={async () => {
+            await refresh();
+            if (agent.id === "copilot") void reloadCopilotStatus();
+            onChanged?.();
+          }}
+        />
       )}
       {!agent.installed && (installCommand || (host && agent.source.kind === "builtin")) && (
         <Section title="CLI version">
@@ -1143,9 +1492,12 @@ function ProviderSettings({
                   <T>Sign In…</T>
                 </Button>
               )}
-              {agent.loginHint && (
+              {(agent.loginHint || loginProgram || signInWithEnvironment) && (
                 <p className={styles.signInHint}>
-                  <LoginHint text={agent.loginHint} />
+                  {loginProgram && tx`Sign-in executable: ${loginProgram}`}
+                  {loginProgram && signInWithEnvironment && " "}
+                  {signInWithEnvironment && <T>Sign in here to use the configured environment.</T>}
+                  {!loginProgram && !signInWithEnvironment && agent.loginHint && <LoginHint text={agent.loginHint} />}
                   {commandSpan && (
                     <IconButton
                       size="small"
@@ -1180,16 +1532,24 @@ function ProviderSettings({
             <Row
               label={<T>Executable</T>}
               htmlFor={`agent-executable-${agent.id}`}
-              hint={<T>Empty: found on PATH. Applies to new sessions.</T>}
+              hint={
+                autoPath ? (
+                  tx`Empty: uses ${autoPath}. Applies to new sessions.`
+                ) : (
+                  <T>Empty: found on PATH. Applies to new sessions.</T>
+                )
+              }
             >
               <div className={styles.field}>
-                <Input
+                <EditableCombo
                   id={`agent-executable-${agent.id}`}
-                  mono
                   value={value}
+                  options={executableOptions}
                   disabled={saving}
-                  placeholder={tx`Auto-detect (${agent.defaultProgram})`}
-                  onChange={(e) => set(e.target.value)}
+                  placeholder={autoLabel}
+                  aria-label={tx("Executable")}
+                  liveEdit
+                  onChange={set}
                 />
                 <IconButton
                   icon="folder-open"
@@ -1214,6 +1574,8 @@ function ProviderSettings({
                 <T>This agent runs through a package runner (npm or uv) and has no executable to choose.</T>
               ) : agent.commandReadOnlyReason === "registry" ? (
                 <T>This agent is installed from the ACP Registry, which launches it.</T>
+              ) : baseName ? (
+                tx`Runs the same command as ${baseName}.`
               ) : (
                 <T>This agent is configured in its agent file.</T>
               )}
@@ -1245,10 +1607,27 @@ function ProviderSettings({
             </Row>
           )}
           {envEditable && (
+            <ModelServiceRow
+              key={agent.id}
+              agent={agent}
+              backend={backend}
+              refresh={async () => {
+                await refresh();
+                onChanged?.();
+              }}
+            />
+          )}
+          {envEditable && (
             <Row
               label={<T>Environment variables</T>}
               htmlFor={`agent-env-${agent.id}`}
-              hint={<T>Override the agent process environment. Applies to new sessions.</T>}
+              hint={
+                agent.base ? (
+                  copyEnvHint(agent.base)
+                ) : (
+                  <T>Override the agent process environment. Applies to new sessions.</T>
+                )
+              }
             >
               <div className={styles.field}>
                 <Input
@@ -1261,6 +1640,16 @@ function ProviderSettings({
                 />
               </div>
             </Row>
+          )}
+          {agent.source.kind === "custom" && hostSupports("agent_custom_set_icon") && (
+            <IconRows
+              id={`agent-${agent.id}`}
+              name={agent.name}
+              backend={backend}
+              light={icon}
+              dark={iconDark}
+              onError={setError}
+            />
           )}
         </div>
         {error && (
@@ -1364,7 +1753,12 @@ export function defaultOptions(
   chosen: Record<string, string>,
   newTaskApprovals: "bypass" | "ask" = "bypass",
 ): AgentConfigOption[] {
-  const baseRaw = agent.config.filter((o) => !isPerModelOption(o) && o.values.length > 1);
+  const baseRaw = agent.config.filter(
+    (o) =>
+      o.id !== TASK_ONLY_APPROVAL &&
+      !isPerModelOption(o) &&
+      (o.values.length > 1 || (o.category === "model" && !!agent.acceptsAnyModel)),
+  );
   const approvals = approvalDefaults(baseRaw, newTaskApprovals);
   const base = baseRaw.map((o) => {
     const policy = approvals[o.id];
@@ -1377,7 +1771,7 @@ export function defaultOptions(
   const modelOption = base.find((o) => o.category === "model");
   const model = (modelOption && chosen[modelOption.id]) || modelOption?.current;
   const rawLevels = (model && agent.thoughtLevels?.[model]) || [];
-  const modelDefaults = cursorModelDefaults(agent.id, rawLevels);
+  const modelDefaults = cursorModelDefaults(agent.base ?? agent.id, rawLevels);
   const levels = rawLevels
     .filter((o) => o.values.length > 1)
     .map((o) => {
@@ -1414,6 +1808,8 @@ function AgentDefaults({
   const all = (form.useValue("agents.defaults") ?? {}) as Record<string, Record<string, string>>;
   const newTaskApprovals = (form.useValue("agents.newTaskApprovals") as "bypass" | "ask" | undefined) ?? "bypass";
   const chosen = all[agent.id] ?? {};
+  const allTyped = (form.useValue("agents.customModels") ?? {}) as Record<string, string[]>;
+  const typedModels = agent.acceptsAnyModel ? (allTyped[agent.id] ?? []) : null;
   const refreshModels = backend.refreshModels;
   const previewCopilotModels = backend.previewCopilotModels;
   const needsAccountCatalog = agent.id === "copilot" && agent.installed && !!(refreshModels || previewCopilotModels);
@@ -1499,7 +1895,11 @@ function AgentDefaults({
       thoughtLevels: { ...agent.thoughtLevels, ...catalog.thoughtLevels },
     };
   }, [agent, catalog, needsAccountCatalog]);
-  const options = defaultOptions(effectiveAgent, chosen, newTaskApprovals);
+  const options = defaultOptions(
+    { ...effectiveAgent, config: [...withCustomModels(effectiveAgent.config, typedModels)] },
+    chosen,
+    newTaskApprovals,
+  );
   const modelOption = options.find((o) => o.category === "model");
   const selectedModel = (modelOption && chosen[modelOption.id]) || modelOption?.current || null;
   const canLoadModelSettings =
@@ -1507,6 +1907,7 @@ function AgentDefaults({
   const unknownModelSettings =
     !!selectedModel &&
     !!modelOption?.values.some((v) => v.value === selectedModel) &&
+    !typedModels?.includes(selectedModel) &&
     !Object.hasOwn(effectiveAgent.thoughtLevels ?? {}, selectedModel);
   const fetchKey =
     authGate === "ready" && agent.installed && canLoadModelSettings && selectedModel && unknownModelSettings
@@ -1596,6 +1997,8 @@ function AgentDefaults({
         }
       }
     }
+    if (typedModels && value && id === modelOption?.id && !modelOption.values.some((v) => v.value === value))
+      form.set("agents.customModels", { ...allTyped, [agent.id]: [...typedModels, value] });
     const { [agent.id]: __, ...others } = all;
     form.set("agents.defaults", Object.keys(next).length ? { ...others, [agent.id]: next } : others);
   };
@@ -1610,27 +2013,30 @@ function AgentDefaults({
             : tx`Agent's default (${fallback})`
           : tx("Agent's default");
         const currentChoice = chosen[o.id] ?? "";
+        const typed = o === modelOption && !!typedModels;
         const unavailableChoice =
           currentChoice && !o.values.some((v) => v.value === currentChoice)
-            ? [{ value: currentChoice, label: tx`${currentChoice} (unavailable)`, verbatim: true, disabled: true }]
+            ? [{ value: currentChoice, label: tx`${currentChoice} (unavailable)`, verbatim: true, disabled: !typed }]
             : [];
+        const values: SelectOption[] = o.values.map((v) => ({
+          value: v.value,
+          label: v.name,
+          verbatim: true,
+          detail: v.description ?? undefined,
+          verbatimDetail: true,
+        }));
         return (
           <Row key={o.id} label={o.name} htmlFor={`agent-default-${agent.id}-${o.id}`}>
             <div className={styles.select}>
               <Select
                 id={`agent-default-${agent.id}-${o.id}`}
                 alignDetails
+                {...(typed && typedModelSearch)}
                 value={currentChoice}
                 options={[
                   { value: "", label: defaultLabel },
                   ...unavailableChoice,
-                  ...o.values.map((v) => ({
-                    value: v.value,
-                    label: v.name,
-                    verbatim: true,
-                    detail: v.description ?? undefined,
-                    verbatimDetail: true,
-                  })),
+                  ...(typed ? findableById(values) : values),
                 ]}
                 onChange={(value) => choose(o.id, value)}
               />

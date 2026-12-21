@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorSelection, EditorState, StateEffect, type Extension } from "@codemirror/state";
 import { EditorView, runScopeHandlers } from "@codemirror/view";
+import { java } from "@codemirror/lang-java";
 import type { CompletionItem } from "@/bindings";
 import { remoteChange, type EditorDocContext } from "@/editor/api";
 import { lspDoc } from "./lsp";
+import * as signature from "./signature";
 import { insertTab, tabOut, tabOutOfScope } from "@/editor/core/cm/smartKeys";
 import {
   completionSymbolKind,
@@ -22,10 +24,13 @@ import {
   explicitCompletion,
   makeCompletion,
   matchRanges,
+  mergeResults,
   completionValidFor,
   pruneItems,
   positionCompletionInfo,
+  compareNearest,
   sortAlphabetically,
+  sortByNearest,
 } from "./completion";
 import {
   acceptCompletion,
@@ -34,6 +39,7 @@ import {
   currentCompletions,
   snippet,
   startCompletion,
+  type CompletionResult,
   type CompletionSource,
 } from "@codemirror/autocomplete";
 import { useProject } from "@/platform/project";
@@ -233,6 +239,15 @@ describe("completion helpers", () => {
   it("detects trigger characters", () => {
     expect(triggerCharacter("a.")).toBe(".");
     expect(triggerCharacter("..")).toBeNull();
+    expect(triggerCharacter('text="@string/', "xml")).toBe("/");
+    expect(triggerCharacter("</", "xml")).toBeNull();
+    expect(triggerCharacter('id="@+id/', "xml")).toBeNull();
+    expect(triggerCharacter("  android:", "xml")).toBe(":");
+    expect(triggerCharacter('android:gravity="', "xml")).toBe('"');
+    expect(triggerCharacter('android:gravity="top|', "xml")).toBe("|");
+    expect(triggerCharacter('app:srcCompat="', "xml")).toBeNull();
+    expect(triggerCharacter('android:gravity="', "html")).toBeNull();
+    expect(triggerCharacter('"@string/', "java")).toBeNull();
     expect(triggerCharacter("a::")).toBe(":");
     expect(triggerCharacter("a:")).toBeNull();
     expect(triggerCharacter("a->")).toBe(">");
@@ -246,6 +261,14 @@ describe("completion helpers", () => {
     expect(triggerCharacter("if (", "java")).toBeNull();
     expect(triggerCharacter("foo(", "kotlin")).toBeNull();
     expect(triggerCharacter("foo(")).toBeNull();
+    // `new ` opens the class lookup in Java, as in IDEA.
+    expect(triggerCharacter("Foo foo = new ", "java")).toBe(" ");
+    expect(triggerCharacter("return new ", "java")).toBe(" ");
+    expect(triggerCharacter("new ", "java")).toBe(" ");
+    expect(triggerCharacter("renew ", "java")).toBeNull();
+    expect(triggerCharacter("a.new ", "java")).toBeNull();
+    expect(triggerCharacter("new  ", "java")).toBeNull();
+    expect(triggerCharacter("x = new ", "kotlin")).toBeNull();
   });
 
   it("finds identifier ends", () => {
@@ -419,6 +442,30 @@ describe("applying completions", () => {
     expect(view.state.sliceDoc(from, to)).toBe("label");
   });
 
+  it.each([true, false])("keeps the file's keywords out of an embedded fragment (in it: %s)", async (inside) => {
+    setInvokeRoute((cmd) => Promise.resolve(cmd === "lsp_completion" ? { items: [], isIncomplete: false } : null));
+    try {
+      const { view } = setup('q = "SELECT * FROM u|";', "", [completionExtension()]);
+      const sql: CompletionSource = () => ({ from: 19, options: [{ label: "users" }] });
+      view.dispatch({
+        effects: StateEffect.appendConfig.of([
+          lspDoc.of({ doc: 1 } as EditorDocContext),
+          EditorState.languageData.of(() => [
+            { autocomplete: ["uint", "ulong"], openideaCompletion: sql },
+            ...(inside ? [{ openideaEmbeddedAt: (_: EditorState, pos: number) => pos >= 5 && pos <= 20 }] : []),
+          ]),
+        ]),
+      });
+      startCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state).map((c) => c.label)).toContain("users"));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const labels = currentCompletions(view.state).map((c) => c.label);
+      expect(labels).toEqual(inside ? ["users"] : ["uint", "ulong", "users"]);
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
   it("leaves an item its server inserts to the server, and puts the caret after what it inserted", async () => {
     const executed: string[] = [];
     setInvokeRoute((cmd) => {
@@ -547,6 +594,39 @@ describe("applying completions", () => {
     expect(view.state.selection.ranges.map((r) => r.head)).toEqual([9, 19]);
   });
 
+  it.each([false, true])("keeps Java references free of parameter hints with multiple carets: %s", async (multiple) => {
+    const { view, req } = setup(multiple ? "Demo::getOr|\ndemo.getOr" : "Demo::getOr|", "", [
+      EditorState.allowMultipleSelections.of(true),
+    ]);
+    if (multiple) {
+      view.dispatch({
+        selection: EditorSelection.create([
+          EditorSelection.cursor(req.pos),
+          EditorSelection.cursor(view.state.doc.length),
+        ]),
+      });
+    }
+    const hints = vi.spyOn(signature, "triggerSignatureHelp").mockImplementation(() => {});
+    try {
+      const method = item({
+        insertText: "getOrderNo",
+        labelDetail: "()",
+        command: { title: "Show parameter hints", command: "editor.action.triggerParameterHints", arguments: [] },
+      });
+      applyLspCompletion(view, makeCompletion(method, { ...req, languageId: "java" }), 6, req.pos, "insert");
+      const reference = "Demo::getOrderNo";
+      const expected = multiple ? reference + "\ndemo.getOrderNo()" : reference;
+      expect(view.state.doc.toString()).toBe(expected);
+      expect(view.state.selection.ranges.map((range) => range.head)).toEqual(
+        multiple ? [reference.length, expected.length] : [reference.length],
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(hints).not.toHaveBeenCalled();
+    } finally {
+      hints.mockRestore();
+    }
+  });
+
   it("does not register a scope when jumping outside closing brackets is off", () => {
     const { view, req } = setup("service.cr|");
     applyLspCompletion(view, makeCompletion(item(), req), 8, 10, "insert");
@@ -643,6 +723,83 @@ describe("applying completions", () => {
     } finally {
       setInvokeRoute(null);
     }
+  });
+
+  it.each([
+    { source: "Demo::getOr|", insertText: "getOrderNo", isSnippet: false, expected: "Demo::getOrderNo" },
+    { source: "Demo::getOr|", insertText: "getOrderNo(${1:index})", isSnippet: true, expected: "Demo::getOrderNo" },
+    { source: "Demo::getOr|", insertText: "getOrderNo$0", isSnippet: true, expected: "Demo::getOrderNo" },
+    {
+      source: "Demo::<String>getOr|",
+      insertText: "getOrderNo",
+      isSnippet: false,
+      expected: "Demo::<String>getOrderNo",
+    },
+    {
+      source: "Demo:: /* getter */ getOr|",
+      insertText: "getOrderNo",
+      isSnippet: false,
+      expected: "Demo:: /* getter */ getOrderNo",
+    },
+    { source: "demo.getOr|", insertText: "getOrderNo", isSnippet: false, expected: "demo.getOrderNo()" },
+    {
+      source: "demo.getOr|::anotherMethod",
+      insertText: "getOrderNo",
+      isSnippet: false,
+      expected: "demo.getOrderNo()::anotherMethod",
+    },
+  ])("accepts $insertText at $source in Java", async ({ source, insertText, isSnippet, expected }) => {
+    const { view } = setup(source, "", [java()]);
+    setInvokeRoute((cmd) =>
+      Promise.resolve(
+        cmd === "lsp_completion"
+          ? {
+              isIncomplete: false,
+              items: [item({ label: "getOrderNo", kind: "method", insertText, isSnippet })],
+            }
+          : null,
+      ),
+    );
+    try {
+      view.dispatch({
+        effects: StateEffect.appendConfig.of([
+          lspDoc.of({ doc: 7512, path: "/p/Demo.java", language: "java", uiMode: "Java", readOnly: false }),
+          completionExtension(),
+        ]),
+      });
+      startCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state)).toHaveLength(1));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(acceptCompletion(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe(expected);
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
+  it.each([
+    { prefix: "€pri", name: "€price", isSnippet: false },
+    { prefix: "‿val", name: "‿value", isSnippet: true },
+    { prefix: "get€", name: "get€code", isSnippet: false },
+    { prefix: "co\u200C", name: "co\u200Cde", isSnippet: true },
+  ])("inserts only the Java reference name $name", ({ prefix, name, isSnippet }) => {
+    const qualifier = "Demo::";
+    const { view, req } = setup(`${qualifier}${prefix}|`, "", [java()]);
+    const method = item({
+      kind: "method",
+      label: name,
+      insertText: isSnippet ? name + "(${1:value})" : name,
+      labelDetail: "()",
+      isSnippet,
+    });
+    applyLspCompletion(
+      view,
+      makeCompletion(method, { ...req, languageId: "java" }),
+      qualifier.length,
+      req.pos,
+      "insert",
+    );
+    expect(view.state.doc.toString()).toBe(qualifier + name);
   });
 
   it("lists same-name Java imports from different packages", async () => {
@@ -856,6 +1013,95 @@ describe("applying completions", () => {
     });
   }
 
+  it.each(['return render(request, "shop/pro|", context)', '{% include "shop/pro|" %}'])(
+    "keeps the full path range ahead of word templates in %s",
+    async (doc) => {
+      const { view, pos } = setup(doc);
+      const word: CompletionSource = () => ({
+        from: pos - 3,
+        options: [{ label: "todo" }, { label: "date" }],
+        validFor: /^\w*$/,
+      });
+      const path: CompletionSource = () => ({
+        from: pos - "shop/pro".length,
+        options: [{ label: "shop/product_list.html", type: "file" }],
+        validFor: /^[^"'\n]*$/,
+      });
+      view.dispatch({
+        effects: StateEffect.appendConfig.of([
+          completionExtension(),
+          EditorState.languageData.of(() => [{ openideaCompletion: word }, { openideaCompletion: path }]),
+        ]),
+      });
+      startCompletion(view);
+      await vi.waitFor(() =>
+        expect(currentCompletions(view.state).map((option) => option.label)).toEqual(["shop/product_list.html"]),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(acceptCompletion(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe(doc.replace("shop/pro|", "shop/product_list.html"));
+    },
+  );
+
+  it("preserves filter: false and extra metadata when a single longest-prefix source wins", () => {
+    const shorter: CompletionResult = {
+      from: 8,
+      options: [{ label: "todo" }],
+      validFor: /^\w*$/,
+    };
+    const validFor = () => true;
+    const getMatch = () => [0, 2];
+    const update = () => null;
+    const longest: CompletionResult = {
+      from: 5,
+      to: 10,
+      options: [{ label: "^4.19.0" }],
+      filter: false,
+      validFor,
+      getMatch,
+      update,
+      commitCharacters: ["."],
+    };
+    const merged = mergeResults([shorter, longest]);
+    expect(merged).toBe(longest);
+    expect(merged?.filter).toBe(false);
+    expect(merged?.validFor).toBe(validFor);
+    expect(merged?.getMatch).toBe(getMatch);
+    expect(merged?.update).toBe(update);
+    expect(merged?.commitCharacters).toEqual(["."]);
+  });
+
+  it("merges equal-prefix winners in registration order and drops shorter prefixes", () => {
+    const first: CompletionResult = {
+      from: 4,
+      to: 9,
+      options: [{ label: "first-a" }, { label: "first-b" }],
+      validFor: /^\w*$/,
+    };
+    const shorter: CompletionResult = {
+      from: 7,
+      options: [{ label: "shorter" }],
+      validFor: /^\w*$/,
+    };
+    const second: CompletionResult = {
+      from: 4,
+      to: 10,
+      options: [{ label: "second-a" }],
+      validFor: /^\w*$/,
+    };
+    const merged = mergeResults([first, shorter, second]);
+    expect(merged).toEqual({
+      from: 4,
+      to: 9,
+      options: [{ label: "first-a" }, { label: "first-b" }, { label: "second-a" }],
+      validFor: /^\w*$/,
+    });
+
+    const differentValidFor = mergeResults([first, { ...second, validFor: /^[\w-]*$/ }]);
+    expect(differentValidFor?.options.map((o) => o.label)).toEqual(["first-a", "first-b", "second-a"]);
+    expect(differentValidFor?.validFor).toBeUndefined();
+  });
+
   it("applies additional edits (imports) in the same change", () => {
     const { view, req } = setup("\nfoo.ba|");
     const c = makeCompletion(
@@ -897,6 +1143,7 @@ describe("insert parentheses", () => {
   const line = (text: string) => ({ from: 0, text });
   it("applies to plain callables only", () => {
     expect(callParens(item(), line("a.cr"), 2, 4)).toBe("inside");
+    expect(callParens(item(), line("a.cr𠮷"), 2, 4)).toBeNull();
     expect(callParens(item({ kind: "field" }), line("a.cr"), 2, 4)).toBeNull();
     expect(callParens(item({ isSnippet: true }), line("a.cr"), 2, 4)).toBeNull();
     expect(callParens(item({ insertText: "create()" }), line("a.cr"), 2, 4)).toBeNull();
@@ -909,6 +1156,42 @@ describe("insert parentheses", () => {
     expect(callParens(item(), line('cr"'), 0, 2)).toBeNull();
     expect(callParens(item(), line("import { cr"), 9, 11)).toBeNull();
     expect(callParens(item(), line("use crate::cr"), 11, 13)).toBeNull();
+  });
+
+  // TypeScript lists an imported function as a variable; its resolved detail shows the signature.
+  it.each([
+    ["variable", "(alias) function getFolderIdFromPath(path: string, options?: {\n}): string | null", "inside"],
+    ["variable", "(alias) function now(): Date", "after"],
+    // vtsls appends the import line.
+    ["variable", "(alias) function nowStamp(): number\nimport nowStamp", "after"],
+    ["variable", "(alias) const arrowHelper: (x: number) => number\nimport arrowHelper", "inside"],
+    ["variable", "(alias) function f<T>(x: T): T", "inside"],
+    ["constant", "const arrow: (x: number) => number", "inside"],
+    ["constant", "(alias) const log: (...args: any[]) => void", "inside"],
+    ["variable", "let run: <T extends () => void>(f: T) => void", "inside"],
+    ["property", "(property) onDone?: () => void", "after"],
+    ["field", "(property) K.handler: (e: Event) => void", "inside"],
+  ] as const)("adds them to a %s whose detail is a function: %s", (kind, detail, expected) => {
+    expect(callParens(item({ kind, detail }), line("cr"), 0, 2)).toBe(expected);
+  });
+
+  it.each([
+    ["variable", null],
+    ["variable", "(alias) class Order"],
+    ["constant", "const limit: number"],
+    ["variable", "let done: (() => void) | undefined"],
+    ["variable", "(alias) namespace Utils"],
+    ["variable", 'Add import from "@scope/lib"'],
+    ["class", "(alias) function create(): Order"],
+  ] as const)("leaves a %s with detail %s alone", (kind, detail) => {
+    expect(callParens(item({ kind, detail }), line("cr"), 0, 2)).toBeNull();
+  });
+
+  it("puts the caret after the parentheses of a TypeScript function that takes no arguments", () => {
+    expect(callParens(item({ kind: "function", detail: "function noArgs(): number" }), line("cr"), 0, 2)).toBe("after");
+    expect(callParens(item({ detail: "(method) K.stop(): void" }), line("cr"), 0, 2)).toBe("after");
+    expect(callParens(item({ detail: "(method) K.run(a: number): void" }), line("cr"), 0, 2)).toBe("inside");
+    expect(callParens(item({ detail: "(method) K.f(): void (+1 overload)" }), line("cr"), 0, 2)).toBe("inside");
   });
 });
 
@@ -934,6 +1217,171 @@ describe("sort suggestions alphabetically", () => {
     expect(sorted.filter).toBe(false);
     expect(sorted.options.map((o) => o.label)).toEqual(["Alpha", "alphabet", "beta", "gamma", "zeta"]);
     expect(sortAlphabetically(result(["zeta", "Alpha", "beta"]), "al").options.map((o) => o.label)).toEqual(["Alpha"]);
+  });
+
+  it("lists names that start with what was typed before matches in their middle", () => {
+    const sorted = sortAlphabetically(
+      result(["audio", "bdi", "datalist", "details", "dialog", "div", "linearGradient"]),
+      "di",
+    );
+    expect(sorted.options.map((o) => o.label)).toEqual([
+      "dialog",
+      "div",
+      "audio",
+      "bdi",
+      "datalist",
+      "details",
+      "linearGradient",
+    ]);
+    expect(
+      sortAlphabetically(result(["blockquote", "button", "feGaussianBlur", "feTurbulence"]), "bu").options.map(
+        (o) => o.label,
+      ),
+    ).toEqual(["button", "blockquote", "feGaussianBlur", "feTurbulence"]);
+  });
+
+  it("sorts CamelHumps starts alongside literal prefixes, ignoring leading underscores", () => {
+    const sorted = sortAlphabetically(result(["aGv", "getValue", "gvList", "_gv"]), "gv");
+    const names = sorted.options.map((o) => o.label);
+    expect(names.at(-1)).toBe("aGv");
+    expect(names.indexOf("getValue")).toBeLessThan(names.indexOf("gvList"));
+  });
+
+  it("ranks by the lookup text without highlighting its offsets in a different display label", () => {
+    const alias = { label: "getValue", displayLabel: "@getValue" };
+    const sorted = sortAlphabetically({ from: 0, options: [{ label: "budget" }, alias] }, "get");
+    expect(sorted.options[0]).toBe(alias);
+    expect(sorted.getMatch?.(alias)).toEqual([]);
+  });
+
+  it("orders by the declaration's distance, nearest first", () => {
+    const opts = [
+      { label: "a_global", sortText: "12.9999.a_global", distance: 900 },
+      { label: "z_param", sortText: "12.9999.z_param", distance: 2 },
+      { label: "m_local", sortText: "12.9999.m_local", distance: 5 },
+      { label: "abs", sortText: "12.9999.abs" },
+      { label: "bar_arg", sortText: "12.9999.bar_arg", distance: 1 },
+    ];
+    const sorted = sortByNearest({ from: 0, options: opts, validFor: /^\w*$/ }, "");
+    // A candidate with no known declaration (a builtin) ranks after every measured one.
+    expect(sorted.options.map((o) => o.label)).toEqual(["bar_arg", "z_param", "m_local", "a_global", "abs"]);
+  });
+
+  it("ranks exact and prefix matches above scattered middle fuzzy matches (#10076)", () => {
+    const opts = [
+      { label: "baseUserInfoService", type: "field", sortText: "0001", distance: 1 },
+      { label: "getCarInfo", type: "method", sortText: "0002", distance: 2 },
+      { label: "smsVerifyCode", type: "method", sortText: "0003", distance: 3 },
+      { label: "ifState", type: "variable", sortText: "0010", distance: 5 },
+      { label: "if", type: "keyword", sortText: "0099" },
+    ];
+    const sorted = sortByNearest({ from: 0, options: opts, validFor: /^\w*$/ }, "if");
+    expect(sorted.options.map((o) => o.label)).toEqual([
+      "if",
+      "ifState",
+      "smsVerifyCode",
+      "baseUserInfoService",
+      "getCarInfo",
+    ]);
+  });
+
+  it("keeps the server's own groups: a keyword argument beats an excluded library name", () => {
+    // What basedpyright sends: keyword arguments in 06., declared names in 12., excluded in 15.
+    const opts = [
+      { label: "PRIO_DARWIN_BG", sortText: "15.9999.PRIO_DARWIN_BG.02.os", distance: 1 },
+      { label: "print", sortText: "12.9999.print" },
+      { label: "end=", sortText: "06.9999.end" },
+      { label: "sep=", sortText: "06.9999.sep" },
+    ];
+    expect([...opts].sort(compareNearest).map((o) => o.label)).toEqual(["end=", "sep=", "print", "PRIO_DARWIN_BG"]);
+  });
+
+  it("does not let a nearer excluded name overtake the name the server ranks first", () => {
+    // `print` is what the user typed; a same-prefix library name measures "nearer" by line only.
+    const opts = [
+      { label: "print_call_graph", sortText: "15.9999.print_call_graph.07.asyncio", distance: 0 },
+      { label: "print", sortText: "12.9999.print" },
+    ];
+    expect([...opts].sort(compareNearest).map((o) => o.label)).toEqual(["print", "print_call_graph"]);
+  });
+
+  it("keeps a ranking that sortText encodes without the name (rust-analyzer, jdtls)", () => {
+    const opts = [
+      { label: "far_best", sortText: "7ffffff0", distance: 900 },
+      { label: "near_worse", sortText: "7ffffff9", distance: 1 },
+    ];
+    expect([...opts].sort(compareNearest).map((o) => o.label)).toEqual(["far_best", "near_worse"]);
+  });
+
+  it("reorders by distance within a score clangd writes before the name", () => {
+    const opts = [
+      { label: "far", sortText: "3f800000far", distance: 900 },
+      { label: "near", sortText: "3f800000near", distance: 1 },
+      { label: "worse", sortText: "3f7fffffworse", distance: 0 },
+    ];
+    expect([...opts].sort(compareNearest).map((o) => o.label)).toEqual(["worse", "near", "far"]);
+  });
+
+  it("lists values before callables when they are equally near", () => {
+    // What basedpyright sends for `A.`: the method and the attribute share one bucket.
+    const opts = [
+      { label: "meth", type: "method", sortText: "10.9999.meth" },
+      { label: "attr", type: "variable", sortText: "10.9999.attr" },
+      { label: "Inner", type: "class", sortText: "10.9999.Inner" },
+    ];
+    expect([...opts].sort(compareNearest).map((o) => o.label)).toEqual(["attr", "meth", "Inner"]);
+  });
+
+  it("puts a nearer callable above a farther value", () => {
+    const opts = [
+      { label: "compute", type: "function", sortText: "12.9999.compute", distance: 1 },
+      { label: "total", type: "variable", sortText: "12.9999.total", distance: 40 },
+    ];
+    expect([...opts].sort(compareNearest).map((o) => o.label)).toEqual(["compute", "total"]);
+  });
+
+  it("keeps the order a function's keyword arguments come in, not their names'", () => {
+    // Same bucket and no distances: the server's own text decides, so `print(sep, end, file,
+    // flush)` keeps the signature's order instead of the alphabetical one.
+    const opts = [
+      { label: "flush=", sortText: "06.9999.flush" },
+      { label: "sep=", sortText: "06.9999.sep" },
+      { label: "file=", sortText: "06.9999.file" },
+      { label: "end=", sortText: "06.9999.end" },
+    ];
+    // basedpyright numbers them by position in the signature; keep exactly what it sent.
+    expect([...opts].sort(compareNearest).map((o) => o.label)).toEqual(["end=", "file=", "flush=", "sep="]);
+  });
+
+  it("does not reorder keyword arguments the server already placed", () => {
+    // With positions in sortText the order is the signature's, and nothing here changes it.
+    const opts = [
+      { label: "flush=", sortText: "06.0003.flush" },
+      { label: "sep=", sortText: "06.0000.sep" },
+      { label: "file=", sortText: "06.0002.file" },
+      { label: "end=", sortText: "06.0001.end" },
+    ];
+    expect([...opts].sort(compareNearest).map((o) => o.label)).toEqual(["sep=", "end=", "file=", "flush="]);
+  });
+
+  it("keeps the name order among candidates at the same distance", () => {
+    const opts = [
+      { label: "gamma", distance: 3 },
+      { label: "Alpha", distance: 3 },
+      { label: "beta", distance: 3 },
+    ];
+    const sorted = sortByNearest({ from: 0, options: opts, validFor: /^\w*$/ }, "");
+    expect(sorted.options.map((o) => o.label)).toEqual(["Alpha", "beta", "gamma"]);
+  });
+
+  it("filters as the server's list does while ordering", () => {
+    const opts = [
+      { label: "zeta", distance: 1 },
+      { label: "alpha", distance: 9 },
+    ];
+    expect(sortByNearest({ from: 0, options: opts, validFor: /^\w*$/ }, "al").options.map((o) => o.label)).toEqual([
+      "alpha",
+    ]);
   });
 
   it("matches substrings, then subsequences", () => {
@@ -1015,6 +1463,21 @@ describe("explicit completion", () => {
       }
     },
   );
+
+  it("keeps Tab for an explicit lookup that is still inside the interaction delay", async () => {
+    const view = editor(["println", "print"]);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state)).toHaveLength(2));
+      expect(runScopeHandlers(view, new KeyboardEvent("keydown", { key: "Tab" }), "editor")).toBe(false);
+      expect(completionStatus(view.state)).toBe("active");
+      expect(view.state.doc.toString()).toBe("pri");
+    } finally {
+      now.mockRestore();
+      view.destroy();
+    }
+  });
 
   it("keeps a sole candidate in the list when auto-insert is off", async () => {
     useProject.setState({ settings: { editor: { completion: { autoInsertSingle: false } } } as unknown as Settings });
@@ -1284,6 +1747,60 @@ describe("completionBackoff", () => {
     await vi.waitFor(() => expect(completionCalls).toBeGreaterThanOrEqual(3), { timeout: 2000 });
 
     view.destroy();
+  });
+});
+
+describe("incomplete completion lists", () => {
+  afterEach(() => {
+    setInvokeRoute(null);
+    clearBackoffs();
+  });
+
+  it("keeps filtering a list the server marked incomplete while typing on, then swaps in the server's newer answer", async () => {
+    const answers: { col: number; resolve: (list: unknown) => void }[] = [];
+    setInvokeRoute((cmd, args) => {
+      if (cmd === "cancel_request") return Promise.resolve(null);
+      if (cmd === "lsp_completion") {
+        const { col } = (args as { pos: { col: number } }).pos;
+        return new Promise((resolve) => answers.push({ col, resolve }));
+      }
+      return Promise.resolve(null);
+    });
+    const list = (...labels: string[]) => ({
+      isIncomplete: true,
+      items: labels.map((label) => item({ label, insertText: label, kind: "function" })),
+    });
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "",
+        extensions: [
+          lspDoc.of({ doc: 902, path: "/p/App.kt", language: "kotlin", uiMode: "Kotlin", readOnly: false }),
+          completionExtension(),
+        ],
+      }),
+      parent: document.body,
+    });
+    const type = (text: string) => {
+      const at = view.state.selection.main.head;
+      view.dispatch({ changes: { from: at, insert: text }, selection: { anchor: at + 1 }, userEvent: "input.type" });
+    };
+    const labels = () => currentCompletions(view.state).map((c) => c.label);
+    try {
+      type("m");
+      await vi.waitFor(() => expect(answers).toHaveLength(1));
+      // The server is slower than the typist: its answer for `m` arrives after `mut`.
+      type("u");
+      type("t");
+      answers[0]!.resolve(list("mutableListOf", "mutableMapOf", "maxOf"));
+      await vi.waitFor(() => expect(labels()).toEqual(["mutableListOf", "mutableMapOf"]));
+      // Meanwhile the server is asked again for `mut`; its answer replaces the list on screen.
+      await vi.waitFor(() => expect(answers.at(-1)?.col).toBe(3));
+      answers.at(-1)!.resolve(list("mutableListOf", "mutableSetOf"));
+      await vi.waitFor(() => expect(labels()).toEqual(["mutableListOf", "mutableSetOf"]));
+      expect(view.state.doc.toString()).toBe("mut");
+    } finally {
+      view.destroy();
+    }
   });
 });
 

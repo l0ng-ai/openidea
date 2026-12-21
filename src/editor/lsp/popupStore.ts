@@ -74,7 +74,11 @@ export interface DefinitionTarget {
 
 export interface ReformatOptions {
   selectionOnly: boolean;
+  /** Only the lines changed since the last commit (IDEA's "Only VCS changed text"); not with `selectionOnly`. */
+  changedTextOnly: boolean;
   optimizeImports: boolean;
+  /** Rearrange entries: class members in arrangement order (whole file only). */
+  rearrange: boolean;
 }
 
 export type LspPopup =
@@ -114,6 +118,8 @@ export type LspPopup =
       items: ListPopupItem[];
       /** The resizable Copy Path/Reference chooser with trailing path previews. */
       layout?: "copyPath";
+      /** Stable size key for navigation targets, independent of the localized title and symbol. Defaults to declaration. */
+      targetKind?: string;
       /** Rows 1-9 get a number; typing it runs the row (IDEA's numbered popups). */
       numbered?: boolean;
       /** Compact action list, with room for icons only when a row has one. */
@@ -124,6 +130,10 @@ export type LspPopup =
       pin?: { label: string; run: () => void };
       /** Side panel for the selected row, fetched lazily; `signal` aborts when the selection moves. */
       preview?: (item: ListPopupItem, signal: AbortSignal) => Promise<ListPreview | null>;
+      /** Whether `preview` has anything for the row (default: yes); other rows never open the side panel. */
+      hasPreview?: (item: ListPopupItem) => boolean;
+      /** What previews are computed from, e.g. the document: shown ones are reused until it changes. */
+      previewSource?: () => unknown;
       themeClasses?: string;
       /** Runs when the popup goes away (closed, replaced or a row ran). */
       onClose?: () => void;
@@ -132,13 +142,18 @@ export type LspPopup =
       kind: "reformat";
       title: string;
       hasSelection: boolean;
+      /** Whether the file has lines changed since the last commit. */
+      hasVcsChanges: boolean;
       /** Whether the server offers Optimize Imports for the file. */
       canOptimizeImports: boolean;
+      /** Whether Rearrange Code supports the file's language. */
+      canRearrange: boolean;
       initial: ReformatOptions;
       onRun: (options: ReformatOptions) => void;
     }
   | {
       kind: "rename";
+      allowEmpty?: boolean;
       anchor: PopupPoint;
       title: string;
       initial: string;
@@ -165,8 +180,8 @@ export type LspPopup =
       title: string;
       summary: WorkspaceEditSummary;
       confirmLabel: string;
-      /** `excluded`: indexes into `textMatches` the user unchecked. */
-      onConfirm: (excluded?: ReadonlySet<number>) => void;
+      /** `excluded`: indexes into `textMatches` the user unchecked; `excludedFiles`: paths they unchecked. */
+      onConfirm: (excluded?: ReadonlySet<number>, excludedFiles?: ReadonlySet<string>) => void;
       /** Comment and string matches of a rename, each with its line and a checkbox to leave it out. */
       textMatches?: (PreviewOccurrence & { path: string })[];
       /** Why confirmation is needed (shown as warnings above the changes). */

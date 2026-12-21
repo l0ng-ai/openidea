@@ -85,7 +85,18 @@ for (const palette of palettes) {
         }),
       )
       .toBe(palette.id === "solarized-light" ? "#fdf6e3" : "#002b36");
-    await editor.locator(".cm-content").click();
+    await editor
+      .locator(".cm-line")
+      .first()
+      .dblclick({ position: { x: 32, y: 10 } });
+    await expect(editor.locator(".cm-activeLine .cm-openidea-selected")).toHaveText("package");
+    const line = await editor
+      .locator(".cm-activeLine")
+      .evaluate((el) => getComputedStyle(el, "::before").backgroundColor);
+    const selection = editor.locator(".cm-selectionBackground:visible").first();
+    await expect(selection).toBeVisible();
+    await page.screenshot({ path: info.outputPath(`${palette.id}-selection.png`), animations: "disabled" });
+    await expect(selection).not.toHaveCSS("background-color", line);
     await page.keyboard.press("Meta+a");
     await expect(editor.locator(".cm-selectionBackground:visible").first()).toBeVisible();
     await page.keyboard.press("ArrowRight");
@@ -199,4 +210,20 @@ test("Settings › Appearance › Theme previews the highlighted theme until Can
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(html).toHaveAttribute("data-theme", "light");
   await expect(html).not.toHaveAttribute("data-color-theme");
+});
+
+test("a theme plugin's editor colours are selectable under any UI theme", async ({ workbench: page }) => {
+  const editor = await openFromTree(page, "build.gradle.kts");
+  const dialog = await settings(page);
+  // The sample theme plugin ("Harbor Night Theme") contributes its theme and its editor colours.
+  await choose(page, "Editor color scheme", "Harbor Night");
+  await dialog.getByRole("button", { name: "Apply", exact: true }).click();
+  await page.keyboard.press("Escape");
+  // The editor takes the plugin theme's colours, the interface stays on Islands Light.
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(page.locator("html")).not.toHaveAttribute("data-plugin-theme");
+  await expect(editor).toHaveCSS("background-color", "rgb(20, 23, 28)");
+  const keyword = () =>
+    page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--syn-keyword").trim());
+  await expect.poll(keyword).toBe("#e0a46e");
 });

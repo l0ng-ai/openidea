@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import DOMPurify from "dompurify";
+import { describe, expect, it, vi } from "vitest";
 import { markdownRoot, resolveMarkdownAttachments, sanitizedSvgUrl, staticOutputDocument } from "./security";
 
 const parse = (html: string) => new DOMParser().parseFromString(html, "text/html");
@@ -52,6 +53,15 @@ describe("static notebook output sanitization", () => {
     expect(staticOutputDocument("<p>x</p>")).toContain("background:white");
   });
 
+  it("returns no SVG when the sanitizer cannot parse the source", () => {
+    const sanitize = vi.spyOn(DOMPurify, "sanitize").mockReturnValueOnce(null as never);
+    try {
+      expect(sanitizedSvgUrl("<svg></svg>")).toBe("");
+    } finally {
+      sanitize.mockRestore();
+    }
+  });
+
   it("retains safe SVG chart paint, local definitions and raster images but removes active/external SVG", () => {
     const url = sanitizedSvgUrl(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
       <script>alert(1)</script><foreignObject><div>host markup</div></foreignObject>
@@ -92,5 +102,26 @@ describe("static notebook output sanitization", () => {
     expect(link?.hasAttribute("href")).toBe(false);
     expect(link?.getAttribute("data-notebook-href")).toBe("./other.py#L8");
     expect(root.querySelector("script,[style]")).toBeNull();
+  });
+
+  it("renders single newlines as <br> only when breaks is enabled, preserving hard breaks, code blocks and math", () => {
+    const source =
+      "First line\nSecond line\nThird line\n\nHard one  \nHard two\n\n```python\na = 1\nb = 2\n```\n\n$$\n\\sum_{i=1}^n i\n$$";
+
+    const standard = markdownRoot(source);
+    const standardParagraphs = standard.querySelectorAll("p");
+    expect(standardParagraphs).toHaveLength(2);
+    expect(standardParagraphs[0]?.querySelectorAll("br")).toHaveLength(0);
+    expect(standardParagraphs[1]?.querySelectorAll("br")).toHaveLength(1);
+    expect(standard.querySelectorAll("pre br")).toHaveLength(0);
+    expect(standard.querySelectorAll(".katex-display")).toHaveLength(1);
+
+    const broken = markdownRoot(source, { breaks: true });
+    const brokenParagraphs = broken.querySelectorAll("p");
+    expect(brokenParagraphs).toHaveLength(2);
+    expect(brokenParagraphs[0]?.querySelectorAll("br")).toHaveLength(2);
+    expect(brokenParagraphs[1]?.querySelectorAll("br")).toHaveLength(1);
+    expect(broken.querySelectorAll("pre br")).toHaveLength(0);
+    expect(broken.querySelectorAll(".katex-display")).toHaveLength(1);
   });
 });

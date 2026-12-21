@@ -1,0 +1,40 @@
+.body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.split {
+  flex: 1;
+}
+.separator {
+  align-self: stretch;
+  margin-block: var(--space-1);
+  border-inline-start: 1px solid var(--border);
+}
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding-inline: var(--space-1);
+  color: var(--fg-secondary);
+  font-size: var(--fs-ui);
+  white-space: nowrap;
+}
+.detail {
+  flex: none;
+  padding-right: var(--space-2);
+  color: var(--danger);
+  font-size: var(--fs-small);
+}
+.output {
+  margin: 0;
+  height: 100%;
+  overflow: auto;
+  padding: var(--space-2);
+  font-family: var(--font-mono);
+  font-weight: var(--fw-code);
+  font-size: var(--fs-code);
+  color: var(--fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

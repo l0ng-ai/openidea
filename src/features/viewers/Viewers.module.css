@@ -38,7 +38,6 @@
   background: transparent;
   color: var(--link);
   font: inherit;
-  cursor: pointer;
 }
 .textButton:hover {
   background: var(--bg-hover);
@@ -51,6 +50,30 @@
   padding: 24px;
   color: var(--fg-muted);
   text-align: center;
+}
+
+/* --- media viewer ------------------------------------------------------------ */
+.mediaStage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+}
+.video {
+  max-width: 100%;
+  max-height: 100%;
+  outline: none;
+}
+.audio {
+  width: min(480px, 100%);
+  outline: none;
+}
+.video:focus-visible,
+.audio:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 /* --- image viewer ------------------------------------------------------------ */
@@ -129,6 +152,18 @@
   background-position:
     0 0,
     8px 8px;
+}
+/* Pixel grid over a zoomed image; offset, size and --cell (one image pixel) are set inline.
+   Repeating gradients keep fractional cells exact, where a background tile would be rounded. */
+.grid {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  --grid-line: color-mix(in srgb, var(--fg-strong) 45%, transparent);
+  background-image:
+    repeating-linear-gradient(to right, var(--grid-line) 0 1px, transparent 1px var(--cell)),
+    repeating-linear-gradient(to bottom, var(--grid-line) 0 1px, transparent 1px var(--cell));
 }
 
 /* --- hex view ---------------------------------------------------------------- */

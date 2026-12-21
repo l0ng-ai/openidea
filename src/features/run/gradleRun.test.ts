@@ -87,7 +87,7 @@ describe("Build and run using: Gradle", () => {
       '-Dopenidea.run.args=["--port","8081 x"]',
       '-Dopenidea.run.jvmArgs=["-Xmx1g"]',
       '-Dopenidea.run.env={"SPRING_PROFILES_ACTIVE":"dev"}',
-      `-Dopenidea.run.workingDir=${CORE}`,
+      `-Dopenidea.run.workingDir=${ROOT}`,
       `${DELEGATED_TOKEN}${runJvmToken(app, ROOT)}`,
       ":billing:core:openideaRun",
     ]);
@@ -97,8 +97,23 @@ describe("Build and run using: Gradle", () => {
     const test = applicationConfig({ className: "a.Tool" }, "app/src/test/java/a/Tool.java", []);
     const run = delegatedGradleConfig(test, "app", { ...ctx, offline: true })!;
     expect(run.args).toContain("-Dopenidea.run.sourceSet=test");
-    expect(run.args).toContain("-Dopenidea.run.workingDir=/w/shop/app");
+    expect(run.args).toContain("-Dopenidea.run.workingDir=/w/shop");
+    // A working directory the configuration sets, project-relative, wins over the project root.
+    expect(delegatedGradleConfig({ ...test, cwd: "app" }, "app", ctx)!.args).toContain(
+      "-Dopenidea.run.workingDir=/w/shop/app",
+    );
     expect(run.args.slice(-2)).toEqual(["--offline", ":app:openideaRun"]);
+  });
+
+  it("launches the JavaExec task with the configuration's JRE when it names one", () => {
+    const app = applicationConfig({ className: "a.Tool" }, "app/src/main/java/a/Tool.java", []);
+    expect(delegatedGradleConfig(app, "app", ctx)!.args.some((a) => a.startsWith("-Dopenidea.run.java="))).toBe(false);
+    const jdk8 = delegatedGradleConfig({ ...app, command: "/jdks/jdk8/bin/java" }, "app", ctx)!;
+    expect(jdk8.args).toContain("-Dopenidea.run.java=/jdks/jdk8/bin/java");
+    // In place of the toolchain launcher: Gradle refuses a task with both.
+    expect(RUN_SCRIPT).toContain(
+      "if (javaExe) t.executable = javaExe\n            else if (t.hasProperty('javaLauncher'))",
+    );
   });
 
   it("forwards the run configuration's environment to the JavaExec task", () => {
@@ -296,7 +311,7 @@ describe("Build and run using: Gradle", () => {
     const run = delegatedGradleConfig(app, module, { ...ctx, configurationCache: false })!;
     expect(run.args).toContain(`-Dopenidea.run.project=${project}`);
     expect(run.args.at(-1)).toBe(task);
-    // The init script compares each project's identity path with it inside `allprojects`.
+    // The init script compares each project's identity path with it.
     expect(RUN_SCRIPT).toContain("if (id() != System.getProperty('openidea.run.project')) return");
   });
 

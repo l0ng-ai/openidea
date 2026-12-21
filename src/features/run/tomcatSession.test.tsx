@@ -188,6 +188,99 @@ describe("TomcatSessionPanel", () => {
     expect(useTomcatSessions.getState().sessions[session.id]?.log.some((e) => e.text === "Server stopped")).toBe(true);
   });
 
+  it("parses localized Tomcat deployment lifecycle lines (zh_CN, ja, ko, fr)", async () => {
+    // Distinct config ids: each startRun below creates its own session.
+    const cfgFor = (id: string) => ({ ...tomcatConfig(), id });
+
+    // zh_CN: `hostConfig.deployDescriptor` → `deployDescriptor.finished` (Tomcat 8.5–11.0).
+    const zhCfg = cfgFor("tomcat-zh");
+    const zh = (await startRun(zhCfg))!;
+    act(() => {
+      onTomcatOutputLine(
+        zh.id,
+        zhCfg,
+        "16-Dec-2026 信息 [main] org.apache.catalina.startup.HostConfig.deployDescriptor 正在部署部署描述符[/tmp/base/conf/Catalina/localhost/demo.xml]。",
+      );
+      onTomcatOutputLine(
+        zh.id,
+        zhCfg,
+        "16-Dec-2026 信息 [main] org.apache.catalina.startup.HostConfig.deployDescriptor 部署描述符[/tmp/base/conf/Catalina/localhost/demo.xml]的部署已在[460,954]ms内完成",
+      );
+    });
+    expect(useTomcatSessions.getState().sessions[zh.id]?.deployments[0]?.status).toBe("deployed");
+    expect(useTomcatSessions.getState().sessions[zh.id]?.deployments[0]?.durationMs).toBe(460954);
+
+    // ja: finished wording differs from zh; ko: `을(를)` particle; fr: apostrophes.
+    const jaCfg = cfgFor("tomcat-ja");
+    const ja = (await startRun(jaCfg))!;
+    act(() => {
+      onTomcatOutputLine(
+        ja.id,
+        jaCfg,
+        "情報 [main] org.apache.catalina.startup.HostConfig.deployDescriptor 配備記述子 [/tmp/base/demo.xml] の展開が [125] ミリ秒で完了しました",
+      );
+    });
+    expect(useTomcatSessions.getState().sessions[ja.id]?.deployments[0]?.status).toBe("deployed");
+    expect(useTomcatSessions.getState().sessions[ja.id]?.deployments[0]?.durationMs).toBe(125);
+
+    const koCfg = cfgFor("tomcat-ko");
+    const ko = (await startRun(koCfg))!;
+    act(() => {
+      onTomcatOutputLine(
+        ko.id,
+        koCfg,
+        "정보 [main] org.apache.catalina.startup.HostConfig.deployDescriptor 배치 descriptor [/tmp/base/demo.xml]의 배치가 [210] 밀리초 내에 완료되었습니다.",
+      );
+    });
+    expect(useTomcatSessions.getState().sessions[ko.id]?.deployments[0]?.status).toBe("deployed");
+    expect(useTomcatSessions.getState().sessions[ko.id]?.deployments[0]?.durationMs).toBe(210);
+
+    const frCfg = cfgFor("tomcat-fr");
+    const fr = (await startRun(frCfg))!;
+    act(() => {
+      onTomcatOutputLine(
+        fr.id,
+        frCfg,
+        "INFO [main] org.apache.catalina.startup.HostConfig.deployDescriptor Le traitement du descripteur de déploiement [/tmp/base/demo.xml] a pris [87] ms",
+      );
+    });
+    expect(useTomcatSessions.getState().sessions[fr.id]?.deployments[0]?.status).toBe("deployed");
+    expect(useTomcatSessions.getState().sessions[fr.id]?.deployments[0]?.durationMs).toBe(87);
+
+    // Localized deploying / error / startup-failed / undeploying lines, zh_CN.
+    const l10nCfg = cfgFor("tomcat-l10n");
+    const localized = (await startRun(l10nCfg))!;
+    act(() => {
+      onTomcatOutputLine(
+        localized.id,
+        l10nCfg,
+        "信息 [main] org.apache.catalina.startup.HostConfig.deployDescriptor 正在部署部署描述符[/tmp/base/demo.xml]。",
+      );
+    });
+    expect(useTomcatSessions.getState().sessions[localized.id]?.deployments[0]?.status).toBe("deploying");
+    act(() => {
+      onTomcatOutputLine(
+        localized.id,
+        l10nCfg,
+        "严重 [main] org.apache.catalina.core.ContainerBase.[Catalina].[localhost].[/demo] 部署描述符[/tmp/base/demo.xml]时出错",
+      );
+    });
+    expect(useTomcatSessions.getState().sessions[localized.id]?.deployments[0]?.status).toBe("failed");
+    expect(useTomcatSessions.getState().sessions[localized.id]?.deployments[0]?.error).toContain("时出错");
+    act(() => {
+      onTomcatOutputLine(localized.id, l10nCfg, "严重 [main] 由于之前的错误，Context[/demo]启动失败");
+    });
+    expect(useTomcatSessions.getState().sessions[localized.id]?.deployments[0]?.status).toBe("failed");
+    act(() => {
+      onTomcatOutputLine(
+        localized.id,
+        l10nCfg,
+        "信息 [main] org.apache.catalina.startup.HostConfig.undeploy 正在取消部署上下文[/demo]",
+      );
+    });
+    expect(useTomcatSessions.getState().sessions[localized.id]?.deployments[0]?.status).toBe("undeployed");
+  });
+
   it("supports Deployment actions (Undeploy, Deploy, Open in Browser) and Log tailing", async () => {
     const cfg = tomcatConfig();
     const session = (await startRun(cfg))!;

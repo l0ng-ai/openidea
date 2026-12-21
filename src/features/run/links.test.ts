@@ -9,6 +9,103 @@ function files(text: string) {
 }
 
 describe("findOutputLinks", () => {
+  it.each([":10", ":10:2"])(
+    "keeps the narrow path when a message looks like a directory with spaces (%s)",
+    (suffix) => {
+      expect(files("Compiling /proj/lib in src/foo.rs" + suffix)).toMatchObject([
+        { path: "/proj/lib in src/foo.rs", fallbackPath: "src/foo.rs", line: 10 },
+      ]);
+    },
+  );
+
+  it.each([
+    ["error in ", "/workspace/Shipping App/tests/Shipping/TariffTableTest.php", ":15", undefined],
+    ["at ", "C:\\Shipping App\\src\\Order Test.cs", "(15,3)", 3],
+    ["at file://", "/workspace/Shipping App/main.js", ":15:3", 3],
+    ["[ERROR] ", "./Shipping App/src/Main.java", ":[15,3]", 3],
+    ["  --> ", "../Shipping App/src/main.rs", ":15:3", 3],
+    ["in ", "~/Shipping App/main.go", ":15", undefined],
+  ] as const)("keeps spaces in %s%s%s", (prefix, path, suffix, col) => {
+    const location = path + suffix;
+    expect(files(prefix + location + "\r\n")).toEqual([
+      {
+        path,
+        fallbackPath: path.split(" ").at(-1),
+        line: 15,
+        col,
+        resolve: "path",
+        text: (prefix.endsWith("file://") ? "file://" : "") + location,
+      },
+    ]);
+  });
+
+  it.each([
+    ["  at tests/Shipping Rates/OrderTest.php:15", "tests/Shipping Rates/OrderTest.php"],
+    ["src/Shipping Rates/Order Test.go:15", "src/Shipping Rates/Order Test.go"],
+    ["at run (src\\Shipping Rates\\order.ts:15:2)", "src\\Shipping Rates\\order.ts"],
+  ])("recognizes a relative path in %s", (text, path) => {
+    expect(files(text)).toMatchObject([{ path, line: 15, resolve: "path" }]);
+  });
+
+  it("keeps prose and earlier links out of the next path", () => {
+    const text = "https://example.org/log at tests/Shipping Rates/OrderTest.php:15 then src/main.ts:2:3";
+    expect(findOutputLinks(text).map(({ start, end }) => text.slice(start, end))).toEqual([
+      "https://example.org/log",
+      "tests/Shipping Rates/OrderTest.php:15",
+      "src/main.ts:2:3",
+    ]);
+    expect(files("/usr/bin/tool failed at src/main.rs:12")).toMatchObject([{ path: "src/main.rs" }]);
+    expect(files("warning in Shipping Rates/OrderTest.php:15")).toMatchObject([{ path: "Rates/OrderTest.php" }]);
+  });
+
+  it("keeps the file URL and a directory containing ordinary words", () => {
+    expect(files("file:///Users/Shipping App/tests/foo.php:15")).toEqual([
+      {
+        path: "/Users/Shipping App/tests/foo.php",
+        fallbackPath: "App/tests/foo.php",
+        text: "file:///Users/Shipping App/tests/foo.php:15",
+        resolve: "path",
+        line: 15,
+      },
+    ]);
+    expect(files("/Users/Work in Progress/test.php:15")).toMatchObject([{ path: "/Users/Work in Progress/test.php" }]);
+  });
+
+  it("stops at earlier file names and URLs without coordinates", () => {
+    expect(files("MyApp/src/main.ts failed on test.ts:10")).toMatchObject([{ path: "test.ts" }]);
+    expect(files("https://example.org/log failed on test.ts:10")).toMatchObject([{ path: "test.ts" }]);
+  });
+
+  it.each([":3", ":3:4"])("keeps a diagnostic prefix out of a POSIX path with %s", (suffix) => {
+    expect(files("Error:/srv/my app/x.php" + suffix)).toMatchObject([{ path: "/srv/my app/x.php" }]);
+  });
+
+  it.each([":5", ":5:2"])("keeps a file link after a URL containing a path with %s", (suffix) => {
+    const url = "https://example.org/api?key=/tmp/first";
+    expect(findOutputLinks(url + " next.ts" + suffix)).toMatchObject([
+      { kind: "url", url },
+      { kind: "file", target: { path: "next.ts" } },
+    ]);
+  });
+
+  it("distinguishes a dotted directory from an earlier file in a message", () => {
+    expect(files("/Users/Next.js App/src/x.ts:1:2")).toMatchObject([{ path: "/Users/Next.js App/src/x.ts" }]);
+    expect(files("/tmp/build.log failed on test.ts:10")).toMatchObject([{ path: "test.ts" }]);
+  });
+
+  it("keeps a stack frame or diagnostic separate from an earlier command", () => {
+    expect(files("/usr/bin/node error src/index.ts:42:2")).toMatchObject([{ path: "src/index.ts" }]);
+    expect(files("got /dev/null while reading src/lib.rs:9:2")).toMatchObject([{ path: "src/lib.rs" }]);
+    expect(files("/Users/Look at This/x.php:15")).toMatchObject([{ path: "This/x.php" }]);
+  });
+
+  it("keeps the console line limit for long spaced paths", () => {
+    const text = "/src/" + "a ".repeat(1994) + "x.go:12";
+    expect(text).toHaveLength(4000);
+    expect(files(text)).toMatchObject([{ text }]);
+    expect(findOutputLinks(text + " ")).toEqual([]);
+  });
+
   it("rust diagnostics and panics", () => {
     expect(files("  --> src/main.rs:10:5")).toEqual([
       { path: "src/main.rs", line: 10, col: 5, resolve: "path", text: "src/main.rs:10:5" },
@@ -40,6 +137,15 @@ describe("findOutputLinks", () => {
       line: 3,
       col: 6,
     });
+  });
+
+  it("Unity stack frames", () => {
+    expect(files("at Foo.Bar () [0x00000] in /path/File.cs:12")).toEqual([
+      { path: "/path/File.cs", line: 12, resolve: "path", text: "/path/File.cs:12" },
+    ]);
+    expect(files("Player.Update () (at Assets/Scripts/Player.cs:25)")).toEqual([
+      { path: "Assets/Scripts/Player.cs", line: 25, resolve: "path", text: "Assets/Scripts/Player.cs:25" },
+    ]);
   });
 
   it("python tracebacks", () => {
@@ -93,6 +199,45 @@ describe("findOutputLinks", () => {
       path: "pkg/store/db.go",
       line: 15,
     });
+  });
+
+  it.each([
+    ["error at ", "src/组件/App.tsx", ":12:5", 12, 5],
+    ["", "/home/me/проект/main.go", ":3", 3, undefined],
+    ["    at ", "C:\\Users\\José\\app\\index.js", ":7:1", 7, 1],
+    ["in ", "~/项目/a.py", ":3", 3, undefined],
+    ["", "docs/说明.md", ":8", 8, undefined],
+    ["", "src/コンポーネント/Button.tsx", "(4,2)", 4, 2],
+    ["", "/srv/हिंदी/main.go", ":1", 1, undefined],
+    ["", "src/𠮷野家/a.ts", ":1:1", 1, 1],
+    ["错误：", "src/组件/App.tsx", ":3", 3, undefined],
+  ] as const)("keeps non-ASCII names after a separator: %s%s%s", (prefix, path, suffix, line, col) => {
+    expect(files(prefix + path + suffix + " failed")).toMatchObject([{ path, line, col, text: path + suffix }]);
+  });
+
+  it("keeps CJK text written against a relative path out of it", () => {
+    expect(files("在src/a.ts:3行")).toMatchObject([{ path: "src/a.ts", line: 3 }]);
+    expect(files("ファイルsrc/main.ts:10でエラー")).toMatchObject([{ path: "src/main.ts", line: 10 }]);
+    expect(files("见src/组件/App.tsx(2,1)")).toMatchObject([{ path: "src/组件/App.tsx", line: 2, col: 1 }]);
+  });
+
+  it("resolves JVM frames of classes with non-ASCII names", () => {
+    expect(files("\tat com.acme.订单.OrderService.run(OrderService.java:5)")).toEqual([
+      {
+        path: "com/acme/订单/OrderService.java",
+        line: 5,
+        resolve: "name",
+        className: "com.acme.订单.OrderService",
+        text: "OrderService.java:5",
+      },
+    ]);
+    expect(files("错误在com.acme.Foo.bar(Foo.java:3)")[0]).toMatchObject({
+      path: "com/acme/Foo.java",
+      className: "com.acme.Foo",
+    });
+    expect(files("\tat com.acme.Заказ.оформить(Заказ.kt:9)")).toEqual([
+      { path: "com/acme/Заказ.kt", line: 9, resolve: "name", className: "com.acme.Заказ", text: "Заказ.kt:9" },
+    ]);
   });
 
   it("maven diagnostics [ERROR] path:[line,col]", () => {

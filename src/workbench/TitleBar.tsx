@@ -4,7 +4,14 @@ import clsx from "clsx";
 import { useActions } from "@/platform/actions";
 import { isWebMode } from "@/platform/webBridge";
 import { shortcutLabel, useKeymap } from "@/platform/keymap";
-import { basename, useProject } from "@/platform/project";
+import { useProject } from "@/platform/project";
+import {
+  openingDisplayName,
+  openingDisplayPath,
+  parseRemoteLocation,
+  remoteLocation,
+  useRemote,
+} from "@/platform/remote";
 import { BarButton, Icon, IconButton, Menu, type MenuItem, showContextMenu, T } from "@/ui";
 import { useChromeIconSize } from "@/ui/density";
 import { useContributions, useWorkbenchSlots, type TitleItemContribution } from "./contributions";
@@ -14,11 +21,13 @@ import {
   editableToolbar,
   entryAction,
   isActionEntry,
+  NO_ICON,
   PROJECT_WIDGET,
   resolveToolbar,
   saveToolbar,
   SEARCH_ENTRY,
   toggleWidget,
+  useEntryIcon,
   useMainToolbarSettings,
   VCS_WIDGET,
   widgetTitle,
@@ -26,7 +35,7 @@ import {
 import { WindowControls } from "./WindowControls";
 import { captionButtons } from "./windowButtons";
 import { usePlatform } from "@/platform/platformInfo";
-import { ProjectAvatar } from "./ProjectBadge";
+import { ProjectAvatar, RemoteProjectCorner } from "./ProjectBadge";
 import { keymapItems, themeItems, themePreview, type ThemePreview, VIEW_MODE_ITEMS } from "./quickSwitch";
 import { useContributedThemes } from "@/platform/themes";
 import { currentThemeChoice, useThemeOverride } from "./theme";
@@ -48,7 +57,7 @@ export function orderTitleItems(items: Iterable<TitleItemContribution>) {
   };
 }
 
-function TitleItem({ item }: { item: TitleItemContribution }) {
+export function TitleItem({ item }: { item: TitleItemContribution }) {
   const C = item.component;
   return (
     <div className={styles.item} data-title-item={item.id}>
@@ -59,11 +68,17 @@ function TitleItem({ item }: { item: TitleItemContribution }) {
   );
 }
 
-function ProjectButton() {
+export function ProjectButton() {
   const name = useProject((s) =>
-    s.openingPath ? basename(s.openingPath) || s.openingPath : s.project?.displayName || s.project?.name,
+    s.openingPath ? openingDisplayName(s.openingPath) : s.project?.displayName || s.project?.name,
   );
-  const root = useProject((s) => s.openingPath ?? s.project?.root);
+  const openingPath = useProject((s) => s.openingPath);
+  const projectRoot = useProject((s) => s.project?.root);
+  const remoteTarget = useRemote((s) => s.session?.target ?? null);
+  const location =
+    openingPath ?? (remoteTarget && projectRoot ? remoteLocation(remoteTarget, projectRoot) : projectRoot);
+  const remote = location ? parseRemoteLocation(location) : null;
+  const tooltip = location ? openingDisplayPath(location) : undefined;
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
   const actions = useActions((s) => s.actions);
@@ -83,15 +98,22 @@ function ProjectButton() {
         ref={ref}
         variant="title"
         className={styles.widget}
-        tooltip={root}
+        tooltip={tooltip}
         data-toolbar-icon-dropdown=""
         aria-label={label}
         aria-haspopup={Popup ? "dialog" : "menu"}
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
-        <span className={styles.avatar} aria-hidden="true" data-project-widget-icon="">
-          <ProjectAvatar name={label} root={root} />
+        <span
+          className={clsx(styles.avatar, remote && styles.avatarRemote)}
+          aria-hidden="true"
+          data-project-widget-icon=""
+          data-remote-badge={remote ? "" : undefined}
+          data-remote-kind={remote?.target.kind}
+        >
+          <ProjectAvatar name={label} root={location} />
+          {remote && <RemoteProjectCorner kind={remote.target.kind} className={styles.remoteCorner} />}
         </span>
         <span className={styles.widgetText} data-toolbar-label="">
           {label}
@@ -110,7 +132,7 @@ function ProjectButton() {
 const VCS_FALLBACK_ACTIONS = ["vcs.createRepository", "vcs.clone", "vcs.localHistory", "vcs.showLog"];
 
 /** "Version Control ▾" shown while no VCS widget is contributed (project without a repository). */
-function VcsFallback() {
+export function VcsFallback() {
   const gitOn = useGitEnabled();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
@@ -172,7 +194,7 @@ export function customizeToolbarItems(
 }
 
 /**
- * IDEA's main toolbar gear: Run Anything, Project Structure, Settings, Plugins, quick switches,
+ * IDEA's main toolbar gear: Run Anything, Project Structure, Settings, Plugins, mobile pairing, quick switches,
  * toolbar customization, updates. With `preview`, a theme under the pointer shows as in Quick Switch.
  */
 export function gearMenuItems(
@@ -189,6 +211,7 @@ export function gearMenuItems(
     { kind: "action", action: "file.projectStructure" },
     { kind: "action", action: "file.settings" },
     { kind: "action", action: "plugins.settings" },
+    { kind: "action", action: "mobile.pair" },
     { kind: "separator" },
     {
       id: "gear.theme",
@@ -276,17 +299,17 @@ function GearButton({ customize }: { customize: MenuItem[] }) {
 function ToolbarEntry({ id, items }: { id: string; items: ReadonlyMap<string, TitleItemContribution> }) {
   const actions = useActions((s) => s.actions);
   const iconSize = useChromeIconSize();
+  const action = isActionEntry(id) ? actions.get(entryAction(id)) : undefined;
+  const icon = useEntryIcon(useMainToolbarSettings()?.icons?.[id], action?.icon ?? NO_ICON);
   if (id === PROJECT_WIDGET) return <ProjectButton />;
   const item = items.get(id);
   if (item) return <TitleItem item={item} />;
   if (id === VCS_WIDGET) return <VcsFallback />;
-  if (!isActionEntry(id)) return null;
-  const action = actions.get(entryAction(id));
   if (!action) return null;
   return (
     <div className={styles.tools}>
       <IconButton
-        icon={action.icon ?? "run"}
+        icon={icon}
         action={action.id}
         title={action.title}
         shortcut={shortcutLabel(action.id) ?? (action.id === "navigate.searchEverywhere" ? "⇧⇧" : undefined)}
@@ -302,7 +325,7 @@ function ToolbarEntry({ id, items }: { id: string; items: ReadonlyMap<string, Ti
 function CompactTitle({ title }: { title?: string }) {
   const documentTitle = useDocumentTitle();
   return (
-    <span className={styles.compactTitle} {...windowDragRegion}>
+    <span className={styles.compactTitle} {...windowDragRegion} data-toolbar-spacer="">
       {title ?? documentTitle}
     </span>
   );
@@ -349,12 +372,17 @@ export function TitleBar({
   const centered = toolbar && !menuExpanded && !minimal && shown.center.length > 0;
   useToolbarCenter(bar, centered);
   useProjectGradientAnchor(bar, toolbar);
+  // Main menu › Separate toolbar: the menu row is the window's header, above the toolbar, and
+  // carries the caption buttons.
+  const menuRow = showMainMenu && !minimal && separateMenu && !bare && !compact;
+  const captionsAtLeft = frameless && captionButtons(windowButtons, "left", dialog).length > 0;
+  const captionsAtRight = frameless && captionButtons(windowButtons, "right", dialog).length > 0;
   const className = clsx(
     styles.bar,
     overlay && styles.overlay,
     frameless && styles.frameless,
-    frameless && captionButtons(windowButtons, "left", dialog).length > 0 && styles.captionsAtLeft,
-    frameless && captionButtons(windowButtons, "right", dialog).length === 0 && styles.noCaptionsAtRight,
+    !menuRow && captionsAtLeft && styles.captionsAtLeft,
+    frameless && (menuRow || !captionsAtRight) && styles.noCaptionsAtRight,
   );
   // Where the title bar carries the main menu (Windows, Linux, web) it stays, or nothing
   // would lead back out of Distraction Free Mode or bring the toolbar back.
@@ -368,12 +396,15 @@ export function TitleBar({
       >
         {frameless && <WindowControls side="left" />}
         {showMainMenu && <MainMenu />}
-        {compact ? <CompactTitle title={title} /> : frameless && <div className={styles.drag} {...windowDragRegion} />}
+        {compact ? (
+          <CompactTitle title={title} />
+        ) : (
+          frameless && <div className={styles.drag} {...windowDragRegion} data-toolbar-spacer="" />
+        )}
         {frameless && <WindowControls side="right" />}
       </header>
     );
   const entry = (id: string) => <ToolbarEntry key={id} id={id} items={map} />;
-  const menuRow = showMainMenu && !minimal && separateMenu;
   const header = (
     <header
       ref={setBar}
@@ -385,7 +416,7 @@ export function TitleBar({
         showContextMenu(e, menu);
       }}
     >
-      {frameless && <WindowControls side="left" dialog={dialog} maximize={maximize} />}
+      {frameless && !menuRow && <WindowControls side="left" dialog={dialog} maximize={maximize} />}
       {showMainMenu && !minimal && !separateMenu && <MainMenu onExpandedChange={setMenuExpanded} />}
       {title && (
         <span className={styles.windowTitle} {...windowDragRegion}>
@@ -418,16 +449,27 @@ export function TitleBar({
           )}
         </>
       )}
-      {frameless && <WindowControls side="right" dialog={dialog} maximize={maximize} />}
+      {frameless && !menuRow && <WindowControls side="right" dialog={dialog} maximize={maximize} />}
     </header>
   );
   if (!menuRow) return header;
   return (
     <>
-      {header}
-      <div className={styles.menuRow}>
+      <div
+        className={clsx(
+          styles.menuRow,
+          captionsAtLeft && styles.menuRowCaptionsAtLeft,
+          captionsAtRight && styles.menuRowCaptionsAtRight,
+        )}
+        {...windowDragRegion}
+        data-titlebar="menu"
+      >
+        {frameless && <WindowControls side="left" dialog={dialog} maximize={maximize} />}
         <MainMenu row />
+        <div className={styles.drag} {...windowDragRegion} />
+        {frameless && <WindowControls side="right" dialog={dialog} maximize={maximize} />}
       </div>
+      {header}
     </>
   );
 }

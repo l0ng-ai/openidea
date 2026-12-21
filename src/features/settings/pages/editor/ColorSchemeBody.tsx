@@ -16,15 +16,16 @@ import {
   type ReactNode,
 } from "react";
 import {
-  Button,
   Checkbox,
   Icon,
+  IconButton,
   Input,
   SplitGroup,
   SplitHandle,
   SplitPanel,
   Tree,
-  type SelectOption,
+  showContextMenu,
+  type MenuItem,
   type TreeHandle,
   T,
 } from "@/ui";
@@ -35,10 +36,13 @@ import {
   overrideDeclarations,
   effectiveScheme,
   resolvedSchemeTokens,
+  fileLanguageAttributes,
   resolvedAttribute,
   CLEAR_COLOR,
+  SCHEMES,
   listSchemes,
   customSchemes,
+  inheritChain,
   type AttributeDef,
 } from "@/platform/colorScheme";
 import { HEX_COLOR } from "../../model/schema";
@@ -53,6 +57,8 @@ import { parseIcls, SchemeParseError, importScheme, deleteScheme, exportIcls } f
 import { tx, txPart, useTx } from "@/platform/i18n";
 import { selectPage } from "../../model/staging";
 import { usePlugins } from "@/features/plugins/store";
+import { useContributedSchemes } from "@/platform/themes";
+import { schemeSelectOptions } from "@/workbench/theme";
 
 type Overrides = Record<string, Record<string, TextAttributesOverride>>;
 
@@ -156,7 +162,15 @@ function previewVars(
   vars["--bg-editor"] = tokens.get("--bg-editor") ?? tokens.get("--bg-island") ?? "";
   for (const [key, value] of overrideDeclarations(o)) vars[key] = value;
   if (language) {
-    for (const [key, value] of overrideDeclarations(customs[id]?.attributes, language)) vars[key] = value;
+    if (language === "PHP") {
+      vars["--syn-variable"] = "var(--syn-php-variable)";
+      vars["--syn-function-call"] = "var(--syn-php-function-call)";
+    }
+    for (const [key, value] of overrideDeclarations(
+      fileLanguageAttributes(id, customs, redGreen || !!themeTokens),
+      language,
+    ))
+      vars[key] = value;
     for (const [key, value] of overrideDeclarations(o, language)) vars[key] = value;
   }
   return vars as CSSProperties;
@@ -186,7 +200,11 @@ function tokenStyle(attr: AttributeDef | undefined): CSSProperties {
       })` as CSSProperties["fontWeight"],
       fontStyle: `var(${base}-italic, ${attr.defaultItalic ? "italic" : "inherit"})`,
       ...(decoration
-        ? { textDecoration: decoration, ...({ WebkitTextDecoration: decoration } as CSSProperties) }
+        ? {
+            textDecoration: decoration,
+            ...({ WebkitTextDecoration: decoration } as CSSProperties),
+            textDecorationThickness: `var(${attr.effect ?? base}-effect-thickness, auto)`,
+          }
         : null),
     };
   }
@@ -196,11 +214,12 @@ function tokenStyle(attr: AttributeDef | undefined): CSSProperties {
   const italic = t === "comment" ? "var(--syn-comment-style)" : attr.defaultItalic ? "italic" : "inherit";
   const bold = attr.defaultBold ? "var(--fw-code-bold, 700)" : "inherit";
   const effect = attr.defaultEffect === "underline" ? "underline" : "none";
-  // An inheriting token shows its parent's values while its own are unset.
+  // An inheriting token shows its parent's values while its own are unset, and so on up the chain.
   const v = (suffix: string, fallback?: string) =>
-    attr.inherit
-      ? `var(--syn-${t}${suffix}, var(--syn-${attr.inherit}${suffix}${fallback ? `, ${fallback}` : ""}))`
-      : `var(--syn-${t}${suffix}${fallback ? `, ${fallback}` : ""})`;
+    inheritChain(attr, suffix).reduceRight<string | undefined>(
+      (inner, name) => `var(--syn-${name}${suffix}${inner ? `, ${inner}` : ""})`,
+      fallback,
+    )!;
   return {
     color: v(""),
     fontWeight: v("-bold", bold) as CSSProperties["fontWeight"],
@@ -209,6 +228,7 @@ function tokenStyle(attr: AttributeDef | undefined): CSSProperties {
     textDecoration: v("-effect", effect),
     // WebKit takes a decoration with a style or colour only through the prefixed property.
     ...({ WebkitTextDecoration: v("-effect", effect) } as CSSProperties),
+    textDecorationThickness: v("-effect-thickness", "auto"),
   };
 }
 
@@ -226,6 +246,24 @@ function revealPreviewAttr(attrId: string, ids: Set<string>, reveal: (id: string
 }
 
 type Seg = [string, string?];
+
+/**
+ * Text of one preview segment. Samples sometimes keep spaces inside a coloured segment
+ * ("import ", '    """', blame suffixes); the inner span lets the hover outline hug the
+ * token itself rather than the whitespace around it.
+ */
+function SegmentText({ text }: { text: string }) {
+  const core = text.trim();
+  if (!core) return <>{text}</>;
+  const start = text.indexOf(core);
+  return (
+    <>
+      {text.slice(0, start)}
+      <span className={styles.tokenCore}>{core}</span>
+      {text.slice(start + core.length)}
+    </>
+  );
+}
 
 interface CodeSample {
   code: Seg[][];
@@ -363,6 +401,11 @@ const SAMPLES: Record<string, CodeSample> = {
         [";", "operator"],
       ],
       [
+        ["  static", "staticSymbol"],
+        [" counter", "staticField"],
+        [";", "operator"],
+      ],
+      [
         ["  field", "field"],
         [" = ", "operator"],
         ['"a', "string"],
@@ -483,17 +526,29 @@ const SAMPLES: Record<string, CodeSample> = {
       [
         ["     ", "pyDocstring"],
         ["Color#1 ", "semantic1"],
-        ["SC1.1 SC1.2 SC1.3 SC1.4 ", "semantic1"],
+        ["SC1.1 ", "semantic1"],
+        ["SC1.2 ", "semantic1"],
+        ["SC1.3 ", "semantic1"],
+        ["SC1.4 ", "semantic1"],
         ["Color#2 ", "semantic2"],
-        ["SC2.1 SC2.2 SC2.3 SC2.4 ", "semantic2"],
+        ["SC2.1 ", "semantic2"],
+        ["SC2.2 ", "semantic2"],
+        ["SC2.3 ", "semantic2"],
+        ["SC2.4 ", "semantic2"],
         ["Color#3", "semantic3"],
       ],
       [
         ["     ", "pyDocstring"],
         ["Color#3 ", "semantic3"],
-        ["SC3.1 SC3.2 SC3.3 SC3.4 ", "semantic3"],
+        ["SC3.1 ", "semantic3"],
+        ["SC3.2 ", "semantic3"],
+        ["SC3.3 ", "semantic3"],
+        ["SC3.4 ", "semantic3"],
         ["Color#4 ", "semantic4"],
-        ["SC4.1 SC4.2 SC4.3 SC4.4 ", "semantic4"],
+        ["SC4.1 ", "semantic4"],
+        ["SC4.2 ", "semantic4"],
+        ["SC4.3 ", "semantic4"],
+        ["SC4.4 ", "semantic4"],
         ["Color#5", "semantic5"],
       ],
       [['    """', "pyDocstring"]],
@@ -696,6 +751,52 @@ const SAMPLES: Record<string, CodeSample> = {
       ],
     ],
   },
+  JSON: {
+    code: [
+      [["{", "jsonBraces"]],
+      [
+        ["  ", "text"],
+        ['"name"', "jsonPropertyKey"],
+        [":", "jsonColon"],
+        [" ", "text"],
+        ['"line one', "jsonString"],
+        ["\\n", "jsonValidEscape"],
+        [" bad ", "jsonString"],
+        ["\\q", "jsonInvalidEscape"],
+        ['"', "jsonString"],
+        [",", "jsonComma"],
+      ],
+      [
+        ["  ", "text"],
+        ['"retries"', "jsonPropertyKey"],
+        [":", "jsonColon"],
+        [" ", "text"],
+        ["3", "jsonNumber"],
+        [",", "jsonComma"],
+      ],
+      [
+        ["  ", "text"],
+        ['"enabled"', "jsonPropertyKey"],
+        [":", "jsonColon"],
+        [" ", "text"],
+        ["true", "jsonKeyword"],
+        [",", "jsonComma"],
+      ],
+      [
+        ["  ", "text"],
+        ['"tags"', "jsonPropertyKey"],
+        [":", "jsonColon"],
+        [" ", "text"],
+        ["[", "jsonBrackets"],
+        ['"a"', "jsonString"],
+        [",", "jsonComma"],
+        [" ", "text"],
+        ['"b"', "jsonString"],
+        ["]", "jsonBrackets"],
+      ],
+      [["}", "jsonBraces"]],
+    ],
+  },
   Markdown: {
     code: [
       [["# Heading level one", "mdHeading"]],
@@ -752,7 +853,8 @@ const SAMPLES: Record<string, CodeSample> = {
       [["// Java", "java.lineComment"]],
       [["@Override", "java.metadata"]],
       [
-        ["public class ", "java.keyword"],
+        ["public ", "java.keyword"],
+        ["class ", "java.keyword"],
         ["Greeter", "java.className"],
         ["<", "java.operator"],
         ["T", "java.typeParameter"],
@@ -766,21 +868,31 @@ const SAMPLES: Record<string, CodeSample> = {
       [
         ["    private ", "java.keyword"],
         ["Mode", "java.enum"],
-        [" mode", "java.field"],
+        [" mode", "java.instanceField"],
         [";", "java.operator"],
       ],
       [
-        ["    private static final ", "java.keyword"],
+        ["    private ", "java.keyword"],
+        ["static ", "java.keyword"],
         ["int", "java.keyword"],
-        [" MAX", "java.constant"],
+        [" count", "java.staticField"],
+        [";", "java.operator"],
+      ],
+      [
+        ["    private ", "java.keyword"],
+        ["static ", "java.keyword"],
+        ["final ", "java.keyword"],
+        ["int", "java.keyword"],
+        [" MAX", "java.staticFinalField"],
         [" = ", "java.operator"],
         ["3", "java.number"],
         [";", "java.operator"],
       ],
       [
         ["    private ", "java.keyword"],
+        ["final ", "java.keyword"],
         ["String", "java.className"],
-        [" name", "java.field"],
+        [" name", "java.instanceFinalField"],
         [" = ", "java.operator"],
         ['"a', "java.string"],
         ["\\n", "java.escape"],
@@ -790,19 +902,47 @@ const SAMPLES: Record<string, CodeSample> = {
       [["    /** doc comment */", "java.docComment"]],
       [
         ["    public ", "java.keyword"],
-        ["void", "java.keyword"],
+        ["void ", "java.keyword"],
         ["greet", "java.functionDeclaration"],
         ["(", "java.operator"],
         ["String", "java.className"],
         [" name", "java.parameter"],
+        [", ", "java.operator"],
+        ["String", "java.className"],
+        [" ", "text"],
+        ["title", "java.reassignedParameter"],
         [")", "java.operator"],
         [" {", "java.operator"],
       ],
       [
         ["        ", "text"],
+        ["title", "java.reassignedParameter"],
+        [" = ", "java.operator"],
+        ["title", "java.reassignedParameter"],
+        [".", "java.operator"],
+        ["trim", "java.functionCall"],
+        ["();", "java.operator"],
+      ],
+      [
+        ["        ", "text"],
+        ["int ", "java.keyword"],
+        ["times", "java.reassignedLocal"],
+        [" = ", "java.operator"],
+        ["0", "java.number"],
+        [";", "java.operator"],
+      ],
+      [
+        ["        ", "text"],
+        ["times", "java.reassignedLocal"],
+        [" += ", "java.operator"],
+        ["count", "java.staticField"],
+        [";", "java.operator"],
+      ],
+      [
+        ["        ", "text"],
         ["System", "java.predefined"],
         [".", "java.operator"],
-        ["out", "java.field"],
+        ["out", "java.staticFinalField"],
         [".", "java.operator"],
         ["println", "java.functionCall"],
         ["(", "java.operator"],
@@ -814,7 +954,7 @@ const SAMPLES: Record<string, CodeSample> = {
         ["        ", "text"],
         ["Greeter", "java.className"],
         [".", "java.operator"],
-        ["MAX", "java.staticSymbol"],
+        ["MAX", "java.staticFinalField"],
       ],
       [["    }", "java.operator"]],
       [["}", "java.operator"]],
@@ -926,9 +1066,11 @@ const SAMPLES: Record<string, CodeSample> = {
     code: [
       [["// TypeScript", "javascript.lineComment"]],
       [
+        ["export ", "javascript.keyword"],
         ["const ", "javascript.keyword"],
-        ["KINDS", "javascript.globalVariable"],
-        [" = [", "javascript.operator"],
+        ["KINDS", "javascript.exportedVariable"],
+        [" = ", "javascript.operator"],
+        ["[", "javascript.operator"],
         ['"single', "javascript.string"],
         ["\\n", "javascript.escape"],
         ['"', "javascript.string"],
@@ -939,7 +1081,9 @@ const SAMPLES: Record<string, CodeSample> = {
         ["Pair", "javascript.typeAlias"],
         ["<", "javascript.operator"],
         ["T", "javascript.typeParameter"],
-        ["> = [", "javascript.operator"],
+        ["> ", "javascript.operator"],
+        ["= ", "javascript.operator"],
+        ["[", "javascript.operator"],
         ["T", "javascript.typeParameter"],
         [", ", "javascript.operator"],
         ["T", "javascript.typeParameter"],
@@ -954,7 +1098,8 @@ const SAMPLES: Record<string, CodeSample> = {
         [" })", "javascript.operator"],
       ],
       [
-        ["export class ", "javascript.keyword"],
+        ["export ", "javascript.keyword"],
+        ["class ", "javascript.keyword"],
         ["Quiz", "javascript.className"],
         [" implements ", "javascript.keyword"],
         ["Named", "javascript.interface"],
@@ -972,10 +1117,13 @@ const SAMPLES: Record<string, CodeSample> = {
       [
         ["  static ", "javascript.keyword"],
         ["empty", "javascript.staticMethod"],
-        ["() { ", "javascript.operator"],
-        ["return new ", "javascript.keyword"],
+        ["() ", "javascript.operator"],
+        ["{ ", "javascript.operator"],
+        ["return ", "javascript.keyword"],
+        ["new ", "javascript.keyword"],
         ["Quiz", "javascript.className"],
-        ["(); }", "javascript.operator"],
+        ["(); ", "javascript.operator"],
+        ["}", "javascript.operator"],
       ],
       [
         ["  ", "text"],
@@ -984,7 +1132,8 @@ const SAMPLES: Record<string, CodeSample> = {
         ["n", "javascript.parameter"],
         [": ", "javascript.operator"],
         ["number", "javascript.keyword"],
-        [") {", "javascript.operator"],
+        [") ", "javascript.operator"],
+        ["{", "javascript.operator"],
       ],
       [
         ["    const ", "javascript.keyword"],
@@ -992,7 +1141,7 @@ const SAMPLES: Record<string, CodeSample> = {
         [" = ", "javascript.operator"],
         ["n", "javascript.parameter"],
         [" + ", "javascript.operator"],
-        ["KINDS", "javascript.globalVariable"],
+        ["KINDS", "javascript.exportedVariable"],
         [".", "javascript.operator"],
         ["length", "javascript.field"],
         [" * ", "javascript.operator"],
@@ -1079,6 +1228,89 @@ const SAMPLES: Record<string, CodeSample> = {
       [["}", "kotlin.operator"]],
     ],
   },
+  Rust: {
+    code: [
+      [["// Greets the user", "rust.lineComment"]],
+      [
+        ["use ", "rust.keyword"],
+        ["std", "rust.packageReference"],
+        ["::", "rust.operator"],
+        ["fmt", "rust.packageReference"],
+        [";", "rust.operator"],
+      ],
+      [
+        ["const ", "rust.keyword"],
+        ["MAX_RETRIES", "rust.constant"],
+        [": ", "rust.operator"],
+        ["u32", "rust.predefinedType"],
+        [" = ", "rust.operator"],
+        ["3", "rust.number"],
+        [";", "rust.operator"],
+      ],
+      [["/// Says hello.", "rust.docComment"]],
+      [
+        ["#[", "rust.operator"],
+        ["derive", "rust.metadata"],
+        ["(", "rust.operator"],
+        ["Debug", "rust.metadata"],
+        [")]", "rust.operator"],
+      ],
+      [
+        ["struct ", "rust.keyword"],
+        ["Greeter", "rust.className"],
+        [" {", "rust.operator"],
+        [" name", "rust.field"],
+        [": ", "rust.operator"],
+        ["String", "rust.className"],
+        [" }", "rust.operator"],
+      ],
+      [
+        ["impl ", "rust.keyword"],
+        ["Greeter", "rust.className"],
+        [" {", "rust.operator"],
+      ],
+      [
+        ["    fn ", "rust.keyword"],
+        ["greet", "rust.functionDeclaration"],
+        ["(&", "rust.operator"],
+        ["self", "rust.self"],
+        [", ", "rust.operator"],
+        ["times", "rust.parameter"],
+        [": ", "rust.operator"],
+        ["u32", "rust.predefinedType"],
+        [") ", "rust.operator"],
+        ["{", "rust.operator"],
+      ],
+      [
+        ["        ", "text"],
+        ["println!", "rust.macro"],
+        ["(", "rust.operator"],
+        ['"Hi ', "rust.string"],
+        ["{}", "rust.formatSpecifier"],
+        ["\\n", "rust.escape"],
+        ['"', "rust.string"],
+        [", ", "rust.operator"],
+        ["self", "rust.self"],
+        [".", "rust.operator"],
+        ["name", "rust.field"],
+        [");", "rust.operator"],
+      ],
+      [
+        ["        ", "text"],
+        ["let ", "rust.keyword"],
+        ["done", "rust.identifier"],
+        [" = ", "rust.operator"],
+        ["times", "rust.parameter"],
+        [" >= ", "rust.operator"],
+        ["MAX_RETRIES", "rust.constant"],
+        [" || ", "rust.operator"],
+        ["false", "rust.literalKeyword"],
+        [";", "rust.operator"],
+      ],
+      [["    }", "rust.operator"]],
+      [["}", "rust.operator"]],
+    ],
+  },
   "C#": {
     code: [
       [["// Greets the user", "csharp.lineComment"]],
@@ -1094,29 +1326,56 @@ const SAMPLES: Record<string, CodeSample> = {
         ["]", "csharp.operator"],
       ],
       [
-        ["public class ", "csharp.keyword"],
+        ["public ", "csharp.keyword"],
+        ["class ", "csharp.keyword"],
         ["Greeter", "csharp.className"],
+        ["<", "csharp.operator"],
+        ["T", "csharp.typeParameter"],
+        ["> ", "csharp.operator"],
+        [": ", "csharp.operator"],
+        ["IGreeter", "csharp.interface"],
       ],
       [["{", "csharp.operator"]],
       [
-        ["    private const int ", "csharp.keyword"],
+        ["    private ", "csharp.keyword"],
+        ["Mode", "csharp.enum"],
+        [" mode", "csharp.field"],
+        [";", "csharp.operator"],
+      ],
+      [
+        ["    private ", "csharp.keyword"],
+        ["Point", "csharp.struct"],
+        [" origin", "csharp.field"],
+        [";", "csharp.operator"],
+      ],
+      [
+        ["    private ", "csharp.keyword"],
+        ["const ", "csharp.keyword"],
+        ["int", "csharp.predefinedKeyword"],
+        [" ", "csharp.operator"],
         ["MaxRetries", "csharp.constant"],
         [" = ", "csharp.operator"],
         ["3", "csharp.number"],
         [";", "csharp.operator"],
       ],
       [
-        ["    public string ", "csharp.keyword"],
+        ["    public ", "csharp.keyword"],
+        ["string", "csharp.predefinedKeyword"],
+        [" ", "csharp.operator"],
         ["Name", "csharp.field"],
         [" { ", "csharp.operator"],
         ["get", "csharp.keyword"],
-        ["; }", "csharp.operator"],
+        ["; ", "csharp.operator"],
+        ["}", "csharp.operator"],
       ],
       [
-        ["    public string ", "csharp.keyword"],
+        ["    public ", "csharp.keyword"],
+        ["string", "csharp.predefinedKeyword"],
+        [" ", "csharp.operator"],
         ["Greet", "csharp.functionDeclaration"],
         ["(", "csharp.operator"],
-        ["int ", "csharp.keyword"],
+        ["int", "csharp.predefinedKeyword"],
+        [" ", "csharp.operator"],
         ["count", "csharp.parameter"],
         [")", "csharp.operator"],
       ],
@@ -1131,8 +1390,10 @@ const SAMPLES: Record<string, CodeSample> = {
         [";", "csharp.operator"],
       ],
       [
-        ["        return ", "csharp.keyword"],
-        ["string", "csharp.keyword"],
+        ["        ", "csharp.operator"],
+        ["return", "csharp.controlFlowKeyword"],
+        [" ", "csharp.operator"],
+        ["string", "csharp.predefinedKeyword"],
         [".", "csharp.operator"],
         ["Format", "csharp.functionCall"],
         ["(", "csharp.operator"],
@@ -1143,6 +1404,64 @@ const SAMPLES: Record<string, CodeSample> = {
       ],
       [["    }", "csharp.operator"]],
       [["}", "csharp.operator"]],
+    ],
+  },
+  SQL: {
+    code: [
+      [["-- Adult users and their orders", "sql.lineComment"]],
+      [
+        ["SELECT ", "sql.keyword"],
+        ["u", "sql.alias"],
+        [".", "sql.operator"],
+        ["name", "sql.column"],
+        [", ", "sql.operator"],
+        ["count", "sql.functionCall"],
+        ["(", "sql.operator"],
+        ["o", "sql.alias"],
+        [".", "sql.operator"],
+        ["id", "sql.column"],
+        [") ", "sql.operator"],
+        ["AS ", "sql.keyword"],
+        ["total", "sql.alias"],
+      ],
+      [
+        ["FROM ", "sql.keyword"],
+        ["users", "sql.table"],
+        [" ", "sql.operator"],
+        ["u", "sql.alias"],
+        [" JOIN ", "sql.keyword"],
+        ["orders", "sql.table"],
+        [" ", "sql.operator"],
+        ["o", "sql.alias"],
+        [" ON ", "sql.keyword"],
+        ["o", "sql.alias"],
+        [".", "sql.operator"],
+        ["user_id", "sql.column"],
+        [" = ", "sql.operator"],
+        ["u", "sql.alias"],
+        [".", "sql.operator"],
+        ["id", "sql.column"],
+      ],
+      [
+        ["WHERE ", "sql.keyword"],
+        ["u", "sql.alias"],
+        [".", "sql.operator"],
+        ["age", "sql.column"],
+        [" >= ", "sql.operator"],
+        ["18", "sql.number"],
+        [" AND ", "sql.keyword"],
+        ["u", "sql.alias"],
+        [".", "sql.operator"],
+        ["role", "sql.column"],
+        [" <> ", "sql.operator"],
+        ["'admin'", "sql.string"],
+        [" AND ", "sql.keyword"],
+        ["u", "sql.alias"],
+        [".", "sql.operator"],
+        ["city", "sql.column"],
+        [" = ", "sql.operator"],
+        ["@city", "sql.parameter"],
+      ],
     ],
   },
   "C/C++": {
@@ -1159,7 +1478,8 @@ const SAMPLES: Record<string, CodeSample> = {
         ["std", "cpp.packageReference"],
         ["::", "cpp.operator"],
         ["cout", "cpp.predefined"],
-        [" << msg", "cpp.operator"],
+        [" << ", "cpp.operator"],
+        ["msg", "cpp.operator"],
       ],
       [],
       [
@@ -1233,46 +1553,143 @@ const SAMPLES: Record<string, CodeSample> = {
     code: [
       [["<?php", "php.scriptTag"]],
       [
-        ["#[", "php.metadata"],
-        ["Attr", "php.metadata"],
-        ["]", "php.metadata"],
-      ],
-      [
-        ["class ", "php.keyword"],
-        ["Greeter", "php.className"],
+        ["enum ", "php.keyword"],
+        ["Status", "php.className"],
+        [": ", "php.operator"],
+        ["string", "php.predefinedType"],
         [" {", "php.brackets"],
       ],
       [
-        ["    private static ", "php.keyword"],
-        ["int", "php.className"],
+        ["    case ", "php.keyword"],
+        ["Active", "php.enumCase"],
+        [" = ", "php.operator"],
+        ["'active'", "php.string"],
+        [";", "php.separator"],
+      ],
+      [["}", "php.brackets"]],
+      [],
+      [
+        ["#[", "php.attributeBracket"],
+        ["Route", "php.metadata"],
+        ["(", "php.brackets"],
+        ["path: ", "php.namedArgument"],
+        ["'/orders'", "php.string"],
+        [")", "php.brackets"],
+        ["]", "php.attributeBracket"],
+      ],
+      [
+        ["final ", "php.keyword"],
+        ["class ", "php.keyword"],
+        ["Order", "php.className"],
+        [" {", "php.brackets"],
+      ],
+      [
+        ["    public ", "php.keyword"],
+        ["const ", "php.keyword"],
+        ["STATUS", "php.classConstant"],
+        [" = ", "php.operator"],
+        ["'new'", "php.string"],
+        [";", "php.separator"],
+      ],
+      [
+        ["    private ", "php.keyword"],
+        ["static ", "php.keyword"],
+        ["int", "php.predefinedType"],
         [" $max", "php.staticField"],
         [" = ", "php.operator"],
         ["3", "php.number"],
         [";", "php.separator"],
       ],
+      [],
       [
-        ["    public function ", "php.keyword"],
+        ["    /** ", "php.docComment"],
+        ["@param", "php.docCommentTag"],
+        [" string ", "php.docComment"],
+        ["$name", "php.docCommentTagValue"],
+        [" */", "php.docComment"],
+      ],
+      [
+        ["    public ", "php.keyword"],
+        ["function ", "php.keyword"],
+        ["__construct", "php.functionDeclaration"],
+        ["(", "php.brackets"],
+      ],
+      [
+        ["        public ", "php.keyword"],
+        ["readonly ", "php.keyword"],
+        ["string", "php.predefinedType"],
+        [" $name", "php.promotedProperty"],
+        [",", "php.separator"],
+      ],
+      [
+        ["    ) ", "php.brackets"],
+        ["{}", "php.brackets"],
+      ],
+      [],
+      [
+        ["    public ", "php.keyword"],
+        ["function ", "php.keyword"],
         ["greet", "php.functionDeclaration"],
         ["(", "php.brackets"],
-        ["string", "php.className"],
-        [" $name", "php.parameter"],
-        ["): ", "text"],
-        ["string", "php.className"],
+        ["string", "php.predefinedType"],
+        [" $label", "php.parameter"],
+        [")", "php.brackets"],
+        [": ", "php.separator"],
+        ["string", "php.predefinedType"],
         [" {", "php.brackets"],
       ],
       [
-        ["        ", "text"],
-        ["return", "php.keyword"],
-        [" ", "text"],
-        ['"hi', "php.string"],
-        ["\\n", "php.escape"],
-        ['"', "php.string"],
-        ["  ", "text"],
-        ["$name", "php.identifier"],
+        ["        $text", "php.identifier"],
+        [" = ", "php.operator"],
+        ["$label", "php.identifier"],
+        [" . ", "php.operator"],
+        ["$this", "php.this"],
+        ["->", "php.operator"],
+        ["name", "php.field"],
+        [";", "php.separator"],
+      ],
+      [
+        ["        return ", "php.keyword"],
+        ["substr", "php.functionCall"],
+        ["(", "php.brackets"],
+        ["$text", "php.identifier"],
+        [", ", "php.separator"],
+        ["0", "php.number"],
+        [", ", "php.brackets"],
+        ["(", "php.brackets"],
+        ["int", "php.cast"],
+        [") ", "php.brackets"],
+        ["self", "php.keyword"],
+        ["::", "php.operator"],
+        ["$max", "php.staticField"],
+        [")", "php.brackets"],
         [";", "php.separator"],
       ],
       [["    }", "php.brackets"]],
       [["}", "php.brackets"]],
+      [],
+      [
+        ["$order", "php.identifier"],
+        [" = ", "php.operator"],
+        ["new ", "php.keyword"],
+        ["Order", "php.className"],
+        ["(", "php.brackets"],
+        ["'Ann'", "php.string"],
+        [")", "php.brackets"],
+        [";", "php.separator"],
+      ],
+      [
+        ["echo ", "php.keyword"],
+        ["$order", "php.identifier"],
+        ["->", "php.operator"],
+        ["greet", "php.functionCall"],
+        ["(", "php.brackets"],
+        ["label", "php.namedArgument"],
+        [": ", "php.namedArgument"],
+        ["'Hello '", "php.string"],
+        [")", "php.brackets"],
+        [";", "php.separator"],
+      ],
     ],
   },
 };
@@ -1376,8 +1793,10 @@ function AttributeEditor({
                 value={(v.effect ?? inherited.effect)!}
                 options={[
                   { value: "underline", label: "Underscored" },
+                  { value: "boldUnderline", label: "Bold underscored" },
                   { value: "wave", label: "Underwaved" },
                   { value: "strikeout", label: "Strikeout" },
+                  { value: "boldDotted", label: "Dotted line" },
                 ]}
                 onChange={(e) => set({ effect: e as TextAttributesOverride["effect"] })}
                 className={styles.effectSelect}
@@ -1487,27 +1906,18 @@ const GIT_EDITOR_LINES: { segs: Seg[]; blame?: boolean }[] = [
   { segs: [["}"]] },
 ];
 
-/** A project tree root in the Git preview; its suffix mirrors rootSyncSuffix. */
+/** A project tree root in the Git preview; its suffix mirrors rootBranchSuffix. */
 interface GitPreviewRoot {
   name: string;
   branch: string;
   branchAttr: string;
-  upstream?: string;
-  ahead?: number;
-  behind?: number;
 }
 const GIT_PREVIEW_ROOTS: GitPreviewRoot[] = [
-  { name: "openidea", branch: "main", branchAttr: "gitMasterWithRemote", upstream: "origin/main", ahead: 2, behind: 1 },
+  { name: "openidea", branch: "main", branchAttr: "gitMasterWithRemote" },
   { name: "legacy-app", branch: "master", branchAttr: "gitMasterWithoutRemote" },
   { name: "web-client", branch: "feature/login", branchAttr: "gitLocalBranch" },
-  { name: "api-server", branch: "release/2.0", branchAttr: "gitTrackingBranch", upstream: "origin/release/2.0" },
+  { name: "api-server", branch: "release/2.0", branchAttr: "gitTrackingBranch" },
 ];
-interface GitPreviewSuffixSeg {
-  text: string;
-  attr: string;
-  icon?: "vcs-outgoing" | "vcs-incoming";
-  label?: string;
-}
 
 /** The Git page shows the two real surfaces instead of a code sample: the editor
  *  inline blame widget and the project tree root branch suffix. Each coloured
@@ -1524,39 +1934,9 @@ function GitPreview({
   const click = (attrId: string) => revealPreviewAttr(attrId, ids, reveal);
   const blameSeg = (text: string, attrId: string, key: string) => (
     <span key={key} style={tokenStyle(A(attrId))} className={styles.clickable} onClick={() => click(attrId)}>
-      {text}
+      <SegmentText text={text} />
     </span>
   );
-  // Mirrors rootSyncSuffix for clean repositories
-  const suffixOf = (root: GitPreviewRoot): GitPreviewSuffixSeg[] => {
-    const { branch, branchAttr, upstream, ahead, behind } = root;
-    const head: GitPreviewSuffixSeg = { text: branch, attr: branchAttr };
-    const counts: GitPreviewSuffixSeg[] = [];
-    if (upstream && ahead)
-      counts.push({
-        text: String(ahead),
-        attr: "gitBranchChanged",
-        icon: "vcs-outgoing",
-        label: tx`${ahead} outgoing commits`,
-      });
-    if (upstream && behind)
-      counts.push({
-        text: String(behind),
-        attr: "gitBranchChanged",
-        icon: "vcs-incoming",
-        label: tx`${behind} incoming commits`,
-      });
-    return [
-      head,
-      ...counts,
-      {
-        text: "/",
-        attr: "gitHeadTags",
-        label: upstream && !counts.length ? tx`Up to date with ${upstream}` : undefined,
-      },
-      { text: "∅", attr: "gitHeadTags", label: tx("No local changes") },
-    ];
-  };
   return (
     <div className={styles.gitPreview} style={vars} aria-label={tx("Color scheme preview")}>
       <div className={styles.gitSection}>
@@ -1578,7 +1958,7 @@ function GitPreview({
                     className={attrId ? styles.clickable : undefined}
                     onClick={attrId ? () => click(attrId) : undefined}
                   >
-                    {text}
+                    {attrId ? <SegmentText text={text} /> : text}
                   </span>
                 ))}
                 {line.blame && (
@@ -1608,21 +1988,13 @@ function GitPreview({
                 </span>
                 <span className={styles.gitRootLabel}>{root.name}</span>
                 <span className={styles.gitSuffix}>
-                  {suffixOf(root).map((s, j) => (
-                    <span
-                      // oxlint-disable-next-line react/no-array-index-key -- suffix segments repeat; position is the identity
-                      key={j}
-                      className={`${styles.gitSuffixSegment} ${styles.clickable}`}
-                      style={tokenStyle(A(s.attr))}
-                      role={s.label ? "img" : undefined}
-                      aria-label={s.label}
-                      title={s.label}
-                      onClick={() => click(s.attr)}
-                    >
-                      {s.text}
-                      {s.icon && <Icon name={s.icon} size={12} />}
-                    </span>
-                  ))}
+                  <span
+                    className={`${styles.gitSuffixSegment} ${styles.clickable}`}
+                    style={tokenStyle(A(root.branchAttr))}
+                    onClick={() => click(root.branchAttr)}
+                  >
+                    <SegmentText text={root.branch} />
+                  </span>
                 </span>
               </span>
             </div>
@@ -1737,6 +2109,8 @@ export function ColorSchemePage({
   const [redGreen = false] = useSetting<boolean>("appearance.redGreenVision", "global");
   const [rawCustoms, setCustoms] = useSetting<CustomColorSchemes>("editor.customSchemes", "global");
   const customs = useMemo(() => customSchemes(rawCustoms), [rawCustoms]);
+  // Theme plugins contribute their themes' editor colours as schemes; subscribe for live updates.
+  const contributed = useContributedSchemes((s) => s.schemes);
   const [report, setReport] = useState("");
   const [busy, setBusy] = useState(false);
   // One scope per page: the scope's own name is the page, not a tree level.
@@ -1815,10 +2189,17 @@ export function ColorSchemePage({
     if (scopes[0] === "Console Colors" && next["--bg-console"]) next["--bg-editor"] = next["--bg-console"];
     return next;
   }, [id, mine, customs, language, weight, boldFontWeight, scopes, redGreen, themeTokens]);
+  // The attribute list and its controls sit on the UI's surface: they take the scheme's editor
+  // tokens, not its UI ones (`--fg-strong`, `--bg-app`, `--border-*`), which a scheme other than
+  // the theme's own would turn into unreadable text on the theme's background.
   const baseVars = useMemo(
     () =>
       ({
-        ...previewVars(id, mine, customs, undefined, redGreen, themeTokens),
+        ...Object.fromEntries(
+          Object.entries(previewVars(id, mine, customs, undefined, redGreen, themeTokens)).filter(
+            ([key]) => !/^--(?:fg|bg|border)-(?!editor)/.test(key),
+          ),
+        ),
         ...fontWeightVars(weight, boldFontWeight),
       }) as CSSProperties,
     [id, mine, customs, weight, boldFontWeight, redGreen, themeTokens],
@@ -1832,13 +2213,10 @@ export function ColorSchemePage({
     else delete next[id];
     setOverrides(next);
   };
-  const schemes = listSchemes(customs);
+  const schemes = listSchemes(customs, contributed);
   const sample = SAMPLES[scopes[0] ?? ""] ?? SAMPLES["Language Defaults"]!;
   const schemeName = schemes.find((s) => s.id === id)?.name ?? id;
-  const options: SelectOption[] = [
-    { value: "theme-default", label: "Theme default" },
-    ...schemes.map((s) => ({ value: s.id, label: s.name })),
-  ];
+  const options = schemeSelectOptions(customs, scheme, contributed);
   const handlers = useRef<Record<string, (path?: string) => Promise<void>>>({});
   useEffect(() => {
     handlers.current = {
@@ -1860,7 +2238,10 @@ export function ColorSchemePage({
             ?.replace(/\.[^.]+$/, "") || "Imported scheme";
         const parsed = parseIcls(await readDesktopText(path), fallbackName);
         let overwrite = false;
-        if (schemes.some((s) => s.name === parsed.scheme.name)) {
+        // A theme plugin's scheme shares its theme's name but is not an import target: only the
+        // built-in and imported schemes can collide with the imported name.
+        const taken = new Set([...SCHEMES.map((s) => s.name), ...Object.values(customs).map((s) => s.name)]);
+        if (taken.has(parsed.scheme.name)) {
           const canOverwrite = Object.values(customs).some((s) => s.name === parsed.scheme.name);
           const { button } = await ask({
             title: tx("Import Scheme"),
@@ -1940,32 +2321,40 @@ export function ColorSchemePage({
       ),
     [],
   );
+  const restoreDefaults = () =>
+    setOverrides(Object.fromEntries(Object.entries(overrides ?? {}).filter(([k]) => k !== id)));
+  const schemeMenu = (): MenuItem[] => [
+    { label: "Import…", disabled: busy, run: () => void executeAction("editor.colorScheme.import") },
+    { label: "Export…", disabled: busy, run: () => void executeAction("editor.colorScheme.export") },
+    { label: "Restore", icon: "undo", disabled: !mine, run: restoreDefaults },
+    // Only imported schemes can be deleted; built-in and theme schemes stay.
+    ...(customs[id]
+      ? ([
+          { kind: "separator" },
+          {
+            label: "Delete…",
+            icon: "trash",
+            danger: true,
+            disabled: busy,
+            run: () => void executeAction("editor.colorScheme.delete"),
+          },
+        ] satisfies MenuItem[])
+      : []),
+  ];
   return (
     <div className={landing ? styles.page : styles.schemePage}>
       <div className={styles.schemeRow}>
-        <Row label="Scheme">
+        <Row label="Scheme" className={styles.schemeField}>
           <Select value={scheme} options={options} onChange={setScheme} aria-label="Scheme" />
+          <IconButton
+            icon="settings"
+            title="Show Scheme Actions"
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              showContextMenu({ x: r.left, y: r.bottom + 2 }, schemeMenu());
+            }}
+          />
         </Row>
-        <Button size="small" disabled={busy} onClick={() => void executeAction("editor.colorScheme.import")}>
-          <T>Import Scheme</T>
-        </Button>
-        <Button size="small" disabled={busy} onClick={() => void executeAction("editor.colorScheme.export")}>
-          <T>Export Scheme</T>
-        </Button>
-        <Button
-          size="small"
-          disabled={busy || !customs[id]}
-          onClick={() => void executeAction("editor.colorScheme.delete")}
-        >
-          <T>Delete Scheme</T>
-        </Button>
-        <Button
-          size="small"
-          disabled={!mine}
-          onClick={() => setOverrides(Object.fromEntries(Object.entries(overrides ?? {}).filter(([k]) => k !== id)))}
-        >
-          <T>Restore Defaults</T>
-        </Button>
       </div>
       {report && (
         <div role="status" className={styles.note}>
@@ -2072,7 +2461,7 @@ export function ColorSchemePage({
                                 : undefined
                             }
                           >
-                            {text}
+                            {attr ? <SegmentText text={text} /> : text}
                           </span>
                         );
                       })}

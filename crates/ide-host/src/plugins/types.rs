@@ -90,6 +90,10 @@ pub struct PluginNetSetting {
     pub pending: Option<String>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginInfo {
@@ -110,7 +114,14 @@ pub struct PluginInfo {
     pub source: PluginSource,
     /// Package directory.
     pub path: ide_core::IpcPath,
+    /// Effective enablement in the requesting window's project (or globally when no project is open).
     pub enabled: bool,
+    /// Global enablement, before any per-project override.
+    #[serde(default = "default_true")]
+    pub global_enabled: bool,
+    /// Explicit per-project override for the requesting window's project (`None` inherits `global_enabled`).
+    #[serde(default)]
+    pub project_override: Option<bool>,
     pub status: PluginStatus,
     pub error: Option<String>,
     pub has_code: bool,
@@ -267,7 +278,25 @@ pub enum PluginEvent {
     ContentTabReply { plugin_id: String, request_id: String, reply: ide_plugin::ContentTabReply },
     /// Open two texts in this window's diff viewer.
     #[serde(rename_all = "camelCase")]
-    OpenDiff { plugin_id: String, diff: ide_plugin::FileDiff, file_name: Option<String> },
+    OpenDiff {
+        plugin_id: String,
+        diff: ide_plugin::FileDiff,
+        file_name: Option<String>,
+        /// The line the viewer scrolls to (`open-file-diff-at`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<ide_plugin::DiffPosition>,
+    },
+    #[serde(rename_all = "camelCase")]
+    OpenReviewDiff {
+        plugin_id: String,
+        session: String,
+        diff: ide_plugin::FileDiff,
+        path: String,
+        review: ide_plugin::DiffReview,
+        /// The line the viewer scrolls to (`open-review-diff-at`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<ide_plugin::DiffPosition>,
+    },
 
     /// Plugins, their status or their contributions changed: re-fetch `plugin_list`.
     CommandsChanged,
@@ -277,11 +306,28 @@ pub enum PluginEvent {
     /// Complete replacement of one plugin's console highlight rules (empty: none).
     #[serde(rename_all = "camelCase")]
     ConsoleRulesChanged { plugin_id: String, rules: Vec<ide_plugin::ConsoleRule> },
+    /// Open or focus the IDE's native database Query Console in the invoking window (API 1.21).
+    #[serde(rename_all = "camelCase")]
+    OpenDatabaseConsole { plugin_id: String, source_id: String, sql: Option<String>, schema: Option<String> },
+    /// Open the IDE's native table data grid in the invoking window (API 1.21).
+    #[serde(rename_all = "camelCase")]
+    OpenDatabaseTable { plugin_id: String, source_id: String, catalog: Option<String>, schema: String, table: String },
+    /// Open a plugin-started task in the invoking window's Agents window (API 1.21):
+    /// created unsent, with `prompt` in its message field for the user to review and send.
+    #[serde(rename_all = "camelCase")]
+    OpenAgentTask { task_id: String, prompt: String },
+    /// Complete replacement of one plugin's clickable console link rules (API 1.21).
+    #[serde(rename_all = "camelCase")]
+    ConsoleLinksChanged { plugin_id: String, rules: Vec<ide_plugin::ConsoleLinkRule> },
     /// Open a file in the invoking window; `as_text` in the text editor even when a custom editor claims it.
     #[serde(rename_all = "camelCase")]
     EditorOpen { path: ide_core::IpcPath, selection: Option<ide_core::Range>, as_text: bool },
     /// Change selection or scrolling only in this window's already open editor.
     EditorRanges { path: ide_core::IpcPath, ranges: Vec<ide_core::Range>, reveal: bool },
+    /// A plugin's merge editor marked `path` resolved (`vcs.mark-resolved`, API 1.26): refresh
+    /// and go back to the Conflicts dialog, as after the built-in merge editor's Apply.
+    #[serde(rename_all = "camelCase")]
+    ConflictResolved { plugin_id: String, path: ide_core::IpcPath },
     /// A bounded output channel snapshot, or withdrawal when the plugin stops.
     #[serde(rename_all = "camelCase")]
     OutputChanged { plugin_id: String, channel: String, text: Option<String> },
@@ -293,10 +339,31 @@ pub enum PluginEvent {
     ExecuteCommand { request_id: String, id: String, arg: Option<String>, chain: Vec<String> },
     /// Cached document associations were disposed (reload, disable or failure).
     DocumentIndexesChanged,
+    /// The plugin's line markers may have changed in one file or throughout the project.
+    #[serde(rename_all = "camelCase")]
+    LineMarkersChanged {
+        plugin_id: String,
+        root: ide_core::IpcPath,
+        path: Option<ide_core::IpcPath>,
+        languages: Vec<String>,
+    },
+    /// The plugin's rendered documentation may have changed in one file or
+    /// throughout the project (API 1.25): ask its `rendered-doc` provider again.
+    #[serde(rename_all = "camelCase")]
+    RenderedDocsChanged {
+        plugin_id: String,
+        root: ide_core::IpcPath,
+        path: Option<ide_core::IpcPath>,
+        languages: Vec<String>,
+    },
     /// The routes `plugin_id` reports for the project `root` may have changed:
     /// ask `plugin_endpoints` again.
     #[serde(rename_all = "camelCase")]
     EndpointsChanged { plugin_id: String, root: ide_core::IpcPath },
+    /// The dynamic run configurations `plugin_id` exports for `root` changed:
+    /// reload `run_configs`.
+    #[serde(rename_all = "camelCase")]
+    RunConfigurationsChanged { plugin_id: String, root: ide_core::IpcPath },
     /// The marketplace offers newer versions of installed plugins (announced
     /// once per set of versions).
     UpdatesAvailable { updates: Vec<PluginUpdate> },
@@ -319,6 +386,9 @@ pub enum PluginEvent {
     /// emitted window (every window when the client is `None`).
     #[serde(rename_all = "camelCase")]
     ContextChanged { plugin_id: String, key: String, value: Option<String> },
+    /// A plugin changed the active HTTP Client environment for a file (or active `.http` editor).
+    #[serde(rename_all = "camelCase")]
+    HttpEnvironmentChanged { plugin_id: String, path: Option<String>, environment: Option<String> },
     /// A plugin began a task: show it with the background tasks.
     #[serde(rename_all = "camelCase")]
     TaskStarted { plugin_id: String, task_id: String, title: String, cancellable: bool },
@@ -341,6 +411,10 @@ pub enum PluginEvent {
     /// A view (or the custom editors) of a plugin must be rendered again.
     #[serde(rename_all = "camelCase")]
     ViewChanged { plugin_id: String, view: String },
+    #[serde(rename_all = "camelCase")]
+    ProjectViewRefresh { plugin_id: String, view_id: String, directory: Option<ide_core::IpcPath> },
+    #[serde(rename_all = "camelCase")]
+    ProjectViewSelect { plugin_id: String, view_id: String, path: ide_core::IpcPath, focus: bool },
     /// For the script of a view's `html` body.
     #[serde(rename_all = "camelCase")]
     ViewMessage { plugin_id: String, view: String, message: String },
@@ -359,6 +433,32 @@ pub enum PluginEvent {
     /// it starts the program with `plugin_log_tab_spawn`.
     #[serde(rename_all = "camelCase")]
     OpenLogTab { plugin_id: String, key: String, title: String, log: ide_plugin::ServiceLog },
+    /// Open or focus a plugin web editor tab (`views.open-web-tab`, API 1.23).
+    #[serde(rename_all = "camelCase")]
+    OpenWebTab {
+        plugin_id: String,
+        tab: ide_plugin::WebTab,
+        /// Sanitized package SVG markup when `tab.icon` names a package `.svg` path.
+        #[serde(default)]
+        icon_svg: Option<String>,
+    },
+    /// Update an open plugin web editor tab (`views.update-web-tab`, API 1.23).
+    #[serde(rename_all = "camelCase")]
+    UpdateWebTab {
+        plugin_id: String,
+        tab_id: String,
+        key: String,
+        patch: ide_plugin::WebTabPatch,
+        /// Sanitized package SVG markup when `patch.icon` names a package `.svg` path.
+        #[serde(default)]
+        icon_svg: Option<String>,
+    },
+    /// Close an open plugin web editor tab (`views.close-web-tab`, API 1.23).
+    #[serde(rename_all = "camelCase")]
+    CloseWebTab { plugin_id: String, tab_id: String, key: String },
+    /// Deliver a message to a specific plugin web editor tab (`views.post-tab-message`, API 1.23).
+    #[serde(rename_all = "camelCase")]
+    WebTabMessage { plugin_id: String, tab_id: String, key: String, message: String },
     /// Plugin languages, or the servers they may start, changed: re-fetch
     /// `languages` (the host re-detects open documents: [`crate::Host::plugin_languages_changed`]).
     LanguagesChanged,
@@ -378,13 +478,16 @@ pub enum PluginEvent {
     /// The call that asked gave up (cancelled, or its plugin stopped): close the prompt.
     #[serde(rename_all = "camelCase")]
     PromptClosed { prompt_id: String },
-    /// A command of this window's prompting plugin was run from another window and refused
-    /// while the plugin waits for the answer here: bring this window to the front.
+    /// Bring the invoking window to the front (either because another window's command hit a
+    /// waiting prompt here, or because an OAuth browser loopback callback arrived for this window).
     #[serde(rename_all = "camelCase")]
     PromptWaiting { plugin_id: String },
     /// Bring the tool window of the plugin's view `view` to the front.
     #[serde(rename_all = "camelCase")]
     RevealView { plugin_id: String, view: String },
+    /// A plugin view's stripe badge was set (`badge`) or cleared in the receiving window (API 1.21).
+    #[serde(rename_all = "camelCase")]
+    ViewBadgeChanged { plugin_id: String, view: String, badge: Option<String> },
     /// Open Settings at the plugin's own page: its settings node (`page` none), the declared
     /// sub-page `page`, or (`permissions`) Settings › Plugins with its permissions in view.
     #[serde(rename_all = "camelCase")]
@@ -397,6 +500,74 @@ pub enum PluginEvent {
     /// `plugin_answer_clipboard(request_id, …)`. Closed like a prompt (`PromptClosed`).
     #[serde(rename_all = "camelCase")]
     ClipboardRequested { plugin_id: String, request_id: String },
+}
+
+impl PluginEvent {
+    /// The originating plugin for runtime events that should only reach windows where that
+    /// plugin is enabled. Returns `None` for host-wide or unscoped lifecycle events.
+    pub fn plugin_id(&self) -> Option<&str> {
+        match self {
+            Self::WindowRequest { plugin_id, .. }
+            | Self::ContentTabReply { plugin_id, .. }
+            | Self::OpenDiff { plugin_id, .. }
+            | Self::OpenReviewDiff { plugin_id, .. }
+            | Self::LineMarkersChanged { plugin_id, .. }
+            | Self::RenderedDocsChanged { plugin_id, .. }
+            | Self::DecorationsChanged { plugin_id, .. }
+            | Self::ConsoleRulesChanged { plugin_id, .. }
+            | Self::OpenDatabaseConsole { plugin_id, .. }
+            | Self::OpenDatabaseTable { plugin_id, .. }
+            | Self::ConsoleLinksChanged { plugin_id, .. }
+            | Self::OutputChanged { plugin_id, .. }
+            | Self::RevealOutput { plugin_id, .. }
+            | Self::EndpointsChanged { plugin_id, .. }
+            | Self::RunConfigurationsChanged { plugin_id, .. }
+            | Self::Notification { plugin_id, .. }
+            | Self::StatusItemChanged { plugin_id, .. }
+            | Self::WindowStatusItemChanged { plugin_id, .. }
+            | Self::ContextChanged { plugin_id, .. }
+            | Self::HttpEnvironmentChanged { plugin_id, .. }
+            | Self::TaskStarted { plugin_id, .. }
+            | Self::TaskProgress { plugin_id, .. }
+            | Self::TaskEnded { plugin_id, .. }
+            | Self::WebsocketReady { plugin_id, .. }
+            | Self::ConsentRequested { plugin_id, .. }
+            | Self::ViewChanged { plugin_id, .. }
+            | Self::ProjectViewRefresh { plugin_id, .. }
+            | Self::ProjectViewSelect { plugin_id, .. }
+            | Self::ViewMessage { plugin_id, .. }
+            | Self::OpenTerminal { plugin_id, .. }
+            | Self::OpenLocation { plugin_id, .. }
+            | Self::OpenLogTab { plugin_id, .. }
+            | Self::OpenWebTab { plugin_id, .. }
+            | Self::UpdateWebTab { plugin_id, .. }
+            | Self::CloseWebTab { plugin_id, .. }
+            | Self::WebTabMessage { plugin_id, .. }
+            | Self::CopyToClipboard { plugin_id, .. }
+            | Self::OpenUrl { plugin_id, .. }
+            | Self::OpenProject { plugin_id, .. }
+            | Self::PromptRequested { plugin_id, .. }
+            | Self::PromptWaiting { plugin_id, .. }
+            | Self::RevealView { plugin_id, .. }
+            | Self::ViewBadgeChanged { plugin_id, .. }
+            | Self::OpenSettings { plugin_id, .. }
+            | Self::CommitRequested { plugin_id, .. }
+            | Self::ConflictResolved { plugin_id, .. }
+            | Self::ClipboardRequested { plugin_id, .. } => Some(plugin_id),
+            Self::RunTargetsChanged
+            | Self::CommandsChanged
+            | Self::OpenAgentTask { .. }
+            | Self::EditorOpen { .. }
+            | Self::EditorRanges { .. }
+            | Self::ExecuteCommand { .. }
+            | Self::DocumentIndexesChanged
+            | Self::UpdatesAvailable { .. }
+            | Self::SubscriptionsChanged
+            | Self::ThemeChanged { .. }
+            | Self::LanguagesChanged
+            | Self::PromptClosed { .. } => None,
+        }
+    }
 }
 
 /// What a plugin asks of a window's Commit view.
@@ -463,11 +634,19 @@ pub struct PluginEditor {
     pub path: String,
     pub language: String,
     pub selections: Vec<ide_core::Range>,
+    /// First and last document line on screen (0-based, inclusive); absent from older clients.
+    #[serde(default)]
+    pub visible_lines: Option<(u32, u32)>,
 }
 
 impl PluginEditor {
     pub fn context(self) -> ide_plugin::EditorContext {
-        ide_plugin::EditorContext { path: self.path.into(), language: self.language, selections: self.selections }
+        ide_plugin::EditorContext {
+            path: self.path.into(),
+            language: self.language,
+            selections: self.selections,
+            visible_lines: self.visible_lines,
+        }
     }
 }
 
@@ -488,6 +667,15 @@ pub struct PluginStatusItem {
     pub plugin_id: String,
     pub id: String,
     pub item: StatusItem,
+}
+
+/// An active stripe badge of a plugin view in the requesting window (API 1.21).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginViewBadge {
+    pub plugin_id: String,
+    pub view: String,
+    pub badge: String,
 }
 
 /// A plugin's context key for `when` clauses (`value` is JSON text).
@@ -511,6 +699,16 @@ pub struct LineMarkerInfo {
     pub tooltip: String,
     /// Opened on click.
     pub target: Option<ide_core::Location>,
+}
+
+/// The answer of the `line-markers` providers for a document.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LineMarkers {
+    pub markers: Vec<LineMarkerInfo>,
+    /// Plugins whose call ran past the edit-path budget and was dropped: they gave no answer,
+    /// so the editor keeps the markers it shows from them.
+    pub late: Vec<String>,
 }
 
 /// A plugin's before-commit check to run (`[[contributes.commitChecks]]`).
@@ -575,6 +773,8 @@ pub enum WindowRequest {
     DatabaseConnect { id: String },
     /// Open and acknowledge validation by the shared content editor.
     ContentTab { tab: ide_plugin::ContentTab },
+    /// Open the native comparison of two commits in this window's Compare tool window.
+    RevisionComparison { comparison: ide_plugin::RevisionComparison, project: String },
     #[serde(rename_all = "camelCase")]
     Run { operation: String, config: Box<ide_run::RunConfig>, debug: bool },
     #[serde(rename_all = "camelCase")]
@@ -594,4 +794,9 @@ pub enum WindowRequest {
     /// Open Run/Debug Configurations dialog, optionally selecting `config_id` (API 1.21).
     #[serde(rename_all = "camelCase")]
     OpenEditConfigurations { config_id: Option<String> },
+    /// Trigger native Maven reload in the invoking window (API 1.23).
+    MavenReload,
+    /// Run, debug, or save a Maven goal configuration in the invoking window (API 1.23).
+    #[serde(rename_all = "camelCase")]
+    MavenRun { pom: String, goals: Vec<String>, debug: bool, name: Option<String>, save_configuration: bool },
 }

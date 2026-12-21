@@ -1,19 +1,16 @@
 ---
 title: "发布到市场"
-description: "默认插件市场如何构建，官方插件与社区插件的区别，以及如何通过社区登记仓库上架你的插件。"
+description: "默认插件市场如何构建，以及如何通过社区登记仓库上架你的插件。"
 ---
 
-IDE 默认的插件市场是最新 OpenIDEA release 附带的 `plugins-index.json`。用户在 **设置 › 插件 › 插件市场** 中浏览、按分类筛选，一键安装。其中有两类插件：
+IDE 默认的插件市场是最新 OpenIDEA release 附带的 `plugins-index.json`。用户在 **设置 › 插件 › 插件市场** 中浏览、按分类筛选，一键安装。其中列出的是社区登记仓库 [l0ng-ai/openidea-plugins](https://github.com/l0ng-ai/openidea-plugins) 中的插件：
 
-|            | 官方插件                                                                                              | 社区插件                                                                         |
-| ---------- | ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| id         | `openidea.*`                                                                                          | 作者自己的发布者前缀，例如 `alice.*`                                             |
-| 源码       | OpenIDEA 仓库的 [`plugins/official/`](https://github.com/l0ng-ai/openidea/tree/main/plugins/official) | 作者自己的仓库                                                                   |
-| 构建与签名 | OpenIDEA 发布流程，使用官方密钥                                                                       | 作者本人，使用自己的密钥                                                         |
-| 上架方式   | 随每个版本发布                                                                                        | 登记仓库 [l0ng-ai/openidea-plugins](https://github.com/l0ng-ai/openidea-plugins) |
-| 定位       | 插件 API 的示例，随 API 演进保持可用                                                                  | 面向实际使用的插件                                                               |
+- **id：**作者自己的发布者前缀，例如 `alice.*`。
+- **源码：**作者自己的仓库。
+- **构建与签名：**作者本人，使用自己的密钥。
+- **上架方式：**向登记仓库提交 pull request。
 
-新的官方插件需要先开 issue 提议，它们要么满足通用需求，要么演示 API 的某一部分。如果一个插件需要新的扩展点，扩展点以单独的 pull request 提交到 OpenIDEA 仓库，插件本身则提交到登记仓库。
+如果一个插件需要新的扩展点，扩展点以单独的 pull request 提交到 OpenIDEA 仓库，插件本身则提交到登记仓库。
 
 ## 社区索引如何到达用户
 
@@ -79,6 +76,19 @@ IDE 默认的插件市场是最新 OpenIDEA release 附带的 `plugins-index.jso
 发布新版本就是再开一个 pull request，增加一个 `[[versions]]` 表。旧 IDE 还需要的旧版本请保留：每个版本都记录了它所需的插件 API，IDE 会安装它能加载的最新版本。索引对每种 API 要求只保留最新的一个版本。删除插件文件即下架，已安装的副本仍能继续使用。
 
 这些文件格式和规则以登记仓库的 [README](https://github.com/l0ng-ai/openidea-plugins#readme) 为准，规则摘要见 [审核规则与安全](/zh/plugins/publishing/policy)。
+
+## 为项目推荐
+
+登记条目最多可以写八项，让插件出现在**为当前项目推荐**中。把 `suggest` 列表写在 `[[versions]]` 表之前：
+
+```toml
+suggest = ["pom.xml", "config/routes.rb", "*.pio"]
+```
+
+- 相对于项目的路径：匹配这个确切的文件或文件夹。
+- `*.<扩展名>`：匹配项目任意文件夹中带该扩展名的文件，不区分大小写。排除目录中的文件不计，并且只看最后一个扩展名：`blink.pio.txt` 不匹配 `*.pio`。不支持其他通配写法。
+
+不认识 `*.<扩展名>` 的旧版 IDE 会忽略它，路径匹配照常生效。
 
 ## 分类
 

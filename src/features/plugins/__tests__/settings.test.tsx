@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import type { ComponentType } from "react";
 import { MessagesHost } from "@/workbench/messages";
-import { SettingsFormContext, useSettingsPages } from "@/workbench/contributions";
+import { SettingsFormContext, SettingsPageFocusContext, useSettingsPages } from "@/workbench/contributions";
 import { useSettingsFormFor } from "@/features/settings/components/context";
 import {
   applySettings,
@@ -213,6 +213,86 @@ it("refuses a host value that is not a host when it is staged", async () => {
   expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toMatchObject({
     "example.helper": { server: "jira.corp.example" },
   });
+});
+
+async function grantServerHost() {
+  const { usePlugins } = await import("../store");
+  act(() => {
+    usePlugins.setState({
+      plugins: [
+        {
+          id: "example.helper",
+          name: "Helper",
+          netSettings: [],
+          capabilities: [
+            { id: "net:setting:server", risk: "medium", description: "Connect", optional: true, granted: true },
+          ],
+        } as never,
+      ],
+    });
+  });
+}
+
+it("keeps a URL typed into a host field character by character, staging it once it is a host (#11648)", async () => {
+  const user = userEvent.setup();
+  await grantServerHost();
+  render(<Harness page="server" />);
+  const field = screen.getByRole("textbox", { name: "Server" });
+  await user.type(field, "https://gitlab.example.com");
+  expect(field).toHaveValue("https://gitlab.example.com");
+  await waitFor(() =>
+    expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toMatchObject({
+      "example.helper": { server: "https://gitlab.example.com" },
+    }),
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("shows a host error without reverting the text, and clears it once the text is a host", async () => {
+  const user = userEvent.setup();
+  await grantServerHost();
+  render(<Harness page="server" />);
+  const field = screen.getByRole("textbox", { name: "Server" });
+  await user.type(field, "https:/");
+  expect(await screen.findByRole("alert")).toHaveTextContent(/Enter a host/);
+  expect(field).toHaveValue("https:/");
+  await user.type(field, "/gitlab.example.com");
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect(field).toHaveValue("https://gitlab.example.com");
+  expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toMatchObject({
+    "example.helper": { server: "https://gitlab.example.com" },
+  });
+  // Clearing still stages the empty value.
+  await user.clear(field);
+  await waitFor(() =>
+    expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toMatchObject({
+      "example.helper": { server: "" },
+    }),
+  );
+  expect(field).toHaveValue("");
+});
+
+it("stages the latest text of a host field when the answers about it arrive out of order", async () => {
+  const answers = new Map<string, { resolve(host: string): void; reject(error: Error): void }>();
+  const memory = createMemoryPluginsBackend([]);
+  setPluginsBackend({
+    ...memory,
+    netSettingHost: (_id, _setting, value) =>
+      new Promise<string>((resolve, reject) => answers.set(value, { resolve, reject })),
+  });
+  await grantServerHost();
+  render(<Harness page="server" />);
+  const field = screen.getByRole("textbox", { name: "Server" });
+  fireEvent.change(field, { target: { value: "gitlab.example.co" } });
+  fireEvent.change(field, { target: { value: "gitlab.example.com" } });
+  fireEvent.change(field, { target: { value: "gitlab.example.com:" } });
+  await act(async () => answers.get("gitlab.example.com:")!.reject(new Error("not a host")));
+  await act(async () => answers.get("gitlab.example.com")!.resolve("gitlab.example.com"));
+  await act(async () => answers.get("gitlab.example.co")!.resolve("gitlab.example.co"));
+  expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toEqual({});
+  expect(field).toHaveValue("gitlab.example.com:");
+  fireEvent.blur(field);
+  expect(screen.getByRole("alert")).toHaveTextContent(/Enter a host/);
 });
 
 it("asks about the host when a net:setting value is applied; deny leaves it unapproved", async () => {
@@ -490,7 +570,7 @@ it("shows the plugin's setting titles as the plugin wrote them, keeping the IDE'
   }
 });
 
-it("opens Settings at a plugin's node, one of its pages or its permissions", async () => {
+it("opens Settings at a plugin's node, one of its pages, a specific setting field, or its permissions", async () => {
   const { registerActions } = await import("@/platform/actions");
   const { openPluginSettings } = await import("../settings");
   const opened: unknown[] = [];
@@ -500,15 +580,47 @@ it("opens Settings at a plugin's node, one of its pages or its permissions", asy
   try {
     openPluginSettings("acme.models", null, false);
     openPluginSettings("acme.models", "llm", false);
+    openPluginSettings("acme.models", "#defaultChatFontSize", false);
+    openPluginSettings("acme.models", "llm#profiles", false);
     openPluginSettings("acme.models", null, true);
-    await waitFor(() => expect(opened).toHaveLength(3));
-    // A separate Settings window gets the plugin to select as the page's focus.
+    await waitFor(() => expect(opened).toHaveLength(5));
+    // A separate Settings window gets the plugin or setting key to select as the page's focus.
     expect(opened).toEqual([
       "plugins.acme-models",
       "plugins.acme-models.settings:llm",
+      "plugins.acme-models#defaultChatFontSize",
+      "plugins.acme-models.settings:llm#profiles",
       "plugins#permissions:acme.models",
     ]);
   } finally {
     unregister();
+  }
+});
+
+it("scrolls to and focuses the targeted plugin setting field when opened with a #key focus", async () => {
+  const scrollIntoView = vi.fn();
+  const originalScrollIntoView = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = scrollIntoView;
+  const consume = vi.fn();
+  try {
+    const id = "plugins.example-helper.settings:defaults";
+    const Component = useSettingsPages.getState().pages.get(id)!.component as ComponentType;
+    function FocusHarness() {
+      const form = useSettingsFormFor(id, "global");
+      return (
+        <SettingsFormContext.Provider value={form}>
+          <SettingsPageFocusContext.Provider value={{ focus: "name", consume }}>
+            <Component />
+          </SettingsPageFocusContext.Provider>
+        </SettingsFormContext.Provider>
+      );
+    }
+    render(<FocusHarness />);
+    const input = screen.getByRole("textbox", { name: "Name" });
+    expect(consume).toHaveBeenCalledTimes(1);
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "center", inline: "nearest" });
+    await waitFor(() => expect(input).toHaveFocus());
+  } finally {
+    Element.prototype.scrollIntoView = originalScrollIntoView;
   }
 });

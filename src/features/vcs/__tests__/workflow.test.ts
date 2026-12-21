@@ -28,10 +28,12 @@ describe("commit message inspections", () => {
   it("reports subject length, missing blank line and long body lines", () => {
     expect(messageProblems("short", cfg)).toEqual([]);
     expect(messageProblems("a subject that is long\nbody", cfg)).toEqual([
-      "Subject line is longer than 10 characters",
-      "Missing blank line between subject and body",
+      { kind: "subjectTooLong", template: "Subject line is longer than 10 characters" },
+      { kind: "missingBlankLine", template: "Missing blank line between subject and body" },
     ]);
-    expect(messageProblems("ok\n\nthis body line is long", cfg)).toEqual(["Body line 3 is longer than 8 characters"]);
+    expect(messageProblems("ok\n\nthis body line is long", cfg)).toEqual([
+      { kind: "bodyLineTooLong", template: "Body line 3 is longer than 8 characters" },
+    ]);
     expect(messageProblems("x".repeat(20), { ...cfg, limitSubject: false })).toEqual([]);
   });
 

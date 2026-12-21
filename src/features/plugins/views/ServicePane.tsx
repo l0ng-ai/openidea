@@ -7,7 +7,7 @@ import { tx, VerbatimTextContext } from "@/platform/i18n";
 import { EmptyState, LogPane, Spinner, Tabs } from "@/ui";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
 import { pluginsBackend } from "../backend";
-import { useToolWindowShown } from "@/workbench/contributions";
+import { usePaneShown } from "@/workbench/contributions";
 import { useViewLocation, useViewRevision } from "./viewStore";
 import styles from "./ServicePane.module.css";
 
@@ -21,7 +21,7 @@ interface ServicePaneProps {
 /** Plugin text is shown as written: the plugin translates it through its own catalog. */
 export function ServicePane(props: ServicePaneProps) {
   const location = useViewLocation();
-  const shown = useToolWindowShown();
+  const shown = usePaneShown();
   if (!shown) return null;
   return (
     <VerbatimTextContext.Provider value={true}>

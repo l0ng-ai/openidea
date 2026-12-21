@@ -10,7 +10,7 @@ import { useMemo } from "react";
 import { registerEditorContribution } from "@/editor/api";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
-import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
+import { onWorkflowSettingsChange, useWorkflowSettings, workflowSettings } from "@/platform/workflowSettings";
 import {
   maybeEditorService,
   provideCommitService,
@@ -19,7 +19,7 @@ import {
 } from "@/workbench/contributions";
 import { commitRepos, planCommit, type CommitPlan } from "./changes";
 import type { CommitProblem } from "./commitChecks";
-import { useChangelists } from "./changelists";
+import { dialogListChecks, useChangelists } from "./changelists";
 import { protectedAmendBranches } from "./amendTargets";
 import { inclusionChecks, stagedRepositories, stagedRepositoryScope, stagingAreaOn, statusForCommit } from "./staging";
 import { sameCommitDraft, setAmend, useCommit } from "./commitStore";
@@ -165,9 +165,11 @@ export function useCommitTargetsGit(): boolean {
   const kinds = useVcs((s) => s.kinds);
   const roots = useVcs((s) => s.roots);
   const repo = useVcs((s) => s.repo);
+  // The staging area and what is included by default decide the commit's files too.
+  const settings = useWorkflowSettings((s) => s.vcs);
   // Read when what is checked changes, not on every render (typing the message).
   // oxlint-disable-next-line react-hooks/exhaustive-deps -- commitTargetsGit reads these from the stores
-  return useMemo(() => commitTargetsGit(), [checks, status, kinds, roots, repo]);
+  return useMemo(() => commitTargetsGit(), [checks, status, kinds, roots, repo, settings]);
 }
 
 /** [`useCommitTargetsGit`] now. Only a project with Git and other roots needs the plan. */
@@ -183,11 +185,14 @@ export function commitTargetsGit(): boolean {
 /** The included changes and their target repositories from a single status snapshot. */
 export function currentPlan(): PlannedCommit {
   const { status, root, roots, unavailableRoots } = useVcs.getState();
-  const { amend, checks: overrides, groupByRepo, excludedStagedRepos } = useCommit.getState();
+  const { amend, checks: overrides, groupByRepo, excludedStagedRepos, dialogList } = useCommit.getState();
   const staging = stagingAreaOn();
   const scope = stagedRepositoryScope(status, roots, staging && groupByRepo);
   const files = statusForCommit(status, roots, scope, excludedStagedRepos);
-  const checks = inclusionChecks(files, root ?? "", useChangelists.getState().state, overrides, staging);
+  const lists = useChangelists.getState().state;
+  const checks = dialogList
+    ? dialogListChecks(files, root ?? "", lists, overrides, dialogList)
+    : inclusionChecks(files, root ?? "", lists, overrides, staging);
   const plan = planCommit(files, checks, workflowSettings().vcs.commit.includeChangesByDefault);
   const repositories =
     (scope && !plan.included.length) || (roots.length === 0 && unavailableRoots.length > 0)

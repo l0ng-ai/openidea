@@ -114,7 +114,7 @@ export interface CommitAgent {
 }
 
 /** The model of `options` as a choice for a new task, when it is one the agent offers. */
-function modelChoice(options: readonly AgentConfigOption[]): AgentConfigChoice[] {
+export function modelChoice(options: readonly AgentConfigOption[]): AgentConfigChoice[] {
   const model = options.find((o) => o.category === "model");
   return model?.current && model.values.some((v) => v.value === model.current)
     ? [{ id: model.id, value: model.current }]
@@ -231,7 +231,7 @@ function turnEnd(task: string): Promise<void> {
       if (!current) return settle(tx("The agent task was removed"));
       switch (current.status) {
         case "ready":
-          return settle();
+          return settle(current.interrupted ? tx("The agent stopped") : undefined);
         case "failed":
           return settle(current.error ?? tx("The agent stopped"));
         case "limited":

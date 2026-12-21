@@ -10,6 +10,30 @@ export function worktreeLocation(repoRoot: string): string {
   return trimmed.slice(0, cut === 0 || /^[A-Za-z]:$/.test(trimmed.slice(0, cut)) ? cut + 1 : cut);
 }
 
+/**
+ * Where a new worktree goes by default: next to the project folder, or higher up while that is
+ * still inside the project (one of its content roots) or the repository's main worktree, so the
+ * new checkout is not part of the project. Falls back to next to the repository.
+ */
+export function newWorktreeLocation(
+  projectRoot: string | null | undefined,
+  repoRoot: string,
+  contentRoots: readonly string[] = [],
+): string {
+  const inside = [projectRoot, repoRoot, ...contentRoots].filter((root): root is string => !!root).map(worktreePathKey);
+  const covered = (dir: string) => {
+    const key = worktreePathKey(dir);
+    return inside.some((root) => key === root || key.startsWith(root.endsWith("/") ? root : `${root}/`));
+  };
+  let dir = worktreeLocation(projectRoot || repoRoot);
+  while (covered(dir)) {
+    const up = worktreeLocation(dir);
+    if (worktreePathKey(up) === worktreePathKey(dir)) return worktreeLocation(repoRoot);
+    dir = up;
+  }
+  return dir;
+}
+
 export function worktreePath(location: string, name: string): string {
   const sep = location.includes("\\") && !location.includes("/") ? "\\" : "/";
   return /[\\/]$/.test(location) ? location + name : location + sep + name;

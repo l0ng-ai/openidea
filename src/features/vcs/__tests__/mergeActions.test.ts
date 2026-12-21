@@ -10,7 +10,12 @@ import {
 } from "../mergeActions";
 
 let dispose: () => void;
-const host = (): MergeActionHost => ({ enabled: () => true, run: vi.fn(), autoApply: () => false });
+const host = (): MergeActionHost => ({
+  enabled: () => true,
+  run: vi.fn(),
+  autoApply: () => false,
+  resolveImportConflicts: () => false,
+});
 beforeEach(() => {
   setFocusedMergeEditor(null);
   dispose = registerMergeActions();
@@ -22,7 +27,7 @@ afterEach(() => {
 
 it("keeps merge commands registered and disabled outside a merge editor", async () => {
   const commands = allActions().filter((a) => a.id.startsWith("merge."));
-  expect(commands.length).toBe(30);
+  expect(commands.length).toBe(31);
   expect(commands.filter((a) => !a.hidden).every((a) => a.keywords?.includes("merge"))).toBe(true);
   expect(commands.every((a) => !isActionEnabled(a))).toBe(true);
   expect(await executeAction("merge.acceptYours")).toBe(false);
@@ -59,4 +64,33 @@ it("shares changing enablement and toggle state with action menus", async () => 
   expect(isActionEnabled(getAction("merge.resolveSimple")!)).toBe(false);
   expect(await executeAction("merge.resolveSimple")).toBe(false);
   expect(editor.run).not.toHaveBeenCalled();
+});
+
+it("hides Resolve Conflicts in Import Statements from menus when unsupported and reflects toggle when supported", () => {
+  let supported = false;
+  let checked = false;
+  const editor = host();
+  editor.enabled = (id) => (id === "resolveImportConflicts" ? supported : true);
+  editor.resolveImportConflicts = () => checked;
+  setFocusedMergeEditor(editor);
+
+  const settingsItems = () =>
+    resolveMenuItems([
+      { kind: "action", action: "merge.autoApply" },
+      { kind: "action", action: "merge.resolveImportConflicts" },
+    ]);
+  expect(settingsItems().map((item) => ("label" in item ? item.label : ""))).toEqual([
+    "Automatically Apply Non-Conflicting Changes",
+  ]);
+
+  supported = true;
+  checked = true;
+  refreshMergeActions(editor);
+  const visible = settingsItems();
+  expect(visible).toHaveLength(2);
+  expect(visible[1]).toMatchObject({
+    label: "Resolve Conflicts in Import Statements",
+    checked: true,
+    disabled: false,
+  });
 });

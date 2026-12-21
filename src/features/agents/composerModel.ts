@@ -1,5 +1,6 @@
 /** Pure composer helpers: `@` / `/` completion, attachments, history recall, settings. */
 import type {
+  AgentCapabilities,
   AgentCommand,
   AgentCommandChoice,
   AgentConfigOption,
@@ -14,7 +15,7 @@ import type {
   AgentUsage,
 } from "@/bindings";
 import { tx, txPart } from "@/platform/i18n";
-import { imagesInPromptOrder } from "./composerImages";
+import { imagePlaceholders, imagesInPromptOrder } from "./composerImages";
 
 export interface FileRef {
   /** Absolute path (in the task's directory). */
@@ -23,9 +24,20 @@ export interface FileRef {
   rel: string;
   /** Sent without an `@` mention: a file from outside the project, shown as a chip. */
   attached?: boolean;
+  /** Known file size in bytes (when uploaded or probed). */
+  size?: number;
+  /** Known MIME type (e.g. `"application/pdf"`, `"video/mp4"`). */
+  mimeType?: string;
+  /** True when staged as a read-only copy on the agent host. */
+  staged?: boolean;
 }
 
 export interface ComposerDraft {
+  /** A removal lasts through this draft, then until the editor changes files. */
+  removedEditor?: { path: string; untilSend: boolean };
+  targetProvider?: string;
+  targetConfig?: AgentPrompt["targetConfig"];
+  swarm?: boolean;
   text: string;
   files: FileRef[];
   images: AgentImage[];
@@ -34,6 +46,10 @@ export interface ComposerDraft {
 }
 
 export const emptyDraft = (): ComposerDraft => ({
+  removedEditor: undefined,
+  targetProvider: undefined,
+  targetConfig: undefined,
+  swarm: undefined,
   text: "",
   files: [],
   images: [],
@@ -50,9 +66,22 @@ export function messageTokens(text: string): MessageToken[] {
   const out: MessageToken[] = [];
   let last = 0;
   // Full-width punctuation ends one too, as Chinese text runs on without a space after it.
-  for (const match of text.matchAll(/(^|\s)([@/][^\s@，。；：！？、（）【】《》「」『』]+)/g)) {
+  // （） stay inside: file names carry them ("报告（终稿）.md"); a trailing `（…）` note
+  // after an extension still ends it ("@a.md（见附件）" → "@a.md").
+  for (const match of text.matchAll(/(^|\s)([@/][^\s@，。；：！？、【】《》「」『』]+)/g)) {
+    let token = match[2]!;
+    // An unmatched `（` opens a note, not a path: cut there ("@a.md（见附件" → "@a.md").
+    const open = token.lastIndexOf("（");
+    if (open >= 0 && !token.slice(open + 1).includes("）")) token = token.slice(0, open);
     // Punctuation after it ends the sentence, not the path: "see @a.ts, then /review."
-    const token = match[2]!.replace(/^(.+?)[,.;:!?)\]}>'"，。；：！？、）】》」』]+$/, "$1");
+    // A `）` that closes a `（` in the path stays: "@报告（终稿）" keeps its name.
+    while (/[,.;:!?)\]}>'"，。；：！？、）】》」』]$/.test(token)) {
+      if (token.endsWith("）") && token.slice(0, -1).includes("（")) break;
+      token = token.slice(0, -1);
+    }
+    // A parenthetical note ends a path that has an extension (or lines): "@a.md（见附件）" → "@a.md".
+    while (/^(.+?\.[A-Za-z0-9]{1,8}(?::\d+(?:-\d+)?)?)（[^（）]*）$/.test(token))
+      token = token.replace(/（[^（）]*）$/, "");
     const start = match.index! + match[1]!.length;
     const command = /^\/[A-Za-z][\w:.-]*$/.test(token);
     if (token.startsWith("/") && !command) continue;
@@ -70,7 +99,9 @@ export type Completion =
   /** First (or second) argument of a leading `/command …` at `caret`. */
   | { kind: "commandArg"; command: string; subcommand?: string; query: string; from: number; to: number }
   /** A `!` command line's completion: an earlier command, or a path for the word at the caret. */
-  | { kind: "shell"; query: string; from: number; to: number; command: boolean };
+  | { kind: "shell"; query: string; from: number; to: number; command: boolean }
+  /** A `#` pull request reference (`#123` or `#auth`). */
+  | { kind: "pr"; query: string; from: number; to: number };
 
 /**
  * The `@file` or `/command` being typed at `caret`, if any; both may follow other text. In a
@@ -92,6 +123,16 @@ export function completionAt(text: string, caret: number): Completion | null {
       kind: word[2] === "/" ? "command" : "file",
       query: word[3]!,
       from,
+      to: caret,
+    };
+  }
+  const pr = /(^|\s)#([^\s#@]*)$/.exec(before);
+  if (pr) {
+    const query = pr[2]!;
+    return {
+      kind: "pr",
+      query,
+      from: caret - query.length - 1,
       to: caret,
     };
   }
@@ -324,7 +365,7 @@ interface IndexMatch {
   path: string;
   relPath: string;
   score: number;
-  /** Matched characters of `relPath`. */
+  /** Matched UTF-16 indices of `relPath`. */
   indices?: number[];
 }
 
@@ -409,6 +450,287 @@ export function fencedBlocks(lines: readonly string[]): Fence[] {
     i = close;
   }
   return out;
+}
+
+/** Whether `pos` sits inside a fenced code block (including an unclosed fence being typed). */
+export function insideFencedBlock(text: string, pos: number): boolean {
+  const lines = text.slice(0, pos).split("\n");
+  let openTicks = 0;
+  for (let i = 0; i < lines.length - 1; i++) {
+    const line = lines[i]!;
+    if (openTicks === 0) {
+      const m = /^(`{3,})[^`]*$/.exec(line);
+      if (m) openTicks = m[1]!.length;
+    } else if (new RegExp(`^\`{${openTicks},}\\s*$`).test(line)) {
+      openTicks = 0;
+    }
+  }
+  return openTicks > 0;
+}
+
+const FENCE_OPEN = /^`{3,}[^`]*$/;
+const FENCE_CLOSE = /^`{3,}\s*$/;
+
+/**
+ * The change that turns the two backticks before `pos` into an auto-created code block. Used
+ * from keydown, where a dead-key input source has not committed the third backtick yet: the
+ * line holds exactly two backticks with the caret at its end. `null` otherwise.
+ */
+export function fenceAutoCreateAt(
+  text: string,
+  pos: number,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const { start, end } = lineBoundsAt(text, pos);
+  if (text.slice(start, pos) !== "``" || pos !== end) return null;
+  if (insideFencedBlock(text, pos)) return null;
+  if (text.slice(end).startsWith("\n```")) return null;
+  return { from: start, to: pos, insert: "```\n\n```", caret: start + 4 };
+}
+
+/**
+ * The change that turns the third backtick into an auto-created code block after the character
+ * landed in the document: `oldText`/`oldPos` before the insert, `newText`/`newPos` after. The
+ * line was exactly two backticks with the caret at its end, and is now exactly three with the
+ * caret at its end. `null` for any other change. This runs after an input method commits the
+ * character, where a keydown trigger cannot act: WebKit keeps the composition open and a
+ * dispatch during it gets reconciled away.
+ */
+export function fenceAutoCreateAfterInsert(
+  oldText: string,
+  oldPos: number,
+  newText: string,
+  newPos: number,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const nb = lineBoundsAt(newText, newPos);
+  if (newText.slice(nb.start, newPos) !== "```" || newPos !== nb.end) return null;
+  if (insideFencedBlock(newText, newPos)) return null;
+  if (newText.slice(nb.end).startsWith("\n```")) return null;
+  const ob = lineBoundsAt(oldText, oldPos);
+  if (oldText.slice(ob.start, oldPos) !== "``" || oldPos !== ob.end) return null;
+  return { from: nb.start, to: newPos, insert: "```\n\n```", caret: nb.start + 4 };
+}
+
+/**
+ * The change that turns a complete ```` ``` ```` line with the caret at its end into an
+ * auto-created code block, for when the commit of the third backtick landed while an input
+ * method kept a composition open and the transform had to wait for `compositionend`.
+ * `null` when the line is not exactly three backticks with the caret at its end.
+ */
+export function fenceAutoCreateAtLine(
+  text: string,
+  pos: number,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const { start, end } = lineBoundsAt(text, pos);
+  if (text.slice(start, end) !== "```" || pos !== end) return null;
+  if (insideFencedBlock(text, pos)) return null;
+  if (text.slice(end).startsWith("\n```")) return null;
+  return { from: start, to: end, insert: "```\n\n```", caret: start + 4 };
+}
+
+/**
+ * The change Backspace makes on an auto-created code block: all three lines at once, so
+ * no stray closing fence remains. Fires on the empty middle line, or at the end of the
+ * opening fence when the next line is empty and the one after it closes the block.
+ * `null` elsewhere.
+ */
+export function fenceBlockDeleteAt(
+  text: string,
+  pos: number,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const { start, end, line } = lineBoundsAt(text, pos);
+  const lineEnd = (i: number) => {
+    const nl = text.indexOf("\n", i);
+    return nl < 0 ? text.length : nl;
+  };
+  const prev = start === 0 ? null : lineBoundsAt(text, start - 1);
+  const nextStart = end < text.length ? end + 1 : -1;
+  if (prev) {
+    if (FENCE_OPEN.test(prev.line) && line === "" && nextStart >= 0) {
+      const next = text.slice(nextStart, lineEnd(nextStart));
+      if (FENCE_CLOSE.test(next))
+        return { from: prev.start, to: nextStart + next.length, insert: "", caret: prev.start };
+    }
+  }
+  if (line && FENCE_OPEN.test(line) && nextStart >= 0) {
+    const next = text.slice(nextStart, lineEnd(nextStart));
+    if (next === "" && lineEnd(nextStart) < text.length) {
+      const afterStart = lineEnd(nextStart) + 1;
+      const after = text.slice(afterStart, lineEnd(afterStart));
+      if (FENCE_CLOSE.test(after)) return { from: start, to: afterStart + after.length, insert: "", caret: start };
+    }
+  }
+  // Protect established fenced blocks from being broken when deleting lines outside them.
+  const lines = text.split("\n");
+  for (const fence of fencedBlocks(lines)) {
+    const firstCodeStart = lineOffset(lines, fence.open + 1);
+    const closeStart = lineOffset(lines, fence.close);
+    const closeEnd = closeStart + (lines[fence.close]?.length ?? 0);
+    const afterCloseStart = closeEnd + 1;
+    // Backspace at the start of the first code line of a non-empty block: keep opening fence intact.
+    if (pos === firstCodeStart && fence.close > fence.open + 1) {
+      return { from: pos, to: pos, insert: "", caret: pos };
+    }
+    // Backspace at the start of the line immediately after the closing fence.
+    if (fence.close < lines.length - 1 && pos === afterCloseStart) {
+      const afterLine = lines[fence.close + 1] ?? "";
+      if (afterLine === "") {
+        // Delete just this empty line after the block and move caret to the end of the last code line.
+        const lastCodeEnd = closeStart - 1;
+        return { from: closeEnd, to: afterCloseStart, insert: "", caret: Math.max(firstCodeStart, lastCodeEnd) };
+      }
+      // Non-empty line: never merge its text onto the closing fence.
+      return { from: pos, to: pos, insert: "", caret: pos };
+    }
+  }
+  return null;
+}
+
+/**
+ * Protects established fenced blocks from forward Delete at the end of the line immediately
+ * before an opening fence. Removes only that blank line if empty; otherwise prevents merging
+ * the preceding text onto the opening fence.
+ */
+export function fenceForwardDeleteAt(
+  text: string,
+  pos: number,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const lines = text.split("\n");
+  for (const fence of fencedBlocks(lines)) {
+    if (fence.open === 0) continue;
+    const prevStart = lineOffset(lines, fence.open - 1);
+    const prevEnd = prevStart + (lines[fence.open - 1]?.length ?? 0);
+    if (pos !== prevEnd) continue;
+    if ((lines[fence.open - 1] ?? "") === "") {
+      return { from: prevStart, to: prevEnd + 1, insert: "", caret: prevStart };
+    }
+    return { from: pos, to: pos, insert: "", caret: pos };
+  }
+  return null;
+}
+
+function lineOffset(lines: readonly string[], index: number): number {
+  let offset = 0;
+  for (let i = 0; i < index; i++) offset += (lines[i]?.length ?? 0) + 1;
+  return offset;
+}
+
+/**
+ * Moves the caret outside a fenced code block when the user presses ArrowLeft at the start
+ * of the first code line or ArrowUp on the first code line. If a line already precedes the
+ * opening fence, jumps to its end without modifying text; if the block starts the document,
+ * inserts a blank line above it.
+ */
+export function fenceExitBeforeAt(
+  text: string,
+  pos: number,
+  onWholeLine = false,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const lines = text.split("\n");
+  for (const fence of fencedBlocks(lines)) {
+    const firstCodeIdx = fence.open + 1;
+    if (firstCodeIdx >= fence.close) continue;
+    const firstCodeStart = lineOffset(lines, firstCodeIdx);
+    const firstCodeEnd = firstCodeStart + (lines[firstCodeIdx]?.length ?? 0);
+    if (onWholeLine ? pos < firstCodeStart || pos > firstCodeEnd : pos !== firstCodeStart) continue;
+    if (fence.open > 0) {
+      return { from: pos, to: pos, insert: "", caret: lineOffset(lines, fence.open) - 1 };
+    }
+    return { from: 0, to: 0, insert: "\n", caret: 0 };
+  }
+  return null;
+}
+
+/**
+ * Moves the caret outside a fenced code block when the user presses ArrowRight at the end
+ * of the last code line or ArrowDown on the last code line. If a line already follows the
+ * closing fence, jumps to its start without modifying text; if the block ends the document,
+ * inserts a blank line below it.
+ */
+export function fenceExitAfterAt(
+  text: string,
+  pos: number,
+  onWholeLine = false,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const lines = text.split("\n");
+  for (const fence of fencedBlocks(lines)) {
+    const lastCodeIdx = fence.close - 1;
+    if (lastCodeIdx <= fence.open) continue;
+    const lastCodeStart = lineOffset(lines, lastCodeIdx);
+    const lastCodeEnd = lastCodeStart + (lines[lastCodeIdx]?.length ?? 0);
+    if (onWholeLine ? pos < lastCodeStart || pos > lastCodeEnd : pos !== lastCodeEnd) continue;
+    if (fence.close < lines.length - 1) {
+      return { from: pos, to: pos, insert: "", caret: lineOffset(lines, fence.close + 1) };
+    }
+    return { from: text.length, to: text.length, insert: "\n", caret: text.length + 1 };
+  }
+  return null;
+}
+
+const UNORDERED_LIST_LINE = /^([ \t]*)([-*+])( \[[ xX]\])? (.*)$/;
+const ORDERED_LIST_LINE = /^([ \t]*)(\d+)([.)]) (.*)$/;
+
+function lineBoundsAt(text: string, pos: number): { start: number; end: number; line: string } {
+  const start = text.lastIndexOf("\n", Math.max(0, pos - 1)) + 1;
+  const nextNl = text.indexOf("\n", pos);
+  const end = nextNl < 0 ? text.length : nextNl;
+  return { start, end, line: text.slice(start, end) };
+}
+
+/**
+ * Markdown list continuation for a newline at `pos`: continues `- `, `* `, `- [ ] `, `1. ` on the
+ * next line, or exits the list by clearing the marker when the current item is empty.
+ */
+export function listContinuationAt(
+  text: string,
+  pos: number,
+): { from: number; to: number; insert: string; caret: number } | null {
+  if (insideFencedBlock(text, pos)) return null;
+  const { start, line } = lineBoundsAt(text, pos);
+  const before = text.slice(start, pos);
+  const unordered = UNORDERED_LIST_LINE.exec(before);
+  if (unordered) {
+    const [, indent = "", bullet = "-", checkbox, body = ""] = unordered;
+    const after = text.slice(pos, lineBoundsAt(text, pos).end);
+    if (!body.trim() && !after.trim()) {
+      return { from: start, to: pos, insert: "", caret: start };
+    }
+    const prefix = checkbox ? `${indent}${bullet} [ ] ` : `${indent}${bullet} `;
+    const insert = `\n${prefix}`;
+    return { from: pos, to: pos, insert, caret: pos + insert.length };
+  }
+  const ordered = ORDERED_LIST_LINE.exec(before);
+  if (ordered) {
+    const [, indent = "", digits = "1", delim = ".", body = ""] = ordered;
+    const after = line.slice(pos - start);
+    if (!body.trim() && !after.trim()) {
+      return { from: start, to: pos, insert: "", caret: start };
+    }
+    const next = Number(digits) + 1;
+    const insert = `\n${indent}${next}${delim} `;
+    return { from: pos, to: pos, insert, caret: pos + insert.length };
+  }
+  return null;
+}
+
+/**
+ * Indents or outdents the line at `pos` when inside a fenced code block or on a Markdown list line.
+ * Returns `null` elsewhere so `Shift+Tab` keeps cycling the agent's mode.
+ */
+export function indentLineChange(
+  text: string,
+  pos: number,
+  outdent: boolean,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const { start, line } = lineBoundsAt(text, pos);
+  const inList = UNORDERED_LIST_LINE.test(line) || ORDERED_LIST_LINE.test(line);
+  if (!inList && !insideFencedBlock(text, pos)) return null;
+  if (!outdent) {
+    return { from: start, to: start, insert: "  ", caret: pos + 2 };
+  }
+  const leading = /^( {2}|\t| )/.exec(line)?.[0];
+  if (!leading) return { from: start, to: start, insert: "", caret: pos };
+  const removed = leading.length;
+  return { from: start, to: start + removed, insert: "", caret: Math.max(start, pos - removed) };
 }
 
 /** `text` as a ``` block on its own lines, fenced longer than any run of backticks in it. */
@@ -514,36 +836,6 @@ export const hasMention = (text: string, mention: string) =>
 export const isMentioned = (text: string, rel: string) =>
   new RegExp(`@${escapeRe(rel)}(?![\\w./-])|@${escapeRe(rel)}:`).test(text);
 
-/** The file in the focused editor and the lines selected in it, for IDE context. */
-export interface IdeContext {
-  path: string;
-  rel: string;
-  /** 1-based lines of a non-empty selection. */
-  lines?: { from: number; to: number };
-}
-
-/**
- * `draft` with the editor's current file added (as an attachment), or its selection as a
- * line-range mention after the text; unchanged when the draft already references the file.
- */
-export function withIdeContext(draft: ComposerDraft, context: IdeContext | null): ComposerDraft {
-  if (
-    !context ||
-    isMentioned(draft.text, context.rel) ||
-    draft.files.some((f) => f.path === context.path && f.attached)
-  )
-    return draft;
-  if (!context.lines)
-    return { ...draft, files: [...draft.files, { path: context.path, rel: context.rel, attached: true }] };
-  const mention = mentionOf(context.rel, context.lines);
-  const text = draft.text.trim();
-  return {
-    ...draft,
-    text: text ? `${text}\n\n${mention}` : mention,
-    files: [...draft.files, { path: context.path, rel: context.rel }],
-  };
-}
-
 /** The prompt to send: attached files, files still mentioned in the text (each once), and the images. */
 export function toPrompt(draft: ComposerDraft): AgentPrompt {
   const seen = new Set<string>();
@@ -553,10 +845,35 @@ export function toPrompt(draft: ComposerDraft): AgentPrompt {
     return true;
   });
   return {
+    ...(draft.targetProvider && { targetProvider: draft.targetProvider }),
+    ...(draft.swarm && { swarm: true }),
     text: draft.text.trim(),
     files: files.map((f) => f.path),
     images: imagesInPromptOrder(draft.text, draft.images),
   };
+}
+
+export function queuedPromptText(prompt: AgentPrompt, roots: ReferenceRoots): string {
+  const text = imagePlaceholders(prompt.text, prompt.images)
+    .reverse()
+    .reduce((preview, { from, to }) => preview.slice(0, from) + preview.slice(to), prompt.text);
+  if (!prompt.files.length) return text.trim();
+
+  const references = new Set<string>();
+  for (const file of prompt.files) {
+    references.add(file.replaceAll("\\", "/").replace(/\/$/, ""));
+    const reference = referenceOf(roots, file);
+    if (reference) references.add(reference.rel);
+  }
+  return messageTokens(text)
+    .filter(({ kind, value }) => {
+      if (kind !== "file") return true;
+      const path = parseMention(value)?.rel.replaceAll("\\", "/").replace(/\/$/, "");
+      return path === undefined || !references.has(path);
+    })
+    .map(({ value }) => value)
+    .join("")
+    .trim();
 }
 
 /**
@@ -602,26 +919,63 @@ export const isPerModelOption = (o: AgentConfigOption) =>
   isContextOption(o.id) ||
   o.id === "service_tier";
 
-const matchesCategory = (o: AgentConfigOption, category: string) =>
-  o.category === category ||
-  (category === "model_config" &&
-    (o.category === "model_config" || o.category === "context_tier" || isFastOption(o.id) || isContextOption(o.id)));
+const isModelConfig = (o: AgentConfigOption) =>
+  o.category === "model_config" || o.category === "context_tier" || isFastOption(o.id) || isContextOption(o.id);
+
+const composerCategories = ["model", "mode", "collaboration_mode", "permissions", "approval", "thought_level"];
+
+export function isUncategorizedBooleanOption(o: AgentConfigOption): boolean {
+  return !!o.boolean && !isModelConfig(o) && !composerCategories.includes(o.category ?? "");
+}
 
 /** Cursor / ACP model parameters (`fast`, `context`, `contextTier`…), separate from the model id itself. */
 export function modelConfigOptions(config: readonly AgentConfigOption[]): AgentConfigOption[] {
-  return config.filter(
-    (o) =>
-      o.category === "model_config" || o.category === "context_tier" || isFastOption(o.id) || isContextOption(o.id),
+  return config.filter(isModelConfig);
+}
+
+/** The model option of an agent that reported none. */
+export const UNREPORTED_MODEL: AgentConfigOption = {
+  id: "model",
+  name: "Model",
+  category: "model",
+  description: null,
+  current: null,
+  values: [],
+  via: "option",
+};
+
+/**
+ * Adds the model IDs typed in for the agent to the models it lists, or to an empty list when it
+ * reported none. `null`: the agent only takes the models it lists.
+ */
+export function withCustomModels(
+  config: readonly AgentConfigOption[],
+  models: readonly string[] | null,
+): readonly AgentConfigOption[] {
+  if (!models) return config;
+  const listed = config.some((o) => o.category === "model") ? config : [...config, UNREPORTED_MODEL];
+  return listed.map((o) =>
+    o.category === "model"
+      ? {
+          ...o,
+          values: [
+            ...o.values,
+            ...models
+              .filter((id) => !o.values.some((v) => v.value === id))
+              .map((id) => ({ value: id, name: id, description: null })),
+          ],
+        }
+      : o,
   );
 }
 
-/** The settings shown in the composer: model, mode, collaboration mode, permissions, approvals, effort, fast. */
+/** The settings shown in the composer, in toolbar order. */
 export function mainOptions(config: readonly AgentConfigOption[]): AgentConfigOption[] {
-  const order = ["model", "mode", "collaboration_mode", "permissions", "approval", "thought_level", "model_config"];
-  return order.flatMap((c) => {
-    const matched = config.filter((o) => matchesCategory(o, c));
-    return c === "model_config" ? matched : matched.slice(0, 1);
-  });
+  return [
+    ...composerCategories.flatMap((category) => config.filter((o) => o.category === category).slice(0, 1)),
+    ...modelConfigOptions(config),
+    ...config.filter(isUncategorizedBooleanOption),
+  ];
 }
 
 /** Cursor defaults to Fast; prefer standard speed unless the user chose otherwise. */
@@ -639,7 +993,8 @@ export const modeOption = (config: readonly AgentConfigOption[]) => config.find(
 
 /**
  * An icon per permission mode, by what it lets the agent do (mode ids differ per agent:
- * Claude `acceptEdits`, Gemini `auto_edit`, Codex `full-access`…). Unknown modes ask.
+ * Claude `acceptEdits`, Gemini `auto_edit`, Codex `full-access`…). Unknown modes ask. Codex's
+ * `auto-review` has its own icon: a reviewer agent answers the requests `auto` puts to the user.
  */
 export function modeIcon(mode: string): string {
   const m =
@@ -652,6 +1007,7 @@ export function modeIcon(mode: string): string {
   if (m.includes("bypass") || m === "yolo" || m.includes("fullaccess") || m === "dangerous") return "unlock";
   if (m.includes("readonly") || m === "ask" || m === "chat") return "eye";
   if (m.includes("edit") || m === "code") return "edit";
+  if (m === "autoreview") return "toolwindow-inspection";
   if (m === "auto" || m === "agent" || m.includes("autopilot")) return "run";
   return "lock";
 }
@@ -663,6 +1019,8 @@ const isBypassOptionValue = (category: string | null | undefined, value: string)
   return false;
 };
 
+export const TASK_ONLY_APPROVAL = "openidea.approval";
+
 /** The settings that approve everything without asking (a bypass mode, permissions, or approvals), by option id. */
 export function bypassDefaults(config: readonly AgentConfigOption[]): Record<string, string> {
   const out: Record<string, string> = {};
@@ -672,7 +1030,8 @@ export function bypassDefaults(config: readonly AgentConfigOption[]): Record<str
   const permissions = config.find((o) => o.category === "permissions");
   const allowAll = permissions?.values.find((v) => /^(on|true)$/i.test(v.value));
   if (permissions && allowAll) out[permissions.id] = allowAll.value;
-  const approval = config.find((o) => o.category === "approval");
+  // Newly supported client-side approvals require a task-level choice.
+  const approval = config.find((o) => o.category === "approval" && o.id !== TASK_ONLY_APPROVAL);
   if (approval?.values.some((v) => v.value === "bypass")) out[approval.id] = "bypass";
   return out;
 }
@@ -732,6 +1091,13 @@ export function usageLabel(u: AgentUsage): {
 /** The usage-limit windows agents report, by the name they give them; others show that name. */
 const LIMIT_WINDOWS: Record<string, { short: string; name: string }> = {
   five_hour: { short: "5h", name: "5-hour limit" },
+  plan_usage: { short: "Plan", name: "Plan usage" },
+  key_limit: { short: "Key", name: "API key limit" },
+  cursor_auto: { short: "Auto", name: "Auto" },
+  cursor_api: { short: "API", name: "Other models" },
+  tokens: { short: "Tokens", name: "Tokens" },
+  requests: { short: "Requests", name: "Requests" },
+  monthly: { short: "1mo", name: "Monthly limit" },
   seven_day: { short: "7d", name: "Weekly limit" },
   seven_day_opus: { short: "7d Opus", name: "Weekly Opus limit" },
   seven_day_sonnet: { short: "7d Sonnet", name: "Weekly Sonnet limit" },
@@ -817,7 +1183,7 @@ export function meterTone(percent: number): MeterTone | undefined {
   return undefined;
 }
 
-/** Structured fields for a usage-limit window, shared by inline badges and the detail popover. */
+/** Structured fields for a usage-limit window, shared by the tooltip and usage details. */
 export function limitParts(
   l: AgentLimit,
   now: number,
@@ -828,11 +1194,14 @@ export function limitParts(
   resetIn: string | null;
   detail: string;
 } {
-  const known = LIMIT_WINDOWS[l.window];
-  const windowShort = known?.short ?? l.window;
+  const separator = l.window.lastIndexOf(" · ");
+  const prefix = separator < 0 ? "" : l.window.slice(0, separator + 3);
+  const id = l.window.slice(prefix.length);
+  const known = Object.hasOwn(LIMIT_WINDOWS, id) ? LIMIT_WINDOWS[id] : undefined;
+  const windowShort = known ? prefix + known.short : l.window;
   const percent = Math.min(100, Math.round(l.usedPercent ?? 0));
-  const name = known ? tx(known.name) : l.window;
-  const used = tx`${known ? txPart(known.name) : l.window}: ${percent}% used`;
+  const name = known ? prefix + tx(known.name) : l.window;
+  const used = tx`${known && !prefix ? txPart(known.name) : name}: ${percent}% used`;
   if (l.resetsMs == null) {
     return { windowShort, name, percent, resetIn: null, detail: used };
   }
@@ -857,7 +1226,7 @@ export function limitLabel(l: AgentLimit, now: number): { short: string; percent
 }
 
 /** `45m`, `2h 51m`, `5d 3h`. */
-function untilReset(ms: number): string {
+export function untilReset(ms: number): string {
   const m = Math.round(ms / 60_000);
   if (m < 60) return `${m}m`;
   const h = Math.floor(m / 60);
@@ -920,9 +1289,108 @@ export function imageFromDataUrl(url: string, name?: string): AgentImage | null 
   return { mimeType: m[1]!, data: m[2]!, name: name ?? null };
 }
 
-export const IMAGE_EXTENSIONS = /\.(png|jpe?g|gif|webp)$/i;
-/** Larger images are refused (agents reject them anyway). */
+export const IMAGE_EXTENSIONS = /\.(png|jpe?g|gif|webp|bmp|avif|heic|heif|tiff?)$/i;
+/** Larger images are downscaled/re-encoded to fit before sending. */
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+/** Maximum size of a client-to-host attachment upload (remote / web / mobile). */
+export const MAX_UPLOAD_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+
+/** Compact human-readable byte size for attachment chips and tooltips. */
+export function formatAttachmentSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+const MIME_BY_EXT: Readonly<Record<string, string>> = {
+  pdf: "application/pdf",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  md: "text/markdown",
+  markdown: "text/markdown",
+  csv: "text/csv",
+  tsv: "text/tab-separated-values",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  bmp: "image/bmp",
+  avif: "image/avif",
+  heic: "image/heic",
+  heif: "image/heif",
+  tif: "image/tiff",
+  tiff: "image/tiff",
+  wav: "audio/wav",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  ogg: "audio/ogg",
+  oga: "audio/ogg",
+  opus: "audio/opus",
+  flac: "audio/flac",
+  weba: "audio/webm",
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  mov: "video/quicktime",
+  webm: "video/webm",
+  mkv: "video/x-matroska",
+  avi: "video/x-msvideo",
+};
+
+/** Infers a MIME type from a file path or filename extension when known. */
+export function attachmentMimeFromPath(path: string): string | null {
+  const base = path.split(/[\\/]/).pop() ?? "";
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot === base.length - 1) return null;
+  return MIME_BY_EXT[base.slice(dot + 1).toLowerCase()] ?? null;
+}
+
+export interface AttachmentNotice {
+  level: "info" | "warning";
+  message: string;
+}
+
+/**
+ * Non-blocking capability hint for an attached file relative to the active agent's reported
+ * capabilities. Returns `null` when the file is natively handled or ordinary text/code.
+ */
+export function attachmentCapabilityNotice(
+  file: Pick<FileRef, "path" | "mimeType">,
+  capabilities?: AgentCapabilities | null,
+): AttachmentNotice | null {
+  const mime = (file.mimeType || attachmentMimeFromPath(file.path) || "").toLowerCase();
+  if (!mime) return null;
+  if (mime.startsWith("video/")) {
+    return {
+      level: "warning",
+      message: "Video is sent as a file reference; the active agent may not inspect video natively",
+    };
+  }
+  if (mime.startsWith("audio/") && capabilities && !capabilities.audio) {
+    return {
+      level: "warning",
+      message: "Audio is sent as a file reference; this agent does not accept inline audio",
+    };
+  }
+  if (mime === "application/pdf" && capabilities && !capabilities.documents) {
+    return {
+      level: "info",
+      message: "PDF is sent as a file reference; the agent will read it with tools if available",
+    };
+  }
+  if (mime.startsWith("image/") && capabilities && !capabilities.images) {
+    return {
+      level: "warning",
+      message: "This agent does not accept image attachments",
+    };
+  }
+  return null;
+}
 
 function escapeRe(s: string) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

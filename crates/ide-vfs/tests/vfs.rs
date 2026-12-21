@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 fn root() -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
-    let path = dunce::canonicalize(tmp.path()).unwrap();
+    let path = ide_core::canonicalize(tmp.path()).unwrap();
     (tmp, path)
 }
 
@@ -486,7 +486,7 @@ fn worktree_and_nested_repository_local_excludes_are_reflected_in_listings() {
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     }
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("repo");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("repo");
     std::fs::create_dir(&root).unwrap();
     git(&root, &["init", "-q"]);
     std::fs::write(root.join("initial"), "x").unwrap();
@@ -521,6 +521,33 @@ fn worktree_and_nested_repository_local_excludes_are_reflected_in_listings() {
     std::fs::write(nested.join(".git/info/exclude"), "/private\n").unwrap();
     let entries = ide_vfs::read_dir(&nested, &[]).unwrap();
     assert!(entries.iter().find(|e| e.name == "private").unwrap().ignored);
+}
+
+#[test]
+fn watcher_read_dir_anchors_excludes_at_root_outside_git_repo() {
+    let (_t, r) = root();
+    fs::create_dir_all(r.join("repo.worktrees/task-1")).unwrap();
+    fs::create_dir_all(r.join("repo.worktrees/keep")).unwrap();
+    let watcher =
+        Watcher::start(&r, vec!["/repo.worktrees/task-1".into()], Arc::new(ide_core::NullSink), Box::new(|_| {}))
+            .unwrap();
+    let entries = watcher.read_dir(&r.join("repo.worktrees"), &["/repo.worktrees/task-1".into()]).unwrap();
+    assert!(entries.iter().find(|e| e.name == "task-1").unwrap().excluded);
+    assert!(!entries.iter().find(|e| e.name == "keep").unwrap().excluded);
+}
+
+#[test]
+fn per_directory_set_excludes_unwatches_newly_excluded_dirs() {
+    let (_t, r) = root();
+    fs::create_dir_all(r.join("src")).unwrap();
+    fs::create_dir_all(r.join("wt/sub")).unwrap();
+    let watcher =
+        Watcher::start_with(&r, vec![], Arc::new(ide_core::NullSink), Box::new(|_| {}), WatchMode::PerDirectory)
+            .unwrap();
+    assert!(watcher.watch_count() >= 4, "expected root, src, wt, wt/sub watched: {}", watcher.watch_count());
+    let before = watcher.watch_count();
+    watcher.set_excludes(&["/wt".into()]);
+    assert!(watcher.watch_count() < before, "newly excluded subtree should be unwatched");
 }
 
 #[test]

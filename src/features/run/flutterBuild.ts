@@ -11,7 +11,7 @@ import { isMacHost } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import { notifications, registerMenuSlotItem } from "@/workbench/contributions";
 import { isFlutterConfig } from "@/workbench/flutterDevices";
-import { withExpandedCwd } from "./cwdMacros";
+import { withExpandedRunMacros } from "./cwdMacros";
 import { dartTool } from "./flutterType";
 import { joinPath } from "./links";
 import { startRun, useRun } from "./store";
@@ -44,7 +44,7 @@ async function flutterPackage(): Promise<string | null> {
   const { configs, selectedId } = useRun.getState();
   const flutter = configs.filter(isFlutterConfig);
   const config = flutter.find((c) => c.id === selectedId) ?? flutter[0];
-  const cwd = config ? (await withExpandedCwd(config)).cwd : null;
+  const cwd = config ? (await withExpandedRunMacros(config, "cwd")).cwd : null;
   return joinPath(root, cwd ?? "");
 }
 

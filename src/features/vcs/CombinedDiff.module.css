@@ -14,6 +14,13 @@
   padding: var(--space-1) 10px;
   border-bottom: 1px solid var(--border);
 }
+.phoneToolbar {
+  --size-icon-button-small: var(--h-list-row);
+  padding: var(--space-0-5) var(--space-1);
+}
+.phoneToolbar > :last-child {
+  margin-inline-start: auto;
+}
 .sep {
   flex: none;
   width: 1px;
@@ -145,6 +152,7 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  contain: style;
   border-end-start-radius: inherit;
   border-end-end-radius: inherit;
 }

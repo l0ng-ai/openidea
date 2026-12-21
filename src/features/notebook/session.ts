@@ -3,16 +3,19 @@ import type { EditorState } from "@codemirror/state";
 import type { VirtualItem } from "@tanstack/react-virtual";
 import type {
   JupyterServer,
+  NotebookCell,
   NotebookCellDoc,
+  NotebookEditAck,
   NotebookSnapshot,
   NotebookEdit,
   NotebookOutputEvent,
   Sdk,
   RequestId,
 } from "@/bindings";
+import { tx } from "@/platform/i18n";
 import { call, commands, IpcError, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { notifyEditorDocumentChanged } from "@/workbench/contributions";
-import { OutputReducer } from "./outputs";
+import { object, OutputReducer } from "./outputs";
 
 let savedServers: Promise<JupyterServer[]> | null = null;
 
@@ -23,6 +26,7 @@ export const notebookBackend = {
   edit: (id: string, version: number, edit: NotebookEdit) => call(commands.notebookEdit(id, version, edit)),
   save: (id: string) => call(commands.notebookSave(id)),
   reload: (id: string) => call(commands.notebookReload(id)),
+  reloadExternal: (id: string) => call(commands.notebookReloadExternal(id)),
   undo: (id: string) => call(commands.notebookUndo(id)),
   redo: (id: string) => call(commands.notebookRedo(id)),
   close: (id: string) => call(commands.notebookClose(id)),
@@ -64,6 +68,10 @@ export interface NotebookViewState {
   loading: boolean;
   error: string | null;
   running: boolean;
+  /** The cell the kernel is running now; `since` is this client's clock, for the live timer. */
+  executing: { cell: string; since: number } | null;
+  /** Cells of the current run that have not started. */
+  queued: ReadonlySet<string>;
   frozen: boolean;
   kernel: string;
   python: string | null;
@@ -127,6 +135,48 @@ export function caretAfterHistory(before: string, after: string, head: number): 
   return positionOf(after, after.length - suffix);
 }
 
+function isNotebookSnapshot(result: NotebookSnapshot | NotebookEditAck): result is NotebookSnapshot {
+  return Array.isArray((result as NotebookSnapshot).cells);
+}
+
+/** Cell ids survive insertions and deletions elsewhere. A cell moved if it crossed
+ * another surviving cell, even if its absolute index stayed the same. */
+function conflictsWithReload(before: NotebookSnapshot, after: NotebookSnapshot, pending: Pending[]): boolean {
+  if (!pending.length) return false;
+  const positions = new Map(before.cells.map((cell, index) => [cell.id, index]));
+  const changed = (id: string | null) => {
+    if (id === null) return false;
+    const from = positions.get(id);
+    const to = after.cells.findIndex((cell) => cell.id === id);
+    if (from === undefined || to < 0 || JSON.stringify(before.cells[from]) !== JSON.stringify(after.cells[to]))
+      return true;
+    return after.cells.some((cell, index) => {
+      const previous = positions.get(cell.id);
+      if (previous === undefined) return false;
+      return (previous < from && index > to) || (previous > from && index < to);
+    });
+  };
+  return pending.some(({ edit }) => {
+    if (edit.type === "undo" || edit.type === "redo") return true;
+    if (edit.type === "insertCell") return changed(edit.after);
+    return changed(edit.cell) || (edit.type === "moveCell" && changed(edit.before));
+  });
+}
+
+// Kernel output, counts and timing can change while the user types.
+function conflictsWithRebase(before: NotebookSnapshot, after: NotebookSnapshot, pending: Pending[]): boolean {
+  const strip = ({ outputs: _outputs, executionCount: _count, metadata, ...content }: NotebookCell) => {
+    const { execution: _timing, ...rest } = object(metadata);
+    return { ...content, metadata: rest };
+  };
+  return pending.some(({ edit }) => {
+    if (edit.type !== "setSource") return false;
+    const stale = before.cells.find((entry) => entry.id === edit.cell);
+    const fresh = after.cells.find((entry) => entry.id === edit.cell);
+    return !stale || !fresh || JSON.stringify(strip(stale)) !== JSON.stringify(strip(fresh));
+  });
+}
+
 /** One session/queue per file; tabs and mounted React views do not own its lifetime. */
 export class NotebookSession {
   private state: NotebookViewState = {
@@ -134,6 +184,8 @@ export class NotebookSession {
     loading: false,
     error: null,
     running: false,
+    executing: null,
+    queued: new Set(),
     frozen: false,
     kernel: "idle",
     python: null,
@@ -146,6 +198,8 @@ export class NotebookSession {
   private listeners = new Set<() => void>();
   private loading: Promise<void> | null = null;
   private pending: Pending[] = [];
+  private reloading = Promise.resolve();
+  private reloadConflict: "disk" | "rebase" | null = null;
   private pumping: Promise<void> | null = null;
   private blocked = false;
   private disposed = false;
@@ -167,6 +221,13 @@ export class NotebookSession {
   readonly markdownEditing = new Set<string>();
   /** Cells folded to one line, source and outputs (view state, not saved in the notebook). */
   readonly collapsedCells = new Set<string>();
+  /**
+   * How this session saw each cell's last reply: `.ipynb` has no field for it. `date` ties it
+   * to the run recorded in the cell's metadata.
+   */
+  readonly replies = new Map<string, { date: unknown; ok: boolean }>();
+  /** Cells whose output this session stopped forwarding. Not written into the notebook. */
+  readonly truncated = new Set<string>();
   /** Code cells whose outputs alone are folded. */
   readonly hiddenOutputs = new Set<string>();
   selectedCell: string | null = null;
@@ -230,7 +291,7 @@ export class NotebookSession {
         cells: snapshot.cells.map((cell) => {
           const newer = outputCells.get(cell.id);
           return newer && cell.cellType === "code"
-            ? { ...cell, outputs: newer.outputs, executionCount: newer.executionCount }
+            ? { ...cell, outputs: newer.outputs, executionCount: newer.executionCount, metadata: newer.metadata }
             : cell;
         }),
       };
@@ -238,6 +299,51 @@ export class NotebookSession {
     this.publish({ snapshot });
     const live = new Set(snapshot.cells.map((cell) => cell.id));
     for (const id of this.editors.keys()) if (!live.has(id)) this.editors.delete(id);
+    this.syncCellDocs(snapshot);
+  }
+  /**
+   * A source edit acknowledges version flags only. Keep the cells and outputs already
+   * on screen, unless the version jumped because a cell ran and Channel events may
+   * still be in flight — then refetch so those outputs are not dropped.
+   */
+  private async acceptEdit(result: NotebookSnapshot | NotebookEditAck, edit: Pending["edit"]) {
+    if (isNotebookSnapshot(result)) {
+      this.accept(result);
+      return;
+    }
+    const current = this.state.snapshot;
+    if (!current || this.disposed) return;
+    if (result.version > current.version + 1) {
+      this.accept(await this.backend.get(current.id));
+      return;
+    }
+    const source = edit.type === "setSource" ? edit : null;
+    const cells = source
+      ? current.cells.map((cell) => (cell.id === source.cell ? { ...cell, source: source.source } : cell))
+      : current.cells;
+    if (result.version < this.authoritativeVersion) {
+      this.publish({
+        snapshot: {
+          ...current,
+          cells,
+          dirty: current.dirty || result.dirty,
+          canUndo: result.canUndo,
+          canRedo: result.canRedo,
+        },
+      });
+      this.syncCellDocs(this.state.snapshot!);
+      return;
+    }
+    this.authoritativeVersion = result.version;
+    const snapshot = {
+      ...current,
+      cells,
+      version: Math.max(current.version, result.version),
+      dirty: result.dirty,
+      canUndo: result.canUndo,
+      canRedo: result.canRedo,
+    };
+    this.publish({ snapshot });
     this.syncCellDocs(snapshot);
   }
   /**
@@ -322,11 +428,21 @@ export class NotebookSession {
       }
       this.accept(snapshot);
       this.recover("load");
-      this.stopEvents = onIdeEvent("notebookKernel", (event) => {
+      const offKernel = onIdeEvent("notebookKernel", (event) => {
         if (this.disposed || event.path !== snapshot.path || event.id !== snapshot.id) return;
         this.publish({ kernel: event.state });
         if (event.message) this.reportOperation(event.message, "kernel");
       });
+      // Another program wrote the file (a save replaces it, so it can arrive as created).
+      const paths = new Set([this.path, snapshot.path]);
+      const offFiles = onIdeEvent("fsChanged", (event) => {
+        if (!this.disposed && [...event.created, ...event.modified].some((p) => paths.has(p)))
+          this.reloading = this.reloading.then(() => this.reloadExternal());
+      });
+      this.stopEvents = () => {
+        offKernel();
+        offFiles();
+      };
       void this.detectEnvironments();
     })()
       .catch((error) => {
@@ -336,6 +452,25 @@ export class NotebookSession {
       })
       .finally(() => this.publish({ loading: false }));
     return this.loading;
+  }
+  /**
+   * Takes a change another program made to the file, as an editor reloads a file it has no
+   * unsaved changes in. With unsaved changes, a run or a lifecycle operation here, the file is
+   * left alone and Save reports the conflict; the backend checks again under its lock.
+   */
+  private async reloadExternal() {
+    const snapshot = this.state.snapshot;
+    if (!snapshot || this.disposed || this.isDirty() || this.pumping || this.state.running || this.state.frozen) return;
+    // A closed or retired notebook has nothing to take; Reload from Disk still works.
+    const reloaded = await this.backend.reloadExternal(snapshot.id).catch(() => null);
+    if (!reloaded || this.disposed || this.state.snapshot?.id !== reloaded.id) return;
+    // Check the whole queue before sending any edits. Keep local editor state (including
+    // the selection) for the drafts still overlaid on the incoming snapshot.
+    this.reloadConflict = conflictsWithReload(snapshot, reloaded, this.pending) ? "disk" : null;
+    const drafts = new Set(this.pendingSources().map(({ cell }) => cell));
+    for (const id of this.editors.keys()) if (!drafts.has(id)) this.editors.delete(id);
+    this.output.reset();
+    this.accept(reloaded);
   }
   async detectEnvironments(refreshServers = false) {
     // Saved servers answer over the network, or not at all: local interpreters do not wait.
@@ -402,10 +537,14 @@ export class NotebookSession {
   private inflight: Pending | null = null;
   private pump(): Promise<void> {
     if (this.pumping) return this.pumping;
-    this.pumping = Promise.resolve()
+    this.pumping = this.reloading
       .then(async () => {
         while (this.pending.length && !this.disposed) {
           const item = this.pending[0]!;
+          if (this.reloadConflict)
+            throw new Error(
+              tx("A notebook cell changed on disk. Copy your pending edits, then reload the notebook from disk."),
+            );
           this.inflight = item;
           let snapshot = this.state.snapshot!;
           if (!item.committed) {
@@ -417,7 +556,8 @@ export class NotebookSession {
                   : // oxlint-disable-next-line no-await-in-loop -- queued edits commit in order against the snapshot accepted by the previous edit.
                     await this.backend.edit(snapshot.id, snapshot.version, item.edit);
               item.committed = true;
-              this.accept(result);
+              // oxlint-disable-next-line no-await-in-loop -- a jumped source acknowledgement refetches before the next queued edit.
+              await this.acceptEdit(result, item.edit);
             } catch (error) {
               if (
                 !(error instanceof IpcError) ||
@@ -426,15 +566,18 @@ export class NotebookSession {
                 item.edit.type === "redo"
               )
                 throw error;
+              const stale = snapshot;
               // oxlint-disable-next-line no-await-in-loop -- out-of-sync recovery refetches the snapshot before rebasing; the queue stays blocked meanwhile.
               snapshot = await this.backend.get(snapshot.id);
+              // The refetch advances the base of every queued draft, including later cells.
+              if (conflictsWithRebase(stale, snapshot, this.pending)) this.reloadConflict = "rebase";
               this.accept(snapshot);
-              // Semantic stable-id rebase, once. Missing/deleted targets remain pending
-              // with an actionable backend error rather than silently dropping user intent.
+              if (this.reloadConflict) continue;
               // oxlint-disable-next-line no-await-in-loop -- the rebased edit must commit before the next queued edit is processed.
               const result = await this.backend.edit(snapshot.id, snapshot.version, item.edit);
               item.committed = true;
-              this.accept(result);
+              // oxlint-disable-next-line no-await-in-loop -- a jumped source acknowledgement refetches before the next queued edit.
+              await this.acceptEdit(result, item.edit);
             }
           }
           this.pending.shift();
@@ -527,12 +670,29 @@ export class NotebookSession {
       if (!ids.length) return;
       const request = nextRequestId();
       this.request = request;
+      let { executing, queued } = this.state;
+      queued = new Set(ids);
+      this.publish({ queued });
       const channel = new Channel<NotebookOutputEvent>();
       let buffered: NotebookOutputEvent[] = [];
       let frame: number | null = null;
       let overflow = false;
       channel.onmessage = (event) => {
         if (this.disposed || generation !== this.generation || event.id !== snapshot.id) return;
+        // Read here, not from the bounded buffer below: a flood must not hide which cell runs
+        // or that its output was truncated.
+        if (event.kind === "output_truncated") this.truncated.add(event.cell);
+        if (event.kind === "execution_timing") {
+          const { key, date, status } = object(event.content);
+          if (key === "iopub.status.busy") {
+            this.truncated.delete(event.cell);
+            executing = { cell: event.cell, since: Date.now() };
+            queued = new Set([...queued].filter((id) => id !== event.cell));
+          } else if (key === "shell.execute_reply") {
+            executing = null;
+            this.replies.set(event.cell, { date, ok: status === "ok" });
+          }
+        }
         // Bound retained Channel work. A flood recovers from backend state instead
         // of retaining an unbounded browser queue or losing authoritative output.
         if (buffered.length < 256 && !overflow) buffered.push(event);
@@ -557,7 +717,10 @@ export class NotebookSession {
             refresh ||= result.refresh;
           }
           buffered = [];
-          if (current !== this.state.snapshot) this.publish({ snapshot: current });
+          // A frame left over from a finished run must not mark its cells again.
+          const live = this.request === request;
+          const run = live ? { executing, queued: this.executionCancelled ? new Set<string>() : queued } : {};
+          if (live || current !== this.state.snapshot) this.publish({ snapshot: current, ...run });
           if (refresh) void this.refresh().catch((error) => this.reportOperation(error, "execution"));
         });
       };
@@ -576,12 +739,13 @@ export class NotebookSession {
       .finally(() => {
         this.request = null;
         this.execution = null;
-        this.publish({ running: false });
+        this.publish({ running: false, executing: null, queued: new Set() });
       });
     return this.execution;
   }
   async interrupt() {
     this.executionCancelled = true;
+    this.publish({ queued: new Set() });
     if (!this.state.snapshot) return;
     // Batch cancellation precedes interrupt in the host; cancelRequest is an
     // additional route for requests still waiting on kernel admission/startup.
@@ -625,6 +789,9 @@ export class NotebookSession {
     if (!this.state.snapshot) return;
     try {
       await this.flush();
+    } catch (error) {
+      // Keep the draft dirty so closing can still offer Discard. Save will reject it again.
+      if (!this.reloadConflict) throw error;
     } finally {
       await this.drain();
     }
@@ -640,8 +807,11 @@ export class NotebookSession {
       if (this.pumping) await this.pumping.catch(() => {});
       const snapshot = this.state.snapshot;
       if (!snapshot) return;
-      const reloaded = await this.backend.reload(snapshot.id);
+      // A conflicting rebase can be another window's unsaved edit. Only our draft is disposable.
+      const reloaded =
+        this.reloadConflict === "rebase" ? await this.backend.get(snapshot.id) : await this.backend.reload(snapshot.id);
       this.pending = [];
+      this.reloadConflict = null;
       this.blocked = false;
       this.editors.clear();
       this.output.reset();

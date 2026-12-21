@@ -1,0 +1,26 @@
+package openidea:plugin@1.26.0;
+
+/// Optional export for `hover-append` providers. Runs after the original
+/// mouse-hover documentation is mounted, outside the edit-path budget.
+interface hover-append-provider {
+    /// Only the native language-server documentation, not the editor buffer
+    /// or the answers of other plugins. Requires the code.semantics grant.
+    record documentation {
+        language: string,
+        /// "markdown" or "plaintext".
+        kind: string,
+        value: string,
+    }
+
+    /// Markdown to append to the same hover, or none. No effects on F1.
+    append: func(doc: documentation) -> option<string>;
+}
+
+world hover-append-exports {
+    export hover-append-provider;
+}
+
+world plugin-hover-append {
+    include plugin;
+    export hover-append-provider;
+}

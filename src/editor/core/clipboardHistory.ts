@@ -73,11 +73,22 @@ export function copiedText(state: EditorState): string {
   return filterCopiedText(state, text);
 }
 
+const graphemes = new Intl.Segmenter();
+
+/**
+ * Where to cut `text` at UTF-16 offset `end` without splitting a character (an emoji with its joiners, a flag,
+ * a letter with its marks): before the character `end` falls in, or after it when it starts the text.
+ */
+function cutAt(text: string, end: number): number {
+  const { index, segment } = graphemes.segment(text).containing(end)!;
+  return index > 0 ? index : segment.length;
+}
+
 /** Label of a history row: first non-blank line, shortened, plus the line count. */
 export function clipLabel(text: string, max = 80): { label: string; detail: string | undefined } {
   const lines = text.split(/\r\n?|\n/);
   const first = (lines.find((l) => l.trim()) ?? "").trim();
-  const label = first.length > max ? `${first.slice(0, max - 1)}…` : first || tx("(whitespace)");
+  const label = first.length > max ? `${first.slice(0, cutAt(first, max - 1))}…` : first || tx("(whitespace)");
   const count = /[\r\n]$/.test(text) ? lines.length - 1 : lines.length;
   return { label, detail: count > 1 ? tx`${count} lines` : undefined };
 }
@@ -96,7 +107,12 @@ function selectCopiedLines(view: EditorView, lines: ReturnType<typeof distinctCa
   });
 }
 
-/** Delete whole caret lines, merging adjacent lines and keeping one caret per surviving position. */
+/**
+ * Delete whole caret lines, merging adjacent lines and keeping one caret per surviving position.
+ * As in IntelliJ (`CutHandler`), each caret goes to the start of the line that takes the cut
+ * line's place, so repeated cuts take the following lines; after the last line, to the start of
+ * the line before it.
+ */
 function cutCaretLines(view: EditorView, lines: ReturnType<typeof distinctCaretLines>) {
   const state = view.state;
   const spans: Array<[first: number, last: number]> = [];
@@ -113,12 +129,13 @@ function cutCaretLines(view: EditorView, lines: ReturnType<typeof distinctCaretL
     }),
   );
   const doc = changes.apply(state.doc);
-  const mapped = lines.map(({ line, pos }) => {
-    const target = doc.lineAt(changes.mapPos(line.from, -1));
-    return {
-      line: line.number,
-      range: EditorSelection.cursor(target.from + Math.min(pos - line.from, target.length)),
-    };
+  const mapped = lines.map(({ line }) => {
+    const last = spans.find(([first, end]) => line.number >= first && line.number <= end)![1];
+    const target =
+      last < state.doc.lines
+        ? changes.mapPos(state.doc.line(last + 1).from, 1)
+        : doc.lineAt(changes.mapPos(line.from, -1)).from;
+    return { line: line.number, range: EditorSelection.cursor(target) };
   });
   const unique = mapped.filter(({ range }, i) => mapped.findIndex((other) => other.range.head === range.head) === i);
   const mainLine = state.doc.lineAt(state.selection.main.head).number;

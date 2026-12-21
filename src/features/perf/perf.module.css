@@ -13,10 +13,14 @@
   font-size: var(--fs-small);
   color: var(--fg-subtle);
 }
-.section + .section {
+.section + .section,
+.processList + .section {
   margin-top: 4px;
   padding-top: 4px;
   border-top: 1px solid var(--border-popup);
+}
+.processList {
+  min-width: 0;
 }
 .row {
   display: flex;
@@ -53,6 +57,67 @@
 .indented {
   padding-left: 24px;
 }
+.expandableRow {
+  padding-left: 6px;
+}
+.expandableRow:hover,
+.childRow:hover {
+  background: var(--bg-hover);
+}
+.expandToggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  border-radius: var(--radius-small);
+}
+.expandToggle:focus-visible {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.chevron {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  color: var(--fg-subtle);
+}
+.procCount {
+  flex: none;
+  padding: 0 4px;
+  line-height: 15px;
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  border: 1px solid var(--border-popup);
+  font-family: var(--font-mono);
+  font-size: var(--fs-tiny);
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+}
+.childRow {
+  min-height: 20px;
+  padding-left: 36px;
+}
+.childLabel {
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+}
+.childValue {
+  color: var(--fg-secondary);
+}
+.moreRow {
+  padding: 1px 12px 2px 36px;
+  font-size: var(--fs-tiny);
+  color: var(--fg-faint);
+}
 .value {
   margin-left: auto;
   text-align: right;
@@ -84,10 +149,52 @@
   text-align: right;
 }
 .cpu {
-  width: 44px;
+  width: 46px;
 }
 .memory {
-  width: 60px;
+  width: 64px;
+}
+.sortCol {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+}
+.sortButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-0-5);
+  max-width: 100%;
+  min-width: 0;
+  padding: 1px 0;
+  margin: -1px 0;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: default;
+}
+.sortButton:hover {
+  color: var(--fg-strong);
+}
+.sortButton:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.sortButton svg {
+  flex: none;
+}
+.sortLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sorted {
+  color: var(--fg-strong);
+  font-weight: 500;
 }
 .processRow .value {
   margin-left: 0;

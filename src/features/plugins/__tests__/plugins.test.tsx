@@ -7,13 +7,20 @@ import type { Consent, InstallPreview, MarketPlugin, PluginInfo, ProjectInfo } f
 import { _setActiveEditor } from "@/editor/api";
 import { executeAction, executeActionFrom, getAction, registerAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
-import { pluginThemeRef, useContributedIconThemes } from "@/platform/themes";
-import { ContextMenuHost, hideContextMenu } from "@/ui";
+import {
+  contributedScheme,
+  pluginSchemeRef,
+  pluginThemeRef,
+  useContributedIconThemes,
+  useContributedSchemes,
+} from "@/platform/themes";
+import { ContextMenuHost, Toast, hideContextMenu } from "@/ui";
 import { InputDialogsHost } from "@/workbench/inputDialogs";
 import { MessagesHost } from "@/workbench/messages";
 import {
   searchCategories,
   onEndpointsChanged,
+  onRunConfigurationsChanged,
   provideNotificationService,
   registerSettingsPage,
   searchEndpoints,
@@ -46,7 +53,7 @@ import { defineBuiltinUiPoints } from "../points";
 import { clearUiContributions, defineUiPoint, syncUiContributions } from "../projection";
 import { catalogState, filterCatalog, filterPlugins, NO_REPOSITORY, PluginsPage } from "../PluginsPage";
 import { ConsentDialogHost, capabilityDescription, provideConsentDialog } from "../consent";
-import { useI18n } from "@/platform/i18n";
+import { setLocale, useI18n } from "@/platform/i18n";
 import {
   adoptIconTheme,
   compareVersions,
@@ -141,6 +148,7 @@ beforeEach(() => {
 
 afterEach(() => {
   clearUiContributions();
+  useContributedSchemes.setState({ schemes: [] });
   undefinePoints();
   setConsentPrompt(null);
   setPluginsBackend(null);
@@ -212,10 +220,17 @@ describe("plugin actions", () => {
       decl: { id, title: `T ${id}`, ...extra },
     });
     syncUiContributions(
-      [cmd("a", "go"), cmd("a", "when", { when: "editorFocus", category: "Cat" }), cmd("gone", "x")],
+      [
+        cmd("a", "go"),
+        cmd("a", "when", { when: "editorFocus", category: "Cat" }),
+        cmd("a", "plumbing", { hidden: true }),
+        cmd("gone", "x"),
+      ],
       [plugin({ id: "a", name: "Alpha" })],
     );
     expect(getAction("plugin.a.go")).toMatchObject({ title: "T go", category: "Alpha", indicatesRunning: true });
+    expect(getAction("plugin.a.go")?.hidden).toBe(false);
+    expect(getAction("plugin.a.plumbing")?.hidden).toBe(true);
     expect(getAction("plugin.a.when")).toMatchObject({ when: "editorFocus", category: "Cat" });
     expect(getAction("plugin.gone.x")).toBeUndefined();
     expect(pluginActionId("p", "c.d")).toBe("plugin.p.c.d");
@@ -430,6 +445,25 @@ describe("store", () => {
     }
   });
 
+  it("offers a plugin theme's editor colours as a color scheme, and withdraws them with the plugin", async () => {
+    const id = pluginSchemeRef("theme-harbor-night", "harbor-night");
+    const stop = syncProjection();
+    try {
+      await refreshPlugins();
+      await waitFor(() =>
+        expect(contributedScheme(id)).toMatchObject({
+          label: "Harbor Night",
+          kind: "dark",
+          origin: "Harbor Night Theme",
+        }),
+      );
+      expect(contributedScheme(id)?.tokens["--syn-keyword"]).toBe("#e0a46e");
+    } finally {
+      stop();
+    }
+    expect(contributedScheme(id)).toBeUndefined();
+  });
+
   it("restyles the selected plugin theme in place when its plugin reloads with new tokens", async () => {
     const stop = [syncProjection(), followThemeSetting(), trackPluginTheme()];
     const root = document.documentElement;
@@ -536,6 +570,19 @@ describe("store", () => {
     expect(usePlugins.getState().plugins).toEqual([]);
   });
 
+  it.each([true, false])("releases the preview after the consent dialog closes (accepted: %s)", async (accepted) => {
+    const backend = createMemoryPluginsBackend([], sampleCatalog());
+    const releasePackagePreview = vi.fn(async () => {});
+    setPluginsBackend({ ...backend, releasePackagePreview });
+    setConsentPrompt(async () => {
+      expect(releasePackagePreview).not.toHaveBeenCalled();
+      return accepted ? { optional: [] } : null;
+    });
+
+    expect(await installFromDisk("plugins/hello")).toBe(accepted ? "hello" : null);
+    expect(releasePackagePreview).toHaveBeenCalledExactlyOnceWith("plugins/hello");
+  });
+
   it("filters by name, id, author and contribution", () => {
     const list = [
       plugin({ id: "a", name: "Alpha", contributions: [{ point: "commands", label: "Count Words" }] }),
@@ -635,6 +682,7 @@ describe("bridge events", () => {
           path: "/p/a.txt",
           language: "plaintext",
           selections: [{ start: { line: 1, col: 0 }, end: { line: 1, col: 4 } }],
+          visibleLines: [0, 1],
         },
         [],
       ],
@@ -823,6 +871,62 @@ describe("bridge events", () => {
     }
   });
 
+  it("reports an IDE action failure back to the plugin", async () => {
+    const answerCommand = vi.fn().mockResolvedValue(undefined);
+    setPluginsBackend({ ...backend, answerCommand });
+    const run = vi.fn(async () => {
+      throw new Error("Automatic input-method switching is not available on this platform");
+    });
+    const dispose = registerAction({ id: "test.failing-host-command", title: "Fail", run });
+    try {
+      handleRuntimeEvent({
+        type: "executeCommand",
+        requestId: "fail",
+        id: "test.failing-host-command",
+        arg: null,
+        chain: ["caller"],
+      });
+      await waitFor(() =>
+        expect(answerCommand).toHaveBeenCalledWith("fail", {
+          kind: "failed",
+          value: "Automatic input-method switching is not available on this platform",
+        }),
+      );
+    } finally {
+      dispose();
+    }
+  });
+
+  it("fails a registered but disabled IDE action instead of reporting success", async () => {
+    const answerCommand = vi.fn().mockResolvedValue(undefined);
+    setPluginsBackend({ ...backend, answerCommand });
+    const run = vi.fn();
+    const dispose = registerAction({
+      id: "test.disabled-host-command",
+      title: "Disabled",
+      enabled: () => false,
+      run,
+    });
+    try {
+      handleRuntimeEvent({
+        type: "executeCommand",
+        requestId: "disabled",
+        id: "test.disabled-host-command",
+        arg: null,
+        chain: ["caller"],
+      });
+      await waitFor(() =>
+        expect(answerCommand).toHaveBeenCalledWith("disabled", {
+          kind: "failed",
+          value: "Action unavailable: test.disabled-host-command",
+        }),
+      );
+      expect(run).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
+  });
+
   it("runs notification buttons as commands of the publishing plugin with their arguments", async () => {
     const runCommand = vi.fn().mockResolvedValue(null);
     setPluginsBackend({ ...backend, runCommand });
@@ -866,6 +970,66 @@ describe("bridge events", () => {
     handlePluginEvent({ type: "themeChanged", theme: null });
     expect(usePlugins.getState().activeTheme).toBeNull();
   });
+
+  it("uses the plugin's icon for info notifications and keeps severity icons for warning/error", () => {
+    const slackSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="#E01E5A" d="M2 2h4v4H2z"/></svg>';
+    usePlugins.setState({
+      plugins: [
+        plugin({
+          id: "dengliu.slack",
+          name: "Slack",
+          icon: { light: slackSvg, dark: null },
+        }),
+      ],
+    });
+
+    handlePluginEvent({
+      type: "notification",
+      pluginId: "dengliu.slack",
+      level: "info",
+      title: "Slack DM",
+      body: "Hello",
+      actions: [],
+    });
+    handlePluginEvent({
+      type: "notification",
+      pluginId: "dengliu.slack",
+      level: "warning",
+      title: "Slack Session Expired",
+      body: "Sign in again",
+      actions: [],
+    });
+    handlePluginEvent({
+      type: "notification",
+      pluginId: "dengliu.slack",
+      level: "error",
+      title: "Slack Error",
+      body: "Failed",
+      actions: [],
+    });
+
+    expect(notes).toHaveLength(3);
+    expect(notes[0]!.icon).toMatch(/^ext:pluginIcon\/dengliu\.slack\//);
+    expect(notes[1]!.icon).toBeUndefined();
+    expect(notes[2]!.icon).toBeUndefined();
+
+    const { container } = render(
+      <>
+        <Toast level="info" icon={notes[0]!.icon} title={notes[0]!.title} body={notes[0]!.body} />
+        <Toast level="info" title="Default info" />
+      </>,
+    );
+    const toasts = container.querySelectorAll("[data-level]");
+    expect(toasts).toHaveLength(2);
+    const pluginIcon = toasts[0]!.querySelector("svg");
+    const defaultIcon = toasts[1]!.querySelector("svg");
+    expect(pluginIcon?.innerHTML).toContain('fill="#E01E5A"');
+    expect(pluginIcon?.getAttribute("class")).not.toContain("level-info");
+    expect(toasts[0]!.querySelector('[data-level-badge="info"] svg')).not.toBeNull();
+    expect(defaultIcon?.getAttribute("class")).toContain("level-info");
+    expect(toasts[1]!.querySelector("[data-level-badge]")).toBeNull();
+  });
 });
 
 describe("plugin prompts", () => {
@@ -884,6 +1048,7 @@ describe("plugin prompts", () => {
           kind: "quickPick",
           title: "Pick targets",
           multiple: true,
+          anchor: null,
           items: [
             { key: "a", label: "Alpha", description: null },
             { key: "b", label: "Beta", description: "second" },
@@ -1381,6 +1546,95 @@ describe("secrets", () => {
     await waitFor(() => expect(screen.getByText("Not set")).toBeInTheDocument());
     expect(await backend.secrets("ai")).toEqual([]);
   });
+  it("translates plugin headings, badges and permissions on locale changes, preserving plugin text", async () => {
+    const review = plugin({
+      id: "review",
+      name: "Settings",
+      status: "inactive",
+      depends: [{ id: "base", name: "Base", version: null, optional: false, state: "missing" }],
+      capabilities: [
+        {
+          id: "project.read",
+          risk: "low",
+          description: "Read files in the open project",
+          optional: false,
+          granted: true,
+        },
+        {
+          id: "editor.write",
+          risk: "medium",
+          description: "Change text in the editor",
+          optional: false,
+          granted: true,
+        },
+        {
+          id: "fs.read:Log",
+          risk: "high",
+          description: "Read files under Log, outside the project",
+          optional: false,
+          granted: true,
+        },
+      ],
+      contributions: [
+        { point: "secrets", label: "Token" },
+        { point: "languages", label: "Review" },
+        { point: "Log", label: "Refresh" },
+      ],
+    });
+    const ui = [{ pluginId: review.id, point: "secrets", key: "token", decl: { name: "token", label: "Token" } }];
+    setPluginsBackend({ ...backend, list: async () => ({ plugins: [review], activeTheme: null, ui }) });
+    render(<PluginsPage initialTab="installed" />);
+    expect(await screen.findByRole("heading", { name: "Secrets" })).toBeVisible();
+    try {
+      await act(() => setLocale("zh"));
+      const details = within(screen.getByLabelText("Settings 详细信息"));
+      for (const text of [
+        "已启用",
+        "未安装",
+        "低",
+        "中",
+        "高",
+        "读取当前项目中的文件",
+        "修改编辑器中的文本",
+        "读取项目外 Log 下的文件",
+      ]) {
+        expect(details.getByText(text)).toBeVisible();
+      }
+      for (const name of ["密钥", "权限", "语言", "Log"]) {
+        const region = screen.getByRole("region", { name });
+        expect(within(region).getByRole("heading", { name })).toBeVisible();
+      }
+      expect(screen.getByRole("list", { name: "密钥" })).toBeVisible();
+      expect(screen.getByRole("heading", { name: "Settings" })).toBeVisible();
+      expect(screen.getByText("Refresh")).toBeVisible();
+      expect(within(screen.getByRole("list", { name: "已安装的插件" })).getByText("已安装")).toBeVisible();
+    } finally {
+      await act(() => setLocale("en"));
+    }
+    expect(screen.getByText("Enabled")).toBeVisible();
+    expect(screen.getByText("Low")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Secrets" })).toBeVisible();
+  });
+
+  it("translates plugin permission templates without translating their arguments", async () => {
+    try {
+      await setLocale("zh");
+      for (const [id, expected] of [
+        ["net:Settings", "连接到 Settings（从项目所在的计算机）"],
+        ["net:setting:Settings", "连接到 `Settings` 设置中指定的主机（从项目所在的计算机）"],
+        ["net.http:setting:Settings", "通过未加密的 HTTP 连接到 `Settings` 设置中指定的主机（从项目所在的计算机）"],
+        ["process:Run", "运行 Run — 等同于在此计算机上运行任意代码"],
+        ["fs.write:Log", "修改项目外 Log 下的文件"],
+      ] as const) {
+        expect(capabilityDescription({ id, description: "", risk: "high", granted: false, optional: false })).toBe(
+          expected,
+        );
+      }
+    } finally {
+      await setLocale("en");
+    }
+  });
+
   it("shows a declared secret on the plugin's details page", async () => {
     const ai = plugin({ id: "ai", name: "AI Commit", contributions: [{ point: "secrets", label: "API key" }] });
     const snapshot = {
@@ -1479,7 +1733,7 @@ describe("marketplace", () => {
     expect(asked[0]).toMatchObject({ pluginId: "hello", kind: "install" });
   });
 
-  it("lists community plugins before the examples, selects the first and installs from a row", async () => {
+  it("lists featured and all plugins, selects the first and installs from a row", async () => {
     setConsentPrompt(async () => ({ optional: [] }));
     const entry = (id: string, name: string, more: object = {}) => ({
       id,
@@ -1501,7 +1755,6 @@ describe("marketplace", () => {
       ...createMemoryPluginsBackend([], sampleCatalog()),
       marketUrl: async () => "https://plugins.example/index.json",
       market: async () => [
-        entry("openidea.sample", "Sample"),
         entry("acme.rare", "Rare", { downloads: 2 }),
         entry("acme.popular", "Popular", { downloads: 1500, featured: true, publisherName: "Acme Inc." }),
       ],
@@ -1513,16 +1766,14 @@ describe("marketplace", () => {
     const user = userEvent.setup();
     render(<PluginsPage />);
     const list = await screen.findByRole("list", { name: "Available plugins" });
-    await waitFor(() => expect(within(list).getByText("Examples")).toBeInTheDocument());
+    await waitFor(() => expect(within(list).getByText("All Plugins")).toBeInTheDocument());
     const headers = within(list)
-      .getAllByText(/^(Featured|All Plugins|Examples|Local)$/)
+      .getAllByText(/^(Featured|All Plugins|Local)$/)
       .map((h) => h.textContent);
-    expect(headers).toEqual(["Featured", "All Plugins", "Examples", "Local"]);
+    expect(headers).toEqual(["Featured", "All Plugins", "Local"]);
     // The first listed plugin is shown without a click.
     expect(screen.getByRole("heading", { name: "Popular" })).toBeInTheDocument();
     expect(screen.getByText("Signed by:").nextElementSibling).toHaveTextContent("Acme Inc.");
-    await user.click(within(list).getByText("Sample"));
-    expect(screen.getByRole("note")).toHaveTextContent("not maintained as a product");
     await user.click(within(list).getByRole("button", { name: "Install Rare" }));
     await waitFor(() => expect(downloads).toEqual(["acme.rare"]));
   });
@@ -1756,7 +2007,7 @@ describe("marketplace", () => {
           capabilities: [
             {
               id: "net:api.example",
-              description: "Connect to api.example",
+              description: "Connect to api.example (from the machine the project is on)",
               risk: "medium",
               optional: true,
               granted: false,
@@ -1772,7 +2023,15 @@ describe("marketplace", () => {
       const done = installFromDisk("b");
       const reason = await screen.findByText("Fetches the schema you pick.");
       expect(reason.closest("p")).toHaveTextContent("The plugin says: Fetches the schema you pick.");
-      expect(screen.getByText("Connect to api.example")).toBeInTheDocument();
+      expect(screen.getByText("Connect to api.example (from the machine the project is on)")).toBeInTheDocument();
+      try {
+        await act(() => setLocale("zh"));
+        expect(screen.getByText("连接到 api.example（从项目所在的计算机）")).toBeVisible();
+        expect(screen.getByText("中")).toBeVisible();
+        expect(screen.getByText("Fetches the schema you pick.")).toBeVisible();
+      } finally {
+        await act(() => setLocale("en"));
+      }
       // Only the capability that has one shows a reason.
       expect(screen.getAllByText("The plugin says:")).toHaveLength(1);
       await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }));
@@ -1783,6 +2042,7 @@ describe("marketplace", () => {
     it("lets the install consent dialog select and clear all optional permissions at once", async () => {
       const consents = updatesBackend({
         b: preview("b", "2.0.0", {
+          replaces: null,
           needsConsent: true,
           capabilities: [
             { id: "editor.read", description: "Read", risk: "low", optional: false, granted: false },
@@ -1800,7 +2060,7 @@ describe("marketplace", () => {
       const selectAll = (await screen.findByRole("checkbox", {
         name: "Allow all optional permissions",
       })) as HTMLInputElement;
-      // Low-risk optional permission starts checked while medium/high stay unchecked -> indeterminate.
+      // On a fresh install, low-risk optional permission starts checked while medium/high stay unchecked -> indeterminate.
       expect(selectAll.checked).toBe(false);
       expect(selectAll.indeterminate).toBe(true);
       expect(screen.getByText("1/3")).toBeInTheDocument();
@@ -1825,6 +2085,47 @@ describe("marketplace", () => {
       await user.click(screen.getByRole("button", { name: "Install" }));
       await done;
       expect(consents[0]![1].optional.sort()).toEqual(["net:api.example", "process:git", "storage"]);
+      stop();
+    });
+
+    it("keeps previously declined low-risk optional permissions unchecked on updates and isolates queued dialogs", async () => {
+      const consents = updatesBackend({
+        b: preview("b", "2.0.0", {
+          replaces: "1.0.0",
+          needsConsent: true,
+          capabilities: [
+            { id: "editor.read", description: "Read", risk: "low", optional: false, granted: true },
+            { id: "storage", description: "Store data", risk: "low", optional: true, granted: false },
+            { id: "process:git", description: "Run git", risk: "high", optional: true, granted: false },
+          ],
+        }),
+      });
+      const stop = provideConsentDialog();
+      const user = userEvent.setup();
+      render(<ConsentDialogHost />);
+
+      // Queue two dialogs for the same plugin + kind back to back.
+      const first = installFromDisk("b");
+      const second = installFromDisk("b");
+
+      // Declined low-risk optional permission must start unchecked on an update.
+      const storageBox = (await screen.findByRole("checkbox", { name: "Allow storage" })) as HTMLInputElement;
+      const processBox = screen.getByRole("checkbox", { name: "Allow process:git" }) as HTMLInputElement;
+      expect(storageBox.checked).toBe(false);
+      expect(processBox.checked).toBe(false);
+
+      // Check high-risk option in the first dialog, then cancel.
+      await user.click(processBox);
+      expect(processBox.checked).toBe(true);
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      await first;
+
+      // Second queued dialog must start with clean unchecked state (no leaked state from the cancelled dialog).
+      const secondProcessBox = (await screen.findByRole("checkbox", { name: "Allow process:git" })) as HTMLInputElement;
+      expect(secondProcessBox.checked).toBe(false);
+      await user.click(screen.getByRole("button", { name: "Install" }));
+      await second;
+      expect(consents[0]![1].optional).toEqual([]);
       stop();
     });
 
@@ -2500,6 +2801,106 @@ it("asks the plugin for its routes once per plugin and again when they change", 
   expect(changed).toHaveBeenCalledTimes(1);
   stop();
 
+  const runChanged = vi.fn();
+  const stopRun = onRunConfigurationsChanged(runChanged);
+  handlePluginEvent({ type: "runConfigurationsChanged", pluginId: "bazel", root: "/other" });
+  expect(runChanged).not.toHaveBeenCalled();
+  handlePluginEvent({ type: "runConfigurationsChanged", pluginId: "bazel", root: "/p" });
+  expect(runChanged).toHaveBeenCalledTimes(1);
+  stopRun();
+
   syncUiContributions([], plugins);
   expect(await searchEndpoints("/p")).toEqual([]);
+});
+
+describe("per-project plugin enablement", () => {
+  it("supports Enable Only for This Project, Disable for This Project, checkbox toggle, and hides runtime chrome when disabled", async () => {
+    const user = userEvent.setup();
+    useProject.setState({ project: { root: "/proj/work", trusted: true } as ProjectInfo });
+    backend = createMemoryPluginsBackend([
+      plugin({
+        id: "slack",
+        name: "Slack",
+        enabled: true,
+        globalEnabled: true,
+        projectOverride: null,
+        status: "active",
+      }),
+    ]);
+    setPluginsBackend(backend);
+    await refreshPlugins();
+
+    const stopUi = startRuntimeUi();
+    try {
+      // Runtime status item from Slack is visible while enabled.
+      const statusItem = { text: "Slack", tooltip: "Connected", command: null, menu: [] };
+      act(() => handlePluginEvent({ type: "statusItemChanged", pluginId: "slack", id: "status", item: statusItem }));
+      expect(usePluginStatusItems.getState().items.get("slack/status")?.item.text).toBe("Slack");
+
+      render(
+        <>
+          <PluginsPage />
+          <ContextMenuHost />
+          <MessagesHost />
+        </>,
+      );
+
+      // Switch to Installed tab, then open scope menu -> "Enable Only for This Project".
+      await user.click(screen.getByRole("tab", { name: "Installed" }));
+      await user.click(await screen.findByRole("button", { name: /Scope options for Slack/i }));
+      await user.click(await screen.findByRole("menuitem", { name: "Enable Only for This Project" }));
+
+      await waitFor(() => {
+        const p = usePlugins.getState().plugins.find((x) => x.id === "slack");
+        expect(p?.enabled).toBe(true);
+        expect(p?.globalEnabled).toBe(false);
+        expect(p?.projectOverride).toBe(true);
+      });
+      expect(screen.getByText("This project")).toBeInTheDocument();
+      expect(screen.getByText("Enabled for this project (disabled globally)")).toBeInTheDocument();
+
+      // Unchecking the row checkbox toggles the project override off (inheriting global disabled).
+      const checkbox = screen.getByRole("checkbox", { name: "Disable Slack" });
+      await user.click(checkbox);
+      await waitFor(() => {
+        const p = usePlugins.getState().plugins.find((x) => x.id === "slack");
+        expect(p?.enabled).toBe(false);
+        expect(p?.globalEnabled).toBe(false);
+        expect(p?.projectOverride).toBeNull();
+      });
+
+      // Broadcast notifications for Slack are ignored while disabled in this project window.
+      const notesBefore = notes.length;
+      act(() =>
+        handlePluginEvent({
+          type: "notification",
+          pluginId: "slack",
+          level: "info",
+          title: "New message",
+          body: "Should be suppressed",
+          actions: [],
+        }),
+      );
+      expect(notes.length).toBe(notesBefore);
+
+      // Re-enable globally, then Disable for This Project.
+      await user.click(await screen.findByRole("button", { name: /Scope options for Slack/i }));
+      await user.click(await screen.findByRole("menuitem", { name: "Enable Globally" }));
+      await waitFor(() => expect(usePlugins.getState().plugins.find((x) => x.id === "slack")?.enabled).toBe(true));
+
+      await user.click(await screen.findByRole("button", { name: /Scope options for Slack/i }));
+      await user.click(await screen.findByRole("menuitem", { name: "Disable for This Project" }));
+      await waitFor(() => {
+        const p = usePlugins.getState().plugins.find((x) => x.id === "slack");
+        expect(p?.enabled).toBe(false);
+        expect(p?.globalEnabled).toBe(true);
+        expect(p?.projectOverride).toBe(false);
+      });
+      expect(screen.getByText("Disabled for project")).toBeInTheDocument();
+      expect(screen.getByText("Disabled for this project (enabled globally)")).toBeInTheDocument();
+    } finally {
+      stopUi();
+      useProject.setState({ project: null });
+    }
+  });
 });

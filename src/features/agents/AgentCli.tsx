@@ -121,11 +121,33 @@ export function AgentCliInstall({
   );
 }
 
-export function AgentCliUpdate({ agent, backend }: { agent: AgentProvider; backend: CommandsBackend }) {
+export function AgentCliUpdate({
+  agent,
+  backend,
+  managed = false,
+  onChanged,
+}: {
+  agent: AgentProvider;
+  backend: CommandsBackend;
+  managed?: boolean;
+  onChanged?: () => Promise<void> | void;
+}) {
   const active = useRef<RequestId | null>(null);
-  const [busy, setBusy] = useState<"check" | "update" | null>(null);
+  const keepResult = useRef(false);
+  const prevProgram = useRef(agent.program);
+  const [busy, setBusy] = useState<"check" | "update" | "remove" | null>(null);
   const [result, setResult] = useState<AgentCliUpdateResult | null>(null);
   const [error, setError] = useState("");
+  useEffect(() => {
+    if (prevProgram.current === agent.program) return;
+    prevProgram.current = agent.program;
+    if (keepResult.current) {
+      keepResult.current = false;
+      return;
+    }
+    setResult(null);
+    setError("");
+  }, [agent.program]);
   useEffect(
     () => () => {
       if (active.current !== null) backend.cancel(active.current);
@@ -143,7 +165,15 @@ export function AgentCliUpdate({ agent, backend }: { agent: AgentProvider; backe
       const reply = offer
         ? await backend.updateCli(agent.id, offer, request)
         : await backend.checkCli(agent.id, request);
-      if (active.current === request) setResult(reply);
+      if (active.current === request) {
+        if (reply.status === "updated") {
+          keepResult.current = true;
+          setResult(reply);
+          await onChanged?.();
+        } else {
+          setResult(reply);
+        }
+      }
     } catch (e) {
       if (active.current === request && !isCancelled(e)) {
         setError(
@@ -161,6 +191,26 @@ export function AgentCliUpdate({ agent, backend }: { agent: AgentProvider; backe
       }
     }
   };
+  const removeManaged = async () => {
+    if (!backend.removeManagedCli || busy) return;
+    setBusy("remove");
+    setError("");
+    setResult(null);
+    try {
+      await backend.removeManagedCli(agent.id);
+      await onChanged?.();
+    } catch (e) {
+      setError(
+        e instanceof IpcError && e.kind === "alreadyExists"
+          ? tx("An update for this agent is already running.")
+          : e instanceof Error
+            ? e.message
+            : String(e),
+      );
+    } finally {
+      setBusy(null);
+    }
+  };
   return (
     <div className={styles.section}>
       <div className={styles.sectionTitle}>
@@ -171,7 +221,7 @@ export function AgentCliUpdate({ agent, backend }: { agent: AgentProvider; backe
         <Button size="small" disabled={!!busy} onClick={() => void check()}>
           {busy === "check" ? tx("Checking…") : tx("Check for updates")}
         </Button>
-        {busy && (
+        {busy && busy !== "remove" && (
           <Button size="small" onClick={() => backend.cancel(active.current!)}>
             <T>Cancel</T>
           </Button>
@@ -179,6 +229,21 @@ export function AgentCliUpdate({ agent, backend }: { agent: AgentProvider; backe
         {result?.status === "available" && (
           <Button size="small" variant="primary" onClick={() => void check(result)}>
             {tx`Update to ${result.latest}`}
+          </Button>
+        )}
+        {result?.status === "installManaged" && (
+          <Button size="small" variant="primary" onClick={() => void check(result)}>
+            {tx`Install ${result.latest} in OpenIDEA`}
+          </Button>
+        )}
+        {result?.status === "permission" && result.managedOffer && (
+          <Button size="small" variant="primary" onClick={() => void check(result.managedOffer!)}>
+            {tx`Install ${result.managedOffer.latest} in OpenIDEA`}
+          </Button>
+        )}
+        {managed && backend.removeManagedCli && (
+          <Button size="small" disabled={!!busy} onClick={() => void removeManaged()}>
+            {busy === "remove" ? tx("Removing…") : tx("Remove OpenIDEA copy")}
           </Button>
         )}
       </div>
@@ -192,6 +257,11 @@ export function AgentCliUpdate({ agent, backend }: { agent: AgentProvider; backe
           <p
             className={styles.text}
           >{tx`Installed: ${result.current} · npm latest: ${result.latest} · ${result.prefix}`}</p>
+        )}
+        {result?.status === "installManaged" && (
+          <p
+            className={styles.text}
+          >{tx`Installed: ${result.current} · npm latest: ${result.latest}. OpenIDEA can install and manage ${result.latest} at ${result.prefix}.`}</p>
         )}
         {result?.status === "permission" && (
           <p className={styles.text}>
@@ -221,7 +291,11 @@ export function AgentCliUpdate({ agent, backend }: { agent: AgentProvider; backe
         )}
         {result?.status === "unmanaged" && (
           <p className={styles.text}>
-            <T>This is not a global npm install OpenIDEA can update. Use its original installer.</T>
+            {result.current && result.latest
+              ? tx`Installed: ${result.current} · npm latest: ${result.latest}. This is not a global npm install OpenIDEA can update. Use its original installer.`
+              : result.current
+                ? tx`Installed: ${result.current}. This is not a global npm install OpenIDEA can update. Use its original installer.`
+                : tx("This is not a global npm install OpenIDEA can update. Use its original installer.")}
           </p>
         )}
         {(error || result?.status === "error") && (

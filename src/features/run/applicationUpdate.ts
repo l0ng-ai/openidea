@@ -3,8 +3,9 @@ import { create } from "zustand";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { executeAction, getAction } from "@/platform/actions";
 import { call, commands, isTauri, nextRequestId, type RunConfig } from "@/platform/ipc";
+import { setContext } from "@/platform/context";
 import { parseJavaArgs, resolveJavaLaunch, resolveJavaModule } from "@/platform/javaLaunch";
-import { followLaunchBuild } from "@/features/build/store";
+import { followLaunchBuild } from "@/workbench/contributions";
 import {
   maybeEditorService,
   notifications,
@@ -56,13 +57,24 @@ async function updateSpringBoot(config: RunConfig, mode: UpdateMode, debugging: 
     followLaunchBuild(request, tx`Build before launch: ${config.name}`),
     // HotSwap reloads what the Java language server compiles.
     debugging,
+    parsed.classpath === "runtime",
   );
   if (info.build === "failed" || info.build === "withErrors" || info.build === "cancelled")
     throw updateBuildError(info);
   await runUpdateBuild(await call(commands.runApplicationBuild(config, module)));
   const classPaths = parsed.explicitClasspath?.split(info.pathListSeparator) ?? info.classPaths;
   await call(commands.runApplicationPublish(config, classPaths, parsed.mainClass));
-  if (mode === "classes" && debugging && (await executeAction("debug.reloadChangedClasses", { configId: config.id })))
+  // The module was just compiled to the launch outputs: java-analyzer sessions reload those
+  // instead of building again; java-debug sessions still ask jdtls to build its workspace.
+  if (
+    mode === "classes" &&
+    debugging &&
+    (await executeAction("debug.reloadChangedClasses", {
+      configId: config.id,
+      built: true,
+      classFiles: info.writtenClasses,
+    }))
+  )
     return;
   notifications().notify({
     group: "run",
@@ -76,9 +88,22 @@ async function updateSpringBoot(config: RunConfig, mode: UpdateMode, debugging: 
   });
 }
 
-export async function updateApplication(session: UpdateSession, mode: string): Promise<void> {
+/**
+ * `automatic`: started by a frame deactivation, not by the user. Such an update never falls back
+ * to a redeploy when HotSwap can't apply the classes: redeploying on every switch to another
+ * application restarts the webapp under the user (and right after a start, while the browser it
+ * opened takes focus).
+ */
+export async function updateApplication(
+  session: UpdateSession,
+  mode: string,
+  { automatic = false }: { automatic?: boolean } = {},
+): Promise<void> {
   if (!updateAllowed(session.config, mode) || updatingConfigs.has(session.config.id)) return;
   updatingConfigs.add(session.config.id);
+  // The update saves and then compiles its modules: a save-triggered HotSwap prompt would
+  // duplicate it, so java-analyzer's save hook stands down until the update finishes.
+  setContext("run.applicationUpdating", true);
   useApplicationUpdates.setState((s) => ({ ids: new Set([...s.ids, session.id]) }));
   try {
     const debugging =
@@ -95,29 +120,41 @@ export async function updateApplication(session: UpdateSession, mode: string): P
       } else await startRun(config, session.id);
       return;
     }
-    await maybeEditorService()?.saveAll();
+    // The update's own save is not a user save: a HotSwap prompt for it would duplicate the
+    // update's reload, so the debugger's save hook ignores it.
+    setContext("run.savingForUpdate", true);
+    try {
+      await maybeEditorService()?.saveAll();
+    } finally {
+      setContext("run.savingForUpdate", false);
+    }
     if (session.config.kind === "spring-boot") {
       await updateSpringBoot(session.config, mode, debugging);
     } else {
       // Synced: the deployment has the new outputs, but the WAR it was exploded from is older.
-      let built = false;
-      if (mode === "redeploy" || !(await syncTomcatOutputs(session.config, mode === "resources"))) {
+      const synced = mode !== "redeploy" && (await syncTomcatOutputs(session.config, mode === "resources"));
+      if (!synced) {
         await buildTomcatArtifact(session.config, { fullWar: true });
-        built = true;
         await call(commands.runTomcatUpdate(session.config, mode));
       }
       if (mode === "classes" && debugging) {
-        const swapped =
+        const reload = async () => {
+          await call(commands.runTomcatUpdate(session.config, synced ? "reloadSynced" : "redeploy"));
+          notifications().notify({ group: "run", level: "info", title: tx("Tomcat application reload requested") });
+        };
+        // The debugger reports the outcome. Dispatch alone says nothing about whether the JVM
+        // accepted the change, so never follow it with an unconditional success notification.
+        const dispatched =
           getAction("debug.reloadChangedClasses") &&
-          (await executeAction("debug.reloadChangedClasses", { configId: session.config.id }));
-        // A redeploy explodes the WAR into the deployment again: after a sync that WAR predates
-        // the change (a class added since would be removed), so it is rebuilt first.
-        if (!swapped) {
-          if (!built) await buildTomcatArtifact(session.config, { fullWar: true });
-          await call(commands.runTomcatUpdate(session.config, "redeploy"));
-        }
+          (await executeAction("debug.reloadChangedClasses", {
+            configId: session.config.id,
+            ...(synced && { built: true, ...synced }),
+            ...(!automatic && { onStructuralChange: reload }),
+          }));
+        if (!dispatched && !automatic) await reload();
+      } else {
+        notifications().notify({ group: "run", level: "info", title: "Application updated" });
       }
-      notifications().notify({ group: "run", level: "info", title: "Application updated" });
     }
     if (!session.debug) useRun.setState({ activeSession: session.id });
   } catch (e) {
@@ -129,11 +166,16 @@ export async function updateApplication(session: UpdateSession, mode: string): P
     });
   } finally {
     updatingConfigs.delete(session.config.id);
+    setContext("run.applicationUpdating", updatingConfigs.size > 0);
     useApplicationUpdates.setState((s) => ({ ids: new Set([...s.ids].filter((id) => id !== session.id)) }));
   }
 }
 
-export function showApplicationUpdate(sessionId?: string): void {
+/**
+ * Asks how to update the application. From a toolbar button the chooser opens under it; from the
+ * action (shortcut, Find Action) it opens in the middle of the window.
+ */
+export function showApplicationUpdate(sessionId?: string, anchor?: HTMLElement): void {
   const state = useRun.getState();
   const candidates = updatableSessions();
   const session = candidates.find((s) => s.id === (sessionId || state.activeSession)) ?? candidates[0];
@@ -149,22 +191,27 @@ export function showApplicationUpdate(sessionId?: string): void {
     ...(session.config.kind === "tomcat" ? [["redeploy", "Redeploy"]] : []),
     ["restart", session.config.kind === "tomcat" ? "Restart server" : "Restart"],
   ];
-  showContextMenu({ x: window.innerWidth / 2 - 140, y: 100 }, [
-    { kind: "header", label: "Update Application" },
-    ...choices.map(([mode, label]) => ({
-      label: label!,
-      disabled: useApplicationUpdates.getState().ids.has(session.id) || !updateAllowed(session.config, mode!),
-      run: () => {
-        void updateApplication(session, mode!);
-      },
-    })),
-  ]);
+  const rect = anchor?.getBoundingClientRect();
+  showContextMenu(
+    rect ? { x: rect.left, y: rect.bottom } : "center",
+    [
+      { kind: "header", label: "Update Application" },
+      ...choices.map(([mode, label]) => ({
+        label: label!,
+        disabled: useApplicationUpdates.getState().ids.has(session.id) || !updateAllowed(session.config, mode!),
+        run: () => {
+          void updateApplication(session, mode!);
+        },
+      })),
+    ],
+    { owner: anchor },
+  );
 }
 
 export function updateOnDeactivation(): void {
   for (const session of updatableSessions()) {
     const mode = params(session)?.onDeactivation;
-    if (mode === "resources" || mode === "classes") void updateApplication(session, mode);
+    if (mode === "resources" || mode === "classes") void updateApplication(session, mode, { automatic: true });
   }
 }
 

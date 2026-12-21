@@ -3,6 +3,8 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
 import type { BuildTool, GradleModel, MavenModel, RunConfig } from "@/platform/ipc";
+import { chooseGradleJvmAction, gradleJvmTooOld } from "@/platform/buildToolRecovery";
+import { useBuildSync } from "@/platform/buildSync";
 import { downloadJdkActions } from "@/platform/jdk";
 import { useProject } from "@/platform/project";
 import { editorService } from "@/workbench/contributions";
@@ -29,14 +31,16 @@ import {
   mavenChildren,
   mavenGoalConfig,
   mavenRoots,
+  nextProfileChoice,
   nodeIcon,
   nodeLabel,
   pluginCoordinates,
-  profileChecked,
+  profileState,
   withGradleOptions,
   gradleHasTestTask,
   type BuildNode,
 } from "./model";
+import { jumpToDependencyDeclaration } from "./dependencyDeclaration";
 import {
   createRunConfig,
   initialExpanded,
@@ -47,8 +51,10 @@ import {
   syncTool,
   useBuild,
 } from "./store";
+import { SyncOutput } from "./SyncOutput";
 import styles from "./BuildTools.module.css";
 import { tx } from "@/platform/i18n";
+import { executeAction } from "@/platform/actions";
 
 export function MavenView() {
   return <BuildToolView tool="maven" />;
@@ -57,6 +63,8 @@ export function MavenView() {
 export function GradleView() {
   return <BuildToolView tool="gradle" />;
 }
+
+const isMavenGoal = (node: BuildNode | undefined) => node?.kind === "phase" || node?.kind === "goal";
 
 /** The run configuration a runnable node (or several of one project) starts. */
 export function nodeConfig(
@@ -103,6 +111,7 @@ function childrenOf(
   gradle: readonly GradleModel[],
   configs: readonly RunConfig[],
   root: string,
+  basicPhasesOnly: boolean,
 ) {
   const cache = new Map<string, BuildNode[] | undefined>();
   return (n: BuildNode) => {
@@ -110,7 +119,7 @@ function childrenOf(
     const kids =
       tool === "maven"
         ? maven
-          ? mavenChildren(n, maven, configs)
+          ? mavenChildren(n, maven, configs, basicPhasesOnly)
           : undefined
         : gradle
           ? gradleChildren(n, gradle, configs, root)
@@ -181,9 +190,10 @@ function Toolbar({ tool, selection }: { tool: BuildTool; selection: BuildNode[] 
     observer.observe(node);
     return () => observer.disconnect();
   }, [tool]);
-  const config = model && nodeConfig(selection.filter(isRunnable), model);
+  const runnable = selection.filter(isRunnable);
+  const config = model && nodeConfig(runnable, model);
   const runSelected = () => {
-    if (config) runConfig(config, "run");
+    if (config) runConfig(config, "run", isMavenGoal(runnable[0]));
   };
   const maven = tool === "maven";
   const projectActions: ToolbarItem[] = [
@@ -265,6 +275,7 @@ function Banner({ tool }: { tool: BuildTool }) {
 }
 
 function BuildBanner({ info, tool }: { info: MavenModel | GradleModel; tool: BuildTool }) {
+  const hasSyncRun = useBuildSync((s) => s.run !== null);
   if (info.stale)
     return (
       <div className={styles.banner}>
@@ -279,15 +290,26 @@ function BuildBanner({ info, tool }: { info: MavenModel | GradleModel; tool: Bui
     );
   if (info.syncError) {
     const [jdkFix] = downloadJdkActions(info.syncError);
+    const fixes = [
+      ...(tool === "gradle" && gradleJvmTooOld(info.syncError) ? [chooseGradleJvmAction()] : []),
+      ...(jdkFix ? [jdkFix] : []),
+      // The whole failure, build by build, once this session synced.
+      ...(tool === "gradle" && hasSyncRun
+        ? [{ label: tx("Show in Build"), run: () => void executeAction("build.showSync") }]
+        : []),
+    ];
     return (
-      <div className={clsx(styles.banner, styles.bannerWarning)} title={info.syncError}>
+      <div
+        className={clsx(styles.banner, styles.bannerWarning, fixes.length > 0 && styles.bannerFixes)}
+        title={info.syncError}
+      >
         <Icon name="warning" size={16} />
         <span className={styles.bannerText}>{info.syncError.split("\n")[0]}</span>
-        {jdkFix && (
-          <Button size="small" variant="ghost" onClick={jdkFix.run}>
-            {jdkFix.label}
+        {fixes.map((fix) => (
+          <Button key={fix.label} size="small" variant="ghost" onClick={fix.run}>
+            {fix.label}
           </Button>
-        )}
+        ))}
       </div>
     );
   }
@@ -300,13 +322,14 @@ function NodeRow({ node, state }: { node: BuildNode; state: TreeRowState }) {
   const mavenSkipTests = useBuild((s) => s.settings.maven.skipTests);
   const gradleSkipTests = useBuild((s) => s.settings.gradle.skipTests);
   if (node.kind === "profile") {
+    const state = profileState(node.profile, choices);
     return (
       <span className={styles.row} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
         <Checkbox
-          checked={profileChecked(node.profile, choices)}
-          onChange={(v) => setProfile(node.profile, v)}
-          label={node.profile.id}
-          className={styles.profile}
+          checked={state === "default" || state === "enabled"}
+          onChange={() => setProfile(node.profile, nextProfileChoice(node.profile, choices))}
+          label={<span>{node.profile.id}</span>}
+          className={clsx(styles.profile, state === "default" && styles.profileDefault)}
         />
       </span>
     );
@@ -353,6 +376,7 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
   const loading = useBuild((s) => s.loading);
   const error = useBuild((s) => s.error);
   const expanded = useBuild((s) => s.expanded[tool]);
+  const basicPhasesOnly = useBuild((s) => s.settings.basicPhasesOnly);
   const root = useProject((s) => s.project?.root ?? "");
   const [selection, setSelection] = useState<BuildNode[]>([]);
   const maven = model?.maven ?? null;
@@ -363,8 +387,8 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
     [tool, maven, gradle],
   );
   const getChildren = useMemo(
-    () => childrenOf(tool, maven, gradle ?? [], configs, root),
-    [tool, maven, gradle, configs, root],
+    () => childrenOf(tool, maven, gradle ?? [], configs, root, basicPhasesOnly),
+    [tool, maven, gradle, configs, root, basicPhasesOnly],
   );
 
   const hasModel = tool === "maven" ? !!maven : !!gradle?.length;
@@ -390,7 +414,15 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
 
   const run = (nodes: BuildNode[], mode: "run" | "debug") => {
     const config = model && nodeConfig(nodes, model);
-    if (config) runConfig(config, mode);
+    if (config) runConfig(config, mode, isMavenGoal(nodes[0]));
+  };
+
+  const activate = (n: BuildNode) => {
+    if (n.kind === "profile") {
+      setProfile(n.profile, nextProfileChoice(n.profile, useBuild.getState().settings.maven.profiles));
+      return;
+    }
+    if (isRunnable(n)) run([n], "run");
   };
 
   const contextMenu = (node: BuildNode | null, keys: Set<string>, e: MouseEvent) => {
@@ -398,11 +430,13 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
     e.preventDefault();
     const nodes = keys.has(node.key) ? nodesByKey(keys) : [node];
     const items: MenuItem[] = [];
-    const config = isRunnable(node) && model ? nodeConfig(nodes.filter(isRunnable), model) : null;
+    const runnable = nodes.filter(isRunnable);
+    const config = isRunnable(node) && model ? nodeConfig(runnable, model) : null;
     if (config) {
+      const mavenGoal = isMavenGoal(runnable[0]);
       items.push(
-        { label: tx`Run '${config.name}'`, icon: "run", run: () => runConfig(config, "run") },
-        { label: tx`Debug '${config.name}'`, icon: "debug", run: () => runConfig(config, "debug") },
+        { label: tx`Run '${config.name}'`, icon: "run", run: () => runConfig(config, "run", mavenGoal) },
+        { label: tx`Debug '${config.name}'`, icon: "debug", run: () => runConfig(config, "debug", mavenGoal) },
         { kind: "separator" },
       );
       if (node.kind === "runConfig")
@@ -458,7 +492,16 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
     if (node.kind === "dependency") {
       const d = node.dependency;
       const coords = [d.groupId, d.artifactId, d.version].filter(Boolean).join(":");
-      items.push({ label: "Copy Coordinates", icon: "copy", run: () => void writeClipboardText(coords) });
+      items.push(
+        {
+          id: "jumpToSource",
+          label: "Jump to Source",
+          icon: "edit-source",
+          shortcut: "F4",
+          run: () => void jumpToDependencyDeclaration(node.pom, node.direct),
+        },
+        { label: "Copy Coordinates", icon: "copy", run: () => void writeClipboardText(coords) },
+      );
     }
     if (items.length) showContextMenu({ x: e.clientX, y: e.clientY }, items);
   };
@@ -483,6 +526,7 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
     <div className={styles.view}>
       <Toolbar tool={tool} selection={selection} />
       <Banner tool={tool} />
+      <SyncOutput tool={tool} />
       <div className={styles.body}>
         <Tree<BuildNode>
           roots={roots}
@@ -498,12 +542,11 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
             if (lead) setCurrentProject(tool, nodeProject(lead));
           }}
           renderNode={(n, state) => <NodeRow node={n} state={state} />}
-          onActivate={(n) => {
-            if (n.kind === "profile") {
-              setProfile(n.profile, !profileChecked(n.profile, useBuild.getState().settings.maven.profiles));
-              return;
-            }
-            if (isRunnable(n)) run([n], "run");
+          onActivate={activate}
+          onJumpToSource={(n) => {
+            // A dependency opens its declaration in the pom.xml, as in IDEA; other rows act like Enter.
+            if (n.kind !== "dependency") return false;
+            void jumpToDependencyDeclaration(n.pom, n.direct);
           }}
           onContextMenu={contextMenu}
           aria-label={tool === "maven" ? "Maven projects" : "Gradle projects"}

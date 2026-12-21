@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { editorContributions, type EditorDocContext } from "@/editor/api";
+import { _setActiveEditor, editorContributions, type EditorDocContext, type TextEditorHandle } from "@/editor/api";
+import { getAction } from "@/platform/actions";
 import type { ProjectInfo, Settings } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import {
+  clearTextEditorWrapperOverrides,
   registerTextEditorWrapper,
   resolveFileEditor,
+  setTextEditorWrapperOverride,
   textEditorWrapperFor,
   useTextEditorWrappers,
 } from "@/workbench/contributions";
@@ -12,6 +15,7 @@ import { activate as activateViewers } from "./index";
 import {
   associatedApplication,
   binaryInput,
+  formatDuration,
   formatSize,
   imageInput,
   isImagePath,
@@ -34,7 +38,7 @@ import {
   rowCount,
   scrollTopForRow,
 } from "./hex";
-import { fitZoom, initialZoom, stepZoom, zoomAt, zoomLabel } from "./imageZoom";
+import { fitZoom, initialZoom, stepZoom, wheelZoomFactor, zoomAt, zoomLabel } from "./imageZoom";
 
 describe("file kinds", () => {
   it("routes by extension", () => {
@@ -80,6 +84,12 @@ describe("file kinds", () => {
     expect(formatSize(300 * 1024 * 1024)).toBe("300 MB");
   });
 
+  it("formats media lengths", () => {
+    expect(formatDuration(0)).toBe("0:00");
+    expect(formatDuration(65.9)).toBe("1:05");
+    expect(formatDuration(3723)).toBe("1:02:03");
+  });
+
   it("lets a text editor wrapper take precedence over the image viewer", async () => {
     const offViewers = activateViewers();
     const offWrapper = registerTextEditorWrapper({
@@ -92,9 +102,59 @@ describe("file kinds", () => {
       expect(await resolveFileEditor("/p/icon.svg")).toBeNull();
       expect(await resolveFileEditor("/p/logo.png").then((r) => r?.input.kind)).toBe("image");
       expect(await resolveFileEditor("/p/arch.diagram.svg")).toBeNull();
-      const wrappers = useTextEditorWrappers.getState().wrappers;
-      expect(textEditorWrapperFor(wrappers, "/p/icon.svg")?.id).toBe("viewers.svg");
-      expect(textEditorWrapperFor(wrappers, "/p/arch.diagram.svg")?.id).toBe("plugin.acme.diagram.canvas");
+      // SVG, Markdown, and reStructuredText built-in wrappers all yield to plugin custom editors.
+      const offMd = registerTextEditorWrapper({
+        id: "plugin.acme.md.preview",
+        matches: (p) => p.endsWith(".md"),
+        component: () => null,
+      });
+      const offRst = registerTextEditorWrapper({
+        id: "plugin.acme.rst.preview",
+        matches: (p) => p.endsWith(".rst"),
+        component: () => null,
+      });
+      const offOptPng = registerTextEditorWrapper({
+        id: "plugin.acme.png.opt",
+        optionOnly: true,
+        matches: (p) => p.endsWith(".png"),
+        component: () => null,
+      });
+      try {
+        const wrappers = useTextEditorWrappers.getState().wrappers;
+        expect(textEditorWrapperFor(wrappers, "/p/icon.svg")?.id).toBe("viewers.svg");
+        expect(textEditorWrapperFor(wrappers, "/p/arch.diagram.svg")?.id).toBe("plugin.acme.diagram.canvas");
+        expect(textEditorWrapperFor(wrappers, "/p/README.md")?.id).toBe("plugin.acme.md.preview");
+        expect(textEditorWrapperFor(wrappers, "/p/doc.rst")?.id).toBe("plugin.acme.rst.preview");
+
+        // An optionOnly override on a raster image never locks the image out of Image Viewer on normal open.
+        setTextEditorWrapperOverride("/p/logo.png", "plugin.acme.png.opt");
+        expect(await resolveFileEditor("/p/logo.png").then((r) => r?.input.kind)).toBe("image");
+
+        // Built-in Markdown layout actions disable while a plugin wrapper overrides viewers.markdown,
+        // but stay enabled on virtual Git revision Markdown tabs where viewers.markdown remains active.
+        _setActiveEditor({ tabId: "tab-md", ctx: { path: "/p/README.md" } } as unknown as TextEditorHandle);
+        expect(getAction("markdown.editorOnly")?.enabled?.({ ctx: {} })).toBe(false);
+        expect(getAction("markdown.livePreview")?.enabled?.({ ctx: {} })).toBe(false);
+        const revHex = Array.from(
+          new TextEncoder().encode(JSON.stringify({ repo: "/p", revision: "HEAD", path: "README.md" })),
+          (b) => b.toString(16).padStart(2, "0"),
+        ).join("");
+        _setActiveEditor({
+          tabId: "tab-md-rev",
+          ctx: { path: `git-revision:${revHex}/README.md`, virtual: true },
+        } as unknown as TextEditorHandle);
+        expect(getAction("markdown.editorOnly")?.enabled?.({ ctx: {} })).toBe(true);
+        _setActiveEditor({ tabId: "tab-md", ctx: { path: "/p/README.md" } } as unknown as TextEditorHandle);
+        setTextEditorWrapperOverride("/p/README.md", "viewers.markdown");
+        expect(getAction("markdown.editorOnly")?.enabled?.({ ctx: {} })).toBe(true);
+        expect(getAction("markdown.livePreview")?.enabled?.({ ctx: {} })).toBe(true);
+      } finally {
+        _setActiveEditor(null);
+        clearTextEditorWrapperOverrides();
+        offOptPng();
+        offRst();
+        offMd();
+      }
     } finally {
       offWrapper();
       offViewers();
@@ -242,5 +302,20 @@ describe("image zoom", () => {
     expect(next).toEqual({ z: 2, x: -90, y: -30 });
     expect(next.x + 100 * next.z).toBe(110);
     expect(next.y + 50 * next.z).toBe(70);
+  });
+
+  it("zooms a little per wheel notch, however large the delta", () => {
+    const PIXEL = 0,
+      LINE = 1,
+      PAGE = 2;
+    // A Windows mouse notch at high pointer speed or display scaling: 94% must not jump to 693%.
+    expect(wheelZoomFactor(-200, PIXEL)).toBeCloseTo(Math.exp(0.3));
+    expect(wheelZoomFactor(-2000, PIXEL)).toBe(1.5);
+    expect(wheelZoomFactor(2000, PIXEL)).toBe(2 / 3);
+    expect(wheelZoomFactor(-3, LINE)).toBeCloseTo(Math.exp(0.15));
+    expect(wheelZoomFactor(-1, PAGE)).toBeCloseTo(Math.exp(0.15));
+    // Trackpad pixel deltas stay continuous.
+    expect(wheelZoomFactor(-4, PIXEL)).toBeCloseTo(Math.exp(0.006));
+    expect(wheelZoomFactor(0, PIXEL)).toBe(1);
   });
 });

@@ -118,6 +118,21 @@ pub fn resolve(value: &str, from: &Path, root: Option<&Path>, resource_roots: &[
     candidates(value, from, root, resource_roots).into_iter().find(|p| p.exists())
 }
 
+/// The existing file `value` names when `base` serves it at `/` (a web content folder):
+/// `/jsp/a.jsp` is `base/jsp/a.jsp`, whatever the project root holds.
+pub fn resolve_served(value: &str, base: &Path, from: &Path) -> Option<PathBuf> {
+    if !is_file_reference(value) {
+        return None;
+    }
+    let rel = path_part(value);
+    let rel = rel.trim_start_matches('/');
+    if rel.is_empty() {
+        return None;
+    }
+    let path = normalize(&base.join(rel));
+    (reachable(&path, from) && path.exists()).then_some(path)
+}
+
 /// An entry offered when completing a path.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -198,6 +213,24 @@ mod tests {
     }
 
     #[test]
+    fn resolve_served_reads_from_the_web_content_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for f in ["index.html", "web/index.html", "web/jsp/a.jsp"] {
+            let p = root.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "").unwrap();
+        }
+        let web = root.join("web");
+        let from = web.join("page.jsp");
+        // `/` is the web content folder, even when the project root holds the same name.
+        assert_eq!(resolve_served("/jsp/a.jsp", &web, &from), Some(web.join("jsp/a.jsp")));
+        assert_eq!(resolve_served("/index.html", &web, &from), Some(web.join("index.html")));
+        assert_eq!(resolve_served("/jsp/missing.jsp", &web, &from), None);
+        assert_eq!(resolve_served("https://x.org/a.jsp", &web, &from), None);
+    }
+
+    #[test]
     fn resolves_and_completes_against_the_file_system() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -256,7 +289,7 @@ mod tests {
         assert_eq!(resolve("img/a.png", &from, Some(&share), &[]), Some(image.clone()));
         assert_eq!(complete("img/", &from, Some(&share), &[]), [PathCompletion { name: "a.png".into(), dir: false }]);
         // The same page as the webview names it: the canonical path, with `/`.
-        let from = PathBuf::from(ide_core::ipc_path::to_ipc(&dunce::canonicalize(&from).unwrap()));
+        let from = PathBuf::from(ide_core::ipc_path::to_ipc(&ide_core::canonicalize(&from).unwrap()));
         assert!(from.starts_with("//?/UNC/127.0.0.1"), "{}", from.display());
         assert_eq!(resolve("img/a.png", &from, None, &[]), Some(from.parent().unwrap().join("img/a.png")));
         assert_eq!(resolve(unc, &from, None, &[]), Some(image.clone()));

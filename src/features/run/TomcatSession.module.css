@@ -8,13 +8,12 @@
 }
 
 .lifecycleToolbar {
-  flex: none;
+  flex: 1;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-0-5) var(--space-2);
-  padding: var(--space-0-5) var(--space-1);
-  border-bottom: 1px solid var(--border);
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 0 var(--space-1) 0 var(--space-2);
 }
 
 .toolbarGroup {
@@ -47,21 +46,7 @@
 }
 
 .verticalToolbar {
-  flex: none;
-  width: 32px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-0-5);
-  padding: 4px 0;
-  border-right: 1px solid var(--border);
-  min-height: 0;
-  overflow-y: auto;
-  scrollbar-width: none;
-}
-
-.verticalToolbar::-webkit-scrollbar {
-  display: none;
+  composes: toolWindowRail from "../../ui/Toolbar.module.css";
 }
 
 .verticalGroup {
@@ -156,7 +141,6 @@
   font-size: var(--fs-small);
   color: var(--fg-muted);
   background: var(--bg-hover);
-  cursor: pointer;
 }
 
 .deployPill:hover {
@@ -210,7 +194,6 @@
   gap: var(--space-2);
   padding: 5px 8px;
   border-radius: var(--radius-small);
-  cursor: pointer;
   min-width: 0;
 }
 
@@ -229,7 +212,6 @@
   gap: var(--space-2);
   min-width: 0;
   text-align: left;
-  cursor: pointer;
 }
 
 .deploymentName {

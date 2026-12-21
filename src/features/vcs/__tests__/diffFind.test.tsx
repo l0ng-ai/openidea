@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { EditorView } from "@codemirror/view";
+import { Text } from "@codemirror/state";
 import type { EditorInput } from "@/workbench/contributions";
 import { useKeymap } from "@/platform/keymap";
 import { useFindOptions, useFindSessions } from "@/editor/core/view/FindBar";
@@ -39,6 +40,7 @@ vi.mock("@/editor/api", async (importOriginal) => ({
     Promise.resolve({
       path,
       text: () => "foo\nqux\nfoo\n",
+      contents: () => Text.of("foo\nqux\nfoo\n".split("\n")),
       lineEnding: () => "lf",
       readOnly: false,
       subscribeReadOnly: () => () => {},

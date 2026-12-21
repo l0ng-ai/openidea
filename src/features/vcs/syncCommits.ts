@@ -40,8 +40,11 @@ export interface SyncRow {
   author: string;
 }
 
-/** Subjects are shortened in the row model; the list also ellipsizes them to its width. */
-const SUBJECT_LIMIT = 72;
+/**
+ * The list ellipsizes subjects to its width, which the popup can be resized to; the row model
+ * only bounds what a pathological one-line message puts in the DOM.
+ */
+const SUBJECT_LIMIT = 500;
 
 /** Commits reachable from `to` but not from `from`: git's `from..to`. */
 export function syncRange(direction: SyncDirection, branch: string, upstream: string): string {

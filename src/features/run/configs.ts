@@ -221,8 +221,12 @@ export interface ConfigGroup {
 export function groupConfigs(configs: readonly RunConfig[]): ConfigGroup[] {
   const groups = new Map<string, ConfigGroup>();
   for (const c of configs) {
-    let g = groups.get(c.kind);
-    if (!g) groups.set(c.kind, (g = { kind: c.kind, label: kindLabel(c.kind), configs: [] }));
+    // A dynamic `kind: "plugin"` config belongs to the declared type its id matches,
+    // so it groups with manually created configs of that type (same label/icon).
+    const type = matchingType(c);
+    const kind = type?.id ?? c.kind;
+    let g = groups.get(kind);
+    if (!g) groups.set(kind, (g = { kind, label: type?.label ?? kindLabel(c.kind), configs: [] }));
     g.configs.push(c);
   }
   return [...groups.values()];

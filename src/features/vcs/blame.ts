@@ -550,7 +550,6 @@ class BlameRefresher implements PluginValue {
 
 const blameTheme = EditorView.baseTheme({
   ".cm-vcs-blame": {
-    cursor: "pointer",
     borderRight: "1px solid var(--border)",
     fontFamily: "var(--font-ui)",
     fontSize: "var(--fs-ui)",
@@ -610,8 +609,8 @@ class BlameInteraction implements PluginValue {
     closeBlamePopup(this.view);
   };
   private readonly onLeave = (e: MouseEvent) => {
-    const gutterEl = this.view.dom.querySelector(".cm-vcs-blame");
-    if (gutterEl && e.relatedTarget instanceof Node && gutterEl.contains(e.relatedTarget)) return;
+    const gutterEl = e.target instanceof Element && e.target.closest(".cm-vcs-blame");
+    if (!gutterEl || (e.relatedTarget instanceof Node && gutterEl.contains(e.relatedTarget))) return;
     highlightSameCommit(this.view, null);
     scheduleCloseBlamePopup();
   };
@@ -659,7 +658,8 @@ function blameExtension(lines: BlameLine[], source: BlameSource): Extension {
           click(view, block) {
             closeBlamePopup(view);
             const l = lineAt(view, block.from);
-            if (l && !isUncommitted(l)) void executeAction("vcs.showCommit", { id: l.commit, path });
+            if (l && !isUncommitted(l))
+              void executeAction("vcs.showCommit", { id: l.commit, path, file: l.originPath ?? path });
             return true;
           },
           contextmenu(view, block, event) {
@@ -677,7 +677,7 @@ function blameExtension(lines: BlameLine[], source: BlameSource): Extension {
                       icon: "diff",
                       run: () =>
                         void import("./annotateRevision").then((m) =>
-                          m.showRevisionDiff(origin, l.commit, l.originLine),
+                          m.showRevisionDiff(origin, l.commit, l.originLine, { pathAtCommit: kind === "git" }),
                         ),
                     },
                     {
@@ -709,7 +709,8 @@ function blameExtension(lines: BlameLine[], source: BlameSource): Extension {
                     {
                       label: showCommitInLogLabel(kind),
                       icon: "commit",
-                      run: () => void executeAction("vcs.showCommit", { id: l.commit, path }),
+                      run: () =>
+                        void executeAction("vcs.showCommit", { id: l.commit, path, file: l.originPath ?? path }),
                     },
                     // Git's blame.ignoreRevsFile: svn has no list of revisions to skip.
                     ...(kind === "git"

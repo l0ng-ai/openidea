@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import clsx from "clsx";
 import type {
   AgentContextCategory,
@@ -9,6 +9,7 @@ import type {
   AgentTokens,
   AgentUsage,
 } from "@/bindings";
+import { hostSupports } from "@/platform/hostCommands";
 import { call, commands } from "@/platform/ipc";
 import { useTx } from "@/platform/i18n";
 import { reducedMotion } from "@/platform/motion";
@@ -23,7 +24,8 @@ import {
   usageLabel,
 } from "../composerModel";
 import { isBusy } from "../model";
-import { resendMessage } from "../store";
+import { resendMessage, useAgents } from "../store";
+import { limitKey } from "../storeState";
 import styles from "../Session.module.css";
 
 const RING_RADIUS = 5;
@@ -38,23 +40,30 @@ export function ContextMeter({
   task,
   usage,
   limits,
+  reportKey,
+  refreshLimits,
   cost,
   turnTokens,
   now,
   onOpenMemory,
+  onOpenUsageFacet,
 }: {
   task: AgentTask;
   usage: AgentUsage | null;
   limits: readonly AgentLimit[];
+  reportKey?: string;
+  refreshLimits?: boolean;
   cost: AgentCost | null;
   turnTokens: AgentTokens | null;
   now: number;
-  onOpenMemory?: () => void;
+  onOpenMemory?: (button: RefObject<HTMLButtonElement | null>) => void;
+  onOpenUsageFacet?: (facet: "mcp" | "skills" | "memory" | "plugins") => void;
 }) {
   const tx = useTx();
   const label = usage ? usageLabel(usage) : null;
   const alertLimits = limits
-    .map((limit) => ({ window: limit.window, ...limitParts(limit, now) }))
+    .filter((l) => l.resetsMs == null || l.resetsMs > now)
+    .map((limit) => limitParts(limit, now))
     .filter((item) => meterTone(item.percent) !== undefined);
   const alertDetails = alertLimits.map((item) => item.detail).join(" · ");
   const baseHint = label ? `${tx("Context window")} · ${label.short}` : tx("Session Info");
@@ -104,34 +113,8 @@ export function ContextMeter({
             </svg>
             <span className={styles.meterValue}>{label.percent}%</span>
           </span>
-        ) : alertLimits.length === 0 ? (
+        ) : (
           <Icon name="info" size={13} />
-        ) : null}
-        {alertLimits.length > 0 && (
-          <>
-            {label && <span className={styles.meterInlineDivider} aria-hidden />}
-            <span className={styles.meterLimitAlerts}>
-              {alertLimits.map((item, i) => {
-                const itemSeverity = meterTone(item.percent);
-                return (
-                  <Fragment key={item.window}>
-                    {i > 0 && (
-                      <span className={styles.meterAlertDot} aria-hidden>
-                        ·
-                      </span>
-                    )}
-                    <span
-                      className={clsx(styles.meterLimitAlert, severityClassName(item.percent))}
-                      data-tone={itemSeverity}
-                      aria-label={item.detail}
-                    >
-                      {item.windowShort} {item.percent}%
-                    </span>
-                  </Fragment>
-                );
-              })}
-            </span>
-          </>
         )}
       </button>
       <Popup
@@ -148,11 +131,14 @@ export function ContextMeter({
           task={task}
           usage={usage}
           limits={limits}
+          reportKey={reportKey}
+          refreshLimits={refreshLimits}
           cost={cost}
           turnTokens={turnTokens}
           now={now}
           onClose={close}
-          onOpenMemory={onOpenMemory}
+          onOpenMemory={onOpenMemory && (() => onOpenMemory(anchor))}
+          onOpenUsageFacet={onOpenUsageFacet}
           closing={!open}
         />
       </Popup>
@@ -164,23 +150,55 @@ function SessionInfoDetails({
   task,
   usage,
   limits,
+  reportKey,
+  refreshLimits,
   cost,
   turnTokens,
   now,
   onClose,
   onOpenMemory,
+  onOpenUsageFacet,
   closing,
 }: {
   task: AgentTask;
   usage: AgentUsage | null;
   limits: readonly AgentLimit[];
+  reportKey?: string;
+  refreshLimits?: boolean;
   cost: AgentCost | null;
   turnTokens: AgentTokens | null;
   now: number;
   onClose: () => void;
   onOpenMemory?: () => void;
+  onOpenUsageFacet?: (facet: "mcp" | "skills" | "memory" | "plugins") => void;
   closing: boolean;
 }) {
+  const info = useAgents((s) => (reportKey ? s.limitInfo.get(reportKey) : undefined));
+  const requestKey = limitKey(task.provider, task.id, task.model);
+  const [completed, setCompleted] = useState<string>();
+  const canRead = refreshLimits && hostSupports("agent_refresh_usage_limits");
+  const readingLimits = canRead && completed !== requestKey;
+  useEffect(() => {
+    if (!canRead) return;
+    // Take one snapshot when opening or changing model. A report arriving later
+    // must not cause another request, even if its reset time already passed.
+    const state = useAgents.getState();
+    const key = state.limits.has(requestKey) ? requestKey : task.provider;
+    const updated = state.limitInfo.get(key)?.updated;
+    const now = Date.now();
+    const expired = state.limits.get(key)?.some((w) => w.resetsMs != null && w.resetsMs <= now);
+    if (updated != null && !expired && now - updated < 300_000) return;
+    let current = true;
+    void call(commands.agentRefreshUsageLimits(task.id))
+      .catch(() => {})
+      .finally(() => {
+        if (current) setCompleted(requestKey);
+      });
+    return () => {
+      current = false;
+    };
+  }, [canRead, requestKey, task.id, task.provider]);
+
   const canQueryBreakdown = Boolean(usage && task.capabilities?.contextUsage && task.status !== "archived");
   const [report, setReport] = useState<AgentContextUsage | null>(null);
   const [error, setError] = useState("");
@@ -213,7 +231,11 @@ function SessionInfoDetails({
     effectiveMax > 0 && reservedTokens != null && reservedTokens > 0
       ? Math.max(0, Math.min(100 - usedBarPct, (reservedTokens / effectiveMax) * 100))
       : 0;
-  const limitItems = limits.map((limit) => ({ window: limit.window, ...limitParts(limit, now) }));
+  const limitItems = limits.map((limit) => ({
+    window: limit.window,
+    expired: limit.resetsMs != null && limit.resetsMs <= now,
+    ...limitParts(limit, now),
+  }));
   const canCompact = Boolean(usage && task.commands.some((c) => c.name === "compact"));
   const contextSeverity = summary ? meterTone(summary.percent) : undefined;
   const contextSeverityClass = summary ? severityClassName(summary.percent) : undefined;
@@ -297,7 +319,27 @@ function SessionInfoDetails({
             </span>
           )}
           {grouped && grouped.system.length > 0 && (
-            <BreakdownGroup title="System" items={grouped.system} maxTokens={effectiveMax} />
+            <BreakdownGroup
+              title="System"
+              items={grouped.system}
+              maxTokens={effectiveMax}
+              onSelectMcp={
+                onOpenUsageFacet
+                  ? () => {
+                      onClose();
+                      onOpenUsageFacet("mcp");
+                    }
+                  : undefined
+              }
+              onSelectSkills={
+                onOpenUsageFacet
+                  ? () => {
+                      onClose();
+                      onOpenUsageFacet("skills");
+                    }
+                  : undefined
+              }
+            />
           )}
           {grouped && grouped.userContext.length > 0 && (
             <BreakdownGroup
@@ -309,6 +351,22 @@ function SessionInfoDetails({
                   ? () => {
                       onClose();
                       onOpenMemory();
+                    }
+                  : undefined
+              }
+              onSelectMcp={
+                onOpenUsageFacet
+                  ? () => {
+                      onClose();
+                      onOpenUsageFacet("mcp");
+                    }
+                  : undefined
+              }
+              onSelectSkills={
+                onOpenUsageFacet
+                  ? () => {
+                      onClose();
+                      onOpenUsageFacet("skills");
                     }
                   : undefined
               }
@@ -336,13 +394,29 @@ function SessionInfoDetails({
         </div>
       )}
 
+      {!limitItems.length && refreshLimits && (readingLimits || (!usage && !cost && !turnTokens)) && (
+        <span className={styles.sessionInfoMuted}>{readingLimits ? tx("Loading…") : tx("Unavailable")}</span>
+      )}
       {limitItems.length > 0 && (
         <div className={clsx(styles.sessionInfoSection, (usage || cost || turnTokens) && styles.sessionInfoDivided)}>
-          <div className={styles.sessionInfoSectionTitle}>
+          <div
+            className={styles.sessionInfoSectionTitle}
+            {...tooltipAttrs(info ? tx`Last update: ${new Date(info.updated).toLocaleString()}` : undefined)}
+          >
             <T>Usage limits</T>
+            {info?.plan && <span className={styles.limitPlan}>{info.plan}</span>}
           </div>
           <div className={styles.limitsList}>
             {limitItems.map((item) => {
+              if (item.expired)
+                return (
+                  <div key={item.window} className={styles.limitsRowHeader}>
+                    <span className={styles.limitsRowName}>{item.name}</span>
+                    <span className={styles.limitsReset}>
+                      <T>Refresh required</T>
+                    </span>
+                  </div>
+                );
               const severity = meterTone(item.percent);
               const severityClass = severityClassName(item.percent);
               return (
@@ -381,11 +455,15 @@ function BreakdownGroup({
   items,
   maxTokens,
   onSelectMemory,
+  onSelectMcp,
+  onSelectSkills,
 }: {
   title: "System" | "User Context";
   items: readonly AgentContextCategory[];
   maxTokens: number;
   onSelectMemory?: () => void;
+  onSelectMcp?: () => void;
+  onSelectSkills?: () => void;
 }) {
   const tx = useTx();
   return (
@@ -395,7 +473,15 @@ function BreakdownGroup({
       </div>
       <ul className={styles.contextBreakdownList}>
         {items.map((c) => {
-          const action = c.name === "Memory files" ? onSelectMemory : undefined;
+          const lower = c.name.toLowerCase();
+          const action =
+            c.name === "Memory files"
+              ? onSelectMemory
+              : lower.includes("mcp")
+                ? onSelectMcp
+                : lower.includes("skill")
+                  ? onSelectSkills
+                  : undefined;
           return (
             <li
               key={c.name}

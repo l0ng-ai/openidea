@@ -109,6 +109,23 @@ describe("buildChangeTree", () => {
     ]);
     expect(changes.children![0]!.files).toHaveLength(3);
   });
+
+  it("groups by directory a folder with more files below it than fit in call arguments", () => {
+    // 600k: above the ~494k arguments a vitest worker thread takes, so a spread fails here.
+    const many = Array.from({ length: 600_000 }, (_, i) => fs(`top/big/f${i}`, null, "untracked"));
+    const tree = buildChangeTree([...many, fs("top/x", null, "untracked")], "/r", true);
+    const top = tree.flatMap((group) => group.children ?? []).find((n) => n.label === "top");
+    expect(top?.files).toHaveLength(600_001);
+  });
+
+  it("groups by directory a folder with files nested deeper than the call stack", () => {
+    const deep = `top/z/${Array.from({ length: 100_000 }, (_, i) => `d${i % 10}`).join("/")}/leaf`;
+    const files = [fs(deep, null, "untracked"), fs("top/a/f", null, "untracked"), fs("top/x", null, "untracked")];
+    const top = buildChangeTree(files, "/r", true)
+      .flatMap((group) => group.children ?? [])
+      .find((n) => n.label === "top");
+    expect(top?.files?.map((f) => f.relPath)).toEqual(["top/x", deep, "top/a/f"]);
+  });
 });
 
 describe("unversioned file grouping", () => {
@@ -648,5 +665,33 @@ describe("Group By › Module in buildChangeTree", () => {
     const mdmMod = tree[0]!.children![0]!;
     expect(mdmMod.module).toBe("/w/basemdm");
     expect(ignoreTargets([mdmMod], ["/w"]).sort()).toEqual(["/w/basemdm/a.tmp", "/w/basemdm/extra"]);
+  });
+});
+
+describe("renamed file rows (#8832)", () => {
+  const moved = [
+    { ...fs("src/b/Foo.java", "renamed", null), renamedFrom: "src/a/Foo.java" },
+    { ...fs("src/b/Baz2.java", "renamed", null), renamedFrom: "src/a/Baz.java" },
+    { ...fs("src/a/Bar2.java", "renamed", null), renamedFrom: "src/a/Bar.java" },
+  ];
+  const rows = (groupByDir: boolean) =>
+    Object.fromEntries(
+      changeFileNodes(buildChangeTree(moved, "/r", groupByDir)).map((n) => [n.label, [n.origin, n.detail]]),
+    );
+
+  it("names where a moved or renamed file came from, as IDEA does", () => {
+    expect(rows(true)).toEqual({
+      "Foo.java": ["- moved from ../a/", undefined],
+      "Baz2.java": ["- moved from ../a/Baz.java", undefined],
+      "Bar2.java": ["- renamed from Bar.java", undefined],
+    });
+  });
+
+  it("keeps the directory after the origin in the flat view", () => {
+    expect(rows(false)).toEqual({
+      "Foo.java": ["- moved from ../a/", "src/b"],
+      "Baz2.java": ["- moved from ../a/Baz.java", "src/b"],
+      "Bar2.java": ["- renamed from Bar.java", "src/a"],
+    });
   });
 });

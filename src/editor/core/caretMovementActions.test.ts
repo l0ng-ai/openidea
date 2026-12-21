@@ -33,6 +33,25 @@ const ACTIONS = [
   ["editor.lineEndWithSelection", "EditorLineEndWithSelection", "Move Caret to Line End with Selection"],
 ] as const;
 
+const VISUAL_STUDIO_CARET_BINDINGS: Record<string, Record<string, string[]>> = {
+  "visualstudio-macos": {
+    "editor.leftWithSelection": ["Shift+Left", "Ctrl+Shift+Left"],
+    "editor.rightWithSelection": ["Shift+Right", "Ctrl+Shift+Right"],
+  },
+  "visualstudio-windows": {
+    "editor.leftWithSelection": ["Shift+Left", "Alt+Shift+Left"],
+    "editor.rightWithSelection": ["Shift+Right", "Alt+Shift+Right"],
+  },
+  "resharper-macos": {
+    "editor.leftWithSelection": ["Shift+Left", "Ctrl+Shift+Left"],
+    "editor.rightWithSelection": ["Shift+Right", "Ctrl+Shift+Right"],
+  },
+  "resharper-windows": {
+    "editor.leftWithSelection": ["Shift+Left", "Alt+Shift+Left"],
+    "editor.rightWithSelection": ["Shift+Right", "Alt+Shift+Right"],
+  },
+};
+
 const TEXT_ACTIONS = [
   ["editor.textStart", "EditorTextStart", "Move Caret to Text Start"],
   ["editor.textEnd", "EditorTextEnd", "Move Caret to Text End"],
@@ -172,11 +191,13 @@ describe("Caret movement actions", () => {
     expect(view.state.selection.main.head).toBe(20);
   });
 
-  it("maps IDEA action ids for IdeaVim and imported keymaps without default shortcuts", () => {
+  it("maps IDEA action ids for IdeaVim and imported keymaps with only intentional preset shortcuts", () => {
     for (const [id, ideaId] of ACTIONS) {
       expect(IDEA_ACTIONS[ideaId]).toBe(id);
       expect(resolveActionId(ideaId)).toBe(id);
-      for (const keymap of Object.values(PRESETS)) expect(keymap[id] ?? []).toEqual([]);
+      for (const [preset, keymap] of Object.entries(PRESETS)) {
+        expect(keymap[id] ?? []).toEqual(VISUAL_STUDIO_CARET_BINDINGS[preset]?.[id] ?? []);
+      }
     }
 
     const xml = `<keymap version="1" name="HomeRow" parent="VSCode (macOS)">

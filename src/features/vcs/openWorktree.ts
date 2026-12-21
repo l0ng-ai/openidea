@@ -14,7 +14,7 @@ export async function openWorktree(path: string, newWindow = false): Promise<voi
     return;
   }
   try {
-    await call(commands.windowOpenRemote(target, path, true));
+    await call(commands.windowOpenRemote(target, path, true, false));
   } catch (error) {
     if (isCancelled(error)) return;
     notifications().notify({

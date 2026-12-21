@@ -12,6 +12,8 @@ mod astro;
 pub mod container_python;
 mod css_modules;
 mod discover;
+pub mod dotnet;
+pub mod env_script;
 mod exec;
 pub mod flutter;
 pub mod go;
@@ -25,6 +27,7 @@ pub mod locate;
 pub mod lombok;
 pub mod maven_profiles;
 mod mdx;
+pub mod msvc;
 mod npm;
 mod path_aliases;
 pub mod php;
@@ -32,6 +35,7 @@ pub mod pinned;
 pub mod python;
 pub mod ruby;
 mod styled;
+mod svelte;
 mod tsconfig_plugins;
 mod vue;
 mod zig;
@@ -40,7 +44,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::{Path, PathBuf};
 
-pub use discover::{detect, jdk_sdk, python_interpreter_sdk};
+pub use discover::{detect, detect_node, inspect_sdk, jdk_sdk, node_version, python_interpreter_sdk};
 
 /// What [`detect`] looks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -108,7 +112,7 @@ pub(crate) fn exe(name: &str) -> String {
 /// `\\?\UNC\server\share\…` or another drive, and cmd.exe can't start a script from a
 /// `\\?\` path (`mvn.cmd`, or `mvn.cmd` with such a `JAVA_HOME`), nor is it the path the user knows.
 pub(crate) fn launch_path(path: &Path) -> std::io::Result<PathBuf> {
-    let real = dunce::canonicalize(path)?;
+    let real = ide_core::canonicalize(path)?;
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};
@@ -123,7 +127,7 @@ pub(crate) fn launch_path(path: &Path) -> std::io::Result<PathBuf> {
             && drive(&real) != Some(d)
         {
             let root = PathBuf::from(format!("{}:\\", char::from(d)));
-            if let Ok(mapped) = dunce::canonicalize(&root)
+            if let Ok(mapped) = ide_core::canonicalize(&root)
                 && let Ok(relative) = real.strip_prefix(mapped)
             {
                 return Ok(root.join(relative));

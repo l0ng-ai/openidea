@@ -12,6 +12,7 @@
  * `file.newProjectsSettings` (IDEA's Settings for New Projects) edits the
  * global layer only, which new projects inherit.
  */
+import { hasMachineRoute } from "@/platform/tauriCore";
 import { registerActions } from "@/platform/actions";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isWebMode } from "@/platform/webBridge";
@@ -41,6 +42,7 @@ import {
 } from "./appearanceRuntime";
 import { PresentationAssistant } from "./presentation/PresentationAssistant";
 import { activateFileTypes } from "./fileTypesRuntime";
+import { startSettingsWarnings } from "./loadWarnings";
 import { trackRuntimeSettings } from "./runtime";
 import { activateSettingsWindow, relaunchSettings } from "./settingsWindow";
 import { installSettingsHost } from "./window/bridge";
@@ -56,7 +58,7 @@ const separateWindow = () => useProject.getState().settings?.appearance?.setting
 
 /** The native Settings window when it is enabled and the backend can make one, else the dialog. */
 async function showSettings(page?: string, newProjects = false) {
-  if (isTauri() && !isWebMode() && separateWindow()) {
+  if (isTauri() && !isWebMode() && !hasMachineRoute() && separateWindow()) {
     try {
       await call(commands.windowOpenSettings(page ?? null, newProjects, windowBackgroundHex()));
       return;
@@ -75,7 +77,8 @@ const useAssignShortcutOpen = () => useAssignShortcut((s) => s.actionId !== null
 
 export function activate(): () => void {
   const disposers = [
-    trackRuntimeSettings(),
+    trackRuntimeSettings({ probeSystemHotkeys: true }),
+    startSettingsWarnings(),
     trackIconThemePages(),
     activatePythonStatus(),
     activatePhpStatus(),

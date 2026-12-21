@@ -18,7 +18,8 @@ import {
 import { hideHint, showHint } from "@/editor/lsp/hint";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { navigationModifierHeld } from "@/platform/navigationModifier";
-import { activeSession, evaluate, useDebug } from "../state";
+import { activeSession, evaluate, rootOf, useDebug } from "../state";
+import { isJvmDebugAdapter, markForValue, useObjectMarks } from "../objectMarks";
 import { inlineValue, shownValue } from "../values";
 import { tx } from "@/platform/i18n";
 import { iconMarkup, selectableText } from "@/ui";
@@ -26,6 +27,7 @@ import { lockDragCursor, type DragCursor } from "@/ui/dragCursor";
 import { iconNode } from "@/ui/iconNode";
 import { mountValueTree } from "../ui/ValueHintTree";
 import styles from "./editor.module.css";
+import { charAround } from "@/platform/codePoints";
 
 const BASE_HOVER = 100;
 const IDENT = /[\p{L}\p{N}_$]/u;
@@ -145,18 +147,18 @@ export function expressionAt(
   const t = line.text;
   let start = pos - line.from;
   let end = start;
-  if (!IDENT.test(t[end] ?? "") && !IDENT.test(t[start - 1] ?? "")) {
+  if (!IDENT.test(charAround(t, end)) && !IDENT.test(charAround(t, start - 1))) {
     return /\s/.test(t[end] ?? " ") ? null : operatorExpressionAt(state, pos, calls);
   }
-  while (end < t.length && IDENT.test(t[end]!)) end++;
+  while (end < t.length && IDENT.test(charAround(t, end))) end++;
   for (;;) {
-    while (start > 0 && IDENT.test(t[start - 1]!)) start--;
-    if (t[start - 1] === "." && IDENT.test(t[start - 2] ?? "")) start--;
+    while (start > 0 && IDENT.test(charAround(t, start - 1))) start--;
+    if (t[start - 1] === "." && IDENT.test(charAround(t, start - 2))) start--;
     else if (calls && t[start - 1] === "." && OPEN[t[start - 2] ?? ""]) {
       let open = openOf(t, start - 1);
       // `a.b()[0].c`: walk back over every group, then the name they follow.
       while (open > 0 && OPEN[t[open - 1]!]) open = openOf(t, open);
-      if (open <= 0 || !IDENT.test(t[open - 1]!)) break;
+      if (open <= 0 || !IDENT.test(charAround(t, open - 1))) break;
       start = open;
     } else break;
   }
@@ -401,6 +403,9 @@ export function valueHint(
   name.className = styles.valueName!;
   name.textContent = `${expression} = `;
   const shown = shownValue(value.value, value.typeName);
+  const sessionObj = useDebug.getState().sessions[session];
+  const jvm = !!sessionObj && isJvmDebugAdapter(rootOf(sessionObj).adapter);
+  const mark = markForValue(useObjectMarks.getState().bySession[session], value.value, value.typeName, jvm);
   // A JVM object's `{Type@id}` leads its value; other types follow it.
   const leading = shown.label?.includes("@") ?? false;
   const type = (text: string) => {
@@ -411,6 +416,13 @@ export function valueHint(
   };
   summary.append(name);
   if (leading) summary.append(type(`${shown.label} `));
+  if (mark) {
+    const badge = document.createElement("span");
+    badge.className = styles.valueMark!;
+    badge.textContent = `[${mark}]`;
+    summary.append(badge);
+    if (shown.text) summary.append(" ");
+  }
   summary.append(max === null ? shown.text : inlineValue(shown.text, max));
   if (shown.label && !leading) summary.append(type(`  ${shown.label}`));
   dom.append(iconNode("variable", 16, styles.valueGlyph), summary);

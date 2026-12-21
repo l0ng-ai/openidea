@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import type { PluginEditor, ProjectInfo, WorkbenchEvent } from "@/bindings";
+import type { EventKind, PluginEditor, ProjectInfo, WorkbenchEvent } from "@/bindings";
 import { _emitEditorEvent, _setActiveEditor, type TextEditorHandle } from "@/editor/api";
 import { commands } from "@/platform/ipc";
+import * as ipc from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { createMemoryPluginsBackend, setPluginsBackend, tauriPluginsBackend } from "../backend";
 import { providePluginEditorContext } from "../editorContext";
-import { startRuntimeUi } from "../runtimeUi";
+import { refreshEventKinds, startRuntimeUi } from "../runtimeUi";
+import { notifyJavaClassesRedefined, notifyProjectViewExpanded } from "@/workbench/contributions";
 
 const project: ProjectInfo = { root: "/work", name: "work", trusted: true, isGit: false, settings: {} };
 let received: WorkbenchEvent[];
@@ -39,7 +41,7 @@ beforeEach(async () => {
   activate(a);
   setPluginsBackend({
     ...createMemoryPluginsBackend(),
-    eventKinds: async () => ["caret-moved", "file-closed", "file-saved"],
+    eventKinds: async () => ["caret-moved", "file-closed", "file-saved", "input-mode-changed"],
     postEvents: async (events) => {
       received.push(...events);
     },
@@ -65,6 +67,44 @@ describe("runtime UI caret event lifetime", () => {
     _emitEditorEvent({ type: "docClosed", doc: 1, path: "/work/a.ts" });
     await vi.advanceTimersByTimeAsync(1000);
     expect(received).toEqual([{ kind: "fileClosed", value: "/work/a.ts" }]);
+  });
+});
+
+it("posts Vim mode transitions immediately and in order without a later duplicate", async () => {
+  const path = "/work/a.ts";
+  _emitEditorEvent({ type: "docSaved", doc: 1, path });
+  expect(received).toEqual([]);
+  for (const mode of ["normal", "insert"]) {
+    _emitEditorEvent({ type: "inputModeChanged", path, mode, sub: null });
+  }
+  expect(received).toEqual([
+    { kind: "fileSaved", value: path },
+    { kind: "inputModeChanged", value: { path, mode: "normal", sub: null } },
+    { kind: "inputModeChanged", value: { path, mode: "insert", sub: null } },
+  ]);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(received).toHaveLength(3);
+});
+
+describe("project tree expansion events", () => {
+  it("are posted with the folder at once, together with the events already queued", async () => {
+    setPluginsBackend({
+      ...createMemoryPluginsBackend(),
+      eventKinds: async () => ["file-saved", "project-tree-expanded"],
+      postEvents: async (events) => {
+        received.push(...events);
+      },
+    });
+    refreshEventKinds();
+    await vi.advanceTimersByTimeAsync(0);
+    _emitEditorEvent({ type: "docSaved", doc: 1, path: "/work/a.ts" });
+    notifyProjectViewExpanded(["/work/src"]);
+    expect(received).toEqual([
+      { kind: "fileSaved", value: "/work/a.ts" },
+      { kind: "projectTreeExpanded", value: ["/work/src"] },
+    ]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(received).toHaveLength(2);
   });
 });
 
@@ -343,5 +383,133 @@ describe("tauriPluginsBackend window event ordering", () => {
       setActiveSpy.mockRestore();
       postSpy.mockRestore();
     }
+  });
+});
+
+describe("java-classes-redefined events", () => {
+  it("post a session's HotSwap reload only to plugins that subscribed to it", async () => {
+    const reload = { session: "1", config: "orders", classes: ["com.x.A"], error: null };
+    notifyJavaClassesRedefined(reload);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(received).toEqual([]);
+
+    setPluginsBackend({
+      ...createMemoryPluginsBackend(),
+      eventKinds: async () => ["java-classes-redefined"],
+      postEvents: async (events) => {
+        received.push(...events);
+      },
+    });
+    refreshEventKinds();
+    await vi.advanceTimersByTimeAsync(0);
+    notifyJavaClassesRedefined(reload);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(received).toEqual([{ kind: "javaClassesRedefined", value: reload }]);
+  });
+});
+
+describe("OS input-method state events", () => {
+  function watch(kinds: EventKind[]) {
+    setPluginsBackend({
+      ...createMemoryPluginsBackend(),
+      eventKinds: async () => kinds,
+      postEvents: async (events) => {
+        received.push(...events);
+      },
+    });
+    refreshEventKinds();
+  }
+
+  let focused = true;
+
+  beforeEach(() => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+    focused = true;
+    vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+    vi.restoreAllMocks();
+  });
+
+  it("announces the current state and posts later transitions without duplicates", async () => {
+    const en = { language: "EN", hkl: "04090409", ime_open: false };
+    const cn = { language: "CN", hkl: "08040804", ime_open: true };
+    const desktop = vi.spyOn(ipc, "callDesktop").mockResolvedValue(en);
+    watch(["input-method-changed"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(received).toEqual([
+      { kind: "inputMethodChanged", value: { language: "EN", hkl: "04090409", imeOpen: false } },
+    ]);
+    // Same state on the next tick: no duplicate.
+    await vi.advanceTimersByTimeAsync(250);
+    expect(received).toHaveLength(1);
+    desktop.mockResolvedValue(cn);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(received).toEqual([
+      { kind: "inputMethodChanged", value: { language: "EN", hkl: "04090409", imeOpen: false } },
+      { kind: "inputMethodChanged", value: { language: "CN", hkl: "08040804", imeOpen: true } },
+    ]);
+    // Re-reading the event kinds announces the state again for a newly subscribed plugin.
+    refreshEventKinds();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(received).toHaveLength(3);
+    expect(received[2]).toEqual(received[1]);
+  });
+
+  it("polls only while a plugin wants the event", async () => {
+    const desktop = vi
+      .spyOn(ipc, "callDesktop")
+      .mockResolvedValue({ language: "EN", hkl: "04090409", ime_open: false });
+    watch(["file-saved"]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(desktop).not.toHaveBeenCalled();
+    watch(["input-method-changed"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(desktop).toHaveBeenCalledTimes(1);
+    expect(desktop).toHaveBeenCalledWith("input_method_state", {});
+    watch([]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(desktop).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the state only while this window has focus, and at once when it gains focus", async () => {
+    const en = { language: "EN", hkl: "04090409", ime_open: false };
+    const cn = { language: "CN", hkl: "08040804", ime_open: true };
+    const desktop = vi.spyOn(ipc, "callDesktop").mockResolvedValue(en);
+    watch(["input-method-changed"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(desktop).toHaveBeenCalledTimes(1);
+    focused = false;
+    desktop.mockResolvedValue(cn);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(desktop).toHaveBeenCalledTimes(1);
+    focused = true;
+    window.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(desktop).toHaveBeenCalledTimes(2);
+    expect(received).toEqual([
+      { kind: "inputMethodChanged", value: { language: "EN", hkl: "04090409", imeOpen: false } },
+      { kind: "inputMethodChanged", value: { language: "CN", hkl: "08040804", imeOpen: true } },
+    ]);
+  });
+
+  it("stops polling when the platform has no input-method state and retries after a refresh", async () => {
+    const unavailable = new Error("Automatic input-method switching is not available on this platform (state)");
+    const desktop = vi.spyOn(ipc, "callDesktop").mockRejectedValue(unavailable);
+    watch(["input-method-changed"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(desktop).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(desktop).toHaveBeenCalledTimes(1);
+    expect(received).toEqual([]);
+    desktop.mockResolvedValue({ language: "EN", hkl: "04090409", ime_open: false });
+    refreshEventKinds();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(desktop).toHaveBeenCalledTimes(2);
+    expect(received).toEqual([
+      { kind: "inputMethodChanged", value: { language: "EN", hkl: "04090409", imeOpen: false } },
+    ]);
   });
 });

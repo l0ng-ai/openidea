@@ -1,10 +1,15 @@
+import { lazyEditorExtension, registerEditorContribution } from "@/editor/api";
 import { executeAction, registerActions } from "@/platform/actions";
-import { useProject } from "@/platform/project";
-import { lazyComponent } from "@/ui";
+import { basename, useProject } from "@/platform/project";
+import { fileIconName, lazyComponent } from "@/ui";
+import { call, commands } from "@/platform/ipc";
 import type { MenuItem } from "@/ui/Menu";
 import {
   maybeEditorService,
+  registerEditorKind,
+  registerFileEditorProvider,
   registerMenuGroup,
+  registerOverlay,
   registerToolWindow,
   toolWindowService,
 } from "@/workbench/contributions";
@@ -37,12 +42,66 @@ import {
   removeProjectReference,
 } from "./edit";
 import { isDotnetFormatPath, isDotnetProjectPath, isDotnetSolutionPath } from "./target";
+import { closePublish, openPublish } from "./publish";
+import { cancelEf, type EfCommand } from "./ef";
+import { openEfDialog } from "./efDialogState";
+import { manageUserSecrets } from "./userSecrets";
+import { T4_RUN, isT4Template, runT4 } from "./t4";
+import { isVirtualUri } from "@/platform/virtualDocs";
 import { activateTree } from "./tree";
+import { assemblyActions } from "./assembly/actions";
+import { ASSEMBLY_KIND, assemblyInput, isAssemblyCandidate } from "./assembly/model";
 
 const NUGET = "nuget";
 
+/** The title in Find Action, and the shorter one under the project menu's "Entity Framework Core". */
+const EF_ACTIONS: Array<[EfCommand, title: string, menu: string]> = [
+  ["add", "Add EF Core Migration…", "Add Migration…"],
+  ["remove", "Remove Last EF Core Migration…", "Remove Last Migration…"],
+  ["list", "List EF Core Migrations", "List Migrations"],
+  ["update", "Update Database (EF Core)…", "Update Database…"],
+];
+
+/** Rider's Manage NuGet Packages: the NuGet window, switched to the given (or context) project. */
+async function managePackages(arg: unknown) {
+  toolWindowService().show(NUGET, true);
+  const path = await contextTarget(arg);
+  if (!path || !isDotnetProjectPath(path)) return;
+  // Joins the window's first scan instead of aborting it; a running install or build is not aborted either.
+  await ensureDotnetModel();
+  if (useDotnet.getState().busy) return;
+  if (useDotnet.getState().selected !== path) await selectDotnet(path);
+  if (useDotnet.getState().selected === path) await listPackages();
+}
+
+function projectToolItems(path: string): MenuItem[] {
+  return [
+    { kind: "action", action: "dotnet.managePackages", arg: path },
+    { kind: "action", action: "dotnet.publish", arg: path },
+    {
+      label: "Entity Framework Core",
+      submenu: EF_ACTIONS.map(([command, , label]): MenuItem => ({
+        kind: "action",
+        action: `dotnet.ef.${command}`,
+        arg: path,
+        label,
+      })),
+    },
+    { kind: "action", action: "dotnet.userSecrets", arg: path },
+  ];
+}
+
 export function activate() {
   const disposers = [
+    // Rider's unused types: a C# class no code outside itself uses is greyed out.
+    registerEditorContribution({
+      id: "dotnet.unusedTypes",
+      order: 60,
+      extensions: lazyEditorExtension(
+        (ctx) => ctx.language === "csharp" && !ctx.virtual,
+        () => import("./unusedTypes").then((m) => m.unusedTypesExtension),
+      ),
+    }),
     registerToolWindow({
       id: NUGET,
       title: "NuGet Packages",
@@ -71,6 +130,7 @@ export function activate() {
           cancelCentral();
           cancelAudit();
           cancelDotnetEdit();
+          cancelEf();
         },
       },
       // #7421: solution and project-reference edits; the Project view menu passes the paths.
@@ -136,6 +196,7 @@ export function activate() {
       ...(["build", "restore", "clean"] as const).map((op) => ({
         id: `dotnet.${op}`,
         title: op === "build" ? "Build .NET Project" : op === "restore" ? "Restore .NET Project" : "Clean .NET Project",
+        ...(op === "restore" ? { icon: "project-dotnet" } : {}),
         category: "Build",
         when: "projectOpen",
         run: ({ arg }: { arg?: unknown }) => buildDotnet(op, arg, runAudit),
@@ -151,6 +212,36 @@ export function activate() {
         },
       })),
       {
+        id: "dotnet.publish",
+        title: "Publish .NET Project…",
+        category: "Build",
+        when: "projectOpen",
+        run: ({ arg }) => openPublish(arg),
+      },
+      ...EF_ACTIONS.map(([command, title]) => ({
+        id: `dotnet.ef.${command}`,
+        title,
+        category: "Build",
+        when: "projectOpen && !build.running",
+        run: ({ arg }: { arg?: unknown }) => openEfDialog(command, arg),
+      })),
+      {
+        id: T4_RUN,
+        title: "Run T4 Template",
+        category: "Build",
+        keywords: ["tt", "text template", "generate"],
+        when: "projectOpen && !build.running",
+        enabled: ({ arg }) => isT4Template(typeof arg === "string" ? arg : (maybeEditorService()?.activePath() ?? "")),
+        run: ({ arg }) => runT4(arg),
+      },
+      {
+        id: "dotnet.userSecrets",
+        title: "Manage User Secrets",
+        category: "Build",
+        when: "projectOpen",
+        run: ({ arg }) => manageUserSecrets(arg),
+      },
+      {
         id: "dotnet.audit",
         title: "Audit NuGet Packages",
         category: "Build",
@@ -160,6 +251,13 @@ export function activate() {
           const project = selectedProject()?.path;
           if (project && (await runAudit(project)) && selectedProject()?.path === project) await checkUpdates();
         },
+      },
+      {
+        id: "dotnet.managePackages",
+        title: "Manage NuGet Packages",
+        category: "Build",
+        when: "projectOpen",
+        run: ({ arg }) => managePackages(arg),
       },
       {
         id: "dotnet.packages",
@@ -262,6 +360,7 @@ export function activate() {
         resetSources();
         resetCentral();
         resetAudit();
+        closePublish();
       }
     }),
     // #5635: build / restore / clean act on the right-clicked solution or project.
@@ -274,7 +373,7 @@ export function activate() {
         if (!path || !(isDotnetProjectPath(path) || isDotnetSolutionPath(path))) return [];
         return [
           { kind: "action", action: "dotnet.build", arg: path },
-          { kind: "action", action: "dotnet.restore", arg: path },
+          // Restore is the shared install item (`run.installDependencies`).
           { kind: "action", action: "dotnet.clean", arg: path },
           ...(isDotnetFormatPath(path)
             ? (["dotnet.format", "dotnet.formatVerify"] as const).map((action): MenuItem => ({
@@ -283,12 +382,52 @@ export function activate() {
                 arg: path,
               }))
             : []),
+          ...(isDotnetProjectPath(path) ? projectToolItems(path) : []),
           ...editItems(path),
         ];
       },
     }),
+    registerOverlay({
+      id: "dotnet.publish",
+      component: lazyComponent(() => import("./PublishDialog").then((m) => m.PublishDialogHost)),
+    }),
+    registerOverlay({
+      id: "dotnet.ef",
+      component: lazyComponent(() => import("./EfDialog").then((m) => m.EfDialogHost)),
+    }),
+    // A `.tt` template in the editor, its tab or the project view runs with `t4`.
+    registerMenuGroup({
+      id: "dotnet.t4",
+      menus: ["editor", "editorTab", "projectView"],
+      order: 46,
+      items: (_menu, { paths, dirs }) => {
+        const path = paths.length === 1 && !dirs?.[0] ? paths[0]! : null;
+        return path && !isVirtualUri(path) && isT4Template(path) && useProject.getState().project
+          ? [{ kind: "action", action: T4_RUN, arg: path }]
+          : [];
+      },
+    }),
     // #5635: discovered solutions and projects as Project view nodes.
     activateTree(),
+    // A .NET assembly opens as its type tree (#8836); native binaries keep the hex view.
+    registerEditorKind({
+      kind: ASSEMBLY_KIND,
+      component: lazyComponent(() => import("./assembly/AssemblyView").then((m) => m.AssemblyView)),
+      title: (input) => basename(input.path ?? input.key),
+      icon: (input) => fileIconName(basename(input.path ?? input.key)),
+      restorable: true,
+      // Switching back keeps the expanded tree instead of listing the types again.
+      keepAlive: true,
+    }),
+    registerFileEditorProvider({
+      id: "dotnet.assembly",
+      order: 40,
+      resolve: async (path) =>
+        isAssemblyCandidate(path) && (await call(commands.assemblyProbe(path)).catch(() => false))
+          ? assemblyInput(path)
+          : null,
+    }),
+    registerActions(assemblyActions()),
   ];
   return () => {
     resetDotnet();

@@ -380,23 +380,25 @@ describe("run config → launch config", () => {
     expect(extra(uv)).toMatchObject({ python: ["uv", "run", "python"], debugLauncherPython: "python" });
   });
 
-  it("debugpy: a Windows venv interpreter or tool path debugs with that interpreter", () => {
-    usePlatform.setState({ os: "windows" });
-    const venv = "C:\\work\\app\\.venv\\Scripts\\";
-    const script = launchConfigFor(
-      rc({ kind: "python", command: `${venv}python.exe`, args: ["main.py"], debugAdapter: "debugpy" }),
-      "C:/work/app",
-    )!;
-    expect(extra(script).python).toBe(`${venv}python.exe`);
-    expect(extra(script).module).toBeUndefined();
-    expect(script.program).toBe("C:/work/app/main.py");
+  it.each(["C:\\work\\app\\.venv\\Scripts\\", "\\\\server\\share\\.venv\\Scripts\\"])(
+    "debugpy: a Windows venv interpreter or tool path in %s debugs with that interpreter",
+    (venv) => {
+      usePlatform.setState({ os: "windows" });
+      const script = launchConfigFor(
+        rc({ kind: "python", command: `${venv}python.exe`, args: ["main.py"], debugAdapter: "debugpy" }),
+        "C:/work/app",
+      )!;
+      expect(extra(script).python).toBe(`${venv}python.exe`);
+      expect(extra(script).module).toBeUndefined();
+      expect(script.program).toBe("C:/work/app/main.py");
 
-    const pytest = launchConfigFor(
-      rc({ kind: "pytest", command: `${venv}pytest.exe`, args: ["-x"], debugAdapter: "debugpy" }),
-      "C:/work/app",
-    )!;
-    expect(extra(pytest)).toMatchObject({ module: "pytest", python: `${venv}python.exe` });
-  });
+      const pytest = launchConfigFor(
+        rc({ kind: "pytest", command: `${venv}pytest.exe`, args: ["-x"], debugAdapter: "debugpy" }),
+        "C:/work/app",
+      )!;
+      expect(extra(pytest)).toMatchObject({ module: "pytest", python: `${venv}python.exe` });
+    },
+  );
 
   it("js-debug: npm scripts run through the package manager, node scripts directly", () => {
     const npm = launchConfigFor(
@@ -611,6 +613,33 @@ describe("run config → launch config", () => {
     },
   );
 
+  it("names a CMake target's toolchain for the backend to add its environment", () => {
+    const target = (debugAdapter: string, cmakeToolchain: string) =>
+      extra(
+        launchConfigFor(
+          rc({
+            kind: "cmake-application",
+            command: "/p/build/app",
+            debugAdapter,
+            env: { K: "v" },
+            params: { cmakeToolchain },
+          }),
+          "/p",
+        )!,
+      );
+    expect(target("lldb-dap", "Cross")).toEqual({ env: ["K=v"], __cmakeToolchain: "Cross" });
+    // The default toolchain is named by an empty name.
+    expect(target("codelldb", "")).toEqual({ __cmakeToolchain: "" });
+    // A target of a build directory found without profiles.
+    const found = rc({
+      id: "cmake:build:Debug:app",
+      kind: "cmake-application",
+      command: "/p/build/app",
+      debugAdapter: "codelldb",
+    });
+    expect(extra(launchConfigFor(found, "/p")!)).toEqual({ __cmakeToolchain: null });
+  });
+
   it("Zig under CodeLLDB: no source-language mode, so evaluation stays LLDB's own", () => {
     const exe = launchConfigFor(
       rc({ kind: "zig-application", command: "./zig-out/bin/app", debugAdapter: "codelldb" }),
@@ -698,6 +727,8 @@ describe("Go build configuration fields", () => {
       mode: "debug",
       __goToolArgs: ["-tags", "demo"],
       __goUseTags: true,
+      // `go list cmd/app` would look for an import path, not the folder (#11869).
+      __goTargets: ["./cmd/app"],
     });
   });
 });
@@ -720,6 +751,29 @@ it("netcoredbg launches the evaluated DLL with resolved profile arguments, env a
   });
   expect(launchConfigFor({ ...c, params: { ...c.params, programArgs: "" } }, "/repo")?.args).toEqual(["--profile"]);
   expect(launchConfigFor({ ...c, params: {} }, "/repo")).toBeNull();
+});
+
+it("netcoredbg uses the Executable profile host and preserves Windows argument paths", () => {
+  usePlatform.setState({ os: "windows" });
+  const host = String.raw`C:\Program Files\Host\Host.exe`;
+  const path = String.raw`C:\repo\Game.sbproj`;
+  const config = rc({
+    kind: "dotnet",
+    command: "dotnet",
+    debugAdapter: "netcoredbg",
+    cwd: "C:/repo",
+    params: {
+      targetPath: host,
+      profileExecutable: host,
+      profileArgs: String.raw`-dir "C:\Game Saves\\" -next`,
+    },
+  });
+  expect(launchConfigFor(config, "C:/repo")).toMatchObject({
+    program: host,
+    args: ["-dir", "C:\\Game Saves\\", "-next"],
+  });
+  const override = { ...config, params: { ...config.params, programArgs: `-project ${path}` } };
+  expect(launchConfigFor(override, "C:/repo")).toMatchObject({ program: host, args: ["-project", path] });
 });
 
 describe("Go debug target resolution inputs", () => {

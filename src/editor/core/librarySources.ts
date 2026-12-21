@@ -4,7 +4,15 @@ import { registerActions } from "@/platform/actions";
 import { choosePath } from "@/platform/choosePath";
 import { call, commands, isCancelled, nextRequestId, onIdeEvent, type RequestId } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
+import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
+import {
+  getLibrarySourceOrigin,
+  invalidateLibrarySourceOriginsForJar,
+  requestLibrarySourceOrigin,
+  sourceOriginBinaryJar,
+  useLibrarySourceOrigin,
+} from "@/platform/libraryOrigin";
 import { invalidateVirtualDocument, invalidateVirtualDocuments } from "@/platform/virtualDocs";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 
@@ -40,10 +48,25 @@ async function retrieve(path: string, choose: boolean) {
       if (state.project !== project) void commands.cancelRequest(request);
     });
     try {
+      const prevOrigin = getLibrarySourceOrigin(path);
+      const jar = prevOrigin ? sourceOriginBinaryJar(prevOrigin) : null;
       const location = await call(commands.lspLibrarySources(request, path, pos, sources));
       if (useProject.getState().project !== project) return;
       if (!location) {
         useSourceState.setState({ [path]: { message: "Sources not found" } });
+        return;
+      }
+      if (ipcPath(location.path) === ipcPath(path)) {
+        // java-analyzer rewrites stub files for the jar in place: reload open buffers and refresh origins.
+        const others = invalidateLibrarySourceOriginsForJar(jar, path);
+        const open = new Set(editor.openPaths?.() ?? []);
+        const toReload = [path, ...others].filter((p) => open.has(p));
+        if (toReload.length) await editor.reloadFromDisk?.(toReload);
+        for (const p of toReload) void requestLibrarySourceOrigin(p, true);
+        if (!open.has(path) || editor.activePath() !== path) return;
+        await editor.openFile(location.path, {
+          selection: { line: location.range.start.line, col: location.range.start.col },
+        });
         return;
       }
       invalidateVirtualDocument(path);
@@ -131,7 +154,10 @@ export function useLibrarySources(path: string, decompiled: boolean) {
   const state = useSourceState((s) => s[path]);
   const project = useProject((s) => s.project);
   const [support, setSupport] = useState<{ path: string; project: typeof project; download: boolean } | null>(null);
-  const choose = decompiled && !!project?.trusted && (path.startsWith("jdt:") || path.startsWith("jar:"));
+  const isVirtualJar = path.startsWith("jdt:") || path.startsWith("jar:");
+  const origin = useLibrarySourceOrigin(path, decompiled && !isVirtualJar);
+  const materializedJar = !!(origin?.decompiled && sourceOriginBinaryJar(origin));
+  const choose = decompiled && !!project?.trusted && (isVirtualJar || materializedJar);
   useEffect(() => {
     let current = true;
     if (choose)

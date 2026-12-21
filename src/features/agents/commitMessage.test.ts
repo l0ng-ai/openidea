@@ -203,6 +203,11 @@ describe("askingChoices", () => {
     expect(askingChoices([codex])).toEqual([{ id: "mode", value: "read-only" }]);
   });
 
+  it("never takes Auto review, whose reviewer agent approves instead of asking", () => {
+    const codex = option("mode", "mode", ["auto", "auto-review", "full-access"], "full-access");
+    expect(askingChoices([codex])).toEqual([]);
+  });
+
   it("turns allow-all permissions and bypassed approvals off", () => {
     const options = [
       option("permissions", "perm", ["on", "off"], "on"),
@@ -398,7 +403,7 @@ describe("generateCommitMessage", () => {
     expect(request.prompt.text).toContain(PATCH.trimEnd());
     expect(request.prompt.text).toContain("- feat: earlier");
     expect(backend.setMessage).toHaveBeenCalledWith(3, "Fix the thing\n\nBecause.");
-    expect(backend.remove).toHaveBeenCalledWith("new", false);
+    expect(backend.remove).toHaveBeenCalledWith("new", false, false);
     expect(backend.cancel).not.toHaveBeenCalled();
     expect(notified()).toEqual([]);
     expect(useAgents.getState().unread.has("new")).toBe(false);
@@ -423,7 +428,7 @@ describe("generateCommitMessage", () => {
     await generateCommitMessage();
     expect(backend.setMessage).not.toHaveBeenCalled();
     expect(backend.cancel).toHaveBeenCalledWith("new", null);
-    expect(backend.remove).toHaveBeenCalledWith("new", false);
+    expect(backend.remove).toHaveBeenCalledWith("new", false, false);
     expect(notified()).toEqual([
       expect.objectContaining({
         level: "error",
@@ -447,7 +452,29 @@ describe("generateCommitMessage", () => {
     });
     await generateCommitMessage();
     expect(notified()).toEqual([expect.objectContaining({ level: "error", body: "not signed in" })]);
-    expect(backend.remove).toHaveBeenCalledWith("new", false);
+    expect(backend.remove).toHaveBeenCalledWith("new", false, false);
+  });
+
+  it("reports an interrupted task instead of writing its partial output", async () => {
+    backend.entries.mockReturnValue(ok([{ type: "agent", text: "pi v1.8.0\n## Context\n- AGENTS.md" }]));
+    backend.create.mockImplementation((request: { provider: string }) => {
+      setTimeout(() => {
+        useAgents.setState((s) => ({
+          tasks: new Map(s.tasks).set(
+            "new",
+            task("new", request.provider, {
+              status: "ready",
+              interrupted: { reason: "networkTimeout", atMs: 1 },
+            }),
+          ),
+        }));
+      }, 0);
+      return ok(task("new", request.provider, { status: "starting" }));
+    });
+    await generateCommitMessage();
+    expect(backend.setMessage).not.toHaveBeenCalled();
+    expect(notified()).toEqual([expect.objectContaining({ level: "error", body: "The agent stopped" })]);
+    expect(backend.remove).toHaveBeenCalledWith("new", false, false);
   });
 
   it("reports a reply without a commit message", async () => {
@@ -464,7 +491,7 @@ describe("generateCommitMessage", () => {
     backend.setMessage.mockReturnValue(false);
     await generateCommitMessage();
     expect(notified()).toEqual([expect.objectContaining({ level: "info", title: "Commit message not replaced" })]);
-    expect(backend.remove).toHaveBeenCalledWith("new", false);
+    expect(backend.remove).toHaveBeenCalledWith("new", false, false);
   });
 
   it("does not fill in a message for changes edited in the files while the agent worked", async () => {

@@ -117,31 +117,7 @@ fn remove_old_logs(dir: &Path, max_age: std::time::Duration) {
 
 /// A directory only this user can read: output may hold secrets, and `/tmp` is shared on Linux.
 fn output_dir() -> IdeResult<PathBuf> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-        let uid = rustix::process::getuid().as_raw();
-        let dir = std::env::temp_dir().join(format!("openidea-mcp-{uid}"));
-        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.into()),
-        }
-        let meta = std::fs::symlink_metadata(&dir)?;
-        if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
-            return Err(ide_core::IdeError::new(
-                ide_core::error::ErrorKind::PermissionDenied,
-                format!("{} is not a private directory of this user", dir.display()),
-            ));
-        }
-        Ok(dir)
-    }
-    #[cfg(not(unix))]
-    {
-        let dir = std::env::temp_dir().join("openidea-mcp");
-        std::fs::create_dir_all(&dir)?;
-        Ok(dir)
-    }
+    Ok(ide_core::private_temp::dir("mcp")?)
 }
 
 #[cfg(test)]

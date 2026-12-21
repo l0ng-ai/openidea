@@ -10,13 +10,15 @@
 </p>
 
 <p align="center">
-  English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a>
+  English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.ar.md">العربية</a>
 </p>
 
 <p align="center">
   <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>Download</b></a>
   &nbsp;·&nbsp;
-  <a href="https://openidea.sh">Docs</a>
+  <a href="https://openidea.sh">Website</a>
+  &nbsp;·&nbsp;
+  <a href="https://openidea.sh/en/introduction">Docs</a>
   &nbsp;·&nbsp;
   <a href="#benchmark">Benchmark</a>
   &nbsp;·&nbsp;
@@ -38,6 +40,15 @@ On macOS you can also install it with Homebrew:
 ```bash
 brew install --cask l0ng-ai/tap/openidea
 ```
+
+## Sponsors
+
+<table>
+  <tr>
+    <td width="180" align="center"><a href="https://openidea.hualong-ai.com/"><img src=".github/assets/hualong.png" alt="HuaLongAI" width="150"></a></td>
+    <td>Thanks to <strong>HuaLongAI</strong> for sponsoring this project!<br>HuaLongAI is a stable, efficient API relay service for Codex, DeepSeek and Claude models, with 100% direct access to official sources, undiluted models and an average SLA above 99.2%. It offers transparent, token-level billing you can verify line by line, plus enterprise contracts and invoices. <a href="https://openidea.hualong-ai.com/">Sign up through OpenIDEA to get $2 in free credit.</a></td>
+  </tr>
+</table>
 
 ## Benchmark
 
@@ -66,15 +77,19 @@ themes, file icons and languages. They run as sandboxed WebAssembly components;
 themes, icon themes and languages need no code at all.
 
 Install them from Settings › Plugins, or start your own with
-`openidea-plugin new` — see [Writing OpenIDEA plugins](https://openidea.sh/en/plugins) and
-the [official plugins](plugins/official). The plugin API is still a preview.
+`openidea-plugin new` — see [Writing OpenIDEA plugins](https://openidea.sh/en/plugins).
+The plugin API is still a preview.
 
 ## Community
 
 - [Discord](https://discord.gg/AsZqMgxZm) — questions, feedback and release news.
+- QQ group (ID `959996167`) — scan to join:
+
+  <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ group QR code" width="200">
+
 - WeChat group — scan to join:
 
-  <img src=".github/assets/wechat-group-5.png" alt="WeChat group QR code" width="200">
+  <img src=".github/assets/wechat-group-8.png" alt="WeChat group QR code" width="200">
 
 - Contributing: see [CONTRIBUTING.md](CONTRIBUTING.md) and the [contributor docs](https://openidea.sh/en/contribute/setup).
 

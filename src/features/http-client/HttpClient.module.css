@@ -15,12 +15,30 @@
   cursor: pointer;
 }
 
+/* The globe before a Spring mapping's path. */
+.urlIcon {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  height: 1lh;
+  margin: 0 var(--space-1) 0 0;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--fg-secondary);
+}
+.urlIcon:hover {
+  background: var(--bg-tree-hover);
+}
+
 /* Toolbar panel above `.http` files. */
 .toolbar {
   display: flex;
   align-items: center;
   gap: var(--space-1);
   height: var(--h-header);
+  min-width: 0;
   padding: 0 8px;
   background: var(--bg-editor);
   border-bottom: 1px solid var(--border);
@@ -30,6 +48,18 @@
 }
 .toolbarLabel {
   margin-left: 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.sourceSelect {
+  max-width: 280px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.envSelect {
+  max-width: 180px;
+  min-width: 0;
+  flex: 0 1 auto;
 }
 
 /* Tool window. */
@@ -157,12 +187,20 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
+.scriptSectionTitle {
+  margin: 0;
+  padding: var(--space-2) var(--space-2) 0;
+  font-size: var(--fs-small);
+  font-weight: var(--fw-code-bold);
+  color: var(--fg-secondary);
+}
 .pre {
   margin: 0;
   padding: 8px;
-  font-family: var(--font-mono);
-  font-size: var(--fs-code);
-  line-height: var(--lh-code);
+  font-family: var(--openidea-editor-font, var(--font-mono));
+  font-weight: var(--fw-code);
+  font-size: var(--openidea-editor-font-size, var(--fs-code));
+  line-height: var(--openidea-editor-line-height, var(--lh-code));
   color: var(--fg-editor);
   white-space: pre-wrap;
   word-break: break-all;
@@ -228,4 +266,10 @@
 }
 .matchCurrent {
   background: var(--bg-search-match-current);
+}
+.headers .statusOk {
+  color: var(--success);
+}
+.headers .statusError {
+  color: var(--danger);
 }

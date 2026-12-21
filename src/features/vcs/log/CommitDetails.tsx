@@ -34,7 +34,7 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent,
 } from "react";
-import { DIFF_KIND, diffInput } from "../diffInput";
+import { DIFF_KIND, diffInput, onDiffWindowInput } from "../diffInput";
 import { useDiffSource } from "../diffSource";
 import { buildFileTree, dirKeys, type FileTreeNode } from "../fileTree";
 import styles from "../GitLog.module.css";
@@ -70,6 +70,9 @@ const LogDiffPreview = lazyComponent(() => import("../DiffEditor").then((m) => m
 /** Keyboard moves through several files quickly: preview the one the selection settles on. */
 const PREVIEW_DELAY = 120;
 
+/** Key of the single root node wrapping every changed file (IDEA's changes browser root). */
+const CHANGES_ROOT = "changes:root";
+
 function fileNodeAt<F>(nodes: readonly FileTreeNode<F>[], key: string): FileTreeNode<F> | null {
   for (const n of nodes) {
     if (n.key === key) return n.file ? n : null;
@@ -79,6 +82,23 @@ function fileNodeAt<F>(nodes: readonly FileTreeNode<F>[], key: string): FileTree
     }
   }
   return null;
+}
+
+/**
+ * Copy in the changed files (IntelliJ's `ChangesBrowserNodeCopyProvider`): the text of each
+ * selected row as the tree shows it, in the tree's order, one per line. A file is its name, a
+ * folder its path below the folder above it.
+ */
+export function copiedRows<F>(nodes: readonly FileTreeNode<F>[], selected: ReadonlySet<string>): string {
+  const lines: string[] = [];
+  const walk = (list: readonly FileTreeNode<F>[]) => {
+    for (const node of list) {
+      if (selected.has(node.key)) lines.push(node.name);
+      if (!node.file) walk(node.children);
+    }
+  };
+  walk(nodes);
+  return lines.join("\n");
 }
 
 /** `nodes` with `prefix` on every key: the same file under two parents of a merge stays two rows. */
@@ -236,16 +256,19 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
     const changes = files ?? [];
     if (!onlyAffected || !affectedPaths) return changes;
     const paths = typeof affectedPaths === "string" ? [affectedPaths] : affectedPaths;
-    return changes.filter((c) =>
-      paths.some((p) => {
-        const matches = (rel: string) => {
-          const abs = absolutePath(rel, c.repo);
-          return abs === p || abs.startsWith(`${p}/`) || (!many && commit?.historyPath === rel);
-        };
-        return matches(c.path) || (c.oldPath != null && matches(c.oldPath));
-      }),
-    );
-  }, [files, commit, many, affectedPaths, onlyAffected]);
+    // A selection entirely before a rename can contain only the file's earlier name.
+    const historyPaths = new Set<string>();
+    for (const revision of chosen) {
+      if (revision.historyPath) historyPaths.add(absolutePath(revision.historyPath, commitRepo(revision)));
+    }
+    return changes.filter((c) => {
+      const matches = (rel: string) => {
+        const abs = absolutePath(rel, c.repo);
+        return historyPaths.has(abs) || paths.some((p) => abs === p || abs.startsWith(`${p}/`));
+      };
+      return matches(c.path) || (c.oldPath != null && matches(c.oldPath));
+    });
+  }, [files, chosen, affectedPaths, onlyAffected]);
   const lineTotals = useMemo(() => {
     if (!showLineStats || !changes.length) return null;
     if (changes.some((f) => f.added === undefined || f.removed === undefined)) return null;
@@ -263,13 +286,14 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
     const build = (files: readonly LogChange[]) =>
       groupByDirectory ? buildFileTree(files, changeTreePath) : flatFileNodes(files, changeTreePath);
     const parents = [...new Set(changes.flatMap((f) => (f.group ? [f.group] : [])))];
-    if (!parents.length) return build(changes);
     // A merge with Show Changes to Parents (IDEA): its own changes, then a node per parent.
     const own = changes.filter((f) => !f.group);
     const ownNodes: FileTreeNode<LogChange>[] = own.length
       ? build(own)
-      : [{ key: "merge:none", name: tx("No merge conflicts"), file: null, children: [], count: 0 }];
-    return [
+      : parents.length
+        ? [{ key: "merge:none", name: tx("No merge conflicts"), file: null, children: [], count: 0 }]
+        : [];
+    const built: FileTreeNode<LogChange>[] = [
       ...ownNodes,
       ...parents.map((id): FileTreeNode<LogChange> => {
         const children = keyPrefixed(build(changes.filter((f) => f.group === id)), `parent:${id}:`);
@@ -284,6 +308,10 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
         };
       }),
     ];
+    const total = built.reduce((n, c) => n + c.count, 0);
+    const stats = nodeLineCount({ key: CHANGES_ROOT, name: "", file: null, children: built, count: total });
+    // One root node carries the total (IDEA's changes browser): selecting it selects everything.
+    return [{ key: CHANGES_ROOT, name: fileCount(total), file: null, children: built, count: total, stats }];
   }, [changes, groupByDirectory, changeTreePath, commits, commit, commitRoot]);
   const allDirs = useMemo(() => dirKeys(tree), [tree]);
   const ordered = useMemo(() => filesUnder(tree), [tree]);
@@ -306,8 +334,8 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
     }, PREVIEW_DELAY);
   };
 
-  // Follow only this pane's exact diff (path AND revisions); another commit or
-  // Compare with Local must not move its selection. Never take focus from F7.
+  // Follow only this pane's exact diff (path AND revisions), in an editor tab or a diff window;
+  // another commit or Compare with Local must not move its selection. Never take focus from F7.
   const isOnlySelected = useEffectEvent((key: string) => selectedKeys.size === 1 && selectedKeys.has(key));
   useEffect(() => {
     if (!active) return;
@@ -329,7 +357,12 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
       setDiffToReveal({ key });
     };
     followDiff(editor?.activeInput?.() ?? null);
-    return editor?.onActiveInputChange?.(followDiff);
+    const offWindow = onDiffWindowInput(followDiff);
+    const offEditor = editor?.onActiveInputChange?.(followDiff);
+    return () => {
+      offWindow();
+      offEditor?.();
+    };
   }, [active, ordered, allDirs, changeTreePath]);
 
   // Tree.reveal needs the expanded rows to have rendered. Suppress the reverse
@@ -340,6 +373,35 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
     treeRef.current?.reveal(diffToReveal.key);
     syncingDiff.current = false;
   }, [diffToReveal]);
+
+  // A blame click navigates to the commit and preselects the annotated file, as IDEA's
+  // changes browser does. Consume the request once this commit's files are in.
+  const revealFile = useGitLog((s) => s.revealFile);
+  const consumeRevealFile = useEffectEvent((path: string) => {
+    const hit = (files ?? []).find(
+      (f) =>
+        absolutePath(f.path, f.repo ?? commitRoot ?? undefined) === path ||
+        (f.oldPath != null && absolutePath(f.oldPath, f.repo ?? commitRoot ?? undefined) === path),
+    );
+    useGitLog.setState({ revealFile: null });
+    if (!hit) return;
+    const rel = changeTreePath(hit);
+    const key = `f:${rel}`;
+    const sel = new Set([key]);
+    setSelectedKeys(sel);
+    // Mirror a user click: selection previews the file (and reveals it below).
+    previewSelection(sel);
+    setExpanded((current) => {
+      const next = new Set(current ?? allDirs);
+      for (const dir of allDirs) if (rel.startsWith(dir.slice(2) + "/")) next.add(dir);
+      return next;
+    });
+    setDiffToReveal({ key });
+  });
+  useEffect(() => {
+    if (!active || !files || !revealFile || revealFile.id !== selected) return;
+    consumeRevealFile(revealFile.path);
+  }, [active, files, revealFile, selected]);
 
   useEffect(() => {
     if (!active) return;
@@ -442,6 +504,14 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
           onBlurCapture={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("vcsLogChangesFocus", false);
           }}
+          onCopy={(e) => {
+            // Ctrl/⌘C in the tree; text selected elsewhere in the pane copies as text.
+            if (!(e.target instanceof Element) || !e.target.closest('[role="tree"]')) return;
+            const text = copiedRows(tree, selectedKeys);
+            if (!text) return;
+            e.preventDefault();
+            e.clipboardData.setData("text/plain", text);
+          }}
         >
           <div className={styles.detailsBar} role="toolbar" aria-label={tx("Changed files")}>
             <IconButton
@@ -498,10 +568,7 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
                 {parentIndex < 0 ? tx("All Parents") : `${tx("Parent")} ${parentIndex + 1}`}
               </button>
             )}
-            <span className={styles.detailsCount}>
-              {files ? fileCount(changes.length) : ""}
-              {many ? " " + tx`in ${chosen.length} commits` : ""}
-            </span>
+            {many && <span className={styles.detailsCount}>{tx`in ${chosen.length} commits`}</span>}
             {lineTotals && <LineStats added={lineTotals.added} removed={lineTotals.removed} />}
             <span className={styles.grow} />
             <IconButton
@@ -714,6 +781,14 @@ function LineStats({ added, removed }: { added: number; removed: number }) {
 
 function ChangedFileRow({ node, flat = false }: { node: FileTreeNode<ChangedFile | LogChange>; flat?: boolean }) {
   const stats = nodeLineCount(node);
+  // The changes root: IDEA's root node with the total (its own line stats come pre-aggregated).
+  if (node.key === CHANGES_ROOT)
+    return (
+      <span className={styles.fileRow}>
+        <span className={styles.fileName}>{node.name}</span>
+        {node.stats && <LineStats added={node.stats.added} removed={node.stats.removed} />}
+      </span>
+    );
   // A merge's "No merge conflicts" and "Changes to <parent>" nodes are labels, not folders (IDEA's tag nodes).
   if (node.key === "merge:none") return <span className={clsx(styles.fileRow, styles.fileDir)}>{node.name}</span>;
   if (!node.file && node.key.startsWith("parent:") && !node.key.slice("parent:".length).includes(":"))

@@ -79,6 +79,8 @@ pub struct EditorAppearanceSettings {
     /// Gutter numbering: `absolute` | `relative` | `hybrid` (absolute on the caret line, distances elsewhere).
     pub line_number_mode: String,
     pub method_separators: bool,
+    /// Paint color values in style sheets with their own color behind the text.
+    pub color_preview_background: bool,
     /// Sub-options of `editor.showWhitespace`.
     pub whitespace_leading: bool,
     pub whitespace_inner: bool,
@@ -86,6 +88,8 @@ pub struct EditorAppearanceSettings {
     pub indent_guides: bool,
     /// Colour indent guides by depth (`--syn-rainbow-*`), while `indent_guides` is on.
     pub rainbow_indent_guides: bool,
+    /// Also tint each indent level's whitespace in its rainbow colour, while `rainbow_indent_guides` is on.
+    pub rainbow_indent_guides_fill: bool,
     /// Right margin and visual guides from Code Style.
     pub hard_wrap_guides: bool,
     pub intention_bulb: bool,
@@ -109,11 +113,13 @@ impl Default for EditorAppearanceSettings {
             line_numbers: true,
             line_number_mode: "absolute".into(),
             method_separators: false,
+            color_preview_background: false,
             whitespace_leading: true,
             whitespace_inner: true,
             whitespace_trailing: true,
             indent_guides: true,
             rainbow_indent_guides: false,
+            rainbow_indent_guides_fill: false,
             hard_wrap_guides: true,
             intention_bulb: true,
             render_doc_comments: false,
@@ -203,6 +209,7 @@ pub enum ImportsOnPaste {
 #[serde(default, rename_all = "camelCase")]
 pub struct FoldingSettings {
     pub show_outline: bool,
+    pub show_bottom_arrows: bool,
     pub outline_visibility: FoldingOutlineVisibility,
     pub file_header: bool,
     pub imports: bool,
@@ -214,6 +221,7 @@ impl Default for FoldingSettings {
     fn default() -> Self {
         Self {
             show_outline: true,
+            show_bottom_arrows: true,
             outline_visibility: FoldingOutlineVisibility::Hover,
             file_header: true,
             imports: true,
@@ -241,6 +249,8 @@ pub struct EditorTabsSettings {
     /// One row that doesn't fit: `scroll` the tabs panel | `squeeze` the tabs.
     pub one_row_overflow: String,
     pub pinned_separate_row: bool,
+    /// Tab titles in the small UI font.
+    pub small_labels: bool,
     pub show_file_icon: bool,
     pub show_extension: bool,
     pub show_directory_for_non_unique: bool,
@@ -267,6 +277,7 @@ impl Default for EditorTabsSettings {
             multiple_rows: false,
             one_row_overflow: "scroll".into(),
             pinned_separate_row: false,
+            small_labels: false,
             show_file_icon: true,
             show_extension: true,
             show_directory_for_non_unique: true,
@@ -275,7 +286,7 @@ impl Default for EditorTabsSettings {
             show_close_button: true,
             close_button_position: "right".into(),
             sort_alphabetically: false,
-            preview_tab: true,
+            preview_tab: false,
             open_at_end: false,
             tab_limit: 30,
             closing_policy: "lru".into(),
@@ -300,6 +311,8 @@ pub struct SmartKeysSettings {
     pub semicolon_at_statement_end: bool,
     /// Simultaneous `<tag></tag>` editing: renaming a tag renames its matching tag.
     pub simultaneous_tag_editing: bool,
+    /// Reformat a multi-line block when typing its closing `}`.
+    pub reformat_block_on_typing_brace: bool,
     /// Reformat on paste: `none` | `indentBlock` | `indentEachLine`.
     pub reformat_on_paste: String,
     /// Advanced Settings: Copy/Cut without a selection copies the whole caret lines.
@@ -351,6 +364,7 @@ impl Default for SmartKeysSettings {
             tab_out_of_pair: true,
             semicolon_at_statement_end: true,
             simultaneous_tag_editing: true,
+            reformat_block_on_typing_brace: true,
             reformat_on_paste: "indentEachLine".into(),
             copy_line_when_no_selection: true,
             select_copied_line: true,
@@ -377,6 +391,8 @@ pub struct CodeEditingSettings {
     pub quick_doc_delay: u32,
     /// Next / previous error goes to errors only (skips warnings).
     pub next_error_errors_only: bool,
+    /// Show the diagnostic producer and rule code beneath each message in editor hover tooltips.
+    pub show_diagnostic_source_on_hover: bool,
     pub sticky_lines_max: u32,
     pub sticky_lines_disabled_languages: Vec<String>,
 }
@@ -390,6 +406,7 @@ impl Default for CodeEditingSettings {
             quick_doc_on_hover: true,
             quick_doc_delay: 500,
             next_error_errors_only: true,
+            show_diagnostic_source_on_hover: true,
             sticky_lines_max: 5,
             sticky_lines_disabled_languages: Vec::new(),
         }
@@ -483,7 +500,7 @@ pub struct TextAttributesOverride {
     pub bold: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub italic: Option<bool>,
-    /// `underline` | `wave` | `strikeout` | `none`.
+    /// `underline` | `boldUnderline` | `boldDotted` | `wave` | `strikeout` | `none`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effect: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -653,6 +670,21 @@ impl Default for EncodingSettings {
 }
 
 #[cfg(test)]
+mod smart_keys_tests {
+    use super::SmartKeysSettings;
+
+    #[test]
+    fn reformat_block_on_typing_brace_defaults_to_true_for_existing_settings() {
+        let settings: SmartKeysSettings = serde_json::from_str(r#"{"pairBrackets":false}"#).unwrap();
+        assert!(!settings.pair_brackets);
+        assert!(settings.reformat_block_on_typing_brace);
+
+        let disabled: SmartKeysSettings = serde_json::from_str(r#"{"reformatBlockOnTypingBrace":false}"#).unwrap();
+        assert!(!disabled.reformat_block_on_typing_brace);
+    }
+}
+
+#[cfg(test)]
 mod encoding_mappings_tests {
     use super::EncodingSettings;
 
@@ -700,6 +732,7 @@ mod folding_tests {
     fn folding_outline_defaults_to_hover_for_existing_settings() {
         let settings: FoldingSettings = serde_json::from_str(r#"{"showOutline":false}"#).unwrap();
         assert!(!settings.show_outline);
+        assert!(settings.show_bottom_arrows);
         assert_eq!(settings.outline_visibility, FoldingOutlineVisibility::Hover);
     }
 
@@ -740,5 +773,16 @@ mod sticky_lines_tests {
             serde_json::from_value(serde_json::json!({"stickyLinesDisabledLanguages": json})).unwrap();
         assert_eq!(saved.sticky_lines_disabled_languages, ["markdown", "rust"]);
         assert_eq!(serde_json::to_value(saved).unwrap()["stickyLinesDisabledLanguages"], json);
+    }
+
+    #[test]
+    fn diagnostic_source_on_hover_defaults_to_true_and_round_trips() {
+        let legacy: CodeEditingSettings = serde_json::from_value(serde_json::json!({"quickDocOnHover": true})).unwrap();
+        assert!(legacy.show_diagnostic_source_on_hover);
+        let hidden: CodeEditingSettings =
+            serde_json::from_value(serde_json::json!({"showDiagnosticSourceOnHover": false})).unwrap();
+        assert!(!hidden.show_diagnostic_source_on_hover);
+        let serialized = serde_json::to_value(&hidden).unwrap();
+        assert_eq!(serialized["showDiagnosticSourceOnHover"], false);
     }
 }

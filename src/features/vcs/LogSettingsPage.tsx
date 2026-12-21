@@ -15,9 +15,14 @@ const OPTIONS: { key: Flag; label: string }[] = [
   { key: "refsOnLeft", label: "Show references on the left" },
 ];
 
+const BRANCHES: { key: Flag; label: string }[] = [
+  { key: "branchClickFilters", label: "Update branch filter on single click" },
+];
+
 const COLUMNS: { key: Flag; label: string }[] = [
   { key: "showAuthor", label: "Author" },
   { key: "showHash", label: "Hash" },
+  { key: "showRevision", label: "Revision" },
   { key: "showDate", label: "Date" },
   { key: "showGitHubChecks", label: "GitHub Commit Checks" },
 ];
@@ -43,6 +48,7 @@ export function LogSettingsPage() {
   return (
     <div className={styles.page}>
       <OptionGroup title="View Options">{OPTIONS.map(flag)}</OptionGroup>
+      <OptionGroup title="Branches pane">{BRANCHES.map(flag)}</OptionGroup>
       <OptionGroup title="Visible columns">{COLUMNS.map(flag)}</OptionGroup>
     </div>
   );

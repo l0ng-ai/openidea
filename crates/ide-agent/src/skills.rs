@@ -5,6 +5,7 @@
 //! resolved against the `[agents.skills.<name>]` policies of the global and workspace
 //! settings, and staged into a per-session folder the CLIs each receive their own way.
 
+use crate::frontmatter::{Frontmatter, unquote};
 use crate::{
     AgentCommand, AgentCommandSource, AgentSkill, AgentSkillMode, AgentSkillOrigin, AgentSkillPolicy, AgentSkillSource,
     AgentSkillState,
@@ -86,7 +87,7 @@ fn skills(dir: &Path) -> Vec<AgentCommand> {
                 return None;
             }
             let name = meta.get("name").filter(|n| !n.is_empty()).map(str::to_owned).or_else(|| file_name(&path))?;
-            Some(meta.command(name, &text, AgentCommandSource::Skill))
+            Some(frontmatter_command(&meta, name, &text, AgentCommandSource::Skill))
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -104,7 +105,12 @@ fn commands(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<AgentCommand>)
         } else if let Some(stem) = name.strip_suffix(".md")
             && let Ok(text) = std::fs::read_to_string(&path)
         {
-            out.push(Frontmatter::parse(&text).command(format!("{prefix}{stem}"), &text, AgentCommandSource::Command));
+            out.push(frontmatter_command(
+                &Frontmatter::parse(&text),
+                format!("{prefix}{stem}"),
+                &text,
+                AgentCommandSource::Command,
+            ));
         }
     }
 }
@@ -125,102 +131,23 @@ fn file_name(path: &Path) -> Option<String> {
     path.file_name()?.to_str().map(str::to_owned)
 }
 
-struct Frontmatter {
-    fields: Vec<(String, String)>,
-    lists: Vec<(String, Vec<String>)>,
-    body: usize,
-}
-
-impl Frontmatter {
-    fn parse(text: &str) -> Self {
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        let mut lines = text.split_inclusive('\n');
-        let mut offset = 0;
-        let mut fields: Vec<(String, String)> = Vec::new();
-        let mut lists: Vec<(String, Vec<String>)> = Vec::new();
-        match lines.next() {
-            Some(first) if first.trim_end() == "---" => offset += first.len(),
-            _ => return Self { fields, lists, body: 0 },
-        }
-        for line in lines {
-            offset += line.len();
-            let line = line.trim_end();
-            if line == "---" {
-                return Self { fields, lists, body: offset };
-            }
-            let unindented_list_item = (line == "-" || line.starts_with("- ") || line.starts_with("-\t"))
-                && fields.last().is_some_and(|(_, v)| v.is_empty());
-            if line.starts_with([' ', '\t']) || unindented_list_item {
-                let trimmed = line.trim();
-                if let Some(rest) = trimmed.strip_prefix('-')
-                    && (rest.is_empty() || rest.starts_with([' ', '\t']))
-                    && let Some((key, _)) = fields.last()
-                {
-                    let item = unquote(rest.trim());
-                    if !item.is_empty() {
-                        if let Some((_, existing)) = lists.iter_mut().find(|(k, _)| k == key) {
-                            existing.push(item.to_owned());
-                        } else {
-                            lists.push((key.clone(), vec![item.to_owned()]));
-                        }
-                    }
-                    if unindented_list_item {
-                        continue;
-                    }
-                }
-                if let Some((_, value)) = fields.last_mut() {
-                    if !value.is_empty() {
-                        value.push(' ');
-                    }
-                    value.push_str(trimmed);
-                }
-                continue;
-            }
-            if let Some((key, value)) = line.split_once(':') {
-                let value = value.trim();
-                let value = if matches!(value, ">" | "|" | ">-" | "|-") { "" } else { unquote(value) };
-                fields.push((key.trim().to_owned(), value.to_owned()));
-            }
-        }
-        // No closing fence: not frontmatter.
-        Self { fields: Vec::new(), lists: Vec::new(), body: 0 }
+/// `description`, else the body's first line.
+fn frontmatter_command(fm: &Frontmatter, name: String, text: &str, source: AgentCommandSource) -> AgentCommand {
+    let description = fm.get("description").filter(|d| !d.is_empty()).map(str::to_owned).unwrap_or_else(|| {
+        fm.body_text(text)
+            .lines()
+            .map(|l| l.trim().trim_start_matches('#').trim())
+            .find(|l| !l.is_empty())
+            .unwrap_or_default()
+            .to_owned()
+    });
+    AgentCommand {
+        name,
+        source,
+        description: truncate(&description),
+        hint: fm.get("argument-hint").filter(|h| !h.is_empty()).map(str::to_owned),
+        choices: Vec::new(),
     }
-
-    fn get(&self, key: &str) -> Option<&str> {
-        self.fields.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.as_str())
-    }
-
-    fn list(&self, key: &str) -> Option<&[String]> {
-        self.lists.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.as_slice())
-    }
-
-    /// `description`, else the body's first line.
-    fn command(&self, name: String, text: &str, source: AgentCommandSource) -> AgentCommand {
-        let description = self.get("description").filter(|d| !d.is_empty()).map(str::to_owned).unwrap_or_else(|| {
-            let body = text.get(self.body..).unwrap_or_default();
-            body.lines()
-                .map(|l| l.trim().trim_start_matches('#').trim())
-                .find(|l| !l.is_empty())
-                .unwrap_or_default()
-                .to_owned()
-        });
-        AgentCommand {
-            name,
-            source,
-            description: truncate(&description),
-            hint: self.get("argument-hint").filter(|h| !h.is_empty()).map(str::to_owned),
-            choices: Vec::new(),
-        }
-    }
-}
-
-fn unquote(value: &str) -> &str {
-    for q in ['"', '\''] {
-        if let Some(inner) = value.strip_prefix(q).and_then(|v| v.strip_suffix(q)) {
-            return inner;
-        }
-    }
-    value
 }
 
 fn truncate(s: &str) -> String {
@@ -322,7 +249,7 @@ pub fn discover_skills_with_indexed_files(
     let mut seen_workspaces: HashSet<PathBuf> = HashSet::new();
     let mut all_workspaces: Vec<PathBuf> = Vec::new();
     for ws in workspaces {
-        let canon = dunce::canonicalize(ws).unwrap_or_else(|_| ws.clone());
+        let canon = ide_core::canonicalize(ws).unwrap_or_else(|_| ws.clone());
         if seen_workspaces.insert(canon) {
             all_workspaces.push(ws.clone());
         }
@@ -333,7 +260,7 @@ pub fn discover_skills_with_indexed_files(
     // Nested monorepo packages (up to two levels below each workspace root, e.g. `apps/web`).
     for ws in &all_workspaces {
         for sub in monorepo_subdirs(ws, 2) {
-            let sub_canon = dunce::canonicalize(&sub).unwrap_or_else(|_| sub.clone());
+            let sub_canon = ide_core::canonicalize(&sub).unwrap_or_else(|_| sub.clone());
             if seen_workspaces.insert(sub_canon) {
                 roots.extend(WORKSPACE_ROOTS.iter().map(|(rel, source)| (sub.join(rel), *source)));
             }
@@ -341,7 +268,7 @@ pub fn discover_skills_with_indexed_files(
     }
     // Deeply nested packages (arbitrary depth) surfaced by the project file index.
     for sub in indexed_package_roots(&all_workspaces, indexed_skill_files) {
-        let sub_canon = dunce::canonicalize(&sub).unwrap_or_else(|_| sub.clone());
+        let sub_canon = ide_core::canonicalize(&sub).unwrap_or_else(|_| sub.clone());
         if seen_workspaces.insert(sub_canon) {
             roots.extend(WORKSPACE_ROOTS.iter().map(|(rel, source)| (sub.join(rel), *source)));
         }
@@ -350,7 +277,7 @@ pub fn discover_skills_with_indexed_files(
         roots.extend(HOME_ROOTS.iter().map(|(rel, source)| (home.join(rel), *source)));
     }
     let mut push_skill = |skill: AgentSkill| {
-        let path = dunce::canonicalize(&skill.path.0).unwrap_or_else(|_| skill.path.0.clone());
+        let path = ide_core::canonicalize(&skill.path.0).unwrap_or_else(|_| skill.path.0.clone());
         if !seen_paths.insert(path.clone()) {
             if let Some(existing) = out.iter_mut().find(|s| s.path.0 == path)
                 && existing.source != skill.source
@@ -450,7 +377,7 @@ fn indexed_package_roots(workspaces: &[PathBuf], indexed_skill_files: &[PathBuf]
         return Vec::new();
     }
     let workspace_pairs: Vec<(&Path, Option<PathBuf>)> =
-        workspaces.iter().map(|ws| (ws.as_path(), dunce::canonicalize(ws).ok())).collect();
+        workspaces.iter().map(|ws| (ws.as_path(), ide_core::canonicalize(ws).ok())).collect();
     let mut candidates: Vec<(usize, PathBuf)> = Vec::new();
     for file in indexed_skill_files {
         let Some(pkg_root) = package_root_of_skill_file(file) else { continue };
@@ -501,7 +428,7 @@ fn relative_within_workspaces(pkg_root: &Path, workspaces: &[(&Path, Option<Path
     if let Some(rel) = pick_shortest(&mut direct) {
         return Some(rel);
     }
-    let canon_pkg = dunce::canonicalize(pkg_root).ok()?;
+    let canon_pkg = ide_core::canonicalize(pkg_root).ok()?;
     let mut canonical = workspaces.iter().filter_map(|(_, canon_ws)| canon_pkg.strip_prefix(canon_ws.as_ref()?).ok());
     pick_shortest(&mut canonical)
 }
@@ -709,7 +636,7 @@ pub fn stage(
     home: Option<&Path>,
 ) -> std::io::Result<Delivery> {
     let mut out = Delivery::default();
-    let cwd = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let cwd = ide_core::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     // Only the native drivers take the farm, each its own tree; `provider` is their key
     // (`claude`, `copilot`, `codex`), anything else (an ACP agent) gets the `/` menu filter.
     let (claude_tree, copilot_tree, codex_tree) = match provider {
@@ -799,8 +726,8 @@ pub fn stage(
 /// Codex `[[skills.config]]` matches `path` against the canonical `SKILL.md` document path.
 fn codex_skill_md_path(skill_dir: &Path) -> String {
     let md = skill_dir.join("SKILL.md");
-    let md = dunce::canonicalize(&md)
-        .or_else(|_| dunce::canonicalize(skill_dir).map(|dir| dir.join("SKILL.md")))
+    let md = ide_core::canonicalize(&md)
+        .or_else(|_| ide_core::canonicalize(skill_dir).map(|dir| dir.join("SKILL.md")))
         .unwrap_or(md);
     // Skill roots are joined as `.agents/skills`; rebuilding from components gives Windows
     // one separator when the path could not be canonicalized.
@@ -809,7 +736,7 @@ fn codex_skill_md_path(skill_dir: &Path) -> String {
 
 fn direct_link_matches(root: &Path, name: &str, target: &Path) -> bool {
     let candidate = root.join(name);
-    candidate == target || dunce::canonicalize(&candidate).ok().as_deref() == Some(target)
+    candidate == target || ide_core::canonicalize(&candidate).ok().as_deref() == Some(target)
 }
 
 /// Claude Code sees this skill without the farm when `<dir>/.claude/skills/<name>` in `cwd`
@@ -818,7 +745,7 @@ fn direct_link_matches(root: &Path, name: &str, target: &Path) -> bool {
 /// they still get staged flat into the farm.
 fn native_claude(skill: &AgentSkill, cwd: &Path, home: Option<&Path>) -> bool {
     let target = skill.path.0.as_path();
-    let home_canon = home.map(|h| dunce::canonicalize(h).unwrap_or_else(|_| h.to_path_buf()));
+    let home_canon = home.map(|h| ide_core::canonicalize(h).unwrap_or_else(|_| h.to_path_buf()));
     for ancestor in cwd.ancestors() {
         if home_canon.as_deref().is_some_and(|h| h == ancestor) {
             break;
@@ -851,7 +778,7 @@ fn native_codex(skill: &AgentSkill, cwd: &Path, home: Option<&Path>) -> bool {
         }
     }
     if let Some(h) = home {
-        let h = dunce::canonicalize(h).unwrap_or_else(|_| h.to_path_buf());
+        let h = ide_core::canonicalize(h).unwrap_or_else(|_| h.to_path_buf());
         if is_under(target, &h.join(".codex/skills"))
             || is_under(target, &h.join(".agents/skills"))
             || direct_link_matches(&h.join(".codex/skills"), &skill.name, target)
@@ -1230,7 +1157,7 @@ mod tests {
     fn hub_staging_hands_each_cli_its_own_tree() {
         let tmp = tempfile::tempdir().unwrap();
         // Discovery reports canonical paths (macOS's temp folder is a symlink).
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let home = root.join("home");
         let repo = root.join("app");
         std::fs::create_dir_all(&repo).unwrap();
@@ -1392,7 +1319,7 @@ mod tests {
     #[test]
     fn hub_discovers_copilot_two_level_plugins_categories_monorepos_and_frontmatter_flags() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let home = root.join("home");
         let ws_a = root.join("ws-a");
         let ws_b = root.join("ws-b");
@@ -1467,7 +1394,7 @@ mod tests {
     #[test]
     fn plugin_skills_yield_to_workspace_and_user_and_stage_to_all_clis() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let ws = root.join("ws");
         let home = root.join("home");
         let plugin_pkg = root.join("plugins/acme.tools/1.0.0");
@@ -1530,7 +1457,7 @@ mod tests {
     #[test]
     fn parses_context_fork_and_paths_frontmatter_and_preserves_file_on_stage() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let ws = root.join("ws");
         let raw_md = "---\n\
             name: verify-ux\n\
@@ -1566,7 +1493,7 @@ mod tests {
     #[test]
     fn indexed_skill_files_discover_deep_monorepo_skills_and_respect_filters_and_precedence() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let ws = root.join("ws");
 
         let deep_grafana =

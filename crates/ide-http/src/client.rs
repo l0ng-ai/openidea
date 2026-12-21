@@ -174,9 +174,9 @@ pub async fn check_connection(proxy: &ProxySettings, url: &str, cancel: &Cancell
     Ok(format!("{} {}", status.as_u16(), status.canonical_reason().unwrap_or("")).trim_end().to_owned())
 }
 
-/// reqwest errors with their causes ("error sending request: … connection refused").
-pub fn describe(e: &reqwest::Error) -> String {
-    use std::error::Error;
+/// An error with its causes ("error sending request: … connection refused"), so
+/// messages surfaced to the user keep the step that actually failed.
+pub fn describe(e: &(dyn std::error::Error + 'static)) -> String {
     let mut msg = e.to_string();
     let mut source = e.source();
     while let Some(s) = source {
@@ -193,6 +193,51 @@ pub fn describe(e: &reqwest::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The updater wraps reqwest in its own error type (`tauri-plugin-updater`'s
+    /// `#[error(transparent)]` variant), so `describe` must follow `source` through
+    /// any error, not just `reqwest::Error`.
+    #[derive(Debug)]
+    struct ConnectRefused;
+    impl std::fmt::Display for ConnectRefused {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "tcp connect error: connection refused 127.0.0.1:55134")
+        }
+    }
+    impl std::error::Error for ConnectRefused {}
+
+    #[derive(Debug)]
+    struct WrappedRequest {
+        source: ConnectRefused,
+    }
+    impl std::fmt::Display for WrappedRequest {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(
+                f,
+                "error sending request for url (https://cnb.cool/l0ng-ai/openidea/-/releases/latest/download/latest.json)"
+            )
+        }
+    }
+    impl std::error::Error for WrappedRequest {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.source)
+        }
+    }
+
+    #[test]
+    fn describe_keeps_the_causes_behind_a_wrapped_error() {
+        let error = WrappedRequest { source: ConnectRefused };
+        assert_eq!(
+            describe(&error),
+            "error sending request for url (https://cnb.cool/l0ng-ai/openidea/-/releases/latest/download/latest.json): \
+             tcp connect error: connection refused 127.0.0.1:55134"
+        );
+    }
+
+    #[test]
+    fn describe_of_an_error_without_causes_is_unchanged() {
+        assert_eq!(describe(&ConnectRefused), "tcp connect error: connection refused 127.0.0.1:55134");
+    }
 
     #[test]
     fn auto_mode_rebuilds_the_shared_client_when_the_system_proxy_changes() {

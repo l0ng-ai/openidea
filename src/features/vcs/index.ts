@@ -3,6 +3,8 @@
  * editor change markers / annotations, Commit and Git tool windows, diff,
  * merge and Local History editors, remote operations.
  */
+import { auxiliaryWindow } from "@/platform/auxWindow";
+import { installInclusionSync } from "./inclusionSync";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { installBackendChangelists } from "./backendChangelists";
 import { gateByVcsKind } from "./vcsKind";
@@ -13,6 +15,7 @@ import { useTodoSettings } from "@/platform/todo";
 import { editorsFor, registerEditorContribution } from "@/editor/api";
 import {
   notifications,
+  onMergeResolved,
   provideChangesViewSelection,
   registerEditorKind,
   registerMenuGroup,
@@ -21,8 +24,8 @@ import {
   registerTitleItem,
   registerToolWindow,
 } from "@/workbench/contributions";
-import { executeAction, registerActions } from "@/platform/actions";
-import { getContext } from "@/platform/context";
+import { provideRevisionComparisonService } from "@/workbench/gitActions";
+import { executeAction, getAction, isActionEnabled, registerActions } from "@/platform/actions";
 import { lazyComponent } from "@/ui";
 import { commitWindowFocused, registerVcsActions } from "./actions";
 import { installChangelists } from "./changelists";
@@ -34,7 +37,14 @@ import {
   comparisonPaneIds,
   type BranchComparisonData,
 } from "./CompareBranches";
-import { controlLabel, controlOperation, inProgress, installOperationNoticeExpiry } from "./operations";
+import { registerPerforce } from "./perforce";
+import {
+  controlLabel,
+  controlOperation,
+  inProgress,
+  installOperationNoticeExpiry,
+  openGitRevisionComparison,
+} from "./operations";
 import { annotationsShown, blameSlot } from "./blame";
 import { activateRevisionAnnotations } from "./annotateRevisionProvider";
 import { inlineBlame } from "./inlineBlame";
@@ -46,15 +56,15 @@ import {
   useBranchesPopup,
 } from "./BranchWidget";
 import { SyncCommitsPopupHost } from "./SyncCommitsPopup";
-import { clearUnstashConflictNotices, showConflictsDialog } from "./conflictsUi";
+import { clearUnstashConflictNotices, mergeResolved, showConflictsDialog } from "./conflictsUi";
 import { registerCompareActions } from "./compare";
 import { activateDiffViewer } from "./diffViewer";
 import { installDiffEditorHost } from "./DiffWindow";
 import { VcsDialogHost } from "./dialogs";
-import { installCloneHandoff } from "./clone";
-import { changeMarkers } from "./gutter";
+import { installCloneFinishedEvents, installCloneHandoff } from "./clone";
+import { changeMarkers, hasLinkedHistory } from "./gutter";
 import { installHunkPopup } from "./HunkPopup";
-import { LOCAL_HISTORY_KIND } from "./localHistoryKind";
+import { LOCAL_HISTORY_KIND, LOCAL_SELECTION_HISTORY_KIND } from "./localHistoryKind";
 import { DIRECTORY_COMPARE_KIND, directoryCompareTitle, type DirectoryCompareData } from "./directoryCompareKind";
 import { SELECTION_HISTORY_KIND, type SelectionHistoryData } from "./selectionHistoryKind";
 import { registerLocalHistoryActions } from "./localHistoryActions";
@@ -71,8 +81,10 @@ import { registerWorktreeIncludeEditor } from "./worktreeInclude";
 import { activate as activateConflictMarkers } from "./conflictMarkers";
 import { MergeRebaseWidget } from "./MergeRebaseWidget";
 import { installFileConfirmations } from "./confirmations";
+import { installIgnoredAdditions } from "./ignoredAdditions";
 import { installIncomingCheck } from "./incoming";
 import { closeLogTab, installGitLog, selectGitTab, useGitLog } from "./logStore";
+import { installSvnToolWindow } from "./svnWorkingCopies";
 import {
   currentRepoRoot,
   annotateLabel,
@@ -109,6 +121,7 @@ function trackMergeRebaseItem(): () => void {
       dispose = registerTitleItem({
         id: "vcs.mergeRebase",
         title: "Merge/Rebase Widget",
+        icon: "git-merge",
         align: "left",
         priority: 11,
         component: MergeRebaseWidget,
@@ -134,6 +147,7 @@ function trackTitleItem(): () => void {
         registerTitleItem({
           id: "vcs.branch",
           title: "VCS Widget",
+          icon: "branch",
           align: "left",
           priority: 10,
           component: BranchWidget,
@@ -161,7 +175,7 @@ function trackTitleItem(): () => void {
  * The Commit tool window exists with the non-modal commit interface only; with the
  * modal one its tabs move to the Git tool window (and Commit… opens a dialog).
  */
-function trackCommitWindow(): () => void {
+export function trackCommitWindow(): () => void {
   let dispose: (() => void) | null = null;
   const sync = (nonModal: boolean) => {
     if (nonModal && !dispose) {
@@ -216,12 +230,14 @@ function registerGitContributions(): () => void {
     trackMergeRebaseItem(),
     installHunkPopup(),
     installCloneHandoff(),
+    installCloneFinishedEvents(),
     registerOverlay({ id: "vcs.branches", component: BranchesPopupHost }),
     registerOverlay({ id: "vcs.syncCommits", component: SyncCommitsPopupHost }),
     activateConflictBanner(),
     trackCommitWindow(),
     registerVcsToolWindow(),
     installVcsArgContext(),
+    provideRevisionComparisonService(openGitRevisionComparison),
     registerEditorContribution({
       id: "vcs.changeMarkers",
       order: 60,
@@ -232,11 +248,16 @@ function registerGitContributions(): () => void {
       menus: ["editorGutter"],
       order: 10,
       items: (_menu, { paths: [path] }) => {
-        if (!path || !getContext().vcsAvailable) return [];
-        const shown = editorsFor(path).some((h) => annotationsShown(h.view));
+        const action = getAction("vcs.annotate");
+        if (!path || !action || !isActionEnabled(action, undefined, path)) return [];
+        const editors = editorsFor(path);
+        const shown = editors.some((h) => annotationsShown(h.view));
+        const label = editors.some(({ view }) => hasLinkedHistory(view.state))
+          ? "Annotate with Git Blame"
+          : annotateLabel(path);
         return [
           {
-            label: shown ? "Close Annotations" : annotateLabel(path),
+            label: shown ? "Close Annotations" : label,
             run: () => void executeAction("vcs.annotate", path),
           },
         ];
@@ -330,6 +351,8 @@ export function installUnavailableReposNotice(): () => void {
             label: tx("Retry"),
             run: () => {
               void refreshNow();
+              // Drops worktrees Git removed; the backend's VcsChanged refreshes again when it does.
+              void call(commands.vcsRefreshRoots()).catch(() => undefined);
               void executeAction("project.refresh");
             },
           },
@@ -398,9 +421,11 @@ export function activate(): () => void {
     installSubmoduleNotice(),
     installUnavailableReposNotice(),
     clearUnstashConflictNotices,
+    onMergeResolved((path) => void mergeResolved(path)),
     installOperationNoticeExpiry(() => resolvedNoticeRepo),
     installRootSync(),
     installGitLog(),
+    installSvnToolWindow(),
     installDiagnosticsTracking(),
     installCommitChecks(),
     useTodoSettings.subscribe(() => {
@@ -426,13 +451,16 @@ export function activate(): () => void {
         .map(stripSlash);
     }),
     installFileConfirmations(),
+    installIgnoredAdditions(),
     installDiffEditorHost(),
+    auxiliaryWindow() === null ? installInclusionSync(null) : () => {},
     // Settings › Git › Sign-off commit: the default of Commit Options › Sign-off Commit.
     onWorkflowSettingsChange(
       (w) => w.vcs.git.signOff,
       (signOff) => useCommit.setState({ signOff }),
     ),
     registerVcsActions(),
+    registerPerforce(),
     activateSettingsPages(),
     registerLocalHistoryActions(),
     installChangelists(),
@@ -475,7 +503,7 @@ export function activate(): () => void {
       kind: "git-merge-diff",
       standalone: true,
       reusesPreviewTab: true,
-      component: lazyComponent(() => import("./GitMergeDiff").then((m) => m.GitMergeDiff)),
+      component: lazyComponent(() => import("./GitMergeDiff").then((m) => m.GitMergeDiffTab)),
       title: (input) => (input.data as { path: string }).path,
       icon: () => "diff",
       restorable: true,
@@ -500,6 +528,15 @@ export function activate(): () => void {
       kind: LOCAL_HISTORY_KIND,
       component: lazyComponent(() => import("./LocalHistory").then((m) => m.LocalHistoryEditor)),
       title: (input) => `Local History: ${baseName((input.data as { path: string }).path)}`,
+      icon: () => "clock",
+    }),
+    registerEditorKind({
+      kind: LOCAL_SELECTION_HISTORY_KIND,
+      component: lazyComponent(() => import("./LocalSelectionHistory").then((m) => m.LocalSelectionHistoryEditor)),
+      title: (input) => {
+        const { path, lines } = input.data as SelectionHistoryData;
+        return `Local History: ${baseName(path)}:${lines[0] + 1}-${lines[1] + 1}`;
+      },
       icon: () => "clock",
     }),
     registerEditorKind({

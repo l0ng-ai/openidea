@@ -22,6 +22,10 @@ pub fn run(identifier: &str) -> Option<i32> {
         return None;
     }
     let args: Vec<String> = args.collect();
+    #[cfg(target_os = "linux")]
+    if desktop_entry_launch(&args, std::io::IsTerminal::is_terminal(&std::io::stdout())) {
+        return Some(exec_app(&args));
+    }
     #[cfg(windows)]
     ide_cli::attach_console();
     Some(match client(identifier, &args) {
@@ -33,10 +37,35 @@ pub fn run(identifier: &str) -> Option<i32> {
     })
 }
 
+/// The desktop entry starts `openidea` and `openidea --new-window` by name, so the command
+/// installed in `~/.local/bin` receives them when it shadows the packaged `/usr/bin/openidea`.
+/// Those launches, the bare one only when no terminal is attached, go to the app itself.
+#[cfg(any(target_os = "linux", test))]
+fn desktop_entry_launch(args: &[String], terminal: bool) -> bool {
+    match args {
+        [] => !terminal,
+        [flag] => flag == "--new-window",
+        _ => false,
+    }
+}
+
+/// Replaces this process with the app, started with `args` as the desktop entry gives them.
+#[cfg(target_os = "linux")]
+fn exec_app(args: &[String]) -> i32 {
+    use std::os::unix::process::CommandExt;
+    let error = match std::env::current_exe() {
+        Ok(exe) => std::process::Command::new(exe).args(args).exec(),
+        Err(e) => e,
+    };
+    eprintln!("openidea: cannot start OpenIDEA: {error}");
+    1
+}
+
 fn client(identifier: &str, args: &[String]) -> Result<(), String> {
     let cwd = std::env::current_dir().map_err(|e| format!("no working directory: {e}"))?;
     let command = args::parse(args, &cwd)?;
     let diff = matches!(command, Command::Diff(_));
+    let new_window = matches!(command, Command::OpenInNewWindow(_));
     let targets = match command {
         Command::Help => {
             print!("{}", args::USAGE);
@@ -44,12 +73,13 @@ fn client(identifier: &str, args: &[String]) -> Result<(), String> {
         }
         Command::Version => {
             println!("OpenIDEA {}", env!("CARGO_PKG_VERSION"));
+            println!("Build #{}", option_env!("OPENIDEA_BUILD").unwrap_or("dev"));
             return Ok(());
         }
-        Command::Open(targets) | Command::Diff(targets) => targets,
+        Command::Open(targets) | Command::OpenInNewWindow(targets) | Command::Diff(targets) => targets,
     };
     let socket = socket::socket_path(identifier).ok_or("no cache directory for the OpenIDEA socket")?;
-    let request = Request { diff, ..Request::open(targets) };
+    let request = Request { diff, new_window, ..Request::open(targets) };
     let response = match socket::send(&socket, &request) {
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
             start_app()?;
@@ -117,13 +147,14 @@ pub fn serve(app: &AppHandle, identifier: &str) {
             if request.diff {
                 let mut targets = request.targets.into_iter();
                 if let (Some(left), Some(right)) = (targets.next(), targets.next()) {
+                    let base = targets.next().map(|base| base.path.into());
                     crate::windows::open_diff_files(
                         &handle,
-                        crate::windows::DiffFilesLaunch { left: left.path.into(), right: right.path.into() },
+                        crate::windows::DiffFilesLaunch { left: left.path.into(), right: right.path.into(), base },
                     );
                 }
             } else {
-                crate::windows::open_targets(&handle, request.targets);
+                crate::windows::open_targets(&handle, request.targets, request.new_window);
             }
         }) {
             Ok(()) => Response::Ok,
@@ -165,5 +196,16 @@ mod tests {
         let expected = cfg!(target_os = "macos").then(|| PathBuf::from("/Applications/OpenIDEA.app"));
         assert_eq!(app_bundle(exe), expected);
         assert_eq!(app_bundle(Path::new("/repo/target/debug/openidea")), None);
+    }
+
+    #[test]
+    fn desktop_entry_launches_go_to_the_app() {
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(desktop_entry_launch(&args(&[]), false));
+        assert!(!desktop_entry_launch(&args(&[]), true));
+        assert!(desktop_entry_launch(&args(&["--new-window"]), true));
+        assert!(desktop_entry_launch(&args(&["--new-window"]), false));
+        assert!(!desktop_entry_launch(&args(&["--new-window", "project"]), true));
+        assert!(!desktop_entry_launch(&args(&["project"]), false));
     }
 }

@@ -95,9 +95,10 @@ describe("changelists of a Subversion working copy", () => {
       unstaged,
       renamedFrom: null,
     });
-    const status = [
+    const status: FileStatus[] = [
       file("/p/wc/a.txt", "modified"),
       file("/p/wc/c.txt", "conflicted"),
+      { ...file("/p/wc/dir", "modified"), dir: true },
       file("/p/wc/new.txt", "untracked"),
       file("/p/wc/build", "ignored"),
       file("/p/git/g.txt", "modified"),

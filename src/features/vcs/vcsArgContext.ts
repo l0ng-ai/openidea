@@ -5,6 +5,7 @@
  */
 import type { ContextKeys } from "@/platform/context";
 import { registerArgContext } from "@/platform/actions";
+import { isGitActionArgument } from "@/workbench/gitActions";
 import { rootOf } from "./model";
 import { commitRepo } from "./multiRoot";
 import { provideVcsScope } from "@/workbench/contributions";
@@ -15,6 +16,7 @@ function rootsOf(arg: unknown, roots: readonly string[]): (string | null)[] {
   if (Array.isArray(arg)) return arg.flatMap((item) => rootsOf(item, roots));
   if (typeof arg === "string") return arg.startsWith("/") || /^[A-Za-z]:[\\/]/.test(arg) ? [rootOf(arg, roots)] : [];
   if (!arg || typeof arg !== "object") return [];
+  if (isGitActionArgument(arg)) return arg.gitAction.repositories.filter((repo) => roots.includes(repo));
   const o = arg as Record<string, unknown>;
   if ("summary" in o && "id" in o) {
     const repo = commitRepo(o as never);
@@ -31,7 +33,7 @@ function rootsOf(arg: unknown, roots: readonly string[]): (string | null)[] {
 /** `vcsKind` of what `arg` acts on, when all of it is in roots of one system. */
 export function vcsArgContext(arg: unknown): Partial<ContextKeys> | null {
   const { roots, kinds } = useVcs.getState();
-  if (roots.length < 2) return null;
+  if (!roots.length) return null;
   const found = rootsOf(arg, roots).filter((r): r is string => !!r);
   if (!found.length) return null;
   const systems = new Set(found.map((r) => kinds[r] ?? "git"));

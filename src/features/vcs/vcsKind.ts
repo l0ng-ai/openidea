@@ -18,6 +18,8 @@ const ANY_GIT = "vcsAnyGit != false";
 const SHELF = "vcsKind != perforce";
 const ANY_SHELF = "(vcsAnyGit != false || vcsKind == subversion)";
 export const SUBVERSION = "vcsKind == subversion";
+/** The project has a Subversion working copy, whichever root is selected (Git + SVN projects). */
+export const ANY_SUBVERSION = "vcsAnySvn == true";
 
 /** Git concepts: remotes, the index, rewriting history, tags, submodules, LFS. */
 const GIT_ONLY = new Set([
@@ -151,7 +153,8 @@ export function gateByVcsKind(actions: Action[]): Action[] {
 /**
  * How a root's version control system shows itself. A Subversion root has its own icon (a
  * central repository with two working copies) wherever the system is shown: the branch
- * widget, the tool window stripe, repository lists, Directory Mappings; Git keeps its icons.
+ * widget, repository lists, Directory Mappings; Git keeps its icons. The tool window stripe
+ * has the version control icon for every system, as IntelliJ's.
  */
 export function vcsIcon(kind: VcsKind): "subversion" | null {
   return kind === "subversion" ? "subversion" : null;
@@ -169,7 +172,7 @@ export function showCommitInLogLabel(kind: VcsKind): string {
   return kind === "subversion" ? "Show Revision in SVN Log" : "Show Commit in Git Log";
 }
 
-/** The tool window's stripe icon: Subversion's for a Subversion root, the VCS icon otherwise. */
-export function vcsToolWindowIcon(kind: VcsKind): string {
-  return kind === "subversion" ? "subversion" : "toolwindow-git";
+/** The tool window's stripe icon: the version control one for every system, as IntelliJ's. */
+export function vcsToolWindowIcon(_kind: VcsKind): string {
+  return "toolwindow-git";
 }

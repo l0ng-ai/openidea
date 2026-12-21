@@ -6,19 +6,22 @@
  * a plain template literal names its language too.
  *
  * The literal's text between `${…}` substitutions is parsed as one document of the embedded
- * language; the substitutions stay JavaScript.
+ * language; the substitutions stay JavaScript. A `// language=…` comment (`languageComments.ts`)
+ * names the language of any string literal after it.
  */
 import { LanguageDescription, LanguageSupport, LRLanguage, ParseContext, type Language } from "@codemirror/language";
 import { javascript } from "@codemirror/lang-javascript";
 import type { LRParser } from "@lezer/lr";
 import {
+  Parser,
   parseMixed,
   type Input,
   type NestedParse,
-  type Parser,
   type SyntaxNode,
   type SyntaxNodeRef,
+  type TreeFragment,
 } from "@lezer/common";
+import { commentInjection, languageIdCompletion, LANGUAGE_IDS, quotedContent } from "./languageComments";
 
 /** A mode by `LanguageDescription` name, with the tag patches of a file in that language. */
 export type TemplateLanguageResolver = (name: string) => Language | LanguageDescription | null;
@@ -69,7 +72,7 @@ function lastName(node: SyntaxNode, input: Input): string | null {
 }
 
 /** The literal's text between the backticks, without its `${…}` substitutions. */
-function contentRanges(template: SyntaxNode, input: Input): { from: number; to: number }[] {
+export function contentRanges(template: SyntaxNode, input: Input): { from: number; to: number }[] {
   const ranges: { from: number; to: number }[] = [];
   let from = template.from + 1;
   for (const sub of template.getChildren("Interpolation")) {
@@ -85,7 +88,12 @@ function contentRanges(template: SyntaxNode, input: Input): { from: number; to: 
 /** Styled-components and emotion bodies are declarations and nested rules, as in a `style` attribute. */
 const declarationParsers = new WeakMap<Parser, Parser>();
 
-function parserFor(name: string, resolve: TemplateLanguageResolver): Parser | null {
+/** The parser for mode `name`; CSS parses as declarations unless `css` asks for a whole stylesheet. */
+export function parserFor(
+  name: string,
+  resolve: TemplateLanguageResolver,
+  css: "declarations" | "stylesheet" = "declarations",
+): Parser | null {
   const mode = resolve(name);
   if (!mode) return null;
   let language: Language;
@@ -93,16 +101,39 @@ function parserFor(name: string, resolve: TemplateLanguageResolver): Parser | nu
     if (!mode.support) return ParseContext.getSkippingParser(mode.load());
     language = mode.support.language;
   } else language = mode;
-  if (name !== "CSS" || !(language instanceof LRLanguage)) return language.parser;
+  if (name !== "CSS" || css === "stylesheet" || !(language instanceof LRLanguage)) return language.parser;
   let parser = declarationParsers.get(language.parser);
   if (!parser)
     declarationParsers.set(language.parser, (parser = (language.parser as LRParser).configure({ top: "Styles" })));
   return parser;
 }
 
+const JS_COMMENTS = {
+  targets: new Set([
+    "VariableDeclaration",
+    "ExpressionStatement",
+    "ReturnStatement",
+    "ExportDeclaration",
+    "PropertyDeclaration",
+    "String",
+    "TemplateString",
+  ]),
+  literals: new Set(["String", "TemplateString"]),
+  joins: new Set(["BinaryExpression", "ParenthesizedExpression"]),
+  opaque: new Set(["Block", "ClassBody", "ArrowFunction", "FunctionExpression"]),
+  content: (literal: SyntaxNode, input: Input) =>
+    literal.name === "TemplateString" ? contentRanges(literal, input) : quotedContent(literal, input),
+};
+
+/** Completes the language id after `language=` in a comment. */
+const jsLanguageIdCompletion = languageIdCompletion(LANGUAGE_IDS);
+
 /** The nested parse for `node`, mounted on the tagged template or call so editing the tag re-parses it. */
 export function templateInjection(resolve: TemplateLanguageResolver) {
+  const comments = commentInjection(JS_COMMENTS, resolve);
   return (ref: SyntaxNodeRef, input: Input): NestedParse | null => {
+    const commented = comments(ref, input);
+    if (commented) return commented;
     // Called for every node on each parse: rule out the rest before materializing the node.
     if (ref.name !== "TaggedTemplateExpression" && ref.name !== "CallExpression" && ref.name !== "TemplateString")
       return null;
@@ -138,9 +169,55 @@ export function templateInjection(resolve: TemplateLanguageResolver) {
 
 type JavaScriptConfig = NonNullable<Parameters<typeof javascript>[0]>;
 
+/** A complete JSX element ends in `</tag>`, `</>` or `<tag/>`; nothing else produces these. */
+const JSX_CLOSE_MARKER = /<\/|\/>/;
+
+/** Whether `input` holds a JSX close marker, read in overlapping windows (a marker may straddle one). */
+function hasJsxCloseMarker(input: Input): boolean {
+  const window = 1 << 16;
+  for (let at = 0; at < input.length; at += window - 1) {
+    if (JSX_CLOSE_MARKER.test(input.read(at, Math.min(input.length, at + window)))) return true;
+  }
+  return false;
+}
+
+/**
+ * Picks the JSX or the plain-JS parser per document: with the JSX dialect on, a Flow-style
+ * generic (`Promise<number>`) parses as an unclosed JSX tag that swallows the rest of the
+ * file as JSX text, so documents without a close marker — where no complete element could
+ * exist — parse as plain JavaScript. Both parsers share the grammar's node ids, so fragments
+ * reused across a switch stay valid.
+ */
+class JsxByCloseMarker extends Parser {
+  constructor(
+    private readonly jsx: LRParser,
+    private readonly plain: LRParser,
+  ) {
+    super();
+  }
+  createParse(input: Input, fragments: readonly TreeFragment[], ranges: readonly { from: number; to: number }[]) {
+    return (hasJsxCloseMarker(input) ? this.jsx : this.plain).startParse(input, fragments, ranges);
+  }
+  configure(options: Parameters<LRParser["configure"]>[0]): LRParser {
+    return new JsxByCloseMarker(this.jsx.configure(options), this.plain.configure(options)) as unknown as LRParser;
+  }
+  hasWrappers(): boolean {
+    return this.jsx.hasWrappers();
+  }
+}
+
 /** `javascript(config)` that also parses embedded languages in template literals. */
 export function javascriptWithTemplates(config: JavaScriptConfig, resolve: TemplateLanguageResolver): LanguageSupport {
   const base = javascript(config);
-  const language = (base.language as LRLanguage).configure({ wrap: parseMixed(templateInjection(resolve)) });
-  return new LanguageSupport(language, base.support);
+  const withInjections = (support: LanguageSupport) =>
+    (support.language as LRLanguage).configure({ wrap: parseMixed(templateInjection(resolve)) });
+  const support = [base.support, base.language.data.of({ openideaCompletion: jsLanguageIdCompletion })];
+  if (!config?.jsx || config.typescript) return new LanguageSupport(withInjections(base), support);
+  // The LRLanguage constructor is TS-private but shares its `data` with `javascriptLanguage`,
+  // which `autoCloseTags`, completion and `isActiveAt` all key on; `define` would mint a new one.
+  const language = new (LRLanguage as unknown as new (data: unknown, parser: Parser) => LRLanguage)(
+    (base.language as LRLanguage).data,
+    new JsxByCloseMarker(withInjections(base).parser, withInjections(javascript({ ...config, jsx: false })).parser),
+  );
+  return new LanguageSupport(language, support);
 }

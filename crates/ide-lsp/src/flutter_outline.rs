@@ -77,6 +77,7 @@ fn item(conv: &Conv, path: &Path, node: Node) -> OutlineItem {
         visibility: None,
         implements: None,
         self_type: None,
+        flavor: None,
     }
 }
 

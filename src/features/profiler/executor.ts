@@ -1,13 +1,21 @@
 /** The "Profile" executor: runs a configuration under a profiler, then opens the snapshot. */
 import { executeAction } from "@/platform/actions";
-import { call, commands, isTauri, type ProfileMode, type ProfilerInstall, type RunConfig } from "@/platform/ipc";
+import {
+  call,
+  commands,
+  IpcError,
+  isTauri,
+  type ProfileMode,
+  type ProfilerInstall,
+  type RunConfig,
+} from "@/platform/ipc";
 import {
   notifications,
   toolWindowService,
   type ExecutorLaunch,
   type RunExecutorContribution,
 } from "@/workbench/contributions";
-import { allocationProfilerSupports, profilerSupports, treeNotice } from "./model";
+import { allocationProfilerSupports, liveObjectProfilerSupports, profilerSupports, treeNotice } from "./model";
 import { addSnapshot } from "./store";
 import { tx } from "@/platform/i18n";
 
@@ -64,7 +72,17 @@ async function prepare(config: RunConfig, mode: ProfileMode): Promise<ExecutorLa
     });
     return null;
   }
-  const plan = await call(commands.profilerPrepare(config, mode));
+  let plan;
+  try {
+    plan = await call(commands.profilerPrepare(config, mode));
+  } catch (e) {
+    // A profiler from the tool registry (dotnet-trace) installs only when the user says so.
+    if (e instanceof IpcError && e.data?.type === "tool" && e.data.missing) {
+      void executeAction("tools.promptInstall", { name: e.data.tool, refactoring: tx`Profile` });
+      return null;
+    }
+    throw e;
+  }
   if (plan.status === "unsupported") {
     notifications().notify({
       group: "run",
@@ -91,7 +109,13 @@ async function prepare(config: RunConfig, mode: ProfileMode): Promise<ExecutorLa
       void (async () => {
         try {
           const profile = await call(commands.profilerCollect(spec));
-          addSnapshot(config.name, profile, mode === "liveObjects" ? liveNotice(stopped) : treeNotice(profile));
+          addSnapshot(
+            config.name,
+            profile,
+            mode === "liveObjects" ? liveNotice(stopped) : treeNotice(profile),
+            undefined,
+            spec,
+          );
           try {
             toolWindowService().show("profiler", true);
           } catch {
@@ -109,12 +133,17 @@ async function prepare(config: RunConfig, mode: ProfileMode): Promise<ExecutorLa
       })();
     },
     // The profile lists the objects alive when the JVM exits, so collect first (a stopped program is not collected).
+    // Stop on Windows ends a JFR-recording JVM before it writes the recording, so it writes it first.
     beforeStop:
       mode === "liveObjects"
         ? async (runId) => {
             collected = await call(commands.profilerGcBeforeStop(runId)).catch(() => 0);
           }
-        : undefined,
+        : spec.kind === "jfr"
+          ? async (runId) => {
+              await call(commands.profilerJfrDumpBeforeStop(runId, spec)).catch(() => false);
+            }
+          : undefined,
   };
 }
 
@@ -140,14 +169,14 @@ const EXECUTORS: Record<
     label: (name) => tx`Profile '${name}' Allocations`,
     action: "run.profileAllocations",
     order: 21,
-    supports: allocationProfilerSupports,
+    supports: (c) => allocationProfilerSupports(c),
   },
   liveObjects: {
     id: "profilerLiveObjects",
     label: (name) => tx`Profile '${name}' Live Objects`,
     action: "run.profileLiveObjects",
     order: 22,
-    supports: allocationProfilerSupports,
+    supports: (c) => liveObjectProfilerSupports(c),
   },
 };
 

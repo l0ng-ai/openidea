@@ -56,7 +56,8 @@
   display: flex;
   flex-direction: column;
 }
-.flameBar {
+.flameBar,
+.treeBar {
   flex: none;
   display: flex;
   align-items: center;
@@ -85,7 +86,6 @@
   overflow: hidden;
   border-radius: 1px;
   color: var(--flame-fg);
-  cursor: pointer;
 }
 .frame:hover {
   outline: 1px solid var(--fg-muted);
@@ -219,6 +219,10 @@
 }
 .table tbody tr:hover {
   background: var(--bg-hover);
+}
+/* Windowed rows are padded with empty spacer rows: they are not rows to hover. */
+.table tbody tr.spacer:hover {
+  background: none;
 }
 .headerCell {
   padding: 0;

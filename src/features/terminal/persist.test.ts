@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { decode } from "./persist";
+import { decode, storageKey } from "./persist";
 import { useProject } from "@/platform/project";
 import {
+  adoptTerminal,
   closeAll,
   getSession,
   layoutGroups,
@@ -9,6 +10,7 @@ import {
   renameTab,
   splitTab,
   syncTerminalProject,
+  tabTitle,
   unbindTerminals,
   useTerminals,
 } from "./store";
@@ -131,6 +133,40 @@ describe("terminal tab memory", () => {
     expect(getSession(state().tabs[0]!.session)?.state.cwd).toBe("/other");
   });
 
+  it("restores which default-looking names are generated, explicit, or renamed", () => {
+    syncTerminalProject("/repo");
+    newTab("/repo");
+    const renamed = newTab("/repo");
+    renameTab(renamed.id, renamed.name);
+    newTab("/repo", "Local (3)");
+    syncTerminalProject(null);
+    syncTerminalProject("/repo");
+
+    expect(state().tabs.map((tab) => tab.generatedName)).toEqual([true, true, false]);
+    expect(state().tabs.map((tab) => tabTitle(tab, undefined, () => "本地"))).toEqual([
+      "本地",
+      "Local (2)",
+      "Local (3)",
+    ]);
+  });
+
+  it("still localizes generated names in older saved tabs without the flag", () => {
+    localStorage.setItem(
+      storageKey("/repo"),
+      JSON.stringify({
+        v: 1,
+        layout: "g",
+        tabs: [
+          { id: "one", name: "Local (2)", cwd: "/repo", group: "g" },
+          { id: "two", name: "Build (2)", cwd: "/repo", group: "g" },
+        ],
+      }),
+    );
+    syncTerminalProject("/repo");
+
+    expect(state().tabs.map((tab) => tabTitle(tab, undefined, () => "本地"))).toEqual(["本地 (2)", "Build (2)"]);
+  });
+
   it("reopens a predefined shell, and a one-shot command as a plain shell in the same directory", () => {
     syncTerminalProject("/repo");
     newTab("/repo", "zsh", { program: "/bin/zsh", args: [], shell: true });
@@ -186,6 +222,27 @@ describe("terminal tab memory", () => {
     const restored = sessionOf(state().tabs[0]!.session)!;
     expect(restored.state.cwd).toBe("/repo/gone");
     expect(restored.fallbackRoot).toBe("/repo");
+  });
+
+  it("releases a local project's terminals on leaving, for the project's other windows", () => {
+    syncTerminalProject("/repo");
+    const tab = newTab("/repo");
+    const session = getSession(tab.session) as unknown as { disposedWithKill?: unknown };
+    syncTerminalProject("/other");
+    expect(session.disposedWithKill).toBe("release");
+  });
+
+  it("shows a terminal another window of the project opened, attached to it, once", () => {
+    syncTerminalProject("/repo");
+    newTab("/repo");
+    adoptTerminal(7, "Local");
+    adoptTerminal(7, "Local");
+    expect(state().tabs).toHaveLength(2);
+    const adopted = getSession(state().tabs[1]!.session) as unknown as { attachTerminalId?: number | null };
+    expect(adopted.attachTerminalId).toBe(7);
+    syncTerminalProject(null);
+    adoptTerminal(8, "Local");
+    expect(state().tabs).toEqual([]);
   });
 
   it("reattaches live remote terminal ids without killing them on unbind and keeps two remote hosts apart", () => {

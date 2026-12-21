@@ -125,8 +125,11 @@ pub fn build(root: &Path, model: &BuildModel, id: &str, cache: &Path) -> IdeResu
         // POM's effective identity first; profiles and -D options can change its GAV.
         let output = cache.join("artifact-project.txt");
         let mut probe = top.options.clone();
-        let evaluate =
-            crate::maven::plugin_goal("help:evaluate", crate::maven::local_repository_for(&top.options).as_deref());
+        let evaluate = crate::maven::plugin_goal(
+            "help:evaluate",
+            crate::maven::local_repository_for(&top.options).as_deref(),
+            crate::maven::maven_version(&top.command),
+        );
         probe.extend([
             "-f".into(),
             root.join(&p.pom).to_string_lossy().into_owned(),
@@ -158,9 +161,8 @@ pub fn build(root: &Path, model: &BuildModel, id: &str, cache: &Path) -> IdeResu
             &script,
             format!(
                 r#"import org.gradle.util.GradleVersion
-
-gradle.projectsEvaluated {{
-    def p = gradle.rootProject.project({})
+{}
+def register = {{ p ->
     def artifact = {{ t ->
         t.dependsOn 'war'
         // Resolved here so the action holds no task or project (configuration cache).
@@ -177,9 +179,14 @@ gradle.projectsEvaluated {{
     if (GradleVersion.current() >= GradleVersion.version('4.9')) p.tasks.register('openideaTomcatArtifact', artifact)
     else p.tasks.create('openideaTomcatArtifact', artifact)
 }}
+// After the project's own `afterEvaluate` callbacks, as with `projectsEvaluated`; init scripts also
+// run in included builds, which may have a project at the same path.
+if (isolated) gradle.lifecycle.afterProject {{ p -> if (p.path == {path} && p.gradle.parent == null) p.afterEvaluate {{ register(p) }} }}
+else gradle.projectsEvaluated {{ register(gradle.rootProject.project({path})) }}
 "#,
-                groovy_literal(path),
-                groovy_literal(&manifest.to_string_lossy())
+                crate::gradle::ISOLATED_PROJECTS_SCRIPT,
+                groovy_literal(&manifest.to_string_lossy()),
+                path = groovy_literal(path),
             ),
         )?;
         let task = format!("{}:openideaTomcatArtifact", path.trim_end_matches(':'));
@@ -208,7 +215,8 @@ mod tests {
             linked_projects: Some(vec!["a".into(), "b".into()]),
             ..Default::default()
         };
-        let model = crate::load_linked(root, &root.join("cache"), None, &Default::default(), &settings);
+        let model =
+            crate::load_linked(root, &root.join("cache"), None, &Default::default(), &settings, &Default::default());
         let artifacts = super::artifacts(root, &model);
         assert_eq!(artifacts.len(), 2);
         assert_ne!(artifacts[0].id, artifacts[1].id);
@@ -269,6 +277,42 @@ mod tests {
         assert!(plan.args.contains(&":openideaTomcatArtifact".into()));
         assert!(fs::read_to_string(tmp.path().join("base/war.init.gradle")).unwrap().contains("? war.archiveFile :"));
         assert!(!crate::gradle::has_war_plugin("// plugins { war }"));
+    }
+
+    /// The WAR task's init script on a real Gradle, with and without Isolated Projects (#8261).
+    #[test]
+    fn gradle_war_artifact_builds_with_and_without_isolated_projects() {
+        let Some((gradle, version)) = crate::gradle::test_gradle() else {
+            eprintln!("skipped: needs JAVA_HOME and gradle (OPENIDEA_TEST_GRADLE)");
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
+        let builds = crate::gradle::write_test_builds(
+            &base,
+            // The build realizes tasks early and applies the WAR plugin in `afterEvaluate`.
+            "plugins { id 'java' }\ntasks.all {}\nafterEvaluate { apply plugin: 'war' }\n",
+            "plugins { java }\ntasks.all {}\nafterEvaluate { apply(plugin = \"war\") }\n",
+            &[("src/main/webapp/index.html", "war")],
+        );
+        for (root, isolated) in builds {
+            // Before Gradle 8.8 the script keeps reading the project from the root, as before.
+            if isolated && version < (8, 8) {
+                continue;
+            }
+            let cache = root.join("cache");
+            let mut model = crate::load(&root, &cache, None);
+            model.gradle[0].command = gradle.to_string_lossy().into_owned();
+            let id = artifacts(&root, &model).into_iter().find(|a| a.id.contains(":app")).expect("the app WAR").id;
+            for pass in if isolated { &["miss", "hit"][..] } else { &["run"][..] } {
+                let plan = build(&root, &model, &id, &cache).unwrap();
+                let out = crate::gradle::run_test_gradle(&root, &plan.cwd, &plan.command, &plan.args)
+                    .unwrap_or_else(|e| panic!("{pass}:\n{e}"));
+                assert_eq!(out.contains("Reusing configuration cache."), *pass == "hit", "{out}");
+                let war = fs::read_to_string(cache.join("artifact-path.txt")).unwrap();
+                assert!(Path::new(&war).is_file() && war.ends_with(".war"), "{war}");
+            }
+        }
     }
 
     #[test]
@@ -365,7 +409,8 @@ mod tests {
 
         let settings =
             ide_core::settings::MavenSettings { linked_projects: vec!["parent/pom.xml".into()], ..Default::default() };
-        let model = crate::load_linked(root, &root.join("cache"), None, &settings, &Default::default());
+        let model =
+            crate::load_linked(root, &root.join("cache"), None, &settings, &Default::default(), &Default::default());
         let plan = build(root, &model, "maven:pom.xml", &root.join("base")).unwrap();
         assert_eq!(plan.cwd, "parent");
         assert_eq!(&plan.args[..3], &["-pl", "..", "-am"]);

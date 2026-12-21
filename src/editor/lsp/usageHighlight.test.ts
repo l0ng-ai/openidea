@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EditorState } from "@codemirror/state";
+import { EditorState, StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { codeFolding, foldEffect, unfoldEffect } from "@codemirror/language";
 import type { Highlight, IdeError, Range } from "@/bindings";
 
 type R<T> = Promise<{ status: "ok"; data: T } | { status: "error"; error: IdeError }>;
@@ -20,6 +21,7 @@ vi.mock("@/platform/ipc", async (orig) => {
 
 const { navigationExtension, highlightUsages } = await import("./navigation");
 const { lspDoc } = await import("./lsp");
+const { scrollbarMarks } = await import("@/editor/api");
 
 const range = (line: number, col: number, endLine: number, endCol: number): Range => ({
   start: { line, col },
@@ -58,6 +60,22 @@ beforeEach(() => {
 afterEach(() => views.splice(0).forEach((v) => v.destroy()));
 
 describe("highlights of the element at the caret", () => {
+  it("marks every usage in the scrollbar's overview lane, writes in their own colour (#9090)", async () => {
+    cmd.lspDocumentHighlights.mockImplementation(() =>
+      ok([
+        { range: range(5, 13, 5, 14), kind: "write" },
+        { range: range(6, 11, 6, 12), kind: "read" },
+      ]),
+    );
+    const v = editor(at(6, 11));
+    highlightUsages(v);
+    await vi.waitFor(() => expect(v.state.facet(scrollbarMarks)).toHaveLength(2));
+    expect(v.state.facet(scrollbarMarks)).toEqual([
+      { from: at(5, 13), to: at(5, 14), color: "var(--identifier-under-caret-write-stripe)" },
+      { from: at(6, 11), to: at(6, 12), color: "var(--identifier-under-caret-stripe)" },
+    ]);
+  });
+
   it("paints a highlight over several lines as one block, as IDEA paints a text range", async () => {
     cmd.lspDocumentHighlights.mockImplementation(() => ok([{ range: range(1, 4, 3, 13), kind: "text" }]));
     const v = editor(at(1, 4));
@@ -91,6 +109,29 @@ describe("highlights of the element at the caret", () => {
       expect(lines(v)[3]!.querySelector(`span.cm-lsp-occurrence${suffix}`)?.textContent).toBe("        .c();");
     },
   );
+
+  it("colours a fold's placeholder when a usage is inside it, the write colour for a write", async () => {
+    cmd.lspDocumentHighlights.mockImplementation(() =>
+      ok([
+        { range: range(5, 13, 5, 14), kind: "write" },
+        { range: range(6, 11, 6, 12), kind: "read" },
+      ]),
+    );
+    const v = editor(at(5, 13));
+    v.dispatch({ effects: StateEffect.appendConfig.of(codeFolding()) });
+    const body = { from: at(5, 17), to: at(7, 0) - 1 };
+    v.dispatch({ effects: foldEffect.of(body) });
+    highlightUsages(v);
+    const placeholder = () => v.contentDOM.querySelector(".cm-foldPlaceholder");
+    await vi.waitFor(() => expect(placeholder()?.classList.contains("cm-lsp-fold-occurrence")).toBe(true));
+    // Only the read is inside the fold (the write is the parameter before it).
+    expect(placeholder()?.classList.contains("cm-lsp-fold-occurrence-write")).toBe(false);
+    v.dispatch({ effects: unfoldEffect.of(body) });
+    expect(placeholder()).toBeNull();
+    // A fold over the write too takes the write colour.
+    v.dispatch({ effects: foldEffect.of({ from: at(5, 6), to: at(7, 0) - 1 }) });
+    await vi.waitFor(() => expect(placeholder()?.classList.contains("cm-lsp-fold-occurrence-write")).toBe(true));
+  });
 
   it("keeps a single-line highlight on its text", async () => {
     cmd.lspDocumentHighlights.mockImplementation(() => ok([{ range: range(6, 11, 6, 12), kind: "read" }]));

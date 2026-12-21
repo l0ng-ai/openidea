@@ -163,7 +163,7 @@ impl PluginHost {
 
     fn endpoint_eligible(&self, plugin: &super::LoadedPlugin, root: &Path) -> bool {
         plugin.status().is_live()
-            && plugin.dev_root.as_deref().is_none_or(|r| r == root)
+            && self.enabled_for_project(plugin, Some(root))
             && !self.ui.items(POINT, Some(plugin.id())).is_empty()
             && {
                 let meta = plugin.meta.lock();
@@ -281,7 +281,7 @@ mod tests {
     #[test]
     fn validates_entire_rooted_batch_with_utf16_positions() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let file = root.join("routes.rb");
         std::fs::write(&file, "😀x\n").unwrap();
         let good = endpoint(file.clone());

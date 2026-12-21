@@ -561,7 +561,7 @@ test("usage locations and preview stay readable as the available space changes",
   await page.keyboard.press("Meta+Alt+F7");
   const popup = page.getByRole("dialog", { name: "Usages" });
   const scope = popup.getByRole("button", { name: "Scope" });
-  const openWindow = popup.getByRole("button", { name: /^Open in Find Window/ });
+  const openWindow = popup.getByRole("button", { name: "Open in Find Tool Window" });
   await expect(popup.getByTestId("usage-row")).toHaveCount(3);
   await popup.getByRole("button", { name: "Show Preview" }).click();
   const code = popup.getByRole("region", { name: "Preview" });
@@ -866,17 +866,172 @@ test("intention previews fit narrow windows and wrap long code lines", async ({ 
       const code = (await preview.boundingBox())!;
       return {
         popupFits: menu.x >= 0 && menu.y >= 0 && menu.x + menu.width <= 521 && menu.y + menu.height <= 541,
-        previewBelow: code.y >= list.y + list.height - 1,
+        // On the list's far side from the caret.
+        stacked: code.y >= list.y + list.height - 1 || code.y + code.height <= list.y + 1,
         previewFits: code.x >= menu.x && code.x + code.width <= menu.x + menu.width + 1,
       };
     })
-    .toEqual({ popupFits: true, previewBelow: true, previewFits: true });
+    .toEqual({ popupFits: true, stacked: true, previewFits: true });
   expect(await preview.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   await expect(preview.locator("pre")).toHaveCSS("font-size", "16px");
   await expect(options).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(popup).toBeHidden();
   await expect.poll(() => ipcCalls(page, "lsp_execute_code_action")).toHaveLength(1);
+});
+
+/** Opens ⌥⏎ with three server rows, whose previews differ in height, among rows without a preview. */
+async function openPreviewedIntentions(page: Page, viewport: { width: number; height: number }) {
+  await page.setViewportSize(viewport);
+  const editor = await openSample(page);
+  await page.evaluate(
+    ({ file, edit }) => {
+      const action = (title: string, newText: string | null) => ({
+        title,
+        kind: "refactor",
+        isPreferred: false,
+        disabledReason: null,
+        edit: null,
+        command: null,
+        data: newText,
+        server: 1,
+      });
+      window.__ipc.handlers.lsp_code_actions = () => [
+        action("Use the qualified type", "com.acme.orders.Order"),
+        action("Expand the type", "Order<\n" + "    Any,\n".repeat(14) + ">"),
+        action("Leave it", null),
+      ];
+      window.__ipc.handlers.lsp_resolve_code_action = async (args) => {
+        const { action } = args as { action: { data: string | null } };
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        const edits = [{ range: edit, new_text: action.data }];
+        return { ...action, edit: { files: action.data ? [{ kind: "edit", path: file, edits }] : [] } };
+      };
+      window.__ipc.handlers.lsp_execute_code_action = () => [];
+    },
+    { file: FILE, edit: range(20, 19, 24) },
+  );
+  await caretAt(editor, page, "val order: Order", "Order ");
+  const caretLine = (await editor.locator(".cm-line", { hasText: "val order: Order" }).boundingBox())!;
+  await page.keyboard.press("Alt+Enter");
+  const popup = page.getByRole("dialog", { name: "Intentions", exact: true });
+  const preview = popup.getByRole("region", { name: "Preview" });
+  const row = (name: string) => popup.getByRole("option", { name });
+  // Rows found without the server come first and have no preview: the panel isn't there yet.
+  await expect(row("Use the qualified type")).toBeVisible();
+  await expect(preview).toHaveCount(0);
+  await popup.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)));
+  return { popup, preview, row, caretLine };
+}
+
+/** The boxes every frame is painted with from here on: the list's, its first row's and the preview's. */
+function watchFrames(popup: Locator) {
+  return popup.evaluateHandle((element) => {
+    const seen: { list: string; preview: DOMRectReadOnly | null; text: string }[] = [];
+    const row = element.querySelector('[role="option"]')!;
+    // An intersection observer reports painted boxes, after the popup was positioned.
+    const sample = () => {
+      const preview = element.querySelector('[aria-label="Preview"]');
+      const text = preview?.textContent ?? "";
+      const observer = new IntersectionObserver((entries) => {
+        observer.disconnect();
+        const box = (target: Element | null) =>
+          entries.find((entry) => entry.target === target)?.boundingClientRect ?? null;
+        const { left, top, width, height } = box(element)!;
+        const list = [left, top, width, height, box(row)!.left, box(row)!.top].map(Math.round).join(" ");
+        seen.push({ list, preview: box(preview), text });
+      });
+      for (const target of [element, row, preview]) if (target) observer.observe(target);
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+    return seen;
+  });
+}
+
+for (const [layout, viewport] of [
+  ["below the caret", { width: 1400, height: 900 }],
+  ["below the caret, preview on the left", { width: 1050, height: 900 }],
+  ["above the caret", { width: 1400, height: 480 }],
+  ["below the caret, stacked", { width: 640, height: 1100 }],
+  ["above the caret, stacked", { width: 640, height: 480 }],
+] as const) {
+  test(`moving the mouse over the intentions never moves the list (${layout})`, async ({ workbench: page }) => {
+    const { popup, preview, row, caretLine } = await openPreviewedIntentions(page, viewport);
+    const list = (await popup.boundingBox())!;
+    const above = layout.startsWith("above");
+    if (above) expect(list.y + list.height).toBeLessThanOrEqual(caretLine.y + caretLine.height + 8);
+    else expect(list.y).toBeGreaterThanOrEqual(caretLine.y + caretLine.height - 8);
+
+    const watched = await watchFrames(popup);
+    await row("Leave it").hover();
+    await expect(preview).toHaveText("No changes in this file");
+    await row("Expand the type").hover();
+    await expect(preview).toContainText("Any,");
+    await row("Generate Requests for Controller").hover();
+    await expect(preview).toHaveText("Preview isn't available for this action");
+    await row("Use the qualified type").hover();
+    await expect(preview).toContainText("com.acme.orders.Order");
+    await row("Expand the type").hover();
+    await expect(preview).toContainText("Any,");
+
+    const frames = await watched.evaluate((seen) =>
+      seen.map(({ list, preview, text }) => ({ list, preview: preview?.toJSON() as DOMRect | undefined, text })),
+    );
+    expect([...new Set(frames.map((frame) => frame.list))]).toHaveLength(1);
+    const opened = frames.findIndex((frame) => frame.preview);
+    for (const { preview: box, text } of frames.slice(opened)) {
+      expect(text).not.toBe("");
+      expect(box!.width).toBeCloseTo(frames[opened]!.preview!.width, 0);
+      expect(box!.height).toBeLessThanOrEqual(300);
+      expect(box!.left).toBeGreaterThanOrEqual(6);
+      expect(box!.right).toBeLessThanOrEqual(viewport.width - 6);
+      expect(box!.top).toBeGreaterThanOrEqual(6);
+      expect(box!.bottom).toBeLessThanOrEqual(viewport.height - 6);
+      if (layout.endsWith("stacked")) {
+        expect(box!.left).toBeCloseTo(list.x, 0);
+        expect(above ? list.y - box!.bottom : box!.top - list.y - list.height).toBeCloseTo(4, 0);
+      } else {
+        expect(above ? box!.bottom - list.y - list.height : box!.top - list.y).toBeCloseTo(0, 0);
+        const left = layout.endsWith("left");
+        expect(left ? list.x - box!.right : box!.left - list.x - list.width).toBeCloseTo(4, 0);
+      }
+    }
+    expect(await ipcCalls(page, "lsp_resolve_code_action")).toHaveLength(3);
+  });
+}
+
+test("the intention preview scrolls, and the space beside it belongs to the editor", async ({ workbench: page }) => {
+  const { popup, preview, row } = await openPreviewedIntentions(page, { width: 1400, height: 900 });
+  const list = (await popup.boundingBox())!;
+  await row("Expand the type").hover();
+  await expect(preview).toContainText("Any,");
+  const tall = (await preview.boundingBox())!;
+
+  // Across the gap: the row stays selected.
+  const current = (await row("Expand the type").boundingBox())!;
+  await page.mouse.move(tall.x + 100, current.y + current.height / 2, { steps: 20 });
+  await page.mouse.wheel(0, 60);
+  await expect.poll(() => preview.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  await expect(row("Expand the type")).toHaveAttribute("aria-selected", "true");
+  await page.mouse.click(tall.x + 100, tall.y + 100);
+  await expect(popup).toBeVisible();
+
+  await row("Leave it").hover();
+  await expect(preview).toHaveText("No changes in this file");
+  const short = (await preview.boundingBox())!;
+  expect(short.height).toBeLessThan(60);
+  // Under the short preview, beside the list.
+  await page.mouse.click(short.x + 100, list.y + list.height - 10);
+  await expect(popup).toBeHidden();
+  await expect(page.locator(".cm-content").first()).toBeFocused();
+
+  await page.keyboard.press("Alt+Enter");
+  await row("Use the qualified type").hover();
+  await expect(preview).toContainText("com.acme.orders.Order");
+  await page.keyboard.press("Escape");
+  await expect(popup).toBeHidden();
+  await expect(page.locator(".cm-content").first()).toBeFocused();
 });
 
 test("diagnostics underline the range and ⌥⏎ applies the preferred quick fix", async ({ workbench: page }) => {

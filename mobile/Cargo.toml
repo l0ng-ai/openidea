@@ -1,0 +1,44 @@
+[package]
+name = "openidea-mobile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "OpenIDEA for phones: a client of a paired desktop's backend."
+
+[lib]
+name = "openidea_mobile_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+futures.workspace = true
+ide-jsonrpc.workspace = true
+ide-pair.workspace = true
+iroh = "1.3"
+parking_lot.workspace = true
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "net"] }
+uuid.workspace = true
+# Pairing by QR code; the crate is empty off Android and iOS.
+tauri-plugin-barcode-scanner = "2"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+security-framework = "3.7"
+security-framework-sys = "2"
+zeroize = "1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+base64.workspace = true
+p256 = "0.14"
+
+[dev-dependencies]
+ide-pair = { workspace = true, features = ["testing"] }
+p256 = "0.14"
+tempfile.workspace = true

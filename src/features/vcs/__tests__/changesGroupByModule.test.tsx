@@ -108,6 +108,19 @@ describe("resolveChangeModules", () => {
       { path: "/w/scala", name: "scala-svc", tool: undefined },
     ]);
   });
+
+  it("omits standalone excluded roots (linked worktrees, venvs) from change modules", () => {
+    const modules = resolveChangeModules({
+      projectRoot: "/w",
+      projectName: "workspace",
+      detected: [
+        { path: "app/src", kind: "source", detectedFrom: "app/Cargo.toml" },
+        { path: "kubernetes-services-style", kind: "excluded", detectedFrom: "kubernetes-services-style/.git" },
+        { path: ".venv", kind: "excluded", detectedFrom: ".venv/pyvenv.cfg" },
+      ],
+    });
+    expect(modules).toEqual([{ path: "/w/app", name: "app", tool: undefined }]);
+  });
 });
 
 describe("Group By › Module in ChangesTree", () => {
@@ -133,6 +146,7 @@ describe("Group By › Module in ChangesTree", () => {
               dependencies: [],
               profiles: [],
               javaVersion: 21,
+              sourceEncoding: null,
               projectRoot: "/w/base",
             },
             {
@@ -150,6 +164,7 @@ describe("Group By › Module in ChangesTree", () => {
               dependencies: [],
               profiles: [],
               javaVersion: 21,
+              sourceEncoding: null,
               projectRoot: "/w/basemdm",
             },
           ],

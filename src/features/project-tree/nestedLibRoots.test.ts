@@ -74,6 +74,17 @@ describe("nested library roots (#7444)", () => {
     ]);
   });
 
+  it("counts normalized Windows ancestors and trailing separators", () => {
+    const sdk = String.raw`C:\SDK`;
+    const keys = rowKeys(group(sdk, "C:/SDK/", "C:/SDK/site-packages", "C:/SDK2"), new Map([["/p", []]]));
+    expect(keys).toEqual([
+      libKey("externalLibraries/< Python >", sdk),
+      libKey("externalLibraries/< Python >/nested", "C:/SDK/"),
+      libKey("externalLibraries/< Python >/nested/nested", "C:/SDK/site-packages"),
+      libKey("externalLibraries/< Python >", "C:/SDK2"),
+    ]);
+  });
+
   it("resolves a nested root's key back to its folder", () => {
     const keys = rowKeys(group(L, `${L}/site-packages`), new Map([["/p", []]]));
     expect(keys.map(pathOfKey)).toEqual([L, `${L}/site-packages`]);

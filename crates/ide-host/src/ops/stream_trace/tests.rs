@@ -46,6 +46,11 @@ fn frame(line: u32) -> StackFrame {
         column: 8,
         presentation_hint: None,
         instruction_pointer_reference: None,
+        source_url: None,
+        missing_source: None,
+        adapter_source: false,
+        decompiled: false,
+        module: None,
     }
 }
 
@@ -268,7 +273,7 @@ struct Fixture {
 impl Fixture {
     async fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir_all(root.join("src")).unwrap();
         let source = root.join("src/Chains.java");

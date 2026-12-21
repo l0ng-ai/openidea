@@ -2,6 +2,8 @@
 import { writeClipboardText } from "@/platform/clipboard";
 import { useEffect, useState, type CSSProperties } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import type { EditorState } from "@codemirror/state";
+import type { VirtualElement } from "@floating-ui/react-dom";
 import type { EditorView } from "@codemirror/view";
 import { executeAction } from "@/platform/actions";
 import { shortcutLabel } from "@/platform/keymap";
@@ -52,24 +54,40 @@ export function closeHunkPopup() {
   render(null);
 }
 
-export function openHunkPopup(view: EditorView, hunk: EditorHunk, path: string) {
-  const doc = view.state.doc;
-  const from = Math.min(hunk.from, doc.length);
-  const to = Math.min(Math.max(from, hunk.to - 1), doc.length);
-  const anchor = {
+/** The line the popup hangs under: the clicked line, else the change's first one. */
+export function hunkPopupAnchorLine(state: EditorState, hunk: EditorHunk, at?: number) {
+  const doc = state.doc;
+  const last = Math.min(Math.max(hunk.from, hunk.to - 1), doc.length);
+  const pos = at != null && at >= hunk.from && at <= hunk.to ? Math.min(at, last) : Math.min(hunk.from, doc.length);
+  return doc.lineAt(pos);
+}
+
+/**
+ * The popup hangs under the line the user clicked in the change, as in IDEA, so a
+ * long change block does not push it to the block's last line. Stepping to another
+ * change (`at` unset) hangs it under that change's first line.
+ */
+export function hunkPopupAnchor(view: EditorView, hunk: EditorHunk, at?: number): VirtualElement {
+  return {
     contextElement: view.scrollDOM,
     getBoundingClientRect: () => {
-      const start = view.coordsAtPos(from);
+      const line = hunkPopupAnchorLine(view.state, hunk, at);
+      const start = view.coordsAtPos(line.from);
       const visible = view.scrollDOM.getBoundingClientRect();
       const gutter = view.dom.querySelector(".cm-openidea-lane")?.getBoundingClientRect();
       const x = Math.max(start?.left ?? visible.left, gutter?.right ?? visible.left);
-      const top = view.documentTop + view.lineBlockAt(from).top;
-      const bottom = hunk.to > hunk.from ? view.documentTop + view.lineBlockAt(to).bottom : top;
+      const top = view.documentTop + view.lineBlockAt(line.from).top;
+      // A change that only deletes lines has no line of its own: the popup sits above the marker.
+      const bottom = hunk.to > hunk.from ? view.documentTop + view.lineBlockAt(line.from).bottom : top;
       const clampY = (y: number) => Math.min(visible.bottom, Math.max(visible.top, y));
-      // Flipping above the change leaves the current lines in the editor visible.
+      // Flipping above the anchor leaves the current lines in the editor visible.
       return new DOMRect(x, clampY(top), 0, Math.max(0, clampY(bottom) - clampY(top)));
     },
   };
+}
+
+export function openHunkPopup(view: EditorView, hunk: EditorHunk, path: string, at?: number) {
+  const anchor = hunkPopupAnchor(view, hunk, at);
   const width = Math.max(240, view.scrollDOM.getBoundingClientRect().right - anchor.getBoundingClientRect().left);
   render({ view, hunk, path, anchor, width, id: ++seq });
 }

@@ -1,6 +1,8 @@
-import { StateEffect, StateField, type Text, type Range as DecorationRange } from "@codemirror/state";
+import { StateEffect, StateField, findClusterBreak, type Text, type Range as DecorationRange } from "@codemirror/state";
 import {
   Decoration,
+  ViewPlugin,
+  type ViewUpdate,
   EditorView,
   WidgetType,
   hoverTooltip,
@@ -9,16 +11,18 @@ import {
   type DecorationSet as CmDecorations,
   type Tooltip,
 } from "@codemirror/view";
-import type { Decoration as PluginDecoration, DecorationSet, Range } from "@/bindings";
+import type { CardAction, Decoration as PluginDecoration, DecorationSet, Range } from "@/bindings";
 import { registerEditorContribution, useEditorRegistry, type EditorDocContext } from "@/editor/api";
-import { resizableDecorationHover } from "./decorationHover";
+import { cardActionRow, resizableDecorationHover } from "./decorationHover";
 import { highlightInto, loadMarkdown, markupToHtml, renderMarkup } from "@/editor/lsp/markdown";
 import { foldChipWidth } from "@/editor/core/cm/folding";
+import { executeAction } from "@/platform/actions";
 import { commands, isTauri } from "@/platform/ipc";
 import { logError } from "@/platform/errorLog";
 import { useProject } from "@/platform/project";
 import { addPathIconProvider, bumpFileIconRevision } from "@/ui";
 import { setFileDecorations, type FileDecoration } from "@/workbench/contributions";
+import { pluginActionId } from "./corePoints";
 import styles from "./decorations.module.css";
 
 const snapshots = new Map<string, DecorationSet[]>();
@@ -148,10 +152,46 @@ function colorStyle(item: PluginDecoration, background: boolean): string | null 
   return css.length ? `${css.join("; ")};` : null;
 }
 
+/** A label's own colors (API 1.25), as the custom properties its `::before` reads. */
+function labelStyle(item: PluginDecoration): string | null {
+  const foreground = hexColor(item.colors?.foreground);
+  const background = hexColor(item.colors?.background);
+  const css = [foreground && `--label-fg: ${foreground}`, background && `--label-bg: ${background}`].filter(Boolean);
+  return css.length ? `${css.join("; ")};` : null;
+}
+
 /** The class an editor item renders with: a palette style, or none for an item that brings its own colors. */
 function itemClass(item: PluginDecoration): string | null {
+  if (item.label) return "";
   if (Object.hasOwn(colors, item.style)) return styles[item.style] ?? "";
   return item.style === "" && colorStyle(item, true) ? "" : null;
+}
+
+/**
+ * An inline label (API 1.25 `set-labels`) at a line end, where there is no character to carry it:
+ * an empty inline span, so it adds no break opportunity and wraps with the text before it.
+ */
+class LabelEnd extends WidgetType {
+  constructor(
+    readonly text: string,
+    readonly css: string | null,
+    readonly flip: boolean,
+  ) {
+    super();
+  }
+  eq(other: LabelEnd) {
+    return other.text === this.text && other.css === this.css && other.flip === this.flip;
+  }
+  toDOM() {
+    const span = document.createElement("span");
+    span.className = (styles.label ?? "") + (this.flip ? ` ${styles.labelFlip ?? ""}` : "");
+    span.dataset.label = this.text;
+    if (this.css) span.style.cssText = this.css;
+    return span;
+  }
+  ignoreEvent() {
+    return false;
+  }
 }
 
 class AfterText extends WidgetType {
@@ -254,12 +294,13 @@ interface PlacedHover {
   label: number;
   after: string | null;
   markdown: string;
+  actions: CardAction[];
 }
 
 /** One placed snapshot item: the mapped range plus everything needed to re-place its drawing. */
 interface Piece {
   plugin: string;
-  /** The range as the plugin published it, for matching a later snapshot (refreshedMarkdown). */
+  /** The range as the plugin published it, for matching a later snapshot (refreshedCard). */
   range: Range;
   from: number;
   to: number;
@@ -269,8 +310,11 @@ interface Piece {
   className: string | null;
   hover: string | null;
   markdown: string;
+  actions: CardAction[];
   css: string | null;
   markCss: string | null;
+  /** An inline label's text, drawn over the text at `from`. */
+  label: string | null;
 }
 
 /** The end of a line by number, clamped to the document (edits may have removed lines). */
@@ -285,8 +329,9 @@ interface OpenHover {
   range: Range;
   after: string | null;
   close: () => void;
-  dom: HTMLElement;
   uiMode: EditorDocContext["uiMode"];
+  /** Rebuild the body (action row + Markdown) for republished data. */
+  refresh: (markdown: string, actions: CardAction[]) => void;
 }
 
 const openHovers = new Set<OpenHover>();
@@ -298,7 +343,7 @@ function sameRange(a: Range, b: Range) {
 }
 
 /** The conversation a plugin now has for an open card, if it is still there. */
-function refreshedMarkdown(card: OpenHover) {
+function refreshedCard(card: OpenHover): { markdown: string; actions: CardAction[] } | null {
   for (const set of currentSets(snapshots.get(card.plugin) ?? [], false))
     if (!set.tree && set.path === card.path)
       for (const item of set.items)
@@ -308,7 +353,7 @@ function refreshedMarkdown(card: OpenHover) {
           item.after === card.after &&
           sameRange(item.range, card.range)
         )
-          return item.markdownHover;
+          return { markdown: item.markdownHover, actions: item.actions ?? [] };
   return null;
 }
 
@@ -352,8 +397,8 @@ function renderPluginMarkdown(value: string, language: string | null): HTMLEleme
 function refreshOpenHovers(plugin: string) {
   for (const card of openHovers) {
     if (card.plugin !== plugin) continue;
-    const markdown = refreshedMarkdown(card);
-    if (markdown) card.dom.replaceChildren(renderPluginMarkdown(markdown, card.uiMode));
+    const next = refreshedCard(card);
+    if (next) card.refresh(next.markdown, next.actions);
     else card.close();
   }
 }
@@ -363,14 +408,29 @@ interface PlacedDecorations {
   hovers: PlacedHover[];
   /** One entry per placed snapshot item; positions are mapped piece by piece (see update). */
   pieces: Piece[];
+  /** Labels drawn leftwards from their character, which would cross the text's right edge (see labelEdges). */
+  flipped: ReadonlySet<number>;
 }
+
+const setFlippedLabels = StateEffect.define<ReadonlySet<number>>();
+
+/** A label's width in columns: East Asian wide characters take two. */
+const labelColumns = (text: string) => [...text].reduce((n, c) => n + ((c.codePointAt(0) ?? 0) >= 0x1100 ? 2 : 1), 0);
 
 export function decorationExtension(ctx: EditorDocContext) {
   const field = StateField.define<PlacedDecorations>({
     create: (state) => build(state.doc),
     update: (value, tr) => {
-      if (tr.effects.some((e) => e.is(refresh))) return build(tr.state.doc);
-      if (!tr.docChanged) return value; // A caret move must not drop the hover data.
+      // The text is unchanged, so last measure's flips still hold until the next one corrects them.
+      if (tr.effects.some((e) => e.is(refresh))) return build(tr.state.doc, value.flipped);
+      const flip = tr.effects.find((e) => e.is(setFlippedLabels));
+      if (!tr.docChanged) {
+        if (!flip) return value; // A caret move must not drop the hover data.
+        const marks: DecorationRange<Decoration>[] = [];
+        const hovers: PlacedHover[] = [];
+        place(value.pieces, tr.state.doc, marks, hovers, flip.value);
+        return { decorations: Decoration.set(marks, true), hovers, pieces: value.pieces, flipped: flip.value };
+      }
       // Plugin snapshots hold stale (line, col) data until republished, so a plain rebuild
       // would anchor marks back to pre-edit columns. Positions are mapped instead — piece by
       // piece — with one exception: an `after` label is glued to the end of its line, while
@@ -382,20 +442,30 @@ export function decorationExtension(ctx: EditorDocContext) {
       const marks: DecorationRange<Decoration>[] = [];
       const hovers: PlacedHover[] = [];
       const pieces: Piece[] = [];
+      const mappedFlips = new Set<number>();
       for (const piece of value.pieces) {
         const to = tr.changes.mapPos(piece.to, -1);
         // An empty range (a point annotation) stays a point before what is typed at it.
         const from = piece.from === piece.to ? to : tr.changes.mapPos(piece.from, 1);
         if (from > to) continue; // The edit deleted the item's text: drop it until republish.
+        if (piece.label != null && piece.from < piece.to && from === to) continue; // Its character too.
+        if (value.flipped.has(piece.from)) mappedFlips.add(from);
         pieces.push({ ...piece, from, to, line: tr.newDoc.lineAt(to).number });
       }
-      place(pieces, tr.newDoc, marks, hovers);
-      return { decorations: Decoration.set(marks, true), hovers, pieces };
+      const flipped = flip?.value ?? mappedFlips;
+      place(pieces, tr.newDoc, marks, hovers, flipped);
+      return { decorations: Decoration.set(marks, true), hovers, pieces, flipped };
     },
     provide: (field) => EditorView.decorations.from(field, (value) => value.decorations),
   });
 
-  const place = (pieces: Piece[], doc: Text, marks: DecorationRange<Decoration>[], hovers: PlacedHover[]) => {
+  const place = (
+    pieces: Piece[],
+    doc: Text,
+    marks: DecorationRange<Decoration>[],
+    hovers: PlacedHover[],
+    flipped: ReadonlySet<number>,
+  ) => {
     for (const piece of pieces) {
       const { from, to } = piece;
       const label = lineEnd(doc, piece.line);
@@ -409,7 +479,25 @@ export function decorationExtension(ctx: EditorDocContext) {
           label,
           after: piece.after,
           markdown: piece.markdown,
+          actions: piece.actions,
         });
+      }
+      if (piece.label != null) {
+        // The label covers the character it marks: a `::before` on that character's own span,
+        // so it moves with it through wrapping, folding and zoom.
+        if (from < to) {
+          const attributes: Record<string, string> = { "data-label": piece.label };
+          if (piece.markCss) attributes.style = piece.markCss;
+          const flip = flipped.has(from) ? ` ${styles.labelFlip ?? ""}` : "";
+          marks.push(Decoration.mark({ class: (styles.label ?? "") + flip, attributes }).range(from, to));
+        } else {
+          marks.push(
+            Decoration.widget({ widget: new LabelEnd(piece.label, piece.markCss, flipped.has(from)), side: 1 }).range(
+              from,
+            ),
+          );
+        }
+        continue;
       }
       if (from < to) {
         marks.push(
@@ -436,7 +524,7 @@ export function decorationExtension(ctx: EditorDocContext) {
     }
   };
 
-  const build = (doc: Text): PlacedDecorations => {
+  const build = (doc: Text, flipped: ReadonlySet<number> = new Set()): PlacedDecorations => {
     const marks: DecorationRange<Decoration>[] = [];
     const hovers: PlacedHover[] = [];
     const pieces: Piece[] = [];
@@ -446,9 +534,17 @@ export function decorationExtension(ctx: EditorDocContext) {
           for (const item of set.items) {
             const className = itemClass(item);
             if (className == null) continue;
-            const from = offset(doc, item.range.start),
+            let from = offset(doc, item.range.start),
               to = offset(doc, item.range.end);
             if (from == null || to == null || from > to) continue;
+            const line = item.label ? doc.lineAt(from) : null;
+            if (line && from < line.to) {
+              // A label marks the whole grapheme at its position (an emoji sequence, a letter with its
+              // accents): a span around part of one would change its shape.
+              const end = findClusterBreak(line.text, from - line.from);
+              from = line.from + findClusterBreak(line.text, end, false);
+              to = line.from + end;
+            }
             pieces.push({
               plugin,
               range: item.range,
@@ -459,13 +555,15 @@ export function decorationExtension(ctx: EditorDocContext) {
               className,
               hover: item.hover,
               markdown: item.markdownHover || "",
+              actions: item.actions ?? [],
               css: colorStyle(item, false),
-              markCss: colorStyle(item, true),
+              markCss: item.label ? labelStyle(item) : colorStyle(item, true),
+              label: item.label ?? null,
             });
           }
         }
-    place(pieces, doc, marks, hovers);
-    return { decorations: Decoration.set(marks, true), hovers, pieces };
+    place(pieces, doc, marks, hovers, flipped);
+    return { decorations: Decoration.set(marks, true), hovers, pieces, flipped };
   };
 
   const tooltip: ReturnType<typeof hoverTooltip> = hoverTooltip(
@@ -477,7 +575,48 @@ export function decorationExtension(ctx: EditorDocContext) {
     ),
     { hideOnChange: true },
   );
-  return [field, tooltip];
+  // Like AceJump's tags, a label that would cross the text's right edge is drawn leftwards from its
+  // character, so it never widens the scroll area. Read from the drawn labels, only while there are any.
+  const labelEdges = ViewPlugin.fromClass(
+    class {
+      constructor(view: EditorView) {
+        this.check(view);
+      }
+      // Any update may move a label (an inlay hint arriving before it, say), so every one is checked.
+      update(u: ViewUpdate) {
+        this.check(u.view);
+      }
+      check(view: EditorView) {
+        const { pieces, flipped } = view.state.field(field);
+        if (!flipped.size && !pieces.some((p) => p.label != null)) return;
+        view.requestMeasure({
+          key: this,
+          read: (v) => {
+            const right = v.contentDOM.getBoundingClientRect().right;
+            const next = new Set<number>();
+            for (const el of v.contentDOM.querySelectorAll<HTMLElement>(`.${styles.label}[data-label]`)) {
+              const left = el.getBoundingClientRect().left;
+              const guess = labelColumns(el.dataset.label ?? "") * v.defaultCharacterWidth;
+              if (left + 4 * guess <= right) continue; // Far from the edge (even for wide glyphs): skip the style read.
+              // The drawn width covers fallback fonts; jsdom draws nothing, so the guess stands in there.
+              const drawn = parseFloat(getComputedStyle(el, "::before").width) * v.scaleX;
+              if (left + (drawn > 0 ? drawn : guess) > right) next.add(v.posAtDOM(el));
+            }
+            return next;
+          },
+          write: (next, v) => {
+            const current = v.state.field(field).flipped;
+            if (next.size === current.size && [...next].every((p) => current.has(p))) return;
+            // Not inside the measure cycle: a state update there is refused.
+            queueMicrotask(() => {
+              if (v.dom.isConnected) v.dispatch({ effects: setFlippedLabels.of(next) });
+            });
+          },
+        });
+      }
+    },
+  );
+  return [field, tooltip, labelEdges];
 }
 
 /**
@@ -533,7 +672,22 @@ function markdownHover(
       end: placed.to,
       above: true,
       create: () => {
-        const hover = resizableDecorationHover(view, renderPluginMarkdown(placed.markdown, ctx.uiMode), {
+        // The document the card's actions were placed for; an edit makes them stale.
+        let text = view.state.doc;
+        const run = (action: CardAction) => {
+          if (view.state.doc !== text) return;
+          void executeAction(pluginActionId(placed.plugin, action.command), action.argument);
+          close(view);
+        };
+        const body = (markdown: string, actions: CardAction[]) => {
+          text = view.state.doc;
+          return {
+            row: cardActionRow(placed.plugin, actions, run),
+            markdown: renderPluginMarkdown(markdown, ctx.uiMode),
+          };
+        };
+        const initial = body(placed.markdown, placed.actions);
+        const hover = resizableDecorationHover(view, initial.markdown, {
           anchor,
           position: fromLabel ? placed.label : placed.from,
           close: () => close(view),
@@ -542,6 +696,7 @@ function markdownHover(
             const at = view.posAtCoords({ x: event.clientX, y: event.clientY });
             return at != null && ((placed.from <= at && at <= placed.to) || at === placed.label);
           },
+          actions: initial.row ?? undefined,
         });
         const card: OpenHover = {
           plugin: placed.plugin,
@@ -549,8 +704,11 @@ function markdownHover(
           range: placed.range,
           after: placed.after,
           close: () => close(view),
-          dom: hover.content,
           uiMode: ctx.uiMode,
+          refresh: (markdown, actions) => {
+            const next = body(markdown, actions);
+            hover.content.replaceChildren(...(next.row ? [next.row, next.markdown] : [next.markdown]));
+          },
         };
         openHovers.add(card);
         let live = true;

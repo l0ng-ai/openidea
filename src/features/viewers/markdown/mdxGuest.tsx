@@ -1029,6 +1029,13 @@ function startSandboxGuest(): void {
   };
   const eventType = nativeGetter<Event>(Event.prototype, "type");
   const eventTarget = nativeGetter<Event>(Event.prototype, "target");
+  const eventDefaultPrevented = nativeGetter<Event>(Event.prototype, "defaultPrevented");
+  const keyEventKey = nativeGetter<KeyboardEvent>(KeyboardEvent.prototype, "key");
+  const keyEventCode = nativeGetter<KeyboardEvent>(KeyboardEvent.prototype, "code");
+  const keyEventMeta = nativeGetter<KeyboardEvent>(KeyboardEvent.prototype, "metaKey");
+  const keyEventCtrl = nativeGetter<KeyboardEvent>(KeyboardEvent.prototype, "ctrlKey");
+  const keyEventAlt = nativeGetter<KeyboardEvent>(KeyboardEvent.prototype, "altKey");
+  const keyEventShift = nativeGetter<KeyboardEvent>(KeyboardEvent.prototype, "shiftKey");
   const messageData = nativeGetter<MessageEvent>(MessageEvent.prototype, "data");
   const nativeClosest = Element.prototype.closest;
   const nativeGetAttribute = Element.prototype.getAttribute;
@@ -1076,6 +1083,35 @@ function startSandboxGuest(): void {
     if (!href || href.startsWith("#")) return;
     const clickId = clickSeq++;
     postToHost({ op: "openLink", href, clickId });
+  });
+
+  // Forward unhandled modifier shortcuts (e.g. ⌥⌘← / ⌥⌘→ Back/Forward) to the host keymap.
+  window.addEventListener("keydown", (ev) => {
+    if (!isTrustedEvent(ev) || eventType?.(ev) !== "keydown" || eventDefaultPrevented?.(ev) === true) return;
+    const metaKey = keyEventMeta?.(ev) === true;
+    const ctrlKey = keyEventCtrl?.(ev) === true;
+    const altKey = keyEventAlt?.(ev) === true;
+    if (!metaKey && !ctrlKey && !altKey) return;
+    const target = eventTarget?.(ev);
+    if (
+      !metaKey &&
+      !ctrlKey &&
+      target instanceof HTMLElement &&
+      (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
+    )
+      return;
+    const key = keyEventKey?.(ev);
+    const code = keyEventCode?.(ev);
+    if (typeof key !== "string" || typeof code !== "string") return;
+    postToHost({
+      op: "keydown",
+      key,
+      code,
+      metaKey,
+      ctrlKey,
+      altKey,
+      shiftKey: keyEventShift?.(ev) === true,
+    });
   });
 
   const components = createGuestDocsComponents({

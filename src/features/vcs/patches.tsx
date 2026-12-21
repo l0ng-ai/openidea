@@ -1,4 +1,5 @@
 import { readClipboardPlainText, writeClipboardText } from "@/platform/clipboard";
+import type { ComparisonFile } from "./operations";
 import { commitRepo } from "./multiRoot";
 import { canCreatePatchFromLogChanges, logPatchRanges, logPatchRepository, type LogChange } from "./logChanges";
 /** Create Patch… (from local changes or commits) and Apply Patch… (file or clipboard, with a preview). */
@@ -48,9 +49,9 @@ import { errorMessage, logConsole, runOp, saveAll } from "./ops";
 import { FileChecklist, defaultChangeFiles, reportApply } from "./shelf";
 import {
   activeList,
-  addList,
   flushChangelists,
   moveFiles,
+  moveFilesToNamedList,
   relOf,
   updateChangelists,
   useChangelists,
@@ -69,6 +70,7 @@ import { useDiffSource } from "./diffSource";
 export type PatchOrigin =
   | { kind: "changes"; files: FileStatus[]; staging?: readonly StagingPatchEntry[] }
   | { kind: "commits"; commits: Commit[] }
+  | { kind: "comparison"; file: ComparisonFile; to: string | null; swapped: boolean }
   | { kind: "logChanges"; changes: LogChange[]; commits: Commit[] }
   | { kind: "shelf"; entry: ShelvedChangeList; path?: string };
 
@@ -83,9 +85,11 @@ export function suggestedPatchName(origin: PatchOrigin, listName: string): strin
           : origin.kind === "logChanges"
             ? `${origin.changes.length} files`
             : "0 commits"
-      : origin.kind === "shelf"
-        ? origin.entry.name
-        : listName;
+      : origin.kind === "comparison"
+        ? baseName(origin.file.path)
+        : origin.kind === "shelf"
+          ? origin.entry.name
+          : listName;
   const clean = base
     .replace(/[^\p{L}\p{N}._-]+/gu, "_")
     .replace(/^_+|_+$/g, "")
@@ -149,7 +153,8 @@ export async function copyChangesAsPatch(selection?: PatchSelection) {
     tx("Create patch"),
     async () => {
       const source = localPatchSource(origin, new Set(origin.files.map((file) => file.path)), false);
-      const patch = await call(commands.vcsCreatePatch(origin.staging ? null : currentRepoRoot(), source, null));
+      const { repo, base } = origin.staging ? { repo: null, base: null } : changesPatchTarget(origin.files);
+      const patch = await call(commands.vcsCreatePatch(repo, source, base));
       if (!patch) {
         noPatchChanges();
         return false;
@@ -159,6 +164,10 @@ export async function copyChangesAsPatch(selection?: PatchSelection) {
     },
     { success: (copied) => (copied ? "Patch copied to the clipboard" : ""), refresh: false },
   );
+}
+
+export function showCreatePatchForComparison(file: ComparisonFile, to: string | null, swapped: boolean) {
+  openDialog((close) => <CreatePatchDialog origin={{ kind: "comparison", file, to, swapped }} onClose={close} />);
 }
 
 export function showCreatePatchForCommits(commits: Commit[]) {
@@ -249,6 +258,18 @@ function commonPatchBase(roots: readonly string[], project: string): string {
   return project;
 }
 
+const patchRoots = (files: readonly FileStatus[], roots: readonly string[]) => [
+  ...new Set(files.flatMap((f) => repoOf(f.path, roots) ?? [])),
+];
+
+/** Each file from its own repository, joined at their common directory, as Create Patch… does by default. */
+function changesPatchTarget(files: readonly FileStatus[]): { repo: string | null; base: string | null } {
+  const { root, roots } = useVcs.getState();
+  const repos = patchRoots(files, roots);
+  if (!repos.length) return { repo: currentRepoRoot(), base: null };
+  return { repo: null, base: ipcPath(commonPatchBase(repos, root ?? repos[0]!)) };
+}
+
 const PATCH_ENCODINGS = ENCODING_CHOICES.map(([value, label]) => ({ value, label, verbatim: true }));
 
 function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: () => void }) {
@@ -258,11 +279,13 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
   const root = useVcs((s) => s.root) ?? "";
   const roots = useVcs((s) => s.roots);
   const [repo] = useState(() =>
-    origin.kind === "commits"
-      ? (commitRepo(origin.commits[0]!) ?? currentRepoRoot())
-      : origin.kind === "logChanges"
-        ? (logPatchRepository(origin.changes) ?? currentRepoRoot())
-        : currentRepoRoot(),
+    origin.kind === "comparison"
+      ? origin.file.root
+      : origin.kind === "commits"
+        ? (commitRepo(origin.commits[0]!) ?? currentRepoRoot())
+        : origin.kind === "logChanges"
+          ? (logPatchRepository(origin.changes) ?? currentRepoRoot())
+          : currentRepoRoot(),
   );
   const listName = useChangelists((s) => activeList(s.state).name);
   const [selected, setSelected] = useState(
@@ -270,7 +293,7 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
   );
   const [toFile, setToFile] = useState(true);
   const [file, setFile] = useState(() => `${root}/${suggestedPatchName(origin, listName)}`);
-  const [reverse, setReverse] = useState(false);
+  const [reverse, setReverse] = useState(origin.kind === "comparison" && origin.swapped);
   const [baseInput, setBaseInput] = useState<string | null>(null);
   const [encoding, setEncoding] = useState(() => {
     const { project, global } = editorPrefs().encodings;
@@ -281,7 +304,10 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
   const [pending, setPending] = useState(false);
   const selectedRoots =
     origin.kind === "changes"
-      ? [...new Set(origin.files.filter((f) => selected.has(f.path)).flatMap((f) => repoOf(f.path, roots) ?? []))]
+      ? patchRoots(
+          origin.files.filter((f) => selected.has(f.path)),
+          roots,
+        )
       : [];
   const defaultBase =
     origin.kind === "shelf"
@@ -300,11 +326,18 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
         ? null
         : origin.kind === "changes"
           ? localPatchSource(origin, selected, reverse)
-          : {
-              from: "commits",
-              commits: [...origin.commits].sort((a, b) => (a.timeMs ?? 0) - (b.timeMs ?? 0)).map((c) => c.id),
-              reverse,
-            };
+          : origin.kind === "comparison"
+            ? {
+                from: "revisions",
+                before: reverse ? origin.to : origin.file.revision,
+                after: reverse ? origin.file.revision : origin.to,
+                paths: origin.file.oldPath ? [origin.file.path, origin.file.oldPath] : [origin.file.path],
+              }
+            : {
+                from: "commits",
+                commits: [...origin.commits].sort((a, b) => (a.timeMs ?? 0) - (b.timeMs ?? 0)).map((c) => c.id),
+                reverse,
+              };
     const done = await runOp(
       t("Create patch"),
       async () => {
@@ -317,7 +350,7 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
               )
             : origin.kind === "logChanges"
               ? await createLogChangesPatch(origin.changes, reverse, directory)
-              : await call(commands.vcsCreatePatch(origin.kind === "commits" ? repo : null, source!, directory));
+              : await call(commands.vcsCreatePatch(origin.kind === "changes" ? null : repo, source!, directory));
         if (!patch) {
           noPatchChanges();
           return false;
@@ -361,6 +394,8 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
           </div>
           <FileChecklist files={origin.files} selected={selected} onChange={setSelected} label="Files to include" />
         </>
+      ) : origin.kind === "comparison" ? (
+        <div className={styles.section}>{origin.file.path}</div>
       ) : origin.kind === "shelf" ? (
         <div className={styles.section}>{origin.path ?? origin.entry.name}</div>
       ) : (
@@ -618,13 +653,9 @@ async function assignPatchChangelist(
     .filter((file) => groupOf(file) === "changes" || groupOf(file) === "conflicts")
     .map((file) => relOf(file.path));
   if (!rels.length) return;
-  updateChangelists((state) => {
-    if ("id" in target) return moveFiles(state, rels, target.id);
-    const existing = state.lists.find((list) => list.name.toLowerCase() === target.name.toLowerCase());
-    if (existing) return moveFiles(state, rels, existing.id);
-    const created = addList(state, target.name);
-    return moveFiles(created.state, rels, created.id);
-  });
+  updateChangelists((state) =>
+    "id" in target ? moveFiles(state, rels, target.id) : moveFilesToNamedList(state, rels, target.name),
+  );
   await flushChangelists();
 }
 

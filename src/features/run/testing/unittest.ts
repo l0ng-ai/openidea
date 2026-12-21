@@ -47,6 +47,19 @@ function testPath(name: string, dotted: string): string[] {
   return name === "setUpClass" || name === "tearDownClass" ? parts : [...parts, name];
 }
 
+/** A successful or skipped test has no traceback, but unittest reports its module and method. */
+function finished(path: string[], outcome: string): TestEvent[] {
+  const result = status(outcome);
+  const events: TestEvent[] = [{ type: "result", path, status: result }];
+  if (path.length === 3 && result !== "failed")
+    events.push({
+      type: "location",
+      path,
+      location: { path: path[0]!, resolve: "pythonModule", test: path.slice(1) },
+    });
+  return events;
+}
+
 export function unittestParser(): TestOutputParser {
   /** A test whose outcome hasn't been printed yet (output, a docstring or subtests came first). */
   let pending: string[] | null = null;
@@ -83,7 +96,7 @@ export function unittestParser(): TestOutputParser {
       const path = testPath(m[1]!, m[2]!);
       rest = after;
       if (outcome) {
-        events.push({ type: "result", path, status: status(outcome[1]!) });
+        events.push(...finished(path, outcome[1]!));
         pending = null;
         return true;
       }
@@ -158,7 +171,7 @@ export function unittestParser(): TestOutputParser {
       if (pending) {
         const outcome = OUTCOME_RE.exec(line) ?? TRAILING_OUTCOME_RE.exec(line);
         if (outcome) {
-          events.push({ type: "result", path: pending, status: status(outcome[1]!) });
+          events.push(...finished(pending, outcome[1]!));
           pending = null;
         }
       }

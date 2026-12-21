@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
+import { executeAction, getAction, isActionEnabled, registerActions } from "@/platform/actions";
 import { clearContext, getContext, setContext } from "@/platform/context";
 import { bindingsFor, installKeyboardDispatcher } from "@/platform/keymap";
 import { IpcError, type BuildEvent, type BuildMessage, type BuildResult } from "@/platform/ipc";
@@ -19,20 +19,25 @@ import {
 } from "@/workbench/contributions";
 import { useTasks } from "@/workbench/tasks";
 import { BuildTitleItem } from "./BuildTitleItem";
-import { BuildView } from "./BuildView";
+import { BuildHeaderActions, BuildView, useBuildFilters } from "./BuildView";
 import { activate } from "./index";
+import * as buildModel from "./model";
 import {
   appendOutput,
+  fileChildren,
   findNode,
   finishSummary,
   firstError,
   formatDuration,
+  linesFromOutputText,
   messageFiles,
   rootChildren,
   rootNode,
   MAX_CONSOLE_LINES,
 } from "./model";
 import {
+  applyBuildEvent,
+  applyBuildEvents,
   BUILD_TASK_ID,
   followLaunchBuild,
   rerunBuild,
@@ -42,6 +47,7 @@ import {
   stopBuild,
   useBuildRun,
   type BuildBackend,
+  type BuildState,
 } from "./store";
 
 const err = (path: string | null, line: number, text = "cannot find symbol"): BuildMessage => ({
@@ -66,6 +72,42 @@ describe("build model", () => {
     expect(first.message.range?.start.line).toBe(9);
     expect(findNode(messages, first.key)).toEqual(first);
     expect(firstError([warn("/p/B.java", 3)])).toBeUndefined();
+  });
+
+  it("leaves warnings and warning-only files out without Show Warnings, keeping the keys", () => {
+    const info: BuildMessage = { ...err(null, 0, "using JDK 21"), severity: "info" };
+    const messages = [
+      warn("/p/B.java", 3),
+      { ...err(null, 0, "deprecated API"), severity: "warning" as const },
+      info,
+      err("/p/A.java", 9),
+      warn("/p/A.java", 2),
+    ];
+    const all = rootChildren(messages);
+    const errorsOnly = rootChildren(messages, false);
+    expect(all.map((c) => (c.kind === "file" ? c.path : c.kind === "message" && c.message.severity))).toEqual([
+      "/p/A.java",
+      "/p/B.java",
+      "warning",
+      "info",
+    ]);
+    expect(errorsOnly.map((c) => (c.kind === "file" ? c.path : c.kind === "message" && c.message.severity))).toEqual([
+      "/p/A.java",
+      "info",
+    ]);
+    expect(errorsOnly.at(-1)!.key).toBe(all.at(-1)!.key);
+    const a = errorsOnly[0]!;
+    if (a.kind !== "file") throw new Error("expected a file node");
+    const shown = fileChildren(a, false);
+    expect(shown.map((n) => n.kind === "message" && n.message.severity)).toEqual(["error"]);
+    // The error keeps the key it has with warnings shown (and that the store selects on failure).
+    expect(shown[0]!.key).toBe(firstError(messages)!.key);
+    expect(fileChildren(a).map((n) => n.key)).toContain(shown[0]!.key);
+    const warningKey = fileChildren(a)[0]!.key;
+    expect(findNode(messages, warningKey)).toBeDefined();
+    expect(findNode(messages, warningKey, false)).toBeUndefined();
+    expect(findNode(messages, all[1]!.key, false)).toBeUndefined();
+    expect(rootChildren([warn("/p/B.java", 3)], false)).toEqual([]);
   });
 
   it("formats IDEA's finish summaries", () => {
@@ -93,6 +135,110 @@ describe("build model", () => {
     ]);
     const many = appendOutput([], "x\n".repeat(MAX_CONSOLE_LINES + 5), "out");
     expect(many).toHaveLength(MAX_CONSOLE_LINES);
+  });
+});
+
+function applyBuildEventsPerEvent(s: BuildState, events: readonly BuildEvent[]): BuildState {
+  let state = s;
+  for (const e of events) state = { ...state, ...applyBuildEvent(state, e) };
+  return state;
+}
+
+describe("build store batch flush", () => {
+  it("matches per-event state and appends console output once per batch", () => {
+    const initial: BuildState = {
+      request: 1,
+      kind: "build",
+      file: null,
+      cmake: null,
+      formatVerify: null,
+      publishOptions: null,
+      dotnetCommand: null,
+      rerunAction: null,
+      title: "old",
+      system: "gradle",
+      status: "running",
+      message: null,
+      durationMs: null,
+      messages: [{ severity: "info", text: "prior", path: null, range: null, code: null }],
+      lines: linesFromOutputText("seed\n".repeat(19_990), "out"),
+      dropped: 0,
+      files: [],
+      selected: null,
+      stepCwd: "/old",
+    };
+    const warnMsg = warn("/p/App.java", 2);
+    const events: BuildEvent[] = [
+      { kind: "started", system: "maven", title: "first build" },
+      { kind: "step", command: "mvn -pl core compile", cwd: "/p/core" },
+      { kind: "output", text: "line-a\nline-b\n", stderr: false },
+      { kind: "message", message: warnMsg },
+      { kind: "output", text: "stderr line\n", stderr: true },
+      { kind: "progress", message: "halfway", fraction: null },
+      { kind: "started", system: "maven", title: "restarted" },
+      { kind: "step", command: "mvn -pl app compile", cwd: "/p/app" },
+      { kind: "output", text: "after restart\n", stderr: false },
+      { kind: "output", text: "line1\nline2\nline3\n", stderr: false },
+      { kind: "message", message: err("/p/App.java", 9) },
+      { kind: "step", command: "mvn test", cwd: "/p" },
+      { kind: "output", text: "tail\n", stderr: false },
+    ];
+    const expected = applyBuildEventsPerEvent(initial, events);
+
+    const appendSpy = vi.spyOn(buildModel, "appendConsoleLines");
+    const batched = applyBuildEvents(initial, events);
+    expect(appendSpy).toHaveBeenCalledTimes(1);
+    appendSpy.mockRestore();
+
+    expect(batched.lines).toEqual(expected.lines);
+    expect(batched.dropped).toBe(expected.dropped);
+    expect(batched.messages).toEqual(expected.messages);
+    expect(batched.stepCwd).toBe(expected.stepCwd);
+    expect(batched.title).toBe(expected.title);
+    expect(batched.system).toBe(expected.system);
+    expect(batched.message).toBe(expected.message);
+    expect(batched.dropped).toBeGreaterThan(0);
+  });
+
+  it("applies the finished-build output filter like executeBuild flush", () => {
+    const initial: BuildState = {
+      request: 1,
+      kind: "build",
+      file: null,
+      cmake: null,
+      formatVerify: null,
+      publishOptions: null,
+      dotnetCommand: null,
+      rerunAction: null,
+      title: "done",
+      system: "maven",
+      status: "success",
+      message: null,
+      durationMs: 1000,
+      messages: [],
+      lines: linesFromOutputText("keep\n".repeat(MAX_CONSOLE_LINES - 5), "out"),
+      dropped: 0,
+      files: [],
+      selected: null,
+      stepCwd: null,
+    };
+    const events: BuildEvent[] = [
+      { kind: "progress", message: "late progress", fraction: null },
+      { kind: "output", text: "late-out\n", stderr: false },
+      { kind: "step", command: "late-step", cwd: "/late" },
+      { kind: "message", message: warn("/p/Late.java", 1) },
+    ];
+    const accept = (e: BuildEvent) => e.kind === "output" || e.kind === "step";
+    const expected = applyBuildEventsPerEvent(initial, events.filter(accept));
+    const batched = applyBuildEvents(initial, events, accept);
+    expect(batched).toMatchObject({
+      lines: expected.lines,
+      dropped: expected.dropped,
+      stepCwd: expected.stepCwd,
+      title: initial.title,
+      messages: initial.messages,
+      message: initial.message,
+    });
   });
 });
 
@@ -129,6 +275,53 @@ class FakeBackend implements BuildBackend {
   }
   dotnetFormat(file: string, verify: boolean, _request: number, clear: string[], onEvent: (e: BuildEvent) => void) {
     this.calls.push({ kind: verify ? "formatVerify" : "format", file, clear });
+    this.emit = onEvent;
+    return new Promise<BuildResult>((resolve, reject) => {
+      this.finish = resolve;
+      this.fail = reject;
+    });
+  }
+  dotnetPublish(file: string, options: string[], _request: number, clear: string[], onEvent: (e: BuildEvent) => void) {
+    this.calls.push({ kind: `publish ${options.join(" ")}`, file, clear });
+    this.emit = onEvent;
+    return new Promise<BuildResult>((resolve, reject) => {
+      this.finish = resolve;
+      this.fail = reject;
+    });
+  }
+  dotnetCommand(
+    file: string,
+    command: string,
+    options: string[],
+    _request: number,
+    clear: string[],
+    onEvent: (e: BuildEvent) => void,
+  ) {
+    this.calls.push({ kind: `${command} ${options.join(" ")}`, file, clear });
+    this.emit = onEvent;
+    return new Promise<BuildResult>((resolve, reject) => {
+      this.finish = resolve;
+      this.fail = reject;
+    });
+  }
+  dotnetEf(
+    file: string,
+    startup: string,
+    _framework: string,
+    args: string[],
+    _request: number,
+    clear: string[],
+    onEvent: (e: BuildEvent) => void,
+  ) {
+    this.calls.push({ kind: `ef ${args.join(" ")} ${startup}`, file, clear });
+    this.emit = onEvent;
+    return new Promise<BuildResult>((resolve, reject) => {
+      this.finish = resolve;
+      this.fail = reject;
+    });
+  }
+  dotnetT4(file: string, _request: number, clear: string[], onEvent: (e: BuildEvent) => void) {
+    this.calls.push({ kind: "t4", file, clear });
     this.emit = onEvent;
     return new Promise<BuildResult>((resolve, reject) => {
       this.finish = resolve;
@@ -186,6 +379,7 @@ describe("build feature", () => {
 
   afterEach(() => {
     dispose();
+    useBuildFilters.setState({ showWarnings: true });
     setBuildBackend(null);
     useProject.setState({ project: null, settings: null });
     setContext("projectOpen", false);
@@ -237,6 +431,126 @@ describe("build feature", () => {
     }
   });
 
+  it("shows dotnet publish in the Build window, cancels it and reruns it with the same options", async () => {
+    const publish = { kind: "publish -p:PublishProfile=Folder", file: "/p/App/App.csproj" };
+    void executeAction("build.dotnetPublish", { file: publish.file, options: ["-p:PublishProfile=Folder"] });
+    await act(async () => {});
+    expect(fake.calls.at(-1)).toMatchObject(publish);
+    act(() => stopBuild());
+    expect(fake.cancelled).toHaveLength(1);
+    await act(async () => {
+      fake.reject(new IpcError({ kind: "cancelled", message: "cancelled" }));
+    });
+    expect(useBuildRun.getState().status).toBe("cancelled");
+
+    void rerunBuild();
+    await act(async () => {});
+    expect(fake.calls).toHaveLength(2);
+    expect(fake.calls.at(-1)).toMatchObject(publish);
+    await act(async () => {
+      fake.resolve(result([], true));
+    });
+    expect(notes.at(-1)).toMatchObject({ title: "dotnet publish completed", level: "info" });
+  });
+
+  it("builds a .NET solution in the Build window, reports its errors and reruns it (#7853)", async () => {
+    const build = { kind: "build --configuration Release", file: "/p/Big.sln" };
+    const done: boolean[] = [];
+    const ran = executeAction("build.dotnetCommand", {
+      file: build.file,
+      command: "build",
+      options: ["--configuration", "Release"],
+      onDone: (success: boolean) => done.push(success),
+    });
+    await act(async () => {});
+    expect(fake.calls.at(-1)).toMatchObject(build);
+    expect(useBuildRun.getState()).toMatchObject({ title: "dotnet build", status: "running" });
+    const failure = result(
+      [{ severity: "error", text: "; expected", path: "/p/App/Program.cs", range: null, code: "CS1002" }],
+      false,
+    );
+    await act(async () => {
+      fake.resolve(failure);
+    });
+    await ran;
+    expect(done).toEqual([false]);
+    expect(notes.at(-1)).toMatchObject({ title: "Build failed: 1 error", level: "error" });
+
+    void rerunBuild();
+    await act(async () => {});
+    expect(fake.calls.at(-1)).toMatchObject(build);
+    await act(async () => {
+      fake.resolve(result([], true));
+    });
+    expect(notes.at(-1)).toMatchObject({ level: "info" });
+  });
+
+  it("runs dotnet ef in the Build window, cancels it, and reruns through its action (#8814)", async () => {
+    const done: boolean[] = [];
+    const asked: unknown[] = [];
+    const dispose = registerActions([
+      { id: "dotnet.ef.remove", title: "Remove", category: "Build", run: ({ arg }) => void asked.push(arg) },
+    ]);
+    const ran = executeAction("build.dotnetEf", {
+      file: "/p/Data/Data.csproj",
+      startup: "/p/App/App.csproj",
+      framework: "",
+      args: ["migrations", "remove"],
+      rerun: "dotnet.ef.remove",
+      onDone: (success: boolean) => done.push(success),
+    });
+    await act(async () => {});
+    const calls = fake.calls.length;
+    expect(fake.calls.at(-1)).toMatchObject({
+      kind: "ef migrations remove /p/App/App.csproj",
+      file: "/p/Data/Data.csproj",
+    });
+    await act(async () => {
+      stopBuild();
+      fake.reject(new IpcError({ kind: "cancelled", message: "cancelled" }));
+    });
+    await ran;
+    expect(fake.cancelled).toHaveLength(1);
+    expect(useBuildRun.getState().status).toBe("cancelled");
+    expect(done).toEqual([]);
+
+    // Not the same command again: the action asks before it removes another migration.
+    void rerunBuild();
+    await act(async () => {});
+    expect(asked).toEqual(["/p/Data/Data.csproj"]);
+    expect(fake.calls).toHaveLength(calls);
+    dispose();
+  });
+
+  it("runs a T4 template in the Build window and tells onDone how it ended", async () => {
+    const done: boolean[] = [];
+    void executeAction("build.dotnetT4", {
+      file: "/p/Model.tt",
+      rerun: "dotnet.t4.run",
+      onDone: (success: boolean) => done.push(success),
+    });
+    await act(async () => {});
+    expect(fake.calls.at(-1)).toMatchObject({ kind: "t4", file: "/p/Model.tt" });
+    await act(async () => {
+      fake.resolve(result([], true));
+    });
+    expect(done).toEqual([true]);
+    expect(notes.at(-1)).toMatchObject({ title: "t4 completed" });
+  });
+
+  it("titles dotnet clean and restore after the command", async () => {
+    const finish = async (command: string) => {
+      void executeAction("build.dotnetCommand", { file: "/p/App/App.csproj", command });
+      await act(async () => {});
+      await act(async () => {
+        fake.resolve(result([], true));
+      });
+      return notes.at(-1)?.title;
+    };
+    expect(await finish("clean")).toBe("dotnet clean completed");
+    expect(await finish("restore")).toBe("dotnet restore completed");
+  });
+
   it("shows the CMake hammer and builds the selected target through the shared action", async () => {
     setContext("run.cmakeBuild", "cmake:release:hello:build");
     setContext("run.buildTargetName", "hello [Release]");
@@ -257,8 +571,18 @@ describe("build feature", () => {
       fake.resolve(result([], true));
       await rerun;
     });
-    const explicit = executeAction("build.buildProject", { cmake: "cmake:debug:other:build", activate: false });
+    const explicit = executeAction("build.buildProject", {
+      cmake: "cmake:debug:other:build",
+      activate: false,
+      title: "other: CMake Configure",
+    });
     await act(async () => {});
+    expect(useBuildRun.getState().title).toBe("other: CMake Configure");
+    expect(useBuildRun.getState().message).toBe("Preparing build…");
+    expect(useTasks.getState().tasks.find((t) => t.id === BUILD_TASK_ID)).toMatchObject({
+      title: "other: CMake Configure",
+      message: "Preparing build…",
+    });
     expect(fake.calls.at(-1)).toMatchObject({ cmake: "cmake:debug:other:build" });
     await act(async () => {
       fake.resolve(result([], true));
@@ -482,6 +806,35 @@ describe("build feature", () => {
     expect(show).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the default build in the background and offers its output on demand", async () => {
+    useProject.setState({ settings: null });
+    const run = executeAction("build.buildProject");
+    await act(async () => {});
+    expect(show).not.toHaveBeenCalled();
+    expect(useTasks.getState().tasks.some((t) => t.id === BUILD_TASK_ID && !t.done)).toBe(true);
+    await act(async () => {
+      fake.resolve(result([], true));
+      await run;
+    });
+    expect(show).not.toHaveBeenCalled();
+    expect(openFile).not.toHaveBeenCalled();
+    notes
+      .at(-1)
+      ?.actions?.find((a) => a.label === "Show Build")
+      ?.run();
+    expect(show).toHaveBeenCalledExactlyOnceWith("build", true);
+
+    show.mockClear();
+    const failed = executeAction("build.buildProject");
+    await act(async () => {});
+    expect(show).not.toHaveBeenCalled();
+    await act(async () => {
+      fake.resolve(result([err("/p/src/A.java", 3)], false));
+      await failed;
+    });
+    expect(show).toHaveBeenCalledExactlyOnceWith("build", false);
+  });
+
   it("keeps before-launch builds hidden until a failure", async () => {
     const run = executeAction("build.buildProject", { activate: false });
     await act(async () => {});
@@ -636,6 +989,49 @@ describe("build feature", () => {
     expect(screen.getByRole("document", { name: "Build message" })).toHaveTextContent("deprecated");
     fireEvent.keyDown(screen.getByRole("tree"), { key: "F4" });
     expect(openFile).toHaveBeenCalledWith("/p/src/B.java", expect.objectContaining({ focus: true }));
+  });
+
+  it("hides warnings from the tree with Show Warnings off and remembers it", async () => {
+    const messages = [err("/p/src/A.java", 11, "first problem"), warn("/p/src/A.java", 3), warn("/p/src/B.java", 2)];
+    const run = startBuild("build");
+    await act(async () => {});
+    await act(async () => {
+      fake.resolve(result(messages, false));
+      await run;
+    });
+    render(
+      <>
+        <BuildHeaderActions />
+        <BuildView />
+      </>,
+    );
+    const toggle = screen.getByRole("button", { name: "Show Warnings" });
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    fireEvent.mouseDown(screen.getAllByText("deprecated").at(-1)!);
+    expect(screen.getByRole("document", { name: "Build message" })).toHaveTextContent("deprecated");
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByText("deprecated")).not.toBeInTheDocument();
+    expect(screen.queryByText("B.java")).not.toBeInTheDocument();
+    expect(screen.getByText("first problem")).toBeInTheDocument();
+    // The hidden warning no longer shows its text; the build's console does.
+    expect(screen.queryByRole("document", { name: "Build message" })).not.toBeInTheDocument();
+    expect(screen.getByRole("log", { name: "Build output" })).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole("tree"), { key: "F4" });
+    expect(openFile).not.toHaveBeenCalledWith("/p/src/B.java", expect.anything());
+    expect(JSON.parse(localStorage.getItem("openidea.build.treeFilters")!)).toEqual({ showWarnings: false });
+    // F4 on a file opens its first shown message, not the hidden warning above it.
+    fireEvent.mouseDown(screen.getByText("A.java"));
+    fireEvent.keyDown(screen.getByRole("tree"), { key: "F4" });
+    expect(openFile).toHaveBeenLastCalledWith(
+      "/p/src/A.java",
+      expect.objectContaining({ selection: { line: 11, col: 4 } }),
+    );
+
+    fireEvent.click(toggle);
+    expect(screen.getByText("B.java")).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem("openidea.build.treeFilters")!)).toEqual({ showWarnings: true });
   });
 
   it("builds the module of the given file and can be stopped", async () => {

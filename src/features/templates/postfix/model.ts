@@ -7,6 +7,7 @@ import { syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import { TS_LANGS } from "../live/builtins";
 import type { TemplateVariable } from "../live/model";
+import { charAround } from "@/platform/codePoints";
 
 export interface PostfixTemplate {
   /** Stable id: `<lang group>.<key>`. */
@@ -368,18 +369,56 @@ export const POSTFIX_TEMPLATES: readonly PostfixTemplate[] = [
   ...kotlin,
 ];
 
-export const POSTFIX_GROUPS: Array<{ id: string; title: string }> = [
-  { id: "ts", title: "JavaScript / TypeScript" },
-  { id: "rust", title: "Rust" },
-  { id: "py", title: "Python" },
-  { id: "go", title: "Go" },
-  { id: "zig", title: "Zig" },
-  { id: "java", title: "Java" },
-  { id: "kt", title: "Kotlin" },
+export const POSTFIX_GROUPS: Array<{ id: string; title: string; langs: string[] }> = [
+  { id: "ts", title: "JavaScript / TypeScript", langs: TS_LANGS },
+  { id: "rust", title: "Rust", langs: ["rust"] },
+  { id: "py", title: "Python", langs: ["python"] },
+  { id: "go", title: "Go", langs: ["go"] },
+  { id: "zig", title: "Zig", langs: ["zig"] },
+  { id: "java", title: "Java", langs: ["java"] },
+  { id: "kt", title: "Kotlin", langs: ["kotlin"] },
 ];
 
-export function postfixTemplatesFor(language: string, disabled: ReadonlySet<string> = new Set()): PostfixTemplate[] {
-  return POSTFIX_TEMPLATES.filter((t) => t.langs.includes(language) && !disabled.has(t.id));
+/** A postfix template the user added in Settings, for the languages of one group. */
+export interface CustomPostfixTemplate {
+  /** `custom.<group>.<unique>`. */
+  id: string;
+  group: string;
+  key: string;
+  description: string;
+  body: string;
+  variables?: TemplateVariable[];
+  /** Only offered when the expression starts its line. */
+  statement?: boolean;
+}
+
+export function customPostfixTemplate(t: CustomPostfixTemplate): PostfixTemplate {
+  const langs = POSTFIX_GROUPS.find((g) => g.id === t.group)?.langs ?? [];
+  return {
+    id: t.id,
+    key: t.key,
+    description: t.description,
+    langs,
+    body: t.body,
+    variables: t.variables,
+    statement: t.statement,
+  };
+}
+
+/** A usable key: what the expression scanner reads after the dot. */
+export function isPostfixKey(key: string): boolean {
+  return /^[\p{L}_][\p{L}\p{N}_]*$/u.test(key);
+}
+
+/** The templates for `language`: the user's first, so one of theirs wins a key it shares with a built-in. */
+export function postfixTemplatesFor(
+  language: string,
+  disabled: ReadonlySet<string> = new Set(),
+  custom: readonly CustomPostfixTemplate[] = [],
+): PostfixTemplate[] {
+  return [...custom.filter((t) => isPostfixKey(t.key)).map(customPostfixTemplate), ...POSTFIX_TEMPLATES].filter(
+    (t) => t.langs.includes(language) && !disabled.has(t.id),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -440,7 +479,7 @@ function skipStringBack(text: string, end: number): number {
       while (
         k > 0 &&
         /[rbfuRBFU#]/.test(text[k - 1]!) &&
-        !(k > 1 && IDENT.test(text[k - 2]!) && !/[rbfuRBFU]/.test(text[k - 2]!))
+        !(k > 1 && IDENT.test(charAround(text, k - 2)) && !/[rbfuRBFU]/.test(text[k - 2]!))
       )
         k--;
       return k;
@@ -490,20 +529,20 @@ export function scanExpressionStart(text: string, end: number, language: string)
         break;
       }
       // `foo?` / `foo!!` / `foo!` and Rust macro calls `vec![…]`.
-      if (ops.includes(c) || (c === "!" && language === "rust" && IDENT.test(text[i - 2] ?? ""))) {
+      if (ops.includes(c) || (c === "!" && language === "rust" && IDENT.test(charAround(text, i - 2)))) {
         i--;
         continue;
       }
       if (c === ">" && GENERIC_LANGS.has(language) && i !== end) {
         const g = matchGeneric(text, i);
-        if (g > 0 && (IDENT.test(text[g - 1] ?? "") || text.slice(g - 2, g) === "::")) {
+        if (g > 0 && (IDENT.test(charAround(text, g - 1)) || text.slice(g - 2, g) === "::")) {
           i = g;
           continue;
         }
         break;
       }
-      if (IDENT.test(c)) {
-        while (i > 0 && IDENT.test(text[i - 1]!)) i--;
+      if (IDENT.test(charAround(text, i - 1))) {
+        while (i > 0 && IDENT.test(charAround(text, i - 1))) i--;
         // Lifetimes / labels are not expressions; numbers are fine.
         break;
       }
@@ -598,7 +637,14 @@ export function isCompound(expr: string): boolean {
   return false;
 }
 
-/** Candidates a template may use (statement templates need a statement position). */
-export function candidatesFor(t: PostfixTemplate, target: PostfixTarget): PostfixTarget["candidates"] {
-  return t.statement ? target.candidates.filter((c) => c.statement) : target.candidates;
+/**
+ * Candidates a template may use (statement templates need a statement position). With its
+ * action available, a template applies to any expression (IDEA's `.var` inside a call).
+ */
+export function candidatesFor(
+  t: PostfixTemplate,
+  target: PostfixTarget,
+  withAction = false,
+): PostfixTarget["candidates"] {
+  return t.statement && !(withAction && t.action) ? target.candidates.filter((c) => c.statement) : target.candidates;
 }

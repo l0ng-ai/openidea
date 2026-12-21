@@ -1,5 +1,6 @@
 package ai.openidea.javac.maven;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
@@ -7,6 +8,7 @@ import java.io.Writer;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -23,7 +25,11 @@ import org.apache.maven.MavenExecutionException;
 import org.apache.maven.execution.MavenSession;
 import org.apache.maven.lifecycle.LifecycleExecutor;
 import org.apache.maven.lifecycle.MavenExecutionPlan;
+import org.apache.maven.model.ConfigurationContainer;
 import org.apache.maven.model.Dependency;
+import org.apache.maven.model.Model;
+import org.apache.maven.model.Plugin;
+import org.apache.maven.model.io.xpp3.MavenXpp3Writer;
 import org.apache.maven.model.Resource;
 import org.apache.maven.plugin.BuildPluginManager;
 import org.apache.maven.plugin.MavenPluginManager;
@@ -36,6 +42,7 @@ import org.apache.maven.project.ProjectDependenciesResolver;
 import javax.inject.Inject;
 import javax.inject.Named;
 import javax.inject.Singleton;
+import org.codehaus.plexus.util.xml.Xpp3Dom;
 import org.eclipse.aether.DefaultRepositorySystemSession;
 import org.eclipse.aether.RepositorySystem;
 import org.eclipse.aether.RepositorySystemSession;
@@ -51,12 +58,12 @@ import org.eclipse.aether.resolution.DependencyRequest;
 import org.eclipse.aether.resolution.DependencyResult;
 
 /**
- * Records how each project of the session compiles, for the IDE's own Java build. Loaded only
- * by the IDE's prepare run ({@code -Dmaven.ext.class.path=<jar> -Dopenidea.build.model=<file>
- * process-resources resources:testResources}): generated sources exist and resources are
- * processed, and nothing is compiled. Test source generators run after {@code compile} in
- * Maven's lifecycle, so they don't run; the source roots build-helper adds are read from its
- * configuration, and any other generator is listed so the IDE leaves those tests to Maven.
+ * Redirects resources into the IDE's Java build outputs. The prepare run also records how
+ * each project compiles, after {@code process-resources} and the resources plugin's
+ * {@code testResources} goal. Generated sources exist and nothing is compiled. Test source
+ * generators run after {@code compile} in Maven's lifecycle, so they don't run here.
+ * The source roots build-helper adds are read from its configuration, and any other
+ * generator is listed so the IDE leaves those tests to Maven.
  *
  * <p>Per project and source set (main, test): the source roots (including the ones generated
  * sources added), the output directory, the compile classpath with reactor projects as their
@@ -64,11 +71,17 @@ import org.eclipse.aether.resolution.DependencyResult;
  * configuration (release, encoding, arguments, annotation processor path) and the resources.
  * Executions bound to the compile phases that are not javac (Kotlin, AspectJ, bytecode
  * enhancers) are listed, so the IDE leaves such projects to Maven.
+ *
+ * <p>Next to the model file, {@code poms/<groupId>.<artifactId>.pom} holds each project's
+ * dependencies as this session resolved its model (profiles, properties, inheritance applied).
+ * {@link LinkedWorkspace} resolves those projects of other reactors from that POM and their
+ * output folders, as Maven resolves the projects of one reactor.
  */
 @Named("openidea-build-model")
 @Singleton
 public final class BuildModel extends AbstractMavenLifecycleParticipant {
     private static final String COMPILER = "org.apache.maven.plugins:maven-compiler-plugin";
+    private static final String RESOURCES = "org.apache.maven.plugins:maven-resources-plugin";
     /** Test phases before test-compile, which the prepare run doesn't reach. */
     private static final Set<String> TEST_GENERATE_PHASES = new HashSet<>(Arrays.asList(
         "generate-test-sources", "process-test-sources", "generate-test-resources", "process-test-resources"));
@@ -81,7 +94,7 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
         "org.codehaus.mojo:animal-sniffer-maven-plugin", "org.apache.maven.plugins:maven-checkstyle-plugin",
         "com.github.spotbugs:spotbugs-maven-plugin", "org.apache.maven.plugins:maven-pmd-plugin",
         "com.diffplug.spotless:spotless-maven-plugin", "org.apache.maven.plugins:maven-dependency-plugin",
-        "org.apache.maven.plugins:maven-resources-plugin", "org.codehaus.mojo:build-helper-maven-plugin",
+        RESOURCES, "org.codehaus.mojo:build-helper-maven-plugin",
         "pl.project13.maven:git-commit-id-plugin", "io.github.git-commit-id:git-commit-id-maven-plugin"));
 
     private final LifecycleExecutor lifecycle;
@@ -108,10 +121,73 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
     @Override public void afterProjectsRead(MavenSession session) {
         String output = session.getUserProperties().getProperty("openidea.build.output");
         if (output == null) return;
+        // A pom aggregator has no default resources binding. Without a version Maven still
+        // needs repository metadata for the command-line goal, even with the full plugin name.
+        // Reuse a version the reactor already needs without overriding a module's own choice.
+        String resourceVersion = null;
+        for (MavenProject project : session.getAllProjects()) {
+            Plugin plugin = project.getPlugin(RESOURCES);
+            if (plugin != null && plugin.getVersion() != null) {
+                resourceVersion = plugin.getVersion();
+                break;
+            }
+        }
+        boolean overwrite = Boolean.parseBoolean(session.getUserProperties().getProperty("maven.resources.overwrite"));
         for (MavenProject project : session.getProjects()) {
+            if (resourceVersion != null) supplyResourcesVersion(project, resourceVersion);
+            if (overwrite) configureResourceOverwrite(project);
             File dir = new File(output, project.getGroupId() + "." + project.getArtifactId());
+            relativizeTargets(project.getResources(), project.getBuild().getOutputDirectory());
+            relativizeTargets(project.getTestResources(), project.getBuild().getTestOutputDirectory());
             project.getBuild().setOutputDirectory(new File(dir, "classes").getAbsolutePath());
             project.getBuild().setTestOutputDirectory(new File(dir, "test-classes").getAbsolutePath());
+        }
+    }
+
+    private static void supplyResourcesVersion(MavenProject project, String version) {
+        Plugin plugin = project.getPlugin(RESOURCES);
+        if (plugin == null && project.getPluginManagement() != null)
+            plugin = project.getPluginManagement().getPluginsAsMap().get(RESOURCES);
+        if (plugin == null) {
+            plugin = new Plugin();
+            plugin.setArtifactId("maven-resources-plugin");
+            project.getBuild().addPlugin(plugin);
+            project.getBuild().flushPluginMap();
+        }
+        if (plugin.getVersion() == null) plugin.setVersion(version);
+    }
+
+    // The resources plugin's overwrite parameter has no user property. Configure the
+    // command-line goals so older versions copy files with non-advancing timestamps too.
+    private static void configureResourceOverwrite(MavenProject project) {
+        Plugin plugin = project.getPlugin(RESOURCES);
+        if (plugin == null && project.getPluginManagement() != null)
+            plugin = project.getPluginManagement().getPluginsAsMap().get(RESOURCES);
+        if (plugin == null) return;
+        ConfigurationContainer target = plugin.getExecutionsAsMap().get("default-cli");
+        if (target == null) target = plugin;
+        Xpp3Dom config = (Xpp3Dom) target.getConfiguration();
+        if (config == null) {
+            config = new Xpp3Dom("configuration");
+            target.setConfiguration(config);
+        }
+        if (config.getChild("overwrite") == null) {
+            Xpp3Dom flag = new Xpp3Dom("overwrite");
+            flag.setValue("true");
+            config.addChild(flag);
+        }
+    }
+
+    // Maven already interpolated ${project.build.outputDirectory} in targetPath. Make those
+    // targets relative so the resources plugin follows the redirected output directory.
+    private static void relativizeTargets(List<Resource> resources, String output) {
+        Path root = new File(output).toPath().normalize();
+        for (Resource resource : resources) {
+            if (resource.getTargetPath() == null) continue;
+            Path target = new File(resource.getTargetPath()).toPath().normalize();
+            if (target.isAbsolute() && target.startsWith(root)) {
+                resource.setTargetPath(target.equals(root) ? null : root.relativize(target).toString());
+            }
         }
     }
 
@@ -132,6 +208,14 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
         }
         json.append("]}");
         File target = new File(destination);
+        File poms = new File(target.getAbsoluteFile().getParentFile(), "poms");
+        for (MavenProject project : session.getProjects()) {
+            try {
+                writePom(poms, project);
+            } catch (IOException e) {
+                throw new MavenExecutionException("Cannot write the IDE build model: " + e.getMessage(), e);
+            }
+        }
         try {
             File parent = target.getAbsoluteFile().getParentFile();
             parent.mkdirs();
@@ -180,7 +264,7 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
                     others.add(plugin + ":" + execution.getGoal() + "@" + execution.getExecutionId());
                 } else if (phase != null && TEST_GENERATE_PHASES.contains(phase)) {
                     String goal = plugin + ":" + execution.getGoal();
-                    if (goal.equals("org.apache.maven.plugins:maven-resources-plugin:testResources")) continue;
+                    if (goal.equals(RESOURCES + ":testResources")) continue;
                     if (goal.equals("org.codehaus.mojo:build-helper-maven-plugin:add-test-source")) {
                         try {
                             buildPlugins.getPluginRealm(session, execution.getMojoDescriptor().getPluginDescriptor());
@@ -339,6 +423,33 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
     }
 
     /**
+     * The project as a dependency: its effective dependencies and dependency management, without
+     * the parent and profiles they came from. Written only when it changed: other reactors'
+     * prepare runs depend on it.
+     */
+    private static void writePom(File dir, MavenProject project) throws IOException {
+        Model effective = project.getModel();
+        Model pom = new Model();
+        pom.setModelVersion("4.0.0");
+        pom.setGroupId(project.getGroupId());
+        pom.setArtifactId(project.getArtifactId());
+        pom.setVersion(project.getVersion());
+        pom.setPackaging(project.getPackaging());
+        for (Dependency d : effective.getDependencies()) pom.addDependency(d.clone());
+        if (effective.getDependencyManagement() != null)
+            pom.setDependencyManagement(effective.getDependencyManagement().clone());
+        pom.setRepositories(effective.getRepositories());
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        new MavenXpp3Writer().write(bytes, pom);
+        File file = new File(dir, project.getGroupId() + "." + project.getArtifactId() + ".pom");
+        if (file.isFile() && Arrays.equals(Files.readAllBytes(file.toPath()), bytes.toByteArray())) return;
+        dir.mkdirs();
+        File temp = File.createTempFile("pom", ".xml", dir);
+        Files.write(temp.toPath(), bytes.toByteArray());
+        Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    /**
      * A repository session that resolves reactor projects to their output directories, as the
      * IDE compiles against them: before (and without) any packaging, and even before they exist.
      */
@@ -354,7 +465,7 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
             }
 
             @Override public File findArtifact(Artifact artifact) {
-                MavenProject p = byKey.get(artifact.getGroupId() + ":" + artifact.getArtifactId() + ":" + artifact.getBaseVersion());
+                MavenProject p = byKey.get(LinkedWorkspace.key(artifact));
                 if (p == null) return fallback == null ? null : fallback.findArtifact(artifact);
                 if ("pom".equals(artifact.getExtension())) return p.getFile();
                 boolean tests = "tests".equals(artifact.getClassifier()) || "test-jar".equals(artifact.getProperty("type", ""));
@@ -364,7 +475,7 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
             }
 
             @Override public List<String> findVersions(Artifact artifact) {
-                MavenProject p = byKey.get(artifact.getGroupId() + ":" + artifact.getArtifactId() + ":" + artifact.getBaseVersion());
+                MavenProject p = byKey.get(LinkedWorkspace.key(artifact));
                 if (p != null) return java.util.Collections.singletonList(p.getVersion());
                 return fallback == null ? java.util.Collections.<String>emptyList() : fallback.findVersions(artifact);
             }

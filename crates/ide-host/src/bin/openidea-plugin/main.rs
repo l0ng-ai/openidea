@@ -150,7 +150,7 @@ fn dir_arg(args: &[String]) -> Result<PathBuf, String> {
 }
 
 fn canonical(dir: &Path) -> Result<PathBuf, String> {
-    dunce::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))
+    ide_core::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
 // ---------------------------------------------------------------- new
@@ -242,12 +242,12 @@ fn title_case(s: &str) -> String {
 fn sdk_dependency(explicit: Option<&str>, plugin_dir: &Path) -> Result<String, String> {
     let sdk = match explicit {
         Some(p) => PathBuf::from(p),
-        None => match dunce::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")) {
+        None => match ide_core::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")) {
             Ok(tree) if plugin_dir.starts_with(&tree) => tree.join("sdk/rust/openidea-plugin"),
             _ => return Ok(format!("{{ git = \"{REPOSITORY}\", tag = \"v{}\" }}", env!("CARGO_PKG_VERSION"))),
         },
     };
-    let sdk = dunce::canonicalize(&sdk).map_err(|_| {
+    let sdk = ide_core::canonicalize(&sdk).map_err(|_| {
         format!("the plugin SDK was not found at {}; pass --sdk <path to sdk/rust/openidea-plugin>", sdk.display())
     })?;
     if !sdk.join("Cargo.toml").is_file() {
@@ -467,7 +467,7 @@ fn link(dir: &Path, add: bool) -> Result<(), String> {
         links.paths.push(dir.clone());
         dir
     } else {
-        let dir = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let dir = ide_core::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         let before = links.paths.len();
         links.paths.retain(|p| p != &dir);
         if links.paths.len() == before {
@@ -625,8 +625,10 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
         let scratch = tmp.path().join("package");
         let entry = (|| {
             let unpacked = package::unpack(&path, &scratch)?;
-            let m = Manifest::load(&scratch)?;
-            let files = with_scratch_host(|h| h.package_files_of(&scratch).map_err(|e| e.to_string()))?;
+            let pkg = ide_extension::Package::new(Manifest::load(&scratch)?, scratch.clone());
+            let m = &pkg.manifest;
+            let (files, derived) =
+                with_scratch_host(|h| h.package_files_and_contribution_capabilities(&pkg).map_err(|e| e.to_string()))?;
             let digest = package::package_digest(&scratch, &files).map_err(|e| e.to_string())?;
             let sig = unpacked.signature.as_ref().ok_or("not signed")?;
             let signer = index.verify(sig, &m.id, &m.version, &digest)?;
@@ -643,7 +645,6 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
                 Some(wasm) => engine.check_component(&engine.compile(&scratch.join(wasm))?)?,
                 None => None,
             };
-            let pkg = ide_extension::Package::new(m.clone(), scratch.clone());
             let docs = plugin_docs(&pkg)?;
             let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             Ok::<_, String>(IndexEntry {
@@ -656,7 +657,7 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
                 publisher: signer,
                 download: base.map_or_else(|| file.clone(), |b| format!("{b}/{file}")),
                 digest,
-                capabilities: m.capabilities.all().map(|c| c.to_string()).collect(),
+                capabilities: m.capabilities_with_contributions(&derived).map(|(cap, _)| cap.to_string()).collect(),
                 engine: package::engine_requirement(&m.engine, built_for.as_ref()),
                 categories: m.categories(),
                 icon: plugin_icon(&pkg)?,
@@ -825,12 +826,12 @@ mod tests {
 
     #[test]
     fn new_plugins_depend_on_the_sdk_by_path_only_in_its_source_tree() {
-        let tree = dunce::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).unwrap();
+        let tree = ide_core::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).unwrap();
         assert_eq!(
-            sdk_dependency(None, &tree.join("plugins/official/new")).unwrap(),
+            sdk_dependency(None, &tree.join("plugins/my/new")).unwrap(),
             "{ path = \"../../../sdk/rust/openidea-plugin\" }"
         );
-        let outside = dunce::canonicalize(std::env::temp_dir()).unwrap().join("my-plugin");
+        let outside = ide_core::canonicalize(std::env::temp_dir()).unwrap().join("my-plugin");
         assert_eq!(
             sdk_dependency(None, &outside).unwrap(),
             format!("{{ git = \"https://github.com/l0ng-ai/openidea\", tag = \"v{}\" }}", env!("CARGO_PKG_VERSION"))
@@ -1009,6 +1010,26 @@ mod tests {
         assert_eq!(index.plugins[1].download, "openidea.night-0.1.0.oiplugin");
         assert!(Path::new(&index.plugins[0].download).is_absolute(), "{}", index.plugins[0].download);
 
+        // A release with no packages of its own drops the publisher's plugins, not its key or revocations.
+        let mut index = index;
+        index.revoked.push(package::Revocation {
+            id: "openidea.night".into(),
+            versions: vec!["0.0.1".into()],
+            reason: "broken".into(),
+        });
+        write_index(&index, &official_index).unwrap();
+        let empty = t.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let out = official_index.to_str().unwrap();
+        cmd_index(&strings(&[empty.to_str().unwrap(), "--publisher", "openidea", "--key", &keys[0].0, "--out", out]))
+            .unwrap();
+        let index = Index::parse(&std::fs::read_to_string(&official_index).unwrap()).unwrap();
+        let listed: Vec<_> = index.plugins.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(listed, ["alice.dawn"]);
+        let publisher = index.publishers.iter().find(|p| p.id == "openidea").unwrap();
+        assert!(publisher.keys.iter().any(|k| k.key == keys[0].1));
+        assert_eq!(index.revoked.len(), 1, "{:?}", index.revoked);
+
         // A package by a publisher the index doesn't know is refused.
         signed_theme(t, "carol.noon", "carol", &keys[2].0, &community);
         let err = cmd_index(&strings(&[community.to_str().unwrap()])).unwrap_err();
@@ -1085,6 +1106,62 @@ mod tests {
     }
 
     #[test]
+    fn the_index_lists_declared_and_contribution_capabilities() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let out = tmp.path().join("out");
+        let key = tmp.path().join("acme.key");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::create_dir(&out).unwrap();
+        std::fs::write(&key, PublisherKey::from_seed([8; 32]).seed_base64()).unwrap();
+        std::fs::write(src.join("agent.jar"), b"agent fixture").unwrap();
+        std::fs::write(
+            src.join("plugin.toml"),
+            r#"
+id = "acme.agent"
+name = "Agent"
+version = "0.1.0"
+engines.openidea = "^1.19"
+
+[capabilities]
+required = ["project.read"]
+optional = ["clipboard.read"]
+
+[capabilities.reasons]
+"java.agent" = "Captures SQL."
+
+[[contributes.javaAgents]]
+path = "agent.jar"
+
+[[contributes.runDetectors]]
+id = "acme"
+name = "ACME"
+files = ["acme.toml"]
+command = "acme-tool"
+"#,
+        )
+        .unwrap();
+        let key = key.to_str().unwrap();
+        let package = out.join("acme.agent-0.1.0.oiplugin");
+        cmd_pack(&strings(&[
+            src.to_str().unwrap(),
+            "--key",
+            key,
+            "--publisher",
+            "acme",
+            "--out",
+            package.to_str().unwrap(),
+        ]))
+        .unwrap();
+        cmd_index(&strings(&[out.to_str().unwrap(), "--publisher", "acme", "--key", key])).unwrap();
+        let index = Index::parse(&std::fs::read_to_string(out.join("index.json")).unwrap()).unwrap();
+        assert_eq!(
+            index.plugins[0].capabilities,
+            ["project.read", "clipboard.read", "java.agent", "process:acme-tool"]
+        );
+    }
+
+    #[test]
     fn check_validates_markdown_doc_files_and_index_carries_localized_docs() {
         let tmp = tempfile::tempdir().unwrap();
         let t = tmp.path();
@@ -1146,7 +1223,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("openidea-plugin-template-build-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let dir = dunce::canonicalize(&dir).unwrap();
+        let dir = ide_core::canonicalize(&dir).unwrap();
         let plugin = dir.join("plugin");
         let sdk = concat!(env!("CARGO_MANIFEST_DIR"), "/../../sdk/rust/openidea-plugin");
         let sdk = sdk_dependency(Some(sdk), &plugin).unwrap();

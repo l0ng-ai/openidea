@@ -27,7 +27,6 @@
 }
 .chevron {
   order: 2;
-  width: var(--space-4);
   height: var(--h-toolbar-widget);
   border-radius: var(--radius-toolbar-button);
   color: var(--fg-muted);

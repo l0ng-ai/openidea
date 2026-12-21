@@ -1,6 +1,15 @@
+import { gzipSync } from "node:zlib";
+import * as phoneRoute from "@/phone/route";
+import { useActiveWorkspace, type Workspace } from "@/platform/phoneWorkspace";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentTask, ProjectInfo } from "@/bindings";
+import { useRemote } from "@/platform/remote";
+import { DRAFT_KEY, savedDraft } from "./storePersistence";
 import { useProject } from "@/platform/project";
+import { reviewRequest, type ReviewTarget } from "./phoneReply";
+import type { Decision } from "./phoneTasks";
+import { loadOrganize, saveOrganize } from "./organize";
+import { pinTasks } from "./storeOrganize";
 import { HOME_KEY, SESSION_KIND, TOOL_WINDOW, sessionKey } from "./model";
 import {
   HOME,
@@ -8,9 +17,11 @@ import {
   connect,
   disconnect,
   forkTask,
+  loadSavedComposerDrafts,
   retrySubmittedDraft,
   sendMessage,
   startTask,
+  setTasksUnread,
   submittedDraft,
   updateComposer,
   updateDraft,
@@ -22,6 +33,12 @@ const backend = vi.hoisted(() => ({
   fork: vi.fn(),
   prompt: vi.fn(),
   subscribe: vi.fn(),
+  providers: vi.fn(),
+  mobileSubscribe: vi.fn(),
+  entries: vi.fn(),
+  respond: vi.fn(),
+  organize: vi.fn(),
+  markUnread: vi.fn(),
   open: vi.fn(),
   close: vi.fn(),
   show: vi.fn(),
@@ -39,10 +56,15 @@ vi.mock("@/platform/ipc", async (original) => ({
   isTauri: () => true,
   commands: {
     agentCreate: backend.create,
+    agentOrganize: backend.organize,
+    agentMarkUnread: backend.markUnread,
     agentFork: backend.fork,
     agentPrompt: backend.prompt,
     agentSubscribe: backend.subscribe,
-    agentProviders: async () => ({ status: "ok", data: [] }),
+    agentSubscribeMobile: backend.mobileSubscribe,
+    agentEntries: backend.entries,
+    agentRespond: backend.respond,
+    agentProviders: backend.providers,
   },
 }));
 vi.mock("@/workbench/contributions", async (original) => ({
@@ -91,9 +113,12 @@ const setProject = (root: string | null) =>
 
 beforeEach(() => {
   disconnect();
+  localStorage.clear();
   vi.resetAllMocks();
   backend.closeAvailable = true;
   backend.close.mockResolvedValue(true);
+  backend.organize.mockResolvedValue(ok([false, 0, { groups: [], groupOf: {}, pinned: [], order: {} }]));
+  backend.providers.mockResolvedValue(ok([]));
   backend.tasks = [task("source")];
   backend.subscribe.mockImplementation(async () => ok(backend.tasks));
   setProject("/project-a");
@@ -116,6 +141,413 @@ beforeEach(() => {
   updateComposer(HOME, { text: "submitted in A" });
 });
 afterEach(() => disconnect());
+
+it("separates phone drafts and restores the reader when two hosts share the same folder and task ids", async () => {
+  const visit = async (key: string) => {
+    disconnect();
+    useActiveWorkspace.setState({ current: { key, path: "/project-a" } as Workspace });
+    await connect();
+  };
+  try {
+    await visit("studio");
+    const file = { path: "/project-a/cart.ts", rel: "cart.ts", attached: true };
+    const image = { mimeType: "image/png", data: "AAA", name: "cart.png" };
+    const config = { model: "opus", mode: "plan" };
+    updateDraft({ provider: "claude", config, isolation: "worktree", isolationChosen: true, worktreePath: "/cart" });
+    updateComposer(HOME, { text: "Studio task" });
+    updateComposer("source", { text: "Studio draft", files: [file], images: [image] });
+    useAgents.setState({ docked: "source", scrollPositions: new Map([["source", { top: 83, stick: false }]]) });
+    await visit("orbit");
+    expect(useAgents.getState().draft).toEqual(savedDraft({ provider: "claude", config: { model: "opus" } }));
+    expect(composerDraft(HOME).text).toBe("");
+    expect(composerDraft("source").files).toEqual([]);
+    expect(composerDraft("source").images).toEqual([]);
+    expect(useAgents.getState().docked).toBeNull();
+    updateDraft({ provider: "codex", config: { model: "gpt" } });
+    updateComposer("source", { text: "Orbit draft" });
+    await visit("studio");
+    expect(useAgents.getState().draft).toMatchObject({ provider: "claude", config, worktreePath: "/cart" });
+    expect(composerDraft(HOME).text).toBe("Studio task");
+    expect(composerDraft("source")).toMatchObject({ text: "Studio draft", files: [file], images: [image] });
+    expect(loadSavedComposerDrafts().get("source")).toMatchObject({ text: "Studio draft", files: [file], images: [] });
+    expect(useAgents.getState().docked).toBe("source");
+    expect(useAgents.getState().scrollPositions.get("source")?.top).toBe(83);
+    await visit("orbit");
+    expect(loadSavedComposerDrafts().get("source")?.text).toBe("Orbit draft");
+    expect(composerDraft("source").text).toBe("Orbit draft");
+    expect(backend.prompt).not.toHaveBeenCalled();
+  } finally {
+    disconnect();
+    useActiveWorkspace.setState({ current: null });
+  }
+});
+
+describe("phone approval revalidation", () => {
+  const active = () => true;
+  const target: ReviewTarget = {
+    workspace: "studio",
+    task: "source",
+    request: { type: "permission", id: 7 },
+    index: 0,
+  };
+  const entry: Decision = {
+    type: "permission",
+    id: 7,
+    title: "Run tests",
+    command: "pnpm test",
+    options: [{ id: "once", name: "Allow once", kind: "allow_once" }],
+    chosen: null,
+  };
+  const submission = { entry, value: "once" };
+  beforeEach(() => {
+    useActiveWorkspace.setState({ current: { key: "studio" } as Workspace, viewingTask: "source" });
+    useAgents.setState({ docked: "source", tasks: new Map([["source", { ...task("source"), status: "needsInput" }]]) });
+  });
+  afterEach(() => useActiveWorkspace.setState({ current: null, viewingTask: null }));
+
+  it("refuses a reused request id for a different command", async () => {
+    backend.entries.mockResolvedValue(ok([{ ...entry, command: "pnpm run build" }]));
+    expect((await reviewRequest(target, active, submission)).state).toBe("changed");
+    expect(backend.respond).not.toHaveBeenCalled();
+  });
+
+  it.each(["switch", "answered"])("doesn't answer an old snapshot overtaken by a %s event", async (kind) => {
+    const pending = deferred();
+    backend.entries.mockReturnValue(pending.promise);
+    const response = reviewRequest(target, active, submission);
+    if (kind === "switch") useActiveWorkspace.setState({ current: { key: "orbit" } as Workspace });
+    else useAgents.setState({ entries: new Map([["source", [{ ...entry, chosen: "Decline" }]]]) });
+    pending.resolve(ok([entry]));
+    await response;
+    expect(backend.respond).not.toHaveBeenCalled();
+  });
+
+  it("requires host confirmation rather than treating a command acknowledgement as the decision", async () => {
+    backend.entries.mockResolvedValue(ok([entry]));
+    backend.respond.mockResolvedValue(ok(null));
+    expect((await reviewRequest(target, active, submission)).state).toBe("waiting");
+    expect((await reviewRequest(target, active, submission)).state).toBe("waiting");
+    backend.entries.mockResolvedValue(ok([{ ...entry, chosen: "Allow once" }]));
+    expect((await reviewRequest(target, active)).state).toBe("confirmed");
+    expect(backend.respond).toHaveBeenCalledExactlyOnceWith("source", 7, "once");
+  });
+
+  it("does not block a later turn reusing a permission number after a lost acknowledgement", async () => {
+    backend.entries.mockResolvedValue(ok([entry]));
+    backend.respond.mockResolvedValue(ok(null));
+    expect((await reviewRequest(target, active, submission)).state).toBe("waiting");
+    backend.entries.mockResolvedValue(ok([{ ...entry, chosen: "Cancelled" }, entry]));
+    expect(await reviewRequest({ ...target, index: 1 }, active)).toMatchObject({ state: "ready", index: 1 });
+    expect((await reviewRequest(target, active)).state).toBe("confirmed");
+    expect(backend.respond).toHaveBeenCalledOnce();
+  });
+});
+
+it("restores every task field from the phone subscription without a second subscription", async () => {
+  const served = vi.spyOn(phoneRoute, "phoneServes").mockImplementation((name) => name === "agent_subscribe_mobile");
+  try {
+    const tasks = [task("一个会话"), task("second")];
+    const shared = { name: "shared", description: "相同", hint: null };
+    const other = { name: "shared", description: "different", hint: null };
+    const packed = [
+      tasks,
+      [shared, other],
+      [
+        [0, 1],
+        [1, 0],
+      ],
+    ];
+    backend.mobileSubscribe.mockResolvedValue(ok(gzipSync(JSON.stringify(packed)).toString("base64")));
+    tasks[0]!.commands = [shared, other];
+    tasks[1]!.commands = [other, shared];
+    await connect();
+    expect([...useAgents.getState().tasks.values()]).toEqual(tasks);
+    expect(backend.subscribe).not.toHaveBeenCalled();
+  } finally {
+    served.mockRestore();
+  }
+});
+
+it("keeps the agent chosen in each project", async () => {
+  await connect();
+  updateDraft({ provider: "claude", config: { model: "opus" } });
+
+  disconnect();
+  setProject("/project-b");
+  await connect();
+  // Nothing chosen here yet: the last choice carries over.
+  expect(useAgents.getState().draft.provider).toBe("claude");
+  updateDraft({ provider: "codex", config: { model: "gpt" } });
+
+  disconnect();
+  setProject("/project-a");
+  const connecting = connect();
+  expect(useAgents.getState().draft).toMatchObject({ provider: "claude", config: { model: "opus" } });
+  await connecting;
+
+  disconnect();
+  setProject("/project-b");
+  await connect();
+  expect(useAgents.getState().draft).toMatchObject({ provider: "codex", config: { model: "gpt" } });
+});
+
+it("migrates the global agent and model without copying permissions or tool access", async () => {
+  localStorage.setItem(
+    DRAFT_KEY,
+    JSON.stringify({
+      provider: "codex",
+      config: { model: "gpt", mode: "danger-full-access", "openidea.approval": "bypass", allow_all: "true" },
+      mcpOverrides: { private: true },
+      skillOverrides: { private: "on" },
+      base: "private",
+      worktreePath: "/old",
+    }),
+  );
+  await connect();
+  expect(useAgents.getState().draft).toEqual(savedDraft({ provider: "codex", config: { model: "gpt" } }));
+});
+
+it("loads the last choice on first use without copying another project's mode or approvals", async () => {
+  await connect();
+  const config = { model: "opus", mode: "bypassPermissions", customPermission: "on" };
+  updateDraft({ provider: "claude", config, base: "private", mcpOverrides: { private: true } });
+  disconnect();
+  setProject("/project-b");
+  await connect();
+  expect(useAgents.getState().draft).toEqual(savedDraft({ provider: "claude", config: { model: "opus" } }));
+  updateDraft({ provider: "codex", config: { model: "gpt", approval: "bypass" } });
+  disconnect();
+  setProject("/project-a");
+  await connect();
+  expect(useAgents.getState().draft).toMatchObject({ config, base: "private", mcpOverrides: { private: true } });
+  disconnect();
+  setProject("/project-c");
+  await connect();
+  expect(useAgents.getState().draft).toEqual(savedDraft({ provider: "codex", config: { model: "gpt" } }));
+});
+
+it("isolates approval choices between members of a workspace", async () => {
+  useProject.setState({
+    project: { root: "/ws", trusted: true, workspace: { projects: ["/a", "/b"] } } as ProjectInfo,
+  });
+  await connect();
+  updateDraft({ provider: "claude", config: { model: "opus", mode: "bypassPermissions" } });
+  updateDraft({ projectRoot: "/b" });
+  expect(useAgents.getState().draft.config).toEqual({ model: "opus" });
+  updateDraft({ provider: "codex", config: { model: "gpt" } });
+  disconnect();
+  await connect();
+  expect(useAgents.getState().draft).toMatchObject({ projectRoot: "/b", provider: "codex", config: { model: "gpt" } });
+  updateDraft({ projectRoot: "/a" });
+  expect(useAgents.getState().draft.config).toEqual({ model: "opus", mode: "bypassPermissions" });
+});
+
+it("restores the remaining member's settings when a parked phone workspace loses its selected member", async () => {
+  const open = async (projects: string[]) => {
+    useProject.setState({ project: { root: "/ws", trusted: true, workspace: { projects } } as ProjectInfo });
+    await connect();
+  };
+  useActiveWorkspace.setState({ current: { key: "phone-ws", path: "/ws" } as Workspace });
+  try {
+    await open(["/a", "/b"]);
+    updateDraft({ provider: "codex", config: { model: "gpt" } });
+    updateDraft({ projectRoot: "/b", provider: "claude", config: { model: "opus", mode: "plan" } });
+    disconnect();
+    await open(["/a"]);
+    expect(useAgents.getState().draft).toMatchObject({
+      projectRoot: "/a",
+      provider: "codex",
+      config: { model: "gpt" },
+    });
+  } finally {
+    disconnect();
+    useActiveWorkspace.setState({ current: null });
+  }
+});
+
+it("separates local and remote projects at the same path", async () => {
+  await connect();
+  updateDraft({ provider: "claude", config: { model: "opus", mode: "bypassPermissions" } });
+  disconnect();
+  useRemote.setState({
+    session: { root: "/project-a", target: { kind: "ssh", config: "work" }, host: "work", os: "linux", commands: [] },
+  });
+  try {
+    await connect();
+    expect(useAgents.getState().draft.config).toEqual({ model: "opus" });
+    updateDraft({ provider: "codex", config: { model: "gpt" } });
+  } finally {
+    disconnect();
+    useRemote.setState({ session: null });
+  }
+  await connect();
+  expect(useAgents.getState().draft.config).toEqual({ model: "opus", mode: "bypassPermissions" });
+});
+
+const layout = {
+  groups: [{ id: "g", name: "Review" }],
+  groupOf: { other: "g" },
+  pinned: ["a", "b", "c"],
+  order: { pinned: ["c", "b", "a"] },
+};
+const records = ["source", "a", "b", "c", "other"].map((id) => task(id));
+
+it("seeds the shared list from the desktop and listens for edits from the phone", async () => {
+  backend.tasks = records;
+  saveOrganize("/project-a", layout);
+  backend.organize.mockResolvedValue(ok([true, 1, layout]));
+  await connect();
+  expect(backend.organize).toHaveBeenCalledWith("/project-a", 0, layout);
+  const channel = backend.subscribe.mock.calls[0]![0];
+  channel.onmessage({ type: "taskOrganization", revision: 2, organization: { ...layout, pinned: ["source"] } });
+  channel.onmessage({ type: "taskOrganization", revision: 1, organization: layout });
+  expect(useAgents.getState().organize.pinned).toEqual(["source"]);
+  expect(loadOrganize("/project-a").pinned).toEqual(["source"]);
+  disconnect();
+  channel.onmessage({ type: "taskOrganization", revision: 3, organization: layout });
+  expect(useAgents.getState().organize.pinned).toEqual([]);
+});
+
+it("ignores the phone's old pin, then reapplies a phone edit over a concurrent desktop change", async () => {
+  const served = vi.spyOn(phoneRoute, "phoneServes").mockImplementation((name) => name !== "agent_subscribe_mobile");
+  try {
+    backend.tasks = records;
+    saveOrganize("/project-a", { ...layout, pinned: ["source"] });
+    backend.organize.mockResolvedValueOnce(ok([false, 1, layout]));
+    await connect();
+    expect(backend.organize).toHaveBeenCalledWith("/project-a", 0, null);
+    expect(useAgents.getState().organize).toEqual(layout);
+    const desktop = { ...layout, pinned: ["a", "b"] };
+    const merged = { ...layout, pinned: ["a", "b", "source"] };
+    backend.organize.mockResolvedValueOnce(ok([false, 2, desktop])).mockResolvedValueOnce(ok([true, 3, merged]));
+    pinTasks(["source"], true);
+    await vi.waitFor(() => expect(backend.organize).toHaveBeenLastCalledWith("/project-a", 2, merged));
+    expect(useAgents.getState().organize).toEqual(merged);
+  } finally {
+    served.mockRestore();
+  }
+});
+
+it("keeps a second edit made before the host acknowledges the first one", async () => {
+  backend.tasks = records;
+  backend.organize.mockResolvedValueOnce(ok([false, 1, layout]));
+  await connect();
+  const channel = backend.subscribe.mock.calls[0]![0];
+  const reply = deferred();
+  const first = { ...layout, pinned: [...layout.pinned, "source"] };
+  const second = { ...first, pinned: [...first.pinned, "other"] };
+  backend.organize.mockReturnValueOnce(reply.promise).mockResolvedValueOnce(ok([true, 3, second]));
+  pinTasks(["source"], true);
+  channel.onmessage({ type: "taskOrganization", revision: 2, organization: first });
+  pinTasks(["other"], true);
+  reply.resolve(ok([true, 2, first]));
+  await vi.waitFor(() => expect(backend.organize).toHaveBeenLastCalledWith("/project-a", 2, second));
+  expect(useAgents.getState().organize).toEqual(second);
+});
+
+it("sends an edit queued behind an unacknowledged one after switching projects and back", async () => {
+  backend.tasks = records;
+  backend.organize.mockResolvedValueOnce(ok([false, 1, layout]));
+  await connect();
+  const reply = deferred();
+  const first = { ...layout, pinned: [...layout.pinned, "source"] };
+  const second = { ...first, pinned: [...first.pinned, "other"] };
+  backend.organize.mockReturnValueOnce(reply.promise);
+  pinTasks(["source"], true);
+  pinTasks(["other"], true);
+  // The window leaves the project before the host answers the first pin.
+  disconnect();
+  setProject("/project-b");
+  await connect();
+  reply.resolve(ok([true, 2, first]));
+  backend.organize.mockClear();
+  // Back in the project: its cached list is stale, so the host answers with its own (with the
+  // first pin), and the second pin is sent over it.
+  backend.organize.mockResolvedValueOnce(ok([false, 2, first])).mockResolvedValueOnce(ok([true, 3, second]));
+  setProject("/project-a");
+  await connect();
+  await vi.waitFor(() => expect(backend.organize).toHaveBeenLastCalledWith("/project-a", 2, second));
+  expect(useAgents.getState().organize.pinned).toEqual(second.pinned);
+});
+
+it("ignores a delayed task list from the project the phone left", async () => {
+  const reply = deferred();
+  backend.tasks = records;
+  backend.organize.mockReturnValueOnce(reply.promise);
+  const connecting = connect();
+  await vi.waitFor(() => expect(backend.organize).toHaveBeenCalledOnce());
+  disconnect();
+  setProject("/project-b");
+  await connect();
+  reply.resolve(ok([false, 7, layout]));
+  await connecting;
+  expect(useAgents.getState().organize.pinned).toEqual([]);
+});
+
+type Organization = { groups: { id: string; name: string }[]; groupOf: Record<string, string>; pinned: string[] };
+/** The project host's task list, as `agent_organize` keeps it: a write lands only at the current revision. */
+function sharedHost() {
+  const lists = new Map<string, [number, Organization]>();
+  backend.organize.mockImplementation((root: string, revision: number, next: Organization | null) => {
+    const [current, saved] = lists.get(root) ?? [0, { groups: [], groupOf: {}, pinned: [] }];
+    if (!next || current !== revision) return Promise.resolve(ok([false, current, saved]));
+    lists.set(root, [current + 1, next]);
+    return Promise.resolve(ok([true, current + 1, next]));
+  });
+  return { list: (root: string) => lists.get(root) };
+}
+
+it("keeps another desktop's groups when this one first synced an empty list", async () => {
+  const host = sharedHost();
+  backend.tasks = records;
+  // Desktop B has no groups: it opens the project twice, from the list it cached the first time.
+  await connect();
+  disconnect();
+  await connect();
+  disconnect();
+  // Desktop A, with the groups it kept before the host shared them, opens the project.
+  localStorage.clear();
+  saveOrganize("/project-a", layout);
+  await connect();
+  expect(useAgents.getState().organize).toEqual(layout);
+  expect(host.list("/project-a")?.[1]).toEqual(layout);
+});
+
+it("still shares an empty list when the last pin is removed", async () => {
+  const host = sharedHost();
+  backend.tasks = records;
+  saveOrganize("/project-a", { groups: [], groupOf: {}, pinned: ["a"] });
+  await connect();
+  expect(host.list("/project-a")).toEqual([1, { groups: [], groupOf: {}, pinned: ["a"], order: {} }]);
+  pinTasks(["a"], false);
+  await vi.waitFor(() =>
+    expect(host.list("/project-a")).toEqual([2, { groups: [], groupOf: {}, pinned: [], order: {} }]),
+  );
+});
+
+it("shares manual unread marks and clears completed tasks read on another device", async () => {
+  backend.markUnread.mockResolvedValue(ok(null));
+  await connect();
+  setTasksUnread(["source"], true);
+  expect(backend.markUnread).toHaveBeenCalledWith("source");
+  const channel = backend.subscribe.mock.calls[0]![0];
+  channel.onmessage({ type: "task", task: { ...task("source"), unread: true } });
+  channel.onmessage({ type: "task", task: { ...task("source"), unread: false } });
+  expect(useAgents.getState().unread.has("source")).toBe(false);
+});
+
+it("shows the project tasks while provider discovery is pending", async () => {
+  useAgents.setState({ loaded: false, tasks: new Map() });
+  const lookup = deferred();
+  backend.providers.mockReturnValueOnce(lookup.promise);
+  const connected = connect();
+  await vi.waitFor(() => expect(backend.providers).toHaveBeenCalledOnce());
+  expect(useAgents.getState().loaded).toBe(true);
+  expect(useAgents.getState().tasks.has("source")).toBe(true);
+  lookup.resolve(ok([{ id: "codex" }]));
+  await connected;
+  expect(useAgents.getState().providers[0]?.id).toBe("codex");
+});
 
 it("retains the submitted file paths for retry without consuming a newer draft", async () => {
   backend.prompt.mockResolvedValue(ok(null));

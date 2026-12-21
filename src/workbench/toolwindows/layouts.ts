@@ -7,6 +7,7 @@ import { create } from "zustand";
 import {
   applyToolWindowLayout,
   defaultLayoutSnapshot,
+  loadToolWindowLayout,
   sanitizeLayoutSnapshot,
   toolWindowLayoutSnapshot,
   type ToolWindowLayoutSnapshot,
@@ -39,6 +40,19 @@ function read(): LayoutsState {
 }
 
 export const useToolWindowLayouts = create<LayoutsState>(read);
+
+export function loadProjectToolWindowLayout(scope: string) {
+  const { layouts, active } = useToolWindowLayouts.getState();
+  loadToolWindowLayout(scope, layouts.find((entry) => entry.name === active)?.layout);
+}
+
+export function installToolWindowLayoutsSync(): () => void {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === STORAGE_KEY || event.key === null) useToolWindowLayouts.setState(read());
+  };
+  window.addEventListener("storage", onStorage);
+  return () => window.removeEventListener("storage", onStorage);
+}
 
 function write(next: LayoutsState) {
   useToolWindowLayouts.setState(next);

@@ -19,30 +19,201 @@ mod translate;
 mod tests;
 
 use super::Shim;
-use crate::BACKGROUND_TASKS_UPDATE;
 use crate::acp::AUTH_REQUIRED;
 use crate::provider::ProviderSpec;
+use crate::{BACKGROUND_TASKS_UPDATE, SESSION_STATE_UPDATE};
 use ide_jsonrpc::{Framing, Handler, Peer, RpcError, codes};
 use models::{ALLOW_ALL, CONTEXT_TIER, EFFORT, MODE, MODEL, Mode, ModelEntry, Settings, UserDefaults};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tokio::sync::oneshot;
 use translate::{EventTranslator, TurnTerminal};
 
 const DISCOVER_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(5) } else { Duration::from_secs(30) };
+const CATALOG_FRESH_FOR: Duration = Duration::from_secs(15 * 60);
 const EARLY_CANCEL: Duration = Duration::from_secs(2);
 const EXIT_GRACE: Duration = Duration::from_millis(100);
+const TITLE_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(5) } else { Duration::from_secs(20) };
+const TITLE_SYSTEM_PROMPT: &str = "Name this task for a sidebar list. Reply with only a short, specific title \
+    (3 to 6 words, sentence case) in the language the user writes in. Preserve product names, technical terms, and \
+    identifiers. Drop filler like \"help with\" or \"question about\". No quotes, markdown, or trailing punctuation.";
 
-/// Copilot's configuration directory (`COPILOT_HOME`, otherwise `<home>/.copilot`).
+/// How a Copilot headless failure should fall back to `copilot --acp`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AcpFallback {
+    /// Never fall back (auth failure, missing binary, transient timeout/network error after
+    /// the binary already proved it speaks `--headless`).
+    None,
+    /// Try `copilot --acp` for this single call without pinning the provider to `--acp`
+    /// (e.g., startup/handshake timed out under transient load).
+    Once,
+    /// Confirmed `--headless` incompatibility; pin the provider to `copilot --acp` only after
+    /// the `--acp` fallback itself succeeds.
+    Sticky,
+}
+
+#[derive(Clone)]
+struct CachedCatalog {
+    entries: Arc<Vec<ModelEntry>>,
+    /// `None` when seeded from persisted `models.json` (always treated as stale so `session/load`
+    /// resumes immediately and refreshes asynchronously in the background).
+    fetched_at: Option<Instant>,
+}
+
+impl CachedCatalog {
+    fn is_fresh(&self) -> bool {
+        self.fetched_at.is_some_and(|at| at.elapsed() < CATALOG_FRESH_FOR)
+    }
+}
+
+/// Shared in-memory Copilot model catalog cache, owned by `AgentCatalogs` so workspaces in
+/// the same app share discovered catalogs while tests remain isolated.
+#[derive(Default)]
+pub(crate) struct CatalogCache {
+    entries: Mutex<HashMap<String, CachedCatalog>>,
+}
+
+impl CatalogCache {
+    fn get(&self, key: &str) -> Option<CachedCatalog> {
+        self.entries.lock().get(key).cloned()
+    }
+
+    fn store(&self, key: &str, entries: Arc<Vec<ModelEntry>>) {
+        if entries.is_empty() {
+            return;
+        }
+        self.entries.lock().insert(key.to_owned(), CachedCatalog { entries, fetched_at: Some(Instant::now()) });
+    }
+
+    pub(crate) fn evict(&self, key: &str) {
+        self.entries.lock().remove(key);
+    }
+
+    /// Drops cached Copilot model catalogs (e.g. after provider or env changes).
+    pub(crate) fn clear(&self) {
+        self.entries.lock().clear();
+    }
+
+    /// Seeds the in-memory Copilot catalog cache from a persisted `models.json` snapshot when
+    /// no in-memory entry exists yet, marked stale so `session/load` resumes immediately without
+    /// blocking on `models.list` while refreshing in the background.
+    pub(crate) fn seed_from_saved(&self, spec: &ProviderSpec, catalog: &crate::catalogs::CatalogData) {
+        let key = catalog_cache_key(spec);
+        let mut cache = self.entries.lock();
+        if cache.contains_key(&key) {
+            return;
+        }
+        let entries = models::entries_from_catalog_data(catalog);
+        if !entries.is_empty() {
+            cache.insert(key, CachedCatalog { entries: Arc::new(entries), fetched_at: None });
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn has_entry(&self, key: &str) -> bool {
+        self.entries.lock().contains_key(key)
+    }
+
+    #[cfg(test)]
+    fn insert_stale(&self, key: String, entries: Arc<Vec<ModelEntry>>) {
+        self.entries.lock().insert(key, CachedCatalog { entries, fetched_at: None });
+    }
+}
+
+/// Cryptographic digest identifying a resolved Copilot CLI launch context (binary path +
+/// mtime/size + args + environment) without retaining raw tokens in memory.
+pub(crate) fn catalog_cache_key(spec: &ProviderSpec) -> String {
+    let mut hash = blake3::Hasher::new();
+    let field = |h: &mut blake3::Hasher, bytes: &[u8]| {
+        h.update(&(bytes.len() as u64).to_le_bytes());
+        h.update(bytes);
+    };
+    let hash_file_meta = |h: &mut blake3::Hasher, path: &Path| {
+        if let Ok(meta) = std::fs::metadata(path)
+            && meta.is_file()
+        {
+            let mtime =
+                meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+            field(h, &mtime.to_le_bytes());
+            field(h, &meta.len().to_le_bytes());
+        }
+    };
+    field(&mut hash, b"openidea.copilot.catalog.v2");
+    let exe = spec.executable();
+    let canonical = ide_core::canonicalize(exe).unwrap_or_else(|_| PathBuf::from(exe));
+    field(&mut hash, canonical.as_os_str().as_encoded_bytes());
+    hash_file_meta(&mut hash, &canonical);
+    field(&mut hash, &(spec.args.len() as u64).to_le_bytes());
+    for arg in &spec.args {
+        field(&mut hash, arg.as_bytes());
+        if !arg.starts_with('-') {
+            let path = Path::new(arg);
+            if path.is_absolute() {
+                hash_file_meta(&mut hash, path);
+            }
+        }
+    }
+    let mut env: Vec<(&str, &str)> = spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    env.sort_unstable();
+    for (k, v) in env {
+        field(&mut hash, k.as_bytes());
+        field(&mut hash, v.as_bytes());
+    }
+    hash.finalize().to_hex().to_string()
+}
+
+pub(crate) fn is_transient_timeout_or_network_text(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    crate::is_transient_network_text(&lower)
+        || ["timed out", "timeout", "the agent did not answer"].iter().any(|k| lower.contains(k))
+}
+
+/// Classifies an RPC error from Copilot headless setup into an `AcpFallback` policy.
+pub(crate) fn fallback_for_rpc_error(err: &RpcError, after_handshake: bool) -> AcpFallback {
+    match err {
+        RpcError::Timeout => {
+            if after_handshake {
+                AcpFallback::None
+            } else {
+                AcpFallback::Once
+            }
+        }
+        RpcError::Server { code, message, data } => {
+            let details = crate::with_details(message.clone(), data.as_ref());
+            if crate::acp::auth_required(*code, message)
+                || crate::is_transient_network_error(err)
+                || crate::usage_limit(err).is_some()
+                || crate::is_usage_limit_text(&details)
+                || is_transient_timeout_or_network_text(&details)
+            {
+                AcpFallback::None
+            } else {
+                AcpFallback::Sticky
+            }
+        }
+        RpcError::Closed => AcpFallback::Sticky,
+        other => {
+            if is_transient_timeout_or_network_text(&other.to_string()) {
+                AcpFallback::None
+            } else {
+                AcpFallback::Sticky
+            }
+        }
+    }
+}
+
+/// Copilot's configuration directory (`COPILOT_HOME`, otherwise `<home>/.copilot`); an empty value counts as
+/// unset, and a leading `~` is the user's home.
 pub(crate) fn config_dir(env: &[(String, String)], home: Option<&Path>) -> Option<PathBuf> {
     env.iter()
-        .find(|(key, _)| key == "COPILOT_HOME")
-        .map(|(_, value)| PathBuf::from(value))
-        .or_else(|| std::env::var_os("COPILOT_HOME").map(PathBuf::from))
+        .find(|(key, value)| key == "COPILOT_HOME" && !value.is_empty())
+        .map(|(_, value)| PathBuf::from(crate::provider::expand_home(value)))
+        .or_else(|| std::env::var_os("COPILOT_HOME").filter(|v| !v.is_empty()).map(PathBuf::from))
         .or_else(|| home.map(|home| home.join(".copilot")))
 }
 
@@ -57,7 +228,7 @@ pub(crate) struct Discovered {
 #[derive(Clone, Debug)]
 pub(crate) struct DiscoverError {
     pub message: String,
-    pub allow_acp_fallback: bool,
+    pub acp_fallback: AcpFallback,
 }
 
 pub(crate) fn connect(
@@ -65,12 +236,13 @@ pub(crate) fn connect(
     cwd: &Path,
     client: Arc<dyn Handler>,
     on_stderr: Box<dyn Fn(String) + Send + Sync>,
+    catalog_cache: Arc<CatalogCache>,
 ) -> std::io::Result<Peer> {
     let launch_args = spec.args.clone();
-    attach_with_args(client, launch_args, |events| {
-        let command = super::newest_install(spec.executable());
+    let cache_key = Some(catalog_cache_key(spec));
+    attach_with_context(client, launch_args, cache_key, catalog_cache, |events| {
         let args = headless_args(&spec.args);
-        Peer::spawn_framed(&command, &args, cwd, &spec.env, events, on_stderr, Framing::ContentLength)
+        Peer::spawn_framed(spec.executable(), &args, cwd, &spec.env, events, on_stderr, Framing::ContentLength)
     })
 }
 
@@ -120,18 +292,34 @@ pub(crate) fn is_missing_binary_error(err: &std::io::Error) -> bool {
 
 /// Discovers Copilot's full model catalog (with per-model effort levels, `200K`/`1M`
 /// context tiers, and token pricing) plus slash commands and skills without opening a chat session.
-pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discovered, DiscoverError> {
-    tokio::time::timeout(DISCOVER_TIMEOUT, async move {
+pub(crate) async fn discover(
+    spec: ProviderSpec,
+    cwd: PathBuf,
+    catalog_cache: Arc<CatalogCache>,
+) -> Result<Discovered, DiscoverError> {
+    discover_with_timeout(spec, cwd, catalog_cache, DISCOVER_TIMEOUT).await
+}
+
+pub(crate) async fn discover_with_timeout(
+    spec: ProviderSpec,
+    cwd: PathBuf,
+    catalog_cache: Arc<CatalogCache>,
+    timeout: Duration,
+) -> Result<Discovered, DiscoverError> {
+    let handshook = Arc::new(AtomicBool::new(false));
+    let work_handshook = handshook.clone();
+    tokio::time::timeout(timeout, async move {
         let prefer_stored = crate::provider::prefer_stored_copilot_auth();
         let has_ambient = crate::provider::has_unconfigured_copilot_ambient_token(&spec.env, &cwd);
-        match discover_once(spec.clone(), cwd.clone(), prefer_stored).await {
+        match discover_once(spec.clone(), cwd.clone(), prefer_stored, &work_handshook, &catalog_cache).await {
             Err(err)
                 if !prefer_stored
                     && has_ambient
-                    && !err.allow_acp_fallback
+                    && err.acp_fallback == AcpFallback::None
                     && crate::acp::auth_required(0, &err.message) =>
             {
-                let retry = discover_once(spec, cwd, true).await;
+                work_handshook.store(false, Ordering::Release);
+                let retry = discover_once(spec, cwd, true, &work_handshook, &catalog_cache).await;
                 if retry.is_ok() {
                     crate::provider::mark_prefer_stored_copilot_auth();
                 }
@@ -143,19 +331,29 @@ pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discove
     .await
     .map_err(|_| DiscoverError {
         message: "Copilot settings discovery timed out".to_owned(),
-        allow_acp_fallback: true,
+        acp_fallback: if handshook.load(Ordering::Acquire) { AcpFallback::None } else { AcpFallback::Once },
     })?
 }
 
-async fn discover_once(spec: ProviderSpec, cwd: PathBuf, strip_ambient: bool) -> Result<Discovered, DiscoverError> {
+fn resolve_launch(spec: ProviderSpec, cwd: &Path, strip_ambient: bool) -> Result<ProviderSpec, String> {
+    spec.resolve_for_launch_with_copilot_env(cwd, strip_ambient)?.prepare_node(cwd).map_err(|error| error.message)
+}
+
+async fn discover_once(
+    spec: ProviderSpec,
+    cwd: PathBuf,
+    strip_ambient: bool,
+    handshook: &AtomicBool,
+    catalog_cache: &CatalogCache,
+) -> Result<Discovered, DiscoverError> {
     let launch = tokio::task::spawn_blocking({
         let cwd = cwd.clone();
-        move || spec.resolve_for_launch_with_copilot_env(&cwd, strip_ambient)
+        move || resolve_launch(spec, &cwd, strip_ambient)
     })
     .await
-    .map_err(|e| DiscoverError { message: e.to_string(), allow_acp_fallback: false })?
-    .map_err(|e| DiscoverError { message: e, allow_acp_fallback: false })?;
-    let cwd = dunce::canonicalize(&cwd).unwrap_or(cwd);
+    .map_err(|e| DiscoverError { message: e.to_string(), acp_fallback: AcpFallback::None })?
+    .map_err(|e| DiscoverError { message: e, acp_fallback: AcpFallback::None })?;
+    let cwd = ide_core::canonicalize(&cwd).unwrap_or(cwd);
     let args = headless_args(&launch.args);
     let peer = Peer::spawn_framed(
         &launch.command,
@@ -168,12 +366,16 @@ async fn discover_once(spec: ProviderSpec, cwd: PathBuf, strip_ambient: bool) ->
     )
     .map_err(|e| DiscoverError {
         message: format!("Couldn't start {} (`{}`): {e}", launch.name, launch.command),
-        allow_acp_fallback: !is_missing_binary_error(&e),
+        acp_fallback: if is_missing_binary_error(&e) { AcpFallback::None } else { AcpFallback::Sticky },
     })?;
+    let _stop = crate::catalogs::KillPeer(peer.clone());
+    let cache_key = catalog_cache_key(&launch);
     let user_args = launch.args.clone();
     let work = async {
         handshake(&peer).await?;
+        handshook.store(true, Ordering::Release);
         let catalog = fetch_catalog(&peer).await?;
+        catalog_cache.store(&cache_key, Arc::new(catalog.clone()));
         let defaults = fetch_user_defaults(&peer, &user_args).await;
         let cwd_s = cwd.to_string_lossy().into_owned();
         let cmds_res: Option<Value> = peer.request("commands.list", json!({}), None).await.ok();
@@ -186,12 +388,18 @@ async fn discover_once(spec: ProviderSpec, cwd: PathBuf, strip_ambient: bool) ->
             per_model: models::per_model_options(&catalog, &defaults),
         })
     };
-    let res = work.await.map_err(|e| DiscoverError {
-        allow_acp_fallback: e.code != AUTH_REQUIRED && !crate::acp::auth_required(e.code, &e.message),
-        message: e.message,
-    });
-    peer.kill();
-    res
+    work.await.map_err(|e| {
+        let is_auth = e.code == AUTH_REQUIRED || crate::acp::auth_required(e.code, &e.message);
+        if is_auth {
+            catalog_cache.evict(&cache_key);
+        }
+        let acp_fallback = if is_auth || e.transient || is_transient_timeout_or_network_text(&e.message) {
+            AcpFallback::None
+        } else {
+            AcpFallback::Sticky
+        };
+        DiscoverError { message: e.message, acp_fallback }
+    })
 }
 
 #[derive(Clone, Debug, Default)]
@@ -230,12 +438,12 @@ pub(crate) async fn probe_auth_status(mut spec: ProviderSpec, cwd: PathBuf) -> O
 async fn probe_auth_once(spec: ProviderSpec, cwd: PathBuf, strip_ambient: bool) -> Option<CliAuthStatus> {
     let launch = tokio::task::spawn_blocking({
         let cwd = cwd.clone();
-        move || spec.resolve_for_launch_with_copilot_env(&cwd, strip_ambient)
+        move || resolve_launch(spec, &cwd, strip_ambient)
     })
     .await
     .ok()?
     .ok()?;
-    let cwd = dunce::canonicalize(&cwd).unwrap_or(cwd);
+    let cwd = ide_core::canonicalize(&cwd).unwrap_or(cwd);
     let args = headless_args(&launch.args);
     let peer = Peer::spawn_framed(
         &launch.command,
@@ -271,12 +479,14 @@ pub(super) fn attach(
     client: Arc<dyn Handler>,
     connect_copilot: impl FnOnce(Arc<dyn Handler>) -> std::io::Result<Peer>,
 ) -> std::io::Result<Peer> {
-    attach_with_args(client, Vec::new(), connect_copilot)
+    attach_with_context(client, Vec::new(), None, Arc::default(), connect_copilot)
 }
 
-pub(super) fn attach_with_args(
+pub(super) fn attach_with_context(
     client: Arc<dyn Handler>,
     args: Vec<String>,
+    cache_key: Option<String>,
+    catalog_cache: Arc<CatalogCache>,
     connect_copilot: impl FnOnce(Arc<dyn Handler>) -> std::io::Result<Peer>,
 ) -> std::io::Result<Peer> {
     let runtime = tokio::runtime::Handle::current();
@@ -284,19 +494,28 @@ pub(super) fn attach_with_args(
         me: me.clone(),
         runtime,
         args,
+        cache_key,
+        catalog_cache,
         copilot: OnceLock::new(),
         client: OnceLock::new(),
         state: Mutex::new(State::default()),
-        catalog: tokio::sync::Mutex::new(None),
+        catalog: Mutex::new(None),
+        catalog_fetch: tokio::sync::Mutex::new(()),
+        utility_model: Mutex::new(UtilityModelState::Unknown),
+        utility_model_fetch: tokio::sync::Mutex::new(()),
+        config_mu: tokio::sync::Mutex::new(()),
+        refresh_queue: Mutex::new(RefreshQueue::default()),
     });
     let copilot = connect_copilot(Arc::new(CopilotEvents(Arc::downgrade(&shim))))?;
     let _ = shim.copilot.set(copilot.clone());
-    let ours = super::serve(shim.clone(), client);
+    let pid = Arc::new(AtomicU32::new(copilot.pid().unwrap_or(0)));
+    let ours = super::serve_with_pid(shim.clone(), client, pid.clone());
     let to_client = shim.client.get().cloned().expect("serve attaches the client");
     {
-        let (shim, copilot, to_client) = (shim.clone(), copilot.clone(), to_client.clone());
+        let (shim, copilot, to_client, pid) = (shim.clone(), copilot.clone(), to_client.clone(), pid);
         tokio::spawn(async move {
             copilot.closed().await;
+            pid.store(0, Ordering::Release);
             shim.copilot_gone();
             tokio::time::sleep(EXIT_GRACE).await;
             to_client.kill();
@@ -357,19 +576,61 @@ async fn fetch_user_defaults(peer: &Peer, args: &[String]) -> UserDefaults {
     UserDefaults::from_rpc_and_args(res.as_ref(), args)
 }
 
+fn main_loop_state(event_type: &str) -> Option<&'static str> {
+    match event_type {
+        "assistant.turn_start" => Some("running"),
+        "assistant.idle" | "session.idle" | "session.error" | "session.autopilot_stopped" => Some("idle"),
+        _ => None,
+    }
+}
+
+#[derive(Clone)]
+struct CatalogSlot {
+    entries: Arc<Vec<ModelEntry>>,
+    stale: bool,
+}
+
+#[derive(Default)]
+struct RefreshQueue {
+    active: bool,
+    sessions: HashSet<String>,
+}
+
+#[derive(Default)]
+enum UtilityModelState {
+    #[default]
+    Unknown,
+    Unavailable,
+    Model(translate::UtilityModel),
+}
+
+struct UtilitySession {
+    reply: String,
+    streamed: bool,
+    done: Option<oneshot::Sender<Option<String>>>,
+}
+
 struct CopilotShim {
     me: Weak<CopilotShim>,
     runtime: tokio::runtime::Handle,
     args: Vec<String>,
+    cache_key: Option<String>,
+    catalog_cache: Arc<CatalogCache>,
     copilot: OnceLock<Peer>,
     client: OnceLock<Peer>,
     state: Mutex<State>,
-    catalog: tokio::sync::Mutex<Option<Arc<Vec<ModelEntry>>>>,
+    catalog: Mutex<Option<CatalogSlot>>,
+    catalog_fetch: tokio::sync::Mutex<()>,
+    utility_model: Mutex<UtilityModelState>,
+    utility_model_fetch: tokio::sync::Mutex<()>,
+    config_mu: tokio::sync::Mutex<()>,
+    refresh_queue: Mutex<RefreshQueue>,
 }
 
 #[derive(Default)]
 struct State {
     sessions: HashMap<String, SessionEntry>,
+    utility_sessions: HashMap<String, UtilitySession>,
     gone: bool,
 }
 
@@ -384,10 +645,33 @@ struct SessionEntry {
     main_busy: bool,
     /// Counts `session.tasks.list` requests, so only the latest answer is reported.
     tasks_seq: u64,
+    /// Counts explicit `session/set_config_option` commits so an async catalog refresh never
+    /// overwrites a newer user setting change.
+    config_seq: u64,
+    /// `_meta.openidea.ephemeral`: short-lived internal sessions skip automatic naming.
+    ephemeral: bool,
+    /// The session already has a genuine title (generated, renamed, or persisted on disk).
+    named: bool,
+    /// A background utility-model title generation is currently in flight for this session.
+    naming: bool,
+    /// Prevents retrying naming twice within the same turn (reset at the start of each turn).
+    tried_this_turn: bool,
+    /// Whether `workspace.yaml` already answered whether a resumed session had a real name.
+    workspace_named_known: bool,
+    /// Exact prompt text sent on the first turn, used to detect raw-prompt `session.title_changed` echoes.
+    first_sent_prompt: Option<String>,
+    /// Exact prompt text sent on the latest turn, so late raw-prompt echoes (e.g. after an image-only turn) are also filtered.
+    last_sent_prompt: Option<String>,
+    /// Clean user text from the first prompt (without generated image filenames), for title summarization.
+    title_prompt: Option<String>,
+    /// Attached file names from the first prompt, for title summarization context.
+    title_files: Vec<String>,
+    /// Most recent title emitted via `session_info_update`, to avoid duplicate notifications.
+    last_title: Option<String>,
 }
 
 impl SessionEntry {
-    fn new(settings: Settings) -> Self {
+    fn new(settings: Settings, ephemeral: bool, named: bool, workspace_named_known: bool) -> Self {
         Self {
             settings,
             translator: EventTranslator::default(),
@@ -396,6 +680,17 @@ impl SessionEntry {
             temp_files: Vec::new(),
             main_busy: false,
             tasks_seq: 0,
+            config_seq: 0,
+            ephemeral,
+            named,
+            naming: false,
+            tried_this_turn: false,
+            workspace_named_known,
+            first_sent_prompt: None,
+            last_sent_prompt: None,
+            title_prompt: None,
+            title_files: Vec::new(),
+            last_title: None,
         }
     }
 }
@@ -447,10 +742,11 @@ struct ResponseError {
     code: i64,
     message: String,
     data: Option<Value>,
+    transient: bool,
 }
 
 fn error(code: i64, message: impl Into<String>) -> ResponseError {
-    ResponseError { code, message: message.into(), data: None }
+    ResponseError { code, message: message.into(), data: None, transient: false }
 }
 
 /// Adds the session's staged skills to a `session.create`/`session.resume` request:
@@ -471,54 +767,40 @@ fn apply_skills(params: &Value, req: &mut Value) {
     }
 }
 
-/// Applies `_meta.openidea.memory` to Copilot's `session.create` / `session.resume` payload:
-/// gates `store_memory` when auto-memory is `ReadOnly` or `Off`, disables custom instructions
-/// when all workspace/user instructions are muted, and appends shared OpenIDEA memories.
-fn apply_memory(params: &Value, req: &mut Value) {
-    let Some(mem) = params.pointer("/_meta/openidea/memory") else {
-        return;
-    };
-    if mem.get("copilotExcludeStoreMemory").and_then(Value::as_bool) == Some(true) {
-        let mut excluded: Vec<String> = req
-            .get("excludedTools")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect();
-        if !excluded.iter().any(|t| t == "store_memory") {
-            excluded.push("store_memory".into());
-        }
-        req["excludedTools"] = json!(excluded);
-    }
-    if mem.get("copilotDisableCustomInstructions").and_then(Value::as_bool) == Some(true) {
-        req["customInstructions"] = json!(false);
-    }
-    if let Some(sys) = mem.get("copilotSystemMessage").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        req["systemMessage"] = json!({
-            "mode": "append",
-            "content": sys,
-        });
-    }
-}
-
 fn invalid(message: impl Into<String>) -> ResponseError {
     error(codes::INVALID_PARAMS, message)
 }
 
 fn from_copilot(e: RpcError) -> ResponseError {
+    let transient_net = crate::is_transient_network_error(&e) || crate::usage_limit(&e).is_some();
     match e {
         RpcError::Server { code, message, data } => {
             let protocol = matches!(
                 code,
                 codes::PARSE_ERROR | codes::INVALID_REQUEST | codes::METHOD_NOT_FOUND | codes::INVALID_PARAMS
             );
-            let code = if !protocol && crate::acp::auth_required(code, &message) { AUTH_REQUIRED } else { code };
-            ResponseError { code, message, data }
+            let is_auth = !protocol && crate::acp::auth_required(code, &message);
+            let code = if is_auth { AUTH_REQUIRED } else { code };
+            let details = crate::with_details(message.clone(), data.as_ref());
+            let transient = !protocol
+                && !is_auth
+                && (transient_net
+                    || is_transient_timeout_or_network_text(&details)
+                    || crate::is_usage_limit_text(&details));
+            ResponseError { code, message, data, transient }
         }
+        RpcError::Timeout => ResponseError {
+            code: codes::INTERNAL_ERROR,
+            message: RpcError::Timeout.to_string(),
+            data: None,
+            transient: true,
+        },
         RpcError::Closed => error(codes::INTERNAL_ERROR, "GitHub Copilot exited"),
-        e => error(codes::INTERNAL_ERROR, e.to_string()),
+        e => {
+            let message = e.to_string();
+            let transient = is_transient_timeout_or_network_text(&message);
+            ResponseError { code: codes::INTERNAL_ERROR, message, data: None, transient }
+        }
     }
 }
 
@@ -543,16 +825,104 @@ impl CopilotShim {
         self.copilot().request(method, params, None).await.map_err(from_copilot)
     }
 
+    fn cached_catalog(&self) -> Option<Arc<Vec<ModelEntry>>> {
+        self.catalog.lock().as_ref().map(|slot| slot.entries.clone())
+    }
+
+    fn catalog_is_stale(&self) -> bool {
+        self.catalog.lock().as_ref().is_some_and(|slot| slot.stale)
+    }
+
+    fn set_local_catalog(&self, entries: Arc<Vec<ModelEntry>>, stale: bool) {
+        if entries.is_empty() {
+            return;
+        }
+        *self.catalog.lock() = Some(CatalogSlot { entries, stale });
+    }
+
+    fn store_catalog(&self, entries: Arc<Vec<ModelEntry>>, stale: bool) {
+        if entries.is_empty() {
+            return;
+        }
+        self.set_local_catalog(entries.clone(), stale);
+        if !stale && let Some(key) = self.cache_key.as_deref() {
+            self.catalog_cache.store(key, entries);
+        }
+    }
+
+    async fn refresh_catalog(&self) -> Result<Arc<Vec<ModelEntry>>, ResponseError> {
+        match fetch_catalog(self.copilot()).await {
+            Ok(fetched) => {
+                let entries = Arc::new(fetched);
+                self.store_catalog(entries.clone(), false);
+                Ok(entries)
+            }
+            Err(err) => {
+                if err.code == AUTH_REQUIRED
+                    && let Some(key) = self.cache_key.as_deref()
+                {
+                    self.catalog_cache.evict(key);
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// Returns a cached catalog immediately for `session/load` / `session/fork` so resuming an
+    /// existing local Copilot session does not block on a remote `models.list` RPC.
+    /// The returned boolean is `true` when the cached catalog is stale and should be refreshed
+    /// asynchronously in the background.
+    async fn models_for_resume(&self) -> Result<(Arc<Vec<ModelEntry>>, bool), ResponseError> {
+        if let Some(slot) = self.catalog.lock().clone() {
+            return Ok((slot.entries, slot.stale));
+        }
+        if let Some(key) = self.cache_key.as_deref()
+            && let Some(cached) = self.catalog_cache.get(key)
+        {
+            let stale = !cached.is_fresh();
+            self.set_local_catalog(cached.entries.clone(), stale);
+            return Ok((cached.entries, stale));
+        }
+        let _fetch = self.catalog_fetch.lock().await;
+        if let Some(slot) = self.catalog.lock().clone() {
+            return Ok((slot.entries, slot.stale));
+        }
+        let entries = self.refresh_catalog().await?;
+        Ok((entries, false))
+    }
+
     async fn models(&self) -> Result<Arc<Vec<ModelEntry>>, ResponseError> {
-        let mut guard = self.catalog.lock().await;
-        if let Some(cached) = guard.as_ref() {
-            return Ok(cached.clone());
+        if let Some(slot) = self.catalog.lock().clone() {
+            return Ok(slot.entries);
         }
-        let fetched = Arc::new(fetch_catalog(self.copilot()).await?);
-        if !fetched.is_empty() {
-            *guard = Some(fetched.clone());
+        let stale_fallback = if let Some(key) = self.cache_key.as_deref() {
+            match self.catalog_cache.get(key) {
+                Some(cached) if cached.is_fresh() => {
+                    self.set_local_catalog(cached.entries.clone(), false);
+                    return Ok(cached.entries);
+                }
+                Some(cached) => Some(cached.entries),
+                None => None,
+            }
+        } else {
+            None
+        };
+        let _fetch = self.catalog_fetch.lock().await;
+        if let Some(slot) = self.catalog.lock().clone() {
+            return Ok(slot.entries);
         }
-        Ok(fetched)
+        match self.refresh_catalog().await {
+            Ok(entries) => Ok(entries),
+            Err(err) if err.transient => {
+                if let Some(entries) = stale_fallback {
+                    self.set_local_catalog(entries.clone(), true);
+                    Ok(entries)
+                } else {
+                    Err(err)
+                }
+            }
+            Err(err) => Err(err),
+        }
     }
 
     async fn handle(self: &Arc<Self>, method: &str, params: Value) -> Result<Value, ResponseError> {
@@ -564,6 +934,10 @@ impl CopilotShim {
             "session/set_config_option" => self.set_config(&params).await,
             "session/prompt" => self.prompt(&params, false).await,
             "_openidea/steer" => self.prompt(&params, true).await,
+            "_openidea/usage_limits" => {
+                let result = self.call("account.getQuota", json!({})).await?;
+                Ok(translate::quota_limits(result.get("quotaSnapshots")).unwrap_or_default())
+            }
             "_openidea/context_usage" => self.context_usage(&params).await,
             "_openidea/stop_task" => self.stop_task(&params).await,
             "session/close" => self.close_session(&params).await,
@@ -580,7 +954,7 @@ impl CopilotShim {
                 "promptCapabilities": { "image": true, "audio": false, "embeddedContext": true },
                 "mcpCapabilities": { "http": true, "sse": true, "stdio": true },
                 "sessionCapabilities": { "fork": {}, "close": {}, "list": {} },
-                "_meta": { "openidea": { "steer": true, "backgroundTasks": true, "contextUsage": true } },
+                "_meta": { "openidea": { "steer": true, "backgroundTasks": true, "contextUsage": true, "documents": true } },
             },
             "agentInfo": {
                 "name": "copilot",
@@ -630,7 +1004,6 @@ impl CopilotShim {
             req["disabledMcpServers"] = disabled;
         }
         apply_skills(params, &mut req);
-        apply_memory(params, &mut req);
 
         let created = self.call("session.create", req).await?;
         let session_id = created
@@ -648,8 +1021,9 @@ impl CopilotShim {
                 .await;
         }
 
+        let ephemeral = params.pointer("/_meta/openidea/ephemeral").and_then(Value::as_bool).unwrap_or(false);
         let options = models::config_options(&catalog, &settings);
-        self.state.lock().sessions.insert(session_id.clone(), SessionEntry::new(settings));
+        self.state.lock().sessions.insert(session_id.clone(), SessionEntry::new(settings, ephemeral, false, false));
         self.publish_commands(&session_id, cwd);
         Ok(json!({
             "sessionId": session_id,
@@ -679,7 +1053,8 @@ impl CopilotShim {
 
     async fn resume_session(self: &Arc<Self>, params: &Value, session_id: &str) -> Result<Value, ResponseError> {
         let cwd = str_param(params, "cwd")?;
-        let catalog = self.models().await?;
+        let (catalog, mut needs_refresh) = self.models_for_resume().await?;
+        // Local stdio read of `~/.copilot/config.json` (no network call); falls back to CLI flags/defaults.
         let defaults = fetch_user_defaults(self.copilot(), &self.args).await;
         let mut settings = Settings::new(&catalog, &defaults);
 
@@ -701,29 +1076,118 @@ impl CopilotShim {
             req["disabledMcpServers"] = disabled;
         }
         apply_skills(params, &mut req);
-        apply_memory(params, &mut req);
 
         let resumed = self.call("session.resume", req).await?;
         let actual_id = resumed.get("sessionId").and_then(Value::as_str).unwrap_or(session_id).to_owned();
         if let Ok(current) = self.call("session.model.getCurrent", json!({ "sessionId": actual_id })).await {
-            if let Some(model_id) = current.get("modelId").or_else(|| current.get("model")).and_then(Value::as_str) {
-                let _ = settings.set(&catalog, MODEL, model_id);
-            }
-            if let Some(effort) = current.get("reasoningEffort").and_then(Value::as_str) {
-                let _ = settings.set(&catalog, EFFORT, effort);
-            }
-            if let Some(tier) = current.get("contextTier").and_then(Value::as_str) {
-                let _ = settings.set(&catalog, CONTEXT_TIER, tier);
+            let model_id = current.get("modelId").or_else(|| current.get("model")).and_then(Value::as_str);
+            let effort = current.get("reasoningEffort").and_then(Value::as_str);
+            let tier = current.get("contextTier").and_then(Value::as_str);
+            if settings.adopt_resumed(&catalog, model_id, effort, tier) {
+                needs_refresh = true;
             }
         }
+        let already_named = workspace_already_named(&resumed).await;
         let options = models::config_options(&catalog, &settings);
-        self.state.lock().sessions.insert(actual_id.clone(), SessionEntry::new(settings));
+        self.state.lock().sessions.insert(
+            actual_id.clone(),
+            SessionEntry::new(settings, false, already_named.unwrap_or(false), already_named.is_some()),
+        );
         self.publish_commands(&actual_id, cwd);
         self.sync_usage_metrics(&actual_id);
+        if needs_refresh {
+            self.refresh_catalog_in_background(&actual_id);
+        }
         Ok(json!({
             "sessionId": actual_id,
             "configOptions": options,
         }))
+    }
+
+    fn refresh_catalog_in_background(self: &Arc<Self>, session_id: &str) {
+        {
+            let mut q = self.refresh_queue.lock();
+            q.sessions.insert(session_id.to_owned());
+            if q.active {
+                return;
+            }
+            q.active = true;
+        }
+        let shim = self.clone();
+        self.runtime.spawn(async move {
+            struct ClearRefreshActive<'a> {
+                shim: &'a CopilotShim,
+                disarmed: bool,
+            }
+            impl Drop for ClearRefreshActive<'_> {
+                fn drop(&mut self) {
+                    if !self.disarmed {
+                        // Keep live queued sessions so the next refresh attempt still updates them,
+                        // while pruning any sessions that have since closed.
+                        let live: HashSet<String> = self.shim.state.lock().sessions.keys().cloned().collect();
+                        let mut q = self.shim.refresh_queue.lock();
+                        q.active = false;
+                        q.sessions.retain(|sid| live.contains(sid));
+                    }
+                }
+            }
+            let mut guard = ClearRefreshActive { shim: &shim, disarmed: false };
+            let Ok(fresh) = shim.refresh_catalog().await else {
+                return;
+            };
+            loop {
+                let pending: Vec<String> = {
+                    let mut q = shim.refresh_queue.lock();
+                    if q.sessions.is_empty() {
+                        q.active = false;
+                        guard.disarmed = true;
+                        return;
+                    }
+                    q.sessions.drain().collect()
+                };
+                for sid in pending {
+                    let unedited = {
+                        let st = shim.state.lock();
+                        match st.sessions.get(&sid) {
+                            Some(entry) => entry.config_seq == 0,
+                            None => continue,
+                        }
+                    };
+                    // Run `session.model.getCurrent` outside `config_mu` so user config edits
+                    // never block on this peer RPC; re-check `config_seq == 0` under `config_mu`
+                    // before committing and notifying.
+                    let current = if unedited {
+                        shim.call("session.model.getCurrent", json!({ "sessionId": sid })).await.ok()
+                    } else {
+                        None
+                    };
+                    let _cfg = shim.config_mu.lock().await;
+                    let update = {
+                        let mut st = shim.state.lock();
+                        st.sessions.get_mut(&sid).map(|entry| {
+                            if entry.config_seq == 0
+                                && let Some(current) = current.as_ref()
+                            {
+                                let model_id =
+                                    current.get("modelId").or_else(|| current.get("model")).and_then(Value::as_str);
+                                let effort = current.get("reasoningEffort").and_then(Value::as_str);
+                                let tier = current.get("contextTier").and_then(Value::as_str);
+                                let _ = entry.settings.adopt_resumed(&fresh, model_id, effort, tier);
+                            } else {
+                                entry.settings.fit_to_model(&fresh);
+                            }
+                            models::config_options(&fresh, &entry.settings)
+                        })
+                    };
+                    if let Some(options) = update {
+                        shim.send_update(
+                            &sid,
+                            json!({ "sessionUpdate": "config_option_update", "configOptions": options }),
+                        );
+                    }
+                }
+            }
+        });
     }
 
     async fn replay_history(&self, session_id: &str) {
@@ -738,6 +1202,20 @@ impl CopilotShim {
         let updates = {
             let mut state = self.state.lock();
             let Some(entry) = state.sessions.get_mut(session_id) else { return };
+            for event in events {
+                if event.get("type").and_then(Value::as_str) == Some("user.message")
+                    && event.get("agentId").and_then(Value::as_str).is_none_or(str::is_empty)
+                    && let Some(text) = event.pointer("/data/content").and_then(Value::as_str).map(str::trim)
+                    && !text.is_empty()
+                {
+                    entry.first_sent_prompt.get_or_insert_with(|| text.to_owned());
+                    entry.title_prompt.get_or_insert_with(|| text.to_owned());
+                    if !entry.workspace_named_known {
+                        entry.named = true;
+                    }
+                    break;
+                }
+            }
             events
                 .iter()
                 .flat_map(|event| entry.translator.translate_history(session_id, event, None).updates)
@@ -758,7 +1236,7 @@ impl CopilotShim {
             let Some(nano_aiu) = metrics.get("totalNanoAiu").and_then(Value::as_f64) else {
                 return;
             };
-            let catalog = shim.catalog.try_lock().ok().and_then(|g| g.clone());
+            let catalog = shim.cached_catalog();
             let update = {
                 let mut st = shim.state.lock();
                 st.sessions.get_mut(&sid).and_then(|entry| {
@@ -808,15 +1286,36 @@ impl CopilotShim {
             .and_then(Value::as_str)
             .ok_or_else(|| invalid("missing configId"))?;
         let value = str_param(params, "value")?;
-        let catalog = self.models().await?;
+        let _cfg = self.config_mu.lock().await;
+        let mut catalog = self.models().await?;
 
-        let (next_settings, last_used) = {
-            let mut st = self.state.lock();
-            let entry =
-                st.sessions.get_mut(session_id).ok_or_else(|| invalid(format!("unknown session {session_id}")))?;
+        let attempt = |cat: &[ModelEntry]| {
+            let st = self.state.lock();
+            let entry = st.sessions.get(session_id).ok_or_else(|| invalid(format!("unknown session {session_id}")))?;
             let mut next = entry.settings.clone();
-            next.set(&catalog, option, value).map_err(invalid)?;
-            (next, entry.translator.last_used_tokens)
+            next.set(cat, option, value).map_err(invalid)?;
+            Ok::<_, ResponseError>((next, entry.translator.last_used_tokens))
+        };
+        let (next_settings, last_used) = match attempt(&catalog) {
+            Ok(v) => v,
+            Err(err) => {
+                // Background refresh may have installed a fresh catalog right before `attempt`.
+                if let Some(latest) = self.cached_catalog()
+                    && !Arc::ptr_eq(&latest, &catalog)
+                {
+                    catalog = latest;
+                    attempt(&catalog)?
+                } else if self.catalog_is_stale() {
+                    if let Ok(fresh) = self.refresh_catalog().await {
+                        catalog = fresh;
+                        attempt(&catalog)?
+                    } else {
+                        return Err(err);
+                    }
+                } else {
+                    return Err(err);
+                }
+            }
         };
 
         match option {
@@ -854,12 +1353,14 @@ impl CopilotShim {
             _ => {}
         }
 
-        let new_limit = next_settings.active_context_tokens(&catalog);
-        let options = models::config_options(&catalog, &next_settings);
+        let latest = self.cached_catalog().unwrap_or(catalog);
+        let new_limit = next_settings.active_context_tokens(&latest);
+        let options = models::config_options(&latest, &next_settings);
         let usage_update = {
             let mut st = self.state.lock();
             if let Some(entry) = st.sessions.get_mut(session_id) {
                 entry.settings = next_settings;
+                entry.config_seq = entry.config_seq.saturating_add(1);
                 if matches!(option, MODEL | CONTEXT_TIER)
                     && let (Some(used), Some(size)) = (last_used, new_limit.filter(|&s| s > 0))
                 {
@@ -1039,8 +1540,9 @@ impl CopilotShim {
             return Ok(json!({}));
         }
 
+        let (user_text, attached_files) = prompt_title_inputs(blocks);
         let (done_tx, done_rx) = oneshot::channel();
-        let (agent_mode, cancelled_early) = {
+        let (agent_mode, cancelled_early, set_first_sent, prev_last_sent, set_title_prompt, set_title_files) = {
             let mut st = self.state.lock();
             let entry =
                 st.sessions.get_mut(&session_id).ok_or_else(|| invalid(format!("unknown session {session_id}")))?;
@@ -1048,11 +1550,31 @@ impl CopilotShim {
             entry.translator.reset_turn();
             entry.temp_files.extend(temp_files);
             let mode = entry.settings.mode.wire();
+            let mut set_first_sent = false;
+            let mut prev_last_sent = None;
+            let mut set_title_prompt = false;
+            let mut set_title_files = false;
             if !early {
                 entry.prompt = Some(done_tx);
                 entry.main_busy = true;
+                entry.tried_this_turn = false;
+                if !text.trim().is_empty() {
+                    if entry.first_sent_prompt.is_none() {
+                        entry.first_sent_prompt = Some(text.clone());
+                        set_first_sent = true;
+                    }
+                    prev_last_sent = Some(entry.last_sent_prompt.replace(text.clone()));
+                }
+                if entry.title_prompt.is_none() && !user_text.is_empty() {
+                    entry.title_prompt = Some(user_text);
+                    set_title_prompt = true;
+                }
+                if entry.title_files.is_empty() && !attached_files.is_empty() {
+                    entry.title_files = attached_files;
+                    set_title_files = true;
+                }
             }
-            (mode, early)
+            (mode, early, set_first_sent, prev_last_sent, set_title_prompt, set_title_files)
         };
         if cancelled_early {
             return Ok(json!({ "stopReason": "cancelled" }));
@@ -1069,7 +1591,22 @@ impl CopilotShim {
 
         if let Err(e) = self.call("session.send", send_req).await {
             self.finish_turn_files(&session_id);
-            self.state.lock().sessions.get_mut(&session_id).map(|s| s.prompt.take());
+            if let Some(entry) = self.state.lock().sessions.get_mut(&session_id) {
+                entry.prompt = None;
+                entry.main_busy = false;
+                if set_first_sent {
+                    entry.first_sent_prompt = None;
+                }
+                if let Some(prev) = prev_last_sent {
+                    entry.last_sent_prompt = prev;
+                }
+                if set_title_prompt {
+                    entry.title_prompt = None;
+                }
+                if set_title_files {
+                    entry.title_files.clear();
+                }
+            }
             return Err(e);
         }
 
@@ -1086,7 +1623,8 @@ impl CopilotShim {
                 } else {
                     codes::INTERNAL_ERROR
                 };
-                Err(ResponseError { code, message, data })
+                let transient = code != AUTH_REQUIRED && is_transient_timeout_or_network_text(&message);
+                Err(ResponseError { code, message, data, transient })
             }
         }
     }
@@ -1103,6 +1641,8 @@ impl CopilotShim {
         let (has_turn, ended) = {
             let mut st = self.state.lock();
             match st.sessions.get_mut(session_id) {
+                // A background task can wake the main loop without a client prompt.
+                Some(entry) if entry.main_busy => (true, None),
                 Some(entry) if entry.prompt.is_none() => {
                     entry.early_cancel = Some(Instant::now());
                     (false, None)
@@ -1110,8 +1650,7 @@ impl CopilotShim {
                 // The agent is done with the turn and only its background work runs, which
                 // `session.idle` waits for: the turn ends now and that work keeps running
                 // (it shows as background tasks, stoppable one by one).
-                Some(entry) if !entry.main_busy => (false, entry.prompt.take()),
-                Some(_) => (true, None),
+                Some(entry) => (false, entry.prompt.take()),
                 None => (false, None),
             }
         };
@@ -1147,6 +1686,74 @@ impl CopilotShim {
                 let _ = tx.send(TurnTerminal::Error { message: "GitHub Copilot exited".into(), data: None });
             }
         }
+        for (_, mut util) in st.utility_sessions.drain() {
+            if let Some(tx) = util.done.take() {
+                let _ = tx.send(None);
+            }
+        }
+    }
+
+    fn handle_utility_event(self: &Arc<Self>, session_id: &str, event: &Value) -> bool {
+        let event_type = event.get("type").and_then(Value::as_str).unwrap_or_default();
+        let data = event.get("data").unwrap_or(&Value::Null);
+        let (matched, finished) = {
+            let mut st = self.state.lock();
+            let Some(util) = st.utility_sessions.get_mut(session_id) else {
+                return false;
+            };
+            let finished = match event_type {
+                "assistant.message_delta" => {
+                    if let Some(delta) = data.get("deltaContent").and_then(Value::as_str)
+                        && !delta.is_empty()
+                    {
+                        util.reply.push_str(delta);
+                        util.streamed = true;
+                    }
+                    None
+                }
+                "assistant.message" => {
+                    if (!util.streamed || util.reply.is_empty())
+                        && let Some(content) = data.get("content").and_then(Value::as_str)
+                        && !content.is_empty()
+                    {
+                        util.reply = content.to_owned();
+                    }
+                    None
+                }
+                "session.idle" => util.done.take().map(|tx| (tx, Some(std::mem::take(&mut util.reply)))),
+                "session.error" => util.done.take().map(|tx| (tx, None)),
+                _ => None,
+            };
+            (true, finished)
+        };
+        if !matched {
+            return false;
+        }
+        if event_type == "permission.requested"
+            && data.get("resolvedByHook").and_then(Value::as_bool) != Some(true)
+            && let Some(request_id) = data.get("requestId").and_then(Value::as_str).map(str::to_owned)
+        {
+            let shim = self.clone();
+            let sid = session_id.to_owned();
+            self.runtime.spawn(async move {
+                let _ = shim
+                    .copilot()
+                    .request::<_, Value>(
+                        "session.permissions.handlePendingPermissionRequest",
+                        json!({
+                            "sessionId": sid,
+                            "requestId": request_id,
+                            "result": { "kind": "denied-interactively-by-user" },
+                        }),
+                        None,
+                    )
+                    .await;
+            });
+        }
+        if let Some((tx, reply)) = finished {
+            let _ = tx.send(reply);
+        }
+        true
     }
 
     fn on_copilot_notification(self: &Arc<Self>, method: &str, params: &Value) {
@@ -1155,6 +1762,10 @@ impl CopilotShim {
         }
         let Some(session_id) = params.get("sessionId").and_then(Value::as_str) else { return };
         let Some(event) = params.get("event") else { return };
+
+        if self.handle_utility_event(session_id, event) {
+            return;
+        }
 
         if event.get("type").and_then(Value::as_str) == Some("permission.requested") {
             self.handle_permission_event(session_id, event);
@@ -1167,22 +1778,71 @@ impl CopilotShim {
             self.refresh_background_tasks(session_id);
         }
 
-        let catalog_snapshot = self.catalog.try_lock().ok().and_then(|g| g.clone());
-        let (updates, done) = {
+        let catalog_snapshot = self.cached_catalog();
+        let utility_unavailable = matches!(*self.utility_model.lock(), UtilityModelState::Unavailable);
+        let (updates, done, title_source) = {
             let mut st = self.state.lock();
             let Some(entry) = st.sessions.get_mut(session_id) else { return };
-            if main_agent {
-                match event_type {
-                    "assistant.turn_start" => entry.main_busy = true,
-                    "assistant.idle" | "session.idle" | "session.error" => entry.main_busy = false,
-                    _ => {}
-                }
+            let state = main_agent.then(|| main_loop_state(event_type)).flatten();
+            if let Some(state) = state {
+                entry.main_busy = state == "running";
             }
+            let autonomous = state.filter(|_| entry.prompt.is_none());
             let fallback_limit =
                 catalog_snapshot.as_deref().and_then(|models| entry.settings.active_context_tokens(models));
             let translated = entry.translator.translate(session_id, event, fallback_limit);
+            let mut updates = translated.updates;
+            if let Some(raw_title) = translated.title_changed {
+                let is_echo = entry
+                    .first_sent_prompt
+                    .as_deref()
+                    .is_some_and(|prompt| translate::is_prompt_echo(&raw_title, prompt))
+                    || entry
+                        .last_sent_prompt
+                        .as_deref()
+                        .is_some_and(|prompt| translate::is_prompt_echo(&raw_title, prompt));
+                if !is_echo && let Some(title) = translate::sanitize_title(&raw_title) {
+                    entry.named = true;
+                    if entry.last_title.as_deref() != Some(title.as_str()) {
+                        entry.last_title = Some(title.clone());
+                        updates.push((
+                            session_id.to_owned(),
+                            json!({ "sessionUpdate": "session_info_update", "title": title }),
+                        ));
+                    }
+                }
+            }
+            if let Some(state) = autonomous {
+                updates.push((session_id.to_owned(), json!({ "sessionUpdate": SESSION_STATE_UPDATE, "state": state })));
+            }
+            let title_source = if main_agent
+                && !utility_unavailable
+                && !entry.ephemeral
+                && !entry.named
+                && !entry.naming
+                && !entry.tried_this_turn
+            {
+                let candidate = if event_type == "assistant.turn_start" {
+                    translate::title_source(entry.title_prompt.as_deref().unwrap_or(""), "", &entry.title_files)
+                } else if matches!(translated.terminal, Some(TurnTerminal::Idle { aborted: false })) {
+                    translate::title_source(
+                        entry.title_prompt.as_deref().unwrap_or(""),
+                        entry.translator.tail_reply(session_id),
+                        &entry.title_files,
+                    )
+                } else {
+                    None
+                };
+                if candidate.is_some() {
+                    entry.naming = true;
+                    entry.tried_this_turn = true;
+                }
+                candidate
+            } else {
+                None
+            };
             let done = translated.terminal.and_then(|t| entry.prompt.take().map(|tx| (tx, t)));
-            (translated.updates, done)
+            (updates, done, title_source)
         };
         for (target_session, update) in updates {
             self.send_update(&target_session, update);
@@ -1193,6 +1853,207 @@ impl CopilotShim {
         }
         if let Some((tx, outcome)) = done {
             let _ = tx.send(outcome);
+        }
+        if let Some(source) = title_source {
+            let shim = self.clone();
+            let sid = session_id.to_owned();
+            self.runtime.spawn(async move { shim.name_session(&sid, source).await });
+        }
+    }
+
+    async fn utility_model(&self) -> Option<translate::UtilityModel> {
+        {
+            let state = self.utility_model.lock();
+            match &*state {
+                UtilityModelState::Model(model) => return Some(model.clone()),
+                UtilityModelState::Unavailable => return None,
+                UtilityModelState::Unknown => {}
+            }
+        }
+        let _guard = self.utility_model_fetch.lock().await;
+        {
+            let state = self.utility_model.lock();
+            match &*state {
+                UtilityModelState::Model(model) => return Some(model.clone()),
+                UtilityModelState::Unavailable => return None,
+                UtilityModelState::Unknown => {}
+            }
+        }
+        match self.call("models.list", json!({ "includeUtilityModels": true })).await {
+            Ok(list) => match translate::preferred_utility_model(&list) {
+                Some(model) => {
+                    *self.utility_model.lock() = UtilityModelState::Model(model.clone());
+                    Some(model)
+                }
+                None => {
+                    *self.utility_model.lock() = UtilityModelState::Unavailable;
+                    None
+                }
+            },
+            Err(e) => {
+                tracing::debug!("querying copilot utility model: {}", e.message);
+                None
+            }
+        }
+    }
+
+    async fn disabled_mcp_servers_for_utility(&self) -> Vec<String> {
+        let mut names = vec!["github-mcp-server".to_owned()];
+        if let Ok(res) = self.call("mcp.discover", json!({ "includeEffectiveSource": false })).await
+            && let Some(servers) = res.get("servers").and_then(Value::as_array)
+        {
+            for server in servers {
+                if let Some(name) = server.get("name").and_then(Value::as_str).filter(|s| !s.is_empty())
+                    && !names.iter().any(|existing| existing == name)
+                {
+                    names.push(name.to_owned());
+                }
+            }
+        }
+        names
+    }
+
+    async fn run_utility_completion(
+        &self,
+        model: &translate::UtilityModel,
+        system: &str,
+        prompt: &str,
+    ) -> Result<String, ()> {
+        let disabled_mcp = self.disabled_mcp_servers_for_utility().await;
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        let mut req = json!({
+            "workingDirectory": cwd,
+            "clientName": "openidea",
+            "model": model.id,
+            "streaming": true,
+            "availableTools": [],
+            "systemMessage": { "mode": "replace", "content": system },
+            "enableConfigDiscovery": false,
+            "infiniteSessions": { "enabled": false },
+            "disabledMcpServers": disabled_mcp,
+            "skipCustomInstructions": true,
+            "enableHostHooks": false,
+            "enableRepositoryHooks": false,
+        });
+        if let Some(effort) = &model.reasoning_effort {
+            req["reasoningEffort"] = json!(effort);
+        }
+        let created = self
+            .call("session.create", req)
+            .await
+            .map_err(|e| tracing::debug!("creating copilot utility session: {}", e.message))?;
+        let Some(util_sid) =
+            created.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned)
+        else {
+            return Err(());
+        };
+
+        let (done_tx, done_rx) = oneshot::channel();
+        let gone = {
+            let mut st = self.state.lock();
+            if st.gone {
+                true
+            } else {
+                st.utility_sessions.insert(
+                    util_sid.clone(),
+                    UtilitySession { reply: String::new(), streamed: false, done: Some(done_tx) },
+                );
+                false
+            }
+        };
+        if gone {
+            let _ = self.call("session.detach", json!({ "sessionId": util_sid })).await;
+            let _ = self.call("session.delete", json!({ "sessionId": util_sid })).await;
+            return Err(());
+        }
+
+        let mut completed_cleanly = false;
+        let result = match self.call("session.send", json!({ "sessionId": util_sid, "prompt": prompt })).await {
+            Ok(_) => match tokio::time::timeout(TITLE_TIMEOUT, done_rx).await {
+                Ok(Ok(Some(reply))) => {
+                    completed_cleanly = true;
+                    Ok(reply)
+                }
+                Ok(Ok(None)) => {
+                    completed_cleanly = true;
+                    Err(())
+                }
+                Ok(Err(_)) => Err(()),
+                Err(_) => {
+                    tracing::debug!("copilot utility title generation timed out");
+                    Err(())
+                }
+            },
+            Err(e) => {
+                tracing::debug!("sending copilot utility prompt: {}", e.message);
+                Err(())
+            }
+        };
+
+        self.state.lock().utility_sessions.remove(&util_sid);
+        if !completed_cleanly {
+            let _ = self.call("session.abort", json!({ "sessionId": util_sid })).await;
+        }
+        let _ = self.call("session.detach", json!({ "sessionId": util_sid })).await;
+        let _ = self.call("session.delete", json!({ "sessionId": util_sid })).await;
+        result
+    }
+
+    /// Names an unnamed Copilot session with a zero-cost utility model and persists the name
+    /// back to Copilot (`session.name.set`). Without a title the next turn tries again.
+    async fn name_session(&self, session_id: &str, source: String) {
+        struct ClearNaming<'a> {
+            shim: &'a CopilotShim,
+            session_id: &'a str,
+        }
+        impl Drop for ClearNaming<'_> {
+            fn drop(&mut self) {
+                if let Some(entry) = self.shim.state.lock().sessions.get_mut(self.session_id) {
+                    entry.naming = false;
+                }
+            }
+        }
+        let _guard = ClearNaming { shim: self, session_id };
+
+        let Some(model) = self.utility_model().await else { return };
+        let reply = match self.run_utility_completion(&model, TITLE_SYSTEM_PROMPT, &source).await {
+            Ok(reply) => reply,
+            Err(()) => {
+                if !self.state.lock().gone {
+                    let mut slot = self.utility_model.lock();
+                    if matches!(&*slot, UtilityModelState::Model(cached) if cached.id == model.id) {
+                        *slot = UtilityModelState::Unknown;
+                    }
+                }
+                return;
+            }
+        };
+        let Some(title) = translate::generated_title(&reply) else { return };
+
+        let still_unnamed = self.state.lock().sessions.get(session_id).is_some_and(|e| !e.named);
+        if !still_unnamed {
+            return;
+        }
+        if let Err(e) = self.call("session.name.set", json!({ "sessionId": session_id, "name": title })).await {
+            tracing::debug!("persisting copilot session title for {session_id}: {}", e.message);
+        }
+        let should_emit = {
+            let mut st = self.state.lock();
+            match st.sessions.get_mut(session_id) {
+                Some(entry) if !entry.named => {
+                    entry.named = true;
+                    if entry.last_title.as_deref() != Some(title.as_str()) {
+                        entry.last_title = Some(title.clone());
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            }
+        };
+        if should_emit {
+            self.send_update(session_id, json!({ "sessionUpdate": "session_info_update", "title": title }));
         }
     }
 
@@ -1284,6 +2145,9 @@ impl CopilotShim {
                 let Some(session_id) = params.get("sessionId").and_then(Value::as_str) else {
                     return Ok(json!({ "answer": "", "wasFreeform": false }));
                 };
+                if self.state.lock().utility_sessions.contains_key(session_id) {
+                    return Ok(json!({ "answer": "", "wasFreeform": false }));
+                }
                 let ask = translate::user_input_permission_request(session_id, params);
                 let reply = self.runtime.block_on(self.to_client().request::<_, Value>(
                     "session/request_permission",
@@ -1333,6 +2197,68 @@ fn parse_compact_command(text: &str) -> Option<Option<&str>> {
     }
 }
 
+fn prompt_title_inputs(blocks: &[Value]) -> (String, Vec<String>) {
+    let mut text_parts = Vec::new();
+    let mut files = Vec::new();
+    for block in blocks {
+        match block.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                if let Some(t) = block.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+                    text_parts.push(t);
+                }
+            }
+            Some("resource") => {
+                if let Some(uri) = block.pointer("/resource/uri").and_then(Value::as_str)
+                    && let Some(path) = file_path_from_uri(uri)
+                    && let Some(name) = Path::new(&path).file_name().and_then(|n| n.to_str())
+                    && !files.iter().any(|existing| existing == name)
+                {
+                    files.push(name.to_owned());
+                }
+            }
+            Some("resource_link") => {
+                let name =
+                    block.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned).or_else(
+                        || {
+                            block
+                                .get("uri")
+                                .and_then(Value::as_str)
+                                .and_then(file_path_from_uri)
+                                .and_then(|p| Path::new(&p).file_name().and_then(|n| n.to_str()).map(str::to_owned))
+                        },
+                    );
+                if let Some(name) = name
+                    && !files.iter().any(|existing| existing == &name)
+                {
+                    files.push(name);
+                }
+            }
+            _ => {}
+        }
+    }
+    (text_parts.join("\n\n"), files)
+}
+
+async fn workspace_already_named(resumed: &Value) -> Option<bool> {
+    let workspace_dir = resumed.get("workspacePath").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+    let content = tokio::fs::read_to_string(Path::new(workspace_dir).join("workspace.yaml")).await.ok()?;
+    let mut user_named = false;
+    let mut vscode_owned = false;
+    for line in content.lines() {
+        if line.starts_with([' ', '\t']) {
+            continue;
+        }
+        let Some((key, val)) = line.split_once(':') else { continue };
+        let val = val.trim().trim_matches(|c| matches!(c, '"' | '\''));
+        match key.trim() {
+            "user_named" if val == "true" => user_named = true,
+            "client_name" if val == "vscode-agent-host" => vscode_owned = true,
+            _ => {}
+        }
+    }
+    Some(user_named || vscode_owned)
+}
+
 fn build_prompt_payload(session_id: &str, blocks: &[Value]) -> (String, Vec<Value>, Vec<PathBuf>) {
     let mut text_parts = Vec::new();
     let mut attachments = Vec::new();
@@ -1346,7 +2272,23 @@ fn build_prompt_payload(session_id: &str, blocks: &[Value]) -> (String, Vec<Valu
                 }
             }
             Some("resource") => {
-                if let Some(uri) = block.pointer("/resource/uri").and_then(Value::as_str)
+                if let (Some(blob), Some(mime)) = (
+                    block.pointer("/resource/blob").and_then(Value::as_str).filter(|b| !b.is_empty()),
+                    block.pointer("/resource/mimeType").and_then(Value::as_str).filter(|m| !m.is_empty()),
+                ) {
+                    let display_name = block
+                        .pointer("/resource/uri")
+                        .and_then(Value::as_str)
+                        .and_then(file_path_from_uri)
+                        .and_then(|p| Path::new(&p).file_name().and_then(|n| n.to_str()).map(str::to_owned))
+                        .unwrap_or_else(|| "attachment".to_owned());
+                    attachments.push(json!({
+                        "type": "blob",
+                        "data": blob,
+                        "mimeType": mime,
+                        "displayName": display_name,
+                    }));
+                } else if let Some(uri) = block.pointer("/resource/uri").and_then(Value::as_str)
                     && let Some(path) = file_path_from_uri(uri)
                 {
                     let kind = if Path::new(&path).is_dir() { "directory" } else { "file" };
@@ -1437,8 +2379,7 @@ fn write_temp_image(session_id: &str, mime: &str, base64_data: &str) -> Option<P
     if bytes.is_empty() {
         return None;
     }
-    let dir = std::env::temp_dir().join("openidea-copilot");
-    std::fs::create_dir_all(&dir).ok()?;
+    let dir = ide_core::private_temp::dir("copilot").ok()?;
     let safe_sid: String = session_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     let file = dir.join(format!("{safe_sid}-{}.{ext}", uuid::Uuid::new_v4().simple()));
     std::fs::write(&file, &bytes).ok()?;

@@ -134,6 +134,16 @@
   padding-inline: var(--space-2);
 }
 
+.inherited {
+  flex: none;
+  color: var(--link);
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+.inherited:hover {
+  text-decoration: underline;
+}
+
 /* recorder */
 .mousePad {
   display: flex;
@@ -279,4 +289,29 @@
   color: var(--danger);
   font-size: var(--fs-small);
   padding-left: 128px;
+}
+
+:global(:root[data-form-factor="phone"]) {
+  .page {
+    --toolbar-icon-button-size: var(--h-list-row);
+  }
+  .actionRow {
+    display: grid;
+    grid-template-columns: 14px minmax(0, 1fr);
+    row-gap: 0;
+  }
+  .catName,
+  .actionTitle {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .bindings {
+    grid-column: 2;
+    overflow-x: auto;
+    padding-inline: 0;
+  }
+  .bindings:empty {
+    display: none;
+  }
 }

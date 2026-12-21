@@ -12,6 +12,7 @@ async function openTargets(targets: Location[], element: HTMLElement) {
   const rect = element.getBoundingClientRect();
   openPopup({
     kind: "list",
+    targetKind: "mapping",
     title: tx`Choose Mapping Target`,
     anchor: { x: rect.left, y: rect.bottom + 2 },
     items: await locationItems(targets),

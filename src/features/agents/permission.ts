@@ -3,8 +3,9 @@ import { tx } from "@/platform/i18n";
 
 export type PermissionEntry = Extract<AgentEntry, { type: "permission" }>;
 
-/** Questions and forms are answered in a card above the composer, not with the request's options. */
-export const asksInCard = (entry: PermissionEntry) => !!entry.questions?.length || !!entry.form;
+/** Questions, forms, and URL elicitations are answered in a card above the composer, not with the request's options. */
+export const asksInCard = (entry: PermissionEntry) =>
+  !!entry.questions?.length || !!entry.form || !!entry.urlElicitation;
 
 export function permissionDetails(entry: PermissionEntry, provider = "Codex") {
   if (entry.options.some((option) => option.id === "codex-trust-project")) {
@@ -46,8 +47,14 @@ export function permissionOption(option: AgentPermissionOption, command: boolean
 }
 
 export function permissionResult(entry: PermissionEntry) {
-  const option = entry.options.find((o) => o.name === entry.chosen);
   if (entry.chosen === "Cancelled") return { label: tx("Cancelled"), allowed: false };
+  if (entry.chosen === "Skipped") return { label: tx("Skipped"), allowed: false };
+  if (asksInCard(entry)) {
+    if (entry.chosen === "Opened link") return { label: tx("Opened link"), allowed: true };
+    const declined = entry.options.some((o) => o.name === entry.chosen && o.kind.startsWith("reject"));
+    return declined ? { label: tx("Declined"), allowed: false } : { label: entry.chosen, allowed: true };
+  }
+  const option = entry.options.find((o) => o.name === entry.chosen);
   const allowed = option?.kind.startsWith("allow") ?? false;
   const labels: Record<string, string> = {
     allow_once: tx("Allowed once"),
@@ -62,4 +69,17 @@ export function permissionResult(entry: PermissionEntry) {
 
 export function commandPrefix(command: string) {
   return `${command.trim().split(/\s/)[0] ?? ""} …`;
+}
+
+/**
+ * Whether a permission entry produces no row in the conversation stream:
+ * pending non-question requests wait in the pinned card above the composer, and
+ * settled plain approvals (including legacy whitelisted records) are redundant beside the tool call itself.
+ * Denials, blocks, cancellations, and interactive prompts stay visible.
+ */
+export function isHiddenPermission(entry: AgentEntry): boolean {
+  if (entry.type !== "permission") return false;
+  if (!entry.chosen) return !entry.questions?.length;
+  if (asksInCard(entry)) return false;
+  return permissionResult(entry).allowed || entry.chosen.endsWith(" (whitelisted)");
 }

@@ -25,7 +25,7 @@ const project = (root = "/game"): ProjectInfo => ({
   trusted: false,
   isGit: false,
   settings: {} as ProjectInfo["settings"],
-  unity: { editorVersion: "2022.3.62f1", projects: [], solutions: [] },
+  unity: { editorVersion: "2022.3.62f1", projects: [], solutions: [], package: "installed" },
 });
 let dispose: () => void;
 beforeEach(() => {
@@ -72,4 +72,30 @@ it("discards a late reply after switching to another project", async () => {
   resolve(project());
   await vi.advanceTimersByTimeAsync(0);
   expect(useProjectTree.getState()).toMatchObject({ root: "/app", unity: null, mode: "project" });
+});
+
+it.each([
+  ["manifest.json", 1],
+  ["com.openidea.ide", 1],
+  ["com.openidea.ide/package.json", 1],
+  ["a/Runtime/A.cs", 0],
+])("reads the project again when its Unity packages change (%s)", async (path, calls) => {
+  current.mockResolvedValue({ ...project(), unity: { ...project().unity, package: "missing" } });
+  emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [`/game/Packages/${path}`], removed: [] });
+  await vi.advanceTimersByTimeAsync(160);
+  expect(current).toHaveBeenCalledTimes(calls);
+});
+
+it.each([
+  ["the project root while project files are missing", ["/game"], [], 1],
+  ["another folder", ["/game/Assets"], [], 0],
+  ["the project root once project files are known", ["/game"], ["Game.csproj"], 0],
+])("handles git-ignored files created in %s", async (_, dirs, projects, calls) => {
+  const found = { ...project(), unity: { ...project().unity!, projects: ["Assembly-CSharp.csproj"] } };
+  current.mockResolvedValue(found);
+  useProject.setState({ project: { ...project(), unity: { ...project().unity!, projects } } });
+  emitLocalIdeEvent({ type: "excludedDirsChanged", dirs });
+  await vi.advanceTimersByTimeAsync(160);
+  expect(current).toHaveBeenCalledTimes(calls);
+  if (calls) expect(useProjectTree.getState().unity?.projects).toEqual(["Assembly-CSharp.csproj"]);
 });

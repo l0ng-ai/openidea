@@ -19,9 +19,34 @@ function commented(text: string): string {
 function codeCell(source: string): string {
   // A cell magic (`%%bash`, `%%html`) makes the whole cell something other than Python.
   if (source.trimStart().startsWith("%%")) return commented(source);
+  // IPython escapes start a statement, not a line continued by brackets or a backslash.
+  let depth = 0;
+  let quote = "";
+  let continued = false;
   return source
     .split("\n")
-    .map((line) => (IPYTHON_LINE.test(line) ? `# ${line}` : line))
+    .map((line) => {
+      if (!depth && !quote && !continued && IPYTHON_LINE.test(line)) return `# ${line}`;
+      continued = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i]!;
+        if (ch === "\\") {
+          continued = ++i === line.length;
+        } else if (quote) {
+          if (line.startsWith(quote, i)) {
+            i += quote.length - 1;
+            quote = "";
+          }
+        } else if (ch === "#") break;
+        else if (ch === '"' || ch === "'") {
+          quote = line.startsWith(ch.repeat(3), i) ? ch.repeat(3) : ch;
+          i += quote.length - 1;
+        } else if ("([{".includes(ch)) depth++;
+        else if (")]}".includes(ch) && depth) depth--;
+      }
+      if (!continued && quote.length === 1) quote = "";
+      return line;
+    })
     .join("\n");
 }
 
@@ -66,7 +91,11 @@ export function scriptToCells(text: string): ScriptCell[] {
     }
     flush();
     const rest = marker[1]!.trim().toLowerCase();
-    type = /^\[?(markdown|md)\]?/.test(rest) ? "markdown" : /^\[raw\]/.test(rest) ? "raw" : "code";
+    type = /^(?:\[(?:markdown|md)\]|(?:markdown|md)(?:\s|$))/.test(rest)
+      ? "markdown"
+      : /^\[raw\]/.test(rest)
+        ? "raw"
+        : "code";
     lines = [];
     marked = true;
   }

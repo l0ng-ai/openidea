@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileStatus } from "@/bindings";
+import { usePlatform } from "@/platform/platformInfo";
 import type { MenuItem } from "@/ui";
 import type { ChangeNode } from "../changes";
 
@@ -26,6 +27,7 @@ const writeText = vi.hoisted(() => vi.fn());
 
 describe("Copy in the changes tree (#1877)", () => {
   beforeEach(() => {
+    usePlatform.setState({ os: "macos" });
     writeText.mockClear();
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     useVcs.setState({
@@ -40,14 +42,15 @@ describe("Copy in the changes tree (#1877)", () => {
     });
   });
 
-  it("copies names with Ctrl+C and absolute paths with Ctrl+Shift+C", async () => {
+  it.each(["windows", "macos"] as const)("uses the copy shortcuts on %s", async (os) => {
+    usePlatform.setState({ os });
+    const modifier = os === "macos" ? { metaKey: true } : { ctrlKey: true };
     render(<ChangesTree mode="commit" />);
     const row = (await screen.findByText("a.ts")).closest('[role="treeitem"]')!;
     act(() => fireEvent.mouseDown(row));
-    // Tests run on the macOS keymap (jsdom UA is Macintosh): ⌘C / ⌘⇧C.
-    act(() => fireEvent.keyDown(row, { key: "c", code: "KeyC", metaKey: true }));
+    act(() => fireEvent.keyDown(row, { key: "c", code: "KeyC", ...modifier }));
     expect(writeText).toHaveBeenCalledWith("a.ts");
-    act(() => fireEvent.keyDown(row, { key: "C", code: "KeyC", metaKey: true, shiftKey: true }));
+    act(() => fireEvent.keyDown(row, { key: "C", code: "KeyC", ...modifier, shiftKey: true }));
     expect(writeText).toHaveBeenCalledWith("/p/src/a.ts");
   });
 

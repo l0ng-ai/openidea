@@ -42,10 +42,29 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.bannerFixes {
+  flex-wrap: wrap;
+  padding-block: 4px;
+}
+/* The cause keeps a readable width; the recovery buttons wrap below it in a narrow pane. */
+.bannerFixes > .bannerText {
+  flex-basis: 160px;
+}
 .bannerPct {
   flex: none;
   font-family: var(--font-mono);
   color: var(--fg-subtle);
+}
+.syncLog {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  height: 40%;
+  min-height: 96px;
+  border-bottom: 1px solid var(--border);
+}
+.syncLog > .banner {
+  border-bottom: none;
 }
 .body {
   flex: 1;
@@ -110,6 +129,12 @@
 }
 .profile {
   min-width: 0;
+}
+/* Implicitly active (activeByDefault / settings.xml activeProfiles) profile: grey check until explicitly toggled. */
+.profileDefault input + [aria-hidden] {
+  background: var(--bg-checkbox, var(--bg-button));
+  box-shadow: inset 0 0 0 1px var(--border-checkbox, var(--control-off));
+  color: var(--fg-muted);
 }
 
 /* Execute Maven Goal / Gradle Task popup */
@@ -224,4 +249,15 @@
   padding: 6px 10px;
   color: var(--fg-subtle);
   font-size: var(--fs-small);
+}
+.starters {
+  padding: var(--space-2) var(--space-4) 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  overflow-wrap: anywhere;
+}
+.startersError {
+  color: var(--danger);
+  white-space: pre-wrap;
 }

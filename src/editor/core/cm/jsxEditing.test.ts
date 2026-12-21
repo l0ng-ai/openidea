@@ -24,7 +24,6 @@ function make(text: string) {
         prefsExtension({
           prefs: validateEditorExtras({}),
           path: "",
-          softWrap: false,
           showWhitespace: false,
           hardWrapAt: 120,
           readOnly: false,

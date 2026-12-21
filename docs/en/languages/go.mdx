@@ -37,7 +37,9 @@ GOROOT and the module cache appear under **External Libraries** in the Project v
 
 ## Run and test
 
-OpenIDEA detects run configurations for each module (every `go.mod` in the project, or the modules listed in `go.work`):
+A root `go.work` defines which modules get run and test configurations. Otherwise OpenIDEA looks for `go.mod` files even in deeply nested directories such as `services/team/notes/api`, skipping excluded folders, dependencies and build outputs. The search is bounded for large repositories. List modules in `go.work` to include them regardless of depth.
+
+When the project has no build of its own, **Build Project** builds each discovered Go module. Each module gets the following configurations.
 
 | Configuration         | When                                |
 | --------------------- | ----------------------------------- |
@@ -63,6 +65,7 @@ Go debugging uses Delve (`dlv dap`). If it is missing when you start a debug ses
 
 - **Attach to Process…** (`⌥⇧F5` / `Ctrl+Alt+F5`) lists local Go processes under **Go (Delve)**.
 - The **Go Remote** configuration attaches to a Delve server (`dlv --headless`, Delve 1.7.3 or later) on this or another machine, with local and remote root mapping. The form shows the command to start the remote side.
+- A `go run` or `go test` configuration whose **Run on** is an SSH host or a Docker or Compose target is debugged there: the program starts under `dlv debug` / `dlv test` with a headless server on a forwarded or published port, and the debugger attaches with the project folder mapped. `go test` needs one package (not `./...`). If the host or image has no `dlv`, it is installed there with `go install` first.
 
 <Tip>On macOS, Delve may need Developer Mode before it can debug: run `sudo DevToolsSecurity -enable` once.</Tip>
 

@@ -15,6 +15,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
+#[derive(Clone)]
+enum Target {
+    Discover(PathBuf),
+    Private(Discovery),
+}
+
 #[derive(Default)]
 struct BridgeState {
     /// The server that serves the connection's folder, or the first one when none does. A
@@ -31,6 +37,23 @@ struct BridgeState {
 pub fn run(discovery: &Path, project: Option<PathBuf>) -> i32 {
     let cwd = std::env::current_dir().unwrap_or_default();
     let project = project.map_or_else(|| cwd.clone(), |p| if p.is_absolute() { p } else { cwd.join(p) });
+    run_with(Target::Discover(discovery.to_owned()), project)
+}
+
+/// Runs the stdio bridge pinned to one Swarm endpoint. Missing credentials fail closed.
+pub fn run_swarm() -> i32 {
+    let port = std::env::var(crate::SWARM_PORT_ENV).ok().and_then(|v| v.parse::<u16>().ok());
+    let token = std::env::var(crate::SWARM_TOKEN_ENV).ok().filter(|t| !t.is_empty());
+    let (Some(port), Some(token)) = (port, token) else {
+        eprintln!("Missing private Swarm MCP connection");
+        return 1;
+    };
+    let endpoint =
+        Discovery { address: std::net::Ipv4Addr::LOCALHOST.into(), port, token, pid: 0, version: String::new() };
+    run_with(Target::Private(endpoint), PathBuf::new())
+}
+
+fn run_with(target: Target, project: PathBuf) -> i32 {
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
@@ -39,7 +62,7 @@ pub fn run(discovery: &Path, project: Option<PathBuf>) -> i32 {
         }
     };
     let stdin = tokio::io::BufReader::new(tokio::io::stdin());
-    match runtime.block_on(bridge(discovery, &project, stdin, tokio::io::stdout())) {
+    match runtime.block_on(bridge_to(target, &project, stdin, tokio::io::stdout())) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("openidea --mcp-stdio: {e}");
@@ -51,7 +74,15 @@ pub fn run(discovery: &Path, project: Option<PathBuf>) -> i32 {
 /// Relays each line of `input` (a JSON-RPC message or batch) to the IDE and
 /// writes what it answers, if anything, one message per line to `output`: the
 /// answer, and before it the progress notifications of a long call.
-pub async fn bridge<R, W>(discovery: &Path, project: &Path, input: R, mut output: W) -> std::io::Result<()>
+pub async fn bridge<R, W>(discovery: &Path, project: &Path, input: R, output: W) -> std::io::Result<()>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    bridge_to(Target::Discover(discovery.to_owned()), project, input, output).await
+}
+
+async fn bridge_to<R, W>(target: Target, project: &Path, input: R, mut output: W) -> std::io::Result<()>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -75,10 +106,10 @@ where
                         if is_initialize(&message) {
                             state.lock().unwrap().init_message = Some(message.clone());
                         }
-                        let (discovery, project, scope, sent, state) =
-                            (discovery.to_owned(), project.to_owned(), scope.clone(), sent.clone(), state.clone());
+                        let (target, project, scope, sent, state) =
+                            (target.clone(), project.to_owned(), scope.clone(), sent.clone(), state.clone());
                         pending.spawn(async move {
-                            if let Some(reply) = relay(&discovery, &project, &message, &scope, &sent, &state).await {
+                            if let Some(reply) = relay(&target, &project, &message, &scope, &sent, &state).await {
                                 let _ = sent.send(reply);
                             }
                         });
@@ -112,14 +143,18 @@ fn is_initialize(message: &Value) -> bool {
 /// it when the IDE can't be reached. An answer on an event stream goes to `sent`
 /// with the messages before it.
 async fn relay(
-    discovery: &Path,
+    target: &Target,
     project: &Path,
     message: &Value,
     scope: &str,
     sent: &tokio::sync::mpsc::UnboundedSender<Value>,
     state: &Mutex<BridgeState>,
 ) -> Option<Value> {
-    let failure = match post(discovery, project, message, scope, sent, state).await {
+    let response = match target {
+        Target::Discover(path) => post(path, project, message, scope, sent, state).await,
+        Target::Private(info) => post_one(info, project, message, scope, sent).await,
+    };
+    let failure = match response {
         Ok(Answer::Streamed { answered: true }) => return None,
         Ok(Answer::Streamed { answered: false }) => "OpenIDEA's answer ended early".to_owned(),
         Ok(Answer::Body(StatusCode::ACCEPTED, _)) => return None,
@@ -354,18 +389,26 @@ async fn post_one(
         )
     };
     let at = address(info);
-    let stream = tokio::net::TcpStream::connect(at).await.map_err(|_| not_running())?;
+    let stream = tokio::net::TcpStream::connect(at).await.map_err(|_| {
+        if project.as_os_str().is_empty() { "Swarm session is unavailable".into() } else { not_running() }
+    })?;
     let (mut sender, conn) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
         .await
         .map_err(|e| format!("cannot reach OpenIDEA: {e}"))?;
     tokio::spawn(conn);
-    let mut builder = Request::post(format!("/mcp?project={}", crate::encode_query(&project.to_string_lossy())))
+    let path = if project.as_os_str().is_empty() {
+        "/mcp".into()
+    } else {
+        format!("/mcp?project={}", crate::encode_query(&project.to_string_lossy()))
+    };
+    let mut builder = Request::post(path)
         .header(header::HOST, at.to_string())
         .header(header::AUTHORIZATION, format!("Bearer {}", info.token))
         .header("mcp-session-id", scope)
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::ACCEPT, "application/json, text/event-stream");
-    if let Ok(nonce) = std::env::var(crate::SESSION_NONCE_ENV)
+    if !project.as_os_str().is_empty()
+        && let Ok(nonce) = std::env::var(crate::SESSION_NONCE_ENV)
         && !nonce.trim().is_empty()
         && let Ok(val) = header::HeaderValue::from_str(nonce.trim())
     {
@@ -383,12 +426,12 @@ async fn post_one(
         let body = body.collect().await.map_err(|e| format!("OpenIDEA's answer: {e}"))?.to_bytes();
         return Ok(Answer::Body(status, body));
     }
-    let (mut buffer, mut answered) = (Vec::new(), false);
+    let (mut sse, mut answered) = (SseEventScanner::new(), false);
     while let Some(frame) = body.frame().await {
         let frame = frame.map_err(|e| format!("OpenIDEA's answer: {e}"))?;
         let Ok(data) = frame.into_data() else { continue };
-        buffer.extend_from_slice(&data);
-        for data in take_events(&mut buffer) {
+        sse.extend_from_slice(&data);
+        for data in sse.take_events() {
             if let Ok(message) = serde_json::from_str::<Value>(&data) {
                 answered |= message.get("method").is_none();
                 let _ = sent.send(message);
@@ -398,28 +441,95 @@ async fn post_one(
     Ok(Answer::Streamed { answered })
 }
 
-/// The `data` of each complete server-sent event at the start of `buffer`, which keeps
-/// the rest. Comments and other fields are skipped.
-fn take_events(buffer: &mut Vec<u8>) -> Vec<String> {
-    let mut events = Vec::new();
-    while let Some(end) = buffer.windows(2).position(|w| w == b"\n\n") {
-        let block: Vec<u8> = buffer.drain(..end + 2).collect();
-        let block = String::from_utf8_lossy(&block).replace("\r\n", "\n");
-        let data: Vec<&str> = block
-            .lines()
-            .filter_map(|line| line.strip_prefix("data:"))
-            .map(|d| d.strip_prefix(' ').unwrap_or(d))
-            .collect();
-        if !data.is_empty() {
-            events.push(data.join("\n"));
+/// Buffered SSE body with a scan cursor so incremental frames don't rescan confirmed prefixes.
+struct SseEventScanner {
+    buffer: Vec<u8>,
+    /// Next index to check for a `\n\n` boundary when the tail is still incomplete.
+    scan_pos: usize,
+    #[cfg(test)]
+    window_checks: usize,
+}
+
+impl SseEventScanner {
+    fn new() -> Self {
+        Self {
+            buffer: Vec::new(),
+            scan_pos: 0,
+            #[cfg(test)]
+            window_checks: 0,
         }
     }
+
+    fn extend_from_slice(&mut self, data: &[u8]) {
+        self.buffer.extend_from_slice(data);
+    }
+
+    /// The `data` of each complete server-sent event at the start of the buffer, which keeps
+    /// the rest. Comments and other fields are skipped.
+    fn take_events(&mut self) -> Vec<String> {
+        let mut events = Vec::new();
+        while let Some(end) = self.find_event_boundary() {
+            let block: Vec<u8> = self.buffer.drain(..end + 2).collect();
+            self.scan_pos = 0;
+            if let Some(data) = parse_sse_data_block(&block) {
+                events.push(data);
+            }
+        }
+        events
+    }
+
+    fn find_event_boundary(&mut self) -> Option<usize> {
+        if self.buffer.len() < 2 {
+            self.scan_pos = self.buffer.len().saturating_sub(1);
+            return None;
+        }
+        let start = self.scan_pos.min(self.buffer.len() - 2);
+        let haystack = &self.buffer[start..];
+        for (offset, window) in haystack.windows(2).enumerate() {
+            #[cfg(test)]
+            {
+                self.window_checks += 1;
+            }
+            if window == b"\n\n" {
+                return Some(start + offset);
+            }
+        }
+        self.scan_pos = self.buffer.len().saturating_sub(1);
+        None
+    }
+
+    #[cfg(test)]
+    fn reset_window_checks(&mut self) -> usize {
+        let checks = self.window_checks;
+        self.window_checks = 0;
+        checks
+    }
+}
+
+fn parse_sse_data_block(block: &[u8]) -> Option<String> {
+    let block = String::from_utf8_lossy(block).replace("\r\n", "\n");
+    let data: Vec<&str> =
+        block.lines().filter_map(|line| line.strip_prefix("data:")).map(|d| d.strip_prefix(' ').unwrap_or(d)).collect();
+    if data.is_empty() { None } else { Some(data.join("\n")) }
+}
+
+/// Stateless helper for unit tests that hold the whole buffer at once.
+#[cfg(test)]
+fn take_events(buffer: &mut Vec<u8>) -> Vec<String> {
+    let mut scanner = SseEventScanner {
+        buffer: std::mem::take(buffer),
+        scan_pos: 0,
+        #[cfg(test)]
+        window_checks: 0,
+    };
+    let events = scanner.take_events();
+    *buffer = scanner.buffer;
     events
 }
 
 #[cfg(test)]
 mod tests {
-    use super::take_events;
+    use super::{SseEventScanner, take_events};
 
     #[test]
     fn events_are_taken_whole_and_comments_skipped() {
@@ -429,5 +539,28 @@ mod tests {
         buffer.extend_from_slice(b":2}\n\n");
         assert_eq!(take_events(&mut buffer), ["{\"b\":2}"]);
         assert!(buffer.is_empty());
+    }
+
+    #[test]
+    fn incremental_chunks_do_not_rescan_confirmed_prefix() {
+        let chunk_size = 64;
+        let chunks = 200;
+        let payload_len = chunk_size * chunks;
+        let mut scanner = SseEventScanner::new();
+        scanner.extend_from_slice(b"data: ");
+        let mut window_checks = 0usize;
+        for _ in 0..chunks {
+            scanner.extend_from_slice(&vec![b'x'; chunk_size]);
+            assert!(scanner.take_events().is_empty());
+            window_checks += scanner.reset_window_checks();
+        }
+        // A full-buffer rescan each frame is ~payload_len * chunks window checks; a cursor-bound
+        // scan should stay linear in the payload size.
+        assert!(
+            window_checks < payload_len * 3,
+            "too many window checks ({window_checks}) for {payload_len} payload bytes"
+        );
+        scanner.extend_from_slice(b"\n\n");
+        assert_eq!(scanner.take_events(), ["x".repeat(payload_len)]);
     }
 }

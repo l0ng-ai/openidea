@@ -83,11 +83,14 @@
   color: var(--fg);
   white-space: nowrap;
 }
-.chip:hover {
+.chip:hover:not([data-disabled]) {
   background: var(--bg-toolbar-hover);
 }
 .chip[data-set] {
   color: var(--fg-strong);
+}
+.chip[data-disabled] {
+  opacity: 0.45;
 }
 .chipMain {
   display: inline-flex;

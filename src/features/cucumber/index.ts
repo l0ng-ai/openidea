@@ -22,6 +22,7 @@ import type { Diagnostic } from "@/bindings";
 import { tx } from "@/platform/i18n";
 import { CUCUMBER_UNDEFINED_STEP_PRODUCER } from "@/platform/inspections";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
 import { editorService, notifications } from "@/workbench/contributions";
 import {
   definingKeyword,
@@ -34,10 +35,10 @@ import {
 } from "./steps";
 import {
   clearStepIndex,
+  cucumberSourcesChanged,
   definitionFileFor,
   dialectOf,
   definitionsOf,
-  isCucumberSource,
   undefinedSteps,
   usagesOf,
 } from "./stepIndex";
@@ -188,14 +189,28 @@ export function activate(): () => void {
             }),
           ],
   });
+  const rescan = () => {
+    clearStepIndex();
+    for (const recheck of recheckers) recheck();
+  };
+  let fsQueue = Promise.resolve();
   const unsubscribe = onIdeEvent("fsChanged", (e) => {
-    if ([...e.created, ...e.modified, ...e.removed].some((p) => isCucumberSource(String(p)))) {
-      clearStepIndex();
-      for (const recheck of recheckers) recheck();
-    }
+    fsQueue = fsQueue.then(
+      async () => {
+        if (await cucumberSourcesChanged(e)) rescan();
+      },
+      async () => {
+        if (await cucumberSourcesChanged(e)) rescan();
+      },
+    );
+  });
+  const unsubProject = useProject.subscribe((s, prev) => {
+    if (s.project?.root === prev.project?.root) return;
+    rescan();
   });
   return () => {
     unsubscribe();
+    unsubProject();
     unregisterCheck();
     unregister();
     clearStepIndex();

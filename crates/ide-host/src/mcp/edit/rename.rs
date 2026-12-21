@@ -441,7 +441,8 @@ impl File<'_> {
     /// Where the symbol at `pos` is defined; `None` without an answer.
     async fn definition(&self, pos: Pos) -> Option<(PathBuf, Pos)> {
         let host = self.call.host();
-        let found = crate::ops::lsp::lsp_goto(&host, self.call.window(), self.doc, pos, GotoKind::Definition).await;
+        let found =
+            crate::ops::lsp::lsp_goto(&host, self.call.window(), self.doc, pos, GotoKind::Definition, Some(true)).await;
         let loc = found.ok()?.into_iter().find(|l| l.uri.is_none())?;
         Some((PathBuf::from(&*loc.path), loc.range.start))
     }

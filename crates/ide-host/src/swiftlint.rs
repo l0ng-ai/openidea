@@ -237,7 +237,7 @@ impl DocumentObserver for SwiftLint {
         }
     }
 
-    fn saved(&self, _doc: ide_core::DocId, path: &Path, _text: &str) {
+    fn saved(&self, _doc: ide_core::DocId, path: &Path, _text: &str, _bytes: &[u8]) {
         self.queue(path, Job::Saved);
     }
 
@@ -274,7 +274,7 @@ async fn lint(
         Some(_) => cmd.arg("--use-stdin"),
         None => cmd.arg("--force-exclude").arg(file),
     };
-    ide_core::process::prepare(&mut cmd);
+    let mut cmd = ide_core::process::prepare_tool_async(cmd, Some(cancel)).await.ok()?;
     #[cfg(target_os = "macos")]
     command_line_tools_sourcekit(&mut cmd);
     cmd.stdin(if text.is_some() { Stdio::piped() } else { Stdio::null() });

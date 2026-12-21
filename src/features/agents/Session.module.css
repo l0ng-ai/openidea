@@ -1,22 +1,25 @@
 .session {
+  composes: surface glassClear from "../../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-app);
   --session-content-width: var(--agent-conversation-width);
   --session-card-width: 80%;
   --agent-fs-ui: calc(var(--fs-ui) + var(--agent-font-zoom, 0px));
   --agent-fs-small: calc(var(--fs-small) + var(--agent-font-zoom, 0px));
   --agent-fs-code: calc(var(--fs-code) + var(--agent-font-zoom, 0px));
+  position: relative;
   flex: 1;
   min-height: 0;
   min-width: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  background: var(--bg-app);
+  display: flex;
+  flex-direction: column;
+  background-color: var(--background-image-surface);
   color: var(--fg);
   font-family: var(--agent-font-ui, var(--font-ui));
   font-size: var(--agent-fs-ui);
 }
 
 .conversation {
-  container-type: inline-size;
+  flex: 1;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -25,8 +28,8 @@
 .docked {
   overflow: hidden;
 }
-.fitWidth .stream > * {
-  width: 100%;
+.fitWidth .stream {
+  --session-content-width: 100%;
 }
 .fitWidth .userMessage > .user,
 .fitWidth .userMessage > .editCard,
@@ -41,26 +44,6 @@
   max-width: none;
 }
 
-/* Under the composer: where the task works on the left; changes, meters and terminal on the right. */
-.statusBar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-  height: var(--h-row);
-  padding: 0 6px;
-  overflow: hidden;
-  color: var(--fg-subtle);
-  font-size: var(--fs-small);
-}
-.where {
-  display: inline-flex;
-  flex: 0 1 auto;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-  overflow: hidden;
-}
 .fact {
   display: inline-flex;
   flex: 0 1 auto;
@@ -80,41 +63,6 @@
   align-items: center;
   height: 22px;
   white-space: nowrap;
-}
-/* The rest of the line: the changes at its start, the meter, time and terminal at its end.
-   On a line of its own (a narrow session) the changes line up with the facts above. */
-.statusEnd {
-  display: inline-flex;
-  flex: 1 1 auto;
-  justify-content: flex-end;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-/* Shrinks before the terminal buttons do: in a narrow docked session the meters clip, not the controls. */
-.statusMeters {
-  display: inline-flex;
-  flex: 0 1 auto;
-  align-items: center;
-  height: 22px;
-  gap: var(--space-2);
-  max-width: 100%;
-  min-width: 0;
-  overflow: hidden;
-}
-.statusActions {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-0-5);
-}
-/* What changed (files, commits) above the meters; both open the Changes pane. */
-.statusChips {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  max-width: 100%;
-  min-width: 0;
 }
 .statusChip {
   position: relative;
@@ -139,20 +87,31 @@
   background: var(--bg-toolbar-hover);
   color: var(--fg-strong);
 }
-/* In a narrow docked session the chip is narrower than its text: the label ends in an ellipsis. */
-.statusChipLabel {
-  display: inline-block;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* The label's count alone, shown instead of it in a narrow session (the tooltip has the label). */
-.statusChipCount {
-  display: none;
-}
 .muted {
   color: var(--fg-subtle);
+}
+
+/* Unified priority-ordered notice stack attached above the composer: consecutive rows join edge-to-edge. */
+.bannerStack {
+  display: flex;
+  flex-direction: column;
+}
+.bannerStack:empty {
+  display: none;
+}
+.bannerStack > * {
+  border-radius: 0;
+}
+.bannerStack > :not(:first-child) {
+  margin-top: -1px;
+}
+.bannerStack > :first-child {
+  border-top-left-radius: var(--island-radius);
+  border-top-right-radius: var(--island-radius);
+}
+.bannerStack > :last-child {
+  border-bottom-left-radius: var(--island-radius);
+  border-bottom-right-radius: var(--island-radius);
 }
 
 /* Inset session notices share the composer and permission card geometry. */
@@ -163,10 +122,10 @@
   align-items: center;
   gap: var(--space-1) var(--space-2);
   min-height: calc(var(--h-control) + var(--space-2) * 2);
-  padding: var(--space-1-5) var(--space-2);
+  padding: var(--space-1-5) var(--space-3);
   background: var(--bg-feedback-warning);
   border: 1px solid var(--border-feedback-warning);
-  border-radius: var(--radius-control);
+  border-radius: var(--island-radius);
   color: var(--fg-strong);
 }
 .bannerNeutral {
@@ -224,6 +183,7 @@
 
 /* The conversation with its find bar. */
 .streamArea {
+  --nav-size: var(--toolbar-icon-button-size, var(--h-control));
   min-width: 0;
   position: relative;
   flex: 1;
@@ -238,10 +198,15 @@
   min-width: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior-y: none;
   overflow-anchor: none;
-  padding: var(--space-3);
-  display: flex;
-  flex-direction: column;
+  /* Keep the navigation gutter stable when Jump to Latest appears. */
+  padding: var(--agent-chat-stream-padding);
+  padding-right: calc(var(--agent-chat-stream-padding) + var(--nav-size));
+  /* Block flow rather than flex: WebKit maps drag-selection hits on gaps or margins of a
+     scrolled flex container to unscrolled coordinates near the top of the stream, jumping the
+     selection onto off-screen rows and forcing them out of `content-visibility: auto`. */
+  display: block;
   font-size: var(--agent-fs-ui, var(--fs-ui));
 }
 /* Room below the end that keeps the reader's place when the content above it gets shorter
@@ -249,16 +214,16 @@
    the view would make the stream taller than its area. */
 .stream::after {
   content: "";
-  flex: none;
+  display: block;
   height: var(--stream-slack, 0px);
 }
 /* Actual row heights keep WebKit's scrollbar and cross-message selections anchored. */
 .stream > * {
-  flex: none;
   min-width: 0;
   width: min(100%, var(--session-content-width));
-  max-width: 100%;
-  margin-inline: auto;
+  /* Centre capped rows across the whole pane, including the navigation gutter. */
+  margin-left: auto;
+  margin-right: max(0px, (100% - var(--session-content-width) - var(--nav-size)) / 2);
   box-sizing: border-box;
   /* Each row paints into its own layer, leaving the stream's scrolled contents empty. WebKit
      never frees that layer's surfaces when its height keeps crossing 2048px (turns fold and
@@ -266,9 +231,18 @@
      40 crossings. */
   will-change: transform;
 }
+/* The one-line working row has no 2048px crossings to guard against, and in its own layer
+   WebKit left old frames of the elapsed time painted under the new ones (#11337). */
+.stream > .working {
+  will-change: auto;
+}
+.stream > svg {
+  display: block;
+}
 .conversationRow {
+  display: flow-root;
   min-width: 0;
-  contain-intrinsic-size: auto 120px;
+  contain-intrinsic-size: auto var(--row-height, 120px);
 }
 /* Laid out once, a row away from the view skips rendering at its remembered size (`useOffscreenRows`). */
 .conversationRow[data-measured]:not([data-near]) {
@@ -282,36 +256,252 @@
    universal adjacent-sibling rule makes Chromium restyle whole sibling subtrees on every
    DOM insertion anywhere in the window, which costs every editor scroll frame. */
 .stream > :where(:not(:first-child)) {
-  margin-top: var(--space-3);
+  margin-top: var(--agent-chat-row-gap);
 }
 .stream > [data-process] + [data-process] {
-  margin-top: var(--space-2);
+  margin-top: var(--agent-chat-process-gap);
 }
 .stream:focus {
   outline: none;
 }
-/* Scrolled up: one click back to the latest message, centred over the stream's end like the conversation. */
+/* Isolate the conversation stream from sibling layout queries (e.g. Composer's CodeMirror
+   IntersectionObserver measure) while the kept-alive tab is hidden, without blocking WebKit's
+   stale-selection flush when `[data-selection]` is set on the hidden tab. */
+.streamHidden {
+  content-visibility: hidden;
+}
+:global([data-selection]) .streamHidden {
+  content-visibility: visible;
+}
 .jumpToLatest {
   position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
+  right: var(--space-3);
   bottom: var(--space-2);
   z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: var(--h-control-small);
-  height: var(--h-control-small);
-  padding: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-toolbar-button);
-  background: var(--bg-app);
-  color: var(--fg-muted);
 }
-/* Over the stream's text: keep it opaque against the icon button's translucent hover fill. */
-.streamArea .jumpToLatest:not(:disabled):hover {
-  background: var(--bg-hover);
+
+/* Quiet right-edge position rail that expands into a scrollable outline popover on hover. */
+.turnNav {
+  position: absolute;
+  top: var(--space-3);
+  bottom: calc(var(--space-3) + var(--nav-size));
+  left: 0;
+  right: var(--space-3);
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+.turnRail {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-0-5);
+  max-height: 100%;
+  /* Left padding acts as an invisible hover bridge between the outline popover and the rail. */
+  padding: var(--space-1-5) 2px var(--space-1-5) var(--space-2);
+}
+.turnRailTick {
+  position: relative;
+  flex: 0 1 10px;
+  min-height: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 18px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.turnRailTick:focus-visible {
+  outline: 1px solid var(--focus-ring);
+  border-radius: var(--radius-small);
+}
+.turnRailBar {
+  display: block;
+  width: 10px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--fg-faint);
+  opacity: 0.5;
+  transition:
+    width var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease);
+}
+.turnRailTick[data-steered] .turnRailBar {
+  width: 6px;
+}
+.turnNavOpen .turnRailBar {
+  opacity: 0.35;
+}
+.turnRailTick:hover .turnRailBar,
+.turnRailTick:focus-visible .turnRailBar {
+  width: 14px;
+  background: var(--fg-secondary);
+  opacity: 1;
+}
+.turnRailTick.turnRailTickActive .turnRailBar,
+.turnRailTick.turnRailTickActive:hover .turnRailBar,
+.turnRailTick.turnRailTickActive:focus-visible .turnRailBar {
+  width: 14px;
+  background: var(--accent);
+  opacity: 1;
+}
+.turnOutline {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  width: min(312px, calc(100% - 32px));
+  max-height: min(420px, 100%);
+  overflow: hidden;
+  border: 1px solid var(--border-popup);
+  border-radius: var(--radius-popup);
+  background: var(--bg-popup);
+  box-shadow: var(--shadow-popup);
+  color: var(--fg);
+}
+.turnOutlineHeader {
+  flex: none;
+  border-bottom: 1px solid var(--border);
+  padding: var(--space-1) var(--space-1-5);
+}
+.turnOutlineTitleRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 22px;
+  padding: 0 var(--space-1);
+}
+.turnOutlineTitle {
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--fg-secondary);
+}
+.turnOutlineFilter {
+  width: 100%;
+  min-height: 24px;
+  font-size: var(--fs-small);
+}
+.turnOutlineCount {
+  flex: none;
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.turnOutlineList {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-1);
+  outline: none;
+}
+.turnOutlineSpacer {
+  position: relative;
+  width: 100%;
+}
+.turnOutlineItem {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  width: 100%;
+  height: 28px;
+  padding: 0 var(--space-2) 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-row);
+  background: transparent;
+  color: var(--fg);
+  font-family: inherit;
+  font-size: var(--fs-small);
+  line-height: 1.4;
+  text-align: left;
+}
+.turnOutlineItem:hover {
+  background: var(--bg-tree-hover);
+}
+.turnOutlineItem:focus-visible {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+.turnOutlineItemSteered {
+  padding-left: 22px;
+  color: var(--fg-secondary);
+}
+.turnOutlineItemSteered::after {
+  content: "";
+  position: absolute;
+  left: 12px;
+  top: 5px;
+  bottom: 5px;
+  width: 1px;
+  background: var(--border-strong);
+  opacity: 0.7;
+}
+.turnOutlineItemActive {
   color: var(--fg-strong);
+  font-weight: 600;
+}
+.turnOutlineItemActive::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+.turnOutlineItemHighlighted,
+.turnOutlineItemActive:not(:hover) {
+  background: var(--bg-tree-selected);
+}
+.turnOutlineItemHighlighted:hover,
+.turnOutlineItemActive:hover {
+  background: var(--bg-tree-selected);
+}
+.turnOutlineNum {
+  flex: none;
+  min-width: 34px;
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.turnOutlineItemSteered .turnOutlineNum {
+  color: var(--fg-faint);
+}
+.turnOutlineItemActive .turnOutlineNum {
+  color: var(--link);
+  font-weight: 600;
+}
+.turnOutlineItemActive.turnOutlineItemSteered::after {
+  background: var(--link);
+  opacity: 0.4;
+}
+.turnOutlineText {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.turnOutlineEmpty {
+  padding: var(--space-3) var(--space-2);
+  text-align: center;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+.session[data-narrow-560] .turnRail {
+  display: none;
+}
+.session[data-narrow-560] .turnNavPinned .turnOutline {
+  width: min(312px, calc(100% - 4px));
 }
 /* Your message with its actions, shown on hover. */
 .message {
@@ -327,7 +517,7 @@
   justify-content: flex-start;
   gap: var(--space-2);
   min-height: var(--h-control-small);
-  margin-bottom: calc(var(--space-2) / 2);
+  margin-bottom: var(--agent-chat-head-gap);
 }
 .messageTime {
   -webkit-user-select: none;
@@ -385,6 +575,10 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  gap: var(--agent-chat-agent-gap);
+}
+.swarmReplyLink {
+  margin-top: var(--space-1);
 }
 .agentAuthor {
   display: flex;
@@ -395,7 +589,7 @@
   margin-bottom: 0;
 }
 :where(.conversationRow[data-author]) > :nth-child(2) {
-  margin-top: calc(var(--space-2) / 2);
+  margin-top: var(--agent-chat-head-gap);
 }
 .conversationRow > .process,
 .conversationRow > .permissionLine {
@@ -408,43 +602,27 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-@container (max-width: 640px) {
-  .stream {
-    --session-card-width: 96%;
-  }
+.session[data-narrow-640] .stream {
+  --session-card-width: 96%;
 }
-/* A narrower session: the provider shows its icon, the changes their count. */
-@container (max-width: 560px) {
-  .providerName {
-    display: none;
-  }
-  /* Out of sight, still the chip's accessible name. */
-  .statusChipLabel {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-  .statusChipCount {
-    display: inline;
-  }
+/* A narrower session: the provider shows its icon alone. */
+.session[data-narrow-560] .providerName {
+  display: none;
 }
-/* A narrow docked session: where it works gives way first, the changes and meters stay readable;
-   what the IDE shows elsewhere (the project's branch, a running task's state) is left out. */
-@container (max-width: 420px) {
-  .where {
-    flex-shrink: 2;
-  }
-  .shownElsewhere {
-    display: none;
-  }
-  .processBody {
-    padding-left: var(--space-2);
-  }
-  .processBody > .thoughtEntry ~ .toolEntry {
-    padding-left: var(--space-3);
-  }
+/* A narrow docked session: what the IDE shows elsewhere (the project's branch) is left out. */
+.session[data-narrow-420] .shownElsewhere {
+  display: none;
+}
+.session[data-narrow-420] .processBody,
+.session[data-narrow-420] .planBody {
+  padding-left: var(--space-2);
+}
+.session[data-narrow-420] .processBody > .thoughtEntry ~ .toolEntry {
+  padding-left: var(--space-3);
+}
+.session[data-narrow-420] .processBody > .thoughtEntry ~ .toolCard {
+  padding-left: 0;
+  margin-left: var(--space-3);
 }
 .messageActions {
   display: inline-flex;
@@ -519,106 +697,32 @@
   white-space: nowrap;
 }
 
-::highlight(agent-find) {
+.stream ::highlight(agent-find) {
   background-color: var(--bg-text-search-result);
 }
-::highlight(agent-find-current) {
+.stream ::highlight(agent-find-current) {
   background-color: var(--bg-text-search-result-current);
 }
 
 .user {
   width: 100%;
   box-sizing: border-box;
-  padding: 6px 10px;
+  padding: var(--agent-chat-bubble-padding-y) var(--agent-chat-bubble-padding-x);
   border-radius: var(--radius-tab);
   background: var(--bg-hover);
   color: var(--fg);
-  line-height: 1.4;
+  line-height: var(--agent-chat-line-height);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  /* Each line takes the direction of its first strong character (Persian, Arabic, Hebrew). */
+  unicode-bidi: plaintext;
+  text-align: start;
 }
 
-/* In-place bubble editor: matches the Islands composer frame and keeps the text origin fixed. */
+/* In-place bubble editor wrapper: preserves the replaced bubble's width on open. */
 .editCard {
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  border-radius: var(--radius-tab);
-  background: var(--bg-elev);
-  box-shadow: inset 0 0 0 1px var(--border-popup);
-  cursor: text;
-  transition:
-    background var(--dur-fast) var(--ease),
-    box-shadow var(--dur-fast) var(--ease);
-}
-.editCard:focus-within {
-  background: var(--bg-field, var(--bg-button));
-  box-shadow:
-    inset 0 0 0 1px var(--focus-ring),
-    0 0 0 1px var(--focus-ring);
-}
-@media (prefers-reduced-motion: reduce) {
-  .editCard {
-    transition: none;
-  }
-}
-
-.editField {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  min-width: 0;
-  max-height: 280px;
-}
-
-.editMirror,
-.editMessage {
-  grid-area: 1 / 1;
-  min-width: 0;
-  margin: 0;
-  padding: 6px 10px 4px;
-  border: 0;
-  font: inherit;
-  line-height: 1.4;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  box-sizing: border-box;
-}
-
-.editMirror {
-  visibility: hidden;
-  pointer-events: none;
-  max-height: 280px;
-  overflow: hidden;
-  -webkit-user-select: none;
-  user-select: none;
-}
-
-.editMessage {
   width: 100%;
-  height: 100%;
-  min-height: 0;
-  overflow-y: auto;
-  resize: none;
-  background: transparent;
-  color: var(--fg-strong);
-  caret-color: var(--fg-strong);
-  outline: none;
-}
-
-.editImages {
-  padding: 0 10px 4px;
-}
-.editImages .images {
-  margin-top: 0;
-}
-
-.editFooter {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: 2px 6px 6px 10px;
-  cursor: default;
+  min-width: 0;
 }
 
 .editHint {
@@ -664,11 +768,11 @@
 }
 
 .markdown {
-  line-height: 1.4;
+  line-height: var(--agent-chat-line-height);
   overflow-wrap: anywhere;
 }
 .markdown :global(p) {
-  margin: 0 0 8px;
+  margin: 0 0 var(--agent-chat-block-gap);
 }
 .markdown :global(p:last-child) {
   margin-bottom: 0;
@@ -695,8 +799,8 @@
     2px 0 0 var(--md-code-bg);
 }
 .markdown :global(pre) {
-  margin: 0 0 8px;
-  padding: 8px 10px;
+  margin: 0 0 var(--agent-chat-block-gap);
+  padding: var(--agent-chat-code-padding-y) var(--agent-chat-code-padding-x);
   border-radius: var(--radius-small);
   background: var(--md-code-bg);
   overflow: auto;
@@ -705,12 +809,12 @@
   display: block;
   background: none;
   box-shadow: none;
-  /* A chosen code size wins over the chat-derived one; inline code stays with the chat. */
-  font-size: var(--agent-fs-code-chosen, var(--agent-fs-small, var(--fs-small)));
+  /* A chosen code size wins; inline code stays with the chat. */
+  font-size: var(--agent-fs-code-chosen, var(--agent-fs-code, var(--fs-code)));
 }
 .codeBlock {
   position: relative;
-  margin: 0 0 8px;
+  margin: 0 0 var(--agent-chat-block-gap);
 }
 .codeBlock > :global(pre) {
   margin: 0;
@@ -749,12 +853,26 @@
 .codeCopy:hover {
   background: var(--bg-toolbar-hover);
 }
-/* Mermaid diagrams: the source stays until the diagram is drawn (and next to an
-   error), and the Copy button lives on the block — the drawn diagram hides the
-   code block that would otherwise carry it. */
+.diagramPending {
+  display: none;
+  color: var(--fg-muted);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.markdown[data-streaming] .codeBlock:has(> .diagramPending),
+.markdown :global([data-mermaid-state="pending"]):has(> .diagramPending) {
+  > .diagramPending {
+    display: block;
+  }
+  > :global(pre),
+  > .codeCopy {
+    display: none;
+  }
+}
+/* Keep the source copyable beside an error and after the diagram hides the code. */
 .markdown :global([data-mermaid]) {
   position: relative;
-  margin: 0 0 8px;
+  margin: 0 0 var(--agent-chat-block-gap);
 }
 .markdown :global([data-mermaid] > pre) {
   margin: 0;
@@ -786,12 +904,6 @@
   -webkit-user-select: none;
   user-select: none;
 }
-.markdown :global(.mermaid-output svg[data-natural-width]) {
-  display: block;
-  margin: 0 var(--mermaid-margin-right, auto) 0 var(--mermaid-margin-left, auto);
-  width: calc(min(var(--diagram-width), 100%) * var(--markdown-zoom-scale, 1));
-  height: auto;
-}
 .markdown :global([data-mermaid-state="error"] > .mermaid-output) {
   margin-top: 6px;
   padding: 6px 10px;
@@ -804,19 +916,11 @@
   text-align: left;
   white-space: pre-wrap;
 }
-.fileLink {
-  color: var(--link);
-  cursor: pointer;
-}
-.fileLink:hover {
-  text-decoration: underline;
-}
-
 .markdown :global(ul),
 .markdown :global(ol) {
   --md-list-indent: 1.55em;
-  margin: 0 0 8px;
-  padding-left: var(--md-list-indent);
+  margin: 0 0 var(--agent-chat-block-gap);
+  padding-inline-start: var(--md-list-indent);
   list-style: none;
 }
 .markdown :global(ol) {
@@ -830,9 +934,12 @@
 .markdown :global(li) {
   position: relative;
 }
+.markdown :global(li + li) {
+  margin-top: var(--agent-chat-list-gap);
+}
 .markdown :global(li)::before {
   position: absolute;
-  right: calc(100% + 0.45em);
+  inset-inline-end: calc(100% + 0.45em);
   white-space: nowrap;
   -webkit-user-select: none;
   user-select: none;
@@ -855,7 +962,7 @@
 }
 .markdown :global(table) {
   display: block;
-  margin: 0 0 8px;
+  margin: 0 0 var(--agent-chat-block-gap);
   overflow: auto;
   border-collapse: collapse;
 }
@@ -872,7 +979,7 @@
 .markdown :global(h4),
 .markdown :global(h5),
 .markdown :global(h6) {
-  margin: 12px 0 6px;
+  margin: calc(var(--agent-chat-block-gap) * 1.5) 0 calc(var(--agent-chat-block-gap) * 0.75);
   color: var(--fg-strong);
   font-size: 1em;
   font-weight: 600;
@@ -883,22 +990,25 @@
   font-size: calc(var(--fs-input-large) + var(--agent-font-zoom, 0px));
 }
 .markdown :global(blockquote) {
-  margin: 0 0 8px;
+  margin: 0 0 var(--agent-chat-block-gap);
   padding: 0 10px;
-  border-left: 3px solid var(--border-strong);
+  border-inline-start: 3px solid var(--border-strong);
   color: var(--fg-secondary);
 }
 .markdown :global(hr) {
-  margin: 8px 0;
+  margin: var(--agent-chat-block-gap) 0;
   border: 0;
   border-top: 1px solid var(--border);
 }
 .markdown :global(img) {
-  max-width: calc(100% * var(--markdown-zoom-scale, 1));
+  --image-preview-height: min(360px, 50vh);
+  max-width: min(100%, var(--image-fit-width, 100%));
+  max-height: var(--image-preview-height);
+  height: auto;
+  object-fit: contain;
 }
 .markdown :global(img[data-natural-width]) {
-  width: calc(min(var(--image-width), 100%) * var(--markdown-zoom-scale, 1));
-  height: auto;
+  width: calc(var(--image-width) * var(--markdown-zoom-scale, 1));
 }
 .loadImage {
   padding: 2px 8px;
@@ -1074,6 +1184,41 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.processStat {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  max-width: 26%;
+  white-space: nowrap;
+}
+
+.processStat > :last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: inherit;
+  font: inherit;
+}
+
+.processStat button:is(:hover, :focus-visible) {
+  border-radius: var(--radius-row);
+  background: var(--bg-toolbar-hover);
+  box-shadow: 0 0 0 var(--space-0-5) var(--bg-toolbar-hover);
+}
+
+.processFailed {
+  flex: none;
+}
+
+.processFailed > :last-child {
+  color: color-mix(in srgb, var(--danger) 75%, var(--fg-muted));
+}
+
+.session[data-narrow-580] .processStat:not(.processFailed) {
+  display: none;
+}
+
 /* What the run is doing now, after its counts. */
 .processCurrent {
   flex: 1 1 0;
@@ -1095,6 +1240,13 @@
 .processBody > .thoughtEntry ~ .toolEntry {
   padding-left: var(--space-4);
 }
+.processBody > .thoughtEntry ~ .toolCard {
+  padding-left: 0;
+  margin-left: var(--space-4);
+}
+.processBody > .toolCard {
+  margin-block: 2px;
+}
 .output {
   margin: 4px 0 4px 22px;
   max-height: 240px;
@@ -1110,18 +1262,71 @@
   color: var(--fg-secondary);
 }
 
-.plan {
-  display: grid;
-  gap: var(--space-0-5);
+.planSummaryLabel {
+  flex: none;
+  font-size: var(--agent-fs-small, var(--fs-small));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-.planTitle {
+.planSummarySep {
+  flex: none;
+  color: var(--fg-subtle);
+  font-size: var(--agent-fs-small, var(--fs-small));
+}
+.planSummaryCurrent {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-subtle);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.planBody {
+  margin: var(--space-1) 0 var(--space-1) var(--space-2);
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--border);
+}
+.planList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.planGoal {
+  color: var(--fg);
+  font-size: var(--agent-fs-small, var(--fs-small));
   font-weight: 600;
-  color: var(--fg-strong);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 .planItem {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-1-5);
+  min-width: 0;
+  color: var(--fg-secondary);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  line-height: 1.45;
+}
+.planStepIcon {
+  flex: none;
+  /* Align the 12px icon with the first line of the plan item. */
+  margin-top: calc((1.45em - 12px) / 2);
+  color: var(--fg-muted);
+  --icon-color: currentColor;
+}
+.planStepActive {
+  color: var(--fg-secondary);
+}
+.planStepDone {
+  color: var(--fg-muted);
+}
+.planStepText {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.planCurrent {
+  color: var(--fg);
 }
 .planDone {
   color: var(--fg-muted);
@@ -1140,9 +1345,11 @@
   background: var(--bg-feedback-warning);
   color: var(--fg-secondary);
 }
-.permissionLine > svg {
+.permissionLine > svg,
+.error > svg,
+.notice > svg {
   flex: none;
-  margin-top: calc(var(--space-2) / 4);
+  margin-top: calc((1.4em - 14px) / 2);
 }
 .permissionAsking > svg {
   color: var(--warning);
@@ -1157,6 +1364,8 @@
 .permissionTitle {
   color: var(--fg-strong);
   font-weight: 600;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .permissionCommand {
   min-width: 0;
@@ -1188,7 +1397,8 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.permissionAnswers {
+.permissionAnswers,
+.errorActions {
   min-width: 0;
   display: flex;
   flex-wrap: wrap;
@@ -1226,6 +1436,114 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.questionRecord > svg {
+  margin-top: calc(var(--space-0-5) + (1.4em - 14px) / 2);
+}
+.questionRecordBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+.questionRecordInlinePrompt {
+  min-width: 0;
+  padding-block: var(--space-0-5);
+  color: var(--fg-muted);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.questionRecordFold {
+  min-width: 0;
+}
+.questionRecordSummary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  margin-left: calc(var(--space-1) * -1);
+  padding: var(--space-0-5) var(--space-1);
+  border-radius: var(--radius-row);
+  color: var(--fg-muted);
+  line-height: 1.4;
+  cursor: default;
+  list-style: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.questionRecordSummary::-webkit-details-marker {
+  display: none;
+}
+.questionRecordSummary:hover {
+  background: var(--bg-tree-hover);
+  color: var(--fg);
+}
+.questionRecordSummary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.questionRecordChevron {
+  flex: none;
+  transition: transform var(--dur-fast) var(--ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .questionRecordChevron {
+    transition: none;
+  }
+}
+.questionRecordFold[open] > .questionRecordSummary > .questionRecordChevron {
+  transform: rotate(90deg);
+}
+.questionRecordPreview,
+.questionRecordOpenLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.questionRecordOpenLabel {
+  display: none;
+}
+.questionRecordFold[open] > .questionRecordSummary > .questionRecordPreview {
+  display: none;
+}
+.questionRecordFold[open] > .questionRecordSummary > .questionRecordOpenLabel {
+  display: inline;
+}
+.questionRecordContext {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: var(--space-1) 0 var(--space-1) var(--space-1-5);
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--border);
+  color: var(--fg-secondary);
+  line-height: 1.4;
+}
+.questionRecordContextItem {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-width: 0;
+}
+.questionRecordContextHeader {
+  color: var(--fg-muted);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.questionRecordPrompt {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.questionRecordAnswer {
+  color: var(--fg);
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.questionRecordDismissed {
+  color: var(--fg-muted);
+}
 
 .error {
   display: flex;
@@ -1234,6 +1552,19 @@
   color: var(--danger);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+/* A warning the agent reported: kept in the conversation, quieter than an error. */
+.notice {
+  display: flex;
+  gap: var(--space-1-5);
+  align-items: flex-start;
+  color: var(--fg-muted);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.notice > svg {
+  color: var(--warning);
 }
 .errorContent {
   display: flex;
@@ -1247,6 +1578,8 @@
   align-items: center;
   gap: var(--space-2);
   color: var(--fg-muted);
+  /* The elapsed time ticks every second: fixed-width digits keep the row from reflowing. */
+  font-variant-numeric: tabular-nums;
 }
 
 .retrying {
@@ -1268,19 +1601,26 @@
 .background {
   display: flex;
   flex-direction: column;
+}
+.backgroundList {
+  display: flex;
+  flex-direction: column;
   gap: var(--space-0-5);
+  padding: var(--space-1) var(--space-2);
 }
 .backgroundTask {
   display: flex;
   align-items: center;
   gap: var(--space-1-5);
   min-height: var(--h-row);
-  padding: 0 4px 0 8px;
+  padding: var(--space-0-5) 0 var(--space-0-5) var(--space-1);
   border-radius: var(--radius-row);
-  background: var(--bg-elev);
-  color: var(--fg-muted);
+  color: var(--fg-secondary);
   font-size: var(--fs-small);
   font-variant-numeric: tabular-nums;
+}
+.backgroundTask:hover {
+  background: var(--bg-tree-hover);
 }
 .backgroundText {
   flex: 1;
@@ -1294,30 +1634,76 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-0-5);
+  max-height: 180px;
+  overflow-y: auto;
+  padding: var(--space-1) var(--space-2);
 }
 .queued {
   display: flex;
   align-items: center;
   gap: var(--space-1-5);
-  min-height: var(--h-field);
-  padding: 0 4px 0 8px;
+  min-height: var(--h-row);
+  padding: var(--space-0-5) 0 var(--space-0-5) var(--space-1);
   border-radius: var(--radius-row);
-  background: var(--bg-elev);
-  font-size: var(--agent-fs-ui, var(--fs-ui));
+  color: var(--fg);
+  font-size: var(--fs-small);
+}
+.queued:hover {
+  background: var(--bg-tree-hover);
+}
+.queuedIcon {
+  flex: none;
+  display: inline-flex;
 }
 .queuedText {
+  flex: 1;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.queuedPrefix {
+  color: var(--fg-secondary);
+  font-weight: 500;
+}
+.queuedActions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+}
+.queuedEditBanner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-height: calc(var(--h-control) + var(--space-1) * 2);
+  padding: var(--space-1) var(--space-1-5) var(--space-1) var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--island-radius);
+  background: var(--bg-elev);
+  font-size: var(--fs-small);
+  color: var(--fg-secondary);
+}
+.queuedEditLabel {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.queuedEditHint {
+  color: var(--fg-muted);
+}
 
 /* Meters that don't fit wrap onto a hidden second row instead of being cut in half. */
 .meters {
   flex: 0 1 auto;
   min-width: 0;
-  height: 22px;
+  height: var(--h-control);
   overflow: hidden;
   display: inline-flex;
   flex-wrap: wrap;
@@ -1343,29 +1729,10 @@
   align-items: center;
   gap: 5px;
 }
-.meterInlineDivider {
-  flex: none;
-  width: 1px;
-  height: 11px;
-  margin: 0 2px;
-  background: var(--border-strong);
-  opacity: 0.5;
-}
-.meterLimitAlerts {
-  display: inline-flex;
-  align-items: baseline;
-}
-.meterLimitAlert {
-  display: inline-flex;
-  align-items: baseline;
-  font-weight: 500;
-  line-height: 1;
-}
-.meterAlertDot {
-  flex: none;
-  margin: 0 4px;
-  color: var(--fg-faint);
-  opacity: 0.65;
+@container agent-composer (max-width: 420px) {
+  .meterValue {
+    display: none;
+  }
 }
 .meterValue {
   line-height: 1;
@@ -1415,6 +1782,25 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-small);
 }
+.mobileThumbnail {
+  display: grid;
+  place-items: center;
+  position: relative;
+  overflow: hidden;
+  color: var(--fg-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+}
+.mobileThumbnail img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.toolImages .mobileThumbnail {
+  max-width: 200px;
+  max-height: 96px;
+}
 /* Images a tool read (screenshots, crops): one row height whatever their size; a click shows the whole image. */
 .toolImages .image {
   width: auto;
@@ -1459,17 +1845,32 @@
 
 /* The Changes tab: the file tree beside the diff of every file, under one toolbar. */
 .changes {
+  composes: surface glassClear from "../../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-app);
   flex: 1;
   height: 100%;
   min-height: 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  background: var(--bg-app);
+  background-color: var(--background-image-surface);
   color: var(--fg);
   font-size: var(--fs-ui);
 }
+.changes .phoneScope {
+  height: var(--h-field);
+  max-width: 36%;
+}
+.changesBase {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .changesSummary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1711,6 +2112,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
 }
 /* Flat like the toolbar chips: no frame at rest, the toolbar hover when the pointer is on it. */
 .subagentChip {
@@ -1719,7 +2121,7 @@
   gap: var(--space-1-5);
   max-width: 240px;
   height: 22px;
-  padding: 0 6px;
+  padding: 0 var(--space-1);
   border: 0;
   border-radius: var(--radius-toolbar-button);
   background: transparent;
@@ -1796,6 +2198,7 @@
   flex-direction: column;
   gap: var(--space-0-5);
   min-width: 0;
+  min-inline-size: 0;
   margin: 0;
   padding: 0;
   border: 0;
@@ -1807,6 +2210,46 @@
   font-weight: 600;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.questionPrompt {
+  margin-bottom: var(--space-1-5);
+  min-width: 0;
+  max-width: 100%;
+  color: var(--fg);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.questionPrompt > .questionTag {
+  display: inline-block;
+  margin-bottom: var(--space-1-5);
+}
+.questionPrompt > .markdown {
+  min-width: 0;
+}
+.questionPrompt > .markdown :global(:is(th, td)) {
+  border-color: var(--border-strong);
+}
+.questionPrompt > .markdown :global(th) {
+  background: var(--bg-hover);
+  color: var(--fg-strong);
+  font-weight: 600;
+}
+/* Short single-paragraph prompts keep the compact inline badge + bold lead style. */
+.questionPrompt:has(> .markdown > :global(p:only-child)) {
+  color: var(--fg-strong);
+  font-weight: 600;
+}
+.questionPrompt:has(> .markdown > :global(p:only-child)) > .questionTag {
+  display: inline;
+  margin-bottom: 0;
+}
+.questionPrompt:has(> .markdown > :global(p:only-child)) > .markdown,
+.questionPrompt:has(> .markdown > :global(p:only-child)) > .markdown > :global(p:only-child) {
+  display: inline;
+  transform: none;
+}
+.questionPrompt:has(> .markdown > :global(p:only-child)) > .markdown :global(code) {
+  font-weight: 400;
 }
 .questionTag {
   margin: 0 var(--space-2) 0 0;
@@ -1972,6 +2415,37 @@
   padding: 0;
   border: 0;
 }
+.urlElicitation {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+}
+.urlElicitationHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  color: var(--fg-strong);
+  font-weight: 500;
+}
+.urlElicitationHost {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.urlElicitationHref {
+  color: var(--fg-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  overflow-wrap: anywhere;
+  user-select: text;
+}
 
 /* Reasoning while it streams (auto): bounded, its tail in view. */
 .thoughtLive .thoughtBody {
@@ -1982,75 +2456,37 @@
   mask-image: linear-gradient(to bottom, transparent, black 40%);
 }
 
-/* Above the composer: what waits for the user, the plan and changes, what runs now. */
-.tray {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0-5);
-}
-.tray:empty {
-  display: none;
-}
 .trayAsk {
   min-width: 0;
 }
-.trayStrip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1);
-}
-.trayChip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  height: var(--h-row);
-  padding: 0 var(--space-2);
-  border: none;
-  border-radius: var(--radius-row);
-  background: none;
-  color: var(--fg-secondary);
-  font: inherit;
-  font-size: var(--fs-small);
-}
-.trayChip:hover,
-.trayChip[aria-expanded="true"] {
-  background: var(--bg-toolbar-hover);
-  color: var(--fg);
-}
-.trayPlan {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0-5);
-  padding: 2px var(--space-2) 4px calc(var(--space-2) * 2);
-  font-size: var(--fs-small);
-}
-.planCurrent {
-  color: var(--fg);
+.trayAsk .permissionAsking {
+  border: 0;
+  border-radius: 0;
+  padding: var(--space-2) var(--space-3);
 }
 
-/* Work in progress: a light sweeps across its label. The conversation's one spinner is the
-   working row at its end. */
+/* Work in progress: the label pulses softly on the compositor (`opacity` only — animating
+   `background-position` forces WebKit's main thread to run full style, compositing and
+   IntersectionObserver updates every frame). The conversation's one spinner is the working
+   row at its end. */
 .shimmer {
-  background: linear-gradient(90deg, var(--fg-muted) 40%, var(--fg) 50%, var(--fg-muted) 60%) 0 0 / 300% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: shimmer 2s linear infinite;
+  color: var(--fg);
+  animation: shimmer 1.8s ease-in-out infinite;
 }
 @keyframes shimmer {
-  from {
-    background-position: 100% 0;
+  0%,
+  100% {
+    opacity: 0.48;
   }
-  to {
-    background-position: 0 0;
+  50% {
+    opacity: 0.92;
   }
 }
 @media (prefers-reduced-motion: reduce), (forced-colors: active) {
   .shimmer {
     animation: none;
-    background: none;
     color: var(--fg-muted);
+    opacity: 1;
   }
 }
 
@@ -2111,9 +2547,6 @@
   margin-left: auto;
   font-size: var(--agent-fs-small, var(--fs-small));
 }
-.toolDone {
-  color: var(--success);
-}
 .toolSpinner {
   color: var(--fg-muted);
 }
@@ -2157,12 +2590,13 @@
 }
 .meterButton {
   composes: meter;
+  height: var(--h-control);
   color: inherit;
   font: inherit;
   border: 0;
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-toolbar-button);
   background: transparent;
-  padding: 0 5px;
+  padding: 0 6px;
   transition:
     background var(--dur-fast) var(--ease),
     color var(--dur-fast) var(--ease);
@@ -2213,10 +2647,13 @@
   gap: var(--space-2);
 }
 .limitsRowName {
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--fg);
   font-size: var(--fs-small);
 }
 .limitsRowPercent {
+  flex-shrink: 0;
   color: var(--fg-secondary);
   font-size: var(--fs-small);
 }
@@ -2252,6 +2689,7 @@
 }
 .contextPopover {
   max-width: calc(100vw - 24px);
+  max-height: min(65vh, 560px);
 }
 .contextPopover[data-positioned],
 .contextClosing[data-positioned] {
@@ -2277,6 +2715,7 @@
 }
 .contextDetails {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2-5, 10px);
   width: min(296px, 82vw);
   padding: var(--space-3);
@@ -2330,7 +2769,20 @@
   padding-top: var(--space-2-5, 10px);
   border-top: 1px solid var(--border);
 }
+.limitPlan {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-transform: capitalize;
+  color: var(--fg-secondary);
+  font-weight: 400;
+}
 .sessionInfoSectionTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
   color: var(--fg);
   font-weight: 600;
   font-size: var(--fs-small);
@@ -2424,4 +2876,662 @@
 .contextCompact {
   width: 100%;
   justify-content: center;
+}
+
+/* Session header: environment metadata, PR/Resources popovers, and terminal shortcut. */
+.sessionHeader {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: 30px;
+  padding: var(--space-1) var(--space-3);
+  border-bottom: 1px solid var(--border);
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+}
+.sessionHeaderLeft {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow: hidden;
+}
+.sessionHeaderRight {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+/* Unified Activity bar attached above the composer (priority-ordered live state). */
+.activityBar {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--island-radius);
+  background: var(--bg-elev);
+  overflow: hidden;
+}
+.activityBar > :not(:first-child) {
+  border-top: 1px solid var(--border);
+}
+.activityStrip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 30px;
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--fs-small);
+}
+.activityStripMain {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow: hidden;
+}
+.activityStripActions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+}
+.activityChip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 22px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0 var(--space-1);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.activityChip:hover {
+  background: var(--bg-toolbar-hover);
+  color: var(--fg-strong);
+}
+.activityChipText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.activityChevron {
+  flex: none;
+  color: var(--fg-muted);
+  transition: transform var(--dur-fast) var(--ease);
+}
+.activityChevronOpen {
+  transform: rotate(90deg);
+}
+.activitySep {
+  flex: none;
+  width: 1px;
+  height: 12px;
+  background: var(--border);
+}
+.activityAction {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 var(--space-1-5);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--fs-small);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.activityAction:hover {
+  background: var(--bg-toolbar-hover);
+  color: var(--fg-strong);
+}
+.activityDrawer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  max-height: 180px;
+  overflow-y: auto;
+  padding: var(--space-1-5) var(--space-2);
+  border-top: 1px solid var(--border);
+  background: var(--bg-app);
+  font-size: var(--fs-small);
+}
+.activityDrawer .planItem,
+.activityDrawer .planGoal {
+  font-size: inherit;
+}
+.activityFileRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--h-row);
+  padding: 0 0 0 var(--space-1);
+  border-radius: var(--radius-row);
+}
+.activityFileRow:hover {
+  background: var(--bg-tree-hover);
+}
+.activityFileMain {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+}
+.activityFileActions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.activityFileRow:hover .activityFileActions,
+.activityFileRow:focus-within .activityFileActions {
+  opacity: 1;
+}
+@media (hover: none) {
+  .activityFileActions {
+    opacity: 1;
+  }
+}
+.activityFileIcon {
+  flex: none;
+}
+.activityFileName {
+  flex: none;
+  font-family: var(--agent-font-code, var(--font-mono));
+  color: var(--fg-strong);
+}
+.activityFileDir {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-subtle);
+}
+.activityFileStats {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-family: var(--agent-font-code, var(--font-mono));
+  font-variant-numeric: tabular-nums;
+}
+
+.srOnly,
+:global(:root[data-form-factor="phone"]) .userMessage > .messageHead > .role {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Two-weight tool calls: quiet single-line vs elevated edit/terminal cards. */
+.toolQuiet .toolChevronHover {
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.toolQuiet:hover .toolChevronHover,
+.toolQuiet .toolDetails[open] > summary .toolChevronHover {
+  opacity: 1;
+}
+.toolFailedIcon {
+  color: var(--danger);
+}
+
+.toolCard {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-tab);
+  background: var(--bg-app);
+  overflow: hidden;
+}
+.conversationRow > .process + .toolCard {
+  margin-top: var(--agent-chat-process-gap);
+}
+.toolCardFailed {
+  border-style: dashed;
+  border-color: var(--danger);
+}
+.toolCardAction {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.toolCard:hover .toolCardAction,
+.toolCard:focus-within .toolCardAction {
+  opacity: 1;
+}
+@media (hover: none) {
+  .toolCardAction {
+    opacity: 1;
+  }
+}
+.toolCard .terminalBlock {
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+}
+.toolCard .terminalCommand {
+  max-height: 96px;
+  overflow-y: auto;
+}
+.toolCard .terminalOutput {
+  max-height: 220px;
+  overflow-y: auto;
+}
+.toolCardHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  min-height: 28px;
+  padding: 2px var(--space-2);
+  background: var(--bg-elev);
+  color: var(--fg-secondary);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  list-style: none;
+  cursor: default;
+}
+.toolCardHeader::-webkit-details-marker {
+  display: none;
+}
+.toolCardHeader:hover {
+  color: var(--fg);
+}
+.processBody > .commandCard {
+  margin-block: 0;
+}
+.processBody > .commandCard:not(:has(.toolDetails[open])) {
+  border-color: transparent;
+  border-radius: var(--radius-row);
+  background: transparent;
+}
+.processBody .commandCard .toolCardHeader {
+  min-height: var(--h-row);
+  padding: 0 var(--space-1);
+  background: transparent;
+}
+.processBody .commandCard .toolCardHeader:hover,
+.processBody .commandCard .toolCardHeader:focus-within {
+  background: var(--bg-tree-hover);
+}
+.toolCardFile {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg-strong);
+  font-family: var(--agent-font-code, var(--font-mono));
+  font-size: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+.toolCardFile:hover {
+  text-decoration: underline;
+}
+.toolCardDir {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-subtle);
+}
+.toolCardCommand {
+  flex: 1 1 auto;
+  font-family: var(--agent-font-code, var(--font-mono));
+  color: var(--fg);
+}
+.toolCardOutput {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--border);
+  background: var(--bg-app);
+  font-family: var(--agent-font-code, var(--font-mono));
+  font-size: var(--agent-fs-small, var(--fs-small));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--fg-secondary);
+}
+
+/* Inline unified diff inside edit cards, using theme diff tokens. */
+.inlineDiff {
+  max-height: 240px;
+  overflow: auto;
+  border-top: 1px solid var(--border);
+  background: var(--bg-app);
+  font-family: var(--agent-font-code, var(--font-mono));
+  font-size: var(--agent-fs-small, var(--fs-small));
+  line-height: 1.45;
+}
+.previewLines {
+  width: max-content;
+  min-width: 100%;
+}
+.previewLine {
+  display: flex;
+  align-items: baseline;
+  width: 100%;
+  min-height: 1.45em;
+  padding: 0 var(--space-2);
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  white-space: pre;
+  color: var(--fg-secondary);
+}
+.previewLine:hover {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+.previewLine:focus-visible {
+  outline-offset: -2px;
+}
+.previewGap {
+  border-top: 1px dashed var(--border-strong);
+  margin-top: var(--space-1);
+}
+.previewNumber,
+.previewSign {
+  user-select: none;
+  color: var(--fg-muted);
+  text-align: right;
+  min-width: 2.5ch;
+}
+.previewSign {
+  min-width: 1ch;
+  margin: 0 var(--space-1-5);
+}
+.inlineDiffAdd .previewSign {
+  color: var(--success);
+}
+.inlineDiffDel .previewSign {
+  color: var(--danger);
+}
+.previewFooter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  color: var(--fg-muted);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-top: 1px solid var(--border);
+}
+.previewFooter button {
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font-size: var(--agent-fs-small, var(--fs-small));
+  color: var(--link);
+}
+.previewFooter button:hover {
+  text-decoration: underline;
+}
+.inlineDiffLine {
+  padding: 0 var(--space-3);
+  white-space: pre;
+  color: var(--fg-secondary);
+}
+.inlineDiffAdd {
+  background: color-mix(in srgb, var(--diff-inserted) 55%, transparent);
+  color: var(--fg);
+}
+.inlineDiffDel {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--fg);
+}
+.inlineDiffHunk {
+  color: var(--fg-muted);
+  background: var(--bg-elev);
+}
+.inlineDiffHunkBtn {
+  display: block;
+  width: 100%;
+  border: 0;
+  font: inherit;
+  text-align: left;
+}
+.inlineDiffHunkBtn:hover,
+.inlineDiffHunkBtn:focus-visible {
+  background: var(--bg-tree-hover);
+  color: var(--link);
+}
+
+/* Structured clickable search matches inside expanded search tools. */
+.searchMatches {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: var(--space-1) 0 var(--space-1) 22px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+}
+.searchMatchRow {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: 2px var(--space-1-5);
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--fg);
+  font-family: var(--agent-font-code, var(--font-mono));
+  font-size: var(--agent-fs-small, var(--fs-small));
+  text-align: left;
+}
+.searchMatchRow:hover {
+  background: var(--bg-tree-hover);
+}
+.searchMatchLoc {
+  flex: none;
+  color: var(--link);
+}
+.searchMatchText {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-secondary);
+}
+.searchMatchRest {
+  margin: 0;
+  padding: 2px var(--space-1-5);
+  font-family: var(--agent-font-code, var(--font-mono));
+  font-size: var(--agent-fs-small, var(--fs-small));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--fg-secondary);
+}
+
+/* Inline references are links, including those written as code spans in a reply. */
+.iconReference {
+  /* Reserve the icon’s space on the first line so long labels still flow with the paragraph. */
+  position: relative;
+  padding-inline-start: calc(var(--reference-icon-size) + var(--space-1));
+}
+.shortReference {
+  white-space: nowrap;
+}
+.inlineEntityIcon {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0;
+  display: inline-flex;
+  height: 1em;
+  align-items: center;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.markdown :is(.fileLink, .entityLink, .commitChip, .urlLink) {
+  border-radius: var(--radius-small);
+  background: transparent;
+  box-shadow: none;
+  color: var(--link);
+  cursor: pointer;
+  text-decoration: none;
+  transition: background var(--dur-fast) var(--ease);
+}
+.markdown :is(.fileLink, .entityLink, .commitChip, .urlLink):hover {
+  background: var(--bg-toolbar-hover);
+  text-decoration: underline;
+}
+.markdown .urlLink > :global(code) {
+  background: transparent;
+  box-shadow: none;
+}
+.entityLink {
+  padding-inline-end: var(--space-0-5);
+}
+.entityLink[data-gh-state="open"] .inlineEntityIcon {
+  color: var(--success);
+}
+.entityLink[data-gh-state="merged"] .inlineEntityIcon {
+  color: var(--accent);
+}
+.entityLink[data-gh-state="closed"] .inlineEntityIcon {
+  color: var(--danger);
+}
+.entityLink[data-gh-state="draft"] .inlineEntityIcon {
+  color: var(--fg-muted);
+}
+
+.toolDir .toolDirIcon {
+  display: inline-block;
+  margin-right: 3px;
+  vertical-align: -1px;
+  color: var(--fg-muted);
+}
+
+.processSteps {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+:global(:root[data-form-factor="phone"]) {
+  .session {
+    --agent-fs-ui: calc(max(var(--fs-ui), var(--fs-input-large)) + var(--agent-font-zoom, 0px));
+  }
+  .markdown,
+  .user {
+    line-height: var(--agent-chat-line-height-phone);
+  }
+  .markdown :global(li + li) {
+    /* Phone lists already had a gap at the default; larger message spacing adds to it. */
+    margin-top: calc(var(--space-1) + var(--agent-chat-list-gap));
+  }
+  .markdown :global(:not(pre) > code) {
+    font-size: var(--agent-fs-code, var(--fs-code));
+  }
+  /* Keep the first column compact. Wider data scrolls inside the table. */
+  .markdown :global(:is(th, td)) {
+    min-width: 8.5em;
+    padding: var(--space-1-5);
+  }
+  .markdown :global(:is(th, td):first-child) {
+    min-width: 4.5em;
+  }
+  .userMessage > .messageHead {
+    order: 1;
+    margin-bottom: 0;
+    margin-inline-end: calc(-1 * var(--space-2));
+    gap: 0;
+  }
+  .messageHead > .messageActions {
+    order: 1;
+  }
+  .messageFooter {
+    gap: 0;
+  }
+  .messageActions {
+    --size-icon-button-small: 28px;
+    align-items: center;
+    /* Room for each button's 44px target (28px plus 8px on each side) without overlap. */
+    gap: var(--space-4);
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .messageActions button {
+    position: relative;
+  }
+  .messageActions button::after {
+    content: "";
+    position: absolute;
+    inset: -8px;
+  }
+  .activityBar button,
+  .question .questionOption,
+  .questionCard button,
+  .permissionAnswers button {
+    min-height: 36px;
+    min-width: 36px;
+  }
+  .question .questionOption {
+    align-items: center;
+  }
+  .questionKey {
+    display: none;
+  }
+  .permissionAnswers .permissionOption {
+    flex: 1 1 auto;
+    height: auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .queued {
+    padding-block: 0;
+  }
+  .composerArea {
+    max-height: 54%;
+    overflow-y: auto;
+  }
+  .composerArea > * {
+    flex-shrink: 0;
+  }
 }

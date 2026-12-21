@@ -221,23 +221,6 @@
   position: relative;
   overflow: visible;
 }
-.remoteCorner {
-  position: absolute;
-  right: -3px;
-  bottom: -3px;
-  width: 12px;
-  height: 12px;
-  border-radius: 3.5px;
-  background: var(--accent);
-  color: var(--fg-on-accent);
-  --icon-color: currentColor;
-  border: 1.5px solid var(--remote-badge-ring, var(--bg-popup));
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-style: normal;
-  pointer-events: none;
-}
 .projectBadge .remoteCorner {
   width: 14px;
   height: 14px;
@@ -271,6 +254,12 @@
   flex-direction: column;
   gap: var(--space-0-5);
   line-height: 18px;
+}
+.projectTop {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
 }
 .projectName {
   color: var(--fg-strong);
@@ -601,8 +590,8 @@
 }
 .recentTop {
   display: flex;
-  align-items: baseline;
-  gap: 10px;
+  align-items: center;
+  gap: var(--space-1-5);
   min-width: 0;
 }
 .recentName {

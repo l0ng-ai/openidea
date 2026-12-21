@@ -2,6 +2,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { commands } from "@/platform/ipc";
 import type { RunConfig } from "@/platform/ipc";
+import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { dotnetProjectFile, dotnetProjectProduction, dotnetProjectType, dotnetTestType } from "./dotnetTypes";
 import { ConfigForm } from "./ConfigForm";
@@ -36,6 +37,36 @@ function config(): RunConfig {
 }
 
 describe(".NET configurations", () => {
+  it("runs under dotnet watch when the option is on, keeping the launch profile; tests never do", async () => {
+    const c = withParams(config(), { ...params, watch: "true" }, dotnetProjectType);
+    expect(c.args.slice(0, 4)).toEqual(["watch", "--non-interactive", "run", "--project"]);
+    expect(c.args).toContain("local web");
+    expect(formParams({ ...c, params: {} })).toMatchObject({ watch: "true", project: params.project });
+    expect(formParams({ ...c, params: {}, args: ["watch", "test"] })).toBeNull();
+    expect(dotnetTestType.commandLine({ project: "T.csproj", watch: "true" })?.args).toEqual(["test", "T.csproj"]);
+
+    resolveDotnet.mockResolvedValue({
+      status: "ok",
+      data: { ...c, params: { ...c.params, programArgs: "", profileArgs: "--p 1" } },
+    });
+    const launched = await dotnetProjectType.prepareLaunch!(c);
+    // Stop only ends dotnet watch with the app when it has a terminal.
+    expect(launched.emulateTerminal).toBe(true);
+    expect(launched.args).toEqual([
+      "watch",
+      "--non-interactive",
+      "run",
+      "--project",
+      params.project,
+      "--framework",
+      "net10.0",
+      "--no-launch-profile",
+      "--",
+      "--p",
+      "1",
+    ]);
+  });
+
   it("generates run/test commands with spaces, framework/profile and separated program arguments", () => {
     const c = config();
     expect(c.args).toEqual([
@@ -59,7 +90,7 @@ describe(".NET configurations", () => {
       dotnetTestType,
     );
     expect(t.isTest).toBe(true);
-    expect(t.debugAdapter).toBeNull();
+    expect(t.debugAdapter).toBe("netcoredbg");
     expect(t.args).toEqual(["test", params.project, "--framework", "net9.0", "--filter", "Category=Unit"]);
     expect(dotnetProjectType.commandLine({ project: "App.csproj" })?.args).toEqual([
       "run",
@@ -167,5 +198,60 @@ describe(".NET configurations", () => {
     expect(prepared).toMatchObject({ cwd: "/repo/work", env: { DEMO: "override" } });
     expect(prepared.args).toContain("--no-launch-profile");
     expect(prepared.args.slice(-3)).toEqual(["--", "--name", "hello world"]);
+  });
+
+  it("runs an Executable profile directly instead of invoking dotnet run or watch", async () => {
+    const c = config();
+    resolveDotnet.mockResolvedValue({
+      status: "ok",
+      data: {
+        ...c,
+        cwd: "/repo/work",
+        env: { DEMO: "profile" },
+        params: {
+          ...params,
+          watch: "true",
+          programArgs: "",
+          profileExecutable: "/repo/Host App",
+          profileArgs: '--open "a b"',
+        },
+      },
+    });
+    expect(await dotnetProjectType.prepareLaunch!(c)).toMatchObject({
+      command: "/repo/Host App",
+      args: ["--open", "a b"],
+      cwd: "/repo/work",
+      env: { DEMO: "profile" },
+    });
+  });
+
+  it("uses Windows quoting for an Executable profile and its argument override", async () => {
+    const os = usePlatform.getState().os;
+    usePlatform.setState({ os: "windows" });
+    try {
+      const c = config();
+      const host = String.raw`C:\Program Files\Host\Host.exe`;
+      const profile = {
+        ...params,
+        profileExecutable: host,
+        profileArgs: String.raw`-dir "C:\Game Saves\\" -next`,
+      };
+      resolveDotnet.mockResolvedValueOnce({
+        status: "ok",
+        data: { ...c, params: { ...profile, programArgs: "" } },
+      });
+      expect(await dotnetProjectType.prepareLaunch!(c)).toMatchObject({
+        command: host,
+        args: ["-dir", "C:\\Game Saves\\", "-next"],
+      });
+      const project = String.raw`C:\repo\Game.sbproj`;
+      resolveDotnet.mockResolvedValueOnce({
+        status: "ok",
+        data: { ...c, params: { ...profile, programArgs: `-project ${project}` } },
+      });
+      expect(await dotnetProjectType.prepareLaunch!(c)).toMatchObject({ command: host, args: ["-project", project] });
+    } finally {
+      usePlatform.setState({ os });
+    }
   });
 });

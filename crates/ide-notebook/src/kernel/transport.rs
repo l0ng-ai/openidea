@@ -239,6 +239,8 @@ struct Frame {
     parent: String,
     kind: String,
     content: Value,
+    /// The header's ISO 8601 send time, by the kernel's clock.
+    date: Option<String>,
     bytes: usize,
     _permit: Option<OwnedSemaphorePermit>,
 }
@@ -337,7 +339,8 @@ async fn receive<S: SocketRecv + Send>(
         .to_owned();
     let parent = parent.get("msg_id").and_then(Value::as_str).unwrap_or("").to_owned();
     let content = serde_json::from_slice(&raw.jparts[3]).map_err(protocol)?;
-    Ok(Frame { channel, parent, kind, content, bytes, _permit: Some(permit) })
+    let date = header.get("date").and_then(Value::as_str).map(str::to_owned);
+    Ok(Frame { channel, parent, kind, content, date, bytes, _permit: Some(permit) })
 }
 
 fn protocol(error: impl std::fmt::Display) -> IdeError {
@@ -552,10 +555,28 @@ impl Session {
                 frame = self.frames.recv() => {
                     let frame = frame.ok_or_else(|| IdeError::unavailable("kernel readers closed during execution"))?;
                     if frame.parent != request_id { continue; }
-                    budget.add(frame.bytes)?;
+                    let decision = budget.decide(&frame);
                     completion.observe(&frame, &request_id)?;
-                    if frame.channel == Channel::Iopub && is_output(&frame.kind) {
-                        (execution.output)(KernelOutput { kind: frame.kind, content: frame.content, msg_id: frame.parent });
+                    // Before the idle/reply return below, so an interrupted run is timed too.
+                    if let Some(timing) = timing(&frame) {
+                        (execution.output)(timing);
+                    }
+                    match decision {
+                        BudgetDecision::Forward if frame.channel == Channel::Iopub && is_output(&frame.kind) => {
+                            (execution.output)(KernelOutput {
+                                kind: frame.kind,
+                                content: frame.content,
+                                msg_id: frame.parent,
+                            });
+                        }
+                        BudgetDecision::Truncated { reason } => {
+                            (execution.output)(KernelOutput {
+                                kind: "output_truncated".into(),
+                                content: json!({ "reason": reason }),
+                                msg_id: frame.parent,
+                            });
+                        }
+                        BudgetDecision::Forward | BudgetDecision::Drop => {}
                     }
                     if completion.complete() {
                         if !silent {
@@ -616,6 +637,26 @@ fn is_output(kind: &str) -> bool {
     )
 }
 
+/// The nbformat `metadata.execution` entry this message times, if it times one.
+fn timing(frame: &Frame) -> Option<KernelOutput> {
+    let key = match (frame.channel, frame.kind.as_str()) {
+        (Channel::Iopub, "status") => match frame.content.get("execution_state")?.as_str()? {
+            "busy" => "iopub.status.busy",
+            "idle" => "iopub.status.idle",
+            _ => return None,
+        },
+        (Channel::Iopub, "execute_input") => "iopub.execute_input",
+        (Channel::Shell, "execute_reply") => "shell.execute_reply",
+        _ => return None,
+    };
+    let mut content = serde_json::json!({ "key": key, "date": frame.date.as_ref()? });
+    // A failed run need not publish an `error` output (an unknown magic only prints to stderr).
+    if key == "shell.execute_reply" {
+        content["status"] = frame.content.get("status").cloned().unwrap_or_default();
+    }
+    Some(KernelOutput { kind: "execution_timing".into(), content, msg_id: frame.parent.clone() })
+}
+
 #[derive(Default)]
 struct Completion {
     reply: Option<ExecutionResult>,
@@ -657,19 +698,40 @@ impl Completion {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BudgetDecision {
+    Forward,
+    /// This frame crosses the limit. It is not forwarded; one marker takes its place.
+    Truncated {
+        reason: &'static str,
+    },
+    Drop,
+}
+
 #[derive(Default)]
 struct Budget {
     bytes: usize,
     messages: usize,
+    truncated: bool,
 }
 impl Budget {
-    fn add(&mut self, bytes: usize) -> IdeResult<()> {
-        self.bytes = self.bytes.saturating_add(bytes);
-        self.messages = self.messages.saturating_add(1);
-        if self.bytes > MAX_OUTPUT_BYTES || self.messages > MAX_OUTPUT_MESSAGES {
-            return Err(IdeError::unavailable("kernel output exceeded 32 MiB or 10000 messages; execution stopped"));
+    /// iopub output frames spend the budget. Status, replies and `error` do not,
+    /// and `error` is still forwarded after the limit. The counter saturates.
+    fn decide(&mut self, frame: &Frame) -> BudgetDecision {
+        if frame.channel != Channel::Iopub || frame.kind == "error" || !is_output(&frame.kind) {
+            return BudgetDecision::Forward;
         }
-        Ok(())
+        self.bytes = self.bytes.saturating_add(frame.bytes);
+        self.messages = self.messages.saturating_add(1);
+        if self.truncated {
+            return BudgetDecision::Drop;
+        }
+        if self.bytes > MAX_OUTPUT_BYTES || self.messages > MAX_OUTPUT_MESSAGES {
+            self.truncated = true;
+            let reason = if self.bytes > MAX_OUTPUT_BYTES { "bytes" } else { "messages" };
+            return BudgetDecision::Truncated { reason };
+        }
+        BudgetDecision::Forward
     }
 }
 
@@ -740,8 +802,9 @@ async fn supervise(
             request = requests.recv() => {
                 let Some(mut request) = request else { break };
                 let result = session.run(&mut request, &stop, &notebook, &status).await;
-                // Cancelled with reply+idle is reusable. Stop cancellation or any
-                // transport/death/overflow error invalidates this generation.
+                // Cancelled with reply+idle is reusable. Stop, kernel death, or a
+                // transport limit (one message over 8 MiB, or the 16 MiB queue)
+                // ends this generation. The per-execution output budget does not.
                 let fatal = result.as_ref().err().is_some_and(|e| e.kind != ide_core::error::ErrorKind::Cancelled)
                     || stop.is_cancelled();
                 if fatal { reason = result.as_ref().err().map(|e| e.message.clone()); }

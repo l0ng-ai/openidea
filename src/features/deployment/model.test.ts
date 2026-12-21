@@ -1,17 +1,24 @@
 import { describe, expect, it } from "vitest";
 import type { SyncEntry } from "@/platform/ipc";
-import { DEFAULT_DEPLOYMENT, DEFAULT_DEPLOYMENT_SERVER } from "@/platform/remoteSettings";
+import { DEFAULT_DEPLOYMENT, DEFAULT_DEPLOYMENT_SERVER, DEFAULT_SSH_CONFIG } from "@/platform/remoteSettings";
 import {
   defaultSyncAction,
   initialSyncChoices,
   joinRemote,
   localPathForRemote,
+  p2pTargetId,
   pathsFromArg,
+  remoteHostTargets,
   remoteName,
   remoteParent,
+  resolveRemoteHostTarget,
   resolveServer,
   sshRemedy,
+  sshTargetId,
   summarizeReport,
+  targetConnection,
+  targetSecretKey,
+  targetSshConfig,
   transferMenuEntries,
   defaultGroup,
   syncChoices,
@@ -230,5 +237,57 @@ describe("remote paths", () => {
     expect(localPathForRemote("/mnt/deploy/a.txt", [])).toBeNull();
     expect(localPathForRemote("/mnt/deploy/../a.txt", mappings)).toBeNull();
     expect(localPathForRemote("/a.txt", [{ local: ROOT, deployment: "/" }])).toBe(`${ROOT}/a.txt`);
+  });
+
+  it("combines Deployment servers and SSH configurations with a host into Remote Host targets", () => {
+    const deployment = {
+      ...DEFAULT_DEPLOYMENT,
+      defaultServer: "staging",
+      servers: [{ ...DEFAULT_DEPLOYMENT_SERVER, id: "staging", name: "Staging", sshConfig: "box" }],
+    };
+    const sshConfigs = [
+      { ...DEFAULT_SSH_CONFIG, id: "box", name: "Prod Box", host: "prod.example", user: "deploy" },
+      { ...DEFAULT_SSH_CONFIG, id: "empty", name: "Incomplete", host: "   " },
+    ];
+    const targets = remoteHostTargets(deployment, sshConfigs);
+    expect(targets.map((t) => [t.kind, t.id, t.label])).toEqual([
+      ["deployment", "staging", "Staging"],
+      ["ssh", sshTargetId("box"), "SSH: Prod Box"],
+    ]);
+    expect(resolveRemoteHostTarget(deployment, sshConfigs, null)?.id).toBe("staging");
+    expect(resolveRemoteHostTarget(DEFAULT_DEPLOYMENT, sshConfigs, null)?.id).toBe(sshTargetId("box"));
+    const sshTarget = resolveRemoteHostTarget(deployment, sshConfigs, sshTargetId("box"))!;
+    expect(targetConnection(sshTarget)).toEqual({ kind: "sftp", ssh: "box" });
+    expect(targetSecretKey(sshTarget)).toBe("box");
+    expect(targetSshConfig(sshTarget)).toBe("box");
+  });
+
+  it("includes paired P2P hosts alongside Deployment and SSH targets", () => {
+    const sshConfigs = [{ ...DEFAULT_SSH_CONFIG, id: "box", name: "Devbox", host: "devbox.example", user: "coder" }];
+    const p2pHosts = [
+      { id: "abc123def4567890", name: "devbox", pairedAt: 100, sshConfig: "box" },
+      { id: "fff9990001112222", name: "home-nat", pairedAt: 200, sshConfig: null },
+      { id: "   ", name: "blank", pairedAt: 0, sshConfig: null },
+    ];
+    const targets = remoteHostTargets(DEFAULT_DEPLOYMENT, sshConfigs, p2pHosts);
+    expect(targets.map((t) => [t.kind, t.id, t.label])).toEqual([
+      ["ssh", sshTargetId("box"), "SSH: Devbox"],
+      ["p2p", p2pTargetId("abc123def4567890"), "P2P: devbox"],
+      ["p2p", p2pTargetId("fff9990001112222"), "P2P: home-nat"],
+    ]);
+    expect(resolveRemoteHostTarget(DEFAULT_DEPLOYMENT, [], null, p2pHosts)?.id).toBe(p2pTargetId("abc123def4567890"));
+    const linked = resolveRemoteHostTarget(DEFAULT_DEPLOYMENT, sshConfigs, p2pTargetId("abc123def4567890"), p2pHosts)!;
+    expect(targetConnection(linked)).toEqual({ kind: "iroh", host: "abc123def4567890" });
+    expect(targetSecretKey(linked)).toBe("");
+    expect(targetSshConfig(linked, sshConfigs)).toBe("box");
+    // Deleted or missing linked SSH configs are not offered for Start SSH Session.
+    expect(targetSshConfig(linked, [])).toBeNull();
+    const standalone = resolveRemoteHostTarget(
+      DEFAULT_DEPLOYMENT,
+      sshConfigs,
+      p2pTargetId("fff9990001112222"),
+      p2pHosts,
+    )!;
+    expect(targetSshConfig(standalone, sshConfigs)).toBeNull();
   });
 });

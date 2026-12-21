@@ -4,8 +4,10 @@ import type { HermesProfile } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import { Icon, Select } from "@/ui";
-import { hermesAgentId, providerIcon } from "./model";
-import { refreshProviders, useAgents } from "./store";
+import { hermesAgentId } from "./model";
+import { agentIcon, refreshProviders, useAgents } from "./store";
+
+import styles from "./Composer.module.css";
 
 const isHermes = (provider: string | undefined) => provider === "hermes" || !!provider?.startsWith("hermes-");
 
@@ -37,8 +39,10 @@ const hermesProfileOf = (profiles: readonly HermesProfile[], provider: string) =
 export function HermesProfilePicker({
   provider,
   onChange,
+  phone = false,
 }: {
   provider: string | undefined;
+  phone?: boolean;
   /** Without it the picker only shows the profile: a session stays in the one it started in. */
   onChange?: (provider: string) => void;
 }) {
@@ -57,19 +61,31 @@ export function HermesProfilePicker({
     }
     onChange?.(id);
   };
-  return (
+  const picker = (
     <Select
       variant="ghost"
       aria-label={tx("Hermes profile")}
       disabled={!onChange}
       value={hermesProfileOf(profiles, provider)?.name ?? null}
       options={profiles.map((p) => ({ value: p.name, label: p.label, verbatim: true }))}
-      renderValue={(o) => (
-        <>
-          <Icon name={providerIcon(provider)} size={14} /> {o?.label ?? provider}
-        </>
-      )}
+      renderValue={
+        phone
+          ? undefined
+          : (o) => (
+              <>
+                <Icon name={agentIcon(provider, providers)} size={14} /> {o?.label ?? provider}
+              </>
+            )
+      }
       onChange={(name) => void choose(name)}
     />
+  );
+  return phone ? (
+    <div className={styles.phoneRow}>
+      <span>{tx("Hermes profile")}</span>
+      {picker}
+    </div>
+  ) : (
+    picker
   );
 }

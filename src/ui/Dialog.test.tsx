@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { Checkbox } from "./Checkbox";
 import { Popup } from "./Popup";
 import { isPopupOpen, openLayer } from "./popupState";
 import { usePlatform } from "@/platform/platformInfo";
@@ -89,6 +90,38 @@ describe("Dialog chrome", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["windows", "linux", "macos"])(
+    "%s: message alerts have platform close controls without a title bar",
+    (os) => {
+      usePlatform.setState({ os });
+      const onClose = vi.fn();
+      render(
+        <Dialog
+          open
+          onClose={onClose}
+          title="Run failed"
+          icon="error"
+          variant="message"
+          buttons={[{ label: "OK", role: "default" }]}
+        >
+          Compilation failed.
+        </Dialog>,
+      );
+      const dialog = screen.getByRole("dialog", { name: "Run failed" });
+      expect(dialog.querySelector("[data-dialog-titlebar]")).toBeNull();
+      expect(footerLabels()).toEqual(["OK"]);
+      if (os === "macos") {
+        expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
+      } else {
+        const close = within(dialog).getByRole("button", { name: "Close" });
+        fireEvent.click(close);
+        expect(onClose).toHaveBeenCalledTimes(1);
+        fireEvent.keyDown(dialog, { key: "Escape" });
+        expect(onClose).toHaveBeenCalledTimes(2);
+      }
+    },
+  );
+
   it("follows the host platform by default", () => {
     usePlatform.setState({ os: "windows" });
     show();
@@ -119,11 +152,11 @@ describe("Dialog chrome", () => {
     const down = (el: Element, x: number) => fireEvent.pointerDown(el, { button: 0, clientX: x, clientY: 10 });
     down(handle.querySelector("button")!, 10);
     down(dialog.querySelector("div:last-child")!, 10);
-    expect(dialog.style.translate).toBe("");
+    expect([dialog.style.left, dialog.style.top]).toEqual(["", ""]);
     down(handle, 10);
     fireEvent.pointerMove(window, { buttons: 1, clientX: 200, clientY: 40 });
     fireEvent.pointerUp(window);
-    expect(dialog.style.translate).toBe("190px 30px");
+    expect([dialog.style.left, dialog.style.top]).toEqual(["190px", "30px"]);
   });
 
   it("resizes a top popup by its corner, keeping its top edge, and reports the size", () => {
@@ -148,8 +181,21 @@ describe("Dialog chrome", () => {
     fireEvent.pointerMove(window, { buttons: 1, clientX: 500, clientY: 300 });
     fireEvent.pointerUp(window);
     expect([dialog.style.width, dialog.style.height]).toEqual(["500px", "300px"]);
-    expect(dialog.style.translate).toBe("250px 0px");
+    expect([dialog.style.left, dialog.style.top]).toEqual(["250px", ""]);
     expect(onResized).toHaveBeenCalledExactlyOnceWith({ w: 500, h: 300 });
+  });
+
+  it("keeps the default form width as its resize minimum", () => {
+    render(
+      <Dialog open onClose={() => {}} title="Options" resizable="both">
+        <div>Options</div>
+      </Dialog>,
+    );
+    const dialog = screen.getByRole("dialog");
+    fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize" }), { button: 0, clientX: 0, clientY: 0 });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 100, clientY: 200 });
+    fireEvent.pointerUp(window);
+    expect(dialog.style.width).toBe("480px");
   });
 
   it("opens a resizable popup at a remembered size", () => {
@@ -220,7 +266,7 @@ describe("Dialog chrome", () => {
     fireEvent.pointerMove(window, { buttons: 1, clientX: 120, clientY: 150 });
     fireEvent.pointerUp(window);
     expect([dialog.style.width, dialog.style.height]).toEqual(["480px", "300px"]);
-    expect(dialog.style.translate).toBe("-40px 0px");
+    expect([dialog.style.left, dialog.style.top]).toEqual(["-40px", ""]);
     expect(onResized).toHaveBeenCalledExactlyOnceWith({ w: 480, h: 300 });
   });
 
@@ -258,7 +304,7 @@ describe("Dialog chrome", () => {
     fireEvent.pointerMove(window, { buttons: 1, clientX: 350, clientY: 70 });
     fireEvent.pointerUp(window);
     expect([topDialog.style.width, topDialog.style.height]).toEqual(["400px", "350px"]);
-    expect(topDialog.style.translate).toBe("0px -50px");
+    expect([topDialog.style.left, topDialog.style.top]).toEqual(["", "-50px"]);
     expect(onResizedTop).toHaveBeenCalledExactlyOnceWith({ w: 400, h: 350 });
     unmount();
 
@@ -294,8 +340,22 @@ describe("Dialog chrome", () => {
     fireEvent.pointerMove(window, { buttons: 1, clientX: 350, clientY: 90 });
     fireEvent.pointerUp(window);
     expect([centerDialog.style.width, centerDialog.style.height]).toEqual(["400px", "360px"]);
-    expect(centerDialog.style.translate).toBe("0px -30px");
+    expect([centerDialog.style.left, centerDialog.style.top]).toEqual(["", "-30px"]);
     expect(onResizedCenter).toHaveBeenCalledExactlyOnceWith({ w: 400, h: 360 });
+  });
+
+  it("fits a modeless dialog back inside the host window after it narrows", () => {
+    render(
+      <Dialog open title="Backup results" modeless resizable="both" onClose={() => {}}>
+        <button>Retry</button>
+      </Dialog>,
+    );
+    const dialog = screen.getByRole("dialog");
+    vi.spyOn(dialog, "getBoundingClientRect").mockReturnValue(new DOMRect(-28, 50, 320, 200));
+
+    fireEvent(window, new Event("resize"));
+
+    expect([dialog.style.left, dialog.style.top]).toEqual(["28px", ""]);
   });
 
   it("marks data-resized when opened with initialSize", () => {
@@ -325,12 +385,12 @@ describe("Dialog chrome", () => {
     fireEvent.pointerDown(bar, { button: 0, clientX: 10, clientY: 10 });
     fireEvent.pointerMove(window, { buttons: 1, clientX: 60, clientY: 40 });
     fireEvent.pointerUp(window);
-    expect(dialog.style.translate).toBe("80px 30px");
+    expect([dialog.style.left, dialog.style.top]).toEqual(["80px", "30px"]);
     // The close button never starts a drag.
     fireEvent.pointerDown(within(bar).getByRole("button", { name: "Close" }), { button: 0, clientX: 10, clientY: 10 });
     fireEvent.pointerMove(window, { buttons: 1, clientX: 200, clientY: 40 });
     fireEvent.pointerUp(window);
-    expect(dialog.style.translate).toBe("80px 30px");
+    expect([dialog.style.left, dialog.style.top]).toEqual(["80px", "30px"]);
   });
 
   it("renders the help button and footer start on the left", () => {
@@ -391,6 +451,7 @@ describe("Dialog keyboard", () => {
     expect(ok).not.toHaveBeenCalled();
     // ⌘Enter submits from a text area.
     fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter", metaKey: true });
+    fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter", metaKey: true, repeat: true });
     expect(ok).toHaveBeenCalledTimes(1);
     rerender(
       <Dialog
@@ -438,6 +499,149 @@ describe("Dialog keyboard", () => {
 });
 
 describe("Dialog focus containment", () => {
+  const pushDialog = (disabled: boolean, label = "Push") => (
+    <Dialog
+      open
+      title="Push"
+      onClose={() => {}}
+      footerStart={<Checkbox checked={false} onChange={() => {}} label="Push tags" />}
+      buttons={[
+        { label, role: "default", autoFocus: true, disabled },
+        { label: "Cancel", role: "cancel" },
+      ]}
+    >
+      <p>Loading</p>
+    </Dialog>
+  );
+
+  it("moves focus to the default button once it is enabled if the user has not moved it", () => {
+    const { rerender } = render(pushDialog(true));
+    expect(document.activeElement).toBe(screen.getByRole("checkbox", { name: "Push tags" }));
+    rerender(pushDialog(false));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Push" }));
+  });
+
+  it("moves focus to the relabelled default button that replaced the focused one", () => {
+    const { rerender } = render(pushDialog(false, "Fetch"));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Fetch" }));
+    rerender(pushDialog(false));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Push" }));
+  });
+
+  it("gives focus back to the default button if disabling it dropped focus to the page", () => {
+    const { rerender } = render(pushDialog(false));
+    const push = screen.getByRole("button", { name: "Push" });
+    expect(document.activeElement).toBe(push);
+    // jsdom keeps focus on a disabled button; WebKit drops it to the page.
+    push.blur();
+    rerender(pushDialog(true));
+    expect(document.activeElement).toBe(document.body);
+    rerender(pushDialog(false));
+    expect(document.activeElement).toBe(push);
+  });
+
+  it("keeps focus on the button through a Fetch that disables it and turns it into Push", () => {
+    const { rerender } = render(pushDialog(false, "Fetch"));
+    const fetch = screen.getByRole("button", { name: "Fetch" });
+    expect(document.activeElement).toBe(fetch);
+    fireEvent.keyDown(fetch, { key: "Enter" });
+    fetch.blur();
+    rerender(pushDialog(true, "Fetch"));
+    rerender(pushDialog(false, "Fetch"));
+    expect(document.activeElement).toBe(fetch);
+    rerender(pushDialog(false));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Push" }));
+  });
+
+  it("leaves focus where it is after Cmd+Enter while the default button is disabled", () => {
+    const { rerender } = render(
+      <Dialog
+        open
+        title="Push"
+        onClose={() => {}}
+        primaryEnter
+        footerStart={<Checkbox checked={false} onChange={() => {}} label="Push tags" />}
+        buttons={[
+          { label: "Push", role: "default", autoFocus: true, disabled: true },
+          { label: "Cancel", role: "cancel" },
+        ]}
+      >
+        <p>Loading</p>
+      </Dialog>,
+    );
+    const tags = screen.getByRole("checkbox", { name: "Push tags" });
+    fireEvent.keyDown(tags, { key: "Enter", metaKey: true });
+    rerender(
+      <Dialog
+        open
+        title="Push"
+        onClose={() => {}}
+        primaryEnter
+        footerStart={<Checkbox checked={false} onChange={() => {}} label="Push tags" />}
+        buttons={[
+          { label: "Push", role: "default", autoFocus: true },
+          { label: "Cancel", role: "cancel" },
+        ]}
+      >
+        <p>Loading</p>
+      </Dialog>,
+    );
+    expect(document.activeElement).toBe(tags);
+  });
+
+  it("leaves focus alone while a popup is open over the dialog", () => {
+    const withPopup = (disabled: boolean) => (
+      <>
+        {pushDialog(disabled)}
+        <Popup open anchor={{ x: 0, y: 0 }} onClose={() => {}} autoFocus={false} aria-label="Completion">
+          <p>Suggestions</p>
+        </Popup>
+      </>
+    );
+    const { rerender } = render(withPopup(true));
+    const tags = screen.getByRole("checkbox", { name: "Push tags" });
+    expect(document.activeElement).toBe(tags);
+    rerender(withPopup(false));
+    expect(document.activeElement).toBe(tags);
+  });
+
+  it("leaves focus on the page once the user has clicked outside the dialog", () => {
+    const { rerender } = render(pushDialog(false));
+    const push = screen.getByRole("button", { name: "Push" });
+    fireEvent.pointerDown(document.body);
+    push.blur();
+    rerender(pushDialog(true));
+    rerender(pushDialog(false));
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("leaves focus on the page if the user clicked outside while Push was still disabled", () => {
+    const { rerender } = render(pushDialog(true));
+    fireEvent.pointerDown(document.body);
+    screen.getByRole("checkbox", { name: "Push tags" }).blur();
+    rerender(pushDialog(false));
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it.each([
+    ["a key", (el: Element) => fireEvent.keyDown(el, { key: " " })],
+    ["a click", (el: Element) => fireEvent.pointerDown(el)],
+  ])("leaves focus where it is once the user has pressed %s in the dialog", (_, press) => {
+    const { rerender } = render(pushDialog(true));
+    press(screen.getByRole("checkbox", { name: "Push tags" }));
+    rerender(pushDialog(false));
+    expect(document.activeElement).toBe(screen.getByRole("checkbox", { name: "Push tags" }));
+  });
+
+  it("takes focus itself if the requested initial target cannot be focused", () => {
+    render(
+      <Dialog open title="Commit" onClose={() => {}}>
+        <div data-autofocus />
+      </Dialog>,
+    );
+    expect(document.activeElement).toBe(screen.getByRole("dialog"));
+  });
+
   it.each(["Enter", "Escape"])("keeps deferred editor focus out and restores it after %s", async (key) => {
     const editor = document.createElement("textarea");
     document.body.append(editor);

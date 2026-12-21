@@ -73,7 +73,18 @@ pub(super) fn conda_prefix(
     command: Option<&str>,
     near: Option<&Path>,
 ) -> Option<PathBuf> {
-    ide_sdk::apply::conda_env_prefix(&launch_python(config_dir, project, command, near)?)
+    conda_environment(config_dir, project, command, near).map(|conda| conda.prefix)
+}
+
+pub(super) fn conda_environment(
+    config_dir: &Path,
+    project: &Project,
+    command: Option<&str>,
+    near: Option<&Path>,
+) -> Option<ide_run::CondaEnvironment> {
+    let interpreter = launch_python(config_dir, project, command, near)?;
+    let prefix = ide_sdk::apply::conda_env_prefix(&interpreter)?;
+    Some(ide_run::CondaEnvironment { interpreter, prefix })
 }
 
 /// The interpreter a debugpy launch names (`"python": "<executable>"`), if it names one.

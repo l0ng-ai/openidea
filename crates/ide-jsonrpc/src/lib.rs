@@ -11,7 +11,7 @@ pub mod output;
 pub mod framing {
     use crate::output::trim_line_end as trim_line;
     use std::io::{Error, ErrorKind};
-    use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+    use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite};
 
     /// Upper bound for one message body; anything larger is treated as a corrupt stream.
     pub const MAX_MESSAGE_LEN: usize = 256 * 1024 * 1024;
@@ -54,13 +54,19 @@ pub mod framing {
             let nuls = line.iter().take_while(|&&b| b == 0).count();
             line.drain(..nuls);
             if line.last() != Some(&b'\n') {
+                if !saw_any && header(&line).is_none() {
+                    on_noise(trim_line(&line));
+                    if n as u64 >= MAX_HEADER_LINE {
+                        return match discard_until_newline(reader, line.len()).await? {
+                            true => continue,
+                            false => Ok(None),
+                        };
+                    }
+                    // Output without a final newline, then EOF (`pause` waiting for a key).
+                    return Ok(None);
+                }
                 if n as u64 >= MAX_HEADER_LINE {
                     return Err(Error::new(ErrorKind::InvalidData, "header line too long"));
-                }
-                if !saw_any && header(&line).is_none() {
-                    // Output without a final newline, then EOF (`pause` waiting for a key).
-                    on_noise(trim_line(&line));
-                    return Ok(None);
                 }
                 return Err(Error::new(ErrorKind::UnexpectedEof, "EOF inside message header"));
             }
@@ -103,6 +109,30 @@ pub mod framing {
         Ok(Some(body))
     }
 
+    /// Consumes the rest of a long noise line after a `prefix_len`-byte prefix was already reported.
+    async fn discard_until_newline<R: AsyncBufRead + Unpin>(
+        reader: &mut R,
+        prefix_len: usize,
+    ) -> std::io::Result<bool> {
+        let mut chunk = Vec::with_capacity(4096);
+        let mut total = prefix_len;
+        loop {
+            chunk.clear();
+            let budget = MAX_MESSAGE_LEN.saturating_sub(total).min(4096);
+            if budget == 0 {
+                return Err(Error::new(ErrorKind::InvalidData, "noise line too long"));
+            }
+            let n = reader.take(budget as u64).read_until(b'\n', &mut chunk).await?;
+            if n == 0 {
+                return Ok(false);
+            }
+            total += n;
+            if chunk.last() == Some(&b'\n') {
+                return Ok(true);
+            }
+        }
+    }
+
     /// `name: value` with a header-like name (a token, no spaces), else `None`.
     fn header(line: &[u8]) -> Option<(&str, &str)> {
         let text = std::str::from_utf8(trim_line(line)).ok()?;
@@ -113,12 +143,7 @@ pub mod framing {
 
     /// Writes one framed message and flushes once.
     pub async fn write_message<W: AsyncWrite + Unpin>(writer: &mut W, body: &[u8]) -> std::io::Result<()> {
-        let header = format!("Content-Length: {}\r\n\r\n", body.len());
-        let mut buf = Vec::with_capacity(header.len() + body.len());
-        buf.extend_from_slice(header.as_bytes());
-        buf.extend_from_slice(body);
-        writer.write_all(&buf).await?;
-        writer.flush().await
+        super::Framing::ContentLength.write(writer, body, None).await
     }
 
     /// Reads one newline-terminated message, skipping blank lines.
@@ -142,11 +167,7 @@ pub mod framing {
 
     /// Writes one message followed by `\n` and flushes once.
     pub async fn write_line_message<W: AsyncWrite + Unpin>(writer: &mut W, body: &[u8]) -> std::io::Result<()> {
-        let mut buf = Vec::with_capacity(body.len() + 1);
-        buf.extend_from_slice(body);
-        buf.push(b'\n');
-        writer.write_all(&buf).await?;
-        writer.flush().await
+        super::Framing::Lines.write(writer, body, None).await
     }
 }
 
@@ -156,7 +177,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
@@ -260,8 +281,14 @@ enum Outgoing {
     Flush(oneshot::Sender<()>),
 }
 
+// Charge at least one slot per frame, and more for large replies. This bounds both
+// the number of pending events and their bytes while allowing one maximum-size frame.
+const SLOT_BYTES: usize = 64 * 1024;
+const WRITE_SLOTS: usize = framing::MAX_MESSAGE_LEN / SLOT_BYTES;
+
 struct Inner {
-    out: mpsc::UnboundedSender<Outgoing>,
+    out: mpsc::UnboundedSender<(Outgoing, Option<tokio::sync::OwnedSemaphorePermit>)>,
+    write_slots: Option<Arc<tokio::sync::Semaphore>>,
     pending: Mutex<Pending>,
     next_id: AtomicI64,
     trace_payloads: bool,
@@ -271,7 +298,8 @@ struct Inner {
     closed: watch::Sender<Option<Option<i32>>>,
     /// Fired by [`Peer::kill`]; stops tasks and kills the child.
     kill: CancellationToken,
-    pid: Option<u32>,
+    /// Shared PID slot (`0` = none). Updated live when an in-process shim owns the child.
+    pid: Arc<AtomicU32>,
     /// Fired when the reader task has stopped (EOF, error or kill).
     reader_done: CancellationToken,
     /// Fired once the child process has exited and been reaped (after [`Peer::kill`],
@@ -294,7 +322,27 @@ impl Inner {
         }
         let body = serde_json::to_vec(value).map_err(|e| RpcError::Protocol(e.to_string()))?;
         self.trace_message("-->", &body);
-        self.out.send(Outgoing::Message(body)).map_err(|_| RpcError::Closed)
+        self.enqueue(Outgoing::Message(body))
+    }
+
+    fn enqueue(&self, frame: Outgoing) -> Result<(), RpcError> {
+        let permit = if let Some(slots) = &self.write_slots {
+            let count = match &frame {
+                Outgoing::Message(body) => body.len().div_ceil(SLOT_BYTES),
+                Outgoing::Flush(_) => 1,
+            };
+            // Called from synchronous event sinks. Never wait for a slow client or
+            // silently drop part of its ordered event stream.
+            let Ok(permit) = slots.clone().try_acquire_many_owned(count as u32) else {
+                tracing::warn!("jsonrpc outbound queue full, disconnecting slow client");
+                self.kill.cancel();
+                return Err(RpcError::Closed);
+            };
+            Some(permit)
+        } else {
+            None
+        };
+        self.out.send((frame, permit)).map_err(|_| RpcError::Closed)
     }
 
     /// Fails every in-flight request and refuses new ones.
@@ -347,16 +395,58 @@ impl Framing {
         }
     }
 
-    async fn write<W: AsyncWrite + Unpin>(self, writer: &mut W, body: &[u8]) -> std::io::Result<()> {
-        match self {
-            Framing::ContentLength => framing::write_message(writer, body).await,
-            Framing::Lines => framing::write_line_message(writer, body).await,
+    async fn write<W: AsyncWrite + Unpin>(
+        self,
+        writer: &mut W,
+        body: &[u8],
+        write_timeout: Option<std::time::Duration>,
+    ) -> std::io::Result<()> {
+        use tokio::io::AsyncWriteExt;
+        use tokio::time::timeout;
+
+        let buf = match self {
+            Framing::ContentLength => {
+                let header = format!("Content-Length: {}\r\n\r\n", body.len());
+                let mut buf = Vec::with_capacity(header.len() + body.len());
+                buf.extend_from_slice(header.as_bytes());
+                buf.extend_from_slice(body);
+                buf
+            }
+            Framing::Lines => {
+                let mut buf = Vec::with_capacity(body.len() + 1);
+                buf.extend_from_slice(body);
+                buf.push(b'\n');
+                buf
+            }
+        };
+        if let Some(limit) = write_timeout {
+            // A large frame can take many timeout intervals on a slow link.
+            let mut remaining = buf.as_slice();
+            while !remaining.is_empty() {
+                let n = timeout(limit, writer.write(remaining)).await??;
+                if n == 0 {
+                    return Err(std::io::ErrorKind::WriteZero.into());
+                }
+                remaining = &remaining[n..];
+            }
+            timeout(limit, writer.flush()).await?
+        } else {
+            writer.write_all(&buf).await?;
+            writer.flush().await
         }
     }
 }
 
 /// How long a process that exited is given for its last output to be read.
 const OUTPUT_DRAIN: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// A notification whose JSON-RPC body is already serialized.
+///
+/// Built by [`Peer::prepare_notify`] so a caller can serialise outside a lock
+/// and enqueue later with [`Peer::send_prepared`].
+pub struct PreparedNotify {
+    body: Vec<u8>,
+}
 
 /// A connected JSON-RPC peer. Cloning shares the connection.
 #[derive(Clone)]
@@ -444,10 +534,10 @@ impl Peer {
         let stdin = child.stdin.take().ok_or_else(|| std::io::Error::other("child stdin unavailable"))?;
         let stdout = child.stdout.take().ok_or_else(|| std::io::Error::other("child stdout unavailable"))?;
         let stderr = child.stderr.take();
-        let pid = child.id();
+        let pid = Arc::new(AtomicU32::new(child.id().unwrap_or(0)));
 
         let on_output: Arc<dyn Fn(String) + Send + Sync> = Arc::from(on_stderr);
-        let peer = Self::start(stdout, stdin, handler, false, pid, framing, Some(on_output.clone()));
+        let peer = Self::start(stdout, stdin, handler, false, true, pid, framing, Some(on_output.clone()), None);
 
         let stderr_task = stderr.map(|stderr| {
             let name = command.to_owned();
@@ -501,7 +591,17 @@ impl Peer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::start(reader, writer, handler, true, None, Framing::ContentLength, None)
+        Self::start(
+            reader,
+            writer,
+            handler,
+            true,
+            false,
+            Arc::new(AtomicU32::new(0)),
+            Framing::ContentLength,
+            None,
+            None,
+        )
     }
 
     /// Like [`Peer::connect`], with diagnostics from a launcher sharing the stdout stream.
@@ -515,7 +615,17 @@ impl Peer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::start(reader, writer, handler, true, None, Framing::ContentLength, Some(Arc::new(on_output)))
+        Self::start(
+            reader,
+            writer,
+            handler,
+            true,
+            false,
+            Arc::new(AtomicU32::new(0)),
+            Framing::ContentLength,
+            Some(Arc::new(on_output)),
+            None,
+        )
     }
 
     /// [`connect`](Self::connect) with the given wire framing.
@@ -524,7 +634,23 @@ impl Peer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::start(reader, writer, handler, true, None, framing, None)
+        Self::start(reader, writer, handler, true, false, Arc::new(AtomicU32::new(0)), framing, None, None)
+    }
+
+    /// [`connect_framed`](Self::connect_framed) reporting the PID of a child process managed
+    /// outside this peer (for example, by an in-process protocol shim).
+    pub fn connect_framed_with_pid<R, W>(
+        reader: R,
+        writer: W,
+        handler: Arc<dyn Handler>,
+        framing: Framing,
+        pid: Arc<AtomicU32>,
+    ) -> Self
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        Self::start(reader, writer, handler, true, false, pid, framing, None, None)
     }
 
     /// [`Peer::connect`] over streams served by `child` (a server reached over a socket
@@ -541,19 +667,48 @@ impl Peer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        let peer = Self::start(reader, writer, handler, true, child.id(), Framing::ContentLength, None);
+        let pid = Arc::new(AtomicU32::new(child.id().unwrap_or(0)));
+        let peer = Self::start(reader, writer, handler, true, true, pid, Framing::ContentLength, None, None);
         peer.supervise(child, None);
         peer
     }
 
+    /// Persistent server connection. Disconnect if its outbound queue fills or
+    /// a write or flush makes no progress for `write_timeout`.
+    pub fn connect_bounded<R, W>(
+        reader: R,
+        writer: W,
+        handler: Arc<dyn Handler>,
+        write_timeout: std::time::Duration,
+    ) -> Self
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        Self::start(
+            reader,
+            writer,
+            handler,
+            true,
+            false,
+            Arc::new(AtomicU32::new(0)),
+            Framing::ContentLength,
+            None,
+            Some(write_timeout),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn start<R, W>(
         reader: R,
         mut writer: W,
         handler: Arc<dyn Handler>,
         close_on_eof: bool,
-        pid: Option<u32>,
+        supervised: bool,
+        pid: Arc<AtomicU32>,
         framing: Framing,
         on_noise: Option<Arc<dyn Fn(String) + Send + Sync>>,
+        write_timeout: Option<std::time::Duration>,
     ) -> Self
     where
         R: AsyncRead + Unpin + Send + 'static,
@@ -563,6 +718,7 @@ impl Peer {
         let (closed, _) = watch::channel(None);
         let inner = Arc::new(Inner {
             out: out_tx,
+            write_slots: write_timeout.map(|_| Arc::new(tokio::sync::Semaphore::new(WRITE_SLOTS))),
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(1),
             trace_payloads: handler.trace_payloads(),
@@ -573,7 +729,7 @@ impl Peer {
             reader_done: CancellationToken::new(),
             exited: CancellationToken::new(),
         });
-        if pid.is_none() {
+        if !supervised {
             inner.exited.cancel();
         }
 
@@ -587,18 +743,31 @@ impl Peer {
                         body = out_rx.recv() => body,
                         _ = kill.cancelled() => None,
                     };
-                    let body = match body {
-                        Some(Outgoing::Message(body)) => body,
-                        Some(Outgoing::Flush(done)) => {
+                    let Some((frame, _permit)) = body else { break };
+                    let body = match frame {
+                        Outgoing::Message(body) => body,
+                        Outgoing::Flush(done) => {
                             let _ = done.send(());
                             continue;
                         }
-                        None => break,
                     };
-                    if let Err(e) = framing.write(&mut writer, &body).await {
+                    let write = framing.write(&mut writer, &body, write_timeout);
+                    let result = if write_timeout.is_some() {
+                        tokio::select! {
+                            _ = kill.cancelled() => return,
+                            result = write => result,
+                        }
+                    } else {
+                        write.await
+                    };
+                    if let Err(e) = result {
                         tracing::debug!("jsonrpc write failed: {e}");
                         if let Some(inner) = weak.upgrade() {
                             inner.close_transport();
+                        }
+                        if write_timeout.is_some() {
+                            kill.cancel();
+                            return;
                         }
                         break;
                     }
@@ -745,18 +914,35 @@ impl Peer {
     }
 
     pub fn notify<P: Serialize>(&self, method: &str, params: P) -> Result<(), RpcError> {
+        self.send_prepared(Self::prepare_notify(method, params)?)
+    }
+
+    /// Serializes a notification. Call this outside locks that must stay short;
+    /// then [`Self::send_prepared`] enqueues the bytes without serialising again.
+    pub fn prepare_notify<P: Serialize>(method: &str, params: P) -> Result<PreparedNotify, RpcError> {
         let params = serde_json::to_value(params).map_err(|e| RpcError::Protocol(e.to_string()))?;
         let mut msg = json!({ "jsonrpc": "2.0", "method": method });
         if !params.is_null() {
             msg["params"] = params;
         }
-        self.inner.send_value(&msg)
+        let body = serde_json::to_vec(&msg).map_err(|e| RpcError::Protocol(e.to_string()))?;
+        Ok(PreparedNotify { body })
+    }
+
+    /// Enqueues a notification prepared by [`Self::prepare_notify`]. Does not wait
+    /// for queue space: a full bounded queue fails the same way as [`Self::notify`].
+    pub fn send_prepared(&self, prepared: PreparedNotify) -> Result<(), RpcError> {
+        if self.inner.transport_closed.load(Ordering::Acquire) {
+            return Err(RpcError::Closed);
+        }
+        self.inner.trace_message("-->", &prepared.body);
+        self.inner.enqueue(Outgoing::Message(prepared.body))
     }
 
     /// Waits until previously queued messages have been written.
     pub async fn flush(&self) -> Result<(), RpcError> {
         let (tx, rx) = oneshot::channel();
-        self.inner.out.send(Outgoing::Flush(tx)).map_err(|_| RpcError::Closed)?;
+        self.inner.enqueue(Outgoing::Flush(tx))?;
         rx.await.map_err(|_| RpcError::Closed)
     }
 
@@ -774,9 +960,10 @@ impl Peer {
         self.inner.transport_closed.load(Ordering::Acquire)
     }
 
-    /// OS process id when this peer owns a child process.
+    /// OS process id when this peer owns (or wraps) a local child process.
     pub fn pid(&self) -> Option<u32> {
-        self.inner.pid
+        let pid = self.inner.pid.load(Ordering::Acquire);
+        (pid != 0).then_some(pid)
     }
 
     /// Kills the child process (if any) and tears down the connection.

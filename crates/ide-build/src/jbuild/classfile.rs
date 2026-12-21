@@ -248,7 +248,7 @@ fn read_pool(r: &mut Bytes<'_>) -> Option<Pool> {
         let entry = match tag {
             1 => {
                 let len = r.u2()? as usize;
-                Entry::Utf8(String::from_utf8_lossy(r.take(len)?).into_owned())
+                Entry::Utf8(simd_cesu8::mutf8::decode_lossy(r.take(len)?).into_owned())
             }
             3 | 4 => Entry::Number(r.take(4)?.to_vec()),
             5 | 6 => Entry::Number(r.take(8)?.to_vec()),
@@ -297,6 +297,70 @@ pub fn class_file_name(data: &[u8]) -> Option<String> {
     let pool = read_pool(&mut r)?;
     r.u2()?; // access_flags
     Some(pool.class(r.u2()?)?.to_owned())
+}
+
+/// The access flags and the internal name of the superclass (`None` for `java/lang/Object`).
+pub fn class_file_header(data: &[u8]) -> Option<(u16, Option<String>)> {
+    let mut r = Bytes { data, pos: 0 };
+    let pool = read_pool(&mut r)?;
+    let access = r.u2()?;
+    r.u2()?; // this_class
+    Some((access, pool.class(r.u2()?).map(str::to_owned)))
+}
+
+/// The `access_flags` of a class file (JVMS §4.1), without parsing the rest of
+/// the file. `None` for a malformed or non-class file.
+pub fn class_file_access(data: &[u8]) -> Option<u16> {
+    let mut r = Bytes { data, pos: 0 };
+    let _pool = read_pool(&mut r)?;
+    r.u2()
+}
+
+/// A compile-time constant: the value of a `static final` field's `ConstantValue`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ConstantValue {
+    String(String),
+    /// `int`, `long`, `short`, `byte`.
+    Integer(i64),
+    /// `float`, `double`.
+    Float(f64),
+    Boolean(bool),
+    Char(char),
+}
+
+const ACC_STATIC: u16 = 0x0008;
+
+/// The compile-time constants of a class file (static fields with a `ConstantValue`), in
+/// declaration order; `None` when it isn't a well-formed class file.
+pub fn constant_fields(data: &[u8]) -> Option<Vec<(String, ConstantValue)>> {
+    let mut r = Bytes { data, pos: 0 };
+    let pool = read_pool(&mut r)?;
+    r.take(6)?; // access_flags, this_class, super_class
+    let interfaces = r.u2()?;
+    r.take(2 * interfaces as usize)?;
+    let mut refs = BTreeSet::new();
+    let fields = members(&mut r, &pool, &mut refs)?;
+    Some(
+        fields
+            .into_iter()
+            .filter(|f| f.access & ACC_STATIC != 0)
+            .filter_map(|f| {
+                let bytes = f.constant?;
+                let int = || Some(i64::from(i32::from_be_bytes(bytes.as_slice().try_into().ok()?)));
+                let value = match f.descriptor.as_str() {
+                    "Ljava/lang/String;" => ConstantValue::String(String::from_utf8(bytes).ok()?),
+                    "I" | "S" | "B" => ConstantValue::Integer(int()?),
+                    "J" => ConstantValue::Integer(i64::from_be_bytes(bytes.as_slice().try_into().ok()?)),
+                    "Z" => ConstantValue::Boolean(int()? != 0),
+                    "C" => ConstantValue::Char(char::from_u32(u32::try_from(int()?).ok()?)?),
+                    "F" => ConstantValue::Float(f64::from(f32::from_be_bytes(bytes.as_slice().try_into().ok()?))),
+                    "D" => ConstantValue::Float(f64::from_be_bytes(bytes.as_slice().try_into().ok()?)),
+                    _ => return None,
+                };
+                Some((f.name, value))
+            })
+            .collect(),
+    )
 }
 
 /// Parses a class file; `None` when it isn't a well-formed one.

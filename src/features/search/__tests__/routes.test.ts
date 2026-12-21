@@ -60,6 +60,19 @@ describe("endpoints in Search Everywhere", () => {
     expect(matchRoutes(routes, "deeplink", 5).items).toHaveLength(2);
   });
 
+  it("highlights the matched path after a letter that lower-cases to two code units", () => {
+    // "İ".toLowerCase() is "i̇" (two code units), which shifted the highlight one letter right.
+    const turkish = [route({ method: "GET", url: "/api/İller/{id}/ilçeler", methodName: "ilceler" })];
+    const highlighted = (query: string) => {
+      const hit = matchRoutes(turkish, query, 5).items[0]!;
+      return hit.indices.map((i) => hit.display[i]).join("");
+    };
+    expect(highlighted("ilçeler")).toBe("ilçeler");
+    expect(highlighted("/api/İller")).toBe("api/İller");
+    expect(highlighted("iller")).toBe("İller");
+    expect(highlighted("GET /api/İller/{id}/ilçeler")).toBe("api/İller/{id}/ilçeler");
+  });
+
   it("says nothing for an empty or unrelated query", () => {
     expect(matchRoutes(routes, "", 5).items).toEqual([]);
     expect(matchRoutes(routes, "   ", 5).items).toEqual([]);

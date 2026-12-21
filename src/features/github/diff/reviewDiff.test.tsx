@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ContextMenuHost } from "@/ui";
+import { MessagesHost } from "@/workbench/messages";
 import type { EditorInput } from "@/workbench/contributions";
 
 const texts: Record<string, string> = {};
@@ -36,6 +37,7 @@ import { activateReviewDiff } from ".";
 import { clearNewComments, requestNewComment, useNewComments } from "./newComments";
 import { newCommentLocation } from "./model";
 import { setReviewDiffSettings, useReviewDiffSettings } from "./settings";
+import { setFieldText } from "@/test/editorField";
 
 const N = 7;
 const PATH = "src/a.ts";
@@ -242,7 +244,7 @@ describe("review threads in a pull request diff", () => {
     await waitFor(() => expect(inlay("T1")).not.toBeNull());
     const t1 = within(inlay("T1")!);
     fireEvent.click(t1.getByRole("button", { name: "Reply" }));
-    fireEvent.change(t1.getByRole("textbox"), { target: { value: "thanks" } });
+    setFieldText(t1.getByRole("textbox"), "thanks");
     const replies = t1.getAllByRole("button", { name: "Reply" });
     fireEvent.click(replies[replies.length - 1]!);
     await waitFor(() =>
@@ -269,7 +271,7 @@ describe("new comments", () => {
     expect(document.querySelector<HTMLElement>(".cm-reviewHandle")?.title).toBe(
       "Drag to select several lines for commenting",
     );
-    fireEvent.change(within(box).getByRole("textbox"), { target: { value: "Looks odd" } });
+    setFieldText(within(box).getByRole("textbox"), "Looks odd");
     fireEvent.click(within(box).getByRole("button", { name: "Start Review" }));
     await waitFor(() => expect(useNewComments.getState().comments).toHaveLength(0));
     expect(calls(/addPullRequestReview\s*\(/)).toEqual([
@@ -289,7 +291,7 @@ describe("new comments", () => {
     const box = await newCommentBox();
     // A left-side comment goes into the left pane.
     expect(document.querySelector(".cm-merge-a")!.contains(box)).toBe(true);
-    fireEvent.change(within(box).getByRole("textbox"), { target: { value: "hm" } });
+    setFieldText(within(box).getByRole("textbox"), "hm");
     fireEvent.click(within(box).getByRole("button", { name: "Add Single Comment" }));
     await waitFor(() => expect(calls(/addPullRequestReview\s*\(/)).toHaveLength(1));
     expect(calls(/addPullRequestReview\s*\(/)[0]).toMatchObject({
@@ -310,7 +312,7 @@ describe("new comments", () => {
         .getAllByRole("button")
         .map((b) => b.textContent),
     ).toEqual(["Add Review Comment"]);
-    fireEvent.change(within(box).getByRole("textbox"), { target: { value: "nit" } });
+    setFieldText(within(box).getByRole("textbox"), "nit");
     fireEvent.click(within(box).getByRole("button", { name: "Add Review Comment" }));
     await waitFor(() =>
       expect(calls(/addPullRequestReviewThread/)).toEqual([
@@ -336,7 +338,7 @@ describe("new comments", () => {
     expect(document.querySelector<HTMLElement>(".cm-reviewHandle")?.title).toBe(
       "Comment range cannot be adjusted while reviewing a single commit",
     );
-    fireEvent.change(within(box).getByRole("textbox"), { target: { value: "here" } });
+    setFieldText(within(box).getByRole("textbox"), "here");
     fireEvent.click(within(box).getByRole("button", { name: "Add Review Comment" }));
     await waitFor(() =>
       expect(calls(/addPullRequestReviewComment/)).toEqual([
@@ -346,12 +348,33 @@ describe("new comments", () => {
     expect(calls(/compare\/base\.\.\.c1/)).toHaveLength(1);
   });
 
+  it("keeps an unsaved draft until discard is confirmed, then focuses its diff pane", async () => {
+    view();
+    render(<MessagesHost />);
+    act(() => void requestNewComment(N, PATH, null, newCommentLocation("left", 4, 4)));
+    const box = await newCommentBox();
+    const pane = box.closest(".cm-editor")!.querySelector(".cm-content");
+    const field = within(box).getByRole("textbox");
+    setFieldText(field, "Check this line");
+    fireEvent.keyDown(field, { key: "Escape" });
+    fireEvent.click(await screen.findByRole("button", { name: "No" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(useNewComments.getState().comments[0]?.text).toBe("Check this line");
+    expect(box).toBeInTheDocument();
+    fireEvent.keyDown(field, { key: "Escape" });
+    fireEvent.click(await screen.findByRole("button", { name: "Yes" }));
+    await waitFor(() => expect(document.querySelector("[data-new-comment]")).toBeNull());
+    expect(pane).toHaveFocus();
+  });
+
   it("discards an empty new comment on Escape", async () => {
     view();
     act(() => void requestNewComment(N, PATH, null, newCommentLocation("right", 1, 1)));
     const box = await newCommentBox();
+    const pane = box.closest(".cm-editor")!.querySelector(".cm-content");
     fireEvent.keyDown(within(box).getByRole("textbox"), { key: "Escape" });
     await waitFor(() => expect(document.querySelector("[data-new-comment]")).toBeNull());
+    expect(pane).toHaveFocus();
   });
 });
 

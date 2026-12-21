@@ -2,7 +2,7 @@
 //! types and the implementation of every import. Capabilities are checked
 //! here; a missing one returns `error::denied` (the plugin can degrade).
 
-use crate::runtime::{MAX_TITLE, SettingsTarget, StoreData, clip};
+use crate::runtime::{CallerDeadline, MAX_TITLE, SettingsTarget, StoreData, clip};
 use crate::sandbox;
 use crate::types::{
     EditorContext, EventKind, HostError, HttpRequest, NotificationLevel, PickItem, ProcessChunk, ProcessCommand,
@@ -153,6 +153,142 @@ pub(crate) mod completion_list_bindings {
     });
 }
 
+/// The optional `inline-suggestions-provider` export (API 1.26), bound on its own when present.
+pub(crate) mod inline_suggestions_bindings {
+    wasmtime::component::bindgen!({
+        world: "plugin-inline-suggestions",
+        path: "../../wit",
+        imports: { default: trappable },
+        with: {
+            "openidea:plugin/types": super::bindings::openidea::plugin::types,
+            "openidea:plugin/log": super::bindings::openidea::plugin::log,
+            "openidea:plugin/ui": super::bindings::openidea::plugin::ui,
+            "openidea:plugin/storage": super::bindings::openidea::plugin::storage,
+            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
+            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
+            "openidea:plugin/decorations": super::bindings::openidea::plugin::decorations,
+            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+            "openidea:plugin/vcs": super::bindings::openidea::plugin::vcs,
+            "openidea:plugin/build": super::bindings::openidea::plugin::build,
+            "openidea:plugin/commit": super::bindings::openidea::plugin::commit,
+            "openidea:plugin/events": super::bindings::openidea::plugin::events,
+            "openidea:plugin/tasks": super::bindings::openidea::plugin::tasks,
+            "openidea:plugin/diagnostics": super::bindings::openidea::plugin::diagnostics,
+            "openidea:plugin/net": super::bindings::openidea::plugin::net,
+            "openidea:plugin/secrets": super::bindings::openidea::plugin::secrets,
+            "openidea:plugin/run": super::bindings::openidea::plugin::run,
+            "openidea:plugin/process": super::bindings::openidea::plugin::process,
+            "openidea:plugin/output": super::bindings::openidea::plugin::output,
+            "openidea:plugin/auth": super::bindings::openidea::plugin::auth,
+            "openidea:plugin/command-runner": super::bindings::openidea::plugin::command_runner,
+            "openidea:plugin/language-servers": super::bindings::openidea::plugin::language_servers,
+            "openidea:plugin/ipc": super::bindings::openidea::plugin::ipc,
+            "openidea:plugin/fs": super::bindings::openidea::plugin::fs,
+            "openidea:plugin/views": super::bindings::openidea::plugin::views,
+            "openidea:plugin/settings": super::bindings::openidea::plugin::settings,
+            "openidea:plugin/database": super::bindings::openidea::plugin::database,
+            "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
+            "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+        },
+    });
+}
+
+/// The optional deferred hover export, bound independently of the base world.
+pub(crate) mod hover_append_bindings {
+    wasmtime::component::bindgen!({
+        world: "hover-append-exports",
+        path: "../../wit",
+    });
+}
+
+/// The optional rendered-documentation export (API 1.25), bound on its own when present.
+pub(crate) mod rendered_doc_bindings {
+    wasmtime::component::bindgen!({
+        world: "rendered-doc-exports",
+        path: "../../wit",
+    });
+}
+
+/// The optional `completion-resolve-provider` export (API 1.21), bound on its own when present.
+pub(crate) mod completion_resolve_bindings {
+    wasmtime::component::bindgen!({
+        world: "plugin-completion-resolve",
+        path: "../../wit",
+        imports: { default: trappable },
+        with: {
+            "openidea:plugin/types": super::bindings::openidea::plugin::types,
+            "openidea:plugin/log": super::bindings::openidea::plugin::log,
+            "openidea:plugin/ui": super::bindings::openidea::plugin::ui,
+            "openidea:plugin/storage": super::bindings::openidea::plugin::storage,
+            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
+            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
+            "openidea:plugin/decorations": super::bindings::openidea::plugin::decorations,
+            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+            "openidea:plugin/vcs": super::bindings::openidea::plugin::vcs,
+            "openidea:plugin/build": super::bindings::openidea::plugin::build,
+            "openidea:plugin/commit": super::bindings::openidea::plugin::commit,
+            "openidea:plugin/events": super::bindings::openidea::plugin::events,
+            "openidea:plugin/tasks": super::bindings::openidea::plugin::tasks,
+            "openidea:plugin/diagnostics": super::bindings::openidea::plugin::diagnostics,
+            "openidea:plugin/net": super::bindings::openidea::plugin::net,
+            "openidea:plugin/secrets": super::bindings::openidea::plugin::secrets,
+            "openidea:plugin/run": super::bindings::openidea::plugin::run,
+            "openidea:plugin/process": super::bindings::openidea::plugin::process,
+            "openidea:plugin/output": super::bindings::openidea::plugin::output,
+            "openidea:plugin/auth": super::bindings::openidea::plugin::auth,
+            "openidea:plugin/command-runner": super::bindings::openidea::plugin::command_runner,
+            "openidea:plugin/language-servers": super::bindings::openidea::plugin::language_servers,
+            "openidea:plugin/ipc": super::bindings::openidea::plugin::ipc,
+            "openidea:plugin/fs": super::bindings::openidea::plugin::fs,
+            "openidea:plugin/views": super::bindings::openidea::plugin::views,
+            "openidea:plugin/settings": super::bindings::openidea::plugin::settings,
+            "openidea:plugin/database": super::bindings::openidea::plugin::database,
+            "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
+            "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+        },
+    });
+}
+
+/// The optional `rename-provider` export (API 1.21), bound on its own when present.
+pub(crate) mod rename_bindings {
+    wasmtime::component::bindgen!({
+        world: "plugin-rename",
+        path: "../../wit",
+        imports: { default: trappable },
+        with: {
+            "openidea:plugin/types": super::bindings::openidea::plugin::types,
+            "openidea:plugin/log": super::bindings::openidea::plugin::log,
+            "openidea:plugin/ui": super::bindings::openidea::plugin::ui,
+            "openidea:plugin/storage": super::bindings::openidea::plugin::storage,
+            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
+            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
+            "openidea:plugin/decorations": super::bindings::openidea::plugin::decorations,
+            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+            "openidea:plugin/vcs": super::bindings::openidea::plugin::vcs,
+            "openidea:plugin/build": super::bindings::openidea::plugin::build,
+            "openidea:plugin/commit": super::bindings::openidea::plugin::commit,
+            "openidea:plugin/events": super::bindings::openidea::plugin::events,
+            "openidea:plugin/tasks": super::bindings::openidea::plugin::tasks,
+            "openidea:plugin/diagnostics": super::bindings::openidea::plugin::diagnostics,
+            "openidea:plugin/net": super::bindings::openidea::plugin::net,
+            "openidea:plugin/secrets": super::bindings::openidea::plugin::secrets,
+            "openidea:plugin/run": super::bindings::openidea::plugin::run,
+            "openidea:plugin/process": super::bindings::openidea::plugin::process,
+            "openidea:plugin/output": super::bindings::openidea::plugin::output,
+            "openidea:plugin/auth": super::bindings::openidea::plugin::auth,
+            "openidea:plugin/command-runner": super::bindings::openidea::plugin::command_runner,
+            "openidea:plugin/language-servers": super::bindings::openidea::plugin::language_servers,
+            "openidea:plugin/ipc": super::bindings::openidea::plugin::ipc,
+            "openidea:plugin/fs": super::bindings::openidea::plugin::fs,
+            "openidea:plugin/views": super::bindings::openidea::plugin::views,
+            "openidea:plugin/settings": super::bindings::openidea::plugin::settings,
+            "openidea:plugin/database": super::bindings::openidea::plugin::database,
+            "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
+            "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+        },
+    });
+}
+
 /// The optional `providers` export.
 pub(crate) mod providers_bindings {
     wasmtime::component::bindgen!({
@@ -234,8 +370,8 @@ pub(crate) mod views_bindings {
 }
 
 use bindings::openidea::plugin::{
-    build, commit, detail_types, diagnostics, editor, events, fs, invocation, ipc, log, net, process, secrets,
-    settings, storage, tasks, types as wit, ui, vcs, views, workspace,
+    build, call_budget, commit, detail_types, diagnostics, editor, events, fs, invocation, ipc, log, net, process,
+    secrets, settings, storage, tasks, types as wit, ui, vcs, views, workspace,
 };
 
 /// A project handle: its root and generation when borrowed.
@@ -454,7 +590,10 @@ impl StoreData {
     fn ask(&mut self, prompt: Prompt) -> Result<Option<Vec<String>>, wit::Error> {
         let client = match (&prompt, &self.action_prompt_client) {
             (
-                Prompt::QuickPick { .. } | Prompt::Input { multiline: false, .. } | Prompt::Confirm { .. },
+                Prompt::QuickPick { .. }
+                | Prompt::Input { multiline: false, .. }
+                | Prompt::Confirm { .. }
+                | Prompt::Message { .. },
                 Some(client),
             ) => Some(client.clone()),
             _ => {
@@ -492,6 +631,7 @@ impl StoreData {
         title: String,
         items: Vec<ui::PickItem>,
         multiple: bool,
+        anchor: Option<crate::PickAnchor>,
     ) -> Result<Option<Vec<String>>, wit::Error> {
         if items.len() > MAX_PICK_ITEMS {
             return Err(wit::Error::Invalid(format!("more than {MAX_PICK_ITEMS} items")));
@@ -507,7 +647,7 @@ impl StoreData {
                 description: i.description.map(|d| clip(d, 1024)),
             })
             .collect();
-        self.ask(Prompt::QuickPick { title: clip(title, MAX_TITLE), items, multiple })
+        self.ask(Prompt::QuickPick { title: clip(title, MAX_TITLE), items, multiple, anchor })
     }
 
     /// A status item with its checked menu (`ui.set-status-item-menu`).
@@ -530,6 +670,21 @@ impl StoreData {
         self.require_interactive()?;
         if self.invocation.client.is_none() {
             return Err(wit::Error::Invalid("requires an invoking window".into()));
+        }
+        Ok(())
+    }
+
+    /// Non-modal UI presentation (revealing tool windows, opening content/log/diff tabs,
+    /// locations, or terminals): allowed from commands/events and from MCP tool calls
+    /// targeting an open project window.
+    fn require_presentation_window(&self) -> Result<(), wit::Error> {
+        if !self.interactive && !self.can_present {
+            return Err(wit::Error::Invalid(
+                "can only present UI from a command, event, or an MCP tool call in an open window".into(),
+            ));
+        }
+        if self.invocation.client.is_none() {
+            return Err(wit::Error::Invalid("requires an open project window".into()));
         }
         Ok(())
     }
@@ -734,6 +889,25 @@ impl ui::Host for StoreData {
             .collect();
         Ok(self.host.console_rules(rules).map_err(to_wit))
     }
+    fn set_console_links(&mut self, rules: Vec<ui::ConsoleLinkRule>) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("ui.set-console-links", 21) {
+            return Ok(Err(to_wit(e)));
+        }
+        let rules = rules
+            .into_iter()
+            .map(|r| crate::ConsoleLinkRule {
+                pattern: r.pattern,
+                ignore_case: r.ignore_case,
+                command: r.command,
+                argument: r.argument,
+                tooltip: r.tooltip,
+                foreground: r.foreground,
+                styles: r.styles,
+                enabled: r.enabled,
+            })
+            .collect();
+        Ok(self.host.console_links(rules).map_err(to_wit))
+    }
     fn set_context(&mut self, key: String, value: ui::ContextValue) -> Fallible<()> {
         let valid_key =
             (1..=64).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
@@ -814,7 +988,22 @@ impl ui::Host for StoreData {
     }
 
     fn pick(&mut self, title: String, items: Vec<ui::PickItem>) -> Fallible<Option<String>> {
-        let answer = self.pick_prompt(title, items, false);
+        let answer = self.pick_prompt(title, items, false, None);
+        Ok(answer.map(|keys| keys.and_then(|keys| keys.into_iter().next())))
+    }
+
+    fn pick_at(
+        &mut self,
+        title: String,
+        path: String,
+        line: u32,
+        items: Vec<ui::PickItem>,
+    ) -> Fallible<Option<String>> {
+        if let Err(error) = validate_ui_path(&path) {
+            return Ok(Err(error));
+        }
+        let anchor = crate::PickAnchor { path, line };
+        let answer = self.pick_prompt(title, items, false, Some(anchor));
         Ok(answer.map(|keys| keys.and_then(|keys| keys.into_iter().next())))
     }
 
@@ -848,7 +1037,7 @@ impl ui::Host for StoreData {
     }
 
     fn pick_many(&mut self, title: String, items: Vec<ui::PickItem>) -> Fallible<Option<Vec<String>>> {
-        Ok(self.pick_prompt(title, items, true))
+        Ok(self.pick_prompt(title, items, true, None))
     }
 
     fn input(&mut self, prompt: String, value: Option<String>) -> Fallible<Option<String>> {
@@ -868,8 +1057,37 @@ impl ui::Host for StoreData {
         Ok(self.ask(prompt).map(|answer| answer.is_some()))
     }
 
+    fn message(&mut self, kind: wit::NotificationLevel, title: String, body: String) -> Fallible<()> {
+        let prompt = Prompt::Message {
+            level: notification_level(kind),
+            title: clip(title, MAX_TITLE),
+            message: clip(body, 16 << 10),
+        };
+        Ok(self.ask(prompt).map(|_| ()))
+    }
+
     fn locale(&mut self) -> wasmtime::Result<String> {
         Ok(self.host.locale())
+    }
+
+    fn appearance(&mut self) -> wasmtime::Result<ui::ColorScheme> {
+        // Like other calls without an error result, a plugin declaring an older
+        // API gets the neutral value: the default theme's.
+        if self.host.require_api("ui.appearance", 26).is_err() {
+            return Ok(ui::ColorScheme::Light);
+        }
+        Ok(match self.host.appearance() {
+            crate::Appearance::Light => ui::ColorScheme::Light,
+            crate::Appearance::Dark => ui::ColorScheme::Dark,
+        })
+    }
+
+    fn http_environment(&mut self, path: Option<String>) -> wasmtime::Result<Option<String>> {
+        Ok(self.host.http_environment(self.client(), path.as_deref()))
+    }
+
+    fn set_http_environment(&mut self, path: Option<String>, environment: Option<String>) -> Fallible<()> {
+        Ok(self.host.set_http_environment(self.client(), path.as_deref(), environment.as_deref()).map_err(to_wit))
     }
 }
 
@@ -1069,7 +1287,12 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        Ok(self.host.find_files(&root, &glob, limit.min(MAX_FIND) as usize).map_err(to_wit))
+        let deadline = Instant::now() + self.io_timeout();
+        let result = self.host.find_files(&root, &glob, limit.min(MAX_FIND) as usize, &self.cancel.token(), deadline);
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result.map_err(to_wit))
     }
 
     fn symbols(
@@ -1144,6 +1367,52 @@ impl workspace::HostProject for StoreData {
 }
 
 impl editor::Host for StoreData {
+    fn refresh_line_markers(&mut self, project: Resource<ProjectRes>, path: Option<String>) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("editor.refresh-line-markers", 24) {
+            return Ok(Err(to_wit(e)));
+        }
+        let root = &self.table.get(&project)?.root;
+        // This signal needs no read grant. Don't probe the filesystem, even for missing files.
+        let path = match path {
+            Some(path) => {
+                let relative = Path::new(&path);
+                if path.is_empty()
+                    || path.len() > 4096
+                    || path.contains('\0')
+                    || !relative.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+                {
+                    return Ok(Err(wit::Error::Invalid("expected a project-relative file path".into())));
+                }
+                Some(root.join(relative.components().collect::<PathBuf>()))
+            }
+            None => None,
+        };
+        Ok(self.host.refresh_line_markers(root, path.as_deref()).map_err(to_wit))
+    }
+
+    fn refresh_rendered_docs(&mut self, project: Resource<ProjectRes>, path: Option<String>) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("editor.refresh-rendered-docs", 25) {
+            return Ok(Err(to_wit(e)));
+        }
+        let root = &self.table.get(&project)?.root;
+        // Like refresh-line-markers: the signal needs no read grant and probes no files.
+        let path = match path {
+            Some(path) => {
+                let relative = Path::new(&path);
+                if path.is_empty()
+                    || path.len() > 4096
+                    || path.contains('\0')
+                    || !relative.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+                {
+                    return Ok(Err(wit::Error::Invalid("expected a project-relative file path".into())));
+                }
+                Some(root.join(relative.components().collect::<PathBuf>()))
+            }
+            None => None,
+        };
+        Ok(self.host.refresh_rendered_docs(root, path.as_deref()).map_err(to_wit))
+    }
+
     fn document_at(&mut self, project: Resource<ProjectRes>, path: String) -> Fallible<editor::Document> {
         if let Err(error) = self.require(Capability::ProjectRead).and_then(|_| self.require(Capability::EditorRead)) {
             return Ok(Err(error));
@@ -1337,6 +1606,13 @@ impl editor::HostTextEditor for StoreData {
         Ok(Ok(self.table.get(&this)?.ctx.selections.iter().map(range_to_wit).collect()))
     }
 
+    fn visible_lines(&mut self, this: Resource<EditorRes>) -> Fallible<Option<(u32, u32)>> {
+        if let Err(e) = self.require(Capability::EditorRead) {
+            return Ok(Err(e));
+        }
+        Ok(Ok(self.table.get(&this)?.ctx.visible_lines))
+    }
+
     fn apply_edits(&mut self, this: Resource<EditorRes>, version: u64, edits: Vec<wit::TextEdit>) -> Fallible<u64> {
         if let Err(e) = self.require(Capability::EditorWrite) {
             return Ok(Err(e));
@@ -1388,6 +1664,25 @@ impl invocation::HostInvocation for StoreData {
 
     fn selected_paths(&mut self, _this: Resource<InvocationRes>) -> wasmtime::Result<Vec<String>> {
         Ok(self.invocation.selected_paths.iter().take(MAX_FIND as usize).map(|p| to_ipc(p)).collect())
+    }
+
+    fn git_action_context(
+        &mut self,
+        _this: Resource<InvocationRes>,
+    ) -> wasmtime::Result<Option<invocation::GitActionContext>> {
+        if self.require(Capability::VcsRead).is_err()
+            || self.host.require_api("invocation.git-action-context", 21).is_err()
+        {
+            return Ok(None);
+        }
+        Ok(self.invocation.git_action.as_ref().map(|context| invocation::GitActionContext {
+            repositories: context.repositories.clone(),
+            branch: context.branch.as_ref().map(|branch| invocation::GitActionBranch {
+                name: branch.name.clone(),
+                full_ref: branch.full_ref.clone(),
+                remote: branch.remote,
+            }),
+        }))
     }
 
     fn drop(&mut self, rep: Resource<InvocationRes>) -> wasmtime::Result<()> {
@@ -1466,9 +1761,14 @@ impl vcs::Host for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&project)?.root.clone();
-        Ok(self
-            .host
-            .vcs_status(&root)
+        // A full working-tree status takes seconds in a large repository, and the plugin can't
+        // make it cheaper: that time doesn't count against the call's wall-clock budget.
+        let started = Instant::now();
+        let status = self.host.vcs_status(&root);
+        let waited = started.elapsed();
+        self.deadline += waited;
+        self.call_started += waited;
+        Ok(status
             .map(|s| {
                 s.map(|s| vcs::RepositoryStatus {
                     root: s.root,
@@ -1491,6 +1791,24 @@ impl vcs::Host for StoreData {
         let root = self.table.get(&project)?.root.clone();
         let token = self.cancel.token();
         Ok(self.host.vcs_fetch(&root, &token).map_err(to_wit))
+    }
+
+    fn mark_resolved(&mut self, project: Resource<ProjectRes>, path: String) -> Fallible<()> {
+        if let Err(e) = self.require(Capability::VcsWrite) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("vcs.mark-resolved", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let real = match self.resolve_in_project(&root, &path) {
+            Ok(real) => real,
+            Err(e) => {
+                let e = if e.ends_with("no such file") { wit::Error::NotFound(e) } else { wit::Error::Invalid(e) };
+                return Ok(Err(e));
+            }
+        };
+        Ok(self.host.vcs_mark_resolved(self.client(), &root, &real).map_err(to_wit))
     }
 
     fn remotes(&mut self, project: Resource<ProjectRes>) -> Fallible<Vec<(String, String)>> {
@@ -1624,6 +1942,150 @@ impl build::Host for StoreData {
             })
             .map_err(to_wit))
     }
+
+    fn maven_projects(&mut self, project: Resource<ProjectRes>) -> Fallible<Vec<build::MavenProjectInfo>> {
+        if let Err(e) = self.require(Capability::BuildRead) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("build.maven-projects", 23) {
+            return Ok(Err(to_wit(e)));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        Ok(self
+            .host
+            .build_maven_projects(&root)
+            .map(|projects| {
+                projects
+                    .into_iter()
+                    .map(|p| build::MavenProjectInfo {
+                        pom: p.pom,
+                        dir: p.dir,
+                        group_id: p.group_id,
+                        artifact_id: p.artifact_id,
+                        version: p.version,
+                        packaging: p.packaging,
+                        display_name: p.display_name,
+                        parent: p.parent,
+                        modules: p.modules,
+                        aggregated: p.aggregated,
+                        plugins: p
+                            .plugins
+                            .into_iter()
+                            .map(|pl| build::MavenPluginInfo {
+                                group_id: pl.group_id,
+                                artifact_id: pl.artifact_id,
+                                version: pl.version,
+                                prefix: pl.prefix,
+                                goals: pl.goals,
+                            })
+                            .collect(),
+                        profiles: p.profiles,
+                        synced: p.synced,
+                        stale: p.stale,
+                    })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+
+    fn maven_dependencies(
+        &mut self,
+        project: Resource<ProjectRes>,
+        pom: String,
+    ) -> Fallible<Vec<build::MavenDependencyNode>> {
+        if let Err(e) = self.require(Capability::BuildRead) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("build.maven-dependencies", 23) {
+            return Ok(Err(to_wit(e)));
+        }
+        if pom.trim().is_empty() || pom.len() > 4096 || pom.contains('\0') {
+            return Ok(Err(wit::Error::Invalid("invalid pom path".into())));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        Ok(self
+            .host
+            .build_maven_dependencies(&root, &pom)
+            .map(|nodes| {
+                nodes
+                    .into_iter()
+                    .map(|n| build::MavenDependencyNode {
+                        group: n.group,
+                        artifact: n.artifact,
+                        version: n.version,
+                        kind: n.kind,
+                        classifier: n.classifier,
+                        scope: n.scope,
+                        optional: n.optional,
+                        status: match n.status {
+                            crate::DependencyStatus::Resolved => build::DependencyStatus::Resolved,
+                            crate::DependencyStatus::OmittedForConflict => build::DependencyStatus::OmittedForConflict,
+                            crate::DependencyStatus::OmittedForDuplicate => {
+                                build::DependencyStatus::OmittedForDuplicate
+                            }
+                            crate::DependencyStatus::VersionManaged => build::DependencyStatus::VersionManaged,
+                        },
+                        requested_version: n.requested_version,
+                        size_bytes: n.size_bytes,
+                        parent: n.parent,
+                    })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+
+    fn reload_maven(&mut self) -> Fallible<()> {
+        if let Err(e) = self.require(Capability::BuildRun) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("build.reload-maven", 23) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        Ok(self
+            .host
+            .build_reload_maven(self.invocation.client.as_deref().unwrap(), &self.cancel.token(), self.remaining())
+            .map_err(to_wit))
+    }
+
+    fn run_maven(&mut self, request: build::MavenRunRequest) -> Fallible<()> {
+        if let Err(e) = self.require(Capability::BuildRun) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("build.run-maven", 23) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        if request.pom.trim().is_empty() || request.pom.len() > 4096 || request.pom.contains('\0') {
+            return Ok(Err(wit::Error::Invalid("invalid pom path".into())));
+        }
+        if request.goals.is_empty()
+            || request.goals.len() > 128
+            || request.goals.iter().any(|g| g.trim().is_empty() || g.len() > 4096 || g.contains(['\0', '\r', '\n']))
+        {
+            return Ok(Err(wit::Error::Invalid("invalid Maven goals".into())));
+        }
+        if let Some(ref name) = request.name
+            && (name.trim().is_empty() || name.len() > crate::runtime::MAX_TITLE || name.contains(['\0', '\r', '\n']))
+        {
+            return Ok(Err(wit::Error::Invalid("invalid configuration name".into())));
+        }
+        let req = crate::MavenRunRequest {
+            pom: request.pom,
+            goals: request.goals,
+            debug: request.debug,
+            name: request.name,
+            save_configuration: request.save_configuration,
+        };
+        Ok(self
+            .host
+            .build_run_maven(self.invocation.client.as_deref().unwrap(), req, &self.cancel.token(), self.remaining())
+            .map_err(to_wit))
+    }
 }
 
 impl commit::Host for StoreData {
@@ -1699,8 +2161,23 @@ impl events::Host for StoreData {
         {
             return Ok(Err(to_wit(e)));
         }
-        if kind == EventKind::RunStarted
+        if matches!(kind, EventKind::RunStarted | EventKind::RunOutput | EventKind::ProjectTreeExpanded)
             && let Err(e) = self.host.require_api(kind.name(), 21)
+        {
+            return Ok(Err(to_wit(e)));
+        }
+        if kind == EventKind::InputMethodChanged
+            && let Err(e) = self.host.require_api(kind.name(), 25)
+        {
+            return Ok(Err(to_wit(e)));
+        }
+        if matches!(kind, EventKind::AgentLimitsChanged | EventKind::DiffReviewAction)
+            && let Err(e) = self.host.require_api(kind.name(), 24)
+        {
+            return Ok(Err(to_wit(e)));
+        }
+        if matches!(kind, EventKind::BuildSynced | EventKind::JavaClassesRedefined)
+            && let Err(e) = self.host.require_api(kind.name(), 23)
         {
             return Ok(Err(to_wit(e)));
         }
@@ -1770,6 +2247,32 @@ impl events::Host for StoreData {
         Ok(())
     }
 
+    fn schedule(&mut self, id: String, after_ms: u32) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("events.schedule", 21) {
+            return Ok(Err(to_wit(e)));
+        }
+        if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
+            return Ok(Err(wit::Error::Invalid("timer id must be 1-128 bytes without control characters".into())));
+        }
+        if !(MIN_TIMER_MS..=MAX_TIMER_MS).contains(&after_ms) {
+            return Ok(Err(wit::Error::Invalid(format!(
+                "a timer fires {MIN_TIMER_MS} ms to {MAX_TIMER_MS} ms from now"
+            ))));
+        }
+        let client = self.client().map(str::to_owned);
+        Ok(self
+            .host
+            .schedule(client.as_deref(), &id, std::time::Duration::from_millis(u64::from(after_ms)))
+            .map_err(to_wit))
+    }
+
+    fn cancel_schedule(&mut self, id: String) -> wasmtime::Result<()> {
+        if self.host.require_api("events.schedule", 21).is_ok() {
+            self.host.cancel_schedule(&id);
+        }
+        Ok(())
+    }
+
     fn watch_paths(&mut self, paths: Vec<String>) -> Fallible<()> {
         if let Err(e) = self.require(Capability::Events) {
             return Ok(Err(e));
@@ -1784,11 +2287,13 @@ impl events::Host for StoreData {
         if paths.len() > MAX_WATCHED_PATHS {
             return Ok(Err(wit::Error::Invalid(format!("at most {MAX_WATCHED_PATHS} watched paths"))));
         }
-        let real_project = dunce::canonicalize(&project).unwrap_or_else(|_| project.clone());
+        let real_project = ide_core::canonicalize(&project).unwrap_or_else(|_| project.clone());
         let mut resolved = Vec::with_capacity(paths.len());
         for path in &paths {
             let real = match self.granted_file(path) {
                 Ok(real) => real,
+                // A path that cannot be watched is `invalid`, as in the SDK's `MockHost`.
+                Err(wit::Error::NotFound(m)) => return Ok(Err(wit::Error::Invalid(m))),
                 Err(e) => return Ok(Err(e)),
             };
             if real.starts_with(&real_project) {
@@ -1809,6 +2314,40 @@ impl events::Host for StoreData {
 
 /// The most paths one plugin watches outside one project (`events.watch-paths`).
 const MAX_WATCHED_PATHS: usize = 32;
+/// Bounds of `events.schedule`: the event loop's own period, and a day.
+const MIN_TIMER_MS: u32 = 250;
+const MAX_TIMER_MS: u32 = 24 * 60 * 60 * 1000;
+
+impl call_budget::Host for StoreData {
+    fn remaining(&mut self) -> wasmtime::Result<call_budget::Budget> {
+        Ok(call_budget_at(self.caller_deadline, self.deadline, Instant::now()))
+    }
+}
+
+fn call_budget_at(caller: CallerDeadline, deadline: Instant, now: Instant) -> call_budget::Budget {
+    let ms = |at: Instant| u32::try_from(at.saturating_duration_since(now).as_millis()).unwrap_or(u32::MAX);
+    let interrupt = match caller {
+        CallerDeadline::Bounded(at) => deadline.min(at),
+        _ => deadline,
+    };
+    call_budget::Budget { answer_ms: caller.answer_by().map(ms), interrupt_ms: ms(interrupt) }
+}
+
+#[test]
+fn soft_deadlines_count_queue_time_and_expire_without_cutting_execution_short() {
+    let queued = Instant::now();
+    let caller = CallerDeadline::Soft(queued + Duration::from_millis(50));
+    let started = queued + Duration::from_millis(40);
+    let deadline = started + Duration::from_millis(500);
+    let entry = call_budget_at(caller, deadline, started);
+    assert_eq!((entry.answer_ms, entry.interrupt_ms), (Some(10), 500));
+    let late = call_budget_at(caller, deadline, started + Duration::from_millis(11));
+    assert_eq!((late.answer_ms, late.interrupt_ms), (Some(0), 489));
+    let expired = call_budget_at(caller, deadline, deadline + Duration::from_millis(1));
+    assert_eq!((expired.answer_ms, expired.interrupt_ms), (Some(0), 0));
+    let long = call_budget_at(CallerDeadline::None, started + Duration::from_secs(5_000_000), started);
+    assert_eq!((long.answer_ms, long.interrupt_ms), (None, u32::MAX));
+}
 
 impl tasks::Host for StoreData {
     fn begin(&mut self, title: String, cancellable: bool) -> wasmtime::Result<Resource<TaskRes>> {
@@ -1951,6 +2490,10 @@ impl diagnostics::Host for StoreData {
     }
 }
 
+fn body_contains_secret_placeholder(body: Option<&[u8]>) -> bool {
+    body.and_then(|bytes| std::str::from_utf8(bytes).ok()).is_some_and(|text| text.contains("{{secret:"))
+}
+
 impl StoreData {
     /// The host request for `req` once its grants (asking under `net:ask`),
     /// secrets and body size are checked: shared by `fetch` and `fetch-stream`.
@@ -1973,11 +2516,14 @@ impl StoreData {
             }
             grants.push(capability.clone());
         }
-        if req.headers.iter().any(|h| h.value.contains("{{secret:")) {
-            self.require(Capability::Secrets)?;
-        }
         if req.body.as_ref().is_some_and(|b| b.len() > MAX_REQUEST_BODY) {
             return Err(wit::Error::Invalid("request body larger than 8 MiB".into()));
+        }
+        if req.headers.iter().any(|h| h.value.contains("{{secret:"))
+            || (self.host.require_api("net.request body secrets", 23).is_ok()
+                && body_contains_secret_placeholder(req.body.as_deref()))
+        {
+            self.require(Capability::Secrets)?;
         }
         let wanted = Duration::from_millis(u64::from(req.timeout_ms.unwrap_or(30_000)));
         Ok(HttpRequest {
@@ -2077,6 +2623,15 @@ impl net::HostWebsocket for StoreData {
         Ok(self.host.websocket_send(id, bytes).map_err(to_wit))
     }
 
+    fn send_text(&mut self, this: Resource<WebSocketRes>, text: String) -> Fallible<()> {
+        let id = self.table.get(&this)?.id;
+        Ok(self
+            .host
+            .require_api("net.websocket.send-text", 26)
+            .and_then(|()| self.host.websocket_send_text(id, text))
+            .map_err(to_wit))
+    }
+
     fn drain(&mut self, this: Resource<WebSocketRes>, limit: u32) -> Fallible<net::WebsocketBatch> {
         let id = self.table.get(&this)?.id;
         Ok(self
@@ -2170,6 +2725,9 @@ impl StoreData {
         for (name, value) in &cmd.env {
             if name.is_empty() || name.len() > MAX_ENV_NAME || name.contains(['=', '\0']) {
                 return Err(wit::Error::Invalid(format!("{name:?} is not an environment variable name")));
+            }
+            if ide_extension::is_code_injection_env(name) {
+                return Err(wit::Error::Invalid(format!("{name:?} cannot be set by a plugin")));
             }
             if value.len() > MAX_ENV_VALUE || value.contains('\0') {
                 return Err(wit::Error::Invalid(format!("the value of {name:?} is too long or holds a NUL")));
@@ -2340,6 +2898,30 @@ impl process::HostChild for StoreData {
 }
 
 impl StoreData {
+    fn request_revision_comparison(&self, comparison: views::RevisionComparison) -> Fallible<()> {
+        if let Err(e) = self.require_window().and_then(|()| self.require(Capability::VcsRead)) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("views.open-revision-comparison", 21) {
+            return Ok(Err(to_wit(e)));
+        }
+        Ok(self
+            .host
+            .open_revision_comparison(
+                &self.invocation,
+                crate::RevisionComparison {
+                    repository: comparison.repository,
+                    left: comparison.left,
+                    right: comparison.right,
+                    left_label: comparison.left_label,
+                    right_label: comparison.right_label,
+                },
+                &self.cancel.token(),
+                self.remaining(),
+            )
+            .map_err(to_wit))
+    }
+
     fn open_keyed_terminal(
         &mut self,
         key: String,
@@ -2366,6 +2948,245 @@ impl StoreData {
                 self.remaining(),
             )
             .map_err(to_wit))
+    }
+}
+
+/// Validates and normalizes a plugin view stripe badge (API 1.21).
+/// Text is limited to 4 characters with no control characters; `None`, `""`,
+/// whitespace-only, or `"0"` clears the badge; numeric strings above 99 render as `"99+"`.
+pub fn normalize_view_badge(badge: Option<&str>) -> Result<Option<String>, String> {
+    let Some(raw) = badge else {
+        return Ok(None);
+    };
+    if raw.chars().count() > 4 {
+        return Err("view badge is limited to 4 characters".into());
+    }
+    if raw.chars().any(char::is_control) {
+        return Err("view badge must not contain control characters".into());
+    }
+    let text = raw.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    if text.bytes().all(|b| b.is_ascii_digit()) {
+        let count: u32 = text.parse().unwrap_or(u32::MAX);
+        if count == 0 {
+            return Ok(None);
+        }
+        return Ok(Some(if count > 99 { "99+".to_owned() } else { count.to_string() }));
+    }
+    Ok(Some(text.to_owned()))
+}
+
+const MAX_WEB_TAB_KEY: usize = 128;
+const MAX_WEB_TAB_TITLE: usize = 256;
+const MAX_WEB_TAB_ICON: usize = 128;
+const MAX_WEB_TAB_ICON_PATH: usize = 256;
+const MAX_WEB_TAB_ICON_DATA_BYTES: usize = 32 << 10;
+const MAX_WEB_TAB_ICON_DIM: u32 = 256;
+const MAX_WEB_TAB_TOOLTIP: usize = 128;
+const MAX_WEB_TAB_PARAMS: usize = 256 << 10;
+
+/// Returns `true` when `icon` names a package `.svg` path rather than a built-in icon name.
+pub fn is_web_tab_svg_path(icon: &str) -> bool {
+    icon.ends_with(".svg")
+}
+
+/// Validates a plugin web tab key (API 1.23): 1–128 bytes with no control characters.
+pub fn validate_web_tab_key(key: &str) -> Result<(), String> {
+    if key.trim().is_empty() || key.len() > MAX_WEB_TAB_KEY || key.chars().any(char::is_control) {
+        return Err(format!("web tab key is 1–{MAX_WEB_TAB_KEY} bytes without control characters"));
+    }
+    Ok(())
+}
+
+fn validate_single_line(value: &str, name: &str, max: usize, allow_empty: bool) -> Result<(), String> {
+    if value.len() > max || value.chars().any(char::is_control) {
+        return Err(format!("web tab {name} is up to {max} bytes without control characters"));
+    }
+    if !allow_empty && value.trim().is_empty() {
+        return Err(format!("web tab {name} must not be empty"));
+    }
+    Ok(())
+}
+
+fn validate_web_tab_icon(icon: &str, allow_empty: bool) -> Result<(), String> {
+    if allow_empty && icon.is_empty() {
+        return Ok(());
+    }
+    if icon.trim().is_empty() || icon.chars().any(char::is_control) {
+        return Err("web tab icon must be a non-empty built-in icon name or relative package .svg path".into());
+    }
+    if icon.contains('/') || icon.contains('\\') || icon.contains('.') || icon.contains(':') {
+        if icon.len() > MAX_WEB_TAB_ICON_PATH {
+            return Err(format!("web tab icon path is up to {MAX_WEB_TAB_ICON_PATH} bytes"));
+        }
+        if !icon.ends_with(".svg") || icon.contains('\\') || icon.contains(':') {
+            return Err("web tab icon must be a built-in icon name or a relative package .svg path".into());
+        }
+        ide_extension::check_relative(Path::new(icon), "web tab icon")?;
+        return Ok(());
+    }
+    if icon.len() > MAX_WEB_TAB_ICON {
+        return Err(format!("web tab icon is up to {MAX_WEB_TAB_ICON} bytes without control characters"));
+    }
+    Ok(())
+}
+
+/// Validates a `web-tab.icon-data` / `web-tab-patch.icon-data` raster data URI (API 1.23):
+/// `data:image/<png|jpeg|gif|webp>;base64,...`, decoded <= 32 KiB, that decodes as an image of
+/// its declared type, 1..=256 px on each side.
+pub fn validate_web_tab_icon_data(data_url: &str, allow_empty: bool) -> Result<(), String> {
+    use base64::Engine as _;
+    use image::{ImageFormat, ImageReader, Limits};
+    const SHAPE: &str = "web tab icon-data must be a data:image/<png|jpeg|gif|webp>;base64,... URI";
+
+    if allow_empty && data_url.is_empty() {
+        return Ok(());
+    }
+    let (format, payload) = [
+        ("png", ImageFormat::Png),
+        ("jpeg", ImageFormat::Jpeg),
+        ("gif", ImageFormat::Gif),
+        ("webp", ImageFormat::WebP),
+    ]
+    .into_iter()
+    .find_map(|(mime, format)| Some((format, data_url.strip_prefix(&format!("data:image/{mime};base64,"))?)))
+    .ok_or_else(|| SHAPE.to_owned())?;
+    // Checked before decoding so an oversized payload is never allocated.
+    if payload.len() > MAX_WEB_TAB_ICON_DATA_BYTES.div_ceil(3) * 4 {
+        return Err(format!("web tab icon-data decodes to at most {} KiB", MAX_WEB_TAB_ICON_DATA_BYTES >> 10));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(payload)
+        .map_err(|_| "web tab icon-data is not valid base64".to_owned())?;
+    if bytes.is_empty() || bytes.len() > MAX_WEB_TAB_ICON_DATA_BYTES {
+        return Err(format!("web tab icon-data decodes to 1 byte – {} KiB", MAX_WEB_TAB_ICON_DATA_BYTES >> 10));
+    }
+    let not_image = |_| "web tab icon-data does not decode as an image of its declared type".to_owned();
+    let reader = || ImageReader::with_format(std::io::Cursor::new(bytes.as_slice()), format);
+    let (w, h) = reader().into_dimensions().map_err(not_image)?;
+    if w == 0 || h == 0 || w > MAX_WEB_TAB_ICON_DIM || h > MAX_WEB_TAB_ICON_DIM {
+        return Err(format!(
+            "web tab icon-data dimensions must be 1×1 to {MAX_WEB_TAB_ICON_DIM}×{MAX_WEB_TAB_ICON_DIM} px (got {w}×{h})"
+        ));
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_WEB_TAB_ICON_DIM);
+    limits.max_image_height = Some(MAX_WEB_TAB_ICON_DIM);
+    limits.max_alloc = Some(4 << 20);
+    let mut decoder = reader();
+    decoder.limits(limits);
+    decoder.decode().map_err(not_image)?;
+    Ok(())
+}
+
+/// Validates a `views.open-web-tab` payload (API 1.23).
+pub fn validate_web_tab(tab: &crate::WebTab) -> Result<(), String> {
+    if tab.tab_id.trim().is_empty() || tab.tab_id.len() > 64 || tab.tab_id.chars().any(char::is_control) {
+        return Err("web tab id is 1–64 bytes without control characters".into());
+    }
+    validate_web_tab_key(&tab.key)?;
+    validate_single_line(&tab.title, "title", MAX_WEB_TAB_TITLE, false)?;
+    if let Some(icon) = &tab.icon {
+        validate_web_tab_icon(icon, false)?;
+    }
+    if let Some(icon_data) = &tab.icon_data {
+        validate_web_tab_icon_data(icon_data, false)?;
+    }
+    if let Some(params) = &tab.params
+        && params.len() > MAX_WEB_TAB_PARAMS
+    {
+        return Err(format!("web tab params are limited to {MAX_WEB_TAB_PARAMS} bytes"));
+    }
+    if let Some(tooltip) = &tab.badge_tooltip {
+        validate_single_line(tooltip, "badge-tooltip", MAX_WEB_TAB_TOOLTIP, false)?;
+    }
+    Ok(())
+}
+
+/// Validates a `views.update-web-tab` patch (API 1.23).
+pub fn validate_web_tab_patch(patch: &crate::WebTabPatch) -> Result<(), String> {
+    if let Some(title) = &patch.title {
+        validate_single_line(title, "title", MAX_WEB_TAB_TITLE, false)?;
+    }
+    if let Some(icon) = &patch.icon {
+        validate_web_tab_icon(icon, true)?;
+    }
+    if let Some(icon_data) = &patch.icon_data {
+        validate_web_tab_icon_data(icon_data, true)?;
+    }
+    if let Some(params) = &patch.params
+        && params.len() > MAX_WEB_TAB_PARAMS
+    {
+        return Err(format!("web tab params are limited to {MAX_WEB_TAB_PARAMS} bytes"));
+    }
+    if let Some(text) = &patch.badge_text
+        && !text.is_empty()
+    {
+        normalize_view_badge(Some(text))?;
+    }
+    if let Some(tooltip) = &patch.badge_tooltip {
+        validate_single_line(tooltip, "badge-tooltip", MAX_WEB_TAB_TOOLTIP, true)?;
+    }
+    Ok(())
+}
+
+impl From<views::TabBadge> for crate::TabBadge {
+    fn from(badge: views::TabBadge) -> Self {
+        match badge {
+            views::TabBadge::None => Self::None,
+            views::TabBadge::Neutral => Self::Neutral,
+            views::TabBadge::Accent => Self::Accent,
+            views::TabBadge::Warning => Self::Warning,
+            views::TabBadge::Danger => Self::Danger,
+            views::TabBadge::Success => Self::Success,
+        }
+    }
+}
+
+impl From<views::TabPlacement> for crate::TabPlacement {
+    fn from(placement: views::TabPlacement) -> Self {
+        match placement {
+            views::TabPlacement::Active => Self::Active,
+            views::TabPlacement::SplitLeft => Self::SplitLeft,
+            views::TabPlacement::SplitRight => Self::SplitRight,
+            views::TabPlacement::SplitBottom => Self::SplitBottom,
+            views::TabPlacement::BesideLeft => Self::BesideLeft,
+            views::TabPlacement::BesideRight => Self::BesideRight,
+            views::TabPlacement::BesideBottom => Self::BesideBottom,
+        }
+    }
+}
+
+impl From<views::WebTab> for crate::WebTab {
+    fn from(tab: views::WebTab) -> Self {
+        Self {
+            tab_id: tab.tab_id,
+            key: tab.key,
+            title: tab.title,
+            icon: tab.icon,
+            icon_data: tab.icon_data,
+            params: tab.params,
+            badge: tab.badge.map(Into::into),
+            badge_tooltip: tab.badge_tooltip,
+            focus: tab.focus,
+            placement: tab.placement.into(),
+        }
+    }
+}
+
+impl From<views::WebTabPatch> for crate::WebTabPatch {
+    fn from(patch: views::WebTabPatch) -> Self {
+        Self {
+            title: patch.title,
+            icon: patch.icon,
+            icon_data: patch.icon_data,
+            params: patch.params,
+            badge: patch.badge.map(Into::into),
+            badge_text: None,
+            badge_tooltip: patch.badge_tooltip,
+        }
     }
 }
 
@@ -2404,7 +3225,7 @@ impl views::Host for StoreData {
             .map_err(to_wit))
     }
     fn open_content_tab(&mut self, tab: views::ContentTab) -> Fallible<()> {
-        if let Err(e) = self.require_window() {
+        if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
         Ok(self
@@ -2417,18 +3238,105 @@ impl views::Host for StoreData {
             )
             .map_err(to_wit))
     }
-    fn open_diff(&mut self, diff: views::ContentDiff, file_name: Option<String>) -> Fallible<()> {
+    fn open_review_diff(
+        &mut self,
+        diff: views::FileDiff,
+        key: String,
+        path: String,
+        review: views::DiffReview,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require_presentation_window() {
+            return Ok(Err(e));
+        }
+        Ok(self
+            .host
+            .require_api("views.open-review-diff", 24)
+            .and_then(|()| self.open_diff_review(diff.into(), key, path, review.into(), None))
+            .map_err(to_wit))
+    }
+
+    fn open_review_diff_at(
+        &mut self,
+        diff: views::FileDiff,
+        key: String,
+        path: String,
+        review: views::DiffReview,
+        line: u32,
+        side: views::ReviewSide,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require_presentation_window() {
+            return Ok(Err(e));
+        }
+        let side = match side {
+            views::ReviewSide::Left => crate::ReviewSide::Left,
+            views::ReviewSide::Right => crate::ReviewSide::Right,
+        };
+        let at = crate::DiffPosition { line, side };
+        Ok(self
+            .host
+            .require_api("views.open-review-diff-at", 25)
+            .and_then(|()| self.open_diff_review(diff.into(), key, path, review.into(), Some(at)))
+            .map_err(to_wit))
+    }
+
+    fn reply_diff_review(&mut self, request_id: String, reply: Result<views::DiffReview, String>) -> Fallible<()> {
         if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        Ok(self
+            .host
+            .require_api("views.reply-diff-review", 24)
+            .and_then(|()| {
+                self.host.reply_diff_review(
+                    self.invocation.client.as_deref().unwrap(),
+                    &request_id,
+                    reply.map(Into::into),
+                )
+            })
+            .map_err(to_wit))
+    }
+
+    fn open_diff(&mut self, diff: views::ContentDiff, file_name: Option<String>) -> Fallible<()> {
+        if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
         let diff = crate::FileDiff::from(crate::ContentDiff::from(diff));
-        Ok(self.host.open_diff(self.invocation.client.as_deref().unwrap(), diff, file_name).map_err(to_wit))
+        Ok(self.host.open_diff(self.invocation.client.as_deref().unwrap(), diff, file_name, None).map_err(to_wit))
     }
     fn open_file_diff(&mut self, diff: views::FileDiff, file_name: Option<String>) -> Fallible<()> {
-        if let Err(e) = self.require_window() {
+        if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
-        Ok(self.host.open_diff(self.invocation.client.as_deref().unwrap(), diff.into(), file_name).map_err(to_wit))
+        Ok(self
+            .host
+            .open_diff(self.invocation.client.as_deref().unwrap(), diff.into(), file_name, None)
+            .map_err(to_wit))
+    }
+    fn open_file_diff_at(
+        &mut self,
+        diff: views::FileDiff,
+        file_name: Option<String>,
+        line: u32,
+        side: views::ReviewSide,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require_presentation_window() {
+            return Ok(Err(e));
+        }
+        let side = match side {
+            views::ReviewSide::Left => crate::ReviewSide::Left,
+            views::ReviewSide::Right => crate::ReviewSide::Right,
+        };
+        let at = crate::DiffPosition { line, side };
+        Ok(self
+            .host
+            .require_api("views.open-file-diff-at", 24)
+            .and_then(|()| {
+                self.host.open_diff(self.invocation.client.as_deref().unwrap(), diff.into(), file_name, Some(at))
+            })
+            .map_err(to_wit))
+    }
+    fn open_revision_comparison(&mut self, comparison: views::RevisionComparison) -> Fallible<()> {
+        self.request_revision_comparison(comparison)
     }
     fn reply_content_tab(&mut self, request_id: String, reply: views::ContentTabReply) -> Fallible<()> {
         if let Err(e) = self.require_window() {
@@ -2446,21 +3354,42 @@ impl views::Host for StoreData {
     }
 
     fn reveal(&mut self, view: String) -> Fallible<()> {
-        if let Err(e) = self.require_interactive() {
+        if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
         let client = self.invocation.client.clone();
-        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64)).map_err(to_wit))
+        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64), self.interactive).map_err(to_wit))
+    }
+
+    fn set_badge(&mut self, view: String, badge: Option<String>) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("views.set-badge", 21) {
+            return Ok(Err(to_wit(e)));
+        }
+        let badge = match normalize_view_badge(badge.as_deref()) {
+            Ok(badge) => badge,
+            Err(msg) => return Ok(Err(wit::Error::Invalid(msg))),
+        };
+        let client = self.invocation.client.clone();
+        Ok(self.host.set_view_badge(client.as_deref(), &view, badge).map_err(to_wit))
     }
 
     fn post_message(&mut self, view: String, message: String) -> Fallible<()> {
         if message.len() > MAX_VIEW_MESSAGE {
             return Ok(Err(wit::Error::Invalid(format!("messages are limited to {MAX_VIEW_MESSAGE} bytes"))));
         }
-        Ok(self.host.post_view_message(&clip(view, 64), message).map_err(to_wit))
+        if self.in_mcp_call && self.invocation.client.is_none() {
+            return Ok(Err(wit::Error::Invalid("requires an open project window".into())));
+        }
+        let client = self.invocation.client.clone();
+        Ok(self.host.post_view_message(client.as_deref(), &clip(view, 64), message).map_err(to_wit))
     }
 
     fn open_terminal(&mut self, title: String, program: String, args: Vec<String>) -> Fallible<()> {
+        if !self.interactive
+            && let Err(e) = self.require_presentation_window()
+        {
+            return Ok(Err(e));
+        }
         if let Err(e) = self.require(Capability::Process(program.clone())) {
             return Ok(Err(e));
         }
@@ -2474,7 +3403,8 @@ impl views::Host for StoreData {
     }
 
     fn open_log_tab(&mut self, key: String, title: String, log: views::ProcessLog) -> Fallible<()> {
-        if let Err(e) = self.require_interactive().and_then(|()| self.require(Capability::Process(log.program.clone())))
+        if let Err(e) =
+            self.require_presentation_window().and_then(|()| self.require(Capability::Process(log.program.clone())))
         {
             return Ok(Err(e));
         }
@@ -2498,10 +3428,17 @@ impl views::Host for StoreData {
 
     fn open_location(&mut self, path: String, line: u32, column: u32) -> Fallible<()> {
         if let Ok(real) = sandbox::resolve_granted(&self.builtin_read_roots(), &path) {
-            if let Err(e) = self.require_interactive() {
+            if !self.interactive
+                && let Err(e) = self.require_presentation_window()
+            {
                 return Ok(Err(e));
             }
             return Ok(self.host.open_location(self.client(), &real, line, column).map_err(to_wit));
+        }
+        if !self.interactive
+            && let Err(e) = self.require_presentation_window()
+        {
+            return Ok(Err(e));
         }
         if let Err(e) = self.require(Capability::ProjectRead) {
             return Ok(Err(e));
@@ -2515,6 +3452,140 @@ impl views::Host for StoreData {
         };
         let client = self.invocation.client.clone();
         Ok(self.host.open_location(client.as_deref(), &real, line, column).map_err(to_wit))
+    }
+
+    fn open_web_tab(&mut self, tab: views::WebTab) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("views.open-web-tab", 23) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require_presentation_window() {
+            return Ok(Err(e));
+        }
+        let tab: crate::WebTab = tab.into();
+        if let Err(msg) = validate_web_tab(&tab) {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        let client = self.invocation.client.as_deref().unwrap();
+        Ok(self.host.open_web_tab(client, tab).map_err(to_wit))
+    }
+
+    fn update_web_tab(&mut self, tab_id: String, key: String, patch: views::WebTabPatch) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("views.update-web-tab", 23) {
+            return Ok(Err(to_wit(e)));
+        }
+        if self.in_mcp_call && self.invocation.client.is_none() {
+            return Ok(Err(wit::Error::Invalid("requires an open project window".into())));
+        }
+        if let Err(msg) = validate_single_line(&tab_id, "id", 64, false) {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        if let Err(msg) = validate_web_tab_key(&key) {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        let patch: crate::WebTabPatch = patch.into();
+        if let Err(msg) = validate_web_tab_patch(&patch) {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        let client = self.invocation.client.clone();
+        Ok(self.host.update_web_tab(client.as_deref(), &tab_id, &key, patch).map_err(to_wit))
+    }
+
+    fn set_web_tab_badge(
+        &mut self,
+        tab_id: String,
+        key: String,
+        tone: views::TabBadge,
+        text: Option<String>,
+        tooltip: Option<String>,
+    ) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("views.set-web-tab-badge", 24) {
+            return Ok(Err(to_wit(e)));
+        }
+        if self.in_mcp_call && self.invocation.client.is_none() {
+            return Ok(Err(wit::Error::Invalid("requires an open project window".into())));
+        }
+        if let Err(msg) = validate_single_line(&tab_id, "id", 64, false) {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        if let Err(msg) = validate_web_tab_key(&key) {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        if let Some(t) = tooltip.as_deref()
+            && let Err(msg) = validate_single_line(t, "badge-tooltip", MAX_WEB_TAB_TOOLTIP, true)
+        {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        let mut badge_tone: crate::TabBadge = tone.into();
+        let badge_text = if badge_tone == crate::TabBadge::None {
+            String::new()
+        } else if let Some(raw) = text.as_deref() {
+            if raw.is_empty() {
+                String::new()
+            } else {
+                let normalized = match normalize_view_badge(Some(raw)) {
+                    Ok(v) => v,
+                    Err(msg) => return Ok(Err(wit::Error::Invalid(msg))),
+                };
+                match normalized {
+                    Some(label) => label,
+                    None => {
+                        if raw.trim().bytes().all(|b| b.is_ascii_digit()) && !raw.trim().is_empty() {
+                            badge_tone = crate::TabBadge::None;
+                        }
+                        String::new()
+                    }
+                }
+            }
+        } else {
+            String::new()
+        };
+        let badge_tooltip =
+            if badge_tone == crate::TabBadge::None { String::new() } else { tooltip.unwrap_or_default() };
+        let patch = crate::WebTabPatch {
+            badge: Some(badge_tone),
+            badge_text: Some(badge_text),
+            badge_tooltip: Some(badge_tooltip),
+            ..Default::default()
+        };
+        let client = self.invocation.client.clone();
+        Ok(self.host.update_web_tab(client.as_deref(), &tab_id, &key, patch).map_err(to_wit))
+    }
+
+    fn close_web_tab(&mut self, tab_id: String, key: String) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("views.close-web-tab", 23) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require_presentation_window() {
+            return Ok(Err(e));
+        }
+        if let Err(msg) = validate_single_line(&tab_id, "id", 64, false) {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        if let Err(msg) = validate_web_tab_key(&key) {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        let client = self.invocation.client.as_deref().unwrap();
+        Ok(self.host.close_web_tab(client, &tab_id, &key).map_err(to_wit))
+    }
+
+    fn post_tab_message(&mut self, tab_id: String, key: String, message: String) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("views.post-tab-message", 23) {
+            return Ok(Err(to_wit(e)));
+        }
+        if message.len() > MAX_VIEW_MESSAGE {
+            return Ok(Err(wit::Error::Invalid(format!("messages are limited to {MAX_VIEW_MESSAGE} bytes"))));
+        }
+        if self.in_mcp_call && self.invocation.client.is_none() {
+            return Ok(Err(wit::Error::Invalid("requires an open project window".into())));
+        }
+        if let Err(msg) = validate_single_line(&tab_id, "id", 64, false) {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        if let Err(msg) = validate_web_tab_key(&key) {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        let client = self.invocation.client.clone();
+        Ok(self.host.post_tab_message(client.as_deref(), &tab_id, &key, message).map_err(to_wit))
     }
 }
 
@@ -2574,6 +3645,7 @@ impl From<sandbox::Refusal> for wit::Error {
         match refusal {
             sandbox::Refusal::Denied(cap) => Self::Denied(cap),
             sandbox::Refusal::Invalid(message) => Self::Invalid(message),
+            sandbox::Refusal::NotFound(message) => Self::NotFound(message),
         }
     }
 }
@@ -2619,6 +3691,33 @@ impl fs::Host for StoreData {
 
     fn stat(&mut self, path: String) -> Fallible<workspace::FileStat> {
         Ok(self.granted_file(&path).and_then(|real| file_stat(&real, &path)))
+    }
+
+    fn read_range(&mut self, path: String, offset: u64, max: u32) -> Fallible<fs::ByteRange> {
+        use std::io::{Error, ErrorKind, Read, Seek, SeekFrom};
+
+        let real = match self.granted_file(&path) {
+            Ok(real) => real,
+            Err(e) => return Ok(Err(e)),
+        };
+        let read = std::fs::metadata(&real).and_then(|meta| {
+            if !meta.is_file() {
+                return Err(Error::new(ErrorKind::InvalidInput, "not a file"));
+            }
+            let mut file = std::fs::File::open(real)?;
+            let size = file.metadata()?.len();
+            let offset = offset.min(size);
+            let len = u64::from(max).min(sandbox::MAX_READ_BYTES).min(size - offset);
+            file.seek(SeekFrom::Start(offset))?;
+            let mut data = Vec::with_capacity(len as usize);
+            file.take(len).read_to_end(&mut data)?;
+            Ok(fs::ByteRange { offset, data, size })
+        });
+        Ok(read.map_err(|e| match e.kind() {
+            ErrorKind::InvalidInput => wit::Error::Invalid(format!("{path}: {e}")),
+            ErrorKind::NotFound => wit::Error::NotFound(format!("{path}: no such file")),
+            _ => wit::Error::Failed(format!("{path}: {e}")),
+        }))
     }
 
     fn read_dir(&mut self, path: String) -> Fallible<Vec<fs::DirEntry>> {
@@ -2776,6 +3875,43 @@ pub(crate) mod search_bindings {
     });
 }
 
+pub(crate) mod project_view_bindings {
+    wasmtime::component::bindgen!({
+        world: "project-view-exports", path: "../../wit",
+        with: {
+            "openidea:plugin/types": super::bindings::openidea::plugin::types,
+            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
+            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
+            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+            "openidea:plugin/project-view-types": super::bindings::openidea::plugin::project_view_types,
+        },
+    });
+}
+
+impl bindings::openidea::plugin::project_view_types::Host for StoreData {}
+
+impl bindings::openidea::plugin::project_view::Host for StoreData {
+    fn refresh(&mut self, view_id: String, directory: Option<String>) -> Fallible<()> {
+        if let Err(error) = self.require(Capability::ProjectRead).and_then(|_| self.require_interactive()) {
+            return Ok(Err(error));
+        }
+        Ok(self
+            .host
+            .refresh_project_view(self.client(), self.invocation.workspace_root.as_deref(), &view_id, directory)
+            .map_err(to_wit))
+    }
+
+    fn select_in(&mut self, view_id: String, path: String, focus: Option<bool>) -> Fallible<()> {
+        if let Err(error) = self.require(Capability::ProjectRead).and_then(|_| self.require_window()) {
+            return Ok(Err(error));
+        }
+        Ok(self
+            .host
+            .select_in_project_view(self.client().expect("checked"), &view_id, path, focus.unwrap_or(true))
+            .map_err(to_wit))
+    }
+}
+
 /// The optional `file-actions` export.
 pub(crate) mod file_actions_bindings {
     wasmtime::component::bindgen!({
@@ -2804,6 +3940,35 @@ impl From<bindings::openidea::plugin::views::ContentAction> for crate::ContentAc
     }
 }
 
+impl From<views::DiffReview> for crate::DiffReview {
+    fn from(v: views::DiffReview) -> Self {
+        Self {
+            can_comment: v.can_comment,
+            threads: v
+                .threads
+                .into_iter()
+                .map(|t| crate::ReviewThread {
+                    id: t.id,
+                    start: t.start,
+                    end: t.end,
+                    side: match t.side {
+                        views::ReviewSide::Left => crate::ReviewSide::Left,
+                        views::ReviewSide::Right => crate::ReviewSide::Right,
+                    },
+                    resolved: t.resolved,
+                    can_reply: t.can_reply,
+                    can_resolve: t.can_resolve,
+                    comments: t
+                        .comments
+                        .into_iter()
+                        .map(|c| crate::ReviewComment { author: c.author, body: c.body, date: c.date })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+}
+
 impl From<bindings::openidea::plugin::views::ContentTab> for crate::ContentTab {
     fn from(v: bindings::openidea::plugin::views::ContentTab) -> Self {
         Self {
@@ -2820,13 +3985,19 @@ impl From<bindings::openidea::plugin::views::ContentTab> for crate::ContentTab {
 
 impl From<bindings::openidea::plugin::views::ContentDiff> for crate::ContentDiff {
     fn from(v: bindings::openidea::plugin::views::ContentDiff) -> Self {
-        Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title }
+        let mut diff =
+            Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title };
+        diff.clip_labels();
+        diff
     }
 }
 
 impl From<bindings::openidea::plugin::views::FileDiff> for crate::FileDiff {
     fn from(v: bindings::openidea::plugin::views::FileDiff) -> Self {
-        Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title }
+        let mut diff =
+            Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title };
+        diff.clip_labels();
+        diff
     }
 }
 
@@ -3040,6 +4211,26 @@ impl bindings::openidea::plugin::run::Host for StoreData {
             )
             .map_err(to_wit))
     }
+
+    fn refresh_configurations(&mut self, project: Option<Resource<ProjectRes>>) -> Fallible<()> {
+        if self.in_run_configurations {
+            return Ok(Err(wit::Error::Invalid(
+                "run.refresh-configurations cannot be called while listing run configurations".into(),
+            )));
+        }
+        let explicit_root = match project {
+            Some(res) => Some(self.table.get(&res)?.root.clone()),
+            None => None,
+        };
+        Ok(self
+            .host
+            .refresh_run_configurations(
+                self.invocation.client.as_deref(),
+                explicit_root.as_deref(),
+                self.invocation.workspace_root.as_deref(),
+            )
+            .map_err(to_wit))
+    }
 }
 pub(crate) mod run_configurations_bindings {
     wasmtime::component::bindgen!({ world: "configurations-provider", path: "../../wit" });
@@ -3065,7 +4256,7 @@ pub(crate) mod test_results_bindings {
 
 #[cfg(test)]
 mod project_ui_tests {
-    use super::validate_ui_path;
+    use super::{body_contains_secret_placeholder, validate_ui_path};
     #[test]
     fn validates_ui_paths_without_using_the_plugin_hosts_os() {
         for path in ["/work/repo", "C:/work/repo", r"C:\work\repo", r"\\server\share\repo"] {
@@ -3075,6 +4266,14 @@ mod project_ui_tests {
             assert!(validate_ui_path(path).is_err(), "{path:?}");
         }
         assert!(validate_ui_path(&format!("/{}", "x".repeat(8192))).is_err());
+    }
+
+    #[test]
+    fn detects_secret_placeholders_in_request_bodies() {
+        assert!(!body_contains_secret_placeholder(None));
+        assert!(!body_contains_secret_placeholder(Some(b"grant_type=client_credentials")));
+        assert!(body_contains_secret_placeholder(Some(b"refresh_token={{secret:slack_refresh_token}}")));
+        assert!(!body_contains_secret_placeholder(Some(b"\xFF{{secret:refresh_token}}")));
     }
 }
 
@@ -3132,9 +4331,14 @@ impl ipc::Host for StoreData {
             Ok(name) => name,
             Err(e) => return Ok(Err(wit::Error::Invalid(e))),
         };
-        match self.host.ipc_connect(&name, &self.cancel.token(), self.remaining()) {
+        // Like `process.run` and `net.fetch`, an IPC operation stops before the call's deadline so
+        // a stalled peer comes back to the guest as an error instead of trapping the instance.
+        match self.host.ipc_connect(&name, &self.cancel.token(), self.io_timeout()) {
             Ok(id) => self.push(ConnectionRes { id, host: self.host.clone() }).map(Ok),
-            Err(e) => Ok(Err(to_wit(e))),
+            Err(e) => {
+                self.grant_io_error_grace();
+                Ok(Err(to_wit(e)))
+            }
         }
     }
 }
@@ -3144,12 +4348,23 @@ impl ipc::HostConnection for StoreData {
             return Ok(Err(wit::Error::Invalid("at most 1 MiB per write".into())));
         }
         let id = self.table.get(&this)?.id;
-        Ok(self.host.ipc_write(id, bytes, &self.cancel.token(), self.remaining()).map_err(to_wit))
+        let result = self.host.ipc_write(id, bytes, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result.map_err(to_wit))
     }
     fn read(&mut self, this: Resource<ConnectionRes>, max_bytes: u32, timeout_ms: u32) -> Fallible<Vec<u8>> {
         let id = self.table.get(&this)?.id;
-        let timeout = Duration::from_millis(u64::from(timeout_ms)).min(self.remaining());
-        Ok(self.host.ipc_read(id, (max_bytes as usize).min(1 << 20), timeout, &self.cancel.token()).map_err(to_wit))
+        let budget = self.io_timeout();
+        let wanted = Duration::from_millis(u64::from(timeout_ms));
+        let result =
+            self.host.ipc_read(id, (max_bytes as usize).min(1 << 20), wanted.min(budget), &self.cancel.token());
+        // Nothing arrived before the call's budget ran out: the guest still gets its empty read.
+        if result.as_ref().map_or(true, |bytes| bytes.is_empty() && wanted >= budget) {
+            self.grant_io_error_grace();
+        }
+        Ok(result.map_err(to_wit))
     }
     fn close(&mut self, this: Resource<ConnectionRes>) -> Fallible<()> {
         let id = self.table.get(&this)?.id;
@@ -3193,12 +4408,35 @@ impl Drop for LoopbackRes {
         self.host.close_loopback(self.id);
     }
 }
+/// Validates a loopback port for `auth.begin-loopback-port` (API 1.23): `0` (ephemeral) or `1024..=65535`.
+pub fn validate_loopback_port(port: u16) -> Result<(), String> {
+    if port != 0 && port < 1024 {
+        return Err("loopback port must be 0 or 1024..=65535".into());
+    }
+    Ok(())
+}
+
 impl bindings::openidea::plugin::auth::Host for StoreData {
     fn begin_loopback(&mut self, path: String) -> Fallible<Resource<LoopbackRes>> {
         if let Err(e) = self.require_window() {
             return Ok(Err(e));
         }
         match self.host.begin_loopback(self.invocation.client.as_deref().expect("checked"), &path) {
+            Ok((id, uri)) => self.push(LoopbackRes { id, uri, host: self.host.clone() }).map(Ok),
+            Err(e) => Ok(Err(to_wit(e))),
+        }
+    }
+    fn begin_loopback_port(&mut self, path: String, port: u16) -> Fallible<Resource<LoopbackRes>> {
+        if let Err(e) = self.host.require_api("auth.begin-loopback-port", 23) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        if let Err(msg) = validate_loopback_port(port) {
+            return Ok(Err(wit::Error::Invalid(msg)));
+        }
+        match self.host.begin_loopback_port(self.invocation.client.as_deref().expect("checked"), &path, port) {
             Ok((id, uri)) => self.push(LoopbackRes { id, uri, host: self.host.clone() }).map(Ok),
             Err(e) => Ok(Err(to_wit(e))),
         }
@@ -3213,8 +4451,10 @@ impl bindings::openidea::plugin::auth::HostLoopback for StoreData {
             return Ok(Err(e));
         }
         let id = self.table.get(&this)?.id;
+        let client = self.invocation.client.as_deref().expect("checked");
         let started = Instant::now();
-        let result = self.host.wait_loopback(id, Duration::from_millis(u64::from(timeout_ms)), &self.cancel.token());
+        let result =
+            self.host.wait_loopback(client, id, Duration::from_millis(u64::from(timeout_ms)), &self.cancel.token());
         let waited = started.elapsed();
         self.deadline += waited;
         self.call_started += waited;
@@ -3234,7 +4474,7 @@ impl bindings::openidea::plugin::output::Host for StoreData {
         Ok(self.host.output_write(&channel, None).map_err(to_wit))
     }
     fn reveal(&mut self, channel: String) -> Fallible<()> {
-        if let Err(e) = self.require_window() {
+        if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
         Ok(self.host.output_reveal(self.invocation.client.as_deref().expect("checked"), &channel).map_err(to_wit))
@@ -3294,6 +4534,8 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 after: d.after,
                 markdown_hover: None,
                 colors: None,
+                actions: vec![],
+                label: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -3313,6 +4555,8 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 after: d.after,
                 markdown_hover: d.markdown_hover,
                 colors: None,
+                actions: vec![],
+                label: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -3334,6 +4578,73 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 colors: d
                     .colors
                     .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
+                actions: vec![],
+                label: None,
+            })
+            .collect();
+        self.replace_decorations(path, set_id, items)
+    }
+    fn set_actionable(
+        &mut self,
+        path: String,
+        set_id: String,
+        items: Vec<bindings::openidea::plugin::decorations::ActionableDecoration>,
+    ) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("decorations.set-actionable", 21) {
+            return Ok(Err(to_wit(e)));
+        }
+        let items = items
+            .into_iter()
+            .map(|d| crate::Decoration {
+                range: core_range(d.range),
+                style: d.style,
+                hover: d.hover,
+                after: d.after,
+                markdown_hover: d.markdown_hover,
+                colors: d
+                    .colors
+                    .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
+                actions: d
+                    .actions
+                    .into_iter()
+                    .map(|a| crate::CardAction {
+                        icon: a.icon,
+                        label: a.label,
+                        tooltip: a.tooltip,
+                        command: a.command,
+                        argument: a.argument,
+                    })
+                    .collect(),
+                label: None,
+            })
+            .collect();
+        self.replace_decorations(path, set_id, items)
+    }
+    fn set_labels(
+        &mut self,
+        path: String,
+        set_id: String,
+        items: Vec<bindings::openidea::plugin::decorations::InlineLabel>,
+    ) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("decorations.set-labels", 25) {
+            return Ok(Err(to_wit(e)));
+        }
+        let items = items
+            .into_iter()
+            .map(|d| {
+                let at = pos(d.position);
+                crate::Decoration {
+                    range: ide_core::Range::new(at, at),
+                    style: String::new(),
+                    hover: None,
+                    after: None,
+                    markdown_hover: None,
+                    colors: d
+                        .colors
+                        .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
+                    actions: vec![],
+                    label: Some(d.text),
+                }
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -3484,6 +4795,155 @@ impl bindings::openidea::plugin::database::Host for StoreData {
             })
             .map_err(to_wit))
     }
+    fn connected_sources(
+        &mut self,
+        project: Resource<ProjectRes>,
+    ) -> Fallible<Vec<bindings::openidea::plugin::database::ConnectedSource>> {
+        if let Err(e) = self.require(Capability::DatabaseSchema) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let result = self.host.database_connected_sources(&root, self.client());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        use bindings::openidea::plugin::database as db;
+        Ok(result
+            .map(|sources| {
+                sources
+                    .into_iter()
+                    .map(|s| db::ConnectedSource {
+                        source_id: s.source_id,
+                        name: s.name,
+                        driver: s.driver,
+                        database: s.database,
+                    })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+    fn list_schemas(&mut self, project: Resource<ProjectRes>, source_id: String) -> Fallible<Vec<String>> {
+        if let Err(e) = self.require(Capability::DatabaseSchema) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let result =
+            self.host.database_list_schemas(&root, self.client(), &source_id, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result.map_err(to_wit))
+    }
+    fn list_tables(
+        &mut self,
+        project: Resource<ProjectRes>,
+        source_id: String,
+        schema: String,
+    ) -> Fallible<Vec<bindings::openidea::plugin::database::TableSummary>> {
+        if let Err(e) = self.require(Capability::DatabaseSchema) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let result = self.host.database_list_tables(
+            &root,
+            self.client(),
+            &source_id,
+            &schema,
+            &self.cancel.token(),
+            self.io_timeout(),
+        );
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        use bindings::openidea::plugin::database as db;
+        Ok(result
+            .map(|tables| {
+                tables
+                    .into_iter()
+                    .map(|t| db::TableSummary { name: t.name, kind: t.kind, comment: t.comment })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+    fn execute_query(
+        &mut self,
+        project: Resource<ProjectRes>,
+        source_id: String,
+        sql: String,
+        max_rows: Option<u32>,
+    ) -> Fallible<bindings::openidea::plugin::database::QueryResult> {
+        if let Err(e) = self.require(Capability::DatabaseQuery) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let result = self.host.database_execute_query(
+            &root,
+            self.client(),
+            &source_id,
+            &sql,
+            max_rows,
+            &self.cancel.token(),
+            self.io_timeout(),
+        );
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        use bindings::openidea::plugin::database as db;
+        Ok(result
+            .map(|r| db::QueryResult {
+                columns: r
+                    .columns
+                    .into_iter()
+                    .map(|c| db::QueryColumn { name: c.name, type_name: c.type_name })
+                    .collect(),
+                rows: r.rows,
+                affected: r.affected,
+                has_more: r.has_more,
+                elapsed_ms: r.elapsed_ms,
+            })
+            .map_err(to_wit))
+    }
+    fn open_console(
+        &mut self,
+        project: Resource<ProjectRes>,
+        source_id: String,
+        sql: Option<String>,
+        schema: Option<String>,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require(Capability::DatabaseSchema) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let client = self.invocation.client.clone().unwrap_or_default();
+        Ok(self
+            .host
+            .database_open_console(&root, &client, &source_id, sql.as_deref(), schema.as_deref())
+            .map_err(to_wit))
+    }
+    fn open_table_data(
+        &mut self,
+        project: Resource<ProjectRes>,
+        table: bindings::openidea::plugin::database::TableRef,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require(Capability::DatabaseQuery) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let client = self.invocation.client.clone().unwrap_or_default();
+        let table = crate::PluginDatabaseTableRef {
+            source_id: table.source_id,
+            catalog: table.catalog,
+            schema: table.schema,
+            table: table.table,
+        };
+        Ok(self.host.database_open_table_data(&root, &client, &table).map_err(to_wit))
+    }
     fn upsert_source(
         &mut self,
         project: Resource<ProjectRes>,
@@ -3603,6 +5063,204 @@ impl bindings::openidea::plugin::language_servers::Host for StoreData {
     ) -> Fallible<()> {
         Ok(self.lsp_call(project, server, method, params, true)?.map(|_| ()))
     }
+    fn definition(
+        &mut self,
+        project: Resource<ProjectRes>,
+        path: String,
+        at: wit::Position,
+    ) -> Fallible<Vec<wit::Location>> {
+        if let Err(e) = self.require(Capability::CodeSemantics) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let at = ide_core::Pos { line: at.line, col: at.character };
+        let result = self.host.lsp_definition(&root, &path, at, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result
+            .map(|locs| {
+                locs.into_iter()
+                    .map(|l| wit::Location { path: to_ipc(&l.path), range: range_to_wit(&l.range) })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+    fn type_definition(
+        &mut self,
+        project: Resource<ProjectRes>,
+        path: String,
+        at: wit::Position,
+    ) -> Fallible<Vec<wit::Location>> {
+        if let Err(e) = self.require(Capability::CodeSemantics) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let at = ide_core::Pos { line: at.line, col: at.character };
+        let result = self.host.lsp_type_definition(&root, &path, at, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result
+            .map(|locs| {
+                locs.into_iter()
+                    .map(|l| wit::Location { path: to_ipc(&l.path), range: range_to_wit(&l.range) })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+    fn implementations(
+        &mut self,
+        project: Resource<ProjectRes>,
+        path: String,
+        at: wit::Position,
+    ) -> Fallible<Vec<wit::Location>> {
+        if let Err(e) = self.require(Capability::CodeSemantics) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let at = ide_core::Pos { line: at.line, col: at.character };
+        let result = self.host.lsp_implementations(&root, &path, at, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result
+            .map(|locs| {
+                locs.into_iter()
+                    .map(|l| wit::Location { path: to_ipc(&l.path), range: range_to_wit(&l.range) })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+    fn references(
+        &mut self,
+        project: Resource<ProjectRes>,
+        path: String,
+        at: wit::Position,
+        limit: u32,
+    ) -> Fallible<Vec<wit::Location>> {
+        if let Err(e) = self.require(Capability::CodeSemantics) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let at = ide_core::Pos { line: at.line, col: at.character };
+        let result = self.host.lsp_references(
+            &root,
+            &path,
+            at,
+            limit.min(500) as usize,
+            &self.cancel.token(),
+            self.io_timeout(),
+        );
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result
+            .map(|locs| {
+                locs.into_iter()
+                    .map(|l| wit::Location { path: to_ipc(&l.path), range: range_to_wit(&l.range) })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+    fn hover_info(
+        &mut self,
+        project: Resource<ProjectRes>,
+        path: String,
+        at: wit::Position,
+    ) -> Fallible<Option<String>> {
+        if let Err(e) = self.require(Capability::CodeSemantics) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let at = ide_core::Pos { line: at.line, col: at.character };
+        let result = self.host.lsp_hover_info(&root, &path, at, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result.map_err(to_wit))
+    }
+    fn document_symbols(
+        &mut self,
+        project: Resource<ProjectRes>,
+        path: String,
+    ) -> Fallible<Vec<workspace::SymbolInfo>> {
+        if let Err(e) = self.require(Capability::CodeSemantics) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let result = self.host.lsp_document_symbols(&root, &path, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result
+            .map(|symbols| {
+                symbols
+                    .into_iter()
+                    .map(|s| workspace::SymbolInfo {
+                        name: s.name,
+                        kind: s.kind,
+                        container: s.container,
+                        location: wit::Location {
+                            path: to_ipc(&s.location.path),
+                            range: range_to_wit(&s.location.range),
+                        },
+                    })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+}
+
+impl bindings::openidea::plugin::project_structure::Host for StoreData {
+    fn set(
+        &mut self,
+        project: Resource<ProjectRes>,
+        structure: bindings::openidea::plugin::project_structure::Structure,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require(Capability::ProjectStructure) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let structure = crate::StructureContribution {
+            source_roots: structure.source_roots,
+            test_roots: structure.test_roots,
+            resource_roots: structure.resource_roots,
+            test_resource_roots: structure.test_resource_roots,
+            excluded: structure.excluded,
+            libraries: structure
+                .libraries
+                .into_iter()
+                .map(|l| crate::StructureLibrary {
+                    name: l.name,
+                    classes: l.classes,
+                    sources: l.sources,
+                    javadocs: l.javadocs,
+                    scope: l.scope,
+                })
+                .collect(),
+            modules: structure
+                .modules
+                .into_iter()
+                .map(|m| crate::StructureModule {
+                    path: m.path,
+                    jdk: m.jdk,
+                    language_level: m.language_level,
+                    dependencies: m
+                        .dependencies
+                        .into_iter()
+                        .map(|d| crate::StructureDependency {
+                            kind: d.kind,
+                            target: d.target,
+                            scope: d.scope,
+                            exported: d.exported,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        };
+        Ok(self.host.set_project_structure(&root, structure).map_err(to_wit))
+    }
 }
 
 impl bindings::openidea::plugin::extensions::Host for StoreData {
@@ -3634,6 +5292,45 @@ impl bindings::openidea::plugin::agents::Host for StoreData {
         }
         let client = self.invocation.client.clone().unwrap_or_default();
         Ok(self.host.fork_agent_session(&client, &agent, &session_id, Path::new(&cwd)).map_err(to_wit))
+    }
+    fn start_task(&mut self, task: bindings::openidea::plugin::agents::NewTask) -> Fallible<String> {
+        if let Err(e) = self.host.require_api("agents.start-task", 21) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require(Capability::Agents) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        let client = self.invocation.client.clone().unwrap_or_default();
+        let fork = task.fork.as_ref().map(|f| (f.session_id.as_str(), Path::new(&f.cwd)));
+        Ok(self.host.start_agent_task(&client, &task.provider, &task.prompt, fork).map_err(to_wit))
+    }
+    fn usage_limits(&mut self, provider: String) -> Fallible<Vec<bindings::openidea::plugin::agents::UsageLimit>> {
+        if let Err(e) = self.host.require_api("agents.usage-limits", 24) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require(Capability::AgentsLimits) {
+            return Ok(Err(e));
+        }
+        if provider.trim().is_empty() {
+            return Ok(Err(wit::Error::Invalid("provider must not be empty".into())));
+        }
+        Ok(self
+            .host
+            .agent_usage_limits(self.invocation.client.as_deref(), provider.trim())
+            .map(|limits| {
+                limits
+                    .into_iter()
+                    .map(|limit| bindings::openidea::plugin::agents::UsageLimit {
+                        window: limit.window,
+                        used_percent: limit.used_percent,
+                        resets_ms: limit.resets_ms,
+                    })
+                    .collect()
+            })
+            .map_err(to_wit))
     }
 }
 

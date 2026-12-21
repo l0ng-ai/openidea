@@ -10,28 +10,34 @@ pub(super) const MAX_OUTPUT: usize = 64 * 1024;
 pub(super) enum Mode {
     ReadOnly,
     Ask,
+    /// Workspace access: the workspace sandbox, and the user answers requests to leave it.
     Auto,
+    /// Workspace access whose requests to leave the sandbox Codex's reviewer agent answers.
+    AutoReview,
     FullAccess,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 4] = [Mode::ReadOnly, Mode::Ask, Mode::Auto, Mode::FullAccess];
+    pub const ALL: [Mode; 5] = [Mode::ReadOnly, Mode::Ask, Mode::Auto, Mode::AutoReview, Mode::FullAccess];
 
     pub fn id(self) -> &'static str {
         match self {
             Mode::ReadOnly => "read-only",
             Mode::Ask => "ask",
             Mode::Auto => "auto",
+            Mode::AutoReview => "auto-review",
             Mode::FullAccess => "full-access",
         }
     }
 
+    /// The names IntelliJ IDEA gives Codex's modes.
     fn name(self) -> &'static str {
         match self {
-            Mode::ReadOnly => "Read Only",
+            Mode::ReadOnly => "Read-only",
             Mode::Ask => "Ask",
-            Mode::Auto => "Auto",
-            Mode::FullAccess => "Full Access",
+            Mode::Auto => "Workspace access",
+            Mode::AutoReview => "Auto review",
+            Mode::FullAccess => "Full access",
         }
     }
 
@@ -40,6 +46,7 @@ impl Mode {
             Mode::ReadOnly => "Reads files; asks before editing or running anything that writes",
             Mode::Ask => "Edits in the workspace; asks before running commands it doesn't trust",
             Mode::Auto => "Edits and runs commands in the workspace; asks to go beyond it",
+            Mode::AutoReview => "A reviewer agent answers requests to go beyond the workspace instead of you",
             Mode::FullAccess => "Edits and runs anything, with network access, without asking",
         }
     }
@@ -51,7 +58,7 @@ impl Mode {
     /// `approvalPolicy` (`AskForApproval`).
     pub fn approval_policy(self) -> &'static str {
         match self {
-            Mode::ReadOnly | Mode::Auto => "on-request",
+            Mode::ReadOnly | Mode::Auto | Mode::AutoReview => "on-request",
             Mode::Ask => "untrusted",
             Mode::FullAccess => "never",
         }
@@ -61,7 +68,7 @@ impl Mode {
     pub fn sandbox_mode(self) -> &'static str {
         match self {
             Mode::ReadOnly => "read-only",
-            Mode::Ask | Mode::Auto => "workspace-write",
+            Mode::Ask | Mode::Auto | Mode::AutoReview => "workspace-write",
             Mode::FullAccess => "danger-full-access",
         }
     }
@@ -70,17 +77,33 @@ impl Mode {
     pub fn sandbox_policy(self) -> Value {
         match self {
             Mode::ReadOnly => json!({ "type": "readOnly" }),
-            Mode::Ask | Mode::Auto => json!({ "type": "workspaceWrite" }),
+            Mode::Ask | Mode::Auto | Mode::AutoReview => json!({ "type": "workspaceWrite" }),
             Mode::FullAccess => json!({ "type": "dangerFullAccess" }),
         }
     }
 
-    /// The preset closest to what a thread runs with (`approvalPolicy`, `sandbox` policy).
-    pub fn of(approval: &Value, sandbox: &Value) -> Mode {
+    /// `approvalsReviewer`: who answers the requests this mode asks about. Full access asks
+    /// about nothing, so it leaves the thread's reviewer as it is.
+    pub fn approvals_reviewer(self) -> Option<&'static str> {
+        match self {
+            Mode::AutoReview => Some("auto_review"),
+            Mode::ReadOnly | Mode::Ask | Mode::Auto => Some("user"),
+            Mode::FullAccess => None,
+        }
+    }
+
+    /// The preset closest to what a thread runs with (`approvalPolicy`, `sandbox` policy,
+    /// `approvalsReviewer`, where `guardian_subagent` is the older name of `auto_review`).
+    pub fn of(approval: &Value, sandbox: &Value, reviewer: Option<&str>) -> Mode {
         match sandbox.get("type").and_then(Value::as_str) {
             Some("readOnly") => Mode::ReadOnly,
             Some("dangerFullAccess" | "externalSandbox") => Mode::FullAccess,
             _ if approval.as_str() == Some("untrusted") => Mode::Ask,
+            _ if approval.as_str() == Some("on-request")
+                && matches!(reviewer, Some("auto_review" | "guardian_subagent")) =>
+            {
+                Mode::AutoReview
+            }
             _ => Mode::Auto,
         }
     }
@@ -159,6 +182,8 @@ pub(super) struct Settings {
     /// No choice preserves the runtime's default; false explicitly selects Standard.
     pub fast_override: Option<bool>,
     pub mode: Mode,
+    /// The thread reported its `approvalsReviewer`, so its app-server takes the field.
+    pub reports_reviewer: bool,
     /// Codex's Default/Plan collaboration mode. It is sent with each turn because it is
     /// part of the turn contract rather than the sandbox permission mode above.
     pub collaboration_mode: String,
@@ -170,6 +195,7 @@ pub(super) struct Settings {
 impl Settings {
     /// From a `thread/start`, `thread/resume` or `thread/fork` result.
     pub fn of(result: &Value, models: &[ModelInfo]) -> Settings {
+        let reviewer = result.get("approvalsReviewer").and_then(Value::as_str);
         let reported = str_of(result, "model").unwrap_or_default();
         let model = models
             .iter()
@@ -188,7 +214,9 @@ impl Settings {
             mode: Mode::of(
                 result.get("approvalPolicy").unwrap_or(&Value::Null),
                 result.get("sandbox").unwrap_or(&Value::Null),
+                reviewer,
             ),
+            reports_reviewer: reviewer.is_some(),
             collaboration_mode: result
                 .pointer("/collaborationMode/mode")
                 .and_then(Value::as_str)
@@ -208,6 +236,12 @@ impl Settings {
         } else if !self.effort.as_ref().is_some_and(|e| m.efforts.iter().any(|(x, _)| x == e)) {
             self.effort = m.default_effort.clone().or_else(|| m.efforts.first().map(|(e, _)| e.clone()));
         }
+    }
+
+    /// `approvalsReviewer` to send with a turn or fork. An app-server that never reported one
+    /// predates the field: it only gets it for Auto review and otherwise keeps its own default.
+    pub fn approvals_reviewer(&self) -> Option<&'static str> {
+        self.mode.approvals_reviewer().filter(|r| self.reports_reviewer || *r != "user")
     }
 
     /// The slug to send as `model`.
@@ -255,6 +289,12 @@ impl Settings {
         Ok(())
     }
 
+    /// Runs `model`, which codex doesn't list: the previous model's effort isn't known to fit it.
+    pub fn set_unlisted_model(&mut self, model: &str) {
+        self.model = model.to_owned();
+        self.effort = None;
+    }
+
     /// `turn/start.serviceTier`: omission inherits; "default" explicitly resets Fast.
     pub fn service_tier_override<'a>(&self, models: &'a [ModelInfo]) -> Option<&'a str> {
         match self.fast_override {
@@ -274,6 +314,38 @@ pub(super) const MODE: &str = "mode";
 pub(super) const COLLABORATION_MODE: &str = "collaboration_mode";
 pub(super) const DEFAULT_COLLABORATION_MODE: &str = "default";
 pub(super) const PLAN_COLLABORATION_MODE: &str = "plan";
+
+/// Reshapes a `config/read` result into what [`Settings::of`] reads, so discovery offers
+/// the model, effort and mode new tasks actually run with instead of catalog defaults
+/// (what Claude's `get_settings` does): the config file speaks `model_reasoning_effort`
+/// kebab-case, a thread result spells it `reasoningEffort` and a sandbox object. Nulls
+/// and empty strings mean unset and are dropped.
+pub(super) fn config_as_thread_result(config: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    for (key, renamed) in [
+        ("model", "model"),
+        ("model_reasoning_effort", "reasoningEffort"),
+        ("service_tier", "serviceTier"),
+        ("approval_policy", "approvalPolicy"),
+        ("approvals_reviewer", "approvalsReviewer"),
+    ] {
+        if let Some(value) = config.get(key).filter(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.is_empty())) {
+            out.insert(renamed.to_owned(), value.clone());
+        }
+    }
+    if let Some(mode) = config.get("sandbox_mode").and_then(Value::as_str).filter(|mode| !mode.is_empty()) {
+        out.insert(
+            "sandbox".into(),
+            json!({ "type": match mode {
+                "read-only" => "readOnly",
+                "workspace-write" => "workspaceWrite",
+                "danger-full-access" => "dangerFullAccess",
+                other => other,
+            } }),
+        );
+    }
+    Value::Object(out)
+}
 
 fn is_fast_tier(tier: &str) -> bool {
     matches!(tier, "fast" | "priority")
@@ -412,8 +484,13 @@ pub(super) fn user_input(prompt: &Value) -> Vec<Value> {
             "resource" => {
                 let r = b.get("resource")?;
                 let path = crate::images::uri_path(r.get("uri").and_then(Value::as_str).unwrap_or_default());
-                let text = r.get("text").and_then(Value::as_str)?;
-                Some(json!({ "type": "text", "text": format!("<file path=\"{path}\">\n{text}\n</file>") }))
+                if let Some(text) = r.get("text").and_then(Value::as_str) {
+                    Some(json!({ "type": "text", "text": format!("<file path=\"{path}\">\n{text}\n</file>") }))
+                } else if !path.is_empty() {
+                    Some(json!({ "type": "text", "text": path }))
+                } else {
+                    None
+                }
             }
             "resource_link" => {
                 Some(json!({ "type": "text", "text": crate::images::uri_path(b.get("uri")?.as_str()?) }))
@@ -543,7 +620,42 @@ pub(super) fn tool_call(item: &Value, done: bool, cwd: Option<&str>, output: Opt
     call.insert("title".into(), json!(title));
     call.insert("kind".into(), json!(kind));
     call.insert("status".into(), json!(tool_status(item, done)));
+    if let Some(attribution) = codex_tool_attribution(ty, item) {
+        call.insert("_meta".into(), json!({ "openidea": { "attribution": attribution } }));
+    }
     Some(Value::Object(call))
+}
+
+fn codex_tool_attribution(ty: &str, item: &Value) -> Option<Value> {
+    match ty {
+        "mcpToolCall" => {
+            let server = item.get("server").and_then(Value::as_str).unwrap_or_default();
+            let tool = item.get("tool").and_then(Value::as_str).unwrap_or_default();
+            Some(json!({
+                "rawName": format!("mcp__{server}__{tool}"),
+                "category": "mcp",
+                "mcpServer": server,
+                "mcpTool": tool,
+                "confidence": "observed",
+            }))
+        }
+        "commandExecution" | "fileChange" | "webSearch" | "imageView" | "imageGeneration" => Some(json!({
+            "rawName": ty,
+            "category": "builtin",
+            "confidence": "observed",
+        })),
+        "collabAgentToolCall" => Some(json!({
+            "rawName": item.get("tool").and_then(Value::as_str).unwrap_or(ty),
+            "category": "subagent",
+            "confidence": "observed",
+        })),
+        "dynamicToolCall" => Some(json!({
+            "rawName": item.get("tool").and_then(Value::as_str).unwrap_or(ty),
+            "category": "other",
+            "confidence": "observed",
+        })),
+        _ => None,
+    }
 }
 
 fn image_content(image: &crate::model::AgentImage) -> Value {
@@ -643,7 +755,12 @@ fn file_diff(change: &Value) -> Option<Value> {
             (change.pointer("/kind/move_path").and_then(Value::as_str).unwrap_or(path), old, new)
         }
     };
-    Some(json!({ "type": "diff", "path": path, "oldText": old, "newText": new }))
+    let mut item = json!({ "type": "diff", "path": path, "oldText": old, "newText": new });
+    match change.pointer("/kind/type").and_then(Value::as_str) {
+        Some("add" | "delete") => item["wholeFile"] = json!(true),
+        _ => item["unifiedDiff"] = json!(diff),
+    }
+    Some(item)
 }
 
 /// The old and new text a unified diff's hunks cover (context included).
@@ -700,7 +817,8 @@ fn display_path(path: &str, cwd: Option<&str>) -> String {
         .to_owned()
 }
 
-/// `turn/plan/updated` as an ACP `plan`.
+/// `turn/plan/updated` as an ACP `plan`, with the explanation (the goal the steps work
+/// toward) when the model gave one.
 pub(super) fn plan(params: &Value) -> Value {
     let entries: Vec<Value> = params
         .get("plan")
@@ -716,7 +834,13 @@ pub(super) fn plan(params: &Value) -> Value {
             json!({ "content": s.get("step").and_then(Value::as_str).unwrap_or_default(), "priority": "medium", "status": status })
         })
         .collect();
-    json!({ "sessionUpdate": "plan", "entries": entries })
+    let mut update = json!({ "sessionUpdate": "plan", "entries": entries });
+    if let Some(explanation) =
+        params.get("explanation").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+    {
+        update["explanation"] = json!(explanation);
+    }
+    update
 }
 
 /// `thread/tokenUsage/updated` as an ACP `usage_update`: what the last request put in
@@ -1079,6 +1203,23 @@ pub(super) fn mcp_config_with_external(
 ) -> Option<Value> {
     let mut servers = serde_json::Map::new();
     for server in params.get("mcpServers").and_then(Value::as_array).into_iter().flatten() {
+        if server.get("type").and_then(Value::as_str) == Some("http") {
+            // Streamable HTTP: the built-in server for an agent on another machine.
+            let (Some(name), Some(url)) =
+                (server.get("name").and_then(Value::as_str), server.get("url").and_then(Value::as_str))
+            else {
+                continue;
+            };
+            let headers: serde_json::Map<String, Value> = server
+                .get("headers")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|v| Some((v.get("name")?.as_str()?.to_owned(), v.get("value")?.clone())))
+                .collect();
+            servers.insert(name.into(), json!({ "url": url, "http_headers": headers }));
+            continue;
+        }
         if server.get("type").and_then(Value::as_str).is_some_and(|t| t != "stdio") {
             continue;
         }

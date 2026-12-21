@@ -1,5 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerAction } from "@/platform/actions";
+import { hoistRefusal } from "@/editor/refactor/introduce";
+import { activeEditor } from "@/editor/api";
+
+vi.mock("@/editor/api", async (original) => ({
+  ...(await original<typeof import("@/editor/api")>()),
+  activeEditor: vi.fn(() => null),
+}));
+vi.mock("@/editor/refactor/introduce", async (original) => ({
+  ...(await original<typeof import("@/editor/refactor/introduce")>()),
+  hoistRefusal: vi.fn(async () => null),
+}));
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap, runScopeHandlers } from "@codemirror/view";
 import { cursorCharRight, history, redo, standardKeymap, undo } from "@codemirror/commands";
@@ -11,6 +22,7 @@ import {
   CompletionContext,
   autocompletion,
   completionStatus,
+  currentCompletions,
   hasNextSnippetField,
   snippet,
 } from "@codemirror/autocomplete";
@@ -23,9 +35,18 @@ import {
   surroundWith,
   templateCompletionSource,
   templateEditorExtension,
+  templatesAt,
 } from "../editor";
+import { userNameFromPath } from "../userName";
 import { closeChooser, useChooser } from "../popup/store";
+import { lspDoc } from "@/editor/lsp/lsp";
+import { useProject } from "@/platform/project";
+import type { Settings } from "@/platform/ipc";
+import { setInvokeRoute } from "@/platform/tauriCore";
+import { completionExtension } from "@/editor/lsp/completion";
+import { tabKeymap } from "@/editor/core/cm/smartKeys";
 import { liveTemplates, removeTemplate, saveTemplate } from "../live/store";
+import { updatePostfixSettings } from "../postfix/store";
 
 const MODES: Record<string, string> = {
   typescript: "TypeScript",
@@ -77,6 +98,29 @@ function carets(v: EditorView, ...heads: number[]) {
   });
 }
 
+it("offers Unity messages only in Unity C# scripts, without competing abbreviations", () => {
+  const previous = useProject.getState().project;
+  const abbreviations = (language: string) => {
+    const state = EditorState.create({
+      extensions: [
+        templateEditorExtension({ doc: 1, path: "/p/Assets/Main.cs", language, uiMode: "C#", readOnly: false }),
+      ],
+    });
+    return templatesAt(state, 0).map((t) => t.abbrev);
+  };
+  try {
+    useProject.setState({ project: { root: "/p" } as never });
+    expect(abbreviations("csharp")).not.toContain("awake");
+    useProject.setState({ project: { root: "/p", unity: {} } as never });
+    const scripts = abbreviations("csharp");
+    expect(scripts).toContain("awake");
+    expect(new Set(scripts).size).toBe(scripts.length);
+    expect(abbreviations("java")).not.toContain("awake");
+  } finally {
+    useProject.setState({ project: previous });
+  }
+});
+
 describe("Tab expansion", () => {
   it("expands a live template abbreviation", async () => {
     const v = await editor("typescript", "function f() {\n  log");
@@ -84,6 +128,39 @@ describe("Tab expansion", () => {
     await tick();
     expect(v.state.doc.toString()).toBe("function f() {\n  console.log();");
     expect(v.state.selection.main.head).toBe("function f() {\n  console.log(".length);
+  });
+
+  it("expands an abbreviation when Tab comes right after the lookup opens", async () => {
+    // CodeMirror refuses to accept a completion for 75 ms after the lookup opens; a quick Tab
+    // used to fall through to a literal tab character instead of expanding.
+    const v = await editor("typescript", "function f() {\n  for", undefined, [completionExtension(), tabKeymap]);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      const end = v.state.doc.length;
+      v.dispatch({ changes: { from: end, insert: "i" }, selection: { anchor: end + 1 }, userEvent: "input.type" });
+      await vi.waitFor(() => expect(currentCompletions(v.state).length).toBeGreaterThan(0));
+      expect(tab(v)).toBe(true);
+    } finally {
+      now.mockRestore();
+    }
+    expect(completionStatus(v.state)).toBeNull();
+    expect(v.state.doc.toString()).toContain("for (let i = 0; i < ");
+    const field = v.state.selection.main.from;
+    expect(tab(v)).toBe(true);
+    expect(v.state.selection.main.from).toBeGreaterThan(field);
+  });
+
+  it("leaves a lookup opened with Insert Live Template to Tab inside the interaction delay", async () => {
+    const v = await editor("typescript", "items.for", undefined, [completionExtension(), tabKeymap]);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      insertLiveTemplate(v);
+      await vi.waitFor(() => expect(currentCompletions(v.state).length).toBeGreaterThan(0));
+      tab(v);
+    } finally {
+      now.mockRestore();
+    }
+    expect(v.state.doc.toString()).toMatch(/^items\.for/);
   });
 
   it("expands a PHP template in a class body", async () => {
@@ -184,11 +261,55 @@ describe("Tab expansion", () => {
     expect(v.state.doc.toString()).toBe("x = 1\n# TODO: ");
   });
 
+  it("expands $user$ from a home-style path with either separator", async () => {
+    expect(userNameFromPath("/Users/ann/proj")).toBe("ann");
+    expect(userNameFromPath("/home/ann/proj")).toBe("ann");
+    expect(userNameFromPath("C:\\Users\\ann\\proj")).toBe("ann");
+    expect(userNameFromPath("C:/Users/ann/proj")).toBe("ann");
+    expect(userNameFromPath("D:/app/proj")).toBe("");
+
+    const { project } = useProject.getState();
+    useProject.setState({ project: { root: "D:/app/proj" } as never });
+    const id = "test.user-macro";
+    saveTemplate({
+      id,
+      group: "Test",
+      abbrev: "by",
+      description: "User",
+      body: "// by $user$",
+      contexts: ["typescript"],
+      variables: [{ name: "user", expression: "user()" }],
+    });
+    try {
+      // Outside a home folder the project path gives nothing, so the expression stays empty.
+      const v = await editor("typescript", "by");
+      expect(tab(v)).toBe(true);
+      await tick();
+      expect(v.state.doc.toString()).toBe("// by ");
+      v.destroy();
+
+      useProject.setState({ project: { root: "C:/Users/ann/proj" } as never });
+      const w = await editor("typescript", "by");
+      expect(tab(w)).toBe(true);
+      await tick();
+      expect(w.state.doc.toString()).toBe("// by ann");
+    } finally {
+      removeTemplate(id);
+      useProject.setState({ project });
+    }
+  });
+
   it("expands postfix templates replacing the expression", async () => {
     const v = await editor("rust", "fn main() {\n    items.iter().for");
     expect(expandPostfixAtCaret(v)).toBe(true);
     await tick();
     expect(v.state.doc.toString()).toBe("fn main() {\n    for item in items.iter() {\n      \n    }");
+  });
+
+  it("does not expand a postfix key followed by a supplementary-plane letter", async () => {
+    const doc = "fn main() {\n    items.iter().for𠮷";
+    const v = await editor("rust", doc, doc.length - 2);
+    expect(expandPostfixAtCaret(v)).toBe(false);
   });
 
   it("wraps compound expressions for .not and offers a chooser", async () => {
@@ -199,6 +320,33 @@ describe("Tab expansion", () => {
     req.onPick(req.items[1]!, "");
     await tick();
     expect(v.state.doc.toString()).toBe("class A { void f() { boolean b = !(x > y)");
+  });
+});
+
+describe("user postfix templates", () => {
+  afterEach(() => updatePostfixSettings({ custom: [] }));
+
+  it("expand like the built-in ones, with their variables suggested", async () => {
+    updatePostfixSettings({
+      custom: [
+        {
+          id: "custom.java.new",
+          group: "java",
+          key: "new",
+          description: "T name = new T();",
+          body: "$EXPR$ $NAME$ = new $EXPR$();$END$",
+          variables: [{ name: "NAME", expression: "suggestVariableName()" }],
+          statement: true,
+        },
+      ],
+    });
+    const doc = "class A { void f() {\n  ModelRoutesVo.new";
+    const v = await editor("java", `${doc}\n} }`, doc.length);
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toBe(
+      "class A { void f() {\n  ModelRoutesVo modelRoutesVo = new ModelRoutesVo();\n} }",
+    );
   });
 });
 
@@ -248,6 +396,154 @@ describe("Java .var", () => {
       );
     await vi.waitFor(() => expect(v.state.doc.toString()).toContain("var name = name();"));
     expect(v.state.doc.toString()).toBe("class A { void f() {\n  var name = name();\n} }");
+  });
+
+  it("introduces a variable for an expression nested in a call (#8517)", async () => {
+    let seen: { doc: string; selected: string } | null = null;
+    const dispose = registerAction({
+      id: "refactor.extractVariable",
+      title: "Introduce Variable…",
+      run: () => {
+        const sel = view!.state.selection.main;
+        seen = { doc: view!.state.doc.toString(), selected: view!.state.sliceDoc(sel.from, sel.to) };
+      },
+    });
+    try {
+      const v = await editor(
+        "java",
+        "class A { void f() {\n  a.setName(b.getName().var);\n} }",
+        "class A { void f() {\n  a.setName(b.getName().var".length,
+      );
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      await vi.waitFor(() => expect(seen).not.toBeNull());
+      expect(seen).toEqual({ doc: "class A { void f() {\n  a.setName(b.getName());\n} }", selected: "b.getName()" });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("doesn't run Introduce Variable where the declaration would change evaluation", async () => {
+    // A server (JDT LS) would move `check()` before the statement, out of the `&&`.
+    const run = vi.fn();
+    const dispose = registerAction({ id: "refactor.extractVariable", title: "Introduce Variable…", run });
+    vi.mocked(hoistRefusal).mockResolvedValueOnce(
+      "the expression is evaluated conditionally or repeatedly by its statement",
+    );
+    try {
+      const doc = "class A { void f() {\n  sink(ready && check().var);\n} }";
+      const v = await editor("java", doc, doc.indexOf(".var") + 4);
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      const req = useChooser.getState().request;
+      if (req)
+        req.onPick(
+          req.items.find((i) => i.label === "check()")!,
+          "",
+        );
+      await vi.waitFor(() => expect(hoistRefusal).toHaveBeenCalled());
+      await new Promise((r) => setTimeout(r, 0));
+      expect(run).not.toHaveBeenCalled();
+      expect(v.state.doc.toString()).toBe(doc);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("doesn't run Introduce Variable when the syntax can't be checked", async () => {
+    const run = vi.fn();
+    const dispose = registerAction({ id: "refactor.extractVariable", title: "Introduce Variable…", run });
+    vi.mocked(hoistRefusal).mockRejectedValueOnce(new Error("syntax service down"));
+    try {
+      const doc = "class A { void f() {\n  a.setName(b.getName().var);\n} }";
+      const v = await editor("java", doc, doc.indexOf(".var") + 4);
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      await vi.waitFor(() => expect(hoistRefusal).toHaveBeenCalled());
+      await new Promise((r) => setTimeout(r, 0));
+      expect(run).not.toHaveBeenCalled();
+      expect(v.state.doc.toString()).toBe(doc);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("doesn't run Introduce Variable once another editor became active", async () => {
+    const run = vi.fn();
+    const dispose = registerAction({ id: "refactor.extractVariable", title: "Introduce Variable…", run });
+    let answer!: (why: string | null) => void;
+    vi.mocked(hoistRefusal).mockReturnValueOnce(new Promise((r) => (answer = r)));
+    try {
+      const doc = "class A { void f() {\n  a.setName(b.getName().var);\n} }";
+      const v = await editor("java", doc, doc.indexOf(".var") + 4);
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      await vi.waitFor(() => expect(hoistRefusal).toHaveBeenCalled());
+      vi.mocked(activeEditor).mockReturnValueOnce({ view: new EditorView() } as ReturnType<typeof activeEditor>);
+      answer(null);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(run).not.toHaveBeenCalled();
+      expect(v.state.doc.toString()).toBe(doc);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("is listed in completion inside a call, so the server's own var isn't used (#8517)", async () => {
+    const dispose = registerAction({ id: "refactor.extractVariable", title: "Introduce Variable…", run: () => {} });
+    try {
+      const doc = "class A { void f() {\n  a.setName(b.getName().var);\n} }";
+      const pos = "class A { void f() {\n  a.setName(b.getName().var".length;
+      const v = await editor("java", doc, pos);
+      const r = await templateCompletionSource(new CompletionContext(v.state, pos, false));
+      expect(r?.options.map((o) => o.label)).toContain("var");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("ends the statement when an inner operand is picked", async () => {
+    let seen: { doc: string; selected: string } | null = null;
+    const dispose = registerAction({
+      id: "refactor.extractVariable",
+      title: "Introduce Variable…",
+      run: () => {
+        const sel = view!.state.selection.main;
+        seen = { doc: view!.state.doc.toString(), selected: view!.state.sliceDoc(sel.from, sel.to) };
+      },
+    });
+    try {
+      const v = await editor(
+        "java",
+        "class A { void f() {\n  a + b.var\n} }",
+        "class A { void f() {\n  a + b.var".length,
+      );
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      const req = useChooser.getState().request!;
+      expect(req.items.map((i) => i.label)).toEqual(["b", "a + b"]);
+      req.onPick(req.items[0]!, "");
+      await vi.waitFor(() => expect(seen).not.toBeNull());
+      expect(seen).toEqual({ doc: "class A { void f() {\n  a + b;\n} }", selected: "b" });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("doesn't expand with the caret inside a longer name", async () => {
+    const dispose = registerAction({ id: "refactor.extractVariable", title: "Introduce Variable…", run: () => {} });
+    try {
+      const doc = "class A { void f() {\n  sink(obj.variant);\n} }";
+      const v = await editor("java", doc, doc.indexOf("iant"));
+      expect(expandPostfixAtCaret(v)).toBe(false);
+      expect(v.state.doc.toString()).toBe(doc);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("isn't offered inside an expression without Introduce Variable", async () => {
+    const v = await editor(
+      "java",
+      "class A { void f() {\n  a.setName(b.getName().var);\n} }",
+      "class A { void f() {\n  a.setName(b.getName().var".length,
+    );
+    expect(expandPostfixAtCaret(v)).toBe(false);
   });
 });
 
@@ -475,6 +771,47 @@ describe("⌘J Insert Live Template", () => {
 });
 
 describe("completion source", () => {
+  it.each([false, true])(
+    "moves only an exact live template above server items (sort alphabetically: %s)",
+    async (sortAlphabetically) => {
+      const { settings } = useProject.getState();
+      useProject.setState({ settings: { editor: { completion: { sortAlphabetically } } } as unknown as Settings });
+      const id = "test.php.dd";
+      saveTemplate({ id, group: "Test", abbrev: "dd", description: "Dump", body: "dd($NAME$);", contexts: ["php"] });
+      const items = ["dd", "dd_trace"].map((label) => ({
+        label,
+        insertText: label,
+        kind: "function",
+        additionalEdits: [],
+        commitCharacters: [],
+        server: 1,
+      }));
+      setInvokeRoute((cmd) => Promise.resolve(cmd === "lsp_completion" ? { isIncomplete: false, items } : null));
+      try {
+        const v = await editor("php", "<?php\n", undefined, [
+          lspDoc.of({ doc: 1, path: "/p/test.php", language: "php", uiMode: "PHP", readOnly: false }),
+          completionExtension(),
+        ]);
+        const type = (insert: string) => v.dispatch({ ...v.state.replaceSelection(insert), userEvent: "input.type" });
+        const order = () =>
+          currentCompletions(v.state)
+            .filter((c) => c.label.startsWith("dd"))
+            .map((c) => c.type);
+        type("d");
+        await vi.waitFor(() => expect(order()).toEqual(["function", "function", "snippet"]));
+        type("d");
+        await vi.waitFor(() => expect(order()).toEqual(["snippet", "function", "function"]));
+        expect(currentCompletions(v.state)[0]).toMatchObject({ label: "dd", type: "snippet" });
+        type("_");
+        await vi.waitFor(() => expect(order()).toEqual(["function"]));
+      } finally {
+        setInvokeRoute(null);
+        removeTemplate(id);
+        useProject.setState({ settings });
+      }
+    },
+  );
+
   it("offers postfix templates after a dot", async () => {
     const v = await editor("typescript", "items.");
     const r = await templateCompletionSource(new CompletionContext(v.state, v.state.doc.length, false));
@@ -548,4 +885,34 @@ describe("Save as Live Template", () => {
     v.dispatch({ selection: EditorSelection.range(12, 18) });
     expect(save(v)).toEqual({ added: [], opened: [] });
   });
+});
+
+it("offers only the matching Unity assembly snippet in JSONC files", () => {
+  const previous = useProject.getState().project;
+  const snippets = (ext: string) => {
+    const state = EditorState.create({
+      extensions: [
+        templateEditorExtension({
+          doc: 1,
+          path: "/p/Assets/Game.Core." + ext,
+          language: "jsonc",
+          uiMode: "JSON",
+          readOnly: false,
+        }),
+      ],
+    });
+    return templatesAt(state, 0)
+      .filter((t) => t.group === "Unity JSON")
+      .map((t) => t.abbrev);
+  };
+  try {
+    useProject.setState({ project: { root: "/p" } as never });
+    expect(snippets("asmdef")).toEqual([]);
+    useProject.setState({ project: { root: "/p", unity: {} } as never });
+    expect(snippets("jsonc")).toEqual([]);
+    expect(snippets("asmdef")).toEqual(["asmdef"]);
+    expect(snippets("asmref")).toEqual(["asmref"]);
+  } finally {
+    useProject.setState({ project: previous });
+  }
 });

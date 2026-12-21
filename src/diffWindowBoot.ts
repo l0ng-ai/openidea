@@ -1,4 +1,5 @@
 import type { ComponentType } from "react";
+import { activateDiffLsp } from "./editor/lsp";
 import { installLocaleSync } from "./features/app/locale";
 import { installMenuBridge } from "./features/app/menuBridge";
 import { trackRuntimeSettings } from "./features/settings/runtime";
@@ -16,6 +17,7 @@ export function bootDiffWindow(parent: string): ComponentType {
     ["locale", installLocaleSync],
     ["settings", trackRuntimeSettings],
     ["menu", installMenuBridge],
+    ["lsp", activateDiffLsp],
     ["vcs", vcs],
     ["diff", () => activateDiffWindow(parent)],
   ]);

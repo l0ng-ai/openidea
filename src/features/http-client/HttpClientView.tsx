@@ -5,7 +5,7 @@
  */
 import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import clsx from "clsx";
-import type { HttpExchange, HttpHistoryEntry } from "@/platform/ipc";
+import type { HttpExchange, HttpHistoryEntry, HttpPreScriptResult, HttpScriptResult } from "@/platform/ipc";
 import {
   Button,
   EmptyState,
@@ -53,7 +53,7 @@ function EntryRow({ entry, selected }: { entry: HttpHistoryEntry; selected: bool
   );
 }
 
-type Tab = "body" | "headers" | "request";
+type Tab = "body" | "headers" | "request" | "tests";
 
 function ExchangeView({ ex }: { ex: HttpExchange }) {
   const [tab, setTab] = useState<Tab>("body");
@@ -69,7 +69,12 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
   const [active, setActive] = useState(0);
   const findInput = useRef<HTMLInputElement>(null);
   const searchable = findOpen && tab === "body" && body != null;
-  const lines = useMemo(() => (body ?? "").split("\n").map((text, id) => ({ id, text })), [body]);
+  // Only Find reads the body line by line: a large response is not split into
+  // line objects until the find bar is open on the body tab.
+  const lines = useMemo(
+    () => (searchable ? (body ?? "").split("\n").map((text, id) => ({ id, text })) : []),
+    [searchable, body],
+  );
   const found = useMemo(
     () => (searchable ? findInLines(lines, query, findOptions) : { matches: [], overflow: false, invalid: false }),
     [searchable, lines, query, findOptions],
@@ -164,6 +169,7 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
           { id: "body", label: "Response" },
           { id: "headers", label: r ? tx`Headers (${r.headers.length})` : "Headers" },
           { id: "request", label: "Request" },
+          ...(ex.script || ex.preScript ? [{ id: "tests", label: testsLabel(ex.script) }] : []),
         ]}
         trailing={
           tab === "body" && body != null ? (
@@ -231,6 +237,7 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
             </pre>
           ))}
         {tab === "headers" && r && <HeaderTable headers={r.headers} />}
+        {tab === "tests" && (ex.script || ex.preScript) && <TestsTab script={ex.script} preScript={ex.preScript} />}
         {tab === "request" && (
           <pre className={styles.pre}>
             {`${ex.request.method} ${ex.request.url}\n`}
@@ -267,6 +274,72 @@ function highlighted(lines: readonly { text: string }[], matches: readonly Conso
     if (at < text.length) out.push(text.slice(at));
   });
   return <Fragment>{out}</Fragment>;
+}
+
+function testsLabel(script: HttpScriptResult | null | undefined): string {
+  const tests = script?.tests ?? [];
+  if (!tests.length) return tx("Tests");
+  const passed = tests.filter((t) => t.passed).length;
+  return tx`Tests (${passed}/${tests.length})`;
+}
+
+function handlerReported(script: HttpScriptResult | null | undefined): boolean {
+  return script != null && (script.error != null || script.tests.length > 0 || script.logs.length > 0);
+}
+
+/** Pre-request logs above response-handler results. The section is omitted when the script logged nothing. */
+function TestsTab({
+  script,
+  preScript,
+}: {
+  script: HttpScriptResult | null | undefined;
+  preScript: HttpPreScriptResult | null | undefined;
+}) {
+  const logs = preScript?.logs ?? [];
+  const handler = handlerReported(script);
+  return (
+    <>
+      {logs.length > 0 && (
+        <section aria-labelledby="http-pre-request-script">
+          <h3 id="http-pre-request-script" className={styles.scriptSectionTitle}>
+            {tx("Pre-request script")}
+          </h3>
+          <pre className={styles.pre}>{logs.join("\n")}</pre>
+        </section>
+      )}
+      {handler && script && <ScriptResult script={script} />}
+      {!logs.length && !handler && <EmptyState title="No tests" />}
+    </>
+  );
+}
+
+/** What the response handlers reported: their error, `client.test` outcomes and `client.log` lines. */
+function ScriptResult({ script }: { script: HttpScriptResult }) {
+  return (
+    <>
+      {script.error != null && <pre className={clsx(styles.pre, styles.statusError)}>{script.error}</pre>}
+      {script.tests.length > 0 && (
+        <table className={styles.headers} aria-label={tx("Tests")}>
+          <tbody>
+            {script.tests.map((t, i) => (
+              // oxlint-disable-next-line react/no-array-index-key -- test names may repeat; position is the identity
+              <tr key={i}>
+                <th className={t.passed ? styles.statusOk : styles.statusError}>
+                  {t.passed ? tx("Passed") : tx("Failed")}
+                </th>
+                <td>{t.message ? `${t.name}: ${t.message}` : t.name}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {script.logs.length > 0 && (
+        <pre className={styles.pre} aria-label={tx("Log")}>
+          {script.logs.join("\n")}
+        </pre>
+      )}
+    </>
+  );
 }
 
 function HeaderTable({ headers }: { headers: Array<[string, string]> }) {

@@ -6,27 +6,63 @@ function programName(command: string): string {
   return name.replace(/\.(exe|cmd|bat)$/i, "");
 }
 
-/** Whether async-profiler's allocation and live-object modes apply: JVM programs only. */
-export function allocationProfilerSupports(config: Pick<RunConfig, "command">): boolean {
-  return programName(config.command) === "java";
+const isJava = (config: Pick<RunConfig, "command">) => programName(config.command) === "java";
+
+/**
+ * A Gradle build that runs programs: its `JavaExec` tasks record with JFR. Test runs are left
+ * out, as their `Test` tasks are not recorded.
+ */
+const isGradleRun = (config: Pick<RunConfig, "command" | "kind"> & { isTest?: boolean }) =>
+  (config.kind === "gradle" || /^gradlew?$/.test(programName(config.command))) && !config.isTest;
+
+/** Whether async-profiler's live-object mode applies: JVM programs, except on Windows where async-profiler doesn't run. */
+export function liveObjectProfilerSupports(config: Pick<RunConfig, "command">, windows = isWindows()): boolean {
+  return !windows && isJava(config);
+}
+
+/**
+ * Whether allocations can be profiled: JVM programs (async-profiler or JFR), Gradle runs (JFR),
+ * and Python (memray) except on Windows.
+ */
+export function allocationProfilerSupports(
+  config: Pick<RunConfig, "command" | "args" | "kind"> & { isTest?: boolean },
+  windows = isWindows(),
+): boolean {
+  if (isJava(config) || isGradleRun(config)) return true;
+  return !windows && config.kind !== "native" && isPython(config);
 }
 
 /**
  * Whether a profiler is known for `config` (cheap; the backend decides for real):
- * Node.js programs and npm scripts, Python, JVM applications, and on Linux native
- * programs and `cargo run`.
+ * Node.js programs and npm scripts, Python, JVM applications, Gradle runs (JFR), .NET projects
+ * (dotnet-trace), and on Linux native programs and `cargo run`.
  */
-export function profilerSupports(config: Pick<RunConfig, "command" | "args" | "kind">, linux = isLinux()): boolean {
+export function profilerSupports(
+  config: Pick<RunConfig, "command" | "args" | "kind" | "target"> & { isTest?: boolean },
+  linux = isLinux(),
+): boolean {
+  if (isGradleRun(config)) return true;
+  // dotnet-trace runs on this machine only.
+  if (config.kind === "dotnet") return !config.target;
   const program = programName(config.command);
   if (["node", "npx", "tsx", "ts-node", "npm", "pnpm", "yarn", "java"].includes(program)) return true;
   if (program === "cargo") return linux && config.args.find((a) => !a.startsWith("+")) === "run";
   if (config.kind === "native") return linux;
+  return isPython(config);
+}
+
+function isPython(config: Pick<RunConfig, "command" | "args" | "kind">): boolean {
+  const program = programName(config.command);
   return (
     config.kind === "python" ||
     config.kind === "pytest" ||
     /^(python[\d.]*|py|pytest|py\.test)$/.test(program) ||
     ((program === "uv" || program === "poetry") && config.args[0] === "run")
   );
+}
+
+function isWindows(): boolean {
+  return typeof navigator !== "undefined" && /win/i.test(navigator.platform) && !/darwin/i.test(navigator.platform);
 }
 
 function isLinux(): boolean {
@@ -180,8 +216,12 @@ export function colorSlot(name: string): number {
 const ESTIMATED_TREE =
   "cProfile records callers and callees, not whole stacks: the flame graph and call tree are estimated from them. The method list is exact.";
 
-/** The notice of a call-graph profile (cProfile): its call edges are exact, its call tree an estimate. */
+const YAPPI_NOTICE =
+  "yappi records callers and callees, not whole stacks: the flame graph and call tree are estimated from them. The method list is exact. Times are wall clock: a thread that waits counts as busy, and threads and coroutines overlap, so merged times can exceed the run's duration.";
+
+/** The notice of a call-graph profile (cProfile, yappi): its call edges are exact, its call tree an estimate. */
 export function treeNotice(profile: Profile): string | null {
+  if (profile.profiler === "yappi") return YAPPI_NOTICE;
   return profile.calls.length ? ESTIMATED_TREE : null;
 }
 

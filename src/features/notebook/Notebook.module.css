@@ -99,6 +99,16 @@
   background: var(--bg-elev, var(--bg-app));
   border-bottom: 1px solid var(--border);
 }
+.timing {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  width: fit-content;
+  padding: var(--space-0-5) var(--space-3);
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
 .executionCount {
   min-width: 32px;
   text-align: right;
@@ -123,8 +133,10 @@
 }
 .collapsedCell {
   padding: 6px 12px;
-  font: var(--openidea-editor-font-size, var(--fs-code)) / var(--openidea-editor-line-height, var(--lh-code, 1.5))
-    var(--font-mono);
+  font-family: var(--openidea-editor-font, var(--font-mono));
+  font-weight: var(--fw-code);
+  font-size: var(--openidea-editor-font-size, var(--fs-code));
+  line-height: var(--openidea-editor-line-height, var(--lh-code));
 }
 .collapsedMarkdown {
   font: 600 var(--markdown-preview-font-size, var(--fs-ui)) var(--font-ui);
@@ -168,8 +180,10 @@
 .rawCell pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font: var(--openidea-editor-font-size, var(--fs-code)) / var(--openidea-editor-line-height, var(--lh-code, 1.5))
-    var(--font-mono);
+  font-family: var(--openidea-editor-font, var(--font-mono));
+  font-weight: var(--fw-code);
+  font-size: var(--openidea-editor-font-size, var(--fs-code));
+  line-height: var(--openidea-editor-line-height, var(--lh-code));
   margin: 0;
   user-select: text;
 }

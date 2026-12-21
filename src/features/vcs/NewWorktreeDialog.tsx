@@ -4,6 +4,7 @@ import { toBase64 } from "@/platform/base64";
 import { choosePath } from "@/platform/choosePath";
 import { cleanUpBranchNameOnTyping } from "@/platform/gitRefName";
 import { tx } from "@/platform/i18n";
+import { effectiveContentRoots, validateProjectStructure } from "@/platform/languageSettings";
 import { call, commands, isErrorKind, nextRequestId } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { Button, Checkbox, Dialog, IconButton, Input, Select, T, useSanitizedField } from "@/ui";
@@ -16,7 +17,7 @@ import { baseName } from "./model";
 import { errorMessage } from "./ops";
 import { currentRepo, loadBranches, rootOfKind, useVcs } from "./store";
 import { openWorktree } from "./openWorktree";
-import { worktreeLocation, worktreePath } from "./worktrees";
+import { newWorktreeLocation, worktreePath } from "./worktrees";
 import { cancelWorktreeIncludeEdit, trackWorktreeIncludeEdit, worktreeIncludeTemplate } from "./worktreeInclude";
 import styles from "./common.module.css";
 
@@ -103,6 +104,9 @@ function WorktreeForm({
   onRepoChange: (repo: string) => void;
 }) {
   const [projectRoot] = useState(() => useProject.getState().project?.root);
+  const [contentRoots] = useState(() =>
+    effectiveContentRoots(validateProjectStructure(useProject.getState().settings?.projectStructure)),
+  );
   const [hasRepositories] = useState(() => useVcs.getState().roots.length > 1);
   const [data, setData] = useState<RepositoryData>();
   const [sourceRef, setSourceRef] = useState(initialSource);
@@ -124,7 +128,6 @@ function WorktreeForm({
   const liveForm = useRef(false);
   const leaveFocusInEditor = useRef(false);
   const disposeIncludeEdit = useRef<(() => void) | undefined>(undefined);
-  const { ref: branchInput, clean: cleanBranch } = useSanitizedField(cleanUpBranchNameOnTyping);
 
   useEffect(() => {
     let live = true;
@@ -159,13 +162,18 @@ function WorktreeForm({
   const createLocal = createBranch ?? !!occupied;
   const shortName = source?.kind === "remote" ? shortRemoteName(source.name) : (source?.name ?? "");
   const branchName = (branch ?? (occupied ? `${shortName}-wt` : shortName)).trim();
+  const { input: branchInput, composing } = useSanitizedField(
+    branch ?? branchName,
+    setBranch,
+    cleanUpBranchNameOnTyping,
+  );
   const main = data?.worktrees.find((tree) => tree.main);
   const base = main?.path ?? repo ?? "";
   const folderName = (
     name ??
     (source ? `${baseName(base.replace(/\\/g, "/"))}-${(createLocal ? branchName : shortName).split("/").pop()}` : "")
   ).trim();
-  const parent = (location ?? worktreeLocation(main?.submodule && projectRoot ? projectRoot : base)).trim();
+  const parent = (location ?? newWorktreeLocation(projectRoot, base, contentRoots)).trim();
   const target = worktreePath(parent, folderName);
   const localBranch = createLocal ? branchName : source?.kind === "remote" ? shortName : null;
   const branchError = localBranch === null ? null : validateBranchName(localBranch, false, data?.branches);
@@ -184,17 +192,10 @@ function WorktreeForm({
   const invalid = sourceError ?? branchError ?? nameError ?? locationError ?? scriptError;
   const copyLocal = !!include?.exists && (copyConfig ?? true);
   const formBusy = busy || includeStage !== "idle";
-  const includeLoading = !include && !includeError;
+  const cannotCreate = composing || (!include && !includeError) || !!invalid;
 
   const create = async (openAfter: boolean) => {
-    if (
-      invalid ||
-      !source ||
-      includeLoading ||
-      submitting.current ||
-      projectRoot !== useProject.getState().project?.root
-    )
-      return;
+    if (cannotCreate || !source || submitting.current || projectRoot !== useProject.getState().project?.root) return;
     submitting.current = true;
     setBusy(true);
     setError(undefined);
@@ -356,10 +357,10 @@ function WorktreeForm({
         {
           label: "Create and Open",
           role: "default",
-          disabled: formBusy || includeLoading || !!invalid,
+          disabled: formBusy || cannotCreate,
           onClick: () => void create(true),
         },
-        { label: "Create", disabled: formBusy || includeLoading || !!invalid, onClick: () => void create(false) },
+        { label: "Create", disabled: formBusy || cannotCreate, onClick: () => void create(false) },
         setupRequest
           ? {
               label: "Skip Setup",
@@ -424,16 +425,7 @@ function WorktreeForm({
             checked={createLocal}
             onChange={setCreateBranch}
           />
-          {createLocal && (
-            <Input
-              ref={branchInput}
-              aria-label="New branch name"
-              mono
-              disabled={formBusy}
-              value={branch ?? branchName}
-              onChange={(e) => setBranch(cleanBranch(e))}
-            />
-          )}
+          {createLocal && <Input {...branchInput} aria-label="New branch name" mono disabled={formBusy} />}
           <label className={styles.worktreeLabel} htmlFor="worktree-name">
             <T>Name:</T>
           </label>

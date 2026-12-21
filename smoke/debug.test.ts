@@ -10,10 +10,12 @@ import {
   appendFileSync,
   cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -21,7 +23,7 @@ import {
 import { createServer } from "node:net";
 import { get } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
 import { Channel } from "@tauri-apps/api/core";
 import { commands, type HeapProgress, type InstallEvent, type TraceProgress } from "@/bindings";
@@ -29,10 +31,16 @@ import { executeAction } from "@/platform/actions";
 import { call, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { useBuildModel } from "@/platform/buildModel";
 import { openProject, useProject } from "@/platform/project";
+import { activate as activateBuild } from "@/features/build";
 import { activate as activateBuildTools } from "@/features/build-tools";
 import { useBuild } from "@/features/build-tools/store";
 import { activate as activateDebugger } from "@/features/debugger";
 import { addBreakpoint, flushBreakpoints } from "@/features/debugger/breakpoints/store";
+import {
+  setExceptionCondition,
+  setExceptionFilter,
+  useExceptionBreakpoints,
+} from "@/features/debugger/breakpoints/exceptions";
 import { nodeRemoteType, remoteWaitingNote } from "@/features/debugger/remote";
 import {
   activeSession,
@@ -41,10 +49,12 @@ import {
   rootOf,
   selectSession,
   sessionSupports,
+  startSession,
   useDebug,
+  useExecutionPoint,
 } from "@/features/debugger/state";
 import { activate as activateRun } from "@/features/run";
-import { resetRuns, useRun } from "@/features/run/store";
+import { resetRuns, runtime, startRun, useRun } from "@/features/run/store";
 import { newConfigOfType, withParams } from "@/features/run/types";
 import { activateWorkbench } from "@/workbench/activate";
 import { useNotifications } from "@/workbench/notificationStore";
@@ -63,6 +73,8 @@ interface Case {
   system?: boolean;
   /** A saved configuration to debug (the debugger is its explicit choice), instead of the file's context. */
   configId?: string;
+  /** Also runs this configuration without the debugger and checks its output. */
+  runOutput?: string;
   /** Global settings (key: value) written before the project opens. */
   settings?: Record<string, unknown>;
   /** The title of a notification Debug shows. */
@@ -77,8 +89,12 @@ interface Case {
   filledValue?: RegExp;
   /** An expression evaluated there (Evaluate Expression), and its value. */
   evaluate: [string, RegExp];
+  /** A statement executed there, followed by an expression that observes its side effect. */
+  statements?: { execute: string; observe: [string, RegExp] }[];
   /** A server: the breakpoint is in this request's handler, and the session is stopped at the end. */
   request?: string;
+  /** The exit line the console ends with once the program has finished. */
+  exitLine?: string;
   /** JVM languages: the live instances of a class the paused program holds (Memory tab). */
   memory?: { className: string; instances: number };
   /** JVM languages: a class of the heap snapshot captured there and its instance count. */
@@ -144,10 +160,12 @@ const CASES: Record<string, Case> = {
   java: {
     fixture: "java-app",
     tools: ["java-debug"],
+    settings: { "languageServers.java-analyzer.enabled": false },
     adapter: "java-debug",
     file: "src/main/java/com/example/orders/App.java",
     variable: "book",
     evaluate: ["book.size()", /^3$/],
+    statements: [{ execute: "unused = 7;", observe: ["unused", /^7$/] }],
     memory: { className: "com.example.orders.OrderBook", instances: 1 },
     heap: { className: "com.example.orders.OrderBook", instances: 1 },
     instances: { className: "com.example.orders.OrderBook", count: 1, field: "orders" },
@@ -156,6 +174,35 @@ const CASES: Record<string, Case> = {
       at: "return orders.stream().filter(",
       next: 'System.out.println("alice placed',
     },
+  },
+  "java-analyzer": {
+    fixture: "java-app",
+    setup: (root) => {
+      const file = join(root, "src/main/java/com/example/orders/App.java");
+      writeFileSync(
+        file,
+        readFileSync(file, "utf8").replace(
+          "int unused = 42;",
+          'int unused = 42;\n        args = new String[]{"before", "before"};',
+        ),
+      );
+    },
+    tools: ["java-analyzer"],
+    settings: { "languageServers.jdtls.enabled": false },
+    adapter: "java-analyzer",
+    exitLine: "Process finished with exit code 0",
+    file: "src/main/java/com/example/orders/App.java",
+    variable: "book",
+    evaluate: ["book.size()", /^3$/],
+    statements: [
+      { execute: 'args[1] = "sadas"', observe: ["args[1]", /^"sadas"$/] },
+      { execute: "unused = unused + 1;", observe: ["unused", /^43$/] },
+      {
+        execute: '{ unused = 1; unused = unused + 2; args[unused - 2] = "after"; }',
+        observe: ["args[1]", /^"after"$/],
+      },
+      { execute: "args[0] = args[1]; book.size();", observe: ["args[0]", /^"after"$/] },
+    ],
   },
   kotlin: {
     ...kotlin,
@@ -208,6 +255,18 @@ const CASES: Record<string, Case> = {
     variable: "sum",
     evaluate: ["sum", /13497/],
   },
+  csharp: {
+    fixture: "csharp-app",
+    // Restores Newtonsoft.Json and builds what Debug launches (the IDE's Before launch build runs from the Run UI).
+    setup: (root) => execFileSync("dotnet", ["build", "-v", "q", "-nologo"], { cwd: root, stdio: "ignore" }),
+    tools: ["netcoredbg"],
+    adapter: "netcoredbg",
+    // The configuration the IDE detects for the project (C# files have no run gutter of their own).
+    configId: "dotnet:Orders.csproj:run:",
+    file: "Program.cs",
+    variable: "order",
+    evaluate: ["order.Quantity", /^3$/],
+  },
   php: {
     fixture: "php-app",
     setup: (root) =>
@@ -237,7 +296,7 @@ beforeAll(() => {
           : e.type,
     ),
   );
-  const disposers = [activateWorkbench(), activateBuildTools(), activateRun(), activateDebugger()];
+  const disposers = [activateWorkbench(), activateBuildTools(), activateBuild(), activateRun(), activateDebugger()];
   deactivate = () => disposers.reverse().forEach((d) => d());
 });
 afterAll(() => deactivate?.());
@@ -352,8 +411,7 @@ const pausedOrEnded = () => {
   return paused();
 };
 
-async function smoke(language: string) {
-  const c = CASES[language]!;
+async function smoke(language: string, c = CASES[language]!) {
   const root = await open(c);
   // GDB ships with the toolchain (14+ for its DAP interpreter); the IDE does not install it.
   if (c.system) execFileSync(c.adapter, ["--version"], { stdio: "pipe" });
@@ -372,6 +430,23 @@ async function smoke(language: string) {
   if (c.configId) {
     const config = (await call(commands.runConfigs())).find((cfg) => cfg.id === c.configId);
     expect(config, c.configId).toBeTruthy();
+    if (c.runOutput) {
+      const run = await startRun(config!);
+      expect(run, shown()).toBeTruthy();
+      const finished = await until("the run to exit", () =>
+        useRun
+          .getState()
+          .sessions.find(
+            (session) => session.id === run!.id && (session.status === "finished" || session.status === "failed"),
+          ),
+      );
+      expect(finished.exitCode, shown()).toBe(0);
+      expect(
+        runtime(finished.id)
+          ?.console.lines.map((line) => line.text)
+          .join("\n"),
+      ).toContain(c.runOutput);
+    }
     await executeAction("debug.startConfig", config);
   } else {
     await executeAction("run.debugContext", { path, content });
@@ -419,6 +494,13 @@ async function smoke(language: string) {
   // The value, not kotlin-lsp's "Collecting data…" placeholder.
   const value = await evaluate(c.evaluate[0], "repl", s);
   expect(value.value, c.evaluate[0]).toMatch(c.evaluate[1]);
+  for (const statement of c.statements ?? []) {
+    // oxlint-disable-next-line no-await-in-loop -- execute a statement before observing its side effect.
+    await evaluate(statement.execute, "repl", s);
+    // oxlint-disable-next-line no-await-in-loop -- each observation belongs to the preceding statement.
+    const observed = await evaluate(statement.observe[0], "repl", s);
+    expect(observed.value, statement.execute).toMatch(statement.observe[1]);
+  }
   if (c.adapter === "gdb") {
     const expression = await evaluate(c.variable, "watch", s);
     expect(expression.value).toBeTruthy();
@@ -576,6 +658,10 @@ async function smoke(language: string) {
   }
   // Every session ends (a JVM that listens again as its debugger detaches may be attached once more).
   await until("the end", () => Object.values(useDebug.getState().sessions).every((d) => d.status === "terminated"));
+  if (c.exitLine) {
+    const output = (useDebug.getState().console[s.id] ?? []).map((l) => l.text).join("");
+    expect(output, shown()).toContain(c.exitLine);
+  }
 }
 
 /** The line of `path` holding `text`, 0-based like every IPC line. */
@@ -641,10 +727,232 @@ async function traceStream(language: string, t: NonNullable<Case["streamTrace"]>
   ]);
 }
 
+/** A breakpoint in a dependency source already opened outside the project (#10024). */
+async function javaLibraryBreakpoint() {
+  const root = await open({
+    ...CASES["java-analyzer"]!,
+    setup: (root) => {
+      const src = join(root, "src/main/java/com/example/orders");
+      const classes = join(base, "classes");
+      const jar = join(root, "orders.jar");
+      const jdkTool = (name: string) => (process.env.JAVA_HOME ? join(process.env.JAVA_HOME, "bin", name) : name);
+      for (const file of ["Order.java", "OrderBook.java"]) renameSync(join(src, file), join(base, file));
+      execFileSync(jdkTool("javac"), ["-g", "-d", classes, join(base, "Order.java"), join(base, "OrderBook.java")]);
+      execFileSync(jdkTool("jar"), ["cf", jar, "-C", classes, "."]);
+      execFileSync(jdkTool("javac"), ["-g", "-cp", jar, "-d", join(root, "target/classes"), join(src, "App.java")]);
+    },
+  });
+  await install("java-analyzer");
+  const path = join(base, "OrderBook.java");
+  const line = lineOf(path, "Order order = new Order");
+  addBreakpoint(path, line);
+  await flushBreakpoints();
+  await startSession({
+    name: "Orders",
+    adapter: "java-analyzer",
+    request: "launch",
+    cwd: root,
+    program: null,
+    args: [],
+    env: {},
+    extraJson: JSON.stringify({
+      projectRoot: root,
+      mainClass: "com.example.orders.App",
+      classPaths: [join(root, "target/classes"), join(root, "orders.jar")],
+    }),
+  });
+  const session = await until("library breakpoint", pausedOrEnded);
+  expect(session.frames[0], shown()).toMatchObject({ path, line });
+  expect(useExecutionPoint.getState()).toMatchObject({ path, line, top: true });
+  const stops = useDebug.getState().stopSeq;
+  await executeAction("debug.stepOver");
+  await until("library step", stoppedAfter(stops));
+  expect(useExecutionPoint.getState()).toMatchObject({ path, line: line + 1, top: true });
+  await executeAction("debug.stop");
+}
+
 /** More of a language's debugging, each with a project of its own (CI runs one test per language). */
 const MORE: Record<string, Array<() => Promise<void>>> = {
+  "java-analyzer": [javaLibraryBreakpoint],
   typescript: [() => nodeReconnect(true), () => nodeReconnect(false)],
+  csharp: [
+    dotnetExecutableProfile,
+    () => dotnetExternalCode(true),
+    () => dotnetExternalCode(false),
+    dotnetExceptionTypes,
+  ],
 };
+
+async function dotnetExecutableProfile() {
+  const app = CASES.csharp!;
+  await smoke("csharp Executable profile", {
+    ...app,
+    setup: (root) => {
+      app.setup?.(root);
+      const project = join(root, "Game");
+      mkdirSync(join(project, "Properties"), { recursive: true });
+      writeFileSync(
+        join(project, "Game.csproj"),
+        '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>',
+      );
+      const host = process.platform === "win32" ? "Orders.exe" : "Orders";
+      writeFileSync(
+        join(project, "Properties", "launchSettings.json"),
+        JSON.stringify({
+          profiles: {
+            Editor: {
+              commandName: "Executable",
+              executablePath: `./bin/Debug/net10.0/${host}`,
+              workingDirectory: "$(MSBuildProjectDirectory)/..",
+            },
+          },
+        }),
+      );
+    },
+    configId: "dotnet:Game/Game.csproj:run:Editor",
+    runOutput: '"Quantity":3',
+  });
+}
+
+const THROWS = `namespace Orders;
+
+public static class Program
+{
+    public static void Main()
+    {
+        try { throw new InvalidOperationException("not listed"); } catch (InvalidOperationException) { }
+        try { throw new ArgumentException("listed"); } catch (ArgumentException) { } // Listed
+        try { throw new NotSupportedException("listed while paused"); } catch (NotSupportedException) { } // Added
+    }
+}
+`;
+
+/**
+ * netcoredbg's "All Exceptions" filter limited to a list of types, as typed under it in the
+ * Breakpoints dialog: only a listed type stops, and a change reaches the paused session.
+ */
+async function dotnetExceptionTypes() {
+  const c = CASES.csharp!;
+  const root = await open({
+    ...c,
+    setup: (dir) => {
+      writeFileSync(join(dir, c.file), THROWS);
+      c.setup!(dir);
+    },
+  });
+  await install("netcoredbg");
+  const path = join(root, c.file);
+  const send = async (types: string) => {
+    setExceptionCondition("netcoredbg", "all", types);
+    const { choices, conditions } = useExceptionBreakpoints.getState();
+    await call(commands.debugSetExceptionBreakpoints(choices, conditions));
+  };
+  setExceptionFilter("netcoredbg", "all", true);
+  await send("System.ArgumentException");
+  const config = (await call(commands.runConfigs())).find((cfg) => cfg.id === c.configId);
+  await executeAction("debug.startConfig", config);
+  const first = await until("the listed exception", pausedOrEnded, 5 * 60_000);
+  expect([first.stopReason, first.frames[0]?.line], shown()).toEqual(["exception", lineOf(path, "// Listed")]);
+
+  await send("System.NotSupportedException");
+  const stops = useDebug.getState().stopSeq;
+  await executeAction("debug.resume");
+  const second = await until("the type listed while paused", stoppedAfter(stops));
+  expect([second.stopReason, second.frames[0]?.line], shown()).toEqual(["exception", lineOf(path, "// Added")]);
+  await executeAction("debug.stop");
+  await until("the end", () => Object.values(useDebug.getState().sessions).every((d) => d.status === "terminated"));
+}
+
+/** The shared framework folders of the `dotnet` on `PATH` (`dotnet --list-runtimes`). */
+function dotnetFrameworkDirs(): string[] {
+  return execFileSync("dotnet", ["--list-runtimes"], { encoding: "utf8" })
+    .split("\n")
+    .map((l) => /^(\S+) (\S+) \[(.+)\]$/.exec(l.trim()))
+    .filter((m): m is RegExpExecArray => !!m)
+    .map((m) => join(m[3]!, m[2]!));
+}
+
+/**
+ * External .NET code under netcoredbg (C8 of the Rider roadmap). With Just My Code ("Do not
+ * step into library scripts") on, Step Into steps over the NuGet call and the framework frames
+ * below the sort's lambda show "no symbols". With it off, the PDBs come from the symbol servers
+ * before launch: Step Into enters Newtonsoft.Json, whose source is downloaded through Source
+ * Link, and the framework frames get theirs too unless the .NET install is read-only (then the
+ * console says so).
+ */
+async function dotnetExternalCode(justMyCode: boolean) {
+  const c = CASES.csharp!;
+  // Framework PDBs this run puts beside the runtime's DLLs are removed again afterwards.
+  const pdbsBefore = new Map(dotnetFrameworkDirs().map((d) => [d, new Set(existsSync(d) ? readdirSync(d) : [])]));
+  try {
+    const root = await open({ ...c, settings: { "debugger.skipLibraryCode": justMyCode } });
+    await install("netcoredbg");
+    const path = join(root, c.file);
+    const entry = lineOf(path, "Set a breakpoint here");
+    const lambda = lineOf(path, "Called from the framework's sort");
+    addBreakpoint(path, entry);
+    addBreakpoint(path, lambda);
+    const config = (await call(commands.runConfigs())).find((cfg) => cfg.id === c.configId);
+    expect(config, c.configId).toBeTruthy();
+    await executeAction("debug.startConfig", config);
+    const s = await until("the breakpoint", pausedOrEnded, 5 * 60_000);
+    expect([s.frames[0]!.path, s.frames[0]!.line], shown()).toEqual([path, entry]);
+
+    let stops = useDebug.getState().stopSeq;
+    await executeAction("debug.stepInto");
+    const stepped = await until("Step Into", stoppedAfter(stops));
+    const top = stepped.frames[0]!;
+    const output = (useDebug.getState().console[s.id] ?? []).map((l) => l.text).join("");
+    if (justMyCode) {
+      expect([top.path, top.line], `Step Into stays in Program.cs\n${shown()}`).toEqual([path, entry + 1]);
+      expect(output).not.toContain("Loading symbols");
+    } else {
+      expect(top.name, shown()).toMatch(/^Newtonsoft\.Json\./);
+      expect(top.sourceUrl, shown()).toMatch(/^https:\/\/raw\.githubusercontent\.com\/JamesNK\/Newtonsoft\.Json\//);
+      const file = await call(commands.debugFetchSource(nextRequestId(), top.sourceUrl!));
+      expect(file).toBe(top.path);
+      const lines = readFileSync(file, "utf8").split("\n");
+      expect(lines.length, `${file} holds line ${top.line + 1}`).toBeGreaterThan(top.line);
+      expect(lines.join("\n")).toContain("namespace Newtonsoft.Json");
+      expect(output, shown()).toMatch(/Loaded symbols for \d+ assemblies/);
+      console.info(`csharp: stepped into ${top.name} at ${basename(file)}:${top.line + 1} (${top.sourceUrl})`);
+    }
+
+    // The lambda List.Sort calls: the framework frames below it.
+    stops = useDebug.getState().stopSeq;
+    await executeAction("debug.resume");
+    const sorted = await until("the lambda's breakpoint", stoppedAfter(stops));
+    expect([sorted.frames[0]!.path, sorted.frames[0]!.line], shown()).toEqual([path, lambda]);
+    const framework = sorted.frames.slice(1).find((f) => /^System\.Collections\.Generic\./.test(f.name));
+    expect(framework, shown()).toBeTruthy();
+    const note = (useDebug.getState().console[s.id] ?? []).map((l) => l.text).join("");
+    if (justMyCode || /read-only \.NET install/.test(note)) {
+      expect([framework!.missingSource, framework!.module, framework!.path], shown()).toEqual([
+        "symbols",
+        "System.Private.CoreLib.dll",
+        null,
+      ]);
+    } else {
+      expect(framework!.sourceUrl, shown()).toMatch(/^https:\/\/raw\.githubusercontent\.com\/dotnet\//);
+      const file = await call(commands.debugFetchSource(nextRequestId(), framework!.sourceUrl!));
+      expect(readFileSync(file, "utf8")).toContain("namespace System.Collections.Generic");
+    }
+    console.info(
+      `csharp (Just My Code ${justMyCode ? "on" : "off"}): ${framework!.name} → ` +
+        `${framework!.sourceUrl ?? `${framework!.missingSource} (${framework!.module})`}\n` +
+        note
+          .split("\n")
+          .filter((l) => /symbols|symbol servers/.test(l))
+          .join("\n"),
+    );
+    await executeAction("debug.stop");
+    await until("the end", () => Object.values(useDebug.getState().sessions).every((d) => d.status === "terminated"));
+  } finally {
+    for (const [dir, before] of pdbsBefore)
+      for (const name of existsSync(dir) ? readdirSync(dir) : [])
+        if (name.endsWith(".pdb") && !before.has(name)) rmSync(join(dir, name), { force: true });
+  }
+}
 
 for (const language of Object.keys(CASES)) {
   test(language, async () => {

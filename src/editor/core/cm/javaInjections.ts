@@ -2,14 +2,25 @@
  * Embedded languages in Java annotation strings, as IntelliJ IDEA Ultimate's Spring support
  * injects them: JPQL (SQL with `nativeQuery = true`) in Spring Data JPA's `@Query`, SpEL in `@PreAuthorize`, `@Cacheable(key = …)`
  * and the like, and SpEL `#{…}` with property placeholders `${…}` in `@Value` and
- * `@ConditionalOnExpression`.
+ * `@ConditionalOnExpression`; and SQL in MyBatis's `@Select` / `@Insert` / `@Update` / `@Delete`.
  *
  * An annotation counts only by its resolved name: written fully qualified, or by a simple name the file
  * imports (the class itself or its package with `.*`), so a project's own `@Query` keeps a plain string.
  * Escape sequences stay outside the embedded text and keep the Java string's colours.
+ *
+ * A `// language=…` comment (`languageComments.ts`) names the language of the literal after it.
  */
-import { LanguageSupport, LRLanguage, StreamLanguage, type StringStream } from "@codemirror/language";
-import { java } from "@codemirror/lang-java";
+import {
+  ensureSyntaxTree,
+  LanguageSupport,
+  LRLanguage,
+  StreamLanguage,
+  syntaxTree,
+  type StringStream,
+} from "@codemirror/language";
+import type { EditorState } from "@codemirror/state";
+import { literalBounds } from "./javaLiterals";
+import { java, javaLanguage } from "@codemirror/lang-java";
 import {
   parseMixed,
   type Input,
@@ -17,13 +28,24 @@ import {
   type Parser,
   type SyntaxNode,
   type SyntaxNodeRef,
+  type Tree,
 } from "@lezer/common";
 import { SQLDialect, StandardSQL } from "@codemirror/lang-sql";
+import {
+  commentFragment,
+  commentInjection,
+  languageIdCompletion,
+  LANGUAGE_IDS,
+  type CommentHost,
+  type LanguageResolver,
+} from "./languageComments";
 
-type Embedded = "SQL" | "SpEL" | "SpEL template";
+/** `SQL`: JPQL unless `nativeQuery = true`; `Native SQL`: always SQL. */
+type Embedded = "SQL" | "Native SQL" | "SpEL" | "SpEL template";
 
 const PREPOST = "org.springframework.security.access.prepost.";
 const CACHE = "org.springframework.cache.annotation.";
+const MYBATIS = "org.apache.ibatis.annotations.";
 const CACHE_ATTRIBUTES = {
   key: "SpEL",
   condition: "SpEL",
@@ -49,6 +71,11 @@ const INJECTIONS: Record<string, Record<string, Embedded>> = {
   [`${CACHE}Cacheable`]: CACHE_ATTRIBUTES,
   [`${CACHE}CachePut`]: CACHE_ATTRIBUTES,
   [`${CACHE}CacheEvict`]: CACHE_ATTRIBUTES,
+  // MyBatis mapper statements; a `<script>` one is dynamic SQL in XML, left as a string.
+  [`${MYBATIS}Select`]: { value: "Native SQL" },
+  [`${MYBATIS}Insert`]: { value: "Native SQL" },
+  [`${MYBATIS}Update`]: { value: "Native SQL" },
+  [`${MYBATIS}Delete`]: { value: "Native SQL" },
 };
 
 const SIMPLE_NAMES = new Set(Object.keys(INJECTIONS).map((name) => name.slice(name.lastIndexOf(".") + 1)));
@@ -79,7 +106,12 @@ function annotationClass(annotation: SyntaxNode, input: Input): string | null {
 /** The string literals of an attribute value: one literal, or several joined with `+`. */
 function literals(value: SyntaxNode, out: SyntaxNode[] = []): SyntaxNode[] {
   if (value.name === "StringLiteral" || value.name === "TextBlock") out.push(value);
-  else if (value.name === "BinaryExpression" || value.name === "ParenthesizedExpression")
+  // An array value (`{"select …", "from …"}`, MyBatis's `String[]`) is one statement in parts.
+  else if (
+    value.name === "BinaryExpression" ||
+    value.name === "ParenthesizedExpression" ||
+    value.name === "ElementValueArrayInitializer"
+  )
     for (let child = value.firstChild; child; child = child.nextSibling) literals(child, out);
   return out;
 }
@@ -88,11 +120,7 @@ const ESCAPE = /\\(?:u+[0-9a-fA-F]{4}|[0-7]{1,3}|[\s\S])/g;
 
 /** The literal's text between its quotes, without escape sequences. */
 function contentRanges(literal: SyntaxNode, input: Input, out: { from: number; to: number }[]) {
-  const quote = literal.name === "TextBlock" ? 3 : 1;
-  const from = literal.from + quote;
-  const raw = input.read(literal.from, literal.to);
-  const closed = raw.length >= 2 * quote && raw.endsWith(quote === 3 ? '"""' : '"');
-  const to = closed ? literal.to - quote : literal.to;
+  const { from, to } = literalBounds(literal, input);
   let start = from;
   // ponytail: an escape splits the embedded text, so `FROM\nUser` reads as `FROMUser`; rare in queries.
   for (const m of input.read(from, to).matchAll(ESCAPE)) {
@@ -204,6 +232,16 @@ const JPQL_KEYWORDS =
 
 let parsers: Record<Embedded | "JPQL", Parser> | null = null;
 
+function embeddedParsers(): Record<Embedded | "JPQL", Parser> {
+  return (parsers ??= {
+    SQL: StandardSQL.language.parser,
+    "Native SQL": StandardSQL.language.parser,
+    JPQL: SQLDialect.define({ keywords: JPQL_KEYWORDS, types: "", builtin: "" }).language.parser,
+    SpEL: spel(false),
+    "SpEL template": spel(true),
+  });
+}
+
 /** Whether `@Query(…)` has `nativeQuery = true`. */
 function nativeQuery(args: SyntaxNode, input: Input): boolean {
   return args
@@ -211,51 +249,131 @@ function nativeQuery(args: SyntaxNode, input: Input): boolean {
     .some((pair) => /^nativeQuery\s*=\s*true$/.test(input.read(pair.from, pair.to)));
 }
 
+/** The attribute value of an annotation that holds an embedded language. */
+function annotationValue(ref: SyntaxNodeRef, input: Input) {
+  // Called for every node on each parse: rule out the rest before materializing the node.
+  if (ref.name !== "ElementValuePair" && ref.name !== "AnnotationArgumentList") return null;
+  const node = ref.node;
+  let attribute: string;
+  let value: SyntaxNode | null;
+  let annotation: SyntaxNode | null;
+  if (node.name === "ElementValuePair") {
+    const name = node.getChild("Identifier");
+    attribute = name ? input.read(name.from, name.to) : "";
+    value = node.lastChild;
+    annotation = node.parent?.parent ?? null;
+  } else {
+    // `@Ann("…")`: the value attribute's shorthand.
+    attribute = "value";
+    value = node.firstChild?.nextSibling ?? null;
+    if (value?.name === "ElementValuePair") return null;
+    annotation = node.parent;
+  }
+  if (!value || annotation?.name !== "Annotation") return null;
+  const cls = annotationClass(annotation, input);
+  const language = cls ? INJECTIONS[cls]?.[attribute] : undefined;
+  if (!language) return null;
+  // The mount is per attribute, so toggling `nativeQuery` restyles the query once it is edited.
+  const jpql = language === "SQL" && !nativeQuery(annotation.getChild("AnnotationArgumentList")!, input);
+  return { language, jpql, literals: literals(value) };
+}
+
+/** A MyBatis `<script>` statement is dynamic SQL in XML, not SQL. */
+const isScript = (from: number, input: Input) => /^\s*<script>/.test(input.read(from, from + 40));
+
 /** The nested parse for an annotation attribute value (`ElementValuePair`) or a lone value. */
 export function javaInjection() {
   return (ref: SyntaxNodeRef, input: Input): NestedParse | null => {
-    // Called for every node on each parse: rule out the rest before materializing the node.
-    if (ref.name !== "ElementValuePair" && ref.name !== "AnnotationArgumentList") return null;
-    const node = ref.node;
-    let attribute: string;
-    let value: SyntaxNode | null;
-    let annotation: SyntaxNode | null;
-    if (node.name === "ElementValuePair") {
-      const name = node.getChild("Identifier");
-      attribute = name ? input.read(name.from, name.to) : "";
-      value = node.lastChild;
-      annotation = node.parent?.parent ?? null;
-    } else {
-      // `@Ann("…")`: the value attribute's shorthand.
-      attribute = "value";
-      value = node.firstChild?.nextSibling ?? null;
-      if (value?.name === "ElementValuePair") return null;
-      annotation = node.parent;
-    }
-    if (!value || annotation?.name !== "Annotation") return null;
-    const cls = annotationClass(annotation, input);
-    const language = cls ? INJECTIONS[cls]?.[attribute] : undefined;
-    if (!language) return null;
+    const value = annotationValue(ref, input);
+    if (!value) return null;
+    const { language, jpql } = value;
     const overlay: { from: number; to: number }[] = [];
-    for (const literal of literals(value)) contentRanges(literal, input, overlay);
+    for (const literal of value.literals) contentRanges(literal, input, overlay);
     if (!overlay.length) return null;
-    parsers ??= {
-      SQL: StandardSQL.language.parser,
-      JPQL: SQLDialect.define({ keywords: JPQL_KEYWORDS, types: "", builtin: "" }).language.parser,
-      SpEL: spel(false),
-      "SpEL template": spel(true),
-    };
-    // ponytail: the mount is per attribute, so toggling `nativeQuery` restyles the query once it is edited.
-    const jpql = language === "SQL" && !nativeQuery(annotation.getChild("AnnotationArgumentList")!, input);
-    return { parser: parsers[jpql ? "JPQL" : language], overlay };
+    if (language === "Native SQL" && isScript(overlay[0]!.from, input)) return null;
+    return { parser: embeddedParsers()[jpql ? "JPQL" : language], overlay };
   };
 }
 
-/** `java()` that also parses the embedded languages of Spring annotation strings. */
-export function javaWithInjections(): LanguageSupport {
-  const base = java();
-  const language = (base.language as LRLanguage).configure({
-    wrap: parseMixed(javaInjection()),
+/** The `language=` ids that mean SQL. */
+const SQL_IDS = new Set("sql genericsql postgresql mysql mariadb sqlite tsql sqlserver oracle plsql".split(" "));
+
+/** One literal of an SQL statement: the range between its quotes, escapes included. */
+export interface SqlLiteral {
+  from: number;
+  to: number;
+  textBlock: boolean;
+}
+
+const statements = new WeakMap<Tree, SqlLiteral[][]>();
+
+/**
+ * The SQL statements of a Java file, each as the literals it is written in: native `@Query`,
+ * MyBatis annotations and `language=sql` comments, as they are highlighted. JPQL is not SQL.
+ */
+export function javaSqlStatements(state: EditorState): SqlLiteral[][] {
+  const tree = ensureSyntaxTree(state, state.doc.length, 100) ?? syntaxTree(state);
+  let found = statements.get(tree);
+  if (found) return found;
+  const input = { read: (from: number, to: number) => state.doc.sliceString(from, to) } as Input;
+  const out: SqlLiteral[][] = [];
+  const add = (nodes: SyntaxNode[]) => {
+    const list = nodes.map((n) => ({ ...literalBounds(n, input), textBlock: n.name === "TextBlock" }));
+    if (list.length && !isScript(list[0]!.from, input)) out.push(list);
+  };
+  tree.iterate({
+    enter: (ref) => {
+      const comment = commentFragment(ref, input, JAVA_COMMENTS);
+      if (comment) {
+        if (SQL_IDS.has(comment.id.toLowerCase())) add(comment.literals);
+        return;
+      }
+      const value = annotationValue(ref, input);
+      if (value && !value.jpql && (value.language === "SQL" || value.language === "Native SQL")) add(value.literals);
+    },
   });
-  return new LanguageSupport(language, base.support);
+  statements.set(tree, (found = out));
+  return found;
+}
+
+/** IDEA's ids for the embedded languages Java strings have here only, by lowercase id. */
+const OWN_IDS: Record<string, "JPQL" | "SpEL"> = { jpaql: "JPQL", jpql: "JPQL", hql: "JPQL", spel: "SpEL" };
+
+const JAVA_COMMENTS: CommentHost = {
+  targets: new Set([
+    "FieldDeclaration",
+    "ConstantDeclaration",
+    "LocalVariableDeclaration",
+    "ExpressionStatement",
+    "ReturnStatement",
+    "StringLiteral",
+    "TextBlock",
+  ]),
+  literals: new Set(["StringLiteral", "TextBlock"]),
+  joins: new Set(["BinaryExpression", "ParenthesizedExpression"]),
+  opaque: new Set(["Block", "ClassBody", "InterfaceBody", "EnumBody", "LambdaExpression"]),
+  content: (literal, input) => {
+    const out: { from: number; to: number }[] = [];
+    contentRanges(literal, input, out);
+    return out;
+  },
+  own: (id) => (OWN_IDS[id] ? embeddedParsers()[OWN_IDS[id]] : null),
+};
+
+/** `$` is a Java identifier character (`Outer$Inner`, generated names); `@codemirror/lang-java` doesn't declare it. */
+export const javaWordChars = javaLanguage.data.of({ wordChars: "$" });
+
+/** `java()` that also parses the embedded languages of Spring annotation strings and `language=` comments. */
+export function javaWithInjections(resolve: LanguageResolver = () => null): LanguageSupport {
+  const base = java();
+  const comments = commentInjection(JAVA_COMMENTS, resolve);
+  const annotations = javaInjection();
+  const language = (base.language as LRLanguage).configure({
+    wrap: parseMixed((ref, input) => comments(ref, input) ?? annotations(ref, input)),
+  });
+  return new LanguageSupport(language, [
+    base.support,
+    javaWordChars,
+    language.data.of({ openideaCompletion: languageIdCompletion([...LANGUAGE_IDS, "JPAQL", "HQL", "SpEL"]) }),
+  ]);
 }

@@ -1,7 +1,8 @@
 ---
 title: "OpenIDEA"
+"og:title": "OpenIDEA — 用 Rust 打造的开源跨平台 IDE"
 sidebarTitle: "首页"
-description: "熟悉的 IDE，用 Rust 重新打造。开源、原生，在 macOS、Windows 和 Linux 上都很快。"
+description: "下载 OpenIDEA，支持 macOS、Windows 和 Linux。沿用熟悉的 IntelliJ IDEA 快捷键，在同一个开源 IDE 里编写、调试代码并管理 Git 仓库。"
 mode: "custom"
 ---
 
@@ -12,7 +13,8 @@ export const Kbd = ({ children }) => <span className="oi-kbd">{children}</span>;
 
 <div className="oi-home">
 
-<section className="oi-hero">
+<section className="oi-hero" itemScope itemType="https://schema.org/SoftwareApplication">
+  <span itemProp="applicationCategory" hidden>DeveloperApplication</span>
   <div className="oi-hero-glow" aria-hidden="true" />
   <div className="oi-grid-bg" aria-hidden="true" />
   <div className="oi-wrap oi-hero-inner">
@@ -27,17 +29,21 @@ export const Kbd = ({ children }) => <span className="oi-kbd">{children}</span>;
       <span className="oi-title-accent">用 Rust 重新打造。</span>
     </h1>
     <p className="oi-lead">
-      你熟悉的快捷键、工具窗口和随处搜索，装进一个原生桌面应用：不到一秒打开项目，内存只占一小部分。
+      <span itemProp="name">OpenIDEA</span> 支持 60 多种编程语言，保留了你熟悉的 IntelliJ IDEA 快捷键、工具窗口和随处搜索。
     </p>
-    <div className="oi-actions">
-      <a className="oi-btn oi-btn-primary" href="https://github.com/l0ng-ai/openidea/releases/latest">
-        下载
+    <div className="oi-actions" itemProp="offers" itemScope itemType="https://schema.org/Offer">
+      <a className="oi-btn oi-btn-primary" itemProp="url" href="https://github.com/l0ng-ai/openidea/releases/latest">
+        免费下载
+        <span itemProp="price" hidden>0</span>
+        <span itemProp="priceCurrency" hidden>USD</span>
       </a>
       <a className="oi-btn oi-btn-ghost" href="/zh/introduction">
         阅读文档
       </a>
     </div>
-    <p className="oi-platforms">macOS · Windows · Linux</p>
+    <p className="oi-platforms">
+      <span itemProp="operatingSystem">macOS</span> · <span itemProp="operatingSystem">Windows</span> · <span itemProp="operatingSystem">Linux</span>
+    </p>
   </div>
 
   <div className="oi-wrap">
@@ -49,6 +55,22 @@ export const Kbd = ({ children }) => <span className="oi-kbd">{children}</span>;
       height="1800"
       noZoom
     />
+  </div>
+</section>
+
+<section id="sponsors" className="oi-wrap oi-sponsors" aria-labelledby="sponsors-title">
+  <h2 id="sponsors-title" className="oi-eyebrow">
+    项目赞助商
+  </h2>
+  <div className="oi-sponsor-row">
+    <img src="/images/hualong.png" alt="" width="64" height="64" noZoom />
+    <div>
+      <h3>华龙算力</h3>
+      <p>提供 Codex、DeepSeek 和 Claude 模型的 API 中转服务。</p>
+    </div>
+    <a className="oi-link" href="https://openidea.hualong-ai.com/" rel="sponsored">
+      注册领取 2 美元额度 →
+    </a>
   </div>
 </section>
 

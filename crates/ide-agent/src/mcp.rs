@@ -708,14 +708,14 @@ fn resolve_within_dir(base_dir: &Path, candidate: &Path) -> Option<PathBuf> {
     if candidate.as_os_str().is_empty() {
         return None;
     }
-    let base_canon = dunce::canonicalize(base_dir).ok()?;
+    let base_canon = ide_core::canonicalize(base_dir).ok()?;
     let clean = candidate.strip_prefix(".").unwrap_or(candidate);
     let joined = if clean.is_relative() { base_dir.join(clean) } else { clean.to_path_buf() };
     let meta = std::fs::metadata(&joined).ok()?;
     if !meta.is_file() {
         return None;
     }
-    let target_canon = dunce::canonicalize(&joined).ok()?;
+    let target_canon = ide_core::canonicalize(&joined).ok()?;
     target_canon.starts_with(&base_canon).then_some(joined)
 }
 
@@ -844,10 +844,10 @@ fn read_source_servers(spec: &SourceSpec, workspace_root: Option<&Path>) -> BTre
                 && let Some(ws) = workspace_root
                 && let Some(projects) = root.get("projects").and_then(Value::as_object)
             {
-                let ws_canon = dunce::canonicalize(ws).unwrap_or_else(|_| ws.to_path_buf());
+                let ws_canon = ide_core::canonicalize(ws).unwrap_or_else(|_| ws.to_path_buf());
                 for (proj_key, proj_val) in projects {
                     let matches =
-                        Path::new(proj_key) == ws || dunce::canonicalize(proj_key).is_ok_and(|c| c == ws_canon);
+                        Path::new(proj_key) == ws || ide_core::canonicalize(proj_key).is_ok_and(|c| c == ws_canon);
                     if matches {
                         for (name, srv) in extract_servers_from_root(proj_val, None) {
                             map.insert(name, srv);
@@ -1247,7 +1247,7 @@ pub fn parse_probe_payloads(init: &Value, tools_reply: &Value, duration_ms: u32)
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned);
-                    Some(McpToolSummary { name: name.to_owned(), description })
+                    Some(McpToolSummary { name: name.to_owned(), description, category: None, disabled: false })
                 })
                 .collect()
         })

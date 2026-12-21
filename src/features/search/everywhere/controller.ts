@@ -16,7 +16,15 @@ import type {
   SymbolMatch,
   WorkspaceSymbol,
 } from "@/platform/ipc";
-import type { SearchCategory, EndpointEntry, SettingsSearchEntry } from "@/workbench/contributions";
+import type {
+  DatabaseSearchObject,
+  SearchCategory,
+  EndpointEntry,
+  SettingsSearchEntry,
+} from "@/workbench/contributions";
+import { isClassFile } from "@/platform/classFiles";
+import { archiveDiskPath } from "@/platform/fileManager";
+import { basename } from "../common/open";
 import { parseLocationQuery } from "../common/query";
 import { matchRoutes } from "./routes";
 import { passesFilter, type ResolvedFilter } from "./filters";
@@ -29,6 +37,7 @@ import {
   fileItem,
   folderItem,
   matchActions,
+  matchDatabaseObjects,
   matchOutsideFiles,
   matchSettings,
   mergeActionResults,
@@ -36,9 +45,11 @@ import {
   sectionsFor,
   splitSymbolQuery,
   textItems,
+  withoutWildcards,
   type OutsideFile,
   type SeItem,
   type SeTab,
+  type SymbolItem,
   type SectionId,
   type SectionState,
 } from "./model";
@@ -47,8 +58,11 @@ export interface SeDeps {
   findFiles(query: string, limit: number): Promise<FileMatch[]>;
   /** Directories by name or path (`relPath` ending in `/`), listed with the files. */
   findDirs?(query: string, limit: number): Promise<FileMatch[]>;
+  /** Entries of the External Libraries archives, for "Include non-project items". */
+  findLibraryFiles?(query: string, limit: number): Promise<FileMatch[]>;
   /** Files outside the project index listed with its matches (Scratches). */
   outsideFiles?(): Promise<OutsideFile[]>;
+  databaseObjects?(): Promise<DatabaseSearchObject[]>;
   findSymbols(query: string, filter: SymbolFilter, limit: number): Promise<SymbolMatch[]>;
   /** Optional language-server symbols; rejects with `unavailable` when no server. */
   workspaceSymbols?(request: RequestId, query: string): Promise<WorkspaceSymbol[]>;
@@ -105,6 +119,10 @@ export function sectionLimit(tab: SeTab, section: SectionId, extra: number): num
   return isCustomTab(section) ? Math.min(200, limit) : limit;
 }
 
+/** Files by score, a file before a directory of the same score (IDEA's Go to File). */
+const byScore = (a: { m: FileMatch; folder: boolean }, b: { m: FileMatch; folder: boolean }) =>
+  b.m.score - a.m.score || Number(a.folder) - Number(b.folder);
+
 const LITERAL_SECTIONS: ReadonlySet<SectionId> = new Set(["endpoints", "actions", "text"]);
 
 export class SeController {
@@ -138,6 +156,11 @@ export class SeController {
     this.notify();
   }
 
+  /** External Libraries changed: Files with non-project items lists their archives. */
+  invalidateLibraryFiles() {
+    this.signatures.delete("files");
+  }
+
   invalidateFiles() {
     for (const id of ["files", "classes", "symbols", "text"] as const) this.signatures.delete(id);
   }
@@ -151,11 +174,12 @@ export class SeController {
     // `File.kt:42` is a location only where a result opens at it; text, actions,
     // endpoints and plugin categories match the query as typed (`localhost:8080`).
     const raw = req.query.trim();
+    const directoriesOnly = (req.tab === "all" || req.tab === "files") && raw.endsWith("/") && text.length > 1;
     const queryOf = (id: SectionId) => (LITERAL_SECTIONS.has(id) || isCustomTab(id) ? raw : text);
     const wanted =
       isCustomTab(req.tab) && !this.deps.categories?.().some((c) => c.id === req.tab)
         ? []
-        : sectionsFor(req.tab, !(req.tab === "all" ? text : queryOf(req.tab)));
+        : sectionsFor(directoriesOnly ? "files" : req.tab, !(req.tab === "all" ? text : queryOf(req.tab)));
     this.started = this.deps.now();
     this.elapsed = null;
 
@@ -180,14 +204,22 @@ export class SeController {
       if (this.signatures.get(id) === sig && this.sections.has(id)) continue;
       this.signatures.set(id, sig);
       this.cancelSection(id);
-      const prev = this.sections.get(id);
+      const prev = directoriesOnly || isCustomTab(id) ? undefined : this.sections.get(id);
       this.sections.set(id, {
-        items: isCustomTab(id) ? [] : (prev?.items ?? []),
-        hasMore: isCustomTab(id) ? false : (prev?.hasMore ?? false),
+        stale: !!prev?.items.length,
+        items: prev?.items ?? [],
+        hasMore: prev?.hasMore ?? false,
         loading: true,
       });
       this.live.set(id, gen);
-      void this.start(id, gen, { text: queryOf(id), line: parsed.line, col: parsed.col, req, limit });
+      void this.start(id, gen, {
+        text: directoriesOnly ? text.slice(0, -1) : queryOf(id),
+        line: parsed.line,
+        col: parsed.col,
+        directoriesOnly,
+        req,
+        limit,
+      });
     }
     this.notify();
   }
@@ -250,7 +282,14 @@ export class SeController {
   private async start(
     id: SectionId,
     gen: number,
-    q: { text: string; line: number | null; col: number | null; req: SeRequest; limit: number },
+    q: {
+      text: string;
+      line: number | null;
+      col: number | null;
+      directoriesOnly: boolean;
+      req: SeRequest;
+      limit: number;
+    },
   ) {
     const { text, limit, req } = q;
     try {
@@ -336,32 +375,67 @@ export class SeController {
           // Directories rank with the files (equal scores: the file first); a file type filter
           // and a `File.kt:42` query ask for files only.
           const withDirs = !!this.deps.findDirs && !!text && !filter && q.line === null;
-          const [indexed, dirs, outside] = await Promise.all([
-            this.deps.findFiles(text, want),
-            withDirs ? this.deps.findDirs!(text, want).catch(() => []) : [],
-            text && this.deps.outsideFiles ? this.deps.outsideFiles().catch(() => []) : [],
-          ]);
-          const fetched = outside.length ? [...indexed, ...matchOutsideFiles(outside, text)] : indexed;
-          const merged =
-            dirs.length || outside.length
-              ? [...fetched.map((m) => ({ m, folder: false })), ...dirs.map((m) => ({ m, folder: true }))].sort(
-                  (a, b) => b.m.score - a.m.score || Number(a.folder) - Number(b.folder),
-                )
-              : fetched.map((m) => ({ m, folder: false }));
-          const matches = keep ? merged.filter(({ m }) => keep(m.path)) : merged;
-          this.set(
-            id,
-            gen,
-            matches.slice(0, limit).map(({ m, folder }) => (folder ? folderItem(m) : fileItem(m, q.line, q.col))),
-            matches.length > limit,
-            false,
-          );
+          const search = async (query: string) => {
+            const [indexed, dirs, outside] = await Promise.all([
+              q.directoriesOnly ? [] : this.deps.findFiles(query, want),
+              withDirs ? this.deps.findDirs!(query, want).catch(() => []) : [],
+              !q.directoriesOnly && query && this.deps.outsideFiles ? this.deps.outsideFiles().catch(() => []) : [],
+            ]);
+            const fetched = outside.length ? [...indexed, ...matchOutsideFiles(outside, query)] : indexed;
+            const merged =
+              dirs.length || outside.length
+                ? [...fetched.map((m) => ({ m, folder: false })), ...dirs.map((m) => ({ m, folder: true }))].sort(
+                    byScore,
+                  )
+                : fetched.map((m) => ({ m, folder: false }));
+            return keep ? merged.filter(({ m }) => keep(m.path)) : merged;
+          };
+          type Match = { m: FileMatch; folder: boolean; archive?: string };
+          const show = (all: Match[], loading: boolean) =>
+            this.set(
+              id,
+              gen,
+              all
+                .slice(0, limit)
+                .map(({ m, folder, archive }) =>
+                  folder ? folderItem(m) : { ...fileItem(m, q.line, q.col), ...(archive ? { archive } : {}) },
+                ),
+              all.length > limit,
+              loading,
+            );
+          const libraries = req.includeNonProject && !q.directoriesOnly && this.deps.findLibraryFiles;
+          // Project files show at once; library archives may still be read in the background.
+          const withLibraries = async (query: string, matches: Match[]): Promise<Match[]> => {
+            if (!libraries || !query || !this.isLive(id, gen)) return matches;
+            show(matches, true);
+            const found = await libraries.call(this.deps, query, want).catch((): FileMatch[] => []);
+            const library: Match[] = (keep ? found.filter((m) => keep(m.path)) : found).map((m) => ({
+              m,
+              folder: false,
+              archive: basename(archiveDiskPath(m.path)),
+            }));
+            // Ranked with the project's files (theirs first on equal scores); `.class` entries after every other file.
+            const isClass = (e: Match) => isClassFile(e.m.path);
+            return [...matches, ...library.filter((e) => !isClass(e))].sort(byScore).concat(library.filter(isClass));
+          };
+          let matches = await withLibraries(text, await search(text));
+          const bare = matches.length ? null : withoutWildcards(text, this.deps.root());
+          if (bare !== null && this.isLive(id, gen)) matches = await withLibraries(bare, await search(bare));
+          show(matches, false);
           break;
         }
         case "classes":
         case "symbols":
           await this.startSymbols(id, gen, text, limit, req);
           break;
+        case "database": {
+          const skip = this.scopeFilter(req) || req.filter?.excludedLanguages?.includes("sql");
+          const objects = skip ? [] : await this.deps.databaseObjects?.();
+          if (!this.isLive(id, gen)) return;
+          const hits = matchDatabaseObjects(objects ?? [], text);
+          this.set(id, gen, hits.slice(0, limit), hits.length > limit, false);
+          break;
+        }
         case "endpoints":
           await this.startEndpoints(id, gen, text, limit, req);
           break;
@@ -417,26 +491,43 @@ export class SeController {
     let indexDone = false;
     let lspDone = !this.deps.workspaceSymbols;
     const keep = this.scopeFilter(req);
+    const mergeOpts = { ...opts, limit: filter ? fetch : limit };
+    const shown = (items: SymbolItem[]) =>
+      items.filter((i) => (!keep || keep(i.path)) && (!filter || passesFilter(filter, i.path, i.symbolKind)));
+    // As Files does: when nothing is shown for the query as typed, search again without its `*` wildcards.
+    const bare = withoutWildcards(text);
+    const shows = (idx: readonly SymbolMatch[], srv: readonly WorkspaceSymbol[]) =>
+      shown(mergeSymbols(idx, srv, text, mergeOpts).items).length > 0;
+    let indexBare: SymbolMatch[] | null = null;
     const publish = () => {
-      const merged = mergeSymbols(index, lsp, text, { ...opts, limit: filter ? fetch : limit });
-      const passed = merged.items.filter(
-        (i) => (!keep || keep(i.path)) && (!filter || passesFilter(filter, i.path, i.symbolKind)),
-      );
+      let used = index;
+      let merged = mergeSymbols(index, lsp, text, mergeOpts);
+      let passed = shown(merged.items);
+      if (!passed.length && bare !== null) {
+        used = indexBare ?? index;
+        merged = mergeSymbols(used, lsp, bare, mergeOpts);
+        passed = shown(merged.items);
+      }
       const items = filter ? passed.slice(0, limit) : passed;
       this.set(
         id,
         gen,
         items,
-        merged.hasMore || index.length >= fetch || passed.length > items.length,
+        merged.hasMore || used.length >= fetch || passed.length > items.length,
         !(indexDone && lspDone),
       );
     };
-    const lspPromise = this.deps.workspaceSymbols
-      ? this.deps
-          // Servers match names, not `Class::method`: ask for the name and filter by container.
-          .workspaceSymbols(this.track(id), splitSymbolQuery(text).name || text)
-          .then((r) => {
-            lsp = r;
+    const ws = this.deps.workspaceSymbols;
+    // Servers match names, not `Class::method`: ask for the name and filter by container.
+    const askServer = (query: string) => ws!(this.track(id), splitSymbolQuery(query).name || query);
+    const lspPromise = ws
+      ? askServer(text)
+          .then(async (r) => {
+            const retry =
+              bare !== null &&
+              !shows([], r) &&
+              (splitSymbolQuery(bare).name || bare) !== (splitSymbolQuery(text).name || text);
+            lsp = retry && this.isLive(id, gen) ? [...r, ...(await askServer(bare).catch(() => []))] : r;
           })
           .catch(() => {
             /* no language server / cancelled */
@@ -448,6 +539,8 @@ export class SeController {
       : Promise.resolve();
     try {
       index = await this.deps.findSymbols(text, typesOnly ? "types" : "all", fetch);
+      if (bare !== null && !shows(index, []) && this.isLive(id, gen))
+        indexBare = await this.deps.findSymbols(bare, typesOnly ? "types" : "all", fetch);
     } catch {
       index = [];
     }

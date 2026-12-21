@@ -1,7 +1,10 @@
 .home {
+  composes: surface glassClear from "../../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-editor);
   --agent-fs-ui: calc(var(--fs-ui) + var(--agent-font-zoom, 0px));
   --agent-fs-small: calc(var(--fs-small) + var(--agent-font-zoom, 0px));
   --agent-fs-code: calc(var(--fs-code) + var(--agent-font-zoom, 0px));
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -10,9 +13,10 @@
   align-items: center;
   justify-content: center;
   padding: 24px 24px 12vh;
-  background: var(--bg-editor);
+  background-color: var(--background-image-surface);
   color: var(--fg);
   font-family: var(--agent-font-ui, var(--font-ui));
+  font-size: var(--agent-fs-ui);
 }
 .inner {
   /* A compact block in the middle of the page: narrower than a session's conversation. */
@@ -23,6 +27,12 @@
 }
 .fitWidth .inner {
   width: 100%;
+}
+.hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
 }
 .heading {
   margin: 0 0 10px;
@@ -46,9 +56,15 @@
   align-items: center;
   gap: var(--space-1);
   min-width: 0;
-  padding: 0 6px;
+  padding: 0 8px;
   color: var(--fg-subtle);
   font-size: var(--fs-small);
+}
+:global([data-agent-custom-chat]) .where {
+  --fs-ui: var(--agent-ui-fs);
+  --fs-small: var(--agent-ui-fs-small);
+  --fs-tiny: var(--agent-ui-fs-tiny);
+  font-family: var(--font-ui);
 }
 .where > button {
   flex: 0 1 auto;
@@ -78,6 +94,32 @@
 .agentPicker {
   display: flex;
   flex: none;
+}
+
+.compareAnchor {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.compareChip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 22px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-toolbar-button);
+  background: var(--bg-tab-selected);
+  box-shadow: inset 0 0 0 1px var(--border-tab-selected);
+  color: var(--fg-strong);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+
+.compareChip:hover {
+  background: var(--bg-toolbar-hover);
 }
 
 .note,
@@ -127,4 +169,59 @@
 }
 .docked .notes:empty {
   display: none;
+}
+
+.shared {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: var(--space-3) 0 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border-feedback-info);
+  border-radius: var(--radius-small);
+  background: var(--bg-feedback-info);
+  overflow-wrap: anywhere;
+}
+.shared span {
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+}
+:global(:root[data-form-factor="phone"]) {
+  .home.docked {
+    justify-content: flex-end;
+    padding: var(--space-3) var(--space-3) calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
+  }
+  .home.docked .inner {
+    flex: 1;
+    gap: var(--space-1-5);
+    --composer-min-height: 3.5em;
+  }
+  .home.docked .hero {
+    order: 0;
+    flex: 1;
+    justify-content: center;
+    padding-block: var(--space-4);
+  }
+  .home.docked .heading {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 500;
+    color: var(--fg-secondary);
+  }
+  .home.docked .shared,
+  .home.docked .notes {
+    order: 1;
+    margin-top: 0;
+  }
+  .home.docked .where {
+    order: 2;
+    padding: 0 var(--space-1);
+  }
+  .home.docked .dockedComposer {
+    order: 3;
+  }
+  .where button,
+  .shared button {
+    min-height: 32px;
+  }
 }

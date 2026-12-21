@@ -10,9 +10,9 @@ import { useProject } from "@/platform/project";
 import { notifications, registerEditorBanner } from "@/workbench/contributions";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
 import { loadRecent } from "@/features/welcome/recent";
-import { importJetBrainsSettings, recentImportSummary } from "./jetbrainsSettings";
 import { showNewProject } from "./NewProject";
 import { tx } from "@/platform/i18n";
+import { showNewModule } from "./NewModule";
 
 /** localStorage prefixes of IDE-level state exported with the settings (templates, macros, layouts). */
 export const EXPORTED_STORAGE = [
@@ -32,8 +32,10 @@ const EXPORTED_KEYS = new Set([
   "openidea.vcs.diffPreview",
   "openidea.vcs.branchesPopup.options",
   "openidea.merge.autoApplyNonConflicting",
+  "openidea.merge.resolveImportConflicts",
   "openidea.markdown.defaultMode",
   "openidea.imageViewer.chessboard",
+  "openidea.imageViewer.grid",
   "openidea.welcome.reopenLastProject",
 ]);
 
@@ -87,7 +89,10 @@ async function importSettings() {
   const path = Array.isArray(picked) ? picked[0] : picked;
   if (!path) return;
   try {
-    if (/\.zip$/i.test(path)) return await importJetBrainsSettings(path);
+    if (/\.zip$/i.test(path)) {
+      const { importJetBrainsSettings } = await import("./jetbrainsSettings");
+      return await importJetBrainsSettings(path);
+    }
     const result = await call(commands.settingsImport(path));
     for (const [key, value] of Object.entries(result.storage))
       if (isExported(key))
@@ -138,7 +143,10 @@ async function pickJetBrainsIde(title: string): Promise<string | undefined> {
 export async function importFromJetBrainsIde() {
   try {
     const path = await pickJetBrainsIde(tx("Import Settings from JetBrains IDE"));
-    if (path) await importJetBrainsSettings(path);
+    if (path) {
+      const { importJetBrainsSettings } = await import("./jetbrainsSettings");
+      await importJetBrainsSettings(path);
+    }
   } catch (e) {
     notifications().notify({
       level: "error",
@@ -156,6 +164,7 @@ export async function importJetBrainsRecentProjects() {
     if (!path) return;
     const result = await call(commands.recentImportJetbrains(path, false));
     void loadRecent();
+    const { recentImportSummary } = await import("./jetbrainsSettings");
     notifications().notify({
       level: result.imported || result.groups ? "info" : "warning",
       title: result.imported || result.groups ? "Recent projects imported" : "No new recent projects to import",
@@ -212,6 +221,15 @@ const desktop = (run: () => Promise<void>) => () => {
 
 export function projectActions(): Action[] {
   return [
+    {
+      id: "project.newModule",
+      title: "New Module…",
+      category: "Project",
+      icon: "module",
+      when: "projectOpen",
+      keywords: ["create module", "submodule"],
+      run: ({ arg }) => showNewModule(arg),
+    },
     {
       id: "file.newProject",
       title: "New Project…",

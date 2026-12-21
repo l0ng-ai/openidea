@@ -49,7 +49,8 @@ OpenIDEA 安装的语言服务器和调试器会装进容器，位于容器用�
 
 ### 资源限制、实时用量与内存耗尽提示
 
-- **容器运行时**：**服务 › Docker › Dev Containers** 以及远程窗口状态栏的资源组件会在当前用量（`docker stats`）旁显示容器的 CPU 和内存限制，并标明限制来源（`devcontainer.json`、Docker Compose 或 Docker 虚拟机）。MCP 工具 `devcontainer_status` 返回相同的限制、用量、`hostRequirements` 检查结果与 OOM 状态。
+- **容器运行时**：**服务 › Docker › Dev Containers** 以及远程窗口状态栏的资源组件会在当前用量（`docker stats`）旁显示容器的 CPU 和内存限制，并标明限制来源（`Local override`、`devcontainer.json`、Docker Compose 或 Docker 虚拟机）。MCP 工具 `devcontainer_status` 返回相同的限制、本机覆盖值、待重建清除状态、用量、`hostRequirements` 检查结果与 OOM 状态。
+- **在 IDE 中调整限制**：在 **服务 › Docker › Dev Containers**（面板或右键菜单）或远程窗口状态栏的资源组件中，对运行中的开发容器选择 **Change Limits…**（更改限制…）。OpenIDEA 会先校验 CPU 和内存是否超出 Docker 虚拟机上限或低于当前内存用量，按项目和本机保存覆盖值，再通过 `docker update` 立即应用正数限制（同时保留容器原有的 swap 额度），并在每次启动或重建（**在容器中重新打开**、`devcontainer_up` 或服务中的启动/重启）后自动重新应用。`devcontainer.json` 和 Compose 文件始终保持默认且不会被改写；点击 **Remove Limits** 会恢复为配置文件指定的限制，若配置文件未设置限制，由于 Docker 无法直接清除运行中容器的限制，移除记录会保存并在下次 **Rebuild Container** 时生效。
 - **触发内存限制时**：当容器因 OOM Killer 退出（`OOMKilled`）时，OpenIDEA 会在断连通知和 **服务 › Docker › Dev Containers** 面板中以通俗语言说明（例如 _"The dev container ran out of its 4 GB memory limit."_），并提供打开对应 `devcontainer.json` 或 Compose 配置文件的操作。
 
 ### 限制

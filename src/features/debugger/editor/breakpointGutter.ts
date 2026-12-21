@@ -15,7 +15,7 @@ import {
   updateBreakpoint,
   useBreakpoints,
 } from "../breakpoints/store";
-import { classFileBreakpointReason } from "@/platform/classFiles";
+import { classFileBreakpointReason, isClassFile } from "@/platform/classFiles";
 import { tx } from "@/platform/i18n";
 import { showStatusInfo } from "@/workbench/contributions";
 import { lineHasCode } from "../breakpoints/codeLines";
@@ -142,9 +142,9 @@ const BREAKPOINT_GUTTER_THEME = EditorView.theme({
 });
 
 export function breakpointGutter(ctx: EditorDocContext): Extension {
-  const reason = classFileBreakpointReason(ctx.path);
-  if (reason) {
-    const message = tx(reason);
+  const staticReason = isClassFile(ctx.path) ? classFileBreakpointReason(ctx.path) : null;
+  if (staticReason) {
+    const message = tx(staticReason);
     return ViewPlugin.fromClass(
       class {
         constructor(readonly view: EditorView) {
@@ -247,6 +247,11 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
       onHover = (e: MouseEvent) => {
         const el = (e.target as HTMLElement | null)?.closest?.<HTMLElement>(".cm-lineNumbers .cm-gutterElement");
         if (!el) return;
+        const stubReason = classFileBreakpointReason(path);
+        if (stubReason) {
+          el.title = tx(stubReason);
+          return;
+        }
         const line = lineAtEvent(this.view, e);
         const bp = line == null ? undefined : breakpointsOf(path).find((b) => b.line === line);
         const st = bp && useBreakpoints.getState().status[bp.id];
@@ -272,6 +277,11 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
           e.preventDefault();
           if (special) updateSpecial(special.id, { enabled: !special.enabled });
           else if (bp) updateBreakpoint(path, bp.id, { enabled: !bp.enabled });
+          return;
+        }
+        const stubReason = classFileBreakpointReason(path);
+        if (stubReason && !bp) {
+          showStatusInfo(tx(stubReason));
           return;
         }
         if (!canPlaceBreakpoint(ctx.language, path) && !bp) return;

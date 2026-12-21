@@ -5,6 +5,7 @@
 // change) is crates/ide-svn/tests/ij_history.rs.
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BlameLine } from "@/bindings";
 import { useI18n } from "@/platform/i18n";
@@ -78,7 +79,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  closeBlamePopup();
+  // Inside act: the popup's root renders the close now, not after the test environment is gone.
+  act(() => closeBlamePopup());
   view?.destroy();
   view = undefined;
   vi.useRealTimers();

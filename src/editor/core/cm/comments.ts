@@ -461,9 +461,52 @@ function commentEachLine(view: EditorView): boolean {
   return true;
 }
 
+/** Markup comments cannot nest. Keep existing blocks intact when wrapping live lines. */
+function toggleMarkupLines(view: EditorView, ranges: { from: number; to: number }[]): boolean {
+  const { state } = view;
+  const { doc } = state;
+  const remove: ChangeSpec[] = [];
+  const wrap: ChangeSpec[] = [];
+  for (const { from, to } of ranges) {
+    const pair = commentPairs(state, from)[0];
+    if (pair?.open !== "<!--" || pair.close !== "-->") return false;
+    const text = doc.sliceString(from, to);
+    const last = doc.lineAt(to).number;
+    for (let n = doc.lineAt(from).number; n <= last; n++) {
+      const line = doc.line(n);
+      if (!line.text.trim()) continue;
+      const start = line.from + leadingWs(line.text);
+      if (!text.startsWith(pair.open, start - from)) {
+        if (line.text.includes(pair.open) || line.text.includes(pair.close)) return false;
+        wrap.push({ from: start, insert: "<!-- " }, { from: line.from + line.text.trimEnd().length, insert: " -->" });
+        continue;
+      }
+      const inner = start - from + pair.open.length;
+      const close = text.indexOf(pair.close, inner);
+      if (close < 0) return false;
+      const end = from + close + pair.close.length;
+      const closingLine = doc.lineAt(end);
+      if (doc.sliceString(end, closingLine.to).trim()) return false;
+      n = closingLine.number;
+      // A run of spaces after the opener is indentation, not a separator.
+      const left = inner + (text[inner] === " " && text[inner + 1] !== " " ? 1 : 0);
+      const right = close - (text[close - 1] === " " ? 1 : 0);
+      remove.push({ from: start, to: from + left }, { from: from + Math.max(left, right), to: end });
+    }
+  }
+  if (!remove.length) return false;
+  view.dispatch({
+    changes: wrap.length ? wrap : remove,
+    scrollIntoView: true,
+    userEvent: wrap.length ? "input.comment" : "delete.uncomment",
+  });
+  return true;
+}
+
 /** ⌘/ in a language without line comments (CSS, HTML…): the block comment of the lines. */
 function blockCommentLines(view: EditorView): boolean {
   const ranges = selectedLines(view.state);
+  if (ranges.some((r) => r.to > view.state.doc.lineAt(r.from).to) && toggleMarkupLines(view, ranges)) return true;
   if (uncommentBlock(view, ranges)) return true;
   const { state } = view;
   if (
@@ -500,16 +543,13 @@ function lineCommentStart(state: EditorState, pos: number, token: string): numbe
   return node.from + token.length <= pos ? node.from : -1;
 }
 
-/**
- * Enter inside a `//` comment with text after the caret: the rest moves to a
- * new line that continues the comment (with the comment's own spacing).
- */
 /** Languages whose `///` (and Rust's `//!`) line comments are documentation. */
 const DOC_LINE_COMMENT_LANGS = new Set(["rust", "csharp", "dart", "swift", "fsharp", "fsharp.signature"]);
 
 /**
  * Enter at the end of a `///` / `//!` documentation line continues the documentation on the
- * next line (`/// |`), as RustRover and Rider do; plain `//` comments end there.
+ * next line (`/// |`), as RustRover and Rider do; plain `//` comments end there. In C# the text
+ * after the caret goes along, so a split `<summary></summary>` stays documentation.
  */
 export function enterAfterDocLineComment(language: string): Command {
   return (view) => {
@@ -518,12 +558,13 @@ export function enterAfterDocLineComment(language: string): Command {
     if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
     const pos = state.selection.main.head;
     const line = state.doc.lineAt(pos);
-    if (state.sliceDoc(pos, line.to).trim()) return false;
+    const rest = state.sliceDoc(pos, line.to);
     const m = /^([ \t]*)(\/\/\/|\/\/!)(?!\/)/.exec(line.text);
     if (!m || (m[2] === "//!" && language !== "rust")) return false;
+    if (rest.trim() && (language !== "csharp" || pos < line.from + m[0].length)) return false;
     const insert = `${state.lineBreak}${m[1]}${m[2]} `;
     view.dispatch({
-      changes: { from: pos, to: line.to, insert },
+      changes: { from: pos, to: rest.trim() ? pos + leadingWs(rest) : line.to, insert },
       selection: { anchor: pos + insert.length },
       scrollIntoView: true,
       userEvent: "input",
@@ -532,6 +573,10 @@ export function enterAfterDocLineComment(language: string): Command {
   };
 }
 
+/**
+ * Enter inside a `//` comment with text after the caret: the rest moves to a
+ * new line that continues the comment (with the comment's own spacing).
+ */
 export const enterInLineComment: Command = (view) => {
   const { state } = view;
   if (state.readOnly || state.selection.ranges.some((r) => !r.empty)) return false;

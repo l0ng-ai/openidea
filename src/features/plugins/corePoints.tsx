@@ -4,6 +4,7 @@
  * pulling in CodeMirror-backed plugin editors.
  */
 import {
+  projectViewSelection,
   registerEndpointProvider,
   registerSearchCategory,
   useSettingsPages,
@@ -11,14 +12,17 @@ import {
 } from "@/workbench/contributions";
 import type { PluginInfo, ThemeDef } from "@/bindings";
 import { pluginIconName } from "./pluginIcon";
-import { executeAction, registerAction } from "@/platform/actions";
+import { type ActionContext, executeAction, registerAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
-import { addContributedTheme, pluginThemeRef } from "@/platform/themes";
+import { addContributedScheme, addContributedTheme, pluginSchemeRef, pluginThemeRef } from "@/platform/themes";
+import { isEditorPalette } from "@/platform/colorScheme";
 import { currentThemeChoice, setTheme, useThemeOverride } from "@/workbench/theme";
+import { isGitActionArgument } from "@/workbench/gitActions";
 import { useProject } from "@/platform/project";
-import { Button, Kbd, T } from "@/ui";
+import { Badge, Button, Kbd, T } from "@/ui";
 import { addIconTheme, iconThemeKey, selectIconTheme, useSelectedIconTheme } from "./iconThemes";
 import { defineUiPoint, type UiItem } from "./projection";
+import { projectMergeEditor, type MergeEditorDecl } from "./mergeEditors";
 import { SecretsDetails, type SecretDecl } from "./secrets";
 import { pluginSettingsPageId } from "./settings";
 import { pluginsBackend } from "./backend";
@@ -26,19 +30,34 @@ import { isLive, runPluginCommand, usePlugins } from "./store";
 import { focusedViewItem } from "./views/PluginView";
 import styles from "./PluginsPage.module.css";
 
+/** Only commands contributed to the Project view accept its resource selection. */
+function projectCommandArg(pluginId: string, command: string) {
+  const acceptsPaths = usePlugins.getState().ui.some((item) => {
+    if (item.pluginId !== pluginId || item.point !== "menus") return false;
+    const menu = item.decl as { menu: string; command: string; projectViewContext?: boolean };
+    return menu.menu === "projectView.context" && menu.command === command && !menu.projectViewContext;
+  });
+  if (!acceptsPaths) return;
+  const paths = projectViewSelection();
+  return { path: paths[0], paths };
+}
+
 /** Unpacks an action argument: a bare path, or a menu's `{ path, paths }`. */
 export function commandArgs(arg: unknown): [string | null, string[]] {
   if (typeof arg === "string") return [arg, []];
-  const { path, paths, line, column } = (arg ?? {}) as {
+  const { path, paths, line, column, projectView } = (arg ?? {}) as {
     path?: unknown;
     paths?: unknown;
     line?: unknown;
     column?: unknown;
+    projectView?: unknown;
   };
-  if (typeof path !== "string" || !Array.isArray(paths)) return [null, []];
-  if (typeof line === "number" && typeof column === "number")
-    return [JSON.stringify({ path, line, column }), paths.filter((p): p is string => typeof p === "string")];
-  return [path, paths.filter((p): p is string => typeof p === "string")];
+  if (!Array.isArray(paths)) return [null, []];
+  const selected = paths.filter((p): p is string => typeof p === "string");
+  if (projectView && typeof projectView === "object") return [JSON.stringify(projectView), selected];
+  if (typeof path !== "string") return [null, []];
+  if (typeof line === "number" && typeof column === "number") return [JSON.stringify({ path, line, column }), selected];
+  return [path, selected];
 }
 
 export const pluginActionId = (pluginId: string, commandId: string) => `plugin.${pluginId}.${commandId}`;
@@ -49,6 +68,7 @@ interface CommandDecl {
   icon?: string | null;
   category?: string | null;
   when?: string | null;
+  hidden?: boolean;
 }
 
 function CommandsDetails({ plugin, items }: { plugin: PluginInfo; items: UiItem<CommandDecl>[] }) {
@@ -60,6 +80,13 @@ function CommandsDetails({ plugin, items }: { plugin: PluginInfo; items: UiItem<
         return (
           <li key={c.id} className={styles.item}>
             <span className={styles.itemMain}>{c.title}</span>
+            {c.hidden && (
+              <span title={tx("Not listed in Search Everywhere or the Keymap")}>
+                <Badge>
+                  <T>Hidden</T>
+                </Badge>
+              </span>
+            )}
             <Kbd action={actionId} />
             <span className={styles.mono} title={tx("Action id (bind it in Keymap)")}>
               {actionId}
@@ -209,7 +236,7 @@ function providePluginEndpoints(pluginId: string): () => void {
   };
 }
 
-/** Registers the editor-free UI points (commands, themes, icon themes, secrets, endpoints, search categories). */
+/** Registers the editor-free UI points (commands, themes, icon themes, secrets, endpoints, search categories, merge editors). */
 export function defineCoreUiPoints(): () => void {
   const disposers = [
     // Read by the backend (or straight from the store) only: defined so their items aren't reported as unknown.
@@ -217,6 +244,8 @@ export function defineCoreUiPoints(): () => void {
     defineUiPoint("serverCommands", {}),
     defineUiPoint("runConfigurations", {}),
     defineUiPoint("locales", {}),
+    // In both windows: the Settings window lists them as choices of `vcs.mergeEditor`.
+    defineUiPoint<MergeEditorDecl>("mergeEditor", { title: "Merge Editors", project: projectMergeEditor }),
     defineUiPoint<{ id: string; title: string }>("searchCategories", {
       project: ({ pluginId, decl }) => {
         let active = true;
@@ -263,14 +292,24 @@ export function defineCoreUiPoints(): () => void {
                 ? pluginIconName(pluginId, plugin.icon)
                 : "package",
           when: decl.when ?? undefined,
+          // Plumbing a gutter action, link or menu runs: kept out of Search Everywhere and the keymap.
+          hidden: decl.hidden ?? false,
           verbatim: true,
           // A command can call a model or a server; its toolbar button must show the click was taken.
           indicatesRunning: true,
           keywords: ["plugin", plugin.name, pluginId],
           description: tx`From plugin ${plugin.name}`,
-          run: async ({ arg }: { arg?: unknown }) => {
-            // A shortcut passes nothing: the plugin's focused view supplies its selected item.
-            const [path, paths] = commandArgs(arg ?? focusedViewItem(pluginId, action.id));
+          run: async ({ arg, ctx }: ActionContext) => {
+            if (isGitActionArgument(arg)) {
+              await runPluginCommand(pluginId, decl.id, null, [], arg.gitAction);
+              return;
+            }
+            // Never use a retained Project selection after focus moves to the editor.
+            const [path, paths] = commandArgs(
+              arg ??
+                focusedViewItem(pluginId, action.id) ??
+                (ctx.projectViewFocus ? projectCommandArg(pluginId, decl.id) : undefined),
+            );
             await runPluginCommand(pluginId, decl.id, path, paths);
           },
         };
@@ -293,15 +332,33 @@ export function defineCoreUiPoints(): () => void {
       Details: CommandsDetails,
     }),
     // Offered by every theme picker while the plugin is live; `followThemeSetting` applies the selected one.
+    // A theme that paints the editor also lends its editor colours to the color scheme pickers: they
+    // stay under any UI theme, while "Theme default" follows the theme.
     defineUiPoint<ThemeDef>("themes", {
       title: "Themes",
-      project: ({ pluginId, decl }, { plugin }) =>
-        addContributedTheme({
+      project: ({ pluginId, decl }, { plugin }) => {
+        const offTheme = addContributedTheme({
           id: pluginThemeRef(pluginId, decl.id),
           label: decl.name,
           kind: decl.kind === "light" ? "light" : "dark",
           origin: plugin.name,
-        }),
+          ...(decl.glass ? { glass: decl.glass } : {}),
+          ...(decl.backgroundImage ? { backgroundImage: decl.backgroundImage } : {}),
+        });
+        const offScheme = isEditorPalette(decl.tokens)
+          ? addContributedScheme({
+              id: pluginSchemeRef(pluginId, decl.id),
+              label: decl.name,
+              kind: decl.kind === "light" ? "light" : "dark",
+              origin: plugin.name,
+              tokens: decl.tokens,
+            })
+          : undefined;
+        return () => {
+          offTheme();
+          offScheme?.();
+        };
+      },
       Details: ThemesDetails,
     }),
     defineUiPoint<IconThemeDecl>("iconThemes", {

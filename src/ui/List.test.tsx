@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { HighlightedText } from "./HighlightedText";
 import { List, listNavigate } from "./List";
-import { fuzzyMatch, indexRuns } from "./match";
+import { fuzzyMatch, indexRuns, wordMatch } from "./match";
 
 type Row = { section: string } | { name: string; hits: number[] };
 const items: Row[] = [
@@ -33,6 +33,18 @@ describe("HighlightedText", () => {
     expect(fuzzyMatch("OrderController", "con")).toEqual([5, 6, 7]);
     expect(fuzzyMatch("OrderController", "oc")).toEqual([0, 5]);
     expect(fuzzyMatch("OrderController", "xyz")).toBeNull();
+  });
+
+  it("keeps match indices on the text when a letter lower-cases to two code units", () => {
+    // "İ".toLowerCase() is "i̇" (two code units), which shifted every index after it.
+    expect(fuzzyMatch("İletişimController", "con")).toEqual([8, 9, 10]);
+    expect(wordMatch("İletişimController", "con")).toEqual([8, 9, 10]);
+    expect(fuzzyMatch("İletişimForm", "if")).toEqual([0, 8]);
+    expect(fuzzyMatch("İletişimForm", "ilf")).toEqual([0, 1, 8]);
+    expect(fuzzyMatch("İletişim", "İle")).toEqual([0, 1, 2]);
+    expect(fuzzyMatch("Kayıt İşlemi", "işl")).toEqual([6, 7, 8]);
+    expect(fuzzyMatch("İletişim", "xyz")).toBeNull();
+    expect(fuzzyMatch("İ ΟΔΟΣ", "ΟΔΟΣ")).toEqual([2, 3, 4, 5]);
   });
 });
 
@@ -65,6 +77,21 @@ describe("List", () => {
     expect(screen.queryByRole("option")).toBeNull();
     const rows = screen.getAllByRole("row");
     expect(rows.map((r) => r.getAttribute("aria-rowindex"))).toEqual(["2", "3"]);
+  });
+
+  it("tints rows with their file colour (#9376)", () => {
+    render(
+      <List
+        aria-label="Targets"
+        items={["src/test/FakeGreeter.java", "src/main/FriendlyGreeter.java"]}
+        getKey={(r) => r}
+        renderItem={(r) => <span>{r}</span>}
+        rowTint={(r) => (r.includes("/test/") ? "var(--file-color-green)" : undefined)}
+      />,
+    );
+    const [test, main] = screen.getAllByRole("option");
+    expect(test!.style.getPropertyValue("--row-tint")).toBe("var(--file-color-green)");
+    expect(main!.style.getPropertyValue("--row-tint")).toBe("");
   });
 
   it("tells assistive tech which row of a table body is selected", () => {
@@ -120,6 +147,24 @@ describe("List", () => {
     expect(scroll).not.toHaveBeenCalled();
     fireEvent.keyDown(list, { key: "End" });
     expect(scroll).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the viewport where the user scrolled it while rows stream in (#9124)", () => {
+    const rows = (n: number) => Array.from({ length: n }, (_, i) => `Item ${i}`);
+    const { rerender } = render(<List items={rows(40)} getKey={(r) => r} renderItem={(r) => r} rowHeight={20} />);
+    const list = screen.getByRole("listbox");
+    Object.defineProperty(list, "clientHeight", { value: 200 });
+    Object.defineProperty(list, "scrollHeight", { value: 800 });
+    rerender(<List items={rows(41)} getKey={(r) => r} renderItem={(r) => r} rowHeight={20} />);
+    list.scrollTop = 300;
+    fireEvent.scroll(list);
+    const scroll = vi.spyOn(list, "scrollTo");
+    rerender(<List items={rows(60)} getKey={(r) => r} renderItem={(r) => r} rowHeight={20} />);
+    rerender(<List items={rows(80)} getKey={(r) => r} renderItem={(r) => r} rowHeight={20} />);
+    expect(scroll).not.toHaveBeenCalled();
+    // Moving the selection still reveals it.
+    fireEvent.keyDown(list, { key: "End" });
+    expect(scroll).toHaveBeenCalled();
   });
 
   it("highlights matched characters in rows", () => {

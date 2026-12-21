@@ -4,7 +4,7 @@ use base64::Engine;
 use ide_core::error::ErrorKind;
 use ide_core::{CancellationToken, IdeError, IdeEvent, IdeResult, IpcPath, SharedSink};
 use ide_notebook::kernel::{KernelManager, KernelOutput, KernelTarget};
-use ide_notebook::{NotebookDocument, NotebookEdit, NotebookSnapshot};
+use ide_notebook::{NotebookCellText, NotebookDocument, NotebookEdit, NotebookEditAck, NotebookSnapshot};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -70,6 +70,8 @@ struct ManagedDocument {
 }
 
 struct DocumentState {
+    // Split tabs and path aliases in one window share a single frontend session.
+    windows: HashSet<String>,
     document: NotebookDocument,
     generation: u64,
     transitioning: bool,
@@ -114,10 +116,27 @@ pub struct NotebookService {
     observer: parking_lot::RwLock<Option<Arc<dyn NotebookObserver>>>,
 }
 
+/// Reply to `notebook_edit`: a compact acknowledgement for `SetSource`, a full snapshot otherwise.
+#[derive(Clone, Debug, Serialize, Type)]
+#[serde(untagged)]
+pub enum NotebookEditResult {
+    Ack(NotebookEditAck),
+    Snapshot(NotebookSnapshot),
+}
+
+impl NotebookEditResult {
+    pub fn version(&self) -> u32 {
+        match self {
+            Self::Ack(ack) => ack.version,
+            Self::Snapshot(snapshot) => snapshot.version,
+        }
+    }
+}
+
 /// Learns each open notebook's contents after every change of them, and when it closes (the
 /// language servers' copy of its code cells).
 pub trait NotebookObserver: Send + Sync {
-    fn changed(&self, path: &Path, snapshot: &NotebookSnapshot);
+    fn changed(&self, path: &Path, cells: &[NotebookCellText]);
     fn closed(&self, path: &Path);
 }
 
@@ -164,9 +183,9 @@ impl NotebookService {
     }
 
     /// Called with the document's state locked, so observers see its changes in order.
-    fn changed(&self, path: &Path, snapshot: &NotebookSnapshot) {
+    fn changed(&self, path: &Path, document: &NotebookDocument) {
         if let Some(observer) = self.observer.read().clone() {
-            observer.changed(path, snapshot);
+            observer.changed(path, &document.cell_texts());
         }
     }
 
@@ -176,18 +195,25 @@ impl NotebookService {
     }
 
     pub fn open(&self, path: &Path) -> IdeResult<NotebookSnapshot> {
-        let path = dunce::canonicalize(path)?;
+        self.open_for(path, "")
+    }
+
+    pub(crate) fn open_for(&self, path: &Path, window: &str) -> IdeResult<NotebookSnapshot> {
+        let path = ide_core::canonicalize(path)?;
         // Serialize first load with path insertion: split views share one incarnation.
         let mut registry = self.registry.lock();
         if registry.stopped {
             return Err(IdeError::cancelled());
         }
         if let Some(id) = registry.paths.get(&path) {
-            return snapshot(&registry.documents[id]);
+            let mut state = registry.documents[id].state.lock();
+            mutable(&state)?;
+            state.windows.insert(window.to_owned());
+            return Ok(state.document.snapshot());
         }
         let document = NotebookDocument::load(&path)?;
         let initial = document.snapshot();
-        self.changed(&path, &initial);
+        self.changed(&path, &document);
         let id = initial.id.clone();
         registry.paths.insert(path.clone(), id.clone());
         registry.documents.insert(
@@ -196,6 +222,7 @@ impl NotebookService {
                 id,
                 path,
                 state: Mutex::new(DocumentState {
+                    windows: HashSet::from([window.to_owned()]),
                     document,
                     generation: 0,
                     transitioning: false,
@@ -221,13 +248,18 @@ impl NotebookService {
         snapshot(self.resolve(id)?.as_ref())
     }
 
-    pub fn edit(&self, id: &str, version: u32, edit: NotebookEdit) -> IdeResult<NotebookSnapshot> {
+    pub fn edit(&self, id: &str, version: u32, edit: NotebookEdit) -> IdeResult<NotebookEditResult> {
         let document = self.resolve(id)?;
         let mut state = document.state.lock();
         mutable(&state)?;
-        let snapshot = state.document.edit(version, edit)?;
-        self.changed(&document.path, &snapshot);
-        Ok(snapshot)
+        let source_only = matches!(edit, NotebookEdit::SetSource { .. });
+        state.document.apply_edit(version, edit)?;
+        self.changed(&document.path, &state.document);
+        if source_only {
+            Ok(NotebookEditResult::Ack(state.document.edit_ack()))
+        } else {
+            Ok(NotebookEditResult::Snapshot(state.document.snapshot()))
+        }
     }
 
     pub fn save(&self, id: &str) -> IdeResult<NotebookSnapshot> {
@@ -245,7 +277,7 @@ impl NotebookService {
             return Err(IdeError::unavailable("stop notebook execution before undo or redo"));
         }
         let snapshot = if redo { state.document.redo() } else { state.document.undo() }?;
-        self.changed(&document.path, &snapshot);
+        self.changed(&document.path, &state.document);
         Ok(snapshot)
     }
 
@@ -279,10 +311,29 @@ impl NotebookService {
         Ok(())
     }
 
+    /// Takes a notebook another program changed on disk, as an editor reloads a file without
+    /// unsaved changes: only while nothing here is unsaved, running or in a lifecycle
+    /// transition, and without touching its kernel. `None` when there was nothing to take.
+    pub fn reload_external(&self, id: &str) -> IdeResult<Option<NotebookSnapshot>> {
+        let document = self.resolve(id)?;
+        let mut state = document.state.lock();
+        if state.closed
+            || state.transitioning
+            || state.active.is_some()
+            || state.document.is_dirty()
+            || !state.document.changed_on_disk()
+        {
+            return Ok(None);
+        }
+        let snapshot = state.document.reload()?;
+        self.changed(&document.path, &state.document);
+        Ok(Some(snapshot))
+    }
+
     pub async fn reload(&self, id: &str, restart: bool) -> IdeResult<NotebookSnapshot> {
         let document = self.resolve(id)?;
         let _control = document.control.lock().await;
-        let batch = invalidate(&document)?;
+        let batch = invalidate(&mut document.state.lock())?;
         let result = async {
             let _ = self.kernels.interrupt(&document.path).await;
             self.drain(&document, batch).await?;
@@ -296,7 +347,7 @@ impl NotebookService {
                 self.kernels.shutdown_kernel(&document.path).await?;
                 let mut state = document.state.lock();
                 let snapshot = state.document.reload()?;
-                self.changed(&document.path, &snapshot);
+                self.changed(&document.path, &state.document);
                 Ok(snapshot)
             }
         }
@@ -319,16 +370,41 @@ impl NotebookService {
 
     /// Frontend disposal may arrive after project replacement has already retired this id.
     pub async fn close(&self, id: &str) -> IdeResult<()> {
+        self.close_for(id, "").await
+    }
+
+    pub(crate) async fn close_window(&self, window: &str, views: &crate::ProjectViews) {
+        let ids: Vec<_> = self.registry.lock().documents.keys().cloned().collect();
+        for id in ids {
+            if let Err(error) = self.release(&id, window, Some(views)).await {
+                tracing::warn!("notebook window cleanup: {error}");
+            }
+        }
+    }
+
+    pub(crate) async fn close_for(&self, id: &str, window: &str) -> IdeResult<()> {
+        self.release(id, window, None).await
+    }
+
+    async fn release(&self, id: &str, window: &str, detached: Option<&crate::ProjectViews>) -> IdeResult<()> {
         let document = match self.resolve(id) {
             Ok(document) => document,
             Err(error) if error.kind == ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
         };
         let _control = document.control.lock().await;
-        if document.state.lock().closed {
-            return Ok(());
-        }
-        let batch = invalidate(&document)?;
+        let batch = {
+            let mut state = document.state.lock();
+            if state.closed || !state.windows.contains(window) || detached.is_some_and(|views| views.contains(window)) {
+                return Ok(());
+            }
+            if state.windows.len() > 1 {
+                state.windows.remove(window);
+                return Ok(());
+            }
+            // Keep the last owner on failure so it can retry. Exclude new opens atomically.
+            invalidate(&mut state)?
+        };
         let result = async {
             let _ = self.kernels.interrupt(&document.path).await;
             self.drain(&document, batch).await?;
@@ -571,9 +647,8 @@ fn snapshot(document: &ManagedDocument) -> IdeResult<NotebookSnapshot> {
     Ok(state.document.snapshot())
 }
 
-fn invalidate(document: &ManagedDocument) -> IdeResult<Option<Arc<Batch>>> {
-    let mut state = document.state.lock();
-    mutable(&state)?;
+fn invalidate(state: &mut DocumentState) -> IdeResult<Option<Arc<Batch>>> {
+    mutable(state)?;
     state.transitioning = true;
     state.generation += 1;
     if let Some(batch) = &state.active {
@@ -704,8 +779,8 @@ mod tests {
         #[derive(Default)]
         struct Seen(Mutex<Vec<String>>);
         impl NotebookObserver for Seen {
-            fn changed(&self, path: &Path, snapshot: &NotebookSnapshot) {
-                let sources: Vec<&str> = snapshot.cells.iter().map(|c| c.source.as_str()).collect();
+            fn changed(&self, path: &Path, cells: &[NotebookCellText]) {
+                let sources: Vec<&str> = cells.iter().map(|c| c.source.as_str()).collect();
                 let name = path.file_name().unwrap().to_string_lossy();
                 self.0.lock().push(format!("{name}: {}", sources.join(" | ")));
             }
@@ -720,14 +795,14 @@ mod tests {
         let opened = service.open(&dir.path().join("session.ipynb")).unwrap();
         assert_eq!(
             service.path_of(&opened.id).unwrap(),
-            dunce::canonicalize(dir.path().join("session.ipynb")).unwrap()
+            ide_core::canonicalize(dir.path().join("session.ipynb")).unwrap()
         );
         let edit = NotebookEdit::SetSource { cell: "second".into(), source: "print(x + 1)".into() };
         let edited = service.edit(&opened.id, opened.version, edit).unwrap();
         service.undo(&opened.id, false).unwrap();
         // A second view of the open notebook changes nothing.
         service.open(&dir.path().join("session.ipynb")).unwrap();
-        assert!(edited.version > opened.version);
+        assert!(edited.version() > opened.version);
         service.close(&opened.id).await.unwrap();
         assert_eq!(
             *seen.0.lock(),
@@ -766,7 +841,7 @@ mod tests {
     async fn the_notebook_path_reaches_the_ui_as_the_project_tree_names_it() {
         let (dir, service, _) = fixture();
         let ui_path =
-            format!("{}/session.ipynb", ide_core::ipc_path::to_ipc(&dunce::canonicalize(dir.path()).unwrap()));
+            format!("{}/session.ipynb", ide_core::ipc_path::to_ipc(&ide_core::canonicalize(dir.path()).unwrap()));
         let snapshot = service.open(Path::new(&ui_path)).unwrap();
         assert_eq!(serde_json::to_value(&snapshot).unwrap()["path"], ui_path);
         service.shutdown().await;
@@ -865,6 +940,33 @@ mod tests {
     }
 
     #[test]
+    fn output_truncated_marker_is_delivered_without_revising_the_document() {
+        let (_dir, service, initial) = fixture();
+        let document = service.resolve(&initial.id).unwrap();
+        let cell = initial.cells[0].id.clone();
+        let admission = admit(document.clone(), vec![cell.clone()], CancellationToken::new()).unwrap();
+        let event = commit_output(
+            &document,
+            &admission.guard.batch,
+            admission.generation,
+            &cell,
+            output("output_truncated", json!({"reason": "messages"})),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(event.kind, "output_truncated");
+        assert_eq!(event.content["reason"], "messages");
+        assert_eq!(event.msg_id, "actual-parent-request");
+        assert_eq!(event.version, initial.version);
+        assert!(!event.dirty);
+        assert!(event.changed_cells.is_empty());
+        let committed = service.get(&initial.id).unwrap();
+        assert_eq!(committed.version, initial.version);
+        assert!(!committed.dirty);
+        assert!(committed.cells[0].outputs.is_empty());
+    }
+
+    #[test]
     fn invalidated_or_completed_batches_cannot_commit_and_deleted_cells_stay_deleted() {
         let (_dir, service, initial) = fixture();
         let document = service.resolve(&initial.id).unwrap();
@@ -883,9 +985,9 @@ mod tests {
             .unwrap()
             .is_none()
         );
-        assert_eq!(service.get(&initial.id).unwrap().version, deleted.version);
+        assert_eq!(service.get(&initial.id).unwrap().version, deleted.version());
         let other = initial.cells[1].id.clone();
-        invalidate(&document).unwrap();
+        invalidate(&mut document.state.lock()).unwrap();
         assert!(admission.guard.batch.cancel.is_cancelled());
         assert!(
             commit_output(
@@ -912,7 +1014,7 @@ mod tests {
             .unwrap()
             .is_none()
         );
-        assert_eq!(service.get(&initial.id).unwrap().version, deleted.version);
+        assert_eq!(service.get(&initial.id).unwrap().version, deleted.version());
     }
 
     #[tokio::test]
@@ -927,7 +1029,7 @@ mod tests {
             .unwrap();
         let reloaded = service.reload(&initial.id, false).await.unwrap();
         assert_eq!(reloaded.id, initial.id);
-        assert!(reloaded.version > changed.version);
+        assert!(reloaded.version > changed.version());
         assert_eq!(reloaded.cells[0].source, "x = 1");
         assert!(!reloaded.dirty);
         let document = service.resolve(&initial.id).unwrap();
@@ -939,6 +1041,51 @@ mod tests {
             if error.kind == ErrorKind::NotFound));
         drop(admission);
         service.shutdown().await;
+    }
+
+    #[test]
+    fn a_change_on_disk_reloads_only_a_notebook_without_unsaved_changes() {
+        let (dir, service, initial) = fixture();
+        let path = dir.path().join("session.ipynb");
+        // Nothing changed on disk, or only this notebook's own save: nothing to take.
+        assert!(service.reload_external(&initial.id).unwrap().is_none());
+        let external = |source: &str| {
+            std::fs::write(
+                &path,
+                serde_json::to_vec(&json!({
+                    "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+                    "cells": [
+                        {"id":"first","cell_type":"code","metadata":{},"source":source,"outputs":[
+                            {"output_type":"stream","name":"stdout","text":"ran elsewhere\n"}
+                        ],"execution_count":1},
+                    ]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        };
+        external("x = 2");
+        let reloaded = service.reload_external(&initial.id).unwrap().expect("taken from disk");
+        assert_eq!(reloaded.id, initial.id);
+        assert!(reloaded.version > initial.version);
+        assert_eq!(reloaded.cells.len(), 1);
+        assert_eq!(reloaded.cells[0].source, "x = 2");
+        assert_eq!(reloaded.cells[0].execution_count, Some(1));
+        assert!(!reloaded.dirty);
+        assert!(service.reload_external(&initial.id).unwrap().is_none());
+
+        // Unsaved changes here win: the change on disk is left for Save to report.
+        let edited = service
+            .edit(
+                &reloaded.id,
+                reloaded.version,
+                NotebookEdit::SetSource { cell: "first".into(), source: "mine".into() },
+            )
+            .unwrap();
+        external("x = 3");
+        assert!(service.reload_external(&initial.id).unwrap().is_none());
+        assert_eq!(service.get(&initial.id).unwrap().cells[0].source, "mine");
+        assert_eq!(service.get(&initial.id).unwrap().version, edited.version());
     }
 
     #[test]
@@ -990,5 +1137,110 @@ mod tests {
         let undone = service.undo(&initial.id, false).unwrap();
         assert_eq!(undone.cells[0].source, "x = 1");
         service.close(&initial.id).await.unwrap();
+    }
+
+    fn fixture_with_outputs() -> (tempfile::TempDir, Arc<NotebookService>, NotebookSnapshot) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("outputs.ipynb");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&json!({
+                "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+                "cells": [{
+                    "id": "plot",
+                    "cell_type": "code",
+                    "metadata": {},
+                    "source": "plot()",
+                    "outputs": [{
+                        "output_type": "display_data",
+                        "data": { "image/png": "A".repeat(2048), "text/plain": "<Figure>" },
+                        "metadata": {}
+                    }],
+                    "execution_count": 1
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let service = NotebookService::new(dir.path().join("kernels"), Arc::new(ide_core::NullSink));
+        let snapshot = service.open(&path).unwrap();
+        (dir, service, snapshot)
+    }
+
+    #[test]
+    fn set_source_does_not_return_full_outputs() {
+        let (_dir, service, initial) = fixture_with_outputs();
+        assert_eq!(initial.cells[0].outputs[0]["data"]["image/png"].as_str().unwrap().len(), 2048);
+        let edited = service
+            .edit(
+                &initial.id,
+                initial.version,
+                NotebookEdit::SetSource { cell: "plot".into(), source: "plot(1)".into() },
+            )
+            .unwrap();
+        let value = serde_json::to_value(&edited).unwrap();
+        assert!(value.get("cells").is_none(), "SetSource must acknowledge without resending cell outputs: {value}");
+        assert_eq!(value["version"], edited.version());
+        assert_eq!(value["dirty"], true);
+        assert_eq!(value["canUndo"], true);
+        assert!(matches!(edited, NotebookEditResult::Ack(_)));
+        assert_eq!(service.get(&initial.id).unwrap().cells[0].source, "plot(1)");
+        assert_eq!(
+            service.get(&initial.id).unwrap().cells[0].outputs[0]["data"]["image/png"].as_str().unwrap().len(),
+            2048
+        );
+    }
+
+    #[test]
+    fn structural_edit_still_returns_a_snapshot() {
+        let (_dir, service, initial) = fixture_with_outputs();
+        let edited = service
+            .edit(
+                &initial.id,
+                initial.version,
+                NotebookEdit::InsertCell { after: Some("plot".into()), cell_type: "markdown".into() },
+            )
+            .unwrap();
+        let NotebookEditResult::Snapshot(edited) = edited else {
+            panic!("structural edit must return a snapshot");
+        };
+        assert_eq!(edited.cells.len(), 2);
+        assert_eq!(edited.cells[0].outputs[0]["data"]["image/png"].as_str().unwrap().len(), 2048);
+        assert_eq!(edited.cells[1].cell_type, "markdown");
+    }
+
+    #[test]
+    fn set_source_after_a_cell_ran_does_not_return_full_outputs() {
+        let (_dir, service, initial) = fixture_with_outputs();
+        let document = service.resolve(&initial.id).unwrap();
+        let admission = admit(document.clone(), vec!["plot".into()], CancellationToken::new()).unwrap();
+        commit_output(
+            &document,
+            &admission.guard.batch,
+            admission.generation,
+            "plot",
+            output("stream", json!({"name":"stdout","text":"ran\n"})),
+        )
+        .unwrap();
+        drop(admission);
+        let ran = service.get(&initial.id).unwrap();
+        assert!(ran.version > initial.version);
+        let edited = service
+            .edit(
+                &initial.id,
+                initial.version,
+                NotebookEdit::SetSource { cell: "plot".into(), source: "plot(2)".into() },
+            )
+            .unwrap();
+        let value = serde_json::to_value(&edited).unwrap();
+        assert!(
+            value.get("cells").is_none(),
+            "SetSource after execution must acknowledge without resending outputs: {value}"
+        );
+        assert!(edited.version() > ran.version);
+        assert!(matches!(edited, NotebookEditResult::Ack(_)));
+        let current = service.get(&initial.id).unwrap();
+        assert_eq!(current.cells[0].source, "plot(2)");
+        assert!(current.cells[0].outputs.iter().any(|output| output["text"] == "ran\n"));
     }
 }

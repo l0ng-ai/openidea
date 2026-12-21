@@ -25,14 +25,18 @@ import {
   type Sdk,
   type SdkKind,
 } from "@/platform/ipc";
-import { useProject } from "@/platform/project";
+import { choosePath } from "@/platform/choosePath";
+import { dirname, useProject } from "@/platform/project";
+import { isModuleLocation } from "@/platform/projectModules";
 import { useTx, useTxTemplate } from "@/platform/i18n";
 import { logError } from "@/platform/errorLog";
-import { isRemoteWindow } from "@/platform/remote";
+import { openRemoteProject } from "@/workbench/projectWindow";
+import { isRemoteWindow, remoteLocation, useRemote } from "@/platform/remote";
 import { windowBackgroundHex } from "@/workbench/theme";
 import { WindowDialogFrame } from "@/workbench/WindowDialogFrame";
 import {
   Checkbox,
+  DependencyPicker,
   Dialog,
   type DialogButton,
   Icon,
@@ -54,7 +58,7 @@ import {
   versionAtLeast,
   type Values,
 } from "./newProjectTemplate";
-import { defaultProjectDirectory, openProjectInWindow } from "./windows";
+import { defaultProjectDirectory, openProjectWithPolicy } from "./windows";
 import styles from "./newProject.module.css";
 
 const useNewProject = create<{ open: boolean }>(() => ({ open: false }));
@@ -77,7 +81,7 @@ export function openCreatedProject(dir: string) {
   void getCurrentWebviewWindow()
     .setFocus()
     .catch(() => {});
-  return openProjectInWindow(dir, useProject.getState().project !== null);
+  return openProjectWithPolicy(dir);
 }
 
 export function NewProjectOverlay() {
@@ -120,25 +124,32 @@ function errorText(e: unknown) {
 const LOCATION_KEY = "openidea.newProject.location";
 const DEFAULT_NAME = "untitled";
 
-function lastLocation(): string {
+function lastLocation(key: string): string {
   try {
-    return localStorage.getItem(LOCATION_KEY) ?? "";
+    return localStorage.getItem(key) ?? "";
   } catch {
     return "";
   }
 }
 
-function saveLocation(dir: string) {
+function saveLocation(key: string, dir: string) {
   try {
-    localStorage.setItem(LOCATION_KEY, dir);
+    localStorage.setItem(key, dir);
   } catch {
     // Not kept: the next project starts from the default location.
   }
 }
 
+function locationKey(): string {
+  const target = useRemote.getState().session?.target;
+  return target ? `${LOCATION_KEY}.${remoteLocation(target, "/")}` : LOCATION_KEY;
+}
+
 /** Default Project Directory, else where the last project was created, else the parent of the open project. */
 function initialLocation(): string {
-  const preset = defaultProjectDirectory() || lastLocation();
+  const remote = useRemote.getState().session;
+  if (remote) return lastLocation(locationKey()) || dirname(remote.root);
+  const preset = defaultProjectDirectory() || lastLocation(LOCATION_KEY);
   if (preset) return preset;
   const root = useProject.getState().project?.root;
   return root ? root.slice(0, Math.max(root.lastIndexOf("/"), 1)) : "";
@@ -269,6 +280,7 @@ function saveDialogSize(size: { w: number; h: number }) {
 }
 
 interface FrameProps {
+  title?: string;
   standalone: boolean;
   onClose: () => void;
   buttons: readonly DialogButton[];
@@ -280,11 +292,11 @@ interface FrameProps {
 }
 
 /** The wizard's own window, or a dialog in the page. */
-function Frame({ standalone, onClose, buttons, children, form = false, sidebar }: FrameProps) {
+function Frame({ title = "New Project", standalone, onClose, buttons, children, form = false, sidebar }: FrameProps) {
   if (standalone)
     return (
       <WindowDialogFrame
-        title="New Project"
+        title={title}
         buttons={buttons}
         onCancel={onClose}
         sidebar={sidebar}
@@ -296,7 +308,7 @@ function Frame({ standalone, onClose, buttons, children, form = false, sidebar }
   return form ? (
     <Dialog
       open
-      title="New Project"
+      title={title}
       onClose={onClose}
       width={860}
       resizable="both"
@@ -310,7 +322,7 @@ function Frame({ standalone, onClose, buttons, children, form = false, sidebar }
       {children}
     </Dialog>
   ) : (
-    <Dialog open title="New Project" onClose={onClose} width={860} buttons={buttons}>
+    <Dialog open title={title} onClose={onClose} width={860} buttons={buttons}>
       {children}
     </Dialog>
   );
@@ -324,11 +336,16 @@ export function NewProjectDialog({
   onClose,
   standalone = false,
   onCreated,
+  moduleRoot,
+  location: presetLocation,
 }: {
   onClose: () => void;
   standalone?: boolean;
   /** Opens the created project; defaults to opening it from this window. */
-  onCreated?: (dir: string) => Promise<void>;
+  onCreated?: (dir: string, values?: Values) => Promise<void>;
+  /** New Module reuses the generators, keeping the result in the open project. */
+  moduleRoot?: string;
+  location?: string;
 }) {
   const tx = useTx();
   const txTemplate = useTxTemplate();
@@ -345,13 +362,17 @@ export function NewProjectDialog({
   const [nameEdited, setNameEdited] = useState(false);
   /** The project path last found taken (something other than an empty folder is there). */
   const [takenPath, setTakenPath] = useState<string | null>(null);
-  const [location, setLocation] = useState(initialLocation);
-  const [git, setGit] = useState(true);
+  const [location, setLocation] = useState(() => presetLocation ?? initialLocation());
+  const [git, setGit] = useState(!moduleRoot);
   /** Values the user set, per generator; the rest are rendered defaults. */
   const [edited, setEdited] = useState<Record<string, Values>>({});
   const [dynamic, setDynamic] = useState<{ id: string; key: string; fields: Field[] } | null>(null);
   const [dynamicError, setDynamicError] = useState<string | null>(null);
-  const [requirements, setRequirements] = useState<Requirement[]>([]);
+  // Tagged with their generator, so another generator's warnings don't linger until its own check returns.
+  const [requirements, setRequirements] = useState<{ generator: string; list: Requirement[] }>({
+    generator: "",
+    list: [],
+  });
   /** Installed SDKs by kind, once detected. */
   const [sdks, setSdks] = useState<Partial<Record<string, Sdk[]>>>({});
   const detecting = useRef(new Set<string>());
@@ -372,13 +393,13 @@ export function NewProjectDialog({
   }, [configuring]);
 
   useEffect(() => {
-    if (initialLocation()) return;
+    if (presetLocation || initialLocation()) return;
     // Otherwise the user's home.
     void import("@tauri-apps/api/path")
       .then((p) => p.homeDir())
       .then(setLocation)
       .catch(() => {});
-  }, []);
+  }, [presetLocation]);
 
   useEffect(() => {
     commands
@@ -389,10 +410,15 @@ export function NewProjectDialog({
 
   const generator = catalog?.find((g) => g.id === selected) ?? null;
   const ownValues = edited[selected] ?? NO_VALUES;
-  // A project service's metadata depends only on its server.
-  const dynamicKey = `${selected}\0${ownValues.server ?? ""}`;
+  // A project service's metadata depends only on its server (and, for .NET, the pinned SDK).
+  const dynamicKey = `${selected}\0${ownValues.server ?? ""}\0${ownValues.sdk ?? ""}`;
   const dynamicFields = dynamic && dynamic.key === dynamicKey ? dynamic.fields : NO_FIELDS;
-  const fields = useMemo(() => [...(generator?.fields ?? []), ...dynamicFields], [generator, dynamicFields]);
+  // A service's field with the id of a fixed one (.NET's installed templates) takes its place.
+  const fields = useMemo(() => {
+    const own = generator?.fields ?? [];
+    const replaced = own.map((f) => dynamicFields.find((d) => d.id === f.id) ?? f);
+    return [...replaced, ...dynamicFields.filter((d) => !own.some((f) => f.id === d.id))];
+  }, [generator, dynamicFields]);
   const xcode = isXcodeTemplate(generator);
   const values = useMemo(() => {
     const remembered = rememberedValues();
@@ -410,7 +436,9 @@ export function NewProjectDialog({
     const request = nextRequestId();
     let live = true;
     const timer = setTimeout(() => {
-      call(commands.scaffoldOptions(generator.id, { server: ownValues.server ?? "" }, request))
+      call(
+        commands.scaffoldOptions(generator.id, { server: ownValues.server ?? "", sdk: ownValues.sdk ?? "" }, request),
+      )
         .then((f) => live && setDynamic({ id: generator.id, key: dynamicKey, fields: f }))
         .catch((e: unknown) => live && !isCancelled(e) && setDynamicError(errorText(e)));
     }, 400);
@@ -419,7 +447,7 @@ export function NewProjectDialog({
       clearTimeout(timer);
       void commands.cancelRequest(request).catch(() => {});
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- refetch per generator and server only
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- refetch per generator, server and SDK only
   }, [dynamicKey, generator?.dynamic]);
 
   useEffect(() => {
@@ -427,8 +455,8 @@ export function NewProjectDialog({
     let live = true;
     const timer = setTimeout(() => {
       call(commands.scaffoldRequirements(generator.id, JSON.parse(valuesKey) as Values))
-        .then((r) => live && setRequirements(r))
-        .catch(() => live && setRequirements([]));
+        .then((list) => live && setRequirements({ generator: generator.id, list }))
+        .catch(() => live && setRequirements({ generator: generator.id, list: [] }));
     }, 300);
     return () => {
       live = false;
@@ -453,15 +481,20 @@ export function NewProjectDialog({
 
   const syntaxError = projectNameError(name);
   const folder = projectFolder(generator?.directory, fields, name, ownValues);
-  const path = location.trim() && !syntaxError ? joinPath(location.trim(), folder) : "";
+  const remote = useRemote((s) => s.session);
+  const invalidLocation = !!remote && remote.os !== "windows" && !location.trim().startsWith("/");
+  const path = location.trim() && !syntaxError && !invalidLocation ? joinPath(location.trim(), folder) : "";
+  const moduleLocationError = moduleRoot && path && !isModuleLocation(moduleRoot, path);
   const nameError =
     syntaxError ??
+    (invalidLocation ? "Enter an absolute location" : null) ??
+    (moduleLocationError ? "Create the module inside the opened project" : null) ??
     namePatternError(generator?.namePattern, name) ??
     (path && takenPath === path ? "A folder with this name already exists and is not empty" : null);
 
   useEffect(() => {
     const dir = location.trim();
-    if (nameEdited || !dir) return;
+    if (nameEdited || !dir || invalidLocation) return;
     let live = true;
     const timer = setTimeout(() => {
       call(commands.scaffoldFreeName(dir, DEFAULT_NAME))
@@ -472,7 +505,7 @@ export function NewProjectDialog({
       live = false;
       clearTimeout(timer);
     };
-  }, [location, nameEdited]);
+  }, [location, nameEdited, invalidLocation]);
 
   useEffect(() => {
     if (!path) return;
@@ -492,26 +525,24 @@ export function NewProjectDialog({
   }, [path]);
   const visibleFields = fields.filter((f) => isVisible(f, values));
   const invalidField = visibleFields.find((f) => fieldError(f, values[f.id] ?? ""));
-  const missing = requirements.filter((r) => !r.satisfied);
-  const loadingDynamic = !!generator?.dynamic && !dynamicFields.length && !dynamicError;
+  const missing = requirements.generator === generator?.id ? requirements.list.filter((r) => !r.satisfied) : [];
+  // A service with nothing to add (`dotnet` missing) leaves the fixed fields, which is a loaded answer.
+  const loadingDynamic = !!generator?.dynamic && dynamic?.key !== dynamicKey && !dynamicError;
   const invalid =
     !generator || !!nameError || !location.trim() || !!invalidField || missing.length > 0 || loadingDynamic;
 
   const browse = async () => {
-    if (!isTauri()) return;
-    const { open } = await import("@/platform/dialog");
-    const picked = await open({
+    const dir = await choosePath({
       directory: true,
-      multiple: false,
       title: "Project Location",
-      defaultPath: location || undefined,
+      defaultPath: invalidLocation ? undefined : location || undefined,
     });
-    const dir = Array.isArray(picked) ? picked[0] : picked;
     if (dir) setLocation(dir);
   };
 
   const createProject = async () => {
     if (invalid || job || !generator) return;
+    const key = locationKey();
     const request = nextRequestId();
     const channel = new Channel<ScaffoldEvent>();
     const next: Job = {
@@ -542,21 +573,32 @@ export function NewProjectDialog({
           channel,
         ),
       );
-      saveLocation(location.trim());
+      if (!moduleRoot) saveLocation(key, location.trim());
       saveRemembered(fields, submitted);
       if (onCreated) {
-        await onCreated(dir);
+        if (moduleRoot) await onCreated(dir, submitted);
+        else await onCreated(dir);
         return;
       }
       onClose();
-      await openProjectInWindow(dir, useProject.getState().project !== null);
+      if (remote) await openRemoteProject(remote.target, dir);
+      else await openProjectWithPolicy(dir);
     } catch (e) {
       if (isCancelled(e)) setJob(null);
       else setJob((j) => (j ? { ...j, error: errorText(e) } : j));
     }
   };
 
-  if (job) return <ProgressView job={job} standalone={standalone} onBack={() => setJob(null)} onClose={onClose} />;
+  if (job)
+    return (
+      <ProgressView
+        title={moduleRoot ? "New Module" : "New Project"}
+        job={job}
+        standalone={standalone}
+        onBack={() => setJob(null)}
+        onClose={onClose}
+      />
+    );
 
   const choosingTemplate = xcode && xcodeStep === "template";
   const buttons: DialogButton[] = choosingTemplate
@@ -602,7 +644,19 @@ export function NewProjectDialog({
                     : setSelected(g.id)
                 }
               >
-                {g.id === XCODE_ENTRY ? <XcodeIcon /> : <Icon name={hasIcon(g.icon) ? g.icon : "folder"} />}
+                {g.id === XCODE_ENTRY ? (
+                  <XcodeIcon />
+                ) : g.iconSvg ? (
+                  <img
+                    src={`data:image/svg+xml;utf8,${encodeURIComponent(g.iconSvg)}`}
+                    width={16}
+                    height={16}
+                    alt=""
+                    className={styles.appIcon}
+                  />
+                ) : (
+                  <Icon name={hasIcon(g.icon) ? g.icon : "folder"} />
+                )}
                 <span>{tx(g.name)}</span>
               </button>
             ))}
@@ -633,7 +687,7 @@ export function NewProjectDialog({
           id="np-name"
           data-autofocus
           value={name}
-          invalid={!!nameError}
+          invalid={!!nameError && !invalidLocation}
           onChange={(e) => {
             setNameEdited(true);
             setName(e.target.value);
@@ -645,6 +699,7 @@ export function NewProjectDialog({
         <div className={styles.location}>
           <Input
             id="np-location"
+            invalid={invalidLocation}
             variant="bare"
             className={styles.locationInput}
             value={location}
@@ -660,9 +715,12 @@ export function NewProjectDialog({
         </div>
         <span />
         <div className={nameError ? `${styles.hint} ${styles.hintError}` : styles.hint}>
-          {nameError ? txTemplate(nameError) : path && txTemplate(`Project will be created in: ${path}`)}
+          {nameError
+            ? txTemplate(nameError)
+            : path &&
+              txTemplate(moduleRoot ? `Module will be created in: ${path}` : `Project will be created in: ${path}`)}
         </div>
-        {generator?.git && (
+        {generator?.git && !moduleRoot && (
           <>
             <span />
             <Checkbox checked={git} onChange={setGit} label="Create Git repository" />
@@ -737,7 +795,13 @@ export function NewProjectDialog({
       </Frame>
     );
   return (
-    <Frame standalone={false} form onClose={onClose} buttons={buttons}>
+    <Frame
+      title={moduleRoot ? "New Module" : "New Project"}
+      standalone={false}
+      form
+      onClose={onClose}
+      buttons={buttons}
+    >
       <SplitGroup
         className={styles.layout}
         elementRef={layout}
@@ -929,7 +993,14 @@ function FieldRow({
       />
     );
   } else if (kind.type === "dependencies")
-    control = <DependencyPicker id={id} groups={kind.groups} value={value} onChange={onChange} />;
+    control = (
+      <DependencyPicker
+        id={id}
+        groups={kind.groups}
+        chosen={value.split(",").filter(Boolean)}
+        onChange={(ids) => onChange(ids.join(","))}
+      />
+    );
   else
     control = (
       <Input
@@ -953,72 +1024,14 @@ function FieldRow({
   );
 }
 
-/** Ids picked out of grouped items (Spring starters, Quarkus extensions); the value is comma-separated. */
-function DependencyPicker({
-  id,
-  groups,
-  value,
-  onChange,
-}: {
-  id: string;
-  groups: { name: string; items: { id: string; name: string; description: string }[] }[];
-  value: string;
-  onChange: (value: string) => void;
-}) {
-  const tx = useTx();
-  const [filter, setFilter] = useState("");
-  const chosen = value.split(",").filter(Boolean);
-  const toggle = (dep: string) =>
-    onChange((chosen.includes(dep) ? chosen.filter((d) => d !== dep) : [...chosen, dep]).join(","));
-  const names = new Map(groups.flatMap((g) => g.items.map((i) => [i.id, i.name] as const)));
-  const q = filter.trim().toLowerCase();
-  const shown = groups
-    .map((g) => ({
-      ...g,
-      items: g.items.filter((i) => !q || i.name.toLowerCase().includes(q) || i.description.toLowerCase().includes(q)),
-    }))
-    .filter((g) => g.items.length);
-  return (
-    <div className={styles.dependencies}>
-      {chosen.length > 0 && (
-        <div className={styles.chips}>
-          {chosen.map((d) => (
-            <button
-              key={d}
-              type="button"
-              className={styles.chip}
-              onClick={() => toggle(d)}
-              aria-label={tx`Remove ${names.get(d) ?? d}`}
-            >
-              {names.get(d) ?? d}
-              <Icon name="close" size={12} />
-            </button>
-          ))}
-        </div>
-      )}
-      <Input id={id} value={filter} placeholder="Search" onChange={(e) => setFilter(e.target.value)} />
-      <div className={styles.depList}>
-        {shown.map((g) => (
-          <div key={g.name}>
-            <div className={styles.groupLabel}>{g.name}</div>
-            {g.items.map((i) => (
-              <div key={i.id} className={styles.depItem} title={i.description}>
-                <Checkbox checked={chosen.includes(i.id)} onChange={() => toggle(i.id)} label={i.name} />
-              </div>
-            ))}
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 function ProgressView({
+  title,
   job,
   standalone,
   onBack,
   onClose,
 }: {
+  title: string;
   job: Job;
   standalone: boolean;
   onBack: () => void;
@@ -1047,6 +1060,7 @@ function ProgressView({
   }, [standalone, failed, job]);
   return (
     <Frame
+      title={title}
       standalone={standalone}
       onClose={() => (failed ? onClose() : job.cancel())}
       buttons={

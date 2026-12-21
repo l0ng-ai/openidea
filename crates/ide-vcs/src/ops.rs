@@ -153,7 +153,7 @@ pub(crate) fn continue_op<T>(r: &Repo, stage: bool, run_command: impl FnOnce(&[&
             if !unstaged.iter().all(|p| staged.contains(p)) {
                 return Err(IdeError::invalid(UNSTAGED_CHANGES_PREVENT_REBASE));
             }
-            cli::run_paths(r.root(), &["add", "-u"], &unstaged)?;
+            cli::run_paths(r.root(), &["--literal-pathspecs", "add", "-u", "--"], &unstaged)?;
         }
     }
     let args: &[&str] = match op {
@@ -166,7 +166,7 @@ pub(crate) fn continue_op<T>(r: &Repo, stage: bool, run_command: impl FnOnce(&[&
     };
     let result = run_command(args);
     let finished = finish_operation(r);
-    result.and_then(|value| finished.map(|()| value))
+    crate::preserve::with_restored(result, finished)
 }
 
 pub(crate) fn commit_apply_message(
@@ -177,7 +177,7 @@ pub(crate) fn commit_apply_message(
     out: &dyn Fn(String),
 ) -> IdeResult<()> {
     let mut file = tempfile::NamedTempFile::new_in(&r.git_dir)?;
-    file.write_all(message.as_bytes())?;
+    file.write_all(&crate::write::commit_message_bytes(r, message)?)?;
     let path = file.path().to_str().ok_or_else(|| IdeError::invalid("Invalid commit message file path"))?;
     let flags = crate::write::commit_metadata_flags(
         options.sign_off,
@@ -202,7 +202,7 @@ pub(crate) fn abort_op(
     }
     let result = cli::run_streaming(r.root(), &[op, "--abort"], cancel, out);
     let finished = finish_operation(r);
-    result.and(finished)
+    crate::preserve::with_restored(result, finished)
 }
 
 pub(crate) fn finish_merge(
@@ -223,7 +223,7 @@ pub(crate) fn finish_merge(
     }
     let result = cli::run_streaming(r.root(), &["merge", "--continue"], cancel, out);
     let finished = finish_operation(r);
-    result.and(finished)
+    crate::preserve::with_restored(result, finished)
 }
 
 pub(crate) fn skip_op<T>(r: &Repo, run_command: impl FnOnce(&[&str]) -> IdeResult<T>) -> IdeResult<T> {
@@ -233,7 +233,7 @@ pub(crate) fn skip_op<T>(r: &Repo, run_command: impl FnOnce(&[&str]) -> IdeResul
     }
     let result = run_command(&[op, "--skip"]);
     let finished = finish_operation(r);
-    result.and_then(|value| finished.map(|()| value))
+    crate::preserve::with_restored(result, finished)
 }
 
 /// Merge commits need a mainline (`-m`), which IDEA doesn't offer for cherry-pick / revert.
@@ -453,7 +453,7 @@ pub(crate) fn interactive_rebase(
                 ));
             }
             let file = work.join(format!("msg-{i}"));
-            std::fs::write(&file, m)?;
+            std::fs::write(&file, crate::write::commit_message_bytes(r, m)?)?;
             // After a step that was skipped or came out empty, HEAD is still the commit below.
             let mut made = format!("test \"$(git rev-parse HEAD)\" != \"$(cat {})\"", head_before(i));
             // When its target was skipped, Git melds the squash into the commit below and so
@@ -493,7 +493,7 @@ pub(crate) fn run_rebase_todo(
     let result = cli::run_streaming_env(r.root(), args, &env, cancel, out);
     // A stopped rebase still needs the message files for its remaining `exec` lines.
     let finished = finish_operation(r);
-    result.and(finished)
+    crate::preserve::with_restored(result, finished)
 }
 
 /// Once a rebase / merge / cherry-pick / revert is over, brings back the local changes
@@ -659,13 +659,22 @@ pub(crate) fn delete_tag_on_remotes(
 }
 
 /// Tag names, sorted.
-pub(crate) fn tags(r: &Repo) -> IdeResult<Vec<String>> {
-    let repo = r.gix()?;
+pub(crate) fn tags_in(repo: &gix::Repository) -> IdeResult<Vec<String>> {
+    #[cfg(test)]
+    TAG_SCANS.set(TAG_SCANS.get() + 1);
     let refs = repo.references().map_err(gx)?;
     let mut out: Vec<String> =
         refs.tags().map_err(gx)?.filter_map(Result::ok).map(|t| crate::repo::to_string(t.name().shorten())).collect();
     out.sort();
     Ok(out)
+}
+
+#[cfg(test)]
+thread_local!(static TAG_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+#[cfg(test)]
+pub(crate) fn tag_scans() -> usize {
+    TAG_SCANS.get()
 }
 
 /// Tracked files that differ between `rev` and the working tree (Compare with Local).

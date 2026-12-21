@@ -47,7 +47,8 @@ pub(crate) async fn fetch(
         if offset > 0 {
             request = request.header(RANGE, format!("bytes={offset}-"));
         }
-        let response = request.send().await.map_err(|error| IdeError::unavailable(error.to_string()))?;
+        let response =
+            request.send().await.map_err(|error| IdeError::unavailable(ide_http::client::describe(&error)))?;
         let status = response.status();
 
         if status == StatusCode::RANGE_NOT_SATISFIABLE && offset > 0 {
@@ -171,7 +172,7 @@ async fn append_body(
                 progress(downloaded, total);
             }
             Ok(None) => break Ok(()),
-            Err(error) => break Err(IdeError::unavailable(error.to_string())),
+            Err(error) => break Err(IdeError::unavailable(ide_http::client::describe(&error))),
         }
     };
     // tokio writes in the background: flush even when the body broke off, so the bytes

@@ -6,8 +6,9 @@ import clsx from "clsx";
 import { create } from "zustand";
 import { emitTo } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { AUX_CLOSED, EDITOR_READY, type AuxCloseResult, type EditorReadyResult } from "@/platform/auxWindow";
+import { EDITOR_READY, installAuxCloseGuard, type EditorReadyResult } from "@/platform/auxWindow";
 import { setContext } from "@/platform/context";
+import { logError } from "@/platform/errorLog";
 import { t, tx } from "@/platform/i18n";
 import { isImeKey } from "@/platform/ime";
 import { commands, type EditorLaunch } from "@/platform/ipc";
@@ -52,11 +53,19 @@ async function reportReady(parent: string, result: Omit<EditorReadyResult, "labe
  * window keeps its processes and any copy of the same file it still has open.
  */
 async function settleUnsaved(models: DocModel[], project: string | null): Promise<boolean> {
-  const dirty = models.filter((model) => model.getMeta().dirty);
+  let dirty = models.filter((model) => model.getMeta().dirty);
   if (dirty.length === 0) return true;
   if (useProject.getState().settings?.files?.autoSave !== false) {
-    await Promise.all(dirty.map((model) => model.save("auto")));
-    return true;
+    // A failed write must not take the whole close down with it: the model that threw stays
+    // dirty and the unsaved prompt below stays reachable for the other files (like the
+    // manager's own autosave, which logs the failure the same way).
+    await Promise.all(
+      dirty.map((model) => model.save("auto").catch((e) => logError(`autosave of ${model.path} failed`, e))),
+    );
+    // Autosave refuses to overwrite a file changed on disk (and untitled drafts have no file to
+    // write to): whatever stayed dirty asks before the close, like with autosave off.
+    dirty = models.filter((model) => model.getMeta().dirty);
+    if (dirty.length === 0) return true;
   }
   const answer = await ask({
     title: t("app.unsaved.title"),
@@ -67,8 +76,13 @@ async function settleUnsaved(models: DocModel[], project: string | null): Promis
     ],
     icon: "warning",
   });
-  if (answer.button === "save") await Promise.all(dirty.map((model) => model.save("explicit")));
-  return answer.button === "save" || answer.button === "discard";
+  if (answer.button === "save") {
+    await Promise.all(dirty.map((model) => model.save("explicit")));
+    // A save the document refused (its file turned read-only, or newer text was typed while it
+    // ran) leaves it dirty: the window stays open instead of dropping the edit.
+    return models.every((model) => !model.getMeta().dirty);
+  }
+  return answer.button === "discard";
 }
 
 /** Loads the launch's file or tab into this window's editor. */
@@ -76,47 +90,27 @@ export function activateEditorWindow(parent: string): () => void {
   let projectName: string | null = null;
   const native = getCurrentWindow();
   let disposed = false;
-  let closing = false;
-  let stopClose: (() => void) | undefined;
-  void native
-    .onCloseRequested(async (event) => {
-      if (closing) {
-        event.preventDefault();
-        return;
-      }
-      closing = true;
+  const stopClose = installAuxCloseGuard({
+    parent,
+    warnLabel: "editor window",
+    onClose: async () => {
       const models = [...editorController().manager.byId.values()];
-      let closed = false;
-      try {
-        await Promise.all(models.map((model) => model.sync.whenIdle()));
-        closed = await settleUnsaved(models, projectName);
-        if (closed) {
-          for (const model of models) model.dispose();
-          await Promise.all(
-            models.map((model) =>
-              commands.docClose(model.doc).catch((error) => console.warn("cannot release editor document", error)),
-            ),
-          );
-        }
-      } catch (error) {
-        notifications().notify({ level: "error", title: tx("Could not close editor"), body: String(error) });
-      } finally {
-        if (!closed) event.preventDefault();
-        const result: AuxCloseResult = {
-          label: native.label,
-          closed,
-          documents: closed ? models.map((model) => model.doc) : [],
-        };
-        await emitTo(parent, AUX_CLOSED, result).catch((error) =>
-          console.warn("cannot report editor window close", error),
+      await Promise.all(models.map((model) => model.sync.whenIdle()));
+      const closed = await settleUnsaved(models, projectName);
+      if (closed) {
+        for (const model of models) model.dispose();
+        await Promise.all(
+          models.map((model) =>
+            commands.docClose(model.doc).catch((error) => console.warn("cannot release editor document", error)),
+          ),
         );
-        closing = false;
       }
-    })
-    .then((off) => {
-      if (disposed) off();
-      else stopClose = off;
-    });
+      return { closed, documents: models.map((model) => model.doc) };
+    },
+    onError: (error) => {
+      notifications().notify({ level: "error", title: tx("Could not close editor"), body: String(error) });
+    },
+  });
   const onCloseShortcut = (event: KeyboardEvent) => {
     if (isImeKey(event) || isPopupOpen()) return;
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "w") {
@@ -128,9 +122,11 @@ export function activateEditorWindow(parent: string): () => void {
   window.addEventListener("keydown", onCloseShortcut, true);
   void (async () => {
     let path = "";
+    let request: string | undefined;
     try {
       await restoreRemote();
       const launch = (await commands.windowTakeLaunch())?.editor as EditorLaunch | null | undefined;
+      request = launch?.request ?? undefined;
       let input = launch?.input ? (JSON.parse(launch.input) as EditorInput) : null;
       path = launch?.path ?? input?.key ?? "";
       if (!launch || !path) throw new Error(tx("Missing editor request"));
@@ -158,16 +154,21 @@ export function activateEditorWindow(parent: string): () => void {
       useEditorWindow.setState({ path });
       const title = input ? tabTitle(input, useContributions.getState().editorKinds) : basename(path);
       showCaption(`${project.name} — ${title}`);
-      await reportReady(parent, { path, ok: true });
+      if (!disposed && document.hasFocus()) void native.setFocus().catch(() => {});
+      requestAnimationFrame(() => {
+        if (!disposed) editorService().focus?.();
+      });
+      const doc = input ? undefined : editorController().manager.get(path)?.doc;
+      await reportReady(parent, { path, request, ok: true, ...(doc === undefined ? {} : { doc }) });
     } catch (error) {
       const message = String(error);
       useEditorWindow.setState({ error: message });
-      await reportReady(parent, { path, ok: false, error: message });
+      await reportReady(parent, { path, request, ok: false, error: message });
     }
   })();
   return () => {
     disposed = true;
-    stopClose?.();
+    stopClose();
     window.removeEventListener("keydown", onCloseShortcut, true);
   };
 }

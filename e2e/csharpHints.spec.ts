@@ -151,6 +151,9 @@ test("C# parameter info bolds the argument being typed, `params` included", asyn
   // The third argument: past the last parameter. Reopened, so the old popup can't answer for it.
   await page.keyboard.press("Escape");
   await expect(popup).toBeHidden();
+  // Past the refresh the typing scheduled: it must not bring the closed popup back.
+  await page.waitForTimeout(500);
+  await expect(popup).toBeHidden({ timeout: 10 });
   await page.keyboard.press("Meta+p");
   await expect(popup.locator("b")).toHaveText("args");
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/csharp-parameter-info.png` });
@@ -190,6 +193,6 @@ test("C# parameter info lists the overloads and marks the server's", async ({ wo
   const popup = page.locator(".cm-lsp-signature");
   await expect(popup.locator(".cm-lsp-signature-row")).toHaveCount(2);
   await expect(popup.locator(".cm-lsp-signature-active b")).toHaveText("third");
-  await expect(popup.locator(".cm-lsp-signature-disabled")).toHaveText("int Demo.Add(int first, int second)");
+  await expect(popup.locator(".cm-lsp-signature-disabled")).toHaveText("int first, int second");
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/csharp-overloads.png` });
 });

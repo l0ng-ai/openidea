@@ -6,9 +6,10 @@ import { trackEditorCopies } from "./references";
 import userEvent from "@testing-library/user-event";
 import { caretOf, setCaret, textOf, typeChars, typeIn } from "./composerTesting";
 import chipStyles from "./ReferenceChip.module.css";
-import { FILES_DRAG, dragSession, useContextMenuStore } from "@/ui";
+import { CHANGES_DRAG, FILES_DRAG, dragSession, useContextMenuStore } from "@/ui";
 import { EDITOR_TAB_MIME, provideEditorService, type EditorService } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
+import { installImeKeyGuard } from "@/platform/ime";
 
 const findFiles = vi.fn();
 const findDirs = vi.fn();
@@ -47,7 +48,7 @@ import { Composer } from "./Composer";
 import { ReferencedText } from "./ReferenceChip";
 import { provideNotificationService, registerAgentContextSource } from "@/workbench/contributions";
 import { useEditorRegistry, type TextEditorHandle } from "@/editor/api";
-import { composerDraft, sendMessage, setIdeContext, updateComposer, useAgents } from "./store";
+import { composerDraft, flushComposerDrafts, loadSavedComposerDrafts, sendMessage, updateComposer } from "./store";
 import { emptyDraft, toPrompt } from "./composerModel";
 
 const ID = "folders-test";
@@ -152,6 +153,26 @@ describe("Composer dropped paths", () => {
       { path: "/p/src/dir", rel: "src/dir/" },
     ]);
     expect(textOf(box)).toBe("@src/a.ts @src/dir/ ");
+  });
+
+  it("references the files dragged from the Commit tool window's Changes tree", () => {
+    const box = renderComposer();
+    const restore = document.elementFromPoint;
+    document.elementFromPoint = () => box;
+    try {
+      act(() => {
+        const drag = dragSession({ type: CHANGES_DRAG, payload: "/p/docs/a.md\n/p/docs/b.md\n" });
+        expect(drag.move(0, 0)).toBe(true);
+        expect(drag.drop(0, 0)).toBe(true);
+      });
+    } finally {
+      document.elementFromPoint = restore;
+    }
+    expect(composerDraft(ID).files).toEqual([
+      { path: "/p/docs/a.md", rel: "docs/a.md" },
+      { path: "/p/docs/b.md", rel: "docs/b.md" },
+    ]);
+    expect(textOf(box)).toBe("@docs/a.md @docs/b.md ");
   });
 
   it("references the file of an editor tab dragged onto it and ignores other tabs", () => {
@@ -287,6 +308,18 @@ describe("Composer @ folders", () => {
     expect([...option.querySelectorAll("mark")].map((m) => m.textContent)).toEqual(["age"]);
   });
 
+  it.each([
+    ["the file name", "docs/𠮷readme.ts"],
+    ["the folder", "🚀docs/readme.ts"],
+  ])("highlights by UTF-16 index when %s has an astral character", async (_, relPath) => {
+    findFiles.mockReturnValue(ok([{ path: `/p/${relPath}`, relPath, score: 40, indices: [7, 8, 9, 10, 11, 12] }]));
+    findDirs.mockReturnValue(ok([]));
+    const box = renderComposer();
+    typeChars(box, "@readme");
+    const option = await screen.findByRole("option");
+    expect([...option.querySelectorAll("mark")].map((m) => m.textContent)).toEqual(["readme"]);
+  });
+
   it("keeps completing inside a folder on Tab, which drops the folder once a file is picked", async () => {
     const box = renderComposer();
     typeChars(box, "@agen");
@@ -320,6 +353,27 @@ describe("Composer reference chips", () => {
     // Not referenced: marked as typed.
     expect(screen.getByText("@other.ts")).toHaveClass(chipStyles.pending!);
     expect(textOf(box)).toBe("see @src/a.ts:10-20 and @other.ts ");
+  });
+
+  it("selects whole reference and link chips and clears the selected state when the caret collapses", () => {
+    const box = renderComposer();
+    act(() => updateComposer(ID, { files: [{ path: "/p/src/a.ts", rel: "src/a.ts" }] }));
+    const text = "@src/a.ts https://example.com text";
+    typeIn(box, text);
+    const link = box.querySelector("[data-link-url]")!;
+    expect(chips()[0]).not.toHaveClass(chipStyles.selected!);
+    expect(link).not.toHaveClass(chipStyles.selected!);
+
+    setCaret(box, 0, text.length);
+    expect(chips()[0]).toHaveClass(chipStyles.selected!);
+    expect(link).toHaveClass(chipStyles.selected!);
+    setCaret(box, "@src/a.ts".length, 0);
+    expect(chips()[0]).toHaveClass(chipStyles.selected!);
+    expect(link).not.toHaveClass(chipStyles.selected!);
+    setCaret(box, text.length);
+    expect(chips()[0]).not.toHaveClass(chipStyles.selected!);
+    expect(link).not.toHaveClass(chipStyles.selected!);
+    expect(textOf(box)).toBe(text);
   });
 
   it("turns a chip back into its text on Backspace, and folds it again when the caret leaves", async () => {
@@ -381,6 +435,38 @@ describe("Composer editing", () => {
     fireEvent.compositionEnd(box);
     expect(textOf(box)).toBe("@中文");
   });
+
+  it.each([false, true])(
+    "keeps the IME commit key available to the browser (compositionend first: %s)",
+    async (ended) => {
+      const uninstall = installImeKeyGuard(window, { windowsEditorCommits: true });
+      try {
+        const box = renderComposer();
+        act(() => box.focus());
+        if (ended) {
+          fireEvent.compositionStart(box, { data: "" });
+          fireEvent.compositionUpdate(box, { data: "nihao" });
+          fireEvent.compositionEnd(box, { data: "你好" });
+        }
+        expect(fireEvent.keyDown(box, { key: "Enter", keyCode: 229 })).toBe(true);
+        expect(textOf(box)).toBe("");
+
+        const commit = { bubbles: true, cancelable: true, inputType: "insertText", data: "你好" };
+        expect(fireEvent(box, new InputEvent("beforeinput", commit))).toBe(true);
+        await act(async () => {
+          // jsdom cannot perform the native contenteditable edit after beforeinput.
+          const inserted = document.createTextNode("你好");
+          box.querySelector(".cm-line")!.replaceChildren(inserted);
+          document.getSelection()?.collapse(inserted, inserted.length);
+          fireEvent(box, new InputEvent("input", commit));
+        });
+        await vi.waitFor(() => expect(textOf(box)).toBe("你好"));
+        expect(composerDraft(ID).text).toBe("你好");
+      } finally {
+        uninstall();
+      }
+    },
+  );
 
   it("pastes plain text as text", async () => {
     const box = renderComposer();
@@ -504,65 +590,135 @@ describe("Composer links", () => {
     fireEvent.click(chip);
     expect(openExternalUrl).toHaveBeenCalledWith("https://github.com/o/r/pull/12");
   });
-});
 
-describe("Composer current file", () => {
-  it("offers the focused editor's file, and adds it with the selection to requests when chosen", () => {
-    const view = {} as TextEditorHandle["view"];
-    act(() => setIdeContext(false));
-    act(() =>
-      useEditorRegistry.setState({ active: { view, ctx: { path: "/p/src/main.ts" } as TextEditorHandle["ctx"] } }),
+  it("renders plain triple-backtick blocks as formatted markdown and labeled blocks as cards", () => {
+    const { container } = render(
+      <ReferencedText text={"```\n**bold** item\n```\n```ts\nconst x = 1;\n```"} cwd="/p" />,
     );
-    try {
-      renderComposer();
-      const offer = screen.getByRole("button", { name: /main\.ts/ });
-      expect(offer).toHaveTextContent("Current File");
-      fireEvent.click(offer);
-      expect(useAgents.getState().ideContext).toBe(true);
-      expect(composerDraft(ID).text).toBe("");
-      expect(screen.queryByRole("button", { name: /main\.ts/ })).toBeNull();
-      expect(screen.getByTitle("src/main.ts is added to your request")).toHaveTextContent("Current File");
-    } finally {
-      act(() => useEditorRegistry.setState({ active: null }));
-    }
+    const md = container.querySelector(`.${chipStyles.markdownBlock}`);
+    expect(md).not.toBeNull();
+    expect(md?.querySelector("strong")).toHaveTextContent("bold");
+    expect(screen.getByRole("group", { name: "TypeScript" })).toBeInTheDocument();
   });
 });
 
-describe("Composer IDE context", () => {
-  it("sends the focused editor's file, or its selected lines, while IDE context is on", async () => {
-    const view = new EditorView({ doc: "a\nb\nc\nd\n" });
-    act(() => setIdeContext(true));
-    act(() =>
-      useEditorRegistry.setState({ active: { view, ctx: { path: "/p/src/main.ts" } as TextEditorHandle["ctx"] } }),
-    );
+describe("Composer current file", () => {
+  function editor(path: string | null) {
+    const view = new EditorView({ doc: "private buffer contents" });
+    const select = (next: string | null) =>
+      act(() =>
+        useEditorRegistry.setState({
+          active: next ? { view, ctx: { path: next, doc: 42 } as TextEditorHandle["ctx"] } : null,
+        }),
+      );
+    select(path);
+    return {
+      select,
+      dispose: () => {
+        select(null);
+        view.destroy();
+      },
+    };
+  }
+
+  it("follows the open file, sends only its path and flags, and excludes outside files", async () => {
+    const file = editor("/p/src/main.ts");
     try {
-      renderComposer();
-      expect(screen.queryByRole("button", { name: /main\.ts/ })).toBeNull();
-      expect(screen.getByTitle("src/main.ts is added to your request")).toHaveTextContent("Current File");
-
-      const send = async (text: string) => {
-        updateComposer(ID, { text });
-        await sendMessage(ID, false);
-        return agentPrompt.mock.lastCall?.[1];
-      };
-      expect(await send("explain")).toEqual({ text: "explain", files: ["/p/src/main.ts"], images: [] });
-      // Lines 2–3: the selection ends at the start of line 4.
-      view.dispatch({ selection: { anchor: 2, head: 6 } });
-      expect(await send("explain")).toEqual({
-        text: "explain\n\n@src/main.ts:2-3",
-        files: ["/p/src/main.ts"],
+      const box = renderComposer();
+      expect(screen.getByTitle("src/main.ts")).toHaveTextContent("main.ts");
+      typeIn(box, "explain");
+      file.select("/p/src/lib.ts");
+      expect(screen.queryByTitle("src/main.ts")).toBeNull();
+      expect(screen.getByTitle("src/lib.ts")).toHaveTextContent("lib.ts");
+      await act(() => sendMessage(ID, false));
+      expect(agentPrompt.mock.lastCall?.[1]).toEqual({
+        text: "explain",
+        files: [],
         images: [],
+        editor: { path: "/p/src/lib.ts", visible: true, dirty: false },
       });
-      // A draft that already references the file is sent as written.
-      expect(await send("see @src/main.ts:1")).toEqual({ text: "see @src/main.ts:1", files: [], images: [] });
-
-      fireEvent.click(screen.getByRole("button", { name: "Don't Add the Current File" }));
-      expect(useAgents.getState().ideContext).toBe(false);
-      expect(screen.getByRole("button", { name: /main\.ts/ })).toHaveTextContent("Current File");
-      expect(await send("explain")).toEqual({ text: "explain", files: [], images: [] });
+      file.select("/private/other.ts");
+      expect(screen.queryByRole("button", { name: "Remove Open File" })).toBeNull();
+      typeIn(box, "again");
+      await act(() => sendMessage(ID, false));
+      expect(agentPrompt.mock.lastCall?.[1]).toEqual({ text: "again", files: [], images: [] });
     } finally {
-      act(() => useEditorRegistry.setState({ active: null }));
-      view.destroy();
+      file.dispose();
+    }
+  });
+
+  it("uses the last open text tab in an agent editor, excluding slash commands", async () => {
+    const file = editor(null);
+    provideEditorService({
+      activeInput: () => ({ kind: "agent-session", key: "agent:one" }),
+      lastTextEditor: () => ({ path: "/p/lib/test.ts" }),
+    } as unknown as EditorService);
+    try {
+      const box = renderComposer();
+      expect(screen.getByTitle("lib/test.ts")).toHaveTextContent("test.ts");
+      typeIn(box, "/review changes");
+      expect(screen.queryByTitle("lib/test.ts")).toBeNull();
+      typeIn(box, "explain");
+      await act(() => sendMessage(ID, false));
+      expect(agentPrompt.mock.lastCall?.[1]).toEqual({
+        text: "explain",
+        files: [],
+        images: [],
+        editor: { path: "/p/lib/test.ts", visible: false, dirty: false },
+      });
+    } finally {
+      provideEditorService(undefined);
+      file.dispose();
+    }
+  });
+
+  it("keeps a removal through tab switches for that draft and until another file for the next", async () => {
+    const file = editor("/p/src/a.ts");
+    try {
+      const box = renderComposer();
+      const remove = () => screen.queryByRole("button", { name: "Remove Open File" });
+      const button = screen.getByRole("button", { name: "Remove Open File" });
+      expect(button.tabIndex).toBe(0);
+      fireEvent.click(button);
+      expect(box).toHaveFocus();
+      file.select("/p/src/b.ts");
+      expect(remove()).toBeNull();
+      file.select("/p/src/a.ts");
+      typeIn(box, "explain");
+      flushComposerDrafts();
+      expect(loadSavedComposerDrafts().get(ID)?.removedEditor).toEqual({ path: "/p/src/a.ts", untilSend: true });
+      await act(() => sendMessage(ID, false));
+      expect(agentPrompt.mock.lastCall?.[1]).toEqual({ text: "explain", files: [], images: [] });
+      expect(remove()).toBeNull();
+      file.select("/p/src/b.ts");
+      expect(remove()).toBeInTheDocument();
+      file.select("/p/src/a.ts");
+      expect(remove()).toBeInTheDocument();
+      typeIn(box, "x");
+      fireEvent.keyDown(box, { key: "Backspace" });
+      expect(remove()).toBeInTheDocument();
+      typeIn(box, "");
+      fireEvent.keyDown(box, { key: "Backspace" });
+      expect(remove()).toBeNull();
+    } finally {
+      file.dispose();
+    }
+  });
+
+  it("hides the open file chip and omits editor context when attachOpenFile is disabled", async () => {
+    const prevSettings = useProject.getState().settings;
+    useProject.setState({ settings: { agents: { attachOpenFile: false } } as never });
+    const file = editor("/p/src/main.ts");
+    try {
+      const box = renderComposer();
+      expect(screen.queryByRole("button", { name: "Remove Open File" })).toBeNull();
+      expect(screen.queryByTitle("src/main.ts")).toBeNull();
+      typeIn(box, "explain");
+      await act(() => sendMessage(ID, false));
+      expect(agentPrompt.mock.lastCall?.[1]).toEqual({ text: "explain", files: [], images: [] });
+    } finally {
+      file.dispose();
+      useProject.setState({ settings: prevSettings });
     }
   });
 });
@@ -588,7 +744,22 @@ describe("Composer pasted code and terminal output", () => {
     expect(card.querySelector("pre")).toHaveTextContent("$ pnpm test");
     fireEvent.click(card);
     expect(screen.queryByRole("group")).toBeNull();
-    expect(box.querySelectorAll(`.${chipStyles.codeLine}`)).toHaveLength(5);
+    expect(box.querySelectorAll(`.${chipStyles.codeBlock}`)).toHaveLength(3);
+    expect(box.querySelectorAll(`.${chipStyles.codeBlockFirst}`)).toHaveLength(1);
+    expect(box.querySelectorAll(`.${chipStyles.codeBlockLast}`)).toHaveLength(1);
+  });
+
+  it("pastes a single line copied from a terminal as plain text", () => {
+    const box = renderComposer();
+    typeIn(box, "create repo ");
+    noteCopySource("spacedrive", { kind: "terminal", title: "zsh" });
+    paste(box, "spacedrive");
+    expect(textOf(box)).toBe("create repo spacedrive");
+    expect(screen.queryByRole("group", { name: "Terminal · zsh" })).toBeNull();
+    noteCopySource("spacedrive\n", { kind: "terminal", title: "zsh" });
+    paste(box, "spacedrive\n");
+    expect(textOf(box)).toBe("create repo spacedrivespacedrive\n");
+    expect(screen.queryByRole("group", { name: "Terminal · zsh" })).toBeNull();
   });
 
   it("removes a card with its button", () => {
