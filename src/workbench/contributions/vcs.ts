@@ -151,3 +151,47 @@ export function registerCloneSource(source: CloneSourceContribution): () => void
 export function cloneSourceList(sources = useCloneSources.getState().sources): CloneSourceContribution[] {
   return [...sources.values()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100) || a.id.localeCompare(b.id));
 }
+
+// ---------------------------------------------------------------------------
+// Merge editors besides the built-in one (a plugin's `mergeEditor`), offered in
+// Settings › Version Control › Confirmation (`vcs.mergeEditor`).
+
+export interface MergeEditorContribution {
+  /** Stable id stored in `vcs.mergeEditor` (the plugin id). */
+  id: string;
+  label: string;
+  /** Whether it handles the conflicted file at `path`; when not, the built-in editor opens it. */
+  accepts(path: string): boolean;
+  /** Opens the conflicted file at absolute `path`. */
+  open(path: string): void | Promise<void>;
+}
+
+export const useMergeEditors = create<{ editors: ReadonlyMap<string, MergeEditorContribution> }>(() => ({
+  editors: new Map(),
+}));
+
+export function registerMergeEditor(editor: MergeEditorContribution): () => void {
+  useMergeEditors.setState((s) => ({ editors: new Map(s.editors).set(editor.id, editor) }));
+  return () =>
+    useMergeEditors.setState((s) => {
+      if (s.editors.get(editor.id) !== editor) return s;
+      const editors = new Map(s.editors);
+      editors.delete(editor.id);
+      return { editors };
+    });
+}
+
+const mergeResolvedListeners = new Set<(path: string) => void>();
+
+/** Runs `listener` when a contributed merge editor marked a conflicted file resolved. */
+export function onMergeResolved(listener: (path: string) => void): () => void {
+  mergeResolvedListeners.add(listener);
+  return () => {
+    mergeResolvedListeners.delete(listener);
+  };
+}
+
+/** A contributed merge editor marked the conflicted file at `path` resolved. */
+export function notifyMergeResolved(path: string): void {
+  for (const listener of [...mergeResolvedListeners]) listener(path);
+}

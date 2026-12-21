@@ -60,6 +60,7 @@ mod plugin_indexing;
 mod plugin_inlay_hints;
 mod plugin_input_method;
 mod plugin_language_features;
+mod plugin_merge_editor;
 mod plugin_project_structure;
 mod plugin_project_view;
 mod plugin_refactoring;

@@ -23,6 +23,7 @@ import {
   T,
 } from "@/ui";
 import { choosePath } from "@/platform/choosePath";
+import { useMergeEditors } from "@/workbench/contributions";
 import { Row, SearchLabel, SettingSelect } from "../components/Form";
 import { useSetting } from "../components/context";
 import type { AgentModelCatalog, AgentProvider, FetchTagsMode, VcsKind } from "@/bindings";
@@ -37,6 +38,31 @@ const L = WORKFLOW_LIMITS;
 
 // ---------------------------------------------------------------------------
 // Version Control
+
+/**
+ * Built-in, or the merge editor of an enabled plugin (`[[contributes.mergeEditor]]`). Installing a
+ * plugin never changes it; a chosen plugin that is disabled or gone leaves the built-in editor.
+ */
+function MergeEditorRow() {
+  const editors = useMergeEditors((s) => s.editors);
+  const [chosen] = useSetting<string>("vcs.mergeEditor");
+  const options = useMemo(() => {
+    const out: SelectOption[] = [{ value: "", label: "Built-in" }];
+    for (const editor of [...editors.values()].sort((a, b) => a.label.localeCompare(b.label)))
+      out.push({ value: editor.id, label: editor.label, verbatim: true });
+    if (chosen && !editors.has(chosen))
+      out.push({ value: chosen, label: chosen, verbatim: true, detail: "Not available", disabled: true });
+    return out;
+  }, [editors, chosen]);
+  return (
+    <SettingSelect
+      k="vcs.mergeEditor"
+      label="Merge editor"
+      options={options}
+      hint="Resolve Conflicts opens files in this editor. Plugins that provide a merge editor are listed once enabled; the built-in editor opens while the chosen plugin is unavailable."
+    />
+  );
+}
 
 function HistoryLimitRow() {
   return (
@@ -1088,6 +1114,12 @@ export const VCS_PAGES: PageSpec[] = [
             key: "vcs.diffAsEditorTab",
             label: "Open diff as editor tab",
             hint: "When off, diffs you open (changes, history, Compare) show in a separate window.",
+          },
+          {
+            kind: "custom",
+            label: "Merge editor",
+            keywords: ["Built-in", "merge tool", "conflicts", "resolve", "plugin"],
+            component: MergeEditorRow,
           },
         ],
       },

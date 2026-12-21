@@ -1753,6 +1753,24 @@ impl vcs::Host for StoreData {
         Ok(self.host.vcs_fetch(&root, &token).map_err(to_wit))
     }
 
+    fn mark_resolved(&mut self, project: Resource<ProjectRes>, path: String) -> Fallible<()> {
+        if let Err(e) = self.require(Capability::VcsWrite) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("vcs.mark-resolved", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let real = match self.resolve_in_project(&root, &path) {
+            Ok(real) => real,
+            Err(e) => {
+                let e = if e.ends_with("no such file") { wit::Error::NotFound(e) } else { wit::Error::Invalid(e) };
+                return Ok(Err(e));
+            }
+        };
+        Ok(self.host.vcs_mark_resolved(self.client(), &root, &real).map_err(to_wit))
+    }
+
     fn remotes(&mut self, project: Resource<ProjectRes>) -> Fallible<Vec<(String, String)>> {
         if let Err(e) = self.require(Capability::VcsRead) {
             return Ok(Err(e));
