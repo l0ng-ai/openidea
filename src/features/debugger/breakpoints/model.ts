@@ -16,6 +16,8 @@ export interface BreakpointEntry {
   temporary?: boolean;
   /** `false`: the breakpoint never suspends (IDEA's "Suspend" unchecked). Absent means it suspends. */
   suspend?: boolean;
+  /** IDEA's "Suspend: Thread": only the thread that hits it stops. Absent means "All". */
+  suspendPolicy?: "thread";
   /** Log the IDEA-style "Breakpoint reached at file:line" message on every hit. */
   logHit?: boolean;
 }
@@ -46,6 +48,7 @@ export function makeBreakpoint(
     hitCondition: props.hitCondition ?? null,
     ...(props.temporary ? { temporary: true } : {}),
     ...(props.suspend === false ? { suspend: false } : {}),
+    ...(props.suspendPolicy === "thread" ? { suspendPolicy: "thread" as const } : {}),
     ...(props.logHit ? { logHit: true } : {}),
     ...(props.logExpression ? { logExpression: props.logExpression } : {}),
   };
@@ -158,6 +161,7 @@ export function toBackend(list: readonly BreakpointEntry[], muted: boolean, path
       condition: b.condition?.trim() || null,
       hitCondition: b.hitCondition?.trim() || null,
       logMessage: log,
+      ...(b.suspendPolicy === "thread" ? { suspendThread: true } : {}),
       enabled: b.enabled && !muted && (suspends(b) || log != null),
     };
   });
@@ -177,6 +181,7 @@ export function sameEntries(a: readonly BreakpointEntry[], b: readonly Breakpoin
       x.hitCondition === y.hitCondition &&
       !!x.temporary === !!y.temporary &&
       suspends(x) === suspends(y) &&
+      x.suspendPolicy === y.suspendPolicy &&
       !!x.logHit === !!y.logHit
     );
   });
