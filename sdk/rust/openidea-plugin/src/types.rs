@@ -136,6 +136,17 @@ impl Document {
     }
 }
 
+/// A snapshot of the running call's time limits in whole milliseconds (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallBudget {
+    /// Time left for the answer after queueing. `None` means the caller waits
+    /// for the whole call, while `Some(0)` means less than a millisecond remains.
+    pub answer_ms: Option<u32>,
+    /// Time until interruption, including any task renewals so far and
+    /// limited by the caller's hard deadline, if any.
+    pub interrupt_ms: u32,
+}
+
 /// What `activate` receives.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Context {

@@ -7,9 +7,10 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use std::fs;
 
-// Older records include undeclared reactor test outputs even in runtime classpaths, and
-// reactor modules a module only needs as `provided` (#9537), or lack system-scope jars.
-const CLASSPATH_CACHE_VERSION: u32 = 3;
+// Older records include undeclared reactor test outputs even in runtime classpaths, record
+// reactor modules a module only needs as `provided` (#9537), or lack system-scope jars of
+// upstream reactor modules.
+const CLASSPATH_CACHE_VERSION: u32 = 4;
 const GRADLE_COMPILE_CP_INIT_SCRIPT: &str = include_str!("../gradle-compile-cp.init.gradle");
 
 pub(super) fn is_java_file(file: &Path) -> IdeResult<String> {
@@ -196,16 +197,23 @@ pub fn find_javac(env: &BTreeMap<String, String>) -> String {
     exe.to_owned()
 }
 
-/// Existing system-scope dependencies of this module. Maven resolves these from
-/// their local files and does not pass them transitively to reactor dependents.
+/// The module and the upstream reactor modules on its launch runtime classpath.
+/// A `system`-scope dependency declared by any of them reaches that classpath.
+fn launch_maven_projects<'a>(root: &Path, model: &'a BuildModel, module: &Path) -> Vec<&'a maven::MavenProject> {
+    let Some(m) = &model.maven else { return Vec::new() };
+    let module = if module.is_absolute() { module.to_path_buf() } else { root.join(module) };
+    let mut projects = maven_classpath_projects(root, m, &module, false);
+    if projects.is_empty() {
+        projects.extend(m.projects.iter().find(|p| root.join(&p.dir) == module));
+    }
+    projects
+}
+
+/// Existing system-scope dependencies of this module and its upstream reactor modules.
+/// Maven resolves these from their local files.
 pub fn maven_system_classpath(root: &Path, model: &BuildModel, module: &Path) -> Vec<PathBuf> {
-    let Some(maven) = &model.maven else { return Vec::new() };
-    let module = root.join(module);
-    maven
-        .projects
+    launch_maven_projects(root, model, module)
         .iter()
-        .find(|p| root.join(&p.dir) == module)
-        .into_iter()
         .flat_map(|p| &p.system_paths)
         .filter(|p| p.is_file())
         .cloned()
@@ -462,11 +470,7 @@ fn classpaths(
     // (the compile probe above already added them).
     if scope == "runtime" && !provided {
         let needs_maven = |target: &SingleFileTarget| {
-            model
-                .maven
-                .iter()
-                .flat_map(|m| &m.projects)
-                .any(|p| p.maven_system_paths && root.join(&p.dir) == target.module)
+            launch_maven_projects(root, model, &target.module).iter().any(|p| p.maven_system_paths)
         };
         let (indices, system): (Vec<usize>, Vec<&SingleFileTarget>) =
             targets.iter().copied().enumerate().filter(|(_, target)| needs_maven(target)).unzip();
@@ -1879,6 +1883,103 @@ esac
             assert_eq!(launch(), cp);
             assert_eq!(scopes(), probes, "{body}");
         }
+    }
+
+    /// Maven resolves a reactor module's `system`-scope dependency into the runtime classpath
+    /// of the modules that depend on it. The launch probe must ask Maven for system jars when
+    /// any module of the target's dependency graph declares one, not only the module itself.
+    #[cfg(unix)]
+    #[test]
+    fn launch_runtime_classpath_asks_maven_for_system_jars_of_upstream_modules() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
+        write(
+            &root,
+            "pom.xml",
+            r#"<project><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version>
+            <packaging>pom</packaging><modules><module>lib</module><module>app</module></modules></project>"#,
+        );
+        write(
+            &root,
+            "lib/pom.xml",
+            r#"<project><parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version></parent>
+            <artifactId>lib</artifactId><dependencies><dependency><groupId>com.sun</groupId><artifactId>tools</artifactId>
+            <version>1.8.0</version><scope>system</scope><systemPath>${java.home}/../lib/tools.jar</systemPath>
+            </dependency></dependencies></project>"#,
+        );
+        write(
+            &root,
+            "app/pom.xml",
+            r#"<project><parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version></parent>
+            <artifactId>app</artifactId><dependencies><dependency><groupId>demo</groupId><artifactId>lib</artifactId>
+            <version>1</version></dependency></dependencies></project>"#,
+        );
+        write(&root, "app/src/main/java/demo/Main.java", "class Main {}");
+        write(&root, "tools.jar", "");
+        write(
+            &root,
+            "mvnw",
+            &probe_script(
+                r#"all="$*"
+pl='.'
+while [ $# -gt 0 ]; do
+    if [ "$1" = "-pl" ]; then pl="$2"; shift 2; else shift; fi
+done
+mkdir -p "$pl/target"
+case "$all" in
+    *-DincludeScope=system*) echo system >> scopes.txt; printf "$PWD/tools.jar" > "$pl/$probe";;
+    *-DincludeScope=runtime*) echo runtime >> scopes.txt; : > "$pl/$probe";;
+esac
+"#,
+            ),
+        );
+        write(&root, "lib/target/keep", "");
+        fs::set_permissions(root.join("mvnw"), fs::Permissions::from_mode(0o755)).unwrap();
+        let cache = root.join("cache");
+        let model = crate::load(&root, &cache, None);
+        let cancel = CancellationToken::new();
+        let launch =
+            || module_classpath(&root, &model, &root.join("app"), false, false, None, &cache, &cancel).unwrap();
+        let cp = launch();
+        let scopes =
+            || fs::read_to_string(root.join("scopes.txt")).unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(scopes(), "runtime system");
+        assert!(std::env::split_paths(&cp).any(|p| p == root.join("tools.jar")), "{cp}");
+    }
+
+    /// The POM reader resolves the system-scope jars it can for every module of a launch's
+    /// dependency graph; those of an upstream reactor module reach the launch classpath too.
+    #[test]
+    fn maven_system_classpath_finds_static_jars_of_upstream_modules() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
+        write(
+            &root,
+            "pom.xml",
+            r#"<project><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version>
+            <packaging>pom</packaging><modules><module>lib</module><module>app</module></modules></project>"#,
+        );
+        write(
+            &root,
+            "lib/pom.xml",
+            r#"<project><parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version></parent>
+            <artifactId>lib</artifactId><dependencies><dependency><groupId>com.sun</groupId><artifactId>tools</artifactId>
+            <version>1.8.0</version><scope>system</scope>
+            <systemPath>${project.basedir}/libs/tools.jar</systemPath></dependency></dependencies></project>"#,
+        );
+        write(
+            &root,
+            "app/pom.xml",
+            r#"<project><parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version></parent>
+            <artifactId>app</artifactId><dependencies><dependency><groupId>demo</groupId><artifactId>lib</artifactId>
+            <version>1</version></dependency></dependencies></project>"#,
+        );
+        write(&root, "lib/libs/tools.jar", "");
+        let model = crate::load(&root, &root.join("cache"), None);
+        let expected = root.join("lib/libs/tools.jar");
+        assert_eq!(maven_system_classpath(&root, &model, &root.join("app")), [expected]);
     }
 
     /// A launch runs Maven's runtime classpath, which leaves `provided` out: the container

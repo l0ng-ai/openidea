@@ -1209,7 +1209,7 @@ function RepoRowView({
           <Icon
             name={row.branch.current ? "current-branch" : row.branch.favorite ? "star" : "branch"}
             size={14}
-            className={clsx(styles.rowIcon, row.branch.current && styles.currentIcon)}
+            className={clsx(styles.rowIcon, styles.treeIcon, row.branch.current && styles.currentIcon)}
           />
           <HighlightedText
             className={clsx(styles.label, styles.branchName, row.branch.current && styles.current)}
@@ -1240,8 +1240,12 @@ function GroupRowView({ row }: { row: { key: string; label: string; expanded: bo
       style={branchIndent(row.depth)}
       aria-expanded={row.expanded}
     >
-      <Icon name={row.expanded ? "chevron-down" : "chevron-right"} size={12} className={styles.rowIcon} />
-      {row.depth > 0 && <Icon name="folder" size={14} className={styles.rowIcon} />}
+      <Icon
+        name={row.expanded ? "chevron-down" : "chevron-right"}
+        size={12}
+        className={clsx(styles.rowIcon, row.depth > 0 && styles.folderChevron)}
+      />
+      {row.depth > 0 && <Icon name="folder" size={14} className={clsx(styles.rowIcon, styles.treeIcon)} />}
       <span className={styles.label}>{row.depth > 0 ? row.label : tx(row.label)}</span>
     </span>
   );
@@ -1293,7 +1297,7 @@ function BranchRowView({
   if (row.type === "tag") {
     return (
       <span className={styles.row} data-row-key={row.key} style={indent} title={row.tag}>
-        <Icon name="tag" size={14} className={styles.rowIcon} />
+        <Icon name="tag" size={14} className={clsx(styles.rowIcon, styles.treeIcon)} />
         <HighlightedText
           className={clsx(styles.label, styles.branchName)}
           text={row.tag}
@@ -1309,7 +1313,7 @@ function BranchRowView({
   return (
     <span className={styles.row} data-row-key={row.key} style={indent} title={b.name}>
       {b.current ? (
-        <Icon name="current-branch" size={14} className={clsx(styles.rowIcon, styles.currentIcon)} />
+        <Icon name="current-branch" size={14} className={clsx(styles.rowIcon, styles.treeIcon, styles.currentIcon)} />
       ) : (
         // Like IDEA: favorites show a star; others show an empty star on hover. Click toggles.
         <button

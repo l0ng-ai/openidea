@@ -167,7 +167,8 @@ export interface DatabaseSearchObject {
 }
 
 export interface DatabaseSearchIndex {
-  objects: DatabaseSearchObject[];
+  /** Reads the tables of connected sources first; never connects one. */
+  objects(): Promise<DatabaseSearchObject[]>;
   consoleFolderLabel(folder: string): string | undefined;
 }
 

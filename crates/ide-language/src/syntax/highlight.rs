@@ -705,6 +705,23 @@ mod tests {
                 ],
             ),
             (
+                "gleam",
+                "import gleam/io\n// hi\n@external(erlang, \"m\", \"f\")\npub fn ext() -> Int\n\npub fn main() {\n  let x: Int = 42\n  x |> io.debug\n  io.println(\"hi\")\n}\n",
+                &[
+                    ("import", K::Keyword),
+                    ("pub", K::Keyword),
+                    ("// hi", K::Comment),
+                    ("42", K::Number),
+                    ("|>", K::Operator),
+                    ("io", K::Namespace),
+                    ("println", K::FunctionCall),
+                    ("@external", K::Attribute),
+                    ("Int", K::Type),
+                    // A declared name: with the last pattern winning it would be a Variable.
+                    ("main", K::FunctionCall),
+                ],
+            ),
+            (
                 "nix",
                 "{ pkgs ? import <nixpkgs> {} }:\n# hi\nlet x = 1; in pkgs.mkShell { name = \"dev\"; }\n",
                 &[

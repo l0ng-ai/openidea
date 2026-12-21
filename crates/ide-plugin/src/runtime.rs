@@ -1148,7 +1148,26 @@ impl CallCancel {
     }
 }
 
+/// The actor starts this clock when it queues a job. A soft limit only
+/// discards late answers, while a bounded call also stops the running job.
+#[derive(Clone, Copy)]
+pub(crate) enum CallerDeadline {
+    None,
+    Soft(Instant),
+    Bounded(Instant),
+}
+
+impl CallerDeadline {
+    pub(crate) fn answer_by(self) -> Option<Instant> {
+        match self {
+            Self::None => None,
+            Self::Soft(t) | Self::Bounded(t) => Some(t),
+        }
+    }
+}
+
 pub struct StoreData {
+    pub(crate) caller_deadline: CallerDeadline,
     /// The running call is interrupted at the next epoch tick past this.
     pub(crate) deadline: Instant,
     /// Wall-clock limit of the running call (for the message).
@@ -1476,6 +1495,7 @@ impl Runtime {
         let wasi = WasiCtx::builder().stderr(stderr.clone()).build();
         let now = Instant::now();
         let data = StoreData {
+            caller_deadline: CallerDeadline::None,
             deadline: now + setup.limits.timeout,
             timeout: setup.limits.timeout,
             call_started: now,
@@ -2870,6 +2890,13 @@ impl Runtime {
     /// poisoned, like after a timeout). Reset when the next call starts.
     pub fn cancel_handle(&self) -> Arc<CallCancel> {
         self.store.data().cancel.clone()
+    }
+
+    pub(crate) fn with_caller_deadline<R>(&mut self, deadline: CallerDeadline, run: impl FnOnce(&mut Self) -> R) -> R {
+        self.store.data_mut().caller_deadline = deadline;
+        let result = run(self);
+        self.store.data_mut().caller_deadline = CallerDeadline::None;
+        result
     }
 
     fn call<R>(

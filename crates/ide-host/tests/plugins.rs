@@ -9443,13 +9443,18 @@ fn line_markers_refresh_from_a_timer_and_a_window_command_in_every_window() {
 #[test]
 fn line_marker_refresh_requires_a_provider_a_relative_path_and_project_trust() {
     let f = fixture(Limits::default());
-    for (id, from, to) in [("no-provider", "line-markers", "definition"), ("old-api", "^1.24", "^1.23")] {
+    for id in ["no-provider", "old-api"] {
         let pkg = f._tmp.path().join(id);
         copy_dir(&sample("timers"), &pkg);
         let manifest = pkg.join("plugin.toml");
-        let text = std::fs::read_to_string(&manifest).unwrap();
-        let text = text.replace("id = \"timers\"", &format!("id = \"{id}\"")).replace(from, to);
-        std::fs::write(&manifest, text).unwrap();
+        let mut plugin: toml::Table = std::fs::read_to_string(&manifest).unwrap().parse().unwrap();
+        plugin["id"] = id.into();
+        if id == "old-api" {
+            plugin["engines"]["openidea"] = "^1.23".into();
+        } else {
+            plugin["contributes"]["providers"][0]["kinds"][0] = "definition".into();
+        }
+        std::fs::write(&manifest, toml::to_string(&plugin).unwrap()).unwrap();
         f.install(&pkg);
     }
     f.install(&sample("timers"));

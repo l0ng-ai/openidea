@@ -5607,6 +5607,7 @@
   "Install Git LFS…": "安装 Git LFS…",
   "Install GitHub CLI": "安装 GitHub CLI",
   "Install GitHub CLI (`gh`) to switch between multiple GitHub accounts.": "安装 GitHub CLI（`gh`）以在多个 GitHub 账户之间切换。",
+  "Install Gleam (https://gleam.run/getting-started/installing/)": "请安装 Gleam（https://gleam.run/getting-started/installing/）",
   "Install Go: https://go.dev/dl/": "请安装 Go: https://go.dev/dl/",
   "Install IDE Copy": "安装到 IDE",
   "Install ILSpy": "安装 ILSpy",
@@ -15019,5 +15020,7 @@
   "No sessions on this machine": "没有此计算机上的会话",
   "Oldest first": "最早优先",
   "Sessions to list": "要列出的会话",
-  "Sort sessions": "将会话排序"
+  "Sort sessions": "将会话排序",
+  "revision {revision}": "修订 {revision}",
+  "revisions {list}": "修订 {list}"
 }
