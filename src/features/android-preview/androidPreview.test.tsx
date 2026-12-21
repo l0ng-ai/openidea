@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { _emitEditorEvent } from "@/editor/api";
+import { _addEditor, _emitEditorEvent, _removeEditor, type TextEditorHandle } from "@/editor/api";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 import type {
@@ -23,7 +23,12 @@ import {
   isAndroidResourceRelatedPath,
   isKotlinSourcePath,
 } from "./paths";
-import { registerFileIconThumbnailProvider, useFileIconThumbnail } from "@/workbench/contributions";
+import {
+  registerFileIconThumbnailProvider,
+  useFileIconThumbnail,
+  useTextEditorWrappers,
+} from "@/workbench/contributions";
+import { activate as activateAndroidPreview } from "./index";
 import { AndroidPreviewPane, SAVE_DEBOUNCE_MS } from "./AndroidPreviewPane";
 import { AndroidPreviewLayoutActions } from "./LayoutActions";
 import { modeOf, setAndroidPreviewAvailable, setAndroidPreviewMode, useAndroidPreviewModes } from "./modes";
@@ -331,6 +336,35 @@ describe("Android layout XML & Compose Kotlin matchers", () => {
     expect(hasComposePreviewInKotlin('// @Preview\n/* /* @PreviewLightDark */ */\nval s = "@Preview"')).toBe(false);
     expect(hasComposePreviewInKotlin("package com.example\nclass PlainRepo { fun x() = 1 }")).toBe(false);
     expect(hasComposePreviewInKotlin("fun helper(@PreviewParameter(P::class) x: Int) {}")).toBe(false);
+  });
+
+  it("exposes Android Preview in Open With for XML previews, Compose previews, and ImageVector files only", () => {
+    const dispose = activateAndroidPreview();
+    const makeHandle = (path: string, text: string): TextEditorHandle => ({
+      ctx: { doc: 1, path, language: "kotlin", uiMode: null, readOnly: false },
+      view: { state: { doc: { toString: () => text } } } as unknown as TextEditorHandle["view"],
+    });
+    const plain = makeHandle("/p/Plain.kt", "package com.example\nclass Plain");
+    const compose = makeHandle("/p/Screen.kt", "@Preview\n@Composable fun Screen() {}");
+    const vector = makeHandle("/p/AppIcons.kt", 'val Star = ImageVector.Builder(name = "Star").build()');
+    _addEditor(plain);
+    _addEditor(compose);
+    _addEditor(vector);
+    try {
+      const wrapper = useTextEditorWrappers.getState().wrappers.get("android.preview");
+      expect(wrapper?.fallback).toBe(true);
+      expect(wrapper?.matchesOpenWith?.("/p/app/src/main/res/layout/activity_main.xml")).toBe(true);
+      expect(wrapper?.matchesOpenWith?.("/p/app/src/main/res/drawable/ic_star.xml")).toBe(true);
+      expect(wrapper?.matchesOpenWith?.("/p/app/src/main/res/menu/main_menu.xml")).toBe(true);
+      expect(wrapper?.matchesOpenWith?.("/p/Plain.kt")).toBe(false);
+      expect(wrapper?.matchesOpenWith?.("/p/Screen.kt")).toBe(true);
+      expect(wrapper?.matchesOpenWith?.("/p/AppIcons.kt")).toBe(true);
+    } finally {
+      _removeEditor(vector);
+      _removeEditor(compose);
+      _removeEditor(plain);
+      dispose();
+    }
   });
 });
 

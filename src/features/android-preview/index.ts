@@ -3,10 +3,15 @@
  * and `*.kt` text editor wrapper (lightweight per-tab `@Preview` detection, zero disk I/O in `matches`)
  * and the `android.preview.*` workbench actions.
  */
-import { activeEditor, registerEditorContribution } from "@/editor/api";
+import { activeEditor, editorsFor, registerEditorContribution } from "@/editor/api";
 import { registerActions, type Action } from "@/platform/actions";
 import { lazyComponent } from "@/ui";
-import { registerFileIconThumbnailProvider, registerTextEditorWrapper } from "@/workbench/contributions";
+import {
+  registerFileIconThumbnailProvider,
+  registerTextEditorWrapper,
+  textEditorWrapperFor,
+  useTextEditorWrappers,
+} from "@/workbench/contributions";
 import { AndroidPreviewLayoutActions } from "./LayoutActions";
 import {
   isTabPreviewAvailable,
@@ -16,14 +21,29 @@ import {
   useAndroidPreviewSourceHidden,
   type AndroidPreviewMode,
 } from "./modes";
-import { isAndroidPreviewCandidatePath } from "./paths";
+import {
+  hasComposePreviewInKotlin,
+  hasImageVectorInKotlin,
+  isAndroidPreviewCandidatePath,
+  isAndroidPreviewXmlPath,
+} from "./paths";
 import { vectorPreviewGutter } from "./vectorGutter";
 import { vectorFileIconThumbnailProvider } from "./vectorIconCache";
+
+function matchesAndroidOpenWith(path: string): boolean {
+  if (isAndroidPreviewXmlPath(path)) return true;
+  return editorsFor(path).some((ed) => {
+    const text = ed.view.state.doc.toString();
+    return hasComposePreviewInKotlin(text) || hasImageVectorInKotlin(text);
+  });
+}
 
 function resolveTargetTab(arg: unknown): string | null {
   if (typeof arg === "string" && arg) return arg;
   const ed = activeEditor();
   if (!ed?.tabId || !isAndroidPreviewCandidatePath(ed.ctx.path)) return null;
+  const { wrappers, overrides } = useTextEditorWrappers.getState();
+  if (textEditorWrapperFor(wrappers, ed.ctx.path, false, overrides)?.id !== "android.preview") return null;
   if (!isTabPreviewAvailable(useAndroidPreviewModes.getState(), ed.tabId, ed.ctx.path)) return null;
   return ed.tabId;
 }
@@ -85,7 +105,10 @@ export function activate(): () => void {
     }),
     registerTextEditorWrapper({
       id: "android.preview",
+      title: "Android Preview",
+      fallback: true,
       matches: isAndroidPreviewCandidatePath,
+      matchesOpenWith: matchesAndroidOpenWith,
       component: lazyComponent(() => import("./AndroidPreviewEditor").then((m) => m.AndroidPreviewEditor)),
       tabActions: AndroidPreviewLayoutActions,
       useSourceHidden: useAndroidPreviewSourceHidden,

@@ -40,6 +40,7 @@ pub mod security;
 mod shell;
 pub mod skill_installer;
 pub mod skills;
+pub mod statusline;
 pub mod swarm;
 mod swarm_mcp;
 mod timeline;
