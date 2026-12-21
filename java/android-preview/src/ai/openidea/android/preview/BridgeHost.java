@@ -683,7 +683,13 @@ public final class BridgeHost {
         if (transparentBg) {
             params.setTransparentBackground();
         }
+        params.setExtendedViewInfoMode(true);
+        params.setAnimatorDurationScale(isCompose ? 1.0f : 0.0f);
         params.setFlag(RenderParamsFlags.FLAG_KEY_DISABLE_BITMAP_CACHING, Boolean.TRUE);
+        applyPublicFlag(params, "FLAG_KEY_RESULT_IMAGE_AUTO_SCALE", Boolean.TRUE);
+        applyPublicFlag(params, "FLAG_KEY_EDGE_TO_EDGE", Boolean.valueOf(sdk >= 35));
+        applyPublicFlag(params, "FLAG_KEY_USE_GESTURE_NAV", Boolean.TRUE);
+        applyPublicFlag(params, "FLAG_KEY_SHOW_CUTOUT", Boolean.TRUE);
         if (isCompose) {
             params.setFlag(RenderParamsFlags.FLAG_DO_NOT_RENDER_ON_CREATE, Boolean.TRUE);
         }
@@ -698,6 +704,9 @@ public final class BridgeHost {
                 if (session == null) {
                     throw new IllegalStateException("Bridge.createSession returned null");
                 }
+                if (isCompose) {
+                    RenderSessionCleaner.enableComposeHotReloadMode(classLoader);
+                }
                 Result createResult = session.getResult();
                 if (createResult != null && !createResult.isSuccess()) {
                     System.err.println("[preview] createSession status=" + createResult.getStatus()
@@ -707,6 +716,9 @@ public final class BridgeHost {
                     }
                 }
                 Result result = isCompose ? ComposeSession.advanceAndRender(session, log) : session.render();
+                if (isCompose) {
+                    RenderSessionCleaner.collectHotReloadErrors(classLoader, log);
+                }
                 if (result == null || !result.isSuccess()) {
                     String status = result != null ? String.valueOf(result.getStatus()) : "null";
                     String msg = result != null ? result.getErrorMessage() : "null result";
@@ -735,14 +747,7 @@ public final class BridgeHost {
             } finally {
                 RenderWatchdog.end();
                 if (session != null) {
-                    try {
-                        session.releaseRender();
-                    } catch (Throwable ignored) {
-                    }
-                    try {
-                        session.dispose();
-                    } catch (Throwable ignored) {
-                    }
+                    RenderSessionCleaner.disposeSession(session, classLoader);
                 }
                 Thread.currentThread().setContextClassLoader(previousTccl);
             }
@@ -879,8 +884,14 @@ public final class BridgeHost {
             if (!showBackground && !showSystemUi) {
                 params.setTransparentBackground();
             }
+            params.setExtendedViewInfoMode(true);
+            params.setAnimatorDurationScale(1.0f);
             params.setFlag(RenderParamsFlags.FLAG_KEY_DISABLE_BITMAP_CACHING, Boolean.TRUE);
             params.setFlag(RenderParamsFlags.FLAG_DO_NOT_RENDER_ON_CREATE, Boolean.TRUE);
+            applyPublicFlag(params, "FLAG_KEY_RESULT_IMAGE_AUTO_SCALE", Boolean.TRUE);
+            applyPublicFlag(params, "FLAG_KEY_EDGE_TO_EDGE", Boolean.valueOf(sdk >= 35));
+            applyPublicFlag(params, "FLAG_KEY_USE_GESTURE_NAV", Boolean.TRUE);
+            applyPublicFlag(params, "FLAG_KEY_SHOW_CUTOUT", Boolean.TRUE);
 
             AnimationSupport animSupport = new AnimationSupport(eventSink);
             FrameStreamServer frameServer = startHttpStream ? new FrameStreamServer(requestedPort) : null;
@@ -898,7 +909,7 @@ public final class BridgeHost {
                     sessionFactory, renderExecutor, sessionClassLoader, log, animSupport, frameServer);
             loopOwnsLoader = true;
             try {
-                loop.start(startAutoPump);
+                loop.start(startAutoPump, animationClock);
             } catch (Throwable t) {
                 loop.close();
                 throw t;

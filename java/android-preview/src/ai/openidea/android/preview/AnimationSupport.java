@@ -7,11 +7,12 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -53,9 +54,12 @@ public final class AnimationSupport implements AnimationHook.Listener, AutoClose
     private final AtomicInteger idSeq = new AtomicInteger(1);
     private final Map<String, TrackedAnimation> byId = new ConcurrentHashMap<>();
     private final Map<Integer, String> identityToId = new ConcurrentHashMap<>();
+    private final Map<String, Boolean> toggleFlipped = new ConcurrentHashMap<>();
     private volatile Object primaryClock;
     private volatile Object attachedAdapter;
-    private volatile boolean toolingOverridesDirty = true;
+    private volatile Field cachedSlotTableRecordField;
+    private volatile Method cachedAsTreeMethod;
+    private volatile long lastClockTimeMs = 0L;
 
     public AnimationSupport(EventSink eventSink) {
         this.eventSink = eventSink;
@@ -80,7 +84,6 @@ public final class AnimationSupport implements AnimationHook.Listener, AutoClose
         TrackedAnimation tracked = new TrackedAnimation(id, label, type, states, animation, clock);
         identityToId.put(identity, id);
         byId.put(id, tracked);
-        toolingOverridesDirty = true;
 
         if (eventSink != null) {
             eventSink.onAnimationSubscribed(tracked, getMaxDurationMs());
@@ -93,7 +96,7 @@ public final class AnimationSupport implements AnimationHook.Listener, AutoClose
         String id = identityToId.remove(identity);
         if (id != null) {
             byId.remove(id);
-            toolingOverridesDirty = true;
+            toggleFlipped.remove(id);
             if (eventSink != null) {
                 eventSink.onAnimationUnsubscribed(id);
             }
@@ -113,7 +116,8 @@ public final class AnimationSupport implements AnimationHook.Listener, AutoClose
             return;
         }
         attachedAdapter = adapter;
-        toolingOverridesDirty = true;
+        cachedSlotTableRecordField = null;
+        cachedAsTreeMethod = null;
         Object clock = readClockFromAdapter(adapter);
         if (clock != null) {
             this.primaryClock = clock;
@@ -122,59 +126,75 @@ public final class AnimationSupport implements AnimationHook.Listener, AutoClose
     }
 
     /**
-     * ComposeViewAdapter re-runs {@code findAndTrackAnimations} on every layout pass, which attaches
-     * a fresh {@code ToolingState} to the {@code AnimateValueAsStateToolingHandle} while the clock
-     * keeps controlling the first animation's state. Re-point each handle at the tracked animation's
-     * state so scrubbing the clock actually updates the composed value.
+     * ComposeViewAdapter re-runs {@code findAndTrackAnimations} on every layout pass, which
+     * attaches a fresh {@code ToolingState} to each {@code AnimateValueAsStateToolingHandle}
+     * while {@code PreviewAnimationClock} keeps controlling the originally tracked animation's
+     * {@code ToolingState}. Match each handle by {@code Animatable} object identity so every
+     * tracked {@code animate*AsState} animation receives its own {@code ToolingState}.
      */
     private void attachTrackedToolingOverrides() {
-        if (!toolingOverridesDirty) {
-            return;
-        }
         Object adapter = attachedAdapter;
         if (adapter == null || byId.isEmpty()) {
             return;
         }
         try {
-            Object toolingState = null;
+            IdentityHashMap<Object, Object> animatableToToolingState = new IdentityHashMap<>();
             for (TrackedAnimation anim : byId.values()) {
-                Method gts = anim.animationObject.getClass().getMethod("getToolingState");
-                Object ts = gts.invoke(anim.animationObject);
-                if (ts != null) {
-                    toolingState = ts;
-                    break;
+                Object animObj = anim.animationObject;
+                if (animObj == null) {
+                    continue;
+                }
+                try {
+                    Method gts = animObj.getClass().getMethod("getToolingState");
+                    Object ts = gts.invoke(animObj);
+                    if (ts == null) {
+                        continue;
+                    }
+                    Method getAnimObj = animObj.getClass().getMethod("getAnimationObject");
+                    Object animatable = getAnimObj.invoke(animObj);
+                    if (animatable != null) {
+                        animatableToToolingState.put(animatable, ts);
+                    }
+                } catch (Throwable ignored) {
                 }
             }
-            if (toolingState == null) {
+            if (animatableToToolingState.isEmpty()) {
                 return;
             }
-            Field recField = adapter.getClass().getDeclaredField("slotTableRecord");
-            recField.setAccessible(true);
+            Field recField = cachedSlotTableRecordField;
+            if (recField == null) {
+                recField = adapter.getClass().getDeclaredField("slotTableRecord");
+                recField.setAccessible(true);
+                cachedSlotTableRecordField = recField;
+            }
             Object record = recField.get(adapter);
             Method getStore = record.getClass().getMethod("getStore");
             getStore.setAccessible(true);
             Object store = getStore.invoke(record);
             if (!(store instanceof Collection<?> compositionData)) {
-                System.err.println("[preview] attach overrides: empty composition record");
                 return;
             }
-            ClassLoader loader = adapter.getClass().getClassLoader();
-            Class<?> slotTree = loader.loadClass("androidx.compose.ui.tooling.data.SlotTreeKt");
-            Class<?> compData =
-                    loader.loadClass("androidx.compose.runtime.tooling.CompositionData");
-            Method asTree = slotTree.getMethod("asTree", compData);
-            asTree.setAccessible(true);
+            Method asTree = cachedAsTreeMethod;
+            if (asTree == null) {
+                ClassLoader loader = adapter.getClass().getClassLoader();
+                Class<?> slotTree = loader.loadClass("androidx.compose.ui.tooling.data.SlotTreeKt");
+                Class<?> compData =
+                        loader.loadClass("androidx.compose.runtime.tooling.CompositionData");
+                asTree = slotTree.getMethod("asTree", compData);
+                asTree.setAccessible(true);
+                cachedAsTreeMethod = asTree;
+            }
             for (Object data : compositionData) {
                 Object group = asTree.invoke(null, data);
-                attachInGroup(group, toolingState);
+                attachInGroup(group, animatableToToolingState);
             }
-            toolingOverridesDirty = false;
         } catch (Throwable ignored) {
         }
     }
 
-    private static int attachInGroup(Object group, Object toolingState) throws Exception {
-        if (group == null) {
+    static int attachInGroup(Object group, IdentityHashMap<Object, Object> animatableToToolingState)
+            throws Exception {
+        if (group == null || animatableToToolingState.isEmpty()) {
             return 0;
         }
         int count = 0;
@@ -186,10 +206,23 @@ public final class AnimationSupport implements AnimationHook.Listener, AutoClose
                 if (item == null) {
                     continue;
                 }
+                Method setter = null;
+                Method animatableGetter = null;
                 for (Method m : item.getClass().getMethods()) {
-                    if ("setToolingOverrideState".equals(m.getName()) && m.getParameterCount() == 1) {
-                        m.setAccessible(true);
-                        m.invoke(item, toolingState);
+                    String name = m.getName();
+                    if ("setToolingOverrideState".equals(name) && m.getParameterCount() == 1) {
+                        setter = m;
+                    } else if ("getAnimatable".equals(name) && m.getParameterCount() == 0) {
+                        animatableGetter = m;
+                    }
+                }
+                if (setter != null && animatableGetter != null) {
+                    animatableGetter.setAccessible(true);
+                    Object animatable = animatableGetter.invoke(item);
+                    Object matchingState = animatable != null ? animatableToToolingState.get(animatable) : null;
+                    if (matchingState != null) {
+                        setter.setAccessible(true);
+                        setter.invoke(item, matchingState);
                         count++;
                     }
                 }
@@ -200,7 +233,7 @@ public final class AnimationSupport implements AnimationHook.Listener, AutoClose
         Object children = getChildren.invoke(group);
         if (children instanceof Collection<?> childGroups) {
             for (Object child : childGroups) {
-                count += attachInGroup(child, toolingState);
+                count += attachInGroup(child, animatableToToolingState);
             }
         }
         return count;
@@ -256,6 +289,7 @@ public final class AnimationSupport implements AnimationHook.Listener, AutoClose
             return false;
         }
         long clampedMs = Math.max(0L, timeMs);
+        lastClockTimeMs = clampedMs;
         attachTrackedToolingOverrides();
 
         if (animationId != null && !animationId.isBlank()) {
@@ -280,8 +314,9 @@ public final class AnimationSupport implements AnimationHook.Listener, AutoClose
         }
 
         try {
+            // PreviewAnimationClock.setClockTime(long) expects milliseconds and converts to nanos internally.
             Method setClockTime = clock.getClass().getMethod("setClockTime", long.class);
-            setClockTime.invoke(clock, TimeUnit.MILLISECONDS.toNanos(clampedMs));
+            setClockTime.invoke(clock, clampedMs);
             return true;
         } catch (Throwable t) {
             System.err.println("[preview] Failed to invoke PreviewAnimationClock.setClockTime: " + t);
@@ -289,9 +324,17 @@ public final class AnimationSupport implements AnimationHook.Listener, AutoClose
         }
     }
 
+    public long getLastClockTimeMs() {
+        return lastClockTimeMs;
+    }
+
     /**
-     * Updates the from/to states of a tracked animation by matching state string labels
-     * (or passing raw values when exact objects are provided).
+     * Updates the state of a tracked animation:
+     * - For {@code ANIMATED_VISIBILITY}: calls {@code PreviewAnimationClock.updateAnimatedVisibilityState}
+     *   with a boxed {@code AnimatedVisibilityState} (Enter/Exit).
+     * - For {@code ANIMATE_X_AS_STATE} and {@code TRANSITION}: calls {@code updateFromAndToStates},
+     *   auto-generating a contrasting pair when no explicit target pair is supplied (e.g. single-state
+     *   {@code animate*AsState} animations).
      */
     public boolean updateStates(String animationId, Object fromState, Object toState) {
         TrackedAnimation tracked = animationId != null ? byId.get(animationId) : null;
@@ -305,12 +348,35 @@ public final class AnimationSupport implements AnimationHook.Listener, AutoClose
         if (clock == null) {
             return false;
         }
-        Object resolvedFrom = resolveStateObject(tracked.animationObject, fromState);
-        Object resolvedTo = resolveStateObject(tracked.animationObject, toState);
+        attachTrackedToolingOverrides();
+
+        if ("ANIMATED_VISIBILITY".equals(tracked.type)) {
+            return updateAnimatedVisibility(clock, tracked, fromState, toState);
+        }
+
+        boolean autoToggle = isAutoToggleRequest(fromState, toState);
+        Object resolvedFrom;
+        Object resolvedTo;
+        if (autoToggle) {
+            Object[] pair = contrastingStatePair(tracked.id);
+            if (pair == null) {
+                return false;
+            }
+            boolean flipped = toggleFlipped.compute(tracked.id, (k, v) -> Boolean.FALSE.equals(v));
+            resolvedFrom = flipped ? pair[1] : pair[0];
+            resolvedTo = flipped ? pair[0] : pair[1];
+        } else {
+            resolvedFrom = resolveStateObject(tracked.animationObject, fromState);
+            resolvedTo = resolveStateObject(tracked.animationObject, toState);
+        }
+
         try {
             for (Method m : clock.getClass().getMethods()) {
                 if ("updateFromAndToStates".equals(m.getName()) && m.getParameterCount() == 3) {
                     m.invoke(clock, tracked.animationObject, resolvedFrom, resolvedTo);
+                    Map<Object, Long> syncTimes = new LinkedHashMap<>();
+                    syncTimes.put(tracked.animationObject, lastClockTimeMs);
+                    invokeSetClockTimes(clock, syncTimes);
                     return true;
                 }
             }
@@ -320,11 +386,100 @@ public final class AnimationSupport implements AnimationHook.Listener, AutoClose
         return false;
     }
 
+    private static boolean isAutoToggleRequest(Object fromState, Object toState) {
+        if (fromState == null && toState == null) {
+            return true;
+        }
+        if (fromState instanceof String s && (s.isBlank() || "__toggle__".equals(s))) {
+            return toState == null || (toState instanceof String t && (t.isBlank() || "__toggle__".equals(t)));
+        }
+        return false;
+    }
+
+    private boolean updateAnimatedVisibility(
+            Object clock, TrackedAnimation tracked, Object fromState, Object toState) {
+        try {
+            Object desiredState = resolveAnimatedVisibilityState(clock, tracked, fromState, toState);
+            if (desiredState == null) {
+                return false;
+            }
+            for (Method m : clock.getClass().getMethods()) {
+                if ("updateAnimatedVisibilityState".equals(m.getName()) && m.getParameterCount() == 2) {
+                    m.invoke(clock, tracked.animationObject, desiredState);
+                    Map<Object, Long> syncTimes = new LinkedHashMap<>();
+                    syncTimes.put(tracked.animationObject, lastClockTimeMs);
+                    invokeSetClockTimes(clock, syncTimes);
+                    return true;
+                }
+            }
+        } catch (Throwable t) {
+            System.err.println("[preview] updateAnimatedVisibilityState failed: " + t);
+        }
+        return false;
+    }
+
+    private Object resolveAnimatedVisibilityState(
+            Object clock, TrackedAnimation tracked, Object fromState, Object toState) {
+        String wanted = null;
+        if (!isAutoToggleRequest(fromState, toState)) {
+            if (fromState != null && !String.valueOf(fromState).isBlank()) {
+                wanted = String.valueOf(fromState).trim();
+            } else if (toState != null && !String.valueOf(toState).isBlank()) {
+                wanted = String.valueOf(toState).trim();
+            }
+        }
+        if (wanted == null) {
+            String current = readAnimatedVisibilityCurrentState(clock, tracked.animationObject);
+            wanted = (current != null && current.toLowerCase(Locale.ROOT).contains("enter")) ? "Exit" : "Enter";
+        }
+        try {
+            Method getStates = tracked.animationObject.getClass().getMethod("getStates");
+            Object statesObj = getStates.invoke(tracked.animationObject);
+            if (statesObj instanceof Collection<?> col) {
+                for (Object st : col) {
+                    if (st != null && wanted.equalsIgnoreCase(String.valueOf(st))) {
+                        return st;
+                    }
+                }
+                for (Object st : col) {
+                    if (st != null && String.valueOf(st).toLowerCase(Locale.ROOT).contains(wanted.toLowerCase(Locale.ROOT))) {
+                        return st;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            ClassLoader loader = clock.getClass().getClassLoader();
+            Class<?> avsClass = loader.loadClass("androidx.compose.ui.tooling.animation.states.AnimatedVisibilityState");
+            Method box = avsClass.getMethod("box-impl", String.class);
+            String canonical = wanted.toLowerCase(Locale.ROOT).contains("exit") ? "Exit" : "Enter";
+            return box.invoke(null, canonical);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String readAnimatedVisibilityCurrentState(Object clock, Object animationObject) {
+        try {
+            for (Method m : clock.getClass().getMethods()) {
+                String name = m.getName();
+                if ((name.equals("getAnimatedVisibilityState") || name.startsWith("getAnimatedVisibilityState-"))
+                        && m.getParameterCount() == 1) {
+                    m.setAccessible(true);
+                    Object current = m.invoke(clock, animationObject);
+                    return current != null ? String.valueOf(current) : null;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
     /**
      * Returns a {@code [fromState, toState]} pair for an {@code animate*AsState} animation so
-     * Animation Preview can scrub between two distinct values. The current Animatable value is
-     * kept as the start state; for Compose {@code Color} (inline long value class) a visibly
-     * different opaque color is boxed as the end state.
+     * Animation Preview can scrub between two distinct values across Color, Dp, Float, Int,
+     * Boolean, and common Compose geometry value types.
      */
     public Object[] contrastingStatePair(String animationId) {
         TrackedAnimation tracked = animationId != null ? byId.get(animationId) : null;
@@ -346,27 +501,73 @@ public final class AnimationSupport implements AnimationHook.Listener, AutoClose
         if (current == null) {
             return null;
         }
-        Object alternate = null;
-        try {
-            Class<?> cls = current.getClass();
-            Method unbox = cls.getMethod("unbox-impl");
-            Object packedObj = unbox.invoke(current);
-            if (packedObj instanceof Long packed) {
-                // sRGB Color packs ARGB in bits 32..63 and keeps the color-space id in bits 0..5.
-                long alternateArgb = 0xFFFF6B35L;
-                long alternateValue = (packed & 0xFFFFFFFFL) | (alternateArgb << 32);
-                Method box = cls.getMethod("box-impl", long.class);
-                Object boxed = box.invoke(null, alternateValue);
-                if (boxed != null && !boxed.equals(current)) {
-                    alternate = boxed;
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        if (alternate == null) {
+        Object alternate = computeAlternateValue(current);
+        if (alternate == null || alternate.equals(current)) {
             return null;
         }
         return new Object[] {current, alternate};
+    }
+
+    static Object computeAlternateValue(Object current) {
+        if (current instanceof Boolean b) {
+            return !b;
+        }
+        if (current instanceof Float f) {
+            if (Math.abs(f) < 0.001f) {
+                return 1.0f;
+            }
+            if (Math.abs(f - 1.0f) < 0.001f) {
+                return 0.0f;
+            }
+            return f * 0.5f;
+        }
+        if (current instanceof Integer i) {
+            return i == 0 ? 100 : 0;
+        }
+        if (current instanceof Double d) {
+            return Math.abs(d) < 0.001 ? 1.0 : 0.0;
+        }
+        Class<?> cls = current.getClass();
+        String name = cls.getName();
+        try {
+            Method unbox = cls.getMethod("unbox-impl");
+            Object packedObj = unbox.invoke(current);
+            if (packedObj instanceof Long packed) {
+                if (name.endsWith(".Color")) {
+                    // sRGB Color packs ARGB in bits 32..63 and keeps the color-space id in bits 0..5.
+                    long currentArgb = (packed >>> 32) & 0xFFFFFFFFL;
+                    long alternateArgb = currentArgb == 0xFFFF6B35L ? 0xFF2563EBL : 0xFFFF6B35L;
+                    long alternateValue = (packed & 0xFFFFFFFFL) | (alternateArgb << 32);
+                    Method box = cls.getMethod("box-impl", long.class);
+                    return box.invoke(null, alternateValue);
+                }
+                if (name.endsWith(".IntOffset") || name.endsWith(".IntSize")) {
+                    int x = (int) (packed >> 32);
+                    int y = (int) (long) packed;
+                    int nx = x == 0 ? 48 : 0;
+                    int ny = y == 0 ? 48 : 0;
+                    long alt = (((long) nx) << 32) | (ny & 0xFFFFFFFFL);
+                    Method box = cls.getMethod("box-impl", long.class);
+                    return box.invoke(null, alt);
+                }
+                if (name.endsWith(".Offset") || name.endsWith(".Size")) {
+                    float x = Float.intBitsToFloat((int) (packed >> 32));
+                    float y = Float.intBitsToFloat((int) (long) packed);
+                    float nx = Math.abs(x) < 0.001f ? 48f : 0f;
+                    float ny = Math.abs(y) < 0.001f ? 48f : 0f;
+                    long alt = (((long) Float.floatToRawIntBits(nx)) << 32)
+                            | (Float.floatToRawIntBits(ny) & 0xFFFFFFFFL);
+                    Method box = cls.getMethod("box-impl", long.class);
+                    return box.invoke(null, alt);
+                }
+            } else if (packedObj instanceof Float v && name.endsWith(".Dp")) {
+                float altDp = v >= 24f ? Math.max(0f, v * 0.5f) : (v + 24f);
+                Method box = cls.getMethod("box-impl", float.class);
+                return box.invoke(null, altDp);
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     private static boolean invokeSetClockTimes(Object clock, Map<Object, Long> timesMs) {
@@ -477,23 +678,20 @@ public final class AnimationSupport implements AnimationHook.Listener, AutoClose
     }
 
     private static Object readClockFromAdapter(Object adapter) {
-        try {
-            Method getter = adapter.getClass().getMethod("getClock$ui_tooling_release");
-            getter.setAccessible(true);
-            Object clock = getter.invoke(adapter);
-            if (clock != null) {
-                return clock;
+        for (Method getter : adapter.getClass().getMethods()) {
+            String name = getter.getName();
+            if ((name.equals("getClock") || name.startsWith("getClock$"))
+                    && !name.contains("Initialized")
+                    && getter.getParameterCount() == 0) {
+                try {
+                    getter.setAccessible(true);
+                    Object clock = getter.invoke(adapter);
+                    if (clock != null) {
+                        return clock;
+                    }
+                } catch (Throwable ignored) {
+                }
             }
-        } catch (Throwable ignored) {
-        }
-        try {
-            Method getter = adapter.getClass().getMethod("getClock");
-            getter.setAccessible(true);
-            Object clock = getter.invoke(adapter);
-            if (clock != null) {
-                return clock;
-            }
-        } catch (Throwable ignored) {
         }
         try {
             Field f = adapter.getClass().getDeclaredField("clock");
@@ -509,6 +707,10 @@ public final class AnimationSupport implements AnimationHook.Listener, AutoClose
         AnimationHook.removeListener(this);
         byId.clear();
         identityToId.clear();
+        toggleFlipped.clear();
         primaryClock = null;
+        attachedAdapter = null;
+        cachedSlotTableRecordField = null;
+        cachedAsTreeMethod = null;
     }
 }

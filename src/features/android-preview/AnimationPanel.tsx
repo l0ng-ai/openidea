@@ -24,7 +24,7 @@ export interface AnimationPanelProps {
   onTogglePlay: () => void;
   onToggleLoop: () => void;
   onSpeedChange: (speed: string) => void;
-  onUpdateStates: (animationId: string, fromState: string, toState: string) => void;
+  onUpdateStates: (animationId: string, fromState: string | null, toState: string | null) => void;
 }
 
 export function AnimationPanel({
@@ -117,7 +117,9 @@ export function AnimationPanel({
         ) : (
           animations.map((anim) => {
             const states = anim.states ?? [];
+            const isAnimatedVisibility = anim.type === "ANIMATED_VISIBILITY";
             const hasPair = states.length >= 2;
+            const canToggleState = hasPair || isAnimatedVisibility || anim.type === "ANIMATE_X_AS_STATE";
             const firstState = states[0] ?? "";
             const secondState = states[1] ?? "";
             return (
@@ -126,12 +128,23 @@ export function AnimationPanel({
                   <span className={styles.animationLabel}>{anim.label || anim.id}</span>
                   <span className={styles.animationType}>{anim.type}</span>
                 </div>
-                {hasPair && (
+                {canToggleState && (
                   <div className={styles.animationStateActions}>
                     <Button
                       size="small"
                       disabled={busy}
                       onClick={() => {
+                        if (isAnimatedVisibility) {
+                          const prev = lastStatePairRef.current[anim.id];
+                          const nextState = prev?.[0] === "Exit" ? "Enter" : "Exit";
+                          lastStatePairRef.current[anim.id] = [nextState, nextState];
+                          onUpdateStates(anim.id, nextState, null);
+                          return;
+                        }
+                        if (!hasPair) {
+                          onUpdateStates(anim.id, null, null);
+                          return;
+                        }
                         const prev = lastStatePairRef.current[anim.id];
                         const [from, to] =
                           prev && prev[0] === firstState && prev[1] === secondState

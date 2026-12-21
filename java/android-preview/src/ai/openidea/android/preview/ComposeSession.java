@@ -276,6 +276,8 @@ public final class ComposeSession {
         sb.append("    xmlns:tools=\"http://schemas.android.com/tools\"\n");
         sb.append("    android:layout_width=\"").append(xmlEscape(widthAttr)).append("\"\n");
         sb.append("    android:layout_height=\"").append(xmlEscape(heightAttr)).append("\"\n");
+        sb.append("    android:minWidth=\"1px\"\n");
+        sb.append("    android:minHeight=\"1px\"\n");
         if (showBackground || showSystemUi) {
             String normalizedBg = normalizeBackgroundColor(backgroundColor);
             String bg = normalizedBg != null ? normalizedBg : "?android:attr/windowBackground";

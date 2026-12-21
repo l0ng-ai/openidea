@@ -30,6 +30,7 @@ import {
 } from "@/workbench/contributions";
 import { activate as activateAndroidPreview } from "./index";
 import { AndroidPreviewPane, SAVE_DEBOUNCE_MS } from "./AndroidPreviewPane";
+import { AnimationPanel } from "./AnimationPanel";
 import { AndroidPreviewLayoutActions } from "./LayoutActions";
 import { modeOf, setAndroidPreviewAvailable, setAndroidPreviewMode, useAndroidPreviewModes } from "./modes";
 
@@ -758,5 +759,103 @@ describe("AndroidPreviewPane state machine and rendering", () => {
     fireEvent.click(screen.getByRole("button", { name: "Swap States" }));
     await waitFor(() => expect(mocks.updateStateCalls).toHaveLength(1));
     expect(mocks.updateStateCalls[0]).toEqual({ animation: "anim_1", fromState: "Purple", toState: "Orange" });
+  });
+
+  it("flushes throttled drag moves before pointerUp and ignores pointer/wheel input in Animation Preview", async () => {
+    mocks.sessionStartCalls.length = 0;
+    mocks.streamFramesCalls.length = 0;
+    mocks.touchCalls.length = 0;
+    mocks.sessionStopCalls = 0;
+    mocks.status = baseStatus({ hasComposePreview: true, hasUiTooling: true });
+    render(<AndroidPreviewPane path={composePath} tabId="compose-drag-and-mode" active kind="compose" />);
+
+    await screen.findByRole("img", { name: "Jetpack Compose preview" });
+    fireEvent.click(screen.getByRole("button", { name: "Interactive Mode" }));
+
+    const liveCanvas = await screen.findByRole("img", { name: "Interactive preview" });
+    vi.spyOn(liveCanvas, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 100,
+      height: 200,
+      right: 100,
+      bottom: 200,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    // Rapid down -> move -> up within <16ms must flush the throttled drag move before up.
+    fireEvent.pointerDown(liveCanvas, { clientX: 50, clientY: 160, pointerId: 1 });
+    await waitFor(() => expect(mocks.touchCalls).toHaveLength(1));
+    fireEvent.pointerMove(liveCanvas, { clientX: 50, clientY: 80, pointerId: 1 });
+    fireEvent.pointerUp(liveCanvas, { clientX: 50, clientY: 80, pointerId: 1 });
+
+    await waitFor(() => expect(mocks.touchCalls).toHaveLength(3));
+    expect(mocks.touchCalls).toEqual([
+      { action: "down", x: 50, y: 160 },
+      { action: "move", x: 50, y: 80 },
+      { action: "up", x: 50, y: 80 },
+    ]);
+
+    // Switch directly to Animation Preview: old session stops, new animation session starts,
+    // and canvas pointer/wheel events must not dispatch touches.
+    mocks.touchCalls.length = 0;
+    fireEvent.click(screen.getByRole("button", { name: "Animation Preview" }));
+    const animCanvas = await screen.findByRole("img", { name: "Animation preview" });
+    await waitFor(() => expect(mocks.sessionStartCalls).toHaveLength(2));
+    expect(mocks.sessionStopCalls).toBeGreaterThanOrEqual(1);
+    expect(mocks.sessionStartCalls[1]!.req.animationClock).toBe(true);
+    expect(mocks.streamFramesCalls[mocks.streamFramesCalls.length - 1]!.sessionId).toBe(2);
+
+    fireEvent.pointerDown(animCanvas, { clientX: 50, clientY: 100, pointerId: 2 });
+    fireEvent.pointerUp(animCanvas, { clientX: 50, clientY: 100, pointerId: 2 });
+    fireEvent.wheel(animCanvas, { clientX: 50, clientY: 100, deltaY: 120 });
+    expect(mocks.touchCalls).toHaveLength(0);
+
+    // Switch back from Animation Preview -> Interactive Mode cleanly starts sessionId 3.
+    fireEvent.click(screen.getByRole("button", { name: "Interactive Mode" }));
+    await screen.findByRole("img", { name: "Interactive preview" });
+    await waitFor(() => expect(mocks.sessionStartCalls).toHaveLength(3));
+    expect(mocks.sessionStartCalls[2]!.req.animationClock).toBe(false);
+    expect(mocks.sessionStartCalls[2]!.req.autoPump).toBe(true);
+    expect(mocks.streamFramesCalls[mocks.streamFramesCalls.length - 1]!.sessionId).toBe(3);
+  });
+
+  it("exposes state toggling in AnimationPanel for single-state animate*AsState and AnimatedVisibility", () => {
+    const onUpdateStates = vi.fn();
+    render(
+      <AnimationPanel
+        animations={[
+          { id: "anim_color", label: "cardColor", type: "ANIMATE_X_AS_STATE", states: ["Color(0.2, 0.4, 0.8, 1.0)"] },
+          { id: "anim_vis", label: "panelVisible", type: "ANIMATED_VISIBILITY", states: ["Enter", "Exit"] },
+        ]}
+        hasClock
+        clockTimeMs={0}
+        maxDurationMs={300}
+        playing={false}
+        loop
+        speed="1"
+        busy={false}
+        onSeek={vi.fn()}
+        onTogglePlay={vi.fn()}
+        onToggleLoop={vi.fn()}
+        onSpeedChange={vi.fn()}
+        onUpdateStates={onUpdateStates}
+      />,
+    );
+
+    const swapButtons = screen.getAllByRole("button", { name: "Swap States" });
+    expect(swapButtons).toHaveLength(2);
+
+    // Single-state animate*AsState requests backend auto contrasting-state pair toggle.
+    fireEvent.click(swapButtons[0]!);
+    expect(onUpdateStates).toHaveBeenNthCalledWith(1, "anim_color", null, null);
+
+    // AnimatedVisibility toggles Exit <-> Enter with null second arg (for updateAnimatedVisibilityState).
+    fireEvent.click(swapButtons[1]!);
+    expect(onUpdateStates).toHaveBeenNthCalledWith(2, "anim_vis", "Exit", null);
+    fireEvent.click(swapButtons[1]!);
+    expect(onUpdateStates).toHaveBeenNthCalledWith(3, "anim_vis", "Enter", null);
   });
 });

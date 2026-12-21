@@ -286,6 +286,7 @@ export function AndroidPreviewPane({
   const touchInFlightRef = useRef(false);
   const pendingTouchQueueRef = useRef<Array<{ action: "down" | "move" | "up" | "cancel"; x: number; y: number }>>([]);
   const pendingMoveRef = useRef<{ x: number; y: number } | null>(null);
+  const moveThrottleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastMoveSentRef = useRef(0);
   const sessionModeRef = useRef<SessionMode>("static");
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -781,6 +782,9 @@ export function AndroidPreviewPane({
     void (async () => {
       await Promise.resolve();
       if (!live) return;
+      // Clear stale session info immediately when switching modes/previews so the old canvas
+      // and frame stream cannot stay bound to a dying session while the new one starts.
+      setSessionInfo(null);
       setSessionLoading(true);
       setSessionError(null);
       setClockTimeMs(0);
@@ -812,8 +816,14 @@ export function AndroidPreviewPane({
       pointerDownRef.current = false;
       pointerDownPosRef.current = null;
       pendingMoveRef.current = null;
+      if (moveThrottleTimerRef.current) {
+        clearTimeout(moveThrottleTimerRef.current);
+        moveThrottleTimerRef.current = null;
+      }
       pendingTouchQueueRef.current = [];
+      touchInFlightRef.current = false;
       pendingClockTimeRef.current = null;
+      clockInFlightRef.current = false;
       if (sessionRequestRef.current === request) {
         sessionRequestRef.current = null;
         void commands.cancelRequest(request).catch(() => {});
@@ -852,7 +862,7 @@ export function AndroidPreviewPane({
     let stopped = false;
     let decoding = false;
     let pendingFrame: PreviewFrame | null = null;
-    let ctx: CanvasRenderingContext2D | null = null;
+    let ctx: CanvasRenderingContext2D | null = canvas.getContext("2d");
     const streamRequest = nextRequestId();
 
     const paintFrame = async (frame: PreviewFrame) => {
@@ -868,6 +878,8 @@ export function AndroidPreviewPane({
         if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
           canvas.width = bitmap.width;
           canvas.height = bitmap.height;
+          ctx = canvas.getContext("2d");
+        } else if (!ctx) {
           ctx = canvas.getContext("2d");
         }
         ctx?.clearRect(0, 0, canvas.width, canvas.height);
@@ -886,6 +898,8 @@ export function AndroidPreviewPane({
         if (canvas.width !== fw || canvas.height !== fh) {
           canvas.width = fw;
           canvas.height = fh;
+          ctx = canvas.getContext("2d");
+        } else if (!ctx) {
           ctx = canvas.getContext("2d");
         }
         ctx?.clearRect(0, 0, canvas.width, canvas.height);
@@ -1006,18 +1020,21 @@ export function AndroidPreviewPane({
     sendSeek(clamped);
   }, []);
 
-  const handleUpdateAnimationStates = useCallback((animationId: string, fromState: string, toState: string) => {
-    if (!isTauri() || sessionModeRef.current !== "animation") return;
-    call(commands.androidPreviewUpdateAnimationStates(animationId, fromState, toState))
-      .then((info) => {
-        if (sessionModeRef.current !== "animation") return;
-        setSessionInfo(info);
-      })
-      .catch((e: unknown) => {
-        if (sessionModeRef.current !== "animation") return;
-        setSessionError(errorMessage(e));
-      });
-  }, []);
+  const handleUpdateAnimationStates = useCallback(
+    (animationId: string, fromState: string | null, toState: string | null) => {
+      if (!isTauri() || sessionModeRef.current !== "animation") return;
+      call(commands.androidPreviewUpdateAnimationStates(animationId, fromState, toState))
+        .then((info) => {
+          if (sessionModeRef.current !== "animation") return;
+          setSessionInfo(info);
+        })
+        .catch((e: unknown) => {
+          if (sessionModeRef.current !== "animation") return;
+          setSessionError(errorMessage(e));
+        });
+    },
+    [],
+  );
 
   // Playback loop for Animation Preview (~30fps serialized against in-flight clock seeks).
   const animMaxDurationMs = sessionInfo?.maxDurationMs ?? 0;
@@ -1044,28 +1061,41 @@ export function AndroidPreviewPane({
     return () => clearInterval(timer);
   }, [sessionMode, animPlaying, animLoop, animSpeed, animMaxDurationMs, handleSeekClock]);
 
-  // Pointer input to the live session: `move` is throttled and coalesced while a touch request
-  // is in flight (only the newest position is kept); down/up/cancel are serialized so `up` never
-  // races ahead of an in-flight event and clears any stale pending `move`.
+  // Pointer input to Interactive Mode: `move` is throttled and coalesced (always scheduling a
+  // trailing timer so short drags never silently drop their final displacement), while down/up/cancel
+  // are serialized so `up` never races ahead of an in-flight event or drops a pending drag `move`.
   const sendTouch = useCallback(
     (action: "down" | "move" | "up" | "cancel", x: number, y: number, strictQueue = false) => {
+      if (sessionModeRef.current !== "interactive") return;
+
+      const clearMoveTimer = () => {
+        if (moveThrottleTimerRef.current) {
+          clearTimeout(moveThrottleTimerRef.current);
+          moveThrottleTimerRef.current = null;
+        }
+      };
+
       const send = (nextX: number, nextY: number, nextAction: typeof action) => {
+        if (sessionModeRef.current !== "interactive") {
+          touchInFlightRef.current = false;
+          pendingTouchQueueRef.current = [];
+          pendingMoveRef.current = null;
+          clearMoveTimer();
+          return;
+        }
         lastMoveSentRef.current = Date.now();
         touchInFlightRef.current = true;
         void commands
           .androidPreviewTouch(nextAction, nextX, nextY)
-          .then(() => {
-            if (sessionModeRef.current === "animation" && nextAction === "up") {
-              void call(commands.androidPreviewSessionInfo())
-                .then((info) => {
-                  setSessionInfo(info);
-                })
-                .catch(() => {});
-            }
-          })
           .catch(() => {})
           .finally(() => {
             touchInFlightRef.current = false;
+            if (sessionModeRef.current !== "interactive") {
+              pendingTouchQueueRef.current = [];
+              pendingMoveRef.current = null;
+              clearMoveTimer();
+              return;
+            }
             const nextQueued = pendingTouchQueueRef.current.shift();
             if (nextQueued) {
               send(nextQueued.x, nextQueued.y, nextQueued.action);
@@ -1074,6 +1104,7 @@ export function AndroidPreviewPane({
             const pending = pendingMoveRef.current;
             pendingMoveRef.current = null;
             if (pending && pointerDownRef.current) {
+              clearMoveTimer();
               send(pending.x, pending.y, "move");
             }
           });
@@ -1082,14 +1113,44 @@ export function AndroidPreviewPane({
       if (action === "move" && !strictQueue) {
         pendingMoveRef.current = { x, y };
         if (touchInFlightRef.current) return;
-        if (Date.now() - lastMoveSentRef.current < TOUCH_MOVE_THROTTLE_MS) return;
+        const elapsed = Date.now() - lastMoveSentRef.current;
+        if (elapsed < TOUCH_MOVE_THROTTLE_MS) {
+          if (!moveThrottleTimerRef.current) {
+            moveThrottleTimerRef.current = setTimeout(() => {
+              moveThrottleTimerRef.current = null;
+              if (touchInFlightRef.current || !pointerDownRef.current || sessionModeRef.current !== "interactive") {
+                return;
+              }
+              const pending = pendingMoveRef.current;
+              pendingMoveRef.current = null;
+              if (pending) {
+                send(pending.x, pending.y, "move");
+              }
+            }, TOUCH_MOVE_THROTTLE_MS - elapsed);
+          }
+          return;
+        }
+        clearMoveTimer();
         pendingMoveRef.current = null;
         send(x, y, "move");
         return;
       }
 
+      clearMoveTimer();
       if (!strictQueue) {
+        const pendingMove = pendingMoveRef.current;
         pendingMoveRef.current = null;
+        if (action === "up" && pendingMove) {
+          // Flush any throttled trailing drag position before releasing so fast swipes preserve motion.
+          if (touchInFlightRef.current) {
+            pendingTouchQueueRef.current.push({ action: "move", x: pendingMove.x, y: pendingMove.y });
+            pendingTouchQueueRef.current.push({ action, x, y });
+            return;
+          }
+          pendingTouchQueueRef.current.push({ action, x, y });
+          send(pendingMove.x, pendingMove.y, "move");
+          return;
+        }
       }
       if (touchInFlightRef.current) {
         pendingTouchQueueRef.current.push({ action, x, y });
@@ -1102,7 +1163,7 @@ export function AndroidPreviewPane({
 
   const dispatchPointer = useCallback(
     (action: "down" | "move" | "up" | "cancel", e: PointerEvent<HTMLCanvasElement>) => {
-      if (!isLiveSession || !isTauri()) return;
+      if (sessionMode !== "interactive" || !isTauri()) return;
       const canvas = previewCanvasRef.current;
       if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
@@ -1131,12 +1192,12 @@ export function AndroidPreviewPane({
     },
     // sendTouch is stable and reads the latest session mode through a ref.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-    [isLiveSession],
+    [sessionMode],
   );
 
   const handleCanvasKeyDown = useCallback(
     (e: KeyboardEvent<HTMLElement>) => {
-      if (!isLiveSession || !isTauri()) return;
+      if (sessionMode !== "interactive" || !isTauri()) return;
       if (e.nativeEvent.isComposing || isComposingRef.current || e.key === "Process") return;
       const mapped = mapKeyboardEventToAndroidKey(e);
       if (!mapped) return;
@@ -1144,7 +1205,7 @@ export function AndroidPreviewPane({
       e.stopPropagation();
       void commands.androidPreviewKey(mapped).catch(() => {});
     },
-    [isLiveSession],
+    [sessionMode],
   );
 
   const handleImeCompositionStart = useCallback(() => {
@@ -1156,10 +1217,10 @@ export function AndroidPreviewPane({
       isComposingRef.current = false;
       const text = e.data;
       e.currentTarget.value = "";
-      if (!text || !isLiveSession || !isTauri()) return;
+      if (!text || sessionMode !== "interactive" || !isTauri()) return;
       void commands.androidPreviewKey(`TEXT:${text}`).catch(() => {});
     },
-    [isLiveSession],
+    [sessionMode],
   );
 
   const handleImeInput = useCallback(
@@ -1167,15 +1228,15 @@ export function AndroidPreviewPane({
       if (isComposingRef.current) return;
       const text = e.currentTarget.value;
       e.currentTarget.value = "";
-      if (!text || !isLiveSession || !isTauri()) return;
+      if (!text || sessionMode !== "interactive" || !isTauri()) return;
       void commands.androidPreviewKey(`TEXT:${text}`).catch(() => {});
     },
-    [isLiveSession],
+    [sessionMode],
   );
 
   const handleLiveWheel = useCallback(
     (e: WheelEvent<HTMLCanvasElement>) => {
-      if (!isLiveSession || !isTauri() || pointerDownRef.current) return;
+      if (sessionMode !== "interactive" || !isTauri() || pointerDownRef.current) return;
       const now = Date.now();
       if (now - lastWheelAtRef.current < 45) return;
       lastWheelAtRef.current = now;
@@ -1207,7 +1268,7 @@ export function AndroidPreviewPane({
     },
     // sendTouch is stable.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-    [isLiveSession],
+    [sessionMode],
   );
 
   const stepStaticZoom = useCallback((dir: -1 | 1) => {
@@ -1901,6 +1962,7 @@ export function AndroidPreviewPane({
                       aria-label={sessionMode === "animation" ? tx("Animation preview") : tx("Interactive preview")}
                       onWheel={handleLiveWheel}
                       onPointerDown={(e) => {
+                        if (sessionMode !== "interactive") return;
                         e.preventDefault();
                         pointerDownRef.current = true;
                         imeInputRef.current?.focus({ preventScroll: true });
@@ -1908,17 +1970,17 @@ export function AndroidPreviewPane({
                         dispatchPointer("down", e);
                       }}
                       onPointerMove={(e) => {
-                        if (!pointerDownRef.current) return;
+                        if (sessionMode !== "interactive" || !pointerDownRef.current) return;
                         dispatchPointer("move", e);
                       }}
                       onPointerUp={(e) => {
-                        if (!pointerDownRef.current) return;
+                        if (sessionMode !== "interactive" || !pointerDownRef.current) return;
                         pointerDownRef.current = false;
                         dispatchPointer("up", e);
                         imeInputRef.current?.focus({ preventScroll: true });
                       }}
                       onPointerCancel={(e) => {
-                        if (!pointerDownRef.current) return;
+                        if (sessionMode !== "interactive" || !pointerDownRef.current) return;
                         pointerDownRef.current = false;
                         dispatchPointer("cancel", e);
                       }}

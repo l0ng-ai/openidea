@@ -34,9 +34,10 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class InteractiveLoop implements AutoCloseable {
     public static final long ACTIVE_FRAME_INTERVAL_MS = 33L;
-    public static final int IDLE_STABLE_FRAMES = 10;
+    public static final int IDLE_STABLE_FRAMES = 15;
     private static final long MIN_EVENT_STEP_NANOS = TimeUnit.MILLISECONDS.toNanos(16L);
-    private static final long MAX_EVENT_STEP_NANOS = TimeUnit.MILLISECONDS.toNanos(100L);
+    private static final long ANIMATION_CALLBACK_STEP_NANOS = TimeUnit.MILLISECONDS.toNanos(1L);
+    private static final int CANCEL_OFFSCREEN_COORD = -10_000;
     private static final Component AWT_KEY_SOURCE = new Component() {};
 
     private final Callable<RenderSession> sessionFactory;
@@ -59,14 +60,16 @@ public final class InteractiveLoop implements AutoCloseable {
     private final ScheduledExecutorService pumpScheduler;
 
     private final long bootNanos = TimeUnit.SECONDS.toNanos(1);
-    private final AtomicLong elapsedNanos = new AtomicLong(0L);
-    private final AtomicLong lastWallNanos = new AtomicLong(0L);
+    private volatile long sessionStartWallNanos = 0L;
+    private final AtomicLong clockOffsetNanos = new AtomicLong(0L);
+    private final AtomicLong lastClockNanos = new AtomicLong(0L);
     private final AtomicLong lastPublishedHash = new AtomicLong(0L);
     private final AtomicInteger stableFrameCount = new AtomicInteger(0);
     private final AtomicInteger totalFramesRendered = new AtomicInteger(0);
     private final AtomicBoolean activePump = new AtomicBoolean(false);
     private final AtomicBoolean idleEntered = new AtomicBoolean(false);
     private final AtomicBoolean closed = new AtomicBoolean(false);
+    private volatile boolean animationMode = false;
     private volatile ScheduledFuture<?> pumpTask;
 
     public InteractiveLoop(
@@ -90,9 +93,15 @@ public final class InteractiveLoop implements AutoCloseable {
     }
 
     public FrameStreamServer.FrameSnapshot start(boolean startAutoPump) throws Exception {
+        return start(startAutoPump, false);
+    }
+
+    public FrameStreamServer.FrameSnapshot start(boolean startAutoPump, boolean isAnimationMode) throws Exception {
+        this.animationMode = isAnimationMode;
         FrameStreamServer.FrameSnapshot initial = runOnRenderThread(() -> {
             if (session == null) {
                 session = sessionFactory.call();
+                RenderSessionCleaner.enableComposeHotReloadMode(projectClassLoader);
             }
             RenderSession s = session;
             s.setSystemBootTimeNanos(bootNanos);
@@ -103,31 +112,49 @@ public final class InteractiveLoop implements AutoCloseable {
                 throw new IllegalStateException("Initial interactive render failed: "
                         + (res != null ? res.getErrorMessage() : "null"));
             }
-            elapsedNanos.set(3L * 16_666_667L);
-            lastWallNanos.set(System.nanoTime());
+            long warmupElapsed = 4L * 16_666_667L;
+            clockOffsetNanos.set(warmupElapsed);
+            lastClockNanos.set(warmupElapsed);
+            sessionStartWallNanos = System.nanoTime();
             s.execute(() -> grantWindowFocus(s));
-            long focusElapsed = elapsedNanos.addAndGet(MIN_EVENT_STEP_NANOS);
+            long focusElapsed = advanceClockFloor(MIN_EVENT_STEP_NANOS);
             long focusNow = bootNanos + focusElapsed;
             s.setSystemTimeNanos(focusNow);
             s.setElapsedFrameTimeNanos(focusElapsed);
             s.executeCallbacks(focusNow);
             s.render();
+            RenderSessionCleaner.collectHotReloadErrors(projectClassLoader, log);
             s.execute(() -> animationSupport.attachSession(s));
             return captureAndPublish(true);
         });
-        if (startAutoPump) {
+        if (startAutoPump && !isAnimationMode) {
             wakePump();
         }
         return initial;
     }
 
-    private long advanceElapsedMonotonic(long minStepNanos) {
-        long nowWall = System.nanoTime();
-        long prevWall = lastWallNanos.getAndSet(nowWall);
-        long delta = prevWall > 0L
-                ? Math.max(minStepNanos, Math.min(nowWall - prevWall, MAX_EVENT_STEP_NANOS))
-                : minStepNanos;
-        return elapsedNanos.addAndGet(delta);
+    /**
+     * Returns true 1:1 monotonic wall-clock elapsed time since session start (matching Android
+     * Studio's RealTimeSessionClock), so touch MotionEvent timestamps and Choreographer frame
+     * times share one consistent real-time clock without distorting VelocityTracker or long-press.
+     */
+    private long currentRealTimeElapsedNanos() {
+        long startWall = sessionStartWallNanos;
+        long wallDelta = startWall > 0L ? Math.max(0L, System.nanoTime() - startWall) : 0L;
+        long candidate = clockOffsetNanos.get() + wallDelta;
+        return lastClockNanos.accumulateAndGet(candidate, Math::max);
+    }
+
+    /**
+     * Strictly advances the monotonic session clock by at least {@code minStepNanos}, used for
+     * deterministic CLI frame stepping and monotonic animation callback flushes.
+     */
+    private long advanceClockFloor(long minStepNanos) {
+        long step = Math.max(1L, minStepNanos);
+        long startWall = sessionStartWallNanos;
+        long wallDelta = startWall > 0L ? Math.max(0L, System.nanoTime() - startWall) : 0L;
+        long base = clockOffsetNanos.addAndGet(step) + wallDelta;
+        return lastClockNanos.accumulateAndGet(base, (prev, cand) -> Math.max(prev + step, cand));
     }
 
     public String getFrameUrl() {
@@ -156,24 +183,31 @@ public final class InteractiveLoop implements AutoCloseable {
     }
 
     public void sendTouch(String action, int x, int y) throws Exception {
+        boolean isCancel = action != null && "cancel".equalsIgnoreCase(action.trim());
         RenderSession.TouchEventType type = parseTouchAction(action);
-        boolean dragging = type == RenderSession.TouchEventType.DRAG;
-        boolean releasing = type == RenderSession.TouchEventType.RELEASE;
+        boolean dragging = !isCancel && type == RenderSession.TouchEventType.DRAG;
+        boolean releasing = isCancel || type == RenderSession.TouchEventType.RELEASE;
         runOnRenderThread(() -> {
-            long elapsed = advanceElapsedMonotonic(MIN_EVENT_STEP_NANOS);
+            long elapsed = currentRealTimeElapsedNanos();
             long nowNanos = bootNanos + elapsed;
             session.setSystemTimeNanos(nowNanos);
             session.setElapsedFrameTimeNanos(elapsed);
-            session.triggerTouchEvent(type, x, y);
-            session.executeCallbacks(nowNanos);
+            if (isCancel) {
+                // layoutlib's TouchEventType lacks ACTION_CANCEL; move far outside bounds before
+                // releasing so pressed targets cancel without firing click handlers.
+                session.triggerTouchEvent(RenderSession.TouchEventType.DRAG, CANCEL_OFFSCREEN_COORD, CANCEL_OFFSCREEN_COORD);
+                session.triggerTouchEvent(RenderSession.TouchEventType.RELEASE, CANCEL_OFFSCREEN_COORD, CANCEL_OFFSCREEN_COORD);
+            } else {
+                session.triggerTouchEvent(type, x, y);
+            }
             if (!dragging) {
-                // Press/release get an immediate frame; moves are coalesced by the 30fps pump
-                // so a drag never queues a full render per pointer event.
+                // Dispatch callbacks and paint immediately on press/release; during drags, only
+                // feed MotionEvents to layoutlib and let the 30fps frame pump coalesce traversal
+                // and rendering on the real-time clock (matching Android Studio's interaction model).
+                session.executeCallbacks(nowNanos);
                 session.render();
-                if (releasing) {
-                    // Advance one additional frame on release so Compose's clickable/ripple
-                    // snapshot notification applies and draws immediately.
-                    long followElapsed = elapsedNanos.addAndGet(MIN_EVENT_STEP_NANOS);
+                if (releasing && !isCancel) {
+                    long followElapsed = advanceClockFloor(MIN_EVENT_STEP_NANOS);
                     long followNow = bootNanos + followElapsed;
                     session.setSystemTimeNanos(followNow);
                     session.setElapsedFrameTimeNanos(followElapsed);
@@ -184,7 +218,9 @@ public final class InteractiveLoop implements AutoCloseable {
             }
             return null;
         });
-        wakePump();
+        if (!animationMode) {
+            wakePump();
+        }
     }
 
     public void sendKey(String keyName) throws Exception {
@@ -192,7 +228,7 @@ public final class InteractiveLoop implements AutoCloseable {
             return;
         }
         runOnRenderThread(() -> {
-            long downElapsed = advanceElapsedMonotonic(MIN_EVENT_STEP_NANOS);
+            long downElapsed = currentRealTimeElapsedNanos();
             long downNanos = bootNanos + downElapsed;
             long downMillis = TimeUnit.NANOSECONDS.toMillis(downNanos);
             session.setSystemTimeNanos(downNanos);
@@ -224,7 +260,7 @@ public final class InteractiveLoop implements AutoCloseable {
                             session.triggerKeyEvent(typed);
                             session.executeCallbacks(downNanos);
                         }
-                        long upElapsed = elapsedNanos.addAndGet(MIN_EVENT_STEP_NANOS);
+                        long upElapsed = advanceClockFloor(MIN_EVENT_STEP_NANOS);
                         long upNanos = bootNanos + upElapsed;
                         session.setSystemTimeNanos(upNanos);
                         session.setElapsedFrameTimeNanos(upElapsed);
@@ -243,7 +279,7 @@ public final class InteractiveLoop implements AutoCloseable {
                     }
                 }
             }
-            long renderElapsed = elapsedNanos.addAndGet(MIN_EVENT_STEP_NANOS);
+            long renderElapsed = advanceClockFloor(MIN_EVENT_STEP_NANOS);
             long renderNow = bootNanos + renderElapsed;
             session.setSystemTimeNanos(renderNow);
             session.setElapsedFrameTimeNanos(renderElapsed);
@@ -252,22 +288,16 @@ public final class InteractiveLoop implements AutoCloseable {
             captureAndPublish(false);
             return null;
         });
-        wakePump();
+        if (!animationMode) {
+            wakePump();
+        }
     }
 
     public FrameStreamServer.FrameSnapshot setClockTime(String animationId, long timeMs) throws Exception {
         pausePump();
         return runOnRenderThread(() -> {
-            long targetNanos = TimeUnit.MILLISECONDS.toNanos(Math.max(0L, timeMs));
             session.execute(() -> animationSupport.setClockTimeMs(animationId, timeMs));
-            elapsedNanos.set(targetNanos);
-            long nowNanos = bootNanos + targetNanos;
-            session.setSystemTimeNanos(nowNanos);
-            session.setElapsedFrameTimeNanos(targetNanos);
-            // One executeCallbacks + render pass is enough to apply the clock seek without
-            // saturating the single render thread at 4x cost during 30fps playback.
-            session.executeCallbacks(nowNanos);
-            session.render();
+            renderAnimationDoublePass();
             return captureAndPublish(true);
         });
     }
@@ -277,11 +307,25 @@ public final class InteractiveLoop implements AutoCloseable {
         pausePump();
         return runOnRenderThread(() -> {
             session.execute(() -> animationSupport.updateStates(animationId, fromState, toState));
-            long nowNanos = bootNanos + elapsedNanos.get();
-            session.executeCallbacks(nowNanos);
-            session.render();
+            renderAnimationDoublePass();
             return captureAndPublish(true);
         });
+    }
+
+    /**
+     * Executes two monotonic callback + render passes after an Animation Preview clock or state
+     * mutation (mirroring Android Studio's doubleRender + executeCallbacksAfterRender) without
+     * ever rewinding {@code SystemTimeNanos} backwards when scrubbing from a later time to an
+     * earlier time.
+     */
+    private void renderAnimationDoublePass() {
+        for (int pass = 0; pass < 2; pass++) {
+            long elapsed = advanceClockFloor(ANIMATION_CALLBACK_STEP_NANOS);
+            long nowNanos = bootNanos + elapsed;
+            session.setSystemTimeNanos(nowNanos);
+            session.executeCallbacks(nowNanos);
+            session.render();
+        }
     }
 
     /**
@@ -293,7 +337,7 @@ public final class InteractiveLoop implements AutoCloseable {
             long stepNanos = TimeUnit.MILLISECONDS.toNanos(Math.max(1L, stepMs));
             BufferedImage latestImg = null;
             for (int i = 0; i < frameCount; i++) {
-                long elapsed = elapsedNanos.addAndGet(stepNanos);
+                long elapsed = advanceClockFloor(stepNanos);
                 long now = bootNanos + elapsed;
                 session.setSystemTimeNanos(now);
                 session.setElapsedFrameTimeNanos(elapsed);
@@ -412,19 +456,23 @@ public final class InteractiveLoop implements AutoCloseable {
             return;
         }
         try {
-            runOnRenderThread(() -> {
-                long elapsed = elapsedNanos.addAndGet(TimeUnit.MILLISECONDS.toNanos(ACTIVE_FRAME_INTERVAL_MS));
+            boolean hasPendingCallbacks = runOnRenderThread(() -> {
+                long elapsed = currentRealTimeElapsedNanos();
                 long now = bootNanos + elapsed;
                 session.setSystemTimeNanos(now);
                 session.setElapsedFrameTimeNanos(elapsed);
-                session.executeCallbacks(now);
+                boolean more = session.executeCallbacks(now);
                 Result res = session.render();
                 if (res != null && res.isSuccess()) {
                     captureAndPublish(false);
                 }
-                return null;
+                return more;
             });
-            if (stableFrameCount.get() >= IDLE_STABLE_FRAMES) {
+            if (hasPendingCallbacks) {
+                // Keep ticking while delayed Handler callbacks (e.g. LaunchedEffect delay / timers)
+                // remain queued so time-based effects are never stranded by pixel stabilization.
+                stableFrameCount.set(0);
+            } else if (stableFrameCount.get() >= IDLE_STABLE_FRAMES) {
                 idleEntered.set(true);
                 pausePump();
             }
@@ -835,19 +883,18 @@ public final class InteractiveLoop implements AutoCloseable {
         }
         pausePump();
         pumpScheduler.shutdownNow();
+        // Detach animation listener before ComposeViewAdapter.dispose() notifies unsubscriptions.
+        animationSupport.close();
         try {
             renderExecutor.submit(() -> {
-                RenderSession s = session;
-                session = null;
-                if (s != null) {
-                    try {
-                        s.releaseRender();
-                    } catch (Throwable ignored) {
-                    }
-                    try {
-                        s.dispose();
-                    } catch (Throwable ignored) {
-                    }
+                ClassLoader prev = Thread.currentThread().getContextClassLoader();
+                try {
+                    Thread.currentThread().setContextClassLoader(projectClassLoader);
+                    RenderSession s = session;
+                    session = null;
+                    RenderSessionCleaner.disposeSession(s, projectClassLoader);
+                } finally {
+                    Thread.currentThread().setContextClassLoader(prev);
                 }
                 if (frameGraphics != null) {
                     try {
@@ -859,10 +906,9 @@ public final class InteractiveLoop implements AutoCloseable {
                 frameBuffer = null;
                 frameData = null;
                 hasFrame = false;
-            }).get(2, TimeUnit.SECONDS);
+            }).get(3, TimeUnit.SECONDS);
         } catch (Throwable ignored) {
         }
-        animationSupport.close();
         if (frameServer != null) {
             frameServer.close();
         }
