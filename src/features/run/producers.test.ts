@@ -678,6 +678,7 @@ describe("single-file producers (scratches)", () => {
 
     // Outside any Gleam project: nothing to run.
     expect(file("tools/gen.gleam", main, [lasagna])).toBeNull();
+    expect(file("test/gen.gleam", main, [lasagna])).toBeNull();
     expect(file("tools/gen.gleam", main, [])).toBeNull();
 
     // A nested project's files run in the nearest project.

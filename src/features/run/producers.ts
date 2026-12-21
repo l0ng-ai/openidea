@@ -760,13 +760,12 @@ function zigExecutable(rel: string, configs: readonly RunConfig[]): RunConfig | 
   return buildOwners(rel, configs, ["zig-application"]).find((c) => c.params?.source === relativeToCwd(rel, c));
 }
 
-/** A top-level `pub fn main(`: the entry point of a Zig or Gleam file. */
 const hasPubMain = (content?: string) => content === undefined || /^pub\s+fn\s+main\s*\(/m.test(content);
 const hasZigTests = (content?: string) => content !== undefined && /^\s*test\s+("|[A-Za-z_])/m.test(content);
 
 /**
  * The configuration of the nearest `gleam.toml` project that runs the file: `gleam test` for any
- * file under `test/` (test modules have a `main` too), `gleam run` for the main module.
+ * file under `test/`, `gleam run` for the main module.
  */
 function gleamConfig(rel: string, configs: readonly RunConfig[], content?: string): RunConfig | undefined {
   const owners = buildOwners(rel, configs, ["gleam"]);

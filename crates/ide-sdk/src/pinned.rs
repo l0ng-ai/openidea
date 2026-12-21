@@ -140,6 +140,12 @@ pub(crate) fn goroot_in_install(dir: &Path) -> Option<PathBuf> {
     [dir.to_path_buf(), dir.join("go")].into_iter().find(|d| d.join("bin").join(crate::exe("go")).is_file())
 }
 
+/// The directory holding the pinned Gleam's `gleam`.
+pub(crate) fn pinned_gleam_dir(root: &Path) -> Option<PathBuf> {
+    let (dir, _) = pinned_install(root, Tool::Gleam)?;
+    gleam_dir_in_install(&dir)
+}
+
 /// The directory holding a Gleam install's `gleam`: the install itself (mise) or its `bin`.
 pub(crate) fn gleam_dir_in_install(dir: &Path) -> Option<PathBuf> {
     [dir.to_path_buf(), dir.join("bin")].into_iter().find(|d| d.join(crate::exe("gleam")).is_file())

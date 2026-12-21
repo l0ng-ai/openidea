@@ -1669,8 +1669,7 @@ pub fn configure_server_with_trust(
     // folder, so an untrusted project keeps the `gleam` on `PATH`.
     if name == "gleam"
         && trusted
-        && let Some(dir) =
-            pinned::pinned_install(server_root, Tool::Gleam).and_then(|(dir, _)| pinned::gleam_dir_in_install(&dir))
+        && let Some(dir) = pinned::pinned_gleam_dir(server_root)
     {
         path_dirs.push(dir);
     }
@@ -2469,8 +2468,7 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
                     "node" => node_dir(root, s),
                     "go" if non_empty(&s.languages.go.goroot).is_none() => goroot(near, s).or_else(|| goroot(root, s)),
                     "go" => goroot(root, s),
-                    "gleam" => pinned::pinned_install(near, Tool::Gleam)
-                        .and_then(|(dir, _)| pinned::gleam_dir_in_install(&dir)),
+                    "gleam" => pinned::pinned_gleam_dir(near),
                     "erlang" => pinned::pinned_install(near, Tool::Erlang)
                         .and_then(|(dir, _)| pinned::erlang_dir_in_install(&dir)),
                     "rebar3" => pinned::pinned_install(near, Tool::Rebar3)

@@ -30,7 +30,6 @@ fn gleam_test(cwd: &str) -> RunConfig {
     }
 }
 
-/// The run's `PATH` entries that lie in the fake installs.
 fn pinned_dirs(root: &Path, config: &RunConfig, installs: &Path) -> Vec<PathBuf> {
     let mut configs = [config.clone()];
     ide_sdk::apply::apply_to_run_configs(&mut configs, root, &Settings::default());
