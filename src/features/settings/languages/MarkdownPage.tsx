@@ -1,21 +1,18 @@
-import { useEffect, useId, useRef } from "react";
+import { useId, useRef } from "react";
+import { useSettingFocus } from "../components/settingFocus";
 import type {
   MarkdownDefaultViewMode,
   MarkdownPreviewLayout,
   MarkdownSoftLineBreaks,
   MdxExecutionPolicy,
 } from "@/bindings";
-import { useSettingsPageFocus } from "@/workbench/contributions";
 import { NumberInput, Row, Section, Select, SettingToggle } from "../components/Form";
 import { useSetting } from "../components/context";
-import styles from "./MarkdownPage.module.css";
 
 /** Languages & Frameworks › Markdown, after IDEA's: application-level, preview font size follows the editor font until set. */
 export function MarkdownPage() {
   const id = useId();
   const fontRowRef = useRef<HTMLDivElement>(null);
-  const focusTimers = useRef<{ raf: number; timeout: number } | null>(null);
-  const { focus, consume } = useSettingsPageFocus();
   const [defaultViewMode, setDefaultViewMode] = useSetting<MarkdownDefaultViewMode>(
     "languages.markdown.defaultViewMode",
   );
@@ -27,36 +24,11 @@ export function MarkdownPage() {
   const [runCommands] = useSetting<boolean>("languages.markdown.runCommands");
   const [directory, setDirectory] = useSetting<"project" | "file" | null>("languages.markdown.commandDirectory");
 
-  useEffect(() => {
-    return () => {
-      if (!focusTimers.current) return;
-      cancelAnimationFrame(focusTimers.current.raf);
-      window.clearTimeout(focusTimers.current.timeout);
-      focusTimers.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (focus !== "previewFontSize") return;
-    const row = fontRowRef.current;
-    if (!row) return;
-    consume();
-    if (focusTimers.current) {
-      cancelAnimationFrame(focusTimers.current.raf);
-      window.clearTimeout(focusTimers.current.timeout);
-    }
-    const highlightClass = styles.focusedRow;
-    if (highlightClass) row.classList.add(highlightClass);
-    row.scrollIntoView({ block: "center", inline: "nearest" });
-    const raf = requestAnimationFrame(() => {
-      document.getElementById(id)?.focus({ preventScroll: true });
-    });
-    const timeout = window.setTimeout(() => {
-      if (highlightClass) row.classList.remove(highlightClass);
-      focusTimers.current = null;
-    }, 2200);
-    focusTimers.current = { raf, timeout };
-  }, [focus, consume, id]);
+  useSettingFocus(
+    "previewFontSize",
+    fontRowRef,
+    () => document.getElementById(id),
+  );
 
   return (
     <>

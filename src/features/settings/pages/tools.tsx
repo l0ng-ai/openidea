@@ -5,6 +5,7 @@
  */
 
 import { FontPicker } from "../components/FontPicker";
+import { useSettingFocus } from "../components/settingFocus";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { quotePath } from "@/platform/commandLine";
@@ -19,7 +20,6 @@ import {
 import { Button, Checkbox, IconButton, Input, Menu, type SelectOption, T } from "@/ui";
 import { FormGroup, NumberInput, Row, SearchLabel, Section, Select, SettingSelect, Toggle } from "../components/Form";
 import { useLabelMatch, usePageContext, useSetting, useSettingsFormFor } from "../components/context";
-import { useSettingsPageFocus } from "@/workbench/contributions";
 import { selectPage, setQuery } from "../model/staging";
 import { MirrorPrefixRow } from "./DownloadSources";
 import { ReadAloudVoice } from "./ReadAloudVoice";
@@ -306,8 +306,6 @@ function TerminalOptions() {
 
 function TerminalFont() {
   const sectionRef = useRef<HTMLDivElement>(null);
-  const focusTimers = useRef<{ raf: number; timeout: number } | null>(null);
-  const { focus, consume } = useSettingsPageFocus();
   const [useEditor, setUseEditor] = useSetting<boolean>("terminal.useEditorFont");
   const [family, setFamily] = useSetting<string>("terminal.fontFamily");
   const [size, setSize] = useSetting<number>("terminal.fontSize");
@@ -324,39 +322,14 @@ function TerminalFont() {
   const [monoSetting, setMonoOnly] = useSetting<boolean>("editor.onlyMonospacedFonts");
   const monoOnly = monoSetting !== false;
 
-  useEffect(() => {
-    return () => {
-      if (!focusTimers.current) return;
-      cancelAnimationFrame(focusTimers.current.raf);
-      window.clearTimeout(focusTimers.current.timeout);
-      focusTimers.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (focus !== "font") return;
-    const section = sectionRef.current;
-    if (!section) return;
-    consume();
-    if (focusTimers.current) {
-      cancelAnimationFrame(focusTimers.current.raf);
-      window.clearTimeout(focusTimers.current.timeout);
-    }
-    const highlightClass = terminalStyles.focusedFontRow;
-    if (highlightClass) section.classList.add(highlightClass);
-    section.scrollIntoView({ block: "center", inline: "nearest" });
-    const raf = requestAnimationFrame(() => {
-      const target = useEditor
-        ? section.querySelector<HTMLElement>('input[type="checkbox"]:not(:disabled)')
-        : section.querySelector<HTMLElement>("[data-terminal-font-size] input:not(:disabled)");
-      target?.focus({ preventScroll: true });
-    });
-    const timeout = window.setTimeout(() => {
-      if (highlightClass) section.classList.remove(highlightClass);
-      focusTimers.current = null;
-    }, 2200);
-    focusTimers.current = { raf, timeout };
-  }, [focus, consume, useEditor]);
+  useSettingFocus(
+    "font",
+    sectionRef,
+    (root) =>
+      useEditor
+        ? root.querySelector<HTMLElement>('input[type="checkbox"]:not(:disabled)')
+        : root.querySelector<HTMLElement>("[data-terminal-font-size] input:not(:disabled)"),
+  );
 
   return (
     <div ref={sectionRef}>
@@ -442,8 +415,6 @@ function TerminalFont() {
 
 function ChatTextFont() {
   const rootRef = useRef<HTMLDivElement>(null);
-  const focusTimers = useRef<{ raf: number; timeout: number } | null>(null);
-  const { focus, consume } = useSettingsPageFocus();
   const [useUi, setUseUi] = useSetting<boolean>("agents.chatUseUiFont");
   const [family, setFamily] = useSetting<string>("agents.chatFontFamily");
   const [fallback, setFallback] = useSetting<string>("agents.chatFontFallback");
@@ -462,39 +433,15 @@ function ChatTextFont() {
       };
   const matched = useLabelMatch("Use interface font");
 
-  useEffect(() => {
-    return () => {
-      if (!focusTimers.current) return;
-      cancelAnimationFrame(focusTimers.current.raf);
-      window.clearTimeout(focusTimers.current.timeout);
-      focusTimers.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (focus !== "font") return;
-    const root = rootRef.current;
-    if (!root) return;
-    consume();
-    if (focusTimers.current) {
-      cancelAnimationFrame(focusTimers.current.raf);
-      window.clearTimeout(focusTimers.current.timeout);
-    }
-    const highlightClass = terminalStyles.focusedSection;
-    if (highlightClass) root.classList.add(highlightClass);
-    (root.closest("section") ?? root).scrollIntoView({ block: "center", inline: "nearest" });
-    const raf = requestAnimationFrame(() => {
-      const target = useUi
+  useSettingFocus(
+    "font",
+    rootRef,
+    (root) =>
+      useUi
         ? root.querySelector<HTMLElement>('input[type="checkbox"]')
-        : root.querySelector<HTMLElement>('input[aria-label="Chat font size"]');
-      target?.focus({ preventScroll: true });
-    });
-    const timeout = window.setTimeout(() => {
-      if (highlightClass) root.classList.remove(highlightClass);
-      focusTimers.current = null;
-    }, 2200);
-    focusTimers.current = { raf, timeout };
-  }, [focus, consume, useUi]);
+        : root.querySelector<HTMLElement>('input[aria-label="Chat font size"]'),
+    (root) => root.closest("section") ?? root,
+  );
 
   return (
     <div ref={rootRef}>
