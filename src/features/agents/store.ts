@@ -68,6 +68,7 @@ import {
 } from "./composerModel";
 import { highestImageNumber, prependImagePrompt, retainedImages } from "./composerImages";
 import { withQuote } from "./conversation";
+import { asksInCard } from "./permission";
 import { loadSwarms, onSwarmEvent, resetSwarms, stripSwarmCommand } from "./swarm";
 import { receiveOrganization, startOrganizationSync, stopOrganizationSync } from "./organizationSync";
 import { EMPTY_ORGANIZE, loadOrganize, pruneOrganize, saveOrganize } from "./organize";
@@ -3130,6 +3131,22 @@ export const stopBackgroundTask = (task: string, background: string) =>
   call(commands.agentStopBackground(task, background));
 export const respond = (task: string, permission: number, option: string | null) =>
   call(commands.agentRespond(task, permission, option));
+
+/** Denies every pending permission request of `task`: the first reject option of each, else a cancel. */
+export async function denyPendingPermissions(task: string): Promise<void> {
+  const entries =
+    useAgents.getState().entries.get(task) ?? (await call(commands.agentEntries(task, null)).catch(() => []));
+  const pending = entries.filter(
+    (entry): entry is Extract<AgentEntry, { type: "permission" }> =>
+      entry.type === "permission" && entry.chosen === null && !asksInCard(entry),
+  );
+  await Promise.allSettled(
+    pending.map((entry) => {
+      const reject = entry.options.find((o) => o.kind.startsWith("reject"))?.id ?? null;
+      return respond(task, entry.id, reject).catch(() => {});
+    }),
+  );
+}
 export const answerQuestion = (task: string, question: string, answer: string | null) =>
   call(commands.agentAnswerQuestion(task, question, answer));
 export const unarchiveTask = (task: string) => call(commands.agentUnarchive(task));
