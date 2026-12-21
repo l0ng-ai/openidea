@@ -19,12 +19,14 @@
 pub mod dotnet_diag;
 mod formats;
 mod jfr;
+mod jfr_dump;
 mod jvm;
 mod live;
 mod plan;
 mod pstats;
 mod tree;
 
+pub use jfr_dump::{JFR_DUMP_TIMEOUT, RunProcess, dump_jfr_before_stop};
 pub use live::gc_before_stop;
 pub use plan::{DOTNET_TRACE_MIN, dotnet_trace_supported, prepare};
 
@@ -242,12 +244,13 @@ fn nothing_recorded(what: &str) -> IdeError {
     IdeError::not_found(msg)
 }
 
-/// The JVM writes its recording when it exits; Stop on Windows ends it before it can.
+/// The JVM writes its recording when it exits. Stop on Windows ends it at once, after asking it
+/// with `jcmd` to write the recording first, which needs `jcmd` from the program's JDK.
 fn jfr_not_written() -> IdeError {
     let mut err = nothing_recorded("the JVM wrote no JFR recording");
     if cfg!(windows) {
         err.message.push_str(
-            " Stop ends a program on Windows before the JVM writes the recording: let the program exit by itself.",
+            " On Windows Stop asks the JVM to write it with jcmd from the program's JDK first; a JRE has no jcmd. Run the program with a JDK, or let it exit by itself.",
         );
     }
     err

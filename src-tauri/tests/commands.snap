@@ -778,6 +778,7 @@ plugin_web_save_file                         trusted            desktop      bin
 prepare_workspace_edit                       always             project_host bindings async
 profiler_collect                             trusted            desktop      bindings async
 profiler_gc_before_stop                      trusted            desktop      bindings async
+profiler_jfr_dump_before_stop                trusted            desktop      bindings async
 profiler_prepare                             trusted            desktop      bindings async
 project_current                              always             project_host bindings sync
 project_rename                               always             desktop      bindings sync
