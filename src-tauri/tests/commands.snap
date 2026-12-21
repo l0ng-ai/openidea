@@ -151,6 +151,7 @@ android_modules                              always             project_host bin
 android_pair_wifi                            trusted            desktop      bindings async
 android_preview_clear_cache                  trusted            project_host bindings async
 android_preview_download_jdk                 trusted            project_host bindings async
+android_preview_image_vectors                always             project_host bindings async
 android_preview_install_engine               trusted            project_host bindings async
 android_preview_list_previews                trusted            project_host bindings async
 android_preview_render                       trusted            project_host bindings async
