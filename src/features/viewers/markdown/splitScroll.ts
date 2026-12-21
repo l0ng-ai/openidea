@@ -1,8 +1,17 @@
 import { reducedMotion } from "@/platform/motion";
 import { useLiveMarkdown } from "./live";
 
-/** Keep one follower per split. A new editor position retargets the frame already in flight. */
-export function followMarkdownSource(path: string, root: HTMLElement, offsetForLine: (line: number) => number) {
+/**
+ * Keep one follower per split: the pane the user scrolled last leads and the other one follows.
+ * A new editor position retargets the frame already in flight.
+ */
+export function followMarkdownSource(
+  path: string,
+  root: HTMLElement,
+  offsetForLine: (line: number) => number,
+  lineAtOffset: (offset: number) => number,
+  scrollSource: (line: number, atEnd: boolean) => void,
+) {
   let frame = 0;
   let lastTime = 0;
   let position = root.scrollTop;
@@ -10,16 +19,31 @@ export function followMarkdownSource(path: string, root: HTMLElement, offsetForL
   let paused = false;
   let navigated = false;
   let settled = 0;
+  /** Where the reader left the preview, once they turned to it; null while the editor leads. */
+  let reading: { line: number; within: number } | null = null;
   const needsSettle = () => !!root.querySelector(":scope > [data-preview-blocks] > [data-preview-contained]");
   const target = () => {
     const state = useLiveMarkdown.getState()[path];
     const max = Math.max(0, root.scrollHeight - root.clientHeight);
+    if (reading) return Math.min(max, Math.max(0, offsetForLine(reading.line) + reading.within));
     return state?.sourceAtEnd ? max : Math.min(max, Math.max(0, offsetForLine(state?.topLine ?? 0)));
   };
   const stop = () => {
     cancelAnimationFrame(frame);
     frame = 0;
     settled = 0;
+  };
+  const read = () => {
+    stop();
+    const line = lineAtOffset(root.scrollTop);
+    reading = { line, within: root.scrollTop - offsetForLine(line) };
+    return line;
+  };
+  const onScroll = () => {
+    // Without a gesture in the preview, or at the offset written here, it isn't the reader's scroll.
+    if (paused || !reading || Math.abs(root.scrollTop - applied) < 1) return;
+    applied = root.scrollTop;
+    scrollSource(read(), root.scrollHeight - root.clientHeight - root.scrollTop <= 1);
   };
   const settle = () => {
     frame = 0;
@@ -57,7 +81,10 @@ export function followMarkdownSource(path: string, root: HTMLElement, offsetForL
     const a = next[path],
       b = prev[path];
     if (paused) {
-      if (a?.caretSeq !== b?.caretSeq) navigated = true;
+      if (a?.caretSeq !== b?.caretSeq) {
+        navigated = true;
+        reading = null;
+      }
       return;
     }
     if (!a) return;
@@ -66,15 +93,18 @@ export function followMarkdownSource(path: string, root: HTMLElement, offsetForL
       !a.scrollFromPreview &&
       (a.topLine !== b?.topLine || a.scrollSeq !== b?.scrollSeq || a.sourceAtEnd !== b?.sourceAtEnd);
     if (!navChanged && !scrollChanged) return;
+    reading = null;
     if (reducedMotion()) return align();
     if (frame) return;
     applied = position = root.scrollTop;
     lastTime = performance.now();
     frame = requestAnimationFrame(step);
   });
-  root.addEventListener("wheel", stop, { passive: true });
-  root.addEventListener("touchstart", stop, { passive: true });
-  root.addEventListener("pointerdown", stop, { passive: true });
+  // The preview's scrollbar and find bar are beside `root`.
+  const surface = root.parentElement?.parentElement ?? root;
+  const gestures = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+  for (const gesture of gestures) surface.addEventListener(gesture, read, { capture: true, passive: true });
+  root.addEventListener("scroll", onScroll, { passive: true });
   return {
     align,
     pause() {
@@ -91,9 +121,8 @@ export function followMarkdownSource(path: string, root: HTMLElement, offsetForL
     dispose() {
       stop();
       off();
-      root.removeEventListener("wheel", stop);
-      root.removeEventListener("touchstart", stop);
-      root.removeEventListener("pointerdown", stop);
+      for (const gesture of gestures) surface.removeEventListener(gesture, read, true);
+      root.removeEventListener("scroll", onScroll);
     },
   };
 }

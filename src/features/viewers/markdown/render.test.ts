@@ -12,6 +12,7 @@ import {
   parseMarkdownBlocks,
   previewLineAtOffset,
   previewOffsetForLine,
+  previewPositionAtOffset,
   renderMarkdown,
   resolveLink,
   slugify,
@@ -523,6 +524,20 @@ describe("markdown preview rendering", () => {
     expect(previewOffsetForLine(blocks, 2, 400, sourceOffsets)).toBe(110);
     expect(previewOffsetForLine(blocks, 3, 400, sourceOffsets)).toBe(120);
     expect(previewOffsetForLine(blocks, 4, 400, sourceOffsets)).toBe(130);
+  });
+
+  it("maps a preview offset back to the source position shown there", () => {
+    const blocks = [
+      { line: 2, endLine: 4, top: 10, bottom: 110 },
+      { line: 6, endLine: 7, top: 130, bottom: 160, offsetForLine: (line: number) => 130 + (line - 6) * 30 },
+    ];
+    const sourceOffsets = [0, 1, 2, 82, 102, 103, 104, 112];
+    for (const line of [2.5, 3, 3.75, 4, 5, 6, 6.5]) {
+      const offset = previewOffsetForLine(blocks, line, 400, sourceOffsets);
+      expect(previewPositionAtOffset(blocks, offset, 400, sourceOffsets)).toBeCloseTo(line, 2);
+    }
+    expect(previewPositionAtOffset(blocks, 0, 400, sourceOffsets)).toBe(0);
+    expect(previewPositionAtOffset([], 50, 400)).toBe(0);
   });
 
   it("finds the block at the top of a scrolled preview", () => {
