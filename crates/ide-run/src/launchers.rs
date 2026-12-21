@@ -83,7 +83,7 @@ trait Launcher: Sync {
     fn program(&self, view: &ProcessView<'_>, root: u32, launch: &Launch) -> LaunchedTarget;
 }
 
-static LAUNCHERS: &[&dyn Launcher] = &[&Cargo, &Npm];
+static LAUNCHERS: &[&dyn Launcher] = &[&Cargo, &Npm, &GoRun, &Dotnet, &Gradle, &Maven];
 
 /// The launcher and its output paths are fixed when the process starts.
 pub struct Launch {
@@ -241,6 +241,87 @@ impl Launcher for Npm {
         } else {
             Pending
         }
+    }
+}
+
+struct GoRun;
+
+impl Launcher for GoRun {
+    fn commands(&self) -> &'static [&'static str] {
+        &["go"]
+    }
+
+    fn output_dirs(&self, config: &RunConfig, _cwd: &Path, _project: &Path) -> Vec<PathBuf> {
+        let tmp = config.env.get("GOTMPDIR").filter(|s| !s.is_empty()).map_or_else(std::env::temp_dir, PathBuf::from);
+        match ide_core::canonicalize(&tmp) {
+            Ok(resolved) if resolved != tmp => vec![tmp, resolved],
+            _ => vec![tmp],
+        }
+    }
+
+    fn program(&self, view: &ProcessView<'_>, root: u32, launch: &Launch) -> LaunchedTarget {
+        let numbered = |part: &str, prefix: &str| {
+            part.strip_prefix(prefix).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        };
+        one_in_outputs(
+            view,
+            root,
+            &launch.outputs,
+            |parts| matches!(parts, [build, package, "exe", _] if numbered(build, "go-build") && numbered(package, "b")),
+        )
+    }
+}
+
+struct Dotnet;
+
+impl Launcher for Dotnet {
+    fn commands(&self) -> &'static [&'static str] {
+        &["dotnet"]
+    }
+
+    fn output_dirs(&self, config: &RunConfig, cwd: &Path, _project: &Path) -> Vec<PathBuf> {
+        let mut dir = cwd.join(option(config, "--project").unwrap_or_default());
+        if crate::dotnet::is_project_file(&dir) {
+            dir.pop();
+        }
+        vec![dir.join("bin")]
+    }
+
+    fn program(&self, view: &ProcessView<'_>, root: u32, launch: &Launch) -> LaunchedTarget {
+        one_in_outputs(view, root, &launch.outputs, |parts| matches!(parts, [_, _, _]))
+    }
+}
+
+struct Gradle;
+
+impl Launcher for Gradle {
+    fn commands(&self) -> &'static [&'static str] {
+        &["gradle", "gradlew"]
+    }
+
+    fn program(&self, _: &ProcessView<'_>, _: u32, _: &Launch) -> LaunchedTarget {
+        // The daemon launches the application outside the client's process tree.
+        Unsupported
+    }
+}
+
+struct Maven;
+
+impl Launcher for Maven {
+    fn commands(&self) -> &'static [&'static str] {
+        &["mvn", "mvnw"]
+    }
+
+    fn program(&self, view: &ProcessView<'_>, root: u32, _launch: &Launch) -> LaunchedTarget {
+        let java_child = |pid| only(view.children(pid).filter(|&child| view.named(child, &["java"])));
+        let maven = if view.named(root, &["java"]) {
+            Some(root)
+        } else if view.named(root, &["cmd"]) {
+            java_child(root)
+        } else {
+            None
+        };
+        maven.and_then(java_child).map_or(Pending, Process)
     }
 }
 
@@ -442,5 +523,106 @@ mod tests {
         for pid in [3, 4] {
             assert_eq!(target(&npm, &[(1, 0, "node"), (2, 1, "sh"), (pid, 2, "app")]), Process(pid));
         }
+    }
+
+    #[test]
+    fn go_run_targets_the_built_program() {
+        for (tmp, app) in [
+            ("/tmp", "/tmp/go-build123/b001/exe/main"),
+            ("/private/tmp", "/private/tmp/go-build123/b002/exe/main"),
+            (r"C:\Users\u\AppData\Local\Temp", r"C:\Users\u\AppData\Local\Temp\go-build123\b001\exe\main.exe"),
+        ] {
+            let mut cfg = config("go");
+            cfg.env.insert("GOTMPDIR".into(), tmp.into());
+            let go = pick(&cfg, false, "/work", "/work");
+            assert_eq!(target(&go, &[(1, 0, "go"), (2, 1, app)]), Process(2));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn go_accepts_both_spellings_of_a_linked_temp_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("tmp");
+        std::os::unix::fs::symlink(dir.path(), &tmp).unwrap();
+        let mut cfg = config("go");
+        cfg.env.insert("GOTMPDIR".into(), tmp.to_string_lossy().into_owned());
+        let go = pick(&cfg, false, "/work", "/work");
+        for folder in [tmp, dir.path().canonicalize().unwrap()] {
+            let exe = folder.join("go-build123/b001/exe/main");
+            assert_eq!(target(&go, &[(1, 0, "go"), (2, 1, exe.to_str().unwrap())]), Process(2));
+        }
+    }
+
+    #[test]
+    fn go_run_while_compiling_is_pending() {
+        assert_eq!(target(&launch("go"), &[(1, 0, "go"), (2, 1, "compile"), (3, 1, "link")]), Pending);
+    }
+
+    #[test]
+    fn go_run_never_measures_other_children() {
+        let mut cfg = config("go");
+        cfg.env.insert("GOTMPDIR".into(), "/tmp".into());
+        for child in [
+            "/usr/bin/git",
+            "/tmp/go-build123/bad/exe/app",
+            "/tmp/go-build/b001/exe/app",
+            "/other/go-build1/b001/exe/app",
+        ] {
+            assert_eq!(target(&pick(&cfg, false, "/work", "/work"), &[(1, 0, "go"), (2, 1, child)]), Pending);
+        }
+    }
+
+    #[test]
+    fn dotnet_run_targets_the_apphost() {
+        for (cwd, exe) in [
+            ("/work", "/work/bin/Debug/net11.0/probe-dotnet"),
+            ("/Users/u/work", "/Users/u/work/bin/Release/net9.0/app"),
+            (r"C:\work", r"C:\work\bin\Debug\net9.0\app.exe"),
+        ] {
+            let dotnet = pick(&config("dotnet.exe"), false, cwd, cwd);
+            let rows = [(1, 0, "dotnet"), (2, 1, "MSBuild"), (3, 2, "VBCSCompiler"), (4, 1, exe)];
+            assert_eq!(target(&dotnet, &rows[..3]), Pending);
+            assert_eq!(target(&dotnet, &rows), Process(4));
+        }
+    }
+
+    #[test]
+    fn dotnet_app_without_an_apphost_is_pending() {
+        assert_eq!(target(&launch("dotnet"), &[(1, 0, "dotnet"), (2, 1, "dotnet")]), Pending);
+    }
+
+    #[test]
+    fn dotnet_project_dir_from_the_project_argument() {
+        for project in ["src/App", "src/App/App.csproj"] {
+            let mut cfg = config("dotnet");
+            cfg.args = vec!["run".into(), "--project".into(), project.into()];
+            let dotnet = pick(&cfg, false, "/work", "/work");
+            assert_eq!(target(&dotnet, &[(1, 0, "dotnet"), (2, 1, "/work/src/App/bin/Debug/net9.0/App")]), Process(2));
+        }
+    }
+
+    #[test]
+    fn gradle_is_unsupported() {
+        for cmd in ["gradle", "gradlew", "gradlew.bat"] {
+            assert_eq!(target(&launch(cmd), &[(1, 0, "java"), (2, 1, "java")]), Unsupported);
+        }
+    }
+
+    #[test]
+    fn maven_targets_the_forked_jvm() {
+        for cmd in ["mvn", "mvnw"] {
+            assert_eq!(target(&launch(cmd), &[(1, 0, "/jdk/bin/java"), (2, 1, "/jdk/bin/java")]), Process(2));
+        }
+        let mvn = launch("mvnw.cmd");
+        let tree = [(1, 0, "cmd.exe"), (2, 1, "java.exe"), (3, 2, "java.exe")];
+        assert_eq!(target(&mvn, &tree[..2]), Pending);
+        assert_eq!(target(&mvn, &tree), Process(3));
+        assert_eq!(target(&mvn, &[(1, 0, "java"), (2, 1, "java"), (3, 1, "java")]), Pending);
+    }
+
+    #[test]
+    fn maven_exec_java_in_process_is_pending() {
+        assert_eq!(target(&launch("mvn"), &[(1, 0, "java"), (2, 1, "git")]), Pending);
     }
 }
