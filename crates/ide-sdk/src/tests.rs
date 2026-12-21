@@ -4755,3 +4755,30 @@ fn vtsls_uses_the_selected_typescript_instead_of_its_bundled_one() {
     }
     assert!(options("bundled").pointer("/vtsls/autoUseWorkspaceTsdk").is_none());
 }
+
+#[test]
+fn gleam_lsp_runs_on_the_pinned_gleam_of_a_trusted_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gleam = tmp.path().join("gleam-1.10.0");
+    std::fs::create_dir_all(&gleam).unwrap();
+    std::fs::write(gleam.join(exe("gleam")), "").unwrap();
+    let project = tmp.path().join("exercise");
+    std::fs::create_dir_all(&project).unwrap();
+    let pin = format!("[tools]\n\"aqua:gleam-lang/gleam\" = 'path:{}'\n", gleam.display());
+    std::fs::write(project.join("mise.toml"), pin).unwrap();
+    let first_on_path = |cfg: &LanguageServerConfig| cfg.env.get("PATH").and_then(|p| std::env::split_paths(p).next());
+
+    let mut cfg = server("gleam");
+    configure_server(&mut cfg, &project, &project, &Settings::default());
+    assert_eq!(first_on_path(&cfg), Some(gleam.clone()));
+
+    let mut untrusted = server("gleam");
+    crate::apply::configure_server_with_trust(
+        &mut untrusted,
+        &project,
+        &project,
+        &Settings::default(),
+        crate::apply::WorkspaceTrust::Untrusted,
+    );
+    assert_ne!(first_on_path(&untrusted), Some(gleam));
+}
