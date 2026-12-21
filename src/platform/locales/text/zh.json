@@ -16529,5 +16529,9 @@
   "Keep All": "全部保留",
   "Undo File": "撤销此文件",
   "Keep File": "保留此文件",
-  "More Agent Review Actions": "更多代理审查操作"
+  "More Agent Review Actions": "更多代理审查操作",
+  "Read only": "只读",
+  "Select Repository": "选择仓库",
+  "Follow External Repository": "关注外部仓库",
+  "Unfollow External Repository": "取消关注外部仓库"
 }
