@@ -835,7 +835,9 @@ function DialogInner({
                 width: size ? size.w : initialWidth,
                 height: size?.h,
                 maxHeight: !size && maxHeight ? `min(${maxHeight}px, 100%)` : undefined,
-                translate: offset.x || offset.y ? `${offset.x}px ${offset.y}px` : undefined,
+                // A fractional transform blurs the whole dialog. Apply the offset during layout instead.
+                left: offset.x || undefined,
+                top: offset.y || undefined,
               }
         }
       >

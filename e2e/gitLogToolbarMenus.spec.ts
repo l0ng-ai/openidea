@@ -2,7 +2,7 @@
  * Git Log toolbar buttons close their popup when clicked again, as in IDEA, instead of
  * keeping it open (Branch) or replaying its opening (the menus). Git is stubbed at the IPC layer.
  */
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expect, stubDesktop, test } from "./fixtures";
 
 test.beforeEach(async ({ workbench: page }) => {
@@ -890,4 +890,83 @@ test("Tab and Shift+Tab move between the Git Log panes without changing the sele
   await expect(branches).toHaveCount(0);
   await commits.press("Tab");
   await expect(files).toBeFocused();
+});
+
+test("Branch and User › Select… open a popup under the filter that applies only on OK", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 1220, height: 760 });
+  await page.evaluate(async () => {
+    const optionsModule = "/src/features/vcs/logOptions.ts";
+    const { setLogOptions } = await import(/* @vite-ignore */ optionsModule);
+    setLogOptions({ showBranches: false, showDetails: false });
+    window.__ipc.handlers.vcs_log_users = () =>
+      Array.from({ length: 40 }, (_, i) => `Author ${String(i).padStart(2, "0")} <a${i}@example.com>`);
+  });
+  const filters = () =>
+    page.evaluate(async () => {
+      const module = "/src/features/vcs/logStore.ts";
+      const { useGitLog } = await import(/* @vite-ignore */ module);
+      const { authors, branches } = useGitLog.getState().filters;
+      return { authors, branches };
+    });
+  const toolbar = page.getByRole("toolbar", { name: "Log filters" });
+
+  const open = async (kind: "Branch" | "User") => {
+    const button = toolbar.getByRole("button", { name: new RegExp(`^${kind}(:|$)`) });
+    await button.click();
+    if (kind === "Branch") await page.getByRole("button", { name: "Select…", exact: true }).click();
+    else await page.getByRole("menuitem", { name: "Select…", exact: true }).click();
+    const popup = page.getByRole("dialog", { name: `Filter by ${kind}`, exact: true });
+    await expect(popup.getByRole("textbox", { name: "Filter", exact: true })).toBeFocused();
+    return { button, popup };
+  };
+  const expectInWindow = async (popup: Locator) => {
+    await expect(popup).toBeInViewport({ ratio: 1 });
+    await expect(popup.getByRole("button", { name: "OK", exact: true })).toBeInViewport({ ratio: 1 });
+  };
+
+  for (const kind of ["Branch", "User"] as const) {
+    const before = await filters();
+    for (const dismiss of ["Escape", "Cancel", "outside", "filter button"]) {
+      const { button, popup } = await open(kind);
+      const box = (await popup.boundingBox())!;
+      const anchor = (await button.boundingBox())!;
+      // Below the filter, or above it when the Log sits too low, like the Date menu.
+      const gap = Math.min(Math.abs(box.y - anchor.y - anchor.height), Math.abs(anchor.y - box.y - box.height));
+      expect(gap).toBeLessThanOrEqual(6);
+      expect(Math.abs(box.x - anchor.x)).toBeLessThanOrEqual(1);
+      await popup.getByRole("checkbox").first().check();
+      if (dismiss === "Escape") await page.keyboard.press("Escape");
+      else if (dismiss === "Cancel") await popup.getByRole("button", { name: "Cancel" }).click();
+      else if (dismiss === "outside") await page.mouse.click(4, 4);
+      else await button.click();
+      await expect(popup).toHaveCount(0);
+      if (dismiss === "Escape" || dismiss === "Cancel") await expect(button).toBeFocused();
+      expect(await filters()).toEqual(before);
+    }
+  }
+
+  // One value, applied with Enter from the filter field.
+  const one = await open("User");
+  await one.popup.getByRole("textbox", { name: "Filter", exact: true }).fill("author 05");
+  await expect(one.popup.getByRole("checkbox")).toHaveCount(1);
+  await one.popup.getByRole("checkbox").check();
+  await one.popup.getByRole("textbox", { name: "Filter", exact: true }).press("Enter");
+  await expect.poll(async () => (await filters()).authors).toEqual(["Author 05 <a5@example.com>"]);
+  await expect(one.popup).toHaveCount(0);
+
+  // Several values, one typed by hand, applied with OK.
+  const many = await open("User");
+  await many.popup.getByRole("checkbox", { name: "Author 07 <a7@example.com>" }).check();
+  await many.popup.getByRole("textbox", { name: /^Other names or emails/ }).fill("someone@example.com");
+  await many.popup.getByRole("button", { name: "OK" }).click();
+  await expect
+    .poll(async () => (await filters()).authors)
+    .toEqual(["Author 05 <a5@example.com>", "Author 07 <a7@example.com>", "someone@example.com"]);
+
+  // A small window: the popup stays inside it and only the list scrolls.
+  await page.setViewportSize({ width: 400, height: 500 });
+  await toolbar.getByRole("button", { name: "More Filters" }).click();
+  await page.getByRole("menuitem", { name: /^User/ }).click();
+  await page.getByRole("menuitem", { name: "Select…", exact: true }).click();
+  await expectInWindow(page.getByRole("dialog", { name: "Filter by User" }));
 });
