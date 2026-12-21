@@ -1,11 +1,12 @@
 /**
- * Highlights other visible occurrences of the selected text (`.cm-selectionMatch`),
- * skipping selections that contain only whitespace (spaces, tabs, newlines) so
- * selecting indentation never floods the editor with match highlights.
+ * Highlights other visible occurrences of the selected text (`.cm-selectionMatch`) and marks
+ * those in the whole document on the overview lane, skipping selections that contain only
+ * whitespace (spaces, tabs, newlines) so selecting indentation never floods the editor.
  */
-import { StateEffect, type EditorState, type Extension, type Range } from "@codemirror/state";
+import { StateEffect, StateField, type EditorState, type Extension, type Range } from "@codemirror/state";
 import { Decoration, ViewPlugin, type DecorationSet, type EditorView, type ViewUpdate } from "@codemirror/view";
 import { SearchCursor } from "@codemirror/search";
+import { scrollbarMarks, type ScrollbarMark } from "@/editor/api";
 
 const MAX_SELECTION_LENGTH = 200;
 const matchDeco = Decoration.mark({ class: "cm-selectionMatch" });
@@ -14,6 +15,27 @@ const matchDeco = Decoration.mark({ class: "cm-selectionMatch" });
 // highlighted ones. Clear the matches and search once the selection settles.
 const SETTLE_MS = 150;
 const settled = StateEffect.define<null>();
+const setMarks = StateEffect.define<readonly number[]>();
+
+/** Start offsets of the matches in the whole document, for the overview lane. */
+const selectionMarks = StateField.define<readonly number[]>({
+  create: () => [],
+  update(v, tr) {
+    for (const e of tr.effects) if (e.is(setMarks)) return e.value;
+    // A new selection's marks arrive once it settles; the old ones go at once.
+    if (tr.selection && !tr.newSelection.eq(tr.startState.selection) && !tr.docChanged) return [];
+    if (!v.length) return v;
+    if (matchQuery(tr.state, 1) === null) return [];
+    return tr.docChanged ? v.map((p) => tr.changes.mapPos(p)) : v;
+  },
+  provide: (f) =>
+    scrollbarMarks.compute([f], (s): readonly ScrollbarMark[] =>
+      s.field(f).map((from) => ({
+        from,
+        color: "var(--identifier-under-caret-stripe)",
+      })),
+    ),
+});
 
 interface SelectionMatchOptions {
   minSelectionLength?: number;
@@ -51,19 +73,47 @@ function matchDecorations(view: EditorView, minSelectionLength: number, maxMatch
   return Decoration.set(deco);
 }
 
-/** Highlights non-whitespace selection occurrences in visible ranges. */
+function matchOffsets(state: EditorState, minSelectionLength: number, maxMatches: number): number[] {
+  const query = matchQuery(state, minSelectionLength);
+  if (query === null) return [];
+  const range = state.selection.main;
+  const offsets: number[] = [];
+  const cursor = new SearchCursor(state.doc, query);
+  while (offsets.length < maxMatches && !cursor.next().done) {
+    const { from, to } = cursor.value;
+    if (from >= range.to || to <= range.from) offsets.push(from);
+  }
+  return offsets;
+}
+
+/** Highlights non-whitespace selection occurrences: decorations when visible, lane marks everywhere. */
 export function selectionMatches(options: SelectionMatchOptions = {}): Extension {
   const minSelectionLength = options.minSelectionLength ?? 2;
   const maxMatches = options.maxMatches ?? 500;
-  return ViewPlugin.fromClass(
+  const plugin = ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
       lastChange = 0;
       timer: ReturnType<typeof setTimeout> | undefined;
+      marksTimer: ReturnType<typeof setTimeout> | undefined;
       constructor(readonly view: EditorView) {
         this.decorations = matchDecorations(view, minSelectionLength, maxMatches);
+        this.scheduleMarks(view.state);
+      }
+      /** The full-document search waits for the selection and the text to settle. */
+      scheduleMarks(state: EditorState) {
+        clearTimeout(this.marksTimer);
+        // Nothing to find dispatches nothing: a stray transaction would end a repeated ⌘/.
+        if (matchQuery(state, minSelectionLength) === null) return;
+        this.marksTimer = setTimeout(() => {
+          const offsets = matchOffsets(this.view.state, minSelectionLength, maxMatches);
+          if (offsets.length || this.view.state.field(selectionMarks).length)
+            this.view.dispatch({ effects: setMarks.of(offsets) });
+        }, SETTLE_MS);
       }
       update(u: ViewUpdate) {
+        if (u.docChanged || (u.selectionSet && !u.state.selection.eq(u.startState.selection)))
+          this.scheduleMarks(u.state);
         const settling = u.transactions.some((tr) => tr.effects.some((e) => e.is(settled)));
         if (!(u.selectionSet || u.docChanged || u.viewportChanged || settling)) return;
         // Scrolling (a drag autoscrolls every 50ms) leaves the pending search alone; it reads the new viewport.
@@ -89,8 +139,10 @@ export function selectionMatches(options: SelectionMatchOptions = {}): Extension
       }
       destroy() {
         clearTimeout(this.timer);
+        clearTimeout(this.marksTimer);
       }
     },
     { decorations: (v) => v.decorations },
   );
+  return [selectionMarks, plugin];
 }

@@ -364,7 +364,7 @@ public final class OpenIdeaJdbc {
                 }
             }
         } else {
-            header(out, "name", "type", "nullable", "default", "primary");
+            header(out, "name", "type", "nullable", "default", "primary", "comment");
             String table = a.get(1);
             Set<String> keys = new HashSet<>();
             try (ResultSet rs = m.getPrimaryKeys(catalog, schemaName, table)) {
@@ -381,7 +381,7 @@ public final class OpenIdeaJdbc {
                     if (!inNamespace(rs, scope, name) || !table.equals(rs.getString("TABLE_NAME"))) continue;
                     String col = rs.getString("COLUMN_NAME");
                     row(out, col, rs.getString("TYPE_NAME"), rs.getInt("NULLABLE") == 0 ? "0" : "1",
-                        rs.getString("COLUMN_DEF"), keys.contains(col) ? "1" : "0");
+                        rs.getString("COLUMN_DEF"), keys.contains(col) ? "1" : "0", rs.getString("REMARKS"));
                     n++;
                 }
             }

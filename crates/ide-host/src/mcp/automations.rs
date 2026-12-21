@@ -116,13 +116,13 @@ fn ensure_not_scheduled_caller(call: &Call) -> IdeResult<()> {
 }
 
 fn ensure_project_owns_automation(host: &Host, project_root: &Path, id: &str) -> IdeResult<AgentAutomation> {
-    let canon_project = dunce::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    let canon_project = ide_core::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
     let Some(auto) = host.automations.get(id) else {
         return Err(IdeError::not_found(format!("unknown automation '{id}'")));
     };
     match &auto.workspace {
         AutomationWorkspace::Project { root, .. } => {
-            let canon_auto = dunce::canonicalize(&root.0).unwrap_or_else(|_| root.0.clone());
+            let canon_auto = ide_core::canonicalize(&root.0).unwrap_or_else(|_| root.0.clone());
             if canon_auto != canon_project {
                 return Err(IdeError::not_found(format!("unknown automation '{id}'")));
             }
@@ -211,7 +211,7 @@ Scoped strictly to the target project. Pass `automationId` to inspect one automa
             let host = call.host();
             let h = host.clone();
             let project_agents = call.project.agents.clone();
-            let root = dunce::canonicalize(call.root()).unwrap_or_else(|_| call.root().to_path_buf());
+            let root = ide_core::canonicalize(call.root()).unwrap_or_else(|_| call.root().to_path_buf());
             host.blocking(move || {
                 let roots = [root];
                 let automations = if let Some(ref id) = filter_id {
@@ -404,7 +404,7 @@ Never modifies OS login-service settings (`autoStartService`) or global approval
             call.project.require_trust()?;
 
             let host = call.host();
-            let root = dunce::canonicalize(call.root()).unwrap_or_else(|_| call.root().to_path_buf());
+            let root = ide_core::canonicalize(call.root()).unwrap_or_else(|_| call.root().to_path_buf());
             let id = call.opt_str("id")?;
             let existing = match id.as_deref() {
                 Some(existing_id) => Some(ensure_project_owns_automation(&host, &root, existing_id)?),
@@ -588,8 +588,10 @@ Never modifies OS login-service settings (`autoStartService`) or global approval
                 text: prompt_text,
                 target_provider: None,
                 target_config: Vec::new(),
+                swarm: false,
                 files: existing.as_ref().map(|e| e.prompt.files.clone()).unwrap_or_default(),
                 images: existing.as_ref().map(|e| e.prompt.images.clone()).unwrap_or_default(),
+                editor: None,
             };
             let input = SaveAutomationInput {
                 id,
@@ -735,7 +737,7 @@ Always asks for confirmation in an open project window first (even in MCP brave 
 
             let action = call.str("action")?;
             let host = call.host();
-            let root = dunce::canonicalize(call.root()).unwrap_or_else(|_| call.root().to_path_buf());
+            let root = ide_core::canonicalize(call.root()).unwrap_or_else(|_| call.root().to_path_buf());
 
             match action.as_str() {
                 "pause_all" => {

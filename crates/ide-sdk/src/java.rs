@@ -227,7 +227,7 @@ pub fn is_added(home: &Path) -> bool {
 /// Whether `home` lies in a folder registered with [`add_jdk_root`].
 pub fn is_downloaded(home: &Path) -> bool {
     let roots = EXTRA_ROOTS.lock().unwrap_or_else(|e| e.into_inner());
-    roots.iter().any(|r| home.starts_with(r) || dunce::canonicalize(r).is_ok_and(|r| home.starts_with(r)))
+    roots.iter().any(|r| home.starts_with(r) || ide_core::canonicalize(r).is_ok_and(|r| home.starts_with(r)))
 }
 
 /// JDK homes in the usual install locations (macOS `JavaVirtualMachines`,
@@ -586,7 +586,7 @@ pub fn configure_jdtls(
     // accepts the same file.
     set_jvm_property(&mut cfg.args, ZIP64_LENIENCY);
     let managed = language_server_runtimes_dir(data_dir);
-    let managed = dunce::canonicalize(&managed).unwrap_or(managed);
+    let managed = ide_core::canonicalize(&managed).unwrap_or(managed);
     let mut excluded_jdks = Vec::new();
     let project_jdks: Vec<_> = project_jdk
         .into_iter()
@@ -875,7 +875,7 @@ mod tests {
         zip.finish().unwrap();
         let jdk = jdk_at(&home).expect("JDK 6 has no release file");
         assert_eq!(jdk.major, 6);
-        assert_eq!(jdk.home, dunce::canonicalize(&home).unwrap());
+        assert_eq!(jdk.home, ide_core::canonicalize(&home).unwrap());
     }
 
     fn test_jdk(root: &Path, major: u32, name: &str) -> Jdk {
@@ -891,7 +891,7 @@ mod tests {
         // `jdk_at` reports the canonical home; `configure_jdtls` writes it to
         // JAVA_HOME, so tests compare against the same real path (macOS
         // /var→/private/var, Windows 8.3 short names).
-        let home = dunce::canonicalize(home).unwrap();
+        let home = ide_core::canonicalize(home).unwrap();
         Jdk { major, home }
     }
 
@@ -1588,8 +1588,8 @@ echo 'openjdk version 1.8'
         std::fs::write(bundle.join("bin").join(crate::exe("java")), "").unwrap();
         add_jdk_root(&tmp.path().join("jdks"));
         let found = rescan_jdks();
-        let home = dunce::canonicalize(&home).unwrap();
-        let bundle = dunce::canonicalize(&bundle).unwrap();
+        let home = ide_core::canonicalize(&home).unwrap();
+        let bundle = ide_core::canonicalize(&bundle).unwrap();
         assert!(found.iter().any(|j| j.home == home && j.major == 25), "{found:?}");
         assert!(found.iter().any(|j| j.home == bundle && j.major == 21), "{found:?}");
         assert!(is_downloaded(&home) && !is_downloaded(Path::new("/elsewhere")));
@@ -1604,7 +1604,7 @@ echo 'openjdk version 1.8'
         std::fs::create_dir_all(home.join("bin")).unwrap();
         std::fs::write(home.join("release"), "JAVA_VERSION=\"17.0.9\"\nIMPLEMENTOR=\"Acme\"\n").unwrap();
         std::fs::write(home.join("bin").join(crate::exe("java")), "").unwrap();
-        let home = dunce::canonicalize(&home).unwrap();
+        let home = ide_core::canonicalize(&home).unwrap();
         set_added_jdks([bundle.clone()]);
         assert!(installed_jdks().iter().any(|j| j.home == home && j.major == 17));
         assert!(is_added(&home));
@@ -1814,7 +1814,7 @@ pub fn usages_bundle(data_dir: &Path) -> Option<PathBuf> {
     install_bundle(
         data_dir,
         "java-usages",
-        "1.20.2",
+        "1.21.0",
         include_bytes!("../../../java/java-usages/openidea-java-usages.jar"),
     )
 }
@@ -1836,6 +1836,16 @@ pub fn junit_runner_jar(data_dir: &Path) -> Option<PathBuf> {
         "junit-runner",
         "1.0.0",
         include_bytes!("../../../java/junit-runner/openidea-junit-runner.jar"),
+    )
+}
+
+/// Extracts the Android preview host helper (`java/android-preview`) into the application's data directory.
+pub fn android_preview_jar(data_dir: &Path) -> Option<PathBuf> {
+    install_bundle(
+        data_dir,
+        "android-preview",
+        "1.0.0",
+        include_bytes!("../../../java/android-preview/openidea-android-preview.jar"),
     )
 }
 
@@ -2051,5 +2061,16 @@ mod usages_bundle_tests {
         assert_eq!(std::fs::read(&jar).unwrap(), include_bytes!("../../../java/java-usages/openidea-java-usages.jar"));
         assert_eq!(super::usages_bundle(dir.path()), Some(jar));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn android_preview_jar_installs_and_matches_embedded_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let jar = super::android_preview_jar(dir.path()).unwrap();
+        assert_eq!(jar, dir.path().join("android-preview-1.0.0.jar"));
+        assert_eq!(
+            std::fs::read(&jar).unwrap(),
+            include_bytes!("../../../java/android-preview/openidea-android-preview.jar")
+        );
     }
 }

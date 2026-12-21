@@ -124,8 +124,10 @@ export function save(key: string, value: unknown) {
 }
 
 interface SavedComposerDraft {
+  removedEditor?: ComposerDraft["removedEditor"];
   targetProvider?: string;
   targetConfig?: AgentConfigChoice[];
+  swarm?: boolean;
   text: string;
   files: FileRef[];
 }
@@ -144,9 +146,11 @@ export function loadSavedComposerDrafts(): Map<string, ComposerDraft> {
       : [];
     const draft: ComposerDraft = {
       text: entry.text,
+      ...(typeof entry.removedEditor?.path === "string" && { removedEditor: entry.removedEditor }),
       files,
       images: [],
       ...(typeof entry.targetProvider === "string" && { targetProvider: entry.targetProvider }),
+      ...(entry.swarm === true && { swarm: true }),
       ...(Array.isArray(entry.targetConfig) && {
         targetConfig: entry.targetConfig.filter((c) => c && typeof c.id === "string" && typeof c.value === "string"),
       }),
@@ -173,7 +177,14 @@ function writeComposerDrafts(composers: Map<string, ComposerDraft>) {
     }
     entries.push([
       key,
-      { text: draft.text, files: draft.files, targetProvider: draft.targetProvider, targetConfig: draft.targetConfig },
+      {
+        text: draft.text,
+        files: draft.files,
+        targetProvider: draft.targetProvider,
+        targetConfig: draft.targetConfig,
+        ...(draft.swarm && { swarm: true }),
+        removedEditor: draft.removedEditor,
+      },
     ]);
   }
   const trimmed = entries.slice(-MAX_SAVED_DRAFTS);

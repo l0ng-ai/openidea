@@ -124,7 +124,8 @@ impl JavaBuildService {
 
         let had_state = previous.is_some();
         let previous = previous.unwrap_or_default();
-        let force_canonical: HashSet<PathBuf> = set.force.iter().filter_map(|p| dunce::canonicalize(p).ok()).collect();
+        let force_canonical: HashSet<PathBuf> =
+            set.force.iter().filter_map(|p| ide_core::canonicalize(p).ok()).collect();
         let mut changed: BTreeSet<PathBuf> = source_stamps
             .iter()
             .filter(|(path, stamp)| {
@@ -132,7 +133,7 @@ impl JavaBuildService {
                     || previous.dirty.contains(*path)
                     || set.force.contains(*path)
                     || (!force_canonical.is_empty()
-                        && dunce::canonicalize(path).ok().is_some_and(|c| force_canonical.contains(&c)))
+                        && ide_core::canonicalize(path).ok().is_some_and(|c| force_canonical.contains(&c)))
             })
             .map(|(path, _)| path.clone())
             .collect();
@@ -369,12 +370,12 @@ impl JavaBuildService {
             // javac names sources as they were passed; other spellings are matched canonically,
             // and classes of sources outside the set (processors' output) are unowned.
             let canonical: HashMap<PathBuf, &PathBuf> =
-                batch.iter().filter_map(|s| Some((dunce::canonicalize(s).ok()?, s))).collect();
+                batch.iter().filter_map(|s| Some((ide_core::canonicalize(s).ok()?, s))).collect();
             let own_real = |source: &Path| -> Option<PathBuf> {
                 if source_stamps.contains_key(source) {
                     return Some(source.to_path_buf());
                 }
-                canonical.get(&dunce::canonicalize(source).ok()?).map(|s| (*s).clone())
+                canonical.get(&ide_core::canonicalize(source).ok()?).map(|s| (*s).clone())
             };
             // Generated sources javac names an originating source for (JDK 18+) are tracked as
             // their own source, so a change to their API reaches the sources that use them; the
@@ -397,7 +398,7 @@ impl JavaBuildService {
             // javac may name a generated source it compiles in another spelling than the one the
             // processor created it under (on Windows, a short 8.3 or differently cased path).
             let generated_canonical: HashMap<PathBuf, &PathBuf> =
-                state.generated_origins.keys().filter_map(|g| Some((dunce::canonicalize(g).ok()?, g))).collect();
+                state.generated_origins.keys().filter_map(|g| Some((ide_core::canonicalize(g).ok()?, g))).collect();
             let own = |source: PathBuf| -> Option<PathBuf> {
                 if let Some(real) = own_real(&source) {
                     return Some(real);
@@ -406,7 +407,7 @@ impl JavaBuildService {
                 if state.generated_origins.contains_key(&source) {
                     return Some(source);
                 }
-                generated_canonical.get(&dunce::canonicalize(&source).ok()?).map(|g| (*g).clone())
+                generated_canonical.get(&ide_core::canonicalize(&source).ok()?).map(|g| (*g).clone())
             };
             let mut fresh = BTreeMap::new();
             for (path, source) in written {
@@ -510,6 +511,10 @@ pub struct IncrementalOutcome {
     pub written_classes: Vec<PathBuf>,
 }
 
+/// Resolves a fallback Java charset name for a source root or module folder when the build file
+/// declares no encoding (`None`: javac's default, UTF-8).
+pub type FallbackEncoding<'a> = &'a (dyn Fn(&Path) -> Option<String> + Sync);
+
 /// One build of the IDE's Java build service.
 pub struct JavaBuild<'a> {
     pub root: &'a Path,
@@ -526,6 +531,8 @@ pub struct JavaBuild<'a> {
     pub service: &'a JavaBuildService,
     /// The JDK home that compiles for a release, when Maven's environment names none.
     pub jdk: &'a (dyn Fn(Option<u32>) -> Option<PathBuf> + Sync),
+    /// Fallback source encoding when the build file declares none.
+    pub fallback_encoding: Option<FallbackEncoding<'a>>,
 }
 
 /// A build the service compiles: a Maven reactor (its top project) or a Gradle build.
@@ -733,7 +740,7 @@ fn walk_files(root: &Path, cancel: &CancellationToken, found: &mut dyn FnMut(Pat
         Ok(Some(entries.into_iter()))
     }
 
-    let Ok(canonical) = dunce::canonicalize(root) else { return Ok(()) };
+    let Ok(canonical) = ide_core::canonicalize(root) else { return Ok(()) };
     let via_link = std::fs::symlink_metadata(root).is_ok_and(|m| m.file_type().is_symlink());
     let Some(entries) = read_sorted_entries(root, cancel)? else { return Ok(()) };
 
@@ -748,7 +755,7 @@ fn walk_files(root: &Path, cancel: &CancellationToken, found: &mut dyn FnMut(Pat
             continue;
         };
         let (is_dir, real) = if linked {
-            let (Ok(meta), Ok(target)) = (std::fs::metadata(&path), dunce::canonicalize(&path)) else { continue };
+            let (Ok(meta), Ok(target)) = (std::fs::metadata(&path), ide_core::canonicalize(&path)) else { continue };
             (meta.is_dir(), target)
         } else {
             (is_dir, frame.canonical.join(&name))
@@ -789,7 +796,13 @@ fn feature(version: &str) -> Option<u32> {
 
 /// javac options for a source set, as maven-compiler-plugin builds them, except for the
 /// annotation processors' output, which goes to `generated` in the IDE's outputs.
-fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_major: Option<u32>) -> Vec<String> {
+fn javac_options(
+    set: &SourceSet,
+    classpath: &[PathBuf],
+    generated: &Path,
+    jdk_major: Option<u32>,
+    fallback_encoding: Option<&str>,
+) -> Vec<String> {
     let c = set.compiler.clone().unwrap_or_default();
     let mut args: Vec<String> = vec!["-d".into(), set.output.to_string_lossy().into_owned()];
     let separator = if cfg!(windows) { ";" } else { ":" };
@@ -829,7 +842,7 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
     if c.show_deprecation == Some(true) {
         args.push("-deprecation".into());
     }
-    if let Some(encoding) = c.encoding.as_deref().filter(|e| !e.is_empty()) {
+    if let Some(encoding) = c.encoding.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
         args.extend(["-encoding".into(), encoding.to_owned()]);
     }
     let modern = jdk_major.is_none_or(|m| m >= 9);
@@ -867,7 +880,19 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
     args.extend(
         c.compiler_args.iter().filter(|a| !a.is_empty() && !is_debug_option(a) && !is_launcher_option(a)).cloned(),
     );
+    if explicit_encoding_arg(&args).is_none()
+        && let Some(encoding) = fallback_encoding.map(str::trim).filter(|e| !e.is_empty())
+    {
+        args.extend(["-encoding".into(), encoding.to_owned()]);
+    }
     args
+}
+
+/// The last `-encoding <charset>` option in `args`, if any.
+fn explicit_encoding_arg(args: &[String]) -> Option<&str> {
+    args.windows(2)
+        .rev()
+        .find_map(|pair| (pair[0] == "-encoding").then(|| pair[1].trim()).filter(|enc| !enc.is_empty()))
 }
 
 /// The source javac must compile for `source`: itself when it is a source of the set, or the
@@ -1845,7 +1870,10 @@ impl JavaBuild<'_> {
         } else {
             set.classpath.clone()
         };
-        let options = javac_options(set, &classpath, &generated_dir, jdk_major(&java_home));
+        let fallback_encoding = self.fallback_encoding(project, set);
+        let options =
+            javac_options(set, &classpath, &generated_dir, jdk_major(&java_home), fallback_encoding.as_deref());
+        let encoding = explicit_encoding_arg(&options).map(str::to_owned);
         let upstream_states: Vec<(PathBuf, PathBuf)> = classpath
             .iter()
             .filter(|e| **e != set.output)
@@ -1866,7 +1894,7 @@ impl JavaBuild<'_> {
             processor_path: config.processor_path.unwrap_or_default(),
             jvm_args: with_heap_limit(jvm_config(top, &subdir(self.root, top.rel_dir())), self.javac_heap_mb),
             java_home,
-            encoding: config.encoding.as_deref(),
+            encoding: encoding.as_deref(),
             state_file: state_path(dir, project, test, "compile"),
             generated_dir,
             force,
@@ -1896,6 +1924,12 @@ impl JavaBuild<'_> {
                 None => "No JDK is installed to compile the module".to_owned(),
             })
         })
+    }
+
+    fn fallback_encoding(&self, project: &ProjectModel, set: &SourceSet) -> Option<String> {
+        let resolve = self.fallback_encoding?;
+        let target = set.source_roots.first().unwrap_or(&project.dir);
+        resolve(target).map(|e| e.trim().to_owned()).filter(|e| !e.is_empty())
     }
 }
 

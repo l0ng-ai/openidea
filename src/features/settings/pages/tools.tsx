@@ -884,6 +884,16 @@ export const TOOLS_PAGES: PageSpec[] = [
           },
         ],
       },
+      {
+        title: "Data Editor and Viewer",
+        options: [
+          {
+            kind: "toggle",
+            key: "database.alternateRowColors",
+            label: "Alternate row colors",
+          },
+        ],
+      },
     ],
   },
   {
@@ -1025,6 +1035,9 @@ export const TOOLS_PAGES: PageSpec[] = [
       "tokens",
       "meter",
       "send",
+      "open file",
+      "active file",
+      "editor context",
       "reasoning",
       "resume",
       "interrupted",
@@ -1089,6 +1102,12 @@ export const TOOLS_PAGES: PageSpec[] = [
             label: "While the agent works, sending",
             options: WHILE_RUNNING_OPTIONS,
             hint: "For the other choice, press ⌘↵ (or ⌘⇧↵ when sending with ⌘↵).",
+          },
+          {
+            kind: "toggle",
+            key: "agents.attachOpenFile",
+            label: "Attach the open editor file",
+            hint: "Shows the active editor file in the composer and sends its path with the prompt. Remove the chip to omit it for a message.",
           },
         ],
       },
@@ -1166,6 +1185,17 @@ export const TOOLS_PAGES: PageSpec[] = [
             key: "agents.showCost",
             label: "Session cost",
             hint: "As the agent reports it, at API pricing.",
+          },
+        ],
+      },
+      {
+        title: "Claude Code",
+        options: [
+          {
+            kind: "toggle",
+            key: "agents.showClaudeStatusLine",
+            label: "Show Claude Code status line",
+            hint: "Runs the statusLine command from your Claude Code settings. Nothing runs in untrusted projects.",
           },
         ],
       },

@@ -468,6 +468,8 @@ describe("Agent chat font size zoom", () => {
     expect(session.style.getPropertyValue("--agent-fs-code-chosen")).toBe("");
     expect(session.style.getPropertyValue("--fs-ui")).toBe("");
     expect(session.style.getPropertyValue("--fs-code")).toBe("");
+    expect(session.hasAttribute("data-agent-custom-chat")).toBe(false);
+    expect(session.style.getPropertyValue("--agent-ui-fs")).toBe("");
 
     act(() =>
       useProject.setState((s) => ({
@@ -499,6 +501,11 @@ describe("Agent chat font size zoom", () => {
     expect(session.style.getPropertyValue("--fs-small")).toBe("15px");
     expect(session.style.getPropertyValue("--fs-tiny")).toBe("14px");
     expect(session.style.getPropertyValue("--fs-code")).toBe("15px");
+    // Fixed composer chrome keeps the global interface scale to match portaled popups.
+    expect(session.hasAttribute("data-agent-custom-chat")).toBe(true);
+    expect(session.style.getPropertyValue("--agent-ui-fs")).toBe("13px");
+    expect(session.style.getPropertyValue("--agent-ui-fs-small")).toBe("12px");
+    expect(session.style.getPropertyValue("--agent-ui-fs-tiny")).toBe("11px");
 
     // Keyboard zoom steps on top of the chosen chat size, not the interface size.
     act(() => stepAgentSurfaceFontZoom("agent:t1", 2));
@@ -542,8 +549,11 @@ describe("Agent chat font size zoom", () => {
     expect(session.style.getPropertyValue("--fs-ui")).toBe("16px");
     expect(session.style.getPropertyValue("--fs-small")).toBe("15px");
     expect(session.style.getPropertyValue("--fs-code")).toBe("20px");
+    expect(session.style.getPropertyValue("--agent-ui-fs")).toBe("18px");
+    expect(session.style.getPropertyValue("--agent-ui-fs-small")).toBe("17px");
 
-    // Changing the main interface size leaves the dedicated Agent tokens alone.
+    // Changing the main interface size leaves the dedicated Agent tokens alone, while fixed
+    // composer chrome follows the global interface size to match portaled popups.
     act(() =>
       useProject.setState((s) => ({
         ...s,
@@ -552,6 +562,9 @@ describe("Agent chat font size zoom", () => {
     );
     expect(session.style.getPropertyValue("--fs-ui")).toBe("16px");
     expect(session.style.getPropertyValue("--fs-code")).toBe("20px");
+    expect(session.style.getPropertyValue("--agent-ui-fs")).toBe("11px");
+    expect(session.style.getPropertyValue("--agent-ui-fs-small")).toBe("10px");
+    expect(session.style.getPropertyValue("--agent-ui-fs-tiny")).toBe("9px");
 
     stream.focus();
     fireEvent.wheel(stream, { ctrlKey: true, deltaY: -100 });

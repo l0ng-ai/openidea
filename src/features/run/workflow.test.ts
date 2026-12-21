@@ -39,6 +39,35 @@ describe("console settings", () => {
     expect(open[0]!.kind === "line" && open[0]!.fold?.expanded).toBe(true);
   });
 
+  it("folds a long command line the IDE printed into its own row, and leaves the program's output", () => {
+    const m = new ConsoleModel();
+    const cp = Array.from({ length: 400 }, (_, i) => `C:\\m2\\lib-${i}.jar`).join(";");
+    m.append({ kind: "system", text: "Building and resolving the classpath…\n" });
+    m.append({ kind: "system", text: `"C:\\jdk-17\\bin\\java.exe" -cp ${cp} com.example.App\n` });
+    m.append({ kind: "stdout", text: `${"=".repeat(1500)}\nStarted\n` });
+    const rows = foldRows(m.lines, [], new Set());
+    const command = rows.find((r) => r.kind === "fold");
+    expect(command?.kind === "fold" && command.fold.command).toMatch(/^"C:\\jdk-17\\bin\\java.exe" -cp /);
+    // The cut rows of the long line fold with it; the `Building…` notice keeps its own row.
+    const commandLines = m.lines.filter((l) => l.kind === "system").length - 1;
+    expect(command?.kind === "fold" && command.fold.count).toBe(commandLines);
+    expect(rows[0]).toEqual({ kind: "line", index: 0 });
+    expect(rows.slice(2).every((r) => r.kind === "line")).toBe(true);
+
+    const open = foldRows(m.lines, [], new Set([command!.kind === "fold" ? command!.fold.id : -1]));
+    expect(open[1]).toMatchObject({ kind: "line", index: 1, fold: { expanded: true } });
+    // Its last row folds it again too: the arrow before a long wrapped line scrolls out of view.
+    const last = open[commandLines];
+    expect(last).toMatchObject({ kind: "line", index: commandLines, foldEnd: { expanded: true } });
+    expect(open.filter((r) => r.kind === "fold")).toEqual([]);
+  });
+
+  it("doesn't fold a short command line", () => {
+    const m = new ConsoleModel();
+    m.append({ kind: "system", text: '"C:\\jdk-17\\bin\\java.exe" @C:\\Temp\\cp.argfile com.example.App\n' });
+    expect(foldRows(m.lines, [], new Set())).toEqual([{ kind: "line", index: 0 }]);
+  });
+
   it("keeps a fold with no line before it as a row of its own", () => {
     const m = new ConsoleModel();
     m.append({ kind: "stdout", text: "  at org.junit.A\nok\n" });

@@ -164,3 +164,59 @@ export function resolveJavaImportConflicts(state: EditorState, ours: string, the
     );
   });
 }
+
+/**
+ * Removes duplicate Java import statements in the file's import block, keeping the first
+ * occurrence of each normalized statement. Works even when the class body below has syntax errors
+ * or no language server is available.
+ */
+export function deduplicateJavaImports(state: EditorState): TransactionSpec | null {
+  const layout = analyzeJavaImports(state.doc.toString());
+  const seen = new Set<string>();
+  const changes: Array<{ from: number; to: number }> = [];
+  const { doc } = state;
+
+  for (const node of layout.imports) {
+    if (node.isError) continue;
+    const key = normalizeImport(layout.source.slice(node.from, node.to));
+    if (!seen.has(key)) {
+      seen.add(key);
+      continue;
+    }
+    const startLine = doc.lineAt(node.from);
+    const endLine = doc.lineAt(node.to);
+    const beforeOnLine = doc.sliceString(startLine.from, node.from);
+    const afterOnLine = doc.sliceString(node.to, endLine.to);
+    const ownsLines = !/\S/.test(beforeOnLine) && !/\S/.test(afterOnLine);
+
+    let from: number;
+    let to: number;
+    if (ownsLines) {
+      if (endLine.to < doc.length) {
+        from = startLine.from;
+        to = endLine.to + 1;
+      } else if (startLine.from > 0) {
+        from = startLine.from - 1;
+        to = endLine.to;
+      } else {
+        from = startLine.from;
+        to = endLine.to;
+      }
+    } else if (/\S[ \t]+$/.test(beforeOnLine)) {
+      from = node.from - (beforeOnLine.length - beforeOnLine.trimEnd().length);
+      to = node.to;
+    } else if (/^[ \t]+\S/.test(afterOnLine)) {
+      from = node.from;
+      to = node.to + (afterOnLine.length - afterOnLine.trimStart().length);
+    } else {
+      from = node.from;
+      to = node.to;
+    }
+
+    const prev = changes[changes.length - 1];
+    if (prev && from < prev.to) from = prev.to;
+    if (from < to) changes.push({ from, to });
+  }
+
+  return changes.length ? { changes } : null;
+}

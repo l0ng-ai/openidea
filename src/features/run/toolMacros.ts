@@ -9,6 +9,7 @@ import { projectFolder, useProject } from "@/platform/project";
 import { currentRoots } from "@/platform/projectRoots";
 import { hostOs, isRemoteWindow } from "@/platform/remote";
 import { EXTERNAL_TOOL_MACROS } from "@/platform/workflowSettings";
+import { maybeEditorService } from "@/workbench/contributions";
 import { promptValue } from "./dialogs";
 import type { MacroContext } from "./externalTools";
 
@@ -22,8 +23,7 @@ const relative = (path: string, root: string) => path.slice(root.length).replace
 const join = (root: string, path: string) => (path ? root.replace(/\/$/, "") + "/" + path : root);
 
 async function fileEncoding(file: string, root: string) {
-  const { useDocMeta } = await import("@/editor/core/model/document");
-  const openEncoding = useDocMeta.getState()[file]?.encoding;
+  const openEncoding = maybeEditorService()?.openEncoding?.(file);
   if (openEncoding) return openEncoding.toUpperCase();
   const { data } = await call(commands.fsReadRange(file, 0, 3));
   const bytes = atob(data);

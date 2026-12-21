@@ -32,6 +32,8 @@ export interface ProjectViewRootEntry {
   note?: string;
   /** A virtual row with no file or folder behind it (a package of a project's Dependencies). */
   leaf?: boolean;
+  /** A `leaf` that stands for a file the tree shows elsewhere (a project reference's `.csproj`): opening it selects that row. */
+  target?: string;
   /** File whose Project view context-menu groups the node shows (a solution's `.sln`, or a project folder's `.csproj`). */
   menuPath?: string;
   /** The context menu of a group node with no file behind it (a project's Dependencies). */
@@ -101,7 +103,8 @@ export type ContextMenuId =
   | "selectIn"
   | "new"
   | "copyPath"
-  | "copyPasteSpecial";
+  | "copyPasteSpecial"
+  | "renderedDoc";
 
 /**
  * Entries of open menu slots: the native main menu's (src-tauri/src/menu.rs
@@ -141,8 +144,8 @@ export interface MenuGroupContext {
   /** Per path: whether it is a directory (project view). */
   dirs?: boolean[];
   projectView?: ProjectViewMenuContext;
-  /** New menu: the detected type of the project owning the target directory. */
-  projectType?: ProjectType;
+  /** New menu: the types of the nearest directory with project markers at or above the target. */
+  projectTypes?: readonly ProjectType[];
   /** The document text, when the menu is for an open document. */
   text?: string;
   /** Editor menu: 0-based caret line; gutter menu: the clicked line. */
@@ -155,6 +158,25 @@ export interface MenuGroupContext {
   column?: number;
   /** The tab's input, when the menu is for an editor tab without a path. */
   input?: EditorInput;
+  /** Rendered documentation menu: the right-clicked doc comment. */
+  renderedDoc?: RenderedDocMenuContext;
+}
+
+/** A doc comment rendered in the editor, as the rendered documentation menu names it. */
+export interface RenderedDocMenuContext {
+  path: string;
+  language: string;
+  /** `block` or `line`. */
+  style: string;
+  /** Comment offsets: `start` inclusive, `end` exclusive. */
+  start: number;
+  end: number;
+  /** The comment verbatim, markers included. */
+  text: string;
+  /** The HTML the IDE rendered from `text`. */
+  html: string;
+  /** Whether the view currently shows a plugin's alternate HTML. */
+  translated: boolean;
 }
 
 export interface MenuGroupContribution {

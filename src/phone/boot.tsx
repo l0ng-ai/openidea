@@ -3,24 +3,29 @@ import { mountWindowRoot } from "../windowBoot";
 import { useProject } from "@/platform/project";
 import type { ProjectInfo } from "@/platform/ipc";
 import { registerWorkbenchBanner } from "@/workbench/contributions";
-import { applyThemeAttributes, prefersLight, subscribeScheme } from "@/workbench/theme";
+import { applyThemeAttributes, prefersLight, STARTUP_THEME_KEY, subscribeScheme } from "@/workbench/theme";
 import { PhoneRecoveryBanner } from "./PhoneRecoveryBanner";
 import { PhoneGate } from "./PhoneGate";
 import { installPhoneViewport } from "./viewport";
 import { installAndroidSystemBars } from "./systemBars";
 import { setCommandsRunElsewhere } from "@/platform/choosePath";
 
+function hasSavedStartupTheme(): boolean {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STARTUP_THEME_KEY) ?? "null");
+    if (saved?.theme === "light" || saved?.theme === "dark") return true;
+    const plugin = JSON.parse(localStorage.getItem("openidea.pluginTheme") ?? "null");
+    return typeof plugin?.id === "string";
+  } catch {
+    return false;
+  }
+}
+
 export function bootPhone(): void {
   installPhoneViewport();
   document.documentElement.style.setProperty("--phone-hit", navigator.userAgent.includes("Android") ? "48px" : "44px");
-  const appearance = () => {
-    if (!useProject.getState().project) applyThemeAttributes(prefersLight() ? "light" : "dark");
-  };
-  appearance();
-  subscribeScheme(appearance);
-  useProject.subscribe((s, prev) => {
-    if (!s.project && prev.project) appearance();
-  });
+  if (!useProject.getState().project && !hasSavedStartupTheme())
+    applyThemeAttributes(prefersLight() ? "light" : "dark");
   installAndroidSystemBars();
   setCommandsRunElsewhere(true);
   if (import.meta.env.DEV) void import("./devEval").then((m) => m.installPhoneEval());
@@ -32,6 +37,12 @@ function PhoneApp() {
   const [Workbench, setWorkbench] = useState<ComponentType | null>(null);
   const hasProject = useProject((s) => s.project !== null);
   const startup = useRef<Promise<ComponentType> | null>(null);
+  useEffect(() => {
+    if (hasProject || hasSavedStartupTheme()) return;
+    const apply = () => applyThemeAttributes(prefersLight() ? "light" : "dark");
+    apply();
+    return subscribeScheme(apply);
+  }, [hasProject]);
   useEffect(() => {
     void import("../workbenchBoot").catch((e: unknown) => console.warn("Cannot preload workbench", e));
   }, []);

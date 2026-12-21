@@ -1185,7 +1185,7 @@ pub fn cli_launch(args: &[String], cwd: &Path) -> IdeResult<Option<Launch>> {
     }
     let request = cli::parse(args, cwd).map_err(IdeError::invalid)?;
     let canonical = |path: &Path| {
-        dunce::canonicalize(path).map_err(|e| IdeError::invalid(format!("Cannot open {}: {e}", path.display())))
+        ide_core::canonicalize(path).map_err(|e| IdeError::invalid(format!("Cannot open {}: {e}", path.display())))
     };
     let launch = if let Some(file) = request.file {
         let file = canonical(&file)?;
@@ -1765,6 +1765,38 @@ pub enum OpenOutcome {
     Current,
 }
 
+/// Opens a recent project (a folder or a remote location) chosen outside any window, on macOS from
+/// the Dock: focuses the window that has it, else opens a new one and leaves the others alone.
+/// `join_tabs`: the new window may follow the system's "Prefer tabs" setting.
+#[cfg(target_os = "macos")]
+pub fn open_recent_project(app: &AppHandle, path: &Path, join_tabs: bool) -> IdeResult<()> {
+    let placement = if join_tabs || crate::window_groups::open_in_tab_enabled(app) {
+        TabPlacement::Auto
+    } else {
+        TabPlacement::Standalone
+    };
+    if let Some(remote) = saved_remote(path) {
+        if open_remote_window(app, &remote.target, &remote.path, false, None)? == OpenOutcome::Current {
+            let title = remote.path.trim_end_matches('/').rsplit('/').next();
+            let title = title.filter(|n| !n.is_empty() && *n != "~").map(str::to_owned);
+            create_window_for(app, title, Launch { remote: Some(remote), ..Default::default() }, placement)?;
+        }
+        return Ok(());
+    }
+    match open_project_window(app, path, false, Vec::new(), None) {
+        Ok(OpenOutcome::Focused { .. } | OpenOutcome::Opened { .. }) => Ok(()),
+        Ok(OpenOutcome::Current) => {
+            let root = ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            create_window_with(app, Some(root), Vec::new(), placement).map(|_| ())
+        }
+        // The folder is gone: a Welcome window that tries to open it reports that.
+        Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => {
+            create_window_with(app, Some(path.to_path_buf()), Vec::new(), TabPlacement::Standalone).map(|_| ())
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Opens folder `path` as a project and then `files` in its editor; see [`OpenOutcome`]
 /// (`Current`: the caller opens both itself). When `tab_anchor` is set, the opened or
 /// already-open project window joins that window's tab group before it is shown.
@@ -1779,7 +1811,7 @@ pub fn open_project_window(
     if let Some(remote) = wsl_launch(path) {
         return open_remote_window(app, &remote.target, &remote.path, new_window, tab_anchor);
     }
-    let root = dunce::canonicalize(path).map_err(|e| IdeError::not_found(format!("{}: {e}", path.display())))?;
+    let root = ide_core::canonicalize(path).map_err(|e| IdeError::not_found(format!("{}: {e}", path.display())))?;
     tracing::info!("open_project_window {} new_window={new_window} tab_anchor={tab_anchor:?}", root.display());
     if let Some(w) = find_project_window(app, &root) {
         let anchor = tab_anchor.map(str::to_owned).or_else(|| {
@@ -1826,7 +1858,7 @@ pub fn open_file_in_new_window(app: &AppHandle, project: Option<PathBuf>, file: 
 /// Loose local `files` asked for by window `caller` (File | Open File, a drop on the Welcome
 /// screen), routed by [`plan_open`]; returns the files `caller` opens itself.
 pub fn open_files_window(app: &AppHandle, caller: &str, files: Vec<PathBuf>) -> Vec<ide_core::IpcPath> {
-    let files = files.into_iter().map(|f| dunce::canonicalize(&f).unwrap_or(f)).collect();
+    let files = files.into_iter().map(|f| ide_core::canonicalize(&f).unwrap_or(f)).collect();
     let (steps, here) = plan_open_files(caller, files, &window_holds_with_dormant(app, Some(caller)));
     run_open(app, steps);
     here.into_iter().map(Into::into).collect()
@@ -2038,6 +2070,19 @@ pub fn plan_open(paths: Vec<(PathBuf, bool)>, windows: &[(String, Holds)]) -> Ve
     steps
 }
 
+/// [`plan_open`], or with `new_window` (`--new-window`) the files in a LightEdit window of their own.
+fn plan_targets(paths: Vec<(PathBuf, bool)>, windows: &[(String, Holds)], new_window: bool) -> Vec<OpenStep> {
+    if !new_window {
+        return plan_open(paths, windows);
+    }
+    let (dirs, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|(_, is_dir)| *is_dir);
+    let mut steps = plan_open(dirs, windows);
+    if !files.is_empty() {
+        steps.push(OpenStep::New(None, files.into_iter().map(|(file, _)| file).collect()));
+    }
+    steps
+}
+
 fn path_launch_of(project: Option<PathBuf>, files: Vec<PathBuf>) -> Launch {
     Launch {
         project: project.map(Into::into),
@@ -2071,7 +2116,7 @@ pub fn plan_open_files(
 fn resolve(paths: Vec<PathBuf>) -> Vec<(PathBuf, bool)> {
     paths
         .into_iter()
-        .filter_map(|path| match dunce::canonicalize(&path) {
+        .filter_map(|path| match ide_core::canonicalize(&path) {
             Ok(p) => {
                 let is_dir = p.is_dir();
                 Some((p, is_dir))
@@ -2088,10 +2133,10 @@ fn resolve(paths: Vec<PathBuf>) -> Vec<(PathBuf, bool)> {
 /// see [`plan_open`]; the focused window is the preferred free one.
 #[cfg(target_os = "macos")]
 pub fn open_paths(app: &AppHandle, paths: Vec<PathBuf>) {
-    open_paths_at(app, paths, &[]);
+    open_paths_at(app, paths, &[], false);
 }
 
-fn open_paths_at(app: &AppHandle, paths: Vec<PathBuf>, positions: &[FilePosition]) {
+fn open_paths_at(app: &AppHandle, paths: Vec<PathBuf>, positions: &[FilePosition], new_window: bool) {
     let (existing, missing): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| path.exists());
     if !missing.is_empty() {
         let paths = missing.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join("\n");
@@ -2104,7 +2149,7 @@ fn open_paths_at(app: &AppHandle, paths: Vec<PathBuf>, positions: &[FilePosition
     let preferred = target_window(app).map(|w| w.label().to_owned());
     if let Err(error) = run_open_at(
         app,
-        plan_open(resolve(existing), &window_holds_with_dormant(app, preferred.as_deref())),
+        plan_targets(resolve(existing), &window_holds_with_dormant(app, preferred.as_deref()), new_window),
         positions,
         false,
     ) {
@@ -2186,7 +2231,7 @@ fn window_holds_with_dormant(app: &AppHandle, preferred: Option<&str>) -> Vec<(S
     if let Some(state) = app.try_state::<WindowsState>() {
         for (label, dormant) in state.dormant_entries() {
             if dormant.remote_host.is_none() {
-                let root = dunce::canonicalize(&dormant.path).unwrap_or(dormant.path);
+                let root = ide_core::canonicalize(&dormant.path).unwrap_or(dormant.path);
                 out.push((label, Holds::Project(root)));
             }
         }
@@ -2244,7 +2289,7 @@ pub(crate) fn run_open_at(
             }
             OpenStep::Launch(label, mut launch) => {
                 if let Some(root) = launch.project.as_deref() {
-                    let canonical = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+                    let canonical = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
                     let files: Vec<PathBuf> = launch.files.iter().map(|p| PathBuf::from(p.as_os_str())).collect();
                     let wake_files: &[PathBuf] = if positions.is_empty() { &files } else { &[] };
                     if let Some(live_label) =
@@ -2268,7 +2313,7 @@ pub(crate) fn run_open_at(
             }
             OpenStep::New(project, files) => {
                 if let Some(root) = project.as_deref() {
-                    let canonical = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+                    let canonical = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
                     let wake_files: &[PathBuf] = if positions.is_empty() { &files } else { &[] };
                     if let Some(label) = crate::window_groups::wake_dormant_by_path(app, &canonical, wake_files, None)?
                     {
@@ -2367,7 +2412,11 @@ fn dispatch_cli(app: &AppHandle, args: Vec<String>, cwd: String) {
         Ok(Some(launch)) => {
             let preferred = target_window(app).map(|w| w.label().to_owned());
             let positions = launch.positions.clone();
-            let plan = plan_cli_launch(launch, &window_holds_with_dormant(app, preferred.as_deref()));
+            let plan = plan_cli_launch(
+                launch,
+                &window_holds_with_dormant(app, preferred.as_deref()),
+                cli::opens_in_new_window(&args),
+            );
             if let Err(error) = run_open_at(app, plan, &positions, true) {
                 report_cli_error(app, error);
             }
@@ -2387,12 +2436,12 @@ fn focus_any(app: &AppHandle) {
 }
 
 /// Opens the installed command's targets, carrying each file's position with its launch.
-pub fn open_targets(app: &AppHandle, targets: Vec<ide_cli::Target>) {
+pub fn open_targets(app: &AppHandle, targets: Vec<ide_cli::Target>, new_window: bool) {
     if targets.is_empty() {
-        return focus_any(app);
+        return if new_window { spawn_window(app, None) } else { focus_any(app) };
     }
     let positions = target_positions(&targets);
-    open_paths_at(app, targets.into_iter().map(|t| t.path).collect(), &positions);
+    open_paths_at(app, targets.into_iter().map(|t| t.path).collect(), &positions, new_window);
 }
 
 fn target_positions(targets: &[ide_cli::Target]) -> Vec<FilePosition> {
@@ -2403,7 +2452,7 @@ fn target_positions(targets: &[ide_cli::Target]) -> Vec<FilePosition> {
             if t.path.is_dir() {
                 return None;
             }
-            let path = dunce::canonicalize(&t.path).unwrap_or_else(|_| t.path.clone());
+            let path = ide_core::canonicalize(&t.path).unwrap_or_else(|_| t.path.clone());
             Some(FilePosition {
                 path: path.into(),
                 line: line.saturating_sub(1),
@@ -2440,7 +2489,7 @@ fn open_diff_files_at(app: &AppHandle, diff: DiffFilesLaunch, wait_for_window: b
 }
 
 /// An explicit project owns the requested files, including sources outside its root.
-fn plan_cli_launch(launch: Launch, windows: &[(String, Holds)]) -> Vec<OpenStep> {
+fn plan_cli_launch(launch: Launch, windows: &[(String, Holds)], new_window: bool) -> Vec<OpenStep> {
     let files: Vec<_> = launch.files.into_iter().map(|f| f.0).collect();
     let Some(project) = launch.project else {
         if let Some(remote) = launch.remote {
@@ -2454,7 +2503,7 @@ fn plan_cli_launch(launch: Launch, windows: &[(String, Holds)]) -> Vec<OpenStep>
                 },
             }];
         }
-        return plan_open(files.into_iter().map(|f| (f, false)).collect(), windows);
+        return plan_targets(files.into_iter().map(|f| (f, false)).collect(), windows, new_window);
     };
     plan_open(vec![(project.0, true)], windows)
         .into_iter()
@@ -2493,18 +2542,62 @@ fn drain_cli(app: &AppHandle) {
 /// Next / Previous Window (⌘` / ⇧⌘` on macOS) on every OS: steps through every window, not just
 /// project windows, so a diff opened in a new window can be reached. Project windows count even
 /// when hidden (a background tab of a window group: [`focus`] selects it); any other window only
-/// while it is shown.
+/// while it is shown. On macOS `general.cycleWindowsOnCurrentDesktop` leaves out the windows on
+/// other desktops. Main thread only.
 pub fn cycle(app: &AppHandle, current: &str, forward: bool) {
     let windows = app.webview_windows();
-    let order = window_cycle_order(
-        windows
-            .iter()
-            .filter(|(label, w)| auxiliary_parent(label).is_none() || w.is_visible().unwrap_or(false))
-            .map(|(label, _)| label.as_str()),
-    );
+    let current_desktop_only = cfg!(target_os = "macos")
+        && app
+            .try_state::<AppState>()
+            .is_some_and(|s| s.global_settings.effective().general.cycle_windows_on_current_desktop);
+    let candidates: Vec<CycleWindow> = windows
+        .iter()
+        .map(|(label, w)| CycleWindow {
+            label,
+            visible: w.is_visible().unwrap_or(false),
+            #[cfg(target_os = "macos")]
+            on_desktop: current_desktop_only && crate::macos::on_active_space(w),
+            #[cfg(not(target_os = "macos"))]
+            on_desktop: false,
+        })
+        .collect();
+    let order = window_cycle_order(cycle_candidates(&candidates, current, current_desktop_only, |a, b| {
+        crate::window_groups::in_same_group(app, a, b)
+    }));
     if let Some(w) = cycle_target(&order, current, forward).and_then(|l| windows.get(&l)) {
         focus(w);
     }
+}
+
+struct CycleWindow<'a> {
+    label: &'a str,
+    /// On screen, if only on another desktop; not minimized, hidden or a background tab.
+    visible: bool,
+    on_desktop: bool,
+}
+
+/// The windows [`cycle`] steps through. With `current_desktop_only`, a background tab is where the
+/// shown tab of its group is, and `current` always stays, as the place to step from.
+fn cycle_candidates<'a>(
+    windows: &[CycleWindow<'a>],
+    current: &str,
+    current_desktop_only: bool,
+    same_group: impl Fn(&str, &str) -> bool,
+) -> Vec<&'a str> {
+    let here = |label: &str| {
+        windows.iter().any(|w| w.visible && w.on_desktop && (w.label == label || same_group(w.label, label)))
+    };
+    windows
+        .iter()
+        .filter(|w| {
+            if current_desktop_only {
+                w.label == current || here(w.label)
+            } else {
+                auxiliary_parent(w.label).is_none() || w.visible
+            }
+        })
+        .map(|w| w.label)
+        .collect()
 }
 
 /// The order window cycling steps through: each project window followed by its auxiliary windows
@@ -2581,6 +2674,11 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     let parent = app.get_webview_window(&parent_label).ok_or_else(|| IdeError::not_found("no parent window"))?;
     let mut config = window_config(app)?;
     config.label = label.clone();
+    // Labels are reused (`settings-<parent>`): a window closed here released its pending prompt,
+    // and the next one opening under the same label must be able to ask again.
+    if let Some(state) = app.try_state::<AppState>() {
+        state.plugins.reopen_client(&label);
+    }
     config.title = aux.title.into();
     // Frameless on Windows and Linux like project windows (tauri.<os>.conf.json): the page draws
     // the title bar in the app theme instead of a system caption that follows the OS theme.
@@ -3326,6 +3424,8 @@ fn webview_profile<'a>(
 }
 
 /// Configure macOS `WKWebViewConfiguration` before `WKWebView` creation:
+/// - Name the WebKit processes that render the windows after the app, so Activity Monitor lists
+///   them as `OpenIDEA Web Content` instead of by the page origin (`tauri://localhost`).
 /// - Disable WebKit's `PreferPageRenderingUpdatesNear60FPSEnabled` cap so ProMotion and other
 ///   high-refresh displays (120Hz+) drive scrolling, `requestAnimationFrame`, and viewport updates
 ///   at native refresh rate instead of throttling page rendering updates to 60fps.
@@ -3351,11 +3451,21 @@ fn macos_webview_configuration<'a>(
 fn build_macos_webview_configuration(
     app: &AppHandle,
 ) -> Option<objc2::rc::Retained<objc2_web_kit::WKWebViewConfiguration>> {
-    build_macos_webview_configuration_with(|f| app.run_on_main_thread(f))
+    let process_name = macos_web_process_name(&app.package_info().name);
+    build_macos_webview_configuration_with(&process_name, |f| app.run_on_main_thread(f))
+}
+
+/// The name of the WebKit processes that render the app's windows. It is the name WebKit gives
+/// them by default, next to its `OpenIDEA Networking`, but Activity Monitor shows it only when the
+/// configuration sets it.
+#[cfg(target_os = "macos")]
+fn macos_web_process_name(product_name: &str) -> String {
+    format!("{product_name} Web Content")
 }
 
 #[cfg(target_os = "macos")]
 fn build_macos_webview_configuration_with(
+    process_name: &str,
     run_on_main_thread: impl FnOnce(Box<dyn FnOnce() + Send>) -> tauri::Result<()>,
 ) -> Option<objc2::rc::Retained<objc2_web_kit::WKWebViewConfiguration>> {
     const ON_MAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -3366,9 +3476,10 @@ fn build_macos_webview_configuration_with(
     // thread when Wry constructs the WKWebView.
     unsafe impl Send for SendConfig {}
 
-    let make = |mtm: objc2::MainThreadMarker| {
+    let process_name = process_name.to_owned();
+    let make = move |mtm: objc2::MainThreadMarker| {
         let config = unsafe { objc2_web_kit::WKWebViewConfiguration::new(mtm) };
-        configure_macos_webview_configuration(&config).then_some(SendConfig(config))
+        configure_macos_webview_configuration(&config, &process_name).then_some(SendConfig(config))
     };
 
     if let Some(mtm) = objc2::MainThreadMarker::new() {
@@ -3397,12 +3508,15 @@ fn build_macos_webview_configuration_with(
 }
 
 #[cfg(target_os = "macos")]
-fn configure_macos_webview_configuration(config: &objc2_web_kit::WKWebViewConfiguration) -> bool {
+fn configure_macos_webview_configuration(config: &objc2_web_kit::WKWebViewConfiguration, process_name: &str) -> bool {
     use objc2::{msg_send, sel};
     use objc2_app_kit::NSWritingToolsBehavior;
     use objc2_foundation::NSObjectProtocol;
 
     let mut configured = false;
+    if name_macos_web_processes(config, process_name) {
+        configured = true;
+    }
     let preferences = unsafe { config.preferences() };
     if disable_macos_60fps_rendering_cap(&preferences) {
         configured = true;
@@ -3431,6 +3545,25 @@ fn configure_macos_webview_configuration(config: &objc2_web_kit::WKWebViewConfig
         }
     }
     configured
+}
+
+/// Name the WebKit processes that render this configuration's web views. Activity Monitor lists
+/// such a process by the origin of its page (`tauri://localhost`) unless the configuration names
+/// it, and the origin does not say which app is using the CPU or the memory.
+/// `_setProcessDisplayName:` is private WebKit API, so it is used only when present.
+#[cfg(target_os = "macos")]
+fn name_macos_web_processes(config: &objc2_web_kit::WKWebViewConfiguration, name: &str) -> bool {
+    use objc2::{msg_send, sel};
+    use objc2_foundation::{NSObjectProtocol, NSString};
+
+    if !config.respondsToSelector(sel!(_setProcessDisplayName:)) {
+        return false;
+    }
+    let name = NSString::from_str(name);
+    unsafe {
+        let _: () = msg_send![config, _setProcessDisplayName: &*name];
+    }
+    true
 }
 
 /// Toggle a private WebKit preference feature by key. Checks `_features` / `_setEnabled:forFeature:`
@@ -3726,6 +3859,10 @@ mod tests {
         }
     }
 
+    /// The name the tests give the web processes.
+    #[cfg(target_os = "macos")]
+    const PROCESS_NAME: &str = "Some IDE";
+
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_webview_configuration_disables_writing_tools() {
@@ -3738,7 +3875,7 @@ mod tests {
             return;
         };
         let config = unsafe { objc2_web_kit::WKWebViewConfiguration::new(mtm) };
-        let configured = configure_macos_webview_configuration(&config);
+        let configured = configure_macos_webview_configuration(&config, PROCESS_NAME);
         if config.respondsToSelector(sel!(writingToolsBehavior)) {
             assert!(configured);
             let behavior: NSWritingToolsBehavior = unsafe { msg_send![&config, writingToolsBehavior] };
@@ -3815,7 +3952,7 @@ mod tests {
             return;
         };
         let config = unsafe { objc2_web_kit::WKWebViewConfiguration::new(mtm) };
-        let configured = configure_macos_webview_configuration(&config);
+        let configured = configure_macos_webview_configuration(&config, PROCESS_NAME);
         let preferences = unsafe { config.preferences() };
         let cls = WKPreferences::class();
         let target = ns_string!("PreferPageRenderingUpdatesNear60FPSEnabled");
@@ -3869,7 +4006,8 @@ mod tests {
         // Off-thread scheduling failure falls back to None instead of panicking.
         let result = std::thread::spawn(|| {
             assert!(MainThreadMarker::new().is_none());
-            build_macos_webview_configuration_with(|_| Err(tauri::Error::FailedToReceiveMessage)).is_none()
+            build_macos_webview_configuration_with(PROCESS_NAME, |_| Err(tauri::Error::FailedToReceiveMessage))
+                .is_none()
         })
         .join()
         .expect("worker thread must not panic");
@@ -3878,7 +4016,7 @@ mod tests {
         // Off-thread callback without a main-thread marker falls back to None instead of panicking.
         let result = std::thread::spawn(|| {
             assert!(MainThreadMarker::new().is_none());
-            build_macos_webview_configuration_with(|f| {
+            build_macos_webview_configuration_with(PROCESS_NAME, |f| {
                 f();
                 Ok(())
             })
@@ -3892,12 +4030,12 @@ mod tests {
         // worker thread constructs and configures WKWebViewConfiguration on the main thread.
         if let Some(mtm) = MainThreadMarker::new() {
             let probe = unsafe { objc2_web_kit::WKWebViewConfiguration::new(mtm) };
-            let expects_config = configure_macos_webview_configuration(&probe);
+            let expects_config = configure_macos_webview_configuration(&probe, PROCESS_NAME);
 
             let (work_tx, work_rx) = std::sync::mpsc::sync_channel::<Box<dyn FnOnce() + Send>>(1);
             let worker = std::thread::spawn(move || {
                 assert!(MainThreadMarker::new().is_none());
-                build_macos_webview_configuration_with(move |f| {
+                build_macos_webview_configuration_with(PROCESS_NAME, move |f| {
                     work_tx.send(f).map_err(|_| tauri::Error::FailedToReceiveMessage)
                 })
                 .is_some()
@@ -4001,6 +4139,67 @@ mod tests {
         assert_eq!(cycle_target(&order, "diff-main-42", false).as_deref(), Some("main"));
     }
 
+    /// Steps from `current` among `(label, visible, on the current desktop)`; `project-1` and
+    /// `project-2` are tabs of one window group.
+    fn step(windows: &[(&str, bool, bool)], current: &str, only: bool, forward: bool) -> Option<String> {
+        let windows: Vec<_> =
+            windows.iter().map(|&(label, visible, on_desktop)| CycleWindow { label, visible, on_desktop }).collect();
+        let group = ["project-1", "project-2"];
+        let order = window_cycle_order(cycle_candidates(&windows, current, only, |a, b| {
+            group.contains(&a) && group.contains(&b)
+        }));
+        cycle_target(&order, current, forward)
+    }
+
+    #[test]
+    fn window_cycling_can_stay_on_the_current_desktop() {
+        let windows = [("main", true, true), ("project-3", true, false), ("project-4", true, true)];
+        for forward in [true, false] {
+            assert_eq!(step(&windows, "main", true, forward).as_deref(), Some("project-4"));
+            assert_eq!(step(&windows, "project-4", true, forward).as_deref(), Some("main"));
+            // The only window on its desktop, e.g. in full screen.
+            assert_eq!(step(&[("main", true, true), ("project-3", true, false)], "main", true, forward), None);
+        }
+        assert_eq!(step(&windows, "main", false, true).as_deref(), Some("project-3"));
+        assert_eq!(step(&windows, "project-4", false, false).as_deref(), Some("project-3"));
+    }
+
+    #[test]
+    fn window_cycling_on_the_current_desktop_finds_a_group_by_its_shown_tab() {
+        for on_desktop in [false, true] {
+            // AppKit's answer for the background tab doesn't matter.
+            let here = [("main", true, true), ("project-1", true, true), ("project-2", false, on_desktop)];
+            assert_eq!(step(&here, "project-1", true, true).as_deref(), Some("project-2"));
+            assert_eq!(step(&here, "main", true, false).as_deref(), Some("project-2"));
+            let elsewhere = [("main", true, true), ("project-1", true, false), ("project-2", false, on_desktop)];
+            assert_eq!(step(&elsewhere, "main", true, true), None);
+            assert_eq!(step(&elsewhere, "main", false, true).as_deref(), Some("project-1"));
+        }
+    }
+
+    #[test]
+    fn window_cycling_on_the_current_desktop_skips_minimized_and_hidden_windows() {
+        let windows = [
+            ("main", true, true),
+            ("diff-main-1", true, true),
+            ("diff-main-2", true, false),
+            ("project-3", false, true),
+        ];
+        assert_eq!(step(&windows, "main", true, true).as_deref(), Some("diff-main-1"));
+        assert_eq!(step(&windows, "diff-main-1", true, true).as_deref(), Some("main"));
+        assert_eq!(step(&windows, "diff-main-1", false, true).as_deref(), Some("diff-main-2"));
+        assert_eq!(step(&windows, "main", false, false).as_deref(), Some("project-3"));
+    }
+
+    /// The menu acts on the last focused window, which may be minimized or on another desktop.
+    #[test]
+    fn window_cycling_on_the_current_desktop_steps_from_a_window_that_is_not_there() {
+        let windows = [("main", true, true), ("project-3", false, false), ("project-4", true, true)];
+        assert_eq!(step(&windows, "project-3", true, true).as_deref(), Some("project-4"));
+        assert_eq!(step(&windows, "project-3", true, false).as_deref(), Some("main"));
+        assert_eq!(step(&[("project-3", false, false), ("project-5", true, false)], "project-3", true, true), None);
+    }
+
     /// The diff window was once unreachable because cycling listed project windows only. Every
     /// label stays in the order, whatever its kind, so a new kind of window can't be skipped.
     #[test]
@@ -4084,7 +4283,7 @@ mod tests {
     #[test]
     fn installed_command_positions_follow_canonical_file_paths() {
         let temp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(temp.path()).unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
         let first = root.join("first.cs");
         let second = root.join("second.cs");
         std::fs::write(&first, "").unwrap();
@@ -4208,7 +4407,7 @@ mod tests {
     #[test]
     fn external_open_has_an_explicit_project_and_validates_paths() {
         let temp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(temp.path()).unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
         let project = root.join("Game with spaces");
         std::fs::create_dir_all(project.join("Assets")).unwrap();
         let file = project.join("Assets/角色.cs");
@@ -4232,11 +4431,39 @@ mod tests {
             ("main".into(), Holds::Project(PathBuf::from("/package-cache"))),
             ("project-1".into(), Holds::Project(project.clone())),
         ];
-        assert_eq!(plan_cli_launch(launch(), &windows), vec![OpenStep::Files("project-1".into(), vec![file.clone()])]);
-        assert_eq!(plan_cli_launch(launch(), &[]), vec![OpenStep::New(Some(project.clone()), vec![file.clone()])]);
         assert_eq!(
-            plan_cli_launch(launch(), &[("main".into(), Holds::Nothing)]),
+            plan_cli_launch(launch(), &windows, false),
+            vec![OpenStep::Files("project-1".into(), vec![file.clone()])]
+        );
+        assert_eq!(
+            plan_cli_launch(launch(), &[], false),
+            vec![OpenStep::New(Some(project.clone()), vec![file.clone()])]
+        );
+        assert_eq!(
+            plan_cli_launch(launch(), &[("main".into(), Holds::Nothing)], false),
             vec![OpenStep::Launch("main".into(), Box::new(launch()))]
+        );
+    }
+
+    #[test]
+    fn new_window_keeps_files_out_of_open_windows() {
+        let (file, dir) = (PathBuf::from("/notes/todo.md"), PathBuf::from("/app"));
+        let windows = vec![
+            ("main".into(), Holds::Project(dir.clone())),
+            ("project-1".into(), Holds::LightEdit),
+            ("project-2".into(), Holds::Nothing),
+        ];
+        let launch = || path_launch_of(None, vec![file.clone()]);
+        let own_window = OpenStep::New(None, vec![file.clone()]);
+        assert_eq!(
+            plan_cli_launch(launch(), &windows, false),
+            vec![OpenStep::Files("main".into(), vec![file.clone()])]
+        );
+        assert_eq!(plan_cli_launch(launch(), &windows, true), vec![own_window]);
+        // A folder still focuses the window that has it open.
+        assert_eq!(
+            plan_targets(vec![(dir, true), (file.clone(), false)], &windows, true),
+            vec![OpenStep::Focus("main".into()), OpenStep::New(None, vec![file])]
         );
     }
 

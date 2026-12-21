@@ -949,7 +949,7 @@ pub fn dedup_locations(v: &mut Vec<Location>) {
         let mut key = location.clone();
         if location.uri.is_none() {
             let real =
-                canonical.entry(location.path.clone()).or_insert_with(|| dunce::canonicalize(&location.path).ok());
+                canonical.entry(location.path.clone()).or_insert_with(|| ide_core::canonicalize(&location.path).ok());
             if let Some(real) = real {
                 key.path = real.clone().into();
                 if !roslyn_metadata_source(&location.path) || !roslyn_metadata_source(real) {
@@ -1356,6 +1356,9 @@ pub fn diagnostic(conv: &Conv, path: &Path, d: lsp::Diagnostic, server_name: &st
         _ => Severity::Error,
     };
     let tags = d.tags.unwrap_or_default();
+    // svelte-language-server reports an unused selector without the tag; IDEA greys it as unused code.
+    let unused_selector = d.source.as_deref() == Some("svelte")
+        && matches!(&d.code, Some(lsp::NumberOrString::String(c)) if c == "css_unused_selector" || c == "css-unused-selector");
     Diagnostic {
         range: conv.range(path, d.range),
         severity,
@@ -1365,7 +1368,7 @@ pub fn diagnostic(conv: &Conv, path: &Path, d: lsp::Diagnostic, server_name: &st
             lsp::NumberOrString::Number(n) => n.to_string(),
             lsp::NumberOrString::String(s) => s,
         }),
-        unnecessary: tags.contains(&lsp::DiagnosticTag::UNNECESSARY),
+        unnecessary: unused_selector || tags.contains(&lsp::DiagnosticTag::UNNECESSARY),
         deprecated: tags.contains(&lsp::DiagnosticTag::DEPRECATED),
         server: Some(server_name.to_owned()),
     }
@@ -1853,7 +1856,7 @@ mod tests {
         .unwrap();
         let w = workspace_edit(&conv, e);
         let FileEdit::Edit { path: edited, edits, .. } = &w.files[0] else { panic!("expected a notebook edit") };
-        assert_eq!(edited, &dunce::canonicalize(&path).unwrap());
+        assert_eq!(edited, &ide_core::canonicalize(&path).unwrap());
         assert_eq!(edits.len(), 1, "the notebook is replaced as valid JSON, not edited at cell coordinates");
         let document = ide_notebook::NotebookDocument::from_text(path, edits[0].new_text.clone()).unwrap();
         let snapshot = document.snapshot();
@@ -1987,6 +1990,25 @@ mod tests {
         assert_eq!(d.code.as_deref(), Some("42"));
         assert_eq!(d.source.as_deref(), Some("srv"));
         assert!(d.unnecessary && d.deprecated);
+    }
+
+    #[test]
+    fn svelte_unused_selector_is_unnecessary() {
+        let conv = Conv::utf16();
+        let svelte = |code: &str| {
+            let d: lsp::Diagnostic = serde_json::from_value(json!({
+                "range": {"start": {"line":5,"character":2}, "end": {"line":5,"character":15}},
+                "severity": 2, "code": code, "source": "svelte", "message": "Unused CSS selector \".unused-class\""
+            }))
+            .unwrap();
+            diagnostic(&conv, Path::new("/a.svelte"), d, crate::svelte::SERVER)
+        };
+        // Svelte 5 and Svelte 4 codes; the server sends no `Unnecessary` tag for them.
+        let unused = svelte("css_unused_selector");
+        assert!(unused.unnecessary);
+        assert_eq!((unused.severity, unused.code.as_deref()), (Severity::Warning, Some("css_unused_selector")));
+        assert!(svelte("css-unused-selector").unnecessary);
+        assert!(!svelte("a11y_missing_attribute").unnecessary);
     }
 
     #[test]
@@ -2170,7 +2192,7 @@ mod alias_tests {
         let mut locations =
             vec![Location { path: alias.into(), range: Range::new(Pos::new(0, 6), Pos::new(0, 10)), uri: None }];
         dedup_locations(&mut locations);
-        assert_eq!(locations[0].path.as_ref(), dunce::canonicalize(src).unwrap());
+        assert_eq!(locations[0].path.as_ref(), ide_core::canonicalize(src).unwrap());
     }
 
     #[test]
@@ -2186,7 +2208,7 @@ mod alias_tests {
             .collect();
         dedup_locations(&mut locations);
         assert_eq!(locations.len(), 1);
-        assert_eq!(locations[0].path.as_ref(), dunce::canonicalize(real).unwrap());
+        assert_eq!(locations[0].path.as_ref(), ide_core::canonicalize(real).unwrap());
     }
 
     #[test]
@@ -2202,7 +2224,8 @@ mod alias_tests {
             range: Range::new(Pos::new(line, 0), Pos::new(line, 1)),
             uri: None,
         };
-        let mut locations = vec![at(0), Location { path: dunce::canonicalize(&file).unwrap().into(), ..at(0) }, at(2)];
+        let mut locations =
+            vec![at(0), Location { path: ide_core::canonicalize(&file).unwrap().into(), ..at(0) }, at(2)];
         dedup_locations(&mut locations);
         assert_eq!(locations, vec![at(0), at(2)]);
     }

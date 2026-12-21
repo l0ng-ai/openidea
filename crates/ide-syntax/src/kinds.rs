@@ -366,6 +366,32 @@ static TABLES: &[LangKinds] = &[
         ..DEFAULT
     },
     LangKinds {
+        grammars: &["gleam"],
+        blocks: &["function_body", "block"],
+        members: NONE,
+        expressions: &[
+            "function_call",
+            "field_access",
+            "record",
+            "record_update",
+            "list",
+            "tuple",
+            "tuple_access",
+            "bit_string",
+            "anonymous_function",
+            "case",
+            "block",
+            "boolean_negation",
+            "integer_negation",
+            "echo",
+            "todo",
+            "panic",
+        ],
+        functions: &["anonymous_function"],
+        redeclaration: Redeclaration::Shadow,
+        ..DEFAULT
+    },
+    LangKinds {
         grammars: &["zig"],
         blocks: &["block", "block_expression"],
         members: &["container_declaration", "struct_declaration", "enum_declaration", "union_declaration"],

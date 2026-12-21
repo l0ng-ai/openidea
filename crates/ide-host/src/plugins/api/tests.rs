@@ -6,7 +6,7 @@ type WindowEvent = (Option<String>, PluginEvent);
 #[test]
 fn terminal_directories_stay_inside_the_project() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(root.join("sub/deeper")).unwrap();
     std::fs::write(root.join("file.txt"), "").unwrap();
     let outside = tmp.path().join("outside");
@@ -230,7 +230,7 @@ fn storage_and_secrets_refuse_symlinked_private_directories() {
 #[test]
 fn project_writes_recheck_long_native_paths_after_creating_directories() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     let api = api(&root, Arc::default());
     // Cross the verbatim threshold first with the filename, then with the parent itself.
     let long_file = format!("archive/{}/{}.json", "d".repeat(120), "f".repeat(130));
@@ -269,7 +269,7 @@ fn install_dir_is_the_canonical_package_directory() {
     std::fs::write(pkg.join("readme.pdf"), b"%PDF").unwrap();
     let api = api(&pkg, Arc::default());
     let install = api.install_dir().unwrap();
-    assert_eq!(install, dunce::canonicalize(&pkg).unwrap());
+    assert_eq!(install, ide_core::canonicalize(&pkg).unwrap());
     assert!(install.join("readme.pdf").is_file());
     assert_ne!(install, api.plugin_dir().unwrap());
 }
@@ -350,7 +350,7 @@ fn notification_actions_run_the_plugins_own_commands() {
 fn repository_and_search_paths_match_ipc_events() {
     let tmp = tempfile::tempdir().unwrap();
     assert!(std::process::Command::new("git").args(["init", "-q"]).arg(tmp.path()).status().unwrap().success());
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     std::fs::create_dir(root.join("src")).unwrap();
     let file = root.join("src/Example.java");
     std::fs::write(&file, "class Example {}\n").unwrap();
@@ -395,7 +395,7 @@ impl PluginWorkspace for Indexed {
 #[test]
 fn find_files_uses_the_project_index_when_there_is_one() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     let api = api(&root, Arc::default());
     let cancel = CancellationToken::new();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -435,7 +435,7 @@ fn find_files_uses_the_project_index_when_there_is_one() {
 #[test]
 fn find_files_honours_deadline_and_cancellation() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     std::fs::write(root.join("Chart.yaml"), "name: demo\n").unwrap();
     let api = api(&root, Arc::default());
 
@@ -496,7 +496,7 @@ impl PluginWorkspace for Members {
 #[test]
 fn find_files_cover_workspace_members() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let (root, member) = (base.join("workspace"), base.join("member"));
     std::fs::create_dir_all(root.join(".openidea")).unwrap();
     std::fs::create_dir_all(member.join("src")).unwrap();
@@ -676,6 +676,44 @@ fn process_parent_exit_closes_descendant_pipes() {
     assert_eq!(out.stdout.trim(), "done");
     assert_eq!(api.process(id).unwrap().state.lock().readers, 0);
     api.release_process(id);
+}
+
+#[cfg(unix)]
+#[test]
+fn run_process_returns_output_when_descendant_holds_pipe() {
+    let tmp = tempfile::tempdir().unwrap();
+    let api = shell_api(tmp.path());
+    let pid_file = tmp.path().join("descendant.pid");
+    let helper = tmp.path().join("hold.py");
+    std::fs::write(
+        &helper,
+        "import os, sys, time\n\
+         pid = os.fork()\n\
+         if pid == 0:\n\
+         \tos.setsid()\n\
+         \topen(sys.argv[1], 'w').write(str(os.getpid()))\n\
+         \ttime.sleep(20)\n\
+         \tos._exit(0)\n\
+         print('done', flush=True)\n",
+    )
+    .unwrap();
+    let script = format!("python3 {} {}", helper.display(), pid_file.display());
+    let token = CancellationToken::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let started = Instant::now();
+    std::thread::spawn(move || {
+        let _ = tx.send(api.run_process(shell(&script), None, None, &token, Duration::from_secs(2)));
+    });
+    let outcome = rx.recv_timeout(Duration::from_secs(4));
+    if let Ok(pid) = std::fs::read_to_string(&pid_file)
+        && let Ok(pid) = pid.trim().parse::<i32>()
+    {
+        let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+    }
+    let out = outcome.expect("run_process hung after the child exited while a descendant held the pipe").unwrap();
+    assert_eq!(out.status, Some(0));
+    assert_eq!(out.stdout.trim(), "done");
+    assert!(started.elapsed() < Duration::from_secs(4));
 }
 
 #[cfg(unix)]
@@ -1338,7 +1376,7 @@ mod workbench_tests {
     #[test]
     fn selections_validate_window_and_utf16_without_requiring_a_grant() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         let path = root.join("a.txt");
         let api = api(&root, true, Some("😀abc"));
         let range = |col| ide_core::Range::point(ide_core::Pos::new(0, col));
@@ -1349,7 +1387,7 @@ mod workbench_tests {
     #[test]
     fn decoration_sets_validate_paths_limits_and_cleanup() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         let path = root.join("a.txt");
         std::fs::write(&path, "text").unwrap();
         let api = api(&root, true, None);
@@ -1361,6 +1399,7 @@ mod workbench_tests {
             markdown_hover: None,
             colors: None,
             actions: vec![],
+            label: None,
         };
         api.decorations(Some(&path), "set", vec![item("highlight"), item("unknown")]).unwrap();
         assert_eq!(api.shared.decoration_sets()["test"][0].items.len(), 1);
@@ -1392,6 +1431,18 @@ mod workbench_tests {
             assert!(matches!(err, HostError::Invalid(ref m) if m.contains("#rrggbb")), "{bad}: {err}");
         }
         api.decorations(None, "styled", vec![]).unwrap();
+        // Inline labels (API 1.25) need no style, and their text is short and on one line.
+        let label = |text: &str| ide_plugin::Decoration { label: Some(text.into()), ..item("") };
+        api.decorations(Some(&path), "labels", vec![label("a"), label("界;")]).unwrap();
+        let labels = api.shared.decoration_sets()["test"].iter().find(|s| s.set_id == "labels").unwrap().items.clone();
+        assert_eq!(labels.len(), 2);
+        for bad in ["", " ", "123456789", "a\nb", "a\tb", "a\u{2028}b", "a\u{2029}b"] {
+            let err = api.decorations(Some(&path), "labels", vec![label(bad)]).unwrap_err();
+            assert!(matches!(err, HostError::Invalid(ref m) if m.contains("label")), "{bad:?}: {err}");
+        }
+        api.decorations(None, "labels", vec![]).unwrap();
+        // Items without a label serialize as before, so sets near the 4 MiB bound still fit.
+        assert!(!serde_json::to_string(&item("highlight")).unwrap().contains("label"));
         // Decorations follow the file: a path outside the open project is accepted too.
         api.decorations(Some(&root.join("../outside.txt")), "set", vec![]).unwrap();
         assert_eq!(api.shared.decoration_sets()["test"].len(), 2);
@@ -1509,7 +1560,7 @@ mod workbench_tests {
     #[test]
     fn vcs_reads_reuse_history_and_dirty_blame_and_require_trust() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         git(&root, &["init", "-q"]);
         git(&root, &["config", "user.name", "Test"]);
         git(&root, &["config", "user.email", "test@example.com"]);
@@ -1550,7 +1601,7 @@ mod workbench_tests {
     #[test]
     fn vcs_status_runs_no_repository_program_in_restricted_mode() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         git(&root, &["init", "-q"]);
         git(&root, &["config", "user.name", "Test"]);
         git(&root, &["config", "user.email", "test@example.com"]);
@@ -1579,7 +1630,7 @@ mod workbench_tests {
     #[test]
     fn vcs_reads_never_run_repository_configured_helpers() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         git(&root, &["init", "-q"]);
         git(&root, &["config", "user.name", "Test"]);
         git(&root, &["config", "user.email", "test@example.com"]);
@@ -1615,7 +1666,7 @@ mod workbench_tests {
     #[test]
     fn build_sdks_and_artifacts_gate_api_version_and_trust() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
 
         // Older plugin (`^1.4`) cannot call API 1.21 build.sdks / build.artifacts.
         let old = api(&root, true, None);

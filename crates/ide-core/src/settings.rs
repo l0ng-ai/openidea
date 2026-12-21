@@ -106,6 +106,8 @@ pub struct AgentSettings {
     pub show_usage_limits: bool,
     /// What the session has cost so far, as the agent reports it.
     pub show_cost: bool,
+    /// Run the statusLine command from Claude Code settings and show its output.
+    pub show_claude_status_line: bool,
     /// Streaming text is revealed at a steady pace rather than chunk by chunk.
     pub smooth_text: bool,
     /// Conversations and the composer expand to the full width of the pane instead of staying in a centred column.
@@ -151,6 +153,8 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = WhileRunning)]
     pub while_running: WhileRunning,
+    /// Show the open editor file in the composer and include its path with prompts.
+    pub attach_open_file: bool,
     /// Whether new tasks start in the agent's mode that approves everything (Claude Code's
     /// bypass permissions, Codex's full access) or in one that asks. User settings only.
     #[serde(deserialize_with = "or_default")]
@@ -177,6 +181,11 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "agent_defaults")]
     #[specta(type = BTreeMap<String, BTreeMap<String, String>>)]
     pub defaults: BTreeMap<String, BTreeMap<String, String>>,
+    /// Model IDs typed in for an agent that doesn't list them (relay services): agent id → IDs.
+    /// User settings only.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = BTreeMap<String, Vec<String>>)]
+    pub custom_models: BTreeMap<String, Vec<String>>,
     /// MCP servers passed to coding agents in `session/new`, `session/load` and `session/fork`,
     /// keyed by server name (`[agents.mcpServers.<name>]`).
     #[serde(deserialize_with = "or_default")]
@@ -220,6 +229,7 @@ impl Default for AgentSettings {
             show_work_time: true,
             show_usage_limits: true,
             show_cost: false,
+            show_claude_status_line: false,
             smooth_text: true,
             fit_window_width: false,
             optimize_prompt_button: true,
@@ -240,12 +250,14 @@ impl Default for AgentSettings {
             expand_tool_output: false,
             send_with: SendKey::Enter,
             while_running: WhileRunning::Queue,
+            attach_open_file: true,
             new_task_approvals: NewTaskApprovals::Bypass,
             network_retry_window: NetworkRetryWindow::Hour1,
             resume_interrupted: ResumeInterruptedPolicy::Ask,
             confirm_terminate_on_close: true,
             idle_release_minutes: DEFAULT_AGENT_IDLE_RELEASE_MINUTES,
             defaults: BTreeMap::new(),
+            custom_models: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
             mcp_registry_url: String::new(),
             skills: BTreeMap::new(),
@@ -596,7 +608,7 @@ impl Default for AgentAutomationSettings {
 
 /// A hand-edited value these settings don't know reads as the default, rather than
 /// failing the whole settings file.
-fn or_default<'de, D, T>(d: D) -> Result<T, D::Error>
+pub(crate) fn or_default<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned + Default,
@@ -750,6 +762,19 @@ pub enum ResumeInterruptedPolicy {
     Off,
 }
 
+/// Which built-in IDE tools the MCP server exposes before per-tool `disabled_tools` overrides.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum McpToolProfile {
+    /// Expose all built-in IDE tools (default).
+    #[default]
+    All,
+    /// Expose IDE-exclusive tools (code insight, diagnostics, refactoring, editors, run/debug,
+    /// database, dev containers, HTTP client, automations, plugins) and omit tools that duplicate
+    /// an agent's built-in file, text-search, shell, and Git CLI tools.
+    IdeOnly,
+}
+
 /// Which folders without an open window the MCP server still serves tools for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -808,6 +833,15 @@ pub struct McpServerSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = Vec<String>)]
     pub disabled_tools: Vec<String>,
+    /// Preset controlling whether built-in IDE tools that overlap with CLI agent tools are exposed.
+    /// Read from the IDE's own settings only, never a project's.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = McpToolProfile)]
+    pub tool_profile: McpToolProfile,
+    /// Omit tool groups whose backing features are absent from the project (Database with no data
+    /// sources, Dev Containers without a `devcontainer.json`, HTTP Client without `.http`/`.rest`
+    /// files, and Plugin views with no declared views). Read from the IDE's own settings only.
+    pub contextual_tools: bool,
 }
 
 /// The default of [`McpServerSettings::port`].
@@ -831,6 +865,8 @@ impl Default for McpServerSettings {
             background_idle_minutes: 30,
             background_project_limit: 8,
             disabled_tools: Vec::new(),
+            tool_profile: McpToolProfile::All,
+            contextual_tools: false,
         }
     }
 }
@@ -912,6 +948,8 @@ pub struct SettingsSyncSettings {
     /// Clone URL (a secret GitHub Gist's works too, though anyone with its link can read it);
     /// empty = sync off.
     pub repository: String,
+    /// Folder of the Git repository the settings files live in; empty = its root.
+    pub repository_folder: String,
     /// WebDAV collection URL (Jianguoyun, Nextcloud, Alist…); empty = sync off.
     pub webdav_url: String,
     /// WebDAV user; the password lives in the OS credential store, never here.
@@ -941,6 +979,7 @@ impl Default for SettingsSyncSettings {
         Self {
             backend: SettingsSyncBackend::Git,
             repository: String::new(),
+            repository_folder: String::new(),
             webdav_url: String::new(),
             webdav_username: String::new(),
             webdav_password: String::new(),
@@ -1291,6 +1330,8 @@ pub struct GeneralSettings {
     pub close_tabs_with_window: bool,
     /// Where Open… puts a project while one is open: `ask` | `new` | `same` | `attach`.
     pub open_project_in: String,
+    /// macOS: Next / Previous Window skip windows on other desktops (Spaces).
+    pub cycle_windows_on_current_desktop: bool,
     /// What closing a remote development window does with its backend: `ask` | `keep` | `stop`.
     pub close_remote_window: String,
     /// Initial folder of the Open / Clone dialogs; empty = the OS default.
@@ -1326,6 +1367,7 @@ impl Default for GeneralSettings {
             close_without_welcome: false,
             close_tabs_with_window: false,
             open_project_in: "ask".into(),
+            cycle_windows_on_current_desktop: false,
             close_remote_window: "ask".into(),
             default_project_directory: String::new(),
             save_on_idle: false,
@@ -1372,6 +1414,9 @@ pub struct NotificationSettings {
     /// Mirror balloon notifications to the OS when no OpenIDEA window is focused.
     #[serde(default = "default_true")]
     pub system_notifications: bool,
+    /// Flash the taskbar or Dock icon when an agent waits for an answer and no OpenIDEA window is focused.
+    #[serde(default = "default_true")]
+    pub flash_taskbar_on_agent_request: bool,
     /// Terminal command completions (#3712): `off` | `longRunning` | `all`.
     pub terminal_completion: String,
     /// `longRunning`: the run time a finished command must reach, in seconds.
@@ -1398,6 +1443,7 @@ impl Default for NotificationSettings {
             balloons: true,
             sound: false,
             system_notifications: true,
+            flash_taskbar_on_agent_request: true,
             terminal_completion: default_terminal_completion(),
             terminal_threshold_seconds: default_terminal_threshold_seconds(),
             groups: BTreeMap::new(),
@@ -1633,6 +1679,8 @@ pub struct MainToolbarSettings {
     pub right: Vec<String>,
     /// Widgets the user removed.
     pub hidden: Vec<String>,
+    /// Icons the user chose, by entry: a built-in icon name or the path of an SVG or PNG file.
+    pub icons: BTreeMap<String, String>,
 }
 
 /// IDEA's antialiasing default: Subpixel (ClearType) on Windows, Greyscale elsewhere.
@@ -2369,7 +2417,7 @@ impl SwiftSettings {
     }
 }
 
-/// Android Studio's "Android SDK Location" and build variants.
+/// Android Studio's "Android SDK Location", build variants, and layout preview defaults.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AndroidSettings {
@@ -2380,6 +2428,10 @@ pub struct AndroidSettings {
     /// The build variant of each Android module, by Gradle path (`":app": "freeDebug"`); a
     /// module missing here uses its first `debug` variant.
     pub build_variants: BTreeMap<String, String>,
+    /// Default device preset id for Android Layout Preview (empty = `"pixel_8"`).
+    pub preview_device: String,
+    /// Default theme for Android Layout Preview (empty = `"auto"`, from `AndroidManifest.xml`).
+    pub preview_theme: String,
 }
 
 /// The Flutter plugin's "Flutter SDK path".
@@ -2608,6 +2660,8 @@ impl MavenSettings {
     pub fn profiles(&self, choices: &[String]) -> Vec<String> {
         let mut profiles = Vec::new();
         for profile in self.active_profiles.split(',').chain(choices.iter().map(String::as_str)).map(str::trim) {
+            // Maven's explicit activation marker is not part of the profile ID in settings.xml.
+            let profile = profile.strip_prefix('+').unwrap_or(profile);
             if !profile.is_empty() && !profiles.iter().any(|p| p == profile) {
                 profiles.push(profile.to_owned());
             }
@@ -2635,6 +2689,7 @@ impl MavenSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TypeScriptSettings {
+    /// `auto` (`node_modules/typescript` in trusted projects, else bundled),
     /// `bundled` (the server's own TypeScript), `workspace` (`node_modules/typescript`),
     /// or a path to a TypeScript `lib` directory.
     pub version: String,
@@ -2653,12 +2708,7 @@ pub struct TypeScriptSettings {
 
 impl Default for TypeScriptSettings {
     fn default() -> Self {
-        Self {
-            version: "bundled".into(),
-            tsserver_max_memory: 0,
-            tsserver_log: TsServerLog::Off,
-            watch_problems: false,
-        }
+        Self { version: "auto".into(), tsserver_max_memory: 0, tsserver_log: TsServerLog::Off, watch_problems: false }
     }
 }
 
@@ -3019,6 +3069,46 @@ mod tests {
     }
 
     #[test]
+    fn alternate_row_colors_is_off_in_older_settings_and_round_trips() {
+        let old: Settings = serde_json::from_str(r#"{"database":{"inEditorResults":true}}"#).unwrap();
+        assert!(!old.database.alternate_row_colors);
+
+        let on: Settings = serde_json::from_str(r#"{"database":{"alternateRowColors":true}}"#).unwrap();
+        assert!(on.database.alternate_row_colors);
+        let saved = serde_json::to_value(&on).unwrap();
+        assert_eq!(saved["database"]["alternateRowColors"], true);
+    }
+
+    #[test]
+    fn table_color_mapping_has_ideas_defaults_in_older_settings_and_round_trips() {
+        let old: Settings = serde_json::from_str(r#"{"database":{"inEditorResults":true}}"#).unwrap();
+        let old = serde_json::to_value(&old).unwrap();
+        assert_eq!(old["database"]["tableColorMapping"], "off");
+        assert_eq!(old["database"]["tableColorMappingScope"], "table");
+        assert_eq!(old["database"]["colorBooleanColumns"], true);
+
+        let set: Settings = serde_json::from_str(
+            r#"{"database":{"tableColorMapping":"diverging","tableColorMappingScope":"column","colorBooleanColumns":false}}"#,
+        )
+        .unwrap();
+        let set = serde_json::to_value(&set).unwrap();
+        assert_eq!(set["database"]["tableColorMapping"], "diverging");
+        assert_eq!(set["database"]["tableColorMappingScope"], "column");
+        assert_eq!(set["database"]["colorBooleanColumns"], false);
+
+        // A value this version does not know (a typo, a newer version's mode) reads as the default
+        // and leaves the rest of the file readable.
+        let unknown: Settings = serde_json::from_str(
+            r#"{"database":{"tableColorMapping":"rainbow","tableColorMappingScope":"row","alternateRowColors":true}}"#,
+        )
+        .unwrap();
+        let unknown = serde_json::to_value(&unknown).unwrap();
+        assert_eq!(unknown["database"]["tableColorMapping"], "off");
+        assert_eq!(unknown["database"]["tableColorMappingScope"], "table");
+        assert_eq!(unknown["database"]["alternateRowColors"], true);
+    }
+
+    #[test]
     fn database_output_destination_defaults_and_round_trips() {
         let old: Settings = serde_json::from_str(r#"{"database":{"inEditorResults":true}}"#).unwrap();
         assert_eq!(old.database.output_destination, DatabaseOutputDestination::DatabaseOutput);
@@ -3312,6 +3402,19 @@ mod tests {
     }
 
     #[test]
+    fn claude_status_line_default_and_round_trip() {
+        let mut settings: Settings = serde_json::from_str(r#"{"agents":{"showCost":true}}"#).unwrap();
+        assert!(!settings.agents.show_claude_status_line);
+        assert!(!Settings::default().agents.show_claude_status_line);
+
+        settings.agents.show_claude_status_line = true;
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["agents"]["showClaudeStatusLine"], true);
+        let restored: Settings = serde_json::from_value(json).unwrap();
+        assert!(restored.agents.show_claude_status_line);
+    }
+
+    #[test]
     fn agent_meters_default_and_round_trip() {
         let old: Settings = serde_json::from_str(r#"{"agents":{"showCost":true,"foldTurns":true}}"#).unwrap();
         assert!(old.agents.show_cost);
@@ -3333,7 +3436,8 @@ mod tests {
     fn hand_edited_agent_values_it_does_not_know_keep_the_rest() {
         let settings: Settings = serde_json::from_str(
             r#"{"editor":{"fontSize":17},"agents":{"thinking":"open","sendWith":"modEnter",
-                "defaults":{"claude":{"model":"opus","effort":3},"codex":"x"}}}"#,
+                "defaults":{"claude":{"model":"opus","effort":3},"codex":"x"},
+                "customModels":{"codex":["relay/glm-6"]}}}"#,
         )
         .unwrap();
         assert_eq!(settings.editor.font_size, 17.0);
@@ -3343,6 +3447,7 @@ mod tests {
             settings.agents.defaults,
             BTreeMap::from([("claude".into(), BTreeMap::from([("model".into(), "opus".into())]))])
         );
+        assert_eq!(settings.agents.custom_models, BTreeMap::from([("codex".into(), vec!["relay/glm-6".into()])]));
     }
 
     #[test]
@@ -3562,6 +3667,15 @@ mod tests {
             let restored: Settings = serde_json::from_str(&json).unwrap();
             assert_eq!(restored.mcp_server, settings.mcp_server);
         }
+        for profile in [McpToolProfile::All, McpToolProfile::IdeOnly] {
+            let mut settings = Settings::default();
+            settings.mcp_server.tool_profile = profile;
+            settings.mcp_server.contextual_tools = true;
+            let json = serde_json::to_string(&settings).unwrap();
+            assert!(json.contains(r#""contextualTools":true"#), "{json}");
+            let restored: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(restored.mcp_server, settings.mcp_server);
+        }
     }
 
     #[test]
@@ -3658,6 +3772,8 @@ mod maven_linkage_tests {
         assert_eq!(settings.profiles(&["!b".into(), "c".into(), "a".into()]), ["a", "!b", "c"]);
         let settings = MavenSettings { active_profiles: "!a".into(), ..Default::default() };
         assert_eq!(settings.profiles(&["a".into()]), ["!a"]);
+        let settings = MavenSettings { active_profiles: "+ci,+slow,+native".into(), ..Default::default() };
+        assert_eq!(settings.profiles(&["ci".into(), "!slow".into(), "-native".into()]), ["ci", "!slow", "-native"]);
     }
 
     #[test]

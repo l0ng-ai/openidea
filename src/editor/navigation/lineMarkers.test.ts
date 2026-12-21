@@ -65,6 +65,7 @@ import {
   markersOf,
   noteOtherChanges,
   openMarkerTargets,
+  watchChanges,
   type MarkerDeps,
 } from "./implementationGutter";
 import { importBindings } from "./inheritanceGraph";
@@ -1817,6 +1818,40 @@ describe("Rust: trait and impl markers", () => {
       const deps = markerDeps(ctx, RS_OUTLINE, 1, cache, () => !stale);
       await expect(fillMarkers(RS_PATH, candidates(), ALL, deps, cache)).rejects.toMatchObject({ kind: "cancelled" });
       expect(calls.filter((x) => x === "lsp_gotos")).toHaveLength(1);
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
+  it("asks about a file no editor has open once across passes, again after a change on disk", async () => {
+    // Typing in a PHP model runs a pass per pause; each opened its supertypes' files on the server.
+    watchChanges();
+    const calls: string[] = [];
+    setInvokeRoute(async (command) => {
+      calls.push(command);
+      if (command === "doc_open") return { id: 40 };
+      if (command === "doc_outline" || command === "lsp_type_hierarchy") return [];
+      return null;
+    });
+    const emit = (event: IdeEvent) => {
+      for (const listener of ideListeners.get(event.type) ?? []) listener(event);
+    };
+    const pass = async () => {
+      const ctx = { doc: 1, path: "/p/app/Models/Contact.php", language: "php", uiMode: null, readOnly: false };
+      const deps = markerDeps(ctx, [], 1, emptyCache());
+      await deps.supers.supertypes("/p/app/Dav/VCardResource.php", { line: 4, col: 6 });
+      await deps.supers.outline("/p/app/Dav/VCardResource.php");
+    };
+    try {
+      await pass();
+      await pass();
+      await pass();
+      expect(calls.filter((c) => c === "doc_open")).toHaveLength(2);
+      expect(calls.filter((c) => c === "lsp_type_hierarchy")).toHaveLength(1);
+
+      emit({ type: "fsChanged", created: [], modified: ["/p/app/Dav/VCardResource.php"], removed: [] });
+      await pass();
+      expect(calls.filter((c) => c === "doc_open")).toHaveLength(4);
     } finally {
       setInvokeRoute(null);
     }

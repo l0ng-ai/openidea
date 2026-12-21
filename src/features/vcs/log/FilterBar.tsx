@@ -16,6 +16,8 @@ import {
   ME,
   dateRangeLabel,
   goToRef,
+  holdsName,
+  isPlainBranchRef,
   openLogTab,
   recentFilterValues,
   recentLogFilters,
@@ -195,17 +197,27 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
 
   const selectBranches = async () => {
     setBranchAnchor(null);
+    const real = branchNames();
+    // Every branch of the selected repositories plus the filter's own choices: a selected name
+    // stays in the list (marked when missing) so its check mark still shows the current filter.
+    const offered = [
+      ...new Set([
+        "HEAD",
+        ...real,
+        ...filters.branches,
+        ...recentFilterValues("branches").flat(),
+        ...recentFilterValues("range").filter((s): s is string => !!s),
+      ]),
+    ];
+    // A remembered plain branch name git no longer reports is struck through so the stale choice
+    // stays diagnosable, while patterns, exclusions, ranges, hashes and tag forms are left alone.
+    const present = new Set(real);
+    const branchRef = (ref: string) => isPlainBranchRef(ref) && !/^(?:refs\/)?tags\//.test(ref);
     const r = await chooseMany({
       title: "Filter by Branch",
-      options: [
-        ...new Set([
-          "HEAD",
-          ...branchNames(),
-          ...recentFilterValues("branches").flat(),
-          ...recentFilterValues("range").filter((s): s is string => !!s),
-        ]),
-      ],
+      options: offered,
       initial: filters.branches,
+      unavailable: new Set(offered.filter((o) => branchRef(o) && !holdsName(present, "branches", o))),
       customLabel: "Branches, patterns, exclusions or ranges (comma-separated):",
     });
     if (r) setLogBranches(r);
@@ -646,6 +658,10 @@ export function viewOptionsMenu(o: LogOptions): MenuItem[] {
         toggle("Author", o, "showAuthor"),
         toggle("Date", o, "showDate"),
         toggle("Hash", o, "showHash"),
+        // Subversion's revisions; a Git-only project has none to show.
+        ...(useVcs.getState().roots.some((root) => useVcs.getState().kinds[root] === "subversion")
+          ? [toggle("Revision", o, "showRevision")]
+          : []),
         toggle("Signature", o, "showSignature"),
         toggle("GitHub Commit Checks", o, "showGitHubChecks"),
         { kind: "separator" },

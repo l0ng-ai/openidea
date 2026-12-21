@@ -2,9 +2,10 @@ import { useEffect, useRef } from "react";
 import { create } from "zustand";
 import { executeAction, registerActions } from "@/platform/actions";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
+import { isSameOrInside } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
-import { notifications, registerStatusItem } from "@/workbench/contributions";
+import { notifications, registerEditorBanner, registerStatusItem, type EditorBanner } from "@/workbench/contributions";
 import { useEditorRegistry } from "@/editor/api";
 import { BarButton, Menu, type MenuItem } from "@/ui";
 import { Icon } from "@/ui/icons";
@@ -242,6 +243,28 @@ function PythonStatus() {
   );
 }
 
+/**
+ * A Python file of the project while no interpreter resolves for it: the project-wide banner
+ * PyCharm shows, with the interpreter chooser and the settings. It follows the status widget's
+ * lookup, so it appears only where that widget has answered.
+ */
+export function usePythonInterpreterBanner(path: string): EditorBanner | null {
+  const root = useProject((s) => s.project?.root);
+  const status = usePopup((s) => s.status);
+  if (!root || !status || status.root !== root || status.python || interpreterTarget(status.configured)) return null;
+  if (!/\.pyi?$/i.test(path) || !isSameOrInside(path, root)) return null;
+  return {
+    text: status.configured.trim()
+      ? "Invalid Python interpreter selected for the project"
+      : "No Python interpreter configured for the project",
+    level: "warning",
+    actions: [
+      { label: "Configure Python Interpreter", run: () => void executeAction("python.interpreterPopup") },
+      { label: "Interpreter Settings", run: () => void executeAction("python.interpreterSettings") },
+    ],
+  };
+}
+
 export function activatePythonStatus(): () => void {
   const dispose = [
     registerStatusItem({
@@ -251,6 +274,7 @@ export function activatePythonStatus(): () => void {
       priority: 90,
       component: PythonStatus,
     }),
+    registerEditorBanner({ id: "python.noInterpreter", order: 15, useBanner: usePythonInterpreterBanner }),
     // The widget's own rule (Python files or a configured interpreter), also while it is hidden.
     trackStatusWidgetAvailability(
       "python.interpreter",
@@ -291,7 +315,7 @@ export function activatePythonStatus(): () => void {
         title: "Add New Interpreter…",
         category: "Settings",
         when: "projectOpen",
-        run: () => void executeAction("file.settings", "python.interpreter"),
+        run: () => void executeAction("file.settings", "python.interpreter#add"),
       },
       {
         id: "python.interpreterSettings",

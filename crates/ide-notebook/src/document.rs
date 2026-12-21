@@ -34,6 +34,24 @@ pub struct NotebookSnapshot {
     pub cells: Vec<NotebookCell>,
 }
 
+/// Compact reply for a source edit: enough to advance the UI without resending outputs.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NotebookEditAck {
+    pub version: u32,
+    pub dirty: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
+/// Cell identity and source for observers that do not need outputs.
+#[derive(Clone, Debug)]
+pub struct NotebookCellText {
+    pub id: String,
+    pub cell_type: String,
+    pub source: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct NotebookCell {
@@ -218,6 +236,28 @@ impl NotebookDocument {
                 })
                 .collect(),
         }
+    }
+
+    pub fn edit_ack(&self) -> NotebookEditAck {
+        NotebookEditAck {
+            version: self.version,
+            dirty: self.is_dirty(),
+            can_undo: !self.execution_active && !self.undo.is_empty(),
+            can_redo: !self.execution_active && !self.redo.is_empty(),
+        }
+    }
+
+    /// Sources for language-server sync. Does not convert outputs or metadata.
+    pub fn cell_texts(&self) -> Vec<NotebookCellText> {
+        self.nodes()
+            .iter()
+            .zip(&self.cells)
+            .map(|(node, state)| NotebookCellText {
+                id: state.id.clone(),
+                cell_type: string_field(node, "cell_type").expect("validated type").into(),
+                source: source(node).expect("validated source"),
+            })
+            .collect()
     }
 
     /// Byte equality, not a sticky flag. Unchanged raw siblings short-circuit
@@ -438,6 +478,13 @@ fn validate_notebook(root: &Node) -> IdeResult<()> {
 
 impl NotebookDocument {
     pub fn edit(&mut self, base_version: u32, edit: NotebookEdit) -> IdeResult<NotebookSnapshot> {
+        self.apply_edit(base_version, edit)?;
+        Ok(self.snapshot())
+    }
+
+    /// Applies an edit without building a snapshot. `SetSource` uses this so a
+    /// keystroke does not convert every cell output into a fresh JSON value.
+    pub fn apply_edit(&mut self, base_version: u32, edit: NotebookEdit) -> IdeResult<()> {
         if base_version < self.last_user_revision || base_version > self.version {
             return Err(out_of_sync("Notebook was edited elsewhere; refresh and rebase pending edits"));
         }
@@ -460,7 +507,7 @@ impl NotebookDocument {
                 self.cells[index].pending_clear = false;
                 self.version += 1;
             }
-            return Ok(self.snapshot());
+            return Ok(());
         }
         let typing_cell = match &edit {
             NotebookEdit::SetSource { cell, .. } => Some(cell.clone()),
@@ -470,7 +517,7 @@ impl NotebookDocument {
             NotebookEdit::SetSource { cell, source: text } => {
                 let index = self.index(&cell)?;
                 if self.nodes()[index].get("source").is_some_and(|old| text_matches(old, &text)) {
-                    return Ok(self.snapshot());
+                    return Ok(());
                 }
                 let before = Fields::capture(&self.nodes()[index], &["source"]);
                 let value = rewritten_source(self.nodes()[index].get("source"), text);
@@ -511,7 +558,7 @@ impl NotebookDocument {
                 let target = target.map_or(Ok(self.cells.len()), |id| self.index(&id))?;
                 let to = if target > from { target - 1 } else { target };
                 if from == to {
-                    return Ok(self.snapshot());
+                    return Ok(());
                 }
                 let before = self.root.get("cells").expect("cells").layout();
                 self.move_cell(from, to);
@@ -522,7 +569,7 @@ impl NotebookDocument {
                 validate_cell_type(&cell_type)?;
                 let index = self.index(&cell)?;
                 if string_field(&self.nodes()[index], "cell_type") == Some(cell_type.as_str()) {
-                    return Ok(self.snapshot());
+                    return Ok(());
                 }
                 let keys = ["cell_type", "outputs", "execution_count", "metadata"];
                 let before = Fields::capture(&self.nodes()[index], &keys);
@@ -568,7 +615,7 @@ impl NotebookDocument {
                 self.undo.remove(0);
             }
         }
-        Ok(self.snapshot())
+        Ok(())
     }
 
     pub fn undo(&mut self) -> IdeResult<NotebookSnapshot> {

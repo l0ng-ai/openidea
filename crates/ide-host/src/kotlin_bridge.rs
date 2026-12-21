@@ -226,6 +226,14 @@ impl KotlinBridge {
             if !self.revision.lock().current(generation) {
                 continue;
             }
+            // The bridge only extends jdtls (`openidea.kotlin.replace`), which as a `fallback`
+            // server is absent while java-analyzer or another server owns Java: staying silent
+            // keeps that default setup free of a failure on a reactor POM (#11366).
+            if !self.lsp.jdtls_serves(&self.root) {
+                self.clear_diagnostics(&mut diagnostics);
+                last_failure.clear();
+                continue;
+            }
             if poms.is_empty() {
                 self.clear_diagnostics(&mut diagnostics);
                 last_failure.clear();

@@ -74,14 +74,17 @@ manifest fields are described in [`plugins/README.md`](README.md).
 - Metrics (`--fs-*`, `--h-*`, `--radius-*`) and fonts (`--font-ui`,
   `--font-mono`) can be overridden too, but a theme normally leaves them alone
   so that compact mode and the user's font settings keep working.
-- The conversation's layout is themeable through the `--agent-chat-*` variables
-  of the `:root` block in `tokens.css`: `--agent-chat-line-height` and
-  `--agent-chat-line-height-phone` set the line height of message text, and
-  `--agent-chat-row-gap`, `--agent-chat-process-gap`, `--agent-chat-block-gap`,
-  `--agent-chat-list-gap`, `--agent-chat-head-gap`, `--agent-chat-agent-gap`,
-  `--agent-chat-stream-padding`, `--agent-chat-bubble-padding-x`/`-y` and
-  `--agent-chat-code-padding-x`/`-y` set the gaps and padding around and inside
-  messages. Their values in `tokens.css` are the built-in layout.
+- The conversation's layout is themeable through `--agent-conversation-width`
+  and the `--agent-chat-*` variables of the `:root` block in `tokens.css`:
+  `--agent-conversation-width` sets the message column width (ignored while the
+  **Fit conversation to the window width** setting is on),
+  `--agent-chat-line-height` and `--agent-chat-line-height-phone` set the line
+  height of message text, and `--agent-chat-row-gap`, `--agent-chat-process-gap`,
+  `--agent-chat-block-gap`, `--agent-chat-list-gap`, `--agent-chat-head-gap`,
+  `--agent-chat-agent-gap`, `--agent-chat-stream-padding`,
+  `--agent-chat-bubble-padding-x`/`-y` and `--agent-chat-code-padding-x`/`-y`
+  set the gaps and padding around and inside messages. Their values in
+  `tokens.css` are the built-in layout.
 
 ### Background image and glass surfaces
 
@@ -383,7 +386,7 @@ a token.
 
 <!-- BEGIN GENERATED TOKEN REFERENCE: pnpm gen:theme-docs -->
 
-301 themeable tokens: 148 in the UI theme file, 153 in the editor colour scheme file.
+319 themeable tokens: 152 in the UI theme file, 167 in the editor colour scheme file.
 
 ### Surfaces (UI theme)
 
@@ -397,6 +400,7 @@ a token.
 | `--bg-selected` | `#2a4371` | `#d0dffe` |
 | `--bg-selected-strong` | `#2e4d89` | `#bdd3ff` |
 | `--bg-current-line` | `#1f2024` | `#f5f8fe` |
+| `--bg-grid-row-hover` | `#464a4d` | `#edf5fc` |
 | `--bg-injected-fragment` | `#332c29` | `#edfced` |
 | `--bg-debug-line` | `#2a5091` | `#d4e2ff` |
 | `--bg-backdrop` | `#26282c` | `#e9eaee` |
@@ -441,6 +445,13 @@ a token.
 | `--chart-series` | `#e07a7c` | `#d9686a` |
 | `--chart-series-secondary` | `#d59637` | `#b55e12` |
 
+### Table heatmap (UI theme)
+
+| Token | Islands Dark | Islands Light |
+|---|---|---|
+| `--db-heatmap-low` | `#57965c70` | `#36965099` |
+| `--db-heatmap-high` | `#bd575770` | `#e46c7899` |
+
 ### Status (UI theme)
 
 | Token | Islands Dark | Islands Light |
@@ -458,6 +469,7 @@ a token.
 |---|---|---|
 | `--vcs-modified` | `#70aeff` | `#0033b3` |
 | `--vcs-added` | `#73bd79` | `#067d17` |
+| `--vcs-log-ref-remote` | `#b78cf2` | `#8250c4` |
 | `--vcs-deleted` | `#6f737a` | `#6c707e` |
 | `--vcs-untracked` | `#e88f89` | `#b23247` |
 | `--vcs-ignored` | `#d69a6b` | `#8c4f00` |
@@ -534,6 +546,20 @@ a token.
 | `--syn-python-constant` | `var(--syn-constant)` | `var(--syn-constant)` |
 | `--syn-python-property` | `var(--syn-property)` | `var(--syn-property)` |
 | `--syn-python-type-parameter` | `var(--syn-type)` | `var(--syn-type)` |
+| `--syn-java-type-parameter` | `#16baac` | `#007e8a` |
+| `--syn-scala-class` | `var(--syn-type)` | `var(--syn-type)` |
+| `--syn-scala-trait` | `var(--syn-type)` | `var(--syn-type)` |
+| `--syn-scala-object` | `var(--syn-type)` | `var(--syn-type)` |
+| `--syn-scala-enum` | `var(--syn-type)` | `var(--syn-type)` |
+| `--syn-scala-enum-entry` | `var(--syn-constant)` | `var(--syn-constant)` |
+| `--syn-scala-type-alias` | `var(--syn-type)` | `var(--syn-type)` |
+| `--syn-scala-type-parameter` | `var(--syn-java-type-parameter)` | `var(--syn-java-type-parameter)` |
+| `--syn-scala-val` | `var(--syn-property)` | `var(--syn-property)` |
+| `--syn-scala-var` | `var(--syn-property)` | `var(--syn-property)` |
+| `--syn-scala-local-variable` | `var(--syn-variable)` | `var(--syn-variable)` |
+| `--syn-scala-pattern-variable` | `var(--syn-variable)` | `var(--syn-variable)` |
+| `--syn-scala-implicit-parameter` | `var(--syn-param)` | `var(--syn-param)` |
+| `--syn-scala-doc-comment-tag` | `var(--syn-doc-comment-tag)` | `var(--syn-doc-comment-tag)` |
 | `--syn-python-parentheses` | `var(--syn-punct)` | `var(--syn-punct)` |
 | `--syn-python-brackets` | `var(--syn-punct)` | `var(--syn-punct)` |
 | `--syn-python-braces` | `var(--syn-punct)` | `var(--syn-punct)` |

@@ -86,7 +86,6 @@
   -webkit-user-select: text;
   user-select: text;
 }
-.input:focus-visible,
 /* Touch: the field's input reaches past its frame, so a tap just outside it still focuses it. */
 :where(:root[data-touch]) .searchField:not(.multiline) > input.searchInput {
   --hit-pad: max(0px, calc((var(--phone-hit, 44px) - var(--h-field, 28px)) / 2));
@@ -94,6 +93,7 @@
   border-block: var(--hit-pad) solid transparent;
   margin-block: calc(-1 * var(--hit-pad));
 }
+.input:focus-visible,
 .searchInput:focus-visible {
   /* The frame's focus ring stands in for the global :focus-visible outline. */
   outline: none;

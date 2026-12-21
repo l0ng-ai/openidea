@@ -329,3 +329,159 @@ test("the Agent home surface shows the font size indicator", async ({ page }) =>
   await expect(indicator).toBeHidden();
   await expect(editor).toHaveCSS("font-size", "16px");
 });
+
+test("fixed composer toolbar and Home project bar follow the IDE interface font scale", async ({ page }) => {
+  await boot(page);
+  await page.evaluate(async () => {
+    const ipcPath = "/src/platform/ipc.ts";
+    const storePath = "/src/features/agents/store.ts";
+    const { commands } = await import(ipcPath);
+    const store = await import(storePath);
+    const models = {
+      id: "model",
+      category: "model",
+      name: "Model",
+      description: null,
+      current: "atlas",
+      via: "option",
+      values: [
+        { value: "atlas", name: "Atlas 4.5", description: null },
+        { value: "swift", name: "Swift 2", description: null },
+      ],
+    };
+    const provider = {
+      id: "codex",
+      name: "Codex",
+      command: "codex",
+      program: "codex",
+      args: [],
+      defaultProgram: null,
+      defaultArgs: [],
+      loginHint: null,
+      commandOverridden: false,
+      commandEditable: true,
+      commandReadOnlyReason: null,
+      installed: true,
+      env: {},
+      commands: [],
+      source: { kind: "builtin" },
+      config: [models],
+      thoughtLevels: { atlas: [], swift: [] },
+    };
+    commands.agentProviders = async () => ({ status: "ok", data: [provider] });
+    store.useAgents.setState({
+      loaded: true,
+      error: null,
+      providers: [provider],
+      tasks: new Map([
+        [
+          "t1",
+          {
+            id: "t1",
+            title: "Task t1",
+            status: "ready",
+            isolation: "local",
+            provider: "codex",
+            model: "atlas",
+            cwd: "/dev/acme-api",
+            branch: null,
+            base: null,
+            baseCommit: null,
+            error: null,
+            createdMs: 0,
+            updatedMs: 0,
+            config: [models],
+            commands: [],
+            usage: null,
+            queue: [],
+            capabilities: { fork: true, rollback: true, steer: true, images: true },
+          },
+        ],
+      ]),
+      entries: new Map([["t1", [{ type: "agent", text: "Hello" }]]]),
+      unread: new Set(),
+      docked: null,
+      sessionLocation: "editor",
+      draft: { ...store.useAgents.getState().draft, provider: "codex", config: { model: "atlas" }, isolation: "local" },
+    });
+    store.openHome();
+  });
+
+  // Custom Agent chat font (20px) with default interface font (13px).
+  await page.evaluate(async () => {
+    const projectPath = "/src/platform/project.ts";
+    const { useProject } = await import(projectPath);
+    const settings = useProject.getState().settings;
+    useProject.setState({
+      settings: {
+        ...settings,
+        appearance: { ...settings?.appearance, useCustomFont: false, uiFontSize: 13 },
+        agents: {
+          ...settings?.agents,
+          chatUseUiFont: false,
+          chatFontSize: 20,
+          chatFontFamily: "Maple Mono NF CN",
+        },
+      },
+    });
+  });
+
+  const home = page.locator("[class*='_home_']").first();
+  await home.waitFor();
+  const homeSelectors = {
+    editor: "[class*='_home_'] .cm-editor",
+    toolbar: "[class*='_home_'] [data-composer-toolbar]",
+    chip: "[class*='_home_'] [data-composer-toolbar] button[aria-label='Model']",
+    where: "[class*='_home_'] [class*='_where_']",
+  };
+  await expect
+    .poll(() => fontSizes(page, homeSelectors))
+    .toEqual({
+      editor: "20px",
+      toolbar: "12px",
+      chip: "12px",
+      where: "12px",
+    });
+
+  // Switching Appearance to a custom UI font size updates the fixed chrome along with popups.
+  await setSettings(page, {
+    uiFontSize: 15,
+    editorFontSize: 13,
+    chatUseUiFont: false,
+    chatFontSize: 20,
+    codeUseDefaultFont: true,
+    codeFontSize: 13,
+  });
+  await expect
+    .poll(() => fontSizes(page, homeSelectors))
+    .toEqual({
+      editor: "20px",
+      toolbar: "14px",
+      chip: "14px",
+      where: "14px",
+    });
+
+  // Docked session composer keeps the same interface scale for its toolbar while chat stays at 20px.
+  await page.evaluate(async () => {
+    const storePath = "/src/features/agents/store.ts";
+    const store = await import(storePath);
+    store.dockTask("t1");
+  });
+  const session = page.locator("[class*='_session_']").first();
+  await session.waitFor();
+  await expect
+    .poll(() =>
+      fontSizes(page, {
+        p: "[class*='_session_'] [class*='_markdown_'] p",
+        editor: "[class*='_session_'] .cm-editor",
+        toolbar: "[class*='_session_'] [data-composer-toolbar]",
+        chip: "[class*='_session_'] [data-composer-toolbar] button[aria-label='Model']",
+      }),
+    )
+    .toEqual({
+      p: "20px",
+      editor: "20px",
+      toolbar: "14px",
+      chip: "14px",
+    });
+});

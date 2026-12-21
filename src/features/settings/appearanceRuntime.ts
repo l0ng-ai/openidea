@@ -9,6 +9,7 @@ import { executeAction, type Action } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
 import { uiFontFamily, uiIconFaces } from "@/platform/fonts";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { hasMachineRoute } from "@/platform/tauriCore";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { loadSystemFonts, useSystemFontStore } from "@/platform/systemFonts";
@@ -189,6 +190,7 @@ export function applyLigatures(raw: unknown, root: HTMLElement = document.docume
 let lastZoom = 100;
 
 function applyZoom(percent: number, root: HTMLElement) {
+  if (hasMachineRoute()) return;
   if (percent === lastZoom && (isTauri() || !root.style.zoom)) return;
   lastZoom = percent;
   if (isTauri()) {
@@ -203,7 +205,8 @@ let lastSmoothScrolling: boolean | undefined;
 
 /** WebKitGTK only smooth scrolling */
 function applySmoothScrolling(enabled: boolean) {
-  if (enabled === lastSmoothScrolling || !isTauri() || usePlatform.getState().os !== "linux") return;
+  if (enabled === lastSmoothScrolling || !isTauri() || hasMachineRoute() || usePlatform.getState().os !== "linux")
+    return;
   lastSmoothScrolling = enabled;
   call(commands.windowSetSmoothScrolling(enabled)).catch((e) => console.warn("cannot set smooth scrolling", e));
 }
@@ -231,7 +234,17 @@ async function setZoom(percent: number) {
   useProject.setState({ settings });
 }
 
-const currentZoom = () => validateSettings(useProject.getState().settings).appearance.zoom;
+let cachedSettingsRaw: unknown = Symbol();
+let cachedValidatedSettings: ReturnType<typeof validateSettings> | null = null;
+
+function currentValidatedSettings() {
+  const raw = useProject.getState().settings;
+  if (cachedValidatedSettings && raw === cachedSettingsRaw) return cachedValidatedSettings;
+  cachedSettingsRaw = raw;
+  return (cachedValidatedSettings = validateSettings(raw));
+}
+
+const currentZoom = () => currentValidatedSettings().appearance.zoom;
 
 export function zoomActions(): Action[] {
   return [
@@ -264,10 +277,9 @@ export function zoomActions(): Action[] {
 
 type AppearanceFlag = "compactMode" | "showMainToolbar" | "showToolWindowBars" | "showStatusBar";
 
-const appearanceFlag = (key: AppearanceFlag) => validateSettings(useProject.getState().settings).appearance[key];
+const appearanceFlag = (key: AppearanceFlag) => currentValidatedSettings().appearance[key];
 
-const navigationBarPosition = (): NavigationBarPosition =>
-  validateSettings(useProject.getState().settings).appearance.navigationBar;
+const navigationBarPosition = (): NavigationBarPosition => currentValidatedSettings().appearance.navigationBar;
 
 function appearanceToggle(id: string, title: string, key: AppearanceFlag, keywords: string[]): Action {
   return {
@@ -301,7 +313,7 @@ export function appearanceToggleActions(): Action[] {
 
 /** View › Appearance › Presentation Assistant. */
 export function presentationAssistantAction(): Action {
-  const enabled = () => validateSettings(useProject.getState().settings).appearance.presentationAssistant.enabled;
+  const enabled = () => currentValidatedSettings().appearance.presentationAssistant.enabled;
   return {
     id: "view.togglePresentationAssistant",
     title: "Presentation Assistant",

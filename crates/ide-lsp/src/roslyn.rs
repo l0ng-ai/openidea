@@ -103,7 +103,7 @@ fn canonical_project(path: &Path) -> Option<PathBuf> {
     if !is_project(path) {
         return None;
     }
-    let real = dunce::canonicalize(path).ok()?;
+    let real = ide_core::canonicalize(path).ok()?;
     (is_project(&real) && real.is_file()).then_some(real)
 }
 
@@ -114,7 +114,7 @@ const MAX_PROJECT_BYTES: u64 = 1024 * 1024;
 
 /// Discovers literal, unconditional references outside `root`, without evaluating MSBuild.
 pub(crate) fn startup_projects(root: &Path) -> (Vec<PathBuf>, BTreeSet<PathBuf>) {
-    let Ok(root) = dunce::canonicalize(root) else { return Default::default() };
+    let Ok(root) = ide_core::canonicalize(root) else { return Default::default() };
     // Only projects with unresolved references can need a reload when a new project appears.
     let mut unresolved = BTreeSet::new();
     let mut seen = BTreeSet::new();
@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn follows_literal_sibling_items_but_not_comments_or_conditional_items() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let root = base.join("App");
         std::fs::create_dir(&root).unwrap();
         std::fs::write(
@@ -279,7 +279,7 @@ mod tests {
     #[test]
     fn does_not_follow_a_non_project_include_even_if_it_points_to_a_project() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let root = base.join("App");
         std::fs::create_dir(&root).unwrap();
         std::fs::write(
@@ -296,7 +296,7 @@ mod tests {
     #[test]
     fn stops_at_the_reference_depth_limit() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let root = base.join("App");
         std::fs::create_dir(&root).unwrap();
         std::fs::write(
@@ -322,7 +322,7 @@ mod tests {
     #[test]
     fn projects_referenced_from_outside_the_root_are_found_through_each_other() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let write = |path: &str, text: &str| {
             std::fs::create_dir_all(base.join(path).parent().unwrap()).unwrap();
             std::fs::write(base.join(path), text).unwrap();

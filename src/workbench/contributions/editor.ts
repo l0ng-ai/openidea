@@ -545,6 +545,8 @@ export interface EditorService {
   activeCursor(): { doc: number; path: string; line: number; col: number; offset: number } | null;
   /** Save all dirty documents; rejects with the failures once every save was tried. */
   saveAll(opts?: { skipUntitled?: boolean }): Promise<void>;
+  /** The encoding of an open document (as its status bar shows it); undefined when `path` is not open. */
+  openEncoding?(path: string): string | undefined;
   /** Copies an open file's current buffer to `target`; null when `path` is not open in an editor. */
   copyAs?(path: string, target: string): Promise<boolean | null>;
   /** Doc ids of untitled buffers with unsaved changes (they follow the window, not a project). */
@@ -613,6 +615,8 @@ export interface EditorService {
   maximizeActiveSplit?(): boolean;
   /** Restores saved editor split layouts, falling back to equal sizes when a split changed. */
   restoreSplitLayouts?(saved?: Record<string, Record<string, number>> | null): boolean;
+  /** Releases cached detached views of hidden editor tabs while preserving their state. */
+  releaseCaches?(): void;
 }
 
 /** A target of {@link EditorService.chooseDeclaration}: an index symbol's place, name and container. */

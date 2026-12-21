@@ -604,7 +604,7 @@ fn cmake_steps(dir: &Path, kind: BuildKind, profile: Option<&CMakeProfile>) -> V
 
 fn go_steps(dir: &Path, kind: BuildKind) -> IdeResult<Vec<BuildStep>> {
     if dir.join("go.work").is_file() {
-        let work_file = dunce::canonicalize(dir.join("go.work"))?;
+        let work_file = ide_core::canonicalize(dir.join("go.work"))?;
         let modules = ide_core::go::work_modules(&std::fs::read_to_string(dir.join("go.work"))?);
         if modules.is_empty() {
             return Err(IdeError::invalid("The Go workspace contains no modules"));
@@ -616,7 +616,7 @@ fn go_steps(dir: &Path, kind: BuildKind) -> IdeResult<Vec<BuildStep>> {
                 return Err(IdeError::not_found(format!("Go workspace module has no go.mod: {}", module.display())));
             }
             // Go compares workspace membership against cwd paths lexically.
-            let module = dunce::canonicalize(module)?;
+            let module = ide_core::canonicalize(module)?;
             let mut module_steps = go_module_steps(&module, kind);
             for step in &mut module_steps {
                 step.env.insert("GOWORK".into(), work_file.to_string_lossy().into_owned());
@@ -858,7 +858,7 @@ struct PathMap {
 
 impl PathMap {
     fn new(root: &Path) -> Self {
-        let canonical = dunce::canonicalize(root).ok().filter(|c| c != root);
+        let canonical = ide_core::canonicalize(root).ok().filter(|c| c != root);
         PathMap { root: root.to_path_buf(), canonical }
     }
 
@@ -995,7 +995,7 @@ static BUILD_SLOTS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock
 
 fn build_slot(root: &Path) -> Arc<Mutex<()>> {
     let map = BUILD_SLOTS.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let key = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     Arc::clone(map.lock().unwrap().entry(key).or_default())
 }
 
@@ -1023,6 +1023,19 @@ fn acquire_build_turn<'a>(
             Err(std::sync::TryLockError::Poisoned(p)) => return Ok(p.into_inner()),
         }
     }
+}
+
+/// Runs `f` inside the project root's unified build queue so Gradle Sync, Build Project,
+/// Android App Run, and Android Preview compile/extract tasks never race each other.
+pub fn with_build_slot<T>(
+    root: &Path,
+    cancel: &CancellationToken,
+    on_wait: impl FnOnce(),
+    f: impl FnOnce() -> IdeResult<T>,
+) -> IdeResult<T> {
+    let slot = build_slot(root);
+    let _turn = acquire_build_turn(&slot, cancel, on_wait)?;
+    f()
 }
 
 /// Runs `plan`, streaming console output, messages and progress to `on_event`.
@@ -1251,7 +1264,7 @@ impl OutputMessages {
                 // xcodebuild prints the folder it was started in, which may be a symlink to the project.
                 if let Some(path) = m.path.clone().map(PathBuf::from)
                     && !path.starts_with(&self.paths.root)
-                    && let Ok(real) = dunce::canonicalize(&path)
+                    && let Ok(real) = ide_core::canonicalize(&path)
                     && let Some(real) = real.to_str()
                 {
                     let mapped = self.paths.resolve(real, &self.cwd, None);
@@ -1436,10 +1449,12 @@ fn launch_plan(
     cancel: &CancellationToken,
 ) -> IdeResult<BuildPlan> {
     let mut plan = plan(root, model, kind, Some(module), None, None, cancel)?;
-    if plan.system == BuildSystem::Maven && !test {
+    // Up to the phase after compiling: goals bound to `process-classes` (bytecode enhancers) are
+    // why a module is left to Maven at all.
+    if plan.system == BuildSystem::Maven {
         for step in &mut plan.steps {
             if let Some(goal) = step.args.last_mut() {
-                *goal = "compile".into();
+                *goal = if test { "process-test-classes" } else { "process-classes" }.into();
             }
         }
     }
@@ -1524,21 +1539,7 @@ pub fn build_for_launches(
 ) -> IdeResult<Vec<LaunchBuild>> {
     let plan = merged_launch_plan(root, model, modules, test, kind, cancel)?;
     let result = run(root, &plan, cancel, on_event)?;
-    let failure = if !result.success {
-        let errors: Vec<String> = result
-            .messages
-            .iter()
-            .filter(|m| m.severity == Severity::Error)
-            .take(5)
-            .map(|m| match (&m.path, m.range) {
-                (Some(p), Some(r)) => format!("{}:{}: {}", p.display(), r.start.line + 1, m.text),
-                _ => m.text.clone(),
-            })
-            .collect();
-        Some(format!("Build failed:\n{}", errors.join("\n")))
-    } else {
-        None
-    };
+    let failure = launch_failure(&result);
     let class_dirs = |module: &Path| {
         if plan.system == BuildSystem::Maven
             && let Some(m) = &model.maven
@@ -1552,6 +1553,24 @@ pub fn build_for_launches(
         .iter()
         .map(|m| LaunchBuild { class_dirs: class_dirs(m), failure: failure.clone(), written_classes: Vec::new() })
         .collect())
+}
+
+/// What a failed launch build reports: its first errors. `None` when it succeeded.
+pub fn launch_failure(result: &BuildResult) -> Option<String> {
+    if result.success {
+        return None;
+    }
+    let errors: Vec<String> = result
+        .messages
+        .iter()
+        .filter(|m| m.severity == Severity::Error)
+        .take(5)
+        .map(|m| match (&m.path, m.range) {
+            (Some(p), Some(r)) => format!("{}:{}: {}", p.display(), r.start.line + 1, m.text),
+            _ => m.text.clone(),
+        })
+        .collect();
+    Some(format!("Build failed:\n{}", errors.join("\n")))
 }
 
 /// Maven output directories for a launch, including directories that have yet to be created.
@@ -1684,10 +1703,10 @@ mod tests {
                 assert_eq!(p.system, BuildSystem::Go);
                 assert_eq!(p.steps.len(), 3);
                 for (step, module) in p.steps.iter().zip(["api", "lib with spaces", "../shared"]) {
-                    assert_eq!(step.cwd, dunce::canonicalize(root.join(module)).unwrap());
+                    assert_eq!(step.cwd, ide_core::canonicalize(root.join(module)).unwrap());
                     assert_eq!(
                         step.env["GOWORK"],
-                        dunce::canonicalize(root.join("go.work")).unwrap().to_string_lossy()
+                        ide_core::canonicalize(root.join("go.work")).unwrap().to_string_lossy()
                     );
                     let expected =
                         if kind == BuildKind::Rebuild { vec!["build", "-a", "./..."] } else { vec!["build", "./..."] };
@@ -1798,7 +1817,7 @@ mod tests {
     fn absolute_linked_roots_build_the_project_and_external_source_module() {
         let wrapper = if cfg!(windows) { "gradlew.bat" } else { "gradlew" };
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("workspace");
         let external = base.join("external");
         std::fs::create_dir(&root).unwrap();
@@ -1891,7 +1910,7 @@ mod tests {
     #[test]
     fn xcodebuild_paths_through_a_symlink_map_to_the_project() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("Demo");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("Demo");
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("A.swift"), "let x = y\n").unwrap();
         let link = tmp.path().join("link");
@@ -2624,7 +2643,7 @@ mod tests {
         let root = tmp.path();
         write(root, "app/pom.xml", "<project/>");
         let model = reactor_model();
-        for (test, goal) in [(false, "compile"), (true, "test-compile")] {
+        for (test, goal) in [(false, "process-classes"), (true, "process-test-classes")] {
             // A normal launch is incremental: no `clean` (IDEA's Make, not Rebuild).
             let plan = launch_plan(root, &model, &root.join("app"), test, BuildKind::Build, &CancellationToken::new())
                 .unwrap();
@@ -2688,7 +2707,7 @@ mod tests {
         let plan = merged_launch_plan(root, &model, &modules(&["lib", "app", "lib"]), false, BuildKind::Build, &cancel)
             .unwrap();
         assert_eq!(plan.steps.len(), 1);
-        assert_eq!(plan.steps[0].args.last().unwrap(), "compile");
+        assert_eq!(plan.steps[0].args.last().unwrap(), "process-classes");
         assert_eq!(selection(plan), Some(("app,lib".into(), "-am".into(), 10)));
         // One module: exactly the single launch's step.
         let single = merged_launch_plan(root, &model, &modules(&["app"]), true, BuildKind::Rebuild, &cancel).unwrap();
@@ -2960,7 +2979,7 @@ mod tests {
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for args in [
             &["new", "console", "-n", "App", "-o", "App"][..],
             &["new", "sln", "-n", "Sln", "--format", "slnx"],
@@ -3101,7 +3120,7 @@ mod tests {
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let new = ["new", "console", "-n", "App", "-o", "App"];
         assert!(std::process::Command::new("dotnet").args(new).current_dir(&root).status().unwrap().success());
         let project = root.join("App").join("App.csproj");
@@ -3178,7 +3197,7 @@ mod tests {
     fn t4_renders_and_reports_errors_with_the_real_tool() {
         let Some(program) = t4_program() else { return };
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let template = root.join("Model.tt");
         std::fs::write(
             &template,

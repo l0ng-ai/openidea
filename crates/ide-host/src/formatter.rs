@@ -483,7 +483,7 @@ fn copy_edits(
     let name = path.file_name().ok_or_else(|| IdeError::invalid(format!("{tool}: file has no name")))?;
     let dir = tempfile::tempdir()?;
     // The tools name the copy by its real path (on macOS `/var/…` is `/private/var/…`).
-    let folder = dunce::canonicalize(dir.path())?;
+    let folder = ide_core::canonicalize(dir.path())?;
     let copy = folder.join(name);
     std::fs::write(&copy, unsaved)?;
     fix(&folder, name)?;
@@ -954,6 +954,28 @@ async fn provider_edits(
     options: FormatOptions,
 ) -> IdeResult<Option<Vec<TextEdit>>> {
     let doc = snap.doc;
+    if options.lsp_only {
+        if options.on_save && !settings.editor.format_on_save {
+            return Ok(None);
+        }
+        if snap.read_only {
+            return Err(IdeError::invalid("The file is read-only"));
+        }
+        let Some(doc) = doc else {
+            return Ok(None);
+        };
+        let edits = project.lsp.format(doc, range, options).await?;
+        let text = snap.text;
+        return tokio::task::spawn_blocking(move || {
+            let edits = minimal_edits(&text, edits);
+            Some(match range {
+                Some(range) => within_lines(&text, edits, range),
+                None => edits,
+            })
+        })
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()));
+    }
     let language = project.languages.get(&snap.language);
     if options.tool.is_none()
         && let Some(id) = settings.languages.plugin_formatters.get(snap.language.as_str()).filter(|s| !s.is_empty())
@@ -1902,7 +1924,7 @@ mod tests {
     #[ignore = "requires a Docker daemon and the php:8.3-cli image"]
     fn php_cs_fixer_fixes_the_copy_in_a_container_run_target() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         std::fs::create_dir_all(root.join("vendor/bin")).unwrap();
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join(".php-cs-fixer.dist.php"), "<?php").unwrap();
@@ -2093,7 +2115,7 @@ file_put_contents($file, str_replace('  echo', '    echo', file_get_contents($fi
     fn pint_formats_a_copy_of_the_unsaved_text() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         php_project(&root, false, true);
         let pint = formatter::pint(&root.join("src/Invoice.php"), None).unwrap();
         let php = root.join("php");
@@ -2160,7 +2182,7 @@ file_put_contents($file, str_replace('  echo', '    echo', file_get_contents($fi
     #[ignore = "requires a Docker daemon and the php:8.3-cli image"]
     fn pint_fixes_the_copy_in_a_container_run_target() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         php_project(&root, false, true);
         // Stands in for Pint: it reads the configuration beside `vendor`, keeps its cache beside
         // the copy, runs without Xdebug, and indents the file it is given.
@@ -2366,7 +2388,7 @@ file_put_contents($file, str_replace('  echo', '    echo', file_get_contents($fi
     #[test]
     fn wsl_target_errors_cleanly_for_php_formatters_instead_of_falling_back() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         std::fs::create_dir_all(root.join("vendor/bin")).unwrap();
         std::fs::write(root.join("vendor/bin/php-cs-fixer"), "").unwrap();
         std::fs::write(root.join(".php-cs-fixer.php"), "").unwrap();

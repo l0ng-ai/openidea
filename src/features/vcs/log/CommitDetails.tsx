@@ -70,6 +70,9 @@ const LogDiffPreview = lazyComponent(() => import("../DiffEditor").then((m) => m
 /** Keyboard moves through several files quickly: preview the one the selection settles on. */
 const PREVIEW_DELAY = 120;
 
+/** Key of the single root node wrapping every changed file (IDEA's changes browser root). */
+const CHANGES_ROOT = "changes:root";
+
 function fileNodeAt<F>(nodes: readonly FileTreeNode<F>[], key: string): FileTreeNode<F> | null {
   for (const n of nodes) {
     if (n.key === key) return n.file ? n : null;
@@ -283,13 +286,14 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
     const build = (files: readonly LogChange[]) =>
       groupByDirectory ? buildFileTree(files, changeTreePath) : flatFileNodes(files, changeTreePath);
     const parents = [...new Set(changes.flatMap((f) => (f.group ? [f.group] : [])))];
-    if (!parents.length) return build(changes);
     // A merge with Show Changes to Parents (IDEA): its own changes, then a node per parent.
     const own = changes.filter((f) => !f.group);
     const ownNodes: FileTreeNode<LogChange>[] = own.length
       ? build(own)
-      : [{ key: "merge:none", name: tx("No merge conflicts"), file: null, children: [], count: 0 }];
-    return [
+      : parents.length
+        ? [{ key: "merge:none", name: tx("No merge conflicts"), file: null, children: [], count: 0 }]
+        : [];
+    const built: FileTreeNode<LogChange>[] = [
       ...ownNodes,
       ...parents.map((id): FileTreeNode<LogChange> => {
         const children = keyPrefixed(build(changes.filter((f) => f.group === id)), `parent:${id}:`);
@@ -304,6 +308,10 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
         };
       }),
     ];
+    const total = built.reduce((n, c) => n + c.count, 0);
+    const stats = nodeLineCount({ key: CHANGES_ROOT, name: "", file: null, children: built, count: total });
+    // One root node carries the total (IDEA's changes browser): selecting it selects everything.
+    return [{ key: CHANGES_ROOT, name: fileCount(total), file: null, children: built, count: total, stats }];
   }, [changes, groupByDirectory, changeTreePath, commits, commit, commitRoot]);
   const allDirs = useMemo(() => dirKeys(tree), [tree]);
   const ordered = useMemo(() => filesUnder(tree), [tree]);
@@ -560,10 +568,7 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
                 {parentIndex < 0 ? tx("All Parents") : `${tx("Parent")} ${parentIndex + 1}`}
               </button>
             )}
-            <span className={styles.detailsCount}>
-              {files ? fileCount(changes.length) : ""}
-              {many ? " " + tx`in ${chosen.length} commits` : ""}
-            </span>
+            {many && <span className={styles.detailsCount}>{tx`in ${chosen.length} commits`}</span>}
             {lineTotals && <LineStats added={lineTotals.added} removed={lineTotals.removed} />}
             <span className={styles.grow} />
             <IconButton
@@ -776,6 +781,14 @@ function LineStats({ added, removed }: { added: number; removed: number }) {
 
 function ChangedFileRow({ node, flat = false }: { node: FileTreeNode<ChangedFile | LogChange>; flat?: boolean }) {
   const stats = nodeLineCount(node);
+  // The changes root: IDEA's root node with the total (its own line stats come pre-aggregated).
+  if (node.key === CHANGES_ROOT)
+    return (
+      <span className={styles.fileRow}>
+        <span className={styles.fileName}>{node.name}</span>
+        {node.stats && <LineStats added={node.stats.added} removed={node.stats.removed} />}
+      </span>
+    );
   // A merge's "No merge conflicts" and "Changes to <parent>" nodes are labels, not folders (IDEA's tag nodes).
   if (node.key === "merge:none") return <span className={clsx(styles.fileRow, styles.fileDir)}>{node.name}</span>;
   if (!node.file && node.key.startsWith("parent:") && !node.key.slice("parent:".length).includes(":"))

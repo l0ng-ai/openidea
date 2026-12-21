@@ -61,30 +61,7 @@ pub(crate) fn vue_project(root: &Path) -> bool {
 /// `server_root`, or a `.vue` source file under `server_root`) uses Vue. Used to keep the
 /// Vue tsserver plugins and 8 GB hybrid-mode heap cap out of non-Vue JS/TS projects.
 pub(crate) fn used(server_root: &Path, project_root: &Path) -> bool {
-    if server_root.ancestors().any(vue_project)
-        || (server_root != project_root && project_root.ancestors().any(vue_project))
-    {
-        return true;
-    }
-    const MAX_DEPTH: usize = 4;
-    const MAX_ENTRIES: usize = 50_000;
-    let mut walker = ignore::WalkBuilder::new(server_root);
-    walker
-        .max_depth(Some(MAX_DEPTH))
-        .require_git(ide_core::ignored::inside_git_repo(server_root))
-        .follow_links(false)
-        .filter_entry(|e| {
-            e.depth() == 0
-                || !matches!(e.file_name().to_str(), Some("node_modules" | ".git" | "dist" | "build" | "target"))
-        });
-    walker.build().take(MAX_ENTRIES).flatten().any(|entry| {
-        if !entry.file_type().is_some_and(|t| t.is_file()) {
-            return false;
-        }
-        let path = entry.path();
-        path.extension().and_then(OsStr::to_str) == Some(EXTENSION)
-            || (entry.file_name() == "package.json" && manifest_uses_vue(path))
-    })
+    crate::npm::project_uses(server_root, project_root, vue_project, manifest_uses_vue, EXTENSION)
 }
 
 /// vtsls `globalPlugins` entry loading the Vue plugin shipped with `package`.
@@ -272,7 +249,7 @@ mod tests {
     fn other_vue_projects_get_their_webpack_aliases_else_the_at_alias() {
         let tmp = tempfile::tempdir().unwrap();
         // As `__dirname` sees it (macOS: /private/var).
-        let t = &dunce::canonicalize(tmp.path()).unwrap();
+        let t = &ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::write(t.join("package.json"), r#"{"dependencies":{"react":"^18.0.0"}}"#).unwrap();
         std::fs::create_dir_all(t.join("src/views")).unwrap();
         assert!(cli_paths(t, None).is_empty(), "not a Vue project");
@@ -416,7 +393,7 @@ module.exports = { resolve: { alias: {
     #[test]
     fn used_matches_vue_manifests_monorepo_packages_and_sfc_files_only() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = &dunce::canonicalize(tmp.path()).unwrap();
+        let root = &ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir_all(root.join("apps/web/node_modules/dep")).unwrap();
         std::fs::write(root.join("package.json"), r#"{"dependencies":{"react":"^19.0.0"}}"#).unwrap();
         std::fs::write(root.join("apps/web/node_modules/dep/package.json"), r#"{"dependencies":{"vue":"^3.5.0"}}"#)

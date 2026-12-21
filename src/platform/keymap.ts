@@ -39,6 +39,8 @@ import { resharperWindows } from "./keymaps/resharper-windows";
 import { usePlatform } from "./platformInfo";
 import { tx } from "./i18n";
 import { isImeKey } from "./ime";
+import { FIELD_EDIT_EVENT, fieldEditChange } from "./fieldEdit";
+import { insertPastCmdGuard } from "./webkitCmdInput";
 import { isPageSwipe, PAGE_SWIPE_EVENT } from "./pageSwipe";
 
 export type Keymap = Record<string, string[]>;
@@ -734,6 +736,44 @@ function moveFieldCaret(field: HTMLInputElement | HTMLTextAreaElement, key: stri
   return true;
 }
 
+/**
+ * Runs an editor action's `fieldEdit` on a writable text field: on its selection, or on the
+ * word at its caret. The new text is typed in, so the field's undo and change events see it.
+ * An editor-based field (`TextField`) gets it as an event and makes the change itself.
+ * False when there is nothing to change.
+ */
+function editField(target: EventTarget | null, fieldEdit: NonNullable<Action["fieldEdit"]>): boolean {
+  const editorField = target instanceof Element ? target.closest<HTMLElement>("[data-editor-text-field]") : null;
+  if (editorField) {
+    const event = new CustomEvent(FIELD_EDIT_EVENT, { detail: fieldEdit, cancelable: true });
+    const content = editorField.querySelector(".cm-content");
+    return !!content && !content.dispatchEvent(event);
+  }
+  if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) return false;
+  if (target.readOnly || target.disabled) return false;
+  if (target instanceof HTMLInputElement && !TEXT_INPUT_TYPES.has(target.type)) return false;
+  const change = fieldEditChange(
+    target.value,
+    target.selectionStart ?? 0,
+    target.selectionEnd ?? target.selectionStart ?? 0,
+    fieldEdit,
+  );
+  if (!change) return false;
+  const { from, to, text } = change;
+  target.setSelectionRange(from, to);
+  const typed =
+    typeof document.execCommand === "function" &&
+    insertPastCmdGuard(() => document.execCommand("insertText", false, text));
+  if (!typed) {
+    target.setRangeText(text, from, to);
+    target.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  target.setSelectionRange(from, from + text.length);
+  return true;
+}
+
+const TEXT_INPUT_TYPES: ReadonlySet<string> = new Set(["text", "search", "url", "tel", ""]);
+
 function isPlainTextField(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   if (!el || !el.tagName) return false;
@@ -1159,6 +1199,19 @@ export function installKeyboardDispatcher(
           reset();
           return;
         }
+      }
+      // An editor edit pressed in a text field changes the field's selected text the same way.
+      if (
+        action?.fieldEdit &&
+        !restricted &&
+        (!limit || limit(id)) &&
+        !actionEnabledForKey(action, e) &&
+        editField(e.composedPath()[0] ?? e.target, action.fieldEdit)
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        reset();
+        return;
       }
       if (
         action &&

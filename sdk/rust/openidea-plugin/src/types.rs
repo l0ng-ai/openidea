@@ -58,6 +58,14 @@ pub enum LogLevel {
     Error,
 }
 
+/// Whether the IDE window is light or dark, from [`crate::host::appearance`] (API 1.26).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Appearance {
+    #[default]
+    Light,
+    Dark,
+}
+
 /// Severity of [`crate::host::notify`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotificationLevel {
@@ -126,6 +134,17 @@ impl Document {
         let end = crate::text::offset(&self.text, range.end)?;
         self.text.get(start.min(end)..end.max(start))
     }
+}
+
+/// A snapshot of the running call's time limits in whole milliseconds (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallBudget {
+    /// Time left for the answer after queueing. `None` means the caller waits
+    /// for the whole call, while `Some(0)` means less than a millisecond remains.
+    pub answer_ms: Option<u32>,
+    /// Time until interruption, including any task renewals so far and
+    /// limited by the caller's hard deadline, if any.
+    pub interrupt_ms: u32,
 }
 
 /// What `activate` receives.
@@ -456,6 +475,9 @@ pub enum EventKind {
     /// An agent provider's cached usage limits changed or were cleared (`Event::Other`
     /// `"agent-limits-changed"`, JSON `{provider}`, requires `agents.limits`; API 1.24).
     AgentLimitsChanged,
+    /// The native HTTP Client active environment changed (`Event::Other`
+    /// `"http-environment-changed"`, JSON `{path, environment}`; requires `events`).
+    HttpEnvironmentChanged,
 }
 
 impl EventKind {
@@ -489,6 +511,7 @@ impl EventKind {
             Self::BuildSynced => "build-synced",
             Self::JavaClassesRedefined => "java-classes-redefined",
             Self::AgentLimitsChanged => "agent-limits-changed",
+            Self::HttpEnvironmentChanged => "http-environment-changed",
             Self::Scheduled => "scheduled",
         }
     }
@@ -1009,6 +1032,15 @@ pub struct StyledDecoration {
     pub markdown_hover: Option<String>,
     pub colors: Option<DecorationColors>,
 }
+/// A short label drawn over the text at `position` (API 1.25), for jump labels such as
+/// EasyMotion's: it covers the characters under it rather than pushing them aside.
+/// `text` is one line of 1-8 characters; absent colors keep the label's accent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineLabel {
+    pub position: Position,
+    pub text: String,
+    pub colors: Option<DecorationColors>,
+}
 /// A hover-card action button (API 1.21): runs one of this plugin's declared commands
 /// as if the user ran it from Find Action, then closes the card. No new capability.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1061,6 +1093,13 @@ pub struct AgentUsageLimit {
 #[serde(rename_all = "camelCase")]
 pub struct AgentLimitsChangedEvent {
     pub provider: String,
+}
+/// Payload delivered by `http-environment-changed` events.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpEnvironmentChangedEvent {
+    pub path: String,
+    pub environment: Option<String>,
 }
 /// Payload delivered by `input-method-changed` events (API 1.25).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

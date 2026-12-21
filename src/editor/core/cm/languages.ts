@@ -26,6 +26,7 @@ import type { DocBackend, LanguageInfo } from "../backend";
 import type { BracketSyntax } from "./rainbowBrackets";
 import { _languageMode, editorsFor } from "@/editor/api";
 import { wildcardMatch } from "@/platform/fileTypes";
+import { CSS_TAGS } from "./cssTags";
 import { JS_TAGS } from "./jsTags";
 import { rustMacro, rustSelf } from "./highlight";
 import { docCommentTags } from "./docCommentTags";
@@ -340,11 +341,11 @@ const OWN_MODES = [
     alias: ["xhtml"],
     extensions: ["html", "htm", "handlebars", "hbs"],
     load: async () => {
-      const [{ html }, { HTML_SCRIPT_TYPES }] = await Promise.all([
+      const [{ html }, { HTML_SCRIPT_TYPES, HTML_STYLE_ATTRIBUTE }] = await Promise.all([
         import("@codemirror/lang-html"),
         import("./htmlScripts"),
       ]);
-      return html({ nestedLanguages: HTML_SCRIPT_TYPES });
+      return html({ nestedLanguages: HTML_SCRIPT_TYPES, nestedAttributes: HTML_STYLE_ATTRIBUTE });
     },
   }),
   // Overrides the language-data Vue mode so `<style lang="scss">` highlights.
@@ -476,13 +477,22 @@ export async function languageDescriptionFor(
   firstLine?: string,
   backend: DocBackend | null = infosBackend,
 ): Promise<LanguageDescription | null> {
+  return (await languageAndModeFor(path, firstLine, backend)).desc;
+}
+
+/** `languageDescriptionFor` with the backend language id it went by (`null` when not detected). */
+export async function languageAndModeFor(
+  path: string,
+  firstLine?: string,
+  backend: DocBackend | null = infosBackend,
+): Promise<{ language: string | null; desc: LanguageDescription | null }> {
   const open = editorsFor(path)[0]?.ctx;
-  if (open) return findLanguageDescription(open.uiMode, path);
+  if (open) return { language: open.language, desc: findLanguageDescription(open.uiMode, path) };
   const detected = await backend?.languageOf?.(path, firstLine).catch(() => null);
   const uiMode = detected
     ? (detected.uiMode ?? languageInfo(detected.language)?.uiMode ?? null)
     : (uiModeForPath(path) ?? null);
-  return findLanguageDescription(uiMode, path);
+  return { language: detected?.language ?? null, desc: findLanguageDescription(uiMode, path) };
 }
 
 /** Supports `patchSupport` produced; `desc.support` is the unpatched one when its `load()` ran elsewhere. */
@@ -549,16 +559,6 @@ export function loadSupport(desc: LanguageDescription): Promise<LanguageSupport 
   }
   return p;
 }
-
-/**
- * PyCharm CSS colours: selectors fall back to HTML tag name, property names to
- * HTML attribute name, values and units to HTML attribute value.
- */
-const CSS_TAGS: Parameters<typeof styleTags>[0] = {
-  "FeatureName PropertyName": t.attributeName,
-  "ValueName FontName Unit": t.attributeValue,
-  "ClassName IdName PseudoClassName ColorLiteral CallTag": t.tagName,
-};
 
 // @lezer/java tags annotations as plain identifiers, `this` as `self` (Python's `self` colour) and
 // primitive types as built-in types; IntelliJ colours `this` and `int`, `boolean`… as keywords.
@@ -888,7 +888,7 @@ export function fallbackIndent(language?: string): Extension {
     for (let n = curLine.number - 1; n >= 1; n--) {
       const prev = cx.state.doc.line(n);
       if (!/\S/.test(prev.text)) continue;
-      const base = cx.countColumn(prev.text, prev.text.search(/\S|$/));
+      const base = cx.lineIndent(prev.from);
       const code = stripComment(prev.text);
       if (closingBracket) return /[{([]$/.test(code) ? base : Math.max(0, base - cx.unit);
       if (opensBlock(code, language)) return base + cx.unit;

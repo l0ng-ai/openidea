@@ -22,6 +22,9 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 mod ssh;
+mod unpair;
+
+use PeerList::{Computers, Servers};
 
 const IDE_EVENT: &str = "phone://event";
 /// Sent to the webview when the connection to the desktop drops.
@@ -40,14 +43,31 @@ fn failure(kind: &'static str, message: impl ToString) -> Failure {
     Failure { kind, message: message.to_string() }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PeerList {
+    Computers,
+    Servers,
+}
+
 /// A desktop this phone pairs with, or a host it reaches directly: how to reach it and its name.
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PairedDesktop {
     name: String,
     addr: iroh::EndpointAddr,
+    #[serde(default)]
+    device_name: String,
+    #[serde(default)]
+    pairing_id: String,
+    #[serde(default)]
+    pending_unpair: bool,
 }
 
 impl PairedDesktop {
+    fn new(name: String, addr: iroh::EndpointAddr) -> Self {
+        Self { name, addr, device_name: String::new(), pairing_id: String::new(), pending_unpair: false }
+    }
+
     fn id(&self) -> String {
         self.addr.id.to_string()
     }
@@ -167,6 +187,8 @@ struct Phone {
     connecting: tokio::sync::Mutex<()>,
     /// Cancels the attempt to one saved connection (`Some(id)`) or every attempt (`None`).
     cancel_connect: tokio::sync::broadcast::Sender<Option<String>>,
+    pairing_started: std::sync::Once,
+    retry_unpair: tokio::sync::Notify,
 }
 
 /// Whether a connection attempt to `id` was cancelled, by its own id or for every destination.
@@ -202,6 +224,22 @@ impl Cancel {
 }
 
 impl Phone {
+    fn new(data: &std::path::Path) -> Self {
+        Self {
+            key_file: data.join("phone.key"),
+            legacy_desktop_file: data.join("desktop.json"),
+            desktops_file: data.join("desktops.json"),
+            hosts_file: data.join("hosts.json"),
+            relays_file: data.join("relays.json"),
+            endpoint: tokio::sync::OnceCell::new(),
+            connections: Mutex::default(),
+            connecting: tokio::sync::Mutex::new(()),
+            cancel_connect: tokio::sync::broadcast::channel(16).0,
+            pairing_started: std::sync::Once::new(),
+            retry_unpair: tokio::sync::Notify::new(),
+        }
+    }
+
     /// The relay URLs the user configured, parsed; invalid ones are skipped. With no
     /// `relays.json` (or nothing usable in it), pairs through the built-in relay.
     fn relays(&self) -> Vec<iroh::RelayUrl> {
@@ -210,10 +248,33 @@ impl Phone {
         ide_pair::configured_relays(&urls.join(","))
     }
 
+    fn identity_key(&self) -> Reply<iroh::SecretKey> {
+        // A pairing preview and endpoint startup can race on the first launch.
+        static LOCK: Mutex<()> = Mutex::new(());
+        let _guard = LOCK.lock();
+        ide_pair::load_or_create_key(&self.key_file).map_err(|e| failure("io", e))
+    }
+
+    fn pairing_name(&self, addr: &iroh::EndpointAddr) -> Reply<String> {
+        if let Some(saved) = self
+            .saved(Servers)?
+            .chain(self.saved(Computers)?)
+            .find(|d| d.addr.id == addr.id && !d.device_name.is_empty())
+        {
+            return Ok(saved.device_name);
+        }
+        // Reuse the phone's random public identity without starting a network connection.
+        let id = match self.endpoint.get() {
+            Some(endpoint) => endpoint.id(),
+            None => self.identity_key()?.public(),
+        };
+        Ok(suggested_name(id.as_bytes()))
+    }
+
     async fn endpoint(&self) -> Reply<&iroh::Endpoint> {
         self.endpoint
             .get_or_try_init(|| async {
-                let key = ide_pair::load_or_create_key(&self.key_file).map_err(|e| failure("io", e))?;
+                let key = self.identity_key()?;
                 // Some webviews never report going offline. Bound a silent link without
                 // imposing a deadline on long-running commands over a healthy connection.
                 let transport = iroh::endpoint::QuicTransportConfig::builder()
@@ -228,24 +289,27 @@ impl Phone {
             .await
     }
 
-    /// The paired desktops, the one used last first.
-    fn desktops(&self) -> Vec<PairedDesktop> {
-        if let Ok(bytes) = std::fs::read(&self.desktops_file) {
-            return serde_json::from_slice(&bytes).unwrap_or_default();
+    /// Include pending removals on every read-modify-write, but never return them to the picker.
+    fn records(&self, list: PeerList) -> Reply<Vec<PairedDesktop>> {
+        let file = if list == Servers { &self.hosts_file } else { &self.desktops_file };
+        if let Some(records) = read_json(file)? {
+            return Ok(records);
         }
-        std::fs::read(&self.legacy_desktop_file)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<PairedDesktop>(&b).ok())
-            .into_iter()
-            .collect()
+        if list == Servers {
+            return Ok(Vec::new());
+        }
+        Ok(read_json::<PairedDesktop>(&self.legacy_desktop_file)?.into_iter().collect())
     }
 
-    fn desktop(&self, id: &str) -> Option<PairedDesktop> {
-        self.desktops().into_iter().find(|d| d.id() == id)
+    fn saved(&self, list: PeerList) -> Reply<impl Iterator<Item = PairedDesktop>> {
+        Ok(self.records(list)?.into_iter().filter(|d| !d.pending_unpair))
     }
 
-    fn save_desktops(&self, desktops: &[PairedDesktop]) -> Reply<()> {
-        write_json(&self.desktops_file, desktops)?;
+    fn save_records(&self, list: PeerList, records: &[PairedDesktop]) -> Reply<()> {
+        if list == Servers {
+            return write_json(&self.hosts_file, records);
+        }
+        write_json(&self.desktops_file, records)?;
         match std::fs::remove_file(&self.legacy_desktop_file) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failure("io", e)),
             _ => Ok(()),
@@ -254,46 +318,40 @@ impl Phone {
 
     /// Saves `desktop` (replacing an entry with the same id) as the one used last.
     fn remember_desktop(&self, desktop: PairedDesktop) -> Reply<()> {
-        let mut desktops = self.desktops();
+        let mut desktops = self.records(Computers)?;
         let id = desktop.id();
         desktops.retain(|d| d.id() != id);
         desktops.insert(0, desktop);
-        self.save_desktops(&desktops)
+        self.save_records(Computers, &desktops)
     }
 
-    fn hosts(&self) -> Vec<PairedDesktop> {
-        std::fs::read(&self.hosts_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
-    }
-
-    fn save_hosts(&self, hosts: &[PairedDesktop]) -> Reply<()> {
-        write_json(&self.hosts_file, hosts)
-    }
-
-    fn remember_allowed_host(&self, name: String, addr: iroh::EndpointAddr) -> Reply<()> {
-        let mut hosts = self.hosts();
-        hosts.retain(|h| h.addr.id != addr.id);
-        hosts.insert(0, PairedDesktop { name, addr });
-        self.save_hosts(&hosts)
+    fn remember_allowed_host(&self, host: PairedDesktop) -> Reply<()> {
+        let mut hosts = self.records(Servers)?;
+        hosts.retain(|h| h.addr.id != host.addr.id);
+        hosts.insert(0, host);
+        self.save_records(Servers, &hosts)
     }
 
     /// Keep an existing SSH alias, and never replace a different host with the same name.
     fn remember_paired_host(&self, mut paired: PairedDesktop) -> Reply<String> {
-        let mut hosts = self.hosts();
+        let mut hosts = self.records(Servers)?;
+        hosts.retain(|h| !h.pending_unpair || h.addr.id != paired.addr.id);
         if let Some(saved) = hosts.iter_mut().find(|h| h.addr.id == paired.addr.id) {
-            saved.addr = paired.addr;
+            paired.name.clone_from(&saved.name);
+            *saved = paired;
             let name = saved.name.clone();
-            self.save_hosts(&hosts)?;
+            self.save_records(Servers, &hosts)?;
             return Ok(name);
         }
         let base = paired.name.clone();
         let mut suffix = 2;
-        while hosts.iter().any(|h| h.name == paired.name) {
+        while hosts.iter().any(|h| !h.pending_unpair && h.name == paired.name) {
             paired.name = format!("{base} ({suffix})");
             suffix += 1;
         }
         let name = paired.name.clone();
         hosts.push(paired);
-        self.save_hosts(&hosts)?;
+        self.save_records(Servers, &hosts)?;
         Ok(name)
     }
 
@@ -322,6 +380,14 @@ impl Phone {
     }
 }
 
+fn read_json<T: serde::de::DeserializeOwned>(file: &std::path::Path) -> Reply<Option<T>> {
+    match std::fs::read(file) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| failure("io", e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(failure("io", e)),
+    }
+}
+
 fn write_json<T: Serialize + ?Sized>(file: &std::path::Path, value: &T) -> Reply<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| failure("io", e))?;
@@ -331,14 +397,33 @@ fn write_json<T: Serialize + ?Sized>(file: &std::path::Path, value: &T) -> Reply
     std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(tmp, file)).map_err(|e| failure("io", e))
 }
 
-fn device_name() -> String {
-    if cfg!(target_os = "ios") {
-        "iPhone".into()
+fn device_type() -> &'static str {
+    if cfg!(all(target_os = "ios", target_abi = "sim")) {
+        "iPhone Simulator"
+    } else if cfg!(target_os = "ios") {
+        "iPhone"
     } else if cfg!(target_os = "android") {
-        "Android phone".into()
+        "Android phone"
     } else {
-        "Phone".into()
+        "Phone"
     }
+}
+
+/// Keep the word order stable. This is a display suggestion, not a unique identifier.
+fn suggested_name(id: &[u8; 32]) -> String {
+    const COLORS: [&str; 32] = [
+        "Blue", "Silver", "Golden", "Amber", "Coral", "Crimson", "Indigo", "Jade", "Violet", "Teal", "Green", "Red",
+        "Copper", "Mint", "Lilac", "Rose", "Azure", "Ivory", "Pearl", "Ruby", "Sage", "Plum", "Olive", "Cobalt",
+        "Honey", "Peach", "Lime", "Aqua", "Bronze", "Slate", "Scarlet", "Emerald",
+    ];
+    const NOUNS: [&str; 32] = [
+        "Heron", "Maple", "Panda", "Cedar", "Robin", "Fox", "Finch", "Willow", "Falcon", "Dolphin", "Pine", "Wren",
+        "Orchid", "Otter", "Lynx", "Spruce", "Owl", "Lotus", "Hawk", "Birch", "Seal", "Sparrow", "Clover", "Badger",
+        "Elm", "Crane", "Aspen", "Koala", "Raven", "Juniper", "Swift", "Fern",
+    ];
+    let color = COLORS[usize::from(id[0]) % COLORS.len()];
+    let noun = NOUNS[usize::from(id[1]) % NOUNS.len()];
+    format!("{color} {noun} · {}", device_type())
 }
 
 /// Window events and streamed values from the desktop.
@@ -483,7 +568,7 @@ async fn dial(
 }
 
 enum Destination<'a> {
-    Iroh(&'a PairedDesktop, Option<&'a str>, bool),
+    Iroh(&'a PairedDesktop, Option<&'a str>, PeerList),
     Ssh(&'a ssh::Profile, bool),
 }
 
@@ -532,7 +617,14 @@ async fn establish(
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let _one = phone.connecting.lock().await;
     let id = destination.id();
-    if let Some(session) = phone.connected(&id) {
+    if let Destination::Iroh(saved, None, list) = &destination
+        && !phone.saved(*list)?.any(|d| d.id() == id && d.pairing_id == saved.pairing_id)
+    {
+        return Err(failure("notFound", "this device is not saved on this phone"));
+    }
+    if !matches!(destination, Destination::Iroh(_, Some(_), _))
+        && let Some(session) = phone.connected(&id)
+    {
         return Ok(session);
     }
     let connection = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -540,18 +632,20 @@ async fn establish(
     let handler = |scope: &str| {
         Arc::new(FromDesktop { app: app.clone(), connection, scope: scope.to_owned(), channels: channels.clone() })
     };
-    let (peer, link, scope, mut name, server, addr) = match destination {
-        Destination::Iroh(saved, code, host) => {
+    let (peer, link, scope, mut name, server, paired) = match destination {
+        Destination::Iroh(saved, code, list) => {
+            let host = list == Servers;
             let endpoint = phone.endpoint().await?;
             let (link, addr) = dial(endpoint, &saved.addr, code.is_none()).await?;
-            let (link, welcome, send, recv) =
-                ide_pair::hello(link, &device_name(), code).await.map_err(|e| match e {
-                    ide_pair::PairError::Refused(m) => failure("permissionDenied", m),
-                    e => failure("unavailable", e),
-                })?;
+            let device_name = if saved.device_name.is_empty() { device_type() } else { &saved.device_name };
+            let (link, welcome, send, recv) = ide_pair::hello(link, device_name, code).await.map_err(|e| match e {
+                ide_pair::PairError::Refused(m) => failure("permissionDenied", m),
+                e => failure("unavailable", e),
+            })?;
             let scope = ide_pair::scope_for(&endpoint.id().to_string());
             let name = if host { saved.name.clone() } else { welcome.desktop };
-            (Peer::connect(recv, send, handler(&scope)), Link::Iroh(link), scope, name, host, Some(addr))
+            let paired = PairedDesktop { name: name.clone(), addr, pairing_id: welcome.pairing_id, ..saved.clone() };
+            (Peer::connect(recv, send, handler(&scope)), Link::Iroh(link), scope, name, host, Some(paired))
         }
         Destination::Ssh(profile, start) => {
             let ssh::Opened { stream, scope, link } = ssh::open(app, profile, start).await?;
@@ -580,11 +674,11 @@ async fn establish(
     // own instance id; an interactive desktop implements the mobile host grant instead.
     let daemon = supports("host_instance") && !supports("mobile_host_allow");
     let host = server || daemon;
-    let transport = if let Some(addr) = addr {
+    let transport = if let Some(paired) = paired {
         if host {
-            name = phone.remember_paired_host(PairedDesktop { name, addr })?;
+            name = phone.remember_paired_host(paired)?;
         } else {
-            phone.remember_desktop(PairedDesktop { name: name.clone(), addr })?;
+            phone.remember_desktop(paired)?;
         }
         Transport::Iroh
     } else {
@@ -634,6 +728,24 @@ async fn establish(
 
 #[tauri::command]
 fn phone_status(app: AppHandle, phone: State<'_, Phone>) -> Reply<PhoneStatus> {
+    phone.retry_unpair.notify_waiters();
+    let servers = phone.records(Servers)?;
+    let computers = phone.records(Computers)?;
+    phone.pairing_started.call_once(|| {
+        if !servers.is_empty() || !computers.is_empty() {
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = handle.state::<Phone>().endpoint().await {
+                    eprintln!("Cannot prepare phone endpoint: {}", e.message);
+                }
+            });
+        }
+        for (list, records) in [(Servers, &servers), (Computers, &computers)] {
+            for peer in records.iter().filter(|d| d.pending_unpair) {
+                unpair::Pending { list, peer: peer.clone() }.start(app.clone(), false);
+            }
+        }
+    });
     let routes = phone.connections.lock().clone();
     let entry = |id: String, name, transport| {
         let c = routes.get(&id);
@@ -646,8 +758,12 @@ fn phone_status(app: AppHandle, phone: State<'_, Phone>) -> Reply<PhoneStatus> {
         }
     };
     let paired = |d: PairedDesktop| entry(d.id(), d.name, Transport::Iroh);
-    let mut hosts: Vec<_> = phone.hosts().into_iter().map(paired).collect();
-    let desktops = phone.desktops().into_iter().map(paired).filter(|d| !hosts.iter().any(|h| h.id == d.id)).collect();
+    let mut hosts: Vec<_> = servers.into_iter().filter(|d| !d.pending_unpair).map(paired).collect();
+    let desktops = computers
+        .into_iter()
+        .filter(|d| !d.pending_unpair && !hosts.iter().any(|h| h.id == d.id()))
+        .map(paired)
+        .collect();
     // An unreadable ssh.json hides only the SSH servers, never the paired desktops and hosts;
     // saving refuses to overwrite it, so the file is kept for a fixed build.
     for profile in ssh::profiles(&app).unwrap_or_default() {
@@ -675,17 +791,22 @@ fn ticket(code: &str) -> Reply<ide_pair::Ticket> {
 }
 
 #[tauri::command]
-fn phone_pair_preview(code: String) -> Reply<Value> {
+fn phone_pair_preview(phone: State<'_, Phone>, code: String) -> Reply<Value> {
     let ticket = ticket(&code)?;
-    Ok(json!({ "name": ticket.desktop, "id": ticket.addr.id.to_string() }))
+    let name = phone.pairing_name(&ticket.addr)?;
+    Ok(json!({ "name": ticket.desktop, "id": ticket.addr.id.to_string(), "deviceName": name }))
 }
 
 /// Pairs with the desktop or remote host whose code the user scanned or pasted.
 #[tauri::command]
-async fn phone_pair(app: AppHandle, phone: State<'_, Phone>, code: String) -> Reply<PhoneSession> {
+async fn phone_pair(app: AppHandle, phone: State<'_, Phone>, code: String, device_name: String) -> Reply<PhoneSession> {
     let ticket = ticket(&code)?;
-    let desktop = PairedDesktop { name: ticket.desktop, addr: ticket.addr };
-    connect(&app, &phone, Destination::Iroh(&desktop, Some(&ticket.code), false)).await
+    let name = device_name.trim();
+    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return Err(failure("invalidDeviceName", "Invalid device name."));
+    }
+    let desktop = PairedDesktop { device_name: name.to_owned(), ..PairedDesktop::new(ticket.desktop, ticket.addr) };
+    connect(&app, &phone, Destination::Iroh(&desktop, Some(&ticket.code), Computers)).await
 }
 
 /// Connects to a saved route by id, never by a desktop's SSH configuration name.
@@ -699,11 +820,10 @@ async fn phone_connect(
     if let Some(session) = phone.connected(&desktop) {
         return Ok(session);
     }
-    if let Some(saved) = phone.hosts().into_iter().find(|d| d.id() == desktop) {
-        return connect(&app, &phone, Destination::Iroh(&saved, None, true)).await;
-    }
-    if let Some(saved) = phone.desktop(&desktop) {
-        return connect(&app, &phone, Destination::Iroh(&saved, None, false)).await;
+    for list in [Servers, Computers] {
+        if let Some(saved) = phone.saved(list)?.find(|d| d.id() == desktop) {
+            return connect(&app, &phone, Destination::Iroh(&saved, None, list)).await;
+        }
     }
     let profile = ssh::profiles(&app)?
         .into_iter()
@@ -714,11 +834,17 @@ async fn phone_connect(
 
 /// Saves a host the desktop let this phone reach directly (`mobile_host_allow`'s answer).
 #[tauri::command]
-async fn phone_host_save(phone: State<'_, Phone>, name: String, addr: Value) -> Reply<String> {
+async fn phone_host_save(
+    phone: State<'_, Phone>,
+    name: String,
+    addr: Value,
+    pairing_id: Option<String>,
+) -> Reply<String> {
     let addr: iroh::EndpointAddr = serde_json::from_value(addr).map_err(|e| failure("invalidInput", e))?;
     let id = addr.id.to_string();
     let _one = phone.connecting.lock().await;
-    phone.remember_allowed_host(name, addr)?;
+    let host = PairedDesktop { pairing_id: pairing_id.unwrap_or_default(), ..PairedDesktop::new(name, addr) };
+    phone.remember_allowed_host(host)?;
     Ok(id)
 }
 
@@ -737,39 +863,20 @@ fn phone_disconnect(phone: State<'_, Phone>, connection: Option<u64>, desktop: O
     phone.disconnect(connection);
 }
 
-/// Forgetting locally never dials another backend. Only an explicit acknowledgement means revoked.
 #[tauri::command]
-async fn phone_forget(app: AppHandle, phone: State<'_, Phone>, desktop: String, revoke: bool) -> Reply<bool> {
+async fn phone_forget(app: AppHandle, phone: State<'_, Phone>, desktop: String) -> Reply<()> {
     let _one = phone.connecting.lock().await;
-    let connection = phone.connections.lock().get(&desktop).cloned();
-    let mut revoked = false;
-    if revoke && let Some(c) = connection.filter(|c| c.session.host && matches!(c.link, Link::Iroh(_))) {
-        let device = phone.endpoint().await?.id().to_string();
-        let call = json!({ "window": format!("{}0", c.scope), "cmd": "phone_revoke", "args": { "device": device } });
-        revoked = matches!(
-            tokio::time::timeout(Duration::from_secs(5), c.peer.request::<_, bool>("invoke", call, None)).await,
-            Ok(Ok(true))
-        );
-    }
-    if desktop.starts_with("ssh:") {
+    let pending = if desktop.starts_with("ssh:") {
         ssh::forget(&app, &desktop)?;
+        None
     } else {
-        let mut desktops = phone.desktops();
-        let mut hosts = phone.hosts();
-        if !desktops.iter().chain(&hosts).any(|d| d.id() == desktop) {
-            return Err(failure("notFound", "this device is not saved on this phone"));
-        }
-        if desktops.iter().any(|d| d.id() == desktop) {
-            desktops.retain(|d| d.id() != desktop);
-            phone.save_desktops(&desktops)?;
-        }
-        if hosts.iter().any(|d| d.id() == desktop) {
-            hosts.retain(|d| d.id() != desktop);
-            phone.save_hosts(&hosts)?;
-        }
-    }
+        Some(phone.queue_unpair(&desktop)?)
+    };
     phone.drop_route(&desktop);
-    Ok(revoked)
+    if let Some(request) = pending {
+        request.start(app, true);
+    }
+    Ok(())
 }
 
 /// Discard the old workbench callbacks on switch.
@@ -878,24 +985,7 @@ pub fn run() {
     builder
         .setup(|app| {
             let data = app.path().app_data_dir()?;
-            app.manage(Phone {
-                key_file: data.join("phone.key"),
-                legacy_desktop_file: data.join("desktop.json"),
-                desktops_file: data.join("desktops.json"),
-                hosts_file: data.join("hosts.json"),
-                relays_file: data.join("relays.json"),
-                endpoint: tokio::sync::OnceCell::new(),
-                connections: Mutex::default(),
-                connecting: tokio::sync::Mutex::new(()),
-                cancel_connect: tokio::sync::broadcast::channel(16).0,
-            });
-            let handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                let phone = handle.state::<Phone>();
-                if !phone.desktops().is_empty() || !phone.hosts().is_empty() {
-                    let _ = phone.endpoint().await;
-                }
-            });
+            app.manage(Phone::new(&data));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -924,59 +1014,63 @@ mod tests {
     use super::*;
     use iroh::address_lookup::memory::MemoryLookup;
 
-    fn phone(dir: &std::path::Path) -> Phone {
-        Phone {
-            key_file: dir.join("phone.key"),
-            legacy_desktop_file: dir.join("desktop.json"),
-            desktops_file: dir.join("desktops.json"),
-            hosts_file: dir.join("hosts.json"),
-            relays_file: dir.join("relays.json"),
-            endpoint: tokio::sync::OnceCell::new(),
-            connections: Mutex::default(),
-            connecting: tokio::sync::Mutex::new(()),
-            cancel_connect: tokio::sync::broadcast::channel(16).0,
-        }
+    fn desktop(name: &str) -> PairedDesktop {
+        PairedDesktop::new(name.into(), iroh::EndpointAddr::new(iroh::SecretKey::generate().public()))
     }
 
-    fn desktop(name: &str) -> PairedDesktop {
-        PairedDesktop { name: name.into(), addr: iroh::EndpointAddr::new(iroh::SecretKey::generate().public()) }
+    #[test]
+    fn name_suggestions_survive_restart_and_do_not_share_edits_with_another_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let laptop = desktop("Studio");
+        let server = desktop("Build");
+        let first = Phone::new(dir.path());
+        let suggestion = first.pairing_name(&laptop.addr).unwrap();
+        let (alias, kind) = suggestion.split_once(" · ").unwrap();
+        assert_eq!(alias.split_whitespace().count(), 2);
+        assert_eq!(kind, device_type());
+        assert!(first.endpoint.get().is_none());
+        first.remember_desktop(PairedDesktop { device_name: "My phone".into(), ..laptop.clone() }).unwrap();
+        let restarted = Phone::new(dir.path());
+        assert_eq!(restarted.pairing_name(&laptop.addr).unwrap(), "My phone");
+        assert_eq!(restarted.pairing_name(&server.addr).unwrap(), suggestion);
     }
 
     #[test]
     fn allowing_a_scanned_host_keeps_one_entry_under_its_ssh_alias() {
         let dir = tempfile::tempdir().unwrap();
-        let phone = phone(dir.path());
+        let phone = Phone::new(dir.path());
         let host = desktop("box");
         phone.remember_paired_host(host.clone()).unwrap();
-        phone.remember_allowed_host("ssh-123".into(), host.addr.clone()).unwrap();
-        assert_eq!(phone.hosts().len(), 1);
-        assert_eq!(phone.hosts()[0].id(), host.id());
-        assert_eq!(phone.hosts()[0].name, "ssh-123");
+        phone.remember_allowed_host(PairedDesktop { name: "ssh-123".into(), ..host.clone() }).unwrap();
+        let hosts = phone.records(Servers).unwrap();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].id(), host.id());
+        assert_eq!(hosts[0].name, "ssh-123");
     }
 
     #[test]
     fn scanned_hosts_keep_ssh_aliases_and_do_not_replace_namesakes() {
         let dir = tempfile::tempdir().unwrap();
-        let phone = phone(dir.path());
+        let phone = Phone::new(dir.path());
         let original = desktop("box");
-        phone.save_hosts(std::slice::from_ref(&original)).unwrap();
+        phone.save_records(Servers, std::slice::from_ref(&original)).unwrap();
         let other = desktop("box");
         let name = phone.remember_paired_host(other.clone()).unwrap();
         assert_ne!(name, "box");
-        assert_eq!(phone.hosts().iter().find(|h| h.name == name).unwrap().id(), other.id());
+        assert_eq!(phone.saved(Servers).unwrap().find(|h| h.name == name).unwrap().id(), other.id());
         assert_eq!(
             phone.remember_paired_host(PairedDesktop { name: "new".into(), ..original.clone() }).unwrap(),
             "box"
         );
-        assert_eq!(phone.hosts().iter().find(|h| h.name == "box").unwrap().id(), original.id());
-        assert_eq!(phone.hosts().len(), 2);
-        assert!(phone.desktops().is_empty());
+        assert_eq!(phone.saved(Servers).unwrap().find(|h| h.name == "box").unwrap().id(), original.id());
+        assert_eq!(phone.saved(Servers).unwrap().count(), 2);
+        assert_eq!(phone.saved(Computers).unwrap().count(), 0);
     }
 
     #[test]
     fn the_configured_relays_are_parsed_and_invalid_ones_skipped() {
         let dir = tempfile::tempdir().unwrap();
-        let phone = phone(dir.path());
+        let phone = Phone::new(dir.path());
         // Without relays.json, pairing falls back to the built-in relay.
         assert_eq!(phone.relays(), vec![ide_pair::OPENIDEA_RELAY.parse().unwrap()]);
         std::fs::write(&phone.relays_file, r#"["https://relay.example.net", "not-a-url"]"#).unwrap();
@@ -988,48 +1082,49 @@ mod tests {
     #[test]
     fn the_desktop_paired_before_several_desktops_is_kept() {
         let dir = tempfile::tempdir().unwrap();
-        let phone = phone(dir.path());
+        let phone = Phone::new(dir.path());
         let old = desktop("Laptop");
-        std::fs::write(&phone.legacy_desktop_file, serde_json::to_vec(&old).unwrap()).unwrap();
-        assert_eq!(phone.desktops().iter().map(PairedDesktop::id).collect::<Vec<_>>(), vec![old.id()]);
+        let legacy = json!({ "name": old.name, "addr": old.addr });
+        std::fs::write(&phone.legacy_desktop_file, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert_eq!(phone.saved(Computers).unwrap().map(|d| d.id()).collect::<Vec<_>>(), vec![old.id()]);
 
         phone.remember_desktop(desktop("Mac mini")).unwrap();
-        assert_eq!(phone.desktops().iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Mac mini", "Laptop"]);
+        assert_eq!(phone.saved(Computers).unwrap().map(|d| d.name).collect::<Vec<_>>(), ["Mac mini", "Laptop"]);
         assert!(!phone.legacy_desktop_file.exists());
     }
 
     #[test]
     fn a_desktop_used_again_moves_first_under_its_new_name() {
         let dir = tempfile::tempdir().unwrap();
-        let phone = phone(dir.path());
+        let phone = Phone::new(dir.path());
         let laptop = desktop("Laptop");
         phone.remember_desktop(laptop.clone()).unwrap();
         phone.remember_desktop(desktop("Mac mini")).unwrap();
         phone.remember_desktop(PairedDesktop { name: "Work Laptop".into(), ..laptop.clone() }).unwrap();
-        assert_eq!(phone.desktops().iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Work Laptop", "Mac mini"]);
-        assert_eq!(phone.desktop(&laptop.id()).unwrap().name, "Work Laptop");
+        assert_eq!(phone.saved(Computers).unwrap().map(|d| d.name).collect::<Vec<_>>(), ["Work Laptop", "Mac mini"]);
+        assert_eq!(phone.saved(Computers).unwrap().find(|d| d.id() == laptop.id()).unwrap().name, "Work Laptop");
     }
 
     #[test]
     fn identically_named_servers_do_not_overwrite_one_another() {
         let dir = tempfile::tempdir().unwrap();
-        let phone = phone(dir.path());
+        let phone = Phone::new(dir.path());
         let one = desktop("devbox");
         let two = desktop("devbox");
-        phone.remember_allowed_host(one.name.clone(), one.addr.clone()).unwrap();
-        phone.remember_allowed_host(two.name.clone(), two.addr.clone()).unwrap();
-        phone.remember_allowed_host("renamed".into(), one.addr.clone()).unwrap();
-        assert_eq!(phone.hosts().iter().map(PairedDesktop::id).collect::<Vec<_>>(), [one.id(), two.id()]);
-        assert_eq!(phone.hosts()[0].name, "renamed");
+        phone.remember_allowed_host(one.clone()).unwrap();
+        phone.remember_allowed_host(two.clone()).unwrap();
+        phone.remember_allowed_host(PairedDesktop { name: "renamed".into(), ..one.clone() }).unwrap();
+        assert_eq!(phone.saved(Servers).unwrap().map(|d| d.id()).collect::<Vec<_>>(), [one.id(), two.id()]);
+        assert_eq!(phone.saved(Servers).unwrap().next().unwrap().name, "renamed");
     }
 
     #[tokio::test]
     async fn disconnect_releases_pending_commands_without_forgetting_the_desktop() {
         let dir = tempfile::tempdir().unwrap();
-        let phone = phone(dir.path());
+        let phone = Phone::new(dir.path());
         let server = ide_pair::bind_local(true).await;
         let client = ide_pair::bind_local(false).await;
-        let saved = PairedDesktop { name: "Laptop".into(), addr: server.addr() };
+        let saved = PairedDesktop::new("Laptop".into(), server.addr());
         phone.remember_desktop(saved.clone()).unwrap();
         let (link, server_link) = tokio::join!(client.connect(saved.addr.clone(), ide_pair::ALPN), async {
             server.accept().await.unwrap().await.unwrap()
@@ -1068,7 +1163,7 @@ mod tests {
                 assert!(phone.connection(1).is_none());
                 phone.disconnect(Some(2));
                 assert!(phone.connection(2).is_none());
-                assert!(phone.desktop(&saved.id()).is_some());
+                assert!(phone.saved(Computers).unwrap().any(|d| d.id() == saved.id()));
                 assert!(tokio::time::timeout(Duration::from_secs(2), request).await.unwrap().is_err());
             }
         }

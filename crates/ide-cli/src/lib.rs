@@ -32,11 +32,14 @@ pub struct Request {
     pub targets: Vec<Target>,
     #[serde(default)]
     pub diff: bool,
+    /// Files open in a window of their own.
+    #[serde(default)]
+    pub new_window: bool,
 }
 
 impl Request {
     pub fn open(targets: Vec<Target>) -> Self {
-        Self { version: PROTOCOL_VERSION, targets, diff: false }
+        Self { version: PROTOCOL_VERSION, targets, diff: false, new_window: false }
     }
 }
 

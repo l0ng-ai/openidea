@@ -45,6 +45,7 @@ import { installValueEditorActions } from "./valueEditorActions";
 import { registerResultTabActions } from "./resultTabActions";
 import { colorVar, supportsExplain } from "./model";
 import { parseJetbrainsDataSources } from "./jetbrainsDataSources";
+import { offerProjectDataSources } from "./projectDataSources";
 import { DB_CONSOLES_ROOT, SQL_LANGUAGE } from "./sqlLanguage";
 import { TABLE_KIND, tableTitle, type TableRef } from "./tableInput";
 import { DIAGRAM_KIND, diagramTitle } from "./erDiagram";
@@ -57,6 +58,16 @@ import {
   DB_TOOL_WINDOW,
   consoleSource,
   consoleDecorations,
+  alternateRowColors,
+  setAlternateRowColors,
+  TABLE_COLOR_MAPPINGS,
+  tableColorMapping,
+  setTableColorMapping,
+  TABLE_COLOR_MAPPING_SCOPES,
+  tableColorMappingScope,
+  setTableColorMappingScope,
+  colorBooleanColumns,
+  setColorBooleanColumns,
   inEditorResults,
   setInEditorResults,
   loadSources,
@@ -259,6 +270,7 @@ export function activate(): () => void {
     }),
     registerDatabaseWindow(),
     registerResultsDestination(),
+    offerProjectDataSources(),
     // Dropping column rows on an editor inserts their names at the drop position, one per caret.
     registerEditorDropHandler({
       accepts: (type) => type === DB_COLUMNS_DRAG,
@@ -537,6 +549,46 @@ export function activate(): () => void {
         keywords: ["inline", "results", "console", "grid"],
         toggled: () => inEditorResults(),
         run: () => setInEditorResults(!inEditorResults()),
+      },
+      {
+        id: "db.toggleAlternateRowColors",
+        title: "Alternate Row Colors",
+        description: "Shade every second row of data grids",
+        category: "Tools",
+        keywords: ["striped", "zebra", "rows", "grid"],
+        toggled: () => alternateRowColors(),
+        run: () => setAlternateRowColors(!alternateRowColors()),
+      },
+      ...TABLE_COLOR_MAPPINGS.map(({ mapping, action, title, description }) => ({
+        id: action,
+        title,
+        description,
+        category: "Tools",
+        keywords: ["heatmap", "color", "numbers", "grid"],
+        toggled: () => tableColorMapping() === mapping,
+        run: () => setTableColorMapping(mapping),
+      })),
+      // The range and the boolean switch apply to a mapping: while it is Off they are disabled and
+      // unchecked, as IDEA's are before a mode is picked.
+      ...TABLE_COLOR_MAPPING_SCOPES.map(({ scope, action, title, description }) => ({
+        id: action,
+        title,
+        description,
+        category: "Tools",
+        keywords: ["heatmap", "color", "range", "grid"],
+        enabled: () => tableColorMapping() !== "off",
+        toggled: () => tableColorMapping() !== "off" && tableColorMappingScope() === scope,
+        run: () => setTableColorMappingScope(scope),
+      })),
+      {
+        id: "db.toggleColorBooleanColumns",
+        title: "Color Boolean Columns",
+        description: "Table Color Mapping also shades the true and false cells of boolean columns",
+        category: "Tools",
+        keywords: ["heatmap", "color", "boolean", "true", "false", "grid"],
+        enabled: () => tableColorMapping() !== "off",
+        toggled: () => tableColorMapping() !== "off" && colorBooleanColumns(),
+        run: () => setColorBooleanColumns(!colorBooleanColumns()),
       },
       {
         id: "db.executeScript",

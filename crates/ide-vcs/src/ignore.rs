@@ -376,7 +376,7 @@ mod tests {
     #[test]
     fn concurrent_writer_is_detected_without_overwriting_it() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let file = root.join(".gitignore");
         fs::write(&file, "before\n").unwrap();
         let before = snapshot(&file).unwrap();

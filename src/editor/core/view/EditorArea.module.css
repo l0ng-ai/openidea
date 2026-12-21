@@ -650,3 +650,13 @@
 :global(:root[data-form-factor="phone"]) .replaceButtons > button {
   min-height: var(--h-list-row);
 }
+.loadingPane {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  color: var(--fg-muted);
+  font-size: var(--fs-ui);
+}

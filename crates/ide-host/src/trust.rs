@@ -71,7 +71,7 @@ impl TrustStore {
                 let projects = ide_workspace::RecentProjects::load(config)
                     .paths()
                     .into_iter()
-                    .filter_map(|p| dunce::canonicalize(p).ok())
+                    .filter_map(|p| ide_core::canonicalize(p).ok())
                     .collect();
                 let migrated = TrustDecisions { projects, ..Default::default() };
                 persist(&file, &migrated).map(|()| migrated)
@@ -166,6 +166,28 @@ impl TrustStore {
                 || self.inherited.lock().contains(&root)))
     }
 
+    /// Nearest trusted root enclosing `path` (`projects`, `inherited`, then `locations`),
+    /// returning `None` if `path` or any intermediate ancestor is explicitly restricted.
+    /// For a `locations` match, returns `canon` itself so workspace tool lookups stay inside
+    /// `path` instead of walking into a broad trusted folder like `~/`.
+    pub(crate) fn trusted_enclosing_root(&self, path: &Path) -> IdeResult<Option<PathBuf>> {
+        let canon = project_folder(path)?;
+        let decisions = self.decisions()?;
+        let inherited = self.inherited.lock();
+        for ancestor in canon.ancestors() {
+            if decisions.restricted.iter().any(|r| r == ancestor) {
+                return Ok(None);
+            }
+            if decisions.projects.iter().any(|p| p == ancestor) || inherited.iter().any(|p| p == ancestor) {
+                return Ok(Some(ancestor.to_path_buf()));
+            }
+            if decisions.locations.iter().any(|p| p == ancestor) {
+                return Ok(Some(canon));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn window_trusted(&self, root: &Path) -> IdeResult<bool> {
         if !self.trusted(root)? {
             return Ok(false);
@@ -184,7 +206,7 @@ impl TrustStore {
 
     /// Trusts `path` for this process without recording a decision (see [`TRUSTED_ROOT_ENV`]).
     pub fn inherit(&self, path: &Path) -> IdeResult<()> {
-        let root = dunce::canonicalize(path)?;
+        let root = ide_core::canonicalize(path)?;
         let mut inherited = self.inherited.lock();
         if !inherited.contains(&root) {
             inherited.push(root);
@@ -193,7 +215,7 @@ impl TrustStore {
     }
 
     pub fn decide(&self, path: &Path, trusted: bool, folder: bool) -> IdeResult<()> {
-        let root = match dunce::canonicalize(path) {
+        let root = match ide_core::canonicalize(path) {
             Ok(root) => root,
             Err(_) if !trusted && path.is_absolute() => path.to_path_buf(),
             Err(error) => return Err(error.into()),
@@ -219,7 +241,7 @@ impl TrustStore {
     }
 
     pub fn add_location(&self, path: &Path) -> IdeResult<()> {
-        let root = dunce::canonicalize(path)?;
+        let root = ide_core::canonicalize(path)?;
         if !root.is_dir() {
             return Err(IdeError::invalid("trusted location must be an existing directory"));
         }
@@ -245,7 +267,7 @@ impl TrustStore {
 
 /// `path` without symlinks. The error for a missing folder names it.
 fn project_folder(path: &Path) -> IdeResult<PathBuf> {
-    dunce::canonicalize(path).map_err(|e| match e.kind() {
+    ide_core::canonicalize(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => {
             IdeError::not_found(format!("Project folder does not exist: {}", path.display()))
         }
@@ -365,6 +387,7 @@ impl crate::Host {
             let previous = project.trusted.swap(trusted, std::sync::atomic::Ordering::AcqRel);
             // Notify workspace windows when an attached-only member's trust changes, even if the
             // container window's own `window_trusted` boolean did not flip.
+            let mut member_trust_changed = false;
             if let Ok(Some(workspace)) = Self::in_place(|| ide_workspace::workspace::Workspace::load(&project.root)) {
                 let mut known = project.member_trust.write();
                 let current_members: std::collections::BTreeSet<PathBuf> =
@@ -373,6 +396,7 @@ impl crate::Host {
                 for member in current_members {
                     let member_trusted = self.trust.trusted(&member).unwrap_or(false);
                     if known.insert(member.clone(), member_trusted) != Some(member_trusted) {
+                        member_trust_changed = true;
                         project.sink.emit(ide_core::IdeEvent::ProjectTrustChanged {
                             root: member.into(),
                             trusted: member_trusted,
@@ -381,6 +405,11 @@ impl crate::Host {
                 }
             }
             if previous == trusted {
+                // Reconfigure running LSP servers when an attached member or external content
+                // root's trust may have flipped so servers switch between project and bundled SDKs.
+                if member_trust_changed || roots.iter().any(|r| r != &project.root) {
+                    project.lsp.reconfigure().await;
+                }
                 continue;
             }
             // Maven reactor modules outside the project are content roots of a trusted project only.
@@ -445,6 +474,7 @@ impl crate::Host {
                 project.flutter.stop();
                 project.devtools.stop();
                 project.widget_preview.stop();
+                project.android_preview.stop();
                 self.processes.kill_project(&project.root);
                 project.notebooks.restrict().await;
                 let windows: Vec<_> = self

@@ -17,8 +17,13 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, OnceLock};
+
+/// Desktop-installed opener turning a paired iroh P2P host id into a [`RemoteFs`].
+pub type IrohFsOpener = Arc<dyn Fn(&str) -> Pin<Box<dyn Future<Output = IdeResult<RemoteFs>> + Send>> + Send + Sync>;
 
 /// Progress of a transfer: (project-relative path, index, total).
 pub type Progress<'a> = &'a mut (dyn FnMut(&str, usize, usize) + Send);
@@ -48,6 +53,7 @@ pub struct DeploymentRoot {
 
 pub struct RemoteService {
     ssh: Arc<SshManager>,
+    iroh_fs: OnceLock<IrohFsOpener>,
     /// Local copies of remote files, separated by filesystem connection.
     cache: PathBuf,
     edits: Mutex<HashMap<PathBuf, RemoteEdit>>,
@@ -112,7 +118,12 @@ pub fn run_target(settings: &Settings, id: &str) -> IdeResult<RunTarget> {
 
 impl RemoteService {
     pub fn new(ssh: Arc<SshManager>, cache: PathBuf) -> Self {
-        Self { ssh, cache, edits: Mutex::default(), runs: RemoteRuns::new() }
+        Self { ssh, iroh_fs: OnceLock::new(), cache, edits: Mutex::default(), runs: RemoteRuns::new() }
+    }
+
+    /// Registers the desktop iroh P2P filesystem opener for [`FsConnection::Iroh`].
+    pub fn set_iroh_fs(&self, opener: IrohFsOpener) {
+        let _ = self.iroh_fs.set(opener);
     }
 
     async fn fs(&self, connection: &FsConnection) -> IdeResult<RemoteFs> {
@@ -133,6 +144,15 @@ impl RemoteService {
             FsConnection::Ftp { server, secure, ftp } => {
                 let password = password.or_else(|| self.ssh.password(&ide_ssh::ftp::secret_key(server)));
                 Ok(RemoteFs::Ftp(ide_ssh::ftp::FtpFs::connect(ftp, *secure, password).await?))
+            }
+            FsConnection::Iroh { host } => {
+                if host.is_empty() {
+                    return Err(IdeError::invalid("the connection has no P2P host"));
+                }
+                let opener = self.iroh_fs.get().ok_or_else(|| {
+                    IdeError::unavailable("P2P filesystem access is only available from OpenIDEA Desktop")
+                })?;
+                opener(host).await
             }
         }
     }
@@ -808,6 +828,7 @@ fn cache_key(connection: &FsConnection) -> String {
         FsConnection::Local => "local".to_owned(),
         FsConnection::Sftp { ssh } => format!("sftp-{ssh}"),
         FsConnection::Ftp { server, .. } => format!("ftp-{server}"),
+        FsConnection::Iroh { host } => format!("iroh-{host}"),
     }
 }
 

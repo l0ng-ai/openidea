@@ -28,6 +28,12 @@
 .fitWidth .inner {
   width: 100%;
 }
+.hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+}
 .heading {
   margin: 0 0 10px;
   font-size: calc(18px + var(--agent-font-zoom, 0px));
@@ -53,6 +59,12 @@
   padding: 0 8px;
   color: var(--fg-subtle);
   font-size: var(--fs-small);
+}
+:global([data-agent-custom-chat]) .where {
+  --fs-ui: var(--agent-ui-fs);
+  --fs-small: var(--agent-ui-fs-small);
+  --fs-tiny: var(--agent-ui-fs-tiny);
+  font-family: var(--font-ui);
 }
 .where > button {
   flex: 0 1 auto;
@@ -159,65 +171,57 @@
   display: none;
 }
 
-.workingFolder,
-.checkout,
 .shared {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
   margin: var(--space-3) 0 0;
-  padding: 0;
-  border: none;
+  padding: var(--space-3);
+  border: 1px solid var(--border-feedback-info);
+  border-radius: var(--radius-small);
+  background: var(--bg-feedback-info);
   overflow-wrap: anywhere;
 }
-.checkout legend,
-.workingFolder strong {
-  font-weight: 600;
-  margin-bottom: var(--space-2);
-}
-.workingFolder span,
-.create {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-.workingFolder small,
 .shared span {
   color: var(--fg-secondary);
   font-size: var(--fs-small);
 }
-.checkout label {
-  padding: var(--space-2);
-  border-radius: var(--radius-selection);
-  min-height: var(--phone-hit, 44px);
-}
-.checkout label:has(input:checked) {
-  background: var(--bg-tree-selected);
-}
-.shared {
-  border: 1px solid var(--border-feedback-info);
-  border-radius: var(--radius-small);
-  padding: var(--space-3);
-  background: var(--bg-feedback-info);
-}
-.create {
-  justify-content: flex-end;
-  margin-top: auto;
-}
 :global(:root[data-form-factor="phone"]) {
   .home.docked {
-    justify-content: flex-start;
+    justify-content: flex-end;
+    padding: var(--space-3) var(--space-3) calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
   }
-  .inner:has(.workingFolder) {
+  .home.docked .inner {
     flex: 1;
-    --composer-min-height: 4em;
+    gap: var(--space-1-5);
+    --composer-min-height: 3.5em;
+  }
+  .home.docked .hero {
+    order: 0;
+    flex: 1;
+    justify-content: center;
+    padding-block: var(--space-4);
+  }
+  .home.docked .heading {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 500;
+    color: var(--fg-secondary);
+  }
+  .home.docked .shared,
+  .home.docked .notes {
+    order: 1;
+    margin-top: 0;
+  }
+  .home.docked .where {
+    order: 2;
+    padding: 0 var(--space-1);
+  }
+  .home.docked .dockedComposer {
+    order: 3;
   }
   .where button,
-  .inner > button,
   .shared button {
-    min-height: 36px;
-  }
-  .create button {
-    min-height: 40px;
+    min-height: 32px;
   }
 }

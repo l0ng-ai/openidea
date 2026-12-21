@@ -3,7 +3,7 @@
  * cache of the tree, query consoles (file → data source) and their results.
  */
 import { readDesktopText } from "@/platform/desktopFiles";
-import { executeAction } from "@/platform/actions";
+import { executeActionQuietly } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
 import { hasMachineRoute } from "@/platform/tauriCore";
@@ -18,6 +18,7 @@ import {
   isCancelled,
   nextRequestId,
   type DataSource,
+  type DatabaseSettings,
   type DbCatalogSchema,
   type DbCompletion,
   type DbDatabases,
@@ -48,6 +49,15 @@ import {
   type FileDecoration,
 } from "@/workbench/contributions";
 import { workflowSettings } from "@/platform/workflowSettings";
+import {
+  COLOR_MAPPINGS,
+  COLOR_MAPPING_SCOPES,
+  DEFAULT_COLOR_BOOLEAN_COLUMNS,
+  DEFAULT_COLOR_MAPPING,
+  DEFAULT_COLOR_MAPPING_SCOPE,
+  type ColorMapping,
+  type ColorMappingScope,
+} from "@/platform/tableColorMapping";
 import { ask, confirm } from "@/workbench/messages";
 import {
   activeSchema,
@@ -133,6 +143,107 @@ export function inEditorResults(settings: unknown = useProject.getState().settin
 export async function setInEditorResults(on: boolean): Promise<void> {
   const settings = await call(commands.settingsSet("global", "database.inEditorResults", JSON.stringify(on)));
   useProject.setState({ settings });
+}
+
+/** Database › Alternate row colors: data grids shade every second row. */
+export function alternateRowColors(settings: unknown = useProject.getState().settings): boolean {
+  return (settings as { database?: { alternateRowColors?: unknown } } | null)?.database?.alternateRowColors === true;
+}
+
+export async function setAlternateRowColors(on: boolean): Promise<void> {
+  const settings = await call(commands.settingsSet("global", "database.alternateRowColors", JSON.stringify(on)));
+  useProject.setState({ settings });
+}
+
+/**
+ * Writes one Table Color Mapping setting, the global `database.<key>`, and shows it at once. The key and
+ * its value are checked against the `DatabaseSettings` the bindings generate from `ide-core`.
+ */
+async function writeTableColoring<
+  K extends keyof Pick<DatabaseSettings, "tableColorMapping" | "tableColorMappingScope" | "colorBooleanColumns">,
+>(key: K, value: NonNullable<DatabaseSettings[K]>): Promise<void> {
+  const settings = await call(commands.settingsSet("global", `database.${key}`, JSON.stringify(value)));
+  useProject.setState({ settings });
+}
+
+/**
+ * The modes of Table Color Mapping, in menu order (IDEA's Off / Sequential / Diverging). `label` is the
+ * menu row under the Table Color Mapping header, `title` the action's name on its own (Find Action).
+ */
+export const TABLE_COLOR_MAPPINGS = [
+  {
+    mapping: "off",
+    action: "db.tableColorMappingOff",
+    label: "Off",
+    title: "Table Color Mapping: Off",
+    description: "Do not shade the cells of data grids by value",
+  },
+  {
+    mapping: "sequential",
+    action: "db.tableColorMappingSequential",
+    label: "Sequential",
+    title: "Table Color Mapping: Sequential",
+    description: "Shade numeric cells of data grids in one color, strongest at the lowest value",
+  },
+  {
+    mapping: "diverging",
+    action: "db.tableColorMappingDiverging",
+    label: "Diverging",
+    title: "Table Color Mapping: Diverging",
+    description: "Shade numeric cells of data grids in two colors, towards the lowest and the highest value",
+  },
+] as const satisfies readonly { mapping: ColorMapping; [text: string]: string }[];
+
+/** The ranges of Table Color Mapping, in menu order (IDEA's Options). */
+export const TABLE_COLOR_MAPPING_SCOPES = [
+  {
+    scope: "column",
+    action: "db.tableColorMappingEachColumn",
+    label: "Each Column Independently",
+    title: "Table Color Mapping: Each Column Independently",
+    description: "Place each value in the range of its own column",
+  },
+  {
+    scope: "table",
+    action: "db.tableColorMappingWholeTable",
+    label: "Whole Table",
+    title: "Table Color Mapping: Whole Table",
+    description: "Place each value in the range of all numeric columns",
+  },
+] as const satisfies readonly { scope: ColorMappingScope; [text: string]: string }[];
+
+type TableColoringRead = {
+  database?: { tableColorMapping?: unknown; tableColorMappingScope?: unknown; colorBooleanColumns?: unknown };
+} | null;
+
+/** Table Coloring Options › Table Color Mapping: how data grids shade cells by value. Off until a mode is picked, as in IDEA. */
+export function tableColorMapping(settings: unknown = useProject.getState().settings): ColorMapping {
+  const stored = (settings as TableColoringRead)?.database?.tableColorMapping;
+  return COLOR_MAPPINGS.find((mapping) => mapping === stored) ?? DEFAULT_COLOR_MAPPING;
+}
+
+export async function setTableColorMapping(mapping: ColorMapping): Promise<void> {
+  await writeTableColoring("tableColorMapping", mapping);
+}
+
+/** Table Coloring Options › Options: the range a value is placed in. The whole table unless set, as in IDEA. */
+export function tableColorMappingScope(settings: unknown = useProject.getState().settings): ColorMappingScope {
+  const stored = (settings as TableColoringRead)?.database?.tableColorMappingScope;
+  return COLOR_MAPPING_SCOPES.find((scope) => scope === stored) ?? DEFAULT_COLOR_MAPPING_SCOPE;
+}
+
+export async function setTableColorMappingScope(scope: ColorMappingScope): Promise<void> {
+  await writeTableColoring("tableColorMappingScope", scope);
+}
+
+/** Table Coloring Options › Color Boolean Columns: a mapping also shades boolean cells. On unless switched off, as in IDEA. */
+export function colorBooleanColumns(settings: unknown = useProject.getState().settings): boolean {
+  const stored = (settings as TableColoringRead)?.database?.colorBooleanColumns;
+  return typeof stored === "boolean" ? stored : DEFAULT_COLOR_BOOLEAN_COLUMNS;
+}
+
+export async function setColorBooleanColumns(on: boolean): Promise<void> {
+  await writeTableColoring("colorBooleanColumns", on);
 }
 
 /** One line of the consoles' Output log (IDEA's Database Console output). */
@@ -1450,6 +1561,7 @@ const consoleScopes = new Map<string, ConsoleScope>();
 const closingConsoles = new Map<string, Promise<unknown>>();
 const pendingExplains = new Map<string, RequestId>();
 const stopResultDelivery = new Map<RequestId, () => void>();
+const cancelWaiters = new Map<RequestId, Set<() => void>>();
 const incompleteResultDelivery = Symbol("incomplete SQL result delivery");
 const streamingResultTabs = new Set<number>();
 
@@ -1534,6 +1646,10 @@ useProject.subscribe((state, previous) => {
   consoleScopes.clear();
   closingConsoles.clear();
   pendingExplains.clear();
+  for (const waiters of cancelWaiters.values()) {
+    for (const abort of [...waiters]) abort();
+  }
+  cancelWaiters.clear();
   lastUsed.clear();
   if (useDatabase.getState().pausedConsoleMetadata.size) useDatabase.setState({ pausedConsoleMetadata: new Set() });
 });
@@ -1881,6 +1997,7 @@ function withConsoleConnection<T>(
   id: string,
   path: string | undefined,
   op: (console: string | null, manual: boolean | null) => Promise<T>,
+  request?: RequestId,
 ) {
   const current = databaseRequest(id);
   return withConnection(id, async () => {
@@ -1889,13 +2006,13 @@ function withConsoleConnection<T>(
     const key = consoleScopeKey(id, path);
     // A reopened editor waits for the previous session's release before using the same path.
     const closing = closingConsoles.get(key);
-    if (closing) await closing;
+    if (closing) await raceCancel(request, closing);
     if (!current()) throw new IpcError({ kind: "cancelled", message: tx("Cancelled") });
     const scope = openConsoleScope(id, path);
-    await scope.modeRequest;
+    await raceCancel(request, scope.modeRequest);
     if (!current() || scope.retired) throw new IpcError({ kind: "cancelled", message: tx("Cancelled") });
     const manual = driver === "postgres" ? consoleUsesManualCommit(useDatabase.getState(), id, path) : null;
-    if (manual) await ensureConsoleManual(scope, current);
+    if (manual) await raceCancel(request, ensureConsoleManual(scope, current));
     if (scope.retired) throw new IpcError({ kind: "cancelled", message: tx("Cancelled") });
     return op(path, manual);
   });
@@ -2004,53 +2121,58 @@ async function run(
   // Only a query that is safe to run again has its cells cut: the whole value is read by running it again.
   const driver = sourceById(id)?.driver ?? "sqlite";
   const cellLimit = statements.every((s) => isReadOnlyQuery(s.text, driver)) ? CELL_LIMIT : null;
-  const outcomes = await withConsoleConnection(id, path, async (console, manual) => {
-    const execute = async () => {
-      progress?.emit({ type: "started", index: 0 });
-      const outcomes = await call(
-        commands.dbExecute(request, id, statements, skip, maxRows, schema || null, cellLimit, console, manual),
-      ).catch((error: unknown) => {
-        if (isCancelled(error)) progress?.onStatementCancelled();
-        throw error;
-      });
-      outcomes.forEach((outcome, index) => progress?.emit({ type: "completed", index, outcome }));
-      return outcomes;
-    };
-    if (!progress || statements.length === 1 || !hostSupports("db_execute_stream")) return execute();
-    const outcomes: DbStatementOutcome[] = [];
-    return streamExecution({
-      request,
-      commandName: "db_execute_stream",
-      current: progress.current,
-      onEvent: (event) => {
-        if (event.type === "started" || event.type === "completed") {
-          if (event.type === "completed") outcomes.push(event.outcome);
-          progress.emit(event);
-        }
-      },
-      onStatementCancelled: progress.onStatementCancelled,
-      onIncompleteDelivery: () => {
-        progress.onIncompleteDelivery();
+  const outcomes = await withConsoleConnection(
+    id,
+    path,
+    async (console, manual) => {
+      const execute = async () => {
+        progress?.emit({ type: "started", index: 0 });
+        const outcomes = await call(
+          commands.dbExecute(request, id, statements, skip, maxRows, schema || null, cellLimit, console, manual),
+        ).catch((error: unknown) => {
+          if (isCancelled(error)) progress?.onStatementCancelled();
+          throw error;
+        });
+        outcomes.forEach((outcome, index) => progress?.emit({ type: "completed", index, outcome }));
         return outcomes;
-      },
-      invoke: (channel) =>
-        call(
-          commands.dbExecuteStream(
-            request,
-            id,
-            statements,
-            maxRows,
-            schema || null,
-            cellLimit,
-            channel,
-            console,
-            manual,
+      };
+      if (!progress || statements.length === 1 || !hostSupports("db_execute_stream")) return execute();
+      const outcomes: DbStatementOutcome[] = [];
+      return streamExecution({
+        request,
+        commandName: "db_execute_stream",
+        current: progress.current,
+        onEvent: (event) => {
+          if (event.type === "started" || event.type === "completed") {
+            if (event.type === "completed") outcomes.push(event.outcome);
+            progress.emit(event);
+          }
+        },
+        onStatementCancelled: progress.onStatementCancelled,
+        onIncompleteDelivery: () => {
+          progress.onIncompleteDelivery();
+          return outcomes;
+        },
+        invoke: (channel) =>
+          call(
+            commands.dbExecuteStream(
+              request,
+              id,
+              statements,
+              maxRows,
+              schema || null,
+              cellLimit,
+              channel,
+              console,
+              manual,
+            ),
           ),
-        ),
-      onFallback: execute,
-      finish: () => outcomes,
-    });
-  });
+        onFallback: execute,
+        finish: () => outcomes,
+      });
+    },
+    request,
+  );
   if (!current()) return outcomes;
   // A failed statement can have found the session dead; the backend then dropped it.
   if (outcomes.some((o) => o.error)) void syncDropped(id, path);
@@ -2141,7 +2263,7 @@ export async function runScriptFileOn(
       ? await readDesktopText(filePath)
       : await call(commands.fsReadText(filePath));
     ensureNotCancelled();
-    const parsed = await call(commands.dbStatements(id, text, 0, text.length));
+    const parsed = await call(commands.dbStatements(id, text, 0, text.length, null));
     ensureNotCancelled();
     prepared = true;
     totalStatements = parsed.length;
@@ -2347,7 +2469,7 @@ export function readableDdl(text: string, driver: DbDriver | undefined): string 
 /** Writes a generated DDL file; its file lives outside the project, so an open editor is reloaded here. */
 async function writeDdl(path: string, text: string): Promise<void> {
   await call(commands.dbExportFile(path, text));
-  await executeAction("file.reloadFromDisk", [path]);
+  await executeActionQuietly("file.reloadFromDisk", [path]);
 }
 
 /** Go to DDL: the definition of a table / view, in a SQL file next to the data source's console. */
@@ -2493,7 +2615,12 @@ export async function executeConsole(
     onStart?.(statements);
     if (!inline) revealDatabaseResults(path);
     const pageSize = useDatabase.getState().maxRows;
-    const schema = consoleSchema(path) || (await loadCompletion(id))?.defaultSchema || "";
+    const source = sourceById(id);
+    const schema =
+      consoleSchema(path) ||
+      (source?.driver === "clickhouse"
+        ? source.options?.defaultSchema?.trim() || source.database?.trim() || ""
+        : ((await raceCancel(request, loadCompletion(id)))?.defaultSchema ?? ""));
     if (!ownsRun() || (wasOpen && !editor?.openPaths?.()?.includes(path))) return [];
     let logConnected = !useDatabase.getState().connected.has(id);
     let runNumber: number | undefined;
@@ -2657,7 +2784,7 @@ async function consoleStatements(
   to: number,
   confirmUnsafe?: ConfirmUnsafe,
 ): Promise<SqlStatement[]> {
-  const statements: SqlStatement[] = await call(commands.dbStatements(id, text, from, to));
+  const statements: SqlStatement[] = await call(commands.dbStatements(id, text, from, to, null));
   if (!statements.length) return [];
   const driver = sourceById(id)?.driver ?? "sqlite";
   const bound = await withParams(statements, driver);
@@ -3083,8 +3210,37 @@ export function cancelConsole(path: string) {
   if (r) cancelExecution(r);
 }
 
+function raceCancel<T>(request: RequestId | undefined, promise: Promise<T>): Promise<T> {
+  if (!request) return promise;
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => {
+      cleanup();
+      reject(new IpcError({ kind: "cancelled", message: tx("Cancelled") }));
+    };
+    const cleanup = () => {
+      const set = cancelWaiters.get(request);
+      set?.delete(abort);
+      if (set?.size === 0) cancelWaiters.delete(request);
+    };
+    let set = cancelWaiters.get(request);
+    if (!set) cancelWaiters.set(request, (set = new Set()));
+    set.add(abort);
+    promise.then(
+      (value) => {
+        cleanup();
+        resolve(value);
+      },
+      (error: unknown) => {
+        cleanup();
+        reject(error);
+      },
+    );
+  });
+}
+
 function cancelExecution(request: RequestId) {
   stopResultDelivery.get(request)?.();
+  for (const abort of [...(cancelWaiters.get(request) ?? [])]) abort();
   void commands.cancelRequest(request);
 }
 

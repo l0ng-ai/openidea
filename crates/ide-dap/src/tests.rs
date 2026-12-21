@@ -121,6 +121,8 @@ async fn windows_stop_releases_the_debuggees_port_before_returning() {
 struct Script {
     /// Send a `runInTerminal` reverse request when `launch` arrives.
     run_in_terminal: Option<Vec<String>>,
+    /// This long after `launch`, send `exited` with this code (when set), then `terminated`.
+    end_after_launch: Option<(Duration, Option<i32>)>,
     /// Make Evaluate return array references so Java statement assignment can address them.
     java_assignment_values: bool,
     /// Continue thread 1 while the request is in flight and wait for the test to release the reply.
@@ -142,7 +144,8 @@ struct Script {
     /// while it shuts down).
     output_after_terminate: bool,
     /// Send `terminated` when the program whose pid was reported is gone, without `exited`
-    /// (java-debug after the IDE signals the JVM).
+    /// (java-debug after the IDE signals the JVM). Unix only: the script polls the pid with `kill`.
+    #[cfg_attr(not(unix), allow(dead_code))]
     terminated_when_debuggee_exits: bool,
     /// Advertise `supportsTerminateRequest` (java-debug does not, so Stop signals the program).
     supports_terminate: bool,
@@ -230,6 +233,7 @@ impl Default for Script {
     fn default() -> Self {
         Self {
             run_in_terminal: None,
+            end_after_launch: None,
             java_assignment_values: false,
             java_resume_during_request: None,
             unbound_breakpoints: false,
@@ -416,6 +420,23 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                     send!(
                         json!({"type": "request", "command": "runInTerminal", "arguments": {"kind": "integrated", "args": args, "cwd": std::env::temp_dir()}})
                     );
+                }
+                if let Some((delay, exit_code)) = script.end_after_launch {
+                    let w = w.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(delay).await;
+                        let mut events = Vec::new();
+                        if let Some(code) = exit_code {
+                            events.push(
+                                json!({"type": "event", "seq": 999_997, "event": "exited", "body": {"exitCode": code}}),
+                            );
+                        }
+                        events.push(json!({"type": "event", "seq": 999_998, "event": "terminated"}));
+                        for event in events {
+                            let _ = framing::write_message(&mut *w.lock().await, &serde_json::to_vec(&event).unwrap())
+                                .await;
+                        }
+                    });
                 }
                 if script.start_debugging && msg["arguments"]["isChild"] != true {
                     let arguments = script.child_request.clone().unwrap_or_else(
@@ -1232,6 +1253,62 @@ async fn run_in_terminal_spawns_debuggee() {
         h.log.lock().iter().find(|m| m["type"] == "response" && m["command"] == "runInTerminal").cloned().unwrap();
     assert_eq!(response["success"], true);
     assert!(response["body"]["processId"].as_u64().unwrap() > 0);
+}
+
+fn exits(h: &Harness) -> Vec<(i32, Option<i32>)> {
+    h.events
+        .lock()
+        .iter()
+        .filter_map(|e| match e {
+            IdeEvent::Debug { event: DebugEvent::Exited { code, signal }, .. } => Some((*code, *signal)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// java-analyzer runs the JVM through `runInTerminal` and sends only `terminated` when it ends:
+/// the console reports the program's real exit code, as the Run console does (#11802).
+#[cfg(unix)]
+#[tokio::test]
+async fn run_in_terminal_program_exit_is_reported_without_exited_event() {
+    let h = harness(Script {
+        run_in_terminal: Some(vec!["sh".into(), "-c".into(), "exit 3".into()]),
+        end_after_launch: Some((Duration::from_millis(300), None)),
+        ..Script::default()
+    });
+    h.start(config()).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Terminated)).await;
+    assert_eq!(exits(&h), [(3, None)]);
+}
+
+/// Stop: java-analyzer's `terminate` ends the JVM with exit code 0 and the adapter sends
+/// `terminated`, possibly before the program has been reaped.
+#[cfg(unix)]
+#[tokio::test]
+async fn stop_reports_run_in_terminal_program_exit() {
+    let h = harness(Script {
+        run_in_terminal: Some(vec!["sh".into(), "-c".into(), "sleep 0.5; exit 0".into()]),
+        ..Script::default()
+    });
+    let id = h.start(config()).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::ProgramInput)).await;
+    h.manager.stop(id).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Terminated)).await;
+    assert_eq!(exits(&h), [(0, None)]);
+}
+
+/// An adapter that reports the exit itself (CodeLLDB) gets no second exit line.
+#[cfg(unix)]
+#[tokio::test]
+async fn run_in_terminal_program_exit_is_not_reported_twice() {
+    let h = harness(Script {
+        run_in_terminal: Some(vec!["sh".into(), "-c".into(), "exit 0".into()]),
+        end_after_launch: Some((Duration::from_millis(300), Some(3))),
+        ..Script::default()
+    });
+    h.start(config()).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Terminated)).await;
+    assert_eq!(exits(&h), [(3, None)]);
 }
 
 /// The debug console answers a terminal's cursor position query: ConPTY asks one before it runs

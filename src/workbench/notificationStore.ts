@@ -207,6 +207,49 @@ export function notify(n: Parameters<NotificationService["notify"]>[0]): number 
   return id;
 }
 
+/**
+ * Records a notification the user was already shown in another window: the standalone
+ * Settings window has no Notifications tool window, so its balloons would otherwise
+ * never reach the history. No balloon of its own, and none of the original's buttons —
+ * they belong to the window that showed it.
+ */
+export function recordNotification(n: {
+  level: NotificationLevel;
+  title: string;
+  body?: string;
+  group?: string;
+  key?: string;
+  icon?: string;
+  verbatim?: boolean;
+  suppressGroupAction?: boolean;
+  time?: number;
+}): number {
+  const id = ++seq;
+  const group = groupOf(n);
+  if (!notificationPrefs(group).log) return id;
+  const item: IdeNotification = {
+    id,
+    key: n.key,
+    level: n.level,
+    icon: n.icon,
+    title: n.title,
+    body: n.body,
+    time: n.time ?? Date.now(),
+    read: false,
+    verbatim: n.verbatim,
+    balloon: false,
+    sticky: false,
+    suppressGroupAction: n.suppressGroupAction,
+    group,
+    logged: true,
+  };
+  useNotifications.setState((s) => {
+    const rest = n.key ? s.items.filter((x) => x.key !== n.key) : s.items;
+    return { items: [item, ...rest].slice(0, MAX_HISTORY) };
+  });
+  return id;
+}
+
 export function dismissBalloon(id: number) {
   useNotifications.setState((s) => ({
     // Unlogged notifications only existed for their balloon.

@@ -10,7 +10,7 @@ fn git(root: &Path, args: &[&str]) {
 #[test]
 fn reads_lfs_content_of_a_revision_and_the_index() {
     let temp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(temp.path()).unwrap();
+    let root = ide_core::canonicalize(temp.path()).unwrap();
     let global = root.join("gitconfig");
     fs::write(&global, "[user]\n\tname = LFS fixture\n\temail = test@example.com\n").unwrap();
     // SAFETY: this test binary has a single test, so no other thread reads the environment.

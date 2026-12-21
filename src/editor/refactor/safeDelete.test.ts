@@ -37,8 +37,9 @@ const docOpen = vi.fn(async (path: string) => ({
 }));
 /** Imports of a file (vtsls' file references); unavailable unless a test serves them. */
 let fileRefs: () => ReturnType<Answer<Location[]>> = unavailable;
-const lspFileReferences = vi.fn(async () => fileRefs());
+const lspFileReferences = vi.fn(async (_request: number, _doc: number) => fileRefs());
 const docClose = vi.fn(async () => ({ status: "ok", data: null }));
+const cancelRequest = vi.fn(async (_request: number) => ({ status: "ok", data: null }));
 const languages = vi.fn(async () => [
   { id: "rust", name: "Rust", lineComment: "//", blockComment: ["/*", "*/"] },
   { id: "python", name: "Python", lineComment: "#", blockComment: null },
@@ -59,6 +60,7 @@ vi.mock("@/platform/ipc", async (orig) => {
       lspApplyCodeAction,
       docOpen,
       docClose,
+      cancelRequest,
       languages,
     },
   };
@@ -545,6 +547,26 @@ describe("file references", () => {
     fileRefs = ok([imported]);
     expect(await fileUsages(["/p/util.ts"])).toEqual({ status: "ok", usages: [imported] });
     expect(lspReferences).not.toHaveBeenCalled();
+  });
+
+  it("cancels the file references search when the deletion stops waiting for it", async () => {
+    let cancelled: () => void = () => {};
+    lspFileReferences.mockImplementationOnce(
+      (request) =>
+        new Promise((resolve) => {
+          cancelled = () => resolve({ status: "error", error: { kind: "cancelled", message: "cancelled" } });
+          cancelRequest.mockImplementationOnce(async (r) => {
+            if (r === request) cancelled();
+            return { status: "ok", data: null };
+          });
+        }),
+    );
+    const abort = new AbortController();
+    const search = fileUsages(["/p/Button.svelte"], abort.signal);
+    await vi.waitFor(() => expect(lspFileReferences).toHaveBeenCalled());
+    abort.abort();
+    await expect(search).rejects.toMatchObject({ kind: "cancelled" });
+    expect(cancelRequest).toHaveBeenCalledWith(lspFileReferences.mock.calls.at(-1)![0]);
   });
 });
 

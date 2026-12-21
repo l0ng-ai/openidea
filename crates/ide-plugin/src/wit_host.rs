@@ -2,7 +2,7 @@
 //! types and the implementation of every import. Capabilities are checked
 //! here; a missing one returns `error::denied` (the plugin can degrade).
 
-use crate::runtime::{MAX_TITLE, SettingsTarget, StoreData, clip};
+use crate::runtime::{CallerDeadline, MAX_TITLE, SettingsTarget, StoreData, clip};
 use crate::sandbox;
 use crate::types::{
     EditorContext, EventKind, HostError, HttpRequest, NotificationLevel, PickItem, ProcessChunk, ProcessCommand,
@@ -157,6 +157,14 @@ pub(crate) mod completion_list_bindings {
 pub(crate) mod hover_append_bindings {
     wasmtime::component::bindgen!({
         world: "hover-append-exports",
+        path: "../../wit",
+    });
+}
+
+/// The optional rendered-documentation export (API 1.25), bound on its own when present.
+pub(crate) mod rendered_doc_bindings {
+    wasmtime::component::bindgen!({
+        world: "rendered-doc-exports",
         path: "../../wit",
     });
 }
@@ -322,8 +330,8 @@ pub(crate) mod views_bindings {
 }
 
 use bindings::openidea::plugin::{
-    build, commit, detail_types, diagnostics, editor, events, fs, invocation, ipc, log, net, process, secrets,
-    settings, storage, tasks, types as wit, ui, vcs, views, workspace,
+    build, call_budget, commit, detail_types, diagnostics, editor, events, fs, invocation, ipc, log, net, process,
+    secrets, settings, storage, tasks, types as wit, ui, vcs, views, workspace,
 };
 
 /// A project handle: its root and generation when borrowed.
@@ -1021,6 +1029,26 @@ impl ui::Host for StoreData {
     fn locale(&mut self) -> wasmtime::Result<String> {
         Ok(self.host.locale())
     }
+
+    fn appearance(&mut self) -> wasmtime::Result<ui::ColorScheme> {
+        // Like other calls without an error result, a plugin declaring an older
+        // API gets the neutral value: the default theme's.
+        if self.host.require_api("ui.appearance", 26).is_err() {
+            return Ok(ui::ColorScheme::Light);
+        }
+        Ok(match self.host.appearance() {
+            crate::Appearance::Light => ui::ColorScheme::Light,
+            crate::Appearance::Dark => ui::ColorScheme::Dark,
+        })
+    }
+
+    fn http_environment(&mut self, path: Option<String>) -> wasmtime::Result<Option<String>> {
+        Ok(self.host.http_environment(self.client(), path.as_deref()))
+    }
+
+    fn set_http_environment(&mut self, path: Option<String>, environment: Option<String>) -> Fallible<()> {
+        Ok(self.host.set_http_environment(self.client(), path.as_deref(), environment.as_deref()).map_err(to_wit))
+    }
 }
 
 impl storage::Host for StoreData {
@@ -1320,6 +1348,29 @@ impl editor::Host for StoreData {
             None => None,
         };
         Ok(self.host.refresh_line_markers(root, path.as_deref()).map_err(to_wit))
+    }
+
+    fn refresh_rendered_docs(&mut self, project: Resource<ProjectRes>, path: Option<String>) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("editor.refresh-rendered-docs", 25) {
+            return Ok(Err(to_wit(e)));
+        }
+        let root = &self.table.get(&project)?.root;
+        // Like refresh-line-markers: the signal needs no read grant and probes no files.
+        let path = match path {
+            Some(path) => {
+                let relative = Path::new(&path);
+                if path.is_empty()
+                    || path.len() > 4096
+                    || path.contains('\0')
+                    || !relative.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+                {
+                    return Ok(Err(wit::Error::Invalid("expected a project-relative file path".into())));
+                }
+                Some(root.join(relative.components().collect::<PathBuf>()))
+            }
+            None => None,
+        };
+        Ok(self.host.refresh_rendered_docs(root, path.as_deref()).map_err(to_wit))
     }
 
     fn document_at(&mut self, project: Resource<ProjectRes>, path: String) -> Fallible<editor::Document> {
@@ -2178,7 +2229,7 @@ impl events::Host for StoreData {
         if paths.len() > MAX_WATCHED_PATHS {
             return Ok(Err(wit::Error::Invalid(format!("at most {MAX_WATCHED_PATHS} watched paths"))));
         }
-        let real_project = dunce::canonicalize(&project).unwrap_or_else(|_| project.clone());
+        let real_project = ide_core::canonicalize(&project).unwrap_or_else(|_| project.clone());
         let mut resolved = Vec::with_capacity(paths.len());
         for path in &paths {
             let real = match self.granted_file(path) {
@@ -2208,6 +2259,37 @@ const MAX_WATCHED_PATHS: usize = 32;
 /// Bounds of `events.schedule`: the event loop's own period, and a day.
 const MIN_TIMER_MS: u32 = 250;
 const MAX_TIMER_MS: u32 = 24 * 60 * 60 * 1000;
+
+impl call_budget::Host for StoreData {
+    fn remaining(&mut self) -> wasmtime::Result<call_budget::Budget> {
+        Ok(call_budget_at(self.caller_deadline, self.deadline, Instant::now()))
+    }
+}
+
+fn call_budget_at(caller: CallerDeadline, deadline: Instant, now: Instant) -> call_budget::Budget {
+    let ms = |at: Instant| u32::try_from(at.saturating_duration_since(now).as_millis()).unwrap_or(u32::MAX);
+    let interrupt = match caller {
+        CallerDeadline::Bounded(at) => deadline.min(at),
+        _ => deadline,
+    };
+    call_budget::Budget { answer_ms: caller.answer_by().map(ms), interrupt_ms: ms(interrupt) }
+}
+
+#[test]
+fn soft_deadlines_count_queue_time_and_expire_without_cutting_execution_short() {
+    let queued = Instant::now();
+    let caller = CallerDeadline::Soft(queued + Duration::from_millis(50));
+    let started = queued + Duration::from_millis(40);
+    let deadline = started + Duration::from_millis(500);
+    let entry = call_budget_at(caller, deadline, started);
+    assert_eq!((entry.answer_ms, entry.interrupt_ms), (Some(10), 500));
+    let late = call_budget_at(caller, deadline, started + Duration::from_millis(11));
+    assert_eq!((late.answer_ms, late.interrupt_ms), (Some(0), 489));
+    let expired = call_budget_at(caller, deadline, deadline + Duration::from_millis(1));
+    assert_eq!((expired.answer_ms, expired.interrupt_ms), (Some(0), 0));
+    let long = call_budget_at(CallerDeadline::None, started + Duration::from_secs(5_000_000), started);
+    assert_eq!((long.answer_ms, long.interrupt_ms), (None, u32::MAX));
+}
 
 impl tasks::Host for StoreData {
     fn begin(&mut self, title: String, cancellable: bool) -> wasmtime::Result<Resource<TaskRes>> {
@@ -2481,6 +2563,15 @@ impl net::HostWebsocket for StoreData {
     fn send(&mut self, this: Resource<WebSocketRes>, bytes: Vec<u8>) -> Fallible<()> {
         let id = self.table.get(&this)?.id;
         Ok(self.host.websocket_send(id, bytes).map_err(to_wit))
+    }
+
+    fn send_text(&mut self, this: Resource<WebSocketRes>, text: String) -> Fallible<()> {
+        let id = self.table.get(&this)?.id;
+        Ok(self
+            .host
+            .require_api("net.websocket.send-text", 26)
+            .and_then(|()| self.host.websocket_send_text(id, text))
+            .map_err(to_wit))
     }
 
     fn drain(&mut self, this: Resource<WebSocketRes>, limit: u32) -> Fallible<net::WebsocketBatch> {
@@ -3102,7 +3193,31 @@ impl views::Host for StoreData {
         Ok(self
             .host
             .require_api("views.open-review-diff", 24)
-            .and_then(|()| self.open_diff_review(diff.into(), key, path, review.into()))
+            .and_then(|()| self.open_diff_review(diff.into(), key, path, review.into(), None))
+            .map_err(to_wit))
+    }
+
+    fn open_review_diff_at(
+        &mut self,
+        diff: views::FileDiff,
+        key: String,
+        path: String,
+        review: views::DiffReview,
+        line: u32,
+        side: views::ReviewSide,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require_presentation_window() {
+            return Ok(Err(e));
+        }
+        let side = match side {
+            views::ReviewSide::Left => crate::ReviewSide::Left,
+            views::ReviewSide::Right => crate::ReviewSide::Right,
+        };
+        let at = crate::DiffPosition { line, side };
+        Ok(self
+            .host
+            .require_api("views.open-review-diff-at", 25)
+            .and_then(|()| self.open_diff_review(diff.into(), key, path, review.into(), Some(at)))
             .map_err(to_wit))
     }
 
@@ -3812,13 +3927,19 @@ impl From<bindings::openidea::plugin::views::ContentTab> for crate::ContentTab {
 
 impl From<bindings::openidea::plugin::views::ContentDiff> for crate::ContentDiff {
     fn from(v: bindings::openidea::plugin::views::ContentDiff) -> Self {
-        Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title }
+        let mut diff =
+            Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title };
+        diff.clip_labels();
+        diff
     }
 }
 
 impl From<bindings::openidea::plugin::views::FileDiff> for crate::FileDiff {
     fn from(v: bindings::openidea::plugin::views::FileDiff) -> Self {
-        Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title }
+        let mut diff =
+            Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title };
+        diff.clip_labels();
+        diff
     }
 }
 
@@ -4356,6 +4477,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 markdown_hover: None,
                 colors: None,
                 actions: vec![],
+                label: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4376,6 +4498,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 markdown_hover: d.markdown_hover,
                 colors: None,
                 actions: vec![],
+                label: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4398,6 +4521,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                     .colors
                     .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
                 actions: vec![],
+                label: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4433,6 +4557,36 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                         argument: a.argument,
                     })
                     .collect(),
+                label: None,
+            })
+            .collect();
+        self.replace_decorations(path, set_id, items)
+    }
+    fn set_labels(
+        &mut self,
+        path: String,
+        set_id: String,
+        items: Vec<bindings::openidea::plugin::decorations::InlineLabel>,
+    ) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("decorations.set-labels", 25) {
+            return Ok(Err(to_wit(e)));
+        }
+        let items = items
+            .into_iter()
+            .map(|d| {
+                let at = pos(d.position);
+                crate::Decoration {
+                    range: ide_core::Range::new(at, at),
+                    style: String::new(),
+                    hover: None,
+                    after: None,
+                    markdown_hover: None,
+                    colors: d
+                        .colors
+                        .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
+                    actions: vec![],
+                    label: Some(d.text),
+                }
             })
             .collect();
         self.replace_decorations(path, set_id, items)

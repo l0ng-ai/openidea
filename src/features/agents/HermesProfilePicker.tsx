@@ -4,8 +4,8 @@ import type { HermesProfile } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import { Icon, Select } from "@/ui";
-import { hermesAgentId, providerIcon } from "./model";
-import { refreshProviders, useAgents } from "./store";
+import { hermesAgentId } from "./model";
+import { agentIcon, refreshProviders, useAgents } from "./store";
 
 import styles from "./Composer.module.css";
 
@@ -73,7 +73,7 @@ export function HermesProfilePicker({
           ? undefined
           : (o) => (
               <>
-                <Icon name={providerIcon(provider)} size={14} /> {o?.label ?? provider}
+                <Icon name={agentIcon(provider, providers)} size={14} /> {o?.label ?? provider}
               </>
             )
       }

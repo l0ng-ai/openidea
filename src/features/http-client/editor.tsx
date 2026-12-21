@@ -7,17 +7,20 @@ import { EditorState, RangeSet, StateEffect, StateField, type Extension } from "
 import { EditorView, GutterMarker, ViewPlugin, gutter, showPanel, type Panel, type ViewUpdate } from "@codemirror/view";
 import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
-import { activeEditor, CONTRIBUTED_FORMAT, mapLineStart, type EditorDocContext } from "@/editor/api";
+import { activeEditor, CONTRIBUTED_FORMAT, mapLineStart, onEditorEvent, type EditorDocContext } from "@/editor/api";
+import { setFileDiagnostics } from "@/editor/lsp/diagnostics";
 import { tx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import { isVirtualUri } from "@/platform/virtualDocs";
-import type { HttpRequestBlock } from "@/platform/ipc";
+import { onIdeEvent, type HttpRequestBlock } from "@/platform/ipc";
 import { executeAction } from "@/platform/actions";
 import { notifications, type MenuGroupContext } from "@/workbench/contributions";
 import { IconButton, Select, gutterIconMarkup, showContextMenu, T, type MenuItem } from "@/ui";
 import {
+  activeEnvironmentSource,
   cancelRunning,
   copyAsCurl,
+  isEnvironmentFile,
   loadEnvironments,
   notifySendFailed,
   parseRequests,
@@ -25,9 +28,11 @@ import {
   runAll,
   runRequest,
   setEnvironment,
+  setEnvironmentSource,
   useHttpClient,
 } from "./store";
 import { httpBodyFormatter } from "./bodyFormat";
+import { HTTP_JSON_BODY_PRODUCER, httpJsonBodyDiagnostics } from "./jsonValidation";
 import { isDirectivePosition } from "./scriptScan";
 import styles from "./HttpClient.module.css";
 
@@ -238,12 +243,28 @@ function markers(state: EditorState): RangeSet<GutterMarker> {
 }
 
 function Toolbar({ path, view }: { path: string | null; view: EditorView }) {
-  const envs = useHttpClient((s) => (path ? s.environments[path] : undefined));
+  const sources = useHttpClient((s) => (path ? s.environmentSources[path] : undefined));
+  const chosenSource = useHttpClient((s) => (path ? s.envSourceByFile[path] : undefined));
+  const fallbackEnvs = useHttpClient((s) => (path ? s.environments[path] : undefined));
   const chosen = useHttpClient((s) => (path ? s.envByFile[path] : undefined));
   const running = useHttpClient((s) => !!s.running && s.running.path === path);
   useEffect(() => {
-    if (path) void loadEnvironments(path);
+    if (!path) return;
+    void loadEnvironments(path);
+    const offFiles = onIdeEvent("fsChanged", (e) => {
+      if ([...e.created, ...e.modified, ...e.removed].some(isEnvironmentFile)) void loadEnvironments(path);
+    });
+    const offSaves = onEditorEvent((e) => {
+      if (e.type === "docSaved" && isEnvironmentFile(e.path)) void loadEnvironments(path);
+    });
+    return () => {
+      offFiles();
+      offSaves();
+    };
   }, [path]);
+  const activeSource = activeEnvironmentSource(sources, chosenSource);
+  const envs = sources ? (activeSource?.environments ?? []) : fallbackEnvs;
+  const sourceOptions = (sources ?? []).map((s) => ({ value: s.dir, label: s.label, verbatim: true }));
   const options = [
     { value: "", label: "No Environment" },
     ...(envs ?? []).map((e) => ({ value: e, label: e, verbatim: true })),
@@ -260,8 +281,20 @@ function Toolbar({ path, view }: { path: string | null; view: EditorView }) {
       <span className={styles.toolbarLabel}>
         <T>Run with:</T>
       </span>
+      {sources && sources.length > 1 && (
+        <Select
+          aria-label="Environment file"
+          className={styles.sourceSelect}
+          title={activeSource?.label}
+          value={activeSource?.dir ?? ""}
+          options={sourceOptions}
+          onChange={(v) => path && setEnvironmentSource(path, v)}
+          disabled={!path}
+        />
+      )}
       <Select
         aria-label="Environment"
+        className={styles.envSelect}
         value={chosen && envs?.includes(chosen) ? chosen : ""}
         options={options}
         onChange={(v) => path && setEnvironment(path, v || null)}
@@ -312,6 +345,38 @@ function toolbarPanel(path: string | null) {
 }
 
 const DEBOUNCE = 300;
+
+/** Open non-virtual editors per `.http` path so closing one split keeps diagnostics for the other. */
+const jsonDiagnosticViewers = new Map<string, number>();
+
+function jsonBodyDiagnosticsExtension(path: string | null): Extension {
+  if (!path) return [];
+  const filePath = path;
+  return ViewPlugin.fromClass(
+    class {
+      constructor(readonly view: EditorView) {
+        jsonDiagnosticViewers.set(filePath, (jsonDiagnosticViewers.get(filePath) ?? 0) + 1);
+        const blocks = currentRequests(view.state);
+        if (blocks.length) this.publish(view.state, blocks);
+      }
+      update(u: ViewUpdate) {
+        if (!u.transactions.some((tr) => tr.effects.some((e) => e.is(setRequests)))) return;
+        this.publish(u.state, currentRequests(u.state));
+      }
+      publish(state: EditorState, blocks: readonly HttpRequestBlock[]) {
+        setFileDiagnostics(filePath, HTTP_JSON_BODY_PRODUCER, httpJsonBodyDiagnostics(state.doc, blocks));
+      }
+      destroy() {
+        const remaining = (jsonDiagnosticViewers.get(filePath) ?? 1) - 1;
+        if (remaining > 0) jsonDiagnosticViewers.set(filePath, remaining);
+        else {
+          jsonDiagnosticViewers.delete(filePath);
+          setFileDiagnostics(filePath, HTTP_JSON_BODY_PRODUCER, []);
+        }
+      }
+    },
+  );
+}
 
 const CURL = /^\s*curl\s/;
 
@@ -364,6 +429,7 @@ export function httpEditorExtension(ctx: EditorDocContext): Extension {
     requestsField,
     EditorState.languageData.of(() => [{ [CONTRIBUTED_FORMAT]: format }]),
     detector,
+    jsonBodyDiagnosticsExtension(path),
     curlPaste,
     showPanel.of(toolbarPanel(path)),
     gutter({

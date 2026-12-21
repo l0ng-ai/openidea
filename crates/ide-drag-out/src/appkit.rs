@@ -30,8 +30,11 @@ struct DragContext {
     frame: NSRect,
 }
 
-fn drag_context<W: HasWindowHandle>(window: &W) -> io::Result<DragContext> {
-    let mtm = MainThreadMarker::new().ok_or_else(|| io::Error::other("a drag starts on the main thread"))?;
+fn main_thread() -> io::Result<MainThreadMarker> {
+    MainThreadMarker::new().ok_or_else(|| io::Error::other("a drag runs on the main thread"))
+}
+
+fn ns_window<W: HasWindowHandle>(window: &W) -> io::Result<Retained<NSWindow>> {
     let RawWindowHandle::AppKit(handle) =
         window.window_handle().map_err(|error| io::Error::other(error.to_string()))?.as_raw()
     else {
@@ -39,7 +42,20 @@ fn drag_context<W: HasWindowHandle>(window: &W) -> io::Result<DragContext> {
     };
     // SAFETY: the handle names this window's view, alive while `window` is borrowed.
     let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
-    let window = view.window().ok_or_else(|| io::Error::other("the view has no window"))?;
+    view.window().ok_or_else(|| io::Error::other("the view has no window"))
+}
+
+pub fn pointer_over_other_window<W: HasWindowHandle>(window: &W) -> io::Result<bool> {
+    let mtm = main_thread()?;
+    let no_window_excluded = 0;
+    let front =
+        NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(NSEvent::mouseLocation(), no_window_excluded, mtm);
+    Ok(front != ns_window(window)?.windowNumber())
+}
+
+fn drag_context<W: HasWindowHandle>(window: &W) -> io::Result<DragContext> {
+    let mtm = main_thread()?;
+    let window = ns_window(window)?;
     let content = window.contentView().ok_or_else(|| io::Error::other("the window has no content view"))?;
     // In window coordinates, which are the content view's.
     let pointer = window.mouseLocationOutsideOfEventStream();

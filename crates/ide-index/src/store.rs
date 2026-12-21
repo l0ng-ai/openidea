@@ -556,6 +556,11 @@ impl Store {
         Ok(())
     }
 
+    /// Drops the lazily opened redb handle and its page cache; future persistence reopens it.
+    pub(crate) fn release_db(&self) -> bool {
+        self.db.write().take().is_some()
+    }
+
     fn reset_db(db: &Database, stamp: &str) -> Result<()> {
         let txn = db.begin_write().map_err(err)?;
         match txn.delete_table(FILES) {
@@ -981,6 +986,24 @@ mod tests {
 
         store.apply(&[], &[], false).unwrap();
         assert!(store.load_snapshot().is_none(), "a file change invalidates the snapshot");
+    }
+
+    #[test]
+    fn release_db_drops_handle_and_reopens_on_next_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), Path::new("/p"), "fp").unwrap();
+        assert!(!store.release_db(), "db starts lazily unopened");
+
+        let rec = FileRecord { mtime: 42, size: 7, ..Default::default() };
+        store.apply(&[("src/a.rs".to_string(), rec)], &[], true).unwrap();
+        assert!(store.release_db(), "db was opened by apply and is now dropped");
+        assert!(!store.release_db(), "releasing an already dropped db is a no-op");
+
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].0, "src/a.rs");
+        assert_eq!(loaded[0].1.mtime, 42);
+        assert!(store.release_db(), "load lazily reopened the db");
     }
 
     #[test]

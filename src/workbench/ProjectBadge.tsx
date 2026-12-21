@@ -47,20 +47,56 @@ export function RemoteKindTag({
   );
 }
 
+/** Twin connected transport badges overlaid along the bottom of a 2-hop bridged remote avatar (e.g. P2P → SSH). */
+function RemoteHopChain({ first, second }: { first: RemoteTarget["kind"]; second: RemoteTarget["kind"] }) {
+  const firstP2p = first === "iroh";
+  const secondP2p = second === "iroh";
+  return (
+    <span className={styles.hopChain} data-remote-hops={`${first}->${second}`} aria-hidden="true">
+      <i className={clsx(styles.hopChip, firstP2p && styles.remoteCornerP2p)} data-remote-kind={first}>
+        <Icon name={firstP2p ? "p2p" : "remote"} size={8} />
+      </i>
+      <span className={styles.hopArrow}>
+        <Icon name="arrow-right" size={7} />
+      </span>
+      <i className={clsx(styles.hopChip, secondP2p && styles.remoteCornerP2p)} data-remote-kind={second}>
+        <Icon name={secondP2p ? "p2p" : "remote"} size={8} />
+      </i>
+    </span>
+  );
+}
+
 /** Square project avatar for a two-line row: the title bar widget's colour and initials. */
-export function ProjectBadge({ name, path, className }: { name: string; path: string; className?: string }) {
+export function ProjectBadge({
+  name,
+  path,
+  viaTransport,
+  className,
+}: {
+  name: string;
+  path: string;
+  viaTransport?: RemoteTarget["kind"];
+  className?: string;
+}) {
   useSyncExternalStore(subscribeTabColors, tabColorsVersion);
   const remote = parseRemoteLocation(path);
+  const bridged = !!(remote && viaTransport);
   return (
     <span
-      className={clsx(styles.badge, remote && styles.remote, className)}
+      className={clsx(styles.badge, remote && styles.remote, bridged && styles.bridged, className)}
       style={tabColorVars(name, tabColorOverride(path))}
       data-remote-badge={remote ? "" : undefined}
       data-remote-kind={remote?.target.kind}
+      data-remote-bridged={bridged ? "" : undefined}
       aria-hidden
     >
       <ProjectAvatar name={name} root={path} />
-      {remote && <RemoteProjectCorner kind={remote.target.kind} />}
+      {remote &&
+        (viaTransport ? (
+          <RemoteHopChain first={viaTransport} second={remote.target.kind} />
+        ) : (
+          <RemoteProjectCorner kind={remote.target.kind} />
+        ))}
     </span>
   );
 }

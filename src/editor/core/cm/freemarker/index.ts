@@ -23,11 +23,15 @@ import { EditorSelection, EditorState, Prec, type Text } from "@codemirror/state
 import { EditorView } from "@codemirror/view";
 import { styleTags, tags as t } from "@lezer/highlight";
 import { NodeProp, parseMixed, type SyntaxNode, type SyntaxNodeRef } from "@lezer/common";
-import { HTML_SCRIPT_TYPES } from "../htmlScripts";
+import { HTML_SCRIPT_TYPES, HTML_STYLE_ATTRIBUTE } from "../htmlScripts";
 import { parser } from "./parser";
 import { BLOCK_DIRECTIVES, CAPTURING, DIRECTIVES, RAW_DIRECTIVES } from "./tokens";
 
-const baseHTML = html({ selfClosingTags: true, nestedLanguages: HTML_SCRIPT_TYPES });
+const baseHTML = html({
+  selfClosingTags: true,
+  nestedLanguages: HTML_SCRIPT_TYPES,
+  nestedAttributes: HTML_STYLE_ATTRIBUTE,
+});
 
 const FTL_COMMENT = { block: { open: "<#--", close: "-->" } };
 const SQUARE_COMMENT = { block: { open: "[#--", close: "--]" } };

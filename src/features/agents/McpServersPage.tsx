@@ -53,7 +53,7 @@ import {
 import { defaultMcpBackend, useMcpCatalog, type McpBackend } from "./mcpModel";
 import { McpRegistryBrowse } from "./McpRegistryBrowse";
 import { AGENT_PLUGINS_PAGE, providerIcon } from "./model";
-import { useAgents } from "./store";
+import { agentIcon, useAgents } from "./store";
 import page from "./SettingsPage.module.css";
 import styles from "./McpServers.module.css";
 
@@ -1574,7 +1574,7 @@ function McpServerModal({
                   className={clsx(styles.agentChip, active && styles.agentChipSelected)}
                   onClick={() => toggleAgentChip(agent.id)}
                 >
-                  <Icon name={providerIcon(agent.id)} size={12} />
+                  <Icon name={agentIcon(agent.id)} size={12} />
                   <span>{agent.name}</span>
                 </button>
               );

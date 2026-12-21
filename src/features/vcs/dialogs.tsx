@@ -114,7 +114,6 @@ function PromptDialog(props: PromptOptions & { onDone: (r: PromptResult | null) 
   const scopeId = `${fieldId}-scope`;
   const listId = `${fieldId}-prefixes`;
   const inline = !!label && labelPlacement === "inline";
-  const { ref, clean } = useSanitizedField(sanitize);
   const [value, setValue] = useState(initial);
   const [checked, setChecked] = useState(checkbox?.initial ?? false);
   const [scope, setScope] = useState(props.scope?.initial);
@@ -124,8 +123,23 @@ function PromptDialog(props: PromptOptions & { onDone: (r: PromptResult | null) 
   const [active, setActive] = useState(-1);
   const prefixes = typeof props.prefixes === "function" ? props.prefixes(scope) : props.prefixes;
   const hasPrefixes = !!prefixes?.length;
+  const { input, composing } = useSanitizedField(
+    value,
+    (next) => {
+      setTouched(true);
+      if (next.trim() !== value.trim()) setOverwrite(false);
+      setValue(next);
+      if (hasPrefixes) {
+        setActive(-1);
+        setCompleting(true);
+      }
+    },
+    sanitize,
+  );
   const suggestions =
-    completing && value ? (prefixes?.filter((p) => p.length > value.length && p.startsWith(value)) ?? []) : [];
+    !composing && completing && value
+      ? (prefixes?.filter((p) => p.length > value.length && p.startsWith(value)) ?? [])
+      : [];
   const shown = suggestions.length > 0;
   const canOverwrite = props.overwriteBranch?.(value, scope) ?? false;
   const error = validate
@@ -133,8 +147,10 @@ function PromptDialog(props: PromptOptions & { onDone: (r: PromptResult | null) 
     : value.trim()
       ? null
       : "Value must not be empty";
-  const errorId = touched && error && value ? `${fieldId}-error` : undefined;
+  const invalid = !composing && touched && !!error;
+  const errorId = invalid && value ? `${fieldId}-error` : undefined;
   const submit = () => {
+    if (composing) return;
     setTouched(true);
     if (!error)
       onDone({ value: value.trim(), checked, ...(canOverwrite ? { overwrite } : {}), ...(scope && { scope }) });
@@ -179,7 +195,7 @@ function PromptDialog(props: PromptOptions & { onDone: (r: PromptResult | null) 
       onClose={() => onDone(null)}
       width={inline ? 520 : 420}
       buttons={[
-        { label: okLabel, role: "default", disabled: !!error, onClick: submit },
+        { label: okLabel, role: "default", disabled: composing || !!error, onClick: submit },
         { label: "Cancel", role: "cancel" },
       ]}
     >
@@ -196,7 +212,7 @@ function PromptDialog(props: PromptOptions & { onDone: (r: PromptResult | null) 
           </label>
         )}
         <Input
-          ref={ref}
+          {...input}
           id={fieldId}
           data-autofocus
           aria-label={label ? undefined : title}
@@ -206,27 +222,16 @@ function PromptDialog(props: PromptOptions & { onDone: (r: PromptResult | null) 
           aria-expanded={hasPrefixes ? shown : undefined}
           aria-controls={shown ? listId : undefined}
           aria-activedescendant={shown && suggestions[active] ? `${listId}-${active}` : undefined}
-          value={value}
           mono={mono}
           placeholder={placeholder}
-          invalid={touched && !!error}
+          invalid={invalid}
           autoSelect={initial !== ""}
-          onChange={(e) => {
-            setTouched(true);
-            const next = clean(e);
-            if (next.trim() !== value.trim()) setOverwrite(false);
-            setValue(next);
-            if (hasPrefixes) {
-              setActive(-1);
-              setCompleting(true);
-            }
-          }}
           onKeyDown={hasPrefixes ? onPrefixKey : undefined}
           onBlur={hasPrefixes ? () => setCompleting(false) : undefined}
         />
         <Popup
           open={shown}
-          anchor={ref}
+          anchor={input.ref}
           matchWidth
           role="presentation"
           autoFocus={false}
@@ -310,6 +315,11 @@ export interface ChooseManyOptions {
   /** Label of a free-text field for values not in `options` (comma-separated). */
   customLabel?: string;
   okLabel?: string;
+  /**
+   * Offered values the caller knows are gone: struck through and muted but still selectable, so a
+   * stale choice stays visible for diagnosis instead of vanishing from the list.
+   */
+  unavailable?: ReadonlySet<string>;
 }
 
 /** Splits a comma-separated list, trimming blanks. */
@@ -336,8 +346,12 @@ export function chooseMany(opts: ChooseManyOptions): Promise<string[] | null> {
 }
 
 function ChooseManyDialog(props: ChooseManyOptions & { onDone: (r: string[] | null) => void }) {
-  const { title, options, initial, customLabel, okLabel = "OK", onDone } = props;
+  const { title, options, initial, customLabel, okLabel = "OK", unavailable, onDone } = props;
+  const gone = (v: string) => unavailable?.has(v) ?? false;
   const [query, setQuery] = useState("");
+  // A value the caller offers but no longer has is kept in the selection: it stays part of the
+  // filter until something that can confirm it is gone drops it, so narrowing the list to another
+  // repository or another branch cannot silently lose it. It is only drawn struck through.
   const [checked, setChecked] = useState(() => new Set(initial.filter((v) => options.includes(v))));
   const [custom, setCustom] = useState(() => initial.filter((v) => !options.includes(v)).join(", "));
   const q = query.trim().toLowerCase();
@@ -369,22 +383,26 @@ function ChooseManyDialog(props: ChooseManyOptions & { onDone: (r: string[] | nu
           onChange={(e) => setQuery(e.target.value)}
         />
         <div className={styles.choiceList} role="group" aria-label={title}>
-          {shown.map((o) => (
-            <div key={o} className={styles.fileRow}>
-              <Checkbox
-                checked={checked.has(o)}
-                label={o}
-                onChange={(v) =>
-                  setChecked((s) => {
-                    const n = new Set(s);
-                    if (v) n.add(o);
-                    else n.delete(o);
-                    return n;
-                  })
-                }
-              />
-            </div>
-          ))}
+          {shown.map((o) => {
+            const missing = gone(o);
+            return (
+              <div key={o} className={styles.fileRow}>
+                <Checkbox
+                  checked={checked.has(o)}
+                  label={o}
+                  className={missing ? styles.gone : undefined}
+                  onChange={(v) =>
+                    setChecked((s) => {
+                      const n = new Set(s);
+                      if (v) n.add(o);
+                      else n.delete(o);
+                      return n;
+                    })
+                  }
+                />
+              </div>
+            );
+          })}
         </div>
         {customLabel && (
           <>

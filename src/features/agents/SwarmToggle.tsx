@@ -1,6 +1,7 @@
 /**
- * The New Task page's Swarm switch: the task coordinates a team of agents instead of doing the work alone.
- * On the desktop toolbar it shows only while Swarm is on (turned on from the Add menu); clicking it turns Swarm off.
+ * Swarm switch for the New Task and session composers: the task coordinates a team of agents
+ * instead of doing the work alone. On the desktop toolbar it shows only while Swarm is on
+ * (turned on from the Add menu or `/swarm`); clicking it turns Swarm off.
  */
 import clsx from "clsx";
 import { useEffect, useState } from "react";
@@ -13,13 +14,16 @@ export function SwarmToggle({
   on,
   onChange,
   phone = false,
+  available: availableProp,
 }: {
   on: boolean;
   phone?: boolean;
+  available?: boolean;
   onChange: (on: boolean) => void;
 }) {
   const tx = useTx();
-  const available = useSwarmAvailable();
+  const checkedAvailable = useSwarmAvailable(availableProp === undefined);
+  const available = availableProp ?? checkedAvailable;
   const tip = available
     ? tx("Swarm: the agent leads a team of agents that work in parallel, each in its own task.")
     : tx("Swarm is unavailable for this project.");
@@ -57,9 +61,10 @@ export function SwarmToggle({
   );
 }
 
-export function useSwarmAvailable(): boolean {
+export function useSwarmAvailable(enabled = true): boolean {
   const [available, setAvailable] = useState(true);
   useEffect(() => {
+    if (!enabled) return;
     let live = true;
     const check = () => void swarmAvailable().then((v) => live && setAvailable(v));
     check();
@@ -68,6 +73,6 @@ export function useSwarmAvailable(): boolean {
       live = false;
       window.removeEventListener("focus", check);
     };
-  }, []);
+  }, [enabled]);
   return available;
 }

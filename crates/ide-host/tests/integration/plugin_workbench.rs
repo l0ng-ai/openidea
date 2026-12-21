@@ -15,7 +15,7 @@ struct Harness {
 impl Harness {
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
         std::fs::create_dir_all(&root).unwrap();
         let host = Arc::new(Host::new(HostConfig {
             local_data_dir: tmp.path().join("local"),
@@ -172,6 +172,49 @@ async fn problems_come_from_the_host_snapshot_whatever_window_published_them() {
     let files = workspace.problems("main", None).unwrap();
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].source, "build");
+    let files = workspace.problems("main", Some(&path)).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].source, "build");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn path_filtered_problems_match_the_full_snapshot() {
+    let f = Harness::new();
+    let paths: Vec<PathBuf> = ["a.txt", "b.txt", "c.txt"].iter().map(|name| f.root.join(name)).collect();
+    for path in &paths {
+        std::fs::write(path, "text").unwrap();
+    }
+    let diagnostic = |message: &str| Diagnostic {
+        range: Range::default(),
+        severity: Severity::Warning,
+        message: message.into(),
+        source: None,
+        code: None,
+        unnecessary: false,
+        deprecated: false,
+        server: None,
+    };
+    for path in &paths {
+        for source in ["rust-analyzer", "build"] {
+            f.host.project("main").unwrap().sink.emit(ide_core::IdeEvent::Diagnostics {
+                path: path.clone().into(),
+                source: source.into(),
+                items: vec![diagnostic(source), diagnostic("second")],
+            });
+        }
+    }
+    let workspace = f.workspace();
+    let fields = |files: Vec<ide_plugin::FileProblems>| {
+        files.into_iter().map(|f| (f.path, f.source, f.diagnostics)).collect::<Vec<_>>()
+    };
+    let all = fields(workspace.problems("main", None).unwrap());
+    assert_eq!(all.len(), 6);
+    for path in &paths {
+        let ipc = ide_core::ipc_path::to_ipc(path);
+        let expected: Vec<_> = all.iter().filter(|(file, ..)| *file == ipc).cloned().collect();
+        assert_eq!(fields(workspace.problems("main", Some(path)).unwrap()), expected);
+    }
+    assert!(workspace.problems("main", Some(&f.root.join("missing.txt"))).unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1060,7 +1103,7 @@ debugAdapter = "debugpy"
     // 2. Grant & pin `process:custom-tool`: Run and Debug resolve the pinned executable,
     //    while env/cwd escapes are still rejected.
     plugins.choose_program("run-form-test", "process:custom-tool", Some(&f.root), Some(&tool)).unwrap();
-    let canonical_tool = dunce::canonicalize(&tool).unwrap();
+    let canonical_tool = ide_core::canonicalize(&tool).unwrap();
 
     let output = Arc::new(parking_lot::Mutex::new(String::new()));
     let captured = output.clone();

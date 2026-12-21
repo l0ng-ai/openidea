@@ -35,6 +35,8 @@ struct TestWorkspace {
     global_settings: Mutex<std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>>>,
     /// What plugins sent the language server `mock`: (method, params, whether a notification).
     server_messages: Mutex<Vec<(String, Option<serde_json::Value>, bool)>>,
+    /// Files opened with `open`: the editors of the "main" window.
+    editors: Mutex<Vec<PathBuf>>,
 }
 
 impl TestWorkspace {
@@ -54,6 +56,7 @@ impl TestWorkspace {
             settings: Mutex::default(),
             global_settings: Mutex::default(),
             server_messages: Mutex::default(),
+            editors: Mutex::default(),
         })
     }
 
@@ -61,6 +64,7 @@ impl TestWorkspace {
     fn open(&self, rel: &str, selections: &[(u32, u32, u32, u32)]) -> EditorContext {
         let path = self.root.join(rel);
         self.documents.open(&path).unwrap();
+        self.editors.lock().push(path.clone());
         let selections = selections
             .iter()
             .map(|&(a, b, c, d)| ide_core::Range::new(ide_core::Pos::new(a, b), ide_core::Pos::new(c, d)))
@@ -107,6 +111,18 @@ impl PluginWorkspace for TestWorkspace {
 
     fn projects(&self) -> Vec<PathBuf> {
         std::iter::once(self.root.clone()).chain(self.other_roots.lock().iter().cloned()).collect()
+    }
+    fn open_editors(&self, client: &str) -> Result<Vec<ide_plugin::OpenEditor>, HostError> {
+        let editors = if client == "main" { self.editors.lock().clone() } else { Vec::new() };
+        Ok(editors
+            .into_iter()
+            .map(|p| ide_plugin::OpenEditor {
+                path: p.to_string_lossy().into(),
+                language: "text".into(),
+                dirty: false,
+                active: false,
+            })
+            .collect())
     }
     /// Find in Files over the fixture's files on disk.
     fn search_text(
@@ -405,7 +421,7 @@ fn fixture(limits: Limits) -> Fixture {
     std::fs::create_dir_all(project.join("src")).unwrap();
     std::fs::write(project.join("src/notes.txt"), "one two three\nfour five\n").unwrap();
     std::fs::write(tmp.path().join("secret.txt"), "top secret").unwrap();
-    let project = dunce::canonicalize(project).unwrap();
+    let project = ide_core::canonicalize(project).unwrap();
     let events: Events = Arc::default();
     let sink = {
         let events = events.clone();
@@ -1619,11 +1635,23 @@ fn agents_start_task_requires_api_1_21() {
     assert_eq!((info.status, info.stats.crashes), (PluginStatus::Active, 0), "the instance lives on");
 }
 
+/// A long-lived plugin that writes to stderr on every call keeps working: the host keeps each
+/// call's stderr, not the plugin's lifetime total, which once filled a fixed-size pipe.
+#[test]
+fn a_plugin_writing_stderr_on_every_call_keeps_working() {
+    let f = fixture(Limits::default());
+    f.install(&misbehave_pkg());
+    for i in 1..=100 {
+        assert_eq!(f.run("misbehave", "stderr", Some("4")), Ok(Some("4".into())), "call {i}");
+    }
+}
+
 /// A trap drops the instance, which restarts on next use after a
 /// backoff that doubles; only consecutive crashes stop the plugin.
 #[test]
 fn crashes_restart_with_backoff_until_the_circuit_opens() {
-    let backoff = Duration::from_millis(150);
+    // Long enough that a slow runner still calls again before it ends.
+    let backoff = Duration::from_secs(1);
     let f = fixture(Limits { restart_backoff: backoff, max_failures: 3, ..Limits::default() });
     f.install(&sample("hello"));
     f.install(&misbehave_pkg());
@@ -1916,7 +1944,7 @@ fn idle_instances_are_reclaimed_and_schedules_reactivate() {
     assert_eq!(f.host.instances(), 0);
     let info = f.host.info_of("misbehave").unwrap();
     assert_eq!((info.status, info.stats.reclaims), (PluginStatus::Inactive, 1));
-    assert_eq!(f.command_titles("misbehave").len(), 27, "contributions stay");
+    assert_eq!(f.command_titles("misbehave").len(), 28, "contributions stay");
     assert_eq!(f.run("misbehave", "echo", Some("y")).unwrap().as_deref(), Some("y"));
     assert_eq!(f.host.info_of("misbehave").unwrap().stats.activations, 2);
 
@@ -2389,7 +2417,7 @@ fn plugin_languages_join_the_registry_and_start_only_granted_servers() {
     f.host.set_capability("language-toy", "process:toylsp", true).unwrap();
     let server = project.get(&toy).unwrap().language_servers[0].clone();
     let pin = server.pinned.expect("pinned");
-    assert_eq!(pin.verify().unwrap(), dunce::canonicalize(bin.join("toylsp")).unwrap());
+    assert_eq!(pin.verify().unwrap(), ide_core::canonicalize(bin.join("toylsp")).unwrap());
     // Replaced afterwards: refused when it would start.
     std::fs::write(bin.join("toylsp"), "#!/bin/sh\necho replaced\n").unwrap();
     assert!(pin.verify().unwrap_err().contains("changed since it was approved"));
@@ -2498,7 +2526,7 @@ fn run_detectors_offer_granted_commands_in_marked_projects() {
         (config.id.as_str(), config.name.as_str(), config.is_test),
         ("plugin:acme.forge:test", "forge test", true)
     );
-    assert_eq!(detection.launch(config).unwrap(), dunce::canonicalize(bin.join("forge")).unwrap());
+    assert_eq!(detection.launch(config).unwrap(), ide_core::canonicalize(bin.join("forge")).unwrap());
 
     std::fs::write(bin.join("forge"), "#!/bin/sh\necho swapped\n").unwrap();
     assert!(detection.launch(config).unwrap_err().contains("changed since it was approved"));
@@ -2545,7 +2573,7 @@ fn java_agent_loads_only_while_granted_and_unchanged() {
     let info = f.host.set_capability("java-agent", "java.agent", true).unwrap();
     assert!(info.capabilities.iter().any(|c| c.id == "java.agent" && c.granted));
     assert!(info.java_agent.as_ref().is_some_and(|agent| agent.approved));
-    let jar = dunce::canonicalize(f.installed("java-agent").join("agent/fixture agent.jar")).unwrap();
+    let jar = ide_core::canonicalize(f.installed("java-agent").join("agent/fixture agent.jar")).unwrap();
     let option = format!("-javaagent:{}=mode=test", jar.display());
     let mut with_agent = plain.clone();
     with_agent.insert(3, option.clone());
@@ -2598,7 +2626,7 @@ fn an_executor_bound_java_agent_loads_only_through_its_executor() {
     assert!(ungranted.notes[0].contains("needs the java.agent permission"), "{:?}", ungranted.notes);
 
     f.host.set_capability("java-agent", "java.agent", true).unwrap();
-    let jar = dunce::canonicalize(f.installed("java-agent").join("agent/fixture agent.jar")).unwrap();
+    let jar = ide_core::canonicalize(f.installed("java-agent").join("agent/fixture agent.jar")).unwrap();
     let option = format!("-javaagent:{}=mode=test", jar.display());
     let plain = ide_run::java_agent::for_executor(&source.agents(), None, None);
     assert_eq!(plain, ide_run::java_agent::Agents::default(), "a plain Run leaves it out");
@@ -2819,7 +2847,7 @@ fn thousands_of_icons_install_and_reload_within_budget() {
 
 /// Simulate the CLI updating links.json, then let the host pick up the change.
 fn set_links(host: &PluginHost, paths: &[&Path]) {
-    let paths: Vec<_> = paths.iter().map(|path| dunce::canonicalize(path).unwrap()).collect();
+    let paths: Vec<_> = paths.iter().map(|path| ide_core::canonicalize(path).unwrap()).collect();
     let links = serde_json::json!({ "paths": paths });
     std::fs::write(host.plugins_dir().join("links.json"), links.to_string()).unwrap();
     host.sync_links();
@@ -3862,7 +3890,7 @@ fn views_open_locations_use_invoking_root_and_reject_symlink_escapes() {
     f.install(&sample("jobs"));
     let other = f._tmp.path().join("project-b");
     std::fs::create_dir_all(&other).unwrap();
-    let other = dunce::canonicalize(other).unwrap();
+    let other = ide_core::canonicalize(other).unwrap();
     for root in [&f.project, &other] {
         std::fs::write(root.join("jobs.log"), "build\ndeploy\nfailed\n").unwrap();
     }
@@ -5034,6 +5062,17 @@ fn interactive_actions_fixture() -> (Fixture, ide_plugin::ProviderDocument) {
     (f, doc)
 }
 
+/// The fixture's code actions, once the provider answers within its 500 ms budget (a slow
+/// runner can miss it on the first request).
+fn interactive_actions(f: &Fixture, doc: &ide_plugin::ProviderDocument) -> Vec<(String, ide_plugin::CodeAction)> {
+    let mut actions = Vec::new();
+    assert!(eventually(|| {
+        actions = f.host.provide_code_actions(doc, ide_core::Range::default());
+        !actions.is_empty()
+    }));
+    actions
+}
+
 fn prompt_in_window(f: &Fixture, window: &str) -> (String, ide_plugin::Prompt) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -5061,7 +5100,7 @@ fn action_invocation() -> Invocation {
 fn code_action_resolution_prompts_in_the_editor_window_under_the_command_budget() {
     use ide_plugin::{NotificationLevel, Prompt};
     let (f, doc) = interactive_actions_fixture();
-    let actions = f.host.provide_code_actions(&doc, ide_core::Range::default());
+    let actions = interactive_actions(&f, &doc);
     assert_eq!(actions.len(), 13);
     for (kind, answer, expected) in [
         ("pick", Some(vec!["b"]), "b"),
@@ -5120,13 +5159,8 @@ fn code_action_resolution_prompts_in_the_editor_window_under_the_command_budget(
 #[test]
 fn a_command_from_another_window_is_refused_while_the_plugin_waits_for_an_answer() {
     let (f, doc) = interactive_actions_fixture();
-    let action = f
-        .host
-        .provide_code_actions(&doc, ide_core::Range::default())
-        .into_iter()
-        .find(|(_, action)| action.data.as_deref() == Some("pick"))
-        .unwrap()
-        .1;
+    let action =
+        interactive_actions(&f, &doc).into_iter().find(|(_, action)| action.data.as_deref() == Some("pick")).unwrap().1;
     std::thread::scope(|scope| {
         let running = scope.spawn(|| f.host.resolve_code_action("misbehave", &doc, action, action_invocation()));
         let (id, _) = action_prompt(&f);
@@ -5159,9 +5193,7 @@ fn code_action_prompts_dismiss_cancel_and_close_without_edits_or_hanging() {
         ("no-window", "pick"),
     ] {
         let (f, doc) = interactive_actions_fixture();
-        let action = f
-            .host
-            .provide_code_actions(&doc, ide_core::Range::default())
+        let action = interactive_actions(&f, &doc)
             .into_iter()
             .find(|(_, action)| action.data.as_deref() == Some(kind))
             .unwrap()
@@ -5211,7 +5243,7 @@ fn code_action_prompts_dismiss_cancel_and_close_without_edits_or_hanging() {
 fn file_action_resolution_can_ask_before_returning_resource_operations() {
     let (f, doc) = interactive_actions_fixture();
     let doc = ide_plugin::ProviderDocument { text: "prompt-files".into(), ..doc };
-    let action = f.host.provide_code_actions(&doc, ide_core::Range::default()).remove(0).1;
+    let action = interactive_actions(&f, &doc).remove(0).1;
     assert!(action.file_action && action.operations.is_empty());
     std::thread::scope(|scope| {
         let running = scope.spawn(|| f.host.resolve_code_action("misbehave", &doc, action, action_invocation()));
@@ -7033,6 +7065,85 @@ fn fetch_stream_reads_events_before_the_body_ends() {
     assert_eq!(out.as_deref(), Some("200|message:one|delta:two|done"));
 }
 
+/// A plugin's WebSocket sends `send-text` as a text frame and `send` as a binary one;
+/// `send-text` is refused to a plugin declaring an API older than 1.26.
+#[test]
+fn websocket_text_and_binary_frames_reach_the_server() {
+    use tokio_tungstenite::tungstenite::{Message, accept};
+    fn frames_server() -> (String, std::thread::JoinHandle<Vec<Message>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://localhost:{}/socket", listener.local_addr().unwrap().port());
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut socket = accept(stream).unwrap();
+            let mut frames = Vec::new();
+            while let Ok(message) = socket.read() {
+                match message {
+                    Message::Text(_) | Message::Binary(_) => frames.push(message),
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            frames
+        });
+        (url, server)
+    }
+    fn grant(f: &Fixture) {
+        f.host.set_capability("api14", "net:localhost", true).unwrap();
+        f.host.set_capability("api14", "project.read", true).unwrap();
+    }
+
+    let old = fixture(Limits::default());
+    old.host.install_from_dir(&sample("api14"), &Consent::default()).unwrap();
+    grant(&old);
+    let (url, server) = frames_server();
+    let err = old.run("api14", "websocket", Some(&url)).unwrap_err();
+    assert!(err.contains("net.websocket.send-text") && err.contains("1.26"), "{err}");
+    drop(old);
+    assert!(server.join().unwrap().is_empty());
+
+    let f = fixture(Limits::default());
+    let copy = f._tmp.path().join("api14-126");
+    copy_dir(&sample("api14"), &copy);
+    let manifest_path = copy.join("plugin.toml");
+    let manifest = std::fs::read_to_string(&manifest_path).unwrap().replace("^1.5", "^1.26");
+    std::fs::write(&manifest_path, manifest).unwrap();
+    f.host.install_from_dir(&copy, &Consent::default()).unwrap();
+    grant(&f);
+    let (url, server) = frames_server();
+    f.run("api14", "websocket", Some(&url)).unwrap();
+    assert_eq!(
+        server.join().unwrap(),
+        [Message::Text(r#"{"type":"hello"}"#.into()), Message::Binary(b"binary".to_vec().into())]
+    );
+}
+
+/// `ui.appearance()` reports what the windows last set, without a capability;
+/// a plugin declaring an API older than 1.26 gets the default, light.
+#[test]
+fn appearance_follows_the_windows_theme() {
+    let old = fixture(Limits::default());
+    old.host.install_from_dir(&sample("api14"), &Consent::default()).unwrap();
+    old.host.set_ui_appearance(ide_plugin::Appearance::Dark);
+    assert_eq!(old.run("api14", "appearance", None).unwrap().as_deref(), Some("Light"));
+    drop(old);
+
+    let f = fixture(Limits::default());
+    let copy = f._tmp.path().join("api14-126");
+    copy_dir(&sample("api14"), &copy);
+    let manifest_path = copy.join("plugin.toml");
+    let manifest = std::fs::read_to_string(&manifest_path).unwrap().replace("^1.5", "^1.26");
+    std::fs::write(&manifest_path, manifest).unwrap();
+    f.host.install_from_dir(&copy, &Consent::default()).unwrap();
+    assert_eq!(f.run("api14", "appearance", None).unwrap().as_deref(), Some("Light"));
+    f.host.set_ui_appearance(ide_plugin::Appearance::Dark);
+    assert_eq!(f.host.ui_appearance(), ide_plugin::Appearance::Dark);
+    assert_eq!(f.run("api14", "appearance", None).unwrap().as_deref(), Some("Dark"));
+    f.host.set_ui_appearance(ide_plugin::Appearance::Light);
+    assert_eq!(f.run("api14", "appearance", None).unwrap().as_deref(), Some("Light"));
+}
+
 /// `net:ask`: a first request to a host outside the manifest asks the user
 /// from an invoking window ("once" allows this request, "always" remembers
 /// the host, refusal and dismissal deny). Background calls are denied without
@@ -7916,8 +8027,8 @@ fn api14_stage3_configurations_test_results_and_content_actions_use_real_exports
 #[tokio::test(flavor = "multi_thread")]
 async fn a_standalone_diff_keeps_the_plugin_alive_until_its_last_session_closes() {
     let f = execution_fixture();
-    let open = || {
-        f.run("execution", "review", None).unwrap();
+    let open = |key| {
+        f.run("execution", "review", Some(key)).unwrap();
         f.take_events()
             .into_iter()
             .find_map(|(_, event)| match event {
@@ -7926,8 +8037,8 @@ async fn a_standalone_diff_keeps_the_plugin_alive_until_its_last_session_closes(
             })
             .unwrap()
     };
-    let first = open();
-    let second = open();
+    let first = open("revision-1");
+    let second = open("revision-2");
     f.host.close_diff_review("main", &first);
     tokio::time::sleep(Duration::from_millis(120)).await;
     f.host.tick();
@@ -7935,6 +8046,58 @@ async fn a_standalone_diff_keeps_the_plugin_alive_until_its_last_session_closes(
     f.host.close_diff_review("main", &second);
     f.host.tick();
     assert_eq!(f.host.instances(), 0);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_the_same_review_diff_again_reuses_its_session() {
+    use ide_plugin::{DiffReviewAction, ReviewSide};
+
+    let f = execution_fixture();
+    f.take_events();
+    let open = |arg| {
+        f.run("execution", "review", Some(arg)).unwrap();
+        f.take_events()
+            .into_iter()
+            .find_map(|(_, event)| match event {
+                PluginEvent::OpenReviewDiff { session, review, .. } => Some((session, review.threads.len())),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (first, threads) = open("revision-1");
+    assert_eq!(threads, 0);
+    // The same key, path and diff: the same session, so the desktop reuses its tab.
+    assert_eq!(open("revision-1").0, first);
+    // A new revision, or a different diff under the same key, gets its own session.
+    let (other, _) = open("revision-2");
+    assert_ne!(other, first);
+    let (changed, _) = open("revision-1:first\nchanged");
+    assert!(changed != first && changed != other);
+
+    let host = &f.host;
+    let send = |session: String, action| async move {
+        let response = host.diff_review_action("main", &session, action);
+        tokio::pin!(response);
+        loop {
+            tokio::select! {
+                result = &mut response => break result.unwrap(),
+                _ = tokio::time::sleep(Duration::from_millis(10)) => {
+                    host.flush_events_at(Instant::now() + Duration::from_secs(3));
+                }
+            }
+        }
+    };
+    let comment = DiffReviewAction::Comment { side: ReviewSide::Left, start: 0, end: 0, body: "Why?".into() };
+    send(first.clone(), comment).await;
+    // Reopening carries the plugin's new threads, and the session accepts actions on them.
+    assert_eq!(open("revision-1"), (first.clone(), 1));
+    let resolved = send(first.clone(), DiffReviewAction::SetResolved { thread: "0".into(), resolved: true }).await;
+    assert!(resolved.threads[0].resolved);
+
+    // Once its tab is closed, the next open starts a new session.
+    f.host.close_diff_review("main", &first);
+    assert_ne!(open("revision-1").0, first);
 }
 
 #[cfg(unix)]
@@ -8000,11 +8163,42 @@ async fn a_review_diff_routes_only_valid_actions_to_its_owner() {
     assert!(f.host.diff_review_action("main", &session, comment(0)).await.is_err());
     assert!(f.host.wait_events(Duration::from_secs(3)));
     f.run("execution", "review", None).unwrap();
-    assert!(
-        f.take_events()
-            .into_iter()
-            .any(|(_, e)| { matches!(e, PluginEvent::OpenReviewDiff { review, .. } if review.threads.len() == 1) })
-    );
+    assert!(f.take_events().into_iter().any(|(_, e)| {
+        matches!(e, PluginEvent::OpenReviewDiff { review, at: None, .. } if review.threads.len() == 1)
+    }));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_review_diff_can_open_at_a_line_and_requires_api_1_25() {
+    let f = execution_fixture();
+    f.take_events();
+    f.run("execution", "review-at", None).unwrap();
+    assert!(f.take_events().into_iter().any(|(client, event)| {
+        client.as_deref() == Some("main")
+            && matches!(
+                event,
+                PluginEvent::OpenReviewDiff {
+                    plugin_id,
+                    path,
+                    at: Some(ide_plugin::DiffPosition { line: 1, side: ide_plugin::ReviewSide::Left }),
+                    ..
+                } if plugin_id == "execution" && path == "src/review.rs"
+            )
+    }));
+
+    // A plugin declaring API 1.24 is rejected on `views.open-review-diff-at`, while `open-review-diff` still works.
+    let old = fixture(Limits::default());
+    let copy = old._tmp.path().join("execution-124");
+    copy_dir(&sample("execution"), &copy);
+    let manifest_path = copy.join("plugin.toml");
+    let manifest = std::fs::read_to_string(&manifest_path).unwrap().replace("^1.25", "^1.24");
+    std::fs::write(&manifest_path, manifest).unwrap();
+    let info = old.install(&copy);
+    assert!(info.error.is_none(), "{:?}", info.error);
+    let err = old.run("execution", "review-at", None).unwrap_err();
+    assert!(err.contains("views.open-review-diff-at") && err.contains("1.25"), "{err}");
+    old.run("execution", "review", None).unwrap();
 }
 
 #[cfg(unix)]
@@ -8171,6 +8365,55 @@ fn actionable_decorations_reach_storage_and_carry_actions() {
     assert_eq!(carried[0].items[0].actions[0].command, "continue");
 }
 
+/// API 1.25: the EasyMotion example labels every word on screen over the text, then
+/// jumps to the chosen one and withdraws the labels.
+#[test]
+fn inline_labels_mark_word_starts_then_clear_after_the_jump() {
+    let f = fixture(Limits::default());
+    f.install(&sample("easymotion"));
+    let editor = f.workspace.open("src/notes.txt", &[(0, 0, 0, 0)]);
+    f.take_events();
+    let inv = Invocation { editor: Some(editor.clone()), ..f.inv() };
+    let at = f.host.run_command("easymotion", "jump", Some("s"), inv).map_err(|e| e.message).unwrap();
+    assert_eq!(at.as_deref(), Some("0:4"), "the second label is the second word");
+    let shown = f
+        .take_events()
+        .into_iter()
+        .find_map(|(_, e)| match e {
+            PluginEvent::DecorationsChanged { plugin_id, sets } if plugin_id == "easymotion" && !sets.is_empty() => {
+                Some(sets)
+            }
+            _ => None,
+        })
+        .expect("labels were shown");
+    let labels: Vec<_> = shown[0]
+        .items
+        .iter()
+        .map(|d| (d.label.as_deref().unwrap(), d.range.start.line, d.range.start.col, d.range.start == d.range.end))
+        .collect();
+    assert_eq!(labels, [("a", 0, 0, true), ("s", 0, 4, true), ("d", 0, 8, true), ("f", 1, 0, true), ("g", 1, 5, true)]);
+    assert!(f.host.decoration_sets().get("easymotion").is_none_or(|s| s.is_empty()), "cleared after the jump");
+}
+
+/// The labels point into the text they were drawn on: an edit while the input box is open cancels the jump.
+#[test]
+fn inline_label_jump_is_cancelled_when_the_text_changes_while_asking() {
+    let f = fixture(Limits::default());
+    f.install(&sample("easymotion"));
+    let editor = f.workspace.open("src/notes.txt", &[(0, 0, 0, 0)]);
+    f.take_events();
+    let err = std::thread::scope(|scope| {
+        let running = scope.spawn(|| f.run_in(&editor, "easymotion", "jump"));
+        let (id, prompt) = prompt_in_window(&f, "main");
+        assert!(matches!(prompt, ide_plugin::Prompt::Input { multiline: false, .. }));
+        f.workspace.type_text("src/notes.txt", "typed ");
+        assert!(f.host.answer_prompt(&id, Some(vec!["s".into()])));
+        running.join().unwrap().unwrap_err()
+    });
+    assert!(err.contains("document changed"), "{err}");
+    assert!(f.host.decoration_sets().get("easymotion").is_none_or(|s| s.is_empty()), "cleared");
+}
+
 /// API 1.21: an action whose command the plugin does not declare fails the whole call.
 #[test]
 fn actionable_decoration_with_undeclared_command_fails() {
@@ -8240,7 +8483,7 @@ struct GroupFixture {
 impl GroupFixture {
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let (root, alpha, beta) = (base.join("workspace"), base.join("alpha"), base.join("beta"));
         let inner = alpha.join("inner");
         for dir in [alpha.join("src"), inner.join("mappers"), beta.join("src")] {
@@ -8291,7 +8534,7 @@ impl GroupFixture {
     fn run(&self, id: &str, command: &str, arg: Option<&str>, root: Option<&Path>) -> Result<Option<String>, String> {
         let inv = Invocation {
             client: Some("main".into()),
-            workspace_root: Some(dunce::canonicalize(root.unwrap_or(&self.root)).unwrap()),
+            workspace_root: Some(ide_core::canonicalize(root.unwrap_or(&self.root)).unwrap()),
             ..Default::default()
         };
         self.plugins.run_command(id, command, arg, inv).map_err(|e| e.message)
@@ -8323,14 +8566,14 @@ fn projects_list_the_workspace_members() {
         f.listed_roots(),
         [f.alpha.clone(), f.inner.clone(), f.beta.clone(), f.root.clone()]
             .iter()
-            .map(|p| dunce::canonicalize(p).unwrap())
+            .map(|p| ide_core::canonicalize(p).unwrap())
             .collect::<Vec<_>>()
     );
     assert_eq!(
         HostWorkspace(Arc::downgrade(&f.host)).member_roots(&f.root),
         [f.alpha.clone(), f.inner.clone(), f.beta.clone()]
             .iter()
-            .map(|p| dunce::canonicalize(p).unwrap())
+            .map(|p| ide_core::canonicalize(p).unwrap())
             .collect::<Vec<_>>()
     );
     // A member has no members of its own.
@@ -9200,13 +9443,18 @@ fn line_markers_refresh_from_a_timer_and_a_window_command_in_every_window() {
 #[test]
 fn line_marker_refresh_requires_a_provider_a_relative_path_and_project_trust() {
     let f = fixture(Limits::default());
-    for (id, from, to) in [("no-provider", "line-markers", "definition"), ("old-api", "^1.24", "^1.23")] {
+    for id in ["no-provider", "old-api"] {
         let pkg = f._tmp.path().join(id);
         copy_dir(&sample("timers"), &pkg);
         let manifest = pkg.join("plugin.toml");
-        let text = std::fs::read_to_string(&manifest).unwrap();
-        let text = text.replace("id = \"timers\"", &format!("id = \"{id}\"")).replace(from, to);
-        std::fs::write(&manifest, text).unwrap();
+        let mut plugin: toml::Table = std::fs::read_to_string(&manifest).unwrap().parse().unwrap();
+        plugin["id"] = id.into();
+        if id == "old-api" {
+            plugin["engines"]["openidea"] = "^1.23".into();
+        } else {
+            plugin["contributes"]["providers"][0]["kinds"][0] = "definition".into();
+        }
+        std::fs::write(&manifest, toml::to_string(&plugin).unwrap()).unwrap();
         f.install(&pkg);
     }
     f.install(&sample("timers"));

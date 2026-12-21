@@ -24,6 +24,8 @@ import {
   type EditorService,
   type OpenOptions,
 } from "@/workbench/contributions";
+import { recordNotification, useNotifications, type NotificationLevel } from "@/workbench/notificationStore";
+import { cancelTask, describeMirroredTask, mirrorTasks, useTasks, type MirroredTask } from "@/workbench/tasks";
 
 const SETTINGS_PREFIX = "settings-";
 const REQUEST_ACTIONS = "openidea://settings/request-actions";
@@ -31,6 +33,11 @@ const ACTIONS = "openidea://settings/actions";
 const EXEC = "openidea://settings/exec";
 const OPEN_FILE = "openidea://settings/open-file";
 const OPEN_INPUT = "openidea://settings/open-input";
+const NOTIFY = "openidea://settings/notify";
+const TASKS = "openidea://settings/tasks";
+const CANCEL_TASK = "openidea://settings/cancel-task";
+/** Download progress arrives many times a second; the parent's status bar needs a few. */
+const TASKS_EVERY_MS = 100;
 
 export type ActionInfo = Pick<
   Action,
@@ -46,6 +53,23 @@ export type ActionInfo = Pick<
   | "hidden"
   | "keymap"
 >;
+
+/**
+ * What a notification carries across the window boundary: its text and where it
+ * belongs. A React body and the buttons that run in the showing window cannot
+ * cross, so a notification with a rich body is not forwarded at all.
+ */
+export interface ForwardedNotification {
+  level: NotificationLevel;
+  title: string;
+  body?: string;
+  group: string;
+  key?: string;
+  icon?: string;
+  verbatim?: boolean;
+  suppressGroupAction?: boolean;
+  time: number;
+}
 
 function currentLabel(): string | null {
   if (!isTauri()) return null;
@@ -139,6 +163,7 @@ export function installSettingsHost(): () => void {
   const label = currentLabel();
   if (!label || settingsWindowParent(label)) return () => {};
   const target = SETTINGS_PREFIX + label;
+  const mirrored = `${target}:`;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const send = () => void emitTo(target, ACTIONS, describeActions()).catch(() => {});
   const schedule = () => {
@@ -148,6 +173,13 @@ export function installSettingsHost(): () => void {
   const disposers = [
     listen<null>(REQUEST_ACTIONS, send),
     listen<{ id: string; arg?: unknown }>(EXEC, ({ id, arg }) => void executeAction(id, arg)),
+    // The settings window has no Notifications tool window, so its balloons belong to this history.
+    listen<ForwardedNotification>(NOTIFY, (n) => void recordNotification(n)),
+    // Nor a status bar: its downloads (Language Servers, JDKs) show their progress here.
+    listen<MirroredTask[]>(TASKS, (tasks) =>
+      mirrorTasks(mirrored, tasks, (id) => void emitTo(target, CANCEL_TASK, id).catch(() => {})),
+    ),
+    () => mirrorTasks(mirrored, [], () => {}),
     listen<{ path: string; options?: OpenOptions }>(OPEN_FILE, ({ path, options }) => {
       openFileFromSettings(path, options);
     }),
@@ -218,5 +250,77 @@ export function installActionProxies(parent: string): () => void {
   return () => {
     off();
     disposeProxies();
+  };
+}
+
+/**
+ * Settings window side: the parent keeps the notification history, so every
+ * notification listed here is recorded there once, oldest first.
+ */
+export function installNotificationForwarder(parent: string): () => void {
+  const sent = new Set<number>();
+  const flush = () => {
+    for (const n of [...useNotifications.getState().items].reverse()) {
+      if (sent.has(n.id) || !n.logged || typeof n.body !== "string") continue;
+      sent.add(n.id);
+      const forwarded: ForwardedNotification = {
+        level: n.level,
+        title: n.title,
+        body: n.body,
+        group: n.group,
+        key: n.key,
+        icon: n.icon,
+        verbatim: n.verbatim,
+        suppressGroupAction: n.suppressGroupAction,
+        time: n.time,
+      };
+      void emitTo(parent, NOTIFY, forwarded).catch(() => {});
+    }
+  };
+  const off = useNotifications.subscribe((s, prev) => {
+    if (s.items !== prev.items) flush();
+  });
+  flush();
+  return off;
+}
+
+/**
+ * Settings window side: it has no status bar, so the parent shows its background tasks
+ * (each change, at most every {@link TASKS_EVERY_MS}) and asks it to cancel them. Closing
+ * the window ends them there: the parent is told before the window goes.
+ */
+export function installTaskForwarder(parent: string): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const send = (tasks: MirroredTask[]) => emitTo(parent, TASKS, tasks).catch(() => {});
+  const flush = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    void send(useTasks.getState().tasks.map(describeMirroredTask));
+  };
+  const off = useTasks.subscribe((s, prev) => {
+    if (s.tasks !== prev.tasks && timer === undefined) timer = setTimeout(flush, TASKS_EVERY_MS);
+  });
+  const offCancel = listen<string>(CANCEL_TASK, (id) => {
+    const task = useTasks.getState().tasks.find((t) => String(t.id) === id);
+    if (task) cancelTask(task.id);
+  });
+  let disposed = false;
+  let offClose: (() => void) | undefined;
+  void getCurrentWebviewWindow()
+    .onCloseRequested(async () => {
+      clearTimeout(timer);
+      timer = undefined;
+      await send([]);
+    })
+    .then((u) => (disposed ? u() : (offClose = u)));
+  // A window reopened under this label starts with none: the parent drops what the last one left.
+  flush();
+  return () => {
+    disposed = true;
+    offClose?.();
+    off();
+    offCancel();
+    clearTimeout(timer);
+    void send([]);
   };
 }

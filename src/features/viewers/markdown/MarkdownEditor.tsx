@@ -110,7 +110,7 @@ import { create } from "zustand";
 import { isMarkdownPath, isMdxPath } from "../fileKinds";
 import { PreviewFind } from "./PreviewFind";
 import { attachPanZoom } from "../panZoom";
-import { createPreviewImageLoader, imageUrl } from "../previewImages";
+import { createPreviewImageLoader, imageUrl, isPlaceholder, placeholderUrl, type ImageSize } from "../previewImages";
 import { mediaBlobUrl, resolveDocsRootAssetPath, resolveDocsRootDocLink } from "../previewMedia";
 import { usePreviewSourcePath } from "../usePreviewSourcePath";
 import { patchPreviewBlocks, hasPreviewBlocks, preparePreviewBlocks, needsPreviewPreparation } from "./previewBlocks";
@@ -163,6 +163,18 @@ function attachImagePanZoom(img: HTMLImageElement): void {
   img.replaceWith(box);
   box.append(img);
   attachPanZoom(box);
+}
+
+/** Puts a placeholder of the same size in place of a local image's data. */
+function releaseImageData(img: HTMLImageElement): void {
+  const src = img.getAttribute("src");
+  if (!src?.startsWith("data:") || src === img.dataset.src || isPlaceholder(src)) return;
+  const [w, h] =
+    img.naturalWidth > 0 && img.naturalHeight > 0
+      ? [img.naturalWidth, img.naturalHeight]
+      : (img.style.aspectRatio.match(/[\d.]+/g) ?? []).map(Number);
+  if (w && h) img.src = placeholderUrl({ w, h });
+  else img.removeAttribute("src");
 }
 
 const SPLIT_STORAGE_KEY = "openidea.markdown.split";
@@ -704,6 +716,7 @@ function MarkdownPreview({
   const highlightSelection = useEditorPrefs().codeEditing.highlightSelection;
   const breaks = useMarkdownSoftLineBreaks() === "break";
   const ref = useRef<HTMLDivElement>(null);
+  const imageLoader = useRef<ReturnType<typeof createPreviewImageLoader> | null>(null);
   const approvedRemoteImagesRef = useRef(new Set<string>());
   useEffect(() => {
     approvedRemoteImagesRef.current.clear();
@@ -972,46 +985,49 @@ function MarkdownPreview({
     const root = ref.current;
     if (!root || !shown) return;
     let live = true;
-    const size = (img: HTMLImageElement, intrinsic?: { w: number; h: number } | null) =>
-      applyImageZoomWidth(img, intrinsic, img.closest<HTMLElement>(`.${IMAGE_ZOOM}`) ?? img);
+    const boxOf = (img: HTMLImageElement) => img.closest<HTMLElement>(`.${IMAGE_ZOOM}`) ?? img;
+    /** Sizes an image from its own dimensions. Returns whether that changed its layout. */
+    const size = (img: HTMLImageElement, intrinsic: ImageSize) => {
+      const box = boxOf(img);
+      const layout = () => `${box.style.getPropertyValue("--image-width")} ${img.style.aspectRatio}`;
+      const before = layout();
+      applyImageZoomWidth(img, intrinsic, box);
+      // Holds the height while the data is not there; the image's own ratio wins once it is.
+      img.style.aspectRatio = `auto ${intrinsic.w} / ${intrinsic.h}`;
+      return layout() !== before;
+    };
     const resetImageSize = (img: HTMLImageElement) => {
-      const box = img.closest<HTMLElement>(`.${IMAGE_ZOOM}`) ?? img;
+      const box = boxOf(img);
       delete img.dataset.naturalWidth;
       delete box.dataset.naturalWidth;
       box.style.removeProperty("--image-width");
+      img.style.removeProperty("aspect-ratio");
     };
     const bindImageUrl = (img: HTMLImageElement, url: string, asyncLoad: boolean) => {
-      const changed = img.getAttribute("src") !== url;
-      if (changed && img.hasAttribute("src")) {
+      const shownUrl = img.getAttribute("src");
+      const changed = shownUrl !== url;
+      const reserved = isPlaceholder(shownUrl);
+      if (changed && shownUrl !== null && !reserved) {
         resetImageSize(img);
-        size(img);
+        applyImageZoomWidth(img, null, boxOf(img));
       }
       const svgSize = svgDataUrlSize(url);
       if (svgSize && size(img, svgSize) && asyncLoad) {
         setGraphicsDrawn((n) => n + 1);
       }
+      const sizeLoaded = () =>
+        !svgSize &&
+        img.naturalWidth > 0 &&
+        img.naturalHeight > 0 &&
+        size(img, { w: img.naturalWidth, h: img.naturalHeight });
       img.onload = () => {
         if (!live) return;
-        if (!img.hasAttribute("data-natural-width") && img.naturalWidth > 0 && img.naturalHeight > 0) {
-          if (size(img, { w: img.naturalWidth, h: img.naturalHeight })) {
-            setGraphicsDrawn((n) => n + 1);
-          }
-        } else if (asyncLoad) {
-          setGraphicsDrawn((n) => n + 1);
-        }
+        if (sizeLoaded() || (asyncLoad && changed && !reserved)) setGraphicsDrawn((n) => n + 1);
       };
       if (changed) img.src = url;
       // Only trust synchronous naturalWidth when `src` did not change: right after assigning a new `src`,
       // browsers still report the previous image's `complete` / `naturalWidth` until the new decode finishes.
-      if (
-        !changed &&
-        !img.hasAttribute("data-natural-width") &&
-        img.complete &&
-        img.naturalWidth > 0 &&
-        img.naturalHeight > 0
-      ) {
-        size(img, { w: img.naturalWidth, h: img.naturalHeight });
-      }
+      if (!changed && img.complete && sizeLoaded() && asyncLoad) setGraphicsDrawn((n) => n + 1);
     };
     const images = createPreviewImageLoader(
       (img, url) => {
@@ -1024,7 +1040,19 @@ function MarkdownPreview({
         img.classList.add(styles.blocked!);
         setGraphicsDrawn((n) => n + 1);
       },
+      {
+        root,
+        reserve(sizes) {
+          for (const [img, intrinsic] of sizes) {
+            img.classList.remove(styles.blocked!);
+            size(img, intrinsic);
+            img.src = placeholderUrl(intrinsic);
+          }
+          setGraphicsDrawn((n) => n + 1);
+        },
+      },
     );
+    imageLoader.current = images;
     const held: HTMLButtonElement[] = [];
     const loadRemoteImage = (img: HTMLImageElement, url: string, asyncLoad: boolean) => {
       img.classList.remove(styles.blocked!);
@@ -1045,8 +1073,8 @@ function MarkdownPreview({
     const imgs = [...root.querySelectorAll<HTMLImageElement>("img[data-src]")];
     imgs.forEach((img) => {
       attachImagePanZoom(img);
-      size(img);
-      const box = img.closest<HTMLElement>(`.${IMAGE_ZOOM}`) ?? img;
+      const box = boxOf(img);
+      applyImageZoomWidth(img, null, box);
       box.hidden = false;
       img.hidden = false;
       const src = img.dataset.src ?? "";
@@ -1179,6 +1207,16 @@ function MarkdownPreview({
       }
     };
   }, [allowedRoots, filePath, markup, shown]);
+
+  // A hidden or parked preview keeps the layout of its local images, not their data.
+  useEffect(() => {
+    const root = ref.current;
+    if (!root || !shown) return;
+    return () => {
+      for (const img of root.querySelectorAll<HTMLImageElement>("img[data-src]")) releaseImageData(img);
+      imageLoader.current?.forget();
+    };
+  }, [shown]);
 
   useLayoutEffect(() => {
     const root = ref.current;

@@ -14,7 +14,8 @@ export interface LocalSort {
   descending: boolean;
 }
 
-const NUMBER = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i;
+/** A decimal number as a result carries it: digits, with an optional sign, fraction and exponent. */
+export const NUMBER = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i;
 
 function decimalKey(value: string) {
   const parts = NUMBER.exec(value)!;

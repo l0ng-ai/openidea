@@ -65,6 +65,8 @@ import {
   maybeCommitService,
   maybeDatabaseService,
   maybeEditorService,
+  maybeHttpClientEnvironmentService,
+  onHttpEnvironmentChanged,
   registerStatusItem,
 } from "@/workbench/contributions";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
@@ -101,6 +103,7 @@ import { revealCustomEditorTab, selectTextBottomTabForPath } from "./views/edito
 import { revealWindowView } from "./views/viewWindows";
 import { deferPluginDialog, openPluginDialog } from "./views/dialog";
 import { openPluginSettings } from "./settings";
+import { pluginIconName } from "./pluginIcon";
 import { isLive, runPluginCommand, usePlugins } from "./store";
 import { gutterButtonRect } from "./gutterAnchor";
 
@@ -507,6 +510,12 @@ export function refreshEventKinds() {
       if (wanted.has("settings-changed")) post({ kind: "settingsChanged", value: [] });
       // A plugin that just subscribed learns the folders already open.
       postProjectTreeExpanded(projectViewExpanded());
+      if (wanted.has("http-environment-changed")) {
+        const envByFile = maybeHttpClientEnvironmentService()?.environmentsByFile() ?? {};
+        for (const [path, environment] of Object.entries(envByFile)) {
+          post({ kind: "httpEnvironmentChanged", value: { path, environment: environment ?? null } });
+        }
+      }
       syncInputMethodWatch(true);
     })
     .catch(() => {});
@@ -526,7 +535,8 @@ function post(event: WorkbenchEvent) {
   if (
     event.kind === "projectTreeExpanded" ||
     event.kind === "inputModeChanged" ||
-    event.kind === "inputMethodChanged"
+    event.kind === "inputMethodChanged" ||
+    event.kind === "httpEnvironmentChanged"
   ) {
     queue.push(event);
     if (postTimer) {
@@ -672,6 +682,10 @@ function trackWorkbenchEvents(): () => void {
   };
   const offProblems = onIdeEvent("diagnostics", problemsChanged);
   const offLocalProblems = onLocalDiagnostics(problemsChanged);
+  const offHttpEnv = onHttpEnvironmentChanged((path, environment) => {
+    if (!wanted.has("http-environment-changed")) return;
+    post({ kind: "httpEnvironmentChanged", value: { path, environment } });
+  });
   return () => {
     offEditor();
     offActive();
@@ -681,6 +695,7 @@ function trackWorkbenchEvents(): () => void {
     offSettings();
     offProblems();
     offLocalProblems();
+    offHttpEnv();
     window.removeEventListener("focus", onWindowFocus);
     stopInputMethodWatch();
     if (postTimer) clearTimeout(postTimer);
@@ -1000,6 +1015,17 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
     case "contextChanged":
       refreshContextKeys();
       return true;
+    case "httpEnvironmentChanged": {
+      const httpEnv = maybeHttpClientEnvironmentService();
+      if (!httpEnv) return true;
+      const activePath = useEditorRegistry.getState().active?.ctx.path ?? null;
+      const targetPath =
+        e.path ?? (activePath && (activePath.endsWith(".http") || activePath.endsWith(".rest")) ? activePath : null);
+      // Without a path, only the active `.http` editor, as `set-http-environment` documents.
+      if (targetPath && (httpEnv.environmentsByFile()[targetPath] ?? null) !== (e.environment ?? null))
+        httpEnv.setEnvironment(targetPath, e.environment ?? null);
+      return true;
+    }
     case "windowStatusItemChanged":
       setStatusItem(e.pluginId, e.id, e.item, true);
       return true;
@@ -1156,16 +1182,6 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       if (isRemoteWindow()) void openRemoteUrl(e.pluginId, e.url);
       else void openExternalUrl(e.url);
       return true;
-    case "promptRequested":
-      void answerPrompt(e.promptId, e.prompt, e.pluginId);
-      return true;
-    case "promptClosed":
-      openPrompts.get(e.promptId)?.abort();
-      openPrompts.delete(e.promptId);
-      return true;
-    case "promptWaiting":
-      bringWindowToFront();
-      return true;
     case "commitRequested":
       void answerCommit(e.requestId, e.request);
       return true;
@@ -1186,6 +1202,46 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     case "openSettings":
       openPluginSettings(e.pluginId, e.page ?? null, e.permissions);
+      return true;
+    default:
+      return handlePluginRequest(e);
+  }
+}
+
+/**
+ * What a plugin asks of the window that ran its command: the balloon it reports with, or an
+ * answer to its question. The Settings window mounts only this (`settingsPages.ts`) — a
+ * settings-page action needs it and nothing else of the workbench runtime.
+ */
+export function handlePluginRequest(e: PluginEvent): boolean {
+  switch (e.type) {
+    case "notification": {
+      const plugin = usePlugins.getState().plugins.find((p) => p.id === e.pluginId);
+      const name = plugin?.name ?? e.pluginId;
+      const icon = e.level === "info" && plugin?.icon ? pluginIconName(e.pluginId, plugin.icon) : undefined;
+      notifications().notify({
+        group: "plugins",
+        level: e.level,
+        ...(icon ? { icon } : {}),
+        title: e.title || name,
+        body: e.body || undefined,
+        verbatim: true,
+        actions: e.actions.map((a) => ({
+          label: a.label,
+          run: () => void runPluginCommand(e.pluginId, a.command, a.argument),
+        })),
+      });
+      return true;
+    }
+    case "promptRequested":
+      void answerPrompt(e.promptId, e.prompt, e.pluginId);
+      return true;
+    case "promptClosed":
+      openPrompts.get(e.promptId)?.abort();
+      openPrompts.delete(e.promptId);
+      return true;
+    case "promptWaiting":
+      bringWindowToFront();
       return true;
     default:
       return false;

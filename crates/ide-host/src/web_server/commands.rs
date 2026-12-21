@@ -353,6 +353,7 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
         ("window_set_titlebar_height", Always),
         ("window_set_smooth_scrolling", Always),
         ("window_flash_taskbar", Always),
+        ("window_request_attention", Always),
         ("window_cycle", Always),
         ("menu_configure", Always),
         ("menu_refresh", Always),
@@ -428,12 +429,6 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
 
     dispatcher.add("caches_schedule_invalidation", TrustClass::Always, |_| async move { Ok(Value::Null) });
 
-    dispatcher.add("lsp_restart_named", TrustClass::Trusted, |c| async move {
-        let name: String = c.arg("name")?;
-        crate::ops::lsp::lsp_restart_named(&c.host, &name).await?;
-        Ok(Value::Null)
-    });
-
     dispatcher.add("web_serves_page", TrustClass::Trusted, |c| async move {
         let url: String = c.arg("url")?;
         Ok(crate::ops::web::serves_page(&url).await)
@@ -468,16 +463,6 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
             }
             Ok(root)
         }
-    });
-
-    dispatcher.add("http_requests", TrustClass::Trusted, |c| async move {
-        let text: String = c.arg("text")?;
-        ide_http::parse::requests(&text)
-    });
-
-    dispatcher.add("http_from_curl", TrustClass::Trusted, |c| async move {
-        let command: String = c.arg("command")?;
-        Ok(ide_http::curl::from_curl(&command))
     });
 
     dispatcher.add("ssh_askpass_answer", TrustClass::Always, |_| async move { Ok(Value::Null) });

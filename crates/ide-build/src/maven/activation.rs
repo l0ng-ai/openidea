@@ -132,6 +132,8 @@ pub(crate) struct Env<'a> {
     pub(crate) config: &'a MavenConfig,
     /// The folder of the project being built, also for the profiles its parents declare.
     pub(crate) basedir: &'a Path,
+    /// Maven 3.9 exposes the current module's packaging to property activation in parent POMs.
+    pub(crate) packaging: &'a str,
 }
 
 impl Env<'_> {
@@ -205,7 +207,13 @@ impl Env<'_> {
         if name.is_empty() {
             return false;
         }
-        let actual = self.config.properties.get(name).cloned().or_else(|| system_property(name));
+        let actual = self
+            .config
+            .properties
+            .get(name)
+            .cloned()
+            .or_else(|| (name == "packaging").then(|| self.packaging.to_owned()))
+            .or_else(|| system_property(name));
         match p.value.as_deref().map(|v| interpolate(v, props)) {
             Some(value) => {
                 let (negated, value) = negation(&value);
@@ -344,7 +352,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("present")).unwrap();
         let activation = ProfileActivation { jdk: Some(21), ..Default::default() };
         let config = MavenConfig::parse("-Dflavor=x\n-Dempty=\n");
-        let env = Env { activation: &activation, config: &config, basedir: dir.path() };
+        let env = Env { activation: &activation, config: &config, basedir: dir.path(), packaging: "jar" };
         let family = if cfg!(windows) {
             "windows"
         } else if cfg!(target_os = "macos") {
@@ -394,7 +402,7 @@ mod tests {
                 choices: choices.iter().map(|p| p.to_string()).collect(),
                 jdk: None,
             };
-            let env = Env { activation: &activation, config: &config, basedir: Path::new("/") };
+            let env = Env { activation: &activation, config: &config, basedir: Path::new("/"), packaging: "jar" };
             if implicit { env.implicit(&ps, &none) } else { env.select(&ps, &none, None) }
         };
         assert_eq!(select(&[], &[], false), [true, false]);

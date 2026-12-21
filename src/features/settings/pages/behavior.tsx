@@ -50,6 +50,8 @@ import {
   type PresentationAssistantPosition,
   type PresentationAssistantSize,
 } from "../model/behaviorSchema";
+import { readAppIcon } from "../appIcon";
+import { appIconChanged, bundledLogo, useCustomAppIcon } from "@/platform/appIcon";
 import { labelMatches } from "../model/pages";
 import { ACCENT_PRESETS, LIMITS, type ThemeId } from "../model/schema";
 import type { PageSpec } from "./spec";
@@ -703,6 +705,64 @@ function BackgroundImageRows() {
   );
 }
 
+/** Appearance › App icon: the user's own SVG instead of the installed icon. Applies at once. */
+function AppIconRow() {
+  const wayland = usePlatform((s) => s.wayland);
+  const input = useRef<HTMLInputElement>(null);
+  const choose = useRef<HTMLButtonElement>(null);
+  const custom = useCustomAppIcon();
+  const [error, setError] = useState<string>();
+  const tr = useTx();
+  const change = async (file: File | null) => {
+    try {
+      const icon = file && (await readAppIcon(file));
+      if (isTauri()) await call(commands.appIconSet(icon && icon.images));
+      appIconChanged(icon && icon.preview);
+      setError(undefined);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  const hint =
+    error ??
+    (wayland
+      ? "On Wayland the desktop shows the launcher's icon, which this setting does not change"
+      : "Shown in the Dock or taskbar while OpenIDEA is running");
+  return (
+    <div className={styles.appIconGroup}>
+      <Row label="App icon" hint={hint}>
+        <img className={styles.appIconPreview} src={custom ?? bundledLogo} alt="" draggable={false} />
+        <Button ref={choose} size="small" onClick={() => input.current?.click()}>
+          Choose SVG…
+        </Button>
+        {custom && (
+          <Button
+            size="small"
+            onClick={() => {
+              choose.current?.focus();
+              void change(null);
+            }}
+          >
+            Reset
+          </Button>
+        )}
+        <input
+          ref={input}
+          type="file"
+          accept=".svg,image/svg+xml"
+          aria-label={tr("App icon")}
+          hidden
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) void change(file);
+          }}
+        />
+      </Row>
+    </div>
+  );
+}
+
 /** The theme the staged settings select, as `currentThemeChoice` resolves the applied ones. */
 function useStagedThemeChoice() {
   const [theme] = useSetting<string>("appearance.theme");
@@ -851,6 +911,19 @@ function OpenProjectInRow() {
         ))}
       </div>
     </Row>
+  );
+}
+
+/** Desktops (Spaces) are a macOS feature; the backend ignores the setting elsewhere. */
+function CycleWindowsOption() {
+  const mac = usePlatform((s) => s.os === "macos");
+  if (!mac) return null;
+  return (
+    <SettingToggle
+      k="general.cycleWindowsOnCurrentDesktop"
+      label="Switch only between windows on the current desktop"
+      hint="Next Project Window and Previous Project Window skip minimized windows and windows on other desktops. A full-screen window is a desktop of its own."
+    />
   );
 }
 
@@ -1204,6 +1277,12 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             keywords: ["UI font size", "Size", "font family", "fallback font"],
             component: CustomFontRow,
           },
+          {
+            kind: "custom",
+            label: "App icon",
+            keywords: ["logo", "Dock icon", "taskbar icon", "custom icon", "SVG"],
+            component: AppIconRow,
+          },
         ],
       },
       {
@@ -1400,6 +1479,11 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             keywords: ["New window", "Current window", "Ask"],
             component: OpenProjectInRow,
           },
+          {
+            kind: "custom",
+            label: "Switch only between windows on the current desktop",
+            component: CycleWindowsOption,
+          },
           { kind: "custom", label: "Default directory", component: DefaultDirectoryRow },
         ],
       },
@@ -1551,6 +1635,11 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "notifications.systemNotifications",
             label: "Enable system notifications",
+          },
+          {
+            kind: "toggle",
+            key: "notifications.flashTaskbarOnAgentRequest",
+            label: "Flash the taskbar or Dock icon when an agent waits for an answer",
           },
         ],
       },

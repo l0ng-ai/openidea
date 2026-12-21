@@ -477,7 +477,7 @@ const SCHEME_LANGUAGES = {
   sql: "SQL",
 } as const;
 /** Languages that scope their overrides into a per-language editor block; Python ships its own attributes. */
-const SCHEME_LANGUAGE_SCOPES = { ...SCHEME_LANGUAGES, python: "Python" } as const;
+const SCHEME_LANGUAGE_SCOPES = { ...SCHEME_LANGUAGES, python: "Python", scala: "Scala" } as const;
 /** `data-language` of the editors a page styles, where they are not the page's own name. */
 const SCHEME_EDITORS: Record<string, readonly string[]> = {
   [JS]: ["JavaScript", "JSX", "TypeScript", "TSX", "Angular TypeScript", "Svelte"],
@@ -543,7 +543,8 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
     ...syn(`javascript.${id}`, name, [JS], token, { inherit: "type" }),
     language: JS,
   })),
-  // IntelliJ's Java kinds of type: unset, they keep the class name's colour.
+  // IntelliJ's Java kinds of type: unset, they keep the class name's colour (type parameters have
+  // their own in the built-in themes).
   ...(
     [
       ["interface", "Classes › Interface name", "java-interface"],
@@ -624,6 +625,28 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
     ...syn(`java.${id}`, name, ["Java"], token, { inherit, defaultItalic: italic }),
     language: "Java",
   })),
+  // IntelliJ's Scala page: declaration roles with their own colours. Unset, each keeps the
+  // Language Defaults token its `inherit` names; the built-in themes alias every token to it.
+  ...(
+    [
+      ["class", "Classes › Class", "scala-class", "type"],
+      ["trait", "Classes › Trait", "scala-trait", "type"],
+      ["object", "Classes › Object", "scala-object", "type"],
+      ["enum", "Classes › Enum", "scala-enum", "type"],
+      ["enumEntry", "Classes › Enum entry", "scala-enum-entry", "constant"],
+      ["typeAlias", "Classes › Type alias", "scala-type-alias", "type"],
+      ["typeParameter", "Classes › Type parameter", "scala-type-parameter", "java-type-parameter"],
+      ["val", "Identifiers › Value (val)", "scala-val", "property"],
+      ["var", "Identifiers › Variable (var)", "scala-var", "property"],
+      ["localVariable", "Identifiers › Local variable", "scala-local-variable", "variable"],
+      ["patternVariable", "Identifiers › Pattern variable", "scala-pattern-variable", "variable"],
+      ["implicitParameter", "Parameters › Implicit parameter", "scala-implicit-parameter", "param"],
+      ["docCommentTag", "Comments › Scaladoc tag", "scala-doc-comment-tag", "doc-comment-tag"],
+    ] as const
+  ).map(([id, name, token, inherit]) => ({
+    ...syn(`scala.${id}`, name, ["Scala"], token, { inherit, defaultItalic: id === "enumEntry" }),
+    language: "Scala",
+  })),
   // IntelliJ's Kotlin page: calls of top-level functions, and enum entries (IntelliJ falls back to
   // static method and static field, which are a function call and a constant here).
   ...(
@@ -631,6 +654,7 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
       ["extensionCall", "Identifiers › Extension function call", "kotlin-extension-call", "function-call"],
       ["packageCall", "Identifiers › Package-level function call", "kotlin-package-call", "function-call"],
       ["enumEntry", "Classes › Enum entry", "kotlin-enum-entry", "constant"],
+      ["typeParameter", "Classes › Type parameter", "kotlin-type-parameter", "java-type-parameter"],
     ] as const
   ).map(([id, name, token, inherit]) => ({
     ...syn(`kotlin.${id}`, name, ["Kotlin"], token, { inherit, defaultItalic: id === "enumEntry" }),
@@ -653,6 +677,7 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
       ["promotedProperty", "Identifiers › Promoted property", "php-promoted-property", "param"],
       ["enumCase", "Classes › Enum case", "php-enum-case", "constant"],
       ["classConstant", "Identifiers › Class constant", "php-class-constant", "constant"],
+      ["classReference", "Classes › Class reference", "php-class-reference", "type"],
       ["cast", "Braces and Operators › Cast", "php-cast", "builtin-type"],
       ["attributeBracket", "Attributes › Attribute brackets", "php-attribute-bracket", "decorator"],
     ] as const

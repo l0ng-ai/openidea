@@ -19,6 +19,7 @@ mod python_imports;
 mod python_mentions;
 mod rearrange;
 mod rst;
+mod scala;
 mod selection;
 mod sfc;
 mod unity_yaml;
@@ -91,7 +92,7 @@ impl Grammar {
         self.highlights
             .get_or_init(|| {
                 let h = self.spec.highlights.as_ref()?;
-                highlight::HighlightQuery::new(&self.language, h.query, h.first_wins)
+                highlight::HighlightQuery::new(&self.language, self.spec.name, h.query, h.first_wins)
                     .inspect_err(|e| tracing::error!("highlights query for {} is invalid: {e}", self.spec.name))
                     .ok()
             })
@@ -339,10 +340,11 @@ impl Syntax {
         sfc::script_regions(tree, text)
     }
 
-    /// Highlighting from the grammar's own query, or the built-in parser for
-    /// languages without a grammar; `None` without either.
+    /// Highlighting from the grammar's own query, a plugin's syntax provider, or the
+    /// built-in parser for languages without a grammar; `None` without any of them.
     pub fn highlights(&self, lang: &LanguageId, text: &str) -> Option<SyntaxHighlights> {
         self.analyze(lang, text, |g, tree, text| Some(highlight::highlights(g.highlight_query()?, tree, text)))
+            .or_else(|| external::highlights(lang, text))
             .or_else(|| self.builtin_highlights(lang, text))
             .map(SyntaxHighlights::new)
     }

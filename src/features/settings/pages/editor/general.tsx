@@ -760,7 +760,7 @@ const GUTTER_OPTIONS: ReadonlyArray<{ id: string; label: string; icon?: IconName
   {
     id: "springRequests",
     label: "Spring request mappings",
-    icon: "file-http",
+    icon: "gutter-spring-request",
     keywords: ["Spring", "HTTP", "API"],
   },
   { id: "recursion", label: "Recursive call", icon: "gutter-recursive", keywords: ["recursion", "recursive"] },
@@ -856,6 +856,8 @@ const SMART_KEYS = editorPage({
     "paste",
     "whitespace",
     "indent",
+    "brace",
+    "reformat",
     "semicolon",
     "case",
     "snake case",
@@ -887,6 +889,7 @@ const SMART_KEYS = editorPage({
           hint: "In foo(bar|), typing ; gives foo(bar);|. Only when nothing but ) follows the caret; not in for headers, strings or comments.",
         },
         { t: "check", key: `${P}.smartKeys.simultaneousTagEditing`, label: "Simultaneous <tag></tag> editing" },
+        { t: "check", key: `${P}.smartKeys.reformatBlockOnTypingBrace`, label: "Reformat block on typing '}'" },
       ],
     },
     {

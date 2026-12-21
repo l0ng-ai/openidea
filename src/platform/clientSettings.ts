@@ -13,6 +13,7 @@ export const CLIENT_SETTINGS_KEYS = [
   "general.closeWithoutWelcome",
   "general.closeTabsWithWindow",
   "general.openProjectIn",
+  "general.cycleWindowsOnCurrentDesktop",
   "general.closeRemoteWindow",
   "general.updateSource",
   "general.updateChannel",
@@ -137,6 +138,7 @@ export const CLIENT_SETTINGS_KEYS = [
   "agents.expandToolOutput",
   "agents.sendWith",
   "agents.whileRunning",
+  "agents.attachOpenFile",
   "agents.confirmTerminateOnClose",
 ] as const;
 

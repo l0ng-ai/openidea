@@ -13,6 +13,15 @@ pub enum NotificationLevel {
     Error,
 }
 
+/// Whether the IDE window is light or dark, as `ui.appearance()` reports it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum Appearance {
+    #[default]
+    Light,
+    Dark,
+}
+
 /// The focused editor of the window a command came from.
 #[derive(Clone, Debug, Default)]
 pub struct EditorContext {
@@ -264,13 +273,16 @@ pub enum EventKind {
     /// An agent provider's cached usage limits changed or were cleared (API 1.24):
     /// JSON `{provider}` (`Event::Other`, requires `agents.limits`).
     AgentLimitsChanged,
+    /// The native HTTP Client active environment changed in a window:
+    /// JSON `{path, environment}` (`Event::Other`, requires `events`).
+    HttpEnvironmentChanged,
     Scheduled,
     /// A timer the plugin set with `events.schedule` fired (API 1.21); delivered without subscribing.
     Timer,
 }
 
 impl EventKind {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
@@ -298,6 +310,7 @@ impl EventKind {
         Self::BuildSynced,
         Self::JavaClassesRedefined,
         Self::AgentLimitsChanged,
+        Self::HttpEnvironmentChanged,
         Self::Scheduled,
         Self::Timer,
     ];
@@ -331,6 +344,7 @@ impl EventKind {
             Self::BuildSynced => "build-synced",
             Self::JavaClassesRedefined => "java-classes-redefined",
             Self::AgentLimitsChanged => "agent-limits-changed",
+            Self::HttpEnvironmentChanged => "http-environment-changed",
             Self::Scheduled => "scheduled",
             Self::Timer => "timer",
         }
@@ -520,6 +534,14 @@ pub struct AgentLimitsChangedEvent {
     pub provider: String,
 }
 
+/// Payload delivered to `http-environment-changed` event subscribers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpEnvironmentChangedEvent {
+    pub path: String,
+    pub environment: Option<String>,
+}
+
 /// OS input-method state delivered to `input-method-changed` subscribers (API 1.25).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -586,6 +608,8 @@ pub enum WorkbenchEvent {
     JavaClassesRedefined(JavaClassesRedefined),
     /// An agent provider's cached usage limits changed or were cleared (API 1.24).
     AgentLimitsChanged(AgentLimitsChangedEvent),
+    /// The native HTTP Client active environment changed for a file.
+    HttpEnvironmentChanged(HttpEnvironmentChangedEvent),
     Scheduled,
     /// A timer this plugin set with `events.schedule` fired (API 1.21): its id.
     Timer(String),
@@ -621,6 +645,7 @@ impl WorkbenchEvent {
             Self::BuildSynced { .. } => EventKind::BuildSynced,
             Self::JavaClassesRedefined(_) => EventKind::JavaClassesRedefined,
             Self::AgentLimitsChanged(_) => EventKind::AgentLimitsChanged,
+            Self::HttpEnvironmentChanged(_) => EventKind::HttpEnvironmentChanged,
             Self::Scheduled => EventKind::Scheduled,
             Self::Timer(_) => EventKind::Timer,
         }
@@ -1398,6 +1423,11 @@ pub struct Decoration {
     /// declared commands as if from Find Action, then closes the card.
     #[serde(default)]
     pub actions: Vec<CardAction>,
+    /// An inline label (API 1.25 `set-labels`): drawn over the text at `range.start`
+    /// (an empty range) instead of marking it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub label: Option<String>,
 }
 /// Colors of a styled editor decoration (API 1.17).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -1706,6 +1736,22 @@ pub struct PluginConnectedDataSource {
     pub driver: String,
     pub database: Option<String>,
 }
+/// One doc comment an editor is rendering (API 1.25).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenderedDoc {
+    pub path: std::path::PathBuf,
+    pub language: String,
+    /// `block` or `line`.
+    pub style: String,
+    /// Comment offsets in the document, `start` inclusive and `end` exclusive.
+    pub start: u32,
+    pub end: u32,
+    /// The comment verbatim, markers included.
+    pub text: String,
+    /// The HTML the IDE rendered from `text`.
+    pub html: String,
+}
+
 /// Summary of a table or view in a connected schema (API 1.21).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]

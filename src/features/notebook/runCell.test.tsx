@@ -173,6 +173,48 @@ async function focusText(n: number, scope?: ReturnType<typeof within>) {
   return view;
 }
 
+const TRUNCATION_NOTICE =
+  "Output truncated: this cell printed more than the notebook keeps. The kernel keeps running and its variables are intact.";
+
+it("shows the truncation notice only on the truncated cell until that cell runs again", async () => {
+  main.session.truncated.add("code-a");
+  const scope = await open();
+  expect(within(region(1, scope)).getByText(TRUNCATION_NOTICE)).toBeTruthy();
+  expect(within(region(3, scope)).queryByText(TRUNCATION_NOTICE)).toBeNull();
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => {
+    frames.push(frame);
+    return frames.length;
+  });
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  try {
+    const id = main.session.getState().snapshot!.id;
+    main.execute.mockImplementation((async (...args: unknown[]) => {
+      const channel = args[4] as { onmessage: (event: unknown) => void };
+      channel.onmessage({
+        id,
+        path: PATH,
+        cell: "code-a",
+        msgId: "parent",
+        kind: "execution_timing",
+        content: { key: "iopub.status.busy", date: "2026-01-01T00:00:00.000Z" },
+        version: 1,
+        dirty: false,
+        changedCells: ["code-a"],
+      });
+      return main.session.getState().snapshot!;
+    }) as typeof main.execute);
+    await main.session.execute(["code-a"]);
+    await act(async () => {
+      frames.splice(0).forEach((frame) => frame(0));
+    });
+    expect(main.session.truncated.has("code-a")).toBe(false);
+    expect(within(region(1, scope)).queryByText(TRUNCATION_NOTICE)).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("keeps the typed cell and its caret through a disk change in another cell", async () => {
   const scope = await open();
   const view = editorIn(region(1, scope));

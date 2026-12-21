@@ -8,7 +8,7 @@ import { commands, isTauri, type AppInfo, type BuildInfo } from "@/platform/ipc"
 import { openExternalUrl } from "@/platform/openUrl";
 import clsx from "clsx";
 import { Dialog, IconButton, selectableText } from "@/ui";
-import logo from "@/assets/openidea-logo.svg";
+import { useAppIcon } from "@/platform/appIcon";
 import { buildInfo, guessOs } from "./host";
 import styles from "./app.module.css";
 
@@ -43,6 +43,7 @@ export function AboutOverlay() {
 }
 
 function AboutDialog({ onClose }: { onClose: () => void }) {
+  const logo = useAppIcon();
   const t = useT();
   const [build, setBuild] = useState<BuildInfo | null>(null);
   const [app, setApp] = useState<AppInfo | null>(null);

@@ -122,7 +122,7 @@ pub(crate) fn prepare_with(raw: &RawRequest, sub: &Substitution<'_>) -> IdeResul
     let resolver = resolver_for(sub, raw);
     let mut missing = BTreeSet::new();
     let url = resolver.substitute(&raw.block.url, &mut missing);
-    let headers = substituted_headers(raw, &resolver, &mut missing);
+    let mut headers = substituted_headers(raw, &resolver, &mut missing);
     resolver.budget.check()?;
     let body = fill_body(&raw.body, &headers, &resolver, sub.base_dir, &mut missing, false)?;
     resolver.budget.check()?;
@@ -132,6 +132,9 @@ pub(crate) fn prepare_with(raw: &RawRequest, sub: &Substitution<'_>) -> IdeResul
         return Err(IdeError::invalid(format!("unresolved variable(s): {}{hint}", names.join(", "))));
     }
     let url = finalize_url(&url, &headers)?;
+    if !raw.body.is_empty() {
+        infer_json_content_type(raw, &mut headers, &body);
+    }
     Ok(PreparedRequest {
         name: raw.block.name.clone(),
         method: raw.block.method.clone(),
@@ -139,6 +142,23 @@ pub(crate) fn prepare_with(raw: &RawRequest, sub: &Substitution<'_>) -> IdeResul
         headers,
         body: (!raw.body.is_empty()).then_some(body),
     })
+}
+
+/// Infers `Content-Type: application/json` for a headerless inline JSON object or array body
+/// that parses as valid JSON; invalid bodies and explicit headers are always sent as written.
+fn infer_json_content_type(raw: &RawRequest, headers: &mut Vec<(String, String)>, body: &RequestBody) {
+    if headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        || raw.block.method.eq_ignore_ascii_case("GRAPHQL")
+        || raw.body.iter().any(|p| matches!(p, BodyPart::File(_)))
+    {
+        return;
+    }
+    let text = body.display();
+    if matches!(text.trim_start().as_bytes().first(), Some(b'{' | b'['))
+        && serde_json::from_str::<serde::de::IgnoredAny>(&text).is_ok()
+    {
+        headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
+    }
 }
 
 fn resolver_for<'a>(sub: &'a Substitution<'_>, raw: &RawRequest) -> Resolver<'a> {

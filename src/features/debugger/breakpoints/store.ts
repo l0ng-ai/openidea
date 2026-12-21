@@ -59,6 +59,7 @@ function sanitize(raw: unknown): BreakpointEntry[] {
         enabled: b.enabled !== false,
         condition: typeof b.condition === "string" ? b.condition : null,
         logMessage: typeof b.logMessage === "string" ? b.logMessage : null,
+        ...(typeof b.logExpression === "string" && b.logExpression ? { logExpression: b.logExpression } : {}),
         hitCondition: typeof b.hitCondition === "string" ? b.hitCondition : null,
         ...(b.temporary === true ? { temporary: true } : {}),
         // Before "Suspend" was its own option, a log message meant "log instead of suspending".

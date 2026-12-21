@@ -84,6 +84,76 @@ describe("the Flask / FastAPI endpoint provider", () => {
     expect(readText).toHaveBeenCalledTimes(reads);
   });
 
+  it("shares a preload that is still resolving the router prefix when the window opens", async () => {
+    dispose = registerPythonEndpointProvider();
+    scanSources.mockResolvedValue({
+      status: "ok",
+      data: [
+        {
+          path: "/p/app/main.py",
+          text: `from fastapi import FastAPI
+from app.items import router
+from app.config import settings
+app = FastAPI()
+app.include_router(router, prefix=settings.API)`,
+        },
+        { path: "/p/app/items.py", text: items("/items") },
+      ],
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    readText.mockImplementation(async (path) => {
+      if (path !== "/p/app/config.py") return { status: "error", error: { kind: "notFound", message: path } };
+      await gate;
+      return { status: "ok", data: 'class Settings:\n    API: str = "/api"\nsettings = Settings()\n' };
+    });
+    const preload = urls();
+    await vi.waitFor(() => expect(readText).toHaveBeenCalledWith("/p/app/config.py"));
+    const opened = urls();
+    release();
+    expect(await preload).toEqual(["GET /api/items"]);
+    expect(await opened).toEqual(["GET /api/items"]);
+    expect(scanSources).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["during", "after"])("keeps an edit made while scanning when opening %s preload", async (when) => {
+    dispose = registerPythonEndpointProvider();
+    scanSources.mockResolvedValue({
+      status: "ok",
+      data: [
+        { path: "/p/app/main.py", text: MAIN },
+        { path: "/p/app/items.py", text: items("/old") },
+      ],
+    });
+    const preload = urls();
+    readText.mockResolvedValue({ status: "ok", data: items("/new") });
+    changed("modified", "/p/app/items.py");
+    if (when === "after") await preload;
+    const opened = urls();
+    await preload;
+    expect(await opened).toEqual(["GET /api/new"]);
+    expect(await urls()).toEqual(["GET /api/new"]);
+    expect(scanSources).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not restart an old project's preload after another project takes over", async () => {
+    dispose = registerPythonEndpointProvider();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    scanSources
+      .mockImplementationOnce(async () => {
+        await gate;
+        return { status: "ok", data: [] };
+      })
+      .mockResolvedValue({ status: "ok", data: [] });
+    const preload = pythonRouteIndex("/old");
+    await pythonRouteIndex("/new");
+    release();
+    await preload;
+    await pythonRouteIndex("/new");
+    expect(scanSources).toHaveBeenCalledTimes(2);
+  });
+
   it("gives the gutter the routes of the text being edited", async () => {
     dispose = registerPythonEndpointProvider();
     scanSources.mockResolvedValue({

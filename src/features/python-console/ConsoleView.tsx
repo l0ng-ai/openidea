@@ -1,5 +1,5 @@
 /** Python Console tool window: output, the input box below it, and the console's variables beside them. */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { executeAction } from "@/platform/actions";
 import { useConsoleFont } from "@/platform/consoleFont";
 import { useTx } from "@/platform/i18n";
@@ -9,18 +9,15 @@ import { execute, restartConsole, sendInput, startConsole, stopConsole, useConso
 import styles from "./PythonConsole.module.css";
 
 export function ConsoleView() {
-  const { status, header, output, variables, noInterpreter } = useConsole();
+  const status = useConsole((s) => s.status);
+  const header = useConsole((s) => s.header);
+  const variables = useConsole((s) => s.variables);
+  const noInterpreter = useConsole((s) => s.noInterpreter);
   const font = useConsoleFont();
   const showVariables = useShowVariables();
   const t = useTx();
-  const outputRef = useRef<HTMLDivElement>(null);
-  const follow = useRef(true);
 
   useEffect(() => void startConsole(), []);
-  useLayoutEffect(() => {
-    const el = outputRef.current;
-    if (el && follow.current) el.scrollTop = el.scrollHeight;
-  }, [output]);
 
   if (noInterpreter && status === "stopped") {
     return (
@@ -70,25 +67,7 @@ export function ConsoleView() {
         storageKey={showVariables ? "openidea.pythonConsole.split" : undefined}
       >
         <SplitPanel id="console" minSize={200} className={styles.main}>
-          <div
-            ref={outputRef}
-            className={styles.output}
-            style={fontStyle}
-            role="log"
-            aria-label={t("Python Console output")}
-            tabIndex={0}
-            onScroll={(e) => {
-              const el = e.currentTarget;
-              follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 4;
-            }}
-          >
-            {output.map((s, i) => (
-              // oxlint-disable-next-line react/no-array-index-key -- styled spans repeat; position is the identity
-              <span key={i} style={spanStyle(s)}>
-                {s.text}
-              </span>
-            ))}
-          </div>
+          <ConsoleOutput />
           <ConsoleInput style={fontStyle} busy={status === "busy"} />
         </SplitPanel>
         {showVariables && (
@@ -115,6 +94,41 @@ export function ConsoleView() {
     </div>
   );
 }
+
+/** Output subscribes on its own, so status, history, and variables do not repaint the log. */
+const ConsoleOutput = memo(function ConsoleOutput() {
+  const output = useConsole((s) => s.output);
+  const font = useConsoleFont();
+  const t = useTx();
+  const outputRef = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  useLayoutEffect(() => {
+    const el = outputRef.current;
+    if (el && follow.current) el.scrollTop = el.scrollHeight;
+  }, [output]);
+  const fontStyle = { fontFamily: font.family, fontSize: font.size, lineHeight: `${font.rowHeight}px` };
+  return (
+    <div
+      ref={outputRef}
+      className={styles.output}
+      style={fontStyle}
+      role="log"
+      aria-label={t("Python Console output")}
+      tabIndex={0}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 4;
+      }}
+    >
+      {output.map((s, i) => (
+        // oxlint-disable-next-line react/no-array-index-key -- styled spans repeat; position is the identity
+        <span key={i} style={spanStyle(s)}>
+          {s.text}
+        </span>
+      ))}
+    </div>
+  );
+});
 
 /** Enter runs the input (or, while code runs, answers its `input()`); Shift+Enter adds a line; ↑/↓ recall. */
 function ConsoleInput({ style, busy }: { style: React.CSSProperties; busy: boolean }) {

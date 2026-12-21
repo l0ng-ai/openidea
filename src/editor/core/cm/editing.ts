@@ -1410,7 +1410,28 @@ export const toggleCase: Command = (view) => {
   return changeCase(view, targets, ({ from, to }) => ({ from, to, insert: caseOf(state, from, to, lower) }));
 };
 
+/** Toggle Case of plain text, as in a text field: lower case when it has an upper-case letter, else upper. */
+export const toggleCaseText = (text: string): string =>
+  text.toLowerCase() !== text ? text.toLowerCase() : text.toUpperCase();
+
+/** A word for Toggle Case at a text field's caret. */
+export const CASE_WORD_CHAR = /[\p{L}\p{N}_$]/u;
+
 const NAME_CHAR = /[\p{L}\p{N}_$-]/u;
+
+/** A name for Cycle Identifier Case at a text field's caret. */
+export const CYCLE_NAME_CHAR = NAME_CHAR;
+
+/** Cycle Identifier Case of the name in plain text, as in a text field; null when it has none. */
+export const cycleCaseText = (
+  text: string,
+  enabled: Readonly<Partial<Record<IdentifierCase, boolean>>> = {},
+): string | null => {
+  const span = wordSpan(text);
+  if (!span) return null;
+  const next = cycleIdentifierCase(text.slice(span.from, span.to), enabled);
+  return next === null ? null : text.slice(0, span.from) + next + text.slice(span.to);
+};
 
 /**
  * ⇧⌥U: Cycle the Case of the identifier at each caret (which stays selected)

@@ -25,6 +25,7 @@ import org.apache.maven.MavenExecutionException;
 import org.apache.maven.execution.MavenSession;
 import org.apache.maven.lifecycle.LifecycleExecutor;
 import org.apache.maven.lifecycle.MavenExecutionPlan;
+import org.apache.maven.model.ConfigurationContainer;
 import org.apache.maven.model.Dependency;
 import org.apache.maven.model.Model;
 import org.apache.maven.model.Plugin;
@@ -41,6 +42,7 @@ import org.apache.maven.project.ProjectDependenciesResolver;
 import javax.inject.Inject;
 import javax.inject.Named;
 import javax.inject.Singleton;
+import org.codehaus.plexus.util.xml.Xpp3Dom;
 import org.eclipse.aether.DefaultRepositorySystemSession;
 import org.eclipse.aether.RepositorySystem;
 import org.eclipse.aether.RepositorySystemSession;
@@ -130,8 +132,10 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
                 break;
             }
         }
+        boolean overwrite = Boolean.parseBoolean(session.getUserProperties().getProperty("maven.resources.overwrite"));
         for (MavenProject project : session.getProjects()) {
             if (resourceVersion != null) supplyResourcesVersion(project, resourceVersion);
+            if (overwrite) configureResourceOverwrite(project);
             File dir = new File(output, project.getGroupId() + "." + project.getArtifactId());
             relativizeTargets(project.getResources(), project.getBuild().getOutputDirectory());
             relativizeTargets(project.getTestResources(), project.getBuild().getTestOutputDirectory());
@@ -151,6 +155,27 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
             project.getBuild().flushPluginMap();
         }
         if (plugin.getVersion() == null) plugin.setVersion(version);
+    }
+
+    // The resources plugin's overwrite parameter has no user property. Configure the
+    // command-line goals so older versions copy files with non-advancing timestamps too.
+    private static void configureResourceOverwrite(MavenProject project) {
+        Plugin plugin = project.getPlugin(RESOURCES);
+        if (plugin == null && project.getPluginManagement() != null)
+            plugin = project.getPluginManagement().getPluginsAsMap().get(RESOURCES);
+        if (plugin == null) return;
+        ConfigurationContainer target = plugin.getExecutionsAsMap().get("default-cli");
+        if (target == null) target = plugin;
+        Xpp3Dom config = (Xpp3Dom) target.getConfiguration();
+        if (config == null) {
+            config = new Xpp3Dom("configuration");
+            target.setConfiguration(config);
+        }
+        if (config.getChild("overwrite") == null) {
+            Xpp3Dom flag = new Xpp3Dom("overwrite");
+            flag.setValue("true");
+            config.addChild(flag);
+        }
     }
 
     // Maven already interpolated ${project.build.outputDirectory} in targetPath. Make those

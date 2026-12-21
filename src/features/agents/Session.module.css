@@ -231,6 +231,11 @@
      40 crossings. */
   will-change: transform;
 }
+/* The one-line working row has no 2048px crossings to guard against, and in its own layer
+   WebKit left old frames of the elapsed time painted under the new ones (#11337). */
+.stream > .working {
+  will-change: auto;
+}
 .stream > svg {
   display: block;
 }
@@ -258,6 +263,15 @@
 }
 .stream:focus {
   outline: none;
+}
+/* Isolate the conversation stream from sibling layout queries (e.g. Composer's CodeMirror
+   IntersectionObserver measure) while the kept-alive tab is hidden, without blocking WebKit's
+   stale-selection flush when `[data-selection]` is set on the hidden tab. */
+.streamHidden {
+  content-visibility: hidden;
+}
+:global([data-selection]) .streamHidden {
+  content-visibility: visible;
 }
 .jumpToLatest {
   position: absolute;
@@ -700,6 +714,9 @@
   line-height: var(--agent-chat-line-height);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  /* Each line takes the direction of its first strong character (Persian, Arabic, Hebrew). */
+  unicode-bidi: plaintext;
+  text-align: start;
 }
 
 /* In-place bubble editor wrapper: preserves the replaced bubble's width on open. */
@@ -903,7 +920,7 @@
 .markdown :global(ol) {
   --md-list-indent: 1.55em;
   margin: 0 0 var(--agent-chat-block-gap);
-  padding-left: var(--md-list-indent);
+  padding-inline-start: var(--md-list-indent);
   list-style: none;
 }
 .markdown :global(ol) {
@@ -922,7 +939,7 @@
 }
 .markdown :global(li)::before {
   position: absolute;
-  right: calc(100% + 0.45em);
+  inset-inline-end: calc(100% + 0.45em);
   white-space: nowrap;
   -webkit-user-select: none;
   user-select: none;
@@ -975,7 +992,7 @@
 .markdown :global(blockquote) {
   margin: 0 0 var(--agent-chat-block-gap);
   padding: 0 10px;
-  border-left: 3px solid var(--border-strong);
+  border-inline-start: 3px solid var(--border-strong);
   color: var(--fg-secondary);
 }
 .markdown :global(hr) {
@@ -1329,7 +1346,8 @@
   color: var(--fg-secondary);
 }
 .permissionLine > svg,
-.error > svg {
+.error > svg,
+.notice > svg {
   flex: none;
   margin-top: calc((1.4em - 14px) / 2);
 }
@@ -1535,6 +1553,19 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* A warning the agent reported: kept in the conversation, quieter than an error. */
+.notice {
+  display: flex;
+  gap: var(--space-1-5);
+  align-items: flex-start;
+  color: var(--fg-muted);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.notice > svg {
+  color: var(--warning);
+}
 .errorContent {
   display: flex;
   flex-direction: column;
@@ -1547,6 +1578,8 @@
   align-items: center;
   gap: var(--space-2);
   color: var(--fg-muted);
+  /* The elapsed time ticks every second: fixed-width digits keep the row from reflowing. */
+  font-variant-numeric: tabular-nums;
 }
 
 .retrying {
@@ -1568,19 +1601,26 @@
 .background {
   display: flex;
   flex-direction: column;
+}
+.backgroundList {
+  display: flex;
+  flex-direction: column;
   gap: var(--space-0-5);
+  padding: var(--space-1) var(--space-2);
 }
 .backgroundTask {
   display: flex;
   align-items: center;
   gap: var(--space-1-5);
   min-height: var(--h-row);
-  padding: 0 4px 0 8px;
+  padding: var(--space-0-5) 0 var(--space-0-5) var(--space-1);
   border-radius: var(--radius-row);
-  background: var(--bg-elev);
-  color: var(--fg-muted);
+  color: var(--fg-secondary);
   font-size: var(--fs-small);
   font-variant-numeric: tabular-nums;
+}
+.backgroundTask:hover {
+  background: var(--bg-tree-hover);
 }
 .backgroundText {
   flex: 1;
@@ -1596,16 +1636,20 @@
   gap: var(--space-0-5);
   max-height: 180px;
   overflow-y: auto;
+  padding: var(--space-1) var(--space-2);
 }
 .queued {
   display: flex;
   align-items: center;
   gap: var(--space-1-5);
-  min-height: var(--h-field);
-  padding: 4px 4px 4px 8px;
+  min-height: var(--h-row);
+  padding: var(--space-0-5) 0 var(--space-0-5) var(--space-1);
   border-radius: var(--radius-row);
-  background: var(--bg-elev);
-  font-size: var(--agent-fs-ui, var(--fs-ui));
+  color: var(--fg);
+  font-size: var(--fs-small);
+}
+.queued:hover {
+  background: var(--bg-tree-hover);
 }
 .queuedIcon {
   flex: none;
@@ -1621,6 +1665,10 @@
   line-height: 1.4;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.queuedPrefix {
+  color: var(--fg-secondary);
+  font-weight: 500;
 }
 .queuedActions {
   flex: none;
@@ -2064,6 +2112,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
 }
 /* Flat like the toolbar chips: no frame at rest, the toolbar hover when the pointer is on it. */
 .subagentChip {
@@ -2072,7 +2121,7 @@
   gap: var(--space-1-5);
   max-width: 240px;
   height: 22px;
-  padding: 0 6px;
+  padding: 0 var(--space-1);
   border: 0;
   border-radius: var(--radius-toolbar-button);
   background: transparent;
@@ -2409,6 +2458,11 @@
 
 .trayAsk {
   min-width: 0;
+}
+.trayAsk .permissionAsking {
+  border: 0;
+  border-radius: 0;
+  padding: var(--space-2) var(--space-3);
 }
 
 /* Work in progress: the label pulses softly on the compositor (`opacity` only — animating
@@ -2857,23 +2911,22 @@
 .activityBar {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
   border: 1px solid var(--border);
-  border-radius: var(--radius-tab);
+  border-radius: var(--island-radius);
   background: var(--bg-elev);
   overflow: hidden;
+}
+.activityBar > :not(:first-child) {
+  border-top: 1px solid var(--border);
 }
 .activityStrip {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  min-height: var(--h-row);
-  padding: 2px var(--space-2);
+  min-height: 30px;
+  padding: var(--space-1) var(--space-2);
   font-size: var(--fs-small);
-}
-.activityStrip + .background {
-  margin-block-start: calc(-1 * var(--space-1));
 }
 .activityStripMain {
   display: flex;
@@ -2896,7 +2949,7 @@
   height: 22px;
   max-width: 100%;
   min-width: 0;
-  padding: 0 var(--space-1-5);
+  padding: 0 var(--space-1);
   border: 0;
   border-radius: var(--radius-control);
   background: transparent;
@@ -2934,7 +2987,7 @@
   display: inline-flex;
   align-items: center;
   height: 22px;
-  padding: 0 var(--space-2);
+  padding: 0 var(--space-1-5);
   border: 0;
   border-radius: var(--radius-control);
   background: transparent;
@@ -2967,8 +3020,8 @@
   display: flex;
   align-items: center;
   gap: var(--space-1);
-  min-height: 24px;
-  padding: 0 var(--space-1) 0 var(--space-1-5);
+  min-height: var(--h-row);
+  padding: 0 0 0 var(--space-1);
   border-radius: var(--radius-row);
 }
 .activityFileRow:hover {

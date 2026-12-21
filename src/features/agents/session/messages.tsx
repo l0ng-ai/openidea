@@ -294,6 +294,14 @@ function EntryView({
           </div>
         );
       }
+      if (entry.warning) {
+        return (
+          <div className={styles.notice} role="status">
+            <Icon name="warning" size={14} />
+            <span>{entry.message}</span>
+          </div>
+        );
+      }
       return <AgentErrorEntry task={task} message={entry.message} />;
   }
 }

@@ -1,4 +1,5 @@
 use openidea_plugin::providers::{Document, LineMarker, Providers};
+use openidea_plugin::search::{SearchItem, SearchPage, SearchProvider, SearchTarget};
 use openidea_plugin::{Context, Error, Event, Invocation, Plugin, host, register_plugin};
 
 #[derive(Default)]
@@ -19,6 +20,7 @@ impl Plugin for Timers {
 
     fn run_command(&mut self, id: &str, ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Error> {
         match id {
+            "budget" => Ok(Some(task_budget())),
             "schedule" => {
                 let (timer, ms) = arg.unwrap_or_default().split_once(' ').ok_or(Error::Invalid("<id> <ms>".into()))?;
                 host::schedule(timer, ms.parse().map_err(|_| Error::Invalid(ms.into()))?)?;
@@ -73,6 +75,10 @@ impl Plugin for Timers {
 
 impl Providers for Timers {
     fn line_markers(&mut self, doc: &Document) -> Vec<LineMarker> {
+        if doc.path == "budget.txt" {
+            let tooltip = budget().to_string();
+            return vec![LineMarker { line: 0, icon: None, tooltip, target: None }];
+        }
         if self.indexed.as_ref().is_some_and(|path| std::path::Path::new(&doc.path).ends_with(path)) {
             vec![LineMarker { line: 0, icon: Some("run".into()), tooltip: "Index ready".into(), target: None }]
         } else {
@@ -81,4 +87,40 @@ impl Providers for Timers {
     }
 }
 
-register_plugin!(Timers, providers);
+fn budget() -> serde_json::Value {
+    let snapshot = host::call_budget();
+    serde_json::json!({ "answer_ms": snapshot.answer_ms, "interrupt_ms": snapshot.interrupt_ms })
+}
+
+fn task_budget() -> String {
+    let initial = budget();
+    let repeated = budget();
+    let task = host::begin_task("Checking deadlines", false);
+    let begun = budget();
+    // Simulate work long enough to distinguish report's renewal from begin's.
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let before_report = budget();
+    task.report(1, Some(1), None);
+    serde_json::json!({
+        "initial": initial,
+        "repeated": repeated,
+        "begun": begun,
+        "before_report": before_report,
+        "reported": budget(),
+    })
+    .to_string()
+}
+
+impl SearchProvider for Timers {
+    fn search(&mut self, _: &str, _: &str, _: u32, _: &Invocation) -> Result<SearchPage, Error> {
+        let item = SearchItem {
+            id: "budget".into(),
+            title: "Call budget".into(),
+            description: Some(task_budget()),
+            target: SearchTarget::Command { id: "budget".into(), arg: None },
+        };
+        Ok(SearchPage { items: vec![item], has_more: false })
+    }
+}
+
+register_plugin!(Timers, providers, search);

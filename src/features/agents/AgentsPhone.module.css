@@ -38,7 +38,9 @@
   color: inherit;
 }
 .title > span,
+.rowTitle,
 .rowDetail,
+.branch,
 .state > span,
 .scope span {
   display: flex;
@@ -57,7 +59,7 @@
 }
 .title small,
 .title > span > span,
-.rowTitle,
+.rowTitleText,
 .facts > span,
 .team strong,
 .changes button > span:first-of-type {
@@ -81,12 +83,15 @@
 }
 .toolbar,
 .listBar {
-  padding-inline-end: var(--space-1);
   border-bottom: 1px solid var(--border);
+}
+.listBar {
+  padding-inline-end: var(--space-1);
 }
 .toolbar {
   min-height: 44px;
   padding-block: var(--space-1);
+  padding-inline-end: var(--space-2);
 }
 .toolbar h2 {
   margin: 0;
@@ -113,6 +118,7 @@
 .list {
   flex: 1;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   padding: var(--space-1) var(--space-1) var(--space-4);
 }
@@ -140,6 +146,7 @@
   list-style: none;
 }
 .line,
+.swipeContent,
 .row {
   display: flex;
   align-items: center;
@@ -147,7 +154,42 @@
   border-radius: var(--radius-selection);
 }
 .line {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+.swipeContent {
+  position: relative;
+  z-index: 1;
+  flex: 1;
   gap: var(--space-0-5);
+  background: var(--bg-island);
+  transition: translate 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.swiped .swipeContent {
+  translate: -76px 0;
+}
+.swipeArchive {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  width: 76px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-0-5);
+  border-radius: var(--radius-selection);
+  background: var(--bg-toolbar-hover);
+  color: var(--fg-secondary);
+  --icon-color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  font-weight: 500;
+}
+.swipeArchive:active {
+  background: var(--bg-toolbar-pressed);
+  color: var(--fg-strong);
+  --icon-color: var(--fg-strong);
 }
 .row {
   flex: 1;

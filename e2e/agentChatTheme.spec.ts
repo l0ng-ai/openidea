@@ -1,4 +1,4 @@
-/** Conversation layout tokens: a theme plugin's CSS variables set message spacing and line height. */
+/** Conversation layout tokens: a theme plugin's CSS variables set the column width, message spacing and line height. */
 import { expect, test, type Page } from "@playwright/test";
 
 const TASK = {
@@ -39,6 +39,7 @@ const REPLY = [
 
 /** What the plugin host accepts in a theme's `tokens`: any `--name` CSS variable. */
 const THEME_TOKENS = {
+  "--agent-conversation-width": "1000px",
   "--agent-chat-line-height": "1.7",
   "--agent-chat-line-height-phone": "1.85",
   "--agent-chat-stream-padding": "20px",
@@ -86,7 +87,7 @@ async function openConversation(page: Page) {
         unread: new Set(),
         docked: null,
       });
-      store.dockTask(task.id);
+      store.openTaskInEditorLocation(task.id);
     },
     { task: TASK, text: REPLY },
   );
@@ -95,7 +96,7 @@ async function openConversation(page: Page) {
   return stream;
 }
 
-/** Computed layout of the conversation: reply text, user bubble, headers and the stream. */
+/** Computed layout of the conversation: reply text, user bubble, headers, width and the stream. */
 function measure(page: Page) {
   return page
     .locator("[class*='_stream_']:visible")
@@ -105,6 +106,8 @@ function measure(page: Page) {
       const bubble = root.querySelector<HTMLElement>("[class*='_user_']")!;
       const head = root.querySelector<HTMLElement>("[class*='_messageHead_']")!;
       const agent = root.querySelector<HTMLElement>("[class*='_agentMessage_']")!;
+      const row = root.querySelector<HTMLElement>("[class*='_conversationRow_']")!;
+      const composer = document.querySelector<HTMLElement>("[class*='_composerArea_']")!;
       const style = getComputedStyle(reply);
       const bubbleStyle = getComputedStyle(bubble);
       const pre = getComputedStyle(reply.querySelector("pre")!);
@@ -121,11 +124,13 @@ function measure(page: Page) {
         headGap: Number.parseFloat(getComputedStyle(head).marginBottom),
         agentGap: Number.parseFloat(getComputedStyle(agent).rowGap),
         streamPadding: Number.parseFloat(getComputedStyle(root).paddingTop),
+        rowWidth: Math.round(row.getBoundingClientRect().width),
+        composerMaxWidth: Number.parseFloat(getComputedStyle(composer).maxWidth),
       };
     });
 }
 
-test("a theme's tokens set the conversation spacing and line height", async ({ page }) => {
+test("a theme's tokens set the conversation width, spacing and line height", async ({ page }) => {
   await openConversation(page);
   const before = await measure(page);
   expect(before.lineHeight).toBeCloseTo(1.4, 2);
@@ -140,6 +145,8 @@ test("a theme's tokens set the conversation spacing and line height", async ({ p
   expect(before.headGap).toBe(4);
   expect(before.agentGap).toBe(4);
   expect(before.streamPadding).toBe(12);
+  expect(before.rowWidth).toBe(900);
+  expect(before.composerMaxWidth).toBe(924);
 
   // A theme plugin's tokens, applied as the plugin host does (`applyPluginTheme`).
   await page.evaluate(async (tokens) => {
@@ -165,6 +172,8 @@ test("a theme's tokens set the conversation spacing and line height", async ({ p
   expect(after.headGap).toBe(6);
   expect(after.agentGap).toBe(6);
   expect(after.streamPadding).toBe(20);
+  expect(after.rowWidth).toBe(1000);
+  expect(after.composerMaxWidth).toBe(1024);
 
   // The phone layout reads its own line-height token (1.55 at the defaults).
   await page.evaluate(() => {
@@ -178,4 +187,5 @@ test("a theme's tokens set the conversation spacing and line height", async ({ p
     delete document.documentElement.dataset.pluginTheme;
   });
   await expect.poll(async () => (await measure(page)).lineHeight).toBeCloseTo(1.55, 2);
+  expect((await measure(page)).rowWidth).toBe(900);
 });

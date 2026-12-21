@@ -79,7 +79,7 @@ fn every_new_kind_requires_api4_at_install() {
 async fn editor_ops_merge_the_fixture_format_selection_and_execute_owned_commands() {
     let _providers = crate::common::editor_providers_guard();
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir(&root).unwrap();
     let host =
         Arc::new(Host::new(HostConfig { local_data_dir: tmp.path().join("local"), ..common::host_config(tmp.path()) }));
@@ -164,12 +164,20 @@ async fn editor_ops_merge_the_fixture_format_selection_and_execute_owned_command
             serde_json::json!({doc.language.as_str():ID}),
         )
         .unwrap();
-    let options = ide_lsp::types::FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None };
+    let options =
+        ide_lsp::types::FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None, lsp_only: false };
     let formatted =
-        ops::lsp::lsp_format(&host, "main", doc.id, Some(Range::new(Pos::default(), Pos::new(0, 5))), options)
+        ops::lsp::lsp_format(&host, "main", doc.id, Some(Range::new(Pos::default(), Pos::new(0, 5))), options.clone())
             .await
             .unwrap();
     assert_eq!(formatted[0].new_text, "formatted");
+    let lsp_only = ide_lsp::types::FormatOptions { lsp_only: true, ..options };
+    assert!(
+        ops::lsp::lsp_format(&host, "main", doc.id, Some(Range::new(Pos::default(), Pos::new(0, 5))), lsp_only)
+            .await
+            .is_err(),
+        "lsp_only must bypass plugin formatters and fall back when no range-formatting LSP server is running"
+    );
     // The same editor ops are exposed by the server dispatcher, with no desktop provider call.
     let dispatcher = ide_host::rpc::Dispatcher::standard();
     assert!(dispatcher.commands().contains(&"plugin_language_visuals"));
@@ -450,7 +458,7 @@ impl ide_host::plugins::PluginWorkspace for Nested {
 #[test]
 fn gutter_actions_see_the_editors_window_project() {
     let tmp = tempfile::tempdir().unwrap();
-    let outer = dunce::canonicalize(tmp.path()).unwrap().join("outer");
+    let outer = ide_core::canonicalize(tmp.path()).unwrap().join("outer");
     let inner = outer.join("inner");
     std::fs::create_dir_all(&inner).unwrap();
     let p = plugins(tmp.path());

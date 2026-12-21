@@ -20,10 +20,12 @@ pub enum Tool {
     Gradle,
     Ruby,
     Zig,
+    Gleam,
 }
 
 impl Tool {
-    /// The tool's names in mise and asdf plugins (`nodejs`, `golang` are asdf's).
+    /// The tool's names in mise and asdf plugins (`nodejs`, `golang` are asdf's). mise keeps
+    /// installs pinned as `"aqua:gleam-lang/gleam"` under `aqua-gleam-lang-gleam`.
     pub fn names(self) -> &'static [&'static str] {
         match self {
             Tool::Java => &["java"],
@@ -34,6 +36,7 @@ impl Tool {
             Tool::Gradle => &["gradle"],
             Tool::Ruby => &["ruby"],
             Tool::Zig => &["zig"],
+            Tool::Gleam => &["gleam", "aqua-gleam-lang-gleam"],
         }
     }
 }
@@ -118,7 +121,7 @@ pub fn manager_of(path: &Path) -> Option<&'static str> {
 pub fn manager_in(managers: &[Manager], path: &Path) -> Option<&'static str> {
     managers.iter().find_map(|m| {
         let installs = m.dir.join("installs");
-        let real = dunce::canonicalize(&installs).ok();
+        let real = crate::canonicalize(&installs).ok();
         (path.starts_with(&installs) || real.is_some_and(|r| path.starts_with(r))).then_some(m.name)
     })
 }

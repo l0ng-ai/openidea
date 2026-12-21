@@ -1,11 +1,16 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppMetrics } from "@/platform/ipc";
+import { TOOLTIP_DELAY, TooltipHost } from "@/ui";
 import { MemoryDetails } from "../MemoryStatus";
 import { PerfOverlay } from "../PerfOverlay";
 import { usePerf } from "../store";
 import { perfActions } from "../actions";
+
+afterEach(() => {
+  localStorage.removeItem("openidea.perf.processSort");
+});
 
 const MB = 1024 * 1024;
 
@@ -68,9 +73,41 @@ describe("perf views", () => {
     expect(screen.getByRole("button", { name: /Clear caches/ })).toBeTruthy();
     expect(openidea.textContent).toContain("5.3%");
     expect(servers.textContent).toContain("0%");
-    expect(screen.getByTitle("idea [dev@box] · PID 11")).toBeTruthy();
-    expect(screen.getByTitle("idea · PID 20 · 2 processes")).toBeTruthy();
-    expect(screen.getByTitle("PID 10")).toBeTruthy();
+    expect(openidea.querySelector('[data-tooltip="idea [dev@box] · PID 11"]')).toBeTruthy();
+    expect(servers.querySelector('[data-tooltip="idea · PID 20 · 2 processes"]')).toBeTruthy();
+    expect(openidea.querySelector('[data-tooltip="PID 10"]')).toBeTruthy();
+    // Process rows use TooltipHost (`data-tooltip`), never native `title`, so hovering End Process never stacks two tooltips.
+    expect(servers.querySelector("[title='idea · PID 20 · 2 processes']")).toBeNull();
+    const endJdtls = screen.getByRole("button", { name: "End Process jdtls" });
+    expect(endJdtls.getAttribute("data-tooltip")).toBe("End Process jdtls (PID 20)");
+    expect(endJdtls.getAttribute("title")).toBe("");
+  });
+
+  it("shows only one tooltip when moving from a process row onto its End Process button", () => {
+    vi.useFakeTimers();
+    try {
+      render(
+        <>
+          <TooltipHost />
+          <MemoryDetails metrics={metrics} />
+        </>,
+      );
+      const servers = screen.getByRole("group", { name: "Language servers" });
+      const row = servers.querySelector<HTMLElement>('[data-tooltip="idea · PID 20 · 2 processes"]')!;
+      const endBtn = screen.getByRole("button", { name: "End Process jdtls" });
+
+      fireEvent.pointerOver(row);
+      act(() => vi.advanceTimersByTime(TOOLTIP_DELAY));
+      expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+      expect(screen.getByRole("tooltip").textContent).toBe("idea · PID 20 · 2 processes");
+
+      fireEvent.pointerOut(row, { relatedTarget: endBtn });
+      fireEvent.pointerOver(endBtn);
+      expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+      expect(screen.getByRole("tooltip").textContent).toBe("End Process jdtls (PID 20)");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("ends language servers and processes, never OpenIDEA's own", async () => {
@@ -88,6 +125,46 @@ describe("perf views", () => {
     expect(calls[0]).toEqual(["end_process", { pid: 20 }]);
     expect(calls.some(([cmd]) => cmd === "app_metrics")).toBe(true);
     clearMocks();
+  });
+
+  it("sorts processes by Memory or CPU and freezes row order on hover during live updates", () => {
+    const rowOrder = () => {
+      const group = screen.getByRole("group", { name: "OpenIDEA" });
+      return Array.from(group.querySelectorAll("[data-tooltip^='PID'], [data-tooltip*='· PID']")).map((el) =>
+        el.getAttribute("data-tooltip"),
+      );
+    };
+
+    const { rerender } = render(<MemoryDetails metrics={metrics} />);
+    // Defaults to Memory descending: Web content (300 MB) before Backend (60 MB).
+    expect(screen.getByRole("columnheader", { name: "Memory" }).getAttribute("aria-sort")).toBe("descending");
+    expect(screen.getByRole("columnheader", { name: "CPU" }).getAttribute("aria-sort")).toBe("none");
+    expect(rowOrder()).toEqual(["idea [dev@box] · PID 11", "PID 10"]);
+
+    // Click CPU: defaults to descending, placing Backend (4.25%) above Web content (1%).
+    fireEvent.click(screen.getByRole("button", { name: "CPU" }));
+    expect(screen.getByRole("columnheader", { name: "CPU" }).getAttribute("aria-sort")).toBe("descending");
+    expect(rowOrder()).toEqual(["PID 10", "idea [dev@box] · PID 11"]);
+
+    // Hovering the process list freezes row positions while still updating live CPU figures.
+    const processList = screen.getByRole("group", { name: "OpenIDEA" }).parentElement!;
+    fireEvent.mouseEnter(processList);
+    const swapped: AppMetrics = {
+      ...metrics,
+      memory: metrics.memory.map((r) => (r.pid === 11 ? { ...r, cpuPercent: 85 } : r)),
+    };
+    rerender(<MemoryDetails metrics={swapped} />);
+    expect(rowOrder()).toEqual(["PID 10", "idea [dev@box] · PID 11"]);
+    expect(within(screen.getByRole("group", { name: "OpenIDEA" })).getByText("85%")).toBeTruthy();
+
+    // Leaving hover unfreezes and snaps to live sorted order.
+    fireEvent.mouseLeave(processList);
+    expect(rowOrder()).toEqual(["idea [dev@box] · PID 11", "PID 10"]);
+
+    // Clicking CPU again toggles ascending.
+    fireEvent.click(screen.getByRole("button", { name: "CPU" }));
+    expect(screen.getByRole("columnheader", { name: "CPU" }).getAttribute("aria-sort")).toBe("ascending");
+    expect(rowOrder()).toEqual(["PID 10", "idea [dev@box] · PID 11"]);
   });
 
   it("overlay is off by default and degrades without PerformanceObserver", async () => {

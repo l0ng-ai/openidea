@@ -30,6 +30,7 @@ import { SdkField, tildify } from "./components";
 import { interpreterIcon, sameInterpreterPath, usePythonInterpreters } from "./interpreters";
 import styles from "./Sdk.module.css";
 import { tx } from "@/platform/i18n";
+import { useSettingsPageFocus } from "@/workbench/contributions";
 
 type Op = "install" | "upgrade" | "uninstall";
 
@@ -178,6 +179,16 @@ export function PythonInterpreterPage() {
   const [log, setLog] = useState<string[]>([]);
   const [jobError, setJobError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  // Opened as `python.interpreter#add` (Add New Interpreter… in the status bar popup).
+  const { focus, consume } = useSettingsPageFocus();
+  useEffect(() => {
+    if (focus !== "add") return;
+    const frame = requestAnimationFrame(() => {
+      consume();
+      if (root) setAdding(true);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focus, consume, root]);
 
   const shown = useMemo(() => filterPackages(packages ?? [], query), [packages, query]);
 

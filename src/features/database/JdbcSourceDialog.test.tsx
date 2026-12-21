@@ -1480,3 +1480,34 @@ describe("local JDBC driver profiles", () => {
     expect(screen.queryByTitle(driver.jars[1]!)).toBeNull();
   });
 });
+
+describe("JDK home of a custom JDBC data source", () => {
+  it("is browsed on the Advanced tab and tested with the data source", async () => {
+    backend.pick.mockResolvedValue("/opt/jdk-21");
+    const source = {
+      id: "a",
+      name: "a",
+      driver: "jdbc",
+      jdbcDriver: driver.id,
+      urlOnly: true,
+      url: "jdbc:example://db/shop",
+    } as DataSource;
+    render(<SourceDialog initial={source} />);
+    await waitFor(() => expect(backend.call).toHaveBeenCalledWith(["list"]));
+    fireEvent.click(screen.getByRole("tab", { name: "Advanced" }));
+    fireEvent.click(screen.getByRole("button", { name: "Browse for JDK home" }));
+    await waitFor(() => expect(screen.getByLabelText("JDK home:")).toHaveValue("/opt/jdk-21"));
+    expect(backend.pick).toHaveBeenCalledWith(expect.objectContaining({ directory: true }));
+    const test = screen.getByRole("button", { name: "Test Connection" });
+    await waitFor(() => expect(test).toBeEnabled());
+    fireEvent.click(test);
+    await waitFor(() =>
+      expect(backend.call).toHaveBeenCalledWith([
+        "test",
+        expect.objectContaining({ jdkHome: "/opt/jdk-21" }),
+        null,
+        null,
+      ]),
+    );
+  });
+});

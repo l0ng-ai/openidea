@@ -115,6 +115,9 @@ impl MockServer {
                 while !stop.is_cancelled() {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
+                            // Windows hands out accepted sockets non-blocking like the listener:
+                            // a request not yet arrived read as WouldBlock and the connection was dropped.
+                            let _ = stream.set_nonblocking(false);
                             let _ = handle_connection(&mut stream, &state);
                         }
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -353,7 +356,7 @@ fn reads_and_validates_the_descriptor() {
     write_descriptor(root, 7800, "token", &root.to_string_lossy());
     assert!(PipelineClient::for_project(root).is_some());
     // A canonical path still names the same project.
-    let canonical = dunce::canonicalize(root).unwrap();
+    let canonical = ide_core::canonicalize(root).unwrap();
     write_descriptor(root, 7800, "token", &canonical.to_string_lossy());
     assert!(PipelineClient::for_project(root).is_some());
 

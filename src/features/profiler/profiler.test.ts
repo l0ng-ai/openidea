@@ -78,7 +78,10 @@ describe("profiler model", () => {
     expect(allocationProfilerSupports(cfg("uv", ["sync"]), false)).toBe(false);
     expect(allocationProfilerSupports(cfg("python", ["main.py"]), true)).toBe(false);
     expect(allocationProfilerSupports(cfg("java", ["A"]), true)).toBe(true);
-    expect(liveObjectProfilerSupports(cfg("python", ["main.py"]))).toBe(false);
+    expect(liveObjectProfilerSupports(cfg("python", ["main.py"]), false)).toBe(false);
+    // Live objects need async-profiler, which has no Windows build; JFR covers CPU and allocations there.
+    expect(liveObjectProfilerSupports(cfg("java", ["A"]), false)).toBe(true);
+    expect(liveObjectProfilerSupports(cfg("java", ["A"]), true)).toBe(false);
   });
 
   it("formats byte weights with the Memory view's rounding", () => {

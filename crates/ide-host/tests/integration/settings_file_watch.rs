@@ -29,7 +29,7 @@ fn write(file: &Path, text: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_external_edit_of_the_project_settings_file_applies_without_a_reopen() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     for file in ["src/main.txt", "gen/gen.txt"] {
         write(&root.join(file), "needle\n");
@@ -76,11 +76,15 @@ async fn an_external_edit_of_the_project_settings_file_applies_without_a_reopen(
     // Fixed: only what changed since the last good file applies.
     write(&file, "[editor]\ntabSize = 3\n\n[projectStructure]\nexcluded = [\"gen\"]\n");
     assert!(until(|| tab_size() == 3).await, "the fixed file was not applied");
+    // The windows are told after the settings take effect.
+    assert!(until(|| !told.lock().unwrap().is_empty()).await);
     assert_eq!(*told.lock().unwrap(), ["editor"]);
 
     // The Settings UI's own write is applied once, not again when the watcher sees it.
     told.lock().unwrap().clear();
-    ops::project::settings_set(&host, "main", SettingsScope::Project, "editor.tabSize".into(), "5".into()).unwrap();
+    ops::project::settings_set(&host, "main", SettingsScope::Project, "editor.tabSize".into(), "5".into())
+        .await
+        .unwrap();
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(tab_size(), 5);
     assert_eq!(*told.lock().unwrap(), ["editor.tabSize"]);

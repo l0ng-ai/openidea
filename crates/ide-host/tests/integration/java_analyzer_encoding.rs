@@ -91,7 +91,7 @@ fn set(host: &Host, key: &str, value: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_a_changed_project_encoding_starts_java_analyzer_again() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let app = base.join("app");
     let file = java_project(&app);
     let (host, analyzer) = open(&base, &app, &[&app]).await;
@@ -123,7 +123,7 @@ async fn only_a_changed_project_encoding_starts_java_analyzer_again() {
 async fn a_shared_java_analyzer_takes_the_windows_encoding() {
     for shared in [false, true] {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let (window, a, b) = (base.join("window"), base.join("a"), base.join("b"));
         std::fs::create_dir_all(&window).unwrap();
         let file = java_project(&a);
@@ -152,7 +152,7 @@ async fn a_shared_java_analyzer_takes_the_windows_encoding() {
 async fn hover_shows_the_comment_of_a_closed_gbk_source() {
     let binary = std::env::var("JAVA_ANALYZER").expect("JAVA_ANALYZER");
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let app = base.join("app");
     let sources = app.join("src/main/java/demo");
     std::fs::create_dir_all(&sources).unwrap();

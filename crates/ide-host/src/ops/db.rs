@@ -2,7 +2,7 @@
 //! remote server ([`crate::rpc`]). `db_export_file` stays in the desktop
 //! shell: its path comes from a local save dialog, so the export must land
 //! on the user's machine, not the side the project runs on.
-use super::Channel;
+use super::{Channel, blocking};
 use crate::Host;
 use ide_command::command;
 use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath, RequestId};
@@ -501,21 +501,34 @@ pub async fn db_completion(host: &Host, window: &str, id: String) -> IdeResult<C
 }
 
 #[command(trust = trusted)]
-pub fn db_statements(
+pub async fn db_statements(
     host: &Host,
     window: &str,
     id: String,
     text: String,
     from: u32,
     to: u32,
+    // Preview passes an id so a newer caret move can stop this split; a run may omit it.
+    #[default] request: Option<RequestId>,
 ) -> IdeResult<Vec<SqlStatement>> {
     // Statements a console runs: the selection's (`from < to`) or the one at the caret (`from`).
     let driver = host.project(window)?.db.source(&id)?.driver;
-    Ok(if from < to {
-        ide_db::split::statements_in(&text, from, to, driver)
-    } else {
-        ide_db::split::statement_at(&text, from, driver).into_iter().collect()
+    let cancel = request.map(|request| host.begin_project_read_request(window, request));
+    let result = blocking(move || {
+        if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+            return Err(IdeError::cancelled());
+        }
+        Ok(if from < to {
+            ide_db::split::statements_in_until(&text, from, to, driver, cancel.as_ref())?
+        } else {
+            ide_db::split::statement_at_until(&text, from, driver, cancel.as_ref())?.into_iter().collect()
+        })
     })
+    .await;
+    if let Some(request) = request {
+        host.end_request(request);
+    }
+    result
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -748,7 +761,7 @@ async fn execute_statements_with_cancel(
     mut emit: impl FnMut(ExecutionEvent) -> IdeResult<()>,
 ) -> IdeResult<()> {
     let result = async {
-        db.validate_console_script(id, &statements, console).await?;
+        db.validate_console_script(id, &statements, console, cancel).await?;
         for (index, statement) in statements.into_iter().enumerate() {
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
@@ -1044,7 +1057,7 @@ mod tests {
 
     /// A trusted project with an empty SQLite data source `test`.
     async fn host_with_sqlite(temp: &tempfile::TempDir) -> Host {
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir(&root).unwrap();
         let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
@@ -1080,6 +1093,17 @@ mod tests {
             }],
             projection: None,
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn db_statements_respects_an_early_cancel() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = host_with_sqlite(&temp).await;
+        let request = RequestId(1);
+        host.cancel_request(request);
+        let error =
+            db_statements(&host, "main", "test".into(), "SELECT 1;".into(), 0, 0, Some(request)).await.unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

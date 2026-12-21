@@ -7,6 +7,7 @@ export type SubmitButtonLabel =
   | "Start"
   | "Starting…"
   | "Start Swarm"
+  | "Create Task"
   | "Send"
   | "Queue"
   | "Steer"

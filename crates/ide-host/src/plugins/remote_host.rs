@@ -163,7 +163,7 @@ fn sanitize_web_tab_svg(icon: Option<&str>, icon_svg: &mut Option<String>) -> bo
 pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
     match &mut event {
         PluginEvent::ExecuteCommand { id, .. } => return plugin_command(id).then_some(event),
-        PluginEvent::OpenReviewDiff { plugin_id, session, diff, path, review } => {
+        PluginEvent::OpenReviewDiff { plugin_id, session, diff, path, review, .. } => {
             return (valid_id(plugin_id) && super::diff_review::valid_forwarded_review(session, diff, path, review))
                 .then_some(event);
         }
@@ -205,6 +205,7 @@ pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
             | PluginEvent::OutputChanged { .. }
             | PluginEvent::RevealOutput { .. }
             | PluginEvent::ContextChanged { .. }
+            | PluginEvent::HttpEnvironmentChanged { .. }
             | PluginEvent::TaskStarted { .. }
             | PluginEvent::TaskProgress { .. }
             | PluginEvent::TaskEnded { .. }
@@ -230,6 +231,7 @@ pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
             | PluginEvent::CommitRequested { .. }
             | PluginEvent::ClipboardRequested { .. }
             | PluginEvent::LineMarkersChanged { .. }
+            | PluginEvent::RenderedDocsChanged { .. }
             | PluginEvent::EndpointsChanged { .. }
     );
     ok.then_some(event)
@@ -770,8 +772,15 @@ mod tests {
             diff: ide_plugin::FileDiff { right: Some("line".into()), ..Default::default() },
             path: "src/main.rs".into(),
             review: ide_plugin::DiffReview::default(),
+            at: Some(ide_plugin::DiffPosition { line: 42, side: ide_plugin::ReviewSide::Right }),
         };
-        assert!(forwarded(&event));
+        assert!(matches!(
+            sanitize_forwarded(event.clone()),
+            Some(PluginEvent::OpenReviewDiff {
+                at: Some(ide_plugin::DiffPosition { line: 42, side: ide_plugin::ReviewSide::Right }),
+                ..
+            })
+        ));
         if let PluginEvent::OpenReviewDiff { session, .. } = &mut event {
             *session = "../bad".into();
         }
