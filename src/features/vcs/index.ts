@@ -5,6 +5,7 @@
  */
 import { auxiliaryWindow } from "@/platform/auxWindow";
 import { installInclusionSync } from "./inclusionSync";
+import { installReview } from "./reviewStore";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { installBackendChangelists } from "./backendChangelists";
 import { gateByVcsKind } from "./vcsKind";
@@ -228,6 +229,7 @@ function registerGitContributions(): () => void {
     registerHistoryActions(),
     registerLogPaneActions(),
     trackTitleItem(),
+    installReview(),
     trackMergeRebaseItem(),
     installHunkPopup(),
     installCloneHandoff(),
@@ -483,6 +485,15 @@ export function activate(): () => void {
       },
       icon: () => "file",
       restorable: true,
+    }),
+    registerEditorKind({
+      kind: "git-review-changes",
+      keepAlive: true,
+      singleton: true,
+      restorable: true,
+      component: lazyComponent(() => import("./ReviewChanges").then((m) => m.ReviewChanges)),
+      title: () => tx("Review Changes"),
+      icon: () => "diff",
     }),
     registerEditorKind({
       kind: "git-log",

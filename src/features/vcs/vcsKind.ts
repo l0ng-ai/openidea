@@ -116,6 +116,7 @@ const ANY_SHELF_ACTIONS = new Set(["vcs.unshelve", "vcs.showShelf"]);
 
 /** Git features that span the project's repositories. */
 const ANY_GIT_ONLY = new Set([
+  "vcs.reviewChanges",
   "vcs.stash",
   "vcs.stashSilently",
   "vcs.stash.showChanges",
