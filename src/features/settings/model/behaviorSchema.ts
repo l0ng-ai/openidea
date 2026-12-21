@@ -184,6 +184,8 @@ export interface GeneralExtras {
   defaultProjectDirectory: string;
   saveOnIdle: boolean;
   idleSeconds: number;
+  /** General › Project: keep at most this many recent projects; 0 uses the default cap of 30. */
+  recentProjectsLimit: number;
   /** Hibernate background project tabs after `hibernateInactiveTabsMinutes` without focus. */
   hibernateInactiveTabs: boolean;
   hibernateInactiveTabsMinutes: number;
@@ -213,6 +215,7 @@ export interface NotificationsValid {
 }
 
 export const IDLE_LIMITS = { min: 1, max: 3600 } as const;
+export const RECENT_PROJECTS_LIMIT = { min: 0, max: 200 } as const;
 export const HIBERNATE_TAB_MINUTES_LIMITS = { min: 1, max: 1440 } as const;
 export const PROJECT_COLOR_STRENGTH = { min: 10, max: 70 } as const;
 /**
@@ -289,6 +292,7 @@ export const DEFAULT_GENERAL_EXTRAS: GeneralExtras = {
   defaultProjectDirectory: "",
   saveOnIdle: false,
   idleSeconds: 15,
+  recentProjectsLimit: 0,
   hibernateInactiveTabs: false,
   hibernateInactiveTabsMinutes: 30,
   dateFormat: { overrideSystem: false, pattern: "dd.MM.yyyy", use24Hour: true, pretty: true },
@@ -448,6 +452,7 @@ export function validateGeneralExtras(raw: unknown): GeneralExtras {
     defaultProjectDirectory: typeof g.defaultProjectDirectory === "string" ? g.defaultProjectDirectory : "",
     saveOnIdle: bool(g.saveOnIdle, d.saveOnIdle),
     idleSeconds: int(g.idleSeconds, d.idleSeconds, IDLE_LIMITS),
+    recentProjectsLimit: int(g.recentProjectsLimit, d.recentProjectsLimit, RECENT_PROJECTS_LIMIT),
     hibernateInactiveTabs: bool(g.hibernateInactiveTabs, d.hibernateInactiveTabs),
     hibernateInactiveTabsMinutes: int(
       g.hibernateInactiveTabsMinutes,

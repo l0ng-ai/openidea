@@ -1187,7 +1187,7 @@
   "Background & Reboot Survival": "后台运行与重启自启",
   "App icon": "应用图标",
   "Choose SVG…": "选择 SVG…",
-  "Shown in the Dock or taskbar while OpenIDEA is running": "OpenIDEA 运行时显示在程序坞或任务栏中",
+  "Shown in the Dock or taskbar instead of the installed icon, also while OpenIDEA is closed": "代替安装时的图标显示在程序坞或任务栏中，OpenIDEA 关闭后也是如此",
   "On Wayland the desktop shows the launcher's icon, which this setting does not change": "在 Wayland 上，桌面显示启动器的图标，此设置无法更改它",
   "The agent cannot read a path with both spaces and double quotes.": "智能体无法读取同时包含空格和双引号的路径。",
   "This agent does not accept image attachments": "此 agent 不接受图片附件",
@@ -14905,7 +14905,7 @@
   "Android preview diagnostics": "Android 预览诊断",
   "Render diagnostics ({length})": "渲染诊断（{length}）",
   "Unknown custom View rendered as placeholder": "未知自定义 View 已降级为占位框",
-  "Custom View classes are not loaded in XML-only preview and are replaced with placeholder boxes.": "纯 XML 预览不加载自定义 View 类，未知自定义 View 将以占位框显示。",
+  "Build the module to populate the preview classpath so compiled custom View and library classes can be rendered.": "编译当前模块以生成预览 classpath，加载已编译的自定义 View 与依赖库组件。",
   "Preparing preview engine download…": "正在准备下载预览引擎…",
   "Preparing JDK 21 download…": "正在准备下载 JDK 21…",
   "Android layout preview is only available locally": "Android 布局预览仅在本机可用",
@@ -15053,5 +15053,8 @@
   "Sessions to list": "要列出的会话",
   "Sort sessions": "将会话排序",
   "revision {revision}": "修订 {revision}",
-  "revisions {list}": "修订 {list}"
+  "revisions {list}": "修订 {list}",
+  "0 = the default of 30": "0 = 默认的 30 个",
+  "Keep recent projects": "保留最近项目",
+  "Recent projects limit": "最近项目数量上限"
 }

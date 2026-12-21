@@ -721,7 +721,7 @@
   "Background & Reboot Survival": "Background & Reboot Survival",
   "App icon": "App icon",
   "Choose SVG…": "Choose SVG…",
-  "Shown in the Dock or taskbar while OpenIDEA is running": "Shown in the Dock or taskbar while OpenIDEA is running",
+  "Shown in the Dock or taskbar instead of the installed icon, also while OpenIDEA is closed": "Shown in the Dock or taskbar instead of the installed icon, also while OpenIDEA is closed",
   "On Wayland the desktop shows the launcher's icon, which this setting does not change": "On Wayland the desktop shows the launcher's icon, which this setting does not change",
   "The agent cannot read a path with both spaces and double quotes.": "The agent cannot read a path with both spaces and double quotes.",
   "This agent does not accept image attachments": "This agent does not accept image attachments",
@@ -8101,7 +8101,7 @@
   "Android preview diagnostics": "Android preview diagnostics",
   "Render diagnostics ({length})": "Render diagnostics ({length})",
   "Unknown custom View rendered as placeholder": "Unknown custom View rendered as placeholder",
-  "Custom View classes are not loaded in XML-only preview and are replaced with placeholder boxes.": "Custom View classes are not loaded in XML-only preview and are replaced with placeholder boxes.",
+  "Build the module to populate the preview classpath so compiled custom View and library classes can be rendered.": "Build the module to populate the preview classpath so compiled custom View and library classes can be rendered.",
   "Preparing preview engine download…": "Preparing preview engine download…",
   "Preparing JDK 21 download…": "Preparing JDK 21 download…",
   "Android layout preview is only available locally": "Android layout preview is only available locally",
@@ -8249,5 +8249,8 @@
   "Sessions to list": "Sessions to list",
   "Sort sessions": "Sort sessions",
   "revision {revision}": "revision {revision}",
-  "revisions {list}": "revisions {list}"
+  "revisions {list}": "revisions {list}",
+  "0 = the default of 30": "0 = the default of 30",
+  "Keep recent projects": "Keep recent projects",
+  "Recent projects limit": "Recent projects limit"
 }
