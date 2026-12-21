@@ -87,7 +87,7 @@ export interface TextFieldProps {
   /** The editor's content gained the focus. */
   onFocus?: () => void;
   /** The editor's content lost the focus. */
-  onBlur?: () => void;
+  onBlur?: (event: FocusEvent) => void;
   /** Runs after Vim has had the key; return true when the key was handled. */
   onKeyDown?: (event: KeyboardEvent, view: EditorView) => boolean | void;
   /** Runs before Vim and the editor's keys (a completion list open at the field); true when handled. */
@@ -198,10 +198,10 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
               if (view.current === current) onFocusRef.current?.();
               return false;
             },
-            blur(_event, current) {
+            blur(event, current) {
               // A view being destroyed (unmount, or React re-running the effect) blurs on removal:
               // only the live field's blur counts.
-              if (view.current === current) onBlurRef.current?.();
+              if (view.current === current) onBlurRef.current?.(event);
               return false;
             },
           }),

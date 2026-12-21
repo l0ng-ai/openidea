@@ -181,7 +181,7 @@ describe("Evaluate dialog field", () => {
     expect(screen.queryByRole("option")).toBeNull();
   });
 
-  it("selects the seeded text on first focus only", () => {
+  it("selects all on every focus, as the textarea did", () => {
     const field = open("alpha + beta");
     const view = viewOf(field);
     expect(view.state.selection.main.from).toBe(0);
@@ -189,8 +189,32 @@ describe("Evaluate dialog field", () => {
     act(() => view.dispatch({ selection: { anchor: 8 } }));
     act(() => field.blur());
     act(() => field.focus());
-    expect(view.state.selection.main.empty).toBe(true);
-    expect(view.state.selection.main.head).toBe(8);
+    expect(view.state.selection.main.from).toBe(0);
+    expect(view.state.selection.main.to).toBe(12);
+  });
+
+  it("with Vim mode on, a search keeps its match instead of selecting all when focus comes back", async () => {
+    useVimSettings.setState({ enabled: true, handlers: {} }, true);
+    const dispose = activateVim();
+    try {
+      const field = open("alpha + beta");
+      await vi.waitFor(() => expect(useEditorRegistry.getState().contributions.has("vim")).toBe(true), {
+        timeout: 5000,
+      });
+      const view = viewOf(field);
+      act(() => view.dispatch({ selection: { anchor: 0 } }));
+      fireEvent.keyDown(field, { key: "/", code: "Slash" });
+      const input = view.dom.querySelector<HTMLInputElement>(".cm-vim-panel input");
+      expect(input).not.toBeNull();
+      act(() => input!.focus());
+      fireEvent.input(input!, { target: { value: "beta" } });
+      fireEvent.keyDown(input!, { key: "Enter", code: "Enter", keyCode: 13 });
+      fireEvent.keyUp(input!, { key: "Enter", code: "Enter", keyCode: 13 });
+      expect(document.activeElement).toBe(field);
+      expect(view.state.selection.main.head).toBe(8);
+    } finally {
+      dispose();
+    }
   });
 
   it("takes an expression with CRLF line ends", () => {

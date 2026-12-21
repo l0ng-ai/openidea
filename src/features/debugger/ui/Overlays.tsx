@@ -1072,7 +1072,7 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
   const [history, setHistory] = useState(() => readHistory("evaluate"));
   const [historyMenu, setHistoryMenu] = useState(false);
   const historyPos = useRef(-1);
-  const selected = useRef<EditorView | null>(null);
+  const inPanel = useRef(false);
   const expressionRow = useRef<HTMLDivElement>(null);
   const field = useRef<TextFieldHandle>(null);
   const resultTitleId = useId();
@@ -1190,13 +1190,16 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
               onKeyDownFirst={(e, view) => completion.onKeyDown(e) || evaluateKeys(e, view)}
               onSelectionChange={completion.close}
               onKeyDown={onKeyDown}
-              onBlur={completion.close}
+              onBlur={(e) => {
+                completion.close();
+                const target = e.relatedTarget;
+                inPanel.current = target instanceof Node && !!field.current?.view()?.dom.contains(target);
+              }}
               onFocus={() => {
                 setHistoryMenu(false);
-                // First focus only: coming back (from a Vim search, say) keeps the selection.
+                // Selects all on focus, as the textarea did; not when it returns from the field's own Vim panel.
                 const view = field.current?.view();
-                if (!view || selected.current === view) return;
-                selected.current = view;
+                if (!view || inPanel.current) return void (inPanel.current = false);
                 view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
               }}
               ariaLabel={tx("Expression")}
