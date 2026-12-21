@@ -114,7 +114,6 @@ function PromptDialog(props: PromptOptions & { onDone: (r: PromptResult | null) 
   const scopeId = `${fieldId}-scope`;
   const listId = `${fieldId}-prefixes`;
   const inline = !!label && labelPlacement === "inline";
-  const { ref, clean } = useSanitizedField(sanitize);
   const [value, setValue] = useState(initial);
   const [checked, setChecked] = useState(checkbox?.initial ?? false);
   const [scope, setScope] = useState(props.scope?.initial);
@@ -124,8 +123,23 @@ function PromptDialog(props: PromptOptions & { onDone: (r: PromptResult | null) 
   const [active, setActive] = useState(-1);
   const prefixes = typeof props.prefixes === "function" ? props.prefixes(scope) : props.prefixes;
   const hasPrefixes = !!prefixes?.length;
+  const { input, composing } = useSanitizedField(
+    value,
+    (next) => {
+      setTouched(true);
+      if (next.trim() !== value.trim()) setOverwrite(false);
+      setValue(next);
+      if (hasPrefixes) {
+        setActive(-1);
+        setCompleting(true);
+      }
+    },
+    sanitize,
+  );
   const suggestions =
-    completing && value ? (prefixes?.filter((p) => p.length > value.length && p.startsWith(value)) ?? []) : [];
+    !composing && completing && value
+      ? (prefixes?.filter((p) => p.length > value.length && p.startsWith(value)) ?? [])
+      : [];
   const shown = suggestions.length > 0;
   const canOverwrite = props.overwriteBranch?.(value, scope) ?? false;
   const error = validate
@@ -133,8 +147,10 @@ function PromptDialog(props: PromptOptions & { onDone: (r: PromptResult | null) 
     : value.trim()
       ? null
       : "Value must not be empty";
-  const errorId = touched && error && value ? `${fieldId}-error` : undefined;
+  const invalid = !composing && touched && !!error;
+  const errorId = invalid && value ? `${fieldId}-error` : undefined;
   const submit = () => {
+    if (composing) return;
     setTouched(true);
     if (!error)
       onDone({ value: value.trim(), checked, ...(canOverwrite ? { overwrite } : {}), ...(scope && { scope }) });
@@ -179,7 +195,7 @@ function PromptDialog(props: PromptOptions & { onDone: (r: PromptResult | null) 
       onClose={() => onDone(null)}
       width={inline ? 520 : 420}
       buttons={[
-        { label: okLabel, role: "default", disabled: !!error, onClick: submit },
+        { label: okLabel, role: "default", disabled: composing || !!error, onClick: submit },
         { label: "Cancel", role: "cancel" },
       ]}
     >
@@ -196,7 +212,7 @@ function PromptDialog(props: PromptOptions & { onDone: (r: PromptResult | null) 
           </label>
         )}
         <Input
-          ref={ref}
+          {...input}
           id={fieldId}
           data-autofocus
           aria-label={label ? undefined : title}
@@ -206,27 +222,16 @@ function PromptDialog(props: PromptOptions & { onDone: (r: PromptResult | null) 
           aria-expanded={hasPrefixes ? shown : undefined}
           aria-controls={shown ? listId : undefined}
           aria-activedescendant={shown && suggestions[active] ? `${listId}-${active}` : undefined}
-          value={value}
           mono={mono}
           placeholder={placeholder}
-          invalid={touched && !!error}
+          invalid={invalid}
           autoSelect={initial !== ""}
-          onChange={(e) => {
-            setTouched(true);
-            const next = clean(e);
-            if (next.trim() !== value.trim()) setOverwrite(false);
-            setValue(next);
-            if (hasPrefixes) {
-              setActive(-1);
-              setCompleting(true);
-            }
-          }}
           onKeyDown={hasPrefixes ? onPrefixKey : undefined}
           onBlur={hasPrefixes ? () => setCompleting(false) : undefined}
         />
         <Popup
           open={shown}
-          anchor={ref}
+          anchor={input.ref}
           matchWidth
           role="presentation"
           autoFocus={false}
