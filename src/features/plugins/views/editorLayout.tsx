@@ -13,10 +13,11 @@ import { useTabs } from "@/editor/core/controller";
 import { useActions } from "@/platform/actions";
 import { evaluateWhen, useContextKeys } from "@/platform/context";
 import { tx, VerbatimTextContext } from "@/platform/i18n";
+import { ipcPath } from "@/platform/paths";
 import { FloatingToolbar, IconButton, SplitGroup, SplitHandle, SplitPanel, Tabs } from "@/ui";
-import { registerTextEditorWrapper, useMenuSlotItems } from "@/workbench/contributions";
+import { registerTextEditorWrapper, setTextEditorWrapperOverride, useMenuSlotItems } from "@/workbench/contributions";
 import { keepFocusOnPress } from "@/workbench/focus";
-import { CustomEditorPreview, type CustomEditorDecl } from "./customEditor";
+import { CUSTOM_EDITOR_KIND, CustomEditorPreview, type CustomEditorDecl } from "./customEditor";
 import styles from "./PluginView.module.css";
 
 export type EditorLayout = "editor" | "split" | "preview";
@@ -163,7 +164,7 @@ interface TabsEditorEntry {
 const useTabsEditors = create<{ entries: TabsEditorEntry[] }>(() => ({ entries: [] }));
 const useBottomTabs = create<{ activeByTab: Record<string, string> }>(() => ({ activeByTab: {} }));
 
-const TABS_WRAPPER_ID = "plugin.customEditorTabs";
+export const TABS_WRAPPER_ID = "plugin.customEditorTabs";
 let disposeTabsWrapper: (() => void) | null = null;
 let unsubscribeTabsPrune: (() => void) | null = null;
 
@@ -279,10 +280,11 @@ export function registerTabsCustomEditor(
 }
 
 /** Switches an open matching editor tab to the given `layout = "tabs"` custom editor. */
-export function revealCustomEditorTab(pluginId: string, editorId: string): boolean {
+export function revealCustomEditorTab(pluginId: string, editorId: string, path?: string): boolean {
   const key = `${pluginId}/${editorId}`;
   const entry = useTabsEditors.getState().entries.find((e) => e.key === key);
   if (!entry) return false;
+  const target = path ? ipcPath(path) : null;
   const { panes, activePane } = useTabs.getState();
   const order =
     activePane && panes[activePane]
@@ -296,13 +298,29 @@ export function revealCustomEditorTab(pluginId: string, editorId: string): boole
   for (const pane of order) {
     const activeTab = pane.active ? pane.tabs.find((t) => t.id === pane.active) : undefined;
     const candidates = activeTab ? [activeTab, ...pane.tabs.filter((t) => t.id !== activeTab.id)] : pane.tabs;
-    const hit = candidates.find((t) => t.input.path && entry.matches(t.input.path));
+    const hit = candidates.find(
+      (t) => t.input.path && entry.matches(t.input.path) && (!target || ipcPath(t.input.path) === target),
+    );
     if (hit) {
+      if (hit.input.path) setTextEditorWrapperOverride(hit.input.path, TABS_WRAPPER_ID);
       setBottomTab(hit.id, key);
       return true;
     }
   }
   return false;
+}
+
+/** Reports whether `path` is currently active in a standalone plugin tab or open in a text tab. */
+export function openTabStateForPath(path: string): { activeIsCustomTab: boolean; textTabOpen: boolean } {
+  const { panes, activePane } = useTabs.getState();
+  const target = ipcPath(path);
+  const activeTab = panes[activePane]?.tabs.find((t) => t.id === panes[activePane]?.active);
+  const activeIsCustomTab =
+    activeTab?.input.kind === CUSTOM_EDITOR_KIND && !!activeTab.input.path && ipcPath(activeTab.input.path) === target;
+  const textTabOpen = Object.values(panes).some((p) =>
+    p.tabs.some((t) => t.input.kind === "file" && !!t.input.path && ipcPath(t.input.path) === target),
+  );
+  return { activeIsCustomTab, textTabOpen };
 }
 
 /** Switches any open `layout = "tabs"` editor for `path` back to its `Text` tab. */

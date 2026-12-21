@@ -149,6 +149,7 @@ pub struct Project {
     pub http_globals: Arc<Mutex<std::collections::HashMap<String, String>>>,
     /// Coding agent tasks (Agents tool window).
     pub agents: Arc<ide_agent::AgentManager>,
+    pub(crate) statuslines: Mutex<HashMap<String, crate::ops::agent::StatuslineSlot>>,
     /// Native notebooks and owned kernels, scoped to this project incarnation.
     pub notebooks: Arc<crate::notebook::NotebookService>,
     /// The connection to the Unity Editor; polled once the UI first asks for its state.
@@ -204,8 +205,10 @@ pub struct Project {
     /// Keeps `ide_sdk::libraries` watcher-backed caches active while `watcher` is healthy.
     pub(crate) _library_watch: Arc<Mutex<Option<ide_sdk::libraries::WatchedLibraryRoot>>>,
     /// A LightEdit window's loose files ([`Host::open_light`]): global settings only,
-    /// nothing indexed, no language servers, repositories or project services.
+    /// nothing indexed, no repositories or project services, and language servers only for
+    /// the files trusted on their own.
     pub light: bool,
+    trust: Arc<crate::trust::TrustStore>,
 }
 
 /// clangd reads the active CMake profile's `compile_commands.json`, as CLion's code insight follows
@@ -279,6 +282,18 @@ fn configure_vue_release(settings: &mut ide_core::settings::Settings, project_ro
     }
 }
 
+/// What the language servers of a window serve.
+enum ServerScope {
+    Project {
+        detected_roots: Arc<RwLock<Vec<SourceFolder>>>,
+        external_roots: Arc<RwLock<Vec<SourceFolder>>>,
+        member_excludes: MemberExcludes,
+        trusted: Arc<AtomicBool>,
+    },
+    /// Files without a project (LightEdit).
+    LooseFiles,
+}
+
 pub(crate) type UntitledBuffers = Vec<(String, String, bool)>;
 
 pub struct OpenedProject {
@@ -320,6 +335,334 @@ impl Host {
             .iter()
             .find(|(w, p)| p.root == root && !p.light && !crate::mcp::BackgroundProjects::is_key(w))
             .map(|(_, p)| p.clone())
+    }
+
+    /// Gives `lsp` the servers, launch configuration and edit handling that `settings` choose for
+    /// the window's folder `root`, or for each file's own folder when `scope` is loose files.
+    fn configure_language_servers(
+        &self,
+        lsp: &Arc<LspManager>,
+        root: &Path,
+        settings: &Arc<SettingsStore>,
+        documents: &Arc<Documents>,
+        sink: &SharedSink,
+        scope: ServerScope,
+    ) {
+        let loose = matches!(scope, ServerScope::LooseFiles);
+        let (detected_roots, external_roots, member_excludes, window_trusted) = match scope {
+            ServerScope::Project { detected_roots, external_roots, member_excludes, trusted } => {
+                (detected_roots, external_roots, member_excludes, Some(trusted))
+            }
+            ServerScope::LooseFiles => Default::default(),
+        };
+        {
+            let settings = settings.clone();
+            lsp.set_locale_hook(Box::new(move || settings.effective().appearance.locale));
+        }
+        {
+            let settings = settings.clone();
+            let root = root.to_path_buf();
+            let data_dir = self.local_data_dir.clone();
+            let config_dir = self.config_dir.clone();
+            let caches = self.local_data_dir.join("cache");
+            let sink = sink.clone();
+            let trust_store = self.trust.clone();
+            let formatter_problem = std::sync::Mutex::new(None);
+            lsp.set_config_hook(Box::new(move |cfg, server_root| {
+                // A loose file's folder isn't a project: its workspace and settings files don't count.
+                let member = if loose {
+                    None
+                } else {
+                    ide_workspace::workspace::Workspace::load(&root).ok().flatten().and_then(|w| {
+                        w.projects
+                            .into_iter()
+                            .filter(|p| server_root.starts_with(p))
+                            .max_by_key(|p| p.components().count())
+                    })
+                };
+                let window_root: &Path = if loose { server_root } else { &root };
+                let (ext_trusted_root, is_trusted, mut effective) = match &window_trusted {
+                    Some(trusted) => resolve_lsp_server_context(
+                        window_root,
+                        server_root,
+                        member.as_deref(),
+                        trusted.load(Ordering::Acquire),
+                        &trust_store,
+                        &config_dir,
+                        &settings,
+                    ),
+                    // Loose files get servers only once the user trusts the file.
+                    None => (None, true, settings.effective()),
+                };
+                let workspace_trust = match (&ext_trusted_root, is_trusted) {
+                    (_, false) => ide_sdk::apply::WorkspaceTrust::Untrusted,
+                    (Some(ext), true) => ide_sdk::apply::WorkspaceTrust::TrustedExternal(ext.as_path()),
+                    (None, true) => ide_sdk::apply::WorkspaceTrust::Trusted,
+                };
+                let root = member.as_deref().unwrap_or(window_root);
+                let build_cache = caches.join(project_key(window_root)).join("build");
+                if matches!(cfg.name.as_str(), "vue-language-server" | "vtsls" | "typescript-language-server") {
+                    configure_vue_release(&mut effective, root, &data_dir);
+                }
+                ide_sdk::apply::server_launch_overrides(cfg, &effective);
+                ide_sdk::apply::configure_server_with_trust(cfg, root, server_root, &effective, workspace_trust);
+                configure_clangd_database(cfg, root, &effective);
+                ide_sdk::json_schemas::configure(cfg, root, &effective.json_schemas);
+                crate::ts_code_style::configure(cfg, server_root, &effective);
+                crate::ts_code_style::configure_inlay_hints(cfg, &effective);
+                crate::metals::configure_inlay_hints(cfg, &effective);
+                ide_sdk::apply::configure_vue_module_resolution(cfg, &data_dir);
+                ide_sdk::apply::configure_path_aliases(cfg, server_root, &data_dir);
+                let css_modules = ide_tools::managed_npm_plugin(&data_dir, "css-modules-kit");
+                ide_sdk::apply::configure_css_modules(cfg, server_root, css_modules.as_deref());
+                let styled = ide_tools::managed_npm_plugin(&data_dir, "typescript-styled-plugin");
+                ide_sdk::apply::configure_styled(cfg, server_root, styled.as_deref());
+                // After the global plugins: they keep the IDE's copies.
+                if is_trusted {
+                    ide_sdk::apply::configure_tsconfig_plugins(cfg, server_root, &data_dir);
+                }
+                let container_python = effective.languages.python.run_target().is_some();
+                crate::ops::sdk::container_python::configure_server(cfg, &data_dir, root, &effective);
+                // Attached dependency projects are source, so basedpyright/Pyright should
+                // resolve imports into them. A container target already supplies its own
+                // `extraPaths` (the site-packages snapshot); don't mix local sources into it.
+                if !container_python {
+                    let mut paths = python_dependency_roots(&effective, root);
+                    // The folders added to the paths of the interpreter this server analyses with.
+                    if let Some(python) = ide_sdk::apply::python_server_interpreter(root, server_root, &effective) {
+                        paths.extend(ide_sdk::apply::interpreter_user_paths(&python, &effective));
+                    }
+                    ide_sdk::apply::configure_python_extra_paths(cfg, &paths);
+                }
+                if cfg.name == "jdtls" {
+                    // Before anything reads the install the command resolves to.
+                    let managed = ide_tools::tools_dir(&data_dir).join("jdtls").join("bin").join("jdtls");
+                    ide_sdk::jdtls::skip_plain_launcher_wrappers(cfg, &managed);
+                    // A workspace member keeps its build model under its own key (Build Project).
+                    let cache = match &member {
+                        Some(member) if member != window_root => build_cache.join(crate::project::project_key(member)),
+                        _ => build_cache.clone(),
+                    };
+                    let profiles = ide_build::maven_profiles(&cache);
+                    ide_sdk::maven_profiles::configure_jdtls(cfg, root, &effective, &profiles, &cache);
+                    ide_sdk::maven_profiles::configure_offline(cfg, ide_build::maven_offline(&cache));
+                }
+                ide_sdk::java::cap_java_home(cfg, &ide_sdk::java::installed_jdks());
+                if cfg.name == "java-analyzer" {
+                    let libraries = java_analyzer_libraries(root, &effective.project_structure);
+                    ide_sdk::apply::configure_java_analyzer_libraries(cfg, root, &libraries);
+                }
+                if cfg.name == "jdtls" {
+                    let problem = ide_lsp::jdtls::configure_formatter(
+                        cfg,
+                        effective.editor.code_style.languages.get("java"),
+                        root,
+                        &data_dir,
+                        effective.language_servers.get("jdtls"),
+                    )
+                    .err()
+                    .map(|e| e.to_string());
+                    let mut previous = formatter_problem.lock().unwrap();
+                    if problem != *previous {
+                        if let Some(body) = &problem {
+                            sink.emit(IdeEvent::Notify {
+                                level: ide_core::event::NotifyLevel::Warning,
+                                title: "Java formatter configuration unavailable".into(),
+                                body: Some(body.clone()),
+                            });
+                        }
+                        *previous = problem;
+                    }
+                    drop(previous);
+                    ide_lsp::jdtls::configure_source_paths(
+                        cfg,
+                        ide_workspace::roots::unmanaged_java_source_paths(
+                            root,
+                            server_root,
+                            &effective.project_structure,
+                        ),
+                    );
+                    ide_lsp::jdtls::configure_project_structure(cfg, root, server_root, &effective.project_structure);
+                    let bundles: Vec<PathBuf> = ide_tools::managed_bundle(&data_dir, "java-debug")
+                        .into_iter()
+                        .chain(ide_sdk::java::usages_bundle(&data_dir))
+                        .chain(ide_sdk::java::jvm_inspect_bundle(&data_dir))
+                        .chain(ide_sdk::java::kotlin_bridge_bundle(&data_dir))
+                        .collect();
+                    let min_java = ide_sdk::java::jdtls_min_java(cfg);
+                    let jdks = ide_sdk::java::jdtls_jdks(min_java, &data_dir);
+                    let lombok = ide_sdk::lombok::lombok_agent(
+                        server_root,
+                        ide_sdk::lombok::agent_in_args(cfg.args.iter().map(String::as_str)),
+                        ide_tools::managed_bundle(&data_dir, "lombok"),
+                        ide_sdk::apply::maven_local_repository(root, &effective),
+                    );
+                    if let Some(problem) = lombok.problem() {
+                        tracing::warn!("{problem}");
+                    }
+                    let server_jdk = ide_sdk::apply::jdtls_jdk(root, &effective).unwrap_or_else(|e| {
+                        cfg.launch_error = Some(e);
+                        None
+                    });
+                    let lang_level = ide_sdk::apply::effective_java_language_level(root, server_root, &effective);
+                    ide_sdk::apply::configure_java_compiler_with_level(
+                        cfg,
+                        &data_dir,
+                        &effective.inspections,
+                        lang_level,
+                    );
+                    let generated_workspace = !cfg.args.iter().any(|arg| arg == "-data");
+                    ide_sdk::apply::configure_gradle_runtime(cfg, root, server_root, &effective);
+                    ide_sdk::java::configure_jdtls(
+                        cfg,
+                        server_root,
+                        &data_dir,
+                        &jdks,
+                        ide_sdk::apply::module_jdk(root, server_root, &effective).as_ref(),
+                        server_jdk.as_ref(),
+                        min_java,
+                        &bundles,
+                        lombok.jar(),
+                    );
+                    if generated_workspace && (loose || server_root != window_root) {
+                        // The same build can be selected from a containing window, from a window
+                        // opened directly on it and from one editing its files without a project.
+                        // They must not lock the same Eclipse metadata directory while keeping
+                        // independent editor buffers.
+                        scope_java_workspace(cfg, window_root);
+                    }
+                    let gradle_dirs: Vec<_> = std::iter::once(data_dir.join("gradle"))
+                        .chain(dirs::cache_dir().map(|dir| dir.join("openidea").join("gradle")))
+                        .collect();
+                    ide_sdk::apply::configure_gradle_classpath(cfg, &gradle_dirs);
+                    ide_sdk::apply::configure_maven_sources(cfg, &effective);
+                    ide_sdk::jdtls::launch_directly(cfg);
+                }
+                if cfg.name == "groovy-language-server" {
+                    // Before the overrides: a classpath set in Settings › Language Servers wins.
+                    let cache = match &member {
+                        Some(member) if member != window_root => build_cache.join(crate::project::project_key(member)),
+                        _ => build_cache.clone(),
+                    };
+                    // As External Libraries leaves them out: in the window's folder, the window's
+                    // exclusions matched from there (see `Project::root_of`); in a project the
+                    // window's walk doesn't reach (attached from outside it, or in a folder it skips,
+                    // as the index has it), that project's own list, anchored at the project.
+                    let (excludes_root, excludes) = if root.starts_with(window_root)
+                        && !ide_index::walk_skips(window_root, root)
+                    {
+                        // Cloned: the computation reads build files.
+                        let (detected, external, members) = (
+                            detected_roots.read().clone(),
+                            external_roots.read().clone(),
+                            member_excludes.read().clone(),
+                        );
+                        (
+                            window_root,
+                            project_exclude_globs(window_root, &settings.effective(), &detected, &external, &members),
+                        )
+                    } else {
+                        let members = member_excludes.read().clone();
+                        let own = root_globs(&settings.effective(), &members, root).unwrap_or_else(|| {
+                            exclude_globs(root, &effective, &ide_workspace::roots::detect(root), &BTreeMap::new())
+                        });
+                        (root, own)
+                    };
+                    let excludes = dir_matcher(&excludes);
+                    let classpath =
+                        crate::ops::java::groovy_classpath(root, &cache, &effective, (excludes_root, &excludes));
+                    set_groovy_classpath(cfg, classpath, &effective);
+                }
+                ide_sdk::apply::server_protocol_overrides(cfg, &effective);
+                #[cfg(unix)]
+                crate::android_env::kotlin::configure(cfg, root, server_root, &build_cache, &effective);
+                // After the overrides: the PHP version they may set decides the storage.
+                ide_sdk::php::configure_intelephense_storage(cfg, &data_dir);
+                if cfg.name == "jdtls" {
+                    let (excluded_poms, build_files) = jdtls_maven_import(root, &effective);
+                    let detected = if root == window_root {
+                        detected_roots.read().clone()
+                    } else {
+                        ide_workspace::roots::detect(root)
+                    };
+                    let excluded_folders = java_import_exclusions(root, &effective, &detected, build_files.is_none());
+                    ide_sdk::apply::configure_maven_import(
+                        cfg,
+                        root,
+                        &excluded_poms,
+                        &excluded_folders,
+                        build_files.as_deref(),
+                        effective.languages.java.maven.auto_discover,
+                    );
+                    ide_sdk::apply::configure_gradle_import(
+                        cfg,
+                        ide_build::gradle::explicit_links(root, &effective.languages.java.gradle).as_deref(),
+                        build_files.as_deref(),
+                    );
+                    // After the import settings: they extend the workspace folder's name.
+                    ide_sdk::jdtls_workspaces::use_own_temp(cfg, &data_dir);
+                }
+            }));
+        }
+        {
+            let settings = settings.clone();
+            let root = root.to_path_buf();
+            let data_dir = self.local_data_dir.clone();
+            let sink = sink.clone();
+            lsp.set_prepare_hook(Box::new(move |cfg, _, cancel| {
+                let effective = settings.effective();
+                if cfg.name == "jdtls" {
+                    ide_sdk::jdtls_workspaces::mark_used(cfg);
+                    crate::java_runtime::prepare(
+                        cfg,
+                        &data_dir,
+                        !effective.languages.java.jdtls_jdk.trim().is_empty()
+                            || ide_sdk::apply::jdtls_jdk(&root, &effective).is_err(),
+                        &sink,
+                        cancel,
+                    );
+                }
+            }));
+        }
+        {
+            let settings = settings.clone();
+            let data_dir = self.local_data_dir.clone();
+            lsp.set_servers_hook(Box::new(move |language, defined| {
+                let mut servers = ide_sdk::apply::language_servers(language.as_str(), defined, &settings.effective());
+                if language.as_str() == "css" && ide_tools::managed_npm_plugin(&data_dir, "css-modules-kit").is_none() {
+                    ide_sdk::apply::drop_css_modules_route(&mut servers);
+                }
+                servers
+            }));
+        }
+        {
+            // Weak: `documents` keeps `lsp` alive through its observers, so a strong handle here would be
+            // a cycle that leaks every closed project's documents, registry and language manager.
+            let documents = Arc::downgrade(documents);
+            let replayed_documents = documents.clone();
+            let recovered_documents = documents.clone();
+            lsp.set_apply_edit_hook(Box::new(move |edit| {
+                documents.upgrade().is_some_and(|documents| documents.apply_server_edit(edit).is_ok())
+            }));
+            lsp.set_java_sources_replayed_hook(Box::new(move || {
+                if let Some(documents) = replayed_documents.upgrade() {
+                    documents.sync_after_disk_change();
+                }
+            }));
+            lsp.set_jdt_recovery_hook(Box::new(move |doc, content, replace| {
+                if let Some(documents) = recovered_documents.upgrade() {
+                    let vd = content.document;
+                    let _ = documents.replace_virtual_from_if(
+                        doc,
+                        &vd.text,
+                        &vd.encoding,
+                        vd.has_bom,
+                        content.provider,
+                        replace,
+                    );
+                }
+            }));
+        }
     }
 
     /// The windows of a project `window` opens, its sink, and the refresh of its revision
@@ -474,307 +817,19 @@ impl Host {
                 !is_workspace && settings.effective().languages.java.jdtls_shared
             }));
         }
-        {
-            let settings = settings.clone();
-            lsp.set_locale_hook(Box::new(move || settings.effective().appearance.locale));
-        }
-        {
-            let settings = settings.clone();
-            let root = root.clone();
-            let detected_roots = detected_roots.clone();
-            let (external_roots, member_excludes) = (external_roots.clone(), member_excludes.clone());
-            let data_dir = self.local_data_dir.clone();
-            let config_dir = self.config_dir.clone();
-            let build_cache = self.local_data_dir.join("cache").join(&project_key).join("build");
-            let sink = sink.clone();
-            let trusted = trusted.clone();
-            let trust_store = self.trust.clone();
-            let formatter_problem = std::sync::Mutex::new(None);
-            lsp.set_config_hook(Box::new(move |cfg, server_root| {
-                let member = ide_workspace::workspace::Workspace::load(&root).ok().flatten().and_then(|w| {
-                    w.projects.into_iter().filter(|p| server_root.starts_with(p)).max_by_key(|p| p.components().count())
-                });
-                let window_root = &root;
-                let root = member.as_ref().unwrap_or(window_root);
-                let (ext_trusted_root, is_trusted, mut effective) = resolve_lsp_server_context(
-                    window_root,
-                    server_root,
-                    member.as_deref(),
-                    trusted.load(Ordering::Acquire),
-                    &trust_store,
-                    &config_dir,
-                    &settings,
-                );
-                let workspace_trust = match (&ext_trusted_root, is_trusted) {
-                    (_, false) => ide_sdk::apply::WorkspaceTrust::Untrusted,
-                    (Some(ext), true) => ide_sdk::apply::WorkspaceTrust::TrustedExternal(ext.as_path()),
-                    (None, true) => ide_sdk::apply::WorkspaceTrust::Trusted,
-                };
-                if matches!(cfg.name.as_str(), "vue-language-server" | "vtsls" | "typescript-language-server") {
-                    configure_vue_release(&mut effective, root, &data_dir);
-                }
-                ide_sdk::apply::server_launch_overrides(cfg, &effective);
-                ide_sdk::apply::configure_server_with_trust(cfg, root, server_root, &effective, workspace_trust);
-                configure_clangd_database(cfg, root, &effective);
-                ide_sdk::json_schemas::configure(cfg, root, &effective.json_schemas);
-                crate::ts_code_style::configure(cfg, server_root, &effective);
-                crate::ts_code_style::configure_inlay_hints(cfg, &effective);
-                crate::metals::configure_inlay_hints(cfg, &effective);
-                ide_sdk::apply::configure_vue_module_resolution(cfg, &data_dir);
-                ide_sdk::apply::configure_path_aliases(cfg, server_root, &data_dir);
-                let css_modules = ide_tools::managed_npm_plugin(&data_dir, "css-modules-kit");
-                ide_sdk::apply::configure_css_modules(cfg, server_root, css_modules.as_deref());
-                let styled = ide_tools::managed_npm_plugin(&data_dir, "typescript-styled-plugin");
-                ide_sdk::apply::configure_styled(cfg, server_root, styled.as_deref());
-                // After the global plugins: they keep the IDE's copies.
-                if is_trusted {
-                    ide_sdk::apply::configure_tsconfig_plugins(cfg, server_root, &data_dir);
-                }
-                let container_python = effective.languages.python.run_target().is_some();
-                crate::ops::sdk::container_python::configure_server(cfg, &data_dir, root, &effective);
-                // Attached dependency projects are source, so basedpyright/Pyright should
-                // resolve imports into them. A container target already supplies its own
-                // `extraPaths` (the site-packages snapshot); don't mix local sources into it.
-                if !container_python {
-                    let mut paths = python_dependency_roots(&effective, root);
-                    // The folders added to the paths of the interpreter this server analyses with.
-                    if let Some(python) = ide_sdk::apply::python_server_interpreter(root, server_root, &effective) {
-                        paths.extend(ide_sdk::apply::interpreter_user_paths(&python, &effective));
-                    }
-                    ide_sdk::apply::configure_python_extra_paths(cfg, &paths);
-                }
-                if cfg.name == "jdtls" {
-                    // Before anything reads the install the command resolves to.
-                    let managed = ide_tools::tools_dir(&data_dir).join("jdtls").join("bin").join("jdtls");
-                    ide_sdk::jdtls::skip_plain_launcher_wrappers(cfg, &managed);
-                    // A workspace member keeps its build model under its own key (Build Project).
-                    let cache = match &member {
-                        Some(member) if member != window_root => build_cache.join(crate::project::project_key(member)),
-                        _ => build_cache.clone(),
-                    };
-                    let profiles = ide_build::maven_profiles(&cache);
-                    ide_sdk::maven_profiles::configure_jdtls(cfg, root, &effective, &profiles, &cache);
-                    ide_sdk::maven_profiles::configure_offline(cfg, ide_build::maven_offline(&cache));
-                }
-                ide_sdk::java::cap_java_home(cfg, &ide_sdk::java::installed_jdks());
-                if cfg.name == "java-analyzer" {
-                    let libraries = java_analyzer_libraries(root, &effective.project_structure);
-                    ide_sdk::apply::configure_java_analyzer_libraries(cfg, root, &libraries);
-                }
-                if cfg.name == "jdtls" {
-                    let problem = ide_lsp::jdtls::configure_formatter(
-                        cfg,
-                        effective.editor.code_style.languages.get("java"),
-                        root,
-                        &data_dir,
-                        effective.language_servers.get("jdtls"),
-                    )
-                    .err()
-                    .map(|e| e.to_string());
-                    let mut previous = formatter_problem.lock().unwrap();
-                    if problem != *previous {
-                        if let Some(body) = &problem {
-                            sink.emit(IdeEvent::Notify {
-                                level: ide_core::event::NotifyLevel::Warning,
-                                title: "Java formatter configuration unavailable".into(),
-                                body: Some(body.clone()),
-                            });
-                        }
-                        *previous = problem;
-                    }
-                    drop(previous);
-                    ide_lsp::jdtls::configure_source_paths(
-                        cfg,
-                        ide_workspace::roots::unmanaged_java_source_paths(
-                            root,
-                            server_root,
-                            &effective.project_structure,
-                        ),
-                    );
-                    ide_lsp::jdtls::configure_project_structure(cfg, root, server_root, &effective.project_structure);
-                    let bundles: Vec<PathBuf> = ide_tools::managed_bundle(&data_dir, "java-debug")
-                        .into_iter()
-                        .chain(ide_sdk::java::usages_bundle(&data_dir))
-                        .chain(ide_sdk::java::jvm_inspect_bundle(&data_dir))
-                        .chain(ide_sdk::java::kotlin_bridge_bundle(&data_dir))
-                        .collect();
-                    let min_java = ide_sdk::java::jdtls_min_java(cfg);
-                    let jdks = ide_sdk::java::jdtls_jdks(min_java, &data_dir);
-                    let lombok = ide_sdk::lombok::lombok_agent(
-                        server_root,
-                        ide_sdk::lombok::agent_in_args(cfg.args.iter().map(String::as_str)),
-                        ide_tools::managed_bundle(&data_dir, "lombok"),
-                        ide_sdk::apply::maven_local_repository(root, &effective),
-                    );
-                    if let Some(problem) = lombok.problem() {
-                        tracing::warn!("{problem}");
-                    }
-                    let server_jdk = ide_sdk::apply::jdtls_jdk(root, &effective).unwrap_or_else(|e| {
-                        cfg.launch_error = Some(e);
-                        None
-                    });
-                    let lang_level = ide_sdk::apply::effective_java_language_level(root, server_root, &effective);
-                    ide_sdk::apply::configure_java_compiler_with_level(
-                        cfg,
-                        &data_dir,
-                        &effective.inspections,
-                        lang_level,
-                    );
-                    let generated_workspace = !cfg.args.iter().any(|arg| arg == "-data");
-                    ide_sdk::apply::configure_gradle_runtime(cfg, root, server_root, &effective);
-                    ide_sdk::java::configure_jdtls(
-                        cfg,
-                        server_root,
-                        &data_dir,
-                        &jdks,
-                        ide_sdk::apply::module_jdk(root, server_root, &effective).as_ref(),
-                        server_jdk.as_ref(),
-                        min_java,
-                        &bundles,
-                        lombok.jar(),
-                    );
-                    if generated_workspace && server_root != window_root {
-                        // The same build can be selected from a containing window and from a
-                        // window opened directly on it. They must not lock the same Eclipse
-                        // metadata directory while keeping independent editor buffers.
-                        scope_java_workspace(cfg, window_root);
-                    }
-                    let gradle_dirs: Vec<_> = std::iter::once(data_dir.join("gradle"))
-                        .chain(dirs::cache_dir().map(|dir| dir.join("openidea").join("gradle")))
-                        .collect();
-                    ide_sdk::apply::configure_gradle_classpath(cfg, &gradle_dirs);
-                    ide_sdk::apply::configure_maven_sources(cfg, &effective);
-                    ide_sdk::jdtls::launch_directly(cfg);
-                }
-                if cfg.name == "groovy-language-server" {
-                    // Before the overrides: a classpath set in Settings › Language Servers wins.
-                    let cache = match &member {
-                        Some(member) if member != window_root => build_cache.join(crate::project::project_key(member)),
-                        _ => build_cache.clone(),
-                    };
-                    // As External Libraries leaves them out: in the window's folder, the window's
-                    // exclusions matched from there (see `Project::root_of`); in a project the
-                    // window's walk doesn't reach (attached from outside it, or in a folder it skips,
-                    // as the index has it), that project's own list, anchored at the project.
-                    let (excludes_root, excludes) = if root.starts_with(window_root)
-                        && !ide_index::walk_skips(window_root, root)
-                    {
-                        // Cloned: the computation reads build files.
-                        let (detected, external, members) = (
-                            detected_roots.read().clone(),
-                            external_roots.read().clone(),
-                            member_excludes.read().clone(),
-                        );
-                        (
-                            window_root,
-                            project_exclude_globs(window_root, &settings.effective(), &detected, &external, &members),
-                        )
-                    } else {
-                        let members = member_excludes.read().clone();
-                        let own = root_globs(&settings.effective(), &members, root).unwrap_or_else(|| {
-                            exclude_globs(root, &effective, &ide_workspace::roots::detect(root), &BTreeMap::new())
-                        });
-                        (root, own)
-                    };
-                    let excludes = dir_matcher(&excludes);
-                    let classpath = crate::ops::java::groovy_classpath(
-                        root,
-                        &cache,
-                        &effective,
-                        (excludes_root.as_path(), &excludes),
-                    );
-                    set_groovy_classpath(cfg, classpath, &effective);
-                }
-                ide_sdk::apply::server_protocol_overrides(cfg, &effective);
-                #[cfg(unix)]
-                crate::android_env::kotlin::configure(cfg, root, server_root, &build_cache, &effective);
-                // After the overrides: the PHP version they may set decides the storage.
-                ide_sdk::php::configure_intelephense_storage(cfg, &data_dir);
-                if cfg.name == "jdtls" {
-                    let (excluded_poms, build_files) = jdtls_maven_import(root, &effective);
-                    let detected = if root == window_root {
-                        detected_roots.read().clone()
-                    } else {
-                        ide_workspace::roots::detect(root)
-                    };
-                    let excluded_folders = java_import_exclusions(root, &effective, &detected, build_files.is_none());
-                    ide_sdk::apply::configure_maven_import(
-                        cfg,
-                        root,
-                        &excluded_poms,
-                        &excluded_folders,
-                        build_files.as_deref(),
-                        effective.languages.java.maven.auto_discover,
-                    );
-                    ide_sdk::apply::configure_gradle_import(
-                        cfg,
-                        ide_build::gradle::explicit_links(root, &effective.languages.java.gradle).as_deref(),
-                        build_files.as_deref(),
-                    );
-                    // After the import settings: they extend the workspace folder's name.
-                    ide_sdk::jdtls_workspaces::use_own_temp(cfg, &data_dir);
-                }
-            }));
-        }
-        {
-            let settings = settings.clone();
-            let root = root.clone();
-            let data_dir = self.local_data_dir.clone();
-            let sink = sink.clone();
-            lsp.set_prepare_hook(Box::new(move |cfg, _, cancel| {
-                let effective = settings.effective();
-                if cfg.name == "jdtls" {
-                    ide_sdk::jdtls_workspaces::mark_used(cfg);
-                    crate::java_runtime::prepare(
-                        cfg,
-                        &data_dir,
-                        !effective.languages.java.jdtls_jdk.trim().is_empty()
-                            || ide_sdk::apply::jdtls_jdk(&root, &effective).is_err(),
-                        &sink,
-                        cancel,
-                    );
-                }
-            }));
-        }
-        {
-            let settings = settings.clone();
-            let data_dir = self.local_data_dir.clone();
-            lsp.set_servers_hook(Box::new(move |language, defined| {
-                let mut servers = ide_sdk::apply::language_servers(language.as_str(), defined, &settings.effective());
-                if language.as_str() == "css" && ide_tools::managed_npm_plugin(&data_dir, "css-modules-kit").is_none() {
-                    ide_sdk::apply::drop_css_modules_route(&mut servers);
-                }
-                servers
-            }));
-        }
-        {
-            // Weak: `documents` keeps `lsp` alive through its observers, so a strong handle here would be
-            // a cycle that leaks every closed project's documents, registry and language manager.
-            let documents = Arc::downgrade(&documents);
-            let replayed_documents = documents.clone();
-            let recovered_documents = documents.clone();
-            lsp.set_apply_edit_hook(Box::new(move |edit| {
-                documents.upgrade().is_some_and(|documents| documents.apply_server_edit(edit).is_ok())
-            }));
-            lsp.set_java_sources_replayed_hook(Box::new(move || {
-                if let Some(documents) = replayed_documents.upgrade() {
-                    documents.sync_after_disk_change();
-                }
-            }));
-            lsp.set_jdt_recovery_hook(Box::new(move |doc, content, replace| {
-                if let Some(documents) = recovered_documents.upgrade() {
-                    let vd = content.document;
-                    let _ = documents.replace_virtual_from_if(
-                        doc,
-                        &vd.text,
-                        &vd.encoding,
-                        vd.has_bom,
-                        content.provider,
-                        replace,
-                    );
-                }
-            }));
-        }
+        self.configure_language_servers(
+            &lsp,
+            &root,
+            &settings,
+            &documents,
+            &sink,
+            ServerScope::Project {
+                detected_roots: detected_roots.clone(),
+                external_roots: external_roots.clone(),
+                member_excludes: member_excludes.clone(),
+                trusted: trusted.clone(),
+            },
+        );
         let syntax = Arc::new(SyntaxCache::new(self.syntax()));
         documents.add_observer(Arc::new(SyntaxObserver(syntax.clone())));
         documents.add_observer(Arc::new(LspObserver(lsp.clone())));
@@ -1365,6 +1420,7 @@ impl Host {
             http_history,
             http_globals: Arc::default(),
             agents,
+            statuslines: Mutex::default(),
             notebooks,
             kotlin_bridge: Some(kotlin_bridge),
             phpstan: Some(phpstan),
@@ -1389,6 +1445,7 @@ impl Host {
             files_events_active,
             revision_documents,
             light: false,
+            trust: self.trust.clone(),
         });
         project.revision_documents.bind(&project);
         {
@@ -1772,8 +1829,9 @@ impl Host {
 impl Host {
     /// Opens `window` for editing loose files (LightEdit), `file` first: documents
     /// with syntax highlighting, saving and Local History over the global settings,
-    /// without an index, language servers, repositories or project settings. A
-    /// window already in LightEdit keeps its session; only its watchers grow.
+    /// without an index, repositories or project settings. The window is never
+    /// trusted; language servers and formatters serve the files the user trusts
+    /// one by one ([`Project::require_file_trust`]). A window already in LightEdit keeps its session; only its watchers grow.
     pub fn open_light(&self, window: &str, file: &Path) -> IdeResult<Arc<Project>> {
         self.open_light_with_untitled(window, Some(file)).map(|result| result.project)
     }
@@ -1823,9 +1881,13 @@ impl Host {
         history.set_retention(history_retention(&effective));
         let index = ProjectIndex::unindexed(&dir, languages.clone(), self.syntax(), sink.clone())?;
         let lsp = LspManager::new(dir.clone(), languages.clone(), sink.clone());
-        lsp.set_servers_hook(Box::new(|_, _| Vec::new()));
+        lsp.set_java_build_coordinator(self.java_build_coordinator.clone());
+        let trust = self.trust.clone();
+        lsp.set_loose_files(Box::new(move |file| trust.file_trusted(file)));
+        self.configure_language_servers(&lsp, &dir, &settings, &documents, &sink, ServerScope::LooseFiles);
         let syntax = Arc::new(SyntaxCache::new(self.syntax()));
         documents.add_observer(Arc::new(SyntaxObserver(syntax.clone())));
+        documents.add_observer(Arc::new(LspObserver(lsp.clone())));
         documents.add_observer(Arc::new(HistoryObserver::new(history.clone())));
         let watcher = match watch_dir {
             Some(dir) => light_watcher(dir, &sink, &documents, &history)?,
@@ -1905,6 +1967,7 @@ impl Host {
             http_history,
             http_globals: Arc::default(),
             agents,
+            statuslines: Mutex::default(),
             notebooks,
             kotlin_bridge: None,
             phpstan: None,
@@ -1929,6 +1992,7 @@ impl Host {
             files_events_active: Arc::new(AtomicBool::new(false)),
             revision_documents,
             light: true,
+            trust: self.trust.clone(),
             root: dir,
         });
         project.revision_documents.bind(&project);
@@ -1947,13 +2011,40 @@ impl Host {
 /// Why a tool that writes or runs refuses a project the user hasn't trusted.
 pub(crate) const RESTRICTED_MODE: &str = "Project is in Restricted Mode. Trust the project to enable execution.";
 
+/// The same for a window editing loose files, which has no project to trust.
+const RESTRICTED_WINDOW: &str =
+    "A file opened on its own is in Restricted Mode. Open its folder as a project to enable execution.";
+/// The same for what a loose file gets once it is trusted. The UI shows it as it is (`unavailableText`).
+const RESTRICTED_FILE: &str = "This file is in Restricted Mode. Trust the file or open its folder as a project.";
+
 impl Project {
     pub fn is_trusted(&self) -> bool {
         self.trusted.load(Ordering::Acquire)
     }
 
     pub fn require_trust(&self) -> IdeResult<()> {
-        if self.is_trusted() { Ok(()) } else { Err(IdeError::unavailable(RESTRICTED_MODE)) }
+        if self.is_trusted() {
+            Ok(())
+        } else {
+            Err(IdeError::unavailable(if self.light { RESTRICTED_WINDOW } else { RESTRICTED_MODE }))
+        }
+    }
+
+    /// [`Self::require_trust`] for language features and formatting of the file at `path`: without a
+    /// project, the file itself has to be trusted.
+    pub fn require_file_trust(&self, path: &Path) -> IdeResult<()> {
+        if !self.light {
+            return self.require_trust();
+        }
+        if self.trust.file_trusted(path) { Ok(()) } else { Err(IdeError::unavailable(RESTRICTED_FILE)) }
+    }
+
+    /// The folder that tools run on the file at `path` take as its project.
+    pub(crate) fn tool_root(&self, path: &Path) -> PathBuf {
+        match path.parent() {
+            Some(dir) if self.light => dir.to_path_buf(),
+            _ => self.root.clone(),
+        }
     }
 
     fn is_covered_by_watchers(&self, path: &Path) -> bool {

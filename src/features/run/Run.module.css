@@ -1991,7 +1991,6 @@ html[data-os="linux"] .formSettings {
   background: none;
   color: var(--fg-faint);
   vertical-align: middle;
-  cursor: pointer;
 }
 .commandFoldEnd:hover {
   color: var(--fg);

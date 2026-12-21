@@ -6,7 +6,7 @@
 import { withGradleTestRun, withMavenRunnerToggles } from "@/platform/buildModel";
 import { withRunTarget } from "@/platform/runTargetSelection";
 import { onFlutterDevice, sameRunInstance } from "@/workbench/flutterDevices";
-import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
+import { notifyMacroError, withExpandedRunMacros } from "./cwdMacros";
 import { chosenDevice, onDevice } from "./devices";
 import { ANDROID_KIND, androidRecovery, offerLogcat } from "./androidType";
 import { create } from "zustand";
@@ -1310,9 +1310,9 @@ async function startRunIn(
   config = onFlutterDevice(withGradleTestRun(withMavenRunnerToggles(withRunTarget(config))));
   if (!options.launch && followsVariant(config)) config = await withChosenVariant(config);
   try {
-    config = await withExpandedCwd(config);
+    config = await withExpandedRunMacros(config);
   } catch (e) {
-    if (!check) notifyCwdError(config, e);
+    if (!check) notifyMacroError(config, e);
     return null;
   }
   check?.signal.throwIfAborted();

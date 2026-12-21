@@ -585,40 +585,68 @@ pub(crate) fn error_summary(output: &Output) -> String {
         }
         return summary;
     }
+    // Prioritize concrete compiler diagnostics (kotlinc `e: `, javac `: error: `) ahead of
+    // Gradle task banners so the actionable reason is always shown first.
+    let mut prioritized: Vec<&str> = Vec::new();
+    for raw in text.lines() {
+        let l = raw.trim();
+        if (l.starts_with("e: ") || l.contains(": error: ") || l.starts_with("error: ")) && !prioritized.contains(&l) {
+            prioritized.push(l);
+            if prioritized.len() >= 12 {
+                break;
+            }
+        }
+    }
+    if !prioritized.is_empty() {
+        let mut summary = prioritized.join("\n");
+        if output.truncated {
+            summary.push_str("\n[the build printed more than the retained output; this summary may miss lines]");
+        }
+        return summary;
+    }
     if let Some(mut summary) = gradle_failure(text) {
         if output.truncated {
             summary.push_str("\n[the build printed more than the retained output; this summary may miss lines]");
         }
         return summary;
     }
-    let lines: Vec<&str> = text
-        .lines()
-        .filter(|l| {
-            let l = l.trim_start();
-            l.starts_with("[ERROR]")
-                || l.starts_with("[error]")
-                || l.starts_with("FAILURE:")
-                || l.starts_with("* What went wrong")
-                || l.starts_with("> ")
-        })
-        .map(|l| {
-            let l = l.trim_start();
-            let l = l.strip_prefix("[ERROR]").or_else(|| l.strip_prefix("[error]")).unwrap_or(l);
-            l.trim()
-        })
-        .filter(|l| {
-            !l.is_empty()
-                && !l.starts_with("Re-run Maven")
-                && !l.starts_with("To see the full stack trace")
-                // sbt's interactive retry prompt when project loading fails.
-                && !l.starts_with("(r)etry")
-        })
-        .take(4)
-        .collect();
-    let mut summary = if lines.is_empty() {
+    let mut general: Vec<&str> = Vec::new();
+    for raw in text.lines() {
+        let trimmed = raw.trim_start();
+        let is_gradle_progress = trimmed.starts_with("> Task ")
+            || trimmed.starts_with("> Configure project")
+            || trimmed.starts_with("> Transform ")
+            || trimmed.starts_with("> Resolve ");
+        let keep = trimmed.starts_with("[ERROR]")
+            || trimmed.starts_with("[error]")
+            || trimmed.starts_with("FAILURE:")
+            || trimmed.starts_with("* What went wrong")
+            || trimmed.starts_with("Caused by:")
+            || (trimmed.starts_with("> ") && !is_gradle_progress);
+        if !keep {
+            continue;
+        }
+        let cleaned =
+            trimmed.strip_prefix("[ERROR]").or_else(|| trimmed.strip_prefix("[error]")).unwrap_or(trimmed).trim();
+        if cleaned.is_empty()
+            || cleaned.starts_with("Re-run Maven")
+            || cleaned.starts_with("To see the full stack trace")
+            // sbt's interactive retry prompt when project loading fails.
+            || cleaned.starts_with("(r)etry")
+        {
+            continue;
+        }
+        if !general.contains(&cleaned) {
+            general.push(cleaned);
+            if general.len() >= 20 {
+                break;
+            }
+        }
+    }
+    let mut summary = if general.is_empty() {
         text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("the build failed").trim().to_owned()
     } else {
-        lines.join("\n")
+        general.join("\n")
     };
     if output.truncated {
         summary.push_str("\n[the build printed more than the retained output; this summary may miss lines]");
@@ -2098,6 +2126,18 @@ printf '@openidea-model\t%s\n' '{app}'
             "/p/build.sbt:106: error: value setngs is not a member of sbt.Project\n\
              /p/build.sbt:143: error: not found: value commttings"
         );
+        // Gradle Kotlin compiler errors must appear first instead of `> Task ...` progress lines.
+        let gradle_kt = "> Task :ui:kmpPartiallyResolvedDependenciesChecker\n\
+                         > Task :ui:checkKotlinGradlePluginConfigurationErrors SKIPPED\n\
+                         > Task :ui:compileAndroidMain FAILED\n\
+                         e: file:///D:/p/ExamItemCard.kt:525:9 Unresolved reference 'Box'.\n\
+                         FAILURE: Build failed with an exception.\n\
+                         * What went wrong:\n\
+                         Execution failed for task ':ui:compileAndroidMain'.\n\
+                         > A failure occurred while executing org.jetbrains.kotlin.compilerRunner\n";
+        let summary = error_summary(&out(gradle_kt, false));
+        assert!(summary.starts_with("e: file:///D:/p/ExamItemCard.kt:525:9 Unresolved reference 'Box'."), "{summary}");
+        assert!(!summary.contains("> Task :ui:"), "{summary}");
     }
 
     #[test]

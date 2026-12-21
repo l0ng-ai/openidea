@@ -200,6 +200,15 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   }, [session]);
   const requestComposerFocus = useCallback(() => setInputFocus((n) => n + 1), []);
   useForwardComposerFocus(sessionRoot, canFocusInput, requestComposerFocus);
+  // Clicking the tab leaves focus on its header, which the editor area does not hand on to the content.
+  useEffect(() => {
+    if (!canFocusInput || phone) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && !active.closest('[role="tab"]')) return;
+    sessionRoot.current
+      ?.querySelector<HTMLElement>("[data-agent-composer] .cm-content")
+      ?.focus({ preventScroll: true });
+  }, [canFocusInput, phone]);
   const seat = task?.swarm ?? null;
   const coordinating = seat?.member === "coordinator";
   const jump = useObservabilityUi((s) => (s.jump?.task === id ? s.jump : undefined));
