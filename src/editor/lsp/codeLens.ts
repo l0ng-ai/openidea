@@ -585,19 +585,22 @@ class UsagesLensPlugin {
         const n = usages ? this.cache.get(key(t)) : undefined;
         if (n !== undefined) {
           if (n === 0 && !allowNoUsages) continue;
-          const entryPoint =
+          // An entry point is used by the runtime, not the source: no usages hint, as for Java's main.
+          if (
             n === 0 &&
             doc.language === "go" &&
             t.name === "main" &&
             !doc.path.endsWith("_test.go") &&
-            isGoEntryPoint(view.state, offset);
+            isGoEntryPoint(view.state, offset)
+          )
+            continue;
           const run: NonNullable<CodeLens["run"]> = (v) => {
             const current = v.state.facet(codeLenses).find((l) => l.run === run);
             if (current) openUsages(v, Math.min(current.pos, v.state.doc.length));
           };
           lenses.push({
             pos: offset,
-            title: entryPoint ? tx("Program entry point") : usagesLabel(n),
+            title: usagesLabel(n),
             tooltip: tx`Show usages of ${t.name}`,
             order: 10,
             kind: "usages",

@@ -138,8 +138,7 @@ describe("Go program entry point", () => {
     return view;
   }
 
-  it("replaces the zero count in package main and keeps the author, date and usage search", async () => {
-    const { setLocale } = await import("@/platform/i18n");
+  it("hides the zero count in package main and keeps the author and date", async () => {
     const { authorLabel } = await import("./authorLens");
     const timeMs = Date.UTC(2026, 11, 21);
     const blame = { commit: "c1", author: "Test", timeMs, summary: "init" };
@@ -148,24 +147,16 @@ describe("Go program entry point", () => {
     useProject.setState({
       settings: { editor: { inlay: { codeVisionUsages: true, codeVisionAuthor: true } } } as never,
     });
-    await setLocale("zh");
-    try {
-      const view = await goEditor("package main\nfunc main() {}");
-      const lenses = view.state.facet(codeLenses);
-      const entry = lenses.find((l) => l.kind === "usages")!;
-      expect(entry.title).toBe("程序入口");
-      expect(lenses.find((l) => l.kind === "author")?.title).toBe(
-        authorLabel({ author: "Test", authors: ["Test"], others: 0, timeMs }),
-      );
-      entry.run!(view, new MouseEvent("click"));
-      expect(executeAction).toHaveBeenCalledWith("find.showUsages");
-    } finally {
-      await setLocale("en");
-    }
+    const view = await goEditor("package main\nfunc main() {}");
+    const lenses = view.state.facet(codeLenses);
+    expect(lenses.find((l) => l.kind === "usages")).toBeUndefined();
+    expect(lenses.find((l) => l.kind === "author")?.title).toBe(
+      authorLabel({ author: "Test", authors: ["Test"], others: 0, timeMs }),
+    );
   });
 
   it.each([
-    ["package /* name */ main\nfunc main( /* empty */ ) {}", "/p/cli.go", "Program entry point"],
+    ["package /* name */ main\nfunc main( /* empty */ ) {}", "/p/cli.go", ""],
     ["/* package main */\npackage lib\nfunc main() {}", "/p/lib.go", "no usages"],
     ["package main\nfunc (s Server) main() {}", "/p/cli.go", "no usages"],
     ["package main\nfunc main(n int) {}", "/p/cli.go", "no usages"],
@@ -173,7 +164,7 @@ describe("Go program entry point", () => {
     ["package main\nfunc main() {}", "/p/cli_test.go", "no usages"],
   ])("uses the package and signature in %s (%s)", async (source, path, title) => {
     ipc.lspReferences.mockResolvedValue(refs(0));
-    expect(titles(await goEditor(source, path))).toEqual([title]);
+    expect(titles(await goEditor(source, path))).toEqual(title ? [title] : []);
   });
 
   it("keeps real references to main visible", async () => {
