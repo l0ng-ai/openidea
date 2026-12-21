@@ -1201,7 +1201,8 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
                 // nor in Vim's Normal mode, where a selection would switch to Visual and `i` wouldn't type.
                 const view = field.current?.view();
                 if (!view || inPanel.current) return void (inPanel.current = false);
-                const vimMode = view.dom.closest("[data-vim-mode]")?.getAttribute("data-vim-mode");
+                // Vim's own check (`vimModeOf`): the mode attribute outlives Vim being turned off.
+                const vimMode = view.dom.closest("[data-openidea-vim]")?.getAttribute("data-vim-mode");
                 if (vimMode && vimMode !== "insert") return;
                 view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
               }}

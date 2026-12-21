@@ -349,6 +349,27 @@ describe("Evaluate dialog field", () => {
       useKeymap.setState({ overrides: {} });
     }
   });
+  it("selects all on focus again once Vim is turned off, as the textarea did", async () => {
+    useVimSettings.setState({ enabled: true, handlers: {} }, true);
+    const dispose = activateVim();
+    try {
+      await vi.waitFor(() => expect(useEditorRegistry.getState().contributions.has("vim")).toBe(true), {
+        timeout: 5000,
+      });
+      const field = open("count");
+      const view = viewOf(field);
+      expect(view.state.selection.main.empty).toBe(true);
+      act(() => useVimSettings.setState({ enabled: false }));
+      await vi.waitFor(() => expect(view.dom.closest("[data-openidea-vim]")).toBeNull());
+      act(() => field.blur());
+      act(() => field.focus());
+      expect(view.state.selection.main.from).toBe(0);
+      expect(view.state.selection.main.to).toBe(5);
+    } finally {
+      dispose();
+    }
+  });
+
   it("with Vim mode on, i enters Insert mode on a seeded expression", async () => {
     useVimSettings.setState({ enabled: true, handlers: {} }, true);
     const dispose = activateVim();
