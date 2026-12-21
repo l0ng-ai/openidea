@@ -40,7 +40,7 @@ import {
   type SvnCheckoutPlan,
   type SvnTreeSelection,
 } from "./svnCheckout";
-import logo from "@/assets/openidea-logo.svg";
+import { useAppIcon } from "@/platform/appIcon";
 import styles from "./clone.module.css";
 
 const PARENT_KEY = "openidea.vcs.cloneParent";
@@ -292,6 +292,7 @@ interface FrameProps {
 }
 
 function Frame({ standalone, onCancel, buttons, children, sidebar }: FrameProps) {
+  const logo = useAppIcon();
   if (standalone)
     return (
       <WindowDialogFrame

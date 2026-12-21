@@ -720,6 +720,15 @@ export const lspTheme = EditorView.theme({
   ".cm-sem-property": semanticStyle("property", "property"),
   ".cm-sem-parameter": semanticStyle("param", "variable"),
   ".cm-sem-parameter.cm-sem-unused": { color: "var(--fg-unused, var(--fg-faint))" },
+  // Scala's declaration roles: unset, each keeps the colour of the role it refines.
+  ".cm-sem-scala-class": inheritedStyle("scala-class", "type"),
+  ".cm-sem-scala-trait": inheritedStyle("scala-trait", "type"),
+  ".cm-sem-scala-object": inheritedStyle("scala-object", "type"),
+  ".cm-sem-scala-enum": inheritedStyle("scala-enum", "type"),
+  ".cm-sem-scala-enum-entry": inheritedStyle("scala-enum-entry", "constant"),
+  ".cm-sem-scala-type-alias": inheritedStyle("scala-type-alias", "type"),
+  ".cm-sem-scala-type-parameter": inheritedStyle("scala-type-parameter", "java-type-parameter"),
+  ".cm-sem-scala-implicit-parameter": inheritedStyle("scala-implicit-parameter", "param"),
   ".cm-sem-self": semanticStyle("self", "keyword"),
   ".cm-sem-keyword": semanticStyle("keyword", "keyword"),
   // Before the builtin rule: library globals (`print`, `string`) keep the predefined colour.

@@ -231,13 +231,13 @@ fn find_gradle_target(project: &Project, ctx: &ResolvedLayoutContext) -> Option<
         .clone()
         .or_else(|| {
             let dir = module_dir?;
-            let norm_dir = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+            let norm_dir = ide_core::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
             chosen_gradle
                 .projects
                 .iter()
                 .find(|p| {
                     let p_dir = project.root.join(&p.dir);
-                    dunce::canonicalize(&p_dir).unwrap_or(p_dir) == norm_dir
+                    ide_core::canonicalize(&p_dir).unwrap_or(p_dir) == norm_dir
                 })
                 .map(|p| p.path.clone())
         })
@@ -958,7 +958,7 @@ mod tests {
     #[tokio::test]
     async fn untrusted_project_reports_status_but_rejects_render_and_install() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let root = base.join("android-app");
         let layout = root.join("app/src/main/res/layout/activity_main.xml");
         std::fs::create_dir_all(layout.parent().unwrap()).unwrap();

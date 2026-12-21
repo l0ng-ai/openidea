@@ -223,7 +223,7 @@ fn server_certificate_prompts() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(dir.path()).unwrap();
+    let base = ide_core::canonicalize(dir.path()).unwrap();
     let made = Command::new("openssl")
         .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost", "-keyout"])
         .arg(base.join("key.pem"))
@@ -295,7 +295,7 @@ fn server_certificate_prompts() {
 fn client_certificate_and_plaintext_prompts() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(dir.path()).unwrap();
+    let base = ide_core::canonicalize(dir.path()).unwrap();
     let fake = base.join("svn");
     let script = r#"#!/bin/sh
 if [ "$1" = "--version" ]; then echo 1.14.0; exit 0; fi
@@ -398,7 +398,7 @@ fn svn_over_ssh_asks_the_askpass_program() {
 fn an_old_or_missing_svn() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(dir.path()).unwrap();
+    let base = ide_core::canonicalize(dir.path()).unwrap();
     let old = base.join("svn");
     let ran = base.join("ran.txt");
     std::fs::write(

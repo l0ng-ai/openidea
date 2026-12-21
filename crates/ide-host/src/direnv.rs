@@ -253,7 +253,7 @@ exit "$(cat code 2>/dev/null || echo 0)"
 
     fn project() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join(ENVRC), "use flake\n").unwrap();
         let program = fake_direnv(tmp.path());

@@ -60,6 +60,11 @@
 .rootDetail {
   max-width: 50%;
 }
+/* The project's name stays readable; the status beside it gives way first. */
+.syncTitle {
+  flex: none;
+  max-width: 60%;
+}
 .fileLabel {
   display: flex;
   min-width: 0;
@@ -169,6 +174,25 @@
 .detailLocation:hover {
   color: var(--link-hover);
   text-decoration: underline;
+}
+.tabs {
+  min-width: 0;
+  border: 0;
+  background: none;
+}
+/* What a failed sync's failure means, above Gradle's own text. */
+.detailHint {
+  margin-bottom: var(--space-2);
+  font-family: var(--font-ui);
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+.detailActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  font-family: var(--font-ui);
 }
 .detailText {
   white-space: pre-wrap;

@@ -507,7 +507,7 @@ fn init_git_repo(root: &Path) {
 }
 
 fn setup_host_and_repo(base: &Path) -> (Arc<Host>, PathBuf) {
-    let base = dunce::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+    let base = ide_core::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
     let root = base.join("repo");
     init_git_repo(&root);
 
@@ -1339,7 +1339,7 @@ async fn needs_input_approval_mark_read_and_in_session_send_later_and_loop() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn multi_host_lease_prevents_double_fire_preserves_mutations_and_guards_schema() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
+    let base = ide_core::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
     let (desktop_host, root) = setup_host_and_repo(&base);
 
     // Build a second independent Host ("--scheduler" process) sharing the exact same config/data dirs!
@@ -1498,7 +1498,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
     }
 
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
+    let base = ide_core::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
     let (desktop_host, root) = setup_host_and_repo(&base);
     let mut _guard = StopGuard(vec![desktop_host.clone()]);
 
@@ -2062,7 +2062,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
     }
 
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
+    let base = ide_core::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
     let (host, root_a) = setup_host_and_repo(&base);
     let mut _guard = HostGuard(vec![host.clone()]);
 
@@ -2586,7 +2586,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_while_interactive_turns_can() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
+    let base = ide_core::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
     let server_bin = PathBuf::from(env!("CARGO_BIN_EXE_openidea-server"));
 
     // Start Host with built-in MCP server enabled and advertising `openidea-server --mcp-stdio`
@@ -3107,7 +3107,7 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn oneshot_self_chaining_and_override_preservation_on_edit() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
+    let base = ide_core::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
     let server_bin = PathBuf::from(env!("CARGO_BIN_EXE_openidea-server"));
     let (host, root) = setup_host_and_repo(&base);
 
@@ -3424,7 +3424,7 @@ async fn local_host_keep_alive_respects_keep_alive_setting_without_auto_start_se
     }
 
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
+    let base = ide_core::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
     let (host, root) = setup_host_and_repo(&base);
     let _guard = HostGuard(host.clone());
 

@@ -15,7 +15,7 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("proj");
         std::fs::create_dir_all(&root).unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         let cache = dir.path().join("cache");
         let f = Self { _dir: dir, root, cache };
         for (rel, text) in files {
@@ -391,7 +391,7 @@ fn recent_files_skip_deleted_files_but_keep_virtual_documents() {
 fn recent_files_keep_files_outside_the_project() {
     let fx = sample();
     let scratches = tempfile::tempdir().unwrap();
-    let scratch = dunce::canonicalize(scratches.path()).unwrap().join("generated-requests.http");
+    let scratch = ide_core::canonicalize(scratches.path()).unwrap().join("generated-requests.http");
     std::fs::write(&scratch, "GET http://localhost\n").unwrap();
     let app = fx.root.join("web/app.py");
     {
@@ -927,7 +927,7 @@ fn content_roots_and_excludes_change_without_reopening() {
     assert!(idx.wait_idle(WAIT));
     assert_eq!(files(&idx, "lib.rs"), ["shared-lib/src/lib.rs"]);
     let gamma = &idx.find_symbols("gamma", SymbolFilter::All, 5)[0];
-    assert_eq!(gamma.path, dunce::canonicalize(shared.join("src/lib.rs")).unwrap());
+    assert_eq!(gamma.path, ide_core::canonicalize(shared.join("src/lib.rs")).unwrap());
 
     // Files created in a content root are picked up incrementally.
     std::fs::write(shared.join("src/more.rs"), "fn delta() {}\n").unwrap();
@@ -1754,8 +1754,8 @@ fn same_named_roots_keep_their_counts_apart_without_passes_over_the_index() {
         std::fs::create_dir_all(base.join(member).join("lib/src/deep")).unwrap();
         std::fs::write(base.join(member).join(format!("lib/src/deep/{file}.txt")), file).unwrap();
     }
-    let one = dunce::canonicalize(base.join("one/lib")).unwrap();
-    let two = dunce::canonicalize(base.join("two/lib")).unwrap();
+    let one = ide_core::canonicalize(base.join("one/lib")).unwrap();
+    let two = ide_core::canonicalize(base.join("two/lib")).unwrap();
     let idx = fx.open();
     idx.set_scope(
         IndexRoots { include_root: false, folders: vec![one.clone(), two.clone()], ..Default::default() },
@@ -1822,7 +1822,7 @@ fn a_folder_with_a_wrong_count_costs_one_pass_only() {
     std::fs::create_dir_all(one.join("lib/src/deep")).unwrap();
     std::fs::write(one.join("lib/src/deep/x.txt"), "x").unwrap();
     std::fs::write(one.join("lib/src/deep/k.txt"), "k").unwrap();
-    let one = dunce::canonicalize(one).unwrap();
+    let one = ide_core::canonicalize(one).unwrap();
     let member = || IndexRoots { include_root: false, folders: vec![one.join("lib")], ..Default::default() };
     let idx = fx.open();
     idx.set_scope(member(), Vec::new());

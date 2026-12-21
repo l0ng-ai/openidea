@@ -25,7 +25,7 @@ fn node(path: &Path, kind: ProjectViewNodeKind) -> ProjectViewNativeNode {
 }
 
 async fn setup(tmp: &Path) -> (Arc<Host>, Arc<PluginHost>, PathBuf) {
-    let root = dunce::canonicalize(tmp).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp).unwrap().join("project");
     std::fs::create_dir_all(root.join("src")).unwrap();
     for file in ["mod_a.go", "mod_b.go", "main.go"] {
         std::fs::write(root.join("src").join(file), "package main\n").unwrap();

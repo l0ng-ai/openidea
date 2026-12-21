@@ -295,7 +295,7 @@ mod tests {
     #[test]
     fn preview_model_waits_on_unified_build_slot_and_honors_cancel() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let held = Arc::new(AtomicBool::new(false));
         let release = Arc::new(AtomicBool::new(false));
 
@@ -354,7 +354,7 @@ mod tests {
     #[test]
     fn cached_preview_model_invalidates_when_build_script_changes() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let cache = root.join("cache");
         let classes = root.join("app/build/classes");
         let aar_res = root.join("aar/res");

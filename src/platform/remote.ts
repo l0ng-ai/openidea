@@ -15,6 +15,7 @@ import {
   isErrorKind,
   isTauri,
   type ChannelFrame,
+  type IrohLinkInfo,
   type RemoteProgress,
   type RemoteProject,
   type RemoteSession,
@@ -35,6 +36,8 @@ interface RemoteState {
   takenOver: boolean;
   /** A reconnection to the lost host is in progress. */
   reconnecting: boolean;
+  /** Live iroh P2P transport diagnostics for this window's active connection (null when non-iroh or unknown). */
+  irohLink: IrohLinkInfo | null;
 }
 
 export const useRemote = create<RemoteState>(() => ({
@@ -42,6 +45,7 @@ export const useRemote = create<RemoteState>(() => ({
   lost: null,
   takenOver: false,
   reconnecting: false,
+  irohLink: null,
 }));
 
 let routed = new Set<string>();
@@ -171,13 +175,16 @@ export function enableRemote(session: RemoteSession) {
   routed = new Set(session.commands);
   const takenOver = session.takenOver === true;
   setInvokeRoute(route);
-  useRemote.setState({ session, lost: takenOver ? session.host : null, takenOver, reconnecting: false });
+  const prevLink = useRemote.getState().irohLink;
+  const irohLink =
+    !takenOver && session.target.kind === "iroh" && prevLink?.hostId === session.target.host ? prevLink : null;
+  useRemote.setState({ session, lost: takenOver ? session.host : null, takenOver, reconnecting: false, irohLink });
 }
 
 export function disableRemote() {
   routed = new Set();
   setInvokeRoute(null);
-  useRemote.setState({ session: null, lost: null, takenOver: false, reconnecting: false });
+  useRemote.setState({ session: null, lost: null, takenOver: false, reconnecting: false, irohLink: null });
 }
 
 export function isRemoteWindow(): boolean {
@@ -310,7 +317,7 @@ async function attachRemote(
     if (!guard?.isSuperseded()) {
       disableRemote();
       if (guard?.previousSession) {
-        useRemote.setState({ session: guard.previousSession, lost: guard.previousSession.host });
+        useRemote.setState({ session: guard.previousSession, lost: guard.previousSession.host, irohLink: null });
       }
       if (guard && (!guard.isCurrent() || isErrorKind(error, "timedOut"))) {
         if (isTauri()) await commands.remoteDisconnect().catch(() => {});
@@ -394,6 +401,7 @@ export async function connectRemote(target: RemoteTarget, path: string): Promise
           lost: previousSession.host,
           takenOver: false,
           reconnecting: false,
+          irohLink: null,
         });
       }
       throw new IpcError({ kind: "cancelled", message: "Remote connection cancelled" });

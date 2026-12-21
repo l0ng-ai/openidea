@@ -4,16 +4,16 @@
   align-items: center;
   gap: var(--space-1);
   max-width: 100%;
-  height: calc(20px + max(0px, var(--agent-font-zoom, 0px)) * 1.4);
+  height: max(20px, 1.5em);
   padding: 0 6px 0 4px;
   margin: 0 1px;
-  vertical-align: -4px;
+  vertical-align: baseline;
   border-radius: var(--radius-selection);
   background: color-mix(in srgb, var(--fg) 9%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 14%, transparent);
   color: var(--fg-strong);
   font-size: var(--agent-fs-small, var(--fs-small));
-  line-height: calc(20px + max(0px, var(--agent-font-zoom, 0px)) * 1.4);
+  line-height: max(20px, 1.5em);
   white-space: nowrap;
   cursor: default;
   user-select: none;
@@ -40,13 +40,20 @@
 .chip > img {
   flex: none;
 }
+.chip > :global(.cm-openidea-icon) {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
 .name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  align-self: baseline;
 }
 .lines {
   flex: none;
+  align-self: baseline;
   color: var(--fg-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -290,6 +297,55 @@
   font-family: var(--font-mono);
   font-size: var(--fs-small);
   background: var(--bg-editor-inline, var(--bg-elev));
+}
+/* The code area of a block being edited: one rounded container, the fence lines hidden. */
+:global(.cm-content) :global(.cm-line).codeBlock {
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  background: var(--bg-hover, var(--bg-editor-inline, var(--bg-elev)));
+  box-shadow:
+    inset 1px 0 0 color-mix(in srgb, var(--border) 55%, transparent),
+    inset -1px 0 0 color-mix(in srgb, var(--border) 55%, transparent);
+  padding: 2px 12px;
+}
+:global(.cm-content) :global(.cm-line).codeBlockFirst {
+  margin-top: 4px;
+  padding-top: 8px;
+  box-shadow:
+    inset 1px 0 0 color-mix(in srgb, var(--border) 55%, transparent),
+    inset -1px 0 0 color-mix(in srgb, var(--border) 55%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--border) 55%, transparent);
+  border-radius: var(--radius-control) var(--radius-control) 0 0;
+  overflow: hidden;
+}
+:global(.cm-content) :global(.cm-line).codeBlockLast {
+  margin-bottom: 4px;
+  padding-bottom: 8px;
+  box-shadow:
+    inset 1px 0 0 color-mix(in srgb, var(--border) 55%, transparent),
+    inset -1px 0 0 color-mix(in srgb, var(--border) 55%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--border) 55%, transparent);
+  border-radius: 0 0 var(--radius-control) var(--radius-control);
+  overflow: hidden;
+}
+:global(.cm-content) :global(.cm-line).codeBlockFirst.codeBlockLast {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border) 55%, transparent);
+  border-radius: var(--radius-control);
+}
+:global(.cm-content) :global(.cm-line).hiddenFence {
+  display: none;
+}
+/* Plain ``` markdown block inside a sent message: rendered as formatted markdown. */
+.markdownBlock {
+  display: block;
+  box-sizing: border-box;
+  max-width: 100%;
+  margin: 4px 0;
+  padding: 8px 12px;
+  background: var(--bg-input, var(--bg-elev));
+  border: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  border-radius: var(--radius-control);
+  white-space: normal;
 }
 
 /* A web link: at most a line's part wide, its page named in full on hover. */

@@ -292,3 +292,69 @@ it("supports keyboard row navigation and returns focus to the trigger when Works
   expect(screen.queryByRole("dialog", { name: "Switch Project" })).toBeNull();
   expect(document.activeElement).toBe(trigger);
 });
+
+it("filters projects with 1-tap host chips without hiding Connections or Open", () => {
+  render(<WorkspaceHome {...makeProps({ hosts: [desktop, server], workspaces: [studio, orbit, via] })} />);
+  const chips = within(screen.getByRole("group", { name: "Filter hosts" }));
+  fireEvent.click(chips.getByRole("button", { name: "Orbit" }));
+  expect(screen.getByRole("button", { name: /Open app on Orbit/ })).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Open app on Studio/ })).toBeNull();
+  expect(screen.getByRole("button", { name: /Connections…/ })).toBeVisible();
+  fireEvent.click(chips.getByRole("button", { name: "All" }));
+  expect(screen.getByRole("button", { name: /Open app on Studio/ })).toBeVisible();
+});
+
+it("deduplicates bridged and direct P2P routes, hiding desktop downgrade while offering direct upgrade", () => {
+  const peerId = "ab".repeat(32);
+  const directPeer: PhoneHost = { id: peerId, name: "Orbit", transport: "iroh", host: true };
+  const directCopy = projectAt(directPeer, "/work/checkout-api");
+  const bridgedCopy: Workspace = {
+    ...projectAt({ ...desktop, connected: true }, `iroh://${peerId}/work/checkout-api`),
+    hostName: "Orbit",
+    open: true,
+  };
+  const onOpen = vi.fn();
+  const onClose = vi.fn();
+  const onRemove = vi.fn();
+  const { unmount } = render(
+    <WorkspaceHome
+      {...makeProps({
+        hosts: [{ ...desktop, connected: true }, directPeer],
+        workspaces: [bridgedCopy, directCopy],
+        onOpen,
+        onClose,
+        onRemove,
+      })}
+    />,
+  );
+
+  expect(screen.getAllByRole("button", { name: /Open checkout-api/ })).toHaveLength(1);
+  expect(screen.queryByText(/Orbit \(2\)/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Actions for checkout-api on Orbit/ }));
+  expect(screen.queryByRole("menuitem", { name: /Route via/ })).toBeNull();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Close Project" }));
+  expect(onClose).toHaveBeenCalledExactlyOnceWith(bridgedCopy);
+  fireEvent.click(screen.getByRole("button", { name: /Actions for checkout-api on Orbit/ }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Remove from Recent Projects" }));
+  expect(onRemove).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ hostId: peerId, path: "/work/checkout-api" }),
+    [bridgedCopy],
+  );
+  unmount();
+
+  // When the bridged route is active, offer upgrading to the saved direct P2P route.
+  render(
+    <WorkspaceHome
+      {...makeProps({
+        hosts: [{ ...desktop, connected: true }, directPeer],
+        workspaces: [bridgedCopy, directCopy],
+        current: bridgedCopy,
+        onOpen,
+      })}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /Actions for checkout-api on Orbit via Studio/ }));
+  expect(screen.queryByRole("menuitem", { name: /Connect without/ })).toBeNull();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Open directly on Orbit" }));
+  expect(onOpen).toHaveBeenCalledWith(directCopy);
+});

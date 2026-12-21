@@ -19,6 +19,7 @@ mod python_imports;
 mod python_mentions;
 mod rearrange;
 mod rst;
+mod scala;
 mod selection;
 mod sfc;
 mod unity_yaml;
@@ -91,7 +92,7 @@ impl Grammar {
         self.highlights
             .get_or_init(|| {
                 let h = self.spec.highlights.as_ref()?;
-                highlight::HighlightQuery::new(&self.language, h.query, h.first_wins)
+                highlight::HighlightQuery::new(&self.language, self.spec.name, h.query, h.first_wins)
                     .inspect_err(|e| tracing::error!("highlights query for {} is invalid: {e}", self.spec.name))
                     .ok()
             })

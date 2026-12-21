@@ -957,7 +957,7 @@ fn marketplace_browse_preview_and_pinned_native_install_roundtrip() {
         .iter()
         .find(|record| record["scope"] == "project")
         .unwrap();
-    assert_eq!(project_record["projectPath"], dunce::canonicalize(&ws).unwrap().to_string_lossy().as_ref());
+    assert_eq!(project_record["projectPath"], ide_core::canonicalize(&ws).unwrap().to_string_lossy().as_ref());
     assert!(project_record["installedAt"].as_str().is_some());
     assert!(project_record["lastUpdated"].as_str().is_some());
     assert_eq!(project_record["gitCommitSha"], tree_v1);
@@ -1059,7 +1059,7 @@ fn install_targets_follow_each_harness_manifest_and_codex_local_marketplace_regi
     assert_eq!(document["marketplaces"]["loc"]["source_type"].as_str(), Some("local"));
     assert_eq!(
         document["marketplaces"]["loc"]["source"].as_str().map(PathBuf::from),
-        Some(dunce::canonicalize(&market).unwrap())
+        Some(ide_core::canonicalize(&market).unwrap())
     );
     assert!(read_codex_plugin_states(&home.join(".codex/config.toml"))["dual@loc"]);
     assert!(!home.join(".codex/.tmp").exists());
@@ -1076,7 +1076,7 @@ fn install_targets_follow_each_harness_manifest_and_codex_local_marketplace_regi
     let copilot =
         InstallAgentPluginRequest { harness: "copilot".into(), tree_sha: preview.tree_sha.clone(), ..request.clone() };
     let live = install_plugin(&gh, &copilot, Some(&home), None, &cancel).unwrap().0;
-    assert_eq!(live, dunce::canonicalize(&dual).unwrap());
+    assert_eq!(live, ide_core::canonicalize(&dual).unwrap());
     assert!(!home.join(".copilot/installed-plugins").exists() && !home.join(".copilot/config.json").exists());
     assert!(json_plugin_enabled_map(&home.join(".copilot/settings.json"))["dual@loc"]);
     assert!(

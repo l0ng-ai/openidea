@@ -8,7 +8,7 @@
 
 export type NameStyle = "camel" | "snake";
 
-const SNAKE = new Set(["python", "ruby", "rust", "elixir", "c", "zig", "lua"]);
+const SNAKE = new Set(["python", "ruby", "rust", "elixir", "c", "zig", "lua", "gleam"]);
 
 export function nameStyle(language: string): NameStyle {
   return SNAKE.has(language) ? "snake" : "camel";

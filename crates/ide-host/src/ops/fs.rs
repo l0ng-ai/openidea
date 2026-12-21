@@ -57,13 +57,13 @@ pub async fn fs_canonicalize(host: &Host, window: &str, path: PathBuf) -> IdeRes
             return Err(IdeError::invalid(format!("{}: outside the project", path.display())));
         };
         let raw_roots: Vec<PathBuf> = std::iter::once(project.root.clone()).chain(project.content_roots()).collect();
-        let canonical_roots: Vec<PathBuf> = raw_roots.iter().filter_map(|r| dunce::canonicalize(r).ok()).collect();
+        let canonical_roots: Vec<PathBuf> = raw_roots.iter().filter_map(|r| ide_core::canonicalize(r).ok()).collect();
         let mut allowed_lexical: Vec<PathBuf> = raw_roots.iter().filter_map(|r| reject_parent_traversal(r)).collect();
         allowed_lexical.extend(canonical_roots.iter().cloned());
         if !inside_any_root(&clean, &allowed_lexical) {
             return Err(IdeError::invalid(format!("{}: outside the project", path.display())));
         }
-        let real = dunce::canonicalize(&clean)
+        let real = ide_core::canonicalize(&clean)
             .map_err(|_| IdeError::not_found(format!("{}: no such file", path.display())))?;
         if !inside_any_root(&real, &canonical_roots) {
             return Err(IdeError::invalid(format!("{}: outside the project", path.display())));
@@ -612,13 +612,13 @@ pub fn system_open_target(host: &Host, window: &str, path: PathBuf) -> IdeResult
     host.require_trust(window)?;
     let project = host.project(window)?;
     let real =
-        dunce::canonicalize(&path).map_err(|_| IdeError::not_found(format!("{}: no such file", path.display())))?;
+        ide_core::canonicalize(&path).map_err(|_| IdeError::not_found(format!("{}: no such file", path.display())))?;
     if !real.is_file() {
         return Err(IdeError::invalid(format!("{}: not a file", path.display())));
     }
     let roots: Vec<PathBuf> = std::iter::once(project.root.clone())
         .chain(project.content_roots())
-        .filter_map(|root| dunce::canonicalize(root).ok())
+        .filter_map(|root| ide_core::canonicalize(root).ok())
         .collect();
     if !inside_any_root(&real, &roots) {
         return Err(IdeError::invalid(format!("{}: outside the project", path.display())));
@@ -652,7 +652,7 @@ mod tests {
     #[tokio::test]
     async fn directory_sync_works_without_a_project_only_when_there_is_none() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let (root, left, right) = (base.join("project"), base.join("left"), base.join("right"));
         for dir in [&root, &left, &right] {
             std::fs::create_dir_all(dir).unwrap();
@@ -676,7 +676,7 @@ mod tests {
     #[tokio::test]
     async fn fs_canonicalize_enforces_window_project_roots() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let root = base.join("project");
         let outside = base.join("outside");
         std::fs::create_dir_all(&root).unwrap();
@@ -692,7 +692,7 @@ mod tests {
 
         // Valid path inside the window's project root succeeds with its canonical path.
         let resolved = fs_canonicalize(&host, "main", inside.clone()).await.unwrap();
-        assert_eq!(resolved.0, dunce::canonicalize(&inside).unwrap());
+        assert_eq!(resolved.0, ide_core::canonicalize(&inside).unwrap());
 
         // Path outside the project (existing or nonexistent) is rejected with InvalidInput before touching disk.
         let outside_existing = fs_canonicalize(&host, "main", secret.clone()).await.unwrap_err();

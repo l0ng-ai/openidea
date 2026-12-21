@@ -254,7 +254,7 @@ impl Fixture {
             return None;
         };
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for (rel, text) in
             [("pom.xml", ROOT_POM), ("lib/pom.xml", LIB_POM), ("app/pom.xml", APP_POM)].iter().chain(files)
         {
@@ -289,7 +289,7 @@ impl Fixture {
             return None;
         };
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let build = [
             // A persistent Gradle daemon can keep the fixture's output pipes open on Windows.
             ("gradle.properties", "org.gradle.daemon=false\n"),
@@ -738,7 +738,7 @@ fn spring_boot_can_run_with_a_provided_reactor_module() {
 #[test]
 fn maps_resources_to_the_output_paths_the_build_tool_writes() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     write(&root, "src/main/resources/app.properties", "a=1");
     write(&root, "src/main/resources/notes.txt", "n");
     write(&root, "src/main/resources/deep/app.properties", "b=2");
@@ -1379,7 +1379,7 @@ fn sources_of(root: &Path) -> Vec<PathBuf> {
 fn java_sources_follow_directory_links_and_keep_the_linked_spelling() {
     use std::os::unix::fs::symlink;
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let root = base.join("app/src/main/java");
     write(&root, "a/A.java", "package a;\nclass A {}\n");
     write(&base, "shared/b/B.java", "package b;\npublic class B {}\n");
@@ -1403,7 +1403,7 @@ fn java_sources_follow_directory_links_and_keep_the_linked_spelling() {
 fn java_sources_stop_at_link_cycles() {
     use std::os::unix::fs::symlink;
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let root = base.join("src");
     write(&root, "a/A.java", "package a;\nclass A {}\n");
     write(&base, "shared/b/B.java", "package b;\npublic class B {}\n");
@@ -1419,7 +1419,7 @@ fn java_sources_stop_at_link_cycles() {
 fn java_sources_follow_links_that_share_a_folder() {
     use std::os::unix::fs::symlink;
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     write(&base, "shared/s/S.java", "package s;\npublic class S {}\n");
     let shared = base.join("shared/s");
     // Each module links the same folder into its own sources: every one of them compiles it.
@@ -1443,7 +1443,7 @@ fn java_sources_follow_links_that_share_a_folder() {
 fn java_sources_list_a_file_reached_through_two_paths_once() {
     use std::os::unix::fs::symlink;
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("src");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("src");
     write(&root, "p/C.java", "package p;\npublic class C {}\n");
     symlink(root.join("p"), root.join("alias")).unwrap();
     symlink(root.join("p/C.java"), root.join("C.java")).unwrap();
@@ -1456,7 +1456,7 @@ fn java_sources_match_each_nested_root_against_its_own_paths() {
     // Without links the listing is what it was before links were followed: a file the outer
     // root's relative path excludes is still listed through the inner root.
     let tmp = tempfile::tempdir().unwrap();
-    let outer = dunce::canonicalize(tmp.path()).unwrap();
+    let outer = ide_core::canonicalize(tmp.path()).unwrap();
     let inner = outer.join("inner");
     write(&outer, "inner/X.java", "class X {}\n");
     write(&outer, "Y.java", "class Y {}\n");
@@ -1475,7 +1475,7 @@ fn java_sources_find_a_file_deep_in_plain_folders() {
     // trees. Target 3000 levels on Windows (long paths up to 32,767 chars); on Unix, cap to the
     // deepest path that fits under PATH_MAX (1024 bytes on macOS, 4096 bytes on Linux).
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     let max_path_bytes: Option<usize> = if cfg!(target_os = "macos") {
         Some(1020)
     } else if cfg!(unix) {
@@ -1594,7 +1594,7 @@ fn resources_under_a_linked_folder_are_copied_refreshed_and_pruned() {
 fn java_sources_keep_a_valid_link_when_an_earlier_alias_is_excluded() {
     use std::os::unix::fs::symlink;
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let root = base.join("src/main/java");
     write(&base, "shared/one/p/C.java", "package p;\npublic class C {}\n");
     fs::create_dir_all(&root).unwrap();
@@ -1643,7 +1643,7 @@ fn excluded_link_alias_does_not_drop_compiled_classes() {
 fn java_sources_prefer_a_plain_path_over_an_earlier_linked_alias() {
     use std::os::unix::fs::symlink;
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("src/main/java");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("src/main/java");
     write(&root, "p/C.java", "package p;\npublic class C {}\n");
     fs::create_dir_all(root.join("a")).unwrap();
     symlink(root.join("p"), root.join("a/link")).unwrap();
@@ -1960,7 +1960,7 @@ fn workspace(projects: &[(&str, String)], installed: &[String], files: &[(&str, 
     let (home, mvn) = tools()?;
     let user_repo = dirs::home_dir()?.join(".m2/repository");
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     let repo = root.join(".repo");
     let options =
         [format!("-Dmaven.repo.local={}", repo.display()), format!("-Dmaven.repo.local.tail={}", user_repo.display())];
@@ -2559,7 +2559,7 @@ fn parallel_compilation_matches_sequential_outputs_byte_for_byte() {
 
     let tmp = tempfile::tempdir().unwrap();
     // javac reports the classes it writes by their real path (`/private/var`, 8.3 names on Windows).
-    let root = &dunce::canonicalize(tmp.path()).unwrap();
+    let root = &ide_core::canonicalize(tmp.path()).unwrap();
     write(
         root,
         "base/src/main/java/demo/Base.java",

@@ -296,6 +296,11 @@ enum Msg {
 /// Runs when a PTY exits, before the exit event is forwarded to the current sink.
 pub type TerminalExitHook = Arc<dyn Fn(Option<i32>) + Send + Sync>;
 
+enum Launch<'a> {
+    Shell(Option<&'a str>),
+    Program,
+}
+
 impl TerminalManager {
     pub fn new() -> Self {
         Self::default()
@@ -313,7 +318,20 @@ impl TerminalManager {
         on_output: Box<dyn Fn(String) + Send>,
         on_exit: Option<TerminalExitHook>,
     ) -> IdeResult<TerminalInfo> {
-        self.spawn_impl(options, (key, viewer), sink, on_output, on_exit, false)
+        self.spawn_impl(options, (key, viewer), sink, on_output, on_exit, Launch::Shell(None))
+    }
+
+    /// Activate a trusted project's environment before the first prompt where the shell supports it.
+    /// The command comes from the host, never from the terminal's IPC options.
+    pub fn spawn_shell(
+        &self,
+        options: TerminalOptions,
+        activation: Option<&str>,
+        owner: (String, String),
+        sink: SharedSink,
+        on_output: Box<dyn Fn(String) + Send>,
+    ) -> IdeResult<TerminalInfo> {
+        self.spawn_impl(options, owner, sink, on_output, None, Launch::Shell(activation))
     }
 
     /// Runs an approved absolute executable with exact arguments and cwd.
@@ -332,7 +350,7 @@ impl TerminalManager {
         {
             return Err(IdeError::invalid("a program PTY requires an absolute executable and an existing cwd"));
         }
-        self.spawn_impl(options, (key, viewer), sink, on_output, on_exit, true)
+        self.spawn_impl(options, (key, viewer), sink, on_output, on_exit, Launch::Program)
     }
 
     fn spawn_impl(
@@ -342,8 +360,12 @@ impl TerminalManager {
         sink: SharedSink,
         on_output: Box<dyn Fn(String) + Send>,
         on_exit: Option<TerminalExitHook>,
-        exact: bool,
+        launch: Launch<'_>,
     ) -> IdeResult<TerminalInfo> {
+        let (exact, mut activation) = match launch {
+            Launch::Shell(line) => (false, line),
+            Launch::Program => (true, None),
+        };
         let spawn_started = Instant::now();
         let size = pty_size(options.cols, options.rows);
         let pair = native_pty_system().openpty(size).map_err(|e| IdeError::internal(format!("openpty failed: {e}")))?;
@@ -362,7 +384,10 @@ impl TerminalManager {
             env.insert("CHERE_INVOKING".to_owned(), "1".to_owned());
         }
         if options.shell_integration && !exact {
-            integration::apply(&shell_kind(&shell), &mut args, &mut env);
+            let kind = shell_kind(&shell);
+            if integration::apply(&kind, &mut args, &mut env, activation) {
+                activation = None;
+            }
         }
         let mut cmd = CommandBuilder::new(&shell);
         cmd.args(&args);
@@ -481,6 +506,10 @@ impl TerminalManager {
         // `ms`: the PTY and the shell process (not the shell's own start-up, see "first output").
         let ms = spawn_started.elapsed().as_millis();
         tracing::info!(%id, shell, pid = ?info.pid, cols = size.cols, rows = size.rows, ms, "terminal spawned");
+        // Keep the existing input path for shells without startup hooks or with integration disabled.
+        if let Some(line) = activation {
+            let _ = self.write(id, &format!(" {line}\r"));
+        }
         Ok(info)
     }
 
@@ -1734,6 +1763,51 @@ mod tests {
         assert_eq!(wait_exit(&h, info.id), Some(0));
         let out: String = rx.try_iter().collect();
         assert!(out.contains("xterm-256color|OpenIDEA|42"), "{out:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn activation_precedes_the_first_prompt_without_echo_or_history() {
+        let home = std::env::temp_dir().join(format!("openidea-activation-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("activate me"), "export VIRTUAL_ENV=/test/env\necho activation-output >&2\n").unwrap();
+        for shell in ["/bin/bash", "/bin/zsh"] {
+            if !Path::new(shell).exists() {
+                continue;
+            }
+            let h = harness();
+            let mut opts = sh("");
+            opts.shell = Some(shell.into());
+            opts.args = vec!["-i".into()];
+            opts.cwd = home.clone().into();
+            opts.shell_integration = true;
+            for key in ["HOME", "ZDOTDIR"] {
+                opts.env.insert(key.into(), home.to_string_lossy().into_owned());
+            }
+            let (tx, rx) = mpsc::channel();
+            let info = h
+                .manager
+                .spawn_shell(
+                    opts,
+                    Some("source './activate me'"),
+                    ("test".into(), "test".into()),
+                    h.sink.clone(),
+                    Box::new(move |chunk| {
+                        let _ = tx.send(chunk);
+                    }),
+                )
+                .unwrap();
+            let first = read_until(&rx, "\x1b]133;B\x07");
+            h.manager.write(info.id, "history\n").unwrap();
+            let history = read_until(&rx, "\x1b]133;B\x07");
+            h.manager.write(info.id, "exit\n").unwrap();
+            wait_exit(&h, info.id);
+            assert!(first.contains("VIRTUAL_ENV=/test/env\x07"), "{shell}: {first:?}");
+            assert_eq!(first.matches("activation-output").count(), 1, "{shell}: {first:?}");
+            assert!(!first.contains("activate me"), "{shell}: {first:?}");
+            assert!(!history.contains("activate me"), "{shell}: {history:?}");
+        }
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[cfg(unix)]

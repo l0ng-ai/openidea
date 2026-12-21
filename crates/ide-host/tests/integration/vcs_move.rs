@@ -44,7 +44,7 @@ async fn wait_for_repositories(project: &Project, repos: usize) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restricted_mode_renames_on_disk_without_writing_the_git_index() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     init(&root);
     std::fs::write(root.join("old.txt"), "stage me\n").unwrap();
@@ -69,7 +69,7 @@ async fn a_failed_index_move_notifies_without_losing_the_file_move_or_its_undo()
     use ide_core::{IdeEvent, event::NotifyLevel};
 
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     init(&root);
     std::fs::write(root.join("old.txt"), "stage me\n").unwrap();
@@ -122,7 +122,7 @@ async fn a_failed_index_move_notifies_without_losing_the_file_move_or_its_undo()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn renaming_in_the_project_tree_moves_the_index_entry_within_and_across_repositories() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     let nested = root.join("nested");
     init(&root);
@@ -159,7 +159,7 @@ async fn renaming_in_the_project_tree_moves_the_index_entry_within_and_across_re
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn renaming_a_unity_asset_moves_its_meta_in_the_index_too() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("Game");
     init(&root);
     std::fs::create_dir_all(root.join("Assets")).unwrap();
@@ -188,7 +188,7 @@ async fn renaming_a_unity_asset_moves_its_meta_in_the_index_too() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn moving_a_file_out_of_a_nested_repository_stages_nothing_in_the_enclosing_one() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     init(&root);
     std::fs::create_dir_all(root.join("web")).unwrap();
@@ -211,7 +211,7 @@ async fn moving_a_file_out_of_a_nested_repository_stages_nothing_in_the_enclosin
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn undoing_a_project_tree_move_takes_back_only_the_entries_it_moved() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     init(&root);
     std::fs::write(root.join("committed.txt"), "one\ntwo\nthree\nfour\n").unwrap();
@@ -247,7 +247,7 @@ async fn undoing_a_project_tree_move_takes_back_only_the_entries_it_moved() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn renamed_files_commit_as_renames_and_leave_no_changes_behind() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     init(&root);
     std::fs::write(root.join("committed.txt"), "one\ntwo\nthree\nfour\n").unwrap();
@@ -293,7 +293,7 @@ async fn renamed_files_commit_as_renames_and_leave_no_changes_behind() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn moving_behind_an_untracked_symlink_leaves_the_index_alone() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     init(&root);
     std::fs::create_dir(root.join("real")).unwrap();

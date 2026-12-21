@@ -1148,7 +1148,7 @@ fn go_work_external_member_has_a_plain_absolute_working_directory() {
     let configs = detect(&dir.path().join("workspace"));
     let run = configs.iter().find(|c| c.kind == "go" && !c.is_test).unwrap();
     let cwd = run.cwd.as_deref().unwrap();
-    assert_eq!(cwd, dunce::canonicalize(dir.path().join("external")).unwrap());
+    assert_eq!(cwd, ide_core::canonicalize(dir.path().join("external")).unwrap());
     assert!(cwd.is_absolute());
     assert!(!cwd.to_string_lossy().starts_with(r"\\?\"));
 }
