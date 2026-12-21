@@ -56,7 +56,7 @@ optional = ["net:127.0.0.1", "clipboard.read"]
 | `editor.read`       | 低   | `TextEditor::document`、`selections`、`visible_lines`、`host::open_editors`                                                                                                                                             | 1.0                        |
 | `editor.write`      | 中   | `TextEditor::apply_edits`                                                                                                                                                                                               | 1.0                        |
 | `vcs.read`          | 低   | `vcs_status`、`vcs_remotes`、`vcs_log`、`vcs_blame`、`vcs_diff`、待提交的内容、提交前检查                                                                                                                               | 1.0                        |
-| `vcs.write`         | 中   | `vcs_fetch`（仅受信任项目）、`host::set_commit_message`                                                                                                                                                                 | 1.0                        |
+| `vcs.write`         | 中   | `vcs_fetch`、`vcs_mark_resolved`（API 1.26）（仅受信任项目）、`host::set_commit_message`                                                                                                                                | 1.0                        |
 | `build.read`        | 低   | `build_dependencies`、`sdks`（1.21）、`artifacts`（1.21）：Maven / Gradle 依赖图、已安装的 SDK/工具链与构建模型 WAR / Project Structure 产物配置；仅限受信任的项目                                                      | 1.10                       |
 | `storage`           | 低   | `host::storage`，每个插件 64 MiB                                                                                                                                                                                        | 1.0                        |
 | `events`            | 低   | 文件打开、关闭、保存，文件变化，编辑器焦点变化，仓库变化，设置变化                                                                                                                                                      | 1.0                        |
@@ -127,4 +127,4 @@ description = "Used only with the OpenAI backend."
 
 ## 受信任项目
 
-无论插件被授予了什么，有些功能只在受信任项目中可用：运行进程、`vcs_fetch` 和较新的 Git 读取、数据库数据源、运行目标以及项目插件。在受限模式下打开的项目中，可以浏览插件市场，但不能改变正在运行哪些插件代码。
+无论插件被授予了什么，有些功能只在受信任项目中可用：运行进程、`vcs_fetch`、`vcs_mark_resolved` 和较新的 Git 读取、数据库数据源、运行目标以及项目插件。在受限模式下打开的项目中，可以浏览插件市场，但不能改变正在运行哪些插件代码。

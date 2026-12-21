@@ -281,6 +281,12 @@ interface vcs {
     /// Fetches all remotes (pruning deleted branches). Requires `vcs.write`.
     /// Long-running: call it inside a task.
     fetch: func(project: borrow<project>) -> result<_, error>;
+    /// Marks a conflicted file resolved with its content on disk (`git add`, `svn resolve
+    /// --accept working`), as the built-in merge editor's Apply does, and refreshes the
+    /// Conflicts dialog and the Commit window (API 1.26). `path` (absolute or
+    /// project-relative) must be inside the project and in conflict. Trusted projects
+    /// only; requires `vcs.write`.
+    mark-resolved: func(project: borrow<project>, path: string) -> result<_, error>;
 }
 
 /// The Maven / Gradle dependency graph of a project, as the Dependency Analyzer
