@@ -542,11 +542,8 @@ export function fenceBlockDeleteAt(
   // Protect established fenced blocks from being broken when deleting lines outside them.
   const lines = text.split("\n");
   for (const fence of fencedBlocks(lines)) {
-    let openStart = 0;
-    for (let i = 0; i < fence.open; i++) openStart += (lines[i]?.length ?? 0) + 1;
-    const firstCodeStart = openStart + (lines[fence.open]?.length ?? 0) + 1;
-    let closeStart = firstCodeStart;
-    for (let i = fence.open + 1; i < fence.close; i++) closeStart += (lines[i]?.length ?? 0) + 1;
+    const firstCodeStart = lineOffset(lines, fence.open + 1);
+    const closeStart = lineOffset(lines, fence.close);
     const closeEnd = closeStart + (lines[fence.close]?.length ?? 0);
     const afterCloseStart = closeEnd + 1;
     // Backspace at the start of the first code line of a non-empty block: keep opening fence intact.
@@ -569,6 +566,35 @@ export function fenceBlockDeleteAt(
 }
 
 /**
+ * Protects established fenced blocks from forward Delete at the end of the line immediately
+ * before an opening fence. Removes only that blank line if empty; otherwise prevents merging
+ * the preceding text onto the opening fence.
+ */
+export function fenceForwardDeleteAt(
+  text: string,
+  pos: number,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const lines = text.split("\n");
+  for (const fence of fencedBlocks(lines)) {
+    if (fence.open === 0) continue;
+    const prevStart = lineOffset(lines, fence.open - 1);
+    const prevEnd = prevStart + (lines[fence.open - 1]?.length ?? 0);
+    if (pos !== prevEnd) continue;
+    if ((lines[fence.open - 1] ?? "") === "") {
+      return { from: prevStart, to: prevEnd + 1, insert: "", caret: prevStart };
+    }
+    return { from: pos, to: pos, insert: "", caret: pos };
+  }
+  return null;
+}
+
+function lineOffset(lines: readonly string[], index: number): number {
+  let offset = 0;
+  for (let i = 0; i < index; i++) offset += (lines[i]?.length ?? 0) + 1;
+  return offset;
+}
+
+/**
  * Moves the caret outside a fenced code block when the user presses ArrowLeft at the start
  * of the first code line or ArrowUp on the first code line. If a line already precedes the
  * opening fence, jumps to its end without modifying text; if the block starts the document,
@@ -583,14 +609,11 @@ export function fenceExitBeforeAt(
   for (const fence of fencedBlocks(lines)) {
     const firstCodeIdx = fence.open + 1;
     if (firstCodeIdx >= fence.close) continue;
-    let firstCodeStart = 0;
-    for (let i = 0; i < firstCodeIdx; i++) firstCodeStart += (lines[i]?.length ?? 0) + 1;
+    const firstCodeStart = lineOffset(lines, firstCodeIdx);
     const firstCodeEnd = firstCodeStart + (lines[firstCodeIdx]?.length ?? 0);
     if (onWholeLine ? pos < firstCodeStart || pos > firstCodeEnd : pos !== firstCodeStart) continue;
     if (fence.open > 0) {
-      let prevLineEnd = 0;
-      for (let i = 0; i < fence.open; i++) prevLineEnd += (lines[i]?.length ?? 0) + 1;
-      return { from: pos, to: pos, insert: "", caret: prevLineEnd - 1 };
+      return { from: pos, to: pos, insert: "", caret: lineOffset(lines, fence.open) - 1 };
     }
     return { from: 0, to: 0, insert: "\n", caret: 0 };
   }
@@ -612,14 +635,11 @@ export function fenceExitAfterAt(
   for (const fence of fencedBlocks(lines)) {
     const lastCodeIdx = fence.close - 1;
     if (lastCodeIdx <= fence.open) continue;
-    let lastCodeStart = 0;
-    for (let i = 0; i < lastCodeIdx; i++) lastCodeStart += (lines[i]?.length ?? 0) + 1;
+    const lastCodeStart = lineOffset(lines, lastCodeIdx);
     const lastCodeEnd = lastCodeStart + (lines[lastCodeIdx]?.length ?? 0);
     if (onWholeLine ? pos < lastCodeStart || pos > lastCodeEnd : pos !== lastCodeEnd) continue;
     if (fence.close < lines.length - 1) {
-      let nextLineStart = 0;
-      for (let i = 0; i <= fence.close; i++) nextLineStart += (lines[i]?.length ?? 0) + 1;
-      return { from: pos, to: pos, insert: "", caret: nextLineStart };
+      return { from: pos, to: pos, insert: "", caret: lineOffset(lines, fence.close + 1) };
     }
     return { from: text.length, to: text.length, insert: "\n", caret: text.length + 1 };
   }

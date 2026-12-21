@@ -590,6 +590,16 @@ describe("Composer links", () => {
     fireEvent.click(chip);
     expect(openExternalUrl).toHaveBeenCalledWith("https://github.com/o/r/pull/12");
   });
+
+  it("renders plain triple-backtick blocks as formatted markdown and labeled blocks as cards", () => {
+    const { container } = render(
+      <ReferencedText text={"```\n**bold** item\n```\n```ts\nconst x = 1;\n```"} cwd="/p" />,
+    );
+    const md = container.querySelector(`.${chipStyles.markdownBlock}`);
+    expect(md).not.toBeNull();
+    expect(md?.querySelector("strong")).toHaveTextContent("bold");
+    expect(screen.getByRole("group", { name: "TypeScript" })).toBeInTheDocument();
+  });
 });
 
 describe("Composer current file", () => {

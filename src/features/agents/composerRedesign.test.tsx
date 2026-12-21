@@ -35,6 +35,7 @@ import {
   fenceBlockDeleteAt,
   fenceExitAfterAt,
   fenceExitBeforeAt,
+  fenceForwardDeleteAt,
   indentLineChange,
   insideFencedBlock,
   listContinuationAt,
@@ -154,6 +155,16 @@ describe("composerModel markdown & code-block ergonomics", () => {
     expect(fenceBlockDeleteAt("```\ncode\n```\nafter", 13)).toEqual({ from: 13, to: 13, insert: "", caret: 13 });
     // Backspace at the start of a non-empty block's first code line does not break the opening fence.
     expect(fenceBlockDeleteAt("```\ncode\n```", 4)).toEqual({ from: 4, to: 4, insert: "", caret: 4 });
+  });
+
+  it("guards forward Delete on the line immediately before a fenced block", () => {
+    // Empty line before the block: removes just that empty line.
+    expect(fenceForwardDeleteAt("\n```\ncode\n```", 0)).toEqual({ from: 0, to: 1, insert: "", caret: 0 });
+    // Non-empty line before the block: does not merge into the opening fence.
+    expect(fenceForwardDeleteAt("intro\n```\ncode\n```", 5)).toEqual({ from: 5, to: 5, insert: "", caret: 5 });
+    // Mid-line or unrelated text: leaves Delete alone.
+    expect(fenceForwardDeleteAt("intro\n```\ncode\n```", 2)).toBeNull();
+    expect(fenceForwardDeleteAt("plain", 5)).toBeNull();
   });
 
   it("exits before a fenced code block on ArrowLeft at the start of its first code line", () => {
