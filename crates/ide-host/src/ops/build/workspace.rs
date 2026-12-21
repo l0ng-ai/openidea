@@ -24,7 +24,7 @@ pub(in crate::ops) fn scope_for(project: &Project, path: &Path) -> IdeResult<Sco
     })
 }
 
-pub(super) fn cache_at(window_root: &Path, cache: &Path, root: &Path) -> PathBuf {
+pub(in crate::ops) fn cache_at(window_root: &Path, cache: &Path, root: &Path) -> PathBuf {
     if root == window_root { cache.to_owned() } else { cache.join(crate::project::project_key(root)) }
 }
 

@@ -415,6 +415,21 @@ describe("AndroidPreviewPane state machine and rendering", () => {
     expect(mocks.readImageCalls).toHaveLength(2);
     expect(screen.getByText("MISSING_CLASS")).toBeInTheDocument();
     expect(screen.getByText("Unknown custom View rendered as placeholder")).toBeInTheDocument();
+
+    // Clicking Build & Refresh Preview in XML diagnostics requests Gradle compilation once.
+    fireEvent.click(screen.getByRole("button", { name: "Build & Refresh Preview" }));
+    await waitFor(() => expect(mocks.renderCalls).toHaveLength(3));
+    expect(mocks.renderCalls[2]!.req.kind).toBe("xml");
+    expect(mocks.renderCalls[2]!.req.force).toBe(true);
+    expect(mocks.renderCalls[2]!.req.compile).toBe(true);
+
+    // Subsequent configuration changes (e.g. toggling Night Mode) must NOT re-trigger compilation.
+    fireEvent.click(screen.getByRole("button", { name: "Switch to Night Mode" }));
+    await waitFor(() => expect(mocks.renderCalls).toHaveLength(4));
+    expect(mocks.renderCalls[3]!.req.kind).toBe("xml");
+    expect(mocks.renderCalls[3]!.req.night).toBe(true);
+    expect(mocks.renderCalls[3]!.req.force).toBe(false);
+    expect(mocks.renderCalls[3]!.req.compile).toBe(false);
   });
 
   it("discovers Compose previews, renders wrap_content by default, keeps auto-compile OFF by default, and flags stale on save", async () => {
