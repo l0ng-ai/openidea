@@ -1,20 +1,25 @@
-//! In-process Windows TSF backend (spike slice; compiled and tested in CI, not yet
-//! probed on a real Windows device).
+//! In-process Windows TSF backend (spike slice; compile-checked for the Windows
+//! target locally, not yet probed on a real Windows device).
 //!
 //! Every COM/TSF call is marshalled to the injected UI/STA thread. Compartment reads
 //! and writes are queued with `ITfContext::RequestEditSession(..., TF_ES_ASYNCDONTCARE)`
 //! from a short UI-thread job and run later in `ITfEditSession::DoEditSession` through
 //! the existing Tauri message pump; callers wait on a channel only with a bounded
 //! timeout. No UI-thread job waits on another thread, and `TF_ES_SYNC` is never used.
+//! Callers must invoke this backend off the UI/STA thread; calls from that thread are
+//! rejected with `CalledOnMainThread`. Once a write has been attempted, a cancel/stale/
+//! timeout race or partial write is reported as `WriteOutcome::OutcomeUnknown`, never as
+//! an impossible "not written" cancellation or a restore.
 
 use super::*;
 use std::cell::RefCell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HANDLE, HWND, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+use windows::Win32::Foundation::{E_FAIL, HANDLE, HWND, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, GetUserObjectInformationW, OpenInputDesktop, UOI_NAME,
@@ -25,9 +30,9 @@ use windows::Win32::UI::TextServices::{
     CLSID_TF_InputProcessorProfiles, CLSID_TF_ThreadMgr, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
     GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, GUID_PROP_COMPOSING, GUID_TFCAT_TIP_KEYBOARD, ITfCompartment,
     ITfCompartmentMgr, ITfContext, ITfDocumentMgr, ITfEditSession, ITfEditSession_Impl, ITfInputProcessorProfileMgr,
-    ITfSource, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, ITfThreadMgrEx, TF_ES_ASYNCDONTCARE,
-    TF_ES_READ, TF_ES_READWRITE, TF_INPUTPROCESSORPROFILE, TF_IPP_FLAG_ACTIVE, TF_IPP_FLAG_ENABLED,
-    TF_IPP_FLAG_SUBSTITUTEDBYINPUTPROCESSOR,
+    ITfSource, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, ITfThreadMgrEx,
+    TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE, TF_INPUTPROCESSORPROFILE,
+    TF_IPP_FLAG_ACTIVE, TF_IPP_FLAG_ENABLED, TF_IPP_FLAG_SUBSTITUTEDBYINPUTPROCESSOR,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, IsWindow};
 use windows::core::{Interface, Ref, implement};
@@ -100,21 +105,27 @@ impl ITfThreadMgrEventSink_Impl for FocusSink_Impl {
         pdimfocus: Ref<ITfDocumentMgr>,
         _pdimprevfocus: Ref<ITfDocumentMgr>,
     ) -> windows::core::Result<()> {
-        let pointer = pdimfocus.as_ref().map_or(0, |document| document.as_raw() as usize);
-        self.focus.on_set_focus(pointer);
-        Ok(())
+        catch_unwind(AssertUnwindSafe(|| {
+            let pointer = pdimfocus.as_ref().map_or(0, |document| document.as_raw() as usize);
+            self.focus.on_set_focus(pointer);
+        }))
+        .map_err(|_| windows::core::Error::from_hresult(E_FAIL))
     }
 
     fn OnPushContext(&self, pic: Ref<ITfContext>) -> windows::core::Result<()> {
-        let pointer = pic.as_ref().map_or(0, |context| context.as_raw() as usize);
-        self.focus.on_push_context(pointer);
-        Ok(())
+        catch_unwind(AssertUnwindSafe(|| {
+            let pointer = pic.as_ref().map_or(0, |context| context.as_raw() as usize);
+            self.focus.on_push_context(pointer);
+        }))
+        .map_err(|_| windows::core::Error::from_hresult(E_FAIL))
     }
 
     fn OnPopContext(&self, pic: Ref<ITfContext>) -> windows::core::Result<()> {
-        let pointer = pic.as_ref().map_or(0, |context| context.as_raw() as usize);
-        self.focus.on_pop_context(pointer);
-        Ok(())
+        catch_unwind(AssertUnwindSafe(|| {
+            let pointer = pic.as_ref().map_or(0, |context| context.as_raw() as usize);
+            self.focus.on_pop_context(pointer);
+        }))
+        .map_err(|_| windows::core::Error::from_hresult(E_FAIL))
     }
 }
 
@@ -162,14 +173,32 @@ thread_local! {
 }
 
 /// The Windows TSF implementation of [`HostIme`]. Construct it with a dispatcher that
-/// runs jobs on the Tauri main thread that owns the WebView2 windows.
+/// runs jobs on the Tauri main thread that owns the WebView2 windows. Callers must be
+/// off that thread; calls made on the UI/STA thread return `CalledOnMainThread`.
 pub struct WindowsTsfIme {
     main: Arc<dyn MainThread>,
+    ui_tid: AtomicU32,
 }
 
 impl WindowsTsfIme {
     pub fn new(main: Arc<dyn MainThread>) -> Self {
-        Self { main }
+        Self { main, ui_tid: AtomicU32::new(0) }
+    }
+
+    fn reject_on_ui_thread(&self) -> Result<(), HostImeError> {
+        let ui_tid = self.ui_tid.load(Ordering::SeqCst);
+        if ui_tid != 0 && unsafe { GetCurrentThreadId() } == ui_tid {
+            Err(HostImeError::new(HostImeErrorKind::CalledOnMainThread))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn require_off_ui_thread(&self) -> Result<(), HostImeError> {
+        if self.ui_tid.load(Ordering::SeqCst) == 0 {
+            return Err(HostImeError::new(HostImeErrorKind::InvalidState));
+        }
+        self.reject_on_ui_thread()
     }
 
     fn dispatch_blocking<T, F>(&self, context: &RequestContext, job: F) -> Result<T, HostImeError>
@@ -179,10 +208,18 @@ impl WindowsTsfIme {
     {
         let (sender, receiver) = mpsc::sync_channel(1);
         let context_on_ui = context.clone();
+        let abandoned = Arc::new(AtomicBool::new(false));
+        let abandoned_on_ui = abandoned.clone();
+        let deadline =
+            Instant::now().checked_add(context.timeout()).unwrap_or_else(|| Instant::now() + Duration::from_secs(5));
         self.main
             .run(Box::new(move || {
                 if let Some(reason) = context_on_ui.stop_reason() {
                     let _ = sender.send(Err(HostImeError::new(stop_kind(reason))));
+                    return;
+                }
+                if abandoned_on_ui.load(Ordering::SeqCst) || Instant::now() >= deadline {
+                    let _ = sender.send(Err(HostImeError::new(HostImeErrorKind::Timeout)));
                     return;
                 }
                 let _ = sender.send(job());
@@ -190,7 +227,11 @@ impl WindowsTsfIme {
             .map_err(|_| HostImeError::new(HostImeErrorKind::DispatchFailure))?;
         match receiver.recv_timeout(context.timeout()) {
             Ok(result) => result,
-            Err(RecvTimeoutError::Timeout) => Err(HostImeError::new(HostImeErrorKind::Timeout)),
+            Err(RecvTimeoutError::Timeout) => {
+                // A queued blocking job sees this flag and skips its late work.
+                abandoned.store(true, Ordering::SeqCst);
+                Err(HostImeError::new(HostImeErrorKind::Timeout))
+            }
             Err(RecvTimeoutError::Disconnected) => Err(HostImeError::new(HostImeErrorKind::DispatchFailure)),
         }
     }
@@ -198,7 +239,15 @@ impl WindowsTsfIme {
 
 impl HostIme for WindowsTsfIme {
     fn ensure_ready(&mut self, _target: TargetWindow, context: &RequestContext) -> Result<RuntimeInfo, HostImeError> {
-        self.dispatch_blocking(context, ensure_ready_on_ui)
+        self.reject_on_ui_thread()?;
+        let runtime = self.dispatch_blocking(context, ensure_ready_on_ui)?;
+        if self.ui_tid.load(Ordering::SeqCst) == 0 {
+            self.ui_tid.store(runtime.ui_tid, Ordering::SeqCst);
+        }
+        if unsafe { GetCurrentThreadId() } == runtime.ui_tid {
+            return Err(HostImeError::new(HostImeErrorKind::CalledOnMainThread));
+        }
+        Ok(runtime)
     }
 
     fn discover_profiles(
@@ -206,10 +255,12 @@ impl HostIme for WindowsTsfIme {
         _target: TargetWindow,
         context: &RequestContext,
     ) -> Result<ProfileInventory, HostImeError> {
+        self.require_off_ui_thread()?;
         self.dispatch_blocking(context, discover_profiles_on_ui)
     }
 
     fn observe(&mut self, target: TargetWindow, context: &RequestContext) -> Result<Observation, HostImeError> {
+        self.require_off_ui_thread()?;
         let (sender, receiver) = mpsc::sync_channel(1);
         let context_on_ui = context.clone();
         let abandoned = Arc::new(AtomicBool::new(false));
@@ -237,6 +288,7 @@ impl HostIme for WindowsTsfIme {
     }
 
     fn check_guard(&mut self, target: TargetWindow, context: &RequestContext) -> Result<GuardSnapshot, HostImeError> {
+        self.require_off_ui_thread()?;
         self.dispatch_blocking(context, move || check_guard_on_ui(target))
     }
 
@@ -246,7 +298,8 @@ impl HostIme for WindowsTsfIme {
         context: &RequestContext,
         expected: &ContextGuard,
         write: &WriteState,
-    ) -> Result<(), HostImeError> {
+    ) -> Result<WriteReceipt, HostImeError> {
+        self.require_off_ui_thread()?;
         let (sender, receiver) = mpsc::sync_channel(1);
         let context_on_ui = context.clone();
         let expected = expected.clone();
@@ -267,20 +320,13 @@ impl HostIme for WindowsTsfIme {
         match receiver.recv_timeout(context.timeout()) {
             Ok(result) => result,
             Err(RecvTimeoutError::Timeout) => {
-                // The edit session checks this flag before writing; no restore is queued.
+                // The session checks this flag before starting SetValue; if it already
+                // passed that check the write may still happen, so report unknown.
                 abandoned.store(true, Ordering::SeqCst);
-                Err(HostImeError::new(HostImeErrorKind::Timeout))
+                Ok(WriteReceipt::outcome_unknown(HostImeErrorKind::Timeout))
             }
-            Err(RecvTimeoutError::Disconnected) => Err(HostImeError::new(HostImeErrorKind::DispatchFailure)),
+            Err(RecvTimeoutError::Disconnected) => Ok(WriteReceipt::outcome_unknown(HostImeErrorKind::ComFailure)),
         }
-    }
-}
-
-fn stop_kind(reason: StopReason) -> HostImeErrorKind {
-    match reason {
-        StopReason::Cancelled => HostImeErrorKind::Cancelled,
-        StopReason::StaleEpoch => HostImeErrorKind::StaleEpoch,
-        StopReason::StaleToken => HostImeErrorKind::StaleToken,
     }
 }
 
@@ -388,14 +434,6 @@ fn guid_bytes(guid: windows::core::GUID) -> GuidBytes {
     GuidBytes::from_bytes(guid.to_u128().to_le_bytes())
 }
 
-fn identity_from_raw(profile: &TF_INPUTPROCESSORPROFILE) -> ProfileIdentity {
-    ProfileIdentity {
-        lang_id: profile.langid,
-        clsid: guid_bytes(profile.clsid),
-        guid_profile: guid_bytes(profile.guidProfile),
-    }
-}
-
 fn profile_from_raw(profile: &TF_INPUTPROCESSORPROFILE) -> ProfileInfo {
     let known_flags = TF_IPP_FLAG_ACTIVE | TF_IPP_FLAG_ENABLED | TF_IPP_FLAG_SUBSTITUTEDBYINPUTPROCESSOR;
     let compatibility =
@@ -445,8 +483,12 @@ fn discover_profiles_on_ui() -> Result<ProfileInventory, HostImeError> {
 fn active_profile_info(profile_mgr: &ITfInputProcessorProfileMgr) -> Result<Option<ProfileInfo>, HostImeError> {
     let mut profile = TF_INPUTPROCESSORPROFILE::default();
     match unsafe { profile_mgr.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut profile) } {
-        Ok(()) => Ok(Some(profile_from_raw(&profile))),
-        // No active keyboard TIP profile is reported as absent and fails closed in policy.
+        Ok(()) => {
+            // windows-rs maps S_FALSE (documented "no active profile") to Ok and leaves
+            // the zeroed out profile; treat that default as absent.
+            let info = profile_from_raw(&profile);
+            Ok((!info.is_absent()).then_some(info))
+        }
         Err(_) => Ok(None),
     }
 }
@@ -454,7 +496,10 @@ fn active_profile_info(profile_mgr: &ITfInputProcessorProfileMgr) -> Result<Opti
 fn active_profile_identity(profile_mgr: &ITfInputProcessorProfileMgr) -> Option<ProfileIdentity> {
     let mut profile = TF_INPUTPROCESSORPROFILE::default();
     match unsafe { profile_mgr.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut profile) } {
-        Ok(()) => Some(identity_from_raw(&profile)),
+        Ok(()) => {
+            let info = profile_from_raw(&profile);
+            (!info.is_absent()).then(|| info.identity())
+        }
         Err(_) => None,
     }
 }
@@ -493,6 +538,12 @@ fn input_desktop_secure_or_locked() -> bool {
 }
 
 fn probe_win32_guard(target: TargetWindow) -> LiveGuard {
+    // Residual guard limits: there is no explicit GetTokenInformation integrity/
+    // elevation query, and lock/secure-desktop detection relies on the input desktop
+    // name (`Default`). An elevated or background foreground window fails the
+    // HWND/PID/TID equality below and fails closed; all operations are in-process TSF
+    // compartment calls with no input simulation, UIAccess, or cross-process window
+    // writes. Lock-screen behavior remains unproven on a real device.
     // SAFETY: read-only Win32 window/desktop queries; no handle is dereferenced.
     let target_alive =
         target.hwnd != 0 && unsafe { IsWindow(Some(HWND(target.hwnd as *mut core::ffi::c_void))).as_bool() };
@@ -548,6 +599,22 @@ fn check_expected_on_ui(runtime: &RuntimeHandles, expected: &ContextGuard) -> Re
     let focus = current_focus_token(&runtime.thread_mgr, &runtime.focus);
     let profile = active_profile_identity(&runtime.profile_mgr);
     validate_expected_guard(expected, &guard, focus, profile).map_err(guard_error)
+}
+
+fn request_edit_session(
+    context: &ITfContext,
+    client_id: u32,
+    edit_session: &ITfEditSession,
+    flags: TF_CONTEXT_EDIT_CONTEXT_FLAGS,
+) -> Result<(), HostImeError> {
+    match unsafe { context.RequestEditSession(client_id, edit_session, flags) } {
+        Ok(phr_session) => match classify_edit_session_request(true, phr_session.0) {
+            EditSessionRequest::Accepted => Ok(()),
+            EditSessionRequest::Rejected(code) => Err(HostImeError::new(HostImeErrorKind::EditSessionRejected(code))),
+            EditSessionRequest::CallFailed => Err(com_error()),
+        },
+        Err(_) => Err(com_error()),
+    }
 }
 
 fn schedule_read_session(
@@ -611,10 +678,10 @@ fn schedule_read_session(
     let request_context = session.context.clone();
     let client_id = session.client_id;
     let edit_session: ITfEditSession = session.into();
-    if unsafe { request_context.RequestEditSession(client_id, &edit_session, TF_ES_ASYNCDONTCARE | TF_ES_READ) }
-        .is_err()
+    if let Err(error) =
+        request_edit_session(&request_context, client_id, &edit_session, TF_ES_ASYNCDONTCARE | TF_ES_READ)
     {
-        let _ = fail_sender.send(Err(com_error()));
+        let _ = fail_sender.send(Err(error));
     }
 }
 
@@ -661,8 +728,14 @@ impl ReadSession {
 
 impl ITfEditSession_Impl for ReadSession_Impl {
     fn DoEditSession(&self, ec: u32) -> windows::core::Result<()> {
-        let result = self.run(ec);
-        let _ = self.sender.send(result);
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let result = self.run(ec);
+            let _ = self.sender.send(result);
+        }));
+        if outcome.is_err() {
+            let _ = self.sender.send(Err(HostImeError::new(HostImeErrorKind::ComFailure)));
+            return Err(windows::core::Error::from_hresult(E_FAIL));
+        }
         Ok(())
     }
 }
@@ -672,7 +745,7 @@ fn schedule_write_session(
     _target: TargetWindow,
     expected: ContextGuard,
     write: WriteState,
-    sender: SyncSender<Result<(), HostImeError>>,
+    sender: SyncSender<Result<WriteReceipt, HostImeError>>,
     abandoned: Arc<AtomicBool>,
     deadline: Instant,
 ) {
@@ -720,10 +793,10 @@ fn schedule_write_session(
     let request_context = session.context.clone();
     let client_id = session.client_id;
     let edit_session: ITfEditSession = session.into();
-    if unsafe { request_context.RequestEditSession(client_id, &edit_session, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE) }
-        .is_err()
+    if let Err(error) =
+        request_edit_session(&request_context, client_id, &edit_session, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE)
     {
-        let _ = fail_sender.send(Err(com_error()));
+        let _ = fail_sender.send(Err(error));
     }
 }
 
@@ -736,14 +809,16 @@ struct WriteSession {
     focus_state: Arc<FocusState>,
     expected: ContextGuard,
     write: WriteState,
-    sender: SyncSender<Result<(), HostImeError>>,
+    sender: SyncSender<Result<WriteReceipt, HostImeError>>,
     request: RequestContext,
     abandoned: Arc<AtomicBool>,
     deadline: Instant,
 }
 
 impl WriteSession {
-    fn run(&self, ec: u32) -> Result<(), HostImeError> {
+    fn run(&self, ec: u32) -> Result<WriteReceipt, HostImeError> {
+        // Gate cancellation/staleness/abandonment before any compartment SetValue. Once
+        // a SetValue has been attempted, outcomes are reported as WriteOutcome values.
         check_live(&self.request)?;
         check_abandoned(&self.abandoned, self.deadline)?;
         let runtime = RuntimeHandles {
@@ -763,19 +838,33 @@ impl WriteSession {
         check_abandoned(&self.abandoned, self.deadline)?;
         // Final guard check immediately before the two compartment writes.
         check_expected_on_ui(&runtime, &self.expected)?;
-        write_ime_state(&self.thread_mgr, self.client_id, &self.write)?;
-        // Recheck after the write. No previous value is ever restored on a mismatch.
-        check_expected_on_ui(&runtime, &self.expected)?;
-        check_live(&self.request)?;
-        check_abandoned(&self.abandoned, self.deadline)?;
-        Ok(())
+        // Acquire both compartments before the first SetValue so a missing second
+        // compartment fails before any mutation.
+        let prepared = prepare_ime_state_write(&self.thread_mgr, &self.write)?;
+        let receipt = apply_ime_state_write(&prepared, self.client_id);
+        if receipt.outcome != WriteOutcome::Applied {
+            return Ok(receipt);
+        }
+        // Recheck after the write. No previous value is ever restored on a mismatch,
+        // and post-write cancel/stale/timeout races are left for the adapter to report
+        // as WriteOutcomeUnknown rather than turning this success into an error here.
+        if let Err(error) = check_expected_on_ui(&runtime, &self.expected) {
+            return Ok(WriteReceipt::outcome_unknown(error.kind));
+        }
+        Ok(receipt)
     }
 }
 
 impl ITfEditSession_Impl for WriteSession_Impl {
     fn DoEditSession(&self, ec: u32) -> windows::core::Result<()> {
-        let result = self.run(ec);
-        let _ = self.sender.send(result);
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let result = self.run(ec);
+            let _ = self.sender.send(result);
+        }));
+        if outcome.is_err() {
+            let _ = self.sender.send(Ok(WriteReceipt::outcome_unknown(HostImeErrorKind::ComFailure)));
+            return Err(windows::core::Error::from_hresult(E_FAIL));
+        }
         Ok(())
     }
 }
@@ -861,18 +950,38 @@ fn make_variant_i4(value: i32) -> VARIANT {
     variant
 }
 
-fn write_ime_state(thread_mgr: &ITfThreadMgr, client_id: u32, write: &WriteState) -> Result<(), HostImeError> {
+struct PreparedImeWrite {
+    conversion: ITfCompartment,
+    openclose: ITfCompartment,
+    conversion_variant: VARIANT,
+    open_variant: VARIANT,
+}
+
+fn prepare_ime_state_write(thread_mgr: &ITfThreadMgr, write: &WriteState) -> Result<PreparedImeWrite, HostImeError> {
     let manager: ITfCompartmentMgr = thread_mgr.cast().map_err(|_| com_error())?;
     let conversion_mode =
         i32::try_from(write.conversion_mode).map_err(|_| HostImeError::new(HostImeErrorKind::UnexpectedVariant))?;
+    // Acquire both compartments before the first SetValue so a missing second
+    // compartment fails before any mutation.
     let conversion: ITfCompartment =
         unsafe { manager.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION) }.map_err(|_| com_error())?;
-    let conversion_variant = make_variant_i4(conversion_mode);
-    unsafe { conversion.SetValue(client_id, &conversion_variant) }.map_err(|_| com_error())?;
-
     let openclose: ITfCompartment =
         unsafe { manager.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) }.map_err(|_| com_error())?;
-    let open_variant = make_variant_i4(i32::from(write.open));
-    unsafe { openclose.SetValue(client_id, &open_variant) }.map_err(|_| com_error())?;
-    Ok(())
+    Ok(PreparedImeWrite {
+        conversion,
+        openclose,
+        conversion_variant: make_variant_i4(conversion_mode),
+        open_variant: make_variant_i4(i32::from(write.open)),
+    })
+}
+
+fn apply_ime_state_write(prepared: &PreparedImeWrite, client_id: u32) -> WriteReceipt {
+    if unsafe { prepared.conversion.SetValue(client_id, &prepared.conversion_variant) }.is_err() {
+        return WriteReceipt::outcome_unknown(HostImeErrorKind::ComFailure);
+    }
+    if unsafe { prepared.openclose.SetValue(client_id, &prepared.open_variant) }.is_err() {
+        // Conversion was already written; report the partial write explicitly.
+        return WriteReceipt::outcome_unknown(HostImeErrorKind::PartialWrite);
+    }
+    WriteReceipt::applied()
 }

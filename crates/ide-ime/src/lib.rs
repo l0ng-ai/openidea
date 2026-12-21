@@ -12,16 +12,27 @@
 //!   backend runs every COM/TSF call through an injected [`MainThread`] dispatcher on
 //!   that thread: `CoInitializeEx(COINIT_APARTMENTTHREADED)` and lazy
 //!   `ITfThreadMgr`/`ITfThreadMgrEx` activation happen there on first use.
-//! - Callers never block the UI thread. Work is posted to it; the caller waits on a
-//!   bounded channel with the request timeout. Compartment reads and writes are
-//!   queued with `ITfContext::RequestEditSession(..., TF_ES_ASYNCDONTCARE)` and run in
-//!   `ITfEditSession::DoEditSession` when the existing Tauri message pump dispatches
-//!   them. `TF_ES_SYNC` is never used. A timed-out or cancelled write edit session
-//!   sees the abandoned flag/deadline and performs no write.
+//! - Callers never block the UI thread and must invoke the Windows backend from a
+//!   worker/blocking thread, not the Tauri main thread; the backend rejects calls made
+//!   on its UI/STA thread with `CalledOnMainThread`. Work is posted to the UI thread;
+//!   the caller waits on a bounded channel with the request timeout. Compartment reads
+//!   and writes are queued with `ITfContext::RequestEditSession(...,
+//!   TF_ES_ASYNCDONTCARE)` and run in `ITfEditSession::DoEditSession` when the existing
+//!   Tauri message pump dispatches them. `TF_ES_SYNC` is never used. Pre-write
+//!   cancellation/abandonment checks prevent the compartment writes; if cancellation,
+//!   epoch/token staleness or timeout races a write that has already been attempted,
+//!   the result is the explicit `ApplyOutcome::WriteOutcomeUnknown` rather than a false
+//!   no-write Cancelled/Stale/TimedOut result.
 //! - Before writing, the Win32 guard (foreground HWND/PID/TID, target window alive,
 //!   secure/locked input desktop) and the live TSF focus context/profile are checked
 //!   before the write and again right after it. The state machine also checks the
-//!   guard around the write and reads the state back afterwards.
+//!   guard around the write and reads the state back afterwards. The guard has no
+//!   explicit token/integrity/elevation query (`GetTokenInformation`) and detects
+//!   lock/secure desktop only by the input desktop name (`Default`); an elevated or
+//!   background foreground window fails the HWND/PID/TID equality check and fails
+//!   closed, all operations are in-process TSF compartment calls with no input
+//!   simulation/UIAccess/cross-process window writes, and lock-screen behavior remains
+//!   unproven on a real device.
 //!
 //! # Profile policy
 //!
@@ -46,13 +57,14 @@
 //!
 //! No exit/idle/disable/cancel/timeout/error path writes a previous state back. A
 //! failed readback is reported as a mismatch; it is not "fixed" with a second write.
-//! Composition-active skips the write entirely.
+//! An unknown or partial write is reported as `WriteOutcomeUnknown` and is not
+//! restored either. Composition-active skips the write entirely.
 //!
 //! # Verification honesty
 //!
-//! This slice is compiled/linted/tested with a fake backend; Windows compilation is
-//! checked in CI. It has **not** been validated on a real Windows device, and
-//! whether WebView2 exposes a TSF context owned by the Tauri main STA thread is
+//! This slice is compiled/linted/tested locally and cross-checked for the Windows
+//! target with a fake backend; Windows device behavior has **not** been validated,
+//! and whether WebView2 exposes a TSF context owned by the Tauri main STA thread is
 //! explicitly unproven. [`HOST_IME_DESCRIPTOR`] records that truthfully.
 
 use std::fmt;
@@ -91,10 +103,18 @@ impl GuidBytes {
         Self(bytes)
     }
 
+    /// Converts a GUID in the same wire form used by `windows::core::GUID::to_u128`.
+    pub const fn from_u128_le(value: u128) -> Self {
+        Self(value.to_le_bytes())
+    }
+
     pub const fn as_bytes(&self) -> &[u8; 16] {
         &self.0
     }
 }
+
+/// SDK category GUID `GUID_TFCAT_TIP_KEYBOARD` (a category, not a profile identity).
+pub const TIP_KEYBOARD_CATEGORY: GuidBytes = GuidBytes::from_u128_le(0x34745c63_b2f0_4784_8b67_5e12c8701a31);
 
 /// Identity of a runtime-discovered TSF input-processor profile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -132,6 +152,20 @@ pub struct ProfileInfo {
 impl ProfileInfo {
     pub fn identity(&self) -> ProfileIdentity {
         ProfileIdentity { lang_id: self.lang_id, clsid: self.clsid, guid_profile: self.guid_profile }
+    }
+
+    /// `GetActiveProfile` returns `S_FALSE` (which windows-rs maps to `Ok`) with a
+    /// zeroed profile when no active profile exists; treat that default as absent.
+    pub fn is_absent(&self) -> bool {
+        self.profile_type == 0
+            && self.lang_id == 0
+            && self.clsid == GuidBytes::default()
+            && self.guid_profile == GuidBytes::default()
+            && self.category == GuidBytes::default()
+            && self.hkl == 0
+            && self.hkl_substitute == 0
+            && self.caps == 0
+            && self.flags == 0
     }
 }
 
@@ -312,6 +346,34 @@ pub enum Operation {
     ObserveReadback,
 }
 
+/// `TF_S_ASYNC` status returned in `ITfContext::RequestEditSession`'s `[out]` HRESULT.
+pub const TF_S_ASYNC_HRESULT: i32 = 0x0004_0300;
+
+/// Classification of the two-level `ITfContext::RequestEditSession` result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditSessionRequest {
+    /// Outer COM call succeeded and `[out] phrSession` was a success status
+    /// (`S_OK`, `TF_S_ASYNC`, or another non-negative status).
+    Accepted,
+    /// Outer COM call succeeded but `[out] phrSession` carried a failure HRESULT.
+    Rejected(i32),
+    /// Outer COM call itself failed.
+    CallFailed,
+}
+
+/// Classifies the outer result and `[out] phrSession` of
+/// `ITfContext::RequestEditSession`; `outer_ok` is whether the COM call returned
+/// `S_OK`, and `phr_session` is the `[out] HRESULT` value when it did.
+pub fn classify_edit_session_request(outer_ok: bool, phr_session: i32) -> EditSessionRequest {
+    if !outer_ok {
+        EditSessionRequest::CallFailed
+    } else if phr_session >= 0 {
+        EditSessionRequest::Accepted
+    } else {
+        EditSessionRequest::Rejected(phr_session)
+    }
+}
+
 /// Backend error categories. Failures are fail-closed; only timeout/busy during a
 /// read are retried (bounded backoff), never a write.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -327,6 +389,9 @@ pub enum HostImeErrorKind {
     Unsupported,
     UnexpectedVariant,
     InvalidState,
+    CalledOnMainThread,
+    EditSessionRejected(i32),
+    PartialWrite,
 }
 
 /// Error returned by a [`HostIme`] backend. The adapter adds the stage to the outcome.
@@ -353,6 +418,33 @@ impl fmt::Display for HostImeError {
 
 impl std::error::Error for HostImeError {}
 
+/// Result of a backend write attempt. `Err` from `HostIme::write_state` means no
+/// compartment write was attempted/succeeded; once a write has been attempted, the
+/// backend reports `OutcomeUnknown` instead of pretending nothing changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WriteOutcome {
+    /// Both compartment writes completed and the backend revalidated its guard.
+    Applied,
+    /// A write may have been partially or fully applied and cannot be confirmed.
+    OutcomeUnknown { reason: HostImeErrorKind },
+}
+
+/// Receipt returned by `HostIme::write_state`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriteReceipt {
+    pub outcome: WriteOutcome,
+}
+
+impl WriteReceipt {
+    pub fn applied() -> Self {
+        Self { outcome: WriteOutcome::Applied }
+    }
+
+    pub fn outcome_unknown(reason: HostImeErrorKind) -> Self {
+        Self { outcome: WriteOutcome::OutcomeUnknown { reason } }
+    }
+}
+
 /// Why a request stopped before finishing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StopReason {
@@ -364,15 +456,32 @@ pub enum StopReason {
 /// Result of one bounded apply attempt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApplyOutcome {
-    Applied { before: ImeState, after: ImeState },
-    AlreadyAtTarget { state: ImeState },
+    Applied {
+        before: ImeState,
+        after: ImeState,
+    },
+    AlreadyAtTarget {
+        state: ImeState,
+    },
     Skipped(SkipReason),
     Refused(RefusalReason),
     Cancelled,
     StaleEpoch,
     StaleToken,
-    TimedOut { stage: Operation },
-    Failed { stage: Operation, kind: HostImeErrorKind },
+    TimedOut {
+        stage: Operation,
+    },
+    /// A write was attempted (or queued) and may have been partially or fully
+    /// applied, but the outcome could not be confirmed. Never restored automatically.
+    WriteOutcomeUnknown {
+        before: ImeState,
+        attempted: WriteState,
+        reason: HostImeErrorKind,
+    },
+    Failed {
+        stage: Operation,
+        kind: HostImeErrorKind,
+    },
 }
 
 impl ApplyOutcome {
@@ -382,8 +491,11 @@ impl ApplyOutcome {
 }
 
 /// A posted job must run on the UI/STA thread that owns the WebView2 windows.
+/// Callers must invoke the backend from a worker/blocking thread, never the UI
+/// thread; a dispatcher may execute `run` inline when already on the UI thread.
 pub trait MainThread: Send + Sync + 'static {
-    /// Queues `job` on the UI thread and returns without waiting for it.
+    /// Runs `job` on the UI thread and returns without waiting for it from a worker
+    /// thread. Implementations may execute inline when called on the UI thread.
     fn run(&self, job: Box<dyn FnOnce() + Send + 'static>) -> Result<(), DispatchError>;
 }
 
@@ -501,15 +613,18 @@ pub trait HostIme {
     fn observe(&mut self, target: TargetWindow, context: &RequestContext) -> Result<Observation, HostImeError>;
     fn check_guard(&mut self, target: TargetWindow, context: &RequestContext) -> Result<GuardSnapshot, HostImeError>;
     /// Writes through one async edit session. The implementation must check the
-    /// request liveness and `expected` guard inside the edit session before and after
-    /// writing, must not block the UI thread, and must never restore a previous state.
+    /// request liveness and `expected` guard inside the edit session before writing,
+    /// must not block the UI thread, and must never restore a previous state.
+    /// `Err` means no compartment write was attempted/succeeded; once a write has been
+    /// attempted, return `Ok(WriteReceipt { outcome: OutcomeUnknown { .. } })` when its
+    /// outcome is not confirmed (cancel/stale/timeout race, partial write, etc.).
     fn write_state(
         &mut self,
         target: TargetWindow,
         context: &RequestContext,
         expected: &ContextGuard,
         write: &WriteState,
-    ) -> Result<(), HostImeError>;
+    ) -> Result<WriteReceipt, HostImeError>;
 }
 
 /// Bounded backoff sleeper. Returns `false` when the request stopped being live while
@@ -631,11 +746,7 @@ impl<H: HostIme> HostImeAdapter<H> {
             Ok(observation) => Ok(observation),
             Err(ReadFailure::Error(error)) => Err(error),
             Err(ReadFailure::TimedOut) => Err(HostImeError::new(HostImeErrorKind::Timeout)),
-            Err(ReadFailure::Stopped(reason)) => Err(HostImeError::new(match reason {
-                StopReason::Cancelled => HostImeErrorKind::Cancelled,
-                StopReason::StaleEpoch => HostImeErrorKind::StaleEpoch,
-                StopReason::StaleToken => HostImeErrorKind::StaleToken,
-            })),
+            Err(ReadFailure::Stopped(reason)) => Err(HostImeError::new(stop_kind(reason))),
         }
     }
 
@@ -715,31 +826,54 @@ impl<H: HostIme> HostImeAdapter<H> {
             return ApplyOutcome::Refused(RefusalReason::Guard(reason));
         }
 
-        // 5. Single bounded asynchronous write edit session. Never retried.
-        if let Err(error) = self.backend.write_state(target, &context, &expected, &write) {
-            return match error.kind {
-                HostImeErrorKind::Cancelled => ApplyOutcome::Cancelled,
-                HostImeErrorKind::StaleEpoch => ApplyOutcome::StaleEpoch,
-                HostImeErrorKind::StaleToken => ApplyOutcome::StaleToken,
-                HostImeErrorKind::Timeout => ApplyOutcome::TimedOut { stage: Operation::Write },
-                HostImeErrorKind::GuardRejected(GuardReject::CompositionActive) => {
-                    ApplyOutcome::Skipped(SkipReason::CompositionActive)
-                }
-                HostImeErrorKind::GuardRejected(reason) => ApplyOutcome::Refused(RefusalReason::Guard(reason)),
-                other => ApplyOutcome::Failed { stage: Operation::Write, kind: other },
-            };
-        }
+        // 5. Single bounded asynchronous write edit session. Never retried. A pre-write
+        // cancellation/staleness returns before the write; once the write is attempted,
+        // a cancel/stale/timeout race is reported as an explicit unknown outcome.
         if let Some(outcome) = stopped(&context) {
             return outcome;
+        }
+        let receipt = match self.backend.write_state(target, &context, &expected, &write) {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                return match error.kind {
+                    HostImeErrorKind::Cancelled => ApplyOutcome::Cancelled,
+                    HostImeErrorKind::StaleEpoch => ApplyOutcome::StaleEpoch,
+                    HostImeErrorKind::StaleToken => ApplyOutcome::StaleToken,
+                    HostImeErrorKind::Timeout => ApplyOutcome::TimedOut { stage: Operation::Write },
+                    HostImeErrorKind::GuardRejected(GuardReject::CompositionActive) => {
+                        ApplyOutcome::Skipped(SkipReason::CompositionActive)
+                    }
+                    HostImeErrorKind::GuardRejected(reason) => ApplyOutcome::Refused(RefusalReason::Guard(reason)),
+                    other => ApplyOutcome::Failed { stage: Operation::Write, kind: other },
+                };
+            }
+        };
+        match receipt.outcome {
+            WriteOutcome::Applied => {}
+            WriteOutcome::OutcomeUnknown { reason } => {
+                return ApplyOutcome::WriteOutcomeUnknown { before: before.ime, attempted: write, reason };
+            }
         }
 
-        // 6. Recheck the live guard after the write; no restore on any failure.
+        // 6. Recheck the live guard after the write; no restore on any failure. Once the
+        // write succeeded, a post-write cancel/stale/timeout is unknown, not "not written".
+        if let Some(reason) = context.stop_reason() {
+            return ApplyOutcome::WriteOutcomeUnknown {
+                before: before.ime,
+                attempted: write,
+                reason: stop_kind(reason),
+            };
+        }
         let snapshot = match self.backend.check_guard(target, &context) {
             Ok(snapshot) => snapshot,
-            Err(error) => return self.error_outcome(Operation::CheckGuardAfter, error, &context),
+            Err(error) => return post_write_error_outcome(error, before.ime, write, Operation::CheckGuardAfter),
         };
-        if let Some(outcome) = stopped(&context) {
-            return outcome;
+        if let Some(reason) = context.stop_reason() {
+            return ApplyOutcome::WriteOutcomeUnknown {
+                before: before.ime,
+                attempted: write,
+                reason: stop_kind(reason),
+            };
         }
         if let Err(reason) = validate_guard_snapshot(&expected, &snapshot) {
             return ApplyOutcome::Refused(RefusalReason::Guard(reason));
@@ -748,10 +882,22 @@ impl<H: HostIme> HostImeAdapter<H> {
         // 7. Observe the state back; a mismatch is reported, never "repaired".
         let observation = match self.read_with_backoff(&context, |backend, ctx| backend.observe(target, ctx)) {
             Ok(observation) => observation,
-            Err(ReadFailure::Stopped(reason)) => return stop_outcome(reason),
-            Err(ReadFailure::TimedOut) => return ApplyOutcome::TimedOut { stage: Operation::ObserveReadback },
+            Err(ReadFailure::Stopped(reason)) => {
+                return ApplyOutcome::WriteOutcomeUnknown {
+                    before: before.ime,
+                    attempted: write,
+                    reason: stop_kind(reason),
+                };
+            }
+            Err(ReadFailure::TimedOut) => {
+                return ApplyOutcome::WriteOutcomeUnknown {
+                    before: before.ime,
+                    attempted: write,
+                    reason: HostImeErrorKind::Timeout,
+                };
+            }
             Err(ReadFailure::Error(error)) => {
-                return self.error_outcome(Operation::ObserveReadback, error, &context);
+                return post_write_error_outcome(error, before.ime, write, Operation::ObserveReadback);
             }
         };
         let after = match validate_observation(target, runtime.pid, runtime.ui_tid, &observation, selected, false) {
@@ -837,6 +983,14 @@ enum ReadFailure {
     Error(HostImeError),
 }
 
+fn stop_kind(reason: StopReason) -> HostImeErrorKind {
+    match reason {
+        StopReason::Cancelled => HostImeErrorKind::Cancelled,
+        StopReason::StaleEpoch => HostImeErrorKind::StaleEpoch,
+        StopReason::StaleToken => HostImeErrorKind::StaleToken,
+    }
+}
+
 fn stop_outcome(reason: StopReason) -> ApplyOutcome {
     match reason {
         StopReason::Cancelled => ApplyOutcome::Cancelled,
@@ -849,16 +1003,32 @@ fn stopped(context: &RequestContext) -> Option<ApplyOutcome> {
     context.stop_reason().map(stop_outcome)
 }
 
+fn post_write_error_outcome(
+    error: HostImeError,
+    before: ImeState,
+    attempted: WriteState,
+    stage: Operation,
+) -> ApplyOutcome {
+    match error.kind {
+        kind @ (HostImeErrorKind::Cancelled
+        | HostImeErrorKind::StaleEpoch
+        | HostImeErrorKind::StaleToken
+        | HostImeErrorKind::Timeout) => ApplyOutcome::WriteOutcomeUnknown { before, attempted, reason: kind },
+        HostImeErrorKind::GuardRejected(reason) => ApplyOutcome::Refused(RefusalReason::Guard(reason)),
+        other => ApplyOutcome::Failed { stage, kind: other },
+    }
+}
+
 /// Runtime profile selection policy. Pure and testable; never switches profiles.
 pub fn select_profile(inventory: &ProfileInventory) -> Result<ProfileIdentity, SkipReason> {
-    let active = inventory.active.as_ref().ok_or(SkipReason::NoActiveProfile)?;
+    let active = inventory.active.as_ref().filter(|profile| !profile.is_absent()).ok_or(SkipReason::NoActiveProfile)?;
     if active.compatibility != CompatibilityState::NotDetected || active.flags & PROFILE_FLAG_SUBSTITUTED != 0 {
         return Err(SkipReason::CompatibilityMode);
     }
     if active.profile_type != PROFILE_TYPE_INPUT_PROCESSOR {
         return Err(SkipReason::UnsupportedProfileType);
     }
-    if active.lang_id != LANG_ZH_CN {
+    if active.lang_id != LANG_ZH_CN || active.category != TIP_KEYBOARD_CATEGORY {
         return Err(SkipReason::ForeignProfile);
     }
     if active.flags & PROFILE_FLAG_ENABLED == 0 {
@@ -868,7 +1038,10 @@ pub fn select_profile(inventory: &ProfileInventory) -> Result<ProfileIdentity, S
     let active_identity = active.identity();
     let mut candidates: Vec<ProfileIdentity> = Vec::new();
     for profile in &inventory.installed {
-        if profile.profile_type != PROFILE_TYPE_INPUT_PROCESSOR || profile.lang_id != LANG_ZH_CN {
+        if profile.profile_type != PROFILE_TYPE_INPUT_PROCESSOR
+            || profile.lang_id != LANG_ZH_CN
+            || profile.category != TIP_KEYBOARD_CATEGORY
+        {
             continue;
         }
         if profile.compatibility != CompatibilityState::NotDetected

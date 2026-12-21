@@ -39,6 +39,14 @@ enum WriteEffect {
     NoEffect,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum WritePostAction {
+    Cancel,
+    StaleEpoch,
+    StaleToken,
+    Timeout,
+}
+
 fn guid(byte: u8) -> GuidBytes {
     GuidBytes::from_bytes([byte; 16])
 }
@@ -49,7 +57,7 @@ fn valid_profile() -> ProfileInfo {
         lang_id: LANG_ZH_CN,
         clsid: guid(0x11),
         guid_profile: guid(0x22),
-        category: guid(0x33),
+        category: TIP_KEYBOARD_CATEGORY,
         hkl: 0x0804_0804,
         hkl_substitute: 0,
         caps: 0,
@@ -94,6 +102,8 @@ struct FakeHostIme {
     ime: ImeState,
     inventory: ProfileInventory,
     write_effect: WriteEffect,
+    write_post_action: Option<WritePostAction>,
+    write_unknown_reason: Option<HostImeErrorKind>,
     observe_action: Option<ObserveAction>,
     guard_actions: VecDeque<GuardAction>,
     ensure_ready_errors: VecDeque<HostImeErrorKind>,
@@ -116,6 +126,8 @@ impl FakeHostIme {
             ime: ImeState { open: true, conversion_mode: CONVERSION_MODE_NATIVE },
             inventory: valid_inventory(),
             write_effect: WriteEffect::Apply,
+            write_post_action: None,
+            write_unknown_reason: None,
             observe_action: None,
             guard_actions: VecDeque::new(),
             ensure_ready_errors: VecDeque::new(),
@@ -210,24 +222,38 @@ impl HostIme for FakeHostIme {
         context: &RequestContext,
         _expected: &ContextGuard,
         write: &WriteState,
-    ) -> Result<(), HostImeError> {
+    ) -> Result<WriteReceipt, HostImeError> {
         self.log.push(Call::Write(*write));
         Self::pop_error(&mut self.write_errors)?;
         match self.write_effect {
             WriteEffect::Apply => self.ime = self.ime.after(*write),
             WriteEffect::NoEffect => {}
         }
-        // Real edit sessions recheck liveness and the expected guard inside the
-        // session; the fake surfaces a late cancellation through the request context.
-        if !context.is_live() {
-            return match context.stop_reason() {
-                Some(StopReason::Cancelled) => Err(HostImeError::new(HostImeErrorKind::Cancelled)),
-                Some(StopReason::StaleEpoch) => Err(HostImeError::new(HostImeErrorKind::StaleEpoch)),
-                Some(StopReason::StaleToken) => Err(HostImeError::new(HostImeErrorKind::StaleToken)),
-                None => Ok(()),
-            };
+        if let Some(action) = self.write_post_action.take() {
+            match action {
+                WritePostAction::Cancel => context.force_cancel(),
+                WritePostAction::StaleEpoch => context.force_stale_epoch(),
+                WritePostAction::StaleToken => context.force_stale_token(),
+                WritePostAction::Timeout => {
+                    return Ok(WriteReceipt::outcome_unknown(HostImeErrorKind::Timeout));
+                }
+            }
         }
-        Ok(())
+        if let Some(reason) = self.write_unknown_reason.take() {
+            return Ok(WriteReceipt::outcome_unknown(reason));
+        }
+        // Real edit sessions can observe a late cancel/stale race after the write;
+        // that must be reported as an unknown outcome, not a "not written" error.
+        if !context.is_live() {
+            let reason = match context.stop_reason() {
+                Some(StopReason::Cancelled) => HostImeErrorKind::Cancelled,
+                Some(StopReason::StaleEpoch) => HostImeErrorKind::StaleEpoch,
+                Some(StopReason::StaleToken) => HostImeErrorKind::StaleToken,
+                None => HostImeErrorKind::ComFailure,
+            };
+            return Ok(WriteReceipt::outcome_unknown(reason));
+        }
+        Ok(WriteReceipt::applied())
     }
 }
 
@@ -417,7 +443,8 @@ fn background_secure_lock_and_missing_window_guards_fail_closed() {
         assert_eq!(outcome, ApplyOutcome::Refused(RefusalReason::Guard(expected)), "{expected:?}");
         assert!(adapter.backend().log.iter().all(|call| !matches!(call, Call::Write(_))));
     }
-    // A missing target window handle is rejected before any OS call.
+    // A missing target window handle is rejected without any Write; earlier read-only
+    // ensure_ready/discover_profiles/observe calls remain in the log.
     let mut adapter = adapter_with(FakeHostIme::new());
     assert_eq!(
         adapter.apply(TargetWindow { hwnd: 0 }, ImeTarget::English),
@@ -620,4 +647,144 @@ fn conversion_bits_outside_the_language_mask_are_preserved() {
     let write = ImeTarget::Chinese.write_state(after);
     assert_eq!(write, WriteState { open: true, conversion_mode: 0x0010 | 0x0040 | CONVERSION_MODE_NATIVE });
     assert!(after.after(write).is_native());
+}
+
+#[test]
+fn edit_session_request_classification_rejects_phr_session_failure() {
+    assert_eq!(classify_edit_session_request(true, 0), EditSessionRequest::Accepted);
+    assert_eq!(classify_edit_session_request(true, TF_S_ASYNC_HRESULT), EditSessionRequest::Accepted);
+    let rejected = 0x8004_0208u32 as i32; // TF_E_SYNCHRONOUS
+    assert_eq!(classify_edit_session_request(true, rejected), EditSessionRequest::Rejected(rejected));
+    assert_eq!(classify_edit_session_request(false, 0), EditSessionRequest::CallFailed);
+
+    // A pre-write backend rejection surfaces immediately as a Failed Write result,
+    // with one attempt and no retry/restore.
+    let mut fake = FakeHostIme::new();
+    fake.write_errors.push_back(HostImeErrorKind::EditSessionRejected(rejected));
+    let mut adapter = adapter_with(fake);
+    assert_eq!(
+        adapter.apply(valid_target(), ImeTarget::English),
+        ApplyOutcome::Failed { stage: Operation::Write, kind: HostImeErrorKind::EditSessionRejected(rejected) }
+    );
+    let writes: Vec<_> = adapter.backend().log.iter().filter(|call| matches!(call, Call::Write(_))).collect();
+    assert_eq!(writes.len(), 1);
+}
+
+#[test]
+fn zero_default_active_profile_is_no_active_profile() {
+    let zero = ProfileInfo {
+        profile_type: 0,
+        lang_id: 0,
+        clsid: GuidBytes::default(),
+        guid_profile: GuidBytes::default(),
+        category: GuidBytes::default(),
+        hkl: 0,
+        hkl_substitute: 0,
+        caps: 0,
+        flags: 0,
+        compatibility: CompatibilityState::NotDetected,
+    };
+    assert!(zero.is_absent());
+    let inventory = ProfileInventory { installed: vec![valid_profile()], active: Some(zero) };
+    assert_eq!(select_profile(&inventory), Err(SkipReason::NoActiveProfile));
+}
+
+#[test]
+fn keyboard_category_filter_ignores_non_keyboard_profiles() {
+    // A non-keyboard zh-CN TIP is not counted as a competing candidate.
+    let active = valid_profile();
+    let mut other = valid_profile();
+    other.clsid = guid(0x66);
+    other.guid_profile = guid(0x77);
+    other.category = guid(0x77);
+    other.flags = PROFILE_FLAG_ENABLED;
+    let inventory = ProfileInventory { installed: vec![active.clone(), other], active: Some(active.clone()) };
+    assert_eq!(select_profile(&inventory), Ok(active.identity()));
+
+    // An active profile outside the keyboard TIP category fails closed as foreign.
+    let mut non_keyboard_active = active.clone();
+    non_keyboard_active.category = guid(0x77);
+    let inventory =
+        ProfileInventory { installed: vec![non_keyboard_active.clone()], active: Some(non_keyboard_active) };
+    assert_eq!(select_profile(&inventory), Err(SkipReason::ForeignProfile));
+}
+
+#[test]
+fn post_write_cancel_stale_and_timeout_report_write_outcome_unknown() {
+    let cases = [
+        (WritePostAction::Cancel, HostImeErrorKind::Cancelled),
+        (WritePostAction::StaleEpoch, HostImeErrorKind::StaleEpoch),
+        (WritePostAction::StaleToken, HostImeErrorKind::StaleToken),
+        (WritePostAction::Timeout, HostImeErrorKind::Timeout),
+    ];
+    for (action, expected_reason) in cases {
+        let mut fake = FakeHostIme::new();
+        fake.write_post_action = Some(action);
+        let mut adapter = adapter_with(fake);
+        let outcome = adapter.apply(valid_target(), ImeTarget::English);
+        assert_eq!(
+            outcome,
+            ApplyOutcome::WriteOutcomeUnknown {
+                before: ImeState { open: true, conversion_mode: CONVERSION_MODE_NATIVE },
+                attempted: WriteState { open: false, conversion_mode: 0 },
+                reason: expected_reason,
+            }
+        );
+        let writes: Vec<_> = adapter.backend().log.iter().filter(|call| matches!(call, Call::Write(_))).collect();
+        assert_eq!(writes.len(), 1, "a write race is reported unknown, never retried/restored");
+        assert_eq!(
+            adapter.backend().ime,
+            ImeState { open: false, conversion_mode: 0 },
+            "the write happened and is not blindly restored"
+        );
+    }
+}
+
+#[test]
+fn post_write_cancel_during_guard_recheck_reports_write_outcome_unknown() {
+    let mut fake = FakeHostIme::new();
+    fake.guard_actions.push_back(GuardAction::Normal);
+    fake.guard_actions.push_back(GuardAction::Cancel);
+    let mut adapter = adapter_with(fake);
+    let outcome = adapter.apply(valid_target(), ImeTarget::English);
+    assert_eq!(
+        outcome,
+        ApplyOutcome::WriteOutcomeUnknown {
+            before: ImeState { open: true, conversion_mode: CONVERSION_MODE_NATIVE },
+            attempted: WriteState { open: false, conversion_mode: 0 },
+            reason: HostImeErrorKind::Cancelled,
+        }
+    );
+    let writes: Vec<_> = adapter.backend().log.iter().filter(|call| matches!(call, Call::Write(_))).collect();
+    assert_eq!(writes.len(), 1);
+}
+
+#[test]
+fn partial_write_is_reported_as_outcome_unknown_without_restore() {
+    let mut fake = FakeHostIme::new();
+    fake.write_unknown_reason = Some(HostImeErrorKind::PartialWrite);
+    let mut adapter = adapter_with(fake);
+    let outcome = adapter.apply(valid_target(), ImeTarget::English);
+    assert_eq!(
+        outcome,
+        ApplyOutcome::WriteOutcomeUnknown {
+            before: ImeState { open: true, conversion_mode: CONVERSION_MODE_NATIVE },
+            attempted: WriteState { open: false, conversion_mode: 0 },
+            reason: HostImeErrorKind::PartialWrite,
+        }
+    );
+    let writes: Vec<_> = adapter.backend().log.iter().filter(|call| matches!(call, Call::Write(_))).collect();
+    assert_eq!(writes.len(), 1, "partial write is never blind-restored");
+}
+
+#[test]
+fn called_on_main_thread_error_is_reported_as_failed() {
+    let mut fake = FakeHostIme::new();
+    fake.ensure_ready_errors.push_back(HostImeErrorKind::CalledOnMainThread);
+    let mut adapter = adapter_with(fake);
+    assert_eq!(
+        adapter.apply(valid_target(), ImeTarget::English),
+        ApplyOutcome::Failed { stage: Operation::EnsureReady, kind: HostImeErrorKind::CalledOnMainThread }
+    );
+    assert!(adapter.backend().log.iter().all(|call| !matches!(call, Call::Write(_))));
 }
