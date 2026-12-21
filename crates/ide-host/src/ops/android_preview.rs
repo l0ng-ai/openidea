@@ -674,7 +674,7 @@ pub async fn android_preview_list_previews(
             &req.file_path,
         );
 
-        let helper_jar = ide_sdk::java::android_preview_jar(&data_dir);
+        let helper_jar = req.compile.then(|| ide_sdk::java::android_preview_jar(&data_dir)).flatten();
         let (gradle_model, overlay_dir, compiled) = resolve_compose_preview_model_for_file(
             &project,
             &ctx,
