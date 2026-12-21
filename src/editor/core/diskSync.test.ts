@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { executeAction } from "@/platform/actions";
+import { executeActionQuietly } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { installDiskSync } from "./diskSync";
 import { EditorController } from "./controller";
@@ -7,7 +7,7 @@ import { createMemoryBackend } from "./backend";
 
 vi.mock("@/platform/actions", async (original) => ({
   ...(await original<typeof import("@/platform/actions")>()),
-  executeAction: vi.fn().mockResolvedValue(true),
+  executeActionQuietly: vi.fn().mockResolvedValue(true),
 }));
 
 let dispose: (() => void) | undefined;
@@ -46,7 +46,7 @@ describe("window disk synchronization", () => {
     expect(sync).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(sync).toHaveBeenCalledOnce();
-    expect(vi.mocked(executeAction).mock.calls).toEqual([["project.refresh"], ["vcs.refresh"]]);
+    expect(vi.mocked(executeActionQuietly).mock.calls).toEqual([["project.refresh"], ["vcs.refresh"]]);
   });
 
   it("defaults on for older settings and does nothing when the setting is off", async () => {
@@ -57,12 +57,12 @@ describe("window disk synchronization", () => {
     await vi.advanceTimersByTimeAsync(200);
     expect(sync).toHaveBeenCalledOnce();
     sync.mockClear();
-    vi.mocked(executeAction).mockClear();
+    vi.mocked(executeActionQuietly).mockClear();
     useProject.setState({ settings: settings(false) });
     focus();
     await vi.advanceTimersByTimeAsync(500);
     expect(sync).not.toHaveBeenCalled();
-    expect(executeAction).not.toHaveBeenCalled();
+    expect(executeActionQuietly).not.toHaveBeenCalled();
   });
 
   it.each(["setting", "project", "opening", "closing", "dispose"])(
@@ -79,7 +79,7 @@ describe("window disk synchronization", () => {
       if (change === "dispose") dispose();
       await vi.advanceTimersByTimeAsync(200);
       expect(sync).not.toHaveBeenCalled();
-      expect(executeAction).not.toHaveBeenCalled();
+      expect(executeActionQuietly).not.toHaveBeenCalled();
     },
   );
 
@@ -94,7 +94,7 @@ describe("window disk synchronization", () => {
     focus();
     await vi.advanceTimersByTimeAsync(200);
     expect(sync).toHaveBeenCalledOnce();
-    expect(executeAction).not.toHaveBeenCalled();
+    expect(executeActionQuietly).not.toHaveBeenCalled();
   });
 
   it("coalesces focus during a slow check into a follow-up and removes its listener", async () => {
@@ -137,7 +137,7 @@ describe("window disk synchronization", () => {
     useProject.setState({ project: { root: "/other" } as never });
     finish();
     await vi.advanceTimersByTimeAsync(200);
-    expect(executeAction).not.toHaveBeenCalled();
+    expect(executeActionQuietly).not.toHaveBeenCalled();
   });
 
   it("controller preserves the unchanged document's selection and scroll, then stops checking", async () => {
