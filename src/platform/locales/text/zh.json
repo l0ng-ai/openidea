@@ -15053,5 +15053,8 @@
   "Sessions to list": "要列出的会话",
   "Sort sessions": "将会话排序",
   "revision {revision}": "修订 {revision}",
-  "revisions {list}": "修订 {list}"
+  "revisions {list}": "修订 {list}",
+  "0 = the default of 30": "0 = 默认的 30 个",
+  "Keep recent projects": "保留最近项目",
+  "Recent projects limit": "最近项目数量上限"
 }
