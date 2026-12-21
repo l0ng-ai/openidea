@@ -362,7 +362,7 @@ describe("configuration chooser", () => {
 });
 
 describe("console input", () => {
-  function setup(pending = "") {
+  function setup(pending = "", onPasteOutput?: (text: string) => void) {
     const model = new ConsoleModel();
     model.append({ kind: "stdout", text: "Name: " });
     const input: ConsoleInput = { pending, onChange: vi.fn(), onSubmit: vi.fn(), onEof: vi.fn() };
@@ -375,6 +375,7 @@ describe("console input", () => {
         onFollowChange={() => undefined}
         cwd="/p"
         input={input}
+        onPasteOutput={onPasteOutput}
       />,
     );
     return { input, log: screen.getByRole("log") };
@@ -466,6 +467,26 @@ describe("console input", () => {
     lookup.mockRestore();
     clearConsole(session.id);
     expect(model.text()).toBe("");
+  });
+
+  it.each(["at com.example.Foo.run(Foo.java:42)", "==> Preparing: SELECT ?", "Parameters: 42(Integer)"])(
+    "routes %s to the log even from stdin",
+    (text) => {
+      const paste = vi.fn();
+      const { input } = setup("", paste);
+      fireEvent.paste(screen.getByLabelText("Console input"), { clipboardData: { getData: () => text } });
+      expect(paste).toHaveBeenCalledWith(text);
+      expect(input.onChange).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps ordinary multiline input on stdin with log paste enabled", () => {
+    const paste = vi.fn();
+    const { input, log } = setup("x", paste);
+    fireEvent.paste(log, { clipboardData: { getData: () => "1\r\n2\nParameters: example" } });
+    expect(paste).not.toHaveBeenCalled();
+    expect(vi.mocked(input.onSubmit).mock.calls).toEqual([["x1"], ["2"]]);
+    expect(input.onChange).toHaveBeenLastCalledWith("Parameters: example");
   });
 
   it("sends the complete lines of a paste and keeps the rest pending", () => {

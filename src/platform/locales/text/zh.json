@@ -8210,6 +8210,7 @@
   "Paste a .automation.md template first.": "请先粘贴 .automation.md 模板内容。",
   "Paste a portable .automation.md template (YAML frontmatter + prompt). Imported schedules start paused so you can review them before enabling.": "粘贴可移植的 .automation.md 模板（YAML 头部 + 提示词）。导入后的计划默认暂停，便于你审阅后再启用。",
   "Paste above the caret line": "粘贴到光标行上方",
+  "Paste as Log": "粘贴为日志",
   "Paste as Plain Text": "粘贴为纯文本",
   "Paste at the caret line": "粘贴到光标行处",
   "Paste connection JSON or configure manually": "粘贴连接 JSON，或稍后手动配置",

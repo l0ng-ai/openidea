@@ -4439,6 +4439,7 @@
   "Paste a .automation.md template first.": "Paste a .automation.md template first.",
   "Paste a portable .automation.md template (YAML frontmatter + prompt). Imported schedules start paused so you can review them before enabling.": "Paste a portable .automation.md template (YAML frontmatter + prompt). Imported schedules start paused so you can review them before enabling.",
   "Paste above the caret line": "Paste above the caret line",
+  "Paste as Log": "Paste as Log",
   "Paste at the caret line": "Paste at the caret line",
   "Paste connection JSON or configure manually": "Paste connection JSON or configure manually",
   "Paste preview": "Paste preview",

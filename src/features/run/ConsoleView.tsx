@@ -441,6 +441,24 @@ export interface ConsoleInput {
 /** Each Compare with Clipboard opens a diff tab of its own. */
 let clipboardDiffs = 0;
 
+// A multiline paste can also be a sequence of answers to an interactive program.
+function isConsoleLog(text: string): boolean {
+  if (
+    /==>[ \t]*(?:Preparing|Parameters):|\bPreparing:[ \t]*(?:select|insert|update|delete|with|call|merge)\b|\bParameters:[^\r\n]{0,256}(?:\(\w{1,64}\)|\bnull\b)/i.test(
+      text,
+    )
+  )
+    return true;
+  if (!text.includes("(") || !text.includes(":")) return false;
+  return text
+    .split(/\r\n?|\n/)
+    .some((line) =>
+      findOutputLinks(line).some(
+        (link) => link.kind === "file" && link.target.resolve === "name" && link.target.className,
+      ),
+    );
+}
+
 export interface ConsoleViewProps {
   model: ConsoleModel;
   version: number;
@@ -933,8 +951,7 @@ export function ConsoleView({
       ...(onPasteOutput
         ? [
             {
-              label: "Paste",
-              shortcut: formatBinding(hostBinding("Meta+V")),
+              label: "Paste as Log",
               run: () =>
                 void readClipboardPlainText().then(onPasteOutput, () => {
                   notifications().notify({ group: "run", level: "info", title: "The clipboard could not be read" });
@@ -1086,10 +1103,7 @@ export function ConsoleView({
   const onPaste = (e: ClipboardEvent) => {
     const text = e.clipboardData.getData("text/plain");
     if (!text) return;
-    if (
-      onPasteOutput &&
-      (e.target !== sinkRef.current || /[\r\n]/.test(text) || /\.java:\d+\)|Preparing:|Parameters:/.test(text))
-    ) {
+    if (onPasteOutput && (!input || isConsoleLog(text))) {
       e.preventDefault();
       onPasteOutput(text);
       return;
