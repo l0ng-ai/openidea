@@ -1470,6 +1470,31 @@ pub async fn vcs_add_to_ignore(
 }
 
 #[command(trust = trusted)]
+pub async fn vcs_ignored_additions(host: &Host, window: &str, path: PathBuf) -> IdeResult<Vec<IpcPath>> {
+    let project = host.project(window)?;
+    project.require_trust()?;
+    blocking(move || {
+        project.with_repo_of(&path, |r| Ok(r.ignored_additions(&path)?.into_iter().map(Into::into).collect()))
+    })
+    .await
+}
+
+#[command(trust = trusted)]
+pub async fn vcs_unstage_ignored_additions(
+    host: &Host,
+    window: &str,
+    path: PathBuf,
+    paths: Vec<PathBuf>,
+) -> IdeResult<()> {
+    let project = host.project(window)?;
+    project.require_trust()?;
+    blocking(move || {
+        project.with_disk_sync(|| project.with_repo_of(&path, |r| r.unstage_ignored_additions(&path, &paths)))
+    })
+    .await
+}
+
+#[command(trust = trusted)]
 pub async fn vcs_unstage(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<()> {
     host.require_trust(window)?;
     let project = host.project(window)?;
@@ -3923,6 +3948,7 @@ ide_command::domain!(
     vcs_git_version,
     vcs_has_hook,
     vcs_ignore_blame_revision,
+    vcs_ignored_additions,
     vcs_init,
     vcs_linked_file_has_history,
     vcs_line_hunks,
@@ -3995,6 +4021,7 @@ ide_command::domain!(
     vcs_undo_commit,
     vcs_unshelve,
     vcs_unstage,
+    vcs_unstage_ignored_additions,
     vcs_restore_unstaged,
     vcs_rollback_submodules,
     vcs_worktree_include,
