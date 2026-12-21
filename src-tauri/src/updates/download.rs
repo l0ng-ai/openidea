@@ -1,6 +1,7 @@
 //! Resumable update downloads for the existing install-and-restart flow.
 
 use ide_core::{IdeError, IdeResult};
+use ide_tools::mirror::Candidate;
 use reqwest::header::{ACCEPT, ACCEPT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, RANGE};
 use reqwest::{Client, StatusCode};
 use std::path::{Path, PathBuf};
@@ -101,6 +102,31 @@ pub(crate) async fn fetch(
 
         return Err(IdeError::unavailable(format!("update download failed with HTTP {status}")));
     }
+}
+
+/// [`fetch`] from each candidate in turn until one delivers; a partial file one leaves is
+/// resumed by the next. Mirrors that fail move behind the others for later downloads.
+pub(crate) async fn fetch_any(
+    client: &Client,
+    candidates: &[Candidate],
+    path: &Path,
+    mut progress: impl FnMut(u64, Option<u64>),
+) -> IdeResult<Outcome> {
+    let mut failures = Vec::new();
+    for candidate in candidates {
+        let result = fetch(client, &candidate.url, path, &mut progress).await;
+        if let Some(mirror) = &candidate.mirror {
+            ide_tools::mirror::report(mirror, result.is_ok());
+        }
+        match result {
+            Ok(outcome) => return Ok(outcome),
+            Err(error) => {
+                tracing::warn!(url = %candidate.url, %error, "update download failed");
+                failures.push((candidate, error.message));
+            }
+        }
+    }
+    Err(IdeError::unavailable(crate::commands::window::failure_summary(&failures)))
 }
 
 /// Downloads a full response beside the existing partial file. The old bytes
@@ -242,6 +268,40 @@ mod tests {
         }
         response.push_str("\r\n");
         response.into_bytes().into_iter().chain(body.iter().copied()).collect()
+    }
+
+    /// A rejected candidate falls through to the next; when all fail, each is named.
+    #[tokio::test]
+    async fn the_package_comes_from_the_first_candidate_that_delivers() {
+        let client = ide_http::client::shared().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update.part");
+        let (limited, first) = serve(http("429 Too Many Requests", &[("Content-Length", "0")], b""));
+        let (working, second) = serve(http("200 OK", &[("Content-Length", "4")], b"abcd"));
+        let candidates = [
+            Candidate { url: limited, mirror: None },
+            Candidate { url: working, mirror: Some("http://127.0.0.1:9/".into()) },
+        ];
+        let outcome = fetch_any(&client, &candidates, &path, |_, _| {}).await.unwrap();
+        first.join().unwrap();
+        second.join().unwrap();
+        assert_eq!(outcome, Outcome { resumed: false, total: Some(4) });
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), b"abcd");
+
+        let (limited, first) = serve(http("429 Too Many Requests", &[("Content-Length", "0")], b""));
+        let (missing, second) = serve(http("404 Not Found", &[("Content-Length", "0")], b""));
+        let candidates = [Candidate { url: limited, mirror: None }, Candidate { url: missing, mirror: None }];
+        let error = fetch_any(&client, &candidates, &dir.path().join("other.part"), |_, _| {}).await.unwrap_err();
+        first.join().unwrap();
+        second.join().unwrap();
+        let parts: Vec<_> = error.message.split("; ").collect();
+        assert_eq!(parts.len(), 2, "{}", error.message);
+        assert!(
+            parts[0].starts_with("127.0.0.1:") && parts[0].ends_with("HTTP 429 Too Many Requests"),
+            "{}",
+            error.message
+        );
+        assert!(parts[1].ends_with("HTTP 404 Not Found"), "{}", error.message);
     }
 
     /// Drops a body early, then resumes from the bytes already on disk.

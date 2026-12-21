@@ -3,8 +3,8 @@
 mod download;
 
 use crate::commands::window::{
-    ProgressThrottle, UpdateChannel, UpdateProgress, UpdateSource, check_update, install_verified, update_endpoint_env,
-    updater, updates_configured,
+    ProgressThrottle, UpdateChannel, UpdateProgress, UpdateSource, check_update, download_settings, find_update,
+    install_verified, update_endpoint_env, updates_configured,
 };
 use crate::state::AppState;
 use ide_core::updates::{UpdateCheck, UpdatePolicy};
@@ -443,12 +443,12 @@ pub(crate) async fn download_update(
     mut on_version: impl FnMut(&str),
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> IdeResult<DownloadedUpdate> {
-    let updater = updater(app, source)?.ok_or_else(|| IdeError::unavailable("updates are not configured"))?;
-    let update = cancellable(token, async {
-        updater.check().await.map_err(|error| IdeError::unavailable(ide_http::client::describe(&error)))
-    })
-    .await?
-    .ok_or_else(|| IdeError::not_found("no update available"))?;
+    if !updates_configured(app) {
+        return Err(IdeError::unavailable("updates are not configured"));
+    }
+    let update = cancellable(token, find_update(app, source))
+        .await?
+        .ok_or_else(|| IdeError::not_found("no update available"))?;
     on_version(&update.version);
     let directory = app
         .path()
@@ -462,9 +462,11 @@ pub(crate) async fn download_update(
         tracing::warn!(%error, "cannot clean obsolete update downloads");
     }
     let client = ide_http::client::shared()?;
+    // The package goes through the same GitHub mirrors as the manifest. Its signature covers
+    // the bytes, not the address, and `verify_file` checks it whichever host served them.
+    let candidates = ide_tools::mirror::candidates(update.download_url.as_str(), &download_settings(app));
     for attempt in 0..3 {
-        let outcome =
-            cancellable(token, download::fetch(&client, update.download_url.as_str(), &path, &mut progress)).await?;
+        let outcome = cancellable(token, download::fetch_any(&client, &candidates, &path, &mut progress)).await?;
         match cancellable(token, verify_file(update.clone(), path.clone())).await {
             Ok(bytes) => return Ok(DownloadedUpdate { update, bytes, path }),
             Err(error) if outcome.resumed && attempt < 2 => {
