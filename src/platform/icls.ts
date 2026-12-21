@@ -216,6 +216,20 @@ Object.assign(ATTRIBUTE_NAMES, {
   "PY.OPERATION_SIGN": "pyOperationSign",
 });
 
+// IntelliJ's JSON page.
+Object.assign(ATTRIBUTE_NAMES, {
+  "JSON.BRACES": "jsonBraces",
+  "JSON.BRACKETS": "jsonBrackets",
+  "JSON.COLON": "jsonColon",
+  "JSON.COMMA": "jsonComma",
+  "JSON.KEYWORD": "jsonKeyword",
+  "JSON.NUMBER": "jsonNumber",
+  "JSON.PROPERTY_KEY": "jsonPropertyKey",
+  "JSON.STRING": "jsonString",
+  "JSON.VALID_ESCAPE": "jsonValidEscape",
+  "JSON.INVALID_ESCAPE": "jsonInvalidEscape",
+});
+
 // WebStorm's JavaScript keys; TypeScript repeats them with a TS. prefix. Both colour the JavaScript and
 // TypeScript page.
 const SCRIPT_KEYS: Record<string, string> = {

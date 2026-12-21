@@ -67,6 +67,7 @@ import {
   PERMISSIONS_FOCUS,
 } from "./store";
 import { useProject } from "@/platform/project";
+import { onIndexListChanged } from "@/platform/indexState";
 import { openExternalUrl } from "@/platform/openUrl";
 import { importIntellijTheme, showInstalledIntellijThemes } from "./intellijImport";
 import { promptInput } from "@/workbench/inputDialogs";
@@ -1529,7 +1530,7 @@ function MarketDetails({
   );
 }
 
-/** Each marketplace plugin the open project has a suggestion path for (id → path). */
+/** Each marketplace plugin the open project has a suggestion for (id → path or `*.ext`). */
 function useSuggestions(market: readonly MarketPlugin[] | null): Map<string, string> {
   const root = useProject((s) => s.project?.root);
   const [present, setPresent] = useState<ReadonlySet<string>>(new Set());
@@ -1540,11 +1541,16 @@ function useSuggestions(market: readonly MarketPlugin[] | null): Map<string, str
       setPresent(new Set());
       return;
     }
-    void projectHas(paths).then((found) => {
-      if (live) setPresent(found);
-    });
+    const check = () =>
+      void projectHas(paths).then((found) => {
+        if (live) setPresent(found);
+      });
+    check();
+    // Extension patterns read the index, which may still be scanning.
+    const stop = onIndexListChanged(check);
     return () => {
       live = false;
+      stop();
     };
   }, [root, paths]);
   return useMemo(() => suggestedFor(market ?? [], present), [market, present]);

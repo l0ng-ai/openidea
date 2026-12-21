@@ -176,6 +176,23 @@ pub mod completion_list_bindings {
     });
 }
 
+/// The optional `inline-suggestions-provider` export (API 1.26): several ghost
+/// text variants per request.
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod inline_suggestions_bindings {
+    wit_bindgen::generate!({
+        world: "inline-suggestions-exports",
+        path: "wit",
+        pub_export_macro: true,
+        export_macro_name: "__export_inline_suggestions_world",
+        default_bindings_module: "openidea_plugin::inline_suggestions_bindings",
+        with: {
+            "openidea:plugin/types@1.26.0": crate::bindings::openidea::plugin::types,
+        },
+    });
+}
+
 /// The optional `completion-resolve-provider` export (API 1.21).
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
@@ -484,6 +501,9 @@ macro_rules! __optional_exports {
     (completion_list, $plugin:ty, $component:ident) => {
         $crate::__completion_list_exports!($plugin, $component);
     };
+    (inline_completions, $plugin:ty, $component:ident) => {
+        $crate::__inline_suggestions_exports!($plugin, $component);
+    };
     (completion_resolve, $plugin:ty, $component:ident) => {
         $crate::__completion_resolve_exports!($plugin, $component);
     };
@@ -574,6 +594,34 @@ macro_rules! __completion_list_exports {
         fn __z_export_compllist() {
             $crate::completion_list_bindings::__export_completion_list_world!(
                 $component with_types_in $crate::completion_list_bindings
+            );
+        }
+    };
+}
+
+/// `register_plugin!(T, providers, inline_completions)`: `T` also exports
+/// [`Providers::inline_completions`](crate::providers::Providers::inline_completions) (API 1.26).
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __inline_suggestions_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::inline_suggestions_bindings::exports::openidea::plugin::inline_suggestions_provider::Guest
+            for $component
+        {
+            fn inline_completions(
+                doc: $crate::inline_suggestions_bindings::exports::openidea::plugin::inline_suggestions_provider::Document,
+                at: $crate::bindings::openidea::plugin::types::Position,
+            ) -> ::std::vec::Vec<
+                $crate::inline_suggestions_bindings::exports::openidea::plugin::inline_suggestions_provider::InlineSuggestion,
+            > {
+                $crate::__rt::inline_completions::<$plugin>(doc, at)
+            }
+        }
+        #[allow(dead_code)]
+        fn __z_export_inline_suggestions() {
+            $crate::inline_suggestions_bindings::__export_inline_suggestions_world!(
+                $component with_types_in $crate::inline_suggestions_bindings
             );
         }
     };
@@ -1299,6 +1347,22 @@ pub mod __rt {
             insert_text: s.insert_text,
             replace: s.replace.map(crate::host::__range_to),
         })
+    }
+
+    pub fn inline_completions<T: Plugin + p::Providers + Default>(
+        d: crate::inline_suggestions_bindings::exports::openidea::plugin::inline_suggestions_provider::Document,
+        pos: b::types::Position,
+    ) -> Vec<crate::inline_suggestions_bindings::exports::openidea::plugin::inline_suggestions_provider::InlineSuggestion>
+    {
+        use crate::inline_suggestions_bindings::exports::openidea::plugin::inline_suggestions_provider as is;
+        let d = p::Document { path: d.path, language: d.language, version: d.version, text: d.text };
+        with::<T, _>(|x| x.inline_completions(&d, at(pos)))
+            .into_iter()
+            .map(|s| is::InlineSuggestion {
+                insert_text: s.insert_text,
+                replace: s.replace.map(crate::host::__range_to),
+            })
+            .collect()
     }
 
     pub fn code_actions<T: Plugin + p::Providers + Default>(
