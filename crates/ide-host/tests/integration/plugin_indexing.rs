@@ -313,6 +313,7 @@ fn two_windows_of_same_root_keep_unsaved_snapshots_isolated() {
                         selected_paths: Vec::new(),
                         global_settings: false,
                         git_action: None,
+                        activation_reason: Default::default(),
                     },
                 )
                 .unwrap();

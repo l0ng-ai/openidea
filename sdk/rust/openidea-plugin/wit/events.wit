@@ -1,4 +1,4 @@
-package openidea:plugin@1.25.0;
+package openidea:plugin@1.26.0;
 
 /// Workbench events, delivered in batches to `event-handler.handle`.
 interface events {
@@ -61,6 +61,12 @@ interface events {
     /// API 1.25 also delivers `input-method-changed` (JSON {language, hkl, imeOpen}) through
     /// `other` when the OS keyboard layout or IME open state changes on Windows, and once with
     /// the current state when a plugin subscribes; it requires `events.input`.
+    /// API 1.26 adds optional host-owned metadata fields (`seq`, `focus_epoch`, `context_epoch`,
+    /// `activation_reason`, `surface`) to `input-mode-changed` and `input-method-changed` JSON,
+    /// and the additive `focus-context-changed` kind (JSON {seq, focus_epoch, context_epoch,
+    /// activation_reason, focused, surface?}) through `other`, delivered once with the current
+    /// state when a plugin subscribes and whenever the focused surface changes; it requires
+    /// `events`. Old hosts omit the optional fields and reject the new kind as `invalid`.
     /// Kinds: `file-opened`, `file-saved`, `document-changed` (versioned UTF-16
     /// replacements from explicit path subscriptions), `websocket-ready`
     /// (a host-owned connection has messages to drain), `caret-moved`, `files-changed` (batched disk changes

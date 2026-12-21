@@ -21,7 +21,7 @@ crates/ide-plugin/tests/fixtures/  # test plugins: hello, jobs, language-toy, mi
 crates/ide-host/src/bin/openidea-plugin/theme-template/  # the theme new themes start from
 ```
 
-The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.25.0`, world
+The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.26.0`, world
 `plugin`).
 
 ## 1. Quick start
@@ -377,6 +377,8 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `storage`                | low    | `host::storage` (64 MiB per plugin, counting UTF-8 bytes of keys and values)                                                                                                                                                           |
 | `events`                 | low    | file opened/saved, editor focused, repository changed events                                                                                                                                                                           |
 | `events.input`           | medium | `action-performed`, `input-mode-changed` and `input-method-changed` (API 1.25) events                                                                                                                                                  |
+| `ime.host`               | medium | API 1.26: read host capability grants, host-owned disclosure state, call context/trust and host-attested focus through the `ime` interface                                                                                             |
+| `ime.host_control`       | high   | API 1.26: reserved for host-mediated native IME observe/apply; not implemented in this API minor, so declaring or granting it enables no host function yet                                                                             |
 | `process:<program>`      | high   | `Project::run_process`, language servers, debug adapters, runs                                                                                                                                                                         |
 | `lsp:<server>`           | high   | API 1.9: `Project::language_server_request` / `language_server_notify` to that running language server (its name in the language definition); trusted projects only                                                                    |
 | `java.agent`             | high   | API 1.10: the `[[contributes.javaAgents]]` jar runs inside the Java applications you start; derived from that declaration, never listed                                                                                                |
@@ -450,9 +452,48 @@ are always available. Calling a gated function without its capability returns
 
 ## 3. Writing code (Rust SDK)
 
+### API 1.26
+
+API 1.26.0 adds the additive `ime` host interface (`wit/ime.wit`), optional
+manifest capabilities `ime.host` (Medium) and `ime.host_control` (High, reserved
+for a later host-native implementation), and host-owned focus/context metadata:
+
+- `ime.capability-grants()` (requires `ime.host`) returns the plugin's declared
+  capabilities with host truth: `capability`, `declared`, `required`, `optional`,
+  `granted`, `consent` (`not_requested|pending|granted|declined|revoked`),
+  `disclosure-acknowledged`, `disclosure-version` and `reason`.
+- `ime.disclosure-state(kind)` / `ime.request-disclosure(kind)` return host-owned
+  disclosure state for the kinds `app_level_guard`, `ime.host` and
+  `ime.host_control` (unknown kinds are `invalid`). Acknowledgements are stored
+  per plugin subject and kind/version; revoking a capability clears its grant and
+  its acknowledgement. In this API minor `request-disclosure` reports
+  `failed("disclosure_ui_unavailable")` when no host UI flow is wired.
+- `ime.call-context()` returns host-assigned `seq`, `focus_epoch`,
+  `context_epoch`, `activation_reason`, `surface`, `workspace_root` and
+  `project_trusted`. `seq`/`focus_epoch` are `0` when there is no host stream
+  (windowless activation); `project_trusted` is the same predicate process
+  execution uses (`Some(untrusted root)` and `None` with any open untrusted
+  project are false).
+- `ime.attest-focus(expected)` is the only host-attested focus source. It returns
+  `failed("host_attestation_unavailable")` when the host cannot prove focus,
+  `stale` when `expected` does not match the current surface and `invalid` for a
+  malformed expected surface; it never fabricates levels or identities.
+- `input-mode-changed` and `input-method-changed` gain optional host metadata
+  fields `seq`, `focus_epoch`, `context_epoch`, `activation_reason` and `surface`
+  (snake_case JSON; `input-method-changed` keeps `imeOpen`). `focus-context-changed`
+  (requires `events`) is delivered through `Event::Other` with
+  `{seq, focus_epoch, context_epoch, activation_reason, focused, surface?}` once
+  when subscribing and whenever the focused surface changes. Old plugins ignore
+  the extra fields; old hosts omit them and reject the new kind as `invalid`.
+- `seq` is assigned by the host per plugin and window, starts at 1 and is strictly
+  increasing across mode, input-method, focus-context events and `call-context`;
+  gaps are allowed when the bounded queue drops intermediate events (the latest
+  mode and focus event are retained). Delivery is asynchronous: no lossless
+  keystroke guarantee.
+
 ### API 1.25
 
-API 1.25.0 is in development on `main`. Use `engines.openidea = "^1.25"` and the
+API 1.25.0 shipped with OpenIDEA 0.1.62. Use `engines.openidea = "^1.25"` and the
 matching SDK. Plugins for 1.24 and earlier keep working.
 
 Add a `rendered-doc` provider to supply alternate HTML for documentation comments
@@ -1851,32 +1892,35 @@ log/blame return empty lists and diff returns `None`.
 
 ### Events
 
-| Kind                    | Capability     | Delivered                                                                                                                                                  |
-| ----------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `document-changed`      | `events`       | API 1.6: a committed local edit as versioned UTF-16 replacements; `subscribe-paths` only, also needs `project.read` and `editor.read`                      |
-| `websocket-ready`       | `events`       | API 1.6: a bounded host-owned WebSocket has frames or a final close state to drain                                                                         |
-| `file-opened`           | `events`       | a file opens in an editor                                                                                                                                  |
-| `file-closed`           | `events`       | API 1.4, `Event::Other`: JSON path string                                                                                                                  |
-| `settings-changed`      | `events`       | API 1.4, `Event::Other`: JSON array of this plugin's changed setting keys (effective values)                                                               |
-| `extensions-changed`    | —              | API 1.5, `Event::Other`: JSON array of this plugin's extension points whose contributions changed                                                          |
-| `input-mode-changed`    | `events.input` | API 1.4, `Event::Other`: JSON `{path, mode, sub}` on focused Vim mode changes; `ctx.editor()` includes the document and current selections                 |
-| `input-method-changed`  | `events.input` | API 1.25, `Event::Other`: JSON `{language, hkl, imeOpen}` when the OS keyboard layout or IME state changes on Windows, and once when subscribing           |
-| `files-changed`         | `events`       | debounced created, modified and removed paths in open projects (API 1.3)                                                                                   |
-| `file-saved`            | `events`       | after the file is written                                                                                                                                  |
-| `editor-focused`        | `events`       | the focused editor changes (path, or none)                                                                                                                 |
-| `vcs-changed`           | `events`       | a repository's state changed (commit, checkout, fetch…; its root)                                                                                          |
-| `action-performed`      | `events.input` | an IDE action ran: id, title, source (keyboard, menu, toolbar…), shortcut                                                                                  |
-| `project-closed`        | `events`       | API 1.18: a project was closed or detached; JSON root path string (`Event::ProjectClosed`)                                                                 |
-| `watched-files-changed` | `events`       | API 1.18: paths watched with `host::watch_paths` changed; JSON like `files-changed` with absolute paths (`Event::WatchedFilesChanged`)                     |
-| `project-tree-expanded` | `events`       | API 1.21: Project view folders expanded, as a JSON array of absolute paths (`Event::Other`); once with the folders already open when the plugin subscribes |
-| `scheduled`             | —              | the `on-schedule` period elapsed                                                                                                                           |
+| Kind                    | Capability     | Delivered                                                                                                                                                                                   |
+| ----------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `document-changed`      | `events`       | API 1.6: a committed local edit as versioned UTF-16 replacements; `subscribe-paths` only, also needs `project.read` and `editor.read`                                                       |
+| `websocket-ready`       | `events`       | API 1.6: a bounded host-owned WebSocket has frames or a final close state to drain                                                                                                          |
+| `file-opened`           | `events`       | a file opens in an editor                                                                                                                                                                   |
+| `file-closed`           | `events`       | API 1.4, `Event::Other`: JSON path string                                                                                                                                                   |
+| `settings-changed`      | `events`       | API 1.4, `Event::Other`: JSON array of this plugin's changed setting keys (effective values)                                                                                                |
+| `extensions-changed`    | —              | API 1.5, `Event::Other`: JSON array of this plugin's extension points whose contributions changed                                                                                           |
+| `input-mode-changed`    | `events.input` | API 1.4, `Event::Other`: JSON `{path, mode, sub}` on focused Vim mode changes; API 1.26 adds optional host metadata (`seq`, `focus_epoch`, `context_epoch`, `activation_reason`, `surface`) |
+| `input-method-changed`  | `events.input` | API 1.25, `Event::Other`: JSON `{language, hkl, imeOpen}` when the OS keyboard layout or IME state changes on Windows, and once when subscribing; API 1.26 adds optional host metadata      |
+| `focus-context-changed` | `events`       | API 1.26, `Event::Other`: JSON `{seq, focus_epoch, context_epoch, activation_reason, focused, surface?}` once on subscribe and whenever the focused surface changes                         |
+| `files-changed`         | `events`       | debounced created, modified and removed paths in open projects (API 1.3)                                                                                                                    |
+| `file-saved`            | `events`       | after the file is written                                                                                                                                                                   |
+| `editor-focused`        | `events`       | the focused editor changes (path, or none)                                                                                                                                                  |
+| `vcs-changed`           | `events`       | a repository's state changed (commit, checkout, fetch…; its root)                                                                                                                           |
+| `action-performed`      | `events.input` | an IDE action ran: id, title, source (keyboard, menu, toolbar…), shortcut                                                                                                                   |
+| `project-closed`        | `events`       | API 1.18: a project was closed or detached; JSON root path string (`Event::ProjectClosed`)                                                                                                  |
+| `watched-files-changed` | `events`       | API 1.18: paths watched with `host::watch_paths` changed; JSON like `files-changed` with absolute paths (`Event::WatchedFilesChanged`)                                                      |
+| `project-tree-expanded` | `events`       | API 1.21: Project view folders expanded, as a JSON array of absolute paths (`Event::Other`); once with the folders already open when the plugin subscribes                                  |
+| `scheduled`             | —              | the `on-schedule` period elapsed                                                                                                                                                            |
 
 Vim `input-mode-changed` and OS `input-method-changed` flush the frontend queue
 and wake the event pump. Their subscribers bypass the idle delay. A subsequent
 mode change does not cancel the previous mode handler. While a delivery is
 outstanding for a plugin and window, later transitions wait in the bounded event
-queue. At capacity the latest mode is retained. Delivery is asynchronous, so a key
-may still arrive before a handler finishes.
+queue. At capacity the latest mode and focus-context event are retained; `seq` gaps
+report dropped intermediate transitions, which listeners must treat as a prompt to
+re-observe rather than reconstruct. Delivery is asynchronous, so a key may still arrive
+before a handler finishes; there is no lossless-keystroke guarantee.
 
 Most events are batched. A running plugin gets them within a fraction of a second,
 an idle one collects them for 2 s before it is woken, so frequent events

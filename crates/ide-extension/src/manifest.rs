@@ -34,7 +34,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub const MANIFEST_FILE: &str = "plugin.toml";
 /// The plugin API (engine) version this host implements.
-pub const ENGINE_VERSION: &str = "1.25.0";
+pub const ENGINE_VERSION: &str = "1.26.0";
 /// The longest `[capabilities.reasons]` entry, in characters: a sentence or two.
 pub const MAX_CAPABILITY_REASON: usize = 500;
 /// The 0.1 API, still accepted for contribution-only packages and 0.1 components.
@@ -193,6 +193,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "java-classes-redefined",
     "agent-limits-changed",
     "input-method-changed",
+    "focus-context-changed",
     "http-environment-changed",
 ];
 
@@ -456,6 +457,9 @@ impl Manifest {
             if matches!(cap, Capability::RunOutput | Capability::CodeSemantics) {
                 self.needs_api(&format!("capability `{cap}`"), 21)?;
             }
+            if matches!(cap, Capability::ImeHost | Capability::ImeHostControl) {
+                self.needs_api(&format!("capability `{cap}`"), 26)?;
+            }
             if matches!(cap, Capability::NetSetting { .. }) {
                 self.needs_api(&format!("capability `{cap}`"), 18)?;
             }
@@ -506,6 +510,9 @@ impl Manifest {
             if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "input-method-changed" | "http-environment-changed"))
             {
                 self.needs_api(&format!("`{event}`"), 25)?;
+            }
+            if matches!(event, ActivationEvent::Event(kind) if kind == "focus-context-changed") {
+                self.needs_api(&format!("`{event}`"), 26)?;
             }
             if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "agent-limits-changed" | "diff-review-action"))
             {
@@ -1201,6 +1208,24 @@ mod net_ask_api_tests {
                     assert!(parsed.unwrap_err().contains("new in plugin API 1.25"), "{event} {engine}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn ime_surface_and_focus_context_event_require_api_1_26() {
+        for declaration in [
+            "activation = ['on-event:focus-context-changed']",
+            "[capabilities]\noptional = ['ime.host']",
+            "[capabilities]\noptional = ['ime.host_control']",
+        ] {
+            let manifest = |engine: &str| {
+                format!(
+                    "id='test'\nname='Test'\nversion='1.0.0'\nwasm='plugin.wasm'\nengines.openidea='{engine}'\n{declaration}"
+                )
+            };
+            let error = Manifest::parse(&manifest("^1.25")).unwrap_err();
+            assert!(error.contains("new in plugin API 1.26"), "{declaration}: {error}");
+            Manifest::parse(&manifest("^1.26")).unwrap();
         }
     }
 

@@ -40,6 +40,17 @@ pub struct BinaryGrant {
     pub hash: String,
 }
 
+/// Host-owned acknowledgement of a disclosure kind (API 1.26).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisclosureAck {
+    #[serde(default)]
+    pub acknowledged: bool,
+    /// Disclosure version acknowledged `acknowledged`.
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Grant {
@@ -78,11 +89,38 @@ pub struct Grant {
     /// use instead of blocking the plugin from loading.
     #[serde(default)]
     pub ask_on_use: bool,
+    /// Capabilities the user explicitly revoked (consent state `revoked`).
+    #[serde(default)]
+    pub revoked: BTreeSet<String>,
+    /// Disclosure kind → host-owned acknowledgement (API 1.26).
+    #[serde(default)]
+    pub disclosures: BTreeMap<String, DisclosureAck>,
 }
 
 impl Grant {
     pub fn has(&self, cap: &Capability) -> bool {
         self.granted.iter().filter_map(|s| s.parse::<Capability>().ok()).any(|g| g.covers(cap))
+    }
+
+    /// Host-owned consent truth for one declared capability (API 1.26):
+    /// `not_requested` | `pending` | `granted` | `declined` | `revoked`.
+    pub fn consent(&self, cap: &Capability) -> &'static str {
+        let s = cap.to_string();
+        if self.has(cap) {
+            return "granted";
+        }
+        if self.declined.contains(&s) {
+            return "declined";
+        }
+        if self.revoked.contains(&s) {
+            return "revoked";
+        }
+        if self.confirmed { "pending" } else { "not_requested" }
+    }
+
+    /// Whether `kind` at `version` was acknowledged for this grant subject.
+    pub fn disclosure_acknowledged(&self, kind: &str, version: &str) -> bool {
+        self.disclosures.get(kind).is_some_and(|ack| ack.acknowledged && ack.version.as_deref() == Some(version))
     }
 }
 
@@ -258,15 +296,20 @@ impl Ledger {
         grant.confirmed = true;
         grant.ask_on_use = false;
         for cap in req.required.iter().chain(accepted_optional) {
-            grant.granted.insert(cap.to_string());
+            let s = cap.to_string();
+            grant.granted.insert(s.clone());
+            grant.declined.remove(&s);
+            grant.revoked.remove(&s);
         }
         for cap in &req.optional {
             let s = cap.to_string();
             if accepted_optional.contains(cap) {
                 grant.declined.remove(&s);
+                grant.revoked.remove(&s);
             } else if !req.required.contains(cap) {
                 revoke_capability(grant, cap);
-                grant.declined.insert(s);
+                grant.declined.insert(s.clone());
+                grant.revoked.remove(&s);
             }
         }
         grant.binaries.extend(binaries);
@@ -278,10 +321,26 @@ impl Ledger {
         let s = cap.to_string();
         if granted {
             grant.declined.remove(&s);
+            grant.revoked.remove(&s);
             grant.granted.insert(s)
         } else {
+            grant.revoked.insert(s);
             revoke_capability(grant, cap)
         }
+    }
+
+    /// Records or clears the host user's acknowledgement of a disclosure kind
+    /// for `subject` (API 1.26). Unknown grants change nothing.
+    pub fn set_disclosure_ack(&mut self, subject: &Subject, kind: &str, version: &str, acknowledged: bool) -> bool {
+        let Some(grant) = self.grants.get_mut(subject) else { return false };
+        if acknowledged {
+            grant
+                .disclosures
+                .insert(kind.to_owned(), DisclosureAck { acknowledged: true, version: Some(version.to_owned()) });
+        } else {
+            grant.disclosures.remove(kind);
+        }
+        true
     }
 
     /// Remembers one exact host without granting a manifest capability.
@@ -417,6 +476,7 @@ pub fn by_risk(caps: &[Capability]) -> Vec<(Risk, Vec<Capability>)> {
 /// `net_hosts` are dropped when `net:ask` is removed.
 fn revoke_capability(grant: &mut Grant, cap: &Capability) -> bool {
     let s = cap.to_string();
+    grant.disclosures.remove(&s);
     if let Capability::Net(host) = cap {
         return grant.net_hosts.remove(host) | grant.granted.remove(&s);
     }
@@ -877,5 +937,50 @@ mod tests {
             package_hash(tmp.path(), &[Path::new("web").join("index.html")]).unwrap(),
             package_hash(tmp.path(), &["web/index.html".into()]).unwrap()
         );
+    }
+    #[test]
+    fn old_grants_without_consent_or_disclosure_fields_load_and_roundtrip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old = r#"{
+            "format": 1,
+            "migrated": true,
+            "grants": [[
+                {"kind":"installed","value":"p"},
+                {"pluginId":"p","version":"1.0.0","packageHash":"h","confirmed":true,"granted":["project.read","ime.host"],"declined":["secrets"]}
+            ]]
+        }"#;
+        std::fs::write(tmp.path().join(LEDGER_FILE), old).unwrap();
+        let mut l = Ledger::load(tmp.path());
+        let subject = Subject::Installed("p".into());
+        let ime: Capability = "ime.host".parse().unwrap();
+        let secrets: Capability = "secrets".parse().unwrap();
+        let g = l.get(&subject).unwrap();
+        assert_eq!(g.consent(&ime), "granted");
+        assert_eq!(g.consent(&secrets), "declined");
+        assert!(!g.disclosure_acknowledged("ime.host", crate::capability::DISCLOSURE_VERSION));
+        assert!(l.set_disclosure_ack(&subject, "ime.host", crate::capability::DISCLOSURE_VERSION, true));
+        l.save().unwrap();
+        let l = Ledger::load(tmp.path());
+        let g = l.get(&subject).unwrap();
+        assert!(g.disclosure_acknowledged("ime.host", crate::capability::DISCLOSURE_VERSION));
+        assert_eq!(g.consent(&secrets), "declined");
+        // Version mismatch does not count as acknowledged.
+        assert!(!g.disclosure_acknowledged("ime.host", "other-version"));
+    }
+
+    #[test]
+    fn revoking_a_capability_marks_it_revoked_and_clears_its_disclosure_ack() {
+        let mut l = Ledger::in_memory();
+        let r = req("1.0.0", "h", &["ime.host"], &[]);
+        l.confirm(&r, &[], BTreeMap::new());
+        let cap: Capability = "ime.host".parse().unwrap();
+        assert!(l.set_disclosure_ack(&r.subject, "ime.host", crate::capability::DISCLOSURE_VERSION, true));
+        assert_eq!(l.get(&r.subject).unwrap().consent(&cap), "granted");
+        assert!(l.set(&r.subject, &cap, false));
+        let g = l.get(&r.subject).unwrap();
+        assert_eq!(g.consent(&cap), "revoked");
+        assert!(!g.disclosure_acknowledged("ime.host", crate::capability::DISCLOSURE_VERSION));
+        assert!(l.set(&r.subject, &cap, true));
+        assert_eq!(l.get(&r.subject).unwrap().consent(&cap), "granted");
     }
 }

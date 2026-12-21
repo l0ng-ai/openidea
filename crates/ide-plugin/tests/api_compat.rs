@@ -47,6 +47,7 @@ fn components() -> Vec<PathBuf> {
         repo().join("crates/ide-plugin/tests/fixtures/watch-paths/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/web-tabs/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/message/dist/plugin.wasm"),
+        repo().join("crates/ide-plugin/tests/fixtures/ime-host/dist/plugin.wasm"),
     ];
     // Full plugins built with the SDK, not just one feature each.
     for name in ["ai-completion", "checkstyle", "csv-editor", "key-promoter", "solidity"] {
@@ -158,15 +159,16 @@ fn the_version_check_runs_compatible_components_and_explains_the_rest() {
         "1.23.0",
         "1.24.0",
         "1.25.0",
+        "1.26.0",
         "1.0.0-rc.1",
     ] {
         assert_eq!(check_api(&v(ok), &host), Ok(()), "{ok}");
     }
-    let newer = check_api(&v("1.26.0"), &host).unwrap_err();
-    assert!(newer.contains("1.26") && newer.contains("update OpenIDEA"), "{newer}");
+    let newer = check_api(&v("1.27.0"), &host).unwrap_err();
+    assert!(newer.contains("1.27") && newer.contains("update OpenIDEA"), "{newer}");
     assert!(check_api(&v("2.0.0"), &host).unwrap_err().contains("update OpenIDEA"));
     let older = check_api(&v("0.2.0"), &host).unwrap_err();
-    assert!(older.contains("rebuild it with the 1.25 SDK"), "{older}");
+    assert!(older.contains("rebuild it with the 1.26 SDK"), "{older}");
     // 0.x: every minor is its own API.
     assert_eq!(check_api(&v("0.2.0"), &v("0.2.5")), Ok(()));
     assert!(check_api(&v("0.1.0"), &v("0.2.0")).is_err());

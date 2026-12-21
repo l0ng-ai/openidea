@@ -84,7 +84,7 @@ export async function attachDocument(
     queueMicrotask(() => {
       if (!destroyed && !detachHistory) detachHistory = model.manager.workspaceHistory.attach(historyTarget);
     });
-    const handle: TextEditorHandle = { view, ctx: model.ctx() };
+    const handle: TextEditorHandle = { view, ctx: model.ctx(), editorId: `attachment-${++attachmentEditorIds}` };
     _addEditor(handle);
     // The model may have moved on between `text()` and the view's creation.
     const current = model.sync.localText;
@@ -251,3 +251,4 @@ export async function attachDocument(
     },
   };
 }
+let attachmentEditorIds = 0;

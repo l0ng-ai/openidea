@@ -330,8 +330,8 @@ pub(crate) mod views_bindings {
 }
 
 use bindings::openidea::plugin::{
-    build, commit, detail_types, diagnostics, editor, events, fs, invocation, ipc, log, net, process, secrets,
-    settings, storage, tasks, types as wit, ui, vcs, views, workspace,
+    build, commit, detail_types, diagnostics, editor, events, fs, ime, ime_types, invocation, ipc, log, net, process,
+    secrets, settings, storage, tasks, types as wit, ui, vcs, views, workspace,
 };
 
 /// A project handle: its root and generation when borrowed.
@@ -2116,6 +2116,11 @@ impl events::Host for StoreData {
         {
             return Ok(Err(to_wit(e)));
         }
+        if kind == EventKind::FocusContextChanged
+            && let Err(e) = self.host.require_api(kind.name(), 26)
+        {
+            return Ok(Err(to_wit(e)));
+        }
         if kind == EventKind::ProjectClosed
             && let Err(e) = self.host.require_api(kind.name(), 18)
         {
@@ -2131,7 +2136,9 @@ impl events::Host for StoreData {
         {
             return Ok(Err(e));
         }
-        self.host.subscribe(kind);
+        let client = self.invocation.client.clone();
+        let editor = self.invocation.editor.clone();
+        self.host.subscribe_at(kind, client.as_deref(), editor.as_ref());
         Ok(Ok(()))
     }
 
@@ -4136,6 +4143,152 @@ pub(crate) mod test_results_bindings {
     wasmtime::component::bindgen!({ world: "test-results-provider", path: "../../wit",
         with: { "openidea:plugin/types": super::bindings::openidea::plugin::types },
     });
+}
+
+fn surface_to_wit(s: &crate::SurfaceId) -> ime::SurfaceId {
+    ime::SurfaceId {
+        path: s.path.clone(),
+        editor_id: s.editor_id.clone(),
+        window_id: s.window_id.clone(),
+        view_id: s.view_id.clone(),
+    }
+}
+
+fn surface_from_wit(s: ime::SurfaceId) -> crate::SurfaceId {
+    crate::SurfaceId { path: s.path, editor_id: s.editor_id, window_id: s.window_id, view_id: s.view_id }
+}
+
+fn check_surface(s: &ime::SurfaceId) -> Result<(), wit::Error> {
+    if s.path.is_empty() || s.path.len() > 8 << 10 || s.path.contains('\0') {
+        return Err(wit::Error::Invalid("surface path must be 1 to 8192 bytes".into()));
+    }
+    for (name, value) in [("editor-id", &s.editor_id), ("window-id", &s.window_id), ("view-id", &s.view_id)] {
+        if let Some(value) = value
+            && (value.len() > 256 || value.contains('\0'))
+        {
+            return Err(wit::Error::Invalid(format!("{name} must be at most 256 bytes")));
+        }
+    }
+    Ok(())
+}
+
+fn disclosure_state_to_wit(s: crate::DisclosureState) -> ime_types::DisclosureStateInfo {
+    ime_types::DisclosureStateInfo {
+        kind: s.kind,
+        required: s.required,
+        acknowledged: s.acknowledged,
+        version: s.version,
+        text: s.text,
+    }
+}
+
+impl ime_types::Host for StoreData {}
+
+impl ime::Host for StoreData {
+    fn capability_grants(&mut self) -> Fallible<Vec<ime::CapabilityGrant>> {
+        if let Err(e) = self.require(Capability::ImeHost) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("ime.host", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        Ok(self
+            .host
+            .ime_capability_grants()
+            .map(|grants| {
+                grants
+                    .into_iter()
+                    .map(|g| ime::CapabilityGrant {
+                        capability: g.capability,
+                        declared: g.declared,
+                        required: g.required,
+                        optional: g.optional,
+                        granted: g.granted,
+                        consent: g.consent,
+                        disclosure_acknowledged: g.disclosure_acknowledged,
+                        disclosure_version: g.disclosure_version,
+                        reason: g.reason,
+                    })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+
+    fn disclosure_state(&mut self, kind: String) -> Fallible<ime_types::DisclosureStateInfo> {
+        if let Err(e) = self.require(Capability::ImeHost) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("ime.host", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        Ok(self.host.ime_disclosure_state(&kind).map(disclosure_state_to_wit).map_err(to_wit))
+    }
+
+    fn request_disclosure(&mut self, kind: String) -> Fallible<ime_types::DisclosureStateInfo> {
+        if let Err(e) = self.require(Capability::ImeHost) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("ime.host", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        Ok(self.host.ime_request_disclosure(&kind).map(disclosure_state_to_wit).map_err(to_wit))
+    }
+
+    fn call_context(&mut self) -> Fallible<ime_types::CallContextInfo> {
+        if let Err(e) = self.require(Capability::ImeHost) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("ime.host", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        let invocation = self.invocation.clone();
+        Ok(self
+            .host
+            .ime_call_context(&invocation)
+            .map(|c| ime_types::CallContextInfo {
+                seq: c.seq,
+                focus_epoch: c.focus_epoch,
+                context_epoch: c.context_epoch,
+                activation_reason: c.activation_reason,
+                surface: c.surface.as_ref().map(surface_to_wit),
+                workspace_root: c.workspace_root,
+                project_trusted: c.project_trusted,
+            })
+            .map_err(to_wit))
+    }
+
+    fn attest_focus(&mut self, expected: Option<ime::SurfaceId>) -> Fallible<ime::GuardAttestation> {
+        if let Err(e) = self.require(Capability::ImeHost) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("ime.host", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Some(expected) = &expected
+            && let Err(e) = check_surface(expected)
+        {
+            return Ok(Err(e));
+        }
+        let invocation = self.invocation.clone();
+        let expected = expected.map(surface_from_wit);
+        Ok(self
+            .host
+            .ime_attest_focus(&invocation, expected.as_ref())
+            .map(|a| ime::GuardAttestation {
+                level: a.level,
+                provenance: a.provenance,
+                mechanism: a.mechanism,
+                issuer: a.issuer,
+                seq: a.seq,
+                focus_epoch: a.focus_epoch,
+                context_epoch: a.context_epoch,
+                surface: a.surface.as_ref().map(surface_to_wit),
+                app_id: a.app_id,
+                window_id: a.window_id,
+                verification: a.verification,
+            })
+            .map_err(to_wit))
+    }
 }
 
 #[cfg(test)]

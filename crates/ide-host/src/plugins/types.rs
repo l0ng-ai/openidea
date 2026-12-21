@@ -632,6 +632,9 @@ pub struct PluginEditor {
     /// First and last document line on screen (0-based, inclusive); absent from older clients.
     #[serde(default)]
     pub visible_lines: Option<(u32, u32)>,
+    /// Stable editor instance id from the UI (API 1.26); absent from older clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_id: Option<String>,
 }
 
 impl PluginEditor {
@@ -641,6 +644,7 @@ impl PluginEditor {
             language: self.language,
             selections: self.selections,
             visible_lines: self.visible_lines,
+            editor_id: self.editor_id,
         }
     }
 }

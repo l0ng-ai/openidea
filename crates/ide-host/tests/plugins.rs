@@ -69,7 +69,7 @@ impl TestWorkspace {
             .iter()
             .map(|&(a, b, c, d)| ide_core::Range::new(ide_core::Pos::new(a, b), ide_core::Pos::new(c, d)))
             .collect();
-        EditorContext { path, language: "text".into(), selections, visible_lines: None }
+        EditorContext { path, language: "text".into(), selections, visible_lines: None, editor_id: None }
     }
 
     fn text(&self, rel: &str) -> String {
@@ -445,6 +445,7 @@ impl Fixture {
             selected_paths: Vec::new(),
             global_settings: false,
             git_action: None,
+            activation_reason: Default::default(),
         }
     }
 
@@ -6247,6 +6248,7 @@ fn view_message_follows_the_invoking_window() {
         selected_paths: Vec::new(),
         global_settings: false,
         git_action: None,
+        activation_reason: Default::default(),
     };
     f.host.view_event("jobs", "jobs", ide_plugin::ViewEvent::Message { text: "tick".into() }, background).unwrap();
     let events = f.take_events();
@@ -7622,6 +7624,7 @@ fn api14_settings_and_input_events_use_other_and_capture_the_editor() {
                 path: path.clone(),
                 mode: "visual".into(),
                 sub: Some("linewise".into()),
+                ..Default::default()
             }),
             E::CaretMoved(ide_plugin::CaretMoved { path: path.clone(), line: 4, col: 2, settled: true }),
         ],
@@ -7630,6 +7633,7 @@ fn api14_settings_and_input_events_use_other_and_capture_the_editor() {
             language: "text".into(),
             selections: vec![ide_core::Range::default()],
             visible_lines: Some((10, 52)),
+            editor_id: None,
         }),
     );
     assert!(f.host.event_wake().wait(Duration::ZERO), "Vim mode wakes the event pump");
@@ -7666,7 +7670,14 @@ fn input_mode_changed_does_not_wake_or_activate_unsubscribed_plugins() {
     f.install(&sample("checkstyle"));
     use ide_plugin::WorkbenchEvent as E;
     let path = to_ipc(&f.project.join("src/Main.java"));
-    let mode = || E::InputModeChanged(ide_plugin::InputMode { path: path.clone(), mode: "normal".into(), sub: None });
+    let mode = || {
+        E::InputModeChanged(ide_plugin::InputMode {
+            path: path.clone(),
+            mode: "normal".into(),
+            sub: None,
+            ..Default::default()
+        })
+    };
     f.host.post_window_events("main", vec![E::FileSaved(path.clone()), mode()], None);
     assert!(!f.host.event_wake().wait(Duration::ZERO), "no input-mode subscriber, so pump stays asleep");
     f.host.flush_events();
@@ -9515,6 +9526,7 @@ fn per_project_plugin_enablement_scopes_ui_commands_remote_sync_and_persistence(
         language: "text".into(),
         selections: vec![ide_core::Range::new(ide_core::Pos::new(0, 0), ide_core::Pos::new(0, 0))],
         visible_lines: None,
+        editor_id: None,
     };
     let inv_for = |root: &Path, editor: &EditorContext| Invocation {
         client: Some("main".into()),

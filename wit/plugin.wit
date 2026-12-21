@@ -8,7 +8,7 @@
 /// `fs` and `workspace`, and everything else goes through the imports below,
 /// gated by the capabilities granted in `plugin.toml` (a missing one returns
 /// `error::denied`).
-package openidea:plugin@1.25.0;
+package openidea:plugin@1.26.0;
 
 world plugin {
     import log;
@@ -44,6 +44,7 @@ world plugin {
     import settings;
     import extensions;
     import agents;
+    import ime;
 
     export lifecycle;
     export commands;

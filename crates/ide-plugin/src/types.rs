@@ -22,6 +22,8 @@ pub struct EditorContext {
     pub selections: Vec<ide_core::Range>,
     /// First and last document line on screen when the command was invoked.
     pub visible_lines: Option<(u32, u32)>,
+    /// Stable host/editor instance id from the UI (API 1.26), distinguishing splits sharing a path.
+    pub editor_id: Option<String>,
 }
 
 /// Where a command or event batch comes from: the window and its project.
@@ -38,6 +40,8 @@ pub struct Invocation {
     pub selected_paths: Vec<PathBuf>,
     /// Git menu selection captured by the invoking workbench.
     pub git_action: Option<GitActionContext>,
+    /// Why this call or event stream was activated (API 1.26).
+    pub activation_reason: ActivationReason,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -231,8 +235,13 @@ pub enum EventKind {
     SettingsChanged,
     InputModeChanged,
     /// The OS keyboard layout or IME open state changed (API 1.25):
-    /// JSON `{language, hkl, imeOpen}` (`Event::Other`, requires `events.input`).
+    /// JSON `{language, hkl, imeOpen}` plus optional API 1.26 host metadata
+    /// (`Event::Other`, requires `events.input`).
     InputMethodChanged,
+    /// The focused editor surface/context changed (API 1.26): JSON
+    /// `{seq, focus_epoch, context_epoch, activation_reason, focused, surface}`
+    /// (`Event::Other`, requires `events`).
+    FocusContextChanged,
     RunStarted,
     RunOutput,
     RunExited,
@@ -273,13 +282,14 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 31] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
         Self::SettingsChanged,
         Self::InputModeChanged,
         Self::InputMethodChanged,
+        Self::FocusContextChanged,
         Self::RunStarted,
         Self::RunOutput,
         Self::RunExited,
@@ -314,6 +324,7 @@ impl EventKind {
             Self::SettingsChanged => "settings-changed",
             Self::InputModeChanged => "input-mode-changed",
             Self::InputMethodChanged => "input-method-changed",
+            Self::FocusContextChanged => "focus-context-changed",
             Self::RunStarted => "run-started",
             Self::RunOutput => "run-output",
             Self::RunExited => "run-exited",
@@ -430,12 +441,59 @@ pub struct JavaClassesRedefined {
     pub error: Option<String>,
 }
 
-/// The focused editor's input mode and optional visual sub-mode.
+/// Opaque editor surface identity (API 1.26).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SurfaceId {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_id: Option<String>,
+}
+
+/// Why the host activated or invoked a plugin stream (API 1.26).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum ActivationReason {
+    Activated,
+    Idle,
+    Disabled,
+    Shutdown,
+    #[default]
+    Unknown,
+}
+
+impl ActivationReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Activated => "activated",
+            Self::Idle => "idle",
+            Self::Disabled => "disabled",
+            Self::Shutdown => "shutdown",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// The focused editor's input mode and optional visual sub-mode.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct InputMode {
     pub path: String,
     pub mode: String,
     pub sub: Option<String>,
+    /// Host event stream sequence for this plugin+window (API 1.26).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_epoch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activation_reason: Option<ActivationReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<SurfaceId>,
 }
 
 /// The caret moved in the focused editor. Positions are 0-based; `col` counts
@@ -534,7 +592,8 @@ pub struct HttpEnvironmentChangedEvent {
 }
 
 /// OS input-method state delivered to `input-method-changed` subscribers (API 1.25).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+/// API 1.26 adds optional host-owned metadata with snake_case JSON keys.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct InputMethodChangedEvent {
     /// `CN` while a Chinese layout's IME is open, `EN` otherwise.
@@ -543,6 +602,81 @@ pub struct InputMethodChangedEvent {
     pub hkl: String,
     /// Whether the IME is open.
     pub ime_open: bool,
+    #[serde(default, rename = "seq", skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    #[serde(default, rename = "focus_epoch", skip_serializing_if = "Option::is_none")]
+    pub focus_epoch: Option<u64>,
+    #[serde(default, rename = "context_epoch", skip_serializing_if = "Option::is_none")]
+    pub context_epoch: Option<String>,
+    #[serde(default, rename = "activation_reason", skip_serializing_if = "Option::is_none")]
+    pub activation_reason: Option<ActivationReason>,
+    #[serde(default, rename = "surface", skip_serializing_if = "Option::is_none")]
+    pub surface: Option<SurfaceId>,
+}
+
+/// The focused editor surface/context changed (API 1.26).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FocusContextChanged {
+    pub seq: u64,
+    pub focus_epoch: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_epoch: Option<String>,
+    pub activation_reason: ActivationReason,
+    pub focused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<SurfaceId>,
+}
+
+/// Host truth for a declared capability (API 1.26, WIT `ime.capability-grant`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CapabilityGrant {
+    pub capability: String,
+    pub declared: bool,
+    pub required: bool,
+    pub optional: bool,
+    pub granted: bool,
+    pub consent: String,
+    pub disclosure_acknowledged: bool,
+    pub disclosure_version: Option<String>,
+    pub reason: Option<String>,
+}
+
+/// Host-owned disclosure state (API 1.26, WIT `ime.disclosure-state`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisclosureState {
+    pub kind: String,
+    pub required: bool,
+    pub acknowledged: bool,
+    pub version: String,
+    pub text: Option<String>,
+}
+
+/// Host truth about the invoking call's context and project trust (API 1.26).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallContext {
+    pub seq: u64,
+    pub focus_epoch: u64,
+    pub context_epoch: Option<String>,
+    pub activation_reason: String,
+    pub surface: Option<SurfaceId>,
+    pub workspace_root: Option<String>,
+    pub project_trusted: bool,
+}
+
+/// Host-attested focus evidence (API 1.26, WIT `ime.guard-attestation`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuardAttestation {
+    pub level: String,
+    pub provenance: String,
+    pub mechanism: String,
+    pub issuer: String,
+    pub seq: u64,
+    pub focus_epoch: u64,
+    pub context_epoch: Option<String>,
+    pub surface: Option<SurfaceId>,
+    pub app_id: Option<String>,
+    pub window_id: Option<String>,
+    pub verification: String,
 }
 
 /// Stdout/stderr output chunk delivered to `run-output` event subscribers (API 1.21).
@@ -574,6 +708,8 @@ pub enum WorkbenchEvent {
     InputModeChanged(InputMode),
     /// The OS keyboard layout or IME open state changed (API 1.25).
     InputMethodChanged(InputMethodChangedEvent),
+    /// The focused editor surface/context changed (API 1.26).
+    FocusContextChanged(FocusContextChanged),
     FileOpened(String),
     FileSaved(String),
     FilesChanged(FilesChanged),
@@ -622,6 +758,7 @@ impl WorkbenchEvent {
             Self::ExtensionsChanged(_) => EventKind::ExtensionsChanged,
             Self::InputModeChanged(_) => EventKind::InputModeChanged,
             Self::InputMethodChanged(_) => EventKind::InputMethodChanged,
+            Self::FocusContextChanged(_) => EventKind::FocusContextChanged,
             Self::FileOpened(_) => EventKind::FileOpened,
             Self::FileSaved(_) => EventKind::FileSaved,
             Self::FilesChanged(_) => EventKind::FilesChanged,

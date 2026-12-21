@@ -169,8 +169,25 @@ export interface TextEditorHandle {
   ctx: EditorDocContext;
   /** The editor tab it shows, for the editors of tabs (not diff sides, previews…). */
   tabId?: string;
+  /** Stable instance id for this editor surface, distinguishing splits sharing a path. */
+  editorId?: string;
   /** Path shown by this tab when it differs from the shared document's path. */
   tabPath?: string;
+}
+
+const fallbackEditorIds = new WeakMap<TextEditorHandle, string>();
+let nextFallbackEditorId = 0;
+
+/** A stable opaque id for an editor handle (splits sharing a path have distinct ids). */
+export function editorInstanceId(handle: TextEditorHandle): string {
+  if (handle.editorId) return handle.editorId;
+  if (handle.tabId) return handle.tabId;
+  let id = fallbackEditorIds.get(handle);
+  if (!id) {
+    id = `editor-${++nextFallbackEditorId}`;
+    fallbackEditorIds.set(handle, id);
+  }
+  return id;
 }
 
 interface EditorRegistry {
@@ -842,7 +859,7 @@ export function editorSwitching(): boolean {
 // --- editor events ------------------------------------------------------------
 
 export type EditorEvent =
-  | { type: "inputModeChanged"; path: string; mode: string; sub: string | null }
+  | { type: "inputModeChanged"; path: string; mode: string; sub: string | null; editorId?: string }
   | { type: "docOpened"; doc: number; path: string; language: string }
   | { type: "docClosed"; doc: number; path: string }
   /** After the backend wrote the file. */
@@ -862,8 +879,8 @@ export type EditorEvent =
   | { type: "caretMoved"; doc: number; path: string; line: number; col: number; offset: number };
 
 /** Reports the focused editor's input mode from an editor contribution. */
-export function reportInputMode(path: string, mode: string, sub: string | null) {
-  _emitEditorEvent({ type: "inputModeChanged", path, mode, sub });
+export function reportInputMode(path: string, mode: string, sub: string | null, editorId?: string) {
+  _emitEditorEvent({ type: "inputModeChanged", path, mode, sub, ...(editorId ? { editorId } : {}) });
 }
 
 type EditorEventListener = (e: EditorEvent) => void;

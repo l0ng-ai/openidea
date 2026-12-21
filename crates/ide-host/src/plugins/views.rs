@@ -31,6 +31,7 @@ pub fn view_invocation(
                 language: info.language.0,
                 selections: Vec::new(),
                 visible_lines: None,
+                editor_id: None,
             })
         }
     };
@@ -229,6 +230,7 @@ mod tests {
             language: "rust".into(),
             selections: vec![range],
             visible_lines: None,
+            editor_id: None,
         };
         let inv = view_invocation(&host, "main", None, Some(active)).unwrap();
         let editor = inv.editor.expect("the active editor");

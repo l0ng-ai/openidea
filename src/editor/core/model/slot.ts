@@ -342,6 +342,7 @@ export class EditorSlot {
       view,
       ctx: this.model.ctx(),
       tabId: this.tabId,
+      editorId: this.tabId,
       tabPath: path && path !== this.model.path && this.model.paths.has(path) ? path : undefined,
     };
     _addEditor(this.handle);

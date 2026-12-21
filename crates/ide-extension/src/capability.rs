@@ -86,6 +86,10 @@ pub enum Capability {
     RunOutput,
     /// Query running IDE language servers for symbol types, definitions, references and outlines (API 1.21).
     CodeSemantics,
+    /// Read host IME capability grants, disclosure state, call context and host-attested focus (API 1.26).
+    ImeHost,
+    /// Observe and control the host's native IME session (API 1.26; reserved for a later slice).
+    ImeHostControl,
 }
 
 /// How a grant is presented (plan 4.2).
@@ -124,7 +128,8 @@ impl Capability {
             | Self::Clipboard
             | Self::ClipboardRead
             | Self::Agents
-            | Self::RunOutput => Risk::Medium,
+            | Self::RunOutput
+            | Self::ImeHost => Risk::Medium,
             // A trusted project's own files name the programs the IDE starts (its settings, its
             // build scripts), so writing them is running code.
             Self::ProjectWrite
@@ -138,7 +143,8 @@ impl Capability {
             | Self::Lsp(_)
             | Self::FsRead(_)
             | Self::FsWrite(_)
-            | Self::JavaAgent => Risk::High,
+            | Self::JavaAgent
+            | Self::ImeHostControl => Risk::High,
         }
     }
 
@@ -201,6 +207,12 @@ impl Capability {
             Self::RunOutput => "Read stdout and stderr output from Run and Debug consoles in trusted projects".into(),
             Self::CodeSemantics => {
                 "Query language server symbol definitions, types, references and outlines in trusted projects".into()
+            }
+            Self::ImeHost => {
+                "Read host IME capability grants, disclosure state, call context and host-attested focus".into()
+            }
+            Self::ImeHostControl => {
+                "Observe and control the host's native IME session — reserved and not available yet".into()
             }
         }
     }
@@ -362,6 +374,8 @@ impl fmt::Display for Capability {
             Self::AgentsLimits => f.write_str("agents.limits"),
             Self::RunOutput => f.write_str("run.output"),
             Self::CodeSemantics => f.write_str("code.semantics"),
+            Self::ImeHost => f.write_str("ime.host"),
+            Self::ImeHostControl => f.write_str("ime.host_control"),
         }
     }
 }
@@ -453,6 +467,8 @@ impl FromStr for Capability {
             "agents.limits" => Self::AgentsLimits,
             "run.output" => Self::RunOutput,
             "code.semantics" => Self::CodeSemantics,
+            "ime.host" => Self::ImeHost,
+            "ime.host_control" => Self::ImeHostControl,
             _ => return Err(format!("unknown capability {s:?}")),
         })
     }
@@ -504,6 +520,30 @@ impl CapabilityInfo {
     }
 }
 
+/// Version of the host-owned IME disclosure texts (API 1.26). Changes whenever
+/// the text or policy changes, requiring fresh acknowledgement.
+pub const DISCLOSURE_VERSION: &str = "2026-12-20.1";
+
+/// Known host disclosure kinds (API 1.26).
+pub const DISCLOSURE_KINDS: &[&str] = &["app_level_guard", "ime.host", "ime.host_control"];
+
+/// Whether a disclosure kind is required, or `None` when the kind is unknown.
+pub fn disclosure_required(kind: &str) -> Option<bool> {
+    DISCLOSURE_KINDS.contains(&kind).then_some(true)
+}
+
+/// Host-owned disclosure text for a known kind.
+pub fn disclosure_text(kind: &str) -> Option<&'static str> {
+    match kind {
+        "app_level_guard" => Some("App-level switching only; not window activated"),
+        "ime.host" => Some(
+            "Allow this plugin to read the host's capability grants, disclosure state, call context and host-attested focus",
+        ),
+        "ime.host_control" => Some("Allow this plugin to observe and control the host's native IME session"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -527,6 +567,8 @@ mod tests {
             "lsp:phoxite",
             "lsp:rust-analyzer",
             "java.agent",
+            "ime.host",
+            "ime.host_control",
         ] {
             assert_eq!(s.parse::<Capability>().unwrap().to_string(), s);
         }
@@ -569,6 +611,12 @@ mod tests {
         assert!(Capability::Storage.auto_migrates() && !Capability::EditorWrite.auto_migrates());
         assert_eq!(Capability::JavaAgent.risk(), Risk::High);
         assert!(!Capability::JavaAgent.auto_migrates());
+        assert_eq!(Capability::ImeHost.risk(), Risk::Medium);
+        assert_eq!(Capability::ImeHostControl.risk(), Risk::High);
+        assert!(disclosure_required("ime.host") == Some(true));
+        assert!(disclosure_required("app_level_guard") == Some(true));
+        assert!(disclosure_required("nope").is_none());
+        assert!(disclosure_text("app_level_guard").is_some_and(|t| t.contains("App-level")));
     }
 
     /// A trusted project's files name programs the IDE starts by itself: the git and language

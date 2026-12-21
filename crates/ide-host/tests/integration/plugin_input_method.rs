@@ -67,6 +67,7 @@ async fn input_method_changed_requires_events_input_and_delivers_state() {
             language: "CN".into(),
             hkl: "08040804".into(),
             ime_open: true,
+            ..Default::default()
         })],
     );
 
@@ -79,5 +80,11 @@ async fn input_method_changed_requires_events_input_and_delivers_state() {
     })
     .await
     .unwrap();
-    assert_eq!(drained, r#"{"language":"CN","hkl":"08040804","imeOpen":true}"#);
+    let event: serde_json::Value = serde_json::from_str(&drained).unwrap();
+    assert_eq!(event["language"], "CN");
+    assert_eq!(event["hkl"], "08040804");
+    assert_eq!(event["imeOpen"], true);
+    assert_eq!(event["seq"], 1);
+    assert_eq!(event["activation_reason"], "activated");
+    assert!(event.get("surface").is_none_or(|s| s.is_null()));
 }

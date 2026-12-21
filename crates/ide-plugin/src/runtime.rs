@@ -6,9 +6,10 @@
 use crate::limiter::PluginLimiter;
 use crate::plugin_stderr::{DrainedStderr, LOG_CAP, PluginStderr};
 use crate::types::{
-    CodeAction, CommitDraft, CommitProblem, CompletionItem, ConsoleLinkRule, FileOperation, InlineSuggestion,
-    LineMarker, Location, PluginCompletionItemRef, PluginHover, PluginInlayHint, PluginResolvableCompletionList,
-    PrepareRenameResult, ProviderDocument, SemanticToken, SymbolInfo,
+    CallContext, CapabilityGrant, CodeAction, CommitDraft, CommitProblem, CompletionItem, ConsoleLinkRule,
+    DisclosureState, EditorContext, FileOperation, GuardAttestation, InlineSuggestion, LineMarker, Location,
+    PluginCompletionItemRef, PluginHover, PluginInlayHint, PluginResolvableCompletionList, PrepareRenameResult,
+    ProviderDocument, SemanticToken, SurfaceId, SymbolInfo,
 };
 use crate::types::{
     EventKind, HostError, HttpRequest, HttpResponse, HttpStreamHead, Invocation, Limits, NotificationLevel,
@@ -74,7 +75,7 @@ use views_bindings::exports::openidea::plugin::view_provider as wit_view;
 use views_bindings::openidea::plugin::view_types as wit_vt;
 
 /// The API version of the world above, `major.minor` of [`host_api`].
-pub const API_VERSION: &str = "1.25";
+pub const API_VERSION: &str = "1.26";
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub(crate) const MAX_TEXT: usize = 1 << 20;
 /// The most text, and the most PNG bytes, `ui.read-clipboard` returns.
@@ -916,6 +917,41 @@ pub trait HostApi: Send + Sync {
     /// Replaces the bytes of a file whose real path the caller already checked,
     /// in one step. Refused while an editor holds unsaved changes for it.
     fn write_bytes_file(&self, real: &Path, bytes: &[u8]) -> Result<(), HostError>;
+
+    /// Subscribes with the invoking call's window/editor so the host can deliver
+    /// the initial `focus-context-changed` snapshot (API 1.26).
+    fn subscribe_at(&self, kind: EventKind, _client: Option<&str>, _editor: Option<&EditorContext>) {
+        self.subscribe(kind);
+    }
+
+    /// Host truth for the plugin's declared capabilities (API 1.26, `ime.capability-grants`).
+    fn ime_capability_grants(&self) -> Result<Vec<CapabilityGrant>, HostError> {
+        Err(HostError::Invalid("IME host queries are unavailable on this host".into()))
+    }
+
+    /// Host-owned disclosure state (API 1.26, `ime.disclosure-state`).
+    fn ime_disclosure_state(&self, _kind: &str) -> Result<DisclosureState, HostError> {
+        Err(HostError::Invalid("IME host queries are unavailable on this host".into()))
+    }
+
+    /// Shows the host disclosure UI for `kind` and returns the updated state (API 1.26).
+    fn ime_request_disclosure(&self, _kind: &str) -> Result<DisclosureState, HostError> {
+        Err(HostError::Failed("disclosure_ui_unavailable".into()))
+    }
+
+    /// Host truth about the invoking call's context and project trust (API 1.26).
+    fn ime_call_context(&self, _invocation: &Invocation) -> Result<CallContext, HostError> {
+        Err(HostError::Invalid("IME host queries are unavailable on this host".into()))
+    }
+
+    /// Host-attested focus evidence for the invoking call (API 1.26).
+    fn ime_attest_focus(
+        &self,
+        _invocation: &Invocation,
+        _expected: Option<&SurfaceId>,
+    ) -> Result<GuardAttestation, HostError> {
+        Err(HostError::Failed("host_attestation_unavailable".into()))
+    }
 }
 
 /// Shared compilation engine plus an epoch ticker thread for wall-clock limits.
@@ -1400,6 +1436,10 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
         WorkbenchEvent::InputMethodChanged(state) => wit_events::Event::Other(wit_types::Extension {
             kind: "input-method-changed".into(),
             data: serde_json::to_string(&state).expect("input method state serializes"),
+        }),
+        WorkbenchEvent::FocusContextChanged(context) => wit_events::Event::Other(wit_types::Extension {
+            kind: "focus-context-changed".into(),
+            data: serde_json::to_string(&context).expect("focus context serializes"),
         }),
         WorkbenchEvent::CaretMoved(caret) => wit_events::Event::Other(wit_types::Extension {
             kind: "caret-moved".into(),
@@ -3852,13 +3892,13 @@ mod tests {
     fn the_revision_comparison_import_links() {
         let engine = PluginEngine::new().unwrap();
         let fixture = r#"(component
-            (import "openidea:plugin/types@1.25.0" (instance $types
+            (import "openidea:plugin/types@1.26.0" (instance $types
                 (type $error (variant (case "denied" string) (case "stale")
                     (case "not-found" string) (case "invalid" string)
                     (case "cancelled") (case "failed" string)))
                 (export "error" (type (eq $error)))))
             (alias export $types "error" (type $error))
-            (import "openidea:plugin/views@1.25.0" (instance
+            (import "openidea:plugin/views@1.26.0" (instance
                 (export "error" (type $view-error (eq $error)))
                 (type $comparison (record (field "repository" string)
                     (field "left" string) (field "right" string)

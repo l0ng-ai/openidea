@@ -2041,3 +2041,230 @@ fn refresh_run_configurations_enforces_api_trust_dev_root_markers_and_throttling
     api.refresh_run_configurations(None, None, None).unwrap();
     assert_eq!(*ws.invalidated.lock(), vec![trusted_matching.clone()]);
 }
+
+#[cfg(test)]
+mod ime_tests {
+    use super::*;
+
+    fn ime_api(root: &Path) -> PluginApi {
+        let manifest = ide_extension::Manifest::parse(
+            "id = \"test\"\nname = \"Test\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.26\"\n[capabilities]\nrequired = [\"project.read\"]\noptional = [\"ime.host\", \"ime.host_control\"]\n",
+        )
+        .unwrap();
+        let mut api = api_with_version(root, Arc::default(), "1.26");
+        api.pkg = Package::new(manifest, root.to_path_buf());
+        let subject = Subject::Installed(api.id().into());
+        api.shared.ledger.lock().confirm(
+            &ide_extension::ledger::Request {
+                subject,
+                plugin_id: api.id(),
+                version: "1.0.0",
+                package_hash: "h",
+                required: vec![Capability::ProjectRead],
+                optional: vec![Capability::ImeHost, Capability::ImeHostControl],
+            },
+            &[Capability::ImeHost],
+            BTreeMap::new(),
+        );
+        api
+    }
+
+    struct TrustWorkspace(Vec<(PathBuf, bool)>);
+    impl PluginWorkspace for TrustWorkspace {
+        fn projects(&self) -> Vec<PathBuf> {
+            self.0.iter().map(|(p, _)| p.clone()).collect()
+        }
+        fn buffer_text(&self, _: &Path) -> Option<String> {
+            None
+        }
+        fn document(&self, _: &Path) -> Option<(u64, String)> {
+            None
+        }
+        fn apply_edits(&self, _: &Path, _: u64, _: &[TextEdit], _: bool) -> Result<u64, HostError> {
+            Err(HostError::Failed("unused".into()))
+        }
+        fn trusted(&self, root: &Path) -> bool {
+            self.0.iter().find(|(p, _)| p == root).map(|(_, t)| *t).unwrap_or(false)
+        }
+        fn project_of(&self, _: &str) -> Option<PathBuf> {
+            self.0.first().map(|(p, _)| p.clone())
+        }
+        fn publish_diagnostics(&self, _: &str, _: &Path, _: Vec<ide_core::Diagnostic>) -> Result<(), HostError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn capability_grants_report_host_truth_and_disclosure_acks() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = ime_api(dir.path());
+        let grants = api.ime_capability_grants().unwrap();
+        let host = grants.iter().find(|g| g.capability == "ime.host").unwrap();
+        assert!(host.declared && host.optional && !host.required && host.granted);
+        assert_eq!(host.consent, "granted");
+        assert!(!host.disclosure_acknowledged);
+        let control = grants.iter().find(|g| g.capability == "ime.host_control").unwrap();
+        assert!(control.optional && !control.granted);
+        assert_eq!(control.consent, "declined");
+        let read = grants.iter().find(|g| g.capability == "project.read").unwrap();
+        assert!(read.required && read.granted);
+        let subject = api.ledger_subject();
+        let version = ide_extension::DISCLOSURE_VERSION;
+        assert!(api.shared.ledger.lock().set_disclosure_ack(&subject, "ime.host", version, true));
+        let state = api.ime_disclosure_state("ime.host").unwrap();
+        assert!(state.required && state.acknowledged);
+        assert_eq!(state.version, version);
+        assert!(state.text.unwrap().contains("host"));
+        let grants = api.ime_capability_grants().unwrap();
+        let host = grants.iter().find(|g| g.capability == "ime.host").unwrap();
+        assert!(host.disclosure_acknowledged);
+        assert_eq!(host.disclosure_version.as_deref(), Some(version));
+        // Revocation clears the grant and its disclosure acknowledgement.
+        let cap: Capability = "ime.host".parse().unwrap();
+        assert!(api.shared.ledger.lock().set(&subject, &cap, false));
+        let host = api.ime_capability_grants().unwrap().into_iter().find(|g| g.capability == "ime.host").unwrap();
+        assert!(!host.granted && host.consent == "revoked");
+        assert!(!api.ime_disclosure_state("ime.host").unwrap().acknowledged);
+        assert!(api.ime_disclosure_state("app_level_guard").unwrap().required);
+        assert!(
+            matches!(api.ime_disclosure_state("bogus"), Err(HostError::Invalid(m)) if m.contains("unknown disclosure kind"))
+        );
+        assert!(
+            matches!(api.ime_request_disclosure("ime.host"), Err(HostError::Failed(m)) if m == "disclosure_ui_unavailable")
+        );
+        assert!(api.shared.pending_disclosures.lock().contains(&("test".into(), "ime.host".into())));
+    }
+
+    #[test]
+    fn call_context_trust_matches_process_trust_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let root_a = dir.path().join("a");
+        let root_b = dir.path().join("b");
+        let api = ime_api(dir.path());
+        let inv = |root: Option<&Path>| Invocation {
+            client: Some("main".into()),
+            workspace_root: root.map(Path::to_path_buf),
+            ..Default::default()
+        };
+        // No workspace behaves like require_process_trust: allowed.
+        assert!(api.ime_call_context(&inv(Some(&root_a))).unwrap().project_trusted);
+        // All trusted: trusted root and None root allowed.
+        *api.shared.workspace.write() =
+            Some(Arc::new(TrustWorkspace(vec![(root_a.clone(), true), (root_b.clone(), true)])));
+        assert!(api.ime_call_context(&inv(Some(&root_a))).unwrap().project_trusted);
+        assert!(api.ime_call_context(&inv(None)).unwrap().project_trusted);
+        // One untrusted open project: untrusted root denied, None root denied, trusted root allowed.
+        *api.shared.workspace.write() =
+            Some(Arc::new(TrustWorkspace(vec![(root_a.clone(), true), (root_b.clone(), false)])));
+        assert!(api.ime_call_context(&inv(Some(&root_a))).unwrap().project_trusted);
+        assert!(!api.ime_call_context(&inv(Some(&root_b))).unwrap().project_trusted);
+        assert!(!api.ime_call_context(&inv(None)).unwrap().project_trusted);
+        let context = api.ime_call_context(&inv(Some(&root_a))).unwrap();
+        assert_eq!(context.workspace_root.as_deref(), Some(ide_core::ipc_path::to_ipc(&root_a).as_str()));
+        // The existing process-trust check still denies the same untrusted root.
+        let cmd =
+            ProcessCommand { program: "unused".into(), approval_root: Some(root_b.clone()), ..Default::default() };
+        assert!(matches!(
+            api.run_process(cmd, None, None, &CancellationToken::new(), Duration::from_secs(1)),
+            Err(HostError::Denied(_))
+        ));
+    }
+
+    #[test]
+    fn call_context_and_attest_focus_use_host_stream_truth() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let api = ime_api(root);
+        let surface = SurfaceId {
+            path: "/work/a.txt".into(),
+            editor_id: Some("ed-1".into()),
+            window_id: Some("main".into()),
+            view_id: Some("view-1".into()),
+        };
+        let invocation = Invocation {
+            client: Some("main".into()),
+            workspace_root: Some(root.to_path_buf()),
+            activation_reason: ActivationReason::Activated,
+            ..Default::default()
+        };
+        // No stream: fields are zero/absent and attestation fails closed.
+        let empty = api.ime_call_context(&invocation).unwrap();
+        assert_eq!((empty.seq, empty.focus_epoch), (0, 0));
+        assert_eq!(empty.context_epoch, None);
+        assert_eq!(empty.surface, None);
+        assert_eq!(empty.activation_reason, "activated");
+        assert!(
+            matches!(api.ime_attest_focus(&invocation, None), Err(HostError::Failed(m)) if m == "host_attestation_unavailable")
+        );
+        // Host-assigned stream truth is returned verbatim.
+        api.shared.event_streams.lock().insert(
+            ("test".into(), Some("main".into())),
+            EventStreamState {
+                seq: 9,
+                focus_epoch: 2,
+                context_epoch: Some("ctx-1".into()),
+                surface: Some(surface.clone()),
+                focus_key: Some("k".into()),
+                focused: true,
+                activation_reason: ActivationReason::Activated,
+            },
+        );
+        let context = api.ime_call_context(&invocation).unwrap();
+        assert_eq!(context.seq, 9);
+        assert_eq!(context.focus_epoch, 2);
+        assert_eq!(context.context_epoch.as_deref(), Some("ctx-1"));
+        assert_eq!(context.surface.as_ref().unwrap().editor_id.as_deref(), Some("ed-1"));
+        let attestation = api.ime_attest_focus(&invocation, Some(&surface)).unwrap();
+        assert_eq!(attestation.level, "window");
+        assert_eq!(attestation.provenance, "host_attested");
+        assert_eq!(attestation.issuer, "openidea-host");
+        assert_eq!(attestation.verification, "editor-surface");
+        assert_eq!((attestation.seq, attestation.focus_epoch), (9, 2));
+        assert_eq!(attestation.window_id.as_deref(), Some("main"));
+        let wrong = SurfaceId { path: "/work/b.txt".into(), ..surface.clone() };
+        assert!(matches!(api.ime_attest_focus(&invocation, Some(&wrong)), Err(HostError::Stale)));
+        let malformed = SurfaceId { path: String::new(), ..surface.clone() };
+        assert!(matches!(api.ime_attest_focus(&invocation, Some(&malformed)), Err(HostError::Invalid(_))));
+        // Windowless activation never attests.
+        let windowless = Invocation { activation_reason: ActivationReason::Idle, ..Default::default() };
+        assert!(
+            matches!(api.ime_attest_focus(&windowless, None), Err(HostError::Failed(m)) if m == "host_attestation_unavailable")
+        );
+        let context = api.ime_call_context(&windowless).unwrap();
+        assert_eq!((context.seq, context.focus_epoch), (0, 0));
+        assert_eq!(context.activation_reason, "idle");
+    }
+
+    #[test]
+    fn subscribe_at_queues_the_initial_focus_snapshot_only_for_the_new_subscription() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = ime_api(dir.path());
+        let editor = ide_plugin::EditorContext {
+            path: dir.path().join("a.txt"),
+            language: "text".into(),
+            selections: vec![],
+            visible_lines: None,
+            editor_id: Some("ed-1".into()),
+        };
+        api.subscribe_at(EventKind::FocusContextChanged, Some("main"), Some(&editor));
+        assert!(
+            api.shared
+                .subscriptions
+                .lock()
+                .kinds
+                .get("test")
+                .is_some_and(|s| s.contains(&EventKind::FocusContextChanged))
+        );
+        {
+            let mut pending = api.shared.pending_focus_snapshots.lock();
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].0, "test");
+            assert_eq!(pending[0].1, "main");
+            assert!(pending[0].2.as_ref().is_some_and(|e| e.editor_id.as_deref() == Some("ed-1")));
+            pending.clear();
+        }
+        // A duplicate subscribe does not queue another snapshot.
+        api.subscribe_at(EventKind::FocusContextChanged, Some("main"), Some(&editor));
+        assert!(api.shared.pending_focus_snapshots.lock().is_empty());
+    }
+}

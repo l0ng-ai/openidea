@@ -105,8 +105,8 @@ use ide_extension::{
 use ide_language::plugin_point::PluginLanguages;
 use ide_language::{LanguageConfig, LanguageRegistry, ProgramPin};
 use ide_plugin::{
-    Actor, ActorError, CANCELLED, CallError, HostApi, HostError, Invocation, Limits, PluginEngine, Runtime,
-    RuntimeSetup,
+    ActivationReason, Actor, ActorError, CANCELLED, CallError, FocusContextChanged, HostApi, HostError, Invocation,
+    Limits, PluginEngine, Runtime, RuntimeSetup, SurfaceId,
 };
 use parking_lot::{Condvar, Mutex, ReentrantMutex, RwLock};
 use serde::{Deserialize, Serialize};
@@ -514,6 +514,58 @@ pub struct PluginHost {
 struct PendingUpdate {
     previous: install::PreviousPackage,
     grant: Option<ledger::Grant>,
+}
+
+fn context_epoch_for(surface: &SurfaceId) -> String {
+    // FNV-1a over (window, editor, path): opaque, stable for one surface, no path/content leakage.
+    let mut hash = 0xcbf29ce484222325u64;
+    for part in
+        [surface.window_id.as_deref().unwrap_or(""), surface.editor_id.as_deref().unwrap_or(""), surface.path.as_str()]
+    {
+        for byte in part.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("ctx-{hash:016x}")
+}
+
+fn surface_key(surface: Option<&SurfaceId>, focused: bool) -> Option<String> {
+    if !focused {
+        return None;
+    }
+    surface.map(|s| {
+        format!(
+            "{}\0{}\0{}\0{}\0{}",
+            s.path,
+            s.editor_id.as_deref().unwrap_or(""),
+            s.window_id.as_deref().unwrap_or(""),
+            s.view_id.as_deref().unwrap_or(""),
+            focused
+        )
+    })
+}
+
+fn surface_from_editor(ctx: &ide_plugin::EditorContext, client: &str) -> SurfaceId {
+    SurfaceId {
+        path: ide_core::ipc_path::to_ipc(&ctx.path),
+        editor_id: ctx.editor_id.clone(),
+        window_id: Some(client.to_owned()),
+        view_id: None,
+    }
+}
+
+fn normalize_surface(mut surface: SurfaceId, client: &str, editor: Option<&ide_plugin::EditorContext>) -> SurfaceId {
+    surface.window_id = Some(client.to_owned());
+    if surface.editor_id.is_none()
+        && let Some(editor) = editor
+        && ide_core::ipc_path::to_ipc(&editor.path) == surface.path
+    {
+        surface.editor_id = editor.editor_id.clone();
+    }
+    surface
 }
 
 impl PluginHost {
@@ -2848,6 +2900,203 @@ impl PluginHost {
         }
     }
 
+    /// The focus/surface state of a posted batch for `client` (before per-plugin index assignment).
+    fn batch_focus_state(&self, client: &str, events: &[WorkbenchEvent]) -> (Option<SurfaceId>, bool) {
+        let editor = self.shared.event_editors.read().get(client).cloned();
+        let mut state = match &editor {
+            Some(ctx) => (Some(surface_from_editor(ctx, client)), true),
+            None => (None, false),
+        };
+        for event in events {
+            match event {
+                WorkbenchEvent::EditorFocused(path) => {
+                    state = match path {
+                        Some(path) => {
+                            let surface = match &editor {
+                                Some(ctx) if ide_core::ipc_path::to_ipc(&ctx.path) == *path => {
+                                    surface_from_editor(ctx, client)
+                                }
+                                _ => SurfaceId {
+                                    path: path.clone(),
+                                    editor_id: None,
+                                    window_id: Some(client.to_owned()),
+                                    view_id: None,
+                                },
+                            };
+                            (Some(surface), true)
+                        }
+                        None => (None, false),
+                    };
+                }
+                WorkbenchEvent::InputModeChanged(mode) => {
+                    let surface = mode
+                        .surface
+                        .clone()
+                        .map(|mut s| {
+                            s.path = mode.path.clone();
+                            normalize_surface(s, client, editor.as_ref())
+                        })
+                        .or_else(|| {
+                            editor.as_ref().map(|ctx| {
+                                let mut s = surface_from_editor(ctx, client);
+                                s.path = mode.path.clone();
+                                s
+                            })
+                        })
+                        .unwrap_or_else(|| SurfaceId {
+                            path: mode.path.clone(),
+                            editor_id: None,
+                            window_id: Some(client.to_owned()),
+                            view_id: None,
+                        });
+                    state = (Some(surface), true);
+                }
+                WorkbenchEvent::InputMethodChanged(changed) => {
+                    let surface = changed
+                        .surface
+                        .clone()
+                        .map(|s| normalize_surface(s, client, editor.as_ref()))
+                        .or_else(|| state.0.clone())
+                        .or_else(|| editor.as_ref().map(|ctx| surface_from_editor(ctx, client)));
+                    let focused = surface.is_some();
+                    state = (surface, focused);
+                }
+                WorkbenchEvent::FocusContextChanged(context) => {
+                    let surface = context.surface.clone().map(|s| normalize_surface(s, client, editor.as_ref()));
+                    state = (surface.clone(), context.focused && surface.is_some());
+                }
+                _ => {}
+            }
+        }
+        state
+    }
+
+    fn flush_pending_focus_snapshots(&self) {
+        let pending = std::mem::take(&mut *self.shared.pending_focus_snapshots.lock());
+        if pending.is_empty() {
+            return;
+        }
+        let subs = self.shared.subscriptions.lock().clone();
+        let now = Instant::now();
+        let mut queues = self.queues.lock();
+        for (plugin_id, client, editor) in pending {
+            let Some(plugin) = self.plugins.read().get(&plugin_id).cloned() else { continue };
+            if !Self::wants(&plugin, EventKind::FocusContextChanged, subs.kinds.get(&plugin_id)) {
+                continue;
+            }
+            let surface = editor.as_ref().map(|ctx| surface_from_editor(ctx, &client));
+            let focused = surface.is_some();
+            let key = (plugin_id.clone(), Some(client.clone()));
+            let mut streams = self.shared.event_streams.lock();
+            let stream = streams.entry(key.clone()).or_default();
+            if stream.activation_reason == ActivationReason::Unknown {
+                stream.activation_reason = ActivationReason::Activated;
+            }
+            let new_key = surface_key(surface.as_ref(), focused);
+            if stream.focus_key != new_key || stream.focused != focused {
+                stream.focus_epoch = stream.focus_epoch.saturating_add(1);
+                stream.focus_key = new_key;
+                stream.focused = focused;
+                stream.surface = surface;
+                stream.context_epoch = stream.surface.as_ref().map(context_epoch_for);
+            }
+            stream.seq = stream.seq.saturating_add(1);
+            let event = WorkbenchEvent::FocusContextChanged(FocusContextChanged {
+                seq: stream.seq,
+                focus_epoch: stream.focus_epoch,
+                context_epoch: stream.context_epoch.clone(),
+                activation_reason: ActivationReason::Activated,
+                focused: stream.focused,
+                surface: stream.surface.clone(),
+            });
+            drop(streams);
+            let queue = queues.entry(key).or_insert_with(|| EventQueue {
+                since: now,
+                last_event: now,
+                events: Vec::new(),
+                files_source: None,
+            });
+            queue.events.push(event);
+        }
+        drop(queues);
+        self.event_wake().notify();
+    }
+
+    fn stamp_events_for_plugin(
+        &self,
+        plugin: &LoadedPlugin,
+        client: Option<&str>,
+        mut wanted: Vec<WorkbenchEvent>,
+        subs: Option<&BTreeSet<EventKind>>,
+        focus_state: Option<(Option<SurfaceId>, bool)>,
+    ) -> Vec<WorkbenchEvent> {
+        let Some(client) = client else { return wanted };
+        let key = (plugin.id().to_owned(), Some(client.to_owned()));
+        let mut streams = self.shared.event_streams.lock();
+        let stream = streams.entry(key).or_default();
+        if stream.activation_reason == ActivationReason::Unknown {
+            stream.activation_reason = ActivationReason::Activated;
+        }
+        if let Some((surface, focused)) = focus_state {
+            let new_key = surface_key(surface.as_ref(), focused);
+            if stream.focus_key != new_key || stream.focused != focused {
+                stream.focus_epoch = stream.focus_epoch.saturating_add(1);
+                stream.focus_key = new_key;
+                stream.focused = focused;
+                stream.surface = surface;
+                stream.context_epoch = stream.surface.as_ref().map(context_epoch_for);
+                if Self::wants(plugin, EventKind::FocusContextChanged, subs)
+                    && !wanted.iter().any(|e| matches!(e, WorkbenchEvent::FocusContextChanged(_)))
+                {
+                    wanted.push(WorkbenchEvent::FocusContextChanged(FocusContextChanged {
+                        seq: 0,
+                        focus_epoch: 0,
+                        context_epoch: None,
+                        activation_reason: ActivationReason::Activated,
+                        focused: false,
+                        surface: None,
+                    }));
+                }
+            }
+        }
+        for event in &mut wanted {
+            stream.seq = stream.seq.saturating_add(1);
+            match event {
+                WorkbenchEvent::InputModeChanged(mode) => {
+                    mode.seq = Some(stream.seq);
+                    mode.focus_epoch = (stream.focus_epoch > 0).then_some(stream.focus_epoch);
+                    mode.context_epoch = stream.context_epoch.clone();
+                    mode.activation_reason = Some(ActivationReason::Activated);
+                    mode.surface = stream.surface.clone().or_else(|| {
+                        Some(SurfaceId {
+                            path: mode.path.clone(),
+                            editor_id: None,
+                            window_id: Some(client.to_owned()),
+                            view_id: None,
+                        })
+                    });
+                }
+                WorkbenchEvent::InputMethodChanged(changed) => {
+                    changed.seq = Some(stream.seq);
+                    changed.focus_epoch = (stream.focus_epoch > 0).then_some(stream.focus_epoch);
+                    changed.context_epoch = stream.context_epoch.clone();
+                    changed.activation_reason = Some(ActivationReason::Activated);
+                    changed.surface = stream.surface.clone();
+                }
+                WorkbenchEvent::FocusContextChanged(context) => {
+                    context.seq = stream.seq;
+                    context.focus_epoch = stream.focus_epoch;
+                    context.context_epoch = stream.context_epoch.clone();
+                    context.activation_reason = ActivationReason::Activated;
+                    context.focused = stream.focused;
+                    context.surface = stream.surface.clone();
+                }
+                _ => {}
+            }
+        }
+        wanted
+    }
+
     pub fn post_events(&self, client: Option<&str>, events: Vec<WorkbenchEvent>) {
         self.post_events_from(client, events, None);
     }
@@ -2865,6 +3114,7 @@ impl PluginHost {
         }
         let subs = self.shared.subscriptions.lock().clone();
         let plugins: Vec<_> = self.plugins.read().values().cloned().collect();
+        let focus_state = client.map(|client| self.batch_focus_state(client, &events));
         let mut per_plugin = Vec::new();
         let client_project = client.and_then(|c| self.shared.project_of(c));
         for p in plugins {
@@ -2901,6 +3151,7 @@ impl PluginHost {
                 })
                 .collect();
             let wanted = Self::filter_path_events(&self.shared, &p, client, &wanted, &subs);
+            let wanted = self.stamp_events_for_plugin(&p, client, wanted, subs.kinds.get(p.id()), focus_state.clone());
             if !wanted.is_empty() {
                 per_plugin.push((p.id().to_owned(), wanted));
             }
@@ -2924,7 +3175,14 @@ impl PluginHost {
             });
             let modes = wanted
                 .iter()
-                .filter(|e| matches!(e, WorkbenchEvent::InputModeChanged(_) | WorkbenchEvent::InputMethodChanged(_)))
+                .filter(|e| {
+                    matches!(
+                        e,
+                        WorkbenchEvent::InputModeChanged(_)
+                            | WorkbenchEvent::InputMethodChanged(_)
+                            | WorkbenchEvent::FocusContextChanged(_)
+                    )
+                })
                 .count();
             wake |= modes > 0;
             if modes != wanted.len() {
@@ -2945,6 +3203,8 @@ impl PluginHost {
             let mut modes = queue.events.iter().filter(|e| matches!(e, WorkbenchEvent::InputModeChanged(_))).count();
             let mut methods =
                 queue.events.iter().filter(|e| matches!(e, WorkbenchEvent::InputMethodChanged(_))).count();
+            let mut focuses =
+                queue.events.iter().filter(|e| matches!(e, WorkbenchEvent::FocusContextChanged(_))).count();
             queue.events.retain(|event| {
                 match event {
                     WorkbenchEvent::InputModeChanged(_) => {
@@ -2956,6 +3216,12 @@ impl PluginHost {
                     WorkbenchEvent::InputMethodChanged(_) => {
                         methods -= 1;
                         if methods == 0 {
+                            return true;
+                        }
+                    }
+                    WorkbenchEvent::FocusContextChanged(_) => {
+                        focuses -= 1;
+                        if focuses == 0 {
                             return true;
                         }
                     }
@@ -3009,6 +3275,7 @@ impl PluginHost {
 
     #[doc(hidden)]
     pub fn flush_events_at(&self, now: Instant) {
+        self.flush_pending_focus_snapshots();
         self.reload_changed_links();
         self.queue_watched_changes(now);
         self.queue_due_timers(now);
@@ -3038,10 +3305,14 @@ impl PluginHost {
                         now.saturating_duration_since(q.last_event) >= *debounce
                             || now.saturating_duration_since(q.since) >= MAX_DEBOUNCE_WAIT
                     });
-                let has_mode = q
-                    .events
-                    .iter()
-                    .any(|e| matches!(e, WorkbenchEvent::InputModeChanged(_) | WorkbenchEvent::InputMethodChanged(_)));
+                let has_mode = q.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        WorkbenchEvent::InputModeChanged(_)
+                            | WorkbenchEvent::InputMethodChanged(_)
+                            | WorkbenchEvent::FocusContextChanged(_)
+                    )
+                });
                 let mode = if has_mode { self.start_mode_delivery(key) } else { None };
                 // Keep subsequent transitions ordered in the capped host queue, not in the
                 // actor's unbounded job channel. File deltas have their own deadline.
@@ -3152,6 +3423,7 @@ impl PluginHost {
             // A mode or input-method handler can be saving the prior state for the next transition.
             && !kinds.contains(&EventKind::InputModeChanged)
             && !kinds.contains(&EventKind::InputMethodChanged)
+            && !kinds.contains(&EventKind::FocusContextChanged)
             && !kinds.contains(&EventKind::Scheduled)
             && !kinds.contains(&EventKind::FilesChanged)
             && !kinds.iter().any(|k| {
@@ -3219,6 +3491,7 @@ impl PluginHost {
             global_settings: false,
             command_chain: Vec::new(),
             git_action: None,
+            activation_reason: ActivationReason::Activated,
         };
         let kinds: BTreeSet<EventKind> = queue.events.iter().map(WorkbenchEvent::kind).collect();
         let filesystem = kinds.contains(&EventKind::FilesChanged);
@@ -4845,6 +5118,11 @@ mod tests {
             path: "/work/sample.txt".into(),
             mode: mode.into(),
             sub: None,
+            seq: None,
+            focus_epoch: None,
+            context_epoch: None,
+            activation_reason: None,
+            surface: None,
         })
     }
 
@@ -4909,7 +5187,12 @@ mod tests {
         let queues = host.queues.lock();
         let queue = queues.values().next().unwrap();
         assert_eq!(queue.events.len(), MAX_QUEUED_EVENTS);
-        assert_eq!(queue.events.first(), Some(&input_mode("normal")));
+        let first = match queue.events.first() {
+            Some(WorkbenchEvent::InputModeChanged(mode)) => mode,
+            other => panic!("expected input-mode-changed, got {other:?}"),
+        };
+        assert_eq!(first.mode, "normal");
+        assert!(first.seq.is_some(), "host assigned the delivered sequence");
         drop(queues);
         host.flush_events();
         assert!(host.wait_events(Duration::from_secs(5)));

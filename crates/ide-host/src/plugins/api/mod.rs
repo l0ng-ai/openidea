@@ -11,9 +11,10 @@ use ide_extension::Package;
 use ide_extension::ledger::{Ledger, Subject};
 use ide_language::ProgramPin;
 use ide_plugin::{
-    CommitChange, CommitDraft, EventKind, HostApi, HostError, HttpRequest, HttpResponse, HttpStreamHead,
-    NotificationLevel, ProcessChunk, ProcessCommand, ProcessOptions, ProcessOutput, Prompt, RepositoryStatus,
-    SettingsTarget, StatusItem,
+    ActivationReason, CallContext, CapabilityGrant, CommitChange, CommitDraft, DisclosureState, EventKind,
+    GuardAttestation, HostApi, HostError, HttpRequest, HttpResponse, HttpStreamHead, Invocation, NotificationLevel,
+    ProcessChunk, ProcessCommand, ProcessOptions, ProcessOutput, Prompt, RepositoryStatus, SettingsTarget, StatusItem,
+    SurfaceId,
 };
 use parking_lot::{Mutex, RwLock};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -1075,6 +1076,19 @@ type ContentRequests = BTreeMap<(String, String, String), (String, Instant)>;
 
 type SettingSnapshots = BTreeMap<(Option<String>, String), BTreeMap<String, String>>;
 
+/// Host-assigned context/sequence state of one plugin+window event stream (API 1.26).
+#[derive(Clone, Debug, Default)]
+pub(super) struct EventStreamState {
+    pub seq: u64,
+    pub focus_epoch: u64,
+    pub context_epoch: Option<String>,
+    pub surface: Option<SurfaceId>,
+    /// Last focus key (`None` when unfocused); a change increments `focus_epoch`.
+    pub focus_key: Option<String>,
+    pub focused: bool,
+    pub activation_reason: ActivationReason,
+}
+
 /// State shared by the host and every plugin's [`PluginApi`].
 pub(super) struct Shared {
     pub sink: Arc<dyn PluginEventSink>,
@@ -1156,6 +1170,12 @@ pub(super) struct Shared {
     /// (plugin, window) → the log tabs its code opened there, oldest first:
     /// what a tab may run when it starts.
     log_tabs: Mutex<HashMap<(String, String), LogTabs>>,
+    /// (plugin, window) → host-owned event stream context (API 1.26).
+    pub(super) event_streams: Mutex<BTreeMap<(String, Option<String>), EventStreamState>>,
+    /// Subscriptions to focus-context-changed waiting for their initial snapshot.
+    pub(super) pending_focus_snapshots: Mutex<Vec<(String, String, Option<ide_plugin::EditorContext>)>>,
+    /// Disclosure UI requests waiting for a host UI implementation (API 1.26).
+    pub(super) pending_disclosures: Mutex<BTreeSet<(String, String)>>,
 }
 
 /// A window's log tabs of one plugin: key → what it runs, oldest first.
@@ -1254,6 +1274,9 @@ impl Shared {
             diagnostics: Mutex::default(),
             project_generations: Mutex::default(),
             log_tabs: Mutex::default(),
+            event_streams: Mutex::default(),
+            pending_focus_snapshots: Mutex::default(),
+            pending_disclosures: Mutex::default(),
         })
     }
 
@@ -1764,6 +1787,46 @@ pub(super) struct PluginApi {
 impl PluginApi {
     fn id(&self) -> &str {
         self.pkg.id()
+    }
+
+    /// The ledger subject of this plugin (installed by id, else by package path).
+    fn ledger_subject(&self) -> Subject {
+        let installed = Subject::Installed(self.id().to_owned());
+        if self.shared.ledger.lock().get(&installed).is_some() {
+            installed
+        } else {
+            Subject::Path(self.pkg.dir.clone())
+        }
+    }
+
+    /// The #10722/#10960 process-trust predicate for an invocation root (`None`
+    /// denies when any open project is untrusted).
+    fn process_trusted(&self, root: Option<&Path>) -> bool {
+        match root {
+            Some(root) => self.shared.workspace().is_none_or(|workspace| workspace.trusted(root)),
+            None => self
+                .shared
+                .workspace()
+                .is_none_or(|workspace| workspace.projects().iter().all(|p| workspace.trusted(p))),
+        }
+    }
+
+    fn disclosure_state(&self, kind: &str) -> Result<DisclosureState, HostError> {
+        let Some(required) = ide_extension::disclosure_required(kind) else {
+            return Err(HostError::Invalid(format!("unknown disclosure kind: {kind}")));
+        };
+        let subject = self.ledger_subject();
+        let ledger = self.shared.ledger.lock();
+        let acknowledged = ledger
+            .get(&subject)
+            .is_some_and(|grant| grant.disclosure_acknowledged(kind, ide_extension::DISCLOSURE_VERSION));
+        Ok(DisclosureState {
+            kind: kind.to_owned(),
+            required,
+            acknowledged,
+            version: ide_extension::DISCLOSURE_VERSION.to_owned(),
+            text: ide_extension::disclosure_text(kind).map(str::to_owned),
+        })
     }
 
     fn project_view_pane(&self, view: &str, allow_project: bool) -> Result<(), HostError> {
@@ -4582,6 +4645,148 @@ impl HostApi for PluginApi {
             return Err(HostError::Failed(format!("{} stdout exceeded 16 MiB limit", cmd.program)));
         }
         Ok(ProcessOutput { status: status.code(), stdout, stderr })
+    }
+
+    fn ime_capability_grants(&self) -> Result<Vec<CapabilityGrant>, HostError> {
+        let subject = self.ledger_subject();
+        let ledger = self.shared.ledger.lock();
+        let grant = ledger.get(&subject);
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        for cap in self.pkg.manifest.capabilities.all() {
+            let key = cap.to_string();
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let required = self.pkg.manifest.capabilities.required.contains(cap);
+            let optional = self.pkg.manifest.capabilities.is_optional(cap);
+            let granted = grant.is_some_and(|g| g.has(cap));
+            let consent = grant.map_or("not_requested", |g| g.consent(cap));
+            let (disclosure_acknowledged, disclosure_version) =
+                if ide_extension::disclosure_required(&key) == Some(true) {
+                    match grant.and_then(|g| g.disclosures.get(&key)) {
+                        Some(ack) if ack.acknowledged => (true, ack.version.clone()),
+                        _ => (false, None),
+                    }
+                } else {
+                    (false, None)
+                };
+            out.push(CapabilityGrant {
+                capability: key,
+                declared: true,
+                required,
+                optional,
+                granted,
+                consent: consent.to_owned(),
+                disclosure_acknowledged,
+                disclosure_version,
+                reason: None,
+            });
+        }
+        Ok(out)
+    }
+
+    fn ime_disclosure_state(&self, kind: &str) -> Result<DisclosureState, HostError> {
+        self.disclosure_state(kind)
+    }
+
+    fn ime_request_disclosure(&self, kind: &str) -> Result<DisclosureState, HostError> {
+        let state = self.disclosure_state(kind)?;
+        self.shared.pending_disclosures.lock().insert((self.id().to_owned(), kind.to_owned()));
+        let _ = state;
+        Err(HostError::Failed("disclosure_ui_unavailable".into()))
+    }
+
+    fn ime_call_context(&self, invocation: &Invocation) -> Result<CallContext, HostError> {
+        let key = (self.id().to_owned(), invocation.client.clone());
+        let stream = self.shared.event_streams.lock().get(&key).cloned();
+        let (seq, focus_epoch, context_epoch, surface, stream_reason) = match stream {
+            Some(stream) => {
+                (stream.seq, stream.focus_epoch, stream.context_epoch, stream.surface, stream.activation_reason)
+            }
+            None => (0, 0, None, None, ActivationReason::Unknown),
+        };
+        let activation_reason = if invocation.activation_reason != ActivationReason::Unknown {
+            invocation.activation_reason
+        } else {
+            stream_reason
+        };
+        Ok(CallContext {
+            seq,
+            focus_epoch,
+            context_epoch,
+            activation_reason: activation_reason.as_str().to_owned(),
+            surface,
+            workspace_root: invocation.workspace_root.as_deref().map(to_ipc),
+            project_trusted: self.process_trusted(invocation.workspace_root.as_deref()),
+        })
+    }
+
+    fn ime_attest_focus(
+        &self,
+        invocation: &Invocation,
+        expected: Option<&SurfaceId>,
+    ) -> Result<GuardAttestation, HostError> {
+        if let Some(expected) = expected
+            && (expected.path.is_empty() || expected.path.len() > 8 << 10 || expected.path.contains('\0'))
+        {
+            return Err(HostError::Invalid("surface path must be 1 to 8192 bytes".into()));
+        }
+        let Some(client) = invocation.client.as_deref() else {
+            return Err(HostError::Failed("host_attestation_unavailable".into()));
+        };
+        let stream = self
+            .shared
+            .event_streams
+            .lock()
+            .get(&(self.id().to_owned(), Some(client.to_owned())))
+            .cloned()
+            .ok_or_else(|| HostError::Failed("host_attestation_unavailable".into()))?;
+        let (Some(surface), Some(context_epoch)) = (stream.surface.as_ref(), stream.context_epoch.as_ref()) else {
+            return Err(HostError::Failed("host_attestation_unavailable".into()));
+        };
+        if stream.seq == 0 || stream.focus_epoch == 0 || !stream.focused {
+            return Err(HostError::Failed("host_attestation_unavailable".into()));
+        }
+        if let Some(expected) = expected {
+            let matches = expected.path == surface.path
+                && expected.editor_id.as_ref().is_none_or(|v| surface.editor_id.as_deref() == Some(v))
+                && expected.window_id.as_ref().is_none_or(|v| surface.window_id.as_deref() == Some(v))
+                && expected.view_id.as_ref().is_none_or(|v| surface.view_id.as_deref() == Some(v));
+            if !matches {
+                return Err(HostError::Stale);
+            }
+        }
+        Ok(GuardAttestation {
+            level: "window".into(),
+            provenance: "host_attested".into(),
+            mechanism: "host-editor-window-surface".into(),
+            issuer: "openidea-host".into(),
+            seq: stream.seq,
+            focus_epoch: stream.focus_epoch,
+            context_epoch: Some(context_epoch.clone()),
+            surface: Some(surface.clone()),
+            app_id: None,
+            window_id: Some(client.to_owned()),
+            verification: "editor-surface".into(),
+        })
+    }
+
+    fn subscribe_at(&self, kind: EventKind, client: Option<&str>, editor: Option<&ide_plugin::EditorContext>) {
+        if kind != EventKind::FocusContextChanged {
+            self.subscribe(kind);
+            return;
+        }
+        if self.shared.subscriptions.lock().set(self.id(), kind) {
+            if let Some(client) = client {
+                self.shared.pending_focus_snapshots.lock().push((
+                    self.id().to_owned(),
+                    client.to_owned(),
+                    editor.cloned(),
+                ));
+            }
+            self.shared.sink.emit(None, PluginEvent::SubscriptionsChanged);
+        }
     }
 
     fn subscribe(&self, kind: EventKind) {

@@ -1,0 +1,113 @@
+package openidea:plugin@1.26.0;
+
+/// Records of the host IME integration queries (API 1.26).
+interface ime-types {
+
+    use types.{error};
+
+    /// Opaque identity of an editor surface. `path` is the editor's file path
+    /// (IPC form); `editor-id`, `window-id` and `view-id` are host-generated
+    /// opaque identifiers when known.
+    record surface-id {
+        path: string,
+        editor-id: option<string>,
+        window-id: option<string>,
+        view-id: option<string>,
+    }
+
+    /// Truth about one capability the plugin declares (API 1.26).
+    record capability-grant {
+        capability: string,
+        declared: bool,
+        required: bool,
+        optional: bool,
+        granted: bool,
+        /// `not_requested` | `pending` | `granted` | `declined` | `revoked`.
+        consent: string,
+        disclosure-acknowledged: bool,
+        disclosure-version: option<string>,
+        reason: option<string>,
+    }
+
+    /// Host-owned disclosure state for a disclosure kind (API 1.26):
+    /// `app_level_guard`, `ime.host` or `ime.host_control`.
+    record disclosure-state-info {
+        kind: string,
+        required: bool,
+        acknowledged: bool,
+        version: string,
+        text: option<string>,
+    }
+
+    /// Host truth about the invoking call's context and project trust (API 1.26).
+    record call-context-info {
+        /// Per plugin+window event/invocation stream; `0` when there is no
+        /// stream (for example a windowless activation).
+        seq: u64,
+        focus-epoch: u64,
+        context-epoch: option<string>,
+        /// `activated` | `idle` | `disabled` | `shutdown` | `unknown`.
+        activation-reason: string,
+        surface: option<surface-id>,
+        workspace-root: option<string>,
+        /// True iff the host would allow process execution for this invocation
+        /// under the project trust rules.
+        project-trusted: bool,
+    }
+
+    /// Host-attested focus evidence (API 1.26). Only the host can produce
+    /// `host_attested` provenance; it is never fabricated.
+    record guard-attestation {
+        /// `none` | `app` | `window` | `widget` (achieved by the host).
+        level: string,
+        /// Always `host_attested`.
+        provenance: string,
+        mechanism: string,
+        issuer: string,
+        seq: u64,
+        focus-epoch: u64,
+        context-epoch: option<string>,
+        surface: option<surface-id>,
+        app-id: option<string>,
+        window-id: option<string>,
+        /// `native-os` | `editor-surface`.
+        verification: string,
+    }
+
+}
+
+/// Host IME integration queries (API 1.26). Requires the `ime.host` capability
+/// and its grant/consent. Host answers come from the grant ledger, consent,
+/// disclosure and workspace trust state, never from manifest declarations or
+/// plugin output.
+interface ime {
+    use types.{error};
+    use ime-types.{
+        surface-id,
+        capability-grant,
+        disclosure-state-info,
+        call-context-info,
+        guard-attestation,
+    };
+
+    /// The plugin's own declared capabilities and their host grant/consent
+    /// state. Requires `ime.host`.
+    capability-grants: func() -> result<list<capability-grant>, error>;
+
+    /// Host disclosure state for `kind`. Requires `ime.host`.
+    disclosure-state: func(kind: string) -> result<disclosure-state-info, error>;
+
+    /// Asks the host to show the disclosure UI for `kind` and returns the
+    /// updated state. Fails with `failed("disclosure_ui_unavailable")` when no
+    /// host UI is available. Requires `ime.host`.
+    request-disclosure: func(kind: string) -> result<disclosure-state-info, error>;
+
+    /// The invoking call's host context and project trust. Requires `ime.host`.
+    call-context: func() -> result<call-context-info, error>;
+
+    /// Host-attested focus for the current surface (API 1.26). Fails with
+    /// `failed("host_attestation_unavailable")` when the host cannot prove
+    /// focus, `stale` when `expected` does not match, and `invalid` for a
+    /// malformed `expected`. Requires `ime.host`.
+    attest-focus: func(expected: option<surface-id>) -> result<guard-attestation, error>;
+}

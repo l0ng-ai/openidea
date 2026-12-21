@@ -296,6 +296,11 @@ struct State {
     settings: BTreeMap<String, String>,
     locale: Option<String>,
     http_environments: BTreeMap<String, String>,
+    ime_capability_grants: BTreeMap<String, CapabilityGrant>,
+    ime_disclosures: BTreeMap<String, DisclosureState>,
+    ime_call_context: CallContext,
+    ime_attestation: Option<Result<GuardAttestation, Error>>,
+    ime_requested_disclosures: Vec<String>,
 }
 
 /// What the plugin sent a language server.
@@ -363,6 +368,8 @@ const ALL: &[&str] = &[
     "agents.limits",
     "run.output",
     "code.semantics",
+    "ime.host",
+    "ime.host_control",
 ];
 
 impl MockHost {
@@ -530,6 +537,11 @@ impl MockHost {
         let state = Rc::new(RefCell::new(State {
             capabilities: ALL.iter().map(|s| (*s).to_owned()).collect(),
             root: Some("/project".into()),
+            ime_call_context: CallContext {
+                activation_reason: "activated".into(),
+                project_trusted: true,
+                ..Default::default()
+            },
             ..State::default()
         }));
         CURRENT.with(|c| *c.borrow_mut() = Some(state.clone()));
@@ -1270,6 +1282,31 @@ impl MockHost {
 
     pub fn process_runs(&self) -> Vec<ProcessRun> {
         self.state.borrow().runs.clone()
+    }
+
+    /// Replaces the capability-grant list returned by [`crate::ime::capability_grants`].
+    pub fn set_capability_grants(&self, grants: Vec<CapabilityGrant>) {
+        self.state.borrow_mut().ime_capability_grants = grants.into_iter().map(|g| (g.capability.clone(), g)).collect();
+    }
+
+    /// Replaces the disclosure state returned for `state.kind`.
+    pub fn set_disclosure_state(&self, state: DisclosureState) {
+        self.state.borrow_mut().ime_disclosures.insert(state.kind.clone(), state);
+    }
+
+    /// Configures the result of [`crate::ime::call_context`].
+    pub fn set_call_context(&self, context: CallContext) {
+        self.state.borrow_mut().ime_call_context = context;
+    }
+
+    /// Configures the result of [`crate::ime::attest_focus`].
+    pub fn set_guard_attestation(&self, result: Result<GuardAttestation, Error>) {
+        self.state.borrow_mut().ime_attestation = Some(result);
+    }
+
+    /// Disclosure kinds passed to [`crate::ime::request_disclosure`], in order.
+    pub fn ime_requested_disclosures(&self) -> Vec<String> {
+        self.state.borrow().ime_requested_disclosures.clone()
     }
 
     /// A context as `activate` receives it.
@@ -2789,6 +2826,103 @@ pub mod current {
         })
     }
 
+    const IME_DISCLOSURE_VERSION: &str = "2026-12-20.1";
+
+    fn disclosure_kind(kind: &str) -> Result<&'static str, Error> {
+        match kind {
+            "app_level_guard" => Ok("App-level switching only; not window activated"),
+            "ime.host" => Ok(
+                "Allow this plugin to read the host's capability grants, disclosure state, call context and host-attested focus",
+            ),
+            "ime.host_control" => Ok("Allow this plugin to observe and control the host's native IME session"),
+            other => Err(Error::Invalid(format!("unknown disclosure kind: {other}"))),
+        }
+    }
+
+    fn disclosure_for(s: &State, kind: &str) -> Result<DisclosureState, Error> {
+        let text = disclosure_kind(kind)?;
+        Ok(s.ime_disclosures.get(kind).cloned().unwrap_or_else(|| DisclosureState {
+            kind: kind.to_owned(),
+            required: true,
+            acknowledged: false,
+            version: IME_DISCLOSURE_VERSION.into(),
+            text: Some(text.into()),
+        }))
+    }
+
+    pub fn ime_capability_grants() -> Result<Vec<CapabilityGrant>, Error> {
+        with(|s| {
+            require(s, "ime.host")?;
+            if !s.ime_capability_grants.is_empty() {
+                return Ok(s.ime_capability_grants.values().cloned().collect());
+            }
+            Ok(vec![CapabilityGrant {
+                capability: "ime.host".into(),
+                declared: true,
+                required: false,
+                optional: true,
+                granted: true,
+                consent: "granted".into(),
+                disclosure_acknowledged: false,
+                disclosure_version: None,
+                reason: None,
+            }])
+        })
+    }
+
+    pub fn ime_disclosure_state(kind: &str) -> Result<DisclosureState, Error> {
+        with(|s| {
+            require(s, "ime.host")?;
+            disclosure_for(s, kind)
+        })
+    }
+
+    pub fn ime_request_disclosure(kind: &str) -> Result<DisclosureState, Error> {
+        with(|s| {
+            require(s, "ime.host")?;
+            let state = disclosure_for(s, kind)?;
+            s.ime_requested_disclosures.push(kind.to_owned());
+            Ok(state)
+        })
+    }
+
+    pub fn ime_call_context() -> Result<CallContext, Error> {
+        with(|s| {
+            require(s, "ime.host")?;
+            Ok(s.ime_call_context.clone())
+        })
+    }
+
+    fn surface_matches(expected: &SurfaceId, current: &SurfaceId) -> bool {
+        expected.path == current.path
+            && expected.editor_id.as_ref().is_none_or(|v| current.editor_id.as_deref() == Some(v))
+            && expected.window_id.as_ref().is_none_or(|v| current.window_id.as_deref() == Some(v))
+            && expected.view_id.as_ref().is_none_or(|v| current.view_id.as_deref() == Some(v))
+    }
+
+    pub fn ime_attest_focus(expected: Option<&SurfaceId>) -> Result<GuardAttestation, Error> {
+        with(|s| {
+            require(s, "ime.host")?;
+            if let Some(expected) = expected
+                && (expected.path.is_empty() || expected.path.len() > 8 << 10)
+            {
+                return Err(Error::Invalid("surface path must be 1 to 8192 bytes".into()));
+            }
+            match s.ime_attestation.clone() {
+                Some(Ok(attestation)) => {
+                    if let Some(expected) = expected
+                        && !attestation.surface.as_ref().is_some_and(|current| surface_matches(expected, current))
+                    {
+                        return Err(Error::Stale);
+                    }
+                    Ok(attestation)
+                }
+                Some(Err(e)) => Err(e),
+                None => Err(Error::Failed("host_attestation_unavailable".into())),
+            }
+        })
+    }
+
     pub fn pending_commit() -> Result<Option<CommitDraft>, Error> {
         with(|s| {
             require(s, "vcs.read")?;
@@ -2900,6 +3034,7 @@ pub mod current {
                 EventKind::ActionPerformed | EventKind::InputModeChanged | EventKind::InputMethodChanged => {
                     Some("events.input")
                 }
+                EventKind::FocusContextChanged => Some("events"),
                 EventKind::RunOutput => Some("run.output"),
                 EventKind::AgentLimitsChanged => Some("agents.limits"),
                 EventKind::Scheduled

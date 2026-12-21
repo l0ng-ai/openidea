@@ -54,6 +54,7 @@ mod plugin_database_open;
 mod plugin_dependencies;
 mod plugin_diagnostics;
 mod plugin_hover;
+mod plugin_ime_host;
 mod plugin_indexing;
 mod plugin_inlay_hints;
 mod plugin_input_method;

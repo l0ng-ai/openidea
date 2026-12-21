@@ -15,6 +15,7 @@
 //! extension points) and `ide-plugin` (Wasm) ← `ide-host` (assembly).
 
 mod capability;
+pub use capability::{DISCLOSURE_KINDS, DISCLOSURE_VERSION, disclosure_required, disclosure_text};
 mod index;
 pub mod ledger;
 mod manifest;

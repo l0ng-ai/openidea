@@ -2162,12 +2162,14 @@ export const commands = {
 	/**  Parses one batch of an owned test configuration's output. */
 	pluginParseTestResults: (config: string, chunk: string) => typedError<PluginTestEvent[] | null, IdeError>(__TAURI_INVOKE("plugin_parse_test_results", { config, chunk })),
 	/**  Workbench events from this window (only the kinds of `plugin_event_kinds`). */
-	pluginPostEvents: (events: WorkbenchEvent[], editor: {
+	pluginPostEvents: (events: WorkbenchEvent_Deserialize[], editor: {
 	path: string,
 	language: string,
 	selections: Range[],
 	/**  First and last document line on screen (0-based, inclusive); absent from older clients. */
 	visibleLines?: [number, number] | null,
+	/**  Stable editor instance id from the UI (API 1.26); absent from older clients. */
+	editorId?: string | null,
 } | null) => __TAURI_INVOKE<void>("plugin_post_events", { events, editor }),
 	/**  Revalidates a plugin run's executable before debugging, including reruns. */
 	pluginPrepareDebugRun: (config: RunConfig_Deserialize) => typedError<RunConfig_Serialize, IdeError>(__TAURI_INVOKE("plugin_prepare_debug_run", { config })),
@@ -2204,6 +2206,8 @@ export const commands = {
 	selections: Range[],
 	/**  First and last document line on screen (0-based, inclusive); absent from older clients. */
 	visibleLines?: [number, number] | null,
+	/**  Stable editor instance id from the UI (API 1.26); absent from older clients. */
+	editorId?: string | null,
 } | null, paths: string[] | null, settingsScope: "global" | "project" | null, commandChain: string[] | null, request: number | null) => typedError<string | null, IdeError>(__TAURI_INVOKE("plugin_run_command", { pluginId, commandId, arg, editor, paths, settingsScope, commandChain, request })),
 	/**  Completions for a field of a plugin's own run configuration (API 1.18). */
 	pluginRunConfigurationComplete: (configId: string, field: string, text: string, caret: number) => typedError<RunConfigCompletion[], IdeError>(__TAURI_INVOKE("plugin_run_configuration_complete", { configId, field, text, caret })),
@@ -2214,6 +2218,8 @@ export const commands = {
 	selections: Range[],
 	/**  First and last document line on screen (0-based, inclusive); absent from older clients. */
 	visibleLines?: [number, number] | null,
+	/**  Stable editor instance id from the UI (API 1.26); absent from older clients. */
+	editorId?: string | null,
 } | null) => typedError<string | null, IdeError>(__TAURI_INVOKE("plugin_run_git_command", { pluginId, commandId, context, editor })),
 	/**  Reads an incremental chunk of an authorized log file for a plugin run session. */
 	pluginRunLogTail: (pluginId: string, path: string, offset: number, maxBytes: number | null) => typedError<PluginLogTailChunk, IdeError>(__TAURI_INVOKE("plugin_run_log_tail", { pluginId, path, offset, maxBytes })),
@@ -2244,6 +2250,8 @@ export const commands = {
 	selections: Range[],
 	/**  First and last document line on screen (0-based, inclusive); absent from older clients. */
 	visibleLines?: [number, number] | null,
+	/**  Stable editor instance id from the UI (API 1.26); absent from older clients. */
+	editorId?: string | null,
 } | null) => __TAURI_INVOKE<void>("plugin_set_active_file", { path, editor }),
 	/**  Grants or revokes one declared capability. */
 	pluginSetCapability: (id: string, capability: string, granted: boolean) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_set_capability", { id, capability, granted })),
@@ -2304,6 +2312,8 @@ export const commands = {
 	selections: Range[],
 	/**  First and last document line on screen (0-based, inclusive); absent from older clients. */
 	visibleLines?: [number, number] | null,
+	/**  Stable editor instance id from the UI (API 1.26); absent from older clients. */
+	editorId?: string | null,
 } | null) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_view_event", { pluginId, view, event, doc, editor })),
 	/**
 	 *  Content of a plugin view (`doc`: the document of a custom editor; `editor`: for
@@ -2318,6 +2328,8 @@ export const commands = {
 	selections: Range[],
 	/**  First and last document line on screen (0-based, inclusive); absent from older clients. */
 	visibleLines?: [number, number] | null,
+	/**  Stable editor instance id from the UI (API 1.26); absent from older clients. */
+	editorId?: string | null,
 } | null) => typedError<View, IdeError>(__TAURI_INVOKE("plugin_view_render", { pluginId, view, viewport, doc, editor })),
 	/**
 	 *  The page of a plugin's web view or custom editor (`web = …`). Projectless
@@ -4021,6 +4033,9 @@ export type ActionsOnSaveSettings = {
 	/**  Run code cleanup (`source.fixAll`). */
 	cleanup?: boolean,
 };
+
+/**  Why the host activated or invoked a plugin stream (API 1.26). */
+export type ActivationReason = "activated" | "idle" | "disabled" | "shutdown" | "unknown";
 
 /**  Snapshot of a running host-level background task for newly opened windows. */
 export type ActiveTask = {
@@ -11662,9 +11677,16 @@ export type ErrorKind = "notFound" | "alreadyExists" | "permissionDenied" | "inv
 export type EventKind = "document-changed" | "websocket-ready" | "file-closed" | "settings-changed" | "input-mode-changed" | 
 /**
  *  The OS keyboard layout or IME open state changed (API 1.25):
- *  JSON `{language, hkl, imeOpen}` (`Event::Other`, requires `events.input`).
+ *  JSON `{language, hkl, imeOpen}` plus optional API 1.26 host metadata
+ *  (`Event::Other`, requires `events.input`).
  */
-"input-method-changed" | "run-started" | "run-output" | "run-exited" | "terminal-exited" | "content-tab-action" | "diff-review-action" | "extensions-changed" | "file-opened" | "file-saved" | "files-changed" | "editor-focused" | "caret-moved" | "action-performed" | "vcs-changed" | 
+"input-method-changed" | 
+/**
+ *  The focused editor surface/context changed (API 1.26): JSON
+ *  `{seq, focus_epoch, context_epoch, activation_reason, focused, surface}`
+ *  (`Event::Other`, requires `events`).
+ */
+"focus-context-changed" | "run-started" | "run-output" | "run-exited" | "terminal-exited" | "content-tab-action" | "diff-review-action" | "extensions-changed" | "file-opened" | "file-saved" | "files-changed" | "editor-focused" | "caret-moved" | "action-performed" | "vcs-changed" | 
 /**  Problems of the window's files changed (a language server or a report). */
 "problems-changed" | 
 /**  A project was closed (or its window closed): the project root path. */
@@ -12274,6 +12296,29 @@ export type FlutterVersion = {
 	frameworkVersion?: string,
 	channel?: string | null,
 	dartSdkVersion?: string | null,
+};
+
+/**  The focused editor surface/context changed (API 1.26). */
+export type FocusContextChanged = FocusContextChanged_Serialize | FocusContextChanged_Deserialize;
+
+/**  The focused editor surface/context changed (API 1.26). */
+export type FocusContextChanged_Deserialize = {
+	seq: number,
+	focus_epoch: number,
+	context_epoch?: string | null,
+	activation_reason: ActivationReason,
+	focused: boolean,
+	surface?: SurfaceId_Deserialize | null,
+};
+
+/**  The focused editor surface/context changed (API 1.26). */
+export type FocusContextChanged_Serialize = {
+	seq: number,
+	focus_epoch: number,
+	context_epoch?: string | null,
+	activation_reason: ActivationReason,
+	focused: boolean,
+	surface?: SurfaceId_Serialize | null,
 };
 
 export type FocusedEditor = {
@@ -14074,14 +14119,46 @@ export type InlineCompletionSettings = {
 	disabledLanguages?: string[],
 };
 
-/**  OS input-method state delivered to `input-method-changed` subscribers (API 1.25). */
-export type InputMethodChangedEvent = {
+/**
+ *  OS input-method state delivered to `input-method-changed` subscribers (API 1.25).
+ *  API 1.26 adds optional host-owned metadata with snake_case JSON keys.
+ */
+export type InputMethodChangedEvent = InputMethodChangedEvent_Serialize | InputMethodChangedEvent_Deserialize;
+
+/**
+ *  OS input-method state delivered to `input-method-changed` subscribers (API 1.25).
+ *  API 1.26 adds optional host-owned metadata with snake_case JSON keys.
+ */
+export type InputMethodChangedEvent_Deserialize = {
 	/**  `CN` while a Chinese layout's IME is open, `EN` otherwise. */
 	language: string,
 	/**  Active keyboard layout, as 8 hex digits of its Win32 HKL value. */
 	hkl: string,
 	/**  Whether the IME is open. */
 	imeOpen: boolean,
+	seq?: number | null,
+	focus_epoch?: number | null,
+	context_epoch?: string | null,
+	activation_reason?: ActivationReason | null,
+	surface?: SurfaceId_Deserialize | null,
+};
+
+/**
+ *  OS input-method state delivered to `input-method-changed` subscribers (API 1.25).
+ *  API 1.26 adds optional host-owned metadata with snake_case JSON keys.
+ */
+export type InputMethodChangedEvent_Serialize = {
+	/**  `CN` while a Chinese layout's IME is open, `EN` otherwise. */
+	language: string,
+	/**  Active keyboard layout, as 8 hex digits of its Win32 HKL value. */
+	hkl: string,
+	/**  Whether the IME is open. */
+	imeOpen: boolean,
+	seq?: number | null,
+	focus_epoch?: number | null,
+	context_epoch?: string | null,
+	activation_reason?: ActivationReason | null,
+	surface?: SurfaceId_Serialize | null,
 };
 
 /**  One installed keyboard layout, identified by the Win32 HKL pointer value. */
@@ -14098,10 +14175,32 @@ export type InputMethodState = {
 };
 
 /**  The focused editor's input mode and optional visual sub-mode. */
-export type InputMode = {
+export type InputMode = InputMode_Serialize | InputMode_Deserialize;
+
+/**  The focused editor's input mode and optional visual sub-mode. */
+export type InputMode_Deserialize = {
 	path: string,
 	mode: string,
 	sub: string | null,
+	/**  Host event stream sequence for this plugin+window (API 1.26). */
+	seq?: number | null,
+	focus_epoch?: number | null,
+	context_epoch?: string | null,
+	activation_reason?: ActivationReason | null,
+	surface?: SurfaceId_Deserialize | null,
+};
+
+/**  The focused editor's input mode and optional visual sub-mode. */
+export type InputMode_Serialize = {
+	path: string,
+	mode: string,
+	sub: string | null,
+	/**  Host event stream sequence for this plugin+window (API 1.26). */
+	seq?: number | null,
+	focus_epoch?: number | null,
+	context_epoch?: string | null,
+	activation_reason?: ActivationReason | null,
+	surface?: SurfaceId_Serialize | null,
 };
 
 export type InspectEvent = 
@@ -17404,12 +17503,28 @@ export type PluginContextKey = {
 };
 
 /**  The focused editor when a plugin command is invoked. */
-export type PluginEditor = {
+export type PluginEditor = PluginEditor_Serialize | PluginEditor_Deserialize;
+
+/**  The focused editor when a plugin command is invoked. */
+export type PluginEditor_Deserialize = {
 	path: string,
 	language: string,
 	selections: Range[],
 	/**  First and last document line on screen (0-based, inclusive); absent from older clients. */
 	visibleLines?: [number, number] | null,
+	/**  Stable editor instance id from the UI (API 1.26); absent from older clients. */
+	editorId?: string | null,
+};
+
+/**  The focused editor when a plugin command is invoked. */
+export type PluginEditor_Serialize = {
+	path: string,
+	language: string,
+	selections: Range[],
+	/**  First and last document line on screen (0-based, inclusive); absent from older clients. */
+	visibleLines: [number, number] | null,
+	/**  Stable editor instance id from the UI (API 1.26); absent from older clients. */
+	editorId?: string | null,
 };
 
 /**  A route as the UI gets it. */
@@ -21461,6 +21576,25 @@ export type SubagentUsageSummary = {
 
 export type SubmoduleRollbackSource = "head" | "index";
 
+/**  Opaque editor surface identity (API 1.26). */
+export type SurfaceId = SurfaceId_Serialize | SurfaceId_Deserialize;
+
+/**  Opaque editor surface identity (API 1.26). */
+export type SurfaceId_Deserialize = {
+	path: string,
+	editor_id?: string | null,
+	window_id?: string | null,
+	view_id?: string | null,
+};
+
+/**  Opaque editor surface identity (API 1.26). */
+export type SurfaceId_Serialize = {
+	path: string,
+	editor_id?: string | null,
+	window_id?: string | null,
+	view_id?: string | null,
+};
+
 /**  One entry returned by `svn_compare_with_url`. */
 export type SvnBranchCompareEntry = {
 	path: string,
@@ -23582,13 +23716,18 @@ export type WindowTab_Serialize = {
 };
 
 /**  A workbench event delivered to plugins. */
-export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged } | { kind: "websocketReady"; value: WebsocketReady } | { kind: "runStarted"; value: RunStarted } | { kind: "runOutput"; value: RunOutputEvent } | { kind: "runExited"; value: RunExited } | { kind: "terminalExited"; value: TerminalExited } | { kind: "contentTabAction"; value: ContentTabAction } | { kind: "diffReviewAction"; value: DiffReviewEvent } | { kind: "fileClosed"; value: string } | { kind: "settingsChanged"; value: string[] } | 
+export type WorkbenchEvent = WorkbenchEvent_Serialize | WorkbenchEvent_Deserialize;
+
+/**  A workbench event delivered to plugins. */
+export type WorkbenchEvent_Deserialize = { kind: "documentChanged"; value: DocumentChanged } | { kind: "websocketReady"; value: WebsocketReady } | { kind: "runStarted"; value: RunStarted } | { kind: "runOutput"; value: RunOutputEvent } | { kind: "runExited"; value: RunExited } | { kind: "terminalExited"; value: TerminalExited } | { kind: "contentTabAction"; value: ContentTabAction } | { kind: "diffReviewAction"; value: DiffReviewEvent } | { kind: "fileClosed"; value: string } | { kind: "settingsChanged"; value: string[] } | 
 /**  Ids of extension points the receiving plugin declares whose contributions changed. */
-{ kind: "extensionsChanged"; value: string[] } | { kind: "inputModeChanged"; value: InputMode } | 
+{ kind: "extensionsChanged"; value: string[] } | { kind: "inputModeChanged"; value: InputMode_Deserialize } | 
 /**  The OS keyboard layout or IME open state changed (API 1.25). */
-{ kind: "inputMethodChanged"; value: InputMethodChangedEvent } | { kind: "fileOpened"; value: string } | { kind: "fileSaved"; value: string } | { kind: "filesChanged"; value: FilesChanged } | { kind: "editorFocused"; value: string | null } | { kind: "caretMoved"; value: CaretMoved } | { kind: "actionPerformed"; value: ActionPerformed } | { kind: "vcsChanged"; value: string } | 
+{ kind: "inputMethodChanged"; value: InputMethodChangedEvent_Deserialize } | 
+/**  The focused editor surface/context changed (API 1.26). */
+{ kind: "focusContextChanged"; value: FocusContextChanged_Deserialize } | { kind: "fileOpened"; value: string } | { kind: "fileSaved"; value: string } | { kind: "filesChanged"; value: FilesChanged } | { kind: "editorFocused"; value: string | null } | { kind: "caretMoved"; value: CaretMoved } | { kind: "actionPerformed"; value: ActionPerformed } | { kind: "vcsChanged"; value: string } | 
 /**  Problems of the window's files changed; plugins re-read `problems`. */
-{ kind: "problemsChanged" } | 
+({ kind: "problemsChanged" }) & { value?: never } | 
 /**  A project closed (API 1.18); payload is the canonical absolute root path. */
 { kind: "projectClosed"; value: string } | 
 /**
@@ -23608,7 +23747,40 @@ export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged }
 /**  An agent provider's cached usage limits changed or were cleared (API 1.24). */
 { kind: "agentLimitsChanged"; value: AgentLimitsChangedEvent } | 
 /**  The native HTTP Client active environment changed for a file. */
-{ kind: "httpEnvironmentChanged"; value: HttpEnvironmentChangedEvent } | { kind: "scheduled" } | 
+{ kind: "httpEnvironmentChanged"; value: HttpEnvironmentChangedEvent } | ({ kind: "scheduled" }) & { value?: never } | 
+/**  A timer this plugin set with `events.schedule` fired (API 1.21): its id. */
+{ kind: "timer"; value: string };
+
+/**  A workbench event delivered to plugins. */
+export type WorkbenchEvent_Serialize = { kind: "documentChanged"; value: DocumentChanged } | { kind: "websocketReady"; value: WebsocketReady } | { kind: "runStarted"; value: RunStarted } | { kind: "runOutput"; value: RunOutputEvent } | { kind: "runExited"; value: RunExited } | { kind: "terminalExited"; value: TerminalExited } | { kind: "contentTabAction"; value: ContentTabAction } | { kind: "diffReviewAction"; value: DiffReviewEvent } | { kind: "fileClosed"; value: string } | { kind: "settingsChanged"; value: string[] } | 
+/**  Ids of extension points the receiving plugin declares whose contributions changed. */
+{ kind: "extensionsChanged"; value: string[] } | { kind: "inputModeChanged"; value: InputMode_Serialize } | 
+/**  The OS keyboard layout or IME open state changed (API 1.25). */
+{ kind: "inputMethodChanged"; value: InputMethodChangedEvent_Serialize } | 
+/**  The focused editor surface/context changed (API 1.26). */
+{ kind: "focusContextChanged"; value: FocusContextChanged_Serialize } | { kind: "fileOpened"; value: string } | { kind: "fileSaved"; value: string } | { kind: "filesChanged"; value: FilesChanged } | { kind: "editorFocused"; value: string | null } | { kind: "caretMoved"; value: CaretMoved } | { kind: "actionPerformed"; value: ActionPerformed } | { kind: "vcsChanged"; value: string } | 
+/**  Problems of the window's files changed; plugins re-read `problems`. */
+({ kind: "problemsChanged" }) & { value?: never } | 
+/**  A project closed (API 1.18); payload is the canonical absolute root path. */
+{ kind: "projectClosed"; value: string } | 
+/**
+ *  Changes to paths outside the project watched with `events.watch-paths` (API 1.18);
+ *  `project` is the project the watch belongs to, `generation` is unset.
+ */
+{ kind: "watchedFilesChanged"; value: FilesChanged } | 
+/**  Project tree folders newly expanded, or already expanded when a plugin subscribes (API 1.21). */
+{ kind: "projectTreeExpanded"; value: string[] } | 
+/**  A Maven or Gradle build sync finished (API 1.23). */
+{ kind: "buildSynced"; value: {
+	tool: string,
+	ok: boolean,
+} } | 
+/**  A Java debug session redefined classes through HotSwap (API 1.23). */
+{ kind: "javaClassesRedefined"; value: JavaClassesRedefined } | 
+/**  An agent provider's cached usage limits changed or were cleared (API 1.24). */
+{ kind: "agentLimitsChanged"; value: AgentLimitsChangedEvent } | 
+/**  The native HTTP Client active environment changed for a file. */
+{ kind: "httpEnvironmentChanged"; value: HttpEnvironmentChangedEvent } | ({ kind: "scheduled" }) & { value?: never } | 
 /**  A timer this plugin set with `events.schedule` fired (API 1.21): its id. */
 { kind: "timer"; value: string };
 

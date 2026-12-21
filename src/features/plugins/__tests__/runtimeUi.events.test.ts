@@ -20,7 +20,11 @@ let stop: () => void;
 function editor(doc: number, path: string): TextEditorHandle {
   const view = new EditorView({ state: EditorState.create({ doc: "one\ntwo\nthree" }) });
   views.push(view);
-  return { view, ctx: { doc, path, language: "typescript", uiMode: null, readOnly: false } };
+  return {
+    view,
+    editorId: `ed-${views.length}`,
+    ctx: { doc, path, language: "typescript", uiMode: null, readOnly: false },
+  };
 }
 
 function activate(handle: TextEditorHandle | null) {
@@ -79,8 +83,8 @@ it("posts Vim mode transitions immediately and in order without a later duplicat
   }
   expect(received).toEqual([
     { kind: "fileSaved", value: path },
-    { kind: "inputModeChanged", value: { path, mode: "normal", sub: null } },
-    { kind: "inputModeChanged", value: { path, mode: "insert", sub: null } },
+    { kind: "inputModeChanged", value: { path, mode: "normal", sub: null, surface: { path, editor_id: "ed-1" } } },
+    { kind: "inputModeChanged", value: { path, mode: "insert", sub: null, surface: { path, editor_id: "ed-1" } } },
   ]);
   await vi.advanceTimersByTimeAsync(1000);
   expect(received).toHaveLength(3);

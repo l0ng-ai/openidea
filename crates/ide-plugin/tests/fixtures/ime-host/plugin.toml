@@ -1,0 +1,44 @@
+id = "test.ime-host"
+name = "IME host fixture"
+version = "0.1.0"
+engines.openidea = "^1.26"
+wasm = "dist/plugin.wasm"
+
+[capabilities]
+optional = ["ime.host", "events", "events.input"]
+
+[[contributes.commands]]
+id = "subscribe-focus"
+title = "Subscribe to focus-context-changed"
+
+[[contributes.commands]]
+id = "subscribe-mode"
+title = "Subscribe to input-mode-changed"
+
+[[contributes.commands]]
+id = "subscribe-method"
+title = "Subscribe to input-method-changed"
+
+[[contributes.commands]]
+id = "drain"
+title = "Drain events"
+
+[[contributes.commands]]
+id = "grants"
+title = "Capability grants"
+
+[[contributes.commands]]
+id = "disclosure"
+title = "Disclosure state"
+
+[[contributes.commands]]
+id = "request-disclosure"
+title = "Request disclosure"
+
+[[contributes.commands]]
+id = "context"
+title = "Call context"
+
+[[contributes.commands]]
+id = "attest"
+title = "Attest focus"

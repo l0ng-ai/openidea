@@ -415,9 +415,13 @@ pub enum EventKind {
     SettingsChanged,
     InputModeChanged,
     /// The OS keyboard layout or IME open state changed (`Event::Other`
-    /// `"input-method-changed"`, JSON `{language, hkl, imeOpen}`, requires
-    /// `events.input`; API 1.25).
+    /// `"input-method-changed"`, JSON `{language, hkl, imeOpen}` plus optional
+    /// API 1.26 host metadata, requires `events.input`; API 1.25).
     InputMethodChanged,
+    /// The focused editor surface/context changed (`Event::Other`
+    /// `"focus-context-changed"`, requires `events`; API 1.26). Old hosts reject
+    /// the subscription as `Invalid`.
+    FocusContextChanged,
     RunStarted,
     /// Stdout/stderr line chunks from Run and Debug consoles (`Event::Other` `"run-output"`, requires `run.output`, API 1.21).
     RunOutput,
@@ -471,6 +475,7 @@ impl EventKind {
             Self::SettingsChanged => "settings-changed",
             Self::InputModeChanged => "input-mode-changed",
             Self::InputMethodChanged => "input-method-changed",
+            Self::FocusContextChanged => "focus-context-changed",
             Self::RunStarted => "run-started",
             Self::RunOutput => "run-output",
             Self::RunExited => "run-exited",
@@ -649,6 +654,8 @@ pub enum Event {
     /// Paths watched with [`crate::host::watch_paths`] changed (API 1.18): absolute
     /// paths, and `project` is the project the watch belongs to.
     WatchedFilesChanged(FilesChanged),
+    /// The focused editor surface/context changed (API 1.26).
+    FocusContextChanged(FocusContextChangedEvent),
     /// A kind this SDK doesn't know: its name and JSON data.
     Other {
         kind: String,
@@ -938,6 +945,11 @@ impl Event {
         {
             return Self::Timer(id);
         }
+        if kind == "focus-context-changed"
+            && let Ok(event) = serde_json::from_str(&data)
+        {
+            return Self::FocusContextChanged(event);
+        }
         Self::Other { kind, data }
     }
 }
@@ -1082,7 +1094,44 @@ pub struct HttpEnvironmentChangedEvent {
     pub path: String,
     pub environment: Option<String>,
 }
-/// Payload delivered by `input-method-changed` events (API 1.25).
+/// Opaque editor surface identity (API 1.26). JSON fields are snake_case.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SurfaceId {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_id: Option<String>,
+}
+
+/// Why the host activated or invoked a plugin stream (API 1.26).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ActivationReason {
+    Activated,
+    Idle,
+    Disabled,
+    Shutdown,
+    #[default]
+    Unknown,
+}
+
+impl ActivationReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Activated => "activated",
+            Self::Idle => "idle",
+            Self::Disabled => "disabled",
+            Self::Shutdown => "shutdown",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// Payload delivered by `input-method-changed` events (API 1.25). The optional
+/// API 1.26 metadata fields use snake_case JSON keys.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InputMethodChangedEvent {
@@ -1092,6 +1141,82 @@ pub struct InputMethodChangedEvent {
     pub hkl: String,
     /// Whether the IME is open.
     pub ime_open: bool,
+    #[serde(default, rename = "seq", skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    #[serde(default, rename = "focus_epoch", skip_serializing_if = "Option::is_none")]
+    pub focus_epoch: Option<u64>,
+    #[serde(default, rename = "context_epoch", skip_serializing_if = "Option::is_none")]
+    pub context_epoch: Option<String>,
+    #[serde(default, rename = "activation_reason", skip_serializing_if = "Option::is_none")]
+    pub activation_reason: Option<ActivationReason>,
+    #[serde(default, rename = "surface", skip_serializing_if = "Option::is_none")]
+    pub surface: Option<SurfaceId>,
+}
+
+/// Payload delivered by `focus-context-changed` events (API 1.26). JSON fields
+/// are snake_case; `surface` uses the canonical nested shape.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FocusContextChangedEvent {
+    pub seq: u64,
+    pub focus_epoch: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_epoch: Option<String>,
+    pub activation_reason: ActivationReason,
+    pub focused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<SurfaceId>,
+}
+
+/// Host truth for one declared capability (API 1.26, `ime.capability-grants`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CapabilityGrant {
+    pub capability: String,
+    pub declared: bool,
+    pub required: bool,
+    pub optional: bool,
+    pub granted: bool,
+    pub consent: String,
+    pub disclosure_acknowledged: bool,
+    pub disclosure_version: Option<String>,
+    pub reason: Option<String>,
+}
+
+/// Host-owned disclosure state (API 1.26, `ime.disclosure-state`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DisclosureState {
+    pub kind: String,
+    pub required: bool,
+    pub acknowledged: bool,
+    pub version: String,
+    pub text: Option<String>,
+}
+
+/// Host truth about the invoking call's context and project trust (API 1.26).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CallContext {
+    pub seq: u64,
+    pub focus_epoch: u64,
+    pub context_epoch: Option<String>,
+    pub activation_reason: String,
+    pub surface: Option<SurfaceId>,
+    pub workspace_root: Option<String>,
+    pub project_trusted: bool,
+}
+
+/// Host-attested focus evidence (API 1.26, `ime.attest-focus`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuardAttestation {
+    pub level: String,
+    pub provenance: String,
+    pub mechanism: String,
+    pub issuer: String,
+    pub seq: u64,
+    pub focus_epoch: u64,
+    pub context_epoch: Option<String>,
+    pub surface: Option<SurfaceId>,
+    pub app_id: Option<String>,
+    pub window_id: Option<String>,
+    pub verification: String,
 }
 /// A project-tree annotation. Badge is at most two Unicode characters.
 #[derive(Clone, Debug, PartialEq, Eq)]

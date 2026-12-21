@@ -45,7 +45,7 @@ import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { setPluginDecorations } from "./decorations";
 import { setPluginConsoleLinks, setPluginConsoleRules } from "./consoleRules";
-import { editorsFor, onEditorEvent, useEditorRegistry, type TextEditorHandle } from "@/editor/api";
+import { editorInstanceId, editorsFor, onEditorEvent, useEditorRegistry, type TextEditorHandle } from "@/editor/api";
 import { openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, executeActionOrThrow, getAction, onActionExecuted } from "@/platform/actions";
 import { clearContext, setContext, type ContextValue } from "@/platform/context";
@@ -564,6 +564,13 @@ function postProjectTreeExpanded(paths: readonly string[]) {
   post({ kind: "projectTreeExpanded", value: [...paths] });
 }
 
+/** Surface id for the current focused editor when it shows `path` (API 1.26). */
+function editorSurface(path: string): { path: string; editor_id?: string } | undefined {
+  const active = useEditorRegistry.getState().active;
+  if (!active || active.ctx.path !== path) return undefined;
+  return { path, editor_id: editorInstanceId(active) };
+}
+
 function sameInputMethod(a: InputMethodState | null, b: InputMethodState): boolean {
   return a !== null && a.language === b.language && a.hkl === b.hkl && a.ime_open === b.ime_open;
 }
@@ -633,8 +640,18 @@ function trackWorkbenchEvents(): () => void {
     if (e.type === "docClosed" && e.doc === pendingCaret?.doc) invalidateCaret();
     if (e.type === "docOpened" && wanted.has("file-opened")) post({ kind: "fileOpened", value: e.path });
     if (e.type === "docClosed" && wanted.has("file-closed")) post({ kind: "fileClosed", value: e.path });
-    if (e.type === "inputModeChanged" && wanted.has("input-mode-changed"))
-      post({ kind: "inputModeChanged", value: { path: e.path, mode: e.mode, sub: e.sub } });
+    if (e.type === "inputModeChanged" && wanted.has("input-mode-changed")) {
+      const surface = editorSurface(e.path);
+      post({
+        kind: "inputModeChanged",
+        value: {
+          path: e.path,
+          mode: e.mode,
+          sub: e.sub,
+          ...(surface ? { surface } : {}),
+        },
+      });
+    }
     if (e.type === "docSaved" && wanted.has("file-saved")) post({ kind: "fileSaved", value: e.path });
     if (e.type === "caretMoved" && wanted.has("caret-moved")) {
       const editor = useEditorRegistry.getState().active;

@@ -4,7 +4,7 @@
  * the plugin details page. One `defineUiPoint` per contribution type.
  */
 import type { PluginEditor } from "@/bindings";
-import { activeEditor } from "@/editor/api";
+import { activeEditor, editorInstanceId } from "@/editor/api";
 import { defineCoreUiPoints } from "./corePoints";
 import { providePluginEditorContext } from "./editorContext";
 import { defineViewUiPoints } from "./uiPoints";
@@ -37,6 +37,7 @@ function activePluginEditor(): PluginEditor | null {
     language: editor.ctx.language,
     selections: selection.ranges.map((r) => ({ start: pos(r.from), end: pos(r.to) })),
     visibleLines: visibleLines(editor.view),
+    editorId: editorInstanceId(editor),
   };
 }
 

@@ -1142,6 +1142,7 @@ async fn remote_focus_preserves_the_editor_for_following_plugin_events() {
                 path: path.clone(),
                 mode: "visual".into(),
                 sub: None,
+                ..Default::default()
             })],
         );
         plugins.host().flush_events_at(std::time::Instant::now() + Duration::from_secs(2));
