@@ -260,8 +260,14 @@ async fn scenario(case: &Case) -> Result<Vec<String>, String> {
     let mut report = Vec::new();
     let run = Run::new();
     let m = &run.manager;
-    let line_bp =
-        Breakpoint { line: case.loop_line, condition: None, hit_condition: None, log_message: None, enabled: true };
+    let line_bp = Breakpoint {
+        line: case.loop_line,
+        condition: None,
+        hit_condition: None,
+        log_message: None,
+        suspend_thread: false,
+        enabled: true,
+    };
     m.set_breakpoints("test", case.source.clone(), vec![line_bp]).await.map_err(|e| e.message)?;
 
     let seen = run.seen();
@@ -521,7 +527,7 @@ async fn scenario(case: &Case) -> Result<Vec<String>, String> {
 }
 
 fn line_bp_at(line: u32) -> Breakpoint {
-    Breakpoint { line, condition: None, hit_condition: None, log_message: None, enabled: true }
+    Breakpoint { line, condition: None, hit_condition: None, log_message: None, suspend_thread: false, enabled: true }
 }
 
 #[tokio::test(flavor = "multi_thread")]

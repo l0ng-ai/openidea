@@ -12470,6 +12470,7 @@
   "This workspace MCP server requires your approval before agents can launch or connect to it.": "此工作区 MCP 服务器需要您的审批，Agent 才能启动或连接到它。",
   "This worktree has its own checkout, separate from the submodule in the parent repository.": "此工作树使用独立的检出目录，父仓库中的子模块仍使用原有目录。",
   "Thread": "线程",
+  "Suspend policy": "挂起策略",
   "Thread block": "线程块",
   "Thread count": "线程数",
   "Thread dump": "线程转储",

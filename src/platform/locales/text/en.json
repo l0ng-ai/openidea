@@ -455,6 +455,8 @@
   "Align right": "Align right",
   "Alignment": "Alignment",
   "All": "All",
+  "Suspend policy": "Suspend policy",
+  "Thread": "Thread",
   "All ({length})": "All ({length})",
   "All Branches…": "All Branches…",
   "All CTest": "All CTest",

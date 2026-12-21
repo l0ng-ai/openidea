@@ -3,10 +3,13 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { setLocale } from "@/platform/i18n";
 import { provideEditorService } from "@/workbench/contributions";
 
-const { snapshotCompletion } = vi.hoisted(() => ({ snapshotCompletion: vi.fn() }));
+const { snapshotCompletion, javaDebugAdapter } = vi.hoisted(() => ({
+  snapshotCompletion: vi.fn(),
+  javaDebugAdapter: vi.fn(),
+}));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
-  return { ...real, commands: { ...real.commands, lspSnapshotCompletion: snapshotCompletion } };
+  return { ...real, commands: { ...real.commands, lspSnapshotCompletion: snapshotCompletion, javaDebugAdapter } };
 });
 vi.mock("@/editor/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/editor/api")>()),
@@ -124,6 +127,38 @@ describe("the Breakpoints dialog", () => {
     fireEvent.change(condition(), { target: { value: "value == 3" } });
     clickRow("main.py:7", 1);
     expect(breakpointAt(2).condition).toBe("value == 3");
+  });
+
+  it("offers Suspend: All / Thread where java-analyzer debugs the file, like IDEA", async () => {
+    javaDebugAdapter.mockResolvedValue({ status: "ok", data: "java-analyzer" });
+    const java = "/p/Main.java";
+    const bp = addBreakpoint(java, 3);
+    act(() => useOverlays.setState({ breakpoints: { id: bp.id } } as never));
+    render(<DebuggerOverlays />);
+    const policy = await within(dialog()).findByRole("radiogroup", { name: "Suspend policy" });
+    const radio = (name: string) => within(policy).getByRole("radio", { name }) as HTMLInputElement;
+    expect([radio("All").checked, radio("Thread").checked]).toEqual([true, false]);
+    fireEvent.click(radio("Thread"));
+    const stored = () => useBreakpoints.getState().byFile[java]![0]!;
+    expect(stored().suspendPolicy).toBe("thread");
+    fireEvent.click(within(dialog()).getByRole("checkbox", { name: "Suspend" }));
+    expect(radio("Thread").disabled).toBe(true);
+    fireEvent.click(within(dialog()).getByRole("checkbox", { name: "Suspend" }));
+    fireEvent.click(radio("All"));
+    expect(stored().suspendPolicy).toBeUndefined();
+  });
+
+  it("leaves the choice out where the debugger cannot honour it per breakpoint", async () => {
+    javaDebugAdapter.mockResolvedValue({ status: "ok", data: "java-debug" });
+    const bp = addBreakpoint("/p/Other.java", 3);
+    act(() => useOverlays.setState({ breakpoints: { id: bp.id } } as never));
+    render(<DebuggerOverlays />);
+    await act(async () => {});
+    expect(javaDebugAdapter).toHaveBeenCalledWith("/p/Other.java");
+    expect(within(dialog()).queryByRole("radiogroup", { name: "Suspend policy" })).toBeNull();
+    clickRow("main.py:3", 1);
+    await act(async () => {});
+    expect(within(dialog()).queryByRole("radiogroup", { name: "Suspend policy" })).toBeNull();
   });
 
   it("offers PHP exception filters before the first session and remembers choices per project", async () => {
