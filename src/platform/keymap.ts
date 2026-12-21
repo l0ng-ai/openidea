@@ -740,7 +740,18 @@ function moveFieldCaret(field: HTMLInputElement | HTMLTextAreaElement, key: stri
  * word at its caret. The new text is typed in, so the field's undo and change events see it.
  * False when there is nothing to change.
  */
-function editField(target: EventTarget | null, { edit, word }: NonNullable<Action["fieldEdit"]>): boolean {
+/** Asks an editor-based text field to run an editor action's `fieldEdit` on its selection. */
+const FIELD_EDIT_EVENT = "openidea:field-edit";
+
+function editField(target: EventTarget | null, fieldEdit: NonNullable<Action["fieldEdit"]>): boolean {
+  const editorField = target instanceof Element ? target.closest<HTMLElement>("[data-editor-text-field]") : null;
+  if (editorField) {
+    // The field applies it (`TextField`) and cancels the event when it changed its text.
+    const event = new CustomEvent(FIELD_EDIT_EVENT, { detail: fieldEdit, cancelable: true });
+    const content = editorField.querySelector(".cm-content");
+    return !!content && !content.dispatchEvent(event);
+  }
+  const { edit, word } = fieldEdit;
   if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) return false;
   if (target.readOnly || target.disabled) return false;
   if (target instanceof HTMLInputElement && !TEXT_INPUT_TYPES.has(target.type)) return false;

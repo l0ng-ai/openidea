@@ -90,6 +90,7 @@ import { breakpointCompletionSource } from "../conditionCompletion";
 import { useExpressionCompletion } from "./ExpressionCompletion";
 import { TextField, type TextFieldHandle } from "@/editor/TextField";
 import type { EditorView } from "@codemirror/view";
+import { insertNewline } from "@codemirror/commands";
 import { pushHistory, readHistory } from "./expressionHistory";
 import styles from "./Overlays.module.css";
 import { isImeKey } from "@/platform/ime";
@@ -1123,6 +1124,8 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
       if (paused) void run();
       return true;
     }
+    // A new line starts flush left, as in the textarea (the editor's Enter copies the indent).
+    if (e.key === "Enter" && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) return insertNewline(view);
     if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.altKey && !e.metaKey) {
       const { state } = view;
       const up = e.key === "ArrowUp";
@@ -1174,6 +1177,7 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
             <TextField
               ref={field}
               path="openidea://debug-evaluate"
+              textKeys
               className={styles.evalInput}
               value={expression}
               onChange={(text) => {

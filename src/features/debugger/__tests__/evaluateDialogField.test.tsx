@@ -16,6 +16,9 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 import { activate as activateVim } from "@/features/vim";
 import { useVimSettings } from "@/features/vim/settings";
 import { fieldValue, setFieldText } from "@/test/editorField";
+import { registerAction } from "@/platform/actions";
+import { installImeKeyGuard } from "@/platform/ime";
+import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { useDebug, type DebugSession } from "../state";
 import { DebuggerOverlays } from "../ui/Overlays";
 import { openEvaluateDialog, useOverlays } from "../ui/popoverStore";
@@ -169,11 +172,31 @@ describe("Evaluate dialog field", () => {
     expect(fieldValue(field)).toBe("int a = 3;\na");
   });
 
-  it("keeps the dialog open on the Esc that cancels an IME composition", () => {
-    const field = open("count + 1");
-    fireEvent.keyDown(field, { key: "Escape", keyCode: 229, isComposing: true });
-    expect(isOpen()).toBe(true);
-  });
+  it.each([false, true])(
+    "the Esc that cancels an IME composition stays with the input method (Vim mode %s)",
+    async (vim) => {
+      useVimSettings.setState({ enabled: vim, handlers: {} }, true);
+      const disposeVim = activateVim();
+      const unguard = installImeKeyGuard();
+      try {
+        const field = open("count + 1");
+        if (vim) {
+          await vi.waitFor(() => expect(useEditorRegistry.getState().contributions.has("vim")).toBe(true), {
+            timeout: 5000,
+          });
+          fireEvent.keyDown(field, { key: "i" });
+        }
+        fireEvent.compositionStart(field);
+        fireEvent.keyDown(field, { key: "Escape", keyCode: 229, isComposing: true });
+        expect(isOpen()).toBe(true);
+        expect(document.activeElement).toBe(field);
+        if (vim) expect(field.closest("[data-vim-mode]")?.getAttribute("data-vim-mode")).toBe("insert");
+      } finally {
+        unguard();
+        disposeVim();
+      }
+    },
+  );
 
   it("updates its placeholder when the program pauses", () => {
     open("", "running");
@@ -239,5 +262,55 @@ describe("Evaluate dialog field", () => {
     act(() => field.blur());
     fireEvent.click(screen.getByText("Expression"));
     expect(document.activeElement).toBe(field);
+  });
+  it("Option+↑ doesn't move a line of the expression", () => {
+    const field = open("total = 1;\ntotal++;\ntotal");
+    act(() => viewOf(field).dispatch({ selection: { anchor: 14 } }));
+    fireEvent.keyDown(field, { key: "ArrowUp", altKey: true });
+    fireEvent.keyDown(field, { key: "ArrowUp", altKey: true, shiftKey: true });
+    expect(fieldValue(field)).toBe("total = 1;\ntotal++;\ntotal");
+  });
+
+  it("⇧Enter starts the new line flush left", () => {
+    const field = open("    a++;");
+    act(() => viewOf(field).dispatch({ selection: { anchor: 8 } }));
+    fireEvent.keyDown(field, { key: "Enter", shiftKey: true });
+    expect(fieldValue(field)).toBe("    a++;\n");
+  });
+
+  it("Toggle Case changes the field's selection, as it did in the textarea", () => {
+    const disposeAction = registerAction({
+      id: "t.toggleCase",
+      title: "Toggle Case",
+      when: "editorTextFocus",
+      run: vi.fn(),
+      fieldEdit: { edit: (text) => text.toUpperCase(), word: /\w/ },
+    });
+    useKeymap.setState({ overrides: { "t.toggleCase": ["Meta+Shift+U"] } });
+    const uninstall = installKeyboardDispatcher(window);
+    try {
+      const field = open("fooBar + 1");
+      act(() => viewOf(field).dispatch({ selection: { anchor: 0, head: 6 } }));
+      fireEvent.keyDown(field, { key: "U", code: "KeyU", metaKey: true, shiftKey: true });
+      expect(fieldValue(field)).toBe("FOOBAR + 1");
+    } finally {
+      uninstall();
+      disposeAction();
+      useKeymap.setState({ overrides: {} });
+    }
+  });
+  it("with Vim mode on, i enters Insert mode on a seeded expression", async () => {
+    useVimSettings.setState({ enabled: true, handlers: {} }, true);
+    const dispose = activateVim();
+    try {
+      const field = open("count");
+      await vi.waitFor(() => expect(useEditorRegistry.getState().contributions.has("vim")).toBe(true), {
+        timeout: 5000,
+      });
+      fireEvent.keyDown(field, { key: "i" });
+      expect(field.closest("[data-vim-mode]")?.getAttribute("data-vim-mode")).toBe("insert");
+    } finally {
+      dispose();
+    }
   });
 });

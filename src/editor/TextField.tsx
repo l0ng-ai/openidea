@@ -8,14 +8,36 @@
 import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, type CSSProperties, type RefObject } from "react";
 import { Annotation, Compartment, EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap, placeholder as cmPlaceholder, type ViewUpdate } from "@codemirror/view";
-import { defaultKeymap, history, redo, undo } from "@codemirror/commands";
+import { defaultKeymap, history, redo, standardKeymap, undo } from "@codemirror/commands";
 import { embeddedEditorExtensions } from "./api";
 import { editorHistoryKeymap } from "./core/cm/baseKeymap";
 import { caretStyles } from "./core/cm/theme";
 import { imeSyllableSpaces } from "./core/cm/imeCommit";
+import type { Action } from "@/platform/actions";
 
 /** Marks a transaction the field itself made (an external value or a host echo): no `onChange`. */
 export const fieldEcho = Annotation.define<boolean>();
+
+/** An editor action's text-field edit (Toggle Case …) on the field, as one undoable change. */
+function runFieldEdit(view: EditorView, { edit, word }: NonNullable<Action["fieldEdit"]>): boolean {
+  if (view.state.readOnly) return false;
+  const value = view.state.doc.toString();
+  let { from, to } = view.state.selection.main;
+  const isWord = (at: number) => at >= 0 && at < value.length && word.test(value[at]!);
+  if (from === to) {
+    while (isWord(from - 1)) from--;
+    while (isWord(to)) to++;
+  }
+  if (from === to) return false;
+  const text = edit(value.slice(from, to));
+  if (text === null || text === value.slice(from, to)) return false;
+  view.dispatch({
+    changes: { from, to, insert: text },
+    selection: { anchor: from, head: from + text.length },
+    userEvent: "input.type",
+  });
+  return true;
+}
 
 /** Created once: every `EditorView.theme` call mounts new CSS rules into the document. */
 const FIELD_THEME = EditorView.theme({
@@ -60,6 +82,8 @@ export interface TextFieldProps {
   autoFocus?: boolean;
   /** Whether long lines wrap (a textarea-like field always does). */
   wrap?: boolean;
+  /** Only a text field's keys (`standardKeymap`), not the code editor's line moves and copies. */
+  textKeys?: boolean;
   /** Reported on the editor as `aria-invalid` (a failed check at the field). */
   invalid?: boolean;
   /** Listbox controlled while a completion popup is open. */
@@ -97,6 +121,7 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
     spellCheck,
     autoFocus,
     wrap = true,
+    textKeys = false,
     invalid,
     onFocus,
     onBlur,
@@ -187,7 +212,7 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
             },
           }),
           // Field shortcuts such as Mod-Enter must run before CodeMirror's insertBlankLine.
-          keymap.of([...defaultKeymap, ...editorHistoryKeymap]),
+          keymap.of([...(textKeys ? standardKeymap : defaultKeymap), ...editorHistoryKeymap]),
           EditorView.editorAttributes.of({ "data-editor-text-field": "" }),
           EditorView.contentAttributes.of({
             "aria-label": ariaLabel ?? "",
@@ -199,7 +224,14 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
       }),
     });
     view.current = editor;
+    // Editor actions' text-field edits from the keyboard dispatcher (`FIELD_EDIT_EVENT` in platform/keymap).
+    const onFieldEdit = (event: Event) => {
+      const fieldEdit = (event as CustomEvent<NonNullable<Action["fieldEdit"]>>).detail;
+      if (runFieldEdit(editor, fieldEdit)) event.preventDefault();
+    };
+    editor.contentDOM.addEventListener("openidea:field-edit", onFieldEdit);
     return () => {
+      editor.contentDOM.removeEventListener("openidea:field-edit", onFieldEdit);
       view.current = null;
       editor.destroy();
     };

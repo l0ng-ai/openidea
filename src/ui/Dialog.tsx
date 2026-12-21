@@ -616,8 +616,6 @@ function DialogInner({
       if (ref.current.closest("[inert]")) return;
       if (!takesFocusRef.current && !(e.target instanceof Node && ref.current.contains(e.target))) return;
       if (e.key === "Escape") {
-        // An input method's Esc cancels its composition, not the dialog.
-        if (isImeKey(e)) return;
         e.preventDefault();
         e.stopImmediatePropagation();
         dismiss(onCloseRef.current);
