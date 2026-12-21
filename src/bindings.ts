@@ -14123,7 +14123,8 @@ export type IndexEntry_Deserialize = {
 	featured?: boolean,
 	/**
 	 *  Project-relative paths whose presence makes the plugin worth suggesting
-	 *  (`pom.xml`, `config/routes.rb`).
+	 *  (`pom.xml`, `config/routes.rb`), or `*.<extension>` patterns matching files
+	 *  in any folder (`*.pio`).
 	 */
 	suggest?: string[],
 };
@@ -14168,7 +14169,8 @@ export type IndexEntry_Serialize = {
 	featured: boolean,
 	/**
 	 *  Project-relative paths whose presence makes the plugin worth suggesting
-	 *  (`pom.xml`, `config/routes.rb`).
+	 *  (`pom.xml`, `config/routes.rb`), or `*.<extension>` patterns matching files
+	 *  in any folder (`*.pio`).
 	 */
 	suggest: string[],
 };
