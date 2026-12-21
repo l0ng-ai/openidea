@@ -110,6 +110,364 @@ fn dockerfile_import_reports_unmapped_settings_and_rejects_other_deployments() {
     assert_eq!(reason(&r, "Missing"), &SkipReason::NothingToRun);
 }
 
+#[test]
+fn discovers_nested_run_and_idea_run_configuration_subdirectories() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let build_only = r#"<configuration default="false" name="NAME" type="docker-deploy" factoryName="dockerfile" folderName="东山" server-name="东山-Docker">
+  <deployment type="dockerfile">
+    <settings>
+      <option name="imageTag" value="uav/uav-algorithm:2.5.9" />
+      <option name="buildOnly" value="true" />
+      <option name="containerName" value="" />
+      <option name="sourceFilePath" value="ruoyi-modules/uav-algorithm/Dockerfile" />
+    </settings>
+  </deployment>
+  <method v="2" />
+</configuration>"#;
+    write(
+        root,
+        ".run/dongshan/dongshan-build-uav-algorithm.run.xml",
+        &run_file("dongshan-build-uav-algorithm", build_only),
+    );
+    write(root, ".idea/runConfigurations/team/nested/Docker.xml", &run_file("Nested Idea", DOCKERFILE));
+    // Hidden subdirectories inside `.run` are skipped.
+    write(root, ".run/.hidden/Skipped.run.xml", &run_file("Hidden", DOCKERFILE));
+
+    assert_eq!(available(root), vec![RunImportSource::Jetbrains]);
+    let r = import_from(root, &[]);
+    assert_eq!(r.imported.len(), 2, "{r:#?}");
+
+    let alg = get(&r, "dongshan-build-uav-algorithm");
+    assert_eq!(alg.kind, "docker-dockerfile");
+    assert_eq!(alg.extras.folder.as_deref(), Some("东山"));
+    assert_eq!(alg.extras.params["dockerfile"], "ruoyi-modules/uav-algorithm/Dockerfile");
+    assert_eq!(alg.extras.params["tag"], "uav/uav-algorithm:2.5.9");
+    assert_eq!(alg.extras.params["runImage"], "false");
+    assert_eq!(alg.extras.params["serverName"], "东山-Docker");
+    assert!(!alg.extras.params.contains_key("containerName"));
+    assert!(ignored(&r, "dongshan-build-uav-algorithm").is_empty());
+
+    assert_eq!(get(&r, "Nested Idea").kind, "docker-dockerfile");
+}
+
+#[test]
+fn imports_dockerfile_build_and_run_options_and_nested_project_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let full = r#"<configuration default="false" name="NAME" type="docker-deploy" factoryName="dockerfile" server-name="Docker">
+  <deployment type="dockerfile">
+    <settings>
+      <option name="imageTag" value="acme/app:dev" />
+      <option name="containerName" value="acme-dev" />
+      <option name="contextFolderPath" value="." />
+      <option name="sourceFilePath" value="docker/Dockerfile" />
+      <option name="buildCliOptions" value="--target debug --no-cache" />
+      <option name="buildArgs">
+        <list>
+          <DockerEnvVarImpl>
+            <option name="name" value="VERSION" />
+            <option name="value" value="1.2.3" />
+          </DockerEnvVarImpl>
+          <DockerEnvVarImpl>
+            <option name="name" value="CONN" />
+            <option name="value" value="a=1;b=2" />
+          </DockerEnvVarImpl>
+        </list>
+      </option>
+      <option name="portBindings">
+        <list>
+          <DockerPortBindingImpl>
+            <option name="hostIp" value="127.0.0.1" />
+            <option name="hostPort" value="8080" />
+            <option name="containerPort" value="80" />
+          </DockerPortBindingImpl>
+          <DockerPortBindingImpl>
+            <option name="hostPort" value="25565" />
+            <option name="containerPort" value="25565" />
+            <option name="protocol" value="udp" />
+          </DockerPortBindingImpl>
+        </list>
+      </option>
+      <option name="volumeBindings">
+        <list>
+          <DockerVolumeBindingImpl>
+            <option name="hostPath" value="$PROJECT_DIR$/data/" />
+            <option name="containerPath" value="/app/data" />
+            <option name="readOnly" value="true" />
+          </DockerVolumeBindingImpl>
+          <DockerVolumeBindingImpl>
+            <option name="hostPath" value="app-cache" />
+            <option name="containerPath" value="/cache" />
+          </DockerVolumeBindingImpl>
+        </list>
+      </option>
+      <option name="envVars">
+        <list>
+          <DockerEnvVarImpl>
+            <option name="name" value="LOG_LEVEL" />
+            <option name="value" value="debug" />
+          </DockerEnvVarImpl>
+          <DockerEnvVarImpl>
+            <option name="name" value="EMPTY_VAL" />
+            <option name="value" value="" />
+          </DockerEnvVarImpl>
+        </list>
+      </option>
+      <option name="entrypoint" value="/bin/sh" />
+      <option name="commandLineOptions" value="--network host" />
+      <option name="command" value="-c 'echo hi'" />
+      <option name="showCommandPreview" value="true" />
+    </settings>
+  </deployment>
+  <method v="2" />
+</configuration>"#;
+    write(&root, "svc/.run/docker/App.run.xml", &run_file("App", full));
+    let r = import_from(&root, &[]);
+    let c = get(&r, "App");
+    assert_eq!(c.kind, "docker-dockerfile");
+    assert_eq!(c.extras.params["dockerfile"], "svc/docker/Dockerfile");
+    assert_eq!(c.extras.params["context"], "svc");
+    assert_eq!(c.extras.params["tag"], "acme/app:dev");
+    assert_eq!(c.extras.params["target"], "debug");
+    assert_eq!(c.extras.params["buildArgs"], "VERSION=1.2.3");
+    assert_eq!(c.extras.params["buildOptions"], "--no-cache --build-arg CONN=a=1;b=2");
+    assert_eq!(c.extras.params["runImage"], "true");
+    assert_eq!(c.extras.params["containerName"], "acme-dev");
+    assert_eq!(c.extras.params["ports"], "127.0.0.1:8080:80, 25565:25565/udp");
+    let data_dir = root.join("svc/data").to_string_lossy().replace('\\', "/");
+    assert_eq!(c.extras.params["volumes"], format!("{data_dir}:/app/data:ro; app-cache:/cache"));
+    assert_eq!(c.extras.params["containerEnv"], "LOG_LEVEL=debug; EMPTY_VAL=");
+    assert_eq!(c.extras.params["runOptions"], "--network host --entrypoint /bin/sh");
+    assert_eq!(c.extras.params["command"], "-c 'echo hi'");
+    assert!(ignored(&r, "App").is_empty(), "{:?}", ignored(&r, "App"));
+}
+
+#[test]
+fn imports_docker_image_and_docker_compose_configurations() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let image_xml = r#"<configuration default="false" name="NAME" type="docker-deploy" factoryName="docker-image" server-name="Docker">
+  <deployment type="docker-image">
+    <settings>
+      <option name="imageTag" value="postgres:16" />
+      <option name="containerName" value="dev-db" />
+      <option name="pullImage" value="ALWAYS" />
+      <option name="portBindings">
+        <list>
+          <DockerPortBindingImpl>
+            <option name="hostPort" value="5432" />
+            <option name="containerPort" value="5432" />
+          </DockerPortBindingImpl>
+        </list>
+      </option>
+      <option name="envVars">
+        <list>
+          <DockerEnvVarImpl>
+            <option name="name" value="POSTGRES_PASSWORD" />
+            <option name="value" value="secret" />
+          </DockerEnvVarImpl>
+        </list>
+      </option>
+      <option name="commandLineOptions" value="--rm" />
+      <option name="command" value="-c max_connections=200" />
+    </settings>
+  </deployment>
+  <method v="2" />
+</configuration>"#;
+    let compose_xml = r#"<configuration default="false" name="NAME" type="docker-deploy" factoryName="docker-compose.yml" server-name="Docker">
+  <deployment type="docker-compose.yml">
+    <settings>
+      <option name="composeProjectName" value="acme-dev" />
+      <option name="sourceFilePath" value="docker-compose.yml" />
+      <option name="secondarySourceFiles">
+        <list>
+          <option value="docker-compose.override.yml" />
+        </list>
+      </option>
+      <option name="services">
+        <list>
+          <option value="postgres" />
+          <option value="redis" />
+        </list>
+      </option>
+      <option name="envFilePath" value="$PROJECT_DIR$/.env" />
+      <option name="envFilePaths">
+        <list>
+          <option value="$PROJECT_DIR$/.env" />
+          <option value=".env.local" />
+        </list>
+      </option>
+      <option name="envVars">
+        <list>
+          <DockerEnvVarImpl>
+            <option name="name" value="COMPOSE_PROFILES" />
+            <option name="value" value="dev" />
+          </DockerEnvVarImpl>
+        </list>
+      </option>
+      <option name="commandLineOptions" value="--build --quiet-pull" />
+      <option name="upForceRecreate" value="true" />
+      <option name="upRemoveOrphans" value="true" />
+      <option name="upDetach" value="false" />
+    </settings>
+  </deployment>
+  <method v="2" />
+</configuration>"#;
+    write(&root, ".run/docker/Postgres.run.xml", &run_file("Postgres", image_xml));
+    write(&root, ".run/docker/Stack.run.xml", &run_file("Stack", compose_xml));
+    let r = import_from(&root, &[]);
+
+    let img = get(&r, "Postgres");
+    assert_eq!(img.kind, "docker-image");
+    assert_eq!(img.extras.params["image"], "postgres:16");
+    assert_eq!(img.extras.params["containerName"], "dev-db");
+    assert_eq!(img.extras.params["pull"], "true");
+    assert_eq!(img.extras.params["ports"], "5432:5432");
+    assert_eq!(img.extras.params["containerEnv"], "POSTGRES_PASSWORD=secret");
+    assert_eq!(img.extras.params["runOptions"], "--rm");
+    assert_eq!(img.extras.params["command"], "-c max_connections=200");
+    assert_eq!(img.extras.params["serverName"], "Docker");
+    assert!(img.extras.local);
+    assert!(ignored(&r, "Postgres").is_empty());
+
+    let cmp = get(&r, "Stack");
+    assert_eq!(cmp.kind, "docker-compose");
+    assert_eq!(cmp.extras.params["project"], "acme-dev");
+    assert_eq!(cmp.extras.params["files"], "docker-compose.yml; docker-compose.override.yml");
+    assert_eq!(cmp.extras.params["services"], "postgres redis");
+    assert_eq!(cmp.extras.params["build"], "true");
+    assert_eq!(cmp.extras.params["detach"], "false");
+    assert_eq!(cmp.extras.params["upOptions"], "--quiet-pull --force-recreate --remove-orphans");
+    assert_eq!(cmp.extras.params["serverName"], "Docker");
+    assert_eq!(cmp.env, BTreeMap::from([("COMPOSE_PROFILES".into(), "dev".into())]));
+    assert_eq!(cmp.extras.params["envFiles"], ".env; .env.local");
+    assert!(cmp.extras.env_files.is_empty());
+    assert!(cmp.extras.local);
+    assert!(ignored(&r, "Stack").is_empty());
+}
+
+#[test]
+fn docker_import_handles_single_quoted_cli_options_cross_platform_paths_pull_never_and_whitespace() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let df_xml = r#"<configuration default="false" name="NAME" type="docker-deploy" factoryName="dockerfile" server-name="Docker">
+  <deployment type="dockerfile">
+    <settings>
+      <option name="sourceFilePath" value="..\shared\Dockerfile" />
+      <option name="buildCliOptions" value="--label 'org.opencontainers.image.title=My App' --build-arg FMT=$A$B" />
+      <option name="buildArgs">
+        <list>
+          <DockerEnvVarImpl>
+            <option name="name" value="SEP" />
+            <option name="value" value=", " />
+          </DockerEnvVarImpl>
+        </list>
+      </option>
+      <option name="volumeBindings">
+        <list>
+          <DockerVolumeBindingImpl>
+            <option name="hostPath" value="/etc/localtime" />
+            <option name="containerPath" value="/etc/localtime" />
+            <option name="readOnly" value="true" />
+          </DockerVolumeBindingImpl>
+          <DockerVolumeBindingImpl>
+            <option name="hostPath" value="C:\data\models" />
+            <option name="containerPath" value="/models" />
+          </DockerVolumeBindingImpl>
+          <DockerVolumeBindingImpl>
+            <option name="hostPath" value="" />
+            <option name="containerPath" value="/anon" />
+            <option name="readOnly" value="true" />
+          </DockerVolumeBindingImpl>
+        </list>
+      </option>
+      <option name="envVars">
+        <list>
+          <DockerEnvVarImpl>
+            <option name="name" value="INDENT" />
+            <option name="value" value="  " />
+          </DockerEnvVarImpl>
+        </list>
+      </option>
+      <option name="commandLineOptions" value="--label 'hello world'" />
+      <option name="command" value="sh -c 'echo $HOST$PORT'" />
+    </settings>
+  </deployment>
+</configuration>"#;
+    let img_never = r#"<configuration default="false" name="NAME" type="docker-deploy" factoryName="docker-image" server-name="Docker">
+  <deployment type="docker-image">
+    <settings>
+      <option name="imageTag" value="local/app:1" />
+      <option name="pullImage" value="NEVER" />
+    </settings>
+  </deployment>
+</configuration>"#;
+    write(&root, "svc/.run/Quoting.run.xml", &run_file("Quoting", df_xml));
+    write(&root, "svc/.run/Offline.run.xml", &run_file("Offline", img_never));
+
+    let r = import_from(&root, &[]);
+    let q = get(&r, "Quoting");
+    assert_eq!(q.extras.params["dockerfile"], "shared/Dockerfile");
+    assert_eq!(
+        q.extras.params["buildOptions"],
+        "--label 'org.opencontainers.image.title=My App' --build-arg 'FMT=$A$B' --build-arg 'SEP=, '"
+    );
+    assert!(!q.extras.params.contains_key("buildArgs"));
+    assert_eq!(q.extras.params["volumes"], "/etc/localtime:/etc/localtime:ro; C:/data/models:/models; /anon");
+    assert!(!q.extras.params.contains_key("containerEnv"));
+    assert_eq!(q.extras.params["runOptions"], "--label 'hello world' -e 'INDENT=  '");
+    assert_eq!(q.extras.params["command"], "sh -c 'echo $HOST$PORT'");
+    assert!(ignored(&r, "Quoting").is_empty());
+
+    let off = get(&r, "Offline");
+    assert_eq!(off.extras.params["runOptions"], "--pull never");
+    assert!(!off.extras.params.contains_key("pull"));
+    assert!(ignored(&r, "Offline").is_empty());
+
+    // Explicit CLI flags override conflicting XML checkboxes (no duplicate `--pull` or `--build` + `--no-build`).
+    let conflict_img = r#"<configuration default="false" name="NAME" type="docker-deploy" factoryName="docker-image" server-name="Docker">
+  <deployment type="docker-image">
+    <settings>
+      <option name="imageTag" value="postgres:16" />
+      <option name="pullImage" value="ALWAYS" />
+      <option name="commandLineOptions" value="--pull never" />
+    </settings>
+  </deployment>
+</configuration>"#;
+    let conflict_compose_build = r#"<configuration default="false" name="NAME" type="docker-deploy" factoryName="docker-compose.yml" server-name="Docker">
+  <deployment type="docker-compose.yml">
+    <settings>
+      <option name="sourceFilePath" value="docker-compose.yml" />
+      <option name="upNoBuild" value="true" />
+      <option name="commandLineOptions" value="--build" />
+    </settings>
+  </deployment>
+</configuration>"#;
+    let conflict_compose_nobuild = r#"<configuration default="false" name="NAME" type="docker-deploy" factoryName="docker-compose.yml" server-name="Docker">
+  <deployment type="docker-compose.yml">
+    <settings>
+      <option name="sourceFilePath" value="docker-compose.yml" />
+      <option name="upForceBuild" value="true" />
+      <option name="commandLineOptions" value="--no-build" />
+    </settings>
+  </deployment>
+</configuration>"#;
+    write(&root, ".run/ConflictImg.run.xml", &run_file("ConflictImg", conflict_img));
+    write(&root, ".run/ConflictBuild.run.xml", &run_file("ConflictBuild", conflict_compose_build));
+    write(&root, ".run/ConflictNoBuild.run.xml", &run_file("ConflictNoBuild", conflict_compose_nobuild));
+    let r2 = import_from(&root, &[]);
+    let ci = get(&r2, "ConflictImg");
+    assert!(!ci.extras.params.contains_key("pull"));
+    assert_eq!(ci.extras.params["runOptions"], "--pull never");
+    let cb = get(&r2, "ConflictBuild");
+    assert_eq!(cb.extras.params.get("build").map(String::as_str), Some("true"));
+    assert!(!cb.extras.params.contains_key("upOptions"));
+    let cnb = get(&r2, "ConflictNoBuild");
+    assert!(!cnb.extras.params.contains_key("build"));
+    assert_eq!(cnb.extras.params["upOptions"], "--no-build");
+}
+
 // JarApplicationConfiguration.writeExternal serializes its bean as options and its environment as envs:
 // https://github.com/JetBrains/intellij-community/blob/master/java/execution/impl/src/com/intellij/execution/jar/JarApplicationConfiguration.java
 const JAR: &str = r#"<configuration default="false" name="NAME" type="JarApplication">
