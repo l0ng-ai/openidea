@@ -35,6 +35,7 @@ export default defineConfig({
         "markdownLazyImages.spec.ts",
         "markdownPreviewSelection.spec.ts",
         "selectionDomDuringDrag.spec.ts",
+        "agentChipAlignment.spec.ts",
         "agentSelectionDrag.spec.ts",
         "debugValueLayout.spec.ts",
         "gitInlineBlameLayout.spec.ts",
