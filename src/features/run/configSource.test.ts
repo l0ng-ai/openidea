@@ -52,6 +52,29 @@ describe("configSource", () => {
     expect(await configSource(app)).toEqual({ path: `${ROOT}/api/src/main/java/com/acme/App.java`, line: 3 });
   });
 
+  it("opens a JUnit runner configuration at its test class or method", async () => {
+    files.set(
+      `${ROOT}/api/src/test/java/com/acme/OrderTest.java`,
+      "package com.acme;\n\npublic class OrderTest {\n  @Test\n  void createsOrder() {}\n}\n",
+    );
+    const runner = (selector: string) =>
+      config({
+        kind: "application",
+        module: "api",
+        command: "java",
+        args: ["-ea", "-cp", "${testClasspath}", "ai.openidea.junit.Runner", selector],
+        isTest: true,
+      });
+    expect(await configSource(runner("com.acme.OrderTest#createsOrder"))).toEqual({
+      path: `${ROOT}/api/src/test/java/com/acme/OrderTest.java`,
+      line: 4,
+    });
+    expect(await configSource(runner("com.acme.OrderTest"))).toEqual({
+      path: `${ROOT}/api/src/test/java/com/acme/OrderTest.java`,
+      line: 2,
+    });
+  });
+
   it("opens a unittest target's module at the class or test it names", async () => {
     files.set(
       `${ROOT}/tests/test_models.py`,
