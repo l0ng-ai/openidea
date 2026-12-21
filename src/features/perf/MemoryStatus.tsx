@@ -11,11 +11,12 @@ import { executeAction } from "@/platform/actions";
 import { call, commands, isTauri, type AppMetrics } from "@/platform/ipc";
 import { formatBytes, formatCount, formatMs, formatSize, formatUptime } from "./format";
 import {
-  applyPinnedOrder,
+  applyPinnedSections,
   indicatorLabel,
   indicatorTooltip,
   memorySections,
   processAriaSort,
+  sectionOrderKeys,
   summarizeMemory,
   type BreakdownChild,
   type BreakdownRow,
@@ -229,22 +230,9 @@ export function MemoryDetails({ metrics: m }: { metrics: AppMetrics }) {
   const summary = summarizeMemory(m);
   const [sort, onSort] = useProcessSort(MEMORY_PROCESS_SORT_KEY, DEFAULT_MEMORY_SORT, MEMORY_SORT_KEYS);
   const sortedSections = useMemo(() => memorySections(m.memory ?? [], sort), [m.memory, sort]);
-  const currentGroupKeys = useMemo(() => {
-    const groups: Record<string, readonly string[]> = {};
-    for (const sec of sortedSections) groups[sec.title] = sec.rows.map((r) => r.key);
-    return groups;
-  }, [sortedSections]);
+  const currentGroupKeys = useMemo(() => sectionOrderKeys(sortedSections), [sortedSections]);
   const { pinnedGroups, listHandlers } = usePinnedProcessOrder(sort, currentGroupKeys);
-  const sections = useMemo(
-    () =>
-      pinnedGroups
-        ? sortedSections.map((sec) => ({
-            ...sec,
-            rows: applyPinnedOrder(sec.rows, pinnedGroups[sec.title], (r) => r.key),
-          }))
-        : sortedSections,
-    [sortedSections, pinnedGroups],
-  );
+  const sections = useMemo(() => applyPinnedSections(sortedSections, pinnedGroups), [sortedSections, pinnedGroups]);
   return (
     <div className={styles.panel}>
       <div className={clsx(styles.header, styles.columns)} role="row">

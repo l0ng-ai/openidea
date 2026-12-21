@@ -277,6 +277,51 @@ describe("memory breakdown", () => {
     expect(keyByPid(byCpuDesc)).toEqual(keyByPid(byNameAsc));
   });
 
+  it("sorts agent rows and expanded child rows according to the active sort", () => {
+    const agentRows: ProcessMemory[] = [
+      {
+        category: "agent",
+        label: "GitHub Copilot",
+        detail: "Idle · checkout-api",
+        pid: 400,
+        processes: 3,
+        bytes: 600 * MB,
+        cpuPercent: 0.2,
+        children: [
+          { pid: 401, label: "mcp-remote", detail: "mcp.example.com", bytes: 420 * MB, cpuPercent: 0.2, isSelf: false },
+          { pid: 400, label: "copilot", detail: null, bytes: 140 * MB, cpuPercent: 0, isSelf: true },
+          { pid: 402, label: "azmcp", detail: null, bytes: 40 * MB, cpuPercent: 0, isSelf: false },
+        ],
+      },
+      {
+        category: "agent",
+        label: "Claude Code",
+        detail: "Build · checkout-api",
+        pid: 500,
+        processes: 3,
+        bytes: 400 * MB,
+        cpuPercent: 180,
+        children: [
+          { pid: 501, label: "rustc", detail: "worker", bytes: 80 * MB, cpuPercent: 175, isSelf: false },
+          { pid: 500, label: "claude", detail: null, bytes: 260 * MB, cpuPercent: 5, isSelf: true },
+          { pid: 502, label: "cargo", detail: "test", bytes: 60 * MB, cpuPercent: 0, isSelf: false },
+        ],
+      },
+    ];
+
+    const byCpu = memorySections(agentRows, { key: "cpu", direction: "desc" })[0]!.rows;
+    expect(byCpu.map((r) => r.pid)).toEqual([500, 400]);
+    expect(byCpu[0]!.children.map((c) => c.pid)).toEqual([501, 500, 502]);
+
+    const byMem = memorySections(agentRows, { key: "memory", direction: "desc" })[0]!.rows;
+    expect(byMem.map((r) => r.pid)).toEqual([400, 500]);
+    expect(byMem[1]!.children.map((c) => c.pid)).toEqual([500, 501, 502]);
+
+    const byName = memorySections(agentRows, { key: "name", direction: "asc" })[0]!.rows;
+    expect(byName.map((r) => r.pid)).toEqual([500, 400]);
+    expect(byName[0]!.children.map((c) => c.pid)).toEqual([502, 500, 501]);
+  });
+
   it("toggles sort defaults by column type, persists safely, and preserves pinned order", () => {
     expect(toggleProcessSort({ key: "cpu", direction: "desc" }, "cpu")).toEqual({ key: "cpu", direction: "asc" });
     expect(toggleProcessSort({ key: "cpu", direction: "asc" }, "memory")).toEqual({ key: "memory", direction: "desc" });

@@ -228,6 +228,36 @@ export function applyPinnedOrder<T>(
   return out;
 }
 
+const childGroupKey = (rowKey: string) => `child:${rowKey}`;
+
+/** Collects group-key snapshots for both parent rows and each multi-process row's children. */
+export function sectionOrderKeys(sections: readonly BreakdownSection[]): Record<string, readonly string[]> {
+  const groups: Record<string, readonly string[]> = {};
+  for (const sec of sections) {
+    groups[sec.title] = sec.rows.map((r) => r.key);
+    for (const r of sec.rows) {
+      if (r.children.length > 0) groups[childGroupKey(r.key)] = r.children.map((c) => String(c.pid));
+    }
+  }
+  return groups;
+}
+
+/** Applies a hover/focus-pinned snapshot to both parent rows and expanded child rows. */
+export function applyPinnedSections(
+  sections: readonly BreakdownSection[],
+  pinnedGroups: Record<string, readonly string[]> | null,
+): BreakdownSection[] {
+  if (!pinnedGroups) return [...sections];
+  return sections.map((sec) => ({
+    ...sec,
+    rows: applyPinnedOrder(sec.rows, pinnedGroups[sec.title], (r) => r.key).map((r) =>
+      r.children.length > 0
+        ? { ...r, children: applyPinnedOrder(r.children, pinnedGroups[childGroupKey(r.key)], (c) => String(c.pid)) }
+        : r,
+    ),
+  }));
+}
+
 const SECTIONS: Array<{ kind: MemoryCategory; title: string }> = [
   { kind: "app", title: "OpenIDEA" },
   { kind: "languageServer", title: "Language servers" },

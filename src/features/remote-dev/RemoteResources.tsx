@@ -16,8 +16,10 @@ import { BarButton, Button, Dialog, Icon, IconButton, Popup, showContextMenu, T,
 import { formatBytes, formatMs, formatPercent, formatSize, formatUptime } from "@/features/perf/format";
 import {
   applyPinnedOrder,
+  applyPinnedSections,
   memorySections,
   processAriaSort,
+  sectionOrderKeys,
   sortProcessEntries,
   type BreakdownChild,
   type BreakdownRow,
@@ -445,22 +447,12 @@ export function RemoteResourcesDashboard({
     [m?.externalProcesses, sort],
   );
   const currentGroupKeys = useMemo(() => {
-    const groups: Record<string, readonly string[]> = {};
-    for (const sec of sortedSections) groups[sec.title] = sec.rows.map((r) => r.key);
+    const groups = sectionOrderKeys(sortedSections);
     if (sortedExternal.length > 0) groups[EXTERNAL_GROUP_KEY] = sortedExternal.map((p) => String(p.pid));
     return groups;
   }, [sortedSections, sortedExternal]);
   const { pinnedGroups, listHandlers } = usePinnedProcessOrder(sort, currentGroupKeys);
-  const sections = useMemo(
-    () =>
-      pinnedGroups
-        ? sortedSections.map((sec) => ({
-            ...sec,
-            rows: applyPinnedOrder(sec.rows, pinnedGroups[sec.title], (r) => r.key),
-          }))
-        : sortedSections,
-    [sortedSections, pinnedGroups],
-  );
+  const sections = useMemo(() => applyPinnedSections(sortedSections, pinnedGroups), [sortedSections, pinnedGroups]);
   const external = useMemo(
     () =>
       pinnedGroups
