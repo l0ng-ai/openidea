@@ -174,6 +174,7 @@ export function startShelfBatch(targets: readonly (string | null)[], enabled = t
     let error: string | null = null;
     await runOp("Restore shelved changes", () => call(commands.vcsFinishShelfBatch(batch, [...roots])), {
       refresh: false,
+      errorActions: (message) => savedChangesActions([message]),
       onError: async (message) => {
         error = message;
         if (!(await stoppedOnConflicts())) return false;
@@ -289,6 +290,25 @@ export function notifyPushResults(outcomes: readonly RepoPushOutcome[], showRepo
   const lines = formatPushOutcomes(outcomes, showRepo);
   const title = showRepo ? tx("Push successful") : (lines.shift() ?? tx("Push successful"));
   notify({ level: "info", key: "vcs.remote", title, body: lines.join("\n") || undefined });
+}
+
+/**
+ * Changes put aside around an operation that could not be brought back (the backend names where
+ * they wait): an action that shows them, as IDEA's "Local changes were not restored" does.
+ */
+export function savedChangesActions(messages: readonly string[]): Array<{ label: string; run: () => void }> {
+  const project = useProject.getState().project;
+  const show = (label: string, action: string) => ({
+    label,
+    run: () => {
+      if (useProject.getState().project === project) void executeAction(action);
+    },
+  });
+  if (messages.some((m) => m.includes("uncommitted changes were saved to the shelf")))
+    return [show("Show Shelf", "vcs.showShelf")];
+  if (messages.some((m) => m.includes("uncommitted changes were saved to the Git stash")))
+    return [show("Show Stash", "vcs.showStashes")];
+  return [];
 }
 
 export function gitConsoleNotificationAction() {
@@ -613,6 +633,7 @@ export async function runRemoteRound<Op extends RemoteOp>(
         if (cancelRequested || useProject.getState().project !== project)
           throw new IpcError({ kind: "cancelled", message: "cancelled" });
         const actions = [
+          ...savedChangesActions(remaining.map(({ error }) => errorMessage(error))),
           ...(partial || isFetch ? [gitConsoleNotificationAction()] : []),
           ...(help ? [help.action] : []),
         ];
@@ -677,13 +698,16 @@ export async function runRemoteRound<Op extends RemoteOp>(
     logConsole(cancelled ? "info" : "err", cancelled ? `${doneTitle} cancelled` : message);
     // The user asked for it: the progress balloon just goes away.
     if (cancelled) notifications().expire?.("vcs.remote");
-    else
+    else {
+      const actions = savedChangesActions([message]);
       notify({
         level: "error",
         key: "vcs.remote",
         title: `${doneTitle} failed`,
         body: message,
+        actions: actions.length ? actions : undefined,
       });
+    }
     return null;
   } finally {
     await shelfBatch.finish();
