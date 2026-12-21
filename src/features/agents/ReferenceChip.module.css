@@ -330,11 +330,15 @@
 }
 /* Plain ``` markdown block inside a sent message: rendered as formatted markdown. */
 .markdownBlock {
+  display: block;
+  box-sizing: border-box;
+  max-width: 100%;
   margin: 4px 0;
   padding: 8px 12px;
-  background: var(--bg-hover, var(--bg-editor-inline, var(--bg-elev)));
+  background: var(--bg-input, var(--bg-elev));
   border: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
   border-radius: var(--radius-control);
+  white-space: normal;
 }
 
 /* A web link: at most a line's part wide, its page named in full on hover. */
