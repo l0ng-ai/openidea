@@ -30,7 +30,7 @@ import { normalizeWorktreePath, selectReusableWorktrees } from "./HomeEditor";
 import {
   completionAt,
   emptyDraft,
-  fenceAutoCreateAt,
+  fenceAutoCreateAfterInsert,
   fenceBlockDeleteAt,
   indentLineChange,
   insideFencedBlock,
@@ -111,16 +111,21 @@ describe("composerModel markdown & code-block ergonomics", () => {
     expect(listContinuationAt("```md\n- item", 12)).toBeNull();
   });
 
-  it("auto-creates a code block on the two backticks at line start, and only there", () => {
-    expect(fenceAutoCreateAt("``", 2)).toEqual({ from: 0, to: 2, insert: "```\n\n```", caret: 4 });
-    expect(fenceAutoCreateAt("text\n``", 7)).toEqual({ from: 5, to: 7, insert: "```\n\n```", caret: 9 });
+  it("auto-creates a code block when the third backtick lands, and only then", () => {
+    expect(fenceAutoCreateAfterInsert("``", 2, "```", 3)).toEqual({ from: 0, to: 3, insert: "```\n\n```", caret: 4 });
+    expect(fenceAutoCreateAfterInsert("text\n``", 7, "text\n```", 8)).toEqual({
+      from: 5,
+      to: 8,
+      insert: "```\n\n```",
+      caret: 9,
+    });
     // Not after other text on the line, not mid-line, not inside an open fence, and not when
     // the next line already closes a block.
-    expect(fenceAutoCreateAt("`", 1)).toBeNull();
-    expect(fenceAutoCreateAt("x``", 2)).toBeNull();
-    expect(fenceAutoCreateAt("``x", 2)).toBeNull();
-    expect(fenceAutoCreateAt("```ts\n``", 9)).toBeNull();
-    expect(fenceAutoCreateAt("``\n```", 2)).toBeNull();
+    expect(fenceAutoCreateAfterInsert("`", 1, "``", 2)).toBeNull();
+    expect(fenceAutoCreateAfterInsert("``x", 2, "``xx", 3)).toBeNull();
+    expect(fenceAutoCreateAfterInsert("``", 0, "``", 1)).toBeNull();
+    expect(fenceAutoCreateAfterInsert("```ts\n``", 9, "```ts\n```", 10)).toBeNull();
+    expect(fenceAutoCreateAfterInsert("``", 2, "```\n```", 3)).toBeNull();
   });
 
   it("removes an auto-created code block as one unit on Backspace", () => {
@@ -281,9 +286,9 @@ describe("Composer expand, raw paste, markdown editing, and selection lines", ()
     renderBox();
     const box = screen.getByRole("textbox", { name: "Message" });
 
-    // The first two backticks type normally; the third triggers the block.
+    // The first two backticks type normally; the third one triggers the block.
     typeChars(box, "``");
-    fireEvent.keyDown(box, { key: "`" });
+    typeChars(box, "`");
     expect(textOf(box)).toBe("```\n\n```");
     expect(caretOf(box)).toBe(4);
 
@@ -302,7 +307,7 @@ describe("Composer expand, raw paste, markdown editing, and selection lines", ()
     renderBox();
     const box = screen.getByRole("textbox", { name: "Message" });
     typeChars(box, "``");
-    fireEvent.keyDown(box, { key: "`" });
+    typeChars(box, "`");
     setCaret(box, 4);
     const pasteEvent = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
     Object.defineProperty(pasteEvent, "clipboardData", {

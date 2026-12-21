@@ -452,20 +452,43 @@ const FENCE_OPEN = /^`{3,}[^`]*$/;
 const FENCE_CLOSE = /^`{3,}\s*$/;
 
 /**
- * The change that turns the two backticks before `pos` into an auto-created code block:
- * an opening fence, an empty line with the caret, and a closing fence. `null` when the
- * line holds other text, the caret is not right after the backticks, the caret is inside
- * an open fence, or the next line is already a closing fence.
+ * The change that turns the third backtick into an auto-created code block after the character
+ * landed in the document: `oldText`/`oldPos` before the insert, `newText`/`newPos` after. The
+ * line was exactly two backticks with the caret at its end, and is now exactly three with the
+ * caret at its end. `null` for any other change. This runs after an input method commits the
+ * character, where a keydown trigger cannot act: WebKit keeps the composition open and a
+ * dispatch during it gets reconciled away.
  */
-export function fenceAutoCreateAt(
+export function fenceAutoCreateAfterInsert(
+  oldText: string,
+  oldPos: number,
+  newText: string,
+  newPos: number,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const nb = lineBoundsAt(newText, newPos);
+  if (newText.slice(nb.start, newPos) !== "```" || newPos !== nb.end) return null;
+  if (insideFencedBlock(newText, newPos)) return null;
+  if (newText.slice(nb.end).startsWith("\n```")) return null;
+  const ob = lineBoundsAt(oldText, oldPos);
+  if (oldText.slice(ob.start, oldPos) !== "``" || oldPos !== ob.end) return null;
+  return { from: nb.start, to: newPos, insert: "```\n\n```", caret: nb.start + 4 };
+}
+
+/**
+ * The change that turns a complete ```` ``` ```` line with the caret at its end into an
+ * auto-created code block, for when the commit of the third backtick landed while an input
+ * method kept a composition open and the transform had to wait for `compositionend`.
+ * `null` when the line is not exactly three backticks with the caret at its end.
+ */
+export function fenceAutoCreateAtLine(
   text: string,
   pos: number,
 ): { from: number; to: number; insert: string; caret: number } | null {
   const { start, end } = lineBoundsAt(text, pos);
-  if (text.slice(start, pos) !== "``" || pos !== end) return null;
+  if (text.slice(start, end) !== "```" || pos !== end) return null;
   if (insideFencedBlock(text, pos)) return null;
   if (text.slice(end).startsWith("\n```")) return null;
-  return { from: start, to: pos, insert: "```\n\n```", caret: start + 4 };
+  return { from: start, to: end, insert: "```\n\n```", caret: start + 4 };
 }
 
 /**

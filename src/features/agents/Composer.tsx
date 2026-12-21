@@ -84,7 +84,8 @@ import {
   atEdgeLine,
   commandArgSuggestions,
   commandChoices,
-  fenceAutoCreateAt,
+  fenceAutoCreateAfterInsert,
+  fenceAutoCreateAtLine,
   fenceBlockDeleteAt,
   indentLineChange,
   insideFencedBlock,
@@ -414,6 +415,8 @@ export function Composer(props: ComposerProps) {
   const placeholderSlot = useRef(new Compartment());
   const readOnlySlot = useRef(new Compartment());
   const pasteRawUntilRef = useRef(0);
+  /** The third backtick landed while an input method kept a composition open: transform at compositionend. */
+  const pendingFence = useRef(false);
   const [expanded, setExpanded] = useState(false);
   const [suggestionCycle, setSuggestionCycle] = useState<{ key: string; index: number }>({ key: "", index: 0 });
   const suggestions = props.suggestions?.filter((s) => s.trim().length > 0) ?? [];
@@ -448,6 +451,19 @@ export function Composer(props: ComposerProps) {
     });
     view.focus();
   }, []);
+  /** Applies the deferred code-block transform, retrying until the input method's composition ends. */
+  const tryFenceTransform = (retry: number) => {
+    const view = viewRef.current;
+    if (!pendingFence.current || !view || view.state.readOnly) return;
+    if (view.composing || view.compositionStarted) {
+      if (retry < 20) setTimeout(() => tryFenceTransform(retry + 1), 50);
+      return;
+    }
+    pendingFence.current = false;
+    const change = fenceAutoCreateAtLine(view.state.doc.toString(), view.state.selection.main.head);
+    if (change) replace(change.from, change.to, change.insert, change.caret);
+  };
+
   const setText = (value: string, caret = value.length) => {
     const view = viewRef.current;
     if (view) replace(0, view.state.doc.length, value, caret);
@@ -485,6 +501,12 @@ export function Composer(props: ComposerProps) {
               keydown: (e, v) => onKeyDownRef.current(e, v),
               paste: (e, v) => onPasteRef.current(e, v),
               contextmenu: (e, v) => onContextMenuRef.current(e, v),
+              // An input method that keeps a composition open reconciles any dispatch made
+              // while it is open back to the DOM: transform the block once it ends.
+              compositionend: () => {
+                if (pendingFence.current) setTimeout(() => tryFenceTransform(0), 0);
+                return false;
+              },
             }),
           ),
           referenceExtensions(),
@@ -576,6 +598,25 @@ export function Composer(props: ComposerProps) {
   const onUpdate = (u: ViewUpdate) => {
     if (u.docChanged) {
       for (const [read, at] of pendingImages.current) pendingImages.current.set(read, u.changes.mapPos(at, -1));
+      // The third backtick auto-creates a code block once it is in the document, also when an
+      // input method committed it: a keydown trigger would race the open composition.
+      const change =
+        !u.transactions.some((t) => t.annotation(fromStore)) &&
+        fenceAutoCreateAfterInsert(
+          u.startState.doc.toString(),
+          u.startState.selection.main.head,
+          u.state.doc.toString(),
+          u.state.selection.main.head,
+        );
+      if (change) {
+        // An input method that keeps a composition open (a dead key) reconciles any dispatch
+        // made while it is open back to the DOM: wait for compositionend instead.
+        if (u.view.composing || u.view.compositionStarted) {
+          pendingFence.current = true;
+          setTimeout(() => tryFenceTransform(0), 0);
+        } else replace(change.from, change.to, change.insert, change.caret);
+        return;
+      }
       if (!u.transactions.some((t) => t.annotation(fromStore))) {
         updateComposer(id, { text: u.state.doc.toString(), images: u.state.field(composerImages).images });
       }
@@ -1645,6 +1686,24 @@ export function Composer(props: ComposerProps) {
   };
 
   const onKeyDown = (e: KeyboardEvent, view: EditorView): boolean => {
+    // The fence delete runs before the IME guard: an input method can keep a composition
+    // open across Backspace, and the pattern it checks is too narrow to collide with it.
+    // The create trigger runs in onUpdate, after an input method commits the third backtick.
+    if (
+      !view.state.readOnly &&
+      view.state.selection.main.empty &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      e.key === "Backspace"
+    ) {
+      const change = fenceBlockDeleteAt(view.state.doc.toString(), view.state.selection.main.head);
+      if (change) {
+        e.preventDefault();
+        replace(change.from, change.to, change.insert, change.caret);
+        return true;
+      }
+    }
     // The input method's (the editor leaves them alone too).
     if (view.composing || isImeKey(e)) return false;
     const handled = () => {
@@ -1727,22 +1786,6 @@ export function Composer(props: ComposerProps) {
       return handled();
     }
     if (view.state.readOnly) return false;
-    // The third backtick on its own line auto-creates a code block around the caret.
-    if (e.key === "`" && !e.metaKey && !e.ctrlKey && !e.altKey && view.state.selection.main.empty) {
-      const change = fenceAutoCreateAt(view.state.doc.toString(), view.state.selection.main.head);
-      if (change) {
-        replace(change.from, change.to, change.insert, change.caret);
-        return handled();
-      }
-    }
-    // Backspace on an auto-created code block removes all its lines at once.
-    if (e.key === "Backspace" && !e.metaKey && !e.ctrlKey && !e.altKey && view.state.selection.main.empty) {
-      const change = fenceBlockDeleteAt(view.state.doc.toString(), view.state.selection.main.head);
-      if (change) {
-        replace(change.from, change.to, change.insert, change.caret);
-        return handled();
-      }
-    }
     // Newline inside a Markdown list continues (or exits an empty) list item.
     if (e.key === "Enter" && !e.altKey && view.state.selection.main.empty) {
       const next = listContinuationAt(view.state.doc.toString(), view.state.selection.main.head);

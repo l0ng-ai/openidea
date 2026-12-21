@@ -291,6 +291,34 @@
   font-size: var(--fs-small);
   background: var(--bg-editor-inline, var(--bg-elev));
 }
+/* The code area of a block being edited: one rounded container, the fence lines hidden. */
+.codeBlock {
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  background: var(--bg-editor-inline, var(--bg-elev));
+  box-shadow:
+    inset 1px 0 0 var(--border),
+    inset -1px 0 0 var(--border);
+  padding: 0 8px;
+}
+.codeBlockFirst {
+  margin-top: 2px;
+  box-shadow:
+    inset 1px 0 0 var(--border),
+    inset -1px 0 0 var(--border),
+    inset 0 1px 0 var(--border);
+  border-radius: var(--radius-control) var(--radius-control) 0 0;
+  overflow: hidden;
+}
+.codeBlockLast {
+  margin-bottom: 4px;
+  box-shadow:
+    inset 1px 0 0 var(--border),
+    inset -1px 0 0 var(--border),
+    inset 0 -1px 0 var(--border);
+  border-radius: 0 0 var(--radius-control) var(--radius-control);
+  overflow: hidden;
+}
 
 /* A web link: at most a line's part wide, its page named in full on hover. */
 .link {
