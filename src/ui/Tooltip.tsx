@@ -36,7 +36,7 @@ function truncatedText(node: Element | null, stop: Element | null): HTMLElement 
   let found: HTMLElement | null = null;
   for (let el = node, depth = 0; el instanceof HTMLElement && depth < TRUNCATED_DEPTH; el = el.parentElement, depth++) {
     // A native tooltip shows instead, or the element opts out of auto-ellipsis tooltips.
-    if (el.hasAttribute("title") || el.hasAttribute("data-no-tooltip")) return null;
+    if (el.getAttribute("title") || el.hasAttribute("data-no-tooltip")) return null;
     if (!found && isTruncated(el)) found = el;
     if (el === stop) break;
   }

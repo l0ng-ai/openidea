@@ -134,19 +134,25 @@ impl Requests {
             state.pending.insert(id, pending);
             shown_in
         };
+        let is_confirm = matches!(request, McpUiRequest::Confirm { .. });
         struct Close<'a> {
             requests: &'a Requests,
             call: &'a Call,
             id: u32,
             shown_in: String,
+            confirm_started: Option<std::time::Instant>,
         }
         impl Drop for Close<'_> {
             fn drop(&mut self) {
+                if let Some(started) = self.confirm_started {
+                    self.call.record_confirm_wait(started.elapsed());
+                }
                 self.requests.0.lock().pending.remove(&self.id);
                 self.call.host.window_sink(&self.shown_in).emit(IdeEvent::McpRequestClosed { id: self.id });
             }
         }
-        let mut close = Close { requests: self, call, id, shown_in };
+        let mut close =
+            Close { requests: self, call, id, shown_in, confirm_started: is_confirm.then(std::time::Instant::now) };
         call.host.window_sink(&close.shown_in).emit(IdeEvent::McpRequest { id, request: request.clone() });
         // One deadline however often the request moves.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(180);
@@ -244,6 +250,7 @@ mod tests {
                 window,
                 args: serde_json::Value::Null,
                 cancel: CancellationToken::new(),
+                confirm_wait_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             }
         }
 
@@ -263,6 +270,34 @@ mod tests {
             let events = self.events.lock();
             let asked = events.iter().filter(|(window, _)| window == "main");
             asked.filter_map(|(_, e)| if let IdeEvent::McpRequest { id, .. } = e { Some(*id) } else { None }).collect()
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn confirm_request_accumulates_wait_time_on_allow_and_deny() {
+        let f = Fixture::new().await;
+        for allow in [true, false] {
+            f.events.lock().clear();
+            let call = f.background_call();
+            let wait = call.confirm_wait_ms.clone();
+            let ask = f.host.mcp_requests.ask(&call, f.confirm());
+            let answer = async {
+                let id = loop {
+                    if let Some(id) = f.events.lock().iter().find_map(|(_, e)| match e {
+                        IdeEvent::McpRequest { id, .. } => Some(*id),
+                        _ => None,
+                    }) {
+                        break id;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                };
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                f.host.mcp_requests.answer("main", id, allow, None).unwrap();
+            };
+            let (res, ()) = tokio::join!(ask, answer);
+            assert_eq!(res.is_ok(), allow);
+            let recorded = wait.load(std::sync::atomic::Ordering::Relaxed);
+            assert!(recorded >= 20, "expected confirm_wait_ms >= 20ms (allow={allow}), got {recorded}");
         }
     }
 

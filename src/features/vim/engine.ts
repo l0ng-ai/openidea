@@ -408,6 +408,46 @@ const modeTracker = (ctx?: EditorDocContext) =>
     };
   });
 
+/**
+ * WebKitGTK keeps the cursor layer's unfocused outline painted after a focus class change: the
+ * focused block cursor then blinks between solid and hollow. Recreate the block cursor element
+ * whenever focus changes, so the new element only ever has the current focus style.
+ */
+function resetVimBlockCursor(view: EditorView) {
+  const plugin = getCM(view)?.state.vimPlugin as
+    | { blockCursor?: { drawSel(value: { cursors: [] }): void; scheduleRedraw(): void } }
+    | undefined;
+  if (!plugin?.blockCursor) return;
+  plugin.blockCursor.drawSel({ cursors: [] });
+  plugin.blockCursor.scheduleRedraw();
+}
+
+/**
+ * WebKit can report a window focus change without firing focus/blur on the editor element, leaving
+ * CodeMirror's `.cm-focused` class and block cursor stale after Alt+Tab back. Refresh both.
+ */
+const windowFocusSync = ViewPlugin.define((view) => {
+  const win = view.dom.ownerDocument.defaultView;
+  if (!win) return {};
+  const sync = () => {
+    queueMicrotask(() => {
+      if (view.hasFocus !== view.dom.classList.contains("cm-focused")) view.update([]);
+      resetVimBlockCursor(view);
+    });
+  };
+  win.addEventListener("focus", sync);
+  win.addEventListener("blur", sync);
+  return {
+    update(update) {
+      if (update.focusChanged) resetVimBlockCursor(view);
+    },
+    destroy() {
+      win.removeEventListener("focus", sync);
+      win.removeEventListener("blur", sync);
+    },
+  };
+});
+
 const caret = "var(--caret, var(--fg-strong))";
 
 /** Block caret and command line in theme tokens (the package's defaults are fixed colours). */
@@ -464,6 +504,7 @@ export function vimExtension(ctx?: EditorDocContext): Extension {
       vim(),
       modeTracker(ctx),
       vimJumpHistory(later),
+      windowFocusSync,
     ]),
     pendingInsertUndoBreak,
     insertUndoBreakExtender,

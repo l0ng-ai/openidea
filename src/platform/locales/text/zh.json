@@ -4088,6 +4088,7 @@
   "End '{label}' (PID {pid}) on the remote host?": "结束远程主机上的“{label}”（PID {pid}）？",
   "End Process": "结束进程",
   "End Process {label}": "结束进程 {label}",
+  "End Process {label} (PID {pid})": "结束进程 {label} (PID {pid})",
   "End Remote Process": "结束远程进程",
   "End-to-end": "端到端",
   "Endpoint": "端点",
