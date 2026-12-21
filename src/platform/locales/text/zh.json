@@ -15053,5 +15053,9 @@
   "Sessions to list": "要列出的会话",
   "Sort sessions": "将会话排序",
   "revision {revision}": "修订 {revision}",
-  "revisions {list}": "修订 {list}"
+  "revisions {list}": "修订 {list}",
+  "Install package {pkg}": "安装软件包 {pkg}",
+  "Installing package {pkg}": "正在安装软件包 {pkg}",
+  "Package {pkg} installed": "已安装软件包 {pkg}",
+  "Cannot install package {pkg}": "无法安装软件包 {pkg}"
 }
