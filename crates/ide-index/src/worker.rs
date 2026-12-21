@@ -1238,7 +1238,10 @@ impl Shared {
         if !rule_dirs.is_empty() {
             {
                 let mut filter = self.filter.write();
-                *filter = std::sync::Arc::new(filter.reload());
+                let reloaded = std::sync::Arc::new(filter.reload());
+                // New ignore rules can change which folders are walked as roots of their own.
+                rescan |= filter.reopened(&reloaded).is_none();
+                *filter = reloaded;
             }
             rule_dirs.sort();
             rule_dirs.dedup();
@@ -1250,7 +1253,7 @@ impl Shared {
             }
             if !rescan {
                 self.scan(Some(&roots), &[], None, SystemTime::now());
-                // A content root nested below a scanned folder is walked on its own, not by that scan.
+                // That scan leaves out content roots nested below the folders: paths there stay queued.
                 let filter = self.filter();
                 let covered = |p: &PathBuf| {
                     roots.iter().any(|root| {
@@ -1838,6 +1841,35 @@ mod metric_tests {
         shared.process(jobs);
 
         assert!(indexed("build/Foo.java"));
+    }
+
+    /// A content root resolving elsewhere when ignore rules reload is walked again: the scope
+    /// changes compare filters, so a reload must not leave one in place that walks other folders.
+    #[cfg(unix)]
+    #[test]
+    fn ignore_rules_reloading_a_content_root_that_now_resolves_elsewhere_walk_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(dir.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        for (v, name) in [("v1", "Old"), ("v2", "New")] {
+            std::fs::create_dir_all(base.join(v)).unwrap();
+            std::fs::write(base.join(v).join(format!("{name}.java")), format!("class {name} {{}}\n")).unwrap();
+        }
+        let link = base.join("current");
+        std::os::unix::fs::symlink(base.join("v1"), &link).unwrap();
+        let shared = shared(&root);
+        shared.replace_filter(Arc::new(PathFilter::new(&root, &crate::IndexRoots::from(vec![link.clone()]), &[])));
+        shared.scan(None, &[], None, SystemTime::now()).unwrap();
+        assert!(shared.data.read().get(&base.join("v1/Old.java")).is_some());
+
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(base.join("v2"), &link).unwrap();
+        shared.process(vec![Job::IgnoreRules(vec![root.clone()])]);
+
+        let data = shared.data.read();
+        assert!(data.get(&base.join("v1/Old.java")).is_none());
+        assert!(data.get(&base.join("v2/New.java")).is_some());
     }
 
     #[test]

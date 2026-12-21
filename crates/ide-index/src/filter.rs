@@ -62,13 +62,22 @@ pub fn walk_skips(root: &Path, dir: &Path) -> bool {
     !walker.flatten().any(|e| e.path() == dir)
 }
 
+/// An exclude glob's pattern and whether a leading `/` anchors it at the root.
+fn exclude_pattern(raw: &str) -> (bool, &str) {
+    let p = raw.trim().trim_end_matches('/');
+    (p.starts_with('/'), p.trim_start_matches("./").trim_start_matches('/'))
+}
+
+/// Whether `s` reads as `/`-separated path components, without `.`, `..` or empty ones.
+fn plain_rel(s: &str) -> bool {
+    s.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
 /// Exclude globs as gitignore reads them: a leading `/` anchors at the root, a bare name matches at any depth.
 fn glob_set(exclude_globs: &[String]) -> GlobSet {
     let mut set = GlobSetBuilder::new();
     for raw in exclude_globs {
-        let p = raw.trim().trim_end_matches('/');
-        let anchored = p.starts_with('/');
-        let p = p.trim_start_matches("./").trim_start_matches('/');
+        let (anchored, p) = exclude_pattern(raw);
         if p.is_empty() {
             continue;
         }
@@ -103,8 +112,7 @@ pub(crate) fn rel_string(rel: &Path) -> String {
 /// `/`-separated components (`src/a.rs` on Unix, no `.`/`..` or empty segments).
 fn rel_str(rel: &Path) -> Cow<'_, str> {
     fn plain(s: &str) -> bool {
-        s.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != "..")
-            && (std::path::MAIN_SEPARATOR == '/' || !s.contains(std::path::MAIN_SEPARATOR))
+        plain_rel(s) && (std::path::MAIN_SEPARATOR == '/' || !s.contains(std::path::MAIN_SEPARATOR))
     }
     match rel.as_os_str().to_str() {
         Some(s) if plain(s) => Cow::Borrowed(s),
@@ -189,10 +197,7 @@ impl PathFilter {
     /// back), and whether excludes were added. `None` when only a full walk can answer.
     pub(crate) fn reopened(&self, next: &PathFilter) -> Option<(Vec<PathBuf>, bool)> {
         let (old, new): (Vec<_>, Vec<_>) = (self.walked().collect(), next.walked().collect());
-        if self.include_root != next.include_root
-            || old.len() != new.len()
-            || old.iter().zip(&new).any(|(o, n)| (o.0, o.1) != (n.0, n.1))
-        {
+        if old.len() != new.len() || old.iter().zip(&new).any(|(o, n)| (o.0, o.1) != (n.0, n.1)) {
             return None;
         }
         let mut paths = Vec::new();
@@ -200,12 +205,10 @@ impl PathFilter {
         for ((base, _, old_set), (_, _, new_set)) in old.into_iter().zip(new) {
             narrowed |= new_set.iter().any(|new| !old_set.contains(new));
             for old in old_set.iter().filter(|old| !new_set.contains(old)) {
-                let rel = old.trim().trim_end_matches('/').strip_prefix('/')?;
-                // Only a plain path names exactly the folder the glob kept out; a lossy name
-                // (U+FFFD) can't be turned back into it.
-                let plain = !rel.contains(['*', '?', '[', ']', '{', '}', '\\', '\u{fffd}'])
-                    && rel.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != "..");
-                if !plain {
+                // Only a plain anchored path names exactly the folder the glob kept out; a lossy
+                // name (U+FFFD) can't be turned back into it.
+                let (anchored, rel) = exclude_pattern(old);
+                if !anchored || !plain_rel(rel) || rel.contains(['*', '?', '[', ']', '{', '}', '\\', '\u{fffd}']) {
                     return None;
                 }
                 paths.push(base.join(rel));
