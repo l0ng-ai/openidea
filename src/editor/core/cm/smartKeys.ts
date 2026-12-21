@@ -297,12 +297,6 @@ export const skipClosingBracket = EditorView.inputHandler.of((view, _from, _to, 
  * position there), nor do HTML / JSX tags or literals.
  */
 
-/** The identifier immediately before `pos`, or "" when the caret is not right after one. */
-function wordBefore(state: EditorState, pos: number): string {
-  const line = state.doc.lineAt(pos);
-  return /[A-Za-z_$][\w$]*$/.exec(line.text.slice(0, pos - line.from))?.[0] ?? "";
-}
-
 /** The caret is inside a literal: never pair there, whatever the language rule says. */
 /** C++ template syntax, not a template literal. */
 const CPP_TEMPLATE_NODE = /^Template(Function|Type|Method|ArgumentList|ParameterList|Declaration|Instantiation)$/;
@@ -317,7 +311,7 @@ function inLiteral(state: EditorState, pos: number): boolean {
   return false;
 }
 
-/** Java: a type name (`List`, `new ArrayList`), inside type arguments, or a generic-able declaration name. */
+/** Java: a type name (`List`, `new ArrayList`), inside type arguments, a generic-able declaration name, or a call's dot. */
 function javaTypePosition(state: EditorState, pos: number): boolean {
   const n = syntaxTree(state).resolveInner(pos, -1);
   const parent = n.parent;
@@ -334,11 +328,18 @@ function javaTypePosition(state: EditorState, pos: number): boolean {
     ].includes(parent.name)
   )
     return true;
+  // Explicit type arguments of a call (`Collections.<String>emptyList()`); a dot in a package,
+  // import, annotation or qualified type name is never followed by one.
+  if (n.name === ".") return !["ImportDeclaration", "ScopedIdentifier", "ScopedTypeName"].includes(parent?.name ?? "");
   // A recovered expression identifier only starts a type argument list when it
-  // is a type by convention (`List<String> x;` mid-typing): values are
-  // lowercase, so `a < b` / `i <= n` / `x << 2` stay comparisons.
-  if (n.name === "Identifier" && parent?.name !== "MarkerAnnotation" && parent?.name !== "Annotation")
-    return /^[A-Z]/.test(wordBefore(state, pos));
+  // is class-like and ends at the caret, as IDEA's `TypedHandlerUtil.isClassLikeIdentifier`
+  // reads it (`List<String> x;` mid-typing): values are lowercase and constants all caps,
+  // so `a < b` / `i <= n` / `x << 2` / `i < MAX` stay comparisons. Recovery can stretch
+  // the node over the whitespace, comments and error tokens after the name.
+  if (n.name === "Identifier" && parent?.name !== "MarkerAnnotation" && parent?.name !== "Annotation") {
+    const name = state.sliceDoc(n.from, n.firstChild?.from ?? n.to).trimEnd();
+    return n.from + name.length === pos && /^\p{Lu}(?:$|.*\p{Ll})/u.test(name);
+  }
   return false;
 }
 
