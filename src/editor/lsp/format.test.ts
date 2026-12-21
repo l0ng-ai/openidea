@@ -24,17 +24,24 @@ import {
   formatDocument,
   formatOptionsOf,
   formattedLines,
+  reformatCode,
 } from "./format";
+import { setReformatChangedTextOnly } from "./reformatScope";
 import { formatsOnSave, registerFormatOnSave, ruffFixesOnSave } from "./actions";
 import * as lsp from "./lsp";
 import { setInvokeRoute } from "@/platform/tauriCore";
 
 const ruffFix = vi.hoisted(() => vi.fn());
+const lineHunks = vi.hoisted(() => vi.fn());
 vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
   return {
     ...real,
-    commands: { ...real.commands, ruffFix: (...args: unknown[]) => ruffFix(...args) },
+    commands: {
+      ...real.commands,
+      ruffFix: (...args: unknown[]) => ruffFix(...args),
+      vcsLineHunks: (...args: unknown[]) => lineHunks(...args),
+    },
   };
 });
 
@@ -287,6 +294,27 @@ describe("formatting given ranges (Only VCS changed text)", () => {
       expect(view.state.doc.toString()).toBe(["a =  1", "b  =  2", "c =  3"].join("\n"));
     } finally {
       view.destroy();
+    }
+  });
+
+  // #11923: Reformat Code reuses "Only VCS changed text" as last chosen, as IDEA does.
+  it.each([
+    ["remembered, in version control", true, true, ["a  =  1", "b =  2", "c  =  3"]],
+    ["remembered, outside version control", true, false, ["a =  1", "b =  2", "c =  3"]],
+    ["not remembered", false, true, ["a =  1", "b =  2", "c =  3"]],
+  ])("Reformat Code with Only VCS changed text %s", async (_, remembered, tracked, expected) => {
+    vi.spyOn(lsp, "lspRequest").mockImplementation(async () => wholeFile());
+    setReformatChangedTextOnly(remembered);
+    lineHunks.mockImplementation(async () =>
+      tracked ? { status: "ok", data: [{ start: 1, lines: 1 }] } : { status: "error", error: { kind: "unavailable" } },
+    );
+    const view = viewOf();
+    try {
+      await reformatCode(view);
+      expect(view.state.doc.toString()).toBe(expected.join("\n"));
+    } finally {
+      view.destroy();
+      setReformatChangedTextOnly(false);
     }
   });
 

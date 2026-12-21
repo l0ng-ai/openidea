@@ -1,11 +1,12 @@
-//! JetBrains run configurations (PyCharm, WebStorm, IntelliJ IDEA): the shared `.run/*.run.xml`
-//! files, `.idea/runConfigurations/*.xml`, and the `RunManager` of `.idea/workspace.xml` without
+//! JetBrains run configurations (PyCharm, WebStorm, IntelliJ IDEA): the shared `.run/**/*.run.xml`
+//! files, `.idea/runConfigurations/**/*.xml`, and the `RunManager` of `.idea/workspace.xml` without
 //! its templates (`default="true"`) and temporary configurations. A configuration found in more
 //! than one place is taken from the first, in that order.
 //!
 //! Python, Django server, Django tests, pytest, npm, Jest, Vitest, Node.js, Shell Script,
-//! Application, JAR Application, Spring Boot, Go Application / Go Test, Flutter, Dockerfile and compound configurations become the
-//! matching kinds; other types are skipped with their type.
+//! Application, JAR Application, Spring Boot, Go Application / Go Test, Flutter, Docker
+//! (Dockerfile, Docker Image, Docker Compose) and compound configurations become the matching
+//! kinds; other types are skipped with their type.
 //! `$PROJECT_DIR$` (and `$MODULE_DIR$`, `$MODULE_WORKING_DIR$`, `$ModuleFileDir$`, `$ContentRoot$`,
 //! `$ProjectFileDir$`, all the project directory here) and `$USER_HOME$` are replaced; another
 //! path variable skips the configuration.
@@ -27,6 +28,9 @@ use std::path::{Path, PathBuf};
 
 /// How far below the opened folder the IDEA projects whose run configurations are read can be.
 const NESTED_DEPTH: usize = 2;
+
+/// Maximum subfolder depth scanned inside `.run/` and `.idea/runConfigurations/`.
+const RUN_DIR_DEPTH: usize = 8;
 
 /// Folders never searched for nested IDEA projects: build output and dependencies.
 const SKIPPED_DIRS: [&str; 7] = ["node_modules", "target", "build", "out", "dist", "vendor", "venv"];
@@ -96,17 +100,13 @@ fn project_files(root: &Path, dir: &Path) -> Vec<RunFile> {
     };
     let mut out = Vec::new();
     for (sub, suffix) in [(".run", ".run.xml"), (".idea/runConfigurations", ".xml")] {
-        let mut found: Vec<PathBuf> = std::fs::read_dir(dir.join(sub))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_file() && p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(suffix)))
-            .collect();
-        found.sort();
-        for p in found {
-            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            out.push(file(format!("{sub}/{name}"), p, false));
+        let base = dir.join(sub);
+        let mut found = Vec::new();
+        collect_run_xml(&base, suffix, 0, &mut found);
+        // Shallowest first, then relative path, so top-level `.run/*.run.xml` keeps precedence.
+        found.sort_by(|(da, ra, _), (db, rb, _)| da.cmp(db).then_with(|| ra.cmp(rb)));
+        for (_, rel, p) in found {
+            out.push(file(format!("{sub}/{rel}"), p, false));
         }
     }
     // IDEA writes a workspace.xml in every project it opens: it counts only with configurations to import.
@@ -119,6 +119,31 @@ fn project_files(root: &Path, dir: &Path) -> Vec<RunFile> {
         out.push(file(".idea/workspace.xml".into(), workspace, true));
     }
     out
+}
+
+/// Collects XML configuration files under `root` (including non-hidden subdirectories, without
+/// following directory symlinks) as `(depth, relative_label, path)`.
+fn collect_run_xml(root: &Path, suffix: &str, depth: usize, out: &mut Vec<(usize, String, PathBuf)>) {
+    fn walk(base: &Path, dir: &Path, suffix: &str, depth: usize, out: &mut Vec<(usize, String, PathBuf)>) {
+        let Ok(read) = std::fs::read_dir(dir) else { return };
+        for entry in read.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                if depth < RUN_DIR_DEPTH && !name_str.starts_with('.') {
+                    walk(base, &path, suffix, depth + 1, out);
+                }
+            } else if path.is_file() && name_str.ends_with(suffix) {
+                let rel = path
+                    .strip_prefix(base)
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| name_str.into_owned());
+                out.push((depth, rel, path));
+            }
+        }
+    }
+    walk(root, root, suffix, depth, out);
 }
 
 /// The configurations of `manager` (`RunManager` in workspace.xml), without IDEA's templates for
@@ -183,9 +208,14 @@ impl El {
         self.children.iter().filter(move |c| c.name == name)
     }
 
+    /// `<option name="KEY">` direct child element, whether scalar (`value="…"`) or structured (`<list>`).
+    fn option_el(&self, key: &str) -> Option<&El> {
+        self.children_named("option").find(|o| o.attr("name") == Some(key))
+    }
+
     /// `<option name="KEY" value="…"/>`, a direct child.
     fn option(&self, key: &str) -> Option<&str> {
-        self.children_named("option").find(|o| o.attr("name") == Some(key)).and_then(|o| o.attr("value"))
+        self.option_el(key).and_then(|o| o.attr("value"))
     }
 
     /// `<KEY value="…"/>` (the WebStorm types write their fields so).
@@ -448,7 +478,7 @@ impl Cx<'_> {
             GO_APPLICATION => self.go_config(name, c, false, &mut ignored)?,
             GO_TEST => self.go_config(name, c, true, &mut ignored)?,
             FLUTTER => self.flutter(name, c)?,
-            DOCKER => self.dockerfile(name, c, &mut ignored)?,
+            DOCKER => self.docker(name, c, &mut ignored)?,
             COMPOUND => {
                 members = c.children_named("toRun").filter_map(|t| t.attr("name")).map(str::to_owned).collect();
                 config(name, "compound", String::new(), Vec::new(), None)
@@ -459,37 +489,416 @@ impl Cx<'_> {
         Ok(Found { config, members, ignored })
     }
 
+    /// Words of a Docker CLI option or container command field: expands known JetBrains path
+    /// macros while leaving other `$NAME$` untouched, and honors both single and double quotes.
+    fn docker_words(&self, value: Option<&str>) -> Res<Vec<String>> {
+        match value.map(str::trim) {
+            Some(v) if !v.is_empty() => Ok(parse_params(&self.expand_with(v, Unknown::Keep)?, Quotes::Single)),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// Resolves a Docker file/folder path relative to `self.project_dir`, written relative to
+    /// `self.root` (with `/` separators) when inside the opened folder, or absolute otherwise.
+    fn docker_path(&self, raw: &str) -> String {
+        let slash = raw.replace('\\', "/");
+        if is_absolute_or_rooted(&slash) {
+            let norm = normalize(Path::new(&slash));
+            return path_from(self.root, norm.to_string_lossy().into_owned(), self.root).replace('\\', "/");
+        }
+        let abs = normalize(&self.project_dir.join(&slash));
+        path_from(self.root, abs.to_string_lossy().into_owned(), self.root).replace('\\', "/")
+    }
+
+    /// Host side of a Docker volume binding: named volumes (`app-cache`) stay as written; host
+    /// paths (`$PROJECT_DIR$/data/`, `./data`, `/etc/localtime`, `C:\data`) resolve to normalized
+    /// paths without mangling Unix-rooted paths on Windows or Windows drive paths on Unix.
+    fn docker_volume_host_path(&self, raw: &str) -> String {
+        let trimmed = raw.trim();
+        let is_path =
+            trimmed.starts_with('.') || trimmed.contains('/') || trimmed.contains('\\') || has_windows_drive(trimmed);
+        if !is_path {
+            return trimmed.to_owned();
+        }
+        let slash = trimmed.replace('\\', "/");
+        let joined = if is_absolute_or_rooted(&slash) { PathBuf::from(&slash) } else { self.project_dir.join(&slash) };
+        normalize(&joined).to_string_lossy().replace('\\', "/")
+    }
+
+    /// `<option name="KEY"><list><DockerEnvVarImpl>…</DockerEnvVarImpl></list></option>`.
+    fn docker_env_list(&self, settings: &El, key: &str) -> Res<Vec<(String, String)>> {
+        let mut out = Vec::new();
+        let Some(list) = settings.option_el(key).and_then(|o| o.child("list")) else {
+            return Ok(out);
+        };
+        for item in list.children_named("DockerEnvVarImpl") {
+            let Some(k) = item.option("name").map(str::trim).filter(|k| !k.is_empty()) else {
+                continue;
+            };
+            let v = match item.option("value") {
+                Some(raw) => self.expand_with(raw, Unknown::Keep)?,
+                None => String::new(),
+            };
+            out.push((k.to_owned(), v));
+        }
+        Ok(out)
+    }
+
+    /// `<option name="KEY"><list><option value="…"/></list></option>`.
+    fn docker_string_list(&self, settings: &El, key: &str) -> Res<Vec<String>> {
+        let mut out = Vec::new();
+        let Some(list) = settings.option_el(key).and_then(|o| o.child("list")) else {
+            return Ok(out);
+        };
+        for item in list.children_named("option") {
+            if let Some(v) = self.text(item.attr("value"))? {
+                out.push(v);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Container run fields shared by JetBrains `dockerfile` and `docker-image` deployments.
+    fn docker_container_options(&self, settings: &El, extra_run_args: Vec<String>, rc: &mut RunConfig) -> Res<()> {
+        if let Some(container_name) = self.text(settings.option("containerName"))? {
+            rc.extras.params.insert("containerName".into(), container_name);
+        }
+        let mut ports = Vec::new();
+        if let Some(list) = settings.option_el("portBindings").and_then(|o| o.child("list")) {
+            for item in list.children_named("DockerPortBindingImpl") {
+                let Some(container_port) = self.text(item.option("containerPort"))? else {
+                    continue;
+                };
+                let host_ip = self.text(item.option("hostIp"))?;
+                let host_port = self.text(item.option("hostPort"))?;
+                let proto = self.text(item.option("protocol"))?.filter(|p| !p.eq_ignore_ascii_case("tcp"));
+                let mut spec = match (host_ip, host_port) {
+                    (Some(ip), Some(hp)) => format!("{ip}:{hp}:{container_port}"),
+                    (None, Some(hp)) => format!("{hp}:{container_port}"),
+                    (Some(ip), None) => format!("{ip}::{container_port}"),
+                    (None, None) => container_port,
+                };
+                if let Some(p) = proto {
+                    spec.push('/');
+                    spec.push_str(&p);
+                }
+                ports.push(spec);
+            }
+        }
+        if !ports.is_empty() {
+            rc.extras.params.insert("ports".into(), ports.join(", "));
+        }
+
+        let mut run_args = self.docker_words(settings.option("commandLineOptions"))?;
+        let has_pull_flag = run_args.iter().any(|a| a == "--pull" || a.starts_with("--pull="));
+        if has_pull_flag {
+            // Explicit `--pull` in `commandLineOptions` wins over the `pullImage` dropdown.
+            rc.extras.params.remove("pull");
+        } else {
+            run_args.extend(extra_run_args);
+        }
+
+        let mut volumes = Vec::new();
+        if let Some(list) = settings.option_el("volumeBindings").and_then(|o| o.child("list")) {
+            for item in list.children_named("DockerVolumeBindingImpl") {
+                let Some(container_path) = self.text(item.option("containerPath"))? else {
+                    continue;
+                };
+                let host_path = self.path(item.option("hostPath"))?.map(|p| self.docker_volume_host_path(&p));
+                // Anonymous volumes (`-v /data`) have no host side, so `:ro` only applies to bind/named mounts.
+                let spec = match host_path {
+                    Some(hp) if item.flag("readOnly") => format!("{hp}:{container_path}:ro"),
+                    Some(hp) => format!("{hp}:{container_path}"),
+                    None => container_path,
+                };
+                if needs_flag_fallback(&spec) {
+                    run_args.extend(["-v".to_owned(), spec]);
+                } else {
+                    volumes.push(spec);
+                }
+            }
+        }
+        if !volumes.is_empty() {
+            rc.extras.params.insert("volumes".into(), volumes.join("; "));
+        }
+
+        let mut container_env = Vec::new();
+        for (k, v) in self.docker_env_list(settings, "envVars")? {
+            let entry = format!("{k}={v}");
+            if needs_flag_fallback(&entry) {
+                run_args.extend(["-e".to_owned(), entry]);
+            } else {
+                container_env.push(entry);
+            }
+        }
+        if !container_env.is_empty() {
+            rc.extras.params.insert("containerEnv".into(), container_env.join("; "));
+        }
+
+        if let Some(raw) = settings.option("entrypoint").map(str::trim).filter(|v| !v.is_empty()) {
+            let entrypoint = self.expand_with(raw, Unknown::Keep)?;
+            run_args.extend(["--entrypoint".to_owned(), entrypoint]);
+        }
+        if !run_args.is_empty() {
+            rc.extras.params.insert("runOptions".into(), format_args(&run_args));
+        }
+        let command_args = self.docker_words(settings.option("command"))?;
+        if !command_args.is_empty() {
+            rc.extras.params.insert("command".into(), format_args(&command_args));
+        }
+        Ok(())
+    }
+
     /// Keep Docker's form fields; the frontend resolves the server name to a saved connection
-    /// and uses the native Dockerfile type to generate the platform's run and stop commands.
-    fn dockerfile(&self, name: &str, c: &El, ignored: &mut Vec<String>) -> Res<RunConfig> {
+    /// and uses the native Docker run types to generate the platform's run and stop commands.
+    fn docker(&self, name: &str, c: &El, ignored: &mut Vec<String>) -> Res<RunConfig> {
         let deployment = c.child("deployment").ok_or(SkipReason::NothingToRun)?;
-        if deployment.attr("type") != Some("dockerfile") {
-            return Err(SkipReason::UnsupportedType {
-                type_: format!("{DOCKER} ({})", deployment.attr("type").unwrap_or_default()),
-            });
-        }
         let settings = deployment.child("settings").ok_or(SkipReason::NothingToRun)?;
-        let file = self.path(settings.option("sourceFilePath"))?.ok_or(SkipReason::NothingToRun)?;
-        let mut rc = config(name, "docker-dockerfile", String::new(), Vec::new(), None);
-        rc.extras.params.extend([
-            ("dockerfile".into(), path_from(self.root, file, self.root)),
-            ("runImage".into(), "true".into()),
-            ("serverName".into(), c.attr("server-name").unwrap_or_default().trim().to_owned()),
-        ]);
-        for (from, to) in [("imageTag", "tag"), ("containerName", "containerName")] {
-            if let Some(value) = self.text(settings.option(from))? {
-                rc.extras.params.insert(to.into(), value);
-            }
-        }
-        for option in settings.children_named("option") {
-            if let Some(key) = option.attr("name")
-                && !matches!(key, "sourceFilePath" | "imageTag" | "containerName")
-            {
-                ignored.push(key.into());
-            }
-        }
+        let server_name = c.attr("server-name").unwrap_or_default().trim().to_owned();
+        let rc = match deployment.attr("type").unwrap_or_default() {
+            "dockerfile" => self.docker_dockerfile(name, settings, server_name, ignored)?,
+            "docker-image" => self.docker_image(name, settings, server_name, ignored)?,
+            "docker-compose.yml" => self.docker_compose(name, settings, server_name, ignored)?,
+            other => return Err(SkipReason::UnsupportedType { type_: format!("{DOCKER} ({other})") }),
+        };
         // The resolved connection ID belongs to this machine, not to the shared project.
         self.machine_values.set(true);
+        Ok(rc)
+    }
+
+    fn docker_dockerfile(
+        &self,
+        name: &str,
+        settings: &El,
+        server_name: String,
+        ignored: &mut Vec<String>,
+    ) -> Res<RunConfig> {
+        let file = self.path(settings.option("sourceFilePath"))?.ok_or(SkipReason::NothingToRun)?;
+        let run_image = !settings.flag("buildOnly");
+        let mut rc = config(name, "docker-dockerfile", String::new(), Vec::new(), None);
+        rc.extras.params.extend([
+            ("dockerfile".into(), self.docker_path(&file)),
+            ("runImage".into(), run_image.to_string()),
+            ("serverName".into(), server_name),
+        ]);
+        if let Some(context) = self.path(settings.option("contextFolderPath"))? {
+            rc.extras.params.insert("context".into(), self.docker_path(&context));
+        }
+        if let Some(tag) = self.text(settings.option("imageTag"))? {
+            rc.extras.params.insert("tag".into(), tag);
+        }
+
+        // Lift `--target <stage>` / `--target=<stage>` out of `buildCliOptions` into the Build stage field.
+        let raw_build = self.docker_words(settings.option("buildCliOptions"))?;
+        let mut build_opts = Vec::with_capacity(raw_build.len());
+        let mut target: Option<String> = None;
+        let mut it = raw_build.into_iter().peekable();
+        while let Some(arg) = it.next() {
+            if target.is_none()
+                && let Some(stage) = arg.strip_prefix("--target=").filter(|s| !s.is_empty())
+            {
+                target = Some(stage.to_owned());
+            } else if target.is_none() && arg == "--target" && it.peek().is_some_and(|n| !n.starts_with('-')) {
+                target = it.next();
+            } else {
+                build_opts.push(arg);
+            }
+        }
+        if let Some(stage) = target {
+            rc.extras.params.insert("target".into(), stage);
+        }
+
+        let mut build_args = Vec::new();
+        for (k, v) in self.docker_env_list(settings, "buildArgs")? {
+            let entry = format!("{k}={v}");
+            if needs_flag_fallback(&entry) {
+                build_opts.extend(["--build-arg".to_owned(), entry]);
+            } else {
+                build_args.push(entry);
+            }
+        }
+        if !build_args.is_empty() {
+            rc.extras.params.insert("buildArgs".into(), build_args.join("; "));
+        }
+        if !build_opts.is_empty() {
+            rc.extras.params.insert("buildOptions".into(), format_args(&build_opts));
+        }
+
+        self.docker_container_options(settings, Vec::new(), &mut rc)?;
+
+        record_ignored_docker_options(
+            settings,
+            &[
+                "sourceFilePath",
+                "contextFolderPath",
+                "imageTag",
+                "buildOnly",
+                "buildCliOptions",
+                "buildArgs",
+                "containerName",
+                "portBindings",
+                "volumeBindings",
+                "envVars",
+                "entrypoint",
+                "commandLineOptions",
+                "command",
+                "showCommandPreview",
+            ],
+            ignored,
+        );
+        Ok(rc)
+    }
+
+    fn docker_image(
+        &self,
+        name: &str,
+        settings: &El,
+        server_name: String,
+        ignored: &mut Vec<String>,
+    ) -> Res<RunConfig> {
+        let image = self.text(settings.option("imageTag"))?.ok_or(SkipReason::NothingToRun)?;
+        let mut rc = config(name, "docker-image", String::new(), Vec::new(), None);
+        rc.extras.params.extend([("image".into(), image), ("serverName".into(), server_name)]);
+        let mut extra_run_args = Vec::new();
+        match settings.option("pullImage").map(str::trim) {
+            Some("ALWAYS" | "true") => {
+                rc.extras.params.insert("pull".into(), "true".into());
+            }
+            Some("NEVER") => extra_run_args.extend(["--pull".to_owned(), "never".to_owned()]),
+            None | Some("" | "MISSING" | "false") => {}
+            Some(_) => ignored.push("pullImage".into()),
+        }
+        self.docker_container_options(settings, extra_run_args, &mut rc)?;
+        record_ignored_docker_options(
+            settings,
+            &[
+                "imageTag",
+                "pullImage",
+                "containerName",
+                "portBindings",
+                "volumeBindings",
+                "envVars",
+                "entrypoint",
+                "commandLineOptions",
+                "command",
+                "showCommandPreview",
+            ],
+            ignored,
+        );
+        Ok(rc)
+    }
+
+    fn docker_compose(
+        &self,
+        name: &str,
+        settings: &El,
+        server_name: String,
+        ignored: &mut Vec<String>,
+    ) -> Res<RunConfig> {
+        let primary = self.path(settings.option("sourceFilePath"))?.ok_or(SkipReason::NothingToRun)?;
+        let mut files = vec![self.docker_path(&primary)];
+        for extra in self.docker_string_list(settings, "secondarySourceFiles")? {
+            let p = self.docker_path(&file_url_path(&extra));
+            if !files.contains(&p) {
+                files.push(p);
+            }
+        }
+        let detach = settings.option("upDetach") != Some("false");
+        let mut rc = config(name, "docker-compose", String::new(), Vec::new(), None);
+        rc.extras.params.extend([
+            ("files".into(), files.join("; ")),
+            ("detach".into(), detach.to_string()),
+            ("serverName".into(), server_name),
+        ]);
+        if let Some(project) = self.text(settings.option("composeProjectName"))? {
+            rc.extras.params.insert("project".into(), project);
+        }
+        let services = self.docker_string_list(settings, "services")?;
+        if !services.is_empty() {
+            rc.extras.params.insert("services".into(), services.join(" "));
+        }
+
+        let mut cli_build = false;
+        let mut cli_no_build = false;
+        let mut up_opts = Vec::new();
+        for tok in self.docker_words(settings.option("commandLineOptions"))? {
+            if tok == "--build" {
+                cli_build = true;
+            } else {
+                if tok == "--no-build" {
+                    cli_no_build = true;
+                }
+                up_opts.push(tok);
+            }
+        }
+        // `commandLineOptions` wins over XML checkboxes; never emit incompatible `--build` + `--no-build`.
+        let build = cli_build || (!cli_no_build && (settings.flag("upForceBuild") || settings.flag("upBuild")));
+        for (opt, flag) in [
+            ("upForceRecreate", "--force-recreate"),
+            ("upRemoveOrphans", "--remove-orphans"),
+            ("upAlwaysRecreate", "--always-recreate-deps"),
+            ("upRenewAnonVolumes", "--renew-anon-volumes"),
+        ] {
+            if settings.flag(opt) && !up_opts.iter().any(|t| t == flag) {
+                up_opts.push(flag.to_owned());
+            }
+        }
+        if settings.flag("upNoBuild") && !build && !cli_no_build {
+            up_opts.push("--no-build".to_owned());
+        }
+        if let Some(timeout) = self.text(settings.option("upTimeout"))?
+            && !up_opts.iter().any(|t| t == "--timeout" || t.starts_with("--timeout="))
+        {
+            up_opts.extend(["--timeout".to_owned(), timeout]);
+        }
+        if build {
+            rc.extras.params.insert("build".into(), "true".into());
+        }
+        if !up_opts.is_empty() {
+            rc.extras.params.insert("upOptions".into(), format_args(&up_opts));
+        }
+
+        for (k, v) in self.docker_env_list(settings, "envVars")? {
+            rc.env.insert(k, v);
+        }
+        let mut env_files = Vec::new();
+        if let Some(p) = self.path(settings.option("envFilePath"))? {
+            env_files.push(self.docker_path(&p));
+        }
+        for raw in self.docker_string_list(settings, "envFilePaths")? {
+            let p = self.docker_path(&file_url_path(&raw));
+            if !env_files.contains(&p) {
+                env_files.push(p);
+            }
+        }
+        if !env_files.is_empty() {
+            rc.extras.params.insert("envFiles".into(), env_files.join("; "));
+        }
+
+        record_ignored_docker_options(
+            settings,
+            &[
+                "sourceFilePath",
+                "secondarySourceFiles",
+                "composeProjectName",
+                "services",
+                "upDetach",
+                "upForceBuild",
+                "upBuild",
+                "commandLineOptions",
+                "upForceRecreate",
+                "upRemoveOrphans",
+                "upAlwaysRecreate",
+                "upNoBuild",
+                "upRenewAnonVolumes",
+                "upTimeout",
+                "envVars",
+                "envFilePath",
+                "envFilePaths",
+                "showCommandPreview",
+            ],
+            ignored,
+        );
         Ok(rc)
     }
 
@@ -1375,6 +1784,36 @@ fn pom_artifact(dir: &Path) -> Option<String> {
     let start = own.find("<artifactId>")? + "<artifactId>".len();
     let end = start + own[start..].find("</artifactId>")?;
     Some(own[start..end].trim().to_owned())
+}
+
+fn has_windows_drive(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+}
+
+fn is_absolute_or_rooted(s: &str) -> bool {
+    s.starts_with('/') || s.starts_with('\\') || has_windows_drive(s)
+}
+
+/// True when `runTypes.ts`'s `list(…, /[;\n]+/).map(trim)` would split or trim `entry`.
+fn needs_flag_fallback(entry: &str) -> bool {
+    entry.contains([';', '\n', '\r']) || entry.trim() != entry
+}
+
+/// Reports non-empty unmapped `<option>` entries under a Docker deployment `<settings>` block.
+fn record_ignored_docker_options(settings: &El, known: &[&str], ignored: &mut Vec<String>) {
+    for option in settings.children_named("option") {
+        let Some(key) = option.attr("name") else { continue };
+        if known.contains(&key) {
+            continue;
+        }
+        let has_value = option.attr("value").is_some_and(|v| !v.trim().is_empty());
+        let has_items = option.child("list").is_some_and(|l| !l.children.is_empty())
+            || option.children.iter().any(|c| c.name != "list");
+        if has_value || has_items {
+            ignored.push(key.into());
+        }
+    }
 }
 
 /// `--settings` from PyCharm's "Settings" field: a file (`mysite/settings/dev.py`, relative to

@@ -182,7 +182,7 @@ import type { FileStatus } from "@/bindings";
 import { OperationBanner } from "./operations";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
 import { runOp } from "./ops";
-import { ShelfPanel, loadShelves, useShelf } from "./shelf";
+import { ShelfPanel, syncShelves, useShelf } from "./shelf";
 import {
   annotateLabel,
   existsOnDisk,
@@ -245,9 +245,10 @@ export function useStashTabCounts(available: boolean) {
     };
   }, [available, roots, version]);
   const shelfCount = useShelf((s) => s.shelves.length);
+  // An update or checkout can shelve the local changes: the Shelf tab shows up with them.
   useEffect(() => {
-    if (available) void loadShelves().catch(() => undefined);
-  }, [available]);
+    if (available) void syncShelves().catch(() => undefined);
+  }, [available, version]);
   return { stashCount: available ? stashCount : 0, shelfCount };
 }
 
@@ -1428,7 +1429,6 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
         <Tree<ChangeNode>
           handleRef={treeRef}
           horizontalScroll={!phone}
-          showPhoneMenu={() => true}
           roots={roots}
           getKey={(n) => n.key}
           getLabel={nodeText}

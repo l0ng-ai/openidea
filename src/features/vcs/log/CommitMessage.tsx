@@ -10,7 +10,7 @@ import { copyWithHint } from "../copyRepositoryPath";
 import styles from "../GitLog.module.css";
 import { IssueText } from "../issueLinks";
 import { useCommitDetails } from "../logDetails";
-import { refLabels, type RefLabel } from "../logOptions";
+import { refLabels, type RefKind, type RefLabel } from "../logOptions";
 import { goToRef } from "../logStore";
 import { commitKey, commitRepo } from "../multiRoot";
 import { CommitHoverCardContext } from "../logContext";
@@ -33,20 +33,33 @@ export function RefLabels({
   compact = false,
   tagNames = true,
   remoteNames = NO_REMOTES,
+  current = null,
   left = false,
 }: {
   refs: string[];
   compact?: boolean;
   tagNames?: boolean;
   remoteNames?: ReadonlySet<string>;
+  /** The checked-out branch of the commit's repository; `null` when HEAD is detached or unknown. */
+  current?: string | null;
   left?: boolean;
 }) {
   return (
     <RefGroup
-      labels={refLabels(refs, { compact, tagNames }, remoteNames)}
+      labels={refLabels(refs, { compact, tagNames, current }, remoteNames)}
       className={clsx(styles.refs, compact && styles.refsCompact, left && styles.refsLeft)}
     />
   );
+}
+
+function refIcons(kinds: readonly RefKind[]) {
+  // Stacked tags repeat a kind; number each repeat for a stable key.
+  const seen = new Map<RefKind, number>();
+  return kinds.map((kind) => {
+    const n = seen.get(kind) ?? 0;
+    seen.set(kind, n + 1);
+    return <span key={`${kind}:${n}`} className={clsx(styles.refIcon, REF_KIND_CLASS[kind])} />;
+  });
 }
 
 function RefGroup({ labels, className }: { labels: RefLabel[]; className: string | undefined }) {
@@ -57,10 +70,13 @@ function RefGroup({ labels, className }: { labels: RefLabel[]; className: string
       {labels.map((l) => (
         <span
           key={`${l.kind}:${l.title}`}
-          className={clsx(styles.ref, REF_KIND_CLASS[l.kind])}
+          className={styles.ref}
           // The hover card already lists the references in full; its native tooltip would cover it.
           title={cardOpen ? undefined : l.title}
         >
+          <span className={styles.refIcons} aria-hidden="true">
+            {refIcons(l.kinds)}
+          </span>
           {l.text && <span className={styles.refText}>{l.text}</span>}
         </span>
       ))}

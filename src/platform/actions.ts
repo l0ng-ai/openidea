@@ -360,6 +360,20 @@ async function runAction(id: string, arg: unknown, propagateError: boolean): Pro
   return true;
 }
 
+/**
+ * `executeAction` for a run the IDE starts on its own (the disk sync on window activation, a tool's
+ * Synchronize files after execution): listeners such as the Presentation Assistant, macro recording
+ * and plugins' `action-performed` only see the actions the user runs.
+ */
+export function executeActionQuietly(id: string, arg?: unknown): Promise<boolean> {
+  nesting++;
+  try {
+    return runAction(id, arg, false);
+  } finally {
+    nesting--;
+  }
+}
+
 /** `executeAction`, telling listeners how the user started it. */
 export function executeActionFrom(source: ActionSource, id: string, arg?: unknown): Promise<boolean> {
   const previous = currentSource;

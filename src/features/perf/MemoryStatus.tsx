@@ -4,17 +4,34 @@
  * footprint of OpenIDEA's own processes and no fill bar; the popup breaks down
  * OpenIDEA, language servers and other processes.
  */
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
-import { BarButton, Button, IconButton, Popup, T } from "@/ui";
+import { BarButton, Button, Icon, IconButton, Popup, T, tooltipAttrs } from "@/ui";
 import { executeAction } from "@/platform/actions";
 import { call, commands, isTauri, type AppMetrics } from "@/platform/ipc";
 import { formatBytes, formatCount, formatMs, formatSize, formatUptime } from "./format";
-import { indicatorLabel, indicatorTooltip, memorySections, summarizeMemory, type BreakdownRow } from "./memory";
+import {
+  applyPinnedSections,
+  indicatorLabel,
+  indicatorTooltip,
+  memorySections,
+  processAriaSort,
+  sectionOrderKeys,
+  summarizeMemory,
+  type BreakdownChild,
+  type BreakdownRow,
+  type ProcessSort,
+  type ProcessSortKey,
+} from "./memory";
+import { usePinnedProcessOrder, useProcessSort } from "./useProcessSort";
 import { startPolling } from "./poll";
 import { METRICS_INTERVAL_MS, refreshMetrics, usePerf } from "./store";
 import styles from "./perf.module.css";
 import { tx } from "@/platform/i18n";
+
+const MEMORY_PROCESS_SORT_KEY = "openidea.perf.processSort";
+const DEFAULT_MEMORY_SORT: ProcessSort = { key: "memory", direction: "desc" };
+const MEMORY_SORT_KEYS: readonly ProcessSortKey[] = ["cpu", "memory"];
 
 /** Status bar widget id (hidden by default, toggled from the status bar context menu). */
 export const MEMORY_WIDGET = { id: "perf.memory", title: "Memory Indicator", defaultVisible: false } as const;
@@ -91,25 +108,27 @@ async function endProcess(pid: number) {
   if (error) usePerf.setState({ error });
 }
 
-function ProcessRow({ row }: { row: BreakdownRow }) {
-  const pid = row.processes > 1 ? tx`PID ${row.pid} · ${row.processes} processes` : tx`PID ${row.pid}`;
-  const title = row.detail ? `${row.detail} · ${pid}` : pid;
+function ChildProcessRow({ child }: { child: BreakdownChild }) {
+  const detail = child.isSelf ? tx("self") : child.detail;
+  const pid = tx`PID ${child.pid}`;
+  const title = detail ? `${detail} · ${pid}` : pid;
   return (
-    <div className={clsx(styles.row, styles.indented, styles.processRow)} title={title}>
-      <span className={styles.label}>
-        {row.label}
-        {row.detail && <span className={styles.detail}>{row.detail}</span>}
+    <div className={clsx(styles.row, styles.processRow, styles.childRow)} {...tooltipAttrs(title, undefined, true)}>
+      <span className={clsx(styles.label, styles.childLabel)}>
+        {child.label}
+        {detail && <span className={styles.detail}>{detail}</span>}
       </span>
-      <span className={clsx(styles.value, styles.cpu)}>{row.cpu}</span>
-      <span className={clsx(styles.value, styles.memory)}>{row.value}</span>
+      <span className={clsx(styles.value, styles.childValue, styles.cpu)}>{child.cpu}</span>
+      <span className={clsx(styles.value, styles.childValue, styles.memory)}>{child.value}</span>
       <span className={styles.end}>
-        {row.endable && (
+        {child.endable && (
           <IconButton
             icon="close"
             size="small"
             iconSize={14}
-            title={tx`End Process ${row.label}`}
-            onClick={() => void endProcess(row.pid)}
+            aria-label={tx`End Process ${child.label}`}
+            title={tx`End Process ${child.label} (PID ${child.pid})`}
+            onClick={() => void endProcess(child.pid)}
           />
         )}
       </span>
@@ -117,36 +136,157 @@ function ProcessRow({ row }: { row: BreakdownRow }) {
   );
 }
 
+function ProcessRow({
+  row,
+  expanded,
+  onToggle,
+}: {
+  row: BreakdownRow;
+  expanded: boolean;
+  onToggle: (pid: number) => void;
+}) {
+  const pid = row.processes > 1 ? tx`PID ${row.pid} · ${row.processes} processes` : tx`PID ${row.pid}`;
+  const title = row.detail ? `${row.detail} · ${pid}` : pid;
+  const expandable = row.children.length > 0;
+  return (
+    <>
+      <div
+        className={clsx(styles.row, styles.processRow, expandable ? styles.expandableRow : styles.indented)}
+        {...tooltipAttrs(title, undefined, true)}
+      >
+        {expandable ? (
+          <button
+            type="button"
+            className={styles.expandToggle}
+            aria-expanded={expanded}
+            aria-label={expanded ? tx`Collapse ${row.label}` : tx`Expand ${row.label}`}
+            onClick={() => onToggle(row.pid)}
+          >
+            <span className={styles.chevron} aria-hidden="true">
+              <Icon name={expanded ? "chevron-down" : "chevron-right"} size={12} />
+            </span>
+            <span className={styles.label}>
+              {row.label}
+              {row.detail && <span className={styles.detail}>{row.detail}</span>}
+            </span>
+            {row.processes > 1 && (
+              <span className={styles.procCount} aria-hidden="true">
+                +{row.processes - 1}
+              </span>
+            )}
+          </button>
+        ) : (
+          <span className={styles.label}>
+            {row.label}
+            {row.detail && <span className={styles.detail}>{row.detail}</span>}
+          </span>
+        )}
+        <span className={clsx(styles.value, styles.cpu)}>{row.cpu}</span>
+        <span className={clsx(styles.value, styles.memory)}>{row.value}</span>
+        <span className={styles.end}>
+          {row.endable && (
+            <IconButton
+              icon="close"
+              size="small"
+              iconSize={14}
+              aria-label={tx`End Process ${row.label}`}
+              title={tx`End Process ${row.label} (PID ${row.pid})`}
+              onClick={() => void endProcess(row.pid)}
+            />
+          )}
+        </span>
+      </div>
+      {expandable && expanded && (
+        <>
+          {row.children.map((child) => (
+            <ChildProcessRow key={child.pid} child={child} />
+          ))}
+          {row.hiddenChildren > 0 && (
+            <div className={styles.moreRow}>
+              {(() => {
+                const count = row.hiddenChildren;
+                return count === 1 ? tx("1 other process") : tx`${count} other processes`;
+              })()}
+            </div>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
 export function MemoryDetails({ metrics: m }: { metrics: AppMetrics }) {
   const error = usePerf((s) => s.error);
+  const [expandedPids, setExpandedPids] = useState<ReadonlySet<number>>(() => new Set());
+  const toggleRow = (pid: number) => {
+    setExpandedPids((prev) => {
+      const next = new Set(prev);
+      if (next.has(pid)) next.delete(pid);
+      else next.add(pid);
+      return next;
+    });
+  };
   const s = m.syntax;
   const summary = summarizeMemory(m);
-  const sections = memorySections(m.memory ?? []);
+  const [sort, onSort] = useProcessSort(MEMORY_PROCESS_SORT_KEY, DEFAULT_MEMORY_SORT, MEMORY_SORT_KEYS);
+  const sortedSections = useMemo(() => memorySections(m.memory ?? [], sort), [m.memory, sort]);
+  const currentGroupKeys = useMemo(() => sectionOrderKeys(sortedSections), [sortedSections]);
+  const { pinnedGroups, listHandlers } = usePinnedProcessOrder(sort, currentGroupKeys);
+  const sections = useMemo(() => applyPinnedSections(sortedSections, pinnedGroups), [sortedSections, pinnedGroups]);
   return (
     <div className={styles.panel}>
-      <div className={clsx(styles.header, styles.columns)}>
+      <div className={clsx(styles.header, styles.columns)} role="row">
         <span className={styles.groupTitle}>{tx("Memory & Diagnostics")}</span>
-        <span className={styles.cpu}>
-          <T>CPU</T>
+        <span
+          role="columnheader"
+          aria-sort={processAriaSort(sort, "cpu")}
+          className={clsx(styles.cpu, styles.sortCol, sort.key === "cpu" && styles.sorted)}
+        >
+          <button type="button" className={styles.sortButton} title={tx("Sort by CPU")} onClick={() => onSort("cpu")}>
+            {sort.key === "cpu" && <Icon name={sort.direction === "desc" ? "chevron-down" : "chevron-up"} size={12} />}
+            <span className={styles.sortLabel}>
+              <T>CPU</T>
+            </span>
+          </button>
         </span>
-        <span className={styles.memory}>
-          <T>Memory</T>
+        <span
+          role="columnheader"
+          aria-sort={processAriaSort(sort, "memory")}
+          className={clsx(styles.memory, styles.sortCol, sort.key === "memory" && styles.sorted)}
+        >
+          <button
+            type="button"
+            className={styles.sortButton}
+            title={tx("Sort by Memory")}
+            onClick={() => onSort("memory")}
+          >
+            {sort.key === "memory" && (
+              <Icon name={sort.direction === "desc" ? "chevron-down" : "chevron-up"} size={12} />
+            )}
+            <span className={styles.sortLabel}>
+              <T>Memory</T>
+            </span>
+          </button>
         </span>
         <span className={styles.end} />
       </div>
-      {sections.map((sec) => (
-        <div key={sec.title} className={styles.section} aria-label={sec.title} role="group">
-          <div className={clsx(styles.groupRow, styles.processRow)}>
-            <span className={styles.groupTitle}>{sec.title}</span>
-            <span className={clsx(styles.value, styles.cpu)}>{sec.cpu}</span>
-            <span className={clsx(styles.value, styles.memory)}>{sec.total}</span>
-            <span className={styles.end} />
-          </div>
-          {sec.rows.map((r) => (
-            <ProcessRow key={r.key} row={r} />
+      {sections.length > 0 && (
+        <div className={styles.processList} {...listHandlers}>
+          {sections.map((sec) => (
+            <div key={sec.title} className={styles.section} aria-label={tx(sec.title)} role="group">
+              <div className={clsx(styles.groupRow, styles.processRow)}>
+                <span className={styles.groupTitle}>{tx(sec.title)}</span>
+                <span className={clsx(styles.value, styles.cpu)}>{sec.cpu}</span>
+                <span className={clsx(styles.value, styles.memory)}>{sec.total}</span>
+                <span className={styles.end} />
+              </div>
+              {sec.rows.map((r) => (
+                <ProcessRow key={r.key} row={r} expanded={expandedPids.has(r.pid)} onToggle={toggleRow} />
+              ))}
+            </div>
           ))}
         </div>
-      ))}
+      )}
       <div className={styles.section}>
         <div className={styles.groupRow}>
           <span className={styles.groupTitle}>

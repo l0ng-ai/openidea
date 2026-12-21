@@ -1023,6 +1023,7 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
             tokio::spawn(async move {
                 if first {
                     wait_for_debuggee(&s, true).await;
+                    report_program_exit(&s).await;
                     report_stop_exit(&s);
                     s.emit(DebugEvent::Terminated);
                 }
@@ -1143,8 +1144,8 @@ pub(crate) struct ProgramTerminal {
     killer: Box<dyn portable_pty::ChildKiller + Send + Sync>,
     #[cfg_attr(not(unix), allow(dead_code))]
     pid: Option<u32>,
-    /// Set once the program has exited and been reaped.
-    exited: Arc<AtomicBool>,
+    /// The exit code and signal, set once the program has exited and been reaped.
+    exit: ProgramExit,
     _master: Box<dyn portable_pty::MasterPty + Send>,
 }
 
@@ -1156,12 +1157,12 @@ impl ProgramTerminal {
     /// The program's process id while it runs.
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn process_id(&self) -> Option<u32> {
-        if self.exited.load(Ordering::Acquire) { None } else { self.pid }
+        if self.exit.get().is_some() { None } else { self.pid }
     }
 
     pub(crate) fn kill(&mut self) {
         // After the reap the pid may belong to another process.
-        if !self.exited.load(Ordering::Acquire) {
+        if self.exit.get().is_none() {
             let _ = self.killer.kill();
         }
     }
@@ -1170,11 +1171,60 @@ impl ProgramTerminal {
 /// Reaps the program as soon as it exits. Until then it stays a zombie that `kill(pid, 0)` still
 /// finds: js-debug polls the `processId` it was given and keeps the session (and its terminal)
 /// open while that process looks alive, and Stop would wait for it as for a running program.
-fn reap_on_exit(mut child: Box<dyn portable_pty::Child + Send + Sync>, exited: Arc<AtomicBool>) {
+fn reap_on_exit(mut child: Box<dyn portable_pty::Child + Send + Sync>, exit: ProgramExit) {
     let _ = std::thread::Builder::new().name("openidea-debug-reap".into()).spawn(move || {
-        let _ = child.wait();
-        exited.store(true, Ordering::Release);
+        let status = child.wait();
+        let _ = exit.set(status.map_or((1, None), |status| exit_of(&status)));
     });
+}
+
+/// Exit code and signal of a `runInTerminal` program, once it has been reaped.
+type ProgramExit = Arc<std::sync::OnceLock<(i32, Option<i32>)>>;
+
+/// Exit code and signal as the Run console reports them: a signalled program exits with 128 + signal.
+fn exit_of(status: &portable_pty::ExitStatus) -> (i32, Option<i32>) {
+    #[cfg(unix)]
+    if let Some(sig) = status.signal().and_then(signal_number) {
+        return (128 + sig, Some(sig));
+    }
+    (status.exit_code() as i32, None)
+}
+
+/// The number of a signal from the `strsignal` description portable-pty reports.
+#[cfg(unix)]
+fn signal_number(description: &str) -> Option<i32> {
+    (1..32).find(|&sig| {
+        // SAFETY: `strsignal` returns a NUL-terminated C string valid until the next call on this
+        // thread; it is copied before that.
+        let name = unsafe { libc::strsignal(sig) };
+        !name.is_null() && unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy() == description
+    })
+}
+
+/// How long the end of a session waits for the `runInTerminal` program to exit by itself: the
+/// adapter may report `terminated` as soon as its debug connection to the program closes.
+const PROGRAM_EXIT_WAIT: Duration = Duration::from_secs(2);
+
+/// Waits briefly for the `runInTerminal` program to exit, unless the adapter reported its exit;
+/// returns its exit code and signal once it has.
+pub(crate) async fn wait_for_program(s: &Arc<Session>) -> Option<(i32, Option<i32>)> {
+    let exit = s.program.lock().as_ref().map(|p| p.exit.clone())?;
+    let deadline = tokio::time::Instant::now() + PROGRAM_EXIT_WAIT;
+    while exit.get().is_none() && !s.exited.load(Ordering::Acquire) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    exit.get().copied()
+}
+
+/// Reports how the `runInTerminal` program exited when its adapter sends `terminated` without
+/// `exited` (java-analyzer runs the JVM this way and never reports its exit). The IDE started that
+/// program, so its real exit status is known. An adapter-reported exit is never duplicated.
+pub(crate) async fn report_program_exit(s: &Arc<Session>) {
+    if let Some((code, signal)) = wait_for_program(s).await
+        && !s.exited.swap(true, Ordering::AcqRel)
+    {
+        s.emit(DebugEvent::Exited { code, signal });
+    }
 }
 
 /// The argv that runs `argv` in a console whose output code page is UTF-8 (`chcp 65001`):
@@ -1286,9 +1336,9 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
     drop(pair.slave);
     let pid = child.process_id();
     let killer = child.clone_killer();
-    let exited = Arc::new(AtomicBool::new(false));
-    reap_on_exit(child, exited.clone());
-    let program = ProgramTerminal { writer, killer, pid, exited, _master: pair.master };
+    let exit = ProgramExit::default();
+    reap_on_exit(child, exit.clone());
+    let program = ProgramTerminal { writer, killer, pid, exit, _master: pair.master };
     if let Some(mut previous) = s.program.lock().replace(program) {
         previous.kill();
     }
@@ -1484,6 +1534,10 @@ pub(crate) fn shorten_java_analyzer_classpath(s: &Arc<Session>, args: &mut Value
     Ok(())
 }
 
+/// What java-analyzer adds to the `java` line it launches, at most: `-Dfile.encoding=…`, the four
+/// `-D…encoding=UTF-8` output properties and `-agentlib:jdwp=…,address=<host:port>` (about 250).
+const JAVA_ANALYZER_ADDED_ARGS_LEN: usize = 512;
+
 fn shorten_java_analyzer_classpath_with(
     args: &mut Value,
     cwd: &Path,
@@ -1502,10 +1556,13 @@ fn shorten_java_analyzer_classpath_with(
     if requested.is_none() {
         let java = Path::new(args.get("javaExec").and_then(Value::as_str).unwrap_or("java"));
         let module_paths = json_string_list(args, "modulePaths");
+        // The same line java-analyzer measures before it shortens on its own (`auto`), so Debug
+        // shortens exactly when Run does instead of a 4 KiB reserve earlier.
         let extra_len = json_args_len(args, "vmArgs")
             + json_args_len(args, "args")
-            + args.get("mainClass").and_then(Value::as_str).map_or(0, |s| s.len() + 3);
-        if !java_cmdline::classpath_too_long(java, &class_paths, &module_paths, extra_len, windows) {
+            + args.get("mainClass").and_then(Value::as_str).map_or(0, |s| s.len() + 3)
+            + JAVA_ANALYZER_ADDED_ARGS_LEN;
+        if !java_cmdline::paths_too_long(java, &class_paths, &module_paths, extra_len, windows) {
             return Ok(None);
         }
         let paths = class_paths.iter().chain(&module_paths).map(String::as_str).collect::<String>();
@@ -1871,19 +1928,18 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_terminal_program_is_reaped_when_it_exits() {
-        use portable_pty::{CommandBuilder, PtySize, native_pty_system};
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use ide_core::pty::native_pty_system;
+        use portable_pty::{CommandBuilder, PtySize};
         let pair =
             native_pty_system().openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 }).unwrap();
         let mut cmd = CommandBuilder::new("/bin/sh");
         cmd.args(["-c", "exit 0"]);
         let child = pair.slave.spawn_command(cmd).unwrap();
         let pid = child.process_id().unwrap() as libc::pid_t;
-        let exited = Arc::new(AtomicBool::new(false));
-        super::reap_on_exit(child, exited.clone());
+        let exit = super::ProgramExit::default();
+        super::reap_on_exit(child, exit.clone());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !exited.load(Ordering::Acquire) {
+        while exit.get().is_none() {
             assert!(std::time::Instant::now() < deadline, "program was not reaped");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -1941,6 +1997,23 @@ mod tests {
         assert!(jar.is_none());
         assert_eq!(modern["shortenCommandLine"], "argfile");
         assert_eq!(modern["classPaths"].as_array().unwrap().len(), many.len());
+
+        // A line that fits, as Run measures it, isn't shortened for Debug either: a 30,000-character
+        // classpath with the arguments java-analyzer adds stays under Windows' 32,000.
+        let mut fits: Vec<String> = Vec::new();
+        while fits.join(";").len() < 30_000 {
+            fits.push(format!(r"C:\Users\dev\.m2\repository\org\example\lib-{0:04}\lib-{0:04}.jar", fits.len()));
+        }
+        let mut near_limit = serde_json::json!({
+            "javaExec": jdk.join("bin/java.exe").to_string_lossy(),
+            "mainClass": "com.example.App",
+            "classPaths": fits,
+            "vmArgs": ["-Dspring.output.ansi.enabled=always"],
+            "args": ["--spring.profiles.active=dev"],
+        });
+        let jar = super::shorten_java_analyzer_classpath_with(&mut near_limit, dir.path(), true, dir.path()).unwrap();
+        assert!(jar.is_none());
+        assert!(near_limit.get("shortenCommandLine").is_none());
 
         for key in ["classPaths", "modulePaths"] {
             let mut unicode = modern.clone();

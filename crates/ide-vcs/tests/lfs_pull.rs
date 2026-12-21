@@ -17,7 +17,7 @@ fn pull_sets_up_lfs_despite_an_existing_hook_and_downloads_the_objects() {
     // No global or system LFS filters, so the repository's own setup is what runs.
     // SAFETY: this test binary has a single test, so no other thread reads the environment.
     let temp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(temp.path()).unwrap();
+    let root = ide_core::canonicalize(temp.path()).unwrap();
     let global = root.join("gitconfig");
     fs::write(&global, "[user]\n\tname = LFS fixture\n\temail = test@example.com\n").unwrap();
     unsafe {

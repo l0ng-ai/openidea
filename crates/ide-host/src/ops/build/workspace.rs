@@ -24,7 +24,7 @@ pub(in crate::ops) fn scope_for(project: &Project, path: &Path) -> IdeResult<Sco
     })
 }
 
-pub(super) fn cache_at(window_root: &Path, cache: &Path, root: &Path) -> PathBuf {
+pub(in crate::ops) fn cache_at(window_root: &Path, cache: &Path, root: &Path) -> PathBuf {
     if root == window_root { cache.to_owned() } else { cache.join(crate::project::project_key(root)) }
 }
 
@@ -86,7 +86,7 @@ fn scopes_at(
     })
 }
 
-fn absolute(root: &Path, path: &str) -> String {
+pub(super) fn absolute(root: &Path, path: &str) -> String {
     let path = if path.is_empty() { root.to_owned() } else { root.join(path) };
     ide_core::ipc_path::to_ipc(&path)
 }
@@ -368,7 +368,7 @@ mod tests {
     #[test]
     fn attached_primary_keeps_its_cache_and_combines_build_models() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let root = base.join("primary");
         let other = base.join("other");
         for path in [&root, &other] {
@@ -398,7 +398,7 @@ mod tests {
     #[test]
     fn workspace_models_use_member_settings_paths_and_caches() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let workspace = base.join("workspace");
         let config = base.join("config");
         let cache = base.join("cache");
@@ -469,7 +469,7 @@ mod tests {
     #[test]
     fn a_maven_reload_of_one_member_reads_only_its_settings() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let workspace = base.join("workspace");
         let members: Vec<_> = ["first", "second"].into_iter().map(|name| base.join(name)).collect();
         for member in &members {
@@ -498,7 +498,7 @@ mod tests {
     #[test]
     fn reload_keeps_unlinked_modules_out_of_member_language_servers() {
         let temp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(temp.path()).unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
         for name in ["enabled", "hidden"] {
             std::fs::create_dir(root.join(name)).unwrap();
             std::fs::write(

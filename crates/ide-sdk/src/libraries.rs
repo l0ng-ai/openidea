@@ -186,7 +186,6 @@ fn library_project_roots(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, cancel: 
             "package.json",
             "pnpm-workspace.yaml",
             "Cargo.toml",
-            "go.mod",
             "go.work",
             "Gemfile",
             ".ruby-version",
@@ -205,6 +204,11 @@ fn library_project_roots(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, cancel: 
             || [".venv", "venv", ".pixi"].iter().any(|name| dir.join(name).is_dir())
             || dir == root
     });
+    // A workspace lists its members explicitly below. Standalone modules can live
+    // deeper than the other ecosystems' discovery limit.
+    if !root.join("go.work").is_file() {
+        roots.extend(ide_core::go::discover_modules(root, skip_dir, cancel));
+    }
     let mut scanned = std::collections::HashSet::new();
     let mut index = 0;
     while index < roots.len() && !cancel.is_cancelled() {
@@ -361,7 +365,7 @@ impl Drop for WatchedLibraryRoot {
 }
 
 fn canonical_or_owned(path: &Path) -> PathBuf {
-    if let Ok(real) = dunce::canonicalize(path) {
+    if let Ok(real) = ide_core::canonicalize(path) {
         return real;
     }
     let mut existing = path.to_path_buf();
@@ -371,7 +375,7 @@ fn canonical_or_owned(path: &Path) -> PathBuf {
             return path.to_path_buf();
         }
         tail.push(name);
-        if let Ok(mut real) = dunce::canonicalize(&existing) {
+        if let Ok(mut real) = ide_core::canonicalize(&existing) {
             for part in tail.into_iter().rev() {
                 real.push(part);
             }
@@ -756,7 +760,7 @@ pub(crate) fn named_roots(roots: Vec<(String, PathBuf)>) -> Vec<LibraryRoot> {
     let mut seen = std::collections::HashSet::new();
     roots
         .into_iter()
-        .filter(|(_, p)| p.is_dir() && seen.insert(dunce::canonicalize(p).unwrap_or_else(|_| p.clone())))
+        .filter(|(_, p)| p.is_dir() && seen.insert(ide_core::canonicalize(p).unwrap_or_else(|_| p.clone())))
         .map(|(name, p)| LibraryRoot { name, path: p.into() })
         .collect()
 }
@@ -936,7 +940,7 @@ fn classpath_groups(roots: &[PathBuf]) -> Vec<LibraryGroup> {
         let mut seen = std::collections::HashSet::new();
         let entries: Vec<LibraryRoot> = classpath_entries(dir, &text)
             .into_iter()
-            .filter(|path| seen.insert(dunce::canonicalize(path).unwrap_or_else(|_| path.clone())))
+            .filter(|path| seen.insert(ide_core::canonicalize(path).unwrap_or_else(|_| path.clone())))
             .filter_map(|path| {
                 let name = path
                     .file_name()
@@ -1243,7 +1247,7 @@ pub(crate) fn node_libraries(root: &Path, node: Option<&Path>) -> Vec<LibraryGro
     let mut core: Vec<_> = resolve("@types/node").into_iter().collect();
     // `<prefix>/bin/node` → `<prefix>/lib/node_modules`.
     if let Some(prefix) =
-        node.and_then(|n| dunce::canonicalize(n).ok()).and_then(|n| Some(n.parent()?.parent()?.to_path_buf()))
+        node.and_then(|n| ide_core::canonicalize(n).ok()).and_then(|n| Some(n.parent()?.parent()?.to_path_buf()))
     {
         core.push(prefix.join("lib/node_modules/@types/node"));
     }
@@ -2014,6 +2018,22 @@ mod cargo_target_tests {
 #[cfg(test)]
 mod go_cache_tests {
     use super::*;
+
+    #[test]
+    fn go_libraries_follow_deep_modules_and_respect_exclusions_and_workspace_membership() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let api = root.join("services/team/notes/api");
+        let shared = root.join("shared");
+        for dir in [&shared, &api, &root.join("services/excluded/team/lib"), &root.join("vendor/example.com/lib")] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("go.mod"), "module example.com/test\n").unwrap();
+        }
+        let roots = || library_project_roots(root, &|dir| dir.ends_with("excluded"), &CancellationToken::new());
+        assert_eq!(roots(), [root.to_path_buf(), api.clone(), shared]);
+        std::fs::write(root.join("go.work"), "go 1.22\nuse ./services/team/notes/api\n").unwrap();
+        assert_eq!(roots(), [root.to_path_buf(), api]);
+    }
 
     #[test]
     fn library_discovery_includes_declared_workspace_members_beyond_the_search_depth() {

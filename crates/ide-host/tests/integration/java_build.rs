@@ -24,7 +24,7 @@ async fn pom_launch_uses_dependency_classpath_without_a_java_project() {
     }
     for (jdtls, delegate) in [(false, false), (true, false), (true, true)] {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         let pom = include_str!("../../../ide-build/tests/fixtures/jbuild-maven/pom.xml")
             .replace("</modules>", "<module>assembly</module></modules>");
@@ -129,7 +129,7 @@ async fn maven_launch_compiles_with_the_ides_java_build() {
         return;
     }
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     write(&root, "pom.xml", include_str!("../../../ide-build/tests/fixtures/jbuild-maven/pom.xml"));
     write(&root, "lib/pom.xml", include_str!("../../../ide-build/tests/fixtures/jbuild-maven/lib/pom.xml"));
@@ -222,7 +222,7 @@ async fn maven_launch_runs_process_classes_and_reuses_an_unchanged_build() {
         return;
     }
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     write(&root, "pom.xml", include_str!("../../../ide-build/tests/fixtures/jbuild-maven/pom.xml"));
     write(
@@ -317,7 +317,7 @@ async fn gradle_launch_compiles_with_the_ides_java_build() {
         return;
     };
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     write(&root, "settings.gradle", "rootProject.name = 'root'\ninclude 'lib', 'app'\n");
     write(&root, "build.gradle", "subprojects {\n  apply plugin: 'java'\n  group = 't'\n}\n");

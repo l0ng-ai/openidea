@@ -109,6 +109,7 @@
   flex: 1;
   min-height: 0;
   min-width: 0;
+  container-type: size;
   overflow: auto;
   display: flex;
   flex-direction: column;
@@ -169,7 +170,7 @@
 .previewImage {
   display: block;
   max-width: 100%;
-  max-height: calc(100vh - 220px);
+  max-height: max(120px, calc(100cqh - 44px));
   width: auto;
   height: auto;
   border-radius: var(--radius-small);
@@ -278,6 +279,26 @@
   min-width: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.errorBannerTextCollapsed {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.errorBannerTextExpanded {
+  max-height: 240px;
+  overflow: auto;
+}
+
+.errorBannerActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  flex-shrink: 0;
 }
 
 .diagnostics {
@@ -361,4 +382,103 @@
   color: var(--info);
   flex-shrink: 0;
   margin-top: 1px;
+}
+
+.ivBadge {
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--fg);
+  padding: 2px 6px;
+  border-radius: var(--radius-control);
+  background: var(--bg-hover);
+}
+
+.ivCount {
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+}
+
+.ivGrid {
+  flex: 1;
+  overflow: auto;
+  padding: var(--space-4);
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  justify-content: center;
+  gap: var(--space-4);
+}
+
+.ivCard {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-popup);
+  background: var(--bg-elev);
+  color: inherit;
+  text-align: center;
+}
+
+.ivCard:hover {
+  border-color: var(--accent);
+}
+
+.ivStage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-control);
+  overflow: hidden;
+}
+
+.ivBgChecker {
+  background-color: #2b2b2b;
+  background-image:
+    linear-gradient(45deg, #3c3c3c 25%, transparent 25%), linear-gradient(-45deg, #3c3c3c 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #3c3c3c 75%), linear-gradient(-45deg, transparent 75%, #3c3c3c 75%);
+  background-size: 16px 16px;
+  background-position:
+    0 0,
+    0 8px,
+    8px -8px,
+    -8px 0;
+}
+
+.ivBgDark {
+  background: #141414;
+}
+
+.ivBgLight {
+  background: #f5f5f5;
+}
+
+.ivImg {
+  display: block;
+  object-fit: contain;
+}
+
+.ivMeta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  max-width: 240px;
+}
+
+.ivName {
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ivSub {
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
 }

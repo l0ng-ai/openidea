@@ -292,14 +292,14 @@ impl PluginWorkspace for HostWorkspace {
         // whatever window opened it — not just the ones its UI reported.
         let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
         host.project(client).map_err(failed)?;
-        let mut out = Vec::new();
-        for (file, source, diagnostics) in host.diagnostics.problems() {
-            if path.is_some_and(|p| p != file) {
-                continue;
-            }
-            out.push(ide_plugin::FileProblems { path: to_ipc(&file), source, diagnostics });
-        }
-        Ok(out)
+        let problems = match path {
+            Some(path) => host.diagnostics.problems_for(path),
+            None => host.diagnostics.problems(),
+        };
+        Ok(problems
+            .into_iter()
+            .map(|(file, source, diagnostics)| ide_plugin::FileProblems { path: to_ipc(&file), source, diagnostics })
+            .collect())
     }
 
     fn projects(&self) -> Vec<PathBuf> {
@@ -555,6 +555,26 @@ impl PluginWorkspace for HostWorkspace {
             Some(project) => project.git_enabled(),
             None => self.0.upgrade().is_none_or(|host| host.global_settings.read_effective(|s| s.vcs.git.enabled)),
         }
+    }
+
+    fn vcs_mark_resolved(&self, client: Option<&str>, root: &Path, path: &Path) -> Result<PathBuf, HostError> {
+        let project = self
+            .project_for(client, root)
+            .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
+        if !project.is_trusted() {
+            return Err(HostError::Denied("the project is not trusted".into()));
+        }
+        // `path` is a real path; the repositories know the file under the project root.
+        let path = ide_core::canonicalize(&project.root)
+            .ok()
+            .and_then(|real| Some(project.root.join(path.strip_prefix(real).ok()?)))
+            .unwrap_or_else(|| path.to_path_buf());
+        crate::ops::vcs::commands::mark_conflict_resolved(&project, &path).map_err(|e| match e.kind {
+            ide_core::error::ErrorKind::InvalidInput => HostError::Invalid(e.message),
+            ide_core::error::ErrorKind::Unavailable => HostError::NotFound(e.message),
+            _ => failed(e.message),
+        })?;
+        Ok(path)
     }
 
     fn project_of(&self, window: &str) -> Option<PathBuf> {

@@ -452,11 +452,11 @@ fn python_mention_edits(
             (!scopes.is_empty()).then(|| (path.clone(), scopes))
         })
         .collect();
-    let Ok(real_root) = dunce::canonicalize(root) else { return Vec::new() };
+    let Ok(real_root) = ide_core::canonicalize(root) else { return Vec::new() };
     let found: Mutex<Vec<Mentions>> = Mutex::new(Vec::new());
     let search = |path: &Path, within: &[Range]| {
         // A symlink may lead out of the project.
-        if !dunce::canonicalize(path).is_ok_and(|p| p.starts_with(&real_root)) {
+        if !ide_core::canonicalize(path).is_ok_and(|p| p.starts_with(&real_root)) {
             return;
         }
         // Cheap look first: most files never mention the name.
@@ -526,7 +526,9 @@ pub async fn refactor_python_notebook_rename(
     let cancel = token.clone();
     let result = blocking(move || {
         let mut edit = edit;
-        if old_name.is_empty()
+        // Loose files have no project: the notebooks around them are not part of the rename.
+        if project.light
+            || old_name.is_empty()
             || !edit.files.iter().any(|f| matches!(f, FileEdit::Edit { path, .. } if is_python(path)))
         {
             return Ok(edit);

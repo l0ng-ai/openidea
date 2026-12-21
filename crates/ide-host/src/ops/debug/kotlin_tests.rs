@@ -24,7 +24,7 @@ impl Fixture {
     /// missing executable, so a session fails right after the debugger is chosen.
     async fn new(settings: &[(&str, serde_json::Value)]) -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("settings.gradle.kts"), "rootProject.name = \"app\"\n").unwrap();

@@ -555,7 +555,7 @@ describe("Agents task menu", () => {
     expect(menu).toContainEqual(expect.objectContaining({ action: "agents.renameTask" }));
   });
 
-  it("orders the single-task menu: pin, rename, copy session id, unread; fork, group; archive, archive below, delete", () => {
+  it("orders the single-task menu: pin, rename, copy session id, unread; fork, show changes, group; archive, archive below, delete", () => {
     const one = useAgents.getState().tasks.get("one")!;
     const two = useAgents.getState().tasks.get("two")!;
     const menu = taskMenu([{ ...one, capabilities: { fork: true } }], [two]);
@@ -569,6 +569,7 @@ describe("Agents task menu", () => {
       "agents.markTasksUnread",
       "-",
       "agents.forkTask",
+      "changes:open",
       "move-to-group",
       "-",
       "agents.archiveTasks",
@@ -577,6 +578,19 @@ describe("Agents task menu", () => {
     ]);
     expect(menu).not.toContainEqual(expect.objectContaining({ action: "terminal.openAt" }));
     expect(menu).not.toContainEqual(expect.objectContaining({ action: "agents.moveToNewWindow" }));
+  });
+
+  it("includes Delete… for non-archived tasks in the phone action sheet, matching desktop", () => {
+    const ready = useAgents.getState().tasks.get("one")!;
+    const running = { ...ready, id: "busy", status: "running" as const };
+    const archived = { ...ready, id: "old", status: "archived" as const };
+    const phoneActions = [{ id: "changes", label: "Show Changes", run: () => {} }];
+    for (const current of [ready, running, archived]) {
+      const menu = taskMenu([current], [], { phoneActions });
+      expect(menu).toContainEqual(
+        expect.objectContaining({ action: "agents.deleteTasks", label: "Delete…", arg: [current.id] }),
+      );
+    }
   });
 
   it("marks tasks unread, then offers to mark them read", async () => {

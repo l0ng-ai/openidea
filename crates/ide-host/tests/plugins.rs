@@ -421,7 +421,7 @@ fn fixture(limits: Limits) -> Fixture {
     std::fs::create_dir_all(project.join("src")).unwrap();
     std::fs::write(project.join("src/notes.txt"), "one two three\nfour five\n").unwrap();
     std::fs::write(tmp.path().join("secret.txt"), "top secret").unwrap();
-    let project = dunce::canonicalize(project).unwrap();
+    let project = ide_core::canonicalize(project).unwrap();
     let events: Events = Arc::default();
     let sink = {
         let events = events.clone();
@@ -2417,7 +2417,7 @@ fn plugin_languages_join_the_registry_and_start_only_granted_servers() {
     f.host.set_capability("language-toy", "process:toylsp", true).unwrap();
     let server = project.get(&toy).unwrap().language_servers[0].clone();
     let pin = server.pinned.expect("pinned");
-    assert_eq!(pin.verify().unwrap(), dunce::canonicalize(bin.join("toylsp")).unwrap());
+    assert_eq!(pin.verify().unwrap(), ide_core::canonicalize(bin.join("toylsp")).unwrap());
     // Replaced afterwards: refused when it would start.
     std::fs::write(bin.join("toylsp"), "#!/bin/sh\necho replaced\n").unwrap();
     assert!(pin.verify().unwrap_err().contains("changed since it was approved"));
@@ -2526,7 +2526,7 @@ fn run_detectors_offer_granted_commands_in_marked_projects() {
         (config.id.as_str(), config.name.as_str(), config.is_test),
         ("plugin:acme.forge:test", "forge test", true)
     );
-    assert_eq!(detection.launch(config).unwrap(), dunce::canonicalize(bin.join("forge")).unwrap());
+    assert_eq!(detection.launch(config).unwrap(), ide_core::canonicalize(bin.join("forge")).unwrap());
 
     std::fs::write(bin.join("forge"), "#!/bin/sh\necho swapped\n").unwrap();
     assert!(detection.launch(config).unwrap_err().contains("changed since it was approved"));
@@ -2573,7 +2573,7 @@ fn java_agent_loads_only_while_granted_and_unchanged() {
     let info = f.host.set_capability("java-agent", "java.agent", true).unwrap();
     assert!(info.capabilities.iter().any(|c| c.id == "java.agent" && c.granted));
     assert!(info.java_agent.as_ref().is_some_and(|agent| agent.approved));
-    let jar = dunce::canonicalize(f.installed("java-agent").join("agent/fixture agent.jar")).unwrap();
+    let jar = ide_core::canonicalize(f.installed("java-agent").join("agent/fixture agent.jar")).unwrap();
     let option = format!("-javaagent:{}=mode=test", jar.display());
     let mut with_agent = plain.clone();
     with_agent.insert(3, option.clone());
@@ -2626,7 +2626,7 @@ fn an_executor_bound_java_agent_loads_only_through_its_executor() {
     assert!(ungranted.notes[0].contains("needs the java.agent permission"), "{:?}", ungranted.notes);
 
     f.host.set_capability("java-agent", "java.agent", true).unwrap();
-    let jar = dunce::canonicalize(f.installed("java-agent").join("agent/fixture agent.jar")).unwrap();
+    let jar = ide_core::canonicalize(f.installed("java-agent").join("agent/fixture agent.jar")).unwrap();
     let option = format!("-javaagent:{}=mode=test", jar.display());
     let plain = ide_run::java_agent::for_executor(&source.agents(), None, None);
     assert_eq!(plain, ide_run::java_agent::Agents::default(), "a plain Run leaves it out");
@@ -2847,7 +2847,7 @@ fn thousands_of_icons_install_and_reload_within_budget() {
 
 /// Simulate the CLI updating links.json, then let the host pick up the change.
 fn set_links(host: &PluginHost, paths: &[&Path]) {
-    let paths: Vec<_> = paths.iter().map(|path| dunce::canonicalize(path).unwrap()).collect();
+    let paths: Vec<_> = paths.iter().map(|path| ide_core::canonicalize(path).unwrap()).collect();
     let links = serde_json::json!({ "paths": paths });
     std::fs::write(host.plugins_dir().join("links.json"), links.to_string()).unwrap();
     host.sync_links();
@@ -3243,9 +3243,9 @@ fn ai_completion_cancels_superseded_requests() {
     let took = started.elapsed();
     let (old, old_done) = slow.join().unwrap();
     let old_took = old_done.saturating_duration_since(cancelled);
-    assert!(old.is_none(), "the superseded request yields nothing");
+    assert!(old.is_empty(), "the superseded request yields nothing");
     assert!(old_took < Duration::from_secs(1), "cancelled, not waited out: {old_took:?}");
-    assert_eq!(second.map(|(_, s)| s.insert_text).as_deref(), Some("a + b"));
+    assert_eq!(second.into_iter().map(|(_, s)| s.insert_text).collect::<Vec<_>>(), ["a + b"]);
     eprintln!("inline completion after cancelling the previous request: {took:?}");
     let info = host.host.info_of("test.ai-completion").unwrap();
     assert_eq!((info.stats.crashes, info.stats.activations), (0, 1), "cooperative: same instance");
@@ -3255,7 +3255,7 @@ fn ai_completion_cancels_superseded_requests() {
     let mut times = Vec::new();
     for _ in 0..10 {
         let started = Instant::now();
-        assert!(host.host.provide_inline_completion(&doc, at, &ide_core::CancellationToken::new()).is_some());
+        assert!(!host.host.provide_inline_completion(&doc, at, &ide_core::CancellationToken::new()).is_empty());
         times.push(started.elapsed());
     }
     times.sort();
@@ -3279,7 +3279,7 @@ fn ai_completion_explains_a_refused_network_permission() {
         text: "let x = ".into(),
     };
     for _ in 0..2 {
-        assert!(f.host.provide_inline_completion(&doc, ide_core::Pos::new(0, 8), &Default::default()).is_none());
+        assert!(f.host.provide_inline_completion(&doc, ide_core::Pos::new(0, 8), &Default::default()).is_empty());
     }
     assert!(seen.lock().is_empty(), "denied before connecting");
     let notices: Vec<String> = f
@@ -3518,6 +3518,37 @@ fn conditional_and_grouped_views_need_api_1_3() {
     assert_eq!(view.decl["when"], "workspaceContains:pom.xml || plugin.hello.ready");
     f.host.set_enabled("hello", false).unwrap();
     assert!(f.host.ui_items("views").is_empty());
+}
+
+#[test]
+fn web_tab_reviews_are_bound_to_the_declared_tab_key_revision_and_window() {
+    use ide_plugin::review::{ReviewReply as Reply, ReviewRequest as Request};
+    let f = fixture(Limits::default());
+    let info = f.install(&sample("change-review"));
+    assert!(info.error.is_none(), "{:?}", info.error);
+    let call = |window: &str, view: &str, mount: &str, request| {
+        f.host.review("change-review", view, mount.into(), request, f.host.review_window(window)?, f.project.clone())
+    };
+    let first = "tab:comparison:1:sample:1";
+    for invalid in ["tab:changes:1:a", "tab:comparison:1:", "tab:comparison:x:a", "tab:comparison:4294967296:a"] {
+        assert!(call("main", invalid, "", Request::Open).is_err(), "{invalid}");
+    }
+    let open = |view| {
+        let Reply::Mounted(id) = call("main", view, "", Request::Open).unwrap() else { panic!("missing mount") };
+        id
+    };
+    let second = "tab:comparison:1:sample:2";
+    let a = open(first);
+    let b = open(second);
+    assert_ne!(a, b);
+    assert!(call("main", second, &a, Request::Render).is_err());
+    assert!(call("main", "tab:comparison:2:sample:1", &a, Request::Render).is_err());
+    assert!(call("other", first, &a, Request::Render).is_err());
+    call("main", first, &a, Request::Locate("notes:added".into())).unwrap();
+    call("main", first, &a, Request::Close).unwrap();
+    assert!(call("main", first, &a, Request::Render).is_err());
+    assert!(matches!(call("main", second, &b, Request::Render).unwrap(), Reply::Model(_)));
+    call("main", second, &b, Request::Close).unwrap();
 }
 
 #[test]
@@ -3890,7 +3921,7 @@ fn views_open_locations_use_invoking_root_and_reject_symlink_escapes() {
     f.install(&sample("jobs"));
     let other = f._tmp.path().join("project-b");
     std::fs::create_dir_all(&other).unwrap();
-    let other = dunce::canonicalize(other).unwrap();
+    let other = ide_core::canonicalize(other).unwrap();
     for root in [&f.project, &other] {
         std::fs::write(root.join("jobs.log"), "build\ndeploy\nfailed\n").unwrap();
     }
@@ -7065,6 +7096,85 @@ fn fetch_stream_reads_events_before_the_body_ends() {
     assert_eq!(out.as_deref(), Some("200|message:one|delta:two|done"));
 }
 
+/// A plugin's WebSocket sends `send-text` as a text frame and `send` as a binary one;
+/// `send-text` is refused to a plugin declaring an API older than 1.26.
+#[test]
+fn websocket_text_and_binary_frames_reach_the_server() {
+    use tokio_tungstenite::tungstenite::{Message, accept};
+    fn frames_server() -> (String, std::thread::JoinHandle<Vec<Message>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://localhost:{}/socket", listener.local_addr().unwrap().port());
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut socket = accept(stream).unwrap();
+            let mut frames = Vec::new();
+            while let Ok(message) = socket.read() {
+                match message {
+                    Message::Text(_) | Message::Binary(_) => frames.push(message),
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            frames
+        });
+        (url, server)
+    }
+    fn grant(f: &Fixture) {
+        f.host.set_capability("api14", "net:localhost", true).unwrap();
+        f.host.set_capability("api14", "project.read", true).unwrap();
+    }
+
+    let old = fixture(Limits::default());
+    old.host.install_from_dir(&sample("api14"), &Consent::default()).unwrap();
+    grant(&old);
+    let (url, server) = frames_server();
+    let err = old.run("api14", "websocket", Some(&url)).unwrap_err();
+    assert!(err.contains("net.websocket.send-text") && err.contains("1.26"), "{err}");
+    drop(old);
+    assert!(server.join().unwrap().is_empty());
+
+    let f = fixture(Limits::default());
+    let copy = f._tmp.path().join("api14-126");
+    copy_dir(&sample("api14"), &copy);
+    let manifest_path = copy.join("plugin.toml");
+    let manifest = std::fs::read_to_string(&manifest_path).unwrap().replace("^1.5", "^1.26");
+    std::fs::write(&manifest_path, manifest).unwrap();
+    f.host.install_from_dir(&copy, &Consent::default()).unwrap();
+    grant(&f);
+    let (url, server) = frames_server();
+    f.run("api14", "websocket", Some(&url)).unwrap();
+    assert_eq!(
+        server.join().unwrap(),
+        [Message::Text(r#"{"type":"hello"}"#.into()), Message::Binary(b"binary".to_vec().into())]
+    );
+}
+
+/// `ui.appearance()` reports what the windows last set, without a capability;
+/// a plugin declaring an API older than 1.26 gets the default, light.
+#[test]
+fn appearance_follows_the_windows_theme() {
+    let old = fixture(Limits::default());
+    old.host.install_from_dir(&sample("api14"), &Consent::default()).unwrap();
+    old.host.set_ui_appearance(ide_plugin::Appearance::Dark);
+    assert_eq!(old.run("api14", "appearance", None).unwrap().as_deref(), Some("Light"));
+    drop(old);
+
+    let f = fixture(Limits::default());
+    let copy = f._tmp.path().join("api14-126");
+    copy_dir(&sample("api14"), &copy);
+    let manifest_path = copy.join("plugin.toml");
+    let manifest = std::fs::read_to_string(&manifest_path).unwrap().replace("^1.5", "^1.26");
+    std::fs::write(&manifest_path, manifest).unwrap();
+    f.host.install_from_dir(&copy, &Consent::default()).unwrap();
+    assert_eq!(f.run("api14", "appearance", None).unwrap().as_deref(), Some("Light"));
+    f.host.set_ui_appearance(ide_plugin::Appearance::Dark);
+    assert_eq!(f.host.ui_appearance(), ide_plugin::Appearance::Dark);
+    assert_eq!(f.run("api14", "appearance", None).unwrap().as_deref(), Some("Dark"));
+    f.host.set_ui_appearance(ide_plugin::Appearance::Light);
+    assert_eq!(f.run("api14", "appearance", None).unwrap().as_deref(), Some("Light"));
+}
+
 /// `net:ask`: a first request to a host outside the manifest asks the user
 /// from an invoking window ("once" allows this request, "always" remembers
 /// the host, refusal and dismissal deny). Background calls are denied without
@@ -7948,8 +8058,8 @@ fn api14_stage3_configurations_test_results_and_content_actions_use_real_exports
 #[tokio::test(flavor = "multi_thread")]
 async fn a_standalone_diff_keeps_the_plugin_alive_until_its_last_session_closes() {
     let f = execution_fixture();
-    let open = || {
-        f.run("execution", "review", None).unwrap();
+    let open = |key| {
+        f.run("execution", "review", Some(key)).unwrap();
         f.take_events()
             .into_iter()
             .find_map(|(_, event)| match event {
@@ -7958,8 +8068,8 @@ async fn a_standalone_diff_keeps_the_plugin_alive_until_its_last_session_closes(
             })
             .unwrap()
     };
-    let first = open();
-    let second = open();
+    let first = open("revision-1");
+    let second = open("revision-2");
     f.host.close_diff_review("main", &first);
     tokio::time::sleep(Duration::from_millis(120)).await;
     f.host.tick();
@@ -7967,6 +8077,58 @@ async fn a_standalone_diff_keeps_the_plugin_alive_until_its_last_session_closes(
     f.host.close_diff_review("main", &second);
     f.host.tick();
     assert_eq!(f.host.instances(), 0);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_the_same_review_diff_again_reuses_its_session() {
+    use ide_plugin::{DiffReviewAction, ReviewSide};
+
+    let f = execution_fixture();
+    f.take_events();
+    let open = |arg| {
+        f.run("execution", "review", Some(arg)).unwrap();
+        f.take_events()
+            .into_iter()
+            .find_map(|(_, event)| match event {
+                PluginEvent::OpenReviewDiff { session, review, .. } => Some((session, review.threads.len())),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (first, threads) = open("revision-1");
+    assert_eq!(threads, 0);
+    // The same key, path and diff: the same session, so the desktop reuses its tab.
+    assert_eq!(open("revision-1").0, first);
+    // A new revision, or a different diff under the same key, gets its own session.
+    let (other, _) = open("revision-2");
+    assert_ne!(other, first);
+    let (changed, _) = open("revision-1:first\nchanged");
+    assert!(changed != first && changed != other);
+
+    let host = &f.host;
+    let send = |session: String, action| async move {
+        let response = host.diff_review_action("main", &session, action);
+        tokio::pin!(response);
+        loop {
+            tokio::select! {
+                result = &mut response => break result.unwrap(),
+                _ = tokio::time::sleep(Duration::from_millis(10)) => {
+                    host.flush_events_at(Instant::now() + Duration::from_secs(3));
+                }
+            }
+        }
+    };
+    let comment = DiffReviewAction::Comment { side: ReviewSide::Left, start: 0, end: 0, body: "Why?".into() };
+    send(first.clone(), comment).await;
+    // Reopening carries the plugin's new threads, and the session accepts actions on them.
+    assert_eq!(open("revision-1"), (first.clone(), 1));
+    let resolved = send(first.clone(), DiffReviewAction::SetResolved { thread: "0".into(), resolved: true }).await;
+    assert!(resolved.threads[0].resolved);
+
+    // Once its tab is closed, the next open starts a new session.
+    f.host.close_diff_review("main", &first);
+    assert_ne!(open("revision-1").0, first);
 }
 
 #[cfg(unix)]
@@ -8352,7 +8514,7 @@ struct GroupFixture {
 impl GroupFixture {
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let (root, alpha, beta) = (base.join("workspace"), base.join("alpha"), base.join("beta"));
         let inner = alpha.join("inner");
         for dir in [alpha.join("src"), inner.join("mappers"), beta.join("src")] {
@@ -8403,7 +8565,7 @@ impl GroupFixture {
     fn run(&self, id: &str, command: &str, arg: Option<&str>, root: Option<&Path>) -> Result<Option<String>, String> {
         let inv = Invocation {
             client: Some("main".into()),
-            workspace_root: Some(dunce::canonicalize(root.unwrap_or(&self.root)).unwrap()),
+            workspace_root: Some(ide_core::canonicalize(root.unwrap_or(&self.root)).unwrap()),
             ..Default::default()
         };
         self.plugins.run_command(id, command, arg, inv).map_err(|e| e.message)
@@ -8435,14 +8597,14 @@ fn projects_list_the_workspace_members() {
         f.listed_roots(),
         [f.alpha.clone(), f.inner.clone(), f.beta.clone(), f.root.clone()]
             .iter()
-            .map(|p| dunce::canonicalize(p).unwrap())
+            .map(|p| ide_core::canonicalize(p).unwrap())
             .collect::<Vec<_>>()
     );
     assert_eq!(
         HostWorkspace(Arc::downgrade(&f.host)).member_roots(&f.root),
         [f.alpha.clone(), f.inner.clone(), f.beta.clone()]
             .iter()
-            .map(|p| dunce::canonicalize(p).unwrap())
+            .map(|p| ide_core::canonicalize(p).unwrap())
             .collect::<Vec<_>>()
     );
     // A member has no members of its own.
@@ -9312,13 +9474,18 @@ fn line_markers_refresh_from_a_timer_and_a_window_command_in_every_window() {
 #[test]
 fn line_marker_refresh_requires_a_provider_a_relative_path_and_project_trust() {
     let f = fixture(Limits::default());
-    for (id, from, to) in [("no-provider", "line-markers", "definition"), ("old-api", "^1.24", "^1.23")] {
+    for id in ["no-provider", "old-api"] {
         let pkg = f._tmp.path().join(id);
         copy_dir(&sample("timers"), &pkg);
         let manifest = pkg.join("plugin.toml");
-        let text = std::fs::read_to_string(&manifest).unwrap();
-        let text = text.replace("id = \"timers\"", &format!("id = \"{id}\"")).replace(from, to);
-        std::fs::write(&manifest, text).unwrap();
+        let mut plugin: toml::Table = std::fs::read_to_string(&manifest).unwrap().parse().unwrap();
+        plugin["id"] = id.into();
+        if id == "old-api" {
+            plugin["engines"]["openidea"] = "^1.23".into();
+        } else {
+            plugin["contributes"]["providers"][0]["kinds"][0] = "definition".into();
+        }
+        std::fs::write(&manifest, toml::to_string(&plugin).unwrap()).unwrap();
         f.install(&pkg);
     }
     f.install(&sample("timers"));

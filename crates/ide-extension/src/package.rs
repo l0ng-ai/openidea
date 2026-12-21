@@ -372,7 +372,8 @@ pub struct IndexEntry {
     #[serde(default)]
     pub featured: bool,
     /// Project-relative paths whose presence makes the plugin worth suggesting
-    /// (`pom.xml`, `config/routes.rb`).
+    /// (`pom.xml`, `config/routes.rb`), or `*.<extension>` patterns matching files
+    /// in any folder (`*.pio`).
     #[serde(default)]
     pub suggest: Vec<String>,
 }

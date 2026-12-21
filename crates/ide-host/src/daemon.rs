@@ -68,7 +68,7 @@ pub fn normalize_project_path(raw_path: &str, home: &Path) -> PathBuf {
     } else {
         PathBuf::from(trimmed)
     };
-    let canonical = dunce::canonicalize(&expanded).unwrap_or(expanded);
+    let canonical = ide_core::canonicalize(&expanded).unwrap_or(expanded);
     let text = canonical.to_string_lossy();
     if text.len() > 1 && text.ends_with('/') { PathBuf::from(text.trim_end_matches('/')) } else { canonical }
 }
@@ -76,7 +76,7 @@ pub fn normalize_project_path(raw_path: &str, home: &Path) -> PathBuf {
 /// Socket, lock and log paths of the daemon for server home `base`, across builds.
 pub fn host_paths(base: &Path) -> io::Result<DaemonPaths> {
     std::fs::create_dir_all(base)?;
-    let base_canon = dunce::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+    let base_canon = ide_core::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"host\0");
     hasher.update(base_canon.as_os_str().as_encoded_bytes());
@@ -87,7 +87,7 @@ pub fn host_paths(base: &Path) -> io::Result<DaemonPaths> {
 pub fn paths_for(base: &Path, home: &Path, raw_project_path: &str) -> io::Result<DaemonPaths> {
     let project = normalize_project_path(raw_project_path, home);
     std::fs::create_dir_all(base)?;
-    let base_canon = dunce::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+    let base_canon = ide_core::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
     let mut hasher = blake3::Hasher::new();
     hasher.update(project.as_os_str().as_encoded_bytes());
     hasher.update(&[0]);

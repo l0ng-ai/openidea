@@ -201,7 +201,10 @@ layout = "tab"                  # "tab", "split", "preview", or "tabs" (API 1.24
   `"tabs"` (API 1.24) wraps the text editor with a bottom tab strip (`Text` | `<title>`)
   that starts on **Text** and switches to the plugin view when clicked (or revealed with
   `host::reveal_view`), keeping the text document open underneath; `openLocation` switches
-  the tab back to **Text**. `"tab"` (default) is a tab of its own.
+  the tab back to **Text**. With `priority = "default"`, these wrapped layouts take
+  precedence over OpenIDEA's built-in text editor previews (such as HTML, Markdown, SVG,
+  reStructuredText, and CSV); users can switch back to the built-in preview through
+  **Open With**. `"tab"` (default) is a tab of its own.
 - In `render` and `handle`, `ctx.editor()` is the editor's document. Read it with
   `document()` and change it with `apply_edits(version, edits)`. The text editor of the
   same file follows, Undo/Redo is one history with it, and Save, the dirty mark and the
@@ -528,8 +531,11 @@ When activating a file in a change review tree, call this once in place of
 in its originating tree. A review opened outside that activation stands alone.
 
 A review belongs to its project window. Splits share drafts and keep the plugin
-instance active until the last tab closes. To revisit a closed review, open it
-again from the plugin. Moving a review to a separate diff window is unavailable.
+instance active until the last tab closes. Opening the same key, path and diff
+again while its tab is open focuses that tab and shows the new snapshot; unsent
+drafts stay. A new key (a new revision) or a different diff opens its own tab.
+To revisit a closed review, open it again from the plugin. Moving a review to a
+separate diff window is unavailable.
 
 ## Decorations
 

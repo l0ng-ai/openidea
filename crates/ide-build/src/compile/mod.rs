@@ -603,9 +603,33 @@ fn cmake_steps(dir: &Path, kind: BuildKind, profile: Option<&CMakeProfile>) -> V
     steps
 }
 
+/// Project build for a folder of independent Go modules, after the root's own
+/// build and any Java Project Structure have both been ruled out.
+pub fn go_modules_plan(
+    root: &Path,
+    kind: BuildKind,
+    skip_dir: &dyn Fn(&Path) -> bool,
+    cancel: &CancellationToken,
+) -> IdeResult<Option<BuildPlan>> {
+    // Never recover a broken workspace by building unlisted modules.
+    if has(root, &["go.mod", "go.work"]) {
+        return Ok(None);
+    }
+    let modules = ide_core::go::discover_modules(root, skip_dir, cancel);
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    if modules.is_empty() {
+        return Ok(None);
+    }
+    let steps = modules.iter().flat_map(|dir| go_module_steps(dir, kind)).collect();
+    let title = root.file_name().map_or_else(|| "project".to_owned(), |n| n.to_string_lossy().into_owned());
+    Ok(Some(BuildPlan { system: BuildSystem::Go, title, steps }))
+}
+
 fn go_steps(dir: &Path, kind: BuildKind) -> IdeResult<Vec<BuildStep>> {
     if dir.join("go.work").is_file() {
-        let work_file = dunce::canonicalize(dir.join("go.work"))?;
+        let work_file = ide_core::canonicalize(dir.join("go.work"))?;
         let modules = ide_core::go::work_modules(&std::fs::read_to_string(dir.join("go.work"))?);
         if modules.is_empty() {
             return Err(IdeError::invalid("The Go workspace contains no modules"));
@@ -617,7 +641,7 @@ fn go_steps(dir: &Path, kind: BuildKind) -> IdeResult<Vec<BuildStep>> {
                 return Err(IdeError::not_found(format!("Go workspace module has no go.mod: {}", module.display())));
             }
             // Go compares workspace membership against cwd paths lexically.
-            let module = dunce::canonicalize(module)?;
+            let module = ide_core::canonicalize(module)?;
             let mut module_steps = go_module_steps(&module, kind);
             for step in &mut module_steps {
                 step.env.insert("GOWORK".into(), work_file.to_string_lossy().into_owned());
@@ -859,7 +883,7 @@ struct PathMap {
 
 impl PathMap {
     fn new(root: &Path) -> Self {
-        let canonical = dunce::canonicalize(root).ok().filter(|c| c != root);
+        let canonical = ide_core::canonicalize(root).ok().filter(|c| c != root);
         PathMap { root: root.to_path_buf(), canonical }
     }
 
@@ -996,7 +1020,7 @@ static BUILD_SLOTS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock
 
 fn build_slot(root: &Path) -> Arc<Mutex<()>> {
     let map = BUILD_SLOTS.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let key = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     Arc::clone(map.lock().unwrap().entry(key).or_default())
 }
 
@@ -1265,7 +1289,7 @@ impl OutputMessages {
                 // xcodebuild prints the folder it was started in, which may be a symlink to the project.
                 if let Some(path) = m.path.clone().map(PathBuf::from)
                     && !path.starts_with(&self.paths.root)
-                    && let Ok(real) = dunce::canonicalize(&path)
+                    && let Ok(real) = ide_core::canonicalize(&path)
                     && let Some(real) = real.to_str()
                 {
                     let mapped = self.paths.resolve(real, &self.cwd, None);
@@ -1657,6 +1681,29 @@ fn launch_class_dirs(system: BuildSystem, module: &Path, test: bool) -> Vec<Path
 #[cfg(test)]
 mod tests {
     #[test]
+    fn go_module_fallback_respects_exclusions_cancellation_and_explicit_workspaces() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let plan = |cancel: &CancellationToken| {
+            go_modules_plan(root, BuildKind::Rebuild, &|dir| dir.ends_with("excluded"), cancel)
+        };
+        let cancel = CancellationToken::new();
+        assert!(plan(&cancel).unwrap().is_none());
+        for module in ["services/team/notes/api", "services/excluded/team/service", "vendor/library"] {
+            write(root, &format!("{module}/go.mod"), "module example.com/test\n");
+        }
+        let build = plan(&cancel).unwrap().unwrap();
+        assert_eq!(build.steps.len(), 1);
+        assert_eq!(build.steps[0].cwd, root.join("services/team/notes/api"));
+        assert_eq!(build.steps[0].args, ["build", "-a", "./..."]);
+        let stopped = CancellationToken::new();
+        stopped.cancel();
+        assert_eq!(plan(&stopped).unwrap_err().kind, ide_core::error::ErrorKind::Cancelled);
+        write(root, "go.work", "go 1.22\nuse ./missing\n");
+        assert!(plan(&cancel).unwrap().is_none());
+    }
+
+    #[test]
     fn go_workspace_build_commands_compile_members_with_local_dependencies() {
         let Some(go) = ide_core::process::find_executable("go", &ide_core::tool_path::search_path()) else {
             return;
@@ -1704,10 +1751,10 @@ mod tests {
                 assert_eq!(p.system, BuildSystem::Go);
                 assert_eq!(p.steps.len(), 3);
                 for (step, module) in p.steps.iter().zip(["api", "lib with spaces", "../shared"]) {
-                    assert_eq!(step.cwd, dunce::canonicalize(root.join(module)).unwrap());
+                    assert_eq!(step.cwd, ide_core::canonicalize(root.join(module)).unwrap());
                     assert_eq!(
                         step.env["GOWORK"],
-                        dunce::canonicalize(root.join("go.work")).unwrap().to_string_lossy()
+                        ide_core::canonicalize(root.join("go.work")).unwrap().to_string_lossy()
                     );
                     let expected =
                         if kind == BuildKind::Rebuild { vec!["build", "-a", "./..."] } else { vec!["build", "./..."] };
@@ -1818,7 +1865,7 @@ mod tests {
     fn absolute_linked_roots_build_the_project_and_external_source_module() {
         let wrapper = if cfg!(windows) { "gradlew.bat" } else { "gradlew" };
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("workspace");
         let external = base.join("external");
         std::fs::create_dir(&root).unwrap();
@@ -1911,7 +1958,7 @@ mod tests {
     #[test]
     fn xcodebuild_paths_through_a_symlink_map_to_the_project() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("Demo");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("Demo");
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("A.swift"), "let x = y\n").unwrap();
         let link = tmp.path().join("link");
@@ -3011,7 +3058,7 @@ mod tests {
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for args in [
             &["new", "console", "-n", "App", "-o", "App"][..],
             &["new", "sln", "-n", "Sln", "--format", "slnx"],
@@ -3152,7 +3199,7 @@ mod tests {
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let new = ["new", "console", "-n", "App", "-o", "App"];
         assert!(std::process::Command::new("dotnet").args(new).current_dir(&root).status().unwrap().success());
         let project = root.join("App").join("App.csproj");
@@ -3229,7 +3276,7 @@ mod tests {
     fn t4_renders_and_reports_errors_with_the_real_tool() {
         let Some(program) = t4_program() else { return };
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let template = root.join("Model.tt");
         std::fs::write(
             &template,

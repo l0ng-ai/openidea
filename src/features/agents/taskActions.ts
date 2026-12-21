@@ -10,6 +10,7 @@ import { pickItems, promptInput } from "@/workbench/inputDialogs";
 import {
   canForkTask,
   CHANGES_KIND,
+  changesKey,
   COMPARE_KIND,
   isBusy,
   isInterrupted,
@@ -847,6 +848,21 @@ export function taskMenu(
           },
         ] satisfies MenuItem[])
       : []),
+    ...(!multiple && !options?.phoneActions
+      ? ([
+          {
+            kind: "item",
+            id: "changes:open",
+            label: "Show Changes",
+            icon: "diff",
+            run: () =>
+              void maybeEditorService()?.openInput(
+                { kind: CHANGES_KIND, key: changesKey(task.id), data: { task: task.id } },
+                { focus: true },
+              ),
+          },
+        ] satisfies MenuItem[])
+      : []),
     groupMenuItem(ids),
     ...(options?.phoneActions ?? []),
     { kind: "separator" },
@@ -888,15 +904,11 @@ export function taskMenu(
           },
         ] satisfies MenuItem[])
       : []),
-    ...(!options?.phoneActions || archived
-      ? ([
-          {
-            kind: "action",
-            action: "agents.deleteTasks",
-            label: multiple ? tx`Delete (${tasks.length})…` : "Delete…",
-            arg: ids,
-          },
-        ] satisfies MenuItem[])
-      : []),
+    {
+      kind: "action",
+      action: "agents.deleteTasks",
+      label: multiple ? tx`Delete (${tasks.length})…` : "Delete…",
+      arg: ids,
+    },
   ];
 }

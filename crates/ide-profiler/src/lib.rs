@@ -10,6 +10,7 @@
 //! | Python | yappi or cProfile (`python_profile.py`), or `py-spy record --format raw` | pstats, or collapsed stacks |
 //! | Python allocations (macOS/Linux) | memray (`python_profile.py`), then `memray transform csv` | CSV |
 //! | JVM applications | async-profiler agent (`JAVA_TOOL_OPTIONS`) | collapsed stacks |
+//! | JVM applications (Windows, or no async-profiler) | Java Flight Recorder (`-XX:StartFlightRecording`) | `.jfr` recording |
 //! | .NET projects | `dotnet-trace collect --format Speedscope` | speedscope JSON |
 //! | native / `cargo run` (Linux) | `perf record -g`, then `perf script` | perf script text |
 //!
@@ -17,12 +18,15 @@
 
 pub mod dotnet_diag;
 mod formats;
+mod jfr;
+mod jfr_dump;
 mod jvm;
 mod live;
 mod plan;
 mod pstats;
 mod tree;
 
+pub use jfr_dump::{JFR_DUMP_TIMEOUT, RunProcess, dump_jfr_before_stop};
 pub use live::gc_before_stop;
 pub use plan::{DOTNET_TRACE_MIN, dotnet_trace_supported, prepare};
 
@@ -30,7 +34,7 @@ use ide_core::{IdeError, IdeResult, IpcPath};
 use ide_run::RunConfig;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tree::TreeBuilder;
@@ -167,6 +171,11 @@ pub enum ProfileSpec {
     /// against `base`. `jvm_root`: map JVM class frames to sources below it. For the
     /// allocation modes the last frame of a JVM stack is the allocated type.
     Folded { profiler: String, dir: IpcPath, ext: String, base: IpcPath, jvm_root: Option<IpcPath>, mode: ProfileMode },
+    /// The Java Flight Recorder recordings (`*.jfr`) the JVMs wrote into `dir` when they exited:
+    /// the program's, or one per `JavaExec` task of a Gradle build, merged into one profile.
+    /// CPU samples, or allocation samples for [`ProfileMode::Allocations`]. Class frames map to
+    /// sources below `root`.
+    Jfr { dir: IpcPath, root: IpcPath, mode: ProfileMode },
     /// The speedscope JSON `dotnet-trace` wrote: CPU samples of every thread. When the tracer
     /// was ended before it converted (Stop on Windows ends the process tree at once), `tracer`
     /// converts the `.nettrace` beside `file` first.
@@ -235,6 +244,58 @@ fn nothing_recorded(what: &str) -> IdeError {
         msg.push_str(" On macOS py-spy can only sample processes when it runs as root.");
     }
     IdeError::not_found(msg)
+}
+
+/// The JVM writes its recording when it exits. Stop on Windows ends it at once, after asking it
+/// with `jcmd` to write the recording first, which needs `jcmd` from the program's JDK.
+fn jfr_not_written() -> IdeError {
+    let mut err = nothing_recorded("the JVM wrote no JFR recording");
+    if cfg!(windows) {
+        err.message.push_str(
+            " On Windows Stop asks the JVM to write it with jcmd from the program's JDK first; a JRE has no jcmd. Run the program with a JDK, or let it exit by itself.",
+        );
+    }
+    err
+}
+
+/// Adds every recording in `dir` to `b`; returns each method's first sampled line (1-based).
+/// The JVM creates its file when the recording starts and fills it when it exits, so an empty
+/// one is a JVM that was ended; a recording that cannot be read fails the whole profile.
+fn add_jfr_recordings(b: &mut TreeBuilder, dir: &Path, mode: ProfileMode) -> IdeResult<HashMap<String, u32>> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| IdeError::invalid(format!("Cannot read the JFR recordings: {e}")))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "jfr"))
+        .collect();
+    files.sort();
+    let mut lines: HashMap<String, u32> = HashMap::new();
+    let mut written = false;
+    for file in &files {
+        let bytes =
+            std::fs::read(file).map_err(|e| IdeError::invalid(format!("Cannot read the JFR recording: {e}")))?;
+        if bytes.is_empty() {
+            continue;
+        }
+        written = true;
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let found = jfr::add_recording(b, &bytes, mode).map_err(|e| {
+            let which = if files.len() > 1 { format!(" {name}") } else { String::new() };
+            IdeError::invalid(format!("Cannot read the JFR recording{which}: {e}"))
+        })?;
+        for (method, line) in found {
+            lines.entry(method).and_modify(|l| *l = (*l).min(line)).or_insert(line);
+        }
+    }
+    if files.is_empty() {
+        return Err(nothing_recorded(
+            "no JVM started a JFR recording (a Gradle build records the JavaExec tasks it runs)",
+        ));
+    }
+    if !written {
+        return Err(jfr_not_written());
+    }
+    Ok(lines)
 }
 
 /// Reads the profile described by `spec`. Blocking: call from a blocking thread.
@@ -361,6 +422,21 @@ pub fn collect(spec: &ProfileSpec) -> IdeResult<Profile> {
             let mut profile = b.finish(profiler, unit, *mode);
             if let Some(root) = jvm_root {
                 jvm::resolve_sources(&mut profile, root);
+            }
+            Ok(profile)
+        }
+        ProfileSpec::Jfr { dir, root, mode } => {
+            let lines = add_jfr_recordings(&mut b, dir, *mode)?;
+            if b.is_empty() {
+                let what = if *mode == ProfileMode::Cpu { "CPU" } else { "allocation" };
+                return Err(nothing_recorded(&format!("JFR recorded no {what} samples")));
+            }
+            let unit = if *mode == ProfileMode::Allocations { "bytes" } else { "samples" };
+            let mut profile = b.finish("JFR", unit, *mode);
+            jvm::resolve_sources(&mut profile, root);
+            // The method's first sampled line: the closest to its declaration the recording knows.
+            for f in profile.frames.iter_mut().filter(|f| f.file.is_some() && f.kind == ProfileFrameKind::Code) {
+                f.line = lines.get(&f.name).map(|l| l - 1);
             }
             Ok(profile)
         }
@@ -510,6 +586,44 @@ mod tests {
         std::fs::write(&v8, json).unwrap();
         let p = collect(&ProfileSpec::SnapshotFile { path: v8.into(), root: None }).unwrap();
         assert_eq!(p.profiler, "V8 CPU profile");
+    }
+
+    #[test]
+    fn a_jfr_recording_never_written_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("recording.jfr");
+        let spec = || ProfileSpec::Jfr {
+            dir: dir.path().to_path_buf().into(),
+            root: dir.path().to_path_buf().into(),
+            mode: ProfileMode::Cpu,
+        };
+        let err = collect(&spec()).unwrap_err();
+        assert!(err.message.contains("no JVM started a JFR recording"), "{}", err.message);
+        // Created when the recording started, left empty by a JVM that was ended.
+        std::fs::write(&file, "").unwrap();
+        let err = collect(&spec()).unwrap_err();
+        assert!(err.message.contains("wrote no JFR recording"), "{}", err.message);
+        std::fs::write(&file, "not a recording").unwrap();
+        assert!(collect(&spec()).unwrap_err().message.contains("no JFR header"));
+        std::fs::write(&file, include_bytes!("../testdata/busy.jfr")).unwrap();
+        let p = collect(&spec()).unwrap();
+        assert_eq!((p.profiler.as_str(), p.unit.as_str(), p.total), ("JFR", "samples", 56.0));
+    }
+
+    #[test]
+    fn the_recordings_of_several_jvms_make_one_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("app_run.jfr"), include_bytes!("../testdata/busy.jfr")).unwrap();
+        std::fs::write(dir.path().join("lib_run.jfr"), include_bytes!("../testdata/busy.jfr")).unwrap();
+        // A JVM ended before it wrote anything, and the init script beside the recordings.
+        std::fs::write(dir.path().join("tool_run.jfr"), "").unwrap();
+        std::fs::write(dir.path().join("jfr.init.gradle"), "// not a recording").unwrap();
+        let spec = ProfileSpec::Jfr {
+            dir: dir.path().to_path_buf().into(),
+            root: dir.path().to_path_buf().into(),
+            mode: ProfileMode::Cpu,
+        };
+        assert_eq!(collect(&spec).unwrap().total, 112.0);
     }
 
     #[test]

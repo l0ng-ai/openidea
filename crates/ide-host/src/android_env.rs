@@ -104,7 +104,7 @@ fn gradle_sdk(root: &Path, settings: &Settings, effective: Option<PathBuf>) -> O
 
 /// Whether two paths name one folder, however they are written (a link, `..`, the case on Windows).
 fn same_dir(a: &Path, b: &Path) -> bool {
-    a == b || matches!((dunce::canonicalize(a), dunce::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+    a == b || matches!((ide_core::canonicalize(a), ide_core::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 /// The lock of the project environment at `root`, which every window of that folder shares: held
@@ -466,7 +466,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_closed_project_stores_no_sdk() {
         let dir = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(dir.path()).unwrap();
+        let base = ide_core::canonicalize(dir.path()).unwrap();
         let (host, project, _) = opened(&base);
         let stored = || !ide_core::project_env::for_dir(&project.root).is_empty();
         assert!(stored(), "applied while it opened");
@@ -479,7 +479,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn overlapping_trust_changes_leave_the_last_ones_sdk() {
         let dir = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(dir.path()).unwrap();
+        let base = ide_core::canonicalize(dir.path()).unwrap();
         let (host, project, _) = opened(&base);
         let trust = |on: bool| {
             project.trusted.store(on, std::sync::atomic::Ordering::Release);
@@ -504,7 +504,7 @@ mod tests {
         use ide_core::project_env;
         use ide_workspace::settings::SettingsScope::Project as Scope;
         let dir = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(dir.path()).unwrap();
+        let base = ide_core::canonicalize(dir.path()).unwrap();
         let (host, project, _) = opened(&base);
         let root = project.root.clone();
         let worktrees = project.agents.worktrees_dir().to_path_buf();
@@ -580,7 +580,7 @@ mod tests {
     async fn the_global_sdk_reaches_android_projects_only() {
         use ide_workspace::settings::SettingsScope;
         let dir = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(dir.path()).unwrap();
+        let base = ide_core::canonicalize(dir.path()).unwrap();
         let host = crate::Host::new(crate::HostConfig::for_test(&base));
         let (global, own) = (base.join("global-sdk"), base.join("own-sdk"));
         for (name, script, expected) in
@@ -623,7 +623,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn linking_an_android_build_applies_its_sdk_also_outside_the_project() {
         let dir = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(dir.path()).unwrap();
+        let base = ide_core::canonicalize(dir.path()).unwrap();
         let (root, outside) = (base.join("ws"), base.join("outside"));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
@@ -650,7 +650,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_problem_is_reported_once_each_time_the_project_is_open() {
         let dir = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(dir.path()).unwrap();
+        let base = ide_core::canonicalize(dir.path()).unwrap();
         let (host, project, titles) = opened(&base);
         let count = || titles.lock().unwrap().iter().filter(|t| *t == "Android SDK components missing").count();
         let cache = serde_json::json!({ "hash": "", "at_ms": 1.0, "error": null, "tasks": [], "projects": [

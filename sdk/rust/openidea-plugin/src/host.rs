@@ -307,6 +307,13 @@ mod imp {
         wit::ui::locale()
     }
 
+    pub fn appearance() -> Appearance {
+        match wit::ui::appearance() {
+            wit::ui::ColorScheme::Light => Appearance::Light,
+            wit::ui::ColorScheme::Dark => Appearance::Dark,
+        }
+    }
+
     pub fn http_environment(path: Option<&str>) -> Option<String> {
         wit::ui::http_environment(path)
     }
@@ -682,6 +689,10 @@ mod imp {
         wit::vcs::fetch(p).map_err(error)
     }
 
+    pub fn vcs_mark_resolved(p: &ProjectRes, path: &str) -> Result<(), Error> {
+        wit::vcs::mark_resolved(p, path).map_err(error)
+    }
+
     pub fn vcs_remotes(p: &ProjectRes) -> Result<Vec<(String, String)>, Error> {
         wit::vcs::remotes(p).map_err(error)
     }
@@ -762,6 +773,11 @@ mod imp {
 
     pub fn cancel_schedule(id: &str) {
         wit::events::cancel_schedule(id)
+    }
+
+    pub fn call_budget() -> CallBudget {
+        let budget = wit::call_budget::remaining();
+        CallBudget { answer_ms: budget.answer_ms, interrupt_ms: budget.interrupt_ms }
     }
 
     pub fn begin_task(title: &str, cancellable: bool) -> TaskRes {
@@ -952,6 +968,10 @@ mod imp {
 
     pub fn websocket_send(connection: &WebSocketRes, bytes: &[u8]) -> Result<(), Error> {
         connection.send(bytes).map_err(error)
+    }
+
+    pub fn websocket_send_text(connection: &WebSocketRes, text: &str) -> Result<(), Error> {
+        connection.send_text(text).map_err(error)
     }
 
     pub fn websocket_drain(connection: &WebSocketRes, limit: u32) -> Result<WebSocketBatch, Error> {
@@ -2212,6 +2232,17 @@ impl Project {
         imp::vcs_fetch(&self.inner)
     }
 
+    /// Marks the conflicted file at `path` (absolute or project-relative) resolved with its
+    /// content on disk, as the built-in merge editor's Apply does: Git stages it, Subversion
+    /// runs `svn resolve --accept working`. The Conflicts dialog and the Commit window then
+    /// refresh, and the dialog comes back while the repository has other conflicts. A file
+    /// outside the project or not in conflict is `Error::Invalid`. Call it after writing the
+    /// merge result, typically from the editor a `[[contributes.mergeEditor]]` command opened
+    /// (API 1.26). Needs `vcs.write` and a trusted project.
+    pub fn vcs_mark_resolved(&self, path: &str) -> Result<(), Error> {
+        imp::vcs_mark_resolved(&self.inner, path)
+    }
+
     /// Project files whose root-relative path matches `glob` (`**/*Mapper.xml`),
     /// at most `limit`, as absolute paths; ignored files are skipped. Needs `project.read`.
     pub fn find_files(&self, glob: &str, limit: u32) -> Result<Vec<String>, Error> {
@@ -2340,8 +2371,13 @@ impl WebSocket {
     pub fn id(&self) -> u64 {
         imp::websocket_id(&self.inner)
     }
+    /// Sends a binary frame.
     pub fn send(&self, bytes: &[u8]) -> Result<(), Error> {
         imp::websocket_send(&self.inner, bytes)
+    }
+    /// Sends a text frame (API 1.26), for servers that only accept text.
+    pub fn send_text(&self, text: &str) -> Result<(), Error> {
+        imp::websocket_send_text(&self.inner, text)
     }
     pub fn drain(&self, limit: u32) -> Result<WebSocketBatch, Error> {
         imp::websocket_drain(&self.inner, limit)
@@ -2426,9 +2462,10 @@ pub fn setting(key: &str) -> Option<String> {
 /// Opens Settings at one of the plugin's own pages in the window the current
 /// command or event came from (API 1.19): `page` is the `id` of a
 /// `[[contributes.settings.pages]]` entry, `None` for the plugin's settings
-/// node itself. Lets a notice say "change it in Settings" with a button that
+/// node itself, or `#<key>` / `<page>#<key>` to scroll to and focus a specific
+/// setting field. Lets a notice say "change it in Settings" with a button that
 /// goes there. `Invalid` outside a command or event; `NotFound` for an
-/// undeclared page.
+/// undeclared page or setting key.
 pub fn open_settings(page: Option<&str>) -> Result<(), Error> {
     imp::open_settings(page)
 }
@@ -2676,6 +2713,12 @@ impl TextEditor {
     }
 }
 
+/// Reads the time left in this call without extending it (API 1.26).
+/// Leave a margin for returning the answer after a blocking operation.
+pub fn call_budget() -> CallBudget {
+    imp::call_budget()
+}
+
 /// Long-running work shown in the status bar; dropping it ends it. While a
 /// task is open, the current call may run for up to 60 s instead of 5 s.
 pub struct Task {
@@ -2836,6 +2879,14 @@ pub fn set_view_badge(view: &str, badge: Option<&str>) -> Result<(), Error> {
 /// a change of language.
 pub fn locale() -> String {
     imp::locale()
+}
+
+/// Whether the IDE window is light or dark (API 1.26): the appearance of the
+/// active theme, the same one HTML views get as `data-theme`. It follows a
+/// theme change and the OS light/dark setting; High Contrast is
+/// [`Appearance::Dark`]. Read it when the colours are chosen.
+pub fn appearance() -> Appearance {
+    imp::appearance()
 }
 
 /// Returns the active HTTP Client environment selected in the calling window

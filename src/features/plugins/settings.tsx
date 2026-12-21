@@ -1,5 +1,5 @@
 /** IDE-rendered plugin settings; every control edits the dialog's staged form. */
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { create } from "zustand";
 import { tx, VerbatimTextContext } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
@@ -18,7 +18,7 @@ import {
   type ChoiceOption,
 } from "@/ui";
 import { ColorInput } from "@/ui/ColorInput";
-import { registerSettingsPages, useSettingsForm } from "@/workbench/contributions";
+import { registerSettingsPages, useSettingsForm, useSettingsPageFocus } from "@/workbench/contributions";
 import { pluginsBackend } from "./backend";
 import { pluginIconName } from "./pluginIcon";
 import { localizeContributions, usePluginCatalogs } from "./pluginText";
@@ -157,15 +157,23 @@ const pluginSettingsSubPageId = (pluginId: string, page: string) =>
 
 /**
  * `settings.open` / `settings.open-permissions`: Settings at the plugin's own node, one of its
- * declared sub-pages, or the Plugins page with its permissions in view.
+ * declared sub-pages (optionally `#<settingKey>` to scroll to and focus a specific field), or
+ * the Plugins page with its permissions in view.
  */
 export function openPluginSettings(pluginId: string, page: string | null, permissions: boolean): void {
   // Settings may open in its own window: the target travels as `page#focus`.
-  const target = permissions
-    ? `${SETTINGS_PAGE_ID}#${PERMISSIONS_FOCUS}${pluginId}`
-    : page
-      ? pluginSettingsSubPageId(pluginId, page)
-      : pluginSettingsPageId(pluginId);
+  let target: string;
+  if (permissions) {
+    target = `${SETTINGS_PAGE_ID}#${PERMISSIONS_FOCUS}${pluginId}`;
+  } else if (page) {
+    const hash = page.indexOf("#");
+    const subPage = hash >= 0 ? page.slice(0, hash) : page;
+    const focus = hash >= 0 ? page.slice(hash + 1) : "";
+    const base = subPage ? pluginSettingsSubPageId(pluginId, subPage) : pluginSettingsPageId(pluginId);
+    target = focus ? `${base}#${focus}` : base;
+  } else {
+    target = pluginSettingsPageId(pluginId);
+  }
   void executeAction("file.settings", target);
 }
 
@@ -409,7 +417,20 @@ function shownSettings(properties: SettingSchema[], values: Record<string, unkno
   return new Set(properties.filter((s) => shown(s, 0)).map((s) => s.key));
 }
 
-function SettingControl({ pluginId, s, iconOf }: { pluginId: string; s: SettingSchema; iconOf: IconOf }) {
+/** How long a host field waits after the last keystroke before it says the text is not a host. */
+const HOST_ERROR_DELAY_MS = 500;
+
+function SettingControl({
+  pluginId,
+  s,
+  iconOf,
+  highlighted = false,
+}: {
+  pluginId: string;
+  s: SettingSchema;
+  iconOf: IconOf;
+  highlighted?: boolean;
+}) {
   const [invalid, setInvalid] = useState(false);
   const [hostInvalid, setHostInvalid] = useState(false);
   const form = useSettingsForm();
@@ -424,10 +445,33 @@ function SettingControl({ pluginId, s, iconOf }: { pluginId: string; s: SettingS
   const applied = form.useExternal(`net-setting:${s.key}`, initialRaw, (raw) =>
     applyNetSettingValue(pluginId, s.key, transports, raw),
   );
+  // What is typed into a host field until it is a host: `https:` on the way to
+  // `https://…` is not one, and the field must not fall back to the staged value.
+  const [draft, setDraft] = useState<string | null>(null);
+  const [shownValue, setShownValue] = useState(value);
+  if (transports.length && shownValue !== value) {
+    // Staged (the draft became valid) or changed elsewhere, e.g. Reset.
+    setShownValue(value);
+    setDraft(null);
+    setHostInvalid(false);
+  }
+  const hostCheck = useRef(0);
+  // The check whose "not a host" answer is not shown yet, and its timer.
+  const hostError = useRef<{ check: number; timer: ReturnType<typeof setTimeout> } | null>(null);
+  const cancelHostError = () => {
+    if (hostError.current) clearTimeout(hostError.current.timer);
+    hostError.current = null;
+  };
+  const showHostError = () => {
+    const check = hostError.current?.check;
+    cancelHostError();
+    if (check === hostCheck.current) setHostInvalid(true);
+  };
+  useEffect(() => cancelHostError, []);
   const control = (
     <ValueControl
       s={s}
-      value={value}
+      value={draft ?? value}
       iconOf={iconOf}
       set={(v) => {
         const valid = accepts(s, v);
@@ -435,27 +479,38 @@ function SettingControl({ pluginId, s, iconOf }: { pluginId: string; s: SettingS
         // Keep the chosen value even when it equals the default: false and ""
         // are real plugin settings, not "remove the override".
         if (!valid) return;
+        const check = ++hostCheck.current;
+        cancelHostError();
         if (!transports.length || typeof v !== "string") {
           setHostInvalid(false);
           form.setMapEntry("plugins", [pluginId, s.key], v);
           if (transports.length && v === null) applied.set(""); // cleared: forget on apply
           return;
         }
+        setDraft(v);
         if (v.trim() === "") {
           setHostInvalid(false);
           form.setMapEntry("plugins", [pluginId, s.key], v);
           applied.set(v); // cleared: forget on apply
           return;
         }
-        // A host value is refused before it is staged.
+        // A host value is refused before it is staged; only the answer about
+        // the latest text counts. The error waits for a pause in typing.
         void pluginsBackend()
           .netSettingHost(pluginId, s.key, v.trim())
-          .then(() => {
-            setHostInvalid(false);
-            form.setMapEntry("plugins", [pluginId, s.key], v);
-            applied.set(v);
-          })
-          .catch(() => setHostInvalid(true));
+          .then(
+            () => {
+              if (check !== hostCheck.current) return;
+              setHostInvalid(false);
+              form.setMapEntry("plugins", [pluginId, s.key], v);
+              applied.set(v);
+            },
+            () => {
+              if (check !== hostCheck.current) return;
+              cancelHostError();
+              hostError.current = { check, timer: setTimeout(showHostError, HOST_ERROR_DELAY_MS) };
+            },
+          );
       }}
     />
   );
@@ -465,7 +520,14 @@ function SettingControl({ pluginId, s, iconOf }: { pluginId: string; s: SettingS
     </span>
   ) : null;
   return (
-    <div className={styles.field}>
+    <div
+      className={highlighted ? `${styles.field} ${styles.fieldFocused}` : styles.field}
+      data-setting-key={s.key}
+      // Leaving the field shows a pending host error at once.
+      onBlur={() => {
+        if (hostError.current) showHostError();
+      }}
+    >
       {s.type !== "boolean" && <span>{s.title}</span>}
       {/* A sample sits in a second column, one row per setting, the way PyCharm previews a severity. */}
       {example ? (
@@ -589,10 +651,34 @@ function PageAction({ pluginId, action }: { pluginId: string; action: SettingsAc
 function settingsPage(pluginId: string, page: Pick<SettingsPage, "properties" | "actions">) {
   const conditional = page.properties.some((s) => s.when);
   return function PluginSettingsPage() {
+    const pageRef = useRef<HTMLDivElement>(null);
+    const { focus, consume } = useSettingsPageFocus();
+    const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
     const form = useSettingsForm();
     const all = form.useValue("plugins") as PluginSettings | undefined;
     const icons = useSettingIcons((s) => s[pluginId]);
     const shown = conditional ? shownSettings(page.properties, all?.[pluginId]) : null;
+
+    useEffect(() => {
+      if (!focus) return;
+      const fields = pageRef.current?.querySelectorAll<HTMLElement>("[data-setting-key]");
+      const target = fields ? Array.from(fields).find((el) => el.dataset.settingKey === focus) : undefined;
+      if (!target) return;
+      consume();
+      setHighlightedKey(focus);
+      target.scrollIntoView({ block: "center", inline: "nearest" });
+      const raf = requestAnimationFrame(() => {
+        target.querySelector<HTMLElement>("input, select, textarea, button")?.focus({ preventScroll: true });
+      });
+      const timer = window.setTimeout(() => {
+        setHighlightedKey((cur) => (cur === focus ? null : cur));
+      }, 2200);
+      return () => {
+        cancelAnimationFrame(raf);
+        window.clearTimeout(timer);
+      };
+    }, [focus, consume]);
+
     const groups = new Map<string, SettingSchema[]>();
     for (const s of page.properties) {
       if (shown && !shown.has(s.key)) continue; // hidden, not disabled, while its condition is false
@@ -602,7 +688,7 @@ function settingsPage(pluginId: string, page: Pick<SettingsPage, "properties" | 
     }
     const tables = page.properties.some((s) => s.type === "array" && s.presentation !== "checkbox-list");
     return (
-      <div className={`${styles.page} ${tables ? "" : styles.scalars}`}>
+      <div ref={pageRef} className={`${styles.page} ${tables ? "" : styles.scalars}`}>
         <p className={styles.description}>
           <T>Settings of the plugin; projects can override them.</T>
         </p>
@@ -615,6 +701,7 @@ function settingsPage(pluginId: string, page: Pick<SettingsPage, "properties" | 
                 pluginId={pluginId}
                 s={s}
                 iconOf={icons ? (i) => icons.get(`${s.key}/${i}`) : NO_ICONS}
+                highlighted={highlightedKey === s.key}
               />
             ))}
           </section>

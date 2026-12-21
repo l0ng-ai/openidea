@@ -22,6 +22,7 @@ mod build_graph;
 pub mod commands;
 pub mod commit;
 mod console_rules;
+mod construct;
 mod database;
 mod dependencies;
 pub mod devices;
@@ -77,6 +78,7 @@ mod websocket;
 
 pub use api::{CredentialSecretStore, FileSecretStore, HostWorkspace, PluginWorkspace, SecretStore};
 pub use build_graph::{BuildGraph, GradleModule};
+pub use construct::{PluginHostConfig, PluginHostTiming, construct};
 pub use docs::{MAX_PLUGIN_DOC, PluginDocs, explain_capabilities, plugin_docs};
 pub use event_wake::EventWake;
 pub(crate) use execution::plugin_run_config_owner;
@@ -124,7 +126,7 @@ pub const DEV_PLUGINS_DIR: &str = ".openidea/plugins";
 
 /// Canonical persistence key for a local project's per-project plugin overrides.
 pub fn local_project_key(root: &Path) -> String {
-    let canonical = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canonical = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     ide_core::ipc_path::to_ipc(&canonical)
 }
 
@@ -1031,7 +1033,7 @@ impl PluginHost {
                 let generation = activations.get(c.plugin_id.as_str())?;
                 // The first Open may activate the plugin itself. Keep that mount,
                 // but replace it on either re-registration or a runtime restart.
-                if c.point == ui_points::VIEWS && c.decl["review"] == true {
+                if matches!(c.point.as_str(), ui_points::VIEWS | ui_points::WEB_TABS) && c.decl["review"] == true {
                     c.decl["reviewGeneration"] = format!("{seq}:{}", (*generation).max(1)).into();
                 }
                 Some(c)
@@ -1235,6 +1237,15 @@ impl PluginHost {
 
     pub fn ui_locale(&self) -> String {
         self.shared.locale.read().clone()
+    }
+
+    /// The light/dark appearance of the windows' theme, as `appearance()` reports it to plugin code.
+    pub fn set_ui_appearance(&self, appearance: ide_plugin::Appearance) {
+        *self.shared.appearance.write() = appearance;
+    }
+
+    pub fn ui_appearance(&self) -> ide_plugin::Appearance {
+        *self.shared.appearance.read()
     }
 
     pub fn set_enabled(&self, id: &str, enabled: bool) -> IdeResult<()> {
@@ -1461,9 +1472,9 @@ impl PluginHost {
         let hash = ledger::package_hash(src, &files)?;
         let root = self.plugins_dir.join(&id);
         let current = install::active_dir(&root);
-        let same_dir = dunce::canonicalize(src)
+        let same_dir = ide_core::canonicalize(src)
             .ok()
-            .zip(current.as_ref().and_then(|c| dunce::canonicalize(c).ok()))
+            .zip(current.as_ref().and_then(|c| ide_core::canonicalize(c).ok()))
             .is_some_and(|(a, b)| a == b);
         let subject = Subject::Installed(id.clone());
         let old_grant = self.ledger.lock().get(&subject).cloned();
@@ -4701,6 +4712,103 @@ impl ide_language::ExternalSyntax for PluginSyntax {
 mod tests {
     use super::*;
 
+    #[derive(Deserialize, Debug)]
+    struct Budget {
+        answer_ms: Option<u32>,
+        interrupt_ms: u32,
+    }
+
+    #[derive(Deserialize)]
+    struct TaskBudget {
+        initial: Budget,
+        repeated: Budget,
+        begun: Budget,
+        before_report: Budget,
+        reported: Budget,
+    }
+
+    fn timers_host(root: &Path) -> PluginHost {
+        let host = PluginHost::new(root.join("plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/timers");
+        host.install_from_dir(&fixture, &Consent::all()).unwrap();
+        host
+    }
+
+    #[tokio::test]
+    async fn search_call_budget_caps_task_renewals() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = crate::Host::new(crate::HostConfig::for_test(tmp.path()));
+        let plugins = Arc::new(timers_host(tmp.path()));
+        plugins.ensure_active(&plugins.get("timers").unwrap(), None).unwrap();
+        let page = search::plugin_search(
+            &host,
+            &plugins,
+            "main",
+            "timers".into(),
+            "budget".into(),
+            "query".into(),
+            1,
+            ide_core::RequestId(1),
+        )
+        .await
+        .unwrap();
+        let task: TaskBudget = serde_json::from_str(page.items[0].description.as_deref().unwrap()).unwrap();
+        let mut remaining = 2000;
+        for snapshot in [task.initial, task.repeated, task.begun, task.before_report, task.reported] {
+            assert_eq!(snapshot.answer_ms, Some(snapshot.interrupt_ms));
+            assert!((1..=remaining).contains(&snapshot.interrupt_ms), "{snapshot:?}");
+            remaining = snapshot.interrupt_ms;
+        }
+    }
+
+    #[test]
+    fn call_budget_counts_queue_time_and_renews_only_the_running_task() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = timers_host(tmp.path());
+        let (actor, _) = host.ensure_active(&host.get("timers").unwrap(), None).unwrap();
+        let marker = |rt: &mut Runtime| {
+            let doc = ide_plugin::ProviderDocument {
+                path: "budget.txt".into(),
+                language: "plaintext".into(),
+                version: 1,
+                text: String::new(),
+            };
+            let markers = rt.provide_line_markers(&doc, Duration::from_millis(500))?;
+            Ok(serde_json::from_str::<Budget>(&markers[0].tooltip).unwrap())
+        };
+        // Leave room for scheduling here. The exact 50 ms boundary is tested with a fixed clock.
+        let cancel = ide_core::CancellationToken::new();
+        let edit = actor.call_edit_cancellable(&cancel, Duration::ZERO, Duration::from_secs(1), marker).unwrap();
+        assert!(edit.answer_ms.unwrap() <= 1000 && (1..=500).contains(&edit.interrupt_ms));
+
+        // Queue the marker before the command starts work, so its wait includes the entire task.
+        let (release, wait) = std::sync::mpsc::channel();
+        let command = actor
+            .submit(None, move |rt| {
+                wait.recv().unwrap();
+                let started = Instant::now();
+                let result = rt.run_command("budget", None, Invocation::default())?.unwrap();
+                Ok((serde_json::from_str::<TaskBudget>(&result).unwrap(), started.elapsed()))
+            })
+            .unwrap();
+        let soft = Duration::from_secs(3);
+        let pending = actor.submit(Some(soft), marker).unwrap();
+        release.send(()).unwrap();
+        let (task, elapsed) = command.wait().unwrap();
+        let queued = pending.wait().unwrap();
+        assert!(u128::from(queued.answer_ms.unwrap()) <= soft.saturating_sub(elapsed).as_millis());
+        assert!((1..=500).contains(&queued.interrupt_ms));
+
+        assert_eq!(task.initial.answer_ms, None);
+        assert!((1..=5000).contains(&task.initial.interrupt_ms));
+        assert!(task.repeated.interrupt_ms <= task.initial.interrupt_ms);
+        assert!((5001..=60000).contains(&task.begun.interrupt_ms));
+        assert!(task.before_report.interrupt_ms < task.begun.interrupt_ms);
+        assert!(task.reported.interrupt_ms > task.before_report.interrupt_ms);
+        assert!(task.reported.interrupt_ms <= 60000);
+        assert_eq!(task.reported.answer_ms, None);
+    }
+
     #[test]
     fn review_mount_survives_idle_sweeps_and_changes_generation_on_restart() {
         use ide_plugin::review::{ReviewReply, ReviewRequest};
@@ -4919,7 +5027,7 @@ mod tests {
     #[test]
     fn input_mode_changed_does_not_restart_filesystem_debounce() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let host = input_host(&root);
         let delay = Duration::from_secs(1);
         let filter = event_paths::PathFilter::with_debounce("files-changed", vec!["**/*".into()], Some(delay)).unwrap();
@@ -4965,7 +5073,7 @@ mod tests {
     #[test]
     fn event_dispatch_does_not_deadlock_with_concurrent_activation() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir_all(root.join("config")).unwrap();
         let yaml = root.join("config/app.yaml");
         std::fs::write(&yaml, "a: 1\n").unwrap();

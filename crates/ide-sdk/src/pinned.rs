@@ -100,7 +100,7 @@ fn install_for(managers: &[Manager], tool: Tool, version: &str) -> Option<(PathB
     }
     managers.iter().find_map(|m| {
         if let Some(exact) = m.install_named(tool, version) {
-            return Some((dunce::canonicalize(&exact).unwrap_or(exact), m.name));
+            return Some((ide_core::canonicalize(&exact).unwrap_or(exact), m.name));
         }
         let installs = m.installs(tool);
         let name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -138,6 +138,11 @@ pub(crate) fn python_in_install(dir: &Path) -> Option<PathBuf> {
 /// A Go install's GOROOT: the install itself (mise) or its `go` folder (asdf).
 pub(crate) fn goroot_in_install(dir: &Path) -> Option<PathBuf> {
     [dir.to_path_buf(), dir.join("go")].into_iter().find(|d| d.join("bin").join(crate::exe("go")).is_file())
+}
+
+/// The directory holding a Gleam install's `gleam`: the install itself (mise) or its `bin`.
+pub(crate) fn gleam_dir_in_install(dir: &Path) -> Option<PathBuf> {
+    [dir.to_path_buf(), dir.join("bin")].into_iter().find(|d| d.join(crate::exe("gleam")).is_file())
 }
 
 /// A JDK install's home: the install itself, or `Contents/Home` of a macOS bundle.
@@ -229,5 +234,26 @@ mod tests {
         std::fs::create_dir_all(&external).unwrap();
         let path = format!("path:{}", external.display());
         assert_eq!(install_for(&managers, Tool::Node, &path), Some((external, "mise")));
+    }
+
+    #[test]
+    fn gleam_pins_find_mise_and_asdf_installs() {
+        let aqua = "[tools]\n\"aqua:gleam-lang/gleam\" = \"1.10.0\"\n";
+        assert_eq!(mise_toml_entry(aqua, Tool::Gleam).as_deref(), Some("1.10.0"));
+        assert_eq!(mise_toml_entry("[tools]\ngleam = '1.11'\n", Tool::Gleam).as_deref(), Some("1.11"));
+        assert_eq!(tool_versions_entry("gleam 1.11.1\n", Tool::Gleam).as_deref(), Some("1.11.1"));
+        let tmp = tempfile::tempdir().unwrap();
+        let mise = Manager { name: version_managers::MISE, dir: tmp.path().join("mise") };
+        let asdf = Manager { name: version_managers::ASDF, dir: tmp.path().join("asdf") };
+        let gleam = crate::exe("gleam");
+        write(&mise.dir.join("installs/aqua-gleam-lang-gleam/1.10.0").join(&gleam), "");
+        write(&mise.dir.join("installs/gleam/1.19.2").join(&gleam), "");
+        write(&asdf.dir.join("installs/gleam/1.11.1/bin").join(&gleam), "");
+        let managers = [mise, asdf];
+        let dir = |v: &str| install_for(&managers, Tool::Gleam, v).and_then(|(d, _)| gleam_dir_in_install(&d));
+        assert!(dir("1.10.0").is_some_and(|d| d.ends_with("aqua-gleam-lang-gleam/1.10.0")));
+        assert!(dir("latest").is_some_and(|d| d.ends_with("gleam/1.19.2")));
+        assert!(dir("1.11").is_some_and(|d| d.ends_with("1.11.1/bin")));
+        assert_eq!(dir("2"), None);
     }
 }

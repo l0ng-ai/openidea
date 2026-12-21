@@ -1049,6 +1049,12 @@ pub async fn build_sync(
                             gradle_command: Some(g.command.clone()),
                             ..options.clone()
                         };
+                        // The build as the published model names it, so the Sync tab can find its node.
+                        let build = if *root == p.root { g.dir.clone() } else { workspace::absolute(root, &g.dir) };
+                        let progress = |mut p: SyncProgress| {
+                            p.build = Some(build.clone());
+                            progress(p);
+                        };
                         ide_build::sync_gradle_model(root, cache, g, &options, &token, &progress)?;
                     }
                 }
@@ -2027,14 +2033,15 @@ pub(crate) fn structure_inputs(
             ide_sdk::java::pick_jdk(&installed, compile::language_release(level)).cloned()
         })
         .map(|j| compile::StructureJdk { home: j.home, major: j.major });
+    let (sources, tests): (Vec<PathBuf>, Vec<PathBuf>) = (of(RootKind::Source), of(RootKind::Test));
+    let encoding = structure_javac_encoding(root, settings, sources.iter().chain(&tests));
     let roots = compile::StructureRoots {
-        sources: of(RootKind::Source),
-        tests: of(RootKind::Test),
+        sources,
+        tests,
         resources: of(RootKind::Resources),
         test_resources: of(RootKind::TestResources),
         excluded: of(RootKind::Excluded),
-        // One `-encoding` for the whole build: the project's, as Settings › File Encodings sets it.
-        encoding: Some(project_javac_encoding(root, settings)),
+        encoding: Some(encoding),
         javac_options: ide_run::import::split_args(&settings.build.javac_options),
     };
     (ps, roots, jdk)
@@ -2085,10 +2092,25 @@ pub(crate) fn structure_launch_build(
     }))
 }
 
-/// The project's file encoding as javac names it.
-fn project_javac_encoding(root: &Path, settings: &Settings) -> String {
+/// javac's one `-encoding` for the module, as IntelliJ's JPS picks it: the first Settings ›
+/// File Encodings mapping (in path order) of a folder holding or inside a source root, or of
+/// a `.java` file in one; else the project's encoding.
+fn structure_javac_encoding<'a>(
+    root: &Path,
+    settings: &Settings,
+    source_roots: impl Iterator<Item = &'a PathBuf> + Clone,
+) -> String {
     let defaults = ide_workspace::file_defaults::FileDefaults::from_settings(settings, Some(root));
-    super::java::javac_charset(defaults.project_encoding_for(root).label)
+    let applies = |path: &Path| {
+        let mut roots = source_roots.clone();
+        if path.extension().is_some_and(|e| e == "java") {
+            roots.any(|r| path.starts_with(r))
+        } else {
+            path.is_dir() && roots.any(|r| path.starts_with(r) || r.starts_with(path))
+        }
+    };
+    let mapped = defaults.mappings.iter().find(|(path, _)| applies(path)).map(|(_, label)| label.as_str());
+    super::java::javac_charset(mapped.unwrap_or(defaults.project_encoding_for(root).label))
 }
 
 fn cmake_plan(
@@ -2276,7 +2298,19 @@ pub async fn build_run(
                 // No build tool: a Java project builds from its Project Structure.
                 Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => {
                     let (ps, roots, jdk) = structure_inputs(&root, &settings, &detected);
-                    if let (Some(jdk), Some(jar)) = (jdk.as_ref(), ide_sdk::java::java_build_jar(&data_dir)) {
+                    let javac = || {
+                        compile::structure_plan(
+                            &root,
+                            &ps,
+                            &roots,
+                            jdk.as_ref(),
+                            &settings.languages.java.language_level,
+                            kind,
+                            &cache,
+                        )
+                    };
+                    let jar = ide_sdk::java::java_build_jar(&data_dir);
+                    let java = if let (Some(jdk), Some(jar)) = (jdk.as_ref(), jar) {
                         let ctx = compile::StructureBuildContext {
                             root: &root,
                             ps: &ps,
@@ -2311,7 +2345,7 @@ pub async fn build_run(
                                 }
                                 return Ok(res);
                             }
-                            Ok(None) => return Err(e),
+                            Ok(None) => None,
                             Err(err) if err.kind == ide_core::error::ErrorKind::Cancelled => return Err(err),
                             Err(err) => {
                                 tracing::warn!(
@@ -2322,19 +2356,22 @@ pub async fn build_run(
                                     text: format!("Incremental build failed, falling back to javac: {}\n", err.message),
                                     stderr: true,
                                 });
+                                javac()?
                             }
                         }
+                    } else {
+                        javac()?
+                    };
+                    match java {
+                        Some(plan) => plan,
+                        None if file.is_none() => {
+                            let (_, excludes) = launch_project.excluded_dirs(&settings);
+                            let skip = |dir: &Path| crate::project::is_excluded_dir(&root, &excludes, dir);
+                            let plan = compile::go_modules_plan(&root, kind, &skip, &token)?.ok_or(e)?;
+                            prepare_plan(plan, &root, &settings)?
+                        }
+                        None => return Err(e),
                     }
-                    compile::structure_plan(
-                        &root,
-                        &ps,
-                        &roots,
-                        jdk.as_ref(),
-                        &settings.languages.java.language_level,
-                        kind,
-                        &cache,
-                    )?
-                    .ok_or(e)?
                 }
                 Err(e) => return Err(e),
             }
@@ -2687,7 +2724,7 @@ mod reimport_tests {
     #[test]
     fn an_offline_reload_leaves_java_analyzer_alone() {
         let temp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(temp.path()).unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
         std::fs::write(root.join("pom.xml"), "<project><artifactId>app</artifactId></project>").unwrap();
         let scope = workspace::Scope { root: root.clone(), cache: root.join("cache"), settings: Settings::default() };
         let model = load(&scope.root, &scope.cache, &scope.settings);
@@ -2706,7 +2743,7 @@ mod published_model_tests {
     fn a_reload_without_its_reply_publishes_what_the_whole_model_would() {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("workspace");
         let pom = |dir: &Path, body: &str| {
             std::fs::create_dir_all(dir).unwrap();
@@ -2814,7 +2851,7 @@ mod junit_report_module_tests {
     #[test]
     fn maven_reports_use_the_declared_reactor_not_every_nested_pom() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("workspace");
         let scope = workspace::Scope { root: root.clone(), cache: base.join("cache"), settings: Settings::default() };
         let write = |dir: &Path, contents: &str| {
@@ -2849,7 +2886,7 @@ mod junit_report_module_tests {
     #[test]
     fn maven_reports_cover_the_modules_of_profiles_maven_turns_on_by_itself() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("workspace");
         let jdk = base.join("jdk-21");
         std::fs::create_dir_all(jdk.join("bin")).unwrap();
@@ -2904,7 +2941,7 @@ mod junit_report_module_tests {
     #[test]
     fn gradle_reports_use_the_owning_build_not_independent_linked_builds() {
         let temp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(temp.path()).unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
         let independent = root.join("independent");
         let child = root.join("child");
         let nested = child.join("nested");
@@ -3018,6 +3055,38 @@ mod build_tool_settings_tests {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn build_project_compiles_deep_go_modules_without_a_workspace_file() {
+        if ide_core::process::find_executable("go", &ide_core::tool_path::search_path()).is_none() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
+        let root = base.join("project");
+        for name in ["services/team/notes/api", "shared"] {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("go.mod"), format!("module example.com/{name}\ngo 1.22\n")).unwrap();
+            std::fs::write(dir.join("lib.go"), "package lib\n").unwrap();
+        }
+        let host = Host::new(crate::HostConfig::for_test(&base));
+        host.trust.decide(&root, true, false).unwrap();
+        host.open_project("main", &root).unwrap();
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let sink = steps.clone();
+        let events = Channel::new(move |event| {
+            if let BuildEvent::Step { cwd, .. } = event {
+                sink.lock().unwrap().push(PathBuf::from(cwd));
+            }
+        });
+        let built = build_run(&host, "main", BuildKind::Build, None, None, RequestId::next(), vec![], events).await;
+        host.shutdown().await;
+        let built = built.unwrap();
+        assert_eq!(built.system, compile::BuildSystem::Go);
+        assert!(built.success, "{:?}", built.messages);
+        assert_eq!(*steps.lock().unwrap(), [root.join("services/team/notes/api"), root.join("shared")]);
+    }
+
     #[test]
     fn builds_apply_the_same_explicit_toolchains_as_runs() {
         let temp = tempfile::tempdir().unwrap();
@@ -3071,7 +3140,7 @@ mod build_tool_settings_tests {
     #[test]
     fn linking_retains_the_implicit_build_and_unlinking_all_stays_empty() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for name in ["a", "b", "excluded"] {
             std::fs::create_dir(root.join(name)).unwrap();
             std::fs::write(root.join(name).join("settings.gradle"), format!("rootProject.name = '{name}'")).unwrap();
@@ -3098,7 +3167,7 @@ mod build_tool_settings_tests {
     #[test]
     fn settings_resolve_each_linked_builds_own_wrapper() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let mut settings = Settings::default();
         settings.languages.java.gradle.linked_projects = Some(vec!["a".into(), "b".into()]);
         let executable = if cfg!(windows) { "gradlew.bat" } else { "gradlew" };
@@ -3117,7 +3186,7 @@ mod build_tool_settings_tests {
     #[test]
     fn model_for_maven_sync_goals_and_compile_uses_runner_jre() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::write(root.join("pom.xml"),
             r#"<project><modelVersion>4.0.0</modelVersion><groupId>test</groupId><artifactId>app</artifactId><version>1</version></project>"#
         ).unwrap();
@@ -3171,7 +3240,7 @@ mod build_tool_settings_tests {
     #[test]
     fn maven_discovery_respects_exclusions_but_keeps_links_and_modules() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for dir in ["scratch/tool", "services/copy", "services/app", "services/app/child"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
             let modules = if dir == "services/app" { "<modules><module>child</module></modules>" } else { "" };
@@ -3209,7 +3278,7 @@ mod build_tool_settings_tests {
     #[test]
     fn changing_project_jdk_updates_the_next_maven_build() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::write(
             root.join("pom.xml"),
             r#"<project><modelVersion>4.0.0</modelVersion><groupId>test</groupId><artifactId>app</artifactId><version>1</version></project>"#,
@@ -3245,7 +3314,7 @@ mod build_tool_settings_tests {
     fn a_maven_sync_is_current_for_the_jdk_of_its_root() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let mvn = base.join("maven/bin/mvn");
         std::fs::create_dir_all(mvn.parent().unwrap()).unwrap();
         std::fs::write(&mvn, "#!/bin/sh\n").unwrap();
@@ -3320,7 +3389,7 @@ mod build_tool_settings_tests {
     #[test]
     fn recompile_uses_the_encoding_the_editor_reads_for_each_file() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let mut settings = Settings::default();
         settings.editor.encodings.project = "gbk".into();
         let documents = ide_workspace::Documents::new(
@@ -3347,7 +3416,7 @@ mod build_tool_settings_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn single_file_plan_falls_back_to_project_structure_and_resolves_workspace_scope() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let plain = base.join("plain");
         let java_file = plain.join("src/Main.java");
         std::fs::create_dir_all(java_file.parent().unwrap()).unwrap();
@@ -3420,7 +3489,7 @@ mod maven_completion_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn completes_dependency_coordinates_from_the_local_repository_then_central() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let (root, repo) = (base.join("project"), base.join("repository"));
         std::fs::create_dir_all(&root).unwrap();
         // Settings › Maven's local repository points at the fixture, so the
@@ -3499,7 +3568,7 @@ mod maven_completion_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn completes_catalog_coordinates_from_google_maven_local_repo_and_cache() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let (root, repo) = (base.join("project"), base.join("repository"));
         std::fs::create_dir_all(root.join("gradle")).unwrap();
         std::fs::create_dir_all(base.join("config")).unwrap();
@@ -3695,13 +3764,87 @@ mod structure_encoding_tests {
 
     #[test]
     fn a_project_structure_build_compiles_in_the_project_encoding() {
-        let root = Path::new("/project");
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let src = root.join("src");
+        std::fs::create_dir_all(src.join("legacy")).unwrap();
+        let encoding = |settings: &Settings| structure_javac_encoding(root, settings, [&src].into_iter());
         let mut settings = Settings::default();
-        assert_eq!(project_javac_encoding(root, &settings), "UTF-8");
+        assert_eq!(encoding(&settings), "UTF-8");
         settings.editor.encodings.project = "GBK".into();
-        assert_eq!(project_javac_encoding(root, &settings), "GBK");
+        assert_eq!(encoding(&settings), "GBK");
         settings.editor.encodings.project = "windows-1252".into();
-        assert_eq!(project_javac_encoding(root, &settings), "windows-1252");
+        assert_eq!(encoding(&settings), "windows-1252");
+    }
+
+    /// As IntelliJ's JPS: the module compiles in the first encoding mapped to a folder holding
+    /// or inside its source roots, or to one of its `.java` files; other mappings don't count.
+    #[test]
+    fn a_project_structure_build_compiles_in_the_encoding_mapped_to_its_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let src = root.join("src");
+        std::fs::create_dir_all(src.join("legacy")).unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        let encoding = |settings: &Settings| structure_javac_encoding(root, settings, [&src].into_iter());
+        let mut settings = Settings::default();
+        let mappings = &mut settings.editor.encodings.mappings;
+        mappings.insert("docs".into(), "big5".into());
+        mappings.insert("src/notes.txt".into(), "big5".into());
+        mappings.insert("Outside.java".into(), "big5".into());
+        assert_eq!(encoding(&settings), "UTF-8");
+
+        settings.editor.encodings.mappings.insert("src/legacy/Old.java".into(), "gbk".into());
+        assert_eq!(encoding(&settings), "GBK");
+        settings.editor.encodings.mappings.insert("src/legacy".into(), "gb18030".into());
+        assert_eq!(encoding(&settings), "gb18030");
+        settings.editor.encodings.mappings.insert("src".into(), "windows-1252".into());
+        assert_eq!(encoding(&settings), "windows-1252");
+        let mut above = Settings::default();
+        above.editor.encodings.mappings.insert("docs".into(), "big5".into());
+        assert_eq!(structure_javac_encoding(root, &above, [&root.join("docs/src")].into_iter()), "Big5");
+    }
+
+    /// #11792: a GBK source the user set to GBK in a UTF-8 project builds.
+    #[test]
+    fn a_project_structure_build_reads_a_source_mapped_to_gbk() {
+        if ide_sdk::java::installed_jdks().is_empty() {
+            eprintln!("skipped: no JDK installed");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        let source = root.join("src/com/a/Greeter.java");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        let text = "package com.a;\n// \u{4e2d}\u{6587}\npublic class Greeter { String hi = \"\u{4f60}\u{597d}\"; }\n";
+        let (gbk, _, _) = encoding_rs::GBK.encode(text);
+        std::fs::write(&source, &gbk).unwrap();
+        let detected = ide_workspace::roots::detect(&root);
+        let mut settings = Settings::default();
+        settings.project_structure.source_roots = vec!["src".into()];
+        let (cache, data) = (tmp.path().join("cache"), tmp.path().join("data"));
+        let service = ide_build::jbuild::JavaBuildService::default();
+        let cancel = CancellationToken::new();
+        let build = |settings: &Settings| {
+            structure_launch_build(
+                &root,
+                settings,
+                &detected,
+                &cache,
+                &data,
+                &service,
+                false,
+                BuildKind::Rebuild,
+                &cancel,
+                &|_| {},
+            )
+            .expect("the project's Java sources are built")
+            .unwrap()
+        };
+        assert!(build(&settings).failure.is_some(), "UTF-8 cannot read the GBK source");
+        settings.editor.encodings.mappings.insert("src/com/a/Greeter.java".into(), "gbk".into());
+        assert_eq!(build(&settings).failure, None);
+        assert!(root.join("out/production/app/com/a/Greeter.class").is_file());
     }
 
     #[test]

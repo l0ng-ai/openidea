@@ -319,8 +319,14 @@ async fn a_folder_served_in_the_background_answers_initialize_list_and_call() {
     let init = rpc_for(&s, &inside, "initialize", json!({})).await;
     let instructions = init["result"]["instructions"].as_str().unwrap();
     assert!(instructions.contains(inventory.to_str().unwrap()), "{instructions}");
-    // Clients that load tool descriptions lazily still learn to establish the workspace first (#5751).
-    assert!(instructions.contains("first project-related operation in a session, call `get_workspace_roots`"));
+    // Single-root projects soften the workspace-root directive to avoid a mandatory turn-1 call.
+    assert!(
+        !instructions.contains("Before the first project-related operation"),
+        "single-root workspace should not require a turn-1 get_workspace_roots call: {instructions}"
+    );
+    assert!(instructions.contains("Call `get_workspace_roots` when checking for attached projects"), "{instructions}");
+    assert!(instructions.contains("find_references") && instructions.contains("rename_refactoring"));
+    assert!(instructions.contains("check_files"), "{instructions}");
     assert!(!instructions.contains("no project of its own"), "{instructions}");
     let list = rpc_for(&s, &inside, "tools/list", json!({})).await;
     assert_eq!(list["result"]["tools"][0]["description"], format!("Names {}", inventory.display()), "{list}");
@@ -379,6 +385,85 @@ async fn a_folder_that_is_neither_open_nor_served_in_the_background_says_where_t
         instructions.contains("pass `projectPath`, a folder inside a project OpenIDEA serves, in every call"),
         "{instructions}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn multi_root_workspace_keeps_first_operation_get_workspace_roots_instruction() {
+    struct WithAttachment(PathBuf);
+    impl ToolRegistry for WithAttachment {
+        fn projects(&self) -> Vec<PathBuf> {
+            vec![self.0.clone()]
+        }
+        fn has_attached_projects(&self, project: &Path) -> bool {
+            project == self.0
+        }
+        fn tools(&self, _: &Path) -> Result<Vec<Tool>, String> {
+            Ok(vec![named("echo")])
+        }
+        fn call(&self, _: &Path, _: &str, _: &str, _: ide_mcp::CancellationToken) -> Result<String, ToolCallError> {
+            Ok("ok".into())
+        }
+    }
+
+    let mut s = setup();
+    let project = s.project.clone();
+    restart(&mut s, WithAttachment(project));
+
+    let init = rpc(&s, "initialize", json!({})).await;
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    assert!(
+        instructions.contains("Before the first project-related operation in a session, call `get_workspace_roots`"),
+        "{instructions}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tools_list_routes_through_tools_for_session_with_session_nonce() {
+    struct SessionGated(PathBuf);
+    impl ToolRegistry for SessionGated {
+        fn projects(&self) -> Vec<PathBuf> {
+            vec![self.0.clone()]
+        }
+        fn tools(&self, _: &Path) -> Result<Vec<Tool>, String> {
+            Ok(vec![named("always"), named("session_only")])
+        }
+        fn tools_for_session(&self, project: &Path, session_nonce: Option<&str>) -> Result<Vec<Tool>, String> {
+            let mut tools = self.tools(project)?;
+            if session_nonce != Some("allow-nonce") {
+                tools.retain(|t| t.name != "session_only");
+            }
+            Ok(tools)
+        }
+        fn call(&self, _: &Path, _: &str, _: &str, _: ide_mcp::CancellationToken) -> Result<String, ToolCallError> {
+            Ok("ok".into())
+        }
+    }
+
+    let mut s = setup();
+    let project = s.project.clone();
+    restart(&mut s, SessionGated(project));
+
+    // Without session nonce, tools/list routes through tools_for_session(..., None).
+    let list_plain = rpc(&s, "tools/list", json!({})).await;
+    let names_plain: Vec<&str> =
+        list_plain["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names_plain, ["always"]);
+
+    // With matching session nonce header, tools_for_session exposes session-gated tools.
+    let proj_hdr = format!("X-OpenIDEA-Project: {}", s.project.display());
+    let nonce_hdr = format!("{}: allow-nonce", ide_mcp::SESSION_NONCE_HEADER);
+    let (status, body) = post(
+        &s,
+        "/mcp",
+        &[&bearer(&s), &proj_hdr, &nonce_hdr],
+        &json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/list", "params": {} }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let list_nonce: Value = serde_json::from_str(&body).unwrap();
+    let names_nonce: Vec<&str> =
+        list_nonce["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names_nonce, ["always", "session_only"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

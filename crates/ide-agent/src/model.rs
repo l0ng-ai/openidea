@@ -51,6 +51,14 @@ pub struct AgentCapabilities {
     #[serde(default, skip_serializing_if = "is_false")]
     #[specta(optional)]
     pub usage_limits: bool,
+    /// Audio in messages (`promptCapabilities.audio`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[specta(optional)]
+    pub audio: bool,
+    /// Native document attachments (e.g. PDF document blocks or document blobs).
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[specta(optional)]
+    pub documents: bool,
 }
 
 /// Why `AgentManager` is shutting down its live tasks.
@@ -544,6 +552,16 @@ impl AgentImage {
 pub struct AgentSegment {
     pub provider: String,
     pub end_entry: u32,
+}
+
+/// A file staged as a read-only copy in the task's host attachment directory.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentStagedAttachment {
+    pub path: IpcPath,
+    pub name: String,
+    pub size: u64,
+    pub mime_type: Option<String>,
 }
 
 /// A message to the agent: text, plus files to look at and images.
@@ -1314,6 +1332,18 @@ pub struct AgentChanges {
     /// Commits from the task's start (exclusive) to `HEAD` (inclusive), newest first. Empty
     /// for tasks working in the project's own checkout.
     pub commits: Vec<AgentCommit>,
+}
+
+/// A file recorded as edited by a task from its own history, independent of Git status or checkpoint expiry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRecordedChange {
+    pub path: IpcPath,
+    pub rel_path: String,
+    pub added: u32,
+    pub removed: u32,
+    /// True when the file's pre-task content is still available to view or diff.
+    pub has_before: bool,
 }
 
 /// Authoritative choices for new tasks, independent of any running session's settings.

@@ -33,7 +33,7 @@ impl Fixture {
 
     async fn with_sink(sink: ide_core::SharedSink) -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir_all(&root).unwrap();
         git(&root, &["init", "-b", "main"]);
@@ -192,7 +192,7 @@ async fn setup_runs_after_copy_in_the_new_worktree() {
     assert_eq!(result.setup_warning, None);
     for name in ["setup-cwd.txt", "setup-arg.txt"] {
         let value = std::fs::read_to_string(linked.join(name)).unwrap();
-        assert_eq!(dunce::canonicalize(value.trim().trim_matches('"')).unwrap(), linked);
+        assert_eq!(ide_core::canonicalize(value.trim().trim_matches('"')).unwrap(), linked);
     }
     assert_eq!(std::fs::read_to_string(linked.join("setup-copy.txt")).unwrap(), "copied contents");
 }
@@ -503,7 +503,7 @@ async fn tmp_alias_is_protected() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn linked_worktree_below_project_repo_is_excluded_until_unmarked_or_attached() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let workspace = base.join("workspace");
     let repo = workspace.join("app");
     std::fs::create_dir_all(repo.join("src")).unwrap();

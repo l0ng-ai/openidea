@@ -357,7 +357,7 @@ async fn ssh_disconnect_keeps_terminals_runs_index_and_dirty_docs_until_shutdown
     let project = home.join("demo");
     let subdir = project.join("sub");
     std::fs::create_dir_all(&subdir).unwrap();
-    let subdir = dunce::canonicalize(subdir).unwrap();
+    let subdir = ide_core::canonicalize(subdir).unwrap();
     std::fs::write(project.join("app.py"), "def greet():\n    return 42\n").unwrap();
     let server_home = tmp.path().join("s");
     let guard = DaemonGuard(ide_host::daemon::host_paths(&server_home).unwrap().socket);

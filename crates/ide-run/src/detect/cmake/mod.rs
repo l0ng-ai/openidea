@@ -358,7 +358,7 @@ fn targets(
         .or_else(|| ninja::codemodel(build, root));
     let Some(model) = model else { return };
     let source_root = model.source.clone().unwrap_or_else(|| root.into());
-    let canonical_root = dunce::canonicalize(&source_root).unwrap_or(source_root);
+    let canonical_root = ide_core::canonicalize(&source_root).unwrap_or(source_root);
     let matched_name = profile.and_then(|profile| {
         let names = model.configurations.iter().map(|configuration| configuration.name.as_str());
         names.clone().find(|&name| name == profile.build_type).or_else(|| {

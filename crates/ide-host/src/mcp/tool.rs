@@ -4,6 +4,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 /// The argument that names the project a call is for; the server routes the call by it.
 pub(crate) const PROJECT_PATH: &str = "projectPath";
@@ -22,9 +24,15 @@ pub struct Call {
     pub window: String,
     pub args: Value,
     pub cancel: CancellationToken,
+    pub confirm_wait_ms: Arc<AtomicU64>,
 }
 
 impl Call {
+    pub(crate) fn record_confirm_wait(&self, elapsed: Duration) {
+        let ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+        self.confirm_wait_ms.fetch_add(ms, Ordering::Relaxed);
+    }
+
     pub fn opt_str(&self, name: &str) -> IdeResult<Option<String>> {
         self.args
             .get(name)
@@ -201,19 +209,19 @@ impl Call {
                 let path = if path.is_absolute() { path } else { root.join(path) };
                 let (local, entry) =
                     ide_vfs::split_archive_path(&path).map_or((path.clone(), None), |(p, e)| (p, Some(e)));
-                let real = if let Ok(real) = dunce::canonicalize(&local) {
+                let real = if let Ok(real) = ide_core::canonicalize(&local) {
                     real
                 } else {
                     let parent =
                         local.ancestors().find(|p| p.exists()).ok_or_else(|| IdeError::not_found("path not found"))?;
                     normalize(
-                        &dunce::canonicalize(parent)?
+                        &ide_core::canonicalize(parent)?
                             .join(local.strip_prefix(parent).map_err(|e| IdeError::invalid(e.to_string()))?),
                     )
                 };
                 if !std::iter::once(root).chain(roots).any(|r| {
                     let r = ide_vfs::split_archive_path(&r).map_or(r.clone(), |(archive, _)| archive);
-                    dunce::canonicalize(r).is_ok_and(|r| real.starts_with(r))
+                    ide_core::canonicalize(r).is_ok_and(|r| real.starts_with(r))
                 }) {
                     return Err(IdeError::invalid(
                         "path is outside the project's content roots: ask the user before reading anything else outside the project",
@@ -346,12 +354,12 @@ pub fn resolve_inside(root: &Path, raw: &str) -> IdeResult<PathBuf> {
     let path = normalize(&path);
     let ancestor =
         path.ancestors().find(|p| p.exists()).ok_or_else(|| IdeError::invalid("path has no existing parent"))?;
-    let mut real = dunce::canonicalize(ancestor)?;
+    let mut real = ide_core::canonicalize(ancestor)?;
     let suffix = path.strip_prefix(ancestor).map_err(|e| IdeError::invalid(e.to_string()))?;
     if !suffix.as_os_str().is_empty() {
         real.push(suffix);
     }
-    let root = dunce::canonicalize(root)?;
+    let root = ide_core::canonicalize(root)?;
     if !real.starts_with(&root) {
         return Err(IdeError::invalid(
             "path is outside the project: these tools change files inside it only; ask the user before touching anything outside it",

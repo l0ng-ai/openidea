@@ -42,6 +42,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.bannerFixes {
+  flex-wrap: wrap;
+  padding-block: 4px;
+}
+/* The cause keeps a readable width; the recovery buttons wrap below it in a narrow pane. */
+.bannerFixes > .bannerText {
+  flex-basis: 160px;
+}
 .bannerPct {
   flex: none;
   font-family: var(--font-mono);

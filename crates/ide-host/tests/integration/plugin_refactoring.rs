@@ -14,7 +14,7 @@ use std::{path::Path, sync::Arc};
 async fn indexed_usages_rename_preview_staleness_and_grouped_undo() {
     let _providers = crate::common::editor_providers_guard();
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     let first = root.join("definition.idx");
     let second = root.join("usage.idx");
     let source = "def 😀route\nref 😀route\n";
@@ -32,6 +32,8 @@ async fn indexed_usages_rename_preview_staleness_and_grouped_undo() {
         ..common::host_config(&root)
     });
     let project = host.open_light("main", &first).unwrap();
+    // Its language servers serve trusted files only.
+    host.set_file_trust(&first, true, false).await.unwrap();
     let doc = project.documents.open(&first).unwrap();
     let plugins =
         Arc::new(PluginHost::new(root.join("plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap());
@@ -433,6 +435,7 @@ async fn code_identifier_rename(host: &Host, plugins: &PluginHost, root: &Path, 
     std::fs::write(&model, source).unwrap();
     std::fs::write(&usage, used).unwrap();
     let project = host.open_light("ruby", &model).unwrap();
+    host.set_file_trust(&model, true, false).await.unwrap();
     let doc = project.documents.open(dunce::simplified(&model)).unwrap();
     for (path, text, version) in [(&model, source, Some(doc.version)), (&usage, used, None)] {
         plugins

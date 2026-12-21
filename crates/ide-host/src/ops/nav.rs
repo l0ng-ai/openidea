@@ -1,4 +1,3 @@
-use super::blocking;
 use super::pytest_fixtures::{
     PytestFixtureAt, PytestFixtureRename, PytestFixtureTarget, PytestFixtureUsages, fixture_at, fixture_target,
     fixture_usages, rename_fixture,
@@ -7,6 +6,7 @@ use super::python_stubs::{
     PythonStubLinks, counterpart_candidates, interpreter_site_packages, match_declarations, module_name, site_packages,
     stub_path,
 };
+use super::{blocking, library_files};
 use crate::Host;
 use crate::Project;
 use ide_command::command;
@@ -107,6 +107,25 @@ pub fn index_file_extensions(host: &Host, window: &str) -> IdeResult<Vec<Extensi
 pub async fn find_files(host: &Host, window: &str, query: String, limit: u32) -> IdeResult<Vec<FileMatch>> {
     let project = host.project(window)?;
     blocking(move || Ok(project.index.find_files(&query, limit as usize))).await
+}
+
+/// Entries of the library archives among `roots` (`<archive>!`, or a folder inside one such as the
+/// JDK's `src.zip!/java.base`) matching a Files query, scored like project files: up to `limit` other
+/// files, then up to `limit` `.class` entries.
+#[command(trust = always)]
+pub async fn find_library_files(
+    host: &Host,
+    window: &str,
+    roots: Vec<IpcPath>,
+    query: String,
+    limit: u32,
+) -> IdeResult<Vec<FileMatch>> {
+    let project = host.project(window)?;
+    blocking(move || {
+        let roots: Vec<PathBuf> = roots.into_iter().map(PathBuf::from).collect();
+        Ok(library_files::find(&project.library_files, &roots, &query, limit as usize))
+    })
+    .await
 }
 
 #[command(trust = always)]
@@ -494,7 +513,7 @@ fn real_project_path(path: &Path, root: &Path) -> Option<PathBuf> {
     if !path.starts_with(root) || ide_core::network_path::is_network_path(path) {
         return None;
     }
-    let real = dunce::canonicalize(path).ok()?;
+    let real = ide_core::canonicalize(path).ok()?;
     (real != path && real.starts_with(root)).then_some(real)
 }
 
@@ -743,6 +762,7 @@ ide_command::domain!(
     find_dirs,
     find_files,
     find_files_named,
+    find_library_files,
     find_symbols,
     find_symbols_named,
     fs_real_project_path,
@@ -778,7 +798,7 @@ mod real_project_path_tests {
     #[test]
     fn links_through_symlinks_resolve_to_the_file_in_the_project() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap().join("repo");
+        let root = ide_core::canonicalize(dir.path()).unwrap().join("repo");
         let core = root.join("packages/core");
         std::fs::create_dir_all(&core).unwrap();
         std::fs::write(core.join("_colors.scss"), "").unwrap();

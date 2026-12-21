@@ -43,7 +43,7 @@ struct Flow {
 impl Flow {
     async fn new(fixture: &str) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let root = base.join(fixture);
         copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures").join(fixture), &root);
         git(&root, &["init", "-q", "-b", "main"]);
@@ -218,7 +218,7 @@ async fn checkout_reports_a_branch_held_by_another_worktree() {
         outcome,
         ide_vcs::CheckoutOutcome::CheckedOutInWorktree {
             branch: "topic".into(),
-            path: dunce::canonicalize(&linked).unwrap()
+            path: ide_core::canonicalize(&linked).unwrap()
         }
     );
     // Nothing changed: the project is still on main.

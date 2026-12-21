@@ -197,11 +197,21 @@ export interface WebTabSnapshot {
 /** A keyed plugin web editor tab's frame (`[[contributes.webTabs]]`, API 1.23). */
 export interface FrameWebTab {
   key: string;
+  review?: (slot: ReviewSlot | null) => void;
   get(): WebTabSnapshot;
   close(): void;
   subscribe(listener: (state: WebTabSnapshot) => void): () => void;
   onMessage(listener: (text: string) => void): () => void;
   sendMessage(text: string): void;
+}
+
+export interface ReviewSlot {
+  revealFile?: { comparisonKey: string };
+  revision: number;
+  top: number;
+  left: number;
+  width: number;
+  height: number;
 }
 
 /** A custom run configuration form's frame (`openidea.runConfig`). */
@@ -501,7 +511,10 @@ export function WebView({
       }
     };
     const onLoad = () => {
-      if (loaded) resetPtys();
+      if (loaded) {
+        resetPtys();
+        webTab?.review?.(null);
+      }
       loaded = true;
       loadedPageRef.current = page;
       for (const text of pendingTexts.splice(0)) post({ text });
@@ -510,6 +523,39 @@ export function WebView({
 
     const run = async (op: string, args: Record<string, unknown>): Promise<[unknown, Transferable[]?]> => {
       switch (op) {
+        case "tab.review": {
+          if (!webTab?.review) throw new Error("this tab does not declare a review");
+          const { revision, initialComparisonKey, left, top, width, height } = args;
+          if (revision === null) webTab.review(null);
+          else {
+            if (
+              typeof revision !== "number" ||
+              !Number.isInteger(revision) ||
+              revision < 0 ||
+              revision > 0xffffffff ||
+              (initialComparisonKey !== undefined &&
+                (typeof initialComparisonKey !== "string" ||
+                  !initialComparisonKey ||
+                  new TextEncoder().encode(initialComparisonKey).length > 1024 ||
+                  /[\0\r\n]/.test(initialComparisonKey))) ||
+              typeof left !== "number" ||
+              typeof top !== "number" ||
+              typeof width !== "number" ||
+              typeof height !== "number" ||
+              ![left, top, width, height].every((n) => Number.isFinite(n) && n >= 0 && n <= 65536)
+            )
+              throw new Error("invalid review slot");
+            webTab.review({
+              revision,
+              revealFile: initialComparisonKey ? { comparisonKey: initialComparisonKey } : undefined,
+              left,
+              top,
+              width,
+              height,
+            });
+          }
+          return [null];
+        }
         case "document.get": {
           if (!document) throw new Error("this view shows no document");
           return [document.read()];
@@ -721,6 +767,7 @@ export function WebView({
       offProject();
       window.removeEventListener("pagehide", onUnload);
       currentFrame?.removeEventListener("load", onLoad);
+      webTab?.review?.(null);
     };
   }, [
     pluginId,
@@ -779,7 +826,9 @@ export function WebView({
         : runConfig
           ? RUN_CONFIG_QUERY
           : webTab
-            ? WEB_TAB_QUERY
+            ? webTab.review
+              ? `${WEB_TAB_QUERY}&review=1`
+              : WEB_TAB_QUERY
             : null;
   // No `allow-same-origin`: an opaque origin without access to the IDE. `onLoad` sends the theme.
   const iframe = (

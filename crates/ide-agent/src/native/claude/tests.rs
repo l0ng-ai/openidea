@@ -89,7 +89,12 @@ impl Harness {
             remote: false,
         };
         let shim = Shim::new(config, cli.clone(), Arc::new(|line| eprintln!("[claude] {line}")));
-        let client = super::super::serve(shim, Arc::new(TestClient { seen: seen.clone(), answers: answers.clone() }));
+        let pid = shim.pid.clone();
+        let client = super::super::serve_with_pid(
+            shim,
+            Arc::new(TestClient { seen: seen.clone(), answers: answers.clone() }),
+            pid,
+        );
         let init: Value = client
             .request("initialize", json!({ "protocolVersion": 1, "clientCapabilities": { "subagents": {} } }), None)
             .await
@@ -440,7 +445,7 @@ impl Cli for Replay {
             token.cancelled().await;
             drop(cli_out);
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill })
+        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
     }
 }
 
@@ -1159,7 +1164,7 @@ impl Cli for Recorder {
                 }
             }
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill: real.kill })
+        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill: real.kill, pid: real.pid })
     }
 }
 
@@ -1601,6 +1606,31 @@ fn prompts_become_user_messages() {
     );
     assert!(new_uuid(true).ends_with(history::STEER_MARK));
     assert!(!new_uuid(false).ends_with(history::STEER_MARK));
+}
+
+#[test]
+fn native_claude_translates_pdf_resource_blobs_to_document_blocks() {
+    let m = user_message(
+        &json!([
+            {"type": "text", "text": "summarize"},
+            {"type": "resource", "resource": {"uri": "file:///p/my%20spec.pdf", "mimeType": "application/pdf", "blob": "JVBERi0="}},
+            {"type": "resource", "resource": {"uri": "file:///p/other.bin", "mimeType": "application/octet-stream", "blob": "AAAA"}},
+        ]),
+        "u2",
+        false,
+    );
+    assert_eq!(
+        m["message"]["content"],
+        json!([
+            {"type": "text", "text": "summarize"},
+            {
+                "type": "document",
+                "source": {"type": "base64", "media_type": "application/pdf", "data": "JVBERi0="},
+                "title": "my spec.pdf",
+            },
+            {"type": "text", "text": "[@other.bin](file:///p/other.bin)"},
+        ])
+    );
 }
 
 #[test]
@@ -2162,7 +2192,7 @@ impl Cli for AsRoot {
                 }
             });
         }
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill })
+        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
     }
 }
 
@@ -2197,7 +2227,7 @@ impl Cli for InitHandshakeFails {
                 }
             }
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill })
+        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
     }
 }
 
@@ -2239,7 +2269,7 @@ impl Cli for NonUtf8Stdout {
                 }
             }
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill })
+        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
     }
 }
 

@@ -124,6 +124,19 @@ export async function loadShelves(): Promise<ShelvedChangeList[]> {
   return shelves;
 }
 
+/** Reloads the shelves only when the list on disk changed (cheap enough to run after each VCS refresh). */
+export async function syncShelves(): Promise<void> {
+  const root = useVcs.getState().root;
+  const shelves = await call(commands.vcsShelves());
+  const current = useShelf.getState();
+  if (
+    useVcs.getState().root !== root ||
+    (current.loaded && JSON.stringify(current.shelves) === JSON.stringify(shelves))
+  )
+    return;
+  await loadShelves();
+}
+
 export function showShelf() {
   showLocalChanges("shelf");
   void loadShelves().catch(() => undefined);
@@ -988,6 +1001,8 @@ export function ShelfPanel() {
       onKeyDown={(e) => {
         if (e.defaultPrevented || e.altKey || e.ctrlKey || !current) return;
         if (e.key !== "Delete" && !(e.key === "Backspace" && e.metaKey)) return;
+        // Only the tree's selection; the diff preview and toolbar keep their own keys.
+        if (!(e.target instanceof Element) || !e.target.closest('[role="tree"]')) return;
         e.preventDefault();
         void executeAction("vcs.shelf.delete", { id: current.entry.id, path: current.path });
       }}
