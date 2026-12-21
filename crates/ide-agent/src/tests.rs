@@ -8269,6 +8269,44 @@ async fn command_writes_preview_live_then_stay_with_their_turn() {
     assert_eq!(previews(), settled);
 }
 
+/// A file saved by the user (or another task) while the turn ran, but not while one of its
+/// commands did, is not shown as the agent's edit (#11694).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_written_outside_the_turns_commands_is_not_its_edit() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("a.txt", "base\n");
+    repo.commit("init");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("write a file"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let id = &task.id;
+    wait_for(&mgr, id, AgentStatus::NeedsInput).await;
+    let handle = mgr.task(id).unwrap();
+    repo.write("a.txt", "base\ncommand\n");
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"run", "kind":"execute",
+        "title":"Run python3", "status":"completed"}),
+    );
+    // Well after the command: the user saves a file of their own.
+    tokio::time::sleep(Duration::from_millis(2600)).await;
+    repo.write("mine.txt", "user\n");
+    handle.refresh_turn_previews(handle.shared.shutdown_epoch()).await;
+    let entries = mgr.entries(id, None).unwrap();
+    let AgentEntry::User { turn_diffs, .. } = &entries[0] else { panic!() };
+    let paths: Vec<_> = turn_diffs.iter().map(|d| d.path.0.clone()).collect();
+    mgr.cancel(id, None).unwrap();
+    wait_for(&mgr, id, AgentStatus::Ready).await;
+    assert_eq!(paths, [task.cwd.0.join("a.txt")]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_task_lists_what_it_changed_in_a_nested_repository() {
     let tmp = tempfile::tempdir().unwrap();
