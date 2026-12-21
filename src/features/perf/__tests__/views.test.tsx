@@ -1,12 +1,16 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppMetrics } from "@/platform/ipc";
 import { TOOLTIP_DELAY, TooltipHost } from "@/ui";
 import { MemoryDetails } from "../MemoryStatus";
 import { PerfOverlay } from "../PerfOverlay";
 import { usePerf } from "../store";
 import { perfActions } from "../actions";
+
+afterEach(() => {
+  localStorage.removeItem("openidea.perf.processSort");
+});
 
 const MB = 1024 * 1024;
 
@@ -121,6 +125,46 @@ describe("perf views", () => {
     expect(calls[0]).toEqual(["end_process", { pid: 20 }]);
     expect(calls.some(([cmd]) => cmd === "app_metrics")).toBe(true);
     clearMocks();
+  });
+
+  it("sorts processes by Memory or CPU and freezes row order on hover during live updates", () => {
+    const rowOrder = () => {
+      const group = screen.getByRole("group", { name: "OpenIDEA" });
+      return Array.from(group.querySelectorAll("[data-tooltip^='PID'], [data-tooltip*='· PID']")).map((el) =>
+        el.getAttribute("data-tooltip"),
+      );
+    };
+
+    const { rerender } = render(<MemoryDetails metrics={metrics} />);
+    // Defaults to Memory descending: Web content (300 MB) before Backend (60 MB).
+    expect(screen.getByRole("columnheader", { name: "Memory" }).getAttribute("aria-sort")).toBe("descending");
+    expect(screen.getByRole("columnheader", { name: "CPU" }).getAttribute("aria-sort")).toBe("none");
+    expect(rowOrder()).toEqual(["idea [dev@box] · PID 11", "PID 10"]);
+
+    // Click CPU: defaults to descending, placing Backend (4.25%) above Web content (1%).
+    fireEvent.click(screen.getByRole("button", { name: "CPU" }));
+    expect(screen.getByRole("columnheader", { name: "CPU" }).getAttribute("aria-sort")).toBe("descending");
+    expect(rowOrder()).toEqual(["PID 10", "idea [dev@box] · PID 11"]);
+
+    // Hovering the process list freezes row positions while still updating live CPU figures.
+    const processList = screen.getByRole("group", { name: "OpenIDEA" }).parentElement!;
+    fireEvent.mouseEnter(processList);
+    const swapped: AppMetrics = {
+      ...metrics,
+      memory: metrics.memory.map((r) => (r.pid === 11 ? { ...r, cpuPercent: 85 } : r)),
+    };
+    rerender(<MemoryDetails metrics={swapped} />);
+    expect(rowOrder()).toEqual(["PID 10", "idea [dev@box] · PID 11"]);
+    expect(within(screen.getByRole("group", { name: "OpenIDEA" })).getByText("85%")).toBeTruthy();
+
+    // Leaving hover unfreezes and snaps to live sorted order.
+    fireEvent.mouseLeave(processList);
+    expect(rowOrder()).toEqual(["idea [dev@box] · PID 11", "PID 10"]);
+
+    // Clicking CPU again toggles ascending.
+    fireEvent.click(screen.getByRole("button", { name: "CPU" }));
+    expect(screen.getByRole("columnheader", { name: "CPU" }).getAttribute("aria-sort")).toBe("ascending");
+    expect(rowOrder()).toEqual(["PID 10", "idea [dev@box] · PID 11"]);
   });
 
   it("overlay is off by default and degrades without PerformanceObserver", async () => {

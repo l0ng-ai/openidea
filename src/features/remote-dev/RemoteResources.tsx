@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
 import { t, tx } from "@/platform/i18n";
@@ -12,9 +12,17 @@ import {
 } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
-import { BarButton, Button, Dialog, IconButton, Popup, showContextMenu, T, tooltipAttrs } from "@/ui";
+import { BarButton, Button, Dialog, Icon, IconButton, Popup, showContextMenu, T, tooltipAttrs } from "@/ui";
 import { formatBytes, formatMs, formatPercent, formatSize, formatUptime } from "@/features/perf/format";
-import { memorySections, type BreakdownRow } from "@/features/perf/memory";
+import {
+  applyPinnedOrder,
+  memorySections,
+  processAriaSort,
+  sortProcessEntries,
+  type BreakdownRow,
+  type ProcessSort,
+} from "@/features/perf/memory";
+import { usePinnedProcessOrder, useProcessSort } from "@/features/perf/useProcessSort";
 import { startPolling } from "@/features/perf/poll";
 import {
   formatCpuLimit,
@@ -57,6 +65,9 @@ const SPARK_W = 176;
 const SPARK_H = 28;
 const MIN_NET_CEILING_BPS = 256 * 1024;
 const MIN_DISK_CEILING_BPS = 512 * 1024;
+const REMOTE_PROCESS_SORT_KEY = "openidea.remote.processSort";
+const DEFAULT_REMOTE_SORT: ProcessSort = { key: "cpu", direction: "desc" };
+const EXTERNAL_GROUP_KEY = "__external__";
 
 function barHeightPercent(percent: number | null): string {
   if (percent == null || !Number.isFinite(percent) || percent <= 0) return "0%";
@@ -318,11 +329,45 @@ export function RemoteResourcesDashboard({
   const error = useRemoteResources((s) => s.error);
   const trusted = useProject((s) => s.project?.trusted !== false);
   const [confirmingRow, setConfirmingRow] = useState<BreakdownRow | null>(null);
+  const [sort, onSort] = useProcessSort(REMOTE_PROCESS_SORT_KEY, DEFAULT_REMOTE_SORT);
   const pressure = summarizePressure(m, rttMs);
   const memPct = memoryPercent(m);
   const diskPct = diskUsedPercent(m);
-  const sections = memorySections(m?.processes ?? []);
-  const external = m?.externalProcesses ?? [];
+  const sortedSections = useMemo(() => memorySections(m?.processes ?? [], sort), [m?.processes, sort]);
+  const sortedExternal = useMemo(
+    () =>
+      sortProcessEntries(m?.externalProcesses ?? [], sort, (p) => ({
+        name: p.name,
+        cpuPercent: p.cpuPercent,
+        bytes: p.memoryBytes,
+        pid: p.pid,
+      })),
+    [m?.externalProcesses, sort],
+  );
+  const currentGroupKeys = useMemo(() => {
+    const groups: Record<string, readonly string[]> = {};
+    for (const sec of sortedSections) groups[sec.title] = sec.rows.map((r) => r.key);
+    if (sortedExternal.length > 0) groups[EXTERNAL_GROUP_KEY] = sortedExternal.map((p) => String(p.pid));
+    return groups;
+  }, [sortedSections, sortedExternal]);
+  const { pinnedGroups, listHandlers } = usePinnedProcessOrder(sort, currentGroupKeys);
+  const sections = useMemo(
+    () =>
+      pinnedGroups
+        ? sortedSections.map((sec) => ({
+            ...sec,
+            rows: applyPinnedOrder(sec.rows, pinnedGroups[sec.title], (r) => r.key),
+          }))
+        : sortedSections,
+    [sortedSections, pinnedGroups],
+  );
+  const external = useMemo(
+    () =>
+      pinnedGroups
+        ? applyPinnedOrder(sortedExternal, pinnedGroups[EXTERNAL_GROUP_KEY], (p) => String(p.pid))
+        : sortedExternal,
+    [sortedExternal, pinnedGroups],
+  );
   const devLimits = resolveDevContainerLimits(devContainerResources);
   const devCpuLimit = formatCpuLimit(devLimits?.cpus);
   const devMemLimit = formatMemoryLimit(devLimits?.memoryBytes);
@@ -554,46 +599,101 @@ export function RemoteResourcesDashboard({
 
       {(sections.length > 0 || external.length > 0) && (
         <div className={styles.section}>
-          <div className={styles.columns}>
-            <span className={styles.columnsTitle}>
-              <T>Processes</T>
+          <div className={styles.columns} role="row">
+            <span
+              role="columnheader"
+              aria-sort={processAriaSort(sort, "name")}
+              className={clsx(styles.columnsTitle, styles.sortCol, sort.key === "name" && styles.sorted)}
+            >
+              <button
+                type="button"
+                className={styles.sortButton}
+                title={tx("Sort by Name")}
+                onClick={() => onSort("name")}
+              >
+                <span className={styles.sortLabel}>
+                  <T>Processes</T>
+                </span>
+                {sort.key === "name" && (
+                  <Icon name={sort.direction === "desc" ? "chevron-down" : "chevron-up"} size={12} />
+                )}
+              </button>
             </span>
-            <span className={styles.cpu}>
-              <T>CPU</T>
+            <span
+              role="columnheader"
+              aria-sort={processAriaSort(sort, "cpu")}
+              className={clsx(styles.cpu, styles.sortCol, styles.sortNumeric, sort.key === "cpu" && styles.sorted)}
+            >
+              <button
+                type="button"
+                className={styles.sortButton}
+                title={tx("Sort by CPU")}
+                onClick={() => onSort("cpu")}
+              >
+                {sort.key === "cpu" && (
+                  <Icon name={sort.direction === "desc" ? "chevron-down" : "chevron-up"} size={12} />
+                )}
+                <span className={styles.sortLabel}>
+                  <T>CPU</T>
+                </span>
+              </button>
             </span>
-            <span className={styles.memory}>
-              <T>Memory</T>
+            <span
+              role="columnheader"
+              aria-sort={processAriaSort(sort, "memory")}
+              className={clsx(
+                styles.memory,
+                styles.sortCol,
+                styles.sortNumeric,
+                sort.key === "memory" && styles.sorted,
+              )}
+            >
+              <button
+                type="button"
+                className={styles.sortButton}
+                title={tx("Sort by Memory")}
+                onClick={() => onSort("memory")}
+              >
+                {sort.key === "memory" && (
+                  <Icon name={sort.direction === "desc" ? "chevron-down" : "chevron-up"} size={12} />
+                )}
+                <span className={styles.sortLabel}>
+                  <T>Memory</T>
+                </span>
+              </button>
             </span>
             <span className={styles.end} />
           </div>
-          {sections.map((sec) => (
-            <div key={sec.title} role="group" aria-label={tx(sec.title)}>
-              <div className={styles.groupRow}>
-                <span className={styles.groupTitle}>{tx(sec.title)}</span>
-                <span className={clsx(styles.metricCol, styles.cpu)}>{sec.cpu}</span>
-                <span className={clsx(styles.metricCol, styles.memory)}>{sec.total}</span>
-                <span className={styles.end} />
+          <div className={styles.processList} {...listHandlers}>
+            {sections.map((sec) => (
+              <div key={sec.title} role="group" aria-label={tx(sec.title)}>
+                <div className={styles.groupRow}>
+                  <span className={styles.groupTitle}>{tx(sec.title)}</span>
+                  <span className={clsx(styles.metricCol, styles.cpu)}>{sec.cpu}</span>
+                  <span className={clsx(styles.metricCol, styles.memory)}>{sec.total}</span>
+                  <span className={styles.end} />
+                </div>
+                {sec.rows.map((r) => (
+                  <ProcessRow key={r.key} row={r} trusted={trusted} onRequestEnd={setConfirmingRow} />
+                ))}
               </div>
-              {sec.rows.map((r) => (
-                <ProcessRow key={r.key} row={r} trusted={trusted} onRequestEnd={setConfirmingRow} />
-              ))}
-            </div>
-          ))}
-          {external.length > 0 && (
-            <div role="group" aria-label={tx("Other host processes")}>
-              <div className={styles.groupRow}>
-                <span className={styles.groupTitle}>
-                  <T>Other host processes</T>
-                </span>
-                <span className={clsx(styles.metricCol, styles.cpu)} />
-                <span className={clsx(styles.metricCol, styles.memory)} />
-                <span className={styles.end} />
+            ))}
+            {external.length > 0 && (
+              <div role="group" aria-label={tx("Other host processes")}>
+                <div className={styles.groupRow}>
+                  <span className={styles.groupTitle}>
+                    <T>Other host processes</T>
+                  </span>
+                  <span className={clsx(styles.metricCol, styles.cpu)} />
+                  <span className={clsx(styles.metricCol, styles.memory)} />
+                  <span className={styles.end} />
+                </div>
+                {external.map((proc) => (
+                  <ExternalProcessRow key={proc.pid} proc={proc} />
+                ))}
               </div>
-              {external.map((proc) => (
-                <ExternalProcessRow key={proc.pid} proc={proc} />
-              ))}
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
 
