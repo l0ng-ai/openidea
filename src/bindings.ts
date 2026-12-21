@@ -19261,6 +19261,15 @@ export type PythonSuppression = {
 	range: Range,
 };
 
+/**  A user-defined Quick List (Appearance & Behavior › Quick Lists). */
+export type QuickList = {
+	id?: string,
+	name?: string,
+	description?: string,
+	/**  Action ids in display order, or `"-"` for a separator. */
+	actions?: string[],
+};
+
 /**  Color Scheme › Language Defaults › Rainbow brackets: which delimiters are coloured. */
 export type RainbowBracketKinds = {
 	round?: boolean,
@@ -21057,6 +21066,8 @@ export type Settings_Deserialize = {
 	scopes?: NamedScope[],
 	/**  Appearance & Behavior › File Colors. */
 	fileColors?: FileColorSettings,
+	/**  Appearance & Behavior › Quick Lists: user-defined popup menus of actions. */
+	quickLists?: QuickList[],
 	/**  Database › Query Execution, Languages & Frameworks › SQL Resolution Scopes. */
 	database?: DatabaseSettings_Deserialize,
 	/**  Settings › Settings Sync (global only, never synced itself). */
@@ -21144,6 +21155,8 @@ export type Settings_Serialize = {
 	scopes: NamedScope[],
 	/**  Appearance & Behavior › File Colors. */
 	fileColors: FileColorSettings,
+	/**  Appearance & Behavior › Quick Lists: user-defined popup menus of actions. */
+	quickLists: QuickList[],
 	/**  Database › Query Execution, Languages & Frameworks › SQL Resolution Scopes. */
 	database: DatabaseSettings_Serialize,
 	/**  Settings › Settings Sync (global only, never synced itself). */

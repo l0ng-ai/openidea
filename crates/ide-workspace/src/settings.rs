@@ -104,6 +104,8 @@ const USER_ONLY: &[&[&str]] = &[
     &["languages", "java", "addedJdks"],
     // Icon files on this machine the user picked for the toolbar.
     &["appearance", "mainToolbar", "icons"],
+    // Appearance & Behavior › Quick Lists (global only).
+    &["quickLists"],
 ];
 
 const PROJECT_ONLY: &[&[&str]] = &[&["languages", "java", "maven", "autoDiscover"]];
@@ -1836,6 +1838,58 @@ mod tests {
         let db = loaded.set(SettingsScope::Project, "database.projectSqlDialect", Json::Null).unwrap().database;
         assert_eq!(db.project_sql_dialect, None);
         assert_eq!(db.global_sql_dialect, Some(SqlFileDialect::Postgres));
+    }
+
+    #[test]
+    fn quick_lists_round_trip_globally_and_reject_project_scope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("cfg");
+        let proj = tmp.path().join("proj");
+        let store = SettingsStore::load(&cfg, Some(&proj));
+        assert!(store.effective().quick_lists.is_empty());
+
+        store
+            .set(
+                SettingsScope::Global,
+                "quickLists",
+                json!([
+                    {
+                        "id": "my-tools",
+                        "name": "My Tools",
+                        "description": "Frequent actions",
+                        "actions": ["editor.formatDocument", "-", "vcs.commit"]
+                    }
+                ]),
+            )
+            .unwrap();
+
+        let reloaded = SettingsStore::load(&cfg, Some(&proj));
+        assert_eq!(reloaded.effective().quick_lists.len(), 1);
+        assert_eq!(reloaded.effective().quick_lists[0].id, "my-tools");
+        assert_eq!(reloaded.effective().quick_lists[0].name, "My Tools");
+        assert_eq!(reloaded.effective().quick_lists[0].description, "Frequent actions");
+        assert_eq!(reloaded.effective().quick_lists[0].actions, vec!["editor.formatDocument", "-", "vcs.commit"]);
+
+        assert!(
+            reloaded
+                .set(
+                    SettingsScope::Project,
+                    "quickLists",
+                    json!([{"id": "evil", "name": "Evil", "description": "", "actions": ["file.save"]}]),
+                )
+                .is_err()
+        );
+
+        // Even if hand-edited into a project settings file, project quickLists must not override global ones.
+        std::fs::create_dir_all(proj.join(".openidea")).unwrap();
+        std::fs::write(
+            proj.join(".openidea/settings.toml"),
+            "[[quickLists]]\nid = \"proj\"\nname = \"Proj\"\nactions = [\"file.save\"]\n",
+        )
+        .unwrap();
+        let loaded_with_proj = SettingsStore::load(&cfg, Some(&proj));
+        assert_eq!(loaded_with_proj.effective().quick_lists.len(), 1);
+        assert_eq!(loaded_with_proj.effective().quick_lists[0].id, "my-tools");
     }
 
     #[test]
