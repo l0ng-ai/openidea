@@ -31,6 +31,7 @@ import {
   completionAt,
   emptyDraft,
   fenceAutoCreateAfterInsert,
+  fenceAutoCreateAt,
   fenceBlockDeleteAt,
   indentLineChange,
   insideFencedBlock,
@@ -126,6 +127,15 @@ describe("composerModel markdown & code-block ergonomics", () => {
     expect(fenceAutoCreateAfterInsert("``", 0, "``", 1)).toBeNull();
     expect(fenceAutoCreateAfterInsert("```ts\n``", 9, "```ts\n```", 10)).toBeNull();
     expect(fenceAutoCreateAfterInsert("``", 2, "```\n```", 3)).toBeNull();
+  });
+
+  it("auto-creates a code block on keydown when two backticks precede the caret at line end", () => {
+    expect(fenceAutoCreateAt("``", 2)).toEqual({ from: 0, to: 2, insert: "```\n\n```", caret: 4 });
+    expect(fenceAutoCreateAt("text\n``", 7)).toEqual({ from: 5, to: 7, insert: "```\n\n```", caret: 9 });
+    expect(fenceAutoCreateAt("`", 1)).toBeNull();
+    expect(fenceAutoCreateAt("``x", 2)).toBeNull();
+    expect(fenceAutoCreateAt("```ts\n``", 8)).toBeNull();
+    expect(fenceAutoCreateAt("``\n```", 2)).toBeNull();
   });
 
   it("removes an auto-created code block as one unit on Backspace", () => {
@@ -301,6 +311,19 @@ describe("Composer expand, raw paste, markdown editing, and selection lines", ()
     setCaret(box, 6);
     fireEvent.keyDown(box, { key: "Backspace" });
     expect(textOf(box)).toBe("");
+  });
+
+  it("undoes an auto-created code block as one unit", () => {
+    renderBox();
+    const box = screen.getByRole("textbox", { name: "Message" });
+    typeChars(box, "``");
+    typeChars(box, "`");
+    expect(textOf(box)).toBe("```\n\n```");
+    expect(caretOf(box)).toBe(4);
+
+    // Triggering undo removes the entire inserted block as one unit.
+    fireEvent.keyDown(box, { key: "z", ctrlKey: true });
+    expect(textOf(box)).toBe("```");
   });
 
   it("pastes multi-line text inside an open fence raw, without a nested fence", () => {

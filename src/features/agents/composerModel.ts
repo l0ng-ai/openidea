@@ -452,6 +452,22 @@ const FENCE_OPEN = /^`{3,}[^`]*$/;
 const FENCE_CLOSE = /^`{3,}\s*$/;
 
 /**
+ * The change that turns the two backticks before `pos` into an auto-created code block. Used
+ * from keydown, where a dead-key input source has not committed the third backtick yet: the
+ * line holds exactly two backticks with the caret at its end. `null` otherwise.
+ */
+export function fenceAutoCreateAt(
+  text: string,
+  pos: number,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const { start, end } = lineBoundsAt(text, pos);
+  if (text.slice(start, pos) !== "``" || pos !== end) return null;
+  if (insideFencedBlock(text, pos)) return null;
+  if (text.slice(end).startsWith("\n```")) return null;
+  return { from: start, to: pos, insert: "```\n\n```", caret: start + 4 };
+}
+
+/**
  * The change that turns the third backtick into an auto-created code block after the character
  * landed in the document: `oldText`/`oldPos` before the insert, `newText`/`newPos` after. The
  * line was exactly two backticks with the caret at its end, and is now exactly three with the

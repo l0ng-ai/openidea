@@ -331,8 +331,8 @@ function paint(state: EditorState): Painted {
         }
         const cls = [
           chipStyles.codeBlock,
-          n === fence.open + 1 ? chipStyles.codeBlockFirst : "",
-          n === fence.close - 1 ? chipStyles.codeBlockLast : "",
+          n === fence.open + 2 ? chipStyles.codeBlockFirst : "",
+          n === fence.close ? chipStyles.codeBlockLast : "",
         ]
           .filter(Boolean)
           .join(" ");

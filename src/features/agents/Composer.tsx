@@ -85,6 +85,7 @@ import {
   commandArgSuggestions,
   commandChoices,
   fenceAutoCreateAfterInsert,
+  fenceAutoCreateAt,
   fenceAutoCreateAtLine,
   fenceBlockDeleteAt,
   indentLineChange,
@@ -452,6 +453,7 @@ export function Composer(props: ComposerProps) {
     view.focus();
   }, []);
   /** Applies the deferred code-block transform, retrying until the input method's composition ends. */
+  const tryFenceTransformRef = useRef<(retry: number) => void>(() => {});
   const tryFenceTransform = (retry: number) => {
     const view = viewRef.current;
     if (!pendingFence.current || !view || view.state.readOnly) return;
@@ -504,7 +506,7 @@ export function Composer(props: ComposerProps) {
               // An input method that keeps a composition open reconciles any dispatch made
               // while it is open back to the DOM: transform the block once it ends.
               compositionend: () => {
-                if (pendingFence.current) setTimeout(() => tryFenceTransform(0), 0);
+                if (pendingFence.current) setTimeout(() => tryFenceTransformRef.current(0), 0);
                 return false;
               },
             }),
@@ -1686,18 +1688,21 @@ export function Composer(props: ComposerProps) {
   };
 
   const onKeyDown = (e: KeyboardEvent, view: EditorView): boolean => {
-    // The fence delete runs before the IME guard: an input method can keep a composition
-    // open across Backspace, and the pattern it checks is too narrow to collide with it.
-    // The create trigger runs in onUpdate, after an input method commits the third backtick.
+    // The fence triggers run before the IME guard: an input method can keep a composition
+    // open across these keys (a dead key has not committed the character yet), and the
+    // patterns they check are too narrow to collide with a real composition.
     if (
       !view.state.readOnly &&
       view.state.selection.main.empty &&
       !e.metaKey &&
       !e.ctrlKey &&
       !e.altKey &&
-      e.key === "Backspace"
+      (e.key === "`" || e.key === "Backspace")
     ) {
-      const change = fenceBlockDeleteAt(view.state.doc.toString(), view.state.selection.main.head);
+      const change =
+        e.key === "`"
+          ? fenceAutoCreateAt(view.state.doc.toString(), view.state.selection.main.head)
+          : fenceBlockDeleteAt(view.state.doc.toString(), view.state.selection.main.head);
       if (change) {
         e.preventDefault();
         replace(change.from, change.to, change.insert, change.caret);
@@ -1877,6 +1882,7 @@ export function Composer(props: ComposerProps) {
     onPasteRef.current = onPaste;
     onContextMenuRef.current = onContextMenu;
     onKeyDownRef.current = onKeyDown;
+    tryFenceTransformRef.current = tryFenceTransform;
   });
 
   const [addOpen, setAddOpen] = useState(false);
