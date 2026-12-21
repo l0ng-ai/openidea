@@ -35,6 +35,7 @@ import styles from "./Analysis.module.css";
 import fieldsetStyles from "@/ui/DialogFieldset.module.css";
 import { tx } from "@/platform/i18n";
 import { notifications } from "@/workbench/contributions";
+import { reformatChangedTextOnly, setReformatChangedTextOnly } from "@/editor/lsp/reformatScope";
 
 function InspectCodeDialog({ onClose }: { onClose: () => void }) {
   const [scope, setScope] = useState<ScopeChoice>(() => defaultScope());
@@ -151,12 +152,13 @@ let lastReformat: ReformatOptions & { useMask: boolean } = {
 
 /** IDEA's Reformat Code dialog for a directory or several files of the project view. */
 function ReformatCodeDialog({ targets, onClose }: { targets: readonly ReformatTarget[]; onClose: () => void }) {
-  const [options, setOptions] = useState(lastReformat);
+  const [options, setOptions] = useState(() => ({ ...lastReformat, changedTextOnly: reformatChangedTextOnly() }));
   const root = useProject((s) => s.project?.root ?? "");
   const only = targets.length === 1 ? targets[0]! : null;
   const subject = only ? relativePath(root, only.path) || basename(only.path) : tx`${targets.length} selected items`;
   const ok = () => {
     lastReformat = options;
+    setReformatChangedTextOnly(options.changedTextOnly);
     onClose();
     const { useMask, ...run } = options;
     void runReformat(targets, { ...run, mask: useMask ? run.mask : "" });
