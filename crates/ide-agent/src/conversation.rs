@@ -96,6 +96,11 @@ impl Conversation {
         }
     }
 
+    /// Every subagent id and its timeline entries, in start order.
+    pub fn subagent_entries(&self) -> impl Iterator<Item = (&str, &[AgentEntry])> {
+        self.subagents.iter().map(|s| (s.id.as_str(), s.timeline.entries.as_slice()))
+    }
+
     fn timeline_mut(&mut self, session: &Session) -> Option<&mut Timeline> {
         match session {
             None => Some(&mut self.main),

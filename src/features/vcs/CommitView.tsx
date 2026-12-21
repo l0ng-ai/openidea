@@ -6,7 +6,7 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { formatDateTime } from "@/platform/dateFormat";
 import { canOpenWithSystemApp } from "@/platform/fileManager";
 import { useWorkflowSettings, workflowSettings } from "@/platform/workflowSettings";
-import { macStroke, normalizeBinding, shortcutLabel, strokeOf } from "@/platform/keymap";
+import { formatBinding, hostBinding, macStroke, normalizeBinding, shortcutLabel, strokeOf } from "@/platform/keymap";
 import {
   useCallback,
   useEffect,
@@ -175,7 +175,7 @@ import type { FileStatus } from "@/bindings";
 import { OperationBanner } from "./operations";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
 import { runOp } from "./ops";
-import { ShelfPanel, loadShelves, useShelf } from "./shelf";
+import { ShelfPanel, syncShelves, useShelf } from "./shelf";
 import {
   annotateLabel,
   existsOnDisk,
@@ -231,9 +231,10 @@ export function useStashTabCounts(available: boolean) {
     };
   }, [available, roots, version]);
   const shelfCount = useShelf((s) => s.shelves.length);
+  // An update or checkout can shelve the local changes: the Shelf tab shows up with them.
   useEffect(() => {
-    if (available) void loadShelves().catch(() => undefined);
-  }, [available]);
+    if (available) void syncShelves().catch(() => undefined);
+  }, [available, version]);
   return { stashCount: available ? stashCount : 0, shelfCount };
 }
 
@@ -2136,7 +2137,12 @@ function CommitPanel({ included }: { included: number }) {
         </div>
       )}
       <div className={styles.commitActions}>
-        <Button variant="primary" disabled={!canCommit} onClick={() => void runner.run(false)} title="⌘↩">
+        <Button
+          variant="primary"
+          disabled={!canCommit}
+          onClick={() => void runner.run(false)}
+          title={formatBinding(hostBinding("Meta+Enter"))}
+        >
           <T>{commitLabel(amend, blocked, commitAll, perforce)}</T>
         </Button>
         {fixup ? (
@@ -2157,7 +2163,7 @@ function CommitPanel({ included }: { included: number }) {
               className={styles.pushButton}
               disabled={!canCommit || !!remoteBusy}
               onClick={() => void runner.run(true)}
-              title={`${tx(commitAndPushLabel(amend))} (⌥⌘↩)`}
+              title={`${tx(commitAndPushLabel(amend))} (${formatBinding(hostBinding("Alt+Meta+Enter"))})`}
             >
               <span>
                 <T>{commitAndPushLabel(amend)}</T>

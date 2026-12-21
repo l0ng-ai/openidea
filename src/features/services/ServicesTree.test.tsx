@@ -238,6 +238,43 @@ it("disables dialog entries for a multi-selection", () => {
   expect(many.disabled).toBe(true);
 });
 
+it("lets a provider replace merged entries for a multi-selection of its own nodes", () => {
+  const removeAll = vi.fn();
+  const providers = [
+    {
+      id: "a",
+      useRoots: () => [],
+      actions: (item: ServiceTreeItem) => [
+        { id: "delete", title: "Delete", icon: "trash" as const, run: () => remove(item.key) },
+      ],
+      menu: (item: ServiceTreeItem) => [{ id: "delete", label: "Delete…", run: () => remove(item.key) }],
+      batchActions: (items: ServiceTreeItem[]) => [
+        { id: "delete", title: "Delete", icon: "trash" as const, run: () => removeAll(items.map((i) => i.key)) },
+      ],
+      batchMenu: (items: ServiceTreeItem[]) => [
+        { id: "delete", label: "Delete…", run: () => removeAll(items.map((i) => i.key)) },
+      ],
+    },
+    { id: "b", useRoots: () => [], menu: () => [{ id: "delete", label: "Delete…", run }] },
+  ];
+  const at = (provider: string, item: ServiceTreeItem) => ({ provider, item, parent: null });
+  const many = roots.slice(0, 2).map((item) => at("a", item));
+
+  const entry = selectionMenu(many, providers)[0] as { disabled?: boolean; run: () => void };
+  expect(entry.disabled).toBeFalsy();
+  entry.run();
+  selectionActions(many, providers)[0]!.run();
+  expect(removeAll.mock.calls).toEqual([[["one", "two"]], [["one", "two"]]]);
+  expect(remove).not.toHaveBeenCalled();
+
+  // One node keeps its own entry; another provider's node in the selection keeps the merged one.
+  selectionActions([at("a", roots[0]!)], providers)[0]!.run();
+  expect(remove).toHaveBeenCalledWith("one");
+  expect(
+    (selectionMenu([at("a", roots[0]!), at("b", roots[1]!)], providers)[0] as { disabled?: boolean }).disabled,
+  ).toBe(true);
+});
+
 it("keeps F4 and ⌘↓ local to Docker until a parent or child override replaces them", () => {
   const initial = useKeymap.getState();
   const jump = vi.fn();

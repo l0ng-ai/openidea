@@ -9,6 +9,7 @@
       "icons/icon.icon"
     ],
     "macOS": {
+      "frameworks": ["./gen/dock-tile/OpenIDEADockTile.framework"],
       "files": {
         "Resources/bin/openidea": "./cli/openidea"
       }

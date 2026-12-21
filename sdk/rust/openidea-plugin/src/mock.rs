@@ -179,6 +179,10 @@ struct State {
     commit: Option<CommitDraft>,
     fetches: u32,
     fetch_error: Option<Error>,
+    /// Conflicted files, by project-relative path, until `vcs_mark_resolved`.
+    conflicts: BTreeSet<String>,
+    /// Paths `vcs_mark_resolved` marked resolved, in call order.
+    resolved: Vec<String>,
     clipboard: Option<String>,
     clipboard_image: Option<Vec<u8>>,
     unattended: bool,
@@ -915,6 +919,16 @@ impl MockHost {
         self.state.borrow().fetches
     }
 
+    /// Files in conflict (project-relative paths): what `Project::vcs_mark_resolved` accepts.
+    pub fn set_conflicts(&self, paths: &[&str]) {
+        self.state.borrow_mut().conflicts = paths.iter().map(|p| (*p).to_owned()).collect();
+    }
+
+    /// Project-relative paths `Project::vcs_mark_resolved` marked resolved, in call order.
+    pub fn resolved_conflicts(&self) -> Vec<String> {
+        self.state.borrow().resolved.clone()
+    }
+
     /// Diagnostics the plugin published, per path.
     pub fn diagnostics(&self) -> BTreeMap<String, Vec<Diagnostic>> {
         self.state.borrow().diagnostics.clone()
@@ -969,6 +983,18 @@ impl MockHost {
     ) -> Option<crate::providers::CompletionList> {
         let document = self.provider_document()?;
         Some(provider.completion_list(&document, at, trigger))
+    }
+
+    /// Asks a provider for ghost text at `at` in the mock editor's document, as the host
+    /// does: [`Providers::inline_completions`](crate::providers::Providers::inline_completions),
+    /// keeping the first 8. `None` without an editor.
+    pub fn inline_completions(
+        &self,
+        provider: &mut impl crate::providers::Providers,
+        at: crate::Position,
+    ) -> Option<Vec<crate::providers::InlineSuggestion>> {
+        let document = self.provider_document()?;
+        Some(provider.inline_completions(&document, at).into_iter().take(8).collect())
     }
 
     /// Runs a diagnostics provider against the current mock editor snapshot.
@@ -2757,6 +2783,21 @@ pub mod current {
                 return Err(e);
             }
             s.fetches += 1;
+            Ok(())
+        })
+    }
+
+    pub fn vcs_mark_resolved(p: &ProjectRes, path: &str) -> Result<(), Error> {
+        with(|s| {
+            require(s, "vcs.write")?;
+            if s.restricted {
+                return Err(Error::Failed("project is in Restricted Mode".into()));
+            }
+            let rel = rel_in_root(p, path)?.to_owned();
+            if !s.conflicts.remove(&rel) {
+                return Err(Error::Invalid(format!("{path} is not in conflict")));
+            }
+            s.resolved.push(rel);
             Ok(())
         })
     }

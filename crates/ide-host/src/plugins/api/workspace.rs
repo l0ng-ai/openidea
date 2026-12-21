@@ -557,6 +557,26 @@ impl PluginWorkspace for HostWorkspace {
         }
     }
 
+    fn vcs_mark_resolved(&self, client: Option<&str>, root: &Path, path: &Path) -> Result<PathBuf, HostError> {
+        let project = self
+            .project_for(client, root)
+            .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
+        if !project.is_trusted() {
+            return Err(HostError::Denied("the project is not trusted".into()));
+        }
+        // `path` is a real path; the repositories know the file under the project root.
+        let path = ide_core::canonicalize(&project.root)
+            .ok()
+            .and_then(|real| Some(project.root.join(path.strip_prefix(real).ok()?)))
+            .unwrap_or_else(|| path.to_path_buf());
+        crate::ops::vcs::commands::mark_conflict_resolved(&project, &path).map_err(|e| match e.kind {
+            ide_core::error::ErrorKind::InvalidInput => HostError::Invalid(e.message),
+            ide_core::error::ErrorKind::Unavailable => HostError::NotFound(e.message),
+            _ => failed(e.message),
+        })?;
+        Ok(path)
+    }
+
     fn project_of(&self, window: &str) -> Option<PathBuf> {
         self.0.upgrade()?.project(window).ok().map(|p| p.root.clone())
     }

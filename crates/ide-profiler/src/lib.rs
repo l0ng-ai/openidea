@@ -34,7 +34,7 @@ use ide_core::{IdeError, IdeResult, IpcPath};
 use ide_run::RunConfig;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tree::TreeBuilder;
@@ -171,9 +171,11 @@ pub enum ProfileSpec {
     /// against `base`. `jvm_root`: map JVM class frames to sources below it. For the
     /// allocation modes the last frame of a JVM stack is the allocated type.
     Folded { profiler: String, dir: IpcPath, ext: String, base: IpcPath, jvm_root: Option<IpcPath>, mode: ProfileMode },
-    /// The Java Flight Recorder recording the JVM wrote when it exited: CPU samples, or
-    /// allocation samples for [`ProfileMode::Allocations`]. Class frames map to sources below `root`.
-    Jfr { file: IpcPath, root: IpcPath, mode: ProfileMode },
+    /// The Java Flight Recorder recordings (`*.jfr`) the JVMs wrote into `dir` when they exited:
+    /// the program's, or one per `JavaExec` task of a Gradle build, merged into one profile.
+    /// CPU samples, or allocation samples for [`ProfileMode::Allocations`]. Class frames map to
+    /// sources below `root`.
+    Jfr { dir: IpcPath, root: IpcPath, mode: ProfileMode },
     /// The speedscope JSON `dotnet-trace` wrote: CPU samples of every thread. When the tracer
     /// was ended before it converted (Stop on Windows ends the process tree at once), `tracer`
     /// converts the `.nettrace` beside `file` first.
@@ -254,6 +256,46 @@ fn jfr_not_written() -> IdeError {
         );
     }
     err
+}
+
+/// Adds every recording in `dir` to `b`; returns each method's first sampled line (1-based).
+/// The JVM creates its file when the recording starts and fills it when it exits, so an empty
+/// one is a JVM that was ended; a recording that cannot be read fails the whole profile.
+fn add_jfr_recordings(b: &mut TreeBuilder, dir: &Path, mode: ProfileMode) -> IdeResult<HashMap<String, u32>> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| IdeError::invalid(format!("Cannot read the JFR recordings: {e}")))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "jfr"))
+        .collect();
+    files.sort();
+    let mut lines: HashMap<String, u32> = HashMap::new();
+    let mut written = false;
+    for file in &files {
+        let bytes =
+            std::fs::read(file).map_err(|e| IdeError::invalid(format!("Cannot read the JFR recording: {e}")))?;
+        if bytes.is_empty() {
+            continue;
+        }
+        written = true;
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let found = jfr::add_recording(b, &bytes, mode).map_err(|e| {
+            let which = if files.len() > 1 { format!(" {name}") } else { String::new() };
+            IdeError::invalid(format!("Cannot read the JFR recording{which}: {e}"))
+        })?;
+        for (method, line) in found {
+            lines.entry(method).and_modify(|l| *l = (*l).min(line)).or_insert(line);
+        }
+    }
+    if files.is_empty() {
+        return Err(nothing_recorded(
+            "no JVM started a JFR recording (a Gradle build records the JavaExec tasks it runs)",
+        ));
+    }
+    if !written {
+        return Err(jfr_not_written());
+    }
+    Ok(lines)
 }
 
 /// Reads the profile described by `spec`. Blocking: call from a blocking thread.
@@ -383,17 +425,8 @@ pub fn collect(spec: &ProfileSpec) -> IdeResult<Profile> {
             }
             Ok(profile)
         }
-        ProfileSpec::Jfr { file, root, mode } => {
-            let bytes = std::fs::read(file).map_err(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => jfr_not_written(),
-                _ => IdeError::invalid(format!("Cannot read the JFR recording: {e}")),
-            })?;
-            // The JVM creates the file when the recording starts and fills it when it exits.
-            if bytes.is_empty() {
-                return Err(jfr_not_written());
-            }
-            let lines = jfr::add_recording(&mut b, &bytes, *mode)
-                .map_err(|e| IdeError::invalid(format!("Cannot read the JFR recording: {e}")))?;
+        ProfileSpec::Jfr { dir, root, mode } => {
+            let lines = add_jfr_recordings(&mut b, dir, *mode)?;
             if b.is_empty() {
                 let what = if *mode == ProfileMode::Cpu { "CPU" } else { "allocation" };
                 return Err(nothing_recorded(&format!("JFR recorded no {what} samples")));
@@ -560,21 +593,37 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("recording.jfr");
         let spec = || ProfileSpec::Jfr {
-            file: file.clone().into(),
+            dir: dir.path().to_path_buf().into(),
             root: dir.path().to_path_buf().into(),
             mode: ProfileMode::Cpu,
         };
-        for _ in 0..2 {
-            let err = collect(&spec()).unwrap_err();
-            assert!(err.message.contains("wrote no JFR recording"), "{}", err.message);
-            // Created when the recording started, left empty by a JVM that was ended.
-            std::fs::write(&file, "").unwrap();
-        }
+        let err = collect(&spec()).unwrap_err();
+        assert!(err.message.contains("no JVM started a JFR recording"), "{}", err.message);
+        // Created when the recording started, left empty by a JVM that was ended.
+        std::fs::write(&file, "").unwrap();
+        let err = collect(&spec()).unwrap_err();
+        assert!(err.message.contains("wrote no JFR recording"), "{}", err.message);
         std::fs::write(&file, "not a recording").unwrap();
         assert!(collect(&spec()).unwrap_err().message.contains("no JFR header"));
         std::fs::write(&file, include_bytes!("../testdata/busy.jfr")).unwrap();
         let p = collect(&spec()).unwrap();
         assert_eq!((p.profiler.as_str(), p.unit.as_str(), p.total), ("JFR", "samples", 56.0));
+    }
+
+    #[test]
+    fn the_recordings_of_several_jvms_make_one_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("app_run.jfr"), include_bytes!("../testdata/busy.jfr")).unwrap();
+        std::fs::write(dir.path().join("lib_run.jfr"), include_bytes!("../testdata/busy.jfr")).unwrap();
+        // A JVM ended before it wrote anything, and the init script beside the recordings.
+        std::fs::write(dir.path().join("tool_run.jfr"), "").unwrap();
+        std::fs::write(dir.path().join("jfr.init.gradle"), "// not a recording").unwrap();
+        let spec = ProfileSpec::Jfr {
+            dir: dir.path().to_path_buf().into(),
+            root: dir.path().to_path_buf().into(),
+            mode: ProfileMode::Cpu,
+        };
+        assert_eq!(collect(&spec).unwrap().total, 112.0);
     }
 
     #[test]

@@ -125,6 +125,19 @@ export async function loadShelves(): Promise<ShelvedChangeList[]> {
   return shelves;
 }
 
+/** Reloads the shelves only when the list on disk changed (cheap enough to run after each VCS refresh). */
+export async function syncShelves(): Promise<void> {
+  const root = useVcs.getState().root;
+  const shelves = await call(commands.vcsShelves());
+  const current = useShelf.getState();
+  if (
+    useVcs.getState().root !== root ||
+    (current.loaded && JSON.stringify(current.shelves) === JSON.stringify(shelves))
+  )
+    return;
+  await loadShelves();
+}
+
 export function showShelf() {
   showLocalChanges("shelf");
   void loadShelves().catch(() => undefined);

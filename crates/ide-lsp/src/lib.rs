@@ -158,6 +158,8 @@ pub type PrepareFn = dyn Fn(&LanguageServerConfig, &Path, &CancellationToken) + 
 /// The servers a language uses, from its definition's list (user settings
 /// disable some and add others).
 pub type ServersFn = dyn Fn(&LanguageId, &[LanguageServerConfig]) -> Vec<LanguageServerConfig> + Send + Sync;
+/// Whether language servers may see a file edited without a project.
+pub type FileTrustFn = dyn Fn(&Path) -> bool + Send + Sync;
 type JdtRecoveryFn = dyn Fn(DocId, VirtualDocumentContent, &dyn Fn() -> bool) + Send + Sync;
 
 struct Attached {
@@ -498,6 +500,8 @@ pub struct LspManager {
     reconfigure_lock: tokio::sync::Mutex<()>,
     shutting_down: AtomicBool,
     execution_allowed: AtomicBool,
+    /// Set for a window editing loose files; see [`LspManager::set_loose_files`].
+    loose_files: RwLock<Option<Arc<FileTrustFn>>>,
     java_usages_warned: AtomicBool,
     /// java-debug DAP port → the module path whose jdtls serves it, and the session token
     /// java-debug 0.60.1+ requires on each connection.
@@ -878,6 +882,7 @@ impl LspManager {
             reconfigure_lock: tokio::sync::Mutex::new(()),
             shutting_down: AtomicBool::new(false),
             execution_allowed: AtomicBool::new(true),
+            loose_files: RwLock::new(None),
             java_usages_warned: AtomicBool::new(false),
             debug_servers: Mutex::new(HashMap::new()),
             configuration_cache: Arc::new(Mutex::new(Default::default())),
@@ -1176,7 +1181,22 @@ impl LspManager {
         is_local_jdtls(config) && self.jdtls_import_roots.read().iter().any(|root| path.starts_with(root))
     }
 
+    /// Files edited without a project: each is served only while `trusted` says so, from its own
+    /// folder and without workspace folders, so a server's project is the open files.
+    pub fn set_loose_files(&self, trusted: Box<FileTrustFn>) {
+        *self.loose_files.write() = Some(Arc::from(trusted));
+    }
+
+    /// Whether language servers may see the file at `path`.
+    fn may_serve(&self, path: &Path) -> bool {
+        let trusted = self.loose_files.read().clone();
+        trusted.is_none_or(|trusted| trusted(path))
+    }
+
     fn project_root_for(&self, path: &Path) -> PathBuf {
+        if self.loose_files.read().is_some() {
+            return path.parent().unwrap_or(&self.project_root).to_path_buf();
+        }
         self.content_roots
             .read()
             .iter()
@@ -1263,6 +1283,9 @@ impl LspManager {
     /// only files below one, and stands in for no other. One that a server before
     /// it `replaces` is left out while that server serves the file.
     fn servers_for(&self, language: &LanguageId, path: &Path) -> Vec<Arc<Server>> {
+        if !self.may_serve(path) {
+            return Vec::new();
+        }
         let mut out = self.declared_servers_for(language, path, true);
         let path = &*self.in_project_spelling(path);
         for server in self.servers.lock().iter().filter(|s| s.config.dynamic_documents && path.starts_with(&s.root)) {
@@ -1335,6 +1358,9 @@ impl LspManager {
     /// them there: whether a joined server serves the file is known once those
     /// before it run or turn out to be missing.
     fn wake_joined(&self, language: &LanguageId, path: &Path) {
+        if !self.may_serve(path) {
+            return;
+        }
         let path = &*self.in_project_spelling(path);
         for sc in self.language_servers(language).iter().filter(|sc| sc.joins.is_some() && self.in_scope(sc, path)) {
             let host = LanguageId::new(sc.joins.as_deref().unwrap_or_default());
@@ -1874,7 +1900,7 @@ impl LspManager {
     }
 
     fn initialize_params(&self, server: &Server) -> Value {
-        let root_uri = uri::path_to_uri(&server.root);
+        let root = self.loose_files.read().is_none().then_some(&server.root);
         let cfg = server.effective_config();
         let mut init_options =
             cfg.initialization_options.as_ref().and_then(|v| serde_json::to_value(v).ok()).unwrap_or(Value::Null);
@@ -1915,8 +1941,8 @@ impl LspManager {
             "processId": std::process::id(),
             "clientInfo": { "name": "OpenIDEA", "version": env!("CARGO_PKG_VERSION") },
             "locale": locale,
-            "rootPath": server.root.to_string_lossy(),
-            "rootUri": root_uri,
+            "rootPath": root.map(|root| root.to_string_lossy()),
+            "rootUri": root.map(|root| uri::path_to_uri(root)),
             "workspaceFolders": self.workspace_folders(server),
             "capabilities": caps::client_capabilities(),
             "trace": "off",
@@ -1944,6 +1970,9 @@ impl LspManager {
     }
 
     pub(crate) fn workspace_folders(&self, server: &Server) -> Value {
+        if self.loose_files.read().is_some() {
+            return Value::Null;
+        }
         json!(
             self.server_workspace_roots(server)
                 .iter()
@@ -4608,6 +4637,10 @@ impl LspManager {
                 }
             }
         }
+        // Loose files are no workspace a server of another file would need to follow.
+        if self.loose_files.read().is_some() {
+            return out;
+        }
         let running: Vec<Arc<Server>> = self.servers.lock().iter().filter(|s| s.running().is_some()).cloned().collect();
         for s in running {
             if !out.iter().any(|o| o.id == s.id) {
@@ -6396,7 +6429,8 @@ impl LspManager {
 
     /// A server enabled again shadows the fallbacks attached in its place, and a
     /// fallback that took over may replace a server attached earlier: they leave the
-    /// open documents, and stop once no document uses them.
+    /// open documents, and stop once no document uses them. So do the servers of a
+    /// loose file that is no longer trusted.
     async fn detach_shadowed_fallbacks(&self) {
         let open: Vec<(DocId, LanguageId, PathBuf)> = self
             .docs
@@ -6416,7 +6450,8 @@ impl LspManager {
                 .iter()
                 .filter(|a| {
                     !wanted.iter().any(|w| w.id == a.server.id)
-                        && (a.server.config.dynamic_documents
+                        && (!self.may_serve(&path)
+                            || a.server.config.dynamic_documents
                             || configs.iter().any(|c| (c.fallback || c.joins.is_some()) && c.name == a.server.name)
                             || configs.iter().any(|c| c.replaces.contains(&a.server.name))
                             || (a.server.name == "clangd" && wanted.iter().any(|s| s.name == arduino::SERVER)))
@@ -6464,7 +6499,7 @@ impl LspManager {
             return;
         }
         for s in &detached {
-            tracing::info!("{}: shadowed by an enabled server, stopping", s.name);
+            tracing::info!("{}: serves no open document any more, stopping", s.name);
             self.stop_instance(s, true).await;
         }
         self.forget(&detached);
