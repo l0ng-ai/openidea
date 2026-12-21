@@ -136,6 +136,19 @@
 .gridStriped .gridRow:not(.gridHeader) .rowNumber {
   border-bottom-color: transparent;
 }
+/* Every row that holds a selected cell and its row number, as IDEA's SelectionColorLayer paints them
+   (getCellBackground, getRowHeaderBackground): GRID_CURRENT_ROW (the caret row colour) in a plain grid, and
+   Table.hoverBackground in a striped grid, whose stripes already use the caret row colour. Each rule is more
+   specific than the ones it overrides (.rowStripe, .rowNumber and the plain grid's rules here). Selected and
+   matched cells paint their own background above this. The header row is never a current row. */
+.rowCurrent,
+.rowCurrent .rowNumber {
+  background-color: var(--bg-current-line);
+}
+.gridStriped .rowCurrent,
+.gridStriped .rowCurrent .rowNumber {
+  background-color: var(--bg-grid-row-hover);
+}
 .rowDeleted .cell {
   text-decoration: line-through;
   color: var(--fg-muted);

@@ -1132,6 +1132,7 @@ export function Grid(props: GridProps) {
               className={clsx(
                 styles.gridRow,
                 striped && r % 2 === 1 && styles.rowStripe,
+                rowSelected(r) && styles.rowCurrent,
                 state === "deleted" && styles.rowDeleted,
                 state === "inserted" && styles.rowInserted,
               )}
