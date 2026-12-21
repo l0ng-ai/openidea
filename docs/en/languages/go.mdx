@@ -37,7 +37,9 @@ GOROOT and the module cache appear under **External Libraries** in the Project v
 
 ## Run and test
 
-OpenIDEA detects run configurations for each module (every `go.mod` in the project, or the modules listed in `go.work`):
+A root `go.work` defines which modules get run and test configurations. Otherwise OpenIDEA looks for `go.mod` files even in deeply nested directories such as `services/team/notes/api`, skipping excluded folders, dependencies and build outputs. The search is bounded for large repositories. List modules in `go.work` to include them regardless of depth.
+
+When the project has no build of its own, **Build Project** builds each discovered Go module. Each module gets the following configurations.
 
 | Configuration         | When                                |
 | --------------------- | ----------------------------------- |

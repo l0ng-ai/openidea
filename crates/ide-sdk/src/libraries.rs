@@ -186,7 +186,6 @@ fn library_project_roots(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, cancel: 
             "package.json",
             "pnpm-workspace.yaml",
             "Cargo.toml",
-            "go.mod",
             "go.work",
             "Gemfile",
             ".ruby-version",
@@ -205,6 +204,11 @@ fn library_project_roots(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, cancel: 
             || [".venv", "venv", ".pixi"].iter().any(|name| dir.join(name).is_dir())
             || dir == root
     });
+    // A workspace lists its members explicitly below. Standalone modules can live
+    // deeper than the other ecosystems' discovery limit.
+    if !root.join("go.work").is_file() {
+        roots.extend(ide_core::go::discover_modules(root, skip_dir, cancel));
+    }
     let mut scanned = std::collections::HashSet::new();
     let mut index = 0;
     while index < roots.len() && !cancel.is_cancelled() {
@@ -2014,6 +2018,22 @@ mod cargo_target_tests {
 #[cfg(test)]
 mod go_cache_tests {
     use super::*;
+
+    #[test]
+    fn go_libraries_follow_deep_modules_and_respect_exclusions_and_workspace_membership() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let api = root.join("services/team/notes/api");
+        let shared = root.join("shared");
+        for dir in [&shared, &api, &root.join("services/excluded/team/lib"), &root.join("vendor/example.com/lib")] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("go.mod"), "module example.com/test\n").unwrap();
+        }
+        let roots = || library_project_roots(root, &|dir| dir.ends_with("excluded"), &CancellationToken::new());
+        assert_eq!(roots(), [root.to_path_buf(), api.clone(), shared]);
+        std::fs::write(root.join("go.work"), "go 1.22\nuse ./services/team/notes/api\n").unwrap();
+        assert_eq!(roots(), [root.to_path_buf(), api]);
+    }
 
     #[test]
     fn library_discovery_includes_declared_workspace_members_beyond_the_search_depth() {

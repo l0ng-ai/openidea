@@ -42,7 +42,7 @@ pub use encoding::{
 };
 pub use packages::find_package_dir;
 pub use private::create_private_dir;
-pub use rules::ExcludeMatcher;
+pub use rules::{ExcludeMatcher, GitignoreStack};
 #[cfg(windows)]
 pub use watch::RecursiveWatchSet;
 pub use watch::{WatchMode, WatchScope, Watcher};
