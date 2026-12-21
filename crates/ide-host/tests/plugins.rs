@@ -7065,6 +7065,60 @@ fn fetch_stream_reads_events_before_the_body_ends() {
     assert_eq!(out.as_deref(), Some("200|message:one|delta:two|done"));
 }
 
+/// A plugin's WebSocket sends `send-text` as a text frame and `send` as a binary one;
+/// `send-text` is refused to a plugin declaring an API older than 1.26.
+#[test]
+fn websocket_text_and_binary_frames_reach_the_server() {
+    use tokio_tungstenite::tungstenite::{Message, accept};
+    fn frames_server() -> (String, std::thread::JoinHandle<Vec<Message>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://localhost:{}/socket", listener.local_addr().unwrap().port());
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut socket = accept(stream).unwrap();
+            let mut frames = Vec::new();
+            while let Ok(message) = socket.read() {
+                match message {
+                    Message::Text(_) | Message::Binary(_) => frames.push(message),
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            frames
+        });
+        (url, server)
+    }
+    fn grant(f: &Fixture) {
+        f.host.set_capability("api14", "net:localhost", true).unwrap();
+        f.host.set_capability("api14", "project.read", true).unwrap();
+    }
+
+    let old = fixture(Limits::default());
+    old.host.install_from_dir(&sample("api14"), &Consent::default()).unwrap();
+    grant(&old);
+    let (url, server) = frames_server();
+    let err = old.run("api14", "websocket", Some(&url)).unwrap_err();
+    assert!(err.contains("net.websocket.send-text") && err.contains("1.26"), "{err}");
+    drop(old);
+    assert!(server.join().unwrap().is_empty());
+
+    let f = fixture(Limits::default());
+    let copy = f._tmp.path().join("api14-126");
+    copy_dir(&sample("api14"), &copy);
+    let manifest_path = copy.join("plugin.toml");
+    let manifest = std::fs::read_to_string(&manifest_path).unwrap().replace("^1.5", "^1.26");
+    std::fs::write(&manifest_path, manifest).unwrap();
+    f.host.install_from_dir(&copy, &Consent::default()).unwrap();
+    grant(&f);
+    let (url, server) = frames_server();
+    f.run("api14", "websocket", Some(&url)).unwrap();
+    assert_eq!(
+        server.join().unwrap(),
+        [Message::Text(r#"{"type":"hello"}"#.into()), Message::Binary(b"binary".to_vec().into())]
+    );
+}
+
 /// `net:ask`: a first request to a host outside the manifest asks the user
 /// from an invoking window ("once" allows this request, "always" remembers
 /// the host, refusal and dismissal deny). Background calls are denied without

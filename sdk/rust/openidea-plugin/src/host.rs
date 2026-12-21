@@ -954,6 +954,10 @@ mod imp {
         connection.send(bytes).map_err(error)
     }
 
+    pub fn websocket_send_text(connection: &WebSocketRes, text: &str) -> Result<(), Error> {
+        connection.send_text(text).map_err(error)
+    }
+
     pub fn websocket_drain(connection: &WebSocketRes, limit: u32) -> Result<WebSocketBatch, Error> {
         connection
             .drain(limit)
@@ -2340,8 +2344,13 @@ impl WebSocket {
     pub fn id(&self) -> u64 {
         imp::websocket_id(&self.inner)
     }
+    /// Sends a binary frame.
     pub fn send(&self, bytes: &[u8]) -> Result<(), Error> {
         imp::websocket_send(&self.inner, bytes)
+    }
+    /// Sends a text frame (API 1.26), for servers that only accept text.
+    pub fn send_text(&self, text: &str) -> Result<(), Error> {
+        imp::websocket_send_text(&self.inner, text)
     }
     pub fn drain(&self, limit: u32) -> Result<WebSocketBatch, Error> {
         imp::websocket_drain(&self.inner, limit)
