@@ -955,6 +955,7 @@ mod tests {
             merged_assets_dirs: Vec::new(),
             has_ui_tooling: false,
             compile_tasks: Vec::new(),
+            kotlin_fast_compile: None,
         };
         assert!(empty_model.is_empty());
 
