@@ -4,9 +4,10 @@
  */
 
 import { FontPicker } from "../../components/FontPicker";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Checkbox, type SelectOption, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import { monoFontFamily } from "@/platform/fonts";
+import { useSettingsPageFocus } from "@/workbench/contributions";
 import { NumberInput, Row, SearchLabel, Select } from "../../components/Form";
 import { useLabelMatch, usePageContext, useSetting } from "../../components/context";
 import { FONT_WEIGHTS, fontWeightOf, fontWeightVars } from "@/platform/editorSettings";
@@ -48,27 +49,64 @@ function FontRow() {
 }
 
 function SizeRow() {
+  const rowRef = useRef<HTMLDivElement>(null);
+  const focusTimers = useRef<{ raf: number; timeout: number } | null>(null);
+  const { focus, consume } = useSettingsPageFocus();
   const [size, setSize] = useSetting<number>("editor.fontSize");
   const [line, setLine] = useSetting<number>("editor.lineHeight");
   const sizeId = useId();
   const lineId = useId();
+
+  useEffect(() => {
+    return () => {
+      if (!focusTimers.current) return;
+      cancelAnimationFrame(focusTimers.current.raf);
+      window.clearTimeout(focusTimers.current.timeout);
+      focusTimers.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (focus !== "fontSize") return;
+    const row = rowRef.current;
+    if (!row) return;
+    consume();
+    if (focusTimers.current) {
+      cancelAnimationFrame(focusTimers.current.raf);
+      window.clearTimeout(focusTimers.current.timeout);
+    }
+    const highlightClass = styles.focusedRow;
+    if (highlightClass) row.classList.add(highlightClass);
+    row.scrollIntoView({ block: "center", inline: "nearest" });
+    const raf = requestAnimationFrame(() => {
+      document.getElementById(sizeId)?.focus({ preventScroll: true });
+    });
+    const timeout = window.setTimeout(() => {
+      if (highlightClass) row.classList.remove(highlightClass);
+      focusTimers.current = null;
+    }, 2200);
+    focusTimers.current = { raf, timeout };
+  }, [focus, consume, sizeId]);
+
   return (
-    <Row label="Size" htmlFor={sizeId} className={styles.fontRow}>
-      <NumberInput id={sizeId} value={size} onChange={setSize} {...LIMITS.fontSize} aria-label="Size" unit="px" />
-      <span className={styles.inline}>
-        <label htmlFor={lineId} className={styles.inlineLabel}>
-          <SearchLabel text="Line height" />
-        </label>
-        <NumberInput
-          id={lineId}
-          value={line}
-          onChange={setLine}
-          {...LIMITS.lineHeight}
-          aria-label="Line height"
-          unit="px"
-        />
-      </span>
-    </Row>
+    <div ref={rowRef}>
+      <Row label="Size" htmlFor={sizeId} className={styles.fontRow}>
+        <NumberInput id={sizeId} value={size} onChange={setSize} {...LIMITS.fontSize} aria-label="Size" unit="px" />
+        <span className={styles.inline}>
+          <label htmlFor={lineId} className={styles.inlineLabel}>
+            <SearchLabel text="Line height" />
+          </label>
+          <NumberInput
+            id={lineId}
+            value={line}
+            onChange={setLine}
+            {...LIMITS.lineHeight}
+            aria-label="Line height"
+            unit="px"
+          />
+        </span>
+      </Row>
+    </div>
   );
 }
 
