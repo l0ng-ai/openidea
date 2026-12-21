@@ -1874,6 +1874,9 @@ impl DebugManager {
             while !s.terminated.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
+            // java-analyzer's `terminate` ends the JVM it ran in the IDE's terminal: let it exit
+            // with its own status before the session's cleanup kills it.
+            crate::session::wait_for_program(s).await;
         }
         // An adapter answers `disconnect` before the program it launched has exited, and that
         // program keeps its port until it is gone. Reporting the session as terminated then
