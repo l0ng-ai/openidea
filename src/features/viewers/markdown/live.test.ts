@@ -2,7 +2,7 @@ import { EditorState } from "@codemirror/state";
 import { BlockType, EditorView, type BlockInfo } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { _emitEditorEvent, editorContributions, type EditorDocContext } from "@/editor/api";
-import { installMarkdownSourceScroll, registerMarkdownLiveSource, useLiveMarkdown } from "./live";
+import { installMarkdownSourceScroll, registerMarkdownLiveSource, scrollMarkdownSource, useLiveMarkdown } from "./live";
 
 const ctx: EditorDocContext = { doc: 1, path: "/p/README.md", language: "markdown", uiMode: null, readOnly: false };
 
@@ -86,6 +86,37 @@ describe("Markdown source scroll", () => {
     scroller.scrollTop = 75;
     scroller.dispatchEvent(new Event("scroll"));
     expect(position()).toMatchObject({ topLine: 1.5, sourceAtEnd: false, scrollSeq: 3 });
+  });
+
+  it("follows the preview's position, correcting estimated heights, until the user turns to the source", () => {
+    vi.spyOn(view, "requestMeasure").mockImplementation((request) => {
+      if (request) request.write?.(request.read(view), view);
+    });
+    vi.spyOn(view, "inView", "get").mockReturnValue(true);
+    const scroller = view.scrollDOM;
+    vi.spyOn(view, "documentTop", "get").mockImplementation(() => 100 - scroller.scrollTop);
+    vi.spyOn(view, "lineBlockAtHeight").mockReturnValue(sourceBlock(2, 50, 40));
+    // The line's estimated offset grows once the lines above it are measured.
+    vi.spyOn(view, "lineBlockAt")
+      .mockReturnValueOnce(sourceBlock(2, 50, 40))
+      .mockReturnValue(sourceBlock(2, 90, 40));
+    const state = () => useLiveMarkdown.getState()[ctx.path];
+
+    scrollMarkdownSource(view, 1.5, false);
+    expect(scroller.scrollTop).toBe(110);
+    scroller.dispatchEvent(new Event("scroll"));
+    expect(state()?.scrollFromPreview).toBe(true);
+    const { scrollSeq } = state()!;
+
+    // Late measuring moves the source's position; that is still no scroll of the user's.
+    vi.spyOn(view, "lineBlockAtHeight").mockReturnValue(sourceBlock(3, 90, 40));
+    scroller.dispatchEvent(new Event("scroll"));
+    expect(state()).toMatchObject({ topLine: 2.5, scrollFromPreview: true });
+
+    view.dom.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+    scroller.dispatchEvent(new Event("scroll"));
+    expect(state()?.scrollFromPreview).toBe(false);
+    expect(state()!.scrollSeq).toBeGreaterThan(scrollSeq);
   });
 
   it("weights the top visual row by the source characters in that wrap", () => {

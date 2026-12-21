@@ -679,11 +679,8 @@ export function previewOffsetForLine(
   return bottom + ((line - endLine) / (b.line - endLine)) * (b.top - bottom);
 }
 
-/** Source line of the block at the top of a preview scrolled to `offset`: the first one if none is above it. */
-export function previewLineAtOffset(
-  blocks: ReadonlyArray<{ line: number; top: number; lineAtOffset?: (offset: number) => number | undefined }>,
-  offset: number,
-): number {
+/** Index of the block at the top of a preview scrolled to `offset`: the first one if none is above it. */
+function blockIndexAt(blocks: ReadonlyArray<{ top: number }>, offset: number): number {
   // Read only the offsets needed for the lookup. Reading every block's layout on each
   // scroll frame stutters on dense previews, and cached offsets would miss later reflows.
   let lo = 0;
@@ -693,6 +690,35 @@ export function previewLineAtOffset(
     if (blocks[mid]!.top <= offset + 1) lo = mid + 1;
     else hi = mid;
   }
-  const block = blocks[Math.max(0, lo - 1)];
+  return Math.max(0, lo - 1);
+}
+
+/** Source line of the block at the top of a preview scrolled to `offset`: the first one if none is above it. */
+export function previewLineAtOffset(
+  blocks: ReadonlyArray<{ line: number; top: number; lineAtOffset?: (offset: number) => number | undefined }>,
+  offset: number,
+): number {
+  const block = blocks[blockIndexAt(blocks, offset)];
   return block?.lineAtOffset?.(offset) ?? block?.line ?? 0;
+}
+
+/** Source line at `offset` of the preview, with the progress through it: the inverse of `previewOffsetForLine`. */
+export function previewPositionAtOffset(
+  blocks: Parameters<typeof previewOffsetForLine>[0],
+  offset: number,
+  end: number,
+  sourceOffsets?: readonly number[],
+): number {
+  const index = blockIndexAt(blocks, offset);
+  const block = blocks[index];
+  if (!block || offset <= 0) return 0;
+  // Search inside the block at the offset: looking up a line measures the block it is in.
+  let lo = block.line;
+  let hi = blocks[index + 1]?.line ?? block.endLine ?? block.line + 1;
+  while (hi - lo > 0.001) {
+    const mid = (lo + hi) / 2;
+    if (previewOffsetForLine(blocks, mid, end, sourceOffsets) <= offset) lo = mid;
+    else hi = mid;
+  }
+  return lo;
 }
