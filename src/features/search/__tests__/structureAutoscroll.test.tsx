@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { _emitEditorEvent, setShownLine } from "@/editor/api";
 import type { OutlineItem } from "@/platform/ipc";
+import { useTabs } from "@/editor/core/controller";
+import { setEditorOutline } from "@/workbench/contributions";
 
 vi.mock("../structure/store", async (orig) => ({
   ...(await orig<typeof import("../structure/store")>()),
@@ -53,6 +55,45 @@ describe("Structure Autoscroll from Source", () => {
     act(() => setShownLine(path, null));
     expect(selected()?.textContent).toContain("H1");
   });
+});
+
+it("shows the outline of the selected custom editor and navigates its own tab", () => {
+  const first = vi.fn();
+  const second = vi.fn();
+  const input = { kind: "pluginEditor", key: "pluginEditor:paper", path: "/p/paper.pdf" };
+  const tab = (id: string) => ({ id, input, preview: false, pinned: false });
+  const previous = useTabs.getState();
+  const options = useStructureOptions.getState();
+  useTabs.setState({
+    activePane: "left",
+    panes: {
+      left: { id: "left", tabs: [tab("one")], active: "one", mru: ["one"] },
+      right: { id: "right", tabs: [tab("two")], active: "two", mru: ["two"] },
+    },
+  });
+  setEditorOutline("one", {
+    nodes: [{ id: "1", label: "First", children: [{ id: "1.1", label: "Chapter", children: [] }] }],
+    navigate: first,
+  });
+  setEditorOutline("two", { nodes: [{ id: "2", label: "Second", children: [] }], navigate: second });
+  useStructureOptions.setState({ autoscrollToSource: true });
+  try {
+    render(<StructureView />);
+    expect(screen.getAllByRole("treeitem").map((row) => row.textContent)).toEqual(["First", "Chapter"]);
+    fireEvent.mouseDown(screen.getByRole("treeitem", { name: "Chapter" }), { button: 0 });
+    expect(first).toHaveBeenCalledWith("1.1");
+    expect(second).not.toHaveBeenCalled();
+    act(() => useTabs.setState({ activePane: "right" }));
+    expect(screen.getAllByRole("treeitem").map((row) => row.textContent)).toEqual(["Second"]);
+    fireEvent.doubleClick(screen.getByRole("treeitem", { name: "Second" }));
+    expect(second).toHaveBeenCalledWith("2");
+  } finally {
+    cleanup();
+    useTabs.setState(previous);
+    setEditorOutline("one", null);
+    setEditorOutline("two", null);
+    useStructureOptions.setState(options);
+  }
 });
 
 describe("Structure outline", () => {
