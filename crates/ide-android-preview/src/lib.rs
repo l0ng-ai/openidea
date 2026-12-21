@@ -6,4 +6,5 @@ pub mod compose;
 pub mod engine;
 pub mod jdk;
 pub mod res;
+pub mod scanner;
 pub mod worker;
