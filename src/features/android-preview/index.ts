@@ -3,10 +3,10 @@
  * and `*.kt` text editor wrapper (lightweight per-tab `@Preview` detection, zero disk I/O in `matches`)
  * and the `android.preview.*` workbench actions.
  */
-import { activeEditor } from "@/editor/api";
+import { activeEditor, registerEditorContribution } from "@/editor/api";
 import { registerActions, type Action } from "@/platform/actions";
 import { lazyComponent } from "@/ui";
-import { registerTextEditorWrapper } from "@/workbench/contributions";
+import { registerFileIconThumbnailProvider, registerTextEditorWrapper } from "@/workbench/contributions";
 import { AndroidPreviewLayoutActions } from "./LayoutActions";
 import {
   isTabPreviewAvailable,
@@ -17,6 +17,8 @@ import {
   type AndroidPreviewMode,
 } from "./modes";
 import { isAndroidPreviewCandidatePath } from "./paths";
+import { vectorPreviewGutter } from "./vectorGutter";
+import { vectorFileIconThumbnailProvider } from "./vectorIconCache";
 
 function resolveTargetTab(arg: unknown): string | null {
   if (typeof arg === "string" && arg) return arg;
@@ -75,6 +77,12 @@ function previewActions(): Action[] {
 export function activate(): () => void {
   const disposers = [
     registerActions(previewActions()),
+    registerFileIconThumbnailProvider(vectorFileIconThumbnailProvider),
+    registerEditorContribution({
+      id: "androidPreview.vectorGutter",
+      order: 58,
+      extensions: (ctx) => [vectorPreviewGutter(ctx)],
+    }),
     registerTextEditorWrapper({
       id: "android.preview",
       matches: isAndroidPreviewCandidatePath,

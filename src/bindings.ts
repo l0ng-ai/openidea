@@ -480,6 +480,11 @@ export const commands = {
 	 */
 	androidPreviewDownloadJdk: (request: RequestId, onEvent: Channel<InstallEvent>) => typedError<AndroidPreviewStatus, IdeError>(__TAURI_INVOKE("android_preview_download_jdk", { request, onEvent })),
 	/**
+	 *  Parses Compose `ImageVector.Builder` Kotlin files and Android `<vector>` drawable XML files
+	 *  into standalone SVG previews in pure Rust (zero Gradle or JVM required).
+	 */
+	androidPreviewImageVectors: (filePath: string) => typedError<ParsedImageVector[], IdeError>(__TAURI_INVOKE("android_preview_image_vectors", { filePath })),
+	/**
 	 *  Downloads and verifies the pinned layoutlib preview engine (~188 MiB) into `<local_data>/android-preview/engine/<version>/`.
 	 * 
 	 *  Requires a trusted project (or Settings outside a restricted project); stops all running preview
@@ -17218,6 +17223,21 @@ export type P4WorkspaceInfo = {
 export type PackageFile = {
 	path: string,
 	text: string,
+};
+
+/**  One parsed `ImageVector.Builder(...)` icon discovered in a Kotlin source file. */
+export type ParsedImageVector = {
+	/**  Icon display name (`name = "..."` or enclosing `val`/`fun` identifier). */
+	name: string,
+	/**  1-based source line where the icon declaration or `ImageVector.Builder` starts. */
+	line: number,
+	defaultWidthDp: number | null,
+	defaultHeightDp: number | null,
+	viewportWidth: number | null,
+	viewportHeight: number | null,
+	pathCount: number,
+	/**  Standalone `<svg ...>...</svg>` markup ready for preview rendering. */
+	svg: string,
 };
 
 /**  A file of a partial commit: which of its changes against HEAD to commit. */

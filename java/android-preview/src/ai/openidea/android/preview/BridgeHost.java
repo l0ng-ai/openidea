@@ -1,10 +1,14 @@
 package ai.openidea.android.preview;
 
+import com.android.ide.common.rendering.api.DrawableParams;
 import com.android.ide.common.rendering.api.HardwareConfig;
 import com.android.ide.common.rendering.api.ILayoutPullParser;
 import com.android.ide.common.rendering.api.RecyclableImage;
+import com.android.ide.common.rendering.api.RenderParams;
 import com.android.ide.common.rendering.api.RenderSession;
 import com.android.ide.common.rendering.api.ResourceNamespace;
+import com.android.ide.common.rendering.api.ResourceValue;
+import com.android.ide.common.rendering.api.ResourceValueImpl;
 import com.android.ide.common.rendering.api.Result;
 import com.android.ide.common.rendering.api.SessionParams;
 import com.android.ide.common.resources.ResourceResolver;
@@ -12,12 +16,14 @@ import com.android.ide.common.resources.configuration.FolderConfiguration;
 import com.android.layoutlib.bridge.Bridge;
 import com.android.layoutlib.bridge.android.RenderParamsFlags;
 import com.android.resources.Density;
+import com.android.resources.ResourceType;
 import com.android.resources.ScreenOrientation;
 import com.android.resources.ScreenRound;
 import com.android.resources.ScreenSize;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -259,6 +265,26 @@ public final class BridgeHost {
         return PreviewClassScanner.scan(classDirs, combinedCp, sourceFile, expectedPackage);
     }
 
+    private static final String DEFAULT_ADAPTIVE_ICON_CIRCLE_MASK =
+            "M50,0A50,50,0,1,1,50,100A50,50,0,1,1,50,0Z";
+
+    private static String parentDirNameLower(Path file) {
+        Path parent = file != null ? file.getParent() : null;
+        Path name = parent != null ? parent.getFileName() : null;
+        return name != null ? name.toString().toLowerCase(Locale.ROOT) : "";
+    }
+
+    private static boolean isDrawableOrMipmapDir(String dirLower) {
+        return dirLower.equals("drawable")
+                || dirLower.startsWith("drawable-")
+                || dirLower.equals("mipmap")
+                || dirLower.startsWith("mipmap-");
+    }
+
+    private static boolean isMenuDir(String dirLower) {
+        return dirLower.equals("menu") || dirLower.startsWith("menu-");
+    }
+
     public synchronized RenderOutcome renderXml(
             Path layoutFile,
             Path outPng,
@@ -270,6 +296,11 @@ public final class BridgeHost {
             String theme,
             int apiLevel) throws Exception {
         ensureConfigured();
+        String parentDir = parentDirNameLower(layoutFile);
+        if (isDrawableOrMipmapDir(parentDir)) {
+            return renderDrawable(layoutFile, outPng, widthPx, heightPx, densityDpi, night, locale, theme, apiLevel);
+        }
+
         PreviewLayoutLog log = new PreviewLayoutLog();
         String language = extractLanguage(locale);
         FolderConfiguration folderConfig = ResourceSystem.createFolderConfiguration(
@@ -278,7 +309,14 @@ public final class BridgeHost {
                 aarResDirs, resDirs, folderConfig, theme, language);
         resolver.setLogger(log);
 
-        ILayoutPullParser parser = LayoutPullParser.fromFile(layoutFile, ResourceNamespace.RES_AUTO);
+        ILayoutPullParser parser;
+        if (isMenuDir(parentDir)) {
+            String syntheticMenuXml = MenuXmlPreview.buildSyntheticLayout(layoutFile, night);
+            parser = LayoutPullParser.fromXml(
+                    syntheticMenuXml, ResourceNamespace.RES_AUTO, layoutFile.getFileName().toString());
+        } else {
+            parser = LayoutPullParser.fromFile(layoutFile, ResourceNamespace.RES_AUTO);
+        }
         return executeRender(
                 parser,
                 SessionParams.RenderingMode.NORMAL,
@@ -294,6 +332,115 @@ public final class BridgeHost {
                 false,
                 apiLevel,
                 false);
+    }
+
+    private RenderOutcome renderDrawable(
+            Path drawableFile,
+            Path outPng,
+            int widthPx,
+            int heightPx,
+            int densityDpi,
+            boolean night,
+            String locale,
+            String theme,
+            int apiLevel) throws Exception {
+        PreviewLayoutLog log = new PreviewLayoutLog();
+        int canvasSize = Math.max(128, Math.min(512, Math.min(widthPx, heightPx)));
+        String language = extractLanguage(locale);
+        FolderConfiguration folderConfig = ResourceSystem.createFolderConfiguration(
+                canvasSize, canvasSize, densityDpi, night, locale, apiLevel);
+        ResourceResolver resolver = resourceSystem.buildResolver(
+                aarResDirs, resDirs, folderConfig, theme, language);
+        resolver.setLogger(log);
+
+        Density density = ResourceSystem.closestDensity(densityDpi);
+        HardwareConfig hw = new HardwareConfig(
+                canvasSize,
+                canvasSize,
+                density,
+                densityDpi,
+                densityDpi,
+                ScreenSize.NORMAL,
+                ScreenOrientation.PORTRAIT,
+                ScreenRound.NOTROUND,
+                false);
+        PreviewLayoutlibCallback callback = new PreviewLayoutlibCallback(
+                bridge, projectClassLoader, rClassRegistry, log, applicationId);
+        String parentDir = parentDirNameLower(drawableFile);
+        ResourceType resType = (parentDir.equals("mipmap") || parentDir.startsWith("mipmap-"))
+                ? ResourceType.MIPMAP
+                : ResourceType.DRAWABLE;
+        String fileName = drawableFile.getFileName().toString();
+        int dot = fileName.indexOf('.');
+        String resName = dot > 0 ? fileName.substring(0, dot) : fileName;
+        ResourceValue drawableValue = new ResourceValueImpl(
+                ResourceNamespace.RES_AUTO, resType, resName, drawableFile.toAbsolutePath().toString());
+
+        int sdk = apiLevel > 0 ? apiLevel : 35;
+        DrawableParams params = new DrawableParams(
+                drawableValue,
+                this,
+                hw,
+                resolver,
+                callback,
+                24,
+                sdk,
+                log);
+        params.setAssetRepository(new AssetRepositoryImpl(assetDirs));
+        params.setUiMode(night ? 0x20 : 0x10);
+        if (locale != null && !locale.isBlank()) {
+            params.setLocale(locale);
+        }
+        applyPublicFlag(params, "FLAG_KEY_ADAPTIVE_ICON_MASK_PATH", DEFAULT_ADAPTIVE_ICON_CIRCLE_MASK);
+        applyPublicFlag(params, "FLAG_KEY_USE_THEMED_ICON", Boolean.TRUE);
+
+        ClassLoader previousTccl = Thread.currentThread().getContextClassLoader();
+        BufferedImage image;
+        try {
+            Thread.currentThread().setContextClassLoader(projectClassLoader);
+            Result result = bridge.renderDrawable(params);
+            if (result == null || !result.isSuccess()) {
+                String status = result != null ? String.valueOf(result.getStatus()) : "null";
+                String msg = result != null ? result.getErrorMessage() : "null result";
+                Throwable ex = result != null ? result.getException() : null;
+                if (ex != null) {
+                    ex.printStackTrace(System.err);
+                }
+                throw new IllegalStateException("Drawable render failed (status=" + status + "): " + msg, ex);
+            }
+            Object data = result.getData();
+            if (!(data instanceof BufferedImage rendered)) {
+                throw new IllegalStateException(
+                        "Bridge.renderDrawable returned unexpected data: " + (data != null ? data.getClass() : "null"));
+            }
+            image = rendered;
+        } finally {
+            Thread.currentThread().setContextClassLoader(previousTccl);
+        }
+
+        Path absOut = outPng.toAbsolutePath();
+        if (absOut.getParent() != null) {
+            Files.createDirectories(absOut.getParent());
+        }
+        ImageIO.write(image, "PNG", absOut.toFile());
+        return new RenderOutcome(
+                absOut,
+                image.getWidth(),
+                image.getHeight(),
+                log.snapshot(),
+                projectClassLoader.getFilteredStubEntries().size());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> void applyPublicFlag(RenderParams params, String flagFieldName, T value) {
+        try {
+            Field field = RenderParamsFlags.class.getField(flagFieldName);
+            Object keyObj = field.get(null);
+            if (keyObj instanceof SessionParams.Key<?> key) {
+                params.setFlag((SessionParams.Key<T>) key, value);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     public synchronized RenderOutcome renderCompose(

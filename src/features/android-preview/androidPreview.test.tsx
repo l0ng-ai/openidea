@@ -14,11 +14,16 @@ import type {
 } from "@/platform/ipc";
 import {
   hasComposePreviewInKotlin,
+  hasImageVectorInKotlin,
+  isAndroidDrawableXmlPath,
   isAndroidLayoutXmlPath,
+  isAndroidMenuXmlPath,
   isAndroidPreviewCandidatePath,
+  isAndroidPreviewXmlPath,
   isAndroidResourceRelatedPath,
   isKotlinSourcePath,
 } from "./paths";
+import { registerFileIconThumbnailProvider, useFileIconThumbnail } from "@/workbench/contributions";
 import { AndroidPreviewPane, SAVE_DEBOUNCE_MS } from "./AndroidPreviewPane";
 import { AndroidPreviewLayoutActions } from "./LayoutActions";
 import { modeOf, setAndroidPreviewAvailable, setAndroidPreviewMode, useAndroidPreviewModes } from "./modes";
@@ -59,6 +64,7 @@ vi.mock("@/platform/ipc", async (original) => {
     commands: {
       ...actual.commands,
       androidPreviewStatus: vi.fn(async () => ({ status: "ok", data: mocks.status })),
+      androidPreviewImageVectors: vi.fn(async () => ({ status: "ok", data: [] })),
       androidPreviewListPreviews: vi.fn(async (request: number, req: unknown) => {
         mocks.listCalls.push({ request, req });
         const next = mocks.listQueue.shift();
@@ -264,12 +270,57 @@ describe("Android layout XML & Compose Kotlin matchers", () => {
     expect(isAndroidLayoutXmlPath("/proj/app/src/main/res/layout/sub/nested.xml")).toBe(false);
     expect(isAndroidLayoutXmlPath("/proj/app/src/main/res/layout/readme.txt")).toBe(false);
     expect(isKotlinSourcePath("/proj/app/build.gradle.kts")).toBe(false);
+
+    expect(isAndroidDrawableXmlPath("/proj/app/src/main/res/drawable/badge.xml")).toBe(true);
+    expect(isAndroidDrawableXmlPath("/proj/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml")).toBe(true);
+    expect(isAndroidMenuXmlPath("/proj/app/src/main/res/menu/main_menu.xml")).toBe(true);
+    expect(isAndroidPreviewXmlPath("/proj/app/src/main/res/drawable/badge.xml")).toBe(true);
+    expect(isAndroidPreviewXmlPath("/proj/app/src/main/res/menu/main_menu.xml")).toBe(true);
+    expect(isAndroidPreviewCandidatePath("/proj/app/src/main/res/drawable/badge.xml")).toBe(true);
+    expect(isAndroidPreviewCandidatePath("/proj/app/src/main/res/menu/main_menu.xml")).toBe(true);
   });
 
   it("matches sibling resource files and AndroidManifest.xml for save refresh", () => {
     expect(isAndroidResourceRelatedPath("/proj/app/src/main/res/values/strings.xml")).toBe(true);
     expect(isAndroidResourceRelatedPath("D:\\proj\\app\\src\\main\\AndroidManifest.xml")).toBe(true);
     expect(isAndroidResourceRelatedPath("/proj/app/src/main/kotlin/MainActivity.kt")).toBe(false);
+  });
+
+  it("detects ImageVector.Builder in Kotlin source while ignoring comments and strings", () => {
+    expect(hasImageVectorInKotlin('val A = ImageVector.Builder(name = "A").build()')).toBe(true);
+    expect(hasImageVectorInKotlin('// ImageVector.Builder(name = "A")')).toBe(false);
+    expect(hasImageVectorInKotlin('val s = "ImageVector.Builder("')).toBe(false);
+  });
+
+  it("resolves contributed file icon thumbnails through workbench contributions", () => {
+    let thumb: string | null = null;
+    let notify: (() => void) | null = null;
+    const dispose = registerFileIconThumbnailProvider({
+      id: "test.vectorThumb",
+      matches: (p) => p.endsWith(".xml"),
+      get: () => thumb,
+      subscribe: (_path, _mtime, onChange) => {
+        notify = onChange;
+        return () => {
+          notify = null;
+        };
+      },
+    });
+    function Probe({ path }: { path: string }) {
+      const src = useFileIconThumbnail(path, 1);
+      return <span data-testid="thumb">{src ?? "none"}</span>;
+    }
+    try {
+      render(<Probe path="/proj/res/drawable/ic_star.xml" />);
+      expect(screen.getByTestId("thumb")).toHaveTextContent("none");
+      act(() => {
+        thumb = "data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E";
+        notify?.();
+      });
+      expect(screen.getByTestId("thumb")).toHaveTextContent("data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E");
+    } finally {
+      dispose();
+    }
   });
 
   it("detects Compose @Preview annotations and imports while ignoring comments and strings", () => {
