@@ -1773,6 +1773,28 @@ mod metric_tests {
         assert_eq!(opt_cmp, per_path, "one ancestor walk (plus shallow parent check) per indexed path");
     }
 
+    /// `set_scope` queues a reopened folder as removed: excluded, deleted and reopened before
+    /// the worker ran, its old files go.
+    #[test]
+    fn a_folder_reopened_after_it_was_deleted_leaves_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("build")).unwrap();
+        std::fs::write(root.join("build/gen.rs"), "fn generated() {}\n").unwrap();
+        std::fs::write(root.join("keep.rs"), "fn kept() {}\n").unwrap();
+        let shared = shared(&root);
+        shared.scan(None, &[], None, SystemTime::now()).unwrap();
+        assert_eq!(shared.data.read().file_count, 2);
+
+        std::fs::remove_dir_all(root.join("build")).unwrap();
+        // `/build` added then dropped again, both queued before the worker ran.
+        shared.process(vec![Job::PruneExcluded, Job::Removed(vec![root.join("build")])]);
+
+        let data = shared.data.read();
+        assert_eq!(data.file_count, 1);
+        assert!(data.get(&root.join("build/gen.rs")).is_none());
+    }
+
     #[test]
     fn removed_subtree_costs_one_key_scan_per_batch() {
         let dir = tempfile::tempdir().unwrap();

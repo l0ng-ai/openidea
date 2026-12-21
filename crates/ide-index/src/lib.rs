@@ -200,8 +200,9 @@ impl ProjectIndex {
 
     /// Changes what is indexed besides the root (content roots) and the exclude
     /// globs, rescanning in the background (unchanged files are not re-read).
-    /// When exclusions only tighten without changing roots, already-indexed
-    /// paths are pruned in place instead of re-walking the whole project.
+    /// When the walked roots stay and exclusions only tighten, or drop excludes
+    /// naming one path, already-indexed paths are pruned and those paths walked
+    /// in place of re-walking the whole project.
     /// Returns whether anything changed.
     pub fn set_scope(&self, content_roots: impl Into<IndexRoots>, excludes: Vec<String>) -> bool {
         let content_roots = content_roots.into();
@@ -213,19 +214,15 @@ impl ProjectIndex {
         // Compared with the filter this one actually replaces: another scope change may have
         // landed since `current` was read, and the jobs must answer for this step.
         let previous = self.shared.replace_filter(next.clone());
-        let reopened = if previous.strictly_narrowed(&content_roots, &excludes) {
-            Some((Vec::new(), true))
-        } else {
-            previous.reopened(&next)
-        };
-        match reopened {
+        match previous.reopened(&next) {
             // Only the folders that left the excludes can bring files back: walk those alone.
             Some((paths, narrowed)) => {
                 if narrowed {
                     self.shared.enqueue(Job::PruneExcluded);
                 }
+                // As removed: walked when there, dropped from the index when gone meanwhile.
                 if !paths.is_empty() {
-                    self.shared.enqueue(Job::Changed(paths));
+                    self.shared.enqueue(Job::Removed(paths));
                 }
             }
             None => self.shared.enqueue(Job::Rescan),
