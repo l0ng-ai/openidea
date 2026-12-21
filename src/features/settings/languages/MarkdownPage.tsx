@@ -1,16 +1,21 @@
-import { useId } from "react";
+import { useEffect, useId, useRef } from "react";
 import type {
   MarkdownDefaultViewMode,
   MarkdownPreviewLayout,
   MarkdownSoftLineBreaks,
   MdxExecutionPolicy,
 } from "@/bindings";
+import { useSettingsPageFocus } from "@/workbench/contributions";
 import { NumberInput, Row, Section, Select, SettingToggle } from "../components/Form";
 import { useSetting } from "../components/context";
+import styles from "./MarkdownPage.module.css";
 
 /** Languages & Frameworks › Markdown, after IDEA's: application-level, preview font size follows the editor font until set. */
 export function MarkdownPage() {
   const id = useId();
+  const fontRowRef = useRef<HTMLDivElement>(null);
+  const focusTimers = useRef<{ raf: number; timeout: number } | null>(null);
+  const { focus, consume } = useSettingsPageFocus();
   const [defaultViewMode, setDefaultViewMode] = useSetting<MarkdownDefaultViewMode>(
     "languages.markdown.defaultViewMode",
   );
@@ -21,6 +26,38 @@ export function MarkdownPage() {
   const [editorSize] = useSetting<number>("editor.fontSize");
   const [runCommands] = useSetting<boolean>("languages.markdown.runCommands");
   const [directory, setDirectory] = useSetting<"project" | "file" | null>("languages.markdown.commandDirectory");
+
+  useEffect(() => {
+    return () => {
+      if (!focusTimers.current) return;
+      cancelAnimationFrame(focusTimers.current.raf);
+      window.clearTimeout(focusTimers.current.timeout);
+      focusTimers.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (focus !== "previewFontSize") return;
+    const row = fontRowRef.current;
+    if (!row) return;
+    consume();
+    if (focusTimers.current) {
+      cancelAnimationFrame(focusTimers.current.raf);
+      window.clearTimeout(focusTimers.current.timeout);
+    }
+    const highlightClass = styles.focusedRow;
+    if (highlightClass) row.classList.add(highlightClass);
+    row.scrollIntoView({ block: "center", inline: "nearest" });
+    const raf = requestAnimationFrame(() => {
+      document.getElementById(id)?.focus({ preventScroll: true });
+    });
+    const timeout = window.setTimeout(() => {
+      if (highlightClass) row.classList.remove(highlightClass);
+      focusTimers.current = null;
+    }, 2200);
+    focusTimers.current = { raf, timeout };
+  }, [focus, consume, id]);
+
   return (
     <>
       <Section title="Preview">
@@ -38,22 +75,24 @@ export function MarkdownPage() {
         <Row label="Preview layout">
           <Select value={layout} options={PREVIEW_LAYOUTS} onChange={setLayout} aria-label="Preview layout" />
         </Row>
-        <Row
-          label="Preview font size"
-          htmlFor={id}
-          hint="Also used by Markdown cells in Jupyter notebooks. Defaults to the editor font size, independent of the UI font size."
-        >
-          <NumberInput
-            id={id}
-            value={size ?? editorSize}
-            onChange={setSize}
-            min={8}
-            max={72}
-            integer
-            unit="px"
-            aria-label="Preview font size"
-          />
-        </Row>
+        <div ref={fontRowRef}>
+          <Row
+            label="Preview font size"
+            htmlFor={id}
+            hint="Also used by Markdown cells in Jupyter notebooks. Defaults to the editor font size, independent of the UI font size."
+          >
+            <NumberInput
+              id={id}
+              value={size ?? editorSize}
+              onChange={setSize}
+              min={8}
+              max={72}
+              integer
+              unit="px"
+              aria-label="Preview font size"
+            />
+          </Row>
+        </div>
         <Row
           label="Soft line breaks"
           hint="Choose whether a single newline inside a paragraph collapses into a space or renders as a line break."
