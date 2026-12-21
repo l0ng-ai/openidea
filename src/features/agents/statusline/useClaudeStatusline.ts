@@ -83,7 +83,7 @@ class StatuslinePoll {
     lastStarts.set(this.taskKey, started);
     const id = nextRequestId();
     this.request = id;
-    const result = await call(commands.agentStatusline(this.taskId, null, id)).catch(() => null);
+    const result = await call(commands.agentStatusline(this.taskId, id)).catch(() => null);
     if (this.request !== id) return;
     this.request = null;
     this.text = result?.text ?? null;

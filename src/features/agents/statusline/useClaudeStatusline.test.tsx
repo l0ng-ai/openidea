@@ -249,7 +249,7 @@ describe.each(["claude", "claude-acp"])("useClaudeStatusline for %s", (provider)
     const finish = defer();
     const { rerender, result } = mount();
     await advance(5000);
-    const id = vi.mocked(commands.agentStatusline).mock.calls[0]![2];
+    const id = vi.mocked(commands.agentStatusline).mock.calls[0]![1];
     rerender({ ...task, model: "opus" });
     await advance();
     expect(commands.cancelRequest).toHaveBeenCalledWith(id);
@@ -267,7 +267,7 @@ describe.each(["claude", "claude-acp"])("useClaudeStatusline for %s", (provider)
     const finishOther = defer();
     rerender(other);
     await advance();
-    expect(commands.agentStatusline).toHaveBeenLastCalledWith(other.id, null, expect.any(Number));
+    expect(commands.agentStatusline).toHaveBeenLastCalledWith(other.id, expect.any(Number));
     await finish("wrong task");
     expect(result.current.text).toBeNull();
     act(() => project(true, true, "/elsewhere"));
