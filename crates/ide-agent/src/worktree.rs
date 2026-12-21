@@ -1509,18 +1509,14 @@ struct RepoSnapshotRow {
     renamed_from: Option<String>,
 }
 
-fn snapshot_one_repo(
+fn snapshot_repo_rows(
     base: &Path,
     nested: bool,
     roots: &[PathBuf],
     repo: &Repo,
-    cancel: Option<&CancellationToken>,
-) -> IdeResult<Vec<RepoSnapshotRow>> {
-    let entries = match cancel {
-        Some(cancel) => repo.status_cancellable(cancel)?,
-        None => repo.status()?,
-    };
-    let mut rows = Vec::new();
+    entries: Vec<ide_vcs::FileStatus>,
+) -> Vec<RepoSnapshotRow> {
+    let mut rows = Vec::with_capacity(entries.len());
     for status in entries {
         let rel = if nested { nested_rel(base, repo, roots, &status.path) } else { Some(status.rel_path) };
         let rel_entry = rel.map(|rel| {
@@ -1532,7 +1528,21 @@ fn snapshot_one_repo(
             .and_then(|old| if nested { nested_rel(base, repo, roots, &repo.root().join(old)) } else { Some(old) });
         rows.push(RepoSnapshotRow { rel: rel_entry, renamed_from });
     }
-    Ok(rows)
+    rows
+}
+
+fn snapshot_one_repo(
+    base: &Path,
+    nested: bool,
+    roots: &[PathBuf],
+    repo: &Repo,
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<Vec<RepoSnapshotRow>> {
+    let entries = match cancel {
+        Some(cancel) => repo.status_cancellable(cancel)?,
+        None => repo.status()?,
+    };
+    Ok(snapshot_repo_rows(base, nested, roots, repo, entries))
 }
 
 fn snapshot_files(at: &TurnRepos, cancel: Option<&CancellationToken>) -> IdeResult<CheckoutSnapshot> {
@@ -2678,6 +2688,63 @@ pub(crate) fn put_back(
     Ok(restamped)
 }
 
+/// Committed file changes in `repo` since `start` (`from..to`), named from `at.base`.
+fn repo_committed_since(at: &TurnRepos, start: &TurnStart, repo: &Repo) -> IdeResult<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    let (Some(from), Some(to)) = (at.head_then(start, repo), repo.head()?.1) else {
+        return Ok(out);
+    };
+    if from == to {
+        return Ok(out);
+    }
+    let prefix = rel_in(&at.base, repo.root())?;
+    let named = |rel: String| if prefix.is_empty() { rel } else { format!("{prefix}/{rel}") };
+    for f in repo.diff_revisions(from, &to)? {
+        out.extend(f.old_path.map(named));
+        out.insert(named(f.path));
+    }
+    Ok(out)
+}
+
+/// Full working-tree snapshot and per-repo committed changes since `start`, for resyncing an
+/// incremental live-preview cursor after a watcher overflow or ignore-rule change.
+pub(crate) struct FullTurnDelta {
+    pub end: BTreeMap<String, Stamp>,
+    pub committed: BTreeMap<String, BTreeSet<String>>,
+    pub worktree: Vec<String>,
+    pub all: BTreeSet<String>,
+}
+
+pub(crate) fn changed_in_turn_full(
+    cwd: &Path,
+    start: &TurnStart,
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<FullTurnDelta> {
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err(IdeError::cancelled());
+    }
+    let Some(at) = TurnRepos::of(cwd)? else {
+        let worktree = changed_between(&start.before, &BTreeMap::new());
+        let all = worktree.iter().cloned().collect();
+        return Ok(FullTurnDelta { end: BTreeMap::new(), committed: BTreeMap::new(), worktree, all });
+    };
+    let end = snapshot_files(&at, cancel)?.before;
+    let worktree = changed_between(&start.before, &end);
+    let mut all: BTreeSet<String> = worktree.iter().cloned().collect();
+    let mut committed = BTreeMap::new();
+    for repo in &at.repos {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(IdeError::cancelled());
+        }
+        let files = repo_committed_since(&at, start, repo)?;
+        if !files.is_empty() {
+            all.extend(files.iter().cloned());
+            committed.insert(root_key(repo.root()), files);
+        }
+    }
+    Ok(FullTurnDelta { end, committed, worktree, all })
+}
+
 /// The files that changed in `cwd` since the turn `start` began: in the working tree (as
 /// `changed_between` sees them), and in the commits made since.
 pub(crate) fn changed_in_turn(cwd: &Path, start: &TurnStart) -> IdeResult<(Vec<String>, BTreeSet<String>)> {
@@ -2689,6 +2756,54 @@ pub(crate) fn changed_in_turn_cancellable(
     start: &TurnStart,
     cancel: Option<&CancellationToken>,
 ) -> IdeResult<(Vec<String>, BTreeSet<String>)> {
+    let full = changed_in_turn_full(cwd, start, cancel)?;
+    Ok((full.worktree, full.all))
+}
+
+fn canonical_or_parent(path: &Path) -> PathBuf {
+    if let Ok(canon) = ide_core::canonicalize(path) {
+        return canon;
+    }
+    // Removed files cannot be canonicalized directly; canonicalize the deepest existing ancestor.
+    let mut tail = Vec::new();
+    let mut cur = path;
+    while let Some(name) = cur.file_name() {
+        tail.push(name.to_os_string());
+        let Some(parent) = cur.parent() else { break };
+        if let Ok(mut canon) = ide_core::canonicalize(parent) {
+            for part in tail.into_iter().rev() {
+                canon.push(part);
+            }
+            return canon;
+        }
+        cur = parent;
+    }
+    path.to_path_buf()
+}
+
+fn insert_snapshot_rows(live_end: &mut BTreeMap<String, Stamp>, rows: Vec<RepoSnapshotRow>) {
+    for row in rows {
+        if let Some((rel, st, _)) = row.rel {
+            live_end.insert(rel, st);
+        }
+        if let Some(old) = row.renamed_from {
+            live_end.entry(old).or_insert(None);
+        }
+    }
+}
+
+/// Incrementally updates `live_end` and `committed` using only `dirty_paths` (via pathspec-scoped
+/// `Repo::status_paths`) and `dirty_roots` (via full `Repo::status` + `HEAD` check on just those
+/// repositories), leaving untouched repositories at zero Git status work.
+pub(crate) fn changed_in_turn_scoped(
+    cwd: &Path,
+    start: &TurnStart,
+    live_end: &mut BTreeMap<String, Stamp>,
+    committed: &mut BTreeMap<String, BTreeSet<String>>,
+    dirty_paths: &[PathBuf],
+    dirty_roots: &[PathBuf],
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<(Vec<String>, BTreeSet<String>)> {
     if cancel.is_some_and(CancellationToken::is_cancelled) {
         return Err(IdeError::cancelled());
     }
@@ -2697,24 +2812,78 @@ pub(crate) fn changed_in_turn_cancellable(
         let all = worktree.iter().cloned().collect();
         return Ok((worktree, all));
     };
-    let end = snapshot_files(&at, cancel)?.before;
-    let worktree = changed_between(&start.before, &end);
-    let mut all: BTreeSet<String> = worktree.iter().cloned().collect();
-    for repo in &at.repos {
+    let roots: Vec<PathBuf> = at.repos.iter().map(|r| r.root().to_path_buf()).collect();
+    let mut full_repo_indices: BTreeSet<usize> = BTreeSet::new();
+    let mut scoped_by_repo: BTreeMap<usize, Vec<PathBuf>> = BTreeMap::new();
+
+    for root in dirty_roots {
+        let canon = canonical_or_parent(root);
+        if let Some(idx) = at.repos.iter().position(|r| r.root() == root || r.root() == canon) {
+            full_repo_indices.insert(idx);
+        }
+    }
+
+    for path in dirty_paths {
+        let resolved = if at.owner(path).is_some() { path.clone() } else { canonical_or_parent(path) };
+        let Some(owner) = at.owner(&resolved) else { continue };
+        let Some(idx) = at.repos.iter().position(|r| r.root() == owner.root()) else { continue };
+        if resolved == owner.root() {
+            full_repo_indices.insert(idx);
+        } else if !full_repo_indices.contains(&idx) {
+            scoped_by_repo.entry(idx).or_default().push(resolved);
+        }
+    }
+
+    // 1) Metadata-dirty repos (e.g. `git add` / `git commit` / `git checkout`): full status + HEAD
+    //    diff for only these repositories, leaving every other repository untouched.
+    for &idx in &full_repo_indices {
         if cancel.is_some_and(CancellationToken::is_cancelled) {
             return Err(IdeError::cancelled());
         }
-        let (Some(from), Some(to)) = (at.head_then(start, repo), repo.head()?.1) else { continue };
-        if from == to {
+        let repo = &at.repos[idx];
+        live_end.retain(|rel, _| at.owner(&at.base.join(rel)).is_none_or(|owner| owner.root() != repo.root()));
+        let rows = snapshot_one_repo(&at.base, at.nested, &roots, repo, cancel)?;
+        insert_snapshot_rows(live_end, rows);
+        let key = root_key(repo.root());
+        let files = repo_committed_since(&at, start, repo)?;
+        if files.is_empty() {
+            committed.remove(&key);
+        } else {
+            committed.insert(key, files);
+        }
+    }
+
+    // 2) Worktree-dirty repos: pathspec-scoped `status_paths` for only the changed paths.
+    for (idx, mine) in scoped_by_repo {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(IdeError::cancelled());
+        }
+        if full_repo_indices.contains(&idx) {
             continue;
         }
-        // Named from the base, as the working tree's files are.
-        let prefix = rel_in(&at.base, repo.root())?;
-        let named = |rel: String| if prefix.is_empty() { rel } else { format!("{prefix}/{rel}") };
-        for f in repo.diff_revisions(from, &to)? {
-            all.extend(f.old_path.map(named));
-            all.insert(named(f.path));
+        let repo = &at.repos[idx];
+        for path in &mine {
+            if let Ok(rel) = path.strip_prefix(&at.base) {
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                if !rel_str.is_empty() {
+                    let prefix = format!("{rel_str}/");
+                    live_end.remove(&rel_str);
+                    live_end.retain(|k, _| !k.starts_with(&prefix));
+                }
+            }
         }
+        let entries = match cancel {
+            Some(cancel) => repo.status_paths_cancellable(&mine, cancel)?,
+            None => repo.status_paths(&mine)?,
+        };
+        let rows = snapshot_repo_rows(&at.base, at.nested, &roots, repo, entries);
+        insert_snapshot_rows(live_end, rows);
+    }
+
+    let worktree = changed_between(&start.before, live_end);
+    let mut all: BTreeSet<String> = worktree.iter().cloned().collect();
+    for files in committed.values() {
+        all.extend(files.iter().cloned());
     }
     Ok((worktree, all))
 }
@@ -4776,7 +4945,7 @@ mod tests {
     #[test]
     fn changed_in_turn_cancellable_honours_token_and_matches_uncancelled() {
         let tmp = tempfile::tempdir().unwrap();
-        let repo = dunce::canonicalize(tmp.path()).unwrap().join("repo");
+        let repo = ide_core::canonicalize(tmp.path()).unwrap().join("repo");
         std::fs::create_dir(&repo).unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
         std::fs::write(repo.join("a.txt"), "one\n").unwrap();
@@ -4797,5 +4966,90 @@ mod tests {
             changed_in_turn_cancellable(&repo, &start, Some(&live)).unwrap(),
             changed_in_turn(&repo, &start).unwrap()
         );
+    }
+
+    #[test]
+    fn changed_in_turn_scoped_matches_full_scan_across_edits_deletes_reverts_and_commits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = ide_core::canonicalize(tmp.path()).unwrap();
+        let repo_a = workspace.join("repo-a");
+        let repo_b = workspace.join("repo-b");
+        let repo_c = workspace.join("repo-c");
+        for repo in [&repo_a, &repo_b, &repo_c] {
+            std::fs::create_dir_all(repo).unwrap();
+            git(repo, &["init", "-q", "-b", "main"]);
+            std::fs::write(repo.join("keep.txt"), "base\n").unwrap();
+            std::fs::write(repo.join("drop.txt"), "base\n").unwrap();
+            git(repo, &["add", "."]);
+            git(repo, &["commit", "-q", "-m", "init"]);
+        }
+        // Pre-existing dirty file in repo-a before the turn starts.
+        std::fs::write(repo_a.join("keep.txt"), "preexisting\n").unwrap();
+
+        let turn_dir = tmp.path().join("turn");
+        let start = start_turn(&workspace, &turn_dir).unwrap();
+        let mut live_end = start.before.clone();
+        let mut committed = BTreeMap::new();
+
+        // 1) Modify tracked file + add untracked file in repo-b.
+        let b_keep = repo_b.join("keep.txt");
+        let b_new = repo_b.join("new.txt");
+        std::fs::write(&b_keep, "turn edit\n").unwrap();
+        std::fs::write(&b_new, "untracked\n").unwrap();
+        let scoped = changed_in_turn_scoped(
+            &workspace,
+            &start,
+            &mut live_end,
+            &mut committed,
+            &[b_keep.clone(), b_new.clone()],
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(scoped, changed_in_turn(&workspace, &start).unwrap());
+        assert_eq!(scoped.1, ["repo-b/keep.txt", "repo-b/new.txt"].into_iter().map(str::to_owned).collect());
+
+        // 2) Delete tracked file in repo-c + further edit preexisting dirty file in repo-a.
+        let c_drop = repo_c.join("drop.txt");
+        let a_keep = repo_a.join("keep.txt");
+        std::fs::remove_file(&c_drop).unwrap();
+        std::fs::write(&a_keep, "preexisting + turn\n").unwrap();
+        let scoped = changed_in_turn_scoped(
+            &workspace,
+            &start,
+            &mut live_end,
+            &mut committed,
+            &[c_drop, a_keep.clone()],
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(scoped, changed_in_turn(&workspace, &start).unwrap());
+
+        // 3) Revert repo-b/keep.txt back to HEAD and remove repo-b/new.txt.
+        std::fs::write(&b_keep, "base\n").unwrap();
+        std::fs::remove_file(&b_new).unwrap();
+        let scoped =
+            changed_in_turn_scoped(&workspace, &start, &mut live_end, &mut committed, &[b_keep, b_new], &[], None)
+                .unwrap();
+        assert_eq!(scoped, changed_in_turn(&workspace, &start).unwrap());
+        assert!(!scoped.1.contains("repo-b/keep.txt"));
+        assert!(!scoped.1.contains("repo-b/new.txt"));
+
+        // 4) Revert preexisting dirty file in repo-a back to HEAD (still changed vs turn start!).
+        std::fs::write(&a_keep, "base\n").unwrap();
+        let scoped =
+            changed_in_turn_scoped(&workspace, &start, &mut live_end, &mut committed, &[a_keep], &[], None).unwrap();
+        assert_eq!(scoped, changed_in_turn(&workspace, &start).unwrap());
+        assert!(scoped.1.contains("repo-a/keep.txt"));
+
+        // 5) Commit a new file in repo-b (reported via VCS metadata root).
+        std::fs::write(repo_b.join("committed.txt"), "committed\n").unwrap();
+        git(&repo_b, &["add", "committed.txt"]);
+        git(&repo_b, &["commit", "-q", "-m", "agent commit"]);
+        let scoped =
+            changed_in_turn_scoped(&workspace, &start, &mut live_end, &mut committed, &[], &[repo_b], None).unwrap();
+        assert_eq!(scoped, changed_in_turn(&workspace, &start).unwrap());
+        assert!(scoped.1.contains("repo-b/committed.txt"));
     }
 }

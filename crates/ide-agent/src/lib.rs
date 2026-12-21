@@ -258,6 +258,116 @@ const EXIT_WAIT: Duration = Duration::from_secs(5);
 /// Change lists can each open several Git pipes; leave room for interactive VCS operations.
 const MAX_CHANGE_READS: usize = 4;
 const MAX_BATCH_TARGETS: usize = 8;
+/// Bounded ring of watched filesystem/VCS events retained for incremental live turn previews.
+const MAX_TRACKED_FS_EVENTS: usize = 512;
+/// Above this many dirty paths since the last preview refresh, fall back to a full turn scan.
+const SCOPED_PREVIEW_PATH_LIMIT: usize = 128;
+
+#[derive(Clone, Debug)]
+enum WatchedChange {
+    Paths(Vec<PathBuf>),
+    RepoRoot(PathBuf),
+    FullRescan,
+}
+
+#[derive(Debug, Default)]
+struct FsChangeLog {
+    attached: bool,
+    seq: u64,
+    base_seq: u64,
+    events: VecDeque<(u64, WatchedChange)>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WatchedDelta {
+    Unwatched,
+    Clean,
+    Scoped { seq: u64, paths: Vec<PathBuf>, repo_roots: Vec<PathBuf> },
+    FullRescan { seq: u64 },
+}
+
+impl FsChangeLog {
+    fn set_attached(&mut self, attached: bool) {
+        if self.attached != attached {
+            self.attached = attached;
+            self.seq = self.seq.wrapping_add(1);
+            self.base_seq = self.seq;
+            self.events.clear();
+        }
+    }
+
+    fn record(&mut self, change: WatchedChange) -> u64 {
+        self.seq = self.seq.wrapping_add(1);
+        self.events.push_back((self.seq, change));
+        while self.events.len() > MAX_TRACKED_FS_EVENTS {
+            self.events.pop_front();
+            self.base_seq = self.events.front().map_or(self.seq, |(s, _)| *s);
+        }
+        self.seq
+    }
+
+    fn since(&self, last_seq: u64) -> WatchedDelta {
+        if !self.attached {
+            return WatchedDelta::Unwatched;
+        }
+        if last_seq >= self.seq {
+            return WatchedDelta::Clean;
+        }
+        if last_seq < self.base_seq {
+            return WatchedDelta::FullRescan { seq: self.seq };
+        }
+        let mut paths = Vec::new();
+        let mut seen_paths = HashSet::new();
+        let mut repo_roots = Vec::new();
+        let mut seen_roots = HashSet::new();
+        for (seq, ev) in &self.events {
+            if *seq <= last_seq {
+                continue;
+            }
+            match ev {
+                WatchedChange::FullRescan => return WatchedDelta::FullRescan { seq: self.seq },
+                WatchedChange::RepoRoot(root) => {
+                    if seen_roots.insert(root.clone()) {
+                        repo_roots.push(root.clone());
+                    }
+                }
+                WatchedChange::Paths(batch) => {
+                    for path in batch {
+                        if seen_paths.insert(path.clone()) {
+                            paths.push(path.clone());
+                            if paths.len() > SCOPED_PREVIEW_PATH_LIMIT {
+                                return WatchedDelta::FullRescan { seq: self.seq };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if paths.is_empty() && repo_roots.is_empty() {
+            return WatchedDelta::Clean;
+        }
+        WatchedDelta::Scoped { seq: self.seq, paths, repo_roots }
+    }
+}
+
+/// Incremental working-tree snapshot state for the currently running turn's live previews.
+struct PreviewCursor {
+    turn: Arc<worktree::TurnStart>,
+    last_fs_seq: u64,
+    live_end: BTreeMap<String, worktree::Stamp>,
+    committed: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// Whether `cwd` is the watched project root and not a subdirectory inside a larger outer Git
+/// repository (whose sibling directories sit outside the project watcher).
+fn is_watched_local_root(project_root: &Path, cwd: &Path) -> bool {
+    let canon_proj = ide_core::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    let canon_cwd = ide_core::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    if canon_cwd != canon_proj {
+        return false;
+    }
+    !canon_proj.ancestors().skip(1).any(|dir| dir.join(".git").exists())
+}
 
 /// The agent tasks of one project.
 pub struct AgentManager {
@@ -422,6 +532,7 @@ struct Shared {
     git_enabled: RwLock<Option<GitEnabledHook>>,
     repos: RwLock<Option<ReposHook>>,
     working_copy: RwLock<Option<WorkingCopyHook>>,
+    fs_changes: Mutex<FsChangeLog>,
     change_reads: Arc<tokio::sync::Semaphore>,
     /// Change reads of the same task and view in progress: one runs at a time, and the
     /// requests that wait for it share the next one (`ReadFlights`).
@@ -1623,6 +1734,8 @@ struct Task {
     /// Notified on browser `online`, explicit Stop, Resume Now, or recovery window edits.
     network_poke: tokio::sync::Notify,
     preview_requested: tokio::sync::Notify,
+    /// Incremental live-preview snapshot state for the active turn, keyed by `TurnStart` identity.
+    preview_cursor: Mutex<Option<PreviewCursor>>,
     /// Sliding-window timestamps of automatic resumes to guard against crash/retry loops.
     auto_resume_times: Mutex<VecDeque<f64>>,
     /// The agent reported something for the current turn.
@@ -1802,6 +1915,7 @@ impl AgentManager {
             git_enabled: RwLock::new(None),
             repos: RwLock::new(None),
             working_copy: RwLock::new(None),
+            fs_changes: Mutex::new(FsChangeLog::default()),
             change_reads: Arc::new(tokio::sync::Semaphore::new(MAX_CHANGE_READS)),
             change_flights: ReadFlights::default(),
             grouped_flights: ReadFlights::default(),
@@ -1993,6 +2107,78 @@ impl AgentManager {
     /// folder is in, whose changes the task then lists.
     pub fn set_working_copy_hook(&self, hook: WorkingCopyHook) {
         *self.shared.working_copy.write() = Some(hook);
+    }
+
+    /// Marks whether the host's native filesystem watcher is actively reporting worktree changes
+    /// for `project_root`. When attached, live turn preview refreshes gate on and scope to
+    /// watched changes instead of re-walking every repository after every tool call.
+    pub fn set_fs_watcher_attached(&self, attached: bool) {
+        self.shared.fs_changes.lock().set_attached(attached);
+    }
+
+    /// Records worktree paths reported by the project's filesystem watcher and wakes active local
+    /// turns whose live previews may have been affected.
+    pub fn notify_fs_changes(&self, paths: &[PathBuf], full_rescan: bool) {
+        if !full_rescan && paths.is_empty() {
+            return;
+        }
+        {
+            let mut log = self.shared.fs_changes.lock();
+            if full_rescan {
+                log.record(WatchedChange::FullRescan);
+            } else {
+                log.record(WatchedChange::Paths(paths.to_vec()));
+            }
+        }
+        self.wake_local_turn_previews();
+    }
+
+    /// Records Git metadata changes (`.git/HEAD`, `.git/index`, refs) for `roots` (or a full
+    /// rescan when `full_rescan` is true) and wakes active local turns for preview updates.
+    pub fn notify_vcs_changes(&self, roots: &[PathBuf], full_rescan: bool) {
+        if !full_rescan && roots.is_empty() {
+            return;
+        }
+        {
+            let mut log = self.shared.fs_changes.lock();
+            if full_rescan {
+                log.record(WatchedChange::FullRescan);
+            } else {
+                for root in roots {
+                    log.record(WatchedChange::RepoRoot(root.clone()));
+                }
+            }
+        }
+        self.wake_local_turn_previews();
+    }
+
+    fn wake_local_turn_previews(&self) {
+        let project_root = &self.shared.paths.project_root;
+        let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
+        for task in tasks {
+            let needs_wake = {
+                let s = task.state.lock();
+                if !s.busy || !is_watched_local_root(project_root, &s.task.cwd.0) {
+                    false
+                } else {
+                    let entries = &s.history.conversation.main.entries;
+                    running_turn(entries).is_some_and(|index| {
+                        entries[index..].iter().any(|entry| {
+                            matches!(
+                                entry,
+                                AgentEntry::Tool { kind, diffs, status, .. }
+                                    if may_write_files(kind)
+                                        && diffs.is_empty()
+                                        && matches!(status, AgentToolStatus::Completed | AgentToolStatus::Failed)
+                            )
+                        })
+                    })
+                }
+            };
+            if needs_wake {
+                task.preview_requested.notify_one();
+            }
+        }
     }
 
     /// Directory holding linked Git worktrees created for agent tasks of this project.
@@ -6361,6 +6547,7 @@ impl Task {
             force_resume_now: AtomicBool::new(false),
             network_poke: tokio::sync::Notify::new(),
             preview_requested: tokio::sync::Notify::new(),
+            preview_cursor: Mutex::new(None),
             auto_resume_times: Mutex::new(VecDeque::new()),
             turn_started: AtomicBool::new(false),
             prompt_sent: AtomicBool::new(false),
@@ -6426,6 +6613,7 @@ impl Task {
             self.checkout_initial_baseline_and_turn(epoch, cancel, cwd, baseline_dir, dir, index, earlier).await;
             return;
         }
+        let fs_seq_before = self.shared.fs_changes.lock().seq;
         let kept = earlier.clone();
         let cancel_for_work = cancel.clone();
         let turn = match checkout(&self.shared, cwd.clone(), move |wc| {
@@ -6445,6 +6633,12 @@ impl Task {
                 None
             }
         };
+        let cursor = turn.as_ref().map(|t| PreviewCursor {
+            turn: t.clone(),
+            last_fs_seq: fs_seq_before,
+            live_end: t.before.clone(),
+            committed: BTreeMap::new(),
+        });
         {
             let mut s = self.state.lock();
             if self.shared.shut_down_since(epoch) || cancel.is_cancelled() {
@@ -6454,6 +6648,7 @@ impl Task {
             s.history.turns.resize(index, None);
             s.history.turns.push(turn);
         }
+        *self.preview_cursor.lock() = cursor;
         self.persist_soon_for_epoch(epoch);
     }
 
@@ -6471,6 +6666,7 @@ impl Task {
         earlier: Vec<Option<Arc<worktree::TurnStart>>>,
     ) {
         let shared_batch = self.shared_baseline.lock().clone();
+        let fs_seq_before = if shared_batch.is_some() { 0 } else { self.shared.fs_changes.lock().seq };
         let captured = match shared_batch {
             Some(batch) => batch.get_or_capture(&self.shared, &cwd, &cancel).await,
             None => {
@@ -6563,6 +6759,12 @@ impl Task {
                 }
             }
         };
+        let cursor = turn.as_ref().map(|t| PreviewCursor {
+            turn: t.clone(),
+            last_fs_seq: fs_seq_before,
+            live_end: t.before.clone(),
+            committed: BTreeMap::new(),
+        });
         {
             let mut s = self.state.lock();
             if self.shared.shut_down_since(epoch) || cancel.is_cancelled() {
@@ -6579,6 +6781,7 @@ impl Task {
             s.history.turns.resize(index, None);
             s.history.turns.push(turn);
         }
+        *self.preview_cursor.lock() = cursor;
         *self.shared_baseline.lock() = None;
         self.persist_soon_for_epoch(epoch);
     }
@@ -6615,30 +6818,123 @@ impl Task {
             let previous: Vec<_> = turn_diffs.iter().map(|diff| diff.path.0.clone()).collect();
             (index, reported, anchor.cloned(), previous, unreported_writes(&entries[index..], *sent_ms))
         };
+        // During a live turn on the watched project root, consult the FS/VCS change log so
+        // read-only commands do zero `git status` work and small edits only scan the affected
+        // repository/paths via `status_paths`.
+        enum PreviewPlan {
+            Recorded,
+            FullUnwatched,
+            FullRescan {
+                seq: u64,
+            },
+            Scoped {
+                seq: u64,
+                paths: Vec<PathBuf>,
+                repo_roots: Vec<PathBuf>,
+                live_end: BTreeMap<String, worktree::Stamp>,
+                committed: BTreeMap<String, BTreeSet<String>>,
+            },
+        }
+        let plan = if start.changed.is_some() {
+            PreviewPlan::Recorded
+        } else if is_watched_local_root(&self.shared.paths.project_root, &cwd) {
+            let cursor_snap = {
+                let guard = self.preview_cursor.lock();
+                guard
+                    .as_ref()
+                    .filter(|c| Arc::ptr_eq(&c.turn, &start))
+                    .map(|c| (c.last_fs_seq, c.live_end.clone(), c.committed.clone()))
+            };
+            match cursor_snap {
+                Some((last_seq, live_end, committed)) => match self.shared.fs_changes.lock().since(last_seq) {
+                    WatchedDelta::Clean => return,
+                    WatchedDelta::Unwatched => PreviewPlan::FullUnwatched,
+                    WatchedDelta::FullRescan { seq } => PreviewPlan::FullRescan { seq },
+                    WatchedDelta::Scoped { seq, paths, repo_roots } => {
+                        PreviewPlan::Scoped { seq, paths, repo_roots, live_end, committed }
+                    }
+                },
+                None => {
+                    let log = self.shared.fs_changes.lock();
+                    if log.attached { PreviewPlan::FullRescan { seq: log.seq } } else { PreviewPlan::FullUnwatched }
+                }
+            }
+        } else {
+            PreviewPlan::FullUnwatched
+        };
+
+        struct PreviewCursorUpdate {
+            seq: u64,
+            live_end: BTreeMap<String, worktree::Stamp>,
+            committed: BTreeMap<String, BTreeSet<String>>,
+        }
         // Dropping `refresh_turn_previews` (e.g. when `tokio::select!` ends `stream_turn_previews`
         // at turn completion) cancels any in-flight `gix` walk instead of letting it run on top of
         // `record_turn_changes`.
         let cancel = ide_core::CancellationToken::new();
         let _cancel_guard = cancel.clone().drop_guard();
         let cancel_worker = cancel.clone();
+        let start_for_cursor = start.clone();
         let read = read_changes(&self.shared, cwd.clone(), move |wc| {
+            let mut next_cursor: Option<PreviewCursorUpdate> = None;
             let live;
-            let changed = if let Some(changed) = &start.changed {
-                changed
-            } else {
-                live = match wc {
-                    Some(wc) => backend_changes::changed_in_turn(wc, &start)?.1,
-                    None => worktree::changed_in_turn_cancellable(&cwd, &start, Some(&cancel_worker))?.1,
-                };
-                &live
+            let changed = match plan {
+                PreviewPlan::Recorded => start.changed.as_ref().expect("checked above"),
+                PreviewPlan::FullUnwatched => {
+                    live = match wc {
+                        Some(wc) => backend_changes::changed_in_turn(wc, &start)?.1,
+                        None => worktree::changed_in_turn_cancellable(&cwd, &start, Some(&cancel_worker))?.1,
+                    };
+                    &live
+                }
+                PreviewPlan::FullRescan { seq } => {
+                    live = match wc {
+                        Some(wc) => backend_changes::changed_in_turn(wc, &start)?.1,
+                        None => {
+                            let full = worktree::changed_in_turn_full(&cwd, &start, Some(&cancel_worker))?;
+                            next_cursor =
+                                Some(PreviewCursorUpdate { seq, live_end: full.end, committed: full.committed });
+                            full.all
+                        }
+                    };
+                    &live
+                }
+                PreviewPlan::Scoped { seq, paths, repo_roots, mut live_end, mut committed } => {
+                    live = match wc {
+                        Some(wc) => backend_changes::changed_in_turn(wc, &start)?.1,
+                        None => {
+                            let all = worktree::changed_in_turn_scoped(
+                                &cwd,
+                                &start,
+                                &mut live_end,
+                                &mut committed,
+                                &paths,
+                                &repo_roots,
+                                Some(&cancel_worker),
+                            )?
+                            .1;
+                            next_cursor = Some(PreviewCursorUpdate { seq, live_end, committed });
+                            all
+                        }
+                    };
+                    &live
+                }
             };
             if cancel_worker.is_cancelled() {
                 return Err(IdeError::cancelled());
             }
-            worktree::turn_previews(&cwd, wc, &start, &dir, changed, &reported, &previous, writes.as_ref())
+            let diffs =
+                worktree::turn_previews(&cwd, wc, &start, &dir, changed, &reported, &previous, writes.as_ref())?;
+            Ok((diffs, next_cursor))
         })
         .await;
-        if let Ok(diffs) = read {
+        if let Ok((diffs, next_cursor)) = read {
+            if let Some(PreviewCursorUpdate { seq, live_end, committed }) = next_cursor {
+                let mut guard = self.preview_cursor.lock();
+                if guard.as_ref().is_none_or(|c| Arc::ptr_eq(&c.turn, &start_for_cursor)) {
+                    *guard = Some(PreviewCursor { turn: start_for_cursor, last_fs_seq: seq, live_end, committed });
+                }
+            }
             self.set_turn_previews(index, diffs, anchor, epoch);
         }
     }
@@ -12926,5 +13222,41 @@ mod prompt_suggestion_tests {
         });
         assert_eq!(prompt_suggestions_of(&update), vec!["Run the unit tests", "Explain @src/lib.rs"]);
         assert!(prompt_suggestions_of(&json!({ "suggestions": [] })).is_empty());
+    }
+
+    #[test]
+    fn fs_change_log_tracks_clean_scoped_overflow_and_detach() {
+        use super::{FsChangeLog, MAX_TRACKED_FS_EVENTS, SCOPED_PREVIEW_PATH_LIMIT, WatchedChange, WatchedDelta};
+        use std::path::PathBuf;
+
+        let mut log = FsChangeLog::default();
+        assert_eq!(log.since(0), WatchedDelta::Unwatched);
+
+        log.set_attached(true);
+        let s0 = log.seq;
+        assert_eq!(log.since(s0), WatchedDelta::Clean);
+
+        let p1 = PathBuf::from("/work/repo-a/file.rs");
+        let r1 = PathBuf::from("/work/repo-b");
+        log.record(WatchedChange::Paths(vec![p1.clone(), p1.clone()]));
+        let s1 = log.record(WatchedChange::RepoRoot(r1.clone()));
+        assert_eq!(log.since(s0), WatchedDelta::Scoped { seq: s1, paths: vec![p1], repo_roots: vec![r1] });
+        assert_eq!(log.since(s1), WatchedDelta::Clean);
+
+        // Exceeding the scoped path limit falls back to FullRescan.
+        let many: Vec<PathBuf> =
+            (0..=SCOPED_PREVIEW_PATH_LIMIT).map(|i| PathBuf::from(format!("/work/f_{i}"))).collect();
+        let s2 = log.record(WatchedChange::Paths(many));
+        assert_eq!(log.since(s1), WatchedDelta::FullRescan { seq: s2 });
+
+        // Overflowing the bounded event ring also falls back to FullRescan for stale cursors.
+        for i in 0..=MAX_TRACKED_FS_EVENTS {
+            log.record(WatchedChange::Paths(vec![PathBuf::from(format!("/work/ring_{i}"))]));
+        }
+        assert!(matches!(log.since(s2), WatchedDelta::FullRescan { .. }));
+
+        // Detaching returns Unwatched cleanly.
+        log.set_attached(false);
+        assert_eq!(log.since(log.seq), WatchedDelta::Unwatched);
     }
 }

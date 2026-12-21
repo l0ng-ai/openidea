@@ -834,7 +834,8 @@ impl Host {
         for repo in repos.read().all() {
             repo.set_execution_allowed(trusted.load(Ordering::Acquire));
         }
-        let git_metadata = git_metadata_watch(&root, &sink, &repos);
+        let agents_weak = Arc::new(std::sync::OnceLock::<std::sync::Weak<ide_agent::AgentManager>>::new());
+        let git_metadata = git_metadata_watch(&root, &sink, &repos, &agents_weak);
         if let Some(watch) = &git_metadata {
             watch.set_repos(repos.read().all(), &root);
         }
@@ -883,6 +884,7 @@ impl Host {
             let build_cache = build_cache.clone();
             let notify_watch_exhausted = notify_watch_exhausted.clone();
             let watcher_weak = watcher_weak.clone();
+            let agents_weak = agents_weak.clone();
             let host = self.this.clone();
             let settings_file = settings.file(ide_workspace::settings::SettingsScope::Project).map(Path::to_path_buf);
             let (backends, vcs_providers, backend_scan, unresolved_markers) =
@@ -1097,6 +1099,23 @@ impl Host {
                     } else if !vcs.is_empty() {
                         emit_vcs_changed(&sink, &root, repos.read().all(), &vcs);
                     }
+                    if let Some(agents) = agents_weak.get().and_then(std::sync::Weak::upgrade) {
+                        let full_rescan = batch.rescan.is_some()
+                            || !batch.ignore_rules.is_empty()
+                            || !batch.excluded_dirs.is_empty()
+                            || git_dirs;
+                        if full_rescan || !changed.is_empty() || !batch.removed.is_empty() {
+                            let worktree_paths: Vec<PathBuf> = changed.iter().chain(&batch.removed).cloned().collect();
+                            agents.notify_fs_changes(&worktree_paths, full_rescan);
+                        }
+                        if !git_dirs && !vcs.is_empty() {
+                            let guard = repos.read();
+                            match affected_repo_roots(guard.all(), &vcs) {
+                                Some(roots) => agents.notify_vcs_changes(&roots, false),
+                                None => agents.notify_vcs_changes(&[], true),
+                            }
+                        }
+                    }
                     // A working copy appeared below the project (a checkout made inside it, a
                     // folder moved in) or one went: its marker is the signal, as `.git` is above.
                     // The marker itself may be an ignored name, so the folders of created paths
@@ -1160,6 +1179,9 @@ impl Host {
                         notify_watch_exhausted.store(true, Ordering::Relaxed);
                         *library_watch.lock() = None;
                         libraries_flight.invalidate();
+                        if let Some(agents) = agents_weak.get().and_then(std::sync::Weak::upgrade) {
+                            agents.set_fs_watcher_attached(false);
+                        }
                     }
                 }),
             )?
@@ -1273,6 +1295,8 @@ impl Host {
         tracing::info!("opened {} in window {window} in {} ms {laps:?}", root.display(), started.elapsed().as_millis());
 
         let (db, http_history, agents) = self.project_services(&root, &project_key, &settings, &sink);
+        let _ = agents_weak.set(Arc::downgrade(&agents));
+        agents.set_fs_watcher_attached(watcher.polling().is_none() && watcher.unwatched_reason().is_none());
         let db_sources_watch = db_sources_watch(&db, &sink, &self.runtime);
         let notebooks = crate::notebook::NotebookService::new(
             self.local_data_dir.join("notebook-runtime").join(uuid::Uuid::new_v4().to_string()),
@@ -4637,8 +4661,10 @@ fn git_metadata_watch(
     root: &Path,
     sink: &SharedSink,
     repos: &Arc<RwLock<Repos>>,
+    agents_weak: &Arc<std::sync::OnceLock<std::sync::Weak<ide_agent::AgentManager>>>,
 ) -> Option<Arc<ide_vcs::MetadataWatch>> {
-    let (root, sink, repos) = (root.to_path_buf(), sink.clone(), Arc::downgrade(repos));
+    let (root, sink, repos, agents_weak) =
+        (root.to_path_buf(), sink.clone(), Arc::downgrade(repos), agents_weak.clone());
     let this = Arc::new(std::sync::OnceLock::<std::sync::Weak<ide_vcs::MetadataWatch>>::new());
     let watch = {
         let this = this.clone();
@@ -4653,8 +4679,17 @@ fn git_metadata_watch(
                 let watch = this.get().and_then(std::sync::Weak::upgrade);
                 emit_mailmap_changed(&sink, guard.all(), &changed, watch.as_deref(), &root);
                 emit_vcs_changed(&sink, &root, guard.all(), &changed);
+                if let Some(agents) = agents_weak.get().and_then(std::sync::Weak::upgrade) {
+                    match affected_repo_roots(guard.all(), &changed) {
+                        Some(roots) => agents.notify_vcs_changes(&roots, false),
+                        None => agents.notify_vcs_changes(&[], true),
+                    }
+                }
             } else {
                 sink.emit(IdeEvent::VcsChanged { root: root.clone().into() });
+                if let Some(agents) = agents_weak.get().and_then(std::sync::Weak::upgrade) {
+                    agents.notify_vcs_changes(&[], true);
+                }
             }
         })
         .map(Arc::new)
