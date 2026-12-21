@@ -3154,7 +3154,7 @@ fn npm_shim(dir: &Path, name: &str) -> std::path::PathBuf {
 fn angular_language_server_probes_its_own_package_then_the_project() {
     let tmp = tempfile::tempdir().unwrap();
     let tools = tmp.path().join("tools/node_modules");
-    let project = tmp.path().join("app");
+    let project = tmp.path().canonicalize().unwrap().join("app");
     let ngserver = npm_shim(&tools.join(".bin"), "ngserver");
     for (p, content) in [
         (tools.join("@angular/language-server/package.json"), "{}"),
@@ -3264,7 +3264,7 @@ fn angular_language_server_probes_its_own_package_then_the_project() {
 #[test]
 fn angular_language_server_is_found_behind_version_manager_shims() {
     let tmp = tempfile::tempdir().unwrap();
-    let project = tmp.path().join("app");
+    let project = tmp.path().canonicalize().unwrap().join("app");
     std::fs::create_dir_all(&project).unwrap();
     let install = |node_modules: &Path| {
         let package = node_modules.join("@angular/language-server");
@@ -4781,4 +4781,68 @@ fn gleam_lsp_runs_on_the_pinned_gleam_of_a_trusted_project() {
         crate::apply::WorkspaceTrust::Untrusted,
     );
     assert_ne!(first_on_path(&untrusted), Some(gleam));
+}
+
+#[test]
+#[cfg(unix)]
+fn missing_imports_install_with_uv_add_in_a_uv_project_and_with_pip_elsewhere() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let script = |path: &Path, body: String| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let log = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+    let cancel = Default::default();
+    let uv_log = tmp.path().join("uv.log");
+    let uv = tmp.path().join("tools/uv");
+    script(&uv, format!("#!/bin/sh\necho \"$PWD $@\" >> '{}'\n", uv_log.display()));
+
+    // A uv project with its `.venv`; the file is in a subfolder.
+    let project = tmp.path().canonicalize().unwrap().join("app");
+    let pip_log = tmp.path().join("pip.log");
+    let python = project.join(".venv/bin/python");
+    script(&python, format!("#!/bin/sh\necho \"$@\" >> '{}'\n", pip_log.display()));
+    std::fs::write(project.join(".venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+    std::fs::write(project.join("pyproject.toml"), "[project]\nname = \"app\"\n").unwrap();
+    std::fs::create_dir_all(project.join("pkg")).unwrap();
+    let add = |python: &Path, package: &str, uv: Option<std::path::PathBuf>| {
+        crate::python::add_package_with(python, package, &project.join("pkg"), &project, uv, &cancel, &|_| {})
+    };
+    // Without `uv.lock` or `[tool.uv]` it is not a uv project: uv only as pip's stand-in.
+    assert_eq!(crate::python::uv_project(&python, &project.join("pkg"), &project), None);
+    std::fs::write(project.join("uv.lock"), "").unwrap();
+    assert_eq!(crate::python::uv_project(&python, &project.join("pkg"), &project), Some(project.clone()));
+    add(&python, "requests", Some(uv.clone())).unwrap();
+    assert_eq!(log(&uv_log).trim(), format!("{} add requests", project.display()));
+    assert!(log(&pip_log).is_empty());
+
+    // Not a package name: nothing runs.
+    for bad in ["", "-r", "a b", "x;rm", "../x"] {
+        assert!(add(&python, bad, Some(uv.clone())).is_err(), "{bad}");
+    }
+
+    // An interpreter outside the project's `.venv` is installed into with pip, not `uv add`.
+    let other = tmp.path().join("other/bin/python");
+    let other_log = tmp.path().join("other.log");
+    script(&other, format!("#!/bin/sh\necho \"$@\" >> '{}'\n", other_log.display()));
+    std::fs::write(tmp.path().join("other/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+    assert_eq!(crate::python::uv_project(&other, &project.join("pkg"), &project), None);
+    add(&other, "PyYAML", Some(uv.clone())).unwrap();
+    assert!(log(&other_log).contains("-m pip install PyYAML"), "{}", log(&other_log));
+    assert_eq!(log(&uv_log).lines().count(), 1);
+
+    // `[tool.uv]` marks a uv project too; without uv installed it falls back to the installer.
+    std::fs::remove_file(project.join("uv.lock")).unwrap();
+    std::fs::write(project.join("pyproject.toml"), "[project]\nname = \"app\"\n\n[tool.uv]\ndev-dependencies = []\n")
+        .unwrap();
+    assert_eq!(crate::python::uv_project(&python, &project.join("pkg"), &project), Some(project.clone()));
+    add(&python, "Pillow", None).unwrap();
+    assert!(log(&pip_log).contains("-m pip install Pillow"), "{}", log(&pip_log));
+
+    // A failing `uv add` is an error carrying its output.
+    script(&uv, "#!/bin/sh\necho 'No solution found when resolving dependencies' >&2\nexit 1\n".to_owned());
+    let err = add(&python, "nope-not-a-package", Some(uv)).unwrap_err();
+    assert!(err.to_string().contains("No solution found"), "{err}");
 }

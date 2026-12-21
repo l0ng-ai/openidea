@@ -2933,6 +2933,12 @@ export const commands = {
 	 */
 	sdkProjectLibraries: (request: RequestId, onGroups: Channel<LibraryGroup[]>) => typedError<LibraryGroup[], IdeError>(__TAURI_INVOKE("sdk_project_libraries", { request, onGroups })),
 	/**
+	 *  Installs package `name`, which an unresolved import in the file `path` names, for the interpreter
+	 *  that file uses (`uv add` in a uv project, else pip); output streams through `on_output`.
+	 *  The project's Python type checkers then restart: they read installed packages when they start.
+	 */
+	sdkPythonAddPackage: (path: string, name: string, request: RequestId, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("sdk_python_add_package", { path, name, request, onOutput })),
+	/**
 	 *  Creates a Python environment and streams its output through `on_output`.
 	 *  With Pipenv, `install_packages` also installs the packages declared in the project's `Pipfile`.
 	 *  With venv / uv, `system_site_packages` lets the environment see the base interpreter's packages.
