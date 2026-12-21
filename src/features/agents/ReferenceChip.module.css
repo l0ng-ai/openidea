@@ -323,6 +323,9 @@
   box-shadow: inset 0 0 0 1px var(--border);
   border-radius: var(--radius-control);
 }
+.hiddenFence {
+  display: none;
+}
 
 /* A web link: at most a line's part wide, its page named in full on hover. */
 .link {

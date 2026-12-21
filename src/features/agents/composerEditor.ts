@@ -287,6 +287,7 @@ class ArgHintWidget extends WidgetType {
 const quoteMarker = Decoration.replace({});
 const codeLine = Decoration.line({ class: chipStyles.codeLine });
 /** A fence line hidden while the caret edits inside its block (the text stays in the draft). */
+const hiddenFenceLine = Decoration.line({ class: chipStyles.hiddenFence });
 const hiddenFence = Decoration.replace({});
 
 interface Painted {
@@ -320,7 +321,8 @@ function paint(state: EditorState): Painted {
         const line = doc.line(n);
         const isFence = n === fence.open + 1 || n === fence.close + 1;
         if (isFence && !(head >= line.from && head <= line.to)) {
-          decorations.push(hiddenFence.range(line.from, line.from + line.length + (n < doc.lines ? 1 : 0)));
+          decorations.push(hiddenFenceLine.range(line.from));
+          if (line.length > 0) decorations.push(hiddenFence.range(line.from, line.to));
           continue;
         }
         // The code area reads as one rounded container; a fence line the caret sits on

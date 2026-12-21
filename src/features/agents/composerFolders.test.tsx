@@ -734,7 +734,9 @@ describe("Composer pasted code and terminal output", () => {
     expect(card.querySelector("pre")).toHaveTextContent("$ pnpm test");
     fireEvent.click(card);
     expect(screen.queryByRole("group")).toBeNull();
-    expect(box.querySelectorAll(`.${chipStyles.codeLine}`)).toHaveLength(5);
+    expect(box.querySelectorAll(`.${chipStyles.codeBlock}`)).toHaveLength(3);
+    expect(box.querySelectorAll(`.${chipStyles.codeBlockFirst}`)).toHaveLength(1);
+    expect(box.querySelectorAll(`.${chipStyles.codeBlockLast}`)).toHaveLength(1);
   });
 
   it("pastes a single line copied from a terminal as plain text", () => {
