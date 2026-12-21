@@ -68,6 +68,7 @@ import { DIRECTORY_COMPARE_KIND, directoryCompareTitle, type DirectoryCompareDat
 import { SELECTION_HISTORY_KIND, type SelectionHistoryData } from "./selectionHistoryKind";
 import { registerLocalHistoryActions } from "./localHistoryActions";
 import { MERGE_KIND, type MergeData } from "./mergeKind";
+import { installMergeTabSync } from "./mergeSync";
 import { registerMergeActions } from "./mergeActions";
 import { baseName, stripSlash } from "./model";
 import { installCommitChecks } from "./commitChecks";
@@ -420,6 +421,7 @@ export function activate(): () => void {
     installUnavailableReposNotice(),
     clearUnstashConflictNotices,
     installOperationNoticeExpiry(() => resolvedNoticeRepo),
+    installMergeTabSync(),
     installRootSync(),
     installGitLog(),
     installSvnToolWindow(),

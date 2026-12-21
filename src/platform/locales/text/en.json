@@ -2067,6 +2067,7 @@
   "Disassembly": "Disassembly",
   "Discard": "Discard",
   "Discard Changes": "Discard Changes",
+  "Discard and Close": "Discard and Close",
   "Discard Location": "Discard Location",
   "Discard changes and cancel rebase?": "Discard changes and cancel rebase?",
   "Discard local changes in affected repositories": "Discard local changes in affected repositories",
@@ -6648,6 +6649,7 @@
   "This file is a V8 CPU profile": "This file is a V8 CPU profile",
   "This file is not a heap dump the IDE can read: {message}": "This file is not a heap dump the IDE can read: {message}",
   "This file is too large to compare.": "This file is too large to compare.",
+  "This file no longer has merge conflicts.": "This file no longer has merge conflicts.",
   "This file was auto-detected as a Docker Compose configuration based on its content": "This file was auto-detected as a Docker Compose configuration based on its content",
   "This format can't be played here": "This format can't be played here",
   "This header has no source file: use Implement Inline": "This header has no source file: use Implement Inline",
@@ -8252,5 +8254,6 @@
   "revisions {list}": "revisions {list}",
   "0 = the default of 30": "0 = the default of 30",
   "Keep recent projects": "Keep recent projects",
-  "Recent projects limit": "Recent projects limit"
+  "Recent projects limit": "Recent projects limit",
+  "{name} has no merge conflicts.": "{name} has no merge conflicts."
 }
