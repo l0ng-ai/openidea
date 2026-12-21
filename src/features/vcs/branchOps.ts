@@ -389,21 +389,16 @@ async function suggestedBranchName(
   if (typeof from !== "string") {
     if ("tag" in from) return `${from.tag}-copy`;
     if (from.remote) return splitTracked(from.name, await configuredRemoteNames(repo)).branch;
-    return `${from.name}-copy`;
+    return from.name;
   }
 
-  // Git Log passes a commit id. Use a unique branch at that tip, falling back to
-  // the repository's current branch for older commits or ambiguous names.
+  // Git Log passes a commit id: the one name the branches at that commit share (a remote
+  // branch by its local name), else nothing, as IDEA's New Branch from a commit suggests.
   const tips = branches.filter((b) => b.commit === from && !(b.remote && b.name.endsWith("/HEAD")));
-  const local = tips.filter((b) => !b.remote);
-  let name = current;
-  if (local.length === 1) name = local[0]!.name;
-  else if (!local.length && tips.length) {
-    const remotes = await configuredRemoteNames(repo);
-    const names = new Set(tips.map((b) => splitTracked(b.name, remotes).branch));
-    if (names.size === 1) [name] = names;
-  }
-  return name ? `${name}-copy` : "";
+  if (!tips.length) return "";
+  const remotes = tips.some((b) => b.remote) ? await configuredRemoteNames(repo) : [];
+  const names = new Set(tips.map((b) => (b.remote ? splitTracked(b.name, remotes).branch : b.name)));
+  return names.size === 1 ? [...names][0]! : "";
 }
 
 async function createBranch(

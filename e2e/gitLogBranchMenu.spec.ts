@@ -103,11 +103,11 @@ test("New Branch on a commit suggests the linked repository's branch and keeps t
   await page.getByRole("menuitem", { name: /^New Branch…/ }).click();
   const dialog = page.getByRole("dialog", { name: /Create New Branch from/ });
   const input = dialog.getByRole("textbox", { name: "New branch name:" });
-  expect(await input.inputValue()).toBe("release-copy");
+  expect(await input.inputValue()).toBe("release");
   await dialog.getByRole("button", { name: "Create", exact: true }).click();
   await expect
     .poll(() => ipcCalls(page, "vcs_create_branch"))
-    .toMatchObject([{ repo: "/dev/acme-web", name: "release-copy", start: "1".repeat(40) }]);
+    .toMatchObject([{ repo: "/dev/acme-web", name: "release", start: "1".repeat(40) }]);
 });
 
 test("checks out either a local branch or the detached revision from a commit", async ({ workbench: page }) => {

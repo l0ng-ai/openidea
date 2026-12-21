@@ -164,17 +164,30 @@ it("prefills nothing when HEAD is detached", async () => {
   expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("");
 });
 
-it("suggests a copy of the local branch pointing at the selected commit", async () => {
+it("suggests the branch pointing at the selected commit", async () => {
   const commit = "a".repeat(40);
   useVcs.setState({
     branches: [
       local("feature/ui", true),
-      { ...local("origin/other"), remote: true, commit },
+      { ...local("origin/other"), remote: true },
       { ...local("修复/限制"), commit },
     ],
   });
   await newBranch(commit);
-  expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("修复/限制-copy");
+  expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("修复/限制");
+});
+
+it("suggests nothing when the branches at the commit have different names", async () => {
+  const commit = "e".repeat(40);
+  useVcs.setState({
+    branches: [
+      local("feature/ui", true),
+      { ...local("origin/other"), remote: true, commit },
+      { ...local("fix"), commit },
+    ],
+  });
+  await newBranch(commit);
+  expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("");
 });
 
 it("strips configured remote names when only remote branches point at the commit", async () => {
@@ -189,12 +202,12 @@ it("strips configured remote names when only remote branches point at the commit
   });
   mocks.remotes.mockResolvedValue(ok([{ name: "team/ops" }, { name: "origin" }]));
   await newBranch(commit);
-  expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("feature/ui-copy");
+  expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("feature/ui");
 });
 
-it("suggests a copy of the current branch for an older commit without a branch tip", async () => {
+it("suggests nothing for an older commit without a branch tip", async () => {
   await newBranch("c".repeat(40));
-  expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("feature/ui-copy");
+  expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("");
 });
 
 it("does not use the commit id or pick an arbitrary branch when detached", async () => {
@@ -239,7 +252,7 @@ it("validates a suggested local branch name against the selected repositories", 
   await newBranchInRepos(["/p/front", "/p/back"], { name: "feature/source", remote: false });
 
   const prompt = mocks.prompt.mock.calls[0]?.[0];
-  expect(prompt.initial).toBe("feature/source-copy");
+  expect(prompt.initial).toBe("feature/source");
   expect(prompt.scope.options.map((option: { value: string }) => option.value)).toEqual(["*", "/p/front", "/p/back"]);
   expect(prompt.validate("taken", false, "*")).toBe("Branch 'taken' already exists (back)");
   expect(prompt.validate("folder", false, "*")).toBe("Branch name 'folder' conflicts with 'folder/nested' (back)");
