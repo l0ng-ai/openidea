@@ -292,7 +292,7 @@
   background: var(--bg-editor-inline, var(--bg-elev));
 }
 /* The code area of a block being edited: one rounded container, the fence lines hidden. */
-.codeBlock {
+:global(.cm-line).codeBlock {
   font-family: var(--font-mono);
   font-size: var(--fs-small);
   background: var(--bg-hover, var(--bg-editor-inline, var(--bg-elev)));
@@ -301,7 +301,7 @@
     inset -1px 0 0 var(--border);
   padding: 2px 8px;
 }
-.codeBlockFirst {
+:global(.cm-line).codeBlockFirst {
   margin-top: 2px;
   padding-top: 4px;
   box-shadow:
@@ -311,7 +311,7 @@
   border-radius: var(--radius-control) var(--radius-control) 0 0;
   overflow: hidden;
 }
-.codeBlockLast {
+:global(.cm-line).codeBlockLast {
   margin-bottom: 4px;
   padding-bottom: 4px;
   box-shadow:
@@ -321,11 +321,11 @@
   border-radius: 0 0 var(--radius-control) var(--radius-control);
   overflow: hidden;
 }
-.codeBlockFirst.codeBlockLast {
+:global(.cm-line).codeBlockFirst.codeBlockLast {
   box-shadow: inset 0 0 0 1px var(--border);
   border-radius: var(--radius-control);
 }
-.hiddenFence {
+:global(.cm-line).hiddenFence {
   display: none;
 }
 /* Plain ``` markdown block inside a sent message: rendered as formatted markdown. */
