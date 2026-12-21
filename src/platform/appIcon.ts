@@ -12,13 +12,18 @@ const APP_ICON_EVENT = "ide://app-icon";
 /** `custom` is a PNG data URL, `null` while the bundled logo is used. */
 const useCustom = create<{ custom: string | null }>(() => ({ custom: null }));
 let loaded = false;
+/** Set once a change arrives, so a late `appIconPreview` reply can't undo it. */
+let changed = false;
 
 function load() {
   if (loaded || !isTauri()) return;
   loaded = true;
-  void listen<string | null>(APP_ICON_EVENT, ({ payload }) => useCustom.setState({ custom: payload }));
+  void listen<string | null>(APP_ICON_EVENT, ({ payload }) => {
+    changed = true;
+    useCustom.setState({ custom: payload });
+  });
   commands.appIconPreview().then(
-    (png) => useCustom.setState({ custom: png && `data:image/png;base64,${png}` }),
+    (png) => changed || useCustom.setState({ custom: png && `data:image/png;base64,${png}` }),
     (e: unknown) => console.warn("cannot read the app icon", e),
   );
 }
@@ -36,6 +41,7 @@ export { bundledLogo };
 
 /** Shows `custom` (a PNG data URL, or `null` for the bundled logo) in every window. */
 export function appIconChanged(custom: string | null) {
+  changed = true;
   useCustom.setState({ custom });
   if (isTauri()) void emit(APP_ICON_EVENT, custom);
 }
