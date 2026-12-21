@@ -271,6 +271,24 @@ describe("agent composer", () => {
     ]);
   });
 
+  it("keeps full-width parentheses in a reference's file name", () => {
+    expect(messageTokens("路由 /my-route @设计文档-库存管理（终稿）.md")).toEqual([
+      { kind: "text", value: "路由 " },
+      { kind: "command", value: "/my-route" },
+      { kind: "text", value: " " },
+      { kind: "file", value: "@设计文档-库存管理（终稿）.md" },
+    ]);
+  });
+
+  it("ends a reference at a full-width parenthetical note after the path", () => {
+    expect(messageTokens("看 @a.md（见附件） 和 @报告（终稿）")).toEqual([
+      { kind: "text", value: "看 " },
+      { kind: "file", value: "@a.md" },
+      { kind: "text", value: "（见附件） 和 " },
+      { kind: "file", value: "@报告（终稿）" },
+    ]);
+  });
+
   it("completes @files and /commands anywhere at a word boundary", () => {
     expect(completionAt("fix @src/le", 11)).toEqual({
       kind: "file",

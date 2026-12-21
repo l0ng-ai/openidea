@@ -117,6 +117,7 @@ agent_skills_list                            always             project_host bin
 agent_skills_preview                         always             project_host bindings async
 agent_skills_set_mode                        always             project_host bindings sync
 agent_stage_attachment                       trusted            project_host bindings async
+agent_statusline                             trusted            project_host bindings async
 agent_stop_background                        always             project_host bindings async
 agent_subscribe                              always             project_host bindings sync
 agent_subscribe_mobile                       always             project_host bindings async
@@ -475,6 +476,7 @@ host_end_process                             trusted            project_host bin
 host_metrics                                 always             project_host bindings async
 http_curl                                    trusted            project_host bindings async
 http_environment_file                        trusted            project_host bindings async
+http_environment_sources                     trusted            project_host bindings async
 http_environments                            trusted            project_host bindings async
 http_execute                                 trusted            project_host bindings async
 http_from_curl                               trusted            project_host bindings sync

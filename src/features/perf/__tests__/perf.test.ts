@@ -170,14 +170,30 @@ describe("memory breakdown", () => {
     row("app", "Networking", 20),
     row("languageServer", "jdtls", 900, "idea"),
     { ...row("languageServer", "rust-analyzer", 226, "idea"), pid: 300, processes: 2, cpuPercent: 12.4 },
+    {
+      ...row("agent", "GitHub Copilot", 512, "Fix perf · checkout-api"),
+      pid: 400,
+      processes: 4,
+      cpuPercent: 129,
+      children: [
+        { pid: 402, label: "rustc", detail: "ide_agent", bytes: 380 * MB, cpuPercent: 128.5, isSelf: false },
+        { pid: 400, label: "copilot", detail: null, bytes: 120 * MB, cpuPercent: 0.5, isSelf: true },
+      ],
+    },
     row("process", "zsh", null, "Terminal"),
   ];
 
   it("sums per group and labels the indicator without a fake denominator", () => {
     const s = summarizeMemory({ memory: rows, rssBytes: 1 });
-    expect(s).toEqual({ app: 520 * MB, languageServers: 1126 * MB, processes: null, total: 1646 * MB });
+    expect(s).toEqual({
+      app: 520 * MB,
+      languageServers: 1126 * MB,
+      agents: 512 * MB,
+      processes: null,
+      total: 2158 * MB,
+    });
     expect(indicatorLabel(s)).toBe("OpenIDEA 520M");
-    expect(indicatorTooltip(s)).toBe("OpenIDEA 520 MB · language servers 1.1 GB");
+    expect(indicatorTooltip(s)).toBe("OpenIDEA 520 MB · language servers 1.1 GB · agents 512 MB");
   });
 
   it("falls back to the backend's resident memory without a breakdown", () => {
@@ -192,6 +208,7 @@ describe("memory breakdown", () => {
     expect(sections.map((s) => [s.title, s.total, s.rows.length])).toEqual([
       ["OpenIDEA", "520 MB", 4],
       ["Language servers", "1.1 GB", 2],
+      ["Agents", "512 MB", 1],
       ["Debug adapters & processes", "–", 1],
     ]);
     expect(sections[1]!.rows[1]).toMatchObject({
@@ -202,6 +219,20 @@ describe("memory breakdown", () => {
       pid: 300,
       processes: 2,
       endable: true,
+    });
+    expect(sections[2]!.rows[0]).toMatchObject({
+      label: "GitHub Copilot",
+      detail: "Fix perf · checkout-api",
+      value: "512 MB",
+      cpu: "129%",
+      pid: 400,
+      processes: 4,
+      endable: true,
+      hiddenChildren: 2,
+      children: [
+        { pid: 402, label: "rustc", detail: "ide_agent", value: "380 MB", cpu: "129%", isSelf: false, endable: true },
+        { pid: 400, label: "copilot", detail: null, value: "120 MB", cpu: "0.5%", isSelf: true, endable: false },
+      ],
     });
     expect(sections[1]!.cpu).toBe("12%");
     expect(sections[0]!.cpu).toBe("–");
@@ -244,6 +275,51 @@ describe("memory breakdown", () => {
     // Stable keys follow the process identity rather than its sorted index.
     const keyByPid = (list: typeof byCpuDesc) => Object.fromEntries(list.map((r) => [r.pid, r.key]));
     expect(keyByPid(byCpuDesc)).toEqual(keyByPid(byNameAsc));
+  });
+
+  it("sorts agent rows and expanded child rows according to the active sort", () => {
+    const agentRows: ProcessMemory[] = [
+      {
+        category: "agent",
+        label: "GitHub Copilot",
+        detail: "Idle · checkout-api",
+        pid: 400,
+        processes: 3,
+        bytes: 600 * MB,
+        cpuPercent: 0.2,
+        children: [
+          { pid: 401, label: "mcp-remote", detail: "mcp.example.com", bytes: 420 * MB, cpuPercent: 0.2, isSelf: false },
+          { pid: 400, label: "copilot", detail: null, bytes: 140 * MB, cpuPercent: 0, isSelf: true },
+          { pid: 402, label: "azmcp", detail: null, bytes: 40 * MB, cpuPercent: 0, isSelf: false },
+        ],
+      },
+      {
+        category: "agent",
+        label: "Claude Code",
+        detail: "Build · checkout-api",
+        pid: 500,
+        processes: 3,
+        bytes: 400 * MB,
+        cpuPercent: 180,
+        children: [
+          { pid: 501, label: "rustc", detail: "worker", bytes: 80 * MB, cpuPercent: 175, isSelf: false },
+          { pid: 500, label: "claude", detail: null, bytes: 260 * MB, cpuPercent: 5, isSelf: true },
+          { pid: 502, label: "cargo", detail: "test", bytes: 60 * MB, cpuPercent: 0, isSelf: false },
+        ],
+      },
+    ];
+
+    const byCpu = memorySections(agentRows, { key: "cpu", direction: "desc" })[0]!.rows;
+    expect(byCpu.map((r) => r.pid)).toEqual([500, 400]);
+    expect(byCpu[0]!.children.map((c) => c.pid)).toEqual([501, 500, 502]);
+
+    const byMem = memorySections(agentRows, { key: "memory", direction: "desc" })[0]!.rows;
+    expect(byMem.map((r) => r.pid)).toEqual([400, 500]);
+    expect(byMem[1]!.children.map((c) => c.pid)).toEqual([500, 501, 502]);
+
+    const byName = memorySections(agentRows, { key: "name", direction: "asc" })[0]!.rows;
+    expect(byName.map((r) => r.pid)).toEqual([500, 400]);
+    expect(byName[0]!.children.map((c) => c.pid)).toEqual([502, 500, 501]);
   });
 
   it("toggles sort defaults by column type, persists safely, and preserves pinned order", () => {

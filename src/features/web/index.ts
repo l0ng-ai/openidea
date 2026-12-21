@@ -9,7 +9,8 @@ import { registerActions } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { onFileTypesChange } from "@/platform/fileTypes";
 import { onIdeEvent } from "@/platform/ipc";
-import { basename } from "@/platform/project";
+import { ipcPath } from "@/platform/paths";
+import { basename, useProject } from "@/platform/project";
 import { lazyComponent, type MenuItem } from "@/ui";
 import {
   maybeEditorService,
@@ -17,6 +18,8 @@ import {
   registerMenuGroup,
   registerOverlay,
   registerTextEditorWrapper,
+  setTextEditorWrapperOverride,
+  textEditorWrapperFor,
   useTextEditorWrappers,
 } from "@/workbench/contributions";
 import { FileApiConfirmHost } from "./FileApiConfirmDialog";
@@ -25,13 +28,17 @@ import { activeEditor, registerEditorContribution } from "@/editor/api";
 import { djangoContentWatcher, djangoTemplateBanner } from "./djangoTemplates";
 import {
   browserIcon,
+  clearPendingPreviews,
+  consumePreviewOnMount,
   isHtmlPath,
   isWebPagePath,
   isWebPath,
   loadBrowsers,
   openInBrowser,
+  requestPreviewOnMount,
   togglePreview,
   useBrowsers,
+  usePendingWebPreview,
   useWebPreview,
 } from "./browsers";
 import { tx } from "@/platform/i18n";
@@ -48,17 +55,34 @@ function targetPath(arg: unknown): string | null {
   return typeof path === "string" ? path : null;
 }
 
+function isWebWrapperActive(path: string): boolean {
+  const { wrappers, overrides } = useTextEditorWrappers.getState();
+  return textEditorWrapperFor(wrappers, path, false, overrides)?.id === "web.html";
+}
+
+function enablePreviewForPath(path: string) {
+  if (isWebWrapperActive(path)) requestPreviewOnMount(path);
+}
+
 async function showPreview(path: string) {
-  await maybeEditorService()?.openFile(path, { focus: true });
-  const editor = activeEditor();
-  if (editor?.tabId && editor.ctx.path === path) togglePreview(editor.tabId, true);
+  const editor = maybeEditorService();
+  if (!editor) return;
+  const previousOverride = useTextEditorWrappers.getState().overrides[ipcPath(path)] ?? null;
+  setTextEditorWrapperOverride(path, "web.html");
+  try {
+    await editor.openFile(path, { asText: true, focus: true });
+    if (isWebWrapperActive(path)) requestPreviewOnMount(path);
+  } catch {
+    setTextEditorWrapperOverride(path, previousOverride);
+    consumePreviewOnMount(path);
+  }
 }
 
 /** The tab a preview button passes, or the focused HTML editor's. */
-function previewTab(arg: unknown): string | undefined {
-  if (typeof arg === "string") return arg;
+function previewTarget(arg: unknown): { tabId: string; path?: string } | undefined {
+  if (typeof arg === "string") return { tabId: arg };
   const editor = activeEditor();
-  return editor && isHtmlPath(editor.ctx.path) ? editor.tabId : undefined;
+  return editor?.tabId && isHtmlPath(editor.ctx.path) ? { tabId: editor.tabId, path: editor.ctx.path } : undefined;
 }
 
 function browserMenu(path: string): MenuItem {
@@ -91,12 +115,24 @@ export function activate(): () => void {
     onIdeEvent("fileApiConfirmDone", (e) => dropFileApiConfirm(e.id)),
     // Open tabs gain or lose the browser bar and preview when File Types change.
     onFileTypesChange(() => useTextEditorWrappers.setState((w) => ({ wrappers: new Map(w.wrappers) }))),
+    useProject.subscribe((s, prev) => {
+      if (s.project?.root !== prev.project?.root) clearPendingPreviews();
+    }),
+    useTextEditorWrappers.subscribe(({ wrappers, overrides }) => {
+      const pending = usePendingWebPreview.getState();
+      for (const path of Object.keys(pending)) {
+        if (textEditorWrapperFor(wrappers, path, false, overrides)?.id !== "web.html") consumePreviewOnMount(path);
+      }
+    }),
     registerEditorBanner(djangoTemplateBanner),
     registerEditorContribution({ id: "web.djangoContent", order: 57, extensions: djangoContentWatcher }),
     registerTextEditorWrapper({
       id: "web.html",
+      title: "Built-in Preview",
+      fallback: true,
       matches: isHtmlPath,
       component: lazyComponent(() => import("./WebEditor").then((m) => m.WebEditor)),
+      onSelected: enablePreviewForPath,
     }),
     registerActions([
       {
@@ -122,12 +158,26 @@ export function activate(): () => void {
         when: "textEditorActive && editorLangId == html",
         keywords: ["browser", "html", "preview", "live"],
         toggled: () => {
-          const tabId = previewTab(undefined);
-          return !!tabId && !!useWebPreview.getState()[tabId];
+          const target = previewTarget(undefined);
+          if (!target?.path) return false;
+          const { wrappers, overrides } = useTextEditorWrappers.getState();
+          return (
+            textEditorWrapperFor(wrappers, target.path, false, overrides)?.id === "web.html" &&
+            !!useWebPreview.getState()[target.tabId]
+          );
         },
         run: ({ arg }) => {
-          const tabId = previewTab(arg);
-          if (tabId) togglePreview(tabId);
+          const target = previewTarget(arg);
+          if (!target) return;
+          if (target.path) {
+            const { wrappers, overrides } = useTextEditorWrappers.getState();
+            if (textEditorWrapperFor(wrappers, target.path, false, overrides)?.id !== "web.html") {
+              setTextEditorWrapperOverride(target.path, "web.html");
+              togglePreview(target.tabId, true);
+              return;
+            }
+          }
+          togglePreview(target.tabId);
         },
       },
     ]),
@@ -158,6 +208,7 @@ export function activate(): () => void {
   ];
   return () => {
     disposers.reverse().forEach((d) => d());
+    clearPendingPreviews();
     useFileApiConfirm.setState({ queue: [] });
   };
 }

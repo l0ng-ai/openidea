@@ -106,6 +106,8 @@ pub struct AgentSettings {
     pub show_usage_limits: bool,
     /// What the session has cost so far, as the agent reports it.
     pub show_cost: bool,
+    /// Run the statusLine command from Claude Code settings and show its output.
+    pub show_claude_status_line: bool,
     /// Streaming text is revealed at a steady pace rather than chunk by chunk.
     pub smooth_text: bool,
     /// Conversations and the composer expand to the full width of the pane instead of staying in a centred column.
@@ -227,6 +229,7 @@ impl Default for AgentSettings {
             show_work_time: true,
             show_usage_limits: true,
             show_cost: false,
+            show_claude_status_line: false,
             smooth_text: true,
             fit_window_width: false,
             optimize_prompt_button: true,
@@ -3427,6 +3430,19 @@ mod tests {
             let restored: Settings = serde_json::from_value(json).unwrap();
             assert_eq!(restored.vcs.diff.ignore_whitespace, ignore);
         }
+    }
+
+    #[test]
+    fn claude_status_line_default_and_round_trip() {
+        let mut settings: Settings = serde_json::from_str(r#"{"agents":{"showCost":true}}"#).unwrap();
+        assert!(!settings.agents.show_claude_status_line);
+        assert!(!Settings::default().agents.show_claude_status_line);
+
+        settings.agents.show_claude_status_line = true;
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["agents"]["showClaudeStatusLine"], true);
+        let restored: Settings = serde_json::from_value(json).unwrap();
+        assert!(restored.agents.show_claude_status_line);
     }
 
     #[test]

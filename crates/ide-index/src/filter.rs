@@ -35,6 +35,8 @@ struct ExtraRoot {
     name: String,
     /// Its own exclude globs (an attached project's); `None` shares the project's.
     excludes: Option<GlobSet>,
+    /// What `excludes` was built from.
+    globs: Option<Vec<String>>,
 }
 
 /// Whether an ignore-aware content walk of `root` leaves out `dir` or an ancestor.
@@ -60,13 +62,22 @@ pub fn walk_skips(root: &Path, dir: &Path) -> bool {
     !walker.flatten().any(|e| e.path() == dir)
 }
 
+/// An exclude glob's pattern and whether a leading `/` anchors it at the root.
+fn exclude_pattern(raw: &str) -> (bool, &str) {
+    let p = raw.trim().trim_end_matches('/');
+    (p.starts_with('/'), p.trim_start_matches("./").trim_start_matches('/'))
+}
+
+/// Whether `s` reads as `/`-separated path components, without `.`, `..` or empty ones.
+fn plain_rel(s: &str) -> bool {
+    s.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
 /// Exclude globs as gitignore reads them: a leading `/` anchors at the root, a bare name matches at any depth.
 fn glob_set(exclude_globs: &[String]) -> GlobSet {
     let mut set = GlobSetBuilder::new();
     for raw in exclude_globs {
-        let p = raw.trim().trim_end_matches('/');
-        let anchored = p.starts_with('/');
-        let p = p.trim_start_matches("./").trim_start_matches('/');
+        let (anchored, p) = exclude_pattern(raw);
         if p.is_empty() {
             continue;
         }
@@ -101,8 +112,7 @@ pub(crate) fn rel_string(rel: &Path) -> String {
 /// `/`-separated components (`src/a.rs` on Unix, no `.`/`..` or empty segments).
 fn rel_str(rel: &Path) -> Cow<'_, str> {
     fn plain(s: &str) -> bool {
-        s.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != "..")
-            && (std::path::MAIN_SEPARATOR == '/' || !s.contains(std::path::MAIN_SEPARATOR))
+        plain_rel(s) && (std::path::MAIN_SEPARATOR == '/' || !s.contains(std::path::MAIN_SEPARATOR))
     }
     match rel.as_os_str().to_str() {
         Some(s) if plain(s) => Cow::Borrowed(s),
@@ -153,8 +163,9 @@ impl PathFilter {
                 Ok(rel) if extra_roots.include_root => rel_string(rel),
                 _ => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             };
-            let excludes = extra_roots.excludes.get(r).map(|globs| glob_set(globs));
-            extra.push(ExtraRoot { name, path, excludes });
+            let globs = extra_roots.excludes.get(r).cloned();
+            let excludes = globs.as_deref().map(glob_set);
+            extra.push(ExtraRoot { name, path, excludes, globs });
         }
         Self {
             root: root.to_owned(),
@@ -170,23 +181,40 @@ impl PathFilter {
         &self.config.0 == extra_roots && self.config.1 == excludes
     }
 
-    /// Whether changing to `(extra_roots, excludes)` only tightens exclusions without
-    /// changing content roots or removing any previously active exclude glob.
-    pub(crate) fn strictly_narrowed(&self, extra_roots: &crate::IndexRoots, excludes: &[String]) -> bool {
-        if self.config.0.include_root != extra_roots.include_root || self.config.0.folders != extra_roots.folders {
-            return false;
+    /// Each walked root, its display name and the exclude globs in force below it, as this
+    /// filter was built (`excludes_of`).
+    fn walked(&self) -> impl Iterator<Item = (&Path, &str, &[String])> {
+        std::iter::once((self.root.as_path(), "", self.config.1.as_slice())).filter(|_| self.include_root).chain(
+            self.extra
+                .iter()
+                .map(|e| (e.path.as_path(), e.name.as_str(), e.globs.as_deref().unwrap_or(&self.config.1))),
+        )
+    }
+
+    /// When `next` walks the same roots and only adds excludes or drops ones that name one
+    /// path (`/target`, as detected build output folders do): the paths those dropped excludes
+    /// kept out of the walk, below each root they applied to (the only places a file can come
+    /// back), and whether excludes were added. `None` when only a full walk can answer.
+    pub(crate) fn reopened(&self, next: &PathFilter) -> Option<(Vec<PathBuf>, bool)> {
+        let (old, new): (Vec<_>, Vec<_>) = (self.walked().collect(), next.walked().collect());
+        if old.len() != new.len() || old.iter().zip(&new).any(|(o, n)| (o.0, o.1) != (n.0, n.1)) {
+            return None;
         }
-        if !self.config.1.iter().all(|old| excludes.contains(old)) {
-            return false;
-        }
-        for folder in &self.config.0.folders {
-            let old_set = self.config.0.excludes.get(folder).map(Vec::as_slice).unwrap_or(&self.config.1);
-            let new_set = extra_roots.excludes.get(folder).map(Vec::as_slice).unwrap_or(excludes);
-            if !old_set.iter().all(|old| new_set.contains(old)) {
-                return false;
+        let mut paths = Vec::new();
+        let mut narrowed = false;
+        for ((base, _, old_set), (_, _, new_set)) in old.into_iter().zip(new) {
+            narrowed |= new_set.iter().any(|new| !old_set.contains(new));
+            for old in old_set.iter().filter(|old| !new_set.contains(old)) {
+                // Only a plain anchored path names exactly the folder the glob kept out; a lossy
+                // name (U+FFFD) can't be turned back into it.
+                let (anchored, rel) = exclude_pattern(old);
+                if !anchored || !plain_rel(rel) || rel.contains(['*', '?', '[', ']', '{', '}', '\\', '\u{fffd}']) {
+                    return None;
+                }
+                paths.push(base.join(rel));
             }
         }
-        true
+        Some((paths, narrowed))
     }
 
     /// Stable fingerprint of the persisted-scope configuration; a start-up

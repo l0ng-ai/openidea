@@ -312,6 +312,8 @@ export interface ComposerProps {
   toolbar?: ReactNode;
   /** Right of the bottom row: send / stop buttons. */
   actions?: ReactNode;
+  /** Below the toolbar and actions, inside the composer frame. */
+  footer?: ReactNode;
   addContextRef?: RefObject<HTMLButtonElement | null>;
   /** Capabilities of the active agent/session for attachment hints. */
   capabilities?: AgentCapabilities | null;
@@ -2469,6 +2471,7 @@ export function Composer(props: ComposerProps) {
           {props.actions}
         </div>
       </div>
+      {props.footer}
     </div>
   );
 }

@@ -89,9 +89,9 @@ Put environments in `http-client.env.json`, and secrets in `http-client.private.
 }
 ```
 
-OpenIDEA looks for each file in the request file's folder, then in each parent folder up to the project root, and uses the closest one. For requests started with `run`, OpenIDEA looks from the folder of the file where you started `run` or Run All. Files at different levels are not merged. Only string, number and boolean values are used.
+OpenIDEA looks for environment files in the request file's folder, then in each parent folder up to the project root (or the containing scratch or mounted folder root, never leaving the mount), and uses the closest one by default. For requests started with `run`, OpenIDEA looks from the folder of the file where you started `run` or Run All. Files in different directories are not merged, and private overrides are not mixed across directories when choosing a source. Only string, number and boolean values are used.
 
-Pick the environment in the editor toolbar under **Run with:** (**No Environment** or one of the names). The choice is remembered per file. Click **Reload Environments** after editing the files.
+When more than one folder along the ancestor chain has environment files, an **Environment file** selector appears next to **Run with:** showing each source's relative path so you can pick the file and then an environment from that file. Both choices are remembered per request file and apply to Run, Run All, Copy as cURL, and variable navigation. Click **Reload Environments** after editing the files.
 
 ## Run requests
 
