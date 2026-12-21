@@ -1162,6 +1162,9 @@ describe("insert parentheses", () => {
   it.each([
     ["variable", "(alias) function getFolderIdFromPath(path: string, options?: {\n}): string | null", "inside"],
     ["variable", "(alias) function now(): Date", "after"],
+    // vtsls appends the import line.
+    ["variable", "(alias) function nowStamp(): number\nimport nowStamp", "after"],
+    ["variable", "(alias) const arrowHelper: (x: number) => number\nimport arrowHelper", "inside"],
     ["variable", "(alias) function f<T>(x: T): T", "inside"],
     ["constant", "const arrow: (x: number) => number", "inside"],
     ["constant", "(alias) const log: (...args: any[]) => void", "inside"],
