@@ -55,25 +55,26 @@ fn a_recording_dumped_before_the_jvm_is_killed_opens_like_one_written_on_exit() 
         exe: java.clone(),
         command_line: std::iter::once(java.to_string_lossy().into_owned()).chain(args).collect::<Vec<_>>().join(" "),
     };
-    // The JVM answers once it has started; give it some samples to record too.
-    std::thread::sleep(Duration::from_secs(2));
+    // The JVM answers once it has started, but the source launcher compiles `Spin` first, which
+    // can take a while on a loaded machine: dump again until the recording has samples of it.
     let sent = PathBuf::from(file.to_string_lossy().replace('\\', "/"));
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let dumped = loop {
+    let spec =
+        ProfileSpec::Jfr { file: file.clone().into(), root: dir.path().to_path_buf().into(), mode: ProfileMode::Cpu };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let profile = loop {
+        std::thread::sleep(Duration::from_millis(500));
         // As the frontend sends it back: `C:/a/b`.
-        match dump_jfr_before_stop(std::slice::from_ref(&process), &sent) {
-            Ok(()) => break Ok(()),
-            Err(e) if Instant::now() > deadline => break Err(e),
-            Err(_) => std::thread::sleep(Duration::from_millis(500)),
+        let dumped = dump_jfr_before_stop(std::slice::from_ref(&process), &sent);
+        let profile = dumped.as_ref().ok().and_then(|()| collect(&spec).ok());
+        if profile.as_ref().is_some_and(|p| p.frames.iter().any(|f| f.name == "Spin.spin")) || Instant::now() > deadline
+        {
+            break profile.ok_or(dumped);
         }
     };
     // Killed, as Stop on Windows ends it: nothing more is written on exit.
     let _ = child.kill();
     let _ = child.wait();
-    dumped.expect("the JVM wrote its recording");
-
-    let spec = ProfileSpec::Jfr { file: file.into(), root: dir.path().to_path_buf().into(), mode: ProfileMode::Cpu };
-    let profile = collect(&spec).expect("the dumped recording opens");
+    let profile = profile.map_err(|e| format!("{e:?}")).expect("the JVM wrote a recording that opens");
     assert_eq!(profile.profiler, "JFR");
     assert!(profile.total > 0.0);
     assert!(profile.frames.iter().any(|f| f.name == "Spin.spin"), "{:?}", profile.frames);
