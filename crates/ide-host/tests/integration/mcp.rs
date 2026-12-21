@@ -4749,3 +4749,131 @@ async fn workspace_roots_hint_is_softened_for_single_root_and_reports_attachment
     ide_host::ops::project::attach_workspace(&h.host, "main", &attached).unwrap();
     assert!(registry.has_attached_projects(&h.root));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tool_profile_ide_only_omits_cli_overlapping_tools_and_keeps_code_insight() {
+    let h = Harness::new();
+    h.trust().await;
+    let registry = Registry::new(h.host.clone());
+
+    let all_names: Vec<String> = registry.tools(&h.root).unwrap().into_iter().map(|t| t.name).collect();
+    assert!(all_names.iter().any(|n| n == "read_file"));
+    assert!(all_names.iter().any(|n| n == "search_text"));
+    assert!(all_names.iter().any(|n| n == "run_command"));
+
+    h.set("toolProfile", json!("ideOnly"));
+    let ide_only_names: Vec<String> = registry.tools(&h.root).unwrap().into_iter().map(|t| t.name).collect();
+    assert!(ide_only_names.len() < all_names.len());
+    for omitted in [
+        "read_file",
+        "list_directory_tree",
+        "search_text",
+        "search_regex",
+        "search_file",
+        "create_new_file",
+        "apply_patch",
+        "run_command",
+        "wait_for_run",
+        "send_run_input",
+        "stop_run",
+        "get_run_status",
+        "read_run_output",
+        "list_runs",
+        "get_repositories",
+        "git_status",
+        "git_diff",
+    ] {
+        assert!(!ide_only_names.iter().any(|n| n == omitted), "ideOnly must omit {omitted}");
+    }
+    for kept in [
+        "get_workspace_roots",
+        "search_symbol",
+        "check_files",
+        "get_symbol_info",
+        "find_references",
+        "find_implementations",
+        "get_call_hierarchy",
+        "get_type_hierarchy",
+        "rename_refactoring",
+        "reformat_file",
+        "optimize_imports",
+        "get_current_file",
+        "open_file_in_editor",
+        "build_project",
+        "set_git_log_filter",
+    ] {
+        assert!(ide_only_names.iter().any(|n| n == kept), "ideOnly must keep {kept}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn contextual_tools_hides_unused_groups_and_reexposes_them_when_assets_exist() {
+    let h = Harness::new();
+    h.trust().await;
+    assert!(h.host.project("main").unwrap().index.wait_idle(std::time::Duration::from_secs(10)));
+    let registry = Registry::new(h.host.clone());
+
+    // Default (`contextualTools = false`) keeps all groups visible.
+    let default_names: Vec<String> = registry.tools(&h.root).unwrap().into_iter().map(|t| t.name).collect();
+    assert!(default_names.iter().any(|n| n == "list_database_connections"));
+    assert!(default_names.iter().any(|n| n == "devcontainer_status"));
+    assert!(default_names.iter().any(|n| n == "http_list_requests"));
+    assert!(default_names.iter().any(|n| n == "list_plugin_views"));
+
+    // Enabling `contextualTools` hides Database, Dev Containers, HTTP Client, and Plugin views
+    // on a plain project without those assets.
+    h.set("contextualTools", json!(true));
+    let ctx_names: Vec<String> = registry.tools(&h.root).unwrap().into_iter().map(|t| t.name).collect();
+    for hidden in [
+        "list_database_connections",
+        "execute_sql_query",
+        "devcontainer_status",
+        "devcontainer_up",
+        "http_list_requests",
+        "http_run_request",
+        "list_plugin_views",
+        "reveal_plugin_view",
+    ] {
+        assert!(!ctx_names.iter().any(|n| n == hidden), "contextualTools should hide {hidden}");
+    }
+    // Core IDE & Code Insight tools stay visible.
+    assert!(ctx_names.iter().any(|n| n == "find_references"));
+    assert!(ctx_names.iter().any(|n| n == "check_files"));
+
+    // Adding a devcontainer.json exposes Dev Container tools while keeping Database/HTTP hidden.
+    std::fs::create_dir_all(h.root.join(".devcontainer")).unwrap();
+    std::fs::write(h.root.join(".devcontainer/devcontainer.json"), "{}").unwrap();
+    let with_dc: Vec<String> = registry.tools(&h.root).unwrap().into_iter().map(|t| t.name).collect();
+    assert!(with_dc.iter().any(|n| n == "devcontainer_status"));
+    assert!(!with_dc.iter().any(|n| n == "list_database_connections"));
+
+    // Adding a user data source exposes Database tools (plugin-owned sources do not).
+    let db = h.host.project("main").unwrap().db.clone();
+    db.save_sources(vec![DataSource {
+        id: "local".into(),
+        name: "Local".into(),
+        driver: DbDriver::Sqlite,
+        file: Some(h.root.join("app.sqlite").into()),
+        ..Default::default()
+    }])
+    .await
+    .unwrap();
+    let with_db: Vec<String> = registry.tools(&h.root).unwrap().into_iter().map(|t| t.name).collect();
+    assert!(with_db.iter().any(|n| n == "list_database_connections"));
+    assert!(with_db.iter().any(|n| n == "execute_sql_query"));
+
+    // Adding and indexing an `.http` file exposes HTTP Client tools.
+    std::fs::write(h.root.join("api.http"), "GET https://example.com\n").unwrap();
+    h.host.project("main").unwrap().index.update(&[h.root.join("api.http")], &[]);
+    assert!(h.host.project("main").unwrap().index.wait_idle(std::time::Duration::from_secs(10)));
+    let with_http: Vec<String> = registry.tools(&h.root).unwrap().into_iter().map(|t| t.name).collect();
+    assert!(with_http.iter().any(|n| n == "http_list_requests"));
+    assert!(with_http.iter().any(|n| n == "http_run_request"));
+
+    // Listing tools for an unloaded background project with contextualTools enabled opens nothing.
+    let inventory = h.serve_inventory();
+    h.host.trust.decide(&inventory, true, false).unwrap();
+    let bg_names: Vec<String> = registry.tools(&inventory).unwrap().into_iter().map(|t| t.name).collect();
+    assert!(h.background().is_empty(), "contextualTools listing must not open unloaded background projects");
+    assert!(!bg_names.iter().any(|n| n == "devcontainer_status"));
+}

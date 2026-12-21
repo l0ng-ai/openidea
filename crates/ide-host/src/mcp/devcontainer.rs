@@ -184,7 +184,7 @@ fn target(call: &Call) -> IdeResult<Target> {
 }
 
 /// Every configuration file of the project the CLI can be pointed at.
-fn config_files(root: &Path) -> Vec<PathBuf> {
+pub(super) fn config_files(root: &Path) -> Vec<PathBuf> {
     let dir = root.join(".devcontainer");
     let mut files = vec![dir.join("devcontainer.json"), root.join(".devcontainer.json")];
     if ensure_inside(root, &dir).is_ok() {
