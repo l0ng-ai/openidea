@@ -1615,11 +1615,43 @@ fn narrowing_excludes_via_set_scope_prunes_without_full_rescan() {
     assert!(files(&idx, "Unreported").is_empty(), "pruning must not walk the project");
     assert!(files(&idx, "main.rs").contains(&"src/main.rs".to_owned()), "other files stay indexed");
 
-    // Widening excludes back still triggers a full rescan so previously excluded files return.
+    // Dropping the one-path exclude walks that folder again, not the project.
     assert!(idx.set_scope(Vec::new(), vec!["**/node_modules".into(), "**/target".into()]));
     assert!(idx.wait_idle(WAIT));
     assert!(files(&idx, "gen.rs").contains(&"build/gen.rs".to_owned()));
     assert!(symbols(&idx, "generated_artifact", SymbolFilter::All).contains(&"generated_artifact".to_owned()));
+    assert!(files(&idx, "Unreported").is_empty(), "reopening one folder must not walk the project");
+
+    // Dropping a pattern can let files back in anywhere: that still walks the project.
+    assert!(idx.set_scope(Vec::new(), vec!["**/node_modules".into()]));
+    assert!(idx.wait_idle(WAIT));
+    assert!(files(&idx, "Unreported").contains(&"src/order/Unreported.java".to_owned()));
+}
+
+#[test]
+fn reopening_and_adding_one_path_excludes_together_walks_only_the_reopened_folder() {
+    let fx = sample();
+    fx.write("build/gen.rs", "pub fn generated_artifact() {}\n");
+    fx.write("out/kept.rs", "pub fn kept_output() {}\n");
+    let idx = fx.open();
+    assert!(idx.set_scope(Vec::new(), vec!["**/node_modules".into(), "**/target".into(), "/build".into()]));
+    assert!(idx.wait_idle(WAIT));
+    assert!(files(&idx, "gen.rs").is_empty());
+    fx.write("src/order/Unreported.java", "class Unreported {}\n");
+
+    // One build folder leaves the excludes (`mvn clean`) as another one joins them.
+    assert!(idx.set_scope(Vec::new(), vec!["**/node_modules".into(), "**/target".into(), "/out".into()]));
+    assert!(idx.wait_idle(WAIT));
+    assert!(files(&idx, "gen.rs").contains(&"build/gen.rs".to_owned()));
+    assert!(files(&idx, "kept.rs").is_empty(), "the newly excluded folder is pruned");
+    assert!(files(&idx, "Unreported").is_empty(), "the project is not walked");
+
+    // A folder that no longer exists leaves nothing to walk.
+    std::fs::remove_dir_all(fx.root.join("out")).unwrap();
+    assert!(idx.set_scope(Vec::new(), vec!["**/node_modules".into(), "**/target".into()]));
+    assert!(idx.wait_idle(WAIT));
+    assert!(files(&idx, "Unreported").is_empty());
+    assert!(files(&idx, "main.rs").contains(&"src/main.rs".to_owned()));
 }
 
 fn named(idx: &ProjectIndex, root: &Path, name: &str) -> Vec<String> {

@@ -210,8 +210,18 @@ impl ProjectIndex {
             return false;
         }
         let prune_only = current.strictly_narrowed(&content_roots, &excludes);
+        let reopened = if prune_only { None } else { current.reopened(&content_roots, &excludes) };
         self.shared.set_filter(filter::PathFilter::new(&self.root, &content_roots, &excludes));
-        self.shared.enqueue(if prune_only { Job::PruneExcluded } else { Job::Rescan });
+        match reopened {
+            // Only the folders that left the excludes can bring files back: walk those alone.
+            Some((paths, narrowed)) => {
+                if narrowed {
+                    self.shared.enqueue(Job::PruneExcluded);
+                }
+                self.shared.enqueue(Job::Changed(paths));
+            }
+            None => self.shared.enqueue(if prune_only { Job::PruneExcluded } else { Job::Rescan }),
+        }
         true
     }
 
