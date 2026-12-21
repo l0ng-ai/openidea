@@ -20,7 +20,7 @@ import {
 } from "@/ui";
 import { executeAction } from "@/platform/actions";
 import { formatBinding, hostBinding, shortcutLabel } from "@/platform/keymap";
-import { ConsoleModel } from "./console";
+import { CONSOLE_LEVELS, ConsoleModel } from "./console";
 import { ConsoleView } from "./ConsoleView";
 import { TerminalConsole } from "./TerminalConsole";
 import { runDirectory } from "./navigate";
@@ -51,6 +51,7 @@ import {
   pinSession,
 } from "./store";
 import { toggleAutoRerun } from "./autoRerun";
+import { runWithExecutor } from "./executors";
 import { rerunFailedConfigs } from "./testing/rerun";
 import { formatDuration, frameworkFor, nodeOutput } from "./testing";
 import { TestStatusBar, TestTreeView } from "./TestTreeView";
@@ -69,7 +70,14 @@ import { agentName } from "./agentConfig";
 import { archivedAgentSessions, closeAgentArchive } from "./agentRuns";
 import styles from "./Run.module.css";
 import { tx } from "@/platform/i18n";
-import { SERVICES_WINDOW, parsePluginLogFiles, pluginOwnerFromConfig } from "@/workbench/contributions";
+import type { LogLevel } from "@/ui/logColors";
+import {
+  SERVICES_WINDOW,
+  parsePluginLogFiles,
+  pluginOwnerFromConfig,
+  runExecutors,
+  useRunExecutors,
+} from "@/workbench/contributions";
 import { ContributedToolbar } from "@/workbench/ContributedToolbar";
 import { TomcatSessionPanel } from "./TomcatSessionPanel";
 
@@ -118,6 +126,16 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
   const softWrap = useWorkflowSettings((s) => s.console.softWrap);
   const [selectedTest, setSelectedTest] = useState<string | null>(null);
   const [findOpen, setFindOpen] = useState(false);
+  const [levels, setLevels] = useState<ReadonlySet<LogLevel>>(() => new Set(CONSOLE_LEVELS));
+  const [levelFilterOpen, setLevelFilterOpen] = useState(false);
+  const levelFilterButton = useRef<HTMLButtonElement>(null);
+  const toggleLevel = (level: LogLevel) =>
+    setLevels((current) => {
+      const next = new Set(current);
+      if (next.has(level)) next.delete(level);
+      else next.add(level);
+      return next;
+    });
   const [logTabBySession, setLogTabBySession] = useState<{ sessionId: RunSession["id"]; tab: string }>({
     sessionId: session.id,
     tab: "console",
@@ -171,6 +189,12 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
   const cwd = runDirectory(session.config.cwd);
   const container = containerTarget(session.config);
   const baseConfig = useRun(() => baseConfigOf(session));
+  // IDEA's test tree offers the configuration's other executors (Run with Coverage, Profile…).
+  const executorMap = useRunExecutors((s) => s.executors);
+  const testExecutors = useMemo(
+    () => runExecutors(executorMap).filter((e) => e.supports(baseConfig)),
+    [executorMap, baseConfig],
+  );
   // Test results mutate in place; their version refreshes the selection.
   const failedSelection = useMemo(
     () => (running ? [] : rerunFailedConfigs(baseConfig, failedTests(session.id))),
@@ -318,6 +342,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
               onClear={() => clearConsole(session.id)}
               // A test run's Previous / Next Occurrence go through its failed tests.
               occurrences={rt.tests ? undefined : showLifecycle ? "run" : SERVICES_WINDOW}
+              levels={levels}
               input={
                 !testModel && acceptsInput(session)
                   ? {
@@ -376,7 +401,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
                 title="Update Application"
                 shortcut={shortcutLabel("run.updateApplication")}
                 disabled={session.status !== "running" || updating}
-                onClick={() => showApplicationUpdate(session.id)}
+                onClick={(e) => showApplicationUpdate(session.id, e.currentTarget)}
               />
             )}
             {canDumpThreads && (
@@ -436,6 +461,37 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
                 shortcut={formatBinding(hostBinding("Meta+F"))}
                 pressed={findOpen}
                 onClick={() => setFindOpen((v) => !v)}
+              />
+              <IconButton
+                ref={levelFilterButton}
+                icon="filter"
+                title="Filter Levels"
+                pressed={levels.size < CONSOLE_LEVELS.length}
+                aria-haspopup="menu"
+                aria-expanded={levelFilterOpen}
+                onClick={() => setLevelFilterOpen((open) => !open)}
+              />
+              <Menu
+                open={levelFilterOpen}
+                anchor={levelFilterButton}
+                aria-label="Filter Levels"
+                placement="bottom-start"
+                items={CONSOLE_LEVELS.map((level) => ({
+                  label:
+                    level === "error"
+                      ? "Error"
+                      : level === "warn"
+                        ? "Warning"
+                        : level === "info"
+                          ? "Info"
+                          : level === "debug"
+                            ? "Debug"
+                            : "Trace",
+                  checked: levels.has(level),
+                  keepOpen: true,
+                  run: () => toggleLevel(level),
+                }))}
+                onClose={() => setLevelFilterOpen(false)}
               />
               {!overflowConsoleToggles && (
                 <>
@@ -522,7 +578,15 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
                 canUpdateSnapshots={(ids) => canUpdateSnapshots(session.id, ids)}
                 onUpdateSnapshots={(ids) => void updateSnapshots(session.id, ids)}
                 canRunTests={(ids) => canRunSelectedTests(session.id, ids)}
-                onRunTests={(ids, debug) => void runSelectedTests(session.id, ids, debug)}
+                executors={testExecutors}
+                onRunTests={(ids, debug, executor) =>
+                  void runSelectedTests(
+                    session.id,
+                    ids,
+                    debug,
+                    executor ? (config, base) => runWithExecutor(config, executor, base) : undefined,
+                  )
+                }
                 rerunAutomatically={
                   frameworkFor(session.config) === "js"
                     ? { on: !!session.watching && running, toggle: () => toggleRerunAutomatically(session.id) }

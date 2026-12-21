@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::Weak;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Child;
@@ -63,8 +63,14 @@ pub(crate) struct Session {
     pub startup_cancel: ide_core::CancellationToken,
     pub output_drained: watch::Sender<bool>,
     pub terminated: AtomicBool,
+    /// Set when the adapter reported the program's exit, so a Stop does not report it twice.
+    pub exited: AtomicBool,
     /// Set by a second Stop: the one waiting for the program kills it instead.
     pub stop_force: AtomicBool,
+    /// Exit code and signal a Stop of this session's own program ended it with, for adapters
+    /// (java-debug) that send `terminated` without `exited` when their program is signalled.
+    pub stop_exit_code: AtomicI32,
+    pub stop_signal: AtomicI32,
     /// `systemProcessId` from the adapter's `process` event: the program being debugged.
     pub debuggee_pid: AtomicI64,
     /// The JVM an app-launched (Kotlin) session started, or the local JVM an attach session
@@ -354,7 +360,10 @@ impl Session {
             startup_cancel: ide_core::CancellationToken::new(),
             output_drained: watch::channel(true).0,
             terminated: AtomicBool::new(false),
+            exited: AtomicBool::new(false),
             stop_force: AtomicBool::new(false),
+            stop_exit_code: AtomicI32::new(0),
+            stop_signal: AtomicI32::new(0),
             debuggee_pid: AtomicI64::new(0),
             jvm_pid: AtomicI64::new(0),
             jdwp_port: std::sync::OnceLock::new(),
@@ -684,6 +693,10 @@ pub(crate) async fn signal_debuggee(s: &Arc<Session>, force: bool) {
         }
         let known = s.stop_pids.lock();
         let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
+        if pid > 0 {
+            s.stop_signal.store(signal, Ordering::Release);
+            s.stop_exit_code.store(128 + signal, Ordering::Release);
+        }
         if force {
             // A forced stop kills the launch: every root the session spawned leads its own
             // process group (`own_group` at spawn), so one signal reaches the program and
@@ -713,6 +726,7 @@ pub(crate) async fn signal_debuggee(s: &Arc<Session>, force: bool) {
         // first. The job ends the program and everything it started, members included
         // that the captured tree never saw.
         if force {
+            s.stop_exit_code.store(1, Ordering::Release);
             if let Some(job) = s.job.lock().as_ref() {
                 job.terminate();
             }
@@ -724,6 +738,17 @@ pub(crate) async fn signal_debuggee(s: &Arc<Session>, force: bool) {
     }
     #[cfg(not(any(unix, windows)))]
     let _ = (pid, force);
+}
+
+/// Reports how the IDE's Stop ended a launched program when its adapter sends `terminated`
+/// without `exited` (java-debug after a signal). An adapter-reported exit is never duplicated.
+pub(crate) fn report_stop_exit(s: &Arc<Session>) {
+    let code = s.stop_exit_code.load(Ordering::Acquire);
+    if code <= 0 || s.exited.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let signal = s.stop_signal.load(Ordering::Acquire);
+    s.emit(DebugEvent::Exited { code, signal: (signal > 0).then_some(signal) });
 }
 
 /// The process groups the session spawned roots for: the adapter's (the program it
@@ -985,7 +1010,8 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
         }
         // Godot repeats `exited` / `terminated` when the client disconnects afterwards.
         "exited" if !s.terminated.load(Ordering::Acquire) => {
-            s.emit(DebugEvent::Exited { code: int("exitCode").unwrap_or(0) as i32 })
+            s.exited.store(true, Ordering::Release);
+            s.emit(DebugEvent::Exited { code: int("exitCode").unwrap_or(0) as i32, signal: None })
         }
         "exited" => {}
         "terminated" => {
@@ -997,6 +1023,7 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
             tokio::spawn(async move {
                 if first {
                     wait_for_debuggee(&s, true).await;
+                    report_stop_exit(&s);
                     s.emit(DebugEvent::Terminated);
                 }
                 mgr.shutdown(&s, false).await;
@@ -1844,7 +1871,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_terminal_program_is_reaped_when_it_exits() {
-        use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+        use ide_core::pty::native_pty_system;
+        use portable_pty::{CommandBuilder, PtySize};
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
         let pair =

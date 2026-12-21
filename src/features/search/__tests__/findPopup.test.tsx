@@ -4,6 +4,7 @@ import type { FileMatches, SearchQuery, SearchSummary } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import type { ProjectInfo } from "@/bindings";
 import { useProjectRoots } from "@/platform/projectRoots";
+import { useFormFactor } from "@/platform/formFactor";
 import type { ReplaceRequest } from "../find/replaceFlow";
 
 const replaced: ReplaceRequest[] = [];
@@ -121,6 +122,7 @@ afterEach(() => {
   act(() => {
     hideFindPopup();
     useProject.setState({ project: null });
+    useFormFactor.setState({ formFactor: "desktop", touch: false });
   });
 });
 
@@ -244,6 +246,76 @@ describe("Find in Files popup", () => {
     fireEvent.keyDown(field(), { key: "Enter" });
     expect(useFindPopup.getState().open).toBe(true);
     expect(screen.getByRole("button", { name: "Open in Find Window" })).toBeInTheDocument();
+    fireEvent.keyDown(field(), { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    act(() => showFindPopup(false, { query: "order" }));
+    expect(screen.getByRole("dialog")).not.toHaveAttribute("aria-modal");
+  });
+
+  it.each([false, true])("allows editor focus only while pinned (replace=%s)", async (replace) => {
+    render(
+      <>
+        <div className="cm-editor">
+          <input aria-label="Workbench input" />
+        </div>
+        <FindInFilesOverlay />
+      </>,
+    );
+    const workbench = screen.getByLabelText("Workbench input");
+    workbench.focus();
+    act(() => showFindPopup(replace, { query: "order" }));
+    await settle();
+    const dialog = screen.getByRole("dialog");
+    const pin = screen.getByRole("button", { name: "Pin Window" });
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    fireEvent.click(pin);
+    expect(dialog).not.toHaveAttribute("aria-modal");
+    workbench.focus();
+    expect(workbench).toHaveFocus();
+    expect(dialog).toBeInTheDocument();
+    fireEvent.click(pin);
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    workbench.focus();
+    expect(field()).toHaveFocus();
+    fireEvent.pointerDown(dialog.parentElement!);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    act(() => showFindPopup(replace, { query: "order" }));
+    fireEvent.keyDown(field(), { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("closes when focus leaves it for an editor, not when a closing menu refocuses the editor", async () => {
+    render(
+      <>
+        <button type="button">Menu item</button>
+        <div className="cm-editor">
+          <input aria-label="Editor input" />
+        </div>
+        <FindInFilesOverlay />
+      </>,
+    );
+    act(() => showFindPopup(false, { query: "order" }));
+    await settle();
+    const editor = screen.getByLabelText("Editor input");
+    fireEvent.focusIn(editor, { relatedTarget: screen.getByRole("button", { name: "Menu item" }) });
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    fireEvent.focusIn(editor, { relatedTarget: field() });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("ignores a saved pin on phones", async () => {
+    useFindPopup.setState({ pinned: true });
+    useFormFactor.setState({ formFactor: "phone", touch: true });
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(false, { query: "order" }));
+    await settle();
+    expect(screen.getByRole("dialog")).toHaveAttribute("aria-modal", "true");
+    expect(screen.queryByRole("button", { name: "Pin Window" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("option")[0]!, { detail: 1 });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    act(() => showFindPopup(false, { query: "order" }));
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("find-next keys move the selection and ⌥↓ lists recent searches", async () => {

@@ -263,6 +263,7 @@ impl LspManager {
                     flutter_outline: None,
                     symbols: None,
                     closing_labels: None,
+                    semantic_tokens: None,
                 },
             );
             state.cells.push((cell.id.clone(), doc));

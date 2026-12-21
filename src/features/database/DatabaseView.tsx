@@ -865,6 +865,7 @@ export function DatabaseView() {
           onActivate={(n) => {
             if (n.kind === "workspace") void executeAction("db.queryWorkspace");
             else if (n.kind === "table") openTableData(n.id, n.schema, n.table.name, n.catalog);
+            else if (n.kind === "column") openTableData(n.id, n.schema, n.table, n.catalog, n.column.name);
             else if (n.kind === "source") void openConsole(n.source.id ?? "");
             else if (n.kind === "database" && n.catalog === undefined) void openConsole(n.id);
             else {

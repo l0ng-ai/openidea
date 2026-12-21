@@ -42,18 +42,24 @@ mod razor;
 mod roslyn;
 mod scope;
 mod server;
+mod server_log;
 mod source_actions;
 mod spring_aop;
 mod spring_beans;
 mod spring_events;
+mod svelte;
+mod svelte_component_refs;
+mod svelte_file_moves;
 mod switch_source_header;
 mod tcp;
 mod text;
+mod ts_ancestor_modules;
 mod ts_file_moves;
 mod ts_parameter_hints;
 mod tsserver_bridge;
 pub mod types;
 mod unity;
+mod unity_asmdef;
 mod unity_shaders;
 mod unity_ui;
 mod uri;
@@ -75,6 +81,9 @@ pub use message_requests::answer as answer_message_request;
 pub use notebook::{NotebookCell, NotebookCellDoc, NotebookCellText, cell_uri};
 pub use plugin_requests::plugin_method_allowed;
 pub use scope::{CandidateFiles, CandidateFn, CandidateQuery, MAX_CANDIDATES};
+#[doc(hidden)]
+pub use server::NotificationHold;
+pub use server_log::set_server_log_dir;
 pub use uri::{path_to_uri_string, uri_target, uri_to_path};
 
 use caps::{ServerCaps, SyncKind};
@@ -105,6 +114,7 @@ use types::*;
 
 const DART_SERVER: &str = "dart";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+const ON_TYPE_FORMAT_TIMEOUT: Duration = Duration::from_secs(3);
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(5);
 const LONG_TIMEOUT: Duration = Duration::from_secs(30);
 /// An explicit Find Usages in Java (#7376): searching a large workspace's sources takes jdtls
@@ -213,6 +223,8 @@ struct DocState {
     symbols: Option<SymbolsRequest>,
     /// The Dart server's closing labels for the current text; dropped on the next change.
     closing_labels: Option<ClosingLabels>,
+    /// The last semantic tokens a server sent with a `resultId`, to ask it for a delta next.
+    semantic_tokens: Option<SemanticTokensResult>,
 }
 
 /// Builds full-text `didChange` notifications for every server that has `d`
@@ -249,6 +261,19 @@ struct ClosingLabels {
     server: ide_core::ServerId,
     generation: u64,
     hints: Vec<InlayHint>,
+}
+
+struct SemanticTokensResult {
+    server: ide_core::ServerId,
+    generation: u64,
+    result_id: String,
+    /// The server's relative encoding, which its delta edits index into.
+    data: Arc<Vec<i64>>,
+}
+
+/// The `data` of a `SemanticTokens` answer.
+fn semantic_token_array(v: &Value) -> Option<Vec<i64>> {
+    Some(v.get("data")?.as_array()?.iter().map(|n| n.as_i64().unwrap_or(0)).collect())
 }
 
 type SymbolsAnswer = IdeResult<Option<Vec<OutlineItem>>>;
@@ -474,8 +499,9 @@ pub struct LspManager {
     shutting_down: AtomicBool,
     execution_allowed: AtomicBool,
     java_usages_warned: AtomicBool,
-    /// java-debug DAP port → the module path whose jdtls serves it.
-    debug_servers: Mutex<HashMap<u16, PathBuf>>,
+    /// java-debug DAP port → the module path whose jdtls serves it, and the session token
+    /// java-debug 0.60.1+ requires on each connection.
+    debug_servers: Mutex<HashMap<u16, (PathBuf, Option<String>)>>,
     configuration_cache: Arc<Mutex<jdtls::configuration::ConfigurationCache>>,
     /// Generated Java sources last reported per Maven root; see
     /// [`LspManager::notify_generated_sources`].
@@ -485,6 +511,14 @@ pub struct LspManager {
     /// go.mod files whose upgrades gopls has been asked to check this session.
     go_mod_checked: Mutex<HashSet<PathBuf>>,
     go_mod_queries: Mutex<go_mod::Queries>,
+    /// Incremented when project files that Unity assembly definitions depend on change.
+    workspace_revision: std::sync::atomic::AtomicU64,
+    /// Cached shared Unity project model, keyed by workspace revision and exclusions.
+    asmdef_cache: Mutex<unity_asmdef::Cache>,
+    /// Lazy per-project Unity GUID-to-asset index for go-to-definition.
+    unity_guids: Arc<Mutex<unity::GuidIndex>>,
+    /// Last built-in diagnostics published for each `.asmdef` / `.asmref` document.
+    asmdef_diagnostics: Mutex<HashMap<PathBuf, Vec<ide_core::Diagnostic>>>,
     /// Virtual (non-`file:`) URIs a server returned, by the server that owns them.
     virtual_origins: Mutex<HashMap<String, ide_core::ServerId>>,
     /// The provider of the last cached text for each `jdt:` URI.
@@ -534,6 +568,20 @@ fn goto_is_empty(r: &Option<lsp::GotoDefinitionResponse>) -> bool {
         Some(lsp::GotoDefinitionResponse::Scalar(_)) => false,
         Some(lsp::GotoDefinitionResponse::Array(v)) => v.is_empty(),
         Some(lsp::GotoDefinitionResponse::Link(v)) => v.is_empty(),
+    }
+}
+
+/// Whether every target of `r` lies in `uri`, the document asked about. While its semantic
+/// server loads, vtsls answers from a single-file syntax server: a name imported from another
+/// module (`import { getValue } from './lib'`) leads to its own import. Such an answer counts as
+/// incomplete, so it is asked again once loading ends; afterwards a same-file answer is final.
+fn goto_only_in(r: &Option<lsp::GotoDefinitionResponse>, uri: &lsp::Uri) -> bool {
+    let own = |target: &lsp::Uri| target == uri || uri::uri_to_path(target.as_str()) == uri::uri_to_path(uri.as_str());
+    match r {
+        None => false,
+        Some(lsp::GotoDefinitionResponse::Scalar(l)) => own(&l.uri),
+        Some(lsp::GotoDefinitionResponse::Array(v)) => !v.is_empty() && v.iter().all(|l| own(&l.uri)),
+        Some(lsp::GotoDefinitionResponse::Link(v)) => !v.is_empty() && v.iter().all(|l| own(&l.target_uri)),
     }
 }
 
@@ -837,6 +885,10 @@ impl LspManager {
             shown_messages: Mutex::new(HashSet::new()),
             go_mod_checked: Mutex::new(HashSet::new()),
             go_mod_queries: Mutex::new(go_mod::Queries::default()),
+            workspace_revision: Default::default(),
+            asmdef_cache: Mutex::new(unity_asmdef::Cache::default()),
+            unity_guids: Arc::new(Mutex::new(unity::GuidIndex::default())),
+            asmdef_diagnostics: Mutex::new(HashMap::new()),
             virtual_origins: Mutex::new(HashMap::new()),
             jdt_text_servers: Mutex::new(HashMap::new()),
             virtual_docs: Mutex::new(HashMap::new()),
@@ -1560,11 +1612,17 @@ impl LspManager {
             if !me.execution_allowed.load(Ordering::Acquire) || launch_cancel.is_cancelled() {
                 return Err(LaunchError::Config("Project is in Restricted Mode".into()));
             }
+            let log = server_log::ServerLog::open(&cfg.name, &root);
             me.launcher.launch_resolved(
                 &cfg,
                 &root,
                 handler,
-                Box::new(move |line| tail.push_stderr(generation, line)),
+                Box::new(move |line| {
+                    if let Some(log) = &log {
+                        log.line(&line);
+                    }
+                    tail.push_stderr(generation, line)
+                }),
                 &launch_cancel,
             )
         })
@@ -1763,6 +1821,7 @@ impl LspManager {
         self.reopen_notebooks(&server, &run);
         self.check_clang_tidy(&server).await;
         self.check_vue_navigation(&server).await;
+        self.check_ts_ancestor_modules(&server).await;
         server.refresh_busy_status(&self.sink);
         server.announce_ready(generation);
         self.spawn_supervisor(server, generation, peer, registration);
@@ -1949,6 +2008,10 @@ impl LspManager {
             self.open_razor_document(uri.as_str(), true);
         }
         self.attach(doc, path.to_owned(), uri, language, version, text, servers);
+        if ide_language::unity_asmdef::kind_for_path(path).is_some() {
+            self.bump_workspace_revision();
+            self.refresh_asmdef_diagnostics();
+        }
         self.wake_joined(language, path);
         self.schedule_injections(doc);
     }
@@ -2017,6 +2080,7 @@ impl LspManager {
             flutter_outline: None,
             symbols: None,
             closing_labels: None,
+            semantic_tokens: None,
         };
         // A diff pane may have this file swapped while an editor tab opens it:
         // put the working copy back first, so both documents agree again, then
@@ -2215,6 +2279,8 @@ impl LspManager {
                 tracing::debug!("{}: didChange: {e}", server.name);
             }
         }
+        // svelte-language-server reads TypeScript and JavaScript files from disk otherwise.
+        self.notify_svelte_ts_or_js(&d.language, &d.canonical, Some(text.as_str()));
         let compose_changed = if d.language.as_str() == "yaml" && !compose::is_named_compose_file(&d.path) {
             let now = compose::is_compose_content(text.as_str());
             let changed = std::mem::replace(&mut d.compose_detected, now) != now;
@@ -2235,6 +2301,15 @@ impl LspManager {
                     other.version = version;
                 }
             }
+        }
+        let asmdef_doc = self
+            .docs
+            .lock()
+            .get(&doc)
+            .filter(|d| ide_language::unity_asmdef::kind_for_path(&d.path).is_some())
+            .map(|d| (d.path.clone(), d.text.as_str().to_owned()));
+        if let Some((path, text)) = asmdef_doc {
+            self.publish_asmdef_diagnostics(&path, &text);
         }
         if compose_changed && let Some(me) = self.me.upgrade() {
             me.reconfigure_soon();
@@ -2324,7 +2399,12 @@ impl LspManager {
                 tracing::debug!("{}: didSave: {e}", a.server.name);
             }
         }
+        let asmdef_path = ide_language::unity_asmdef::kind_for_path(&d.path).is_some().then(|| d.path.clone());
         drop(docs);
+        if let Some(path) = asmdef_path {
+            self.bump_workspace_revision();
+            self.publish_asmdef_diagnostics(&path, text);
+        }
         self.schedule_pull(doc, None, Duration::ZERO);
         self.pull_dependents(doc);
         self.go_mod_saved(doc);
@@ -2359,6 +2439,9 @@ impl LspManager {
             self.swapped.lock().remove(&d.path);
             self.served.lock().remove(&d.path);
             self.revision_versions.lock().remove(&d.path);
+            self.clear_asmdef_diagnostics(&d.path);
+            // Unsaved text it was sent goes with the file's last document: it reads the file again.
+            self.notify_svelte_ts_or_js(&d.language, &d.canonical, None);
         }
         for a in &d.servers {
             self.forget_pulled(&a.server, &d.path, a.server.running().as_ref());
@@ -2413,6 +2496,31 @@ impl LspManager {
         self.targets_for(servers, Some((&snap.language, snap.path.as_path())), pred).await
     }
 
+    fn matching_target(
+        server: &Arc<Server>,
+        run: Running,
+        doc: Option<(&LanguageId, &Path)>,
+        pred: impl Fn(&ServerCaps) -> bool,
+    ) -> Option<Target> {
+        let doc_caps =
+            doc.and_then(|(language, path)| run.caps.read().for_document(language.as_str(), path)).map(Arc::new);
+        let ok = match &doc_caps {
+            Some(caps) => pred(caps),
+            None => pred(&run.caps.read()),
+        };
+        ok.then(|| Target { server: server.clone(), run, doc_caps })
+    }
+
+    fn doc_ready_now_targets(
+        &self,
+        snap: &DocSnap,
+        servers: &[Arc<Server>],
+        pred: impl Fn(&ServerCaps) -> bool,
+    ) -> Vec<Target> {
+        let doc = Some((&snap.language, snap.path.as_path()));
+        servers.iter().filter_map(|s| Self::matching_target(s, s.running()?, doc, &pred)).collect()
+    }
+
     async fn targets_for(
         &self,
         servers: &[Arc<Server>],
@@ -2420,21 +2528,7 @@ impl LspManager {
         pred: impl Fn(&ServerCaps) -> bool,
     ) -> Vec<Target> {
         let ready = join_all(servers.iter().map(|s| s.wait_ready(START_WAIT))).await;
-        servers
-            .iter()
-            .zip(ready)
-            .filter_map(|(s, run)| {
-                let run = run?;
-                let doc_caps = doc
-                    .and_then(|(language, path)| run.caps.read().for_document(language.as_str(), path))
-                    .map(Arc::new);
-                let ok = match &doc_caps {
-                    Some(caps) => pred(caps),
-                    None => pred(&run.caps.read()),
-                };
-                ok.then(|| Target { server: s.clone(), run, doc_caps })
-            })
-            .collect()
+        servers.iter().zip(ready).filter_map(|(s, run)| Self::matching_target(s, run?, doc, &pred)).collect()
     }
 
     async fn doc_targets(
@@ -2532,16 +2626,21 @@ impl LspManager {
         cancel: CancellationToken,
     ) -> IdeResult<CompletionList> {
         let snap = self.snapshot(doc)?;
-        if snap.servers.is_empty() {
-            let text = snap.text.as_str();
-            let offset = snap.text.byte_offset(pos);
-            if let Some(list) = unity_shaders::completion(&snap.language, text, offset, pos)
+        let text = snap.text.as_str();
+        let offset = snap.text.byte_offset(pos);
+        let asmdef = self.asmdef_completion(&snap.path, text, offset);
+        if snap.servers.is_empty()
+            && let Some(list) = unity_shaders::completion(&snap.language, text, offset, pos)
                 .or_else(|| unity_ui::completion(&snap.language, text, offset, pos))
-            {
-                return Ok(list);
-            }
+                .or_else(|| asmdef.clone())
+        {
+            return Ok(list);
         }
-        let (snap, targets) = self.doc_targets(doc, "completion", |c| c.has("completionProvider")).await?;
+        let (snap, targets) = match self.doc_targets(doc, "completion", |c| c.has("completionProvider")).await {
+            Ok(found) => found,
+            Err(_error) if asmdef.is_some() => return Ok(asmdef.expect("checked above")),
+            Err(error) => return Err(error),
+        };
         let requests = targets.iter().filter(|t| snap.asks(t, pos)).map(|t| {
             let context = match &trigger {
                 Some(ch) if t.caps().completion_triggers().contains(ch) => {
@@ -2558,6 +2657,13 @@ impl LspManager {
             }
         });
         let mut out = Outcome::new();
+        let asmdef_labels: HashSet<String> = asmdef
+            .as_ref()
+            .map(|list| list.items.iter().map(|item| item.label.to_ascii_lowercase()).collect())
+            .unwrap_or_default();
+        if let Some(list) = asmdef {
+            out.value = Some(list);
+        }
         for (t, result) in join_all(requests).await {
             match result {
                 Ok(v) => {
@@ -2566,6 +2672,9 @@ impl LspManager {
                     let list = out.value.get_or_insert(CompletionList { is_incomplete: false, items: Vec::new() });
                     list.is_incomplete |= incomplete;
                     list.items.extend(items.into_iter().filter_map(|i| {
+                        if !asmdef_labels.is_empty() && asmdef_labels.contains(&i.label.to_ascii_lowercase()) {
+                            return None;
+                        }
                         let mut item = convert::completion_item(&conv, &snap.path, i, t.server.id);
                         self.bound_completion(doc, &mut item).then_some(item)
                     }));
@@ -2716,11 +2825,15 @@ impl LspManager {
     pub async fn goto_with(&self, doc: DocId, pos: Pos, kind: GotoKind, restore: bool) -> IdeResult<Vec<Location>> {
         if matches!(kind, GotoKind::Definition) {
             let snap = self.snapshot(doc)?;
+            let excludes = self.excludes_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
             if let Some(found) = unity::guid_navigation(
                 self.project_root.clone(),
+                self.unity_guids.clone(),
+                excludes,
                 &snap.path,
                 snap.text.as_str(),
                 snap.text.byte_offset(pos),
+                CancellationToken::new(),
             )
             .await
             {
@@ -3217,7 +3330,10 @@ impl LspManager {
                     first = locs;
                 }
             }
-            let r = loading::while_loading(&t.server, cancel, loading::LOADING_WAIT, goto_is_empty, || {
+            let incomplete = |r: &Option<lsp::GotoDefinitionResponse>| {
+                goto_is_empty(r) || (t.server.config.tsserver_project && goto_only_in(r, &snap.uri))
+            };
+            let r = loading::while_loading(&t.server, cancel, loading::LOADING_WAIT, incomplete, || {
                 self.call::<_, Option<lsp::GotoDefinitionResponse>>(
                     t,
                     method,
@@ -3229,7 +3345,8 @@ impl LspManager {
             .await;
             match r {
                 Ok(Some(r)) => {
-                    let locs = convert::goto_response(&self.conv(t.enc()), r);
+                    let mut locs = convert::goto_response(&self.conv(t.enc()), r);
+                    locs.iter_mut().for_each(|l| self.use_open_jdt_source(snap, l));
                     let locs = library_sources(snap, &self.project_root, pos, locs).await;
                     // Only explicit Go to Implementation: gutter markers ask for every line.
                     let locs = if method == "textDocument/implementation" && partial.is_some() {
@@ -3384,12 +3501,9 @@ impl LspManager {
                     Ok(rows
                         .into_iter()
                         .filter_map(|r| {
-                            conv.location(&r.location).map(|location| ClassifiedReference {
-                                location,
-                                kind: r.kind,
-                                access: r.access,
-                                text: r.text,
-                            })
+                            let mut location = conv.location(&r.location)?;
+                            self.use_open_jdt_source(snap, &mut location);
+                            Some(ClassifiedReference { location, kind: r.kind, access: r.access, text: r.text })
                         })
                         .collect::<Vec<_>>())
                 };
@@ -3410,6 +3524,7 @@ impl LspManager {
                                 classified: first.clone(),
                                 incomplete: None,
                                 libraries_skipped: false,
+                                libraries_searched: libraries,
                             });
                         }
                     };
@@ -3437,6 +3552,7 @@ impl LspManager {
                                 classified: found.clone(),
                                 incomplete: sources.incomplete,
                                 libraries_skipped: false,
+                                libraries_searched: true,
                             });
                         }
                         query(false).await?
@@ -3470,7 +3586,13 @@ impl LspManager {
                 let locations: Vec<Location> = classified.iter().map(|r| r.location.clone()).collect();
                 self.note_virtual(&t.server, locations.iter().map(|l| l.uri.as_deref()));
                 self.note_arduino_sources(&t.server, &locations);
-                Ok(References { locations, classified, incomplete: widened.incomplete, libraries_skipped })
+                Ok(References {
+                    locations,
+                    classified,
+                    incomplete: widened.incomplete,
+                    libraries_skipped,
+                    libraries_searched: !libraries_skipped,
+                })
             }
             .await;
             match classified {
@@ -3501,6 +3623,7 @@ impl LspManager {
                 // The Angular server searches the file's own project only: more open
                 // files don't widen it.
                 let angular = t.server.name == angular::SERVER;
+                let in_libraries = java && libraries && java_library_usages::supported(t);
                 let query = || async move {
                     let mut params = snap.pos_params(t, pos);
                     params["context"] = json!({ "includeDeclaration": include_declaration });
@@ -3520,7 +3643,11 @@ impl LspManager {
                         && !first.is_empty()
                     {
                         self.note_virtual(&t.server, first.iter().map(|l| l.uri.as_deref()));
-                        partial(References { locations: first.clone(), ..Default::default() });
+                        partial(References {
+                            locations: first.clone(),
+                            libraries_searched: in_libraries,
+                            ..Default::default()
+                        });
                     }
                 };
                 let mut result = if project_wide && !angular {
@@ -3531,17 +3658,13 @@ impl LspManager {
                         scope::Widened::only(first, empty, &t.server)
                     })
                 };
-                if java
-                    && libraries
-                    && java_library_usages::supported(t)
-                    && let Ok(found) = result
-                {
+                if in_libraries && let Ok(found) = result {
                     if single && partial.is_some() {
                         let mut first = found.first.clone();
                         first.extend(found.second.iter().flatten().cloned());
                         shown(&first);
                     }
-                    result = self.with_library_usages(snap, t, pos, include_declaration, cancel, found).await;
+                    result = self.with_library_usages(snap, t, pos, include_declaration, cancel, found, &shown).await;
                 }
                 (t, result)
             }
@@ -3567,7 +3690,10 @@ impl LspManager {
             match r {
                 Ok(w) => {
                     let acc = out.value.get_or_insert_with(References::default);
-                    acc.libraries_skipped |= java && !libraries && java_library_usages::supported(t);
+                    if java && java_library_usages::supported(t) {
+                        acc.libraries_skipped |= !libraries;
+                        acc.libraries_searched |= libraries;
+                    }
                     let mut locs: Vec<Location> = w.first.into_iter().chain(w.second.into_iter().flatten()).collect();
                     if t.server.name == angular::SERVER {
                         locs.retain(|l| !declarations.contains(l));
@@ -3765,6 +3891,7 @@ impl LspManager {
     }
 
     /// Records a published outline; whether what the open documents of `path` show changed.
+    /// A closed generation leaves the stored outline alone.
     fn set_flutter_outline(
         &self,
         path: &Path,
@@ -3772,15 +3899,23 @@ impl LspManager {
         generation: u64,
         items: Option<Vec<OutlineItem>>,
     ) -> bool {
-        let mut changed = false;
-        for d in self.docs.lock().values_mut().filter(|d| d.path == path) {
-            changed |= d.flutter_outline.is_some() || items.is_some();
-            d.flutter_outline = items.clone().map(|items| FlutterOutline { server: server.id, generation, items });
-        }
-        changed
+        // Lock order is `docs`, then `server.state`.
+        let mut docs = self.docs.lock();
+        server
+            .with_live_generation(generation, |_| {
+                let mut changed = false;
+                for d in docs.values_mut().filter(|d| d.path == path) {
+                    changed |= d.flutter_outline.is_some() || items.is_some();
+                    d.flutter_outline =
+                        items.clone().map(|items| FlutterOutline { server: server.id, generation, items });
+                }
+                changed
+            })
+            .unwrap_or(false)
     }
 
     /// Records published closing labels; whether what the open documents of `path` show changed.
+    /// A closed generation leaves the stored labels alone.
     fn set_closing_labels(
         &self,
         path: &Path,
@@ -3789,16 +3924,32 @@ impl LspManager {
         enc: Encoding,
         labels: Vec<closing_labels::Label>,
     ) -> bool {
-        let mut changed = false;
-        for d in self.docs.lock().values_mut().filter(|d| d.path == path && d.notebook.is_none()) {
-            // Not `self.conv`: it would lock `docs` again for a UTF-8 server's text.
-            let text = d.text.clone();
-            let conv = Conv::new(enc, move |_: &Path| Some(text.clone()));
-            let hints = closing_labels::hints(&conv, path, &d.text, labels.clone());
-            changed |= !hints.is_empty() || d.closing_labels.as_ref().is_some_and(|c| !c.hints.is_empty());
-            d.closing_labels = Some(ClosingLabels { server: server.id, generation, hints });
-        }
-        changed
+        // Lock order is `docs`, then `server.state`. Hints need each document's text,
+        // so they are computed while `docs` is held and before `server.state`.
+        let mut docs = self.docs.lock();
+        let prepared: Vec<(DocId, Vec<InlayHint>, bool)> = docs
+            .iter()
+            .filter(|(_, d)| d.path == path && d.notebook.is_none())
+            .map(|(id, d)| {
+                // Not `self.conv`: it would lock `docs` again for a UTF-8 server's text.
+                let text = d.text.clone();
+                let conv = Conv::new(enc, move |_: &Path| Some(text.clone()));
+                let hints = closing_labels::hints(&conv, path, &d.text, labels.clone());
+                let changed = !hints.is_empty() || d.closing_labels.as_ref().is_some_and(|c| !c.hints.is_empty());
+                (*id, hints, changed)
+            })
+            .collect();
+        server
+            .with_live_generation(generation, |_| {
+                let mut changed = false;
+                for (id, hints, doc_changed) in prepared {
+                    let Some(d) = docs.get_mut(&id) else { continue };
+                    changed |= doc_changed;
+                    d.closing_labels = Some(ClosingLabels { server: server.id, generation, hints });
+                }
+                changed
+            })
+            .unwrap_or(false)
     }
 
     fn closing_label_hints(&self, doc: DocId, range: Range) -> Vec<InlayHint> {
@@ -4006,15 +4157,16 @@ impl LspManager {
     /// Where other files import `doc`'s file (VS Code's Find File References): tsserver's
     /// `fileReferences` through vtsls' `typescript.tsserverRequest`, which also answers for a
     /// `.vue` component with the Vue TypeScript plugin (vtsls' own command refuses non-TS
-    /// documents). Unavailable when no TypeScript server serves the document.
+    /// documents). A Svelte component's usages come from svelte-language-server instead
+    /// ([`Self::svelte_component_references`]). Unavailable when neither server serves the document.
     pub async fn file_references(&self, doc: DocId, cancel: CancellationToken) -> IdeResult<Vec<Location>> {
         let snap = self.snapshot(doc)?;
-        let targets =
-            self.ready_targets(&snap.servers, |c| c.commands().iter().any(|c| c == ts_file_moves::COMMAND)).await;
-        let t = targets
-            .iter()
-            .find(|t| t.server.config.tsserver_project)
-            .ok_or_else(|| IdeError::unavailable("No language server finds file references"))?;
+        // Only the TypeScript servers are waited for, not every server of the document (linters).
+        let ts: Vec<_> = snap.servers.iter().filter(|s| s.config.tsserver_project).cloned().collect();
+        let targets = self.ready_targets(&ts, |c| c.commands().iter().any(|c| c == ts_file_moves::COMMAND)).await;
+        let Some(t) = targets.first() else {
+            return self.svelte_component_references(&snap, &cancel).await;
+        };
         let params = json!({
             "command": ts_file_moves::COMMAND,
             "arguments": ["fileReferences", { "file": snap.path }],
@@ -4508,6 +4660,7 @@ impl LspManager {
         let targets: Vec<Target> =
             servers.iter().zip(ready).filter_map(|(s, run)| Some(Target::new(s.clone(), run?))).collect();
         let mut out = FileRenameEdits::default();
+        let mut svelte = WorkspaceEdit::default();
         for t in targets {
             let Some(params) = Self::file_op_params(&t, "willRename", &moves) else {
                 if t.server.config.tsserver_project && t.caps().commands().iter().any(|c| c == ts_file_moves::COMMAND) {
@@ -4530,6 +4683,50 @@ impl LspManager {
                         }
                     }
                     drop(opened);
+                } else if t.server.name == svelte_file_moves::SERVER {
+                    out.servers.push(t.server.name.clone());
+                    let opened = self.open_for_file_op(&t, &moves);
+                    for (from, to, _) in &moves {
+                        if cancel.is_cancelled() {
+                            return Err(IdeError::cancelled());
+                        }
+                        let r: IdeResult<Option<lsp::WorkspaceEdit>> = self
+                            .call(
+                                &t,
+                                svelte_file_moves::METHOD,
+                                svelte_file_moves::request(from, to),
+                                Some(&cancel),
+                                LONG_TIMEOUT,
+                            )
+                            .await;
+                        // VS Code asks after the move; here the edits join the move's preview and
+                        // undo, so the request comes first. The server takes it for the move
+                        // itself: its project then holds the file at `to`, read before anything is
+                        // there. Asking for the way back restores its project, whether the move is
+                        // made or not; the documents it dropped are sent again.
+                        let back: IdeResult<Value> = self
+                            .call(
+                                &t,
+                                svelte_file_moves::METHOD,
+                                svelte_file_moves::request(to, from),
+                                None,
+                                LONG_TIMEOUT,
+                            )
+                            .await;
+                        if let Err(e) = back {
+                            tracing::debug!("{}: {}: {e:?}", t.server.name, svelte_file_moves::METHOD);
+                        }
+                        self.reopen_svelte_documents(&t, from);
+                        match r {
+                            Ok(Some(edit)) => {
+                                svelte.files.extend(convert::workspace_edit(&self.conv(t.enc()), edit).files)
+                            }
+                            Ok(None) => {}
+                            Err(e) if e.kind == ErrorKind::Cancelled && cancel.is_cancelled() => return Err(e),
+                            Err(e) => out.errors.push(e.message),
+                        }
+                    }
+                    drop(opened);
                 }
                 continue;
             };
@@ -4545,6 +4742,8 @@ impl LspManager {
                 Err(e) => out.errors.push(e.message),
             }
         }
+        // After the others: what they already update is left out.
+        svelte_file_moves::merge(&mut out.edit, svelte, &moves);
         Ok(out)
     }
 
@@ -4552,6 +4751,7 @@ impl LspManager {
     pub fn did_rename_files(&self, moves: &[(PathBuf, PathBuf)]) {
         if !moves.is_empty() {
             self.configuration_cache.lock().invalidate_paths();
+            self.unity_guids.lock().files_moved(&self.project_root, moves);
         }
         let moves: Vec<(PathBuf, PathBuf, bool)> =
             moves.iter().map(|(f, t)| (f.clone(), t.clone(), t.is_dir())).collect();
@@ -4602,6 +4802,12 @@ impl LspManager {
         self.dispatch_watched_files(None, created, modified, removed, excluded_dirs, ignored);
     }
 
+    /// Forgets the Unity GUID index after dropped watcher events or a rescan, so the next lookup
+    /// rebuilds it from the project folders.
+    pub fn watched_files_rescanned(&self) {
+        self.unity_guids.lock().invalidate();
+    }
+
     /// [`Self::watched_files_changed`] for the servers in `only` (all when `None`).
     pub(crate) fn watched_files_changed_for(
         &self,
@@ -4624,6 +4830,24 @@ impl LspManager {
         [ignored_created, ignored_modified, ignored_removed]: [&[PathBuf]; 3],
     ) {
         use file_watch::Change;
+        let asmdefs_changed = created
+            .iter()
+            .chain(modified)
+            .chain(removed)
+            .chain(excluded_dirs)
+            .chain(ignored_created)
+            .chain(ignored_modified)
+            .chain(ignored_removed)
+            .any(|path| unity_asmdef::is_project_file_change(path));
+        if asmdefs_changed {
+            self.bump_workspace_revision();
+            self.refresh_asmdef_diagnostics();
+        }
+        {
+            let mut guids = self.unity_guids.lock();
+            guids.files_changed(&self.project_root, created, modified, removed, excluded_dirs);
+            guids.files_changed(&self.project_root, ignored_created, ignored_modified, ignored_removed, &[]);
+        }
         if !created.is_empty()
             || !removed.is_empty()
             || !excluded_dirs.is_empty()
@@ -4683,7 +4907,7 @@ impl LspManager {
                 .filter(|(p, change)| *change != Change::Deleted || !ignored_deletions.contains(p));
             let watchers = run.watchers.read();
             let roots = self.server_workspace_roots(&s);
-            let mut projects: Vec<PathBuf>;
+            let projects: Vec<PathBuf>;
             let mut changes: Vec<(&PathBuf, Change)> = if watchers.is_empty() {
                 // Dart watches the filesystem itself and rejects this unregistered notification.
                 if s.name == "dart" {
@@ -4734,38 +4958,71 @@ impl LspManager {
                 changes.extend(reload.iter().map(|p| (p, Change::Changed)));
                 // Roslyn built its project model when the server started, so a source file
                 // created outside the editor stays outside it (#9159): its declaration is
-                // unresolved until the analyzer restarts. The projects above the file are
-                // reported as changed, which has Roslyn reload them with the file. The same
-                // open/canonical filter as above keeps a restored or atomic-replace copy of
-                // an open document from reloading the project behind the editor's back.
+                // unresolved until the analyzer restarts. The project owning the file (or the
+                // projects above it when ownership is unclear) is reported as changed, which has
+                // Roslyn reload it with the file. The same open/canonical filter as above keeps a
+                // restored or atomic-replace copy of an open document from reloading the project
+                // behind the editor's back.
                 let languages = s.languages();
                 // Each directory once: a checkout creates many files under the same folders.
-                let dirs: std::collections::BTreeSet<&Path> = created
+                let created_sources: Vec<&PathBuf> = created
                     .iter()
                     .filter(|p| {
                         roots.iter().any(|root| p.starts_with(root))
                             && languages.contains(&self.languages.detect(p, None))
                             && send(p, Change::Created)
                     })
+                    .collect();
+                let dirs: std::collections::BTreeSet<&Path> = created_sources
+                    .iter()
                     .flat_map(|p| {
                         p.ancestors().skip(1).take_while(|dir| roots.iter().any(|root| dir.starts_with(root)))
                     })
                     .collect();
-                projects = dirs
+                let dir_projects: HashMap<&Path, Vec<PathBuf>> = dirs
                     .into_iter()
-                    .filter_map(|dir| std::fs::read_dir(dir).ok())
-                    .flatten()
-                    .filter_map(|entry| entry.ok().map(|e| e.path()))
-                    .filter(|path| {
-                        path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
-                            ["csproj", "fsproj", "vbproj"]
-                                .iter()
-                                .any(|project_ext| ext.eq_ignore_ascii_case(project_ext))
-                        }) && path.is_file()
+                    .map(|dir| {
+                        let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+                            .ok()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                            .filter(|path| roslyn::is_project_file(path))
+                            .collect();
+                        found.sort();
+                        found.dedup();
+                        (dir, found)
                     })
                     .collect();
-                projects.sort();
-                projects.dedup();
+                let mut seen: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
+                for path in created_sources {
+                    let mut candidates: Vec<PathBuf> = Vec::new();
+                    for dir in path.ancestors().skip(1).take_while(|dir| roots.iter().any(|root| dir.starts_with(root)))
+                    {
+                        if let Some(found) = dir_projects.get(dir) {
+                            candidates.extend(found.iter().cloned());
+                        }
+                    }
+                    candidates.sort();
+                    candidates.dedup();
+                    if candidates.is_empty() {
+                        continue;
+                    }
+                    let unity_root = self.asmdef_project_root(path);
+                    let owner = if ide_unity::is_project(&unity_root) {
+                        let model = self.asmdef_model(path);
+                        unity::owning_project(&unity_root, path, &candidates, &model)
+                            .filter(|owner| candidates.contains(owner))
+                    } else {
+                        None
+                    };
+                    if let Some(owner) = owner {
+                        seen.insert(owner);
+                    } else {
+                        seen.extend(candidates);
+                    }
+                }
+                projects = seen.into_iter().collect();
                 let new: Vec<(&PathBuf, Change)> = projects
                     .iter()
                     .map(|p| (p, Change::Changed))
@@ -4916,7 +5173,17 @@ impl LspManager {
             None => ("textDocument/formatting", "documentFormattingProvider", "formatting"),
             Some(_) => ("textDocument/rangeFormatting", "documentRangeFormattingProvider", "range formatting"),
         };
-        let (snap, targets) = self.doc_targets(doc, feature, |c| c.has(cap)).await?;
+        let (snap, targets) = if options.lsp_only {
+            self.restore_revision(doc);
+            let snap = self.snapshot(doc)?;
+            let targets = self.doc_ready_now_targets(&snap, &snap.servers, |c| c.has(cap));
+            if targets.is_empty() {
+                return Err(unsupported(&snap.servers, feature));
+            }
+            (snap, targets)
+        } else {
+            self.doc_targets(doc, feature, |c| c.has(cap)).await?
+        };
         let t = &targets[0];
         let mut params = json!({
             "textDocument": snap.ident(),
@@ -4925,7 +5192,8 @@ impl LspManager {
         if let Some(r) = range {
             params["range"] = json!(snap.range(t, r));
         }
-        let edits: Option<Vec<lsp::TextEdit>> = self.call(t, method, params, None, DEFAULT_TIMEOUT).await?;
+        let timeout = if options.lsp_only { ON_TYPE_FORMAT_TIMEOUT } else { DEFAULT_TIMEOUT };
+        let edits: Option<Vec<lsp::TextEdit>> = self.call(t, method, params, None, timeout).await?;
         Ok(self.conv(t.enc()).text_edits(&snap.path, edits.unwrap_or_default()))
     }
 
@@ -4983,11 +5251,7 @@ impl LspManager {
             .doc_ready_targets(&snap, &snap.servers, |c| c.semantic_tokens_full() && c.semantic_legend.is_some())
             .await;
         let Some(t) = targets.first() else { return Ok(None) };
-        let params = json!({ "textDocument": snap.ident() });
-        let r: Option<Value> =
-            self.call_retrying(t, "textDocument/semanticTokens/full", params, DEFAULT_TIMEOUT).await?;
-        let Some(data) = r.as_ref().and_then(|v| v.get("data")).and_then(Value::as_array) else { return Ok(None) };
-        let data: Vec<i64> = data.iter().map(|n| n.as_i64().unwrap_or(0)).collect();
+        let Some(data) = self.semantic_token_data(doc, &snap, t).await? else { return Ok(None) };
         let (enc, legend) = {
             let caps = t.caps();
             (caps.encoding, caps.semantic_legend.clone().unwrap_or_default())
@@ -4998,6 +5262,63 @@ impl LspManager {
             token_types: legend.0,
             token_modifiers: legend.1,
         }))
+    }
+
+    /// The server's raw token data for the document: a delta on its previous answer when it
+    /// supports them, else (or when the delta can't be used) everything.
+    async fn semantic_token_data(&self, doc: DocId, snap: &DocSnap, t: &Target) -> IdeResult<Option<Arc<Vec<i64>>>> {
+        let previous = t
+            .caps()
+            .semantic_tokens_delta()
+            .then(|| {
+                let docs = self.docs.lock();
+                let p = docs.get(&doc)?.semantic_tokens.as_ref()?;
+                (p.server == t.server.id && p.generation == t.run.generation)
+                    .then(|| (p.result_id.clone(), p.data.clone()))
+            })
+            .flatten();
+        let mut answer = None;
+        if let Some((result_id, base)) = previous {
+            let params = json!({ "textDocument": snap.ident(), "previousResultId": result_id });
+            match self
+                .call_retrying::<_, Option<Value>>(t, "textDocument/semanticTokens/full/delta", params, DEFAULT_TIMEOUT)
+                .await
+            {
+                Ok(Some(v)) => {
+                    let data = match v.get("edits").and_then(Value::as_array) {
+                        Some(edits) => convert::apply_semantic_token_edits(&base, edits),
+                        None => semantic_token_array(&v),
+                    };
+                    answer = data.map(|d| (v.get("resultId").and_then(Value::as_str).map(str::to_owned), d));
+                }
+                Ok(None) => {}
+                Err(e) => tracing::debug!("{}: semanticTokens/full/delta: {}", t.server.name, e.message),
+            }
+        }
+        if answer.is_none() {
+            let params = json!({ "textDocument": snap.ident() });
+            let r: Option<Value> =
+                self.call_retrying(t, "textDocument/semanticTokens/full", params, DEFAULT_TIMEOUT).await?;
+            answer = r.and_then(|v| {
+                Some((v.get("resultId").and_then(Value::as_str).map(str::to_owned), semantic_token_array(&v)?))
+            });
+        }
+        let Some((result_id, data)) = answer else {
+            if let Some(d) = self.docs.lock().get_mut(&doc) {
+                d.semantic_tokens = None;
+            }
+            return Ok(None);
+        };
+        let data = Arc::new(data);
+        if let Some(d) = self.docs.lock().get_mut(&doc) {
+            d.semantic_tokens = result_id.map(|result_id| SemanticTokensResult {
+                server: t.server.id,
+                generation: t.run.generation,
+                result_id,
+                data: data.clone(),
+            });
+        }
+        Ok(Some(data))
     }
 
     pub async fn code_lens(&self, doc: DocId) -> IdeResult<Vec<CodeLens>> {
@@ -5281,6 +5602,29 @@ impl LspManager {
 
     /// Remembers which server returned virtual URIs, so their contents and
     /// requests inside them go back to it.
+    /// A library source that is open keeps its URI in jdtls' answers, which can come from another
+    /// project of the workspace: the declaration at the caret would be a jump to itself in a
+    /// second tab, and the file's own usages would be another file's.
+    fn use_open_jdt_source(&self, snap: &DocSnap, location: &mut Location) {
+        let Some(uri) = location.uri.as_deref().filter(|u| u.starts_with("jdt:") && *u != snap.uri.as_str()) else {
+            return;
+        };
+        let open = if virtual_doc::same_jdt_source(snap.uri.as_str(), uri) {
+            snap.uri.to_string()
+        } else {
+            let docs = self.docs.lock();
+            let mut same = docs.values().map(|d| d.uri.as_str()).filter(|u| virtual_doc::same_jdt_source(u, uri));
+            let Some(first) = same.next() else { return };
+            // The one it names comes first when several are open.
+            if first == uri || same.any(|u| u == uri) {
+                return;
+            }
+            first.to_owned()
+        };
+        location.path = PathBuf::from(&open).into();
+        location.uri = Some(open);
+    }
+
     fn note_virtual<'u>(&self, server: &Arc<Server>, uris: impl Iterator<Item = Option<&'u str>>) {
         let mut origins = None;
         for uri in uris.flatten() {
@@ -6159,6 +6503,14 @@ impl LspManager {
                 self.emit_diagnostics(&server, path, items, encoding);
             }
         }
+        self.resend_asmdef_diagnostics();
+    }
+
+    /// Delay notifications of `server`'s current generation until the returned hold is opened.
+    #[doc(hidden)]
+    pub fn hold_notifications(&self, server: ide_core::ServerId) -> Option<Arc<NotificationHold>> {
+        let server = self.servers.lock().iter().find(|s| s.id == server).cloned()?;
+        Some(server.hold_notifications())
     }
 
     pub fn servers(&self) -> Vec<ServerInfo> {
@@ -6295,6 +6647,18 @@ impl LspManager {
         peer.kill();
         if is_local_jdtls(&server.config) && peer.pid().is_some() {
             peer.exited().await;
+        }
+    }
+
+    /// Force-kills every running server. Called after a graceful `shutdown_all`
+    /// timed out, so a hung language server cannot keep the process alive (the
+    /// remote daemon never drops the manager, so its `Drop` would not run).
+    pub fn kill_all(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+        for s in self.servers.lock().iter() {
+            if let Some(run) = s.running() {
+                run.peer.kill();
+            }
         }
     }
 
@@ -6770,5 +7134,120 @@ mod android_kotlin_routing_tests {
         assert_eq!(unit, fallback("app/src/testDebug/kotlin/A.kt"));
         assert_eq!(device, fallback("app/src/androidTestFreeDebug/kotlin/com/src/A.kt"));
         assert_eq!(route("kotlin-lsp", "app/src/main/A.kt"), route("kotlin-lsp", "app/src/androidTest/A.kt"));
+    }
+}
+
+#[cfg(test)]
+mod stale_generation_state_tests {
+    use super::*;
+    use ide_core::{IdeEvent, SymbolKind};
+    use ide_jsonrpc::{NoopHandler, Peer};
+
+    struct Missing;
+    impl Launcher for Missing {
+        fn launch(
+            &self,
+            _: &LanguageServerConfig,
+            _: &Path,
+            _: Arc<dyn ide_jsonrpc::Handler>,
+            _: Box<dyn Fn(String) + Send + Sync>,
+        ) -> Result<Peer, LaunchError> {
+            Err(LaunchError::Missing)
+        }
+    }
+
+    fn start(server: &Arc<Server>) -> u64 {
+        let generation = server.begin_start().unwrap();
+        let run = Running {
+            generation,
+            peer: Peer::connect(tokio::io::empty(), tokio::io::sink(), Arc::new(NoopHandler)),
+            caps: Arc::new(RwLock::new(ServerCaps::parse(json!({
+                "textDocumentSync": { "openClose": true, "change": 1 }
+            })))),
+            watchers: Default::default(),
+            documents: Default::default(),
+            opened_projects: Default::default(),
+        };
+        assert!(server.mark_ready(generation, run));
+        generation
+    }
+
+    fn outline_item(name: &str) -> OutlineItem {
+        let range = Range::new(Pos::new(0, 0), Pos::new(0, 9));
+        OutlineItem {
+            name: name.into(),
+            detail: None,
+            kind: SymbolKind::Widget,
+            range,
+            selection_range: range,
+            children: Vec::new(),
+            visibility: None,
+            implements: None,
+            self_type: None,
+            flavor: None,
+        }
+    }
+
+    /// The notification handler can still reach these setters after a generation check;
+    /// a closed generation must not replace outline or closing-label state already stored.
+    #[tokio::test]
+    async fn stale_closed_generation_does_not_overwrite_outline_or_closing_labels() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("pubspec.yaml"), "name: demo\n").unwrap();
+        let path = root.path().join("main.dart");
+        let text = "Center(\n  child: Text('x'))\n";
+        std::fs::write(&path, text).unwrap();
+        let mgr = LspManager::with_launcher(
+            dunce::canonicalize(root.path()).unwrap(),
+            Arc::new(LanguageRegistry::load(None).unwrap()),
+            Arc::new(|_: IdeEvent| {}),
+            Arc::new(Missing),
+        );
+        let language = LanguageId::new("dart");
+        let config = mgr.languages.get(&language).unwrap();
+        let dart = config.language_servers.iter().find(|s| s.name == "dart").unwrap();
+        let server = mgr.server_for(dart, &language, &path);
+        let generation = start(&server);
+        let doc = DocId::next();
+        mgr.did_open(doc, &path, &language, 1, text);
+
+        assert!(mgr.set_flutter_outline(&path, &server, generation, Some(vec![outline_item("Text")])));
+        assert_eq!(mgr.flutter_outline(doc).unwrap()[0].name, "Text");
+
+        let labels: Vec<closing_labels::Label> = serde_json::from_value(json!([
+            { "range": {"start":{"line":1,"character":9},"end":{"line":1,"character":18}}, "label": "Text" },
+            { "range": {"start":{"line":0,"character":0},"end":{"line":1,"character":19}}, "label": "Center" },
+        ]))
+        .unwrap();
+        assert!(mgr.set_closing_labels(&path, &server, generation, Encoding::Utf16, labels));
+        let whole = Range::new(Pos::new(0, 0), Pos::new(2, 0));
+        assert_eq!(mgr.closing_label_hints(doc, whole)[0].label, "// Text // Center");
+
+        let sink: SharedSink = Arc::new(|_: IdeEvent| {});
+        let run = server.begin_stop(&sink, true).unwrap();
+        server.end_stop(run.generation, &sink);
+        assert!(!server.is_live(generation));
+
+        let stale_labels: Vec<closing_labels::Label> = serde_json::from_value(json!([
+            { "range": {"start":{"line":1,"character":9},"end":{"line":1,"character":18}}, "label": "Icon" },
+        ]))
+        .unwrap();
+        mgr.set_flutter_outline(&path, &server, generation, Some(vec![outline_item("Icon")]));
+        mgr.set_closing_labels(&path, &server, generation, Encoding::Utf16, stale_labels);
+
+        let stored_outline =
+            mgr.docs.lock().get(&doc).unwrap().flutter_outline.as_ref().map(|o| o.items[0].name.clone());
+        assert_eq!(
+            stored_outline.as_deref(),
+            Some("Text"),
+            "a closed generation must not overwrite the stored Flutter outline"
+        );
+        let stored_labels =
+            mgr.docs.lock().get(&doc).unwrap().closing_labels.as_ref().map(|c| c.hints[0].label.clone());
+        assert_eq!(
+            stored_labels.as_deref(),
+            Some("// Text // Center"),
+            "a closed generation must not overwrite the stored closing labels"
+        );
     }
 }

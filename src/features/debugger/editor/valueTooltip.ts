@@ -18,7 +18,8 @@ import {
 import { hideHint, showHint } from "@/editor/lsp/hint";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { navigationModifierHeld } from "@/platform/navigationModifier";
-import { activeSession, evaluate, useDebug } from "../state";
+import { activeSession, evaluate, rootOf, useDebug } from "../state";
+import { isJvmDebugAdapter, markForValue, useObjectMarks } from "../objectMarks";
 import { inlineValue, shownValue } from "../values";
 import { tx } from "@/platform/i18n";
 import { iconMarkup, selectableText } from "@/ui";
@@ -402,6 +403,9 @@ export function valueHint(
   name.className = styles.valueName!;
   name.textContent = `${expression} = `;
   const shown = shownValue(value.value, value.typeName);
+  const sessionObj = useDebug.getState().sessions[session];
+  const jvm = !!sessionObj && isJvmDebugAdapter(rootOf(sessionObj).adapter);
+  const mark = markForValue(useObjectMarks.getState().bySession[session], value.value, value.typeName, jvm);
   // A JVM object's `{Type@id}` leads its value; other types follow it.
   const leading = shown.label?.includes("@") ?? false;
   const type = (text: string) => {
@@ -412,6 +416,13 @@ export function valueHint(
   };
   summary.append(name);
   if (leading) summary.append(type(`${shown.label} `));
+  if (mark) {
+    const badge = document.createElement("span");
+    badge.className = styles.valueMark!;
+    badge.textContent = `[${mark}]`;
+    summary.append(badge);
+    if (shown.text) summary.append(" ");
+  }
   summary.append(max === null ? shown.text : inlineValue(shown.text, max));
   if (shown.label && !leading) summary.append(type(`  ${shown.label}`));
   dom.append(iconNode("variable", 16, styles.valueGlyph), summary);

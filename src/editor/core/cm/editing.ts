@@ -891,6 +891,22 @@ function missingClosers(code: string): string {
   return quote ? "" : open.reverse().join("");
 }
 
+/**
+ * Closers for brackets left open before a block header's `{` (`if (foo(x) {`),
+ * with the offset in `code` right before the `{`. `null` for non-header `{`
+ * lines (`foo({`, `items.map((x) => {`) and balanced headers (`if (x) {`).
+ */
+export function closersBeforeBrace(code: string, language: string): { offset: number; closers: string } | null {
+  if (!code.endsWith("{") || KEYWORD_BLOCK_LANGS.has(language)) return null;
+  const before = code.slice(0, -1).trimEnd();
+  if (!before || /(?:[([,=]|=>|->)$/.test(before)) return null;
+  const head = before.replace(/^\s*\}\s*/, "");
+  const closers = missingClosers(head);
+  if (!closers || closers.includes("}")) return null;
+  if (!isBlockHead(head + closers, language)) return null;
+  return { offset: before.length, closers };
+}
+
 /** Offset in `text` where a trailing line comment starts (outside string literals), else `text.length`. */
 export function codeEnd(text: string, lineComment: string | undefined): number {
   if (!lineComment) return text.length;
@@ -955,13 +971,14 @@ export function completeStatementSpec(state: EditorState, language: string): Tra
       userEvent: "input.complete",
     };
   }
-  // Brackets the line opened and left open (`foo(a`, `= { name: "Ada"`) close first.
-  let closers = comment || /[{,]$/.test(text) ? "" : missingClosers(text);
+  // Brackets the line opened and left open (`foo(a`, `= { name: "Ada"`, `if (foo(x) {`) close first.
+  const beforeBrace = comment ? null : closersBeforeBrace(text, language);
+  let closers = beforeBrace ? beforeBrace.closers : comment || /[{,]$/.test(text) ? "" : missingClosers(text);
   if (closers) {
     // `{ name: "Ada"` → `{ name: "Ada" }`: the brace spaced like its opener, then the `;`.
     if (closers.endsWith("}") && /\{\s/.test(text)) closers = closers.replace(/\}$/, " }");
     if (closers.endsWith("}") && SEMICOLON_LANGS.has(language)) closers += ";";
-    const at = line.from + text.length;
+    const at = line.from + (beforeBrace ? beforeBrace.offset : text.length);
     const first = state.changes({ from: at, insert: closers });
     const next = state.update({ changes: first, selection: { anchor: first.mapPos(line.to, 1) } }).state;
     const rest = completeStatementSpec(next, language);
@@ -1126,6 +1143,43 @@ function endLineComment(state: EditorState, tree: Tree, line: Line): EndComment 
   return null;
 }
 
+/** The line comment (`//`, `#`, `--`) the parser sees around `pos` on `line`, not a block comment. */
+function lineCommentAt(state: EditorState, tree: Tree, line: Line, pos: number, side: -1 | 1): Node | null {
+  for (let n: Node | null = tree.resolveInner(pos, side); n; n = n.parent) {
+    if (!/comment/i.test(n.type.name)) continue;
+    const text = state.sliceDoc(n.from, n.to);
+    const block = blockCommentTokens(state, n.from);
+    return n.from >= line.from && /^(?:\/\/|#|--)/.test(text) && !(block && text.startsWith(block.open)) ? n : null;
+  }
+  return null;
+}
+
+/**
+ * Whether joining `next` to `cur` continues a line comment, so the next line's marker goes. With a parsed
+ * tree, only a line comment ending `cur` followed by a comment line counts: not `#define`, a Markdown
+ * `#123` or a `"#"` string.
+ */
+function continuesLineComment(
+  state: EditorState,
+  tree: Tree,
+  cur: Line,
+  next: Line,
+  lead: number,
+  carried: boolean,
+  curTrim: string,
+  marker: string,
+): boolean {
+  if (state.facet(languageFacet) && tree.length >= next.to) {
+    const start = next.from + lead;
+    return (
+      !carried &&
+      !!lineCommentAt(state, tree, cur, cur.from + curTrim.length, -1) &&
+      lineCommentAt(state, tree, next, start, 1)?.from === start
+    );
+  }
+  return new RegExp(`(^|\\s)${marker.replace(/[-/#]/g, "\\$&")}`).test(curTrim);
+}
+
 /** The end comments of lines `first`..`last` that would turn code joined after them into comment text. */
 function commentsBeforeCode(state: EditorState, tree: Tree, first: number, last: number): Map<number, EndComment> {
   const found = new Map<number, EndComment>();
@@ -1162,6 +1216,7 @@ interface JoinedRange {
 
 function joinRange(
   state: EditorState,
+  tree: Tree,
   r: SelectionRange,
   first: Line,
   last: Line,
@@ -1202,7 +1257,9 @@ function joinRange(
     // Drop the comment marker of a joined line comment (`// a` + `// b` → `// a b`).
     const marker = carry.has(n + 1) ? null : /^(\/\/+|#+|--)\s?/.exec(nextText);
     const skip =
-      marker && new RegExp(`(^|\\s)${marker[1]!.replace(/[-/#]/g, "\\$&")}`).test(curTrim) ? marker[0].length : 0;
+      marker && continuesLineComment(state, tree, cur, next, lead, carry.has(n), curTrim, marker[1]!)
+        ? marker[0].length
+        : 0;
     const sep =
       !curTrim.trim().length || !nextText.length || /[([{]$/.test(curTrim) || /^[)\]}.,;]/.test(nextText.slice(skip))
         ? ""
@@ -1262,7 +1319,7 @@ export const joinLines: Command = (view) => {
     const comments = commentsBeforeCode(state, tree, first.number, last.number);
     const carry = new Map<number, Carry>();
     for (const [n, c] of comments) carry.set(n, blockCommentTokens(state, c.from) ? "block" : "end");
-    let joined = joinRange(state, r, first, last, comments, carry);
+    let joined = joinRange(state, tree, r, first, last, comments, carry);
     // Ruby's `=begin` needs a line of its own, and Lua's mode closes block comments with `]]--`,
     // which starts a line comment: such a comment moves to the end instead. One that would land in
     // a string there (the last line opens a multi-line string) stays where it was.
@@ -1273,7 +1330,7 @@ export const joinLines: Command = (view) => {
         if (carry.get(n) === "block") carry.set(n, "end");
         else carry.delete(n);
       }
-      joined = joinRange(state, r, first, last, comments, carry);
+      joined = joinRange(state, tree, r, first, last, comments, carry);
     }
     const { changes, caret, end } = joined;
     return {
@@ -1353,7 +1410,28 @@ export const toggleCase: Command = (view) => {
   return changeCase(view, targets, ({ from, to }) => ({ from, to, insert: caseOf(state, from, to, lower) }));
 };
 
+/** Toggle Case of plain text, as in a text field: lower case when it has an upper-case letter, else upper. */
+export const toggleCaseText = (text: string): string =>
+  text.toLowerCase() !== text ? text.toLowerCase() : text.toUpperCase();
+
+/** A word for Toggle Case at a text field's caret. */
+export const CASE_WORD_CHAR = /[\p{L}\p{N}_$]/u;
+
 const NAME_CHAR = /[\p{L}\p{N}_$-]/u;
+
+/** A name for Cycle Identifier Case at a text field's caret. */
+export const CYCLE_NAME_CHAR = NAME_CHAR;
+
+/** Cycle Identifier Case of the name in plain text, as in a text field; null when it has none. */
+export const cycleCaseText = (
+  text: string,
+  enabled: Readonly<Partial<Record<IdentifierCase, boolean>>> = {},
+): string | null => {
+  const span = wordSpan(text);
+  if (!span) return null;
+  const next = cycleIdentifierCase(text.slice(span.from, span.to), enabled);
+  return next === null ? null : text.slice(0, span.from) + next + text.slice(span.to);
+};
 
 /**
  * ⇧⌥U: Cycle the Case of the identifier at each caret (which stays selected)

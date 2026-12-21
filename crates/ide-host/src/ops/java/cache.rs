@@ -378,7 +378,12 @@ impl Session {
         let previous = fs::read(&record).ok().and_then(|bytes| serde_json::from_slice::<Outputs>(&bytes).ok());
         let non_java = compile::launch_has_non_java_sources(root, model, module, test);
         let needs_cleanup = needs_cleanup(root, &self.cache, model, module, test);
-        let cleanup = needs_cleanup && !non_java;
+        let removed_input = previous
+            .as_ref()
+            .and_then(|outputs| outputs.fingerprint.as_ref())
+            .zip(before.as_ref())
+            .is_some_and(|(previous, current)| previous.has_removed_input(current));
+        let cleanup = (needs_cleanup && !non_java) || removed_input;
         // Timestamp-incremental builders (Maven, the Kotlin plugin) skip sources whose
         // mtime did not advance. An external edit that preserves both length and mtime
         // invalidates the fingerprint but would still compile to nothing below, and the
@@ -514,7 +519,62 @@ impl Session {
     }
 }
 
-fn fingerprint(
+/// The last successful Maven build of a launch without jdtls: its inputs and class folders.
+#[derive(Serialize, Deserialize)]
+struct BuildRecord {
+    fingerprint: LaunchFingerprint,
+    class_dirs: Vec<PathBuf>,
+}
+
+fn build_record_path(root: &Path, cache: &Path, module: &Path, test: bool) -> Option<PathBuf> {
+    let rel = module.strip_prefix(root).ok()?;
+    Some(cache.join("java-launch/builds").join(rel).join(if test { "test.json" } else { "main.json" }))
+}
+
+/// The class folders of the last successful Maven build of a launch without jdtls, when its
+/// inputs (`current`) haven't changed since and the folders still hold classes: a restart
+/// reuses them instead of running Maven again (#11389).
+pub(super) fn unchanged_build(
+    root: &Path,
+    cache: &Path,
+    module: &Path,
+    test: bool,
+    current: &LaunchFingerprint,
+) -> Option<Vec<PathBuf>> {
+    let bytes = fs::read(build_record_path(root, cache, module, test)?).ok()?;
+    let record: BuildRecord = serde_json::from_slice(&bytes).ok()?;
+    let filled = |dir: &PathBuf| fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some());
+    (record.fingerprint == *current && !record.class_dirs.is_empty() && record.class_dirs.iter().all(filled))
+        .then_some(record.class_dirs)
+}
+
+/// Records a Maven build of a launch without jdtls for [`unchanged_build`]: `fingerprint` is
+/// that of its inputs when it succeeded and they didn't change while it ran, else `None`,
+/// which forgets the last one.
+pub(super) fn record_build(
+    root: &Path,
+    cache: &Path,
+    module: &Path,
+    test: bool,
+    fingerprint: Option<LaunchFingerprint>,
+    class_dirs: &[PathBuf],
+) {
+    let Some(path) = build_record_path(root, cache, module, test) else { return };
+    let written = match fingerprint {
+        Some(fingerprint) => {
+            write_record(&path, &BuildRecord { fingerprint, class_dirs: class_dirs.to_vec() }).map_err(|e| e.message)
+        }
+        None => match fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        },
+    };
+    if let Err(error) = written {
+        tracing::debug!(path = %path.display(), %error, "Cannot record the Maven launch build");
+    }
+}
+
+pub(super) fn fingerprint(
     root: &Path,
     model: &ide_build::BuildModel,
     module: &Path,
@@ -656,6 +716,7 @@ mod delegation_tests {
             "for %%a in (%*) do if \"%%a\"==\"clean\" if exist target rmdir /s /q target\r\n",
             "if not exist target\\classes mkdir target\\classes\r\n",
             "copy /y src\\main\\java\\Main.java target\\classes\\Main.class >nul\r\n",
+            "if exist src\\main\\resources\\app.properties copy /y src\\main\\resources\\app.properties target\\classes\\app.properties >nul\r\n",
             "if exist src\\main\\kotlin\\Extra.kt copy /y src\\main\\kotlin\\Extra.kt target\\classes\\Extra.class >nul\r\n",
             "if exist edit-during-build echo changed>>src\\main\\java\\Main.java\r\n",
             "if exist block-record (\r\n",
@@ -674,6 +735,7 @@ mod delegation_tests {
                 "if [ -f fail-build ]; then exit 1; fi\n",
                 "for arg in \"$@\"; do if [ \"$arg\" = clean ]; then rm -rf target; fi; done\n",
                 "mkdir -p target/classes\ncp src/main/java/Main.java target/classes/Main.class\n",
+                "if [ -f src/main/resources/app.properties ]; then cp src/main/resources/app.properties target/classes/app.properties; fi\n",
                 "if [ -f src/main/kotlin/Extra.kt ]; then cp src/main/kotlin/Extra.kt target/classes/Extra.class; fi\n",
                 "if [ -f edit-during-build ]; then echo changed >> src/main/java/Main.java; fi\n",
                 "if [ -f block-record ]; then\n",
@@ -855,6 +917,26 @@ mod delegation_tests {
         assert!(!needs_cleanup(root, &cache, &model, root, true));
         assert!(!root.join("target/test-classes/OldTest.class").exists());
     }
+
+    #[test]
+    fn deleted_maven_resource_forces_clean_before_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("src/main/resources")).unwrap();
+        fs::write(root.join("src/main/resources/app.properties"), "value=true").unwrap();
+        let model = fixture(root, false);
+        let cancel = CancellationToken::new();
+        let mut session = Session::new(root.join("cache"));
+
+        let first = session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap();
+        assert_eq!(fs::read_to_string(first.snapshot.join("0/app.properties")).unwrap(), "value=true");
+
+        fs::remove_file(root.join("src/main/resources/app.properties")).unwrap();
+        let second = session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap();
+        assert_ne!(second.snapshot, first.snapshot);
+        assert!(!second.snapshot.join("0/app.properties").exists());
+        assert!(calls(root).last().is_some_and(|call| call.contains("clean")));
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -981,11 +1063,15 @@ mod tests {
         assert!(member.authoritative);
         assert_eq!(fs::read_to_string(member.snapshot.join("0/Main.class")).unwrap(), "b");
         assert_eq!(calls(root).len(), 1);
-        assert!(calls(root)[0].contains("-pl a,b -am") && calls(root)[0].ends_with(" compile"), "{:?}", calls(root));
+        assert!(
+            calls(root)[0].contains("-pl a,b -am") && calls(root)[0].ends_with(" process-classes"),
+            "{:?}",
+            calls(root)
+        );
         // A member whose JDT errors call for a clean build makes the shared build a rebuild.
         fs::write(root.join("lib/src/main/java/Main.java"), "lib 2").unwrap();
         session.build(root, &model, &a, with(true), None, &cancel).unwrap();
-        assert!(calls(root)[1].contains("-pl a,b -am clean compile"), "{:?}", calls(root));
+        assert!(calls(root)[1].contains("-pl a,b -am clean process-classes"), "{:?}", calls(root));
         let member = session.build(root, &model, &b, BuildOptions::default(), None, &cancel).unwrap();
         assert_eq!(fs::read_to_string(member.snapshot.join("1/Main.class")).unwrap(), "lib 2");
         assert_eq!(calls(root).len(), 2);
@@ -1003,7 +1089,7 @@ mod tests {
         // With nothing waiting, a launch builds just its own module, as before.
         fs::remove_file(root.join("broken")).unwrap();
         session.build(root, &model, &a, BuildOptions::default(), None, &cancel).unwrap();
-        assert!(calls(root)[4].contains("-pl a -am compile"), "{:?}", calls(root));
+        assert!(calls(root)[4].contains("-pl a -am process-classes"), "{:?}", calls(root));
     }
 
     #[test]

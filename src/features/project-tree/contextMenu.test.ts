@@ -1,6 +1,7 @@
 import { clearContext, setContext } from "@/platform/context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { registerActions } from "@/platform/actions";
+import { registerActions, registerArgContext } from "@/platform/actions";
+import { useBuildModel } from "@/platform/buildModel";
 import { useProject } from "@/platform/project";
 import { useBuildPresentation } from "@/platform/projectPresentation";
 import { useProjectRoots } from "@/platform/projectRoots";
@@ -726,6 +727,81 @@ it("offers Git and Find Usages in workspace members outside the workspace folder
   } finally {
     clearContext("vcsAvailable");
   }
+});
+
+describe("modules outside the project folder", () => {
+  const MODULE = "/work/Transfer";
+  const importAs = {
+    "content root": () => useProject.setState({ settings: { projectStructure: { contentRoots: [MODULE] } } as never }),
+    "Maven module": () =>
+      useBuildModel.setState({
+        root: ROOT,
+        model: { gradle: [], maven: { projects: [{ dir: MODULE, aggregated: false }] } } as never,
+      }),
+    "Gradle module": () =>
+      useBuildModel.setState({
+        root: ROOT,
+        model: {
+          gradle: [
+            {
+              dir: "",
+              projects: [
+                { path: ":", dir: "" },
+                { path: ":t", dir: MODULE },
+              ],
+            },
+          ],
+        } as never,
+      }),
+  };
+
+  afterEach(() => {
+    useBuildModel.setState({ root: null, model: null });
+  });
+
+  it.each(Object.keys(importAs) as (keyof typeof importAs)[])("offers version control in a %s", (kind) => {
+    // As features/vcs does: the system of the repository holding the menu's files.
+    let moduleKind = "subversion";
+    disposers.push(
+      registerArgContext((arg) => ({
+        vcsKind: [arg].flat().every((p) => String(p).startsWith(MODULE)) ? moduleKind : "git",
+      })),
+      // Registered last, so it wins: nothing under `plain` is in a repository.
+      registerArgContext((arg) =>
+        [arg].flat().some((p) => String(p).includes("/plain")) ? { vcsKind: undefined } : null,
+      ),
+    );
+    // Not imported yet: a folder the project knows nothing about.
+    expect(sub(contextMenuItems([node(MODULE, true, true)]), "Subversion")).toBeUndefined();
+
+    importAs[kind]();
+    for (const target of [node(MODULE, true, true), node(`${MODULE}/src`, true), node(`${MODULE}/a.txt`)])
+      expect(sub(contextMenuItems([target]), "Subversion")).toContain(target.dir ? "Commit…" : "Commit File…");
+    expect(labels(contextMenuItems([node(`${MODULE}/a.txt`)]))).toContain("Find Usages");
+    // The project's own files keep their system.
+    expect(sub(contextMenuItems([node(`${ROOT}/a.txt`)]), "Git")).toContain("Commit File…");
+
+    // In no repository: the menu would act on the project's.
+    expect(labels(contextMenuItems([node(`${MODULE}/plain`, true)]))).not.toContain("Git");
+    expect(labels(contextMenuItems([node(`${MODULE}/plain`, true)]))).not.toContain("Subversion");
+
+    moduleKind = "git";
+    expect(sub(contextMenuItems([node(MODULE, true, true)]), "Git")).toContain("Commit…");
+
+    // Project structure is the project folder's; scratches and folders that only share a prefix stay outside.
+    expect(labels(contextMenuItems([node(`${MODULE}/src`, true)]))).not.toContain("Mark Directory as");
+    for (const path of [`${SCRATCHES}/s.py`, `${MODULE}2/a.txt`]) {
+      const shown = labels(contextMenuItems([node(path)]));
+      expect(shown).not.toContain("Git");
+      expect(shown).not.toContain("Subversion");
+    }
+  });
+
+  it("ignores the build model of another project", () => {
+    importAs["Maven module"]();
+    useBuildModel.setState({ root: "/other" });
+    expect(sub(contextMenuItems([node(MODULE, true, true)]), "Git")).toBeUndefined();
+  });
 });
 
 it("does not offer removal on the attached primary", () => {

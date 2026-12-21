@@ -440,13 +440,19 @@
 }
 .stopCount {
   position: absolute;
-  right: 6px;
-  bottom: 3px;
+  right: 14%;
+  bottom: 7%;
+  /* The button's fill masks the glyph's bottom-right corner, leaving a notch for the count. */
+  padding: 4px 0 0 1px;
   font-size: var(--fs-tiny);
   font-weight: 600;
   line-height: 1;
   color: var(--fg-on-accent, white);
+  background: var(--danger);
   pointer-events: none;
+}
+.stopButton:hover .stopCount {
+  filter: brightness(0.94);
 }
 .widgetStopping {
   display: inline-flex;
@@ -636,7 +642,6 @@
   font: inherit;
   color: inherit;
   text-align: start;
-  cursor: pointer;
   user-select: none;
 }
 .chooserGroup:hover {
@@ -1372,6 +1377,27 @@ html[data-os="linux"] .formSettings {
 .userInput {
   color: var(--ansi-green);
 }
+/* What an input method is composing, before it commits. */
+.inputComposition {
+  text-decoration: underline;
+}
+/* Receives typed input (input methods compose only in an editable element); drawn by the console. */
+.inputSink {
+  position: absolute;
+  width: 1px;
+  height: 1em;
+  padding: 0;
+  border: 0;
+  margin: 0;
+  overflow: hidden;
+  resize: none;
+  opacity: 0;
+  color: transparent;
+  background: transparent;
+  caret-color: transparent;
+  pointer-events: none;
+  font: inherit;
+}
 .inputCaret {
   display: inline-block;
   width: 1px;
@@ -1381,7 +1407,7 @@ html[data-os="linux"] .formSettings {
   background: transparent;
 }
 
-.console:focus .inputCaret {
+.console:focus-within .inputCaret {
   background: var(--fg);
   animation: caretBlink 1s steps(1) infinite;
 }

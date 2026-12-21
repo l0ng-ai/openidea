@@ -54,7 +54,10 @@ describe("languages settings", () => {
     expect(v.go.gofumpt).toBe(true);
     expect(DEFAULT_LANGUAGES.go.gofumpt).toBe(false);
     expect(validateLanguages({ go: { gofumpt: "yes" } }).go.gofumpt).toBe(false);
-    expect(v.typescript.version).toBe("bundled");
+    expect(v.typescript.version).toBe("auto");
+    expect(validateLanguages({ typescript: { version: "bundled" } }).typescript.version).toBe("bundled");
+    expect(validateLanguages({ typescript: { version: "workspace" } }).typescript.version).toBe("workspace");
+    expect(validateLanguages({ typescript: { version: "/opt/ts/lib" } }).typescript.version).toBe("/opt/ts/lib");
     expect(v.java.jdtlsVmArgs).toBe("-Xmx2g");
     expect(v.java.jdk).toBe("");
     expect(v.java.jdtlsJdk).toBe("/opt/jdk-25");
@@ -152,10 +155,15 @@ describe("languages settings", () => {
       languageLevel: "",
       includePaths: [],
       stubs: [],
+      composerJson: "",
       phpstanConfig: "",
       pintConfig: "",
       formatter: "auto",
     });
+    expect(validateLanguages({ php: { composerJson: " www/local/composer.json " } }).php.composerJson).toBe(
+      "www/local/composer.json",
+    );
+    expect(validateLanguages({ php: { composerJson: 3 } }).php.composerJson).toBe("");
     expect(validateLanguages({ php: { phpstanConfig: " build/phpstan.neon " } }).php.phpstanConfig).toBe(
       "build/phpstan.neon",
     );

@@ -150,7 +150,7 @@ struct RenderedMenu {
 
 /// A visible menu row. Unused keymap accelerators are intentionally absent.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum RenderedItem {
+pub(crate) enum RenderedItem {
     Submenu {
         id: String,
         title: String,
@@ -232,6 +232,20 @@ fn render_items(entries: &[Entry], config: &MenuConfig, recent: &[RecentItem]) -
                     }
                 }));
             }
+            Entry::Dynamic(DYNAMIC_PLUGIN_TOOLS) => {
+                out.extend(config.plugin_tools().map(|(item, children)| {
+                    if children.is_empty() {
+                        render_dynamic(item, config)
+                    } else {
+                        RenderedItem::Submenu {
+                            id: item.item_id(),
+                            title: item.label.replace('&', "&&"),
+                            current: false,
+                            items: children.iter().map(|child| render_dynamic(child, config)).collect(),
+                        }
+                    }
+                }));
+            }
             Entry::Dynamic(slot) if let Some((id, label)) = dynamic_submenu(slot) => {
                 let items = config.dynamic_items(slot);
                 if !items.is_empty() {
@@ -281,6 +295,17 @@ fn render_items(entries: &[Entry], config: &MenuConfig, recent: &[RecentItem]) -
         }
     }
     out
+}
+
+/// The macOS Dock icon's menu: New Window, then the projects of File › Open Recent. AppKit adds the
+/// open windows and Options / Show All Windows / Hide / Quit around them.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn dock_items(config: &MenuConfig, recent: &[RecentItem]) -> Vec<RenderedItem> {
+    let mut entries = vec![act("window.new", "New Window")];
+    if !recent.is_empty() {
+        entries.extend([Entry::Separator, Entry::RecentProjects]);
+    }
+    render_items(&entries, config, recent)
 }
 
 fn structure_key(item: &RenderedItem) -> (u8, &str) {
@@ -809,6 +834,71 @@ mod tests {
         assert_eq!(rendered.iter().find(|menu| menu.id == "view").unwrap().title, "视图");
     }
 
+    /// The rows of a Dock menu: `*` marks a disabled header.
+    fn dock_rows(config: &MenuConfig, recent: &[RecentItem]) -> Vec<String> {
+        dock_items(config, recent)
+            .into_iter()
+            .map(|item| match item {
+                RenderedItem::Action { id, text, .. } => format!("{text} ({id})"),
+                RenderedItem::Placeholder { text, .. } => format!("*{text}"),
+                RenderedItem::Separator => "-".into(),
+                other => panic!("unexpected Dock item {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dock_menu_without_recent_projects_has_only_new_window() {
+        assert_eq!(dock_rows(&MenuConfig::default(), &[]), ["New Window (window.new)"]);
+    }
+
+    #[test]
+    fn dock_menu_lists_the_projects_of_open_recent_in_the_interface_language() {
+        let project = |path: &str, at: f64| ide_workspace::RecentProject {
+            path: path.into(),
+            name: path.rsplit('/').next().unwrap().into(),
+            opened_at_ms: at,
+            branch: None,
+            missing: false,
+        };
+        let recent = [project("/srv/a/api", 40.0), project("/srv/b/api", 30.0), project("/srv/R&D", 20.0)];
+        let mut config = MenuConfig::default();
+        assert_eq!(
+            dock_rows(&config, &recent_items(&recent, &[], None)),
+            [
+                "New Window (window.new)",
+                "-",
+                "/srv/a/api (recent:/srv/a/api)",
+                "/srv/b/api (recent:/srv/b/api)",
+                "R&D (recent:/srv/R&D)",
+            ]
+        );
+
+        let remote = [RemoteRecent {
+            location: "ssh://devbox/srv/app".into(),
+            name: "app".into(),
+            detail: "me@devbox:/srv/app".into(),
+            opened_at_ms: 10.0,
+        }];
+        config.labels.insert("menu.window.new".into(), "新建窗口".into());
+        config.labels.insert("menu.recent.local".into(), "本地".into());
+        assert_eq!(
+            dock_rows(&config, &recent_items(&recent[2..], &remote, None)),
+            [
+                "新建窗口 (window.new)",
+                "-",
+                "*本地",
+                "R&D (recent:/srv/R&D)",
+                "-",
+                "*SSH · me@devbox",
+                "app  —  /srv/app (recent:ssh://devbox/srv/app)",
+            ]
+        );
+
+        let many: Vec<_> = (0..40).map(|i| project(&format!("/p/{i}"), f64::from(i))).collect();
+        assert_eq!(dock_rows(&config, &recent_items(&many, &[], None)).len(), MAX_RECENT + 2);
+    }
+
     #[test]
     fn recent_items_route_to_open_recent_with_path() {
         let spec = spec(Os::Mac);
@@ -1099,16 +1189,23 @@ mod tests {
     }
 
     #[test]
-    fn recent_labels_tildify_home() {
-        let recent = vec![ide_workspace::RecentProject {
-            path: "/home/me/code/openidea".into(),
-            name: "openidea".into(),
+    fn recent_labels_name_the_project_and_its_branch_and_show_the_path_only_for_a_shared_name() {
+        let project = |path: &str, branch: Option<&str>| ide_workspace::RecentProject {
+            path: path.into(),
+            name: path.rsplit('/').next().unwrap().into(),
             opened_at_ms: 0.0,
-            branch: None,
+            branch: branch.map(Into::into),
             missing: false,
-        }];
+        };
+        let recent = vec![
+            project("/home/me/code/openidea", Some("main")),
+            project("/home/me/work/api", Some("develop")),
+            project("/srv/api", None),
+            project("/home/me/notes", Some("")),
+        ];
         let items = recent_items(&recent, &[], Some(Path::new("/home/me")));
-        assert_eq!(items[0].label, "openidea  —  ~/code/openidea");
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["openidea [main]", "~/work/api [develop]", "/srv/api", "notes"]);
         assert_eq!(items[0].path, "/home/me/code/openidea");
     }
 
@@ -1170,14 +1267,14 @@ mod tests {
                 MenuNode::Placeholder { id: "recent.local".into(), label: "本地".into() },
                 MenuNode::Action {
                     id: OPEN_RECENT_ACTION.into(),
-                    label: "new  —  ~/new".into(),
+                    label: "new".into(),
                     hint: None,
                     arg: Some("/home/me/new".into()),
                     checked: None,
                 },
                 MenuNode::Action {
                     id: OPEN_RECENT_ACTION.into(),
-                    label: "old  —  ~/old".into(),
+                    label: "old".into(),
                     hint: None,
                     arg: Some("/home/me/old".into()),
                     checked: None,
@@ -1321,6 +1418,21 @@ mod tests {
         assert!(
             matches!(&children[0], MenuNode::Action { checked: Some(true), arg: Some(a), .. } if a == "perf.memory")
         );
+    }
+
+    #[test]
+    fn plugin_tools_submenus_keep_child_action_routes() {
+        let mut config = MenuConfig::default();
+        let parent = dynamic_item("plugin.notes.menu", None, "Docs & Notes");
+        let child = dynamic_item("plugin.notes.new", None, "New Note");
+        config.dynamic.insert(DYNAMIC_PLUGIN_TOOLS.into(), vec![parent]);
+        config.dynamic.insert("pluginTools/plugin.notes.menu".into(), vec![child.clone()]);
+        let entries = [Entry::Dynamic(DYNAMIC_PLUGIN_TOOLS)];
+        let items = render_items(&entries, &config, &[]);
+        let RenderedItem::Submenu { title, items, .. } = &items[0] else { panic!("missing submenu") };
+        assert_eq!(title, "Docs && Notes");
+        assert!(rendered_action(items, &child.item_id()).is_some());
+        assert_eq!(route(&entries, &child.item_id()).unwrap().action, child.action);
     }
 
     #[test]

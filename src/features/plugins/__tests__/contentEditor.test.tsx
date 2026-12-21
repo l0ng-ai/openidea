@@ -21,6 +21,7 @@ import {
   contentTabKey,
   handleContentTabReplyText,
   openPluginDiffRequest,
+  openPluginReviewDiff,
   registerContentTabSender,
 } from "../views/contentTab";
 
@@ -48,7 +49,7 @@ afterEach(() => {
   cleanup();
   closeContentSession(contentTabKey("probe", "inspector", "service-config"));
   stopActions();
-  usePlugins.setState({ plugins: [] });
+  usePlugins.setState({ plugins: [], ui: [] });
   vi.restoreAllMocks();
 });
 
@@ -79,6 +80,60 @@ function setup(overrides: Partial<typeof spec> = {}) {
 }
 
 describe("plugin-backed content editor tabs", () => {
+  it("requires the tab owner to opt in and keeps prefilled tabs ordinary", () => {
+    const decl = { loadAction: "reload", closeAction: "diff" };
+    const rule = { pluginId: "foreign", point: "documentSessions", key: "session", decl };
+    usePlugins.setState({ plugins: [plugin], ui: [rule] });
+    const shell = { ...spec, content: "", readOnly: true };
+    expect(contentTabData("probe", "inspector", shell, 100).session).toBeUndefined();
+    usePlugins.setState({ ui: [{ ...rule, pluginId: "probe" }] });
+    expect(contentTabData("probe", "inspector", shell, 100).session).toEqual(decl);
+    expect(contentTabData("probe", "inspector", { ...shell, content: "preset" }, 100).session).toBeUndefined();
+    expect(
+      contentTabData("probe", "inspector", { ...shell, actions: spec.actions.slice(1) }, 100).session,
+    ).toBeUndefined();
+  });
+
+  it("loads a protected buffer once, keeps it out of session data and closes without sending plaintext", async () => {
+    usePlugins.setState({
+      ui: [
+        {
+          pluginId: "probe",
+          point: "documentSessions",
+          key: "session",
+          decl: { loadAction: "fetch", closeAction: "release" },
+        },
+      ],
+    });
+    const f = setup({
+      readOnly: true,
+      content: "",
+      actions: [{ ...spec.actions[0]!, id: "fetch" }, { ...spec.actions[1]!, id: "release" }, spec.actions[2]!],
+    });
+    try {
+      await waitFor(() => expect(f.sent[0]).toMatchObject({ action: "fetch", content: "" }));
+      f.reply({ requestId: f.sent[0]!.requestId, content: "secret text", readOnly: false });
+      await waitFor(() => expect(f.view().state.doc.toString()).toBe("secret text"));
+      expect(JSON.stringify(f.input)).not.toContain("secret text");
+      expect(pluginContentEditorDocument.isDirty(f.input)).toBe(false);
+      act(() => f.view().dispatch({ changes: { from: 0, insert: "new " } }));
+      expect(pluginContentEditorDocument.isDirty(f.input)).toBe(true);
+      const save = pluginContentEditorDocument.save!(f.input);
+      await waitFor(() => expect(f.sent[1]).toMatchObject({ action: "save", content: "new secret text" }));
+      f.reply({ requestId: f.sent[1]!.requestId, saved: true });
+      await act(async () => {
+        await save;
+      });
+      expect(pluginContentEditorDocument.isDirty(f.input)).toBe(false);
+      expect(JSON.stringify(f.input)).not.toContain("secret text");
+      await pluginContentEditorDocument.close!(f.input);
+      expect(f.sent[2]).toMatchObject({ action: "release", content: "" });
+      f.reply({ requestId: f.sent[2]!.requestId, saved: true });
+    } finally {
+      f.offSender();
+    }
+  });
+
   it("validates open-content-tab requests and rejects invalid icons, duplicate actions, path separators and disabled plugins", () => {
     usePlugins.setState({ plugins: [plugin] });
     for (const bad of [
@@ -238,13 +293,90 @@ describe("plugin-backed content editor tabs", () => {
       const sides = { left: "a\nb\n", right: "a\nb\nc\nd\n", fileName: "src/review.ts" };
       openPluginDiffRequest({ ...sides, at: { line: 2, side: "right" } }, 10);
       openPluginDiffRequest({ ...sides, at: { line: 40, side: "left" } }, 10);
+      openPluginDiffRequest(
+        { left: "a\nb\nc\nd\n", right: null, fileName: "src/gone.ts", at: { line: 2, side: "left" } },
+        10,
+      );
       openPluginDiffRequest({ ...sides, at: { line: -1, side: "right" } }, 10);
       openPluginDiffRequest({ ...sides, at: { line: 1, side: "middle" } }, 10);
       expect(diffs.map((d) => [d.line, d.lineSide])).toEqual([
         [2, "right"],
         [2, "left"],
+        [2, "right"],
         [undefined, undefined],
         [undefined, undefined],
+      ]);
+    } finally {
+      unregisterDiff();
+    }
+  });
+
+  it("scrolls a plugin review diff to the line open-review-diff-at names, including deleted files and clamping", async () => {
+    const diffs: { line?: number; lineSide?: string; context?: unknown }[] = [];
+    const unregisterDiff = registerActions([
+      { id: "vcs.openDiff", title: "Open Diff", run: ({ arg }) => void diffs.push(arg as never) },
+    ]);
+    const review = { canComment: true, threads: [] };
+    const twoSided = { left: "a\nb\n", right: "a\nb\nc\nd\n", leftLabel: null, rightLabel: null, title: null };
+    const deleted = { left: "a\r\nb\r\nc\r\nd", right: null, leftLabel: null, rightLabel: null, title: null };
+    const added = { left: null, right: "x\ny\nz", leftLabel: null, rightLabel: null, title: null };
+    try {
+      await openPluginReviewDiff({
+        session: "rev-0",
+        path: "src/review.ts",
+        diff: twoSided,
+        review,
+      });
+      await openPluginReviewDiff({
+        session: "rev-1",
+        path: "src/review.ts",
+        diff: twoSided,
+        review,
+        at: { line: 3, side: "right" },
+      });
+      await openPluginReviewDiff({
+        session: "rev-2",
+        path: "src/review.ts",
+        diff: twoSided,
+        review,
+        at: { line: 99, side: "left" },
+      });
+      await openPluginReviewDiff({
+        session: "rev-3",
+        path: "src/deleted.ts",
+        diff: deleted,
+        review,
+        at: { line: 2, side: "left" },
+      });
+      await openPluginReviewDiff({
+        session: "rev-4",
+        path: "src/deleted.ts",
+        diff: deleted,
+        review,
+        at: { line: 50, side: "left" },
+      });
+      await openPluginReviewDiff({
+        session: "rev-5",
+        path: "src/added.ts",
+        diff: added,
+        review,
+        at: { line: 1, side: "right" },
+      });
+      await openPluginReviewDiff({
+        session: "rev-6",
+        path: "src/added.ts",
+        diff: added,
+        review,
+        at: { line: 5, side: "left" },
+      });
+      expect(diffs.map((d) => [d.line, d.lineSide, !!d.context])).toEqual([
+        [undefined, undefined, true],
+        [3, "right", true],
+        [2, "left", true],
+        [2, "right", true],
+        [3, "right", true],
+        [1, "right", true],
+        [0, "right", true],
       ]);
     } finally {
       unregisterDiff();

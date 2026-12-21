@@ -3,6 +3,40 @@
   display: flex;
   min-width: 0;
   min-height: 0;
+  position: relative;
+  isolation: isolate;
+}
+.paneFrame {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  isolation: isolate;
+  z-index: 0;
+}
+.paneFrameSingle {
+  inset: 0;
+  overflow: visible;
+}
+.splitLayer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  pointer-events: none;
+  z-index: 1;
+}
+.splitLayer :global([data-separator]),
+.splitLayer :global([role="tablist"]) {
+  pointer-events: auto;
+}
+.paneSlot {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
 }
 .group {
   flex: 1;
@@ -22,6 +56,11 @@
 .tabs {
   flex: none;
   border-bottom: 1px solid var(--border-editor-tabs, var(--border));
+}
+.readOnlyLock {
+  flex: none;
+  margin-right: var(--space-1);
+  color: var(--fg-muted);
 }
 .tabRename {
   width: 18ch;
@@ -124,51 +163,6 @@
 .editorMount > :global(.cm-editor) {
   position: absolute;
   inset: 0;
-}
-.fontZoomIndicator {
-  position: absolute;
-  z-index: 5;
-  left: 50%;
-  bottom: var(--space-3);
-  transform: translateX(-50%);
-  width: max-content;
-  max-width: calc(100% - var(--space-4));
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-1) var(--space-2);
-  padding: var(--space-0-5) var(--space-2);
-  background: var(--bg-floating-toolbar);
-  color: var(--fg-strong);
-  border: 1px solid var(--border-popup);
-  border-radius: var(--radius-floating-toolbar);
-  box-shadow: var(--shadow-popup);
-  font: var(--fs-ui) / 1.4 var(--font-ui);
-}
-.fontZoomSize {
-  font-variant-numeric: tabular-nums;
-}
-.fontZoomActions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-width: 0;
-  max-width: 100%;
-}
-.fontZoomReset {
-  min-width: 0;
-  padding: var(--space-1);
-  border-radius: var(--radius-small);
-  color: var(--link);
-  font: inherit;
-  overflow-wrap: anywhere;
-}
-.fontZoomReset:not(:disabled):hover {
-  text-decoration: underline;
-}
-.fontZoomReset:disabled {
-  color: var(--fg-faint);
 }
 .loading {
   flex: 1;
@@ -535,6 +529,10 @@
 .tabsHidden {
   display: none;
 }
+/* Use small font for labels: IDEA's small font (UI font size minus 2px, at least 11px), never above the tab font. */
+.smallLabels {
+  --tab-label-font-size: min(var(--fs-chrome), max(var(--fs-tiny), 11px));
+}
 .tabRows {
   flex: none;
   display: flex;
@@ -651,4 +649,14 @@
 }
 :global(:root[data-form-factor="phone"]) .replaceButtons > button {
   min-height: var(--h-list-row);
+}
+.loadingPane {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  color: var(--fg-muted);
+  font-size: var(--fs-ui);
 }

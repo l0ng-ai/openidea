@@ -3,10 +3,17 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ContextMenuHost, hideContextMenu } from "@/ui";
 import type { View, ViewEvent } from "@/bindings";
-import { executeAction, registerAction } from "@/platform/actions";
+import { getContext, setContext } from "@/platform/context";
+import { usePlugins } from "../store";
+import { executeAction, executeActionFrom, registerAction } from "@/platform/actions";
 import { bindingsFor, effectiveBindings, registerExtensionBindings, useKeymap } from "@/platform/keymap";
 import { gitBranchActions } from "@/workbench/gitActions";
-import { menuGroupItems, registerFileEditorProvider } from "@/workbench/contributions";
+import {
+  provideProjectViewSelection,
+  menuGroupItems,
+  registerFileEditorProvider,
+  useMenuSlotItems,
+} from "@/workbench/contributions";
 import { createMemoryPluginsBackend, setPluginsBackend, type PluginsBackend } from "../backend";
 import { commandArgs, defineBuiltinUiPoints } from "../points";
 import { clearUiContributions, syncUiContributions } from "../projection";
@@ -38,6 +45,30 @@ function backendWith(render: (view: string) => View, events: ViewEvent[] = []): 
 }
 
 describe("view helpers", () => {
+  it("scopes a Tools submenu to the plugin's own commands and disposes its children", () => {
+    const plugin = { id: "notes", name: "Notes", status: "active", enabled: true } as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    const slot = "pluginTools/plugin.notes.picker";
+    syncUiContributions(
+      [
+        {
+          pluginId: "notes",
+          point: "toolsSubmenus",
+          key: "picker",
+          decl: { command: "picker", commands: ["new", "find"] },
+        },
+      ],
+      [plugin],
+    );
+    expect(useMenuSlotItems.getState().slots[slot]?.map((i) => i.action)).toEqual([
+      "plugin.notes.new",
+      "plugin.notes.find",
+    ]);
+    syncUiContributions([], []);
+    expect(useMenuSlotItems.getState().slots[slot] ?? []).toEqual([]);
+  });
+
   it("builds the tree from the flat item list", () => {
     const item = (key: string, parent: string | null = null) => ({
       key,
@@ -164,6 +195,49 @@ describe("plugin keymaps", () => {
 });
 
 describe("plugin menus", () => {
+  it("passes focused Project paths to resource shortcuts without overriding explicit arguments", async () => {
+    const runCommand = vi.fn().mockResolvedValue(null);
+    setPluginsBackend({ ...createMemoryPluginsBackend([]), runCommand });
+    const plugin = { id: "p", name: "P", enabled: true, status: "active" } as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    const ui = [
+      { pluginId: "p", point: "commands", key: "protect", decl: { id: "protect", title: "Protect" } },
+      { pluginId: "p", point: "commands", key: "other", decl: { id: "other", title: "Other" } },
+      {
+        pluginId: "p",
+        point: "menus",
+        key: "projectView.context/protect",
+        decl: { menu: "projectView.context", command: "protect" },
+      },
+    ];
+    const previous = usePlugins.getState().ui;
+    const focus = getContext().projectViewFocus;
+    let paths = ["/work/docs"];
+    const off = provideProjectViewSelection(() => paths);
+    try {
+      usePlugins.setState({ ui });
+      syncUiContributions(ui, [plugin]);
+      setContext("projectViewFocus", true);
+      await executeActionFrom("keyboard", "plugin.p.protect");
+      expect(runCommand).toHaveBeenLastCalledWith("p", "protect", "/work/docs", null, paths);
+      paths = ["/work/docs", "/work/notes"];
+      await executeActionFrom("keyboard", "plugin.p.protect");
+      expect(runCommand).toHaveBeenLastCalledWith("p", "protect", "/work/docs", null, paths);
+      await executeAction("plugin.p.protect", "explicit");
+      expect(runCommand).toHaveBeenLastCalledWith("p", "protect", "explicit", null, []);
+      await executeActionFrom("keyboard", "plugin.p.other");
+      expect(runCommand).toHaveBeenLastCalledWith("p", "other", null, null, []);
+      setContext("projectViewFocus", false);
+      await executeActionFrom("keyboard", "plugin.p.protect");
+      expect(runCommand).toHaveBeenLastCalledWith("p", "protect", null, null, []);
+    } finally {
+      off();
+      setContext("projectViewFocus", focus);
+      usePlugins.setState({ ui: previous });
+    }
+  });
+
   it("projects Git menu declarations and dispatches the captured branch to the plugin command", async () => {
     const runGitCommand = vi.fn().mockResolvedValue(null);
     const runCommand = vi.fn().mockResolvedValue(null);
@@ -306,6 +380,59 @@ describe("plugin menus", () => {
     off();
   });
 
+  it("projects rendered-doc menu entries with the doc context and its translated key", () => {
+    const off = registerAction({ id: "plugin.p.translateDoc", title: "Translate Documentation", run: () => {} });
+    const plugin = { id: "p", name: "P", status: "active", enabled: true } as unknown as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    syncUiContributions(
+      [
+        {
+          pluginId: "p",
+          point: "menus",
+          key: "renderedDoc.context/translate",
+          decl: {
+            menu: "renderedDoc.context",
+            command: "translateDoc",
+            when: "editorRenderedDoc && !editorRenderedDocTranslated",
+          },
+        },
+        {
+          pluginId: "p",
+          point: "menus",
+          key: "renderedDoc.context/show",
+          decl: {
+            menu: "renderedDoc.context",
+            command: "translateDoc",
+            when: "editorRenderedDoc && editorRenderedDocTranslated",
+          },
+        },
+      ],
+      [plugin],
+    );
+    const doc = {
+      path: "/p/A.java",
+      language: "java",
+      style: "block",
+      start: 3,
+      end: 12,
+      text: "/** Doc. */",
+      html: "<p>Doc.</p>",
+      translated: false,
+    };
+    const items = pluginMenuItems("renderedDoc", ["/p/A.java"], undefined, undefined, undefined, doc);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ kind: "action", action: "plugin.p.translateDoc", arg: JSON.stringify(doc) });
+    const shown = pluginMenuItems("renderedDoc", ["/p/A.java"], undefined, undefined, undefined, {
+      ...doc,
+      translated: true,
+    });
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toMatchObject({ kind: "action", action: "plugin.p.translateDoc" });
+    expect(pluginMenuItems("renderedDoc", ["/p/A.java"])).toEqual([]);
+    off();
+  });
+
   it("projects Open In entries with the file as argument", () => {
     const off = registerAction({ id: "plugin.b.show", title: "BPMN Files", run: () => {} });
     const plugin = { id: "b", name: "B", status: "active", enabled: true } as unknown as Parameters<
@@ -322,7 +449,7 @@ describe("plugin menus", () => {
     off();
   });
 
-  it("evaluates resource when keys for projectView, editorTab, and openIn", () => {
+  it("evaluates resource when keys for projectView, editorTab, editor, and openIn", () => {
     const off = registerAction({ id: "plugin.res.gen", title: "Generate XML", run: () => {} });
     const plugin = { id: "res", name: "Res", status: "active", enabled: true } as unknown as Parameters<
       typeof syncUiContributions
@@ -348,6 +475,12 @@ describe("plugin menus", () => {
             command: "gen",
             when: "resourceFilename == UserMapper.xml && resourceDir == /p/mappers",
           },
+        },
+        {
+          pluginId: "res",
+          point: "menus",
+          key: "editor.context/mapper",
+          decl: { menu: "editor.context", command: "gen", when: "resourceExtname == .xml" },
         },
         {
           pluginId: "res",
@@ -381,6 +514,11 @@ describe("plugin menus", () => {
       },
     ]);
     expect(pluginMenuItems("editorTab", ["/p/other/UserMapper.xml"], undefined, [false])).toEqual([]);
+    // The editor menu runs on the focused editor, so it carries the file only to the `when`.
+    expect(pluginMenuItems("editor", ["/p/mappers/UserMapper.xml"], undefined, [false])).toEqual([
+      { kind: "action", action: "plugin.res.gen" },
+    ]);
+    expect(pluginMenuItems("editor", ["/p/mappers/UserMapper.java"], undefined, [false])).toEqual([]);
     expect(pluginMenuItems("openIn", ["/p/mappers/UserMapper.xml"], { line: 1, column: 0 }, [false])).toEqual([
       {
         kind: "action",

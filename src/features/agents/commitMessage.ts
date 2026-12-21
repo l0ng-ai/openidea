@@ -231,7 +231,7 @@ function turnEnd(task: string): Promise<void> {
       if (!current) return settle(tx("The agent task was removed"));
       switch (current.status) {
         case "ready":
-          return settle();
+          return settle(current.interrupted ? tx("The agent stopped") : undefined);
         case "failed":
           return settle(current.error ?? tx("The agent stopped"));
         case "limited":

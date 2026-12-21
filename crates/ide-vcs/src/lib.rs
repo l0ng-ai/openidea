@@ -267,6 +267,11 @@ pub struct Commit {
     /// Reachability from HEAD, computed independently of the visible filters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_current_branch: Option<bool>,
+    /// Local and remote branches whose tip reaches this commit, computed without the visible
+    /// filters. The graph colours a commit by the highest-priority branch here, so a stretch two
+    /// branches share takes the colour of the branch that outranks the other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub containing_branches: Vec<String>,
     pub author: String,
     pub email: String,
     #[serde(default)]
@@ -1228,6 +1233,8 @@ pub struct Repo {
     mailmaps: std::sync::Mutex<Option<Vec<PathBuf>>>,
     /// A watcher saw an edit, even if size and mtime are unchanged. Never block it on a Log walk.
     mailmap_dirty: std::sync::atomic::AtomicBool,
+    /// CR flag and CRLF-normalized hash of worktree files already read for the status check.
+    line_endings: std::sync::Mutex<status::LineEndingCache>,
 }
 
 impl Repo {
@@ -1298,10 +1305,11 @@ impl Repo {
         if paths.is_empty() {
             return status::status_paths(self, &[]);
         }
-        let rel: Vec<String> = paths.iter().filter_map(|p| self.given_rel_path(p).ok()).collect();
+        let mut rel: Vec<String> = paths.iter().filter_map(|p| self.given_rel_path(p).ok()).collect();
         if rel.is_empty() {
             return Ok(Vec::new());
         }
+        self.include_index_spellings(&mut rel);
         status::status_paths(self, &rel)
     }
     pub fn branch_info(&self) -> IdeResult<BranchInfo> {
@@ -1891,7 +1899,7 @@ impl Repo {
     pub fn commit(&self, message: &str, amend: bool, sign_off: bool) -> IdeResult<String> {
         let _scope = self.execution_scope();
         let options = CommitOptions { amend, sign_off, author: None, run_hooks: true, ..Default::default() };
-        write::commit(self, message, &options, &|_| Ok(encoding_rs::UTF_8.into()))
+        write::commit(self, message, &options, &|_| Ok(encoding_rs::UTF_8.into()), &CancellationToken::new())
     }
     /// Commits with the Commit Options popup's choices.
     pub fn commit_with<E: Into<TextEncoding>>(
@@ -1900,8 +1908,18 @@ impl Repo {
         options: &CommitOptions,
         encoding: &dyn Fn(&Path) -> IdeResult<E>,
     ) -> IdeResult<String> {
+        self.commit_with_cancel(message, options, encoding, &CancellationToken::new())
+    }
+    /// [`commit_with`](Self::commit_with) that stops `git commit` and its hooks when `cancel` fires.
+    pub fn commit_with_cancel<E: Into<TextEncoding>>(
+        &self,
+        message: &str,
+        options: &CommitOptions,
+        encoding: &dyn Fn(&Path) -> IdeResult<E>,
+        cancel: &CancellationToken,
+    ) -> IdeResult<String> {
         let _scope = self.execution_scope();
-        write::commit(self, message, options, &|path| encoding(path).map(Into::into))
+        write::commit(self, message, options, &|path| encoding(path).map(Into::into), cancel)
     }
     /// Appends the commit prepared during a failed earlier Amend.
     pub fn keep_amend_commit(&self, commit: &str) -> IdeResult<String> {
@@ -2641,7 +2659,8 @@ impl Repo {
     }
     pub fn tags(&self) -> IdeResult<Vec<String>> {
         let _scope = self.execution_scope();
-        ops::tags(self)
+        let repo = self.gix()?;
+        self.cached_tags(&repo)
     }
     /// Files that differ between revisions `from` and `to`.
     pub fn diff_revisions(&self, from: &str, to: &str) -> IdeResult<Vec<ChangedFile>> {

@@ -1,5 +1,37 @@
 import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
 
+for (const theme of ["light", "dark"] as const) {
+  test(`distinguishes same-named phones and removes only the selected pairing (${theme})`, async ({
+    workbench: page,
+  }, info) => {
+    await stubDesktop(page);
+    await page.evaluate(async (theme) => {
+      const themePath = "/src/workbench/theme.ts";
+      const actions = "/src/platform/actions.ts";
+      await (await import(themePath)).setTheme(theme);
+      const phones = [
+        { id: "12345678aaa", name: "iPhone", online: false },
+        { id: "87654321bbb", name: "iPhone", online: true },
+        { id: "abcd1234ccc", name: "Studio iPad", online: false },
+      ];
+      window.__ipc.handlers.mobile_pair = () => ({ ticket: "example", qrSvg: "<svg/>", expiresInSecs: 300 });
+      window.__ipc.handlers.mobile_devices = () => phones.map((d) => ({ ...d, pairedAtMs: 1700000000000 }));
+      window.__ipc.handlers.mobile_device_remove = ({ id }) => {
+        const index = phones.findIndex((d) => d.id === id);
+        if (index >= 0) phones.splice(index, 1);
+      };
+      await (await import(actions)).executeAction("mobile.pair");
+    }, theme);
+    const dialog = page.getByRole("dialog", { name: "Pair Mobile Device with This Computer" });
+    await expect(dialog.getByText("Studio iPad", { exact: true })).toBeVisible();
+    await dialog.getByRole("list").screenshot({ path: info.outputPath(`paired-${theme}.png`), animations: "disabled" });
+    await expect(dialog.getByText("iPhone · 12345678", { exact: true })).toBeVisible();
+    await dialog.getByRole("button", { name: "Remove paired device iPhone · 87654321" }).press("Enter");
+    await expect(dialog.getByText("iPhone", { exact: true })).toBeVisible();
+    expect(await ipcCalls(page, "mobile_device_remove")).toEqual([{ id: "87654321bbb" }]);
+  });
+}
+
 for (const kind of ["ssh", "iroh"] as const) {
   test(`pairs and revokes phones on the ${kind} host without changing desktop pairing`, async ({ workbench: page }) => {
     await stubDesktop(page);

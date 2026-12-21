@@ -15,11 +15,27 @@ export interface ParsedQuery {
 
 const LOCATION = /^(.*?)(?::(\d+)(?::(\d+))?|\((\d+)(?:[,:](\d+))?\)):?$/;
 
+function unquote(text: string): string {
+  return (text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'"))
+    ? text.slice(1, -1).trim()
+    : text;
+}
+
 export function parseLocationQuery(raw: string, root?: string | null): ParsedQuery {
-  let text = raw.trim();
-  if ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'"))) {
-    text = text.slice(1, -1).trim();
+  let text = unquote(raw.trim());
+  let line: number | null = null;
+  let col: number | null = null;
+  const m = LOCATION.exec(text);
+  if (m && m[1] !== undefined && (m[2] ?? m[4])) {
+    const l = Number(m[2] ?? m[4]);
+    const c = m[3] ?? m[5];
+    if (l > 0) {
+      text = unquote(m[1]);
+      line = l - 1;
+      col = c !== undefined && Number(c) > 0 ? Number(c) - 1 : null;
+    }
   }
+
   if (/^file:\/\//i.test(text)) {
     text = text.replace(/^file:\/\//i, "");
     try {
@@ -35,19 +51,6 @@ export function parseLocationQuery(raw: string, root?: string | null): ParsedQue
   if (text.includes("\\")) text = text.replace(/\\/g, "/");
   // `\\?\E:\x` (verbatim) and `\\.\E:\x` name `E:/x`.
   text = text.replace(/^\/\/[?.]\//, "");
-
-  let line: number | null = null;
-  let col: number | null = null;
-  const m = LOCATION.exec(text);
-  if (m && m[1] !== undefined && (m[2] ?? m[4])) {
-    const l = Number(m[2] ?? m[4]);
-    const c = m[3] ?? m[5];
-    if (l > 0) {
-      text = m[1];
-      line = l - 1;
-      col = c !== undefined && Number(c) > 0 ? Number(c) - 1 : null;
-    }
-  }
 
   if (root) {
     const rel = relativeToRoot(text, root.replace(/\/+$/, ""));

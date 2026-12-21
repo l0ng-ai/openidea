@@ -107,6 +107,9 @@ struct GradleCache {
     /// The projects report their Android model (an ordinary project has none); older caches are stale.
     #[serde(default)]
     android: bool,
+    /// `tasks` has those of included builds; older caches are stale when there is one.
+    #[serde(default)]
+    included_tasks: bool,
     /// After a failed sync, the Android modules of the last successful one.
     #[serde(default)]
     last_android: Vec<ReportedProject>,
@@ -462,14 +465,16 @@ pub fn apply_gradle_cache(root: &Path, cache_dir: &Path, model: &mut GradleModel
     // test tasks were read, which task runs the tests of a test suite, nor, before the Android
     // model was read, the Android modules and their build variants (asked of Android builds only:
     // every other one would offer a reload it doesn't need), nor, before their unit test tasks
-    // were read, which variants have unit tests.
+    // were read, which variants have unit tests, nor, before they were read, the tasks of included builds.
     let no_unit_test_tasks =
         |p: &ReportedProject| p.android.as_ref().is_some_and(|android| android.unit_test_tasks.is_none());
+    let has_included_tasks = |p: &ReportedProject| p.build.as_ref().is_some_and(|b| !b.ends_with(":buildSrc"));
     let outdated = cache.error.is_none()
         && (cache.projects.is_empty()
             || !cache.resources
             || !cache.test_tasks
             || (!cache.android && crate::android::build_names_android_plugin(&root.join(&model.dir)))
+            || (!cache.included_tasks && cache.projects.iter().any(has_included_tasks))
             || cache.projects.iter().any(no_unit_test_tasks));
     model.synced_at = Some(cache.at_ms);
     model.sync_error = cache.error;
@@ -533,6 +538,12 @@ pub(crate) fn error_summary(output: &Output) -> String {
         }
         return summary;
     }
+    if let Some(mut summary) = gradle_failure(text) {
+        if output.truncated {
+            summary.push_str("\n[the build printed more than the retained output; this summary may miss lines]");
+        }
+        return summary;
+    }
     let lines: Vec<&str> = text
         .lines()
         .filter(|l| {
@@ -566,6 +577,83 @@ pub(crate) fn error_summary(output: &Output) -> String {
         summary.push_str("\n[the build printed more than the retained output; this summary may miss lines]");
     }
     summary
+}
+
+/// Lines of one `* What went wrong:` section kept in a summary; the rest is in the sync log.
+const FAILURE_LINES: usize = 12;
+
+/// Gradle's `* What went wrong:` sections, root cause first. Gradle nests each cause under the
+/// one it explains (`> Could not resolve all artifacts …` / `   > Could not resolve x` / `      >
+/// Dependency requires …`), so the section's last `> ` line is the root cause; the section follows
+/// it for context. A build that needs a newer JVM than Gradle runs on says so first, in the words
+/// the IDE's JDK actions read ("needs JDK 25 or newer").
+fn gradle_failure(text: &str) -> Option<String> {
+    let mut sections: Vec<Vec<&str>> = Vec::new();
+    let mut current: Option<Vec<&str>> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed == "* What went wrong:" {
+            sections.extend(current.replace(Vec::new()));
+            continue;
+        }
+        let Some(section) = current.as_mut() else { continue };
+        // `* Try:`, `* Exception is:`, `BUILD FAILED`, and with several failures `2: Task failed …`
+        // after a row of `=`.
+        let numbered =
+            trimmed.split_once(": ").is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if trimmed.starts_with("* ") || trimmed.starts_with("BUILD FAILED") || trimmed.starts_with("====") || numbered {
+            sections.extend(current.take());
+        } else if !trimmed.is_empty() {
+            section.push(line.trim_end());
+        }
+    }
+    sections.extend(current);
+    sections.retain(|s| !s.is_empty());
+    let first = sections.first()?;
+    let cause = first.iter().rev().find_map(|l| l.trim_start().strip_prefix("> ")).unwrap_or_else(|| first[0].trim());
+    let mut summary = String::new();
+    if let Some(hint) = gradle_jvm_hint(text) {
+        summary.push_str(&hint);
+        summary.push('\n');
+    }
+    summary.push_str(cause);
+    for section in &sections {
+        if section.len() == 1 && section[0].trim().trim_start_matches("> ") == cause {
+            continue;
+        }
+        summary.push_str("\n\n");
+        summary.push_str(&section.iter().take(FAILURE_LINES).copied().collect::<Vec<_>>().join("\n"));
+        if section.len() > FAILURE_LINES {
+            summary.push_str("\n…");
+        }
+    }
+    Some(summary)
+}
+
+/// "Gradle runs on Java 17, but this build needs JDK 25 or newer", when Gradle reports that the
+/// build, a plugin or Gradle itself needs a newer JVM than the Gradle JVM.
+fn gradle_jvm_hint(text: &str) -> Option<String> {
+    // `Dependency requires at least JVM runtime version 25. This build uses a Java 17 JVM.` (a
+    // plugin built for a newer Java, such as Fabric Loom), `Gradle requires JVM 17 or later to run.
+    // Your build is currently configured to use JVM 11.`, `Run this build using a Java 25 or newer
+    // JVM.` (Gradle's own advice), `Unsupported class file major version 69` (Java 25 classes).
+    let need = number_after(text, "requires at least JVM runtime version ")
+        .or_else(|| number_after(text, "Gradle requires JVM "))
+        .or_else(|| number_after(text, "Run this build using a Java "))
+        .or_else(|| number_after(text, "Unsupported class file major version ").and_then(|v| v.checked_sub(44)))?;
+    let have = number_after(text, "This build uses a Java ")
+        .or_else(|| number_after(text, "Your build is currently configured to use JVM "));
+    Some(match have {
+        Some(have) => format!("Gradle runs on Java {have}, but this build needs JDK {need} or newer."),
+        None => format!("Gradle runs on an older Java, but this build needs JDK {need} or newer."),
+    })
+}
+
+/// The number right after the first `prefix` in `text`.
+fn number_after(text: &str, prefix: &str) -> Option<u32> {
+    let rest = &text[text.find(prefix)? + prefix.len()..];
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    rest[..digits].parse().ok()
 }
 
 /// `[INFO] Building core 1.0-SNAPSHOT   [2/3]` → ("core 1.0-SNAPSHOT", 2, 3).
@@ -698,6 +786,22 @@ pub fn sync_gradle_model(
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
+    crate::compile::with_build_slot(
+        root,
+        cancel,
+        || progress(SyncProgress::step("Waiting for the running build of this project", None)),
+        || sync_gradle_model_locked(root, cache_dir, model, options, cancel, progress),
+    )
+}
+
+fn sync_gradle_model_locked(
+    root: &Path,
+    cache_dir: &Path,
+    model: &GradleModel,
+    options: &SyncOptions,
+    cancel: &CancellationToken,
+    progress: &dyn Fn(SyncProgress),
+) -> IdeResult<()> {
     let known_failing = isolated_projects_failed(root, cache_dir, model);
     let mut model = model.clone();
     let cache_dir = gradle::cache_dir(cache_dir, &model.dir);
@@ -790,11 +894,18 @@ pub fn sync_gradle_model(
         hash: hash_gradle_files(&gradle::build_files(root, &model)),
         at_ms: now_ms(),
         error: if !out.success { Some(error_summary(&out)) } else { truncation_note(&out) },
-        tasks: if out.success { gradle::parse_tasks(&out.text) } else { Vec::new() },
+        tasks: if out.success {
+            let mut tasks = gradle::parse_tasks(&out.text);
+            tasks.extend(gradle::parse_reported_tasks(&out.text));
+            tasks
+        } else {
+            Vec::new()
+        },
         projects,
         resources: true,
         test_tasks: true,
         android: true,
+        included_tasks: true,
         last_android,
     };
     write_cache(&cache_dir, GRADLE_CACHE, &cache)?;
@@ -923,8 +1034,60 @@ FAILURE: Build failed with an exception.\n* What went wrong:\n> Could not resolv
         assert!(!kept.contains("> Task") && !kept.contains("> Configure project"), "{kept}");
         assert_eq!(
             error_summary(&Output { success: false, text: kept, truncated: false }),
-            "FAILURE: Build failed with an exception.\n* What went wrong:\n> Could not resolve com.example:lib:1.0."
+            "Could not resolve com.example:lib:1.0."
         );
+    }
+
+    /// Fabric Loom 1.19 on a Java 17 Gradle JVM, as Gradle 9.8.1 prints it: the root cause is the
+    /// last `> ` line, five lines down, and the JVM it needs leads the summary.
+    #[test]
+    fn a_gradle_failure_leads_with_its_root_cause() {
+        let text = "FAILURE: Build failed with an exception.\n\n\
+* What went wrong:\n\
+A problem occurred configuring root project 'mod'.\n\
+> Could not resolve all artifacts for configuration 'classpath'.\n   \
+> Could not resolve net.fabricmc:fabric-loom:1.19.4.\n     \
+Required by:\n         \
+buildscript of root project 'mod' > net.fabricmc.fabric-loom:net.fabricmc.fabric-loom.gradle.plugin:1.19.4\n      \
+> Dependency requires at least JVM runtime version 25. This build uses a Java 17 JVM.\n\n\
+* Try:\n\
+> Run this build using a Java 25 or newer JVM.\n\
+> Run with --stacktrace option to get the stack trace.\n\n\
+BUILD FAILED in 4s\n";
+        let summary = error_summary(&Output { success: false, text: text.into(), truncated: false });
+        let lines: Vec<&str> = summary.lines().collect();
+        assert_eq!(lines[0], "Gradle runs on Java 17, but this build needs JDK 25 or newer.");
+        assert_eq!(lines[1], "Dependency requires at least JVM runtime version 25. This build uses a Java 17 JVM.");
+        assert_eq!(lines[3], "A problem occurred configuring root project 'mod'.");
+        assert!(summary.contains("   > Could not resolve net.fabricmc:fabric-loom:1.19.4."), "{summary}");
+        assert!(!summary.contains("* Try") && !summary.contains("--stacktrace") && !summary.contains("FAILURE"));
+    }
+
+    #[test]
+    fn several_gradle_failures_and_other_jvm_messages() {
+        let text = "FAILURE: Build completed with 2 failures.\n\n1: Task failed with an exception.\n-----------\n\
+* What went wrong:\nExecution failed for task ':a:compileJava'.\n> Compilation failed; see the compiler output below.\n\n\
+* Try:\n> Run with --info.\n==============================================================================\n\n\
+2: Task failed with an exception.\n-----------\n* What went wrong:\nExecution failed for task ':b:test'.\n\
+> There were failing tests.\n\n* Try:\n> Run with --scan.\n\nBUILD FAILED in 9s\n";
+        let summary = error_summary(&Output { success: false, text: text.into(), truncated: false });
+        assert_eq!(
+            summary,
+            "Compilation failed; see the compiler output below.\n\n\
+             Execution failed for task ':a:compileJava'.\n> Compilation failed; see the compiler output below.\n\n\
+             Execution failed for task ':b:test'.\n> There were failing tests."
+        );
+        assert_eq!(
+            gradle_jvm_hint(
+                "Gradle requires JVM 17 or later to run. Your build is currently configured to use JVM 11."
+            ),
+            Some("Gradle runs on Java 11, but this build needs JDK 17 or newer.".into())
+        );
+        assert_eq!(
+            gradle_jvm_hint("> Unsupported class file major version 69"),
+            Some("Gradle runs on an older Java, but this build needs JDK 25 or newer.".into())
+        );
+        assert_eq!(gradle_jvm_hint("> Could not resolve com.example:lib:1.0."), None);
     }
 
     #[test]
@@ -1590,6 +1753,7 @@ printf '@openidea-model\t%s\n' '{app}'
             resources: true,
             test_tasks: true,
             android: true,
+            included_tasks: true,
             last_android: Vec::new(),
         };
         write_cache(&cache_dir, GRADLE_CACHE, &cache).unwrap();
@@ -1601,6 +1765,14 @@ printf '@openidea-model\t%s\n' '{app}'
         let mut m = gradle::load(&root).unwrap();
         apply_gradle_cache(&root, &cache_dir, &mut m);
         assert!(m.stale, "synced before resource processing was read");
+        for (build, stale) in [(None, false), (Some(":buildSrc"), false), (Some(":inc"), true)] {
+            let mut old = GradleCache { included_tasks: false, ..cache.clone() };
+            old.projects[1].build = build.map(Into::into);
+            write_cache(&cache_dir, GRADLE_CACHE, &old).unwrap();
+            let mut m = gradle::load(&root).unwrap();
+            apply_gradle_cache(&root, &cache_dir, &mut m);
+            assert_eq!(m.stale, stale, "synced before the tasks of included builds were read: {build:?}");
+        }
         write_cache(&cache_dir, GRADLE_CACHE, &GradleCache { android: false, ..cache.clone() }).unwrap();
         let mut m = gradle::load(&root).unwrap();
         apply_gradle_cache(&root, &cache_dir, &mut m);
@@ -2210,7 +2382,11 @@ printf '@openidea-model\t%s\n' '{app}'
             ("lib/build.gradle", "plugins { id 'java' }\nsourceSets.main.java.srcDirs = ['linked']\n"),
             ("app/build.gradle", "plugins { id 'java' }\ndependencies { implementation project(':lib') }\n"),
             ("inc/settings.gradle", "rootProject.name = 'inc'\ninclude 'tool'\n"),
-            ("inc/tool/build.gradle", "plugins { id 'java' }\n"),
+            (
+                "inc/tool/build.gradle",
+                "plugins { id 'java' }\ntasks.register('launch') { group = 'Demo runs' }\ntasks.register('plain')\n\
+                 tasks.register('broken') { throw new IllegalStateException('cannot be created') }\n",
+            ),
             ("buildSrc/build.gradle", "plugins { id 'java' }\n"),
         ];
         for (rel, text) in files {
@@ -2239,6 +2415,11 @@ printf '@openidea-model\t%s\n' '{app}'
             "{:?}",
             stored.1
         );
+        let included: Vec<_> = stored.1.iter().filter(|(project, _)| project == ":inc:tool").collect();
+        assert!(included.iter().any(|(_, t)| t.name == "launch" && t.group == "demo runs"), "{included:?}");
+        assert!(included.iter().any(|(_, t)| t.name == "plain" && t.group == "other"), "{included:?}");
+        assert!(included.iter().all(|(_, t)| t.name != "broken"), "{included:?}");
+        assert!(!stored.1.iter().any(|(project, _)| project == ":buildSrc"));
         let reused = sync();
         assert_eq!(configured(), 1, "the second sync configured the build again");
         assert_eq!(reused, stored);

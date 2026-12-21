@@ -180,8 +180,20 @@ test("type-ahead jumps to a matching node", async ({ workbench: page }) => {
   await expect(tree.locator('[role="treeitem"][aria-selected="true"]')).toHaveText("README.md");
 });
 
-test("a single click shows the file in the preview tab, which the next one reuses", async ({ workbench: page }) => {
+test("a single click stays selected by default, and reuses the preview tab when enabled", async ({
+  workbench: page,
+}) => {
   const tabs = page.getByRole("tablist", { name: "Editor tabs" });
+  await page.getByRole("treeitem", { name: "README.md", exact: true }).click();
+  await expect(tabs.getByRole("tab", { name: "README.md" })).toHaveCount(0);
+  await page.evaluate(async () => {
+    const projectModule = "/src/platform/project.ts";
+    const { useProject } = await import(/* @vite-ignore */ projectModule);
+    const settings = useProject.getState().settings;
+    useProject.setState({
+      settings: { ...settings, editor: { ...settings?.editor, tabs: { ...settings?.editor?.tabs, previewTab: true } } },
+    });
+  });
   await page.getByRole("treeitem", { name: "README.md", exact: true }).click();
   await expect(tabs.getByRole("tab", { name: "README.md" })).toBeVisible();
   await page.getByRole("treeitem", { name: "settings.gradle.kts", exact: true }).click();
@@ -195,7 +207,15 @@ test("Always Select Opened File keeps the clicked row in place for the second cl
   const tabs = page.getByRole("tablist", { name: "Editor tabs" });
   await page.evaluate(async () => {
     const storeModule = "/src/features/project-tree/store.ts";
-    const { expandAll, setViewOption } = await import(/* @vite-ignore */ storeModule);
+    const projectModule = "/src/platform/project.ts";
+    const [{ expandAll, setViewOption }, { useProject }] = await Promise.all([
+      import(/* @vite-ignore */ storeModule),
+      import(/* @vite-ignore */ projectModule),
+    ]);
+    const settings = useProject.getState().settings;
+    useProject.setState({
+      settings: { ...settings, editor: { ...settings?.editor, tabs: { ...settings?.editor?.tabs, previewTab: true } } },
+    });
     setViewOption("autoscrollFromSource", true);
     await expandAll();
   });
@@ -244,8 +264,17 @@ test("the file deletion form keeps its option and buttons visible in a narrow wi
   await expect(dialog).toContainText("Items are moved to the Trash.");
   const search = dialog.getByRole("checkbox", { name: "Safe delete (with usage search)", exact: true });
   await expect(search).toBeChecked();
-  await expect(dialog.getByRole("button", { name: "Delete", exact: true })).toBeFocused();
-  await expect(dialog.getByRole("button", { name: "Cancel", exact: true })).toBeInViewport();
+  const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
+  const remove = dialog.getByRole("button", { name: "Delete", exact: true });
+  // Cancel has the focus on macOS, Delete elsewhere; the arrow keys move between them.
+  const mac = await page.evaluate(() => /Mac|darwin/i.test(navigator.userAgent));
+  const [first, second] = mac ? [cancel, remove] : [remove, cancel];
+  await expect(first).toBeFocused();
+  await expect(cancel).toBeInViewport();
+  await page.keyboard.press("ArrowRight");
+  await expect(second).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(first).toBeFocused();
   const option = await search.boundingBox();
   const footer = await dialog.locator("[data-dialog-footer]").boundingBox();
   expect(option!.y + option!.height).toBeLessThan(footer!.y);

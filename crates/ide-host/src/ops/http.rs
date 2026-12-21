@@ -3,7 +3,7 @@
 use crate::Host;
 use ide_command::command;
 use ide_core::{IdeResult, IpcPath, Location, RequestId};
-use ide_http::{HistoryEntry, HttpExchange};
+use ide_http::{HistoryEntry, HttpExchange, HttpRequestBlock};
 use std::path::PathBuf;
 
 use super::blocking;
@@ -79,18 +79,21 @@ pub async fn http_execute(
 }
 
 #[command(trust = trusted)]
-pub fn http_history(host: &Host, window: &str) -> IdeResult<Vec<HistoryEntry>> {
-    Ok(host.project(window)?.http_history.list())
+pub async fn http_history(host: &Host, window: &str) -> IdeResult<Vec<HistoryEntry>> {
+    let history = host.project(window)?.http_history.clone();
+    blocking(move || Ok(history.list())).await
 }
 
 #[command(trust = trusted)]
-pub fn http_history_get(host: &Host, window: &str, id: String) -> IdeResult<HttpExchange> {
-    host.project(window)?.http_history.get(&id)
+pub async fn http_history_get(host: &Host, window: &str, id: String) -> IdeResult<HttpExchange> {
+    let history = host.project(window)?.http_history.clone();
+    blocking(move || history.get(&id)).await
 }
 
 #[command(trust = trusted)]
-pub fn http_history_clear(host: &Host, window: &str) -> IdeResult<()> {
-    host.project(window)?.http_history.clear()
+pub async fn http_history_clear(host: &Host, window: &str) -> IdeResult<()> {
+    let history = host.project(window)?.http_history.clone();
+    blocking(move || history.clear()).await
 }
 
 /// Convert to cURL and Copy: request `index` of `text` (the editor buffer of `path`), with
@@ -306,14 +309,28 @@ pub async fn http_run_steps(
     result
 }
 
+/// The requests of an `.http` file (gutter run icons, Run All).
+#[command(trust = trusted)]
+pub fn http_requests(text: String) -> IdeResult<Vec<HttpRequestBlock>> {
+    ide_http::parse::requests(&text)
+}
+
+/// A pasted `curl …` command as `.http` request text; `None` when it isn't one.
+#[command(trust = trusted)]
+pub fn http_from_curl(command: String) -> Option<String> {
+    ide_http::curl::from_curl(&command)
+}
+
 ide_command::domain!(
     http: http_curl,
     http_environment_file,
     http_environments,
     http_execute,
+    http_from_curl,
     http_history,
     http_history_clear,
     http_history_get,
+    http_requests,
     http_run_steps,
     http_variable_definitions,
 );

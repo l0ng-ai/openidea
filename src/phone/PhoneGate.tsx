@@ -1,832 +1,1007 @@
-/**
- * The phone's first screens: pairing with a desktop, connecting to it (or to a host the desktop
- * let the phone reach directly) and choosing one of its projects. The workbench takes over once
- * a project is open.
- */
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
-import clsx from "clsx";
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { executeAction } from "@/platform/actions";
-import { useProject } from "@/platform/project";
-import { groupProjects } from "@/platform/projectList";
-import { call, commands, onIdeEvent, type ProjectInfo, type RecentProject } from "@/platform/ipc";
+import { executeAction, registerActions } from "@/platform/actions";
+import { emitLocalIdeEvent, onIdeEvent, type IdeEvent, type ProjectInfo } from "@/platform/ipc";
+import { confirmLeaveProject, useProject } from "@/platform/project";
 import { tx, useTx } from "@/platform/i18n";
-import { localGlobalSettings, parseRemoteLocation, targetName } from "@/platform/remote";
-import { Button, Icon, IconButton, Input, T } from "@/ui";
-import { MessagesHost } from "@/workbench/messages";
-import { Spinner } from "@/ui/Spinner";
+import { Button, Icon, IconButton, Spinner, T } from "@/ui";
+import { backFromPopup, isPopupOpen } from "@/ui/popupState";
+import { installSwipe, isIOSDevice } from "@/ui/swipe";
+import { ask, confirm, MessagesHost, showError } from "@/workbench/messages";
+import { maybeEditorService } from "@/workbench/contributions";
+import { ProjectBadge } from "@/workbench/ProjectBadge";
+import { PhoneControls, setMobilePage, useMobileShell } from "@/workbench/mobile/store";
+import {
+  emptyCatalog,
+  forgetHost,
+  listProjects,
+  loadCatalog,
+  projectAt,
+  refreshProjects,
+  rememberOpen,
+  renameHost,
+  saveCatalog,
+  visibleProjects,
+  withHosts,
+  type Catalog,
+} from "./catalog";
+import { AddConnection, FolderBrowser, PhoneBrand } from "./connections";
+import { forgetPhoneProject, onPhoneProjectsChanged, registerPhoneOpener, rememberPhoneProject } from "./project";
+import { recoverPhone } from "./recovery";
 import {
   allowHost,
+  cancelPhoneConnect,
+  closeOnDesktop,
+  detachPhoneRoute,
+  invokeOn,
   phoneConnect,
-  phoneForget,
   phoneError,
-  phoneHostConnect,
-  phoneHostForget,
-  phonePair,
+  phoneForget,
   phoneStatus,
   routeToDesktop,
-  phoneDisconnect,
-  type PhoneStatus,
-  type PairedDesktop,
+  serverStopped,
   type PhoneSession,
+  type PhoneStatus,
 } from "./route";
-import { CameraDenied, cancelScan, scanPairingCode } from "./scan";
-import {
-  directPhoneProject,
-  phoneHostLabel,
-  registerPhoneHostOpener,
-  rememberPhoneHostLabel,
-  forgetPhoneProject,
-  lastPhoneProject,
-  onPhoneProjectsChanged,
-  openPhoneProject,
-} from "./project";
-import { recoverPhone } from "./recovery";
 import { usePhoneRecovery } from "./session";
+import { detachView, isWindow, PhoneWindows, sameRoute, type PhoneWindow } from "./windows";
+import {
+  isPairedDesktop,
+  useActiveWorkspace,
+  type PhoneHost,
+  type TaskTarget,
+  type Workspace,
+} from "@/platform/phoneWorkspace";
+import {
+  badgeLocation,
+  badgeVia,
+  ConnectionDetailView,
+  ConnectionsView,
+  hostLabels,
+  transportName,
+  transportOf,
+  WorkspaceHome,
+  WorkspacePicker,
+} from "./WorkspaceViews";
 import styles from "./PhoneGate.module.css";
 
 type Screen =
   | { kind: "loading" }
-  | { kind: "connections"; error?: string }
-  | { kind: "pair"; error?: string; back?: () => void }
-  | { kind: "connecting"; desktop: string }
-  | { kind: "offline"; desktop: string; host: boolean; error: string; path?: string }
-  | { kind: "projects"; session: PhoneSession; disconnected?: boolean; error?: string };
+  | { kind: "projects" }
+  | { kind: "connections"; hostId?: string }
+  | { kind: "add" }
+  | { kind: "folder"; host: PhoneHost; session: PhoneSession };
+
+type Operation = { message: string; retry: () => void; host?: PhoneHost; error?: string; initializing?: boolean };
+type PhoneEvent = { connection: number; view: number | null; event: IdeEvent };
+type UnpairNotice = { status: "pending" | "manual" | "replaced"; name: string; server: boolean };
 
 export function PhoneGate({
   visible,
   onOpened,
+  children,
 }: {
   visible: boolean;
   onOpened: (project: ProjectInfo) => Promise<void>;
+  children?: ReactNode;
 }) {
+  const t = useTx();
+  const [windows] = useState(() => new PhoneWindows());
+  const [catalog, setCatalog] = useState<Catalog>(emptyCatalog);
+  const history = useRef(catalog);
   const [screen, setScreen] = useState<Screen>({ kind: "loading" });
-  // The paired desktops, the one used last first.
-  const [desktops, setDesktops] = useState<PairedDesktop[]>([]);
-  const desktopsNow = useRef(desktops);
-  desktopsNow.current = desktops;
-  const label = (name: string, host: boolean) =>
-    host ? phoneHostLabel(name) : (desktopsNow.current.find((d) => d.id === name)?.name ?? name);
-  const [hosts, setHosts] = useState<string[]>([]);
+  const [covered, setCovered] = useState(false);
+  const [picker, setPicker] = useState(false);
+  const [operation, setOperation] = useState<Operation>();
+  const [warning, setWarning] = useState("");
+  const [unpairNotice, setUnpairNotice] = useState("");
   const attempt = useRef(0);
+  const refreshId = useRef(0);
+  const statusId = useRef(0);
+  const sessions = useRef(new Map<string, PhoneSession>());
+  const staging = useRef<{ id: number; connection: number } | null>(null);
   const recovery = useRef<ReturnType<typeof recoverPhone> | null>(null);
+  const gate = useRef<HTMLDivElement>(null);
+  const current = useActiveWorkspace((s) => s.current);
+  const previous = useActiveWorkspace((s) => s.previous);
+  const workspaces = useMemo(() => visibleProjects(catalog), [catalog]);
+  const showing = visible || covered;
 
-  const reach = async (name: string, host: boolean, path?: string): Promise<boolean> => {
-    const id = ++attempt.current;
-    if (!navigator.onLine) {
-      setScreen({ kind: "offline", desktop: name, host, path, error: tx("Server disconnected") });
-      return false;
-    }
-    setScreen({ kind: "connecting", desktop: label(name, host) });
-    let session: PhoneSession;
+  function update(next: Catalog) {
+    history.current = next;
+    setCatalog(next);
     try {
-      session = await (host ? phoneHostConnect(name) : phoneConnect(name));
+      saveCatalog(next);
     } catch (e) {
-      if (attempt.current !== id) return false;
-      setScreen({ kind: "offline", desktop: name, host, path, error: phoneError(e) });
-      return false;
+      setWarning(tx`Could not save workspace history: ${phoneError(e)}`);
     }
-    if (attempt.current !== id) return false;
-    routeToDesktop(session);
-    if (!host) refreshDesktops();
-    if (path) {
-      try {
-        const project = await openPhoneProject(path);
-        if (attempt.current !== id) return false;
-        await onOpened(project);
-        if (attempt.current !== id) return false;
-      } catch (e) {
-        if (attempt.current !== id) return false;
-        forgetPhoneProject();
-        setScreen({ kind: "projects", session, error: phoneError(e) });
-        return false;
-      }
+    return next;
+  }
+  const syncStatus = async () => {
+    const id = ++statusId.current;
+    const status = await phoneStatus();
+    if (id === statusId.current) update(withHosts(history.current, status));
+    return status;
+  };
+  const home = () => {
+    setPicker(false);
+    setOperation(undefined);
+    setCovered(true);
+    setScreen({ kind: "projects" });
+  };
+  const showProjects = () => {
+    setOperation(undefined);
+    if (windows.current) {
+      setCovered(false);
+      setPicker(true);
+    } else {
+      setPicker(false);
+      setCovered(true);
+      setScreen({ kind: "projects" });
     }
-    setScreen({ kind: "projects", session });
-    return true;
   };
-  useEffect(() => registerPhoneHostOpener(hosts, (host, path) => reach(host, true, path)));
-  const connect = (desktop: string) => reach(desktop, false);
-  const rememberHost = (name: string) => setHosts((saved) => (saved.includes(name) ? saved : [...saved, name]));
-  const refreshDesktops = () => void phoneStatus().then((s) => setDesktops(s.desktops));
-
-  const showConnections = () => {
-    forgetPhoneProject();
-    setScreen({ kind: "connections" });
+  const showConnections = (hostId?: string) => {
+    setPicker(false);
+    setOperation(undefined);
+    setCovered(true);
+    setScreen({ kind: "connections", hostId });
   };
-  const updateHistory = (status: PhoneStatus) => {
-    setDesktops(status.desktops);
-    desktopsNow.current = status.desktops;
-    setHosts(status.hosts);
+  const workbench = () => {
+    setCovered(false);
+    setPicker(false);
+    setOperation(undefined);
   };
-  const chooseConnection = (status: PhoneStatus, error?: string) => {
-    updateHistory(status);
-    forgetPhoneProject();
-    setScreen(status.desktops.length || status.hosts.length ? { kind: "connections", error } : { kind: "pair", error });
-  };
-
-  useEffect(() => {
-    let live = true;
-    void phoneStatus().then((status) => {
-      if (!live) return;
-      chooseConnection(status);
-    });
-    return () => {
-      live = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const disconnect = () => {
+  const cancel = () => {
     attempt.current++;
-    void phoneDisconnect();
-    forgetPhoneProject();
-    // closeProject waits for the lost connection. Detach locally and keep the last list.
-    useProject.setState({ project: null, lightEdit: false });
-    setScreen(
-      screen.kind === "projects"
-        ? { kind: "projects", session: screen.session, disconnected: true }
-        : { kind: "connections" },
+    setOperation(undefined);
+    void cancelPhoneConnect().catch((e: unknown) => setWarning(phoneError(e)));
+  };
+  const report = (error: unknown) => setWarning(phoneError(error));
+  function updateNames(catalog: Catalog) {
+    const next = update(catalog);
+    const updated = (w: Workspace | null) => {
+      if (!w) return null;
+      const entry = next.entries.find((e) => sameRoute(e, w));
+      if (!entry || (entry.hostName === w.hostName && entry.via === w.via)) return w;
+      return { ...w, hostName: entry.hostName, via: entry.via };
+    };
+    for (const view of windows.live.values()) view.workspace = updated(view.workspace) ?? view.workspace;
+    useActiveWorkspace.setState((s) => ({ current: updated(s.current), previous: updated(s.previous) }));
+  }
+  const refresh = async (session: PhoneSession, host: PhoneHost) => {
+    const id = ++refreshId.current;
+    const projects = await listProjects(host, session);
+    if (id === refreshId.current && history.current.hosts.some((h) => h.id === session.id)) {
+      updateNames(refreshProjects(history.current, session, projects, new Set(windows.live.keys())));
+    }
+  };
+  const hostFor = (id: string) => history.current.hosts.find((host) => host.id === id);
+  async function connectSaved(hostId: string, id: number) {
+    try {
+      return await phoneConnect(hostId);
+    } catch (error) {
+      const host = hostFor(hostId);
+      if (id !== attempt.current || !host?.host || host.transport !== "ssh" || !serverStopped(error)) throw error;
+      const start = await confirm({
+        title: host.name,
+        message: tx("The server is stopped. Start the installed OpenIDEA server for this user?"),
+        ok: tx("Start Server and Connect"),
+      });
+      if (id !== attempt.current) return;
+      if (!start) {
+        setOperation(undefined);
+        return;
+      }
+      return phoneConnect(hostId, true);
+    }
+  }
+  const selectHost = async (
+    host: PhoneHost,
+    kind: "sync" | "folder" = "sync",
+    connected?: PhoneSession,
+    navigateToProjects = false,
+  ) => {
+    const id = ++attempt.current;
+    const request = {
+      message: tx`Connecting to ${host.name}…`,
+      host,
+      retry: () => void selectHost(host, kind, undefined, navigateToProjects),
+    };
+    if (!connected && !host.connected) setOperation(request);
+    try {
+      if (!navigator.onLine) throw new Error(tx("Server disconnected"));
+      const session = connected ?? sessions.current.get(host.id) ?? (await connectSaved(host.id, id));
+      if (!session || id !== attempt.current) return;
+      if (session.id !== host.id) throw new Error(tx("The host identity changed."));
+      sessions.current.set(session.id, session);
+      await syncStatus();
+      if (id !== attempt.current) return;
+      const target = hostFor(session.id);
+      if (!target) throw new Error(tx("This connection is no longer saved."));
+      if (kind === "folder" && !session.commands.includes("host_list_dir"))
+        throw new Error(tx("Update OpenIDEA on this host to browse folders."));
+      let projects: Workspace[] | undefined;
+      let rid = 0;
+      if (kind !== "folder") {
+        rid = ++refreshId.current;
+        projects = await listProjects(target, session);
+        if (id !== attempt.current) return;
+      }
+      if (projects && rid === refreshId.current && history.current.hosts.some((h) => h.id === session.id)) {
+        updateNames(refreshProjects(history.current, session, projects, new Set(windows.live.keys())));
+      }
+      setOperation(undefined);
+      if (kind === "folder") {
+        setPicker(false);
+        setCovered(true);
+        setScreen({ kind: "folder", host: { ...target, home: session.home }, session });
+      } else if (navigateToProjects) {
+        showProjects();
+      }
+    } catch (e) {
+      if (id === attempt.current) setOperation({ ...request, error: phoneError(e) });
+    }
+  };
+  const paired = (session: PhoneSession) => {
+    void selectHost(
+      { id: session.id, name: session.desktop, host: session.host, transport: session.transport },
+      "sync",
+      session,
+      true,
     );
   };
+  const grant = async (w: Workspace) => {
+    const id = ++attempt.current;
+    const request = { message: tx`Connecting to ${w.hostName}…`, retry: () => void grant(w) };
+    setOperation(request);
+    try {
+      const via = sessions.current.get(w.hostId) ?? (await phoneConnect(w.hostId));
+      if (id !== attempt.current) return;
+      if (via.id !== w.hostId || !isPairedDesktop(via) || !via.commands.includes("mobile_host_allow"))
+        throw new Error(tx("Update the desktop to authorize a direct connection."));
+      sessions.current.set(via.id, via);
+      const key = await allowHost(via, w.path, w.hostName);
+      if (id !== attempt.current) return;
+      await syncStatus();
+      if (id !== attempt.current) return;
+      const host = hostFor(key);
+      if (!host) throw new Error(tx("This connection is no longer saved."));
+      await selectHost(host, "sync", undefined, true);
+    } catch (e) {
+      if (id === attempt.current) setOperation({ ...request, error: phoneError(e) });
+    }
+  };
 
-  const lost = useEffectEvent((takenOver = false) => {
+  function focus(target?: TaskTarget) {
+    if (target) {
+      useActiveWorkspace.setState({ target });
+      setMobilePage("agents");
+    }
+    workbench();
+  }
+
+  /** The old workbench remains mounted and routed until a distinct backend window has opened successfully. */
+  async function open(w: Workspace, target?: TaskTarget): Promise<boolean> {
+    const old = windows.current;
+    const cachedSession = sessions.current.get(w.hostId);
+    const staleConnection =
+      (cachedSession !== undefined &&
+        old?.workspace.hostId === w.hostId &&
+        cachedSession.connection !== old.session.connection) ||
+      hostFor(w.hostId)?.connected === false;
+    if (old && sameRoute(w, old.workspace) && !staleConnection && !usePhoneRecovery.getState().current) {
+      focus(target);
+      return true;
+    }
+    const id = ++attempt.current;
+    const request = {
+      message: tx`Opening ${w.name} on ${w.hostName}…`,
+      retry: () => void open(w, target),
+      host: hostFor(w.hostId),
+    };
+    setPicker(false);
+    if (old) setCovered(false);
+    setOperation(request);
+    let candidate: PhoneWindow | undefined;
+    let prepared = false;
+    let committed = false;
+    const before = useActiveWorkspace.getState();
+    try {
+      if (!navigator.onLine || usePhoneRecovery.getState().current) throw new Error(tx("Server disconnected"));
+      const session = cachedSession ?? (await connectSaved(w.hostId, id));
+      if (!session || id !== attempt.current) return false;
+      if (session.id !== w.hostId || !hostFor(w.hostId)) throw new Error(tx("The host identity changed."));
+      sessions.current.set(session.id, session);
+      staging.current = { id, connection: session.connection };
+      candidate = await windows.stage(history.current, session, w);
+      if (id !== attempt.current || windows.current !== old) return false;
+      const { workspace, project, session: next, identity } = candidate;
+      const split =
+        w.key !== workspace.key &&
+        history.current.entries.some((entry) => entry.key === w.key && entry.identity && entry.identity !== identity);
+      if (split && target)
+        throw new Error(tx("This route reaches a different backend. The current project is still open."));
+      if (old) {
+        prepared = await confirmLeaveProject(false);
+        if (!prepared || id !== attempt.current || windows.current !== old) return false;
+      }
+      if (!workspace.via && next.commands.includes("mobile_retain_project"))
+        await invokeOn(next, "mobile_retain_project");
+      if (id !== attempt.current || windows.current !== old) return false;
+      staging.current = null;
+      if (old) {
+        setOperation(undefined);
+        windows.park();
+        useProject.setState({ project: null, lightEdit: false });
+      } else {
+        // Keep the picker visible but inert once the handoff can no longer be cancelled.
+        setOperation({ ...request, initializing: true });
+      }
+      // Route initial workbench calls to the candidate. Don't retire an alternate route
+      // or persist the new Resume target until workbench initialization has succeeded.
+      windows.current = candidate;
+      const prev = before.current?.key === workspace.key ? before.previous : before.current;
+      useActiveWorkspace.setState({ current: workspace, previous: prev, viewingTask: null, target: null });
+      rememberPhoneProject(workspace.path);
+      routeToDesktop(next);
+      const navigation = windows.live.get(workspace.key)?.navigation ?? candidate.navigation;
+      const page = target ? "agents" : navigation.page;
+      useMobileShell.setState(target ? { ...navigation, page, returnTo: null, pushed: null } : navigation, true);
+      await onOpened(project);
+      // A newer open that started meanwhile treats this window as the current one: keep it live.
+      if (windows.current !== candidate) return false;
+      windows.activate(candidate);
+      committed = true;
+      let saved = history.current;
+      if (old)
+        saved = {
+          ...saved,
+          entries: saved.entries.map((entry) =>
+            sameRoute(entry, old.workspace) ? { ...entry, page: old.navigation.page } : entry,
+          ),
+        };
+      update(rememberOpen(saved, workspace, page));
+      if (id !== attempt.current) return false;
+      setScreen({ kind: "projects" });
+      focus(target ?? (page === "agents" && candidate.task ? { task: candidate.task } : undefined));
+      // Resume skips the host picker, so cached names may predate the desktop's name lookup.
+      const host = hostFor(session.id);
+      if (host && !host.connected && session.commands.includes("mobile_host_names"))
+        void refresh(session, host).catch(report);
+      void syncStatus().catch(report);
+      return true;
+    } catch (e) {
+      if (!committed && candidate && windows.current === candidate) {
+        clearCurrent();
+        windows.current = old;
+        if (old) {
+          useActiveWorkspace.setState(before, true);
+          rememberPhoneProject(old.workspace.path);
+          routeToDesktop(old.session);
+          useMobileShell.setState(old.navigation, true);
+          useProject.setState({ project: old.project, settings: old.project.settings });
+        } else setScreen({ kind: "projects" });
+      }
+      if (id === attempt.current) setOperation({ ...request, error: phoneError(e) });
+      return false;
+    } finally {
+      if (staging.current?.id === id) staging.current = null;
+      if (!committed) {
+        if (candidate && windows.live.get(candidate.workspace.key) !== candidate) windows.discard(candidate.session);
+        if (prepared) maybeEditorService()?.cancelClose?.();
+        if (id === attempt.current) setOperation((state) => (state?.error ? state : undefined));
+      }
+    }
+  }
+
+  const clearCurrent = () => {
+    useProject.setState({ project: null, lightEdit: false });
+    useActiveWorkspace.setState({ current: null, viewingTask: null, target: null, previous: null });
+    forgetPhoneProject();
+    detachPhoneRoute();
+  };
+  const close = async (workspace: Workspace, session: PhoneSession) => {
+    const active = windows.current;
+    const live = windows.live.get(workspace.key);
+    const view = live && sameRoute(live.workspace, workspace) ? live : undefined;
+    const isCurrent = !!view && active === view;
+    const desktop = session.commands.includes("mobile_close_project");
+    const name = workspace.name;
+    const result = await ask({
+      title: tx`Close Project '${name}'?`,
+      icon: "warning",
+      presentation: "message",
+      body: desktop
+        ? tx(
+            "This also closes the project on the computer and saves changes. Processes stop and agent tasks pause when the last view closes.",
+          )
+        : tx("Close this phone’s project view? Work may stop if this is the last view."),
+      buttons: [{ id: "close", label: tx("Close Project"), primary: true }],
+    });
+    if (result.button !== "close" || windows.current !== active) return;
+    if (isCurrent) setPicker(false);
+    try {
+      if (isCurrent && !(await confirmLeaveProject(false, desktop))) return;
+      if (windows.current !== active) return;
+      if (desktop) await closeOnDesktop(workspace.path, session);
+      if (view) {
+        await detachView(view.session);
+        windows.remove(view);
+        if (isCurrent) clearCurrent();
+      }
+      const c = history.current;
+      update({ ...c, entries: c.entries.map((e) => (e.key === workspace.key ? { ...e, open: false } : e)) });
+      if (isCurrent) home();
+      else {
+        const host = hostFor(session.id);
+        if (host) void refresh(session, host).catch(report);
+      }
+    } catch (e) {
+      maybeEditorService()?.cancelClose?.();
+      await showError(tx("Close Project"), phoneError(e));
+    }
+  };
+  const closeWorkspace = async (workspace: Workspace) => {
+    const live = windows.live.get(workspace.key);
+    let session =
+      (live && sameRoute(live.workspace, workspace) ? live.session : undefined) ??
+      (windows.current?.session.id === workspace.hostId ? windows.current.session : undefined) ??
+      sessions.current.get(workspace.hostId);
+    if (!session) {
+      try {
+        session = await connectSaved(workspace.hostId, ++attempt.current);
+        if (session) sessions.current.set(session.id, session);
+      } catch (e) {
+        await showError(tx("Close Project"), phoneError(e));
+        return;
+      }
+    }
+    if (!session) return;
+    await close(workspace, session);
+  };
+  const forget = async (host: PhoneHost) => {
+    const current = windows.current;
+    const label = hostLabels(history.current.hosts).get(host.id) ?? host.name;
+    const result = await ask({
+      title: tx("Delete connection?"),
+      presentation: "message",
+      icon: "warning",
+      body: (
+        <div className={styles.deleteBody}>
+          <strong>
+            <bdi>{label}</bdi>
+          </strong>
+          {host.transport === "ssh" ? (
+            <>
+              <span>
+                {tx(
+                  "This removes the connection, its project history and its pins from this phone. Files on the host won’t be deleted.",
+                )}
+              </span>
+              <span>{tx("Remove the phone’s public key on the host to revoke SSH access.")}</span>
+            </>
+          ) : (
+            <span>
+              {tx(
+                "OpenIDEA will unpair this phone and clear the connection’s history and pins. Files on the host won’t change.",
+              )}
+            </span>
+          )}
+        </div>
+      ),
+      buttons: [
+        { id: "cancel", label: tx("Cancel"), primary: true },
+        { id: "forget", label: tx("Delete") },
+      ],
+    });
+    if (result.button !== "forget" || windows.current !== current) return;
+    const active = current?.workspace.hostId === host.id;
+    const id = ++attempt.current;
+    try {
+      if (active && !(await confirmLeaveProject(false))) return;
+      if (id !== attempt.current || windows.current !== current) return;
+      await phoneForget(host.id);
+      sessions.current.delete(host.id);
+      if (active) clearCurrent();
+      for (const view of windows.live.values()) if (view.workspace.hostId === host.id) windows.remove(view);
+      if (useActiveWorkspace.getState().previous?.hostId === host.id) useActiveWorkspace.setState({ previous: null });
+      const next = update(forgetHost(history.current, host.id));
+      if (next.hosts.length) {
+        if (screen.kind === "connections") setScreen({ kind: "connections" });
+        else home();
+      } else {
+        setScreen({ kind: "add" });
+        setOperation(undefined);
+      }
+    } catch (error) {
+      maybeEditorService()?.cancelClose?.();
+      report(error);
+      await syncStatus().catch(report);
+    }
+  };
+  const removeEntry = (w: Workspace) => {
+    const c = history.current;
+    update({
+      ...c,
+      entries: c.entries.map((e) => (e.key !== w.key ? e : { ...e, pinned: false, hidden: true })),
+    });
+  };
+  const rename = (host: PhoneHost, name: string) => {
+    updateNames(renameHost(history.current, host, name));
+  };
+
+  const disconnected = useEffectEvent((connection?: number, takenOver = false, view?: number) => {
+    const active = windows.current;
+    if (connection === undefined) {
+      sessions.current.clear();
+    } else {
+      if (view === undefined) {
+        for (const [hostId, s] of sessions.current) {
+          if (s.connection === connection) sessions.current.delete(hostId);
+        }
+        void syncStatus().catch(report);
+        if (staging.current?.id === attempt.current && staging.current.connection === connection) {
+          staging.current = null;
+          attempt.current++;
+          setOperation((request) => request && { ...request, error: tx("Server disconnected") });
+        }
+      }
+      for (const w of windows.live.values()) {
+        if (w !== active && isWindow(w, connection, view ?? null)) windows.remove(w);
+      }
+      if (screen.kind === "folder" && screen.session.connection === connection && view === undefined) {
+        showProjects();
+      }
+      if (!active || !isWindow(active, connection, view ?? null)) return;
+    }
     if (usePhoneRecovery.getState().current) {
       recovery.current?.lost(takenOver);
       return;
     }
-    if (screen.kind === "connecting") return disconnect();
-    if (screen.kind !== "projects" || screen.disconnected) return;
-    const path = lastPhoneProject();
-    if (visible || !path || !useProject.getState().project) return disconnect();
     attempt.current++;
+    setOperation(undefined);
+    if (!active) return;
+    // A lost view leaves the connection and the other views on it running.
+    const viewOnly = view !== undefined && !takenOver;
+    if (!viewOnly) {
+      for (const parked of windows.live.values()) {
+        if (parked !== active && parked.session.connection === active.session.connection) windows.remove(parked);
+      }
+    }
     recovery.current = recoverPhone(
-      screen.session,
-      path,
-      (session) => {
-        attempt.current++;
-        setScreen({ kind: "projects", session });
+      active.session,
+      active.workspace.path,
+      (restored) => {
+        windows.live.delete(active.workspace.key);
+        windows.activate({ ...active, session: restored });
+        void syncStatus().catch(report);
       },
-      disconnect,
+      () => {
+        windows.remove(active);
+        clearCurrent();
+        home();
+      },
       takenOver,
+      viewOnly,
     );
   });
-  const resume = useEffectEvent(async () => {
+  const resumeConnection = useEffectEvent(async () => {
     if (document.hidden || usePhoneRecovery.getState().current) return;
-    if (!navigator.onLine) return lost();
-    if (screen.kind !== "projects" || screen.disconnected) return;
-    // Backgrounded webviews can miss the native event. Ignore a check from an older picker.
+    if (!navigator.onLine) return disconnected();
     const id = attempt.current;
-    const status = await phoneStatus();
-    if (id === attempt.current && !status.connected) lost();
+    const status = await syncStatus();
+    if (id !== attempt.current) return;
+    const connections = new Set([...status.desktops, ...status.hosts].map((h) => h.connection));
+    for (const view of windows.live.values()) {
+      if (!connections.has(view.session.connection)) disconnected(view.session.connection);
+    }
+  });
+  const changed = useEffectEvent((connection: number) => {
+    for (const s of sessions.current.values()) {
+      if (s.connection === connection) {
+        const host = hostFor(s.id);
+        if (host) void refresh(s, host).catch(report);
+        return;
+      }
+    }
+    if ((covered || picker) && windows.current?.session.connection === connection) {
+      const host = hostFor(windows.current.session.id);
+      if (host) void refresh(windows.current.session, host).catch(report);
+    }
+  });
+  const dispatch = useEffectEvent(({ connection, view, event }: PhoneEvent) => {
+    if (windows.current && isWindow(windows.current, connection, view)) emitLocalIdeEvent(event);
+    else if (event.type === "remoteConnectionLost" && view !== null) disconnected(connection, event.takenOver, view);
+  });
+  const initialize = useEffectEvent((status: PhoneStatus) => {
+    let initial = emptyCatalog();
+    try {
+      initial = loadCatalog();
+    } catch (e) {
+      report(e);
+    }
+    const { hosts } = update(withHosts(initial, status));
+    forgetPhoneProject();
+    setScreen(hosts.length ? { kind: "projects" } : { kind: "add" });
   });
   useEffect(() => {
-    const onLost = () => lost();
-    const off = listen("phone://disconnected", onLost);
-    const offRemote = onIdeEvent("remoteConnectionLost", (event) => {
-      if (useProject.getState().project) lost(event.takenOver);
-    });
-    window.addEventListener("offline", onLost);
-    document.addEventListener("visibilitychange", resume);
-    return () => {
-      offRemote();
+    if (!unpairNotice) return;
+    const timer = window.setTimeout(() => setUnpairNotice(""), 6000);
+    return () => window.clearTimeout(timer);
+  }, [unpairNotice]);
+  useEffect(() => {
+    let live = true;
+    const invalidate = () => {
+      attempt.current++;
+      statusId.current++;
+      refreshId.current++;
       recovery.current?.stop();
-      window.removeEventListener("offline", onLost);
-      document.removeEventListener("visibilitychange", resume);
-      void off.then((f) => f());
+    };
+    const loss = listen<number>("phone://disconnected", ({ payload }) => {
+      if (live) disconnected(payload);
+    });
+    const events = listen<PhoneEvent>("phone://event", ({ payload }) => {
+      if (live) dispatch(payload);
+    });
+    const unpair = listen<UnpairNotice>("phone://unpair", ({ payload }) => {
+      if (!live) return;
+      if (payload.status === "pending") {
+        setUnpairNotice(tx("Connection removed. Unpairing will finish when both devices are reachable."));
+      } else if (payload.status === "replaced") {
+        setUnpairNotice(tx`A different pairing with ${payload.name} was left unchanged.`);
+      } else {
+        setUnpairNotice("");
+        const how = payload.server
+          ? tx("To revoke access separately, run openidea-server devices revoke on the server.")
+          : tx("Remove this phone in Mobile Pairing on the desktop to revoke access.");
+        setWarning(tx`Unpairing with ${payload.name} was not confirmed. ${how}`);
+      }
+    }).catch(report);
+    // The first status read resumes queued requests, including those for older hosts.
+    void unpair
+      .then(() => phoneStatus())
+      .then(
+        (status) => {
+          if (live) initialize(status);
+        },
+        (error: unknown) => {
+          if (live) {
+            report(error);
+            setScreen({ kind: "projects" });
+          }
+        },
+      );
+    const offRemote = onIdeEvent("remoteConnectionLost", (e) =>
+      disconnected(windows.current?.session.connection, e.takenOver, windows.current?.session.view),
+    );
+    const changes = onPhoneProjectsChanged(changed);
+    const offline = () => disconnected();
+    const check = () => void resumeConnection().catch(report);
+    window.addEventListener("offline", offline);
+    window.addEventListener("online", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      live = false;
+      invalidate();
+      window.removeEventListener("offline", offline);
+      window.removeEventListener("online", check);
+      document.removeEventListener("visibilitychange", check);
+      changes();
+      offRemote();
+      void loss.then((stop) => stop());
+      void events.then((stop) => stop());
+      void unpair.then((stop) => stop?.());
+      windows.clear();
+    };
+  }, [windows]);
+
+  const showPicker = useEffectEvent(async () => {
+    const recovering = usePhoneRecovery.getState().current;
+    if (recovering) {
+      if (
+        maybeEditorService()?.dirtyDocumentIds?.().length &&
+        !(await confirm({
+          title: tx("Switch Project…"),
+          message: tx("Changes made while offline may be lost if you switch projects."),
+          ok: tx("Switch Project…"),
+          icon: "warning",
+        }))
+      )
+        return;
+      recovering.leave();
+      return;
+    }
+    if (windows.current) {
+      setPicker(true);
+      const { session } = windows.current;
+      const host = hostFor(session.id);
+      if (host) void refresh(session, host).catch(report);
+    } else home();
+  });
+  const closeActive = useEffectEvent(async (arg?: unknown) => {
+    const active = windows.current;
+    if (!active) return;
+    const w =
+      arg && typeof arg === "object" && "path" in arg
+        ? history.current.entries.find((e) => e.hostId === active.session.id && e.path === arg.path)
+        : active.workspace;
+    if (w) {
+      setPicker(false);
+      await close(w, active.session);
+    }
+  });
+  const previousProject = useEffectEvent(() => {
+    if (previous) void open(previous);
+  });
+  const openPath = useEffectEvent(async (path: string) => {
+    const active = windows.current;
+    const host = active && hostFor(active.session.id);
+    if (!host) return false;
+    return open(
+      history.current.entries.find((entry) => entry.hostId === host.id && entry.path === path) ?? projectAt(host, path),
+    );
+  });
+  useEffect(() => {
+    const actions = registerActions([
+      {
+        id: "phone.reconnect",
+        title: "Reconnect",
+        category: "File",
+        hidden: true,
+        run: () => usePhoneRecovery.getState().current?.retry(),
+      },
+      {
+        id: "phone.projectsAndConnections",
+        title: "Switch Project…",
+        category: "File",
+        icon: "remote",
+        run: () => showPicker(),
+      },
+      { id: "phone.previousWorkspace", title: "Previous Workspace", category: "File", run: () => previousProject() },
+      {
+        id: "phone.closeProject",
+        title: "Close Project",
+        category: "File",
+        icon: "close",
+        hidden: true,
+        run: ({ arg }) => closeActive(arg),
+      },
+    ]);
+    const off = registerPhoneOpener(openPath);
+    return () => {
+      off();
+      actions();
     };
   }, []);
 
-  const forget = async (name: string, host: boolean) => {
-    forgetPhoneProject();
-    setScreen({ kind: "loading" });
-    let error: string | undefined;
-    try {
-      if (host) await phoneHostForget(name);
-      else await phoneForget(name);
-    } catch (e) {
-      // The backend may already have disconnected before saving the updated list failed.
-      error = phoneError(e);
+  function back() {
+    if (operation) {
+      cancel();
+      return;
     }
-    try {
-      chooseConnection(await phoneStatus(), error);
-    } catch (e) {
-      setScreen({ kind: "connections", error: error ?? phoneError(e) });
+    if (screen.kind === "folder") {
+      showProjects();
+    } else if (screen.kind === "connections" && screen.hostId) {
+      setScreen({ kind: "connections" });
+    } else if (screen.kind === "connections") {
+      if (current) workbench();
+      else home();
+    } else if (screen.kind === "add") {
+      if (catalog.hosts.length) showConnections();
+    } else if (screen.kind === "projects" && current) {
+      workbench();
+    } else {
+      home();
     }
-  };
-  const pairAnother = (back: () => void) => setScreen({ kind: "pair", back });
-
-  return (
-    <div hidden={!visible} className={styles.gate} data-phone-bar-surface={visible ? "" : undefined}>
-      {/* The workbench, which shows the prompts otherwise, is not mounted while the gate shows. */}
-      {visible && <MessagesHost />}
-      {screen.kind === "loading" && <Waiting />}
-      {screen.kind === "connections" && (
-        <div className={styles.page}>
-          <header className={styles.bar}>
-            <h1 className={styles.barTitle}>
-              <T>Connections</T>
-            </h1>
-          </header>
-          {screen.error && (
-            <p className={styles.error} role="alert">
-              {screen.error}
-            </p>
-          )}
-          <div className={styles.scroll}>
-            <Computers desktops={desktops} onConnect={connect} onPair={() => pairAnother(showConnections)} />
-            {hosts.length > 0 && (
-              <section className={styles.section}>
-                <h2 className={styles.sectionTitle}>
-                  <T>Direct Connections</T>
-                </h2>
-                <div className={styles.hostList}>
-                  {hosts.map((name) => (
-                    <ConnectionRow key={name} name={phoneHostLabel(name)} onConnect={() => reach(name, true)} />
-                  ))}
-                </div>
-              </section>
-            )}
-          </div>
-        </div>
-      )}
-      {screen.kind === "pair" && (
-        <PairScreen
-          error={screen.error}
-          onCancel={screen.back}
-          onPaired={(session) => {
-            forgetPhoneProject();
-            if (session.host) rememberHost(session.desktop);
-            else refreshDesktops();
-            routeToDesktop(session);
-            setScreen({ kind: "projects", session });
-          }}
-        />
-      )}
-      {screen.kind === "connecting" && <Waiting onCancel={disconnect}>{tx`Connecting to ${screen.desktop}…`}</Waiting>}
-      {screen.kind === "offline" && (
-        <div className={styles.center}>
-          <Icon name="remote" size={32} />
-          <h1 className={styles.title}>{tx`Can't reach ${label(screen.desktop, screen.host)}`}</h1>
-          <p className={styles.hint}>
-            {screen.host ? (
-              <T>Make sure the host is on. After it restarts, open one of its projects from the computer once.</T>
-            ) : (
-              <T>Make sure OpenIDEA is running on the computer and it is online.</T>
-            )}
-          </p>
-          <p className={styles.detail}>{screen.error}</p>
-          <Button variant="primary" onClick={() => reach(screen.desktop, screen.host, screen.path)}>
-            <T>Try Again</T>
-          </Button>
-          <Button onClick={showConnections}>
-            <T>Back</T>
-          </Button>
-          <Button variant="ghost" onClick={() => forget(screen.desktop, screen.host)}>
-            {screen.host ? <T>Forget This Host</T> : <T>Unpair</T>}
-          </Button>
-        </div>
-      )}
-      {screen.kind === "projects" && (
-        <ProjectsScreen
-          key={JSON.stringify([screen.session.host, screen.session.id])}
-          visible={visible}
-          session={screen.session}
-          hosts={hosts}
-          desktops={desktops}
-          onComputer={(id) => void connect(id)}
-          onPairAnother={() => pairAnother(() => setScreen(screen))}
-          initialError={screen.error}
-          reconnect={
-            screen.disconnected
-              ? (path) => {
-                  const { host, desktop, id } = screen.session;
-                  void reach(host ? desktop : id, host, path);
-                }
-              : undefined
-          }
-          onHost={(id) => void reach(id, true)}
-          onOpened={onOpened}
-          onForget={() => forget(screen.session.id, false)}
-          onConnections={showConnections}
-          onForgetHost={() => forget(screen.session.desktop, true)}
-          onAllowed={setHosts}
-        />
-      )}
-    </div>
-  );
-}
-
-function PairScreen({
-  error,
-  onPaired,
-  onCancel,
-}: {
-  error?: string;
-  onPaired: (s: PhoneSession) => void;
-  onCancel?: () => void;
-}) {
-  const t = useTx();
-  const [code, setCode] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(error);
-  const [scanning, setScanning] = useState(false);
-  const pair = (text = code) => {
-    setBusy(true);
-    setFailed(undefined);
-    phonePair(text)
-      .then(onPaired)
-      .catch((e: unknown) => setFailed(phoneError(e)))
-      .finally(() => setBusy(false));
-  };
-  const scan = () => {
-    setFailed(undefined);
-    setScanning(true);
-    scanPairingCode()
-      .then((text) => {
-        setScanning(false);
-        if (!text?.trim()) return;
-        setCode(text.trim());
-        pair(text.trim());
-      })
-      .catch((e: unknown) => {
-        setScanning(false);
-        setFailed(
-          e instanceof CameraDenied
-            ? t("OpenIDEA can't use the camera. Allow it in Settings, or paste the pairing code.")
-            : phoneError(e),
-        );
-      });
-  };
-  if (scanning) {
-    return (
-      <div className={styles.scanner}>
-        <div className={styles.viewfinder} />
-        <p className={styles.scannerHint}>
-          <T>Point the camera at the QR code on your computer.</T>
-        </p>
-        <Button onClick={cancelScan}>
-          <T>Cancel</T>
-        </Button>
-      </div>
-    );
   }
-  return (
-    <form
-      className={styles.center}
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (!busy && code.trim()) pair();
-      }}
-    >
-      <Icon name="mobile" size={32} />
-      <h1 className={styles.title}>
-        <T>Pair with a Computer or Remote Host</T>
-      </h1>
-      <p className={styles.hint}>
-        <T>
-          In OpenIDEA, choose Pair Mobile Device from the settings menu or the remote host menu. Scan the QR code or
-          paste the pairing code here.
-        </T>
-      </p>
-      <Input
-        className={styles.code}
-        value={code}
-        onChange={(e) => setCode(e.target.value)}
-        placeholder="openidea-pair:…"
-        aria-label={t("Pairing code")}
-        enterKeyHint="go"
-        autoCapitalize="off"
-        autoCorrect="off"
-        spellCheck={false}
-      />
-      {failed && (
-        <p className={styles.error} role="alert">
-          {failed}
-        </p>
-      )}
-      <Button type="submit" variant="primary" disabled={busy || !code.trim()}>
-        {busy ? <T>Pairing…</T> : <T>Pair</T>}
-      </Button>
-      <Button disabled={busy} onClick={scan}>
-        <T>Scan QR Code</T>
-      </Button>
-      {onCancel && (
-        <Button variant="ghost" disabled={busy} onClick={onCancel}>
-          <T>Cancel</T>
-        </Button>
-      )}
-    </form>
-  );
-}
+  const onBack = useEffectEvent(() => {
+    if (!showing) return false;
+    if (isPopupOpen()) return backFromPopup();
+    if (operation?.initializing) return true;
+    if (screen.kind === "add") {
+      const up = gate.current?.querySelector<HTMLButtonElement>("[data-back]");
+      if (!up) return false;
+      up.click();
+    } else back();
+    return true;
+  });
+  useEffect(() => {
+    if (!showing) return;
+    const android = (e: Event) => {
+      if (!e.defaultPrevented && onBack()) e.preventDefault();
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented && onBack()) e.preventDefault();
+    };
+    window.addEventListener("openidea:android-back", android);
+    window.addEventListener("keydown", key);
+    const swipe =
+      isIOSDevice() && screen.kind !== "projects" && !operation?.initializing && gate.current
+        ? installSwipe(gate.current, {
+            axis: "x",
+            accept: (touch, event) =>
+              touch.clientX <= 24 && !isPopupOpen() && !(event.target as Element).closest("input,textarea,select,nav"),
+            target: () => gate.current,
+            complete: onBack,
+          })
+        : undefined;
+    return () => {
+      swipe?.();
+      window.removeEventListener("openidea:android-back", android);
+      window.removeEventListener("keydown", key);
+    };
+  }, [showing, screen.kind, operation?.initializing]);
 
-function ProjectsScreen({
-  visible,
-  session,
-  hosts,
-  desktops,
-  onComputer,
-  onPairAnother,
-  onOpened,
-  onForget,
-  onConnections,
-  onForgetHost,
-  initialError,
-  reconnect,
-  onHost,
-  onAllowed,
-}: {
-  visible: boolean;
-  session: PhoneSession;
-  hosts: string[];
-  desktops: PairedDesktop[];
-  onComputer: (id: string) => void;
-  onPairAnother: () => void;
-  onOpened: (project: ProjectInfo) => void;
-  onForget: () => void;
-  onConnections: () => void;
-  onForgetHost: () => void;
-  initialError?: string;
-  reconnect?: (path?: string) => void;
-  onHost: (name: string) => void;
-  onAllowed: (hosts: string[]) => void;
-}) {
-  const t = useTx();
-  const [groups, setGroups] = useState<ReturnType<typeof groupProjects> | null>(null);
-  const projects = groups && [...groups.open, ...groups.recent];
-  const disconnected = !!reconnect;
-  const canClose = !disconnected && session.commands.includes("mobile_close_project");
-  const [hostLabels, setHostLabels] = useState<ReadonlyMap<string, string>>(new Map());
-  useEffect(() => {
-    if (!visible || disconnected || session.host) return;
-    let live = true;
-    void localGlobalSettings().then(
-      (settings) => {
-        if (!live) return;
-        const names = new Map<string, string>();
-        for (const config of settings.ssh?.configs ?? []) {
-          const label = config.name?.trim() || config.host?.trim();
-          if (config.id && label) {
-            names.set(config.id, label);
-            rememberPhoneHostLabel(config.id, label);
-          }
-        }
-        setHostLabels(names);
-      },
-      () => {},
-    );
-    return () => {
-      live = false;
-    };
-  }, [visible, session, disconnected]);
-  const [opening, setOpening] = useState<string | null>(null);
-  const [closing, setClosing] = useState<string | null>(null);
-  const close = (p: RecentProject) => {
-    setClosing(p.path);
-    void executeAction("phone.closeProject", p).finally(() => setClosing(null));
-  };
-  const [error, setError] = useState<string | null>(initialError ?? null);
-  // A grant may finish after the picker closes or another project starts opening.
-  const pendingHost = useRef<string | null>(null);
-  useEffect(
-    () => () => {
-      pendingHost.current = null;
-    },
-    [visible, session, disconnected],
-  );
-  const allowAndConnect = async (location: string) => {
-    pendingHost.current = location;
-    const name = await allowHost(location);
-    // An SSH grant can replace a scanned name for the same endpoint.
-    onAllowed((await phoneStatus()).hosts);
-    if (pendingHost.current === location) onHost(name);
-  };
-  const openProject = (path: string) => {
-    pendingHost.current = null;
-    const direct = directPhoneProject(path);
-    if (direct) {
-      void direct();
-      return;
-    }
-    if (reconnect) {
-      reconnect(path);
-      return;
-    }
-    setOpening(path);
-    setError(null);
-    openPhoneProject(path)
-      .then(onOpened)
-      .catch((e: unknown) => {
-        setError(phoneError(e));
-      })
-      .finally(() => setOpening(null));
-  };
-  useEffect(() => {
-    let live = true;
-    if (!visible || disconnected) return;
-    let request = 0;
-    const refresh = () => {
-      const id = ++request;
-      const windows = session.commands.includes("window_open_projects") ? call(commands.windowOpenProjects()) : [];
-      void Promise.all([commands.recentProjects(), windows])
-        .then(([p, open]) => {
-          if (!live || id !== request) return;
-          setGroups(groupProjects(p, open));
-        })
-        .catch((e: unknown) => {
-          if (!live || id !== request) return;
-          setError(phoneError(e));
-        });
-    };
-    const off = onPhoneProjectsChanged(refresh);
-    refresh();
-    return () => {
-      off();
-      live = false;
-    };
-  }, [visible, session, disconnected]);
-  const row = (p: RecentProject, open: boolean) => {
-    const remote = parseRemoteLocation(p.path);
-    const host =
-      remote && (remote.target.kind === "ssh" ? hostLabels.get(remote.target.config) : targetName(remote.target));
-    const path = remote?.path ?? homeDisplayPath(p.path, session.home);
-    return (
-      <li key={p.path} className={clsx(styles.row, canClose && !open && styles.closed)}>
-        <button
-          type="button"
-          className={styles.project}
-          disabled={p.missing || (!disconnected && (opening !== null || closing !== null))}
-          onClick={() => openProject(p.path)}
-        >
-          <Icon name={remote ? "remote" : "folder"} size={20} />
-          <span className={styles.projectText}>
-            <span className={styles.nameLine}>
-              <span className={styles.projectName}>{p.name}</span>
-              {p.branch && (
-                <span className={styles.branch}>
-                  <Icon name="branch" size={12} />
-                  <span>{p.branch}</span>
-                </span>
-              )}
-            </span>
-            <span className={styles.projectPath} title={p.path}>
-              {host ? `${host} · ${path}` : path}
-            </span>
-          </span>
-          {!disconnected && opening === p.path ? <Spinner /> : !open && <Icon name="chevron-right" size={14} />}
-        </button>
-        {canClose &&
-          open &&
-          (closing === p.path ? (
-            <span className={styles.rowAction}>
-              <Spinner />
-            </span>
-          ) : (
-            <IconButton
-              icon="close"
-              size="large"
-              className={styles.rowAction}
-              title={t("Close Project")}
-              disabled={opening !== null || closing !== null}
-              onClick={() => close(p)}
-            />
-          ))}
-      </li>
-    );
-  };
-  return (
-    <div className={styles.page}>
-      <header className={styles.bar}>
-        <div className={styles.barText}>
-          <h1 className={styles.barTitle}>
-            <T>Projects</T>
-          </h1>
-          <span
-            className={styles.barSub}
-          >{tx`On ${session.host ? phoneHostLabel(session.desktop) : session.desktop}`}</span>
-        </div>
-        {session.host || disconnected ? (
-          <Button variant="ghost" size="small" onClick={onConnections}>
-            <T>Connections</T>
+  const detailHost =
+    screen.kind === "connections" && screen.hostId ? catalog.hosts.find((h) => h.id === screen.hostId) : undefined;
+  const notice = operation ? (
+    <div className={styles.notice} role={operation.error ? "alert" : "status"}>
+      {!operation.error && <Spinner />}
+      <span>{operation.error ?? operation.message}</span>
+      {operation.error ? (
+        <div className={styles.actions}>
+          {operation.host && showing && (
+            <Button variant="ghost" onClick={() => operation.host && void forget(operation.host)}>
+              <T>Delete Connection…</T>
+            </Button>
+          )}
+          <Button onClick={visible ? () => setOperation(undefined) : workbench}>
+            {visible ? <T>Back</T> : <T>Keep Working</T>}
           </Button>
-        ) : (
-          <Button variant="ghost" size="small" onClick={onForget}>
-            <T>Unpair</T>
-          </Button>
-        )}
-      </header>
-      {reconnect ? (
-        <div className={styles.disconnected}>
-          <span role="status">
-            <T>Server disconnected</T>
-          </span>
-          <Button size="small" onClick={() => reconnect()}>
-            <T>Reconnect</T>
+          <Button variant="primary" onClick={operation.retry}>
+            <T>Retry</T>
           </Button>
         </div>
       ) : (
-        error && (
-          <p className={styles.error} role="alert">
-            {error}
-          </p>
-        )
-      )}
-      {projects === null && !error && !disconnected && <Waiting />}
-      {projects?.length === 0 && (
-        <p className={styles.hint}>
-          {session.host ? (
-            <T>No recent projects on this host. Open a project on it from the computer first.</T>
-          ) : (
-            <T>No recent projects on this computer. Open a project there first.</T>
-          )}
-        </p>
-      )}
-      <div className={styles.scroll}>
-        {!!groups?.open.length && (
-          <>
-            <h2 className={styles.sectionTitle}>
-              <T>Open Projects</T>
-            </h2>
-            <ul className={styles.list} aria-label={t("Open Projects")}>
-              {groups.open.map((p) => row(p, true))}
-            </ul>
-          </>
-        )}
-        {!!groups?.recent.length && (
-          <div className={clsx(groups.open.length > 0 && styles.section)}>
-            {canClose && (
-              <h2 className={styles.sectionTitle}>
-                <T>Recent Projects</T>
-              </h2>
-            )}
-            <ul className={styles.list} aria-label={t("Recent Projects")}>
-              {groups.recent.map((p) => row(p, false))}
-            </ul>
-          </div>
-        )}
-        {!session.host && !disconnected && projects && (
-          <DirectHosts
-            projects={projects}
-            saved={hosts}
-            labels={hostLabels}
-            onHost={onHost}
-            onAllow={allowAndConnect}
-            disabled={opening !== null}
-          />
-        )}
-        {!session.host && (
-          <Computers current={session.id} desktops={desktops} onConnect={onComputer} onPair={onPairAnother} />
-        )}
-        {session.host && !disconnected && (
-          <div className={styles.section}>
-            <Button variant="ghost" onClick={onForgetHost}>
-              <T>Forget This Host</T>
-            </Button>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function homeDisplayPath(path: string, home: string): string {
-  if (!home) return path;
-  if (path === home) return "~";
-  return path.startsWith(home + "/") || path.startsWith(home + "\\") ? "~" + path.slice(home.length) : path;
-}
-
-/**
- * The SSH hosts of the desktop's remote projects, each one the phone may be let in to directly:
- * then it reaches the host's projects while the computer is off.
- */
-function DirectHosts({
-  projects,
-  saved,
-  labels,
-  onHost,
-  onAllow,
-  disabled,
-}: {
-  projects: RecentProject[];
-  saved: string[];
-  labels: ReadonlyMap<string, string>;
-  onHost: (name: string) => void;
-  onAllow: (location: string) => Promise<void>;
-  disabled: boolean;
-}) {
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const hosts = new Map<string, string>();
-  for (const p of projects) {
-    const remote = parseRemoteLocation(p.path);
-    if (remote?.target.kind === "ssh" && !hosts.has(remote.target.config)) hosts.set(remote.target.config, p.path);
-  }
-  if (hosts.size === 0) return null;
-  const allow = (name: string, location: string) => {
-    setBusy(name);
-    setError(null);
-    onAllow(location)
-      .catch((e: unknown) => setError(phoneError(e)))
-      .finally(() => setBusy(null));
-  };
-  return (
-    <section className={styles.section}>
-      <h2 className={styles.sectionTitle}>
-        <T>Direct Connections</T>
-      </h2>
-      <div className={styles.hostList}>
-        {[...hosts].map(([name, location]) => (
-          <div key={name} className={styles.hostRow}>
-            <Icon name="remote" size={20} />
-            <span className={styles.hostName}>{labels.get(name) ?? name}</span>
-            {saved.includes(name) ? (
-              <Button size="small" disabled={disabled} onClick={() => onHost(name)}>
-                <T>Connect</T>
-              </Button>
-            ) : (
-              <Button size="small" disabled={disabled || busy !== null} onClick={() => allow(name, location)}>
-                {busy === name ? <Spinner /> : <T>Allow</T>}
-              </Button>
-            )}
-          </div>
-        ))}
-      </div>
-      <p className={styles.footnote}>
-        <T>Connect even when your computer is off.</T>
-      </p>
-      {error && (
-        <p className={styles.error} role="alert">
-          {error}
-        </p>
-      )}
-    </section>
-  );
-}
-
-function ConnectionRow({ name, detail, onConnect }: { name: string; detail?: string; onConnect: () => void }) {
-  return (
-    <div className={styles.hostRow}>
-      <Icon name="remote" size={20} />
-      <span className={styles.projectText}>
-        <span className={styles.hostName} title={name}>
-          {name}
-        </span>
-        {detail && <span className={styles.projectPath}>{detail}</span>}
-      </span>
-      <Button size="small" onClick={onConnect}>
-        <T>Connect</T>
-      </Button>
-    </div>
-  );
-}
-
-function Computers({
-  current,
-  desktops,
-  onConnect,
-  onPair,
-}: {
-  current?: string;
-  desktops: PairedDesktop[];
-  onConnect: (id: string) => void;
-  onPair: () => void;
-}) {
-  const others = desktops.filter((d) => d.id !== current);
-  return (
-    <section className={current ? styles.section : undefined}>
-      {(current || others.length > 0) && (
-        <h2 className={styles.sectionTitle}>{current ? <T>Other Computers</T> : <T>Paired Computers</T>}</h2>
-      )}
-      {others.length > 0 && (
-        <div className={styles.hostList}>
-          {others.map((d, index) => {
-            const duplicate = desktops.some((other) => other.id !== d.id && other.name === d.name);
-            const detail = [!current && index === 0 && tx("Last used"), duplicate && d.id.slice(0, 8)]
-              .filter(Boolean)
-              .join(" · ");
-            return <ConnectionRow key={d.id} name={d.name} detail={detail} onConnect={() => onConnect(d.id)} />;
-          })}
-        </div>
-      )}
-      <Button variant="ghost" className={styles.pairAnother} onClick={onPair}>
-        <Icon name="plus" size={16} />
-        <T>Pair with a Computer or Remote Host</T>
-      </Button>
-    </section>
-  );
-}
-
-/** A wait in the middle of the screen, with what it waits for. */
-function Waiting({ children, onCancel }: { children?: ReactNode; onCancel?: () => void }) {
-  return (
-    <div className={styles.center} role="status">
-      <Spinner size={24} />
-      {children && <p className={styles.hint}>{children}</p>}
-      {onCancel && (
-        <Button onClick={onCancel}>
+        <Button onClick={cancel} disabled={operation.initializing}>
           <T>Cancel</T>
         </Button>
       )}
     </div>
+  ) : warning ? (
+    <div className={styles.notice} role="alert">
+      {warning}
+      <IconButton icon="close" title="Close" onClick={() => setWarning("")} />
+    </div>
+  ) : unpairNotice ? (
+    <div className={styles.notice} role="status">
+      <span>{unpairNotice}</span>
+    </div>
+  ) : null;
+  const relayed = catalog.hosts.find((h) => h.id === current?.hostId)?.relayed;
+  const widget = useMemo(() => {
+    if (!current) return null;
+    const kind = transportOf(current);
+    const isRelayed = kind === "iroh" && !current.via && relayed === true;
+    const transport =
+      kind === "iroh" && !current.via && relayed !== undefined
+        ? relayed
+          ? t("P2P (Relay)")
+          : t("P2P (Direct)")
+        : transportName(kind);
+    const detail = `${current.hostName} · ${transport}${current.via ? t` via ${current.via}` : ""}`;
+    return (
+      <button
+        className={styles.widget}
+        aria-haspopup="dialog"
+        aria-expanded={picker}
+        aria-label={`${current.name} · ${detail}`}
+        aria-description={t("Switch Project…")}
+        title={detail}
+        onClick={() => void executeAction("phone.projectsAndConnections")}
+      >
+        <ProjectBadge
+          name={current.name}
+          path={badgeLocation(current)}
+          viaTransport={badgeVia(current)}
+          className={styles.widgetBadge}
+        />
+        <span data-phone-project-text="">
+          <strong>
+            <span>{current.name}</span>
+            <Icon name="chevron-down" size={14} />
+          </strong>
+          {isRelayed ? (
+            <small className={styles.relayed}>
+              <span className={styles.relayDot} aria-hidden="true" />
+              <span>{`${t("Relay")} · ${current.hostName}`}</span>
+            </small>
+          ) : (
+            <small>{current.via ? t`${current.hostName} via ${current.via}` : current.hostName}</small>
+          )}
+        </span>
+      </button>
+    );
+  }, [current, picker, relayed, t]);
+  const projectsProps = {
+    hosts: catalog.hosts,
+    workspaces,
+    current,
+    previous,
+    onOpen: (w: Workspace) => void open(w),
+    onClose: (w: Workspace) => void closeWorkspace(w),
+    onRemove: (w: Workspace) => removeEntry(w),
+    onAllow: (w: Workspace) => void grant(w),
+    onFolder: (host: PhoneHost) => void selectHost(host, "folder"),
+    onConnections: () => showConnections(),
+  };
+  const notices = !showing && notice;
+  return (
+    <>
+      {showing && (
+        <div ref={gate} className={styles.gate} data-phone-bar-surface="">
+          {visible && <MessagesHost />}
+          {notice}
+          <div className={styles.screen} inert={operation?.initializing}>
+            {screen.kind === "loading" && <PhoneBrand loading />}
+            {screen.kind === "projects" && <WorkspaceHome {...projectsProps} />}
+            {screen.kind === "connections" &&
+              (detailHost ? (
+                <ConnectionDetailView
+                  key={detailHost.id}
+                  host={detailHost}
+                  hosts={catalog.hosts}
+                  projects={workspaces.filter((w) => w.hostId === detailHost.id)}
+                  onBack={back}
+                  onConnect={(host) => void selectHost(host, "sync")}
+                  onRefresh={(host) => void selectHost(host, "sync")}
+                  onRename={rename}
+                  onAllow={(w) => void grant(w)}
+                  onForget={(host) => void forget(host)}
+                />
+              ) : (
+                <ConnectionsView
+                  hosts={catalog.hosts}
+                  workspaces={workspaces}
+                  onBack={back}
+                  onAdd={() => setScreen({ kind: "add" })}
+                  onSelect={(host) => setScreen({ kind: "connections", hostId: host.id })}
+                />
+              ))}
+            {screen.kind === "add" && (
+              <AddConnection
+                onCancel={catalog.hosts.length ? () => showConnections() : undefined}
+                onConnected={paired}
+              />
+            )}
+            {screen.kind === "folder" && (
+              <FolderBrowser
+                host={screen.host}
+                session={screen.session}
+                onBack={back}
+                onSelect={(path) => void open(projectAt(screen.host, path))}
+              />
+            )}
+          </div>
+        </div>
+      )}
+      {picker && current && <WorkspacePicker {...projectsProps} onDismiss={() => setPicker(false)} />}
+      {children && (
+        <PhoneFrame covered={showing} project={widget} notices={notices}>
+          {children}
+        </PhoneFrame>
+      )}
+    </>
+  );
+}
+
+function PhoneFrame({
+  covered,
+  project,
+  notices,
+  children,
+}: {
+  covered: boolean;
+  project: ReactNode;
+  notices: ReactNode;
+  children: ReactNode;
+}) {
+  const controls = useMemo(() => ({ covered, project, notices }), [covered, project, notices]);
+  return (
+    <PhoneControls.Provider value={controls}>
+      <div className={styles.workbench} inert={covered}>
+        {children}
+      </div>
+    </PhoneControls.Provider>
   );
 }

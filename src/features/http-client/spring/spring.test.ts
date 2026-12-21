@@ -133,6 +133,18 @@ describe("Spring mappings (Java)", () => {
     });
   });
 
+  it("encodes literal query parameters without escaping request variables", () => {
+    const [controller] = springControllers(`@RestController
+class SearchController {
+    @GetMapping(path = "/search", params = "tag=R&D")
+    String search(@RequestParam(name = "lang+id", defaultValue = "C++ #1") String lang,
+                  @RequestParam("q") String q) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost:8080" })).toBe(
+      "### SearchController.search\nGET http://localhost:8080/search?lang%2Bid=C%2B%2B%20%231&q={{q}}&tag=R%26D\n",
+    );
+  });
+
   it("renders requests with path variables, query and JSON body", () => {
     const host = "http://localhost:8080";
     expect(renderRequest(byMethod(eps, "list"), { host })).toBe(
@@ -199,6 +211,61 @@ describe("Spring mappings (Kotlin)", () => {
 });
 
 describe("mapping conditions", () => {
+  it("includes headers required by name while keeping bound defaults", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(headers = "X-Tenant")
+class ItemController {
+    @GetMapping(path = "/items",
+        headers = {"X-Scope", "X-Trace", "!X-Deprecated", "X-Mode!=test", "Accept", "Content-Type"})
+    String list(@RequestHeader(name = "x-trace", defaultValue = "brief") String trace) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ItemController.list\nGET http://localhost/items\nx-trace: brief\nX-Tenant: {{X-Tenant}}\nX-Scope: {{X-Scope}}\n",
+    );
+  });
+
+  it("uses required mapping values for bound request parameters and headers", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(params = {"mode=preview", "page"}, headers = "X-Format=short")
+class ReportController {
+    @GetMapping(path = "/report", params = "type=csv")
+    String report(@RequestParam(defaultValue = "all") String mode, @RequestParam("type") String kind,
+                  @RequestParam(defaultValue = "1") int page, @RequestHeader("x-format") String format) {
+        return "";
+    }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost:8080" })).toBe(
+      "### ReportController.report\nGET http://localhost:8080/report?mode=preview&type=csv&page=1\nx-format: short\n",
+    );
+  });
+
+  it("uses a mapped Content-Type for the body instead of appending a JSON default", () => {
+    const [controller] = springControllers(`
+@RestController
+class FormController {
+    @PostMapping(path = "/form", headers = "content-type=application/x-www-form-urlencoded")
+    void submit(@RequestBody MultiValueMap<String, String> form) {}
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost", body: { name: "" } })).toBe(
+      "### FormController.submit\nPOST http://localhost/form\ncontent-type: application/x-www-form-urlencoded\n\nname=\n",
+    );
+  });
+
+  it("emits consumes and produces once when the method also binds those headers", () => {
+    const [controller] = springControllers(`
+@RestController
+class ReportController {
+    @PostMapping(path = "/report", consumes = "text/plain", produces = "application/json")
+    String report(@RequestHeader("accept") String accept, @RequestHeader("CONTENT-TYPE") String type,
+                  @RequestHeader("X-Trace") String trace, @RequestBody String report) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ReportController.report\nPOST http://localhost/report\nAccept: application/json\nX-Trace: {{X-Trace}}\nContent-Type: text/plain\n\n{}\n",
+    );
+  });
+
   it("keeps a value that has its own '='", () => {
     const [controller] = springControllers(`package demo;
 import org.springframework.web.bind.annotation.*;

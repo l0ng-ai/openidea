@@ -27,7 +27,7 @@ export interface ToolWindowService {
 export interface NotificationService {
   notify(n: {
     level: "info" | "warning" | "error";
-    /** Optional icon name from `ui/icons` overriding the default level icon (e.g. a plugin's icon). */
+    /** Optional icon name from `ui/icons` overriding the default level icon (e.g. a plugin's or agent's icon). */
     icon?: string;
     title: string;
     body?: ReactNode;
@@ -89,6 +89,29 @@ export type EmbeddedTerminalFactory = (
   options: EmbeddedTerminalOptions,
 ) => Promise<EmbeddedTerminal>;
 
+/** An agent CLI (`claude`, `codex`, …) waiting for input in an open terminal tab. */
+export interface TerminalAgentSession {
+  /** The terminal session; stays the same while the tab moves. */
+  key: string;
+  /** The CLI's command name (`claude`). */
+  agent: string;
+  /** The terminal tab's title. */
+  title: string;
+  /** The directory the agent works in, on the machine the terminal runs on. */
+  cwd: string;
+}
+
+/** The agent CLIs in the terminal's tabs. Provided by the terminal feature. */
+export interface TerminalAgentService {
+  /** Those running now; null (without asking the backend) when no terminal is running. */
+  list(): Promise<TerminalAgentSession[]> | null;
+  /**
+   * Types `text` into the agent's input, without Enter, and focuses its terminal. False, with
+   * nothing typed, when that agent no longer runs there. Throws for text with control characters.
+   */
+  type(session: TerminalAgentSession, text: string): Promise<boolean>;
+}
+
 /**
  * The output of Run sessions, by process: lets the Debug console of a debugger
  * attached to a process the Run feature started (Maven, Gradle, Spring Boot…)
@@ -121,6 +144,7 @@ const services: {
   toolWindows?: ToolWindowService;
   notifications?: NotificationService;
   embeddedTerminal?: EmbeddedTerminalFactory;
+  terminalAgents?: TerminalAgentService;
   runOutput?: RunOutputService;
   runConfigurationChecks?: RunConfigurationCheckService;
   hasRunConfiguration?: (kind: string, directory: string) => boolean;
@@ -135,6 +159,8 @@ export const provideEditorService = (s: EditorService | undefined) => void (serv
 export const provideToolWindowService = (s: ToolWindowService) => void (services.toolWindows = s);
 export const provideNotificationService = (s: NotificationService) => void (services.notifications = s);
 export const provideEmbeddedTerminal = (f: EmbeddedTerminalFactory | undefined) => void (services.embeddedTerminal = f);
+export const provideTerminalAgents = (s: TerminalAgentService | undefined) => void (services.terminalAgents = s);
+export const terminalAgents = () => services.terminalAgents;
 export const provideRunOutput = (s: RunOutputService | undefined) => void (services.runOutput = s);
 export const provideRunConfigurationChecks = (s: RunConfigurationCheckService | undefined) =>
   void (services.runConfigurationChecks = s);

@@ -55,6 +55,13 @@ describe("file naming", () => {
   it("applies styles and extensions", () => {
     expect(styleName("UserService", "snake")).toBe("user_service");
     expect(styleName("user service", "pascal")).toBe("UserService");
+    // Letters of other scripts are kept, never dropped as separators.
+    expect(styleName("战车DaPo", "pascal")).toBe("战车DaPo");
+    expect(styleName("TotalOneLunBattle02玩家角色Op", "pascal")).toBe("TotalOneLunBattle02玩家角色Op");
+    expect(styleName("测试 battle", "pascal")).toBe("测试Battle");
+    expect(styleName("Ärger mit Öl", "pascal")).toBe("ÄrgerMitÖl");
+    expect(styleName("战车DaPo", "snake")).toBe("战车_da_po");
+    expect(styleName("Über Uns", "kebab")).toBe("über-uns");
     expect(planFile(tpl("rust"), "/p/src", "HttpClient")?.path).toBe("/p/src/http_client.rs");
     expect(planFile(tpl("zig"), "/p/src", "HttpServer")?.path).toBe("/p/src/http_server.zig");
     expect(planFile(tpl("tsx"), "/p/src", "user-card.tsx")?.path).toBe("/p/src/UserCard.tsx");

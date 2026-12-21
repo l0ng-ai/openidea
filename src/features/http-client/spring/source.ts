@@ -47,6 +47,8 @@ export interface Method {
   hasBody: boolean;
   annotations: Annotation[];
   params: Param[];
+  /** Return type as written (Java header type, Kotlin `: Type` or `= Type(...)`), when present. */
+  returnType?: string;
   /** Offset of the name. */
   nameStart: number;
   /** Whole declaration, annotations included. */
@@ -64,6 +66,10 @@ export interface ClassDecl {
   end: number;
   /** Kotlin `object` / companion: its properties are static. */
   isObject: boolean;
+  /** Java `@interface` or Kotlin `annotation class`. */
+  isAnnotation?: boolean;
+  /** `abstract class` / `abstract` declaration. */
+  isAbstract?: boolean;
   methods: Method[];
   fields: Field[];
   /** Java record components / Kotlin primary constructor parameters (`val`/`var` ones are properties). */
@@ -81,6 +87,8 @@ export interface SourceFile {
   classes: ClassDecl[];
   /** Top-level properties (Kotlin). */
   fields: Field[];
+  /** Top-level functions (Kotlin). */
+  methods: Method[];
 }
 
 const ID_START = /[A-Za-z_$]/;
@@ -363,6 +371,38 @@ class Reader {
     return out;
   }
 
+  /** Kotlin `: ReturnType` after a parameter list, up to `{`, `=`, `where` or a new member. */
+  kotlinReturnType(i: number, to: number): { type: string; end: number } | null {
+    const out: Tok[] = [];
+    let angle = 0;
+    let j = i;
+    for (; j < to; j++) {
+      const tok = this.toks[j]!;
+      if (angle === 0 && (this.is(j, "{") || this.is(j, "=") || this.is(j, ";") || this.startsMember(j))) break;
+      if (angle === 0 && tok.kind === "id" && tok.text === "where") break;
+      if (tok.kind === "p" && tok.text === "<") angle++;
+      else if (tok.kind === "p" && tok.text === ">" && angle > 0) angle--;
+      if (tok.kind === "p" && OPEN[tok.text]) {
+        const close = Math.min(this.match[j]!, to - 1);
+        for (let k = j; k <= close; k++) out.push(this.toks[k]!);
+        j = close;
+        continue;
+      }
+      out.push(tok);
+    }
+    const type = joinedType(out);
+    return type ? { type, end: j } : null;
+  }
+
+  /** Kotlin single-expression constructor return: `= ItemResource(...)` / `= pkg.ItemResource(...)`. */
+  kotlinExprCtorType(i: number, to: number): string | undefined {
+    const type = this.typeName(i, to);
+    if (!type || !this.is(type.end, "(")) return undefined;
+    const base = type.name.replace(/<.*$/, "");
+    const simple = base.slice(base.lastIndexOf(".") + 1);
+    return /^[A-Z]/.test(simple) ? type.name : undefined;
+  }
+
   /** Members of a body `[from, to)`; nested declarations recurse. */
   body(from: number, to: number, into: ClassDecl): void {
     let annotations: Annotation[] = [];
@@ -420,6 +460,10 @@ class Reader {
       const companion = t.kind === "id" && t.text === "object" && this.is(i + 1, "{");
       if (t.kind === "id" && CLASS_KW.has(t.text) && (this.toks[i + 1]?.kind === "id" || companion)) {
         const nameTok = companion ? t : this.toks[i + 1]!;
+        const isAnnotation =
+          (t.text === "interface" && header[header.length - 1]?.text === "@") ||
+          (t.text === "class" && header.some((h) => h.kind === "id" && h.text === "annotation"));
+        const isAbstract = header.some((h) => h.kind === "id" && h.text === "abstract");
         const cls: ClassDecl = {
           name: companion ? "Companion" : nameTok.text,
           kind: t.text,
@@ -428,6 +472,8 @@ class Reader {
           start: declStart,
           end: nameTok.end,
           isObject: t.text === "object",
+          ...(isAnnotation ? { isAnnotation: true } : {}),
+          ...(isAbstract ? { isAbstract: true } : {}),
           methods: [],
           fields: [],
           ctorParams: [],
@@ -489,10 +535,20 @@ class Reader {
         t.kind === "id" &&
         this.is(i + 1, "(") &&
         !NOT_METHOD.has(t.text) &&
-        !header.some((h) => h.kind === "p" && (h.text === "=" || h.text === "."))
+        !header.some((h) => h.kind === "p" && h.text === "=") &&
+        header[header.length - 1]?.text !== "."
       ) {
         const params = this.params(i + 1);
+        const isKotlinFun = header.some((h) => h.kind === "id" && h.text === "fun");
+        let returnType = isKotlinFun ? undefined : javaReturnType(header);
         let j = this.match[i + 1]! + 1;
+        if (isKotlinFun && this.is(j, ":")) {
+          const parsed = this.kotlinReturnType(j + 1, to);
+          if (parsed) {
+            returnType = parsed.type;
+            j = parsed.end;
+          }
+        }
         let hasBody = false;
         for (; j < to; j++) {
           if (this.is(j, "{")) {
@@ -505,11 +561,23 @@ class Reader {
             break;
           }
           if (this.startsMember(j)) break;
-          if (this.is(j, "=")) hasBody = true;
+          if (this.is(j, "=")) {
+            hasBody = true;
+            if (isKotlinFun && !returnType) returnType = this.kotlinExprCtorType(j + 1, to);
+          }
           if (this.toks[j]!.kind === "p" && OPEN[this.toks[j]!.text]) j = this.match[j]!;
         }
         const end = this.toks[Math.min(j, this.toks.length) - 1]?.end ?? t.end;
-        into.methods.push({ name: t.text, hasBody, annotations, params, nameStart: t.start, start: declStart, end });
+        into.methods.push({
+          name: t.text,
+          hasBody,
+          annotations,
+          params,
+          ...(returnType ? { returnType } : {}),
+          nameStart: t.start,
+          start: declStart,
+          end,
+        });
         reset();
         i = j;
         continue;
@@ -560,6 +628,44 @@ function joined(toks: Tok[]): string {
   return toks.map((t) => t.text).join("");
 }
 
+/** Joins type tokens while keeping spaces between wildcard/variance keywords and type names. */
+function joinedType(toks: Tok[]): string {
+  let out = "";
+  for (let i = 0; i < toks.length; i++) {
+    const prev = toks[i - 1];
+    const cur = toks[i]!;
+    if (prev && (prev.kind === "id" || prev.text === "?") && cur.kind === "id") out += " ";
+    out += cur.text;
+  }
+  return out;
+}
+
+/** Extracts the return type from Java method header tokens (stripping modifiers and leading `<T>` type parameters). */
+function javaReturnType(header: Tok[]): string | undefined {
+  let idx = 0;
+  while (idx < header.length) {
+    const tok = header[idx]!;
+    if (tok.kind === "id" && MODIFIERS.has(tok.text)) {
+      idx++;
+      continue;
+    }
+    if (tok.kind === "p" && tok.text === "<") {
+      let depth = 0;
+      for (; idx < header.length; idx++) {
+        if (header[idx]!.kind === "p" && header[idx]!.text === "<") depth++;
+        else if (header[idx]!.kind === "p" && header[idx]!.text === ">" && --depth === 0) {
+          idx++;
+          break;
+        }
+      }
+      continue;
+    }
+    break;
+  }
+  const type = joinedType(header.slice(idx));
+  return type || undefined;
+}
+
 export function parseSource(text: string): SourceFile {
   const toks = tokenize(text);
   const r = new Reader(toks);
@@ -606,7 +712,7 @@ export function parseSource(text: string): SourceFile {
     classes: [],
   };
   r.body(i, toks.length, root);
-  return { packageName, imports, classes: root.classes, fields: root.fields };
+  return { packageName, imports, classes: root.classes, fields: root.fields, methods: root.methods };
 }
 
 /** Every class of the file, nested ones included. */

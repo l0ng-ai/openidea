@@ -6,6 +6,7 @@
 // `commands::catalogue!` recurses once per command, so the limit grows with the command count.
 #![recursion_limit = "1024"]
 
+mod app_icon;
 mod application_focus;
 mod built_in_server;
 mod cli;
@@ -13,6 +14,8 @@ mod commands;
 #[cfg(debug_assertions)]
 mod dev;
 mod dictation;
+#[cfg(target_os = "macos")]
+mod dock_menu;
 mod events;
 mod jump_list;
 #[cfg(any(target_os = "linux", test))]
@@ -156,7 +159,8 @@ pub fn run() {
     let app = app
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_dialog::init());
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(app_icon::init());
     #[cfg(windows)]
     let app = app.plugin(windows_webview_keys::init());
     #[cfg(windows)]
@@ -276,6 +280,8 @@ pub fn run() {
         #[cfg(target_os = "macos")]
         macos::intercept_system_quit(app.handle());
         #[cfg(target_os = "macos")]
+        dock_menu::install(app.handle());
+        #[cfg(target_os = "macos")]
         if let Some(mtm) = objc2::MainThreadMarker::new() {
             macos::prepare_window_tabbing(mtm);
         }
@@ -289,6 +295,7 @@ pub fn run() {
         app.on_menu_event(on_menu_event);
         windows::create_main_window(app.handle())?;
         windows::ready_for_cli(app.handle());
+        window_groups::spawn_hibernation_loop(app.handle().clone());
         jump_list::refresh(app.handle(), app.state::<AppState>().recent.list());
         Ok(())
     })
@@ -329,10 +336,13 @@ pub fn run() {
         }
         tauri::WindowEvent::Destroyed => {
             // Also release a view that failed during startup, before the parent could watch it.
-            if let Some(state) = window.try_state::<AppState>()
-                && let Ok(project) = state.host.project(window.label())
-            {
-                project.agents.unsubscribe(window.label());
+            if let Some(state) = window.try_state::<AppState>() {
+                if let Ok(project) = state.host.project(window.label()) {
+                    project.agents.unsubscribe(window.label());
+                }
+                // Any window can be the one a plugin is asking, an auxiliary one included:
+                // without this its prompt survives the window and the plugin waits forever.
+                state.plugins.forget_client(window.label());
             }
             window_zoom::forget(window.label());
             if let Some(menu_state) = window.try_state::<menu::MenuState>() {
@@ -349,13 +359,20 @@ pub fn run() {
                 windows::close_auxiliary_windows(window.app_handle(), window.label());
                 if let Some(state) = window.try_state::<AppState>() {
                     if let Some(w) = window.try_state::<WindowsState>() {
-                        let settings = ide_host::ops::project::settings_get(&state.host, window.label());
                         let keep_for_automations = state.host.automations.keeps_local_host_alive(&state.host);
                         let keep_for_web = state.web_server.is_running();
+                        let keep_for_update = state.updates.is_installing();
                         // Only macOS apps live on without windows by `closeWithoutWelcome` (the Dock).
-                        let keep_for_dock = cfg!(target_os = "macos") && settings.general.close_without_welcome;
+                        // Read that flag alone: `settings_get` would also query the credential store.
+                        let keep_for_dock = cfg!(target_os = "macos")
+                            && match state.host.project(window.label()) {
+                                Ok(project) => project.settings.read_effective(|s| s.general.close_without_welcome),
+                                Err(_) => {
+                                    state.host.global_settings.read_effective(|s| s.general.close_without_welcome)
+                                }
+                            };
                         w.keep_alive.store(
-                            keep_for_dock || keep_for_automations || keep_for_web,
+                            keep_for_dock || keep_for_automations || keep_for_web || keep_for_update,
                             std::sync::atomic::Ordering::SeqCst,
                         );
                     }
@@ -364,9 +381,8 @@ pub fn run() {
                         Some(w) if w.quitting() => ide_agent::AgentShutdownReason::Quit,
                         _ => ide_agent::AgentShutdownReason::WindowClose,
                     };
-                    state.updates.forget_window(window.label());
+                    crate::updates::forget_window(window.app_handle(), window.label());
                     state.close_project_with(window.label(), reason);
-                    state.plugins.forget_client(window.label());
                 }
                 tray::sync(window.app_handle());
             }
@@ -384,7 +400,8 @@ pub fn run() {
     .run(move |app, event| {
         match &event {
             tauri::RunEvent::ExitRequested { code: None, api, .. }
-                if app.state::<WindowsState>().keep_alive.load(std::sync::atomic::Ordering::SeqCst)
+                if (app.state::<WindowsState>().keep_alive.load(std::sync::atomic::Ordering::SeqCst)
+                    || app.state::<WindowsState>().is_waking_successor())
                     && !app.state::<WindowsState>().quitting() =>
             {
                 api.prevent_exit();
@@ -544,7 +561,7 @@ fn run_headless_scheduler(identifier: &str) -> i32 {
     };
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
     runtime.block_on(async move {
-        let host = Arc::new(ide_host::Host::new(ide_host::HostConfig {
+        let host = ide_host::Host::new(ide_host::HostConfig {
             config_dir,
             data_dir,
             local_data_dir,
@@ -554,7 +571,8 @@ fn run_headless_scheduler(identifier: &str) -> i32 {
             owner: |w| w,
             runtime: tokio::runtime::Handle::current(),
             project_environment: false,
-        }));
+        })
+        .shared();
         host.mcp.apply(&host);
         host.automations.set_headless_worker_mode(true);
         host.automations.start(&host);

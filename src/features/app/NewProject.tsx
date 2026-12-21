@@ -25,11 +25,13 @@ import {
   type Sdk,
   type SdkKind,
 } from "@/platform/ipc";
-import { useProject } from "@/platform/project";
+import { choosePath } from "@/platform/choosePath";
+import { dirname, useProject } from "@/platform/project";
 import { isModuleLocation } from "@/platform/projectModules";
 import { useTx, useTxTemplate } from "@/platform/i18n";
 import { logError } from "@/platform/errorLog";
-import { isRemoteWindow } from "@/platform/remote";
+import { openRemoteProject } from "@/workbench/projectWindow";
+import { isRemoteWindow, remoteLocation, useRemote } from "@/platform/remote";
 import { windowBackgroundHex } from "@/workbench/theme";
 import { WindowDialogFrame } from "@/workbench/WindowDialogFrame";
 import {
@@ -122,25 +124,32 @@ function errorText(e: unknown) {
 const LOCATION_KEY = "openidea.newProject.location";
 const DEFAULT_NAME = "untitled";
 
-function lastLocation(): string {
+function lastLocation(key: string): string {
   try {
-    return localStorage.getItem(LOCATION_KEY) ?? "";
+    return localStorage.getItem(key) ?? "";
   } catch {
     return "";
   }
 }
 
-function saveLocation(dir: string) {
+function saveLocation(key: string, dir: string) {
   try {
-    localStorage.setItem(LOCATION_KEY, dir);
+    localStorage.setItem(key, dir);
   } catch {
     // Not kept: the next project starts from the default location.
   }
 }
 
+function locationKey(): string {
+  const target = useRemote.getState().session?.target;
+  return target ? `${LOCATION_KEY}.${remoteLocation(target, "/")}` : LOCATION_KEY;
+}
+
 /** Default Project Directory, else where the last project was created, else the parent of the open project. */
 function initialLocation(): string {
-  const preset = defaultProjectDirectory() || lastLocation();
+  const remote = useRemote.getState().session;
+  if (remote) return lastLocation(locationKey()) || dirname(remote.root);
+  const preset = defaultProjectDirectory() || lastLocation(LOCATION_KEY);
   if (preset) return preset;
   const root = useProject.getState().project?.root;
   return root ? root.slice(0, Math.max(root.lastIndexOf("/"), 1)) : "";
@@ -472,17 +481,20 @@ export function NewProjectDialog({
 
   const syntaxError = projectNameError(name);
   const folder = projectFolder(generator?.directory, fields, name, ownValues);
-  const path = location.trim() && !syntaxError ? joinPath(location.trim(), folder) : "";
+  const remote = useRemote((s) => s.session);
+  const invalidLocation = !!remote && remote.os !== "windows" && !location.trim().startsWith("/");
+  const path = location.trim() && !syntaxError && !invalidLocation ? joinPath(location.trim(), folder) : "";
   const moduleLocationError = moduleRoot && path && !isModuleLocation(moduleRoot, path);
   const nameError =
     syntaxError ??
+    (invalidLocation ? "Enter an absolute location" : null) ??
     (moduleLocationError ? "Create the module inside the opened project" : null) ??
     namePatternError(generator?.namePattern, name) ??
     (path && takenPath === path ? "A folder with this name already exists and is not empty" : null);
 
   useEffect(() => {
     const dir = location.trim();
-    if (nameEdited || !dir) return;
+    if (nameEdited || !dir || invalidLocation) return;
     let live = true;
     const timer = setTimeout(() => {
       call(commands.scaffoldFreeName(dir, DEFAULT_NAME))
@@ -493,7 +505,7 @@ export function NewProjectDialog({
       live = false;
       clearTimeout(timer);
     };
-  }, [location, nameEdited]);
+  }, [location, nameEdited, invalidLocation]);
 
   useEffect(() => {
     if (!path) return;
@@ -520,20 +532,17 @@ export function NewProjectDialog({
     !generator || !!nameError || !location.trim() || !!invalidField || missing.length > 0 || loadingDynamic;
 
   const browse = async () => {
-    if (!isTauri()) return;
-    const { open } = await import("@/platform/dialog");
-    const picked = await open({
+    const dir = await choosePath({
       directory: true,
-      multiple: false,
       title: "Project Location",
-      defaultPath: location || undefined,
+      defaultPath: invalidLocation ? undefined : location || undefined,
     });
-    const dir = Array.isArray(picked) ? picked[0] : picked;
     if (dir) setLocation(dir);
   };
 
   const createProject = async () => {
     if (invalid || job || !generator) return;
+    const key = locationKey();
     const request = nextRequestId();
     const channel = new Channel<ScaffoldEvent>();
     const next: Job = {
@@ -564,7 +573,7 @@ export function NewProjectDialog({
           channel,
         ),
       );
-      if (!moduleRoot) saveLocation(location.trim());
+      if (!moduleRoot) saveLocation(key, location.trim());
       saveRemembered(fields, submitted);
       if (onCreated) {
         if (moduleRoot) await onCreated(dir, submitted);
@@ -572,7 +581,8 @@ export function NewProjectDialog({
         return;
       }
       onClose();
-      await openProjectWithPolicy(dir);
+      if (remote) await openRemoteProject(remote.target, dir);
+      else await openProjectWithPolicy(dir);
     } catch (e) {
       if (isCancelled(e)) setJob(null);
       else setJob((j) => (j ? { ...j, error: errorText(e) } : j));
@@ -677,7 +687,7 @@ export function NewProjectDialog({
           id="np-name"
           data-autofocus
           value={name}
-          invalid={!!nameError}
+          invalid={!!nameError && !invalidLocation}
           onChange={(e) => {
             setNameEdited(true);
             setName(e.target.value);
@@ -689,6 +699,7 @@ export function NewProjectDialog({
         <div className={styles.location}>
           <Input
             id="np-location"
+            invalid={invalidLocation}
             variant="bare"
             className={styles.locationInput}
             value={location}

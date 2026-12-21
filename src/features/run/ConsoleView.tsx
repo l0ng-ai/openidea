@@ -1,4 +1,4 @@
-import { writeClipboardText } from "@/platform/clipboard";
+import { readClipboardPlainText, writeClipboardText } from "@/platform/clipboard";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
 import {
   memo,
@@ -8,6 +8,8 @@ import {
   useRef,
   useState,
   type ClipboardEvent,
+  type CompositionEvent,
+  type FormEvent,
   type KeyboardEvent,
   type MouseEvent,
 } from "react";
@@ -16,7 +18,7 @@ import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { useConsoleFont } from "@/platform/consoleFont";
 import { Icon, showContextMenu } from "@/ui";
 import { spanStyle } from "@/ui/ansi";
-import { logLineColor } from "@/ui/logColors";
+import { detectLogLevel, logLineColor, type LogLevel } from "@/ui/logColors";
 import {
   compileConsoleLinks,
   compileConsoleRules,
@@ -26,7 +28,7 @@ import {
   type ConsoleRuleMatch,
   type PluginConsoleLinkMatch,
 } from "@/ui/consoleRules";
-import { useConsoleLinks, useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
+import { notifications, useConsoleLinks, useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
 import type { ConsoleLine, ConsoleModel } from "./console";
 import { findOutputLinks, type OutputLink } from "./links";
 import { debugConsoleUrl, openTarget, openUrl } from "./navigate";
@@ -39,12 +41,19 @@ import { caretFromDom, rowElement, type CaretPosition, type CaretRows } from "@/
 import { hostBinding, formatBinding, hasPrimaryModifier, registerKeyClaim } from "@/platform/keymap";
 import { WidestColumns } from "@/platform/consoleColumns";
 import { tx } from "@/platform/i18n";
+import { isImeKey } from "@/platform/ime";
 import { executeAction } from "@/platform/actions";
 import { ConsoleFindBar } from "@/ui/ConsoleFindBar";
 import { AppendedFind, DEFAULT_FIND_OPTIONS, marksByRow, type FindOptions } from "@/ui/consoleFind";
 
 /** A row cut at MAX_LINE_LENGTH: the next row continues its line. */
 const cut = (line: ConsoleLine) => !!line.continues;
+
+/** A line's filterable level: explicit (Unity Console) or recognised in its text. */
+export function consoleLineLevel(line: ConsoleLine): LogLevel | null {
+  if (line.level) return line.level;
+  return line.kind === "system" ? null : detectLogLevel(line.text);
+}
 const MARK_COLOR = "var(--bg-search-match)";
 const CURRENT_MARK_COLOR = "var(--bg-search-match-current)";
 /** A wheel gesture's events arrive closer together than this; a pause starts a new one. */
@@ -357,6 +366,9 @@ export interface ConsoleInput {
   onEof(): void;
 }
 
+/** Each Compare with Clipboard opens a diff tab of its own. */
+let clipboardDiffs = 0;
+
 export interface ConsoleViewProps {
   model: ConsoleModel;
   version: number;
@@ -377,6 +389,8 @@ export interface ConsoleViewProps {
   onFindOpenChange?: (open: boolean) => void;
   /** Tool window whose Previous / Next Occurrence step through the file links in the output. */
   occurrences?: string;
+  /** Levels to show; absent shows every line. Lines without a level are always shown. */
+  levels?: ReadonlySet<LogLevel>;
   "aria-label"?: string;
 }
 
@@ -394,15 +408,33 @@ export function ConsoleView({
   findOpen: controlledFindOpen,
   onFindOpenChange,
   occurrences,
+  levels,
   ...aria
 }: ConsoleViewProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
+  // Typed input goes through a hidden textarea at the input caret: an input method composes only
+  // in an editable element (Chinese, Japanese, Korean input, dictation, dead keys).
+  const sinkRef = useRef<HTMLTextAreaElement>(null);
+  const composingRef = useRef(false);
+  const pointerDownRef = useRef(false);
+  const sinkFocusedRef = useRef(false);
+  const [composition, setComposition] = useState("");
   // Pause Output: the output so far stays on screen while the process keeps
   // writing; resuming shows everything that arrived meanwhile.
   const [, setPauseChanged] = useState(0);
   const paused = model.paused;
-  const lines = paused ?? model.lines;
+  const allLines = paused ?? model.lines;
+  const lines = useMemo(
+    () =>
+      levels
+        ? allLines.filter((line) => {
+            const level = consoleLineLevel(line);
+            return !level || levels.has(level);
+          })
+        : allLines,
+    [allLines, levels, version], // eslint-disable-line react-hooks/exhaustive-deps -- `version` marks in-place appends
+  );
   const setPaused = (snapshot: readonly ConsoleLine[] | null) => {
     model.paused = snapshot;
     setPauseChanged((n) => n + 1);
@@ -583,10 +615,13 @@ export function ConsoleView({
     mount,
   });
 
-  // Find (⌘F): search the whole buffer, not just the rendered rows.
+  // Find (⌘F): search the whole buffer, not just the rendered rows, from the line the search started at.
   const [appendedFind] = useState(() => new AppendedFind(cut));
   const found = useMemo(
-    () => (findOpen ? appendedFind.find(lines, query, findOptions) : { matches: [], overflow: false, invalid: false }),
+    () =>
+      findOpen
+        ? appendedFind.find(lines, query, findOptions, findAnchor.current)
+        : { matches: [], overflow: false, invalid: false },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` marks in-place appends to `lines`
     [appendedFind, findOpen, lines, version, query, findOptions],
   );
@@ -791,6 +826,24 @@ export function ConsoleView({
     return line && line.kind !== "system" ? line.text : null;
   };
 
+  /** IDEA's Compare with Clipboard: the selected output, or all of it without a selection. */
+  const compareWithClipboard = async (selection: string) => {
+    let clipboard: string;
+    try {
+      clipboard = await readClipboardPlainText();
+    } catch {
+      notifications().notify({ group: "run", level: "info", title: "The clipboard could not be read" });
+      return;
+    }
+    const file = tx("Console");
+    await executeAction("diff.compareTexts", {
+      path: `console-clipboard:${++clipboardDiffs}`,
+      title: selection ? tx`Clipboard ↔ ${file} (selection)` : tx`Clipboard ↔ ${file}`,
+      left: { text: clipboard, label: tx("From Clipboard") },
+      right: { text: selection || model.text(), label: selection ? tx`Selection from ${file}` : file },
+    });
+  };
+
   const onContextMenu = (e: MouseEvent) => {
     e.preventDefault();
     const selection = selectedOutput();
@@ -805,6 +858,7 @@ export function ConsoleView({
       },
       { label: "Select All", shortcut: formatBinding(hostBinding("Meta+A")), run: selectAll },
       { label: "Copy All", run: () => void writeClipboardText(model.text()).catch(() => undefined) },
+      { label: "Compare with Clipboard", icon: "diff", run: () => void compareWithClipboard(selection) },
       {
         label: "Find…",
         icon: "search",
@@ -829,7 +883,6 @@ export function ConsoleView({
         icon: "trash",
         disabled: !onClear,
         run: () => {
-          setPaused(null);
           onClear?.();
         },
       },
@@ -840,7 +893,8 @@ export function ConsoleView({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.nativeEvent.isComposing) return;
+    // Also the Enter / Space that picks a candidate: WebKit sends it after `compositionend`.
+    if (isImeKey(e.nativeEvent)) return;
     if (hasPrimaryModifier(e) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
       e.preventDefault();
       openFind();
@@ -871,7 +925,76 @@ export function ConsoleView({
       e.preventDefault();
       caret.leaveOutput();
       input.onChange(input.pending + e.key);
+      focusInputSink();
     }
+  };
+
+  // When the process stops taking input its textarea goes away: the console keeps the focus.
+  const accepting = !!input;
+  useEffect(() => {
+    if (accepting || !sinkFocusedRef.current) return;
+    sinkFocusedRef.current = false;
+    const root = scrollRef.current;
+    const active = root?.ownerDocument.activeElement;
+    if (root && (!active || active === root.ownerDocument.body)) root.focus({ preventScroll: true });
+  }, [accepting]);
+
+  // The input method's candidate window opens at the textarea: keep it on the input caret.
+  useLayoutEffect(() => {
+    const sink = sinkRef.current;
+    const inner = innerRef.current;
+    const at = inner?.querySelector<HTMLElement>(`.${styles.inputCaret}`);
+    if (!sink || !inner || !at) return;
+    const box = inner.getBoundingClientRect();
+    const rect = at.getBoundingClientRect();
+    sink.style.left = `${rect.left - box.left}px`;
+    sink.style.top = `${rect.top - box.top}px`;
+  });
+
+  /** Moves focus to the input textarea, unless output text is selected (it keeps Copy). */
+  const focusInputSink = () => {
+    const sink = sinkRef.current;
+    if (!input || !sink || document.activeElement === sink) return;
+    const selection = sink.ownerDocument.getSelection();
+    const root = scrollRef.current;
+    if (selection && !selection.isCollapsed && root?.contains(selection.anchorNode)) return;
+    sink.focus({ preventScroll: true });
+  };
+
+  /** Whether the caret a click placed is on the last row, the one pending input is typed on. */
+  const clickedInputRow = () => {
+    const node = sinkRef.current?.ownerDocument.getSelection()?.focusNode;
+    const el = node instanceof Element ? node : node?.parentElement;
+    const row = el?.closest<HTMLElement>("[data-index]");
+    if (!row || !innerRef.current?.contains(row)) return true;
+    return Number(row.dataset.index) === rows.length - 1;
+  };
+
+  /** Appends what the input method committed to the textarea. */
+  const commitSink = () => {
+    const sink = sinkRef.current;
+    if (!sink) return;
+    const text = sink.value.replace(/\r\n?|\n/g, "");
+    sink.value = "";
+    setComposition("");
+    if (!text || !input) return;
+    caret.leaveOutput();
+    input.onChange(input.pending + text);
+  };
+
+  const onSinkInput = (e: FormEvent<HTMLTextAreaElement>) => {
+    if (composingRef.current || (e.nativeEvent as InputEvent).isComposing) return;
+    commitSink();
+  };
+
+  const onSinkCompositionUpdate = (e: CompositionEvent<HTMLTextAreaElement>) => {
+    composingRef.current = true;
+    setComposition(e.data);
+  };
+
+  const onSinkCompositionEnd = () => {
+    composingRef.current = false;
+    commitSink();
   };
 
   const onPaste = (e: ClipboardEvent) => {
@@ -888,6 +1011,7 @@ export function ConsoleView({
   const pendingInput = input && (
     <span className={styles.userInput} data-caret-skip="">
       {input.pending}
+      {composition && <span className={styles.inputComposition}>{composition}</span>}
       <span className={styles.inputCaret} aria-hidden />
     </span>
   );
@@ -970,6 +1094,26 @@ export function ConsoleView({
         }}
         onContextMenu={onContextMenu}
         onKeyDown={onKeyDown}
+        onFocus={(e) => {
+          // Keyboard focus and autofocus land in the input; a click decides on pointer up.
+          if (e.target === e.currentTarget && !pointerDownRef.current) focusInputSink();
+        }}
+        onPointerDown={(e) => {
+          pointerDownRef.current = true;
+          // Released outside the console (a drag that left it), the press is over too.
+          e.currentTarget.ownerDocument.addEventListener(
+            "pointerup",
+            () => {
+              pointerDownRef.current = false;
+            },
+            { once: true, capture: true },
+          );
+        }}
+        onPointerUp={() => {
+          pointerDownRef.current = false;
+          // A click in the output places the output caret there; one on the input row types.
+          if (clickedInputRow()) focusInputSink();
+        }}
         onCopy={(e) => {
           // Native copy (menu, macOS) would take only the mounted rows.
           const text = selectedBufferText();
@@ -990,6 +1134,34 @@ export function ConsoleView({
           }}
         >
           <div ref={caret.caretRef} className={styles.caret} hidden aria-hidden />
+          {input && (
+            <textarea
+              ref={sinkRef}
+              className={styles.inputSink}
+              aria-label={tx("Console input")}
+              autoCapitalize="off"
+              autoComplete="off"
+              autoCorrect="off"
+              spellCheck={false}
+              rows={1}
+              tabIndex={-1}
+              onInput={onSinkInput}
+              onCompositionStart={() => {
+                composingRef.current = true;
+              }}
+              onCompositionUpdate={onSinkCompositionUpdate}
+              onCompositionEnd={onSinkCompositionEnd}
+              onFocus={() => {
+                sinkFocusedRef.current = true;
+              }}
+              onBlur={() => {
+                sinkFocusedRef.current = false;
+                if (!composingRef.current) return;
+                composingRef.current = false;
+                commitSink();
+              }}
+            />
+          )}
           {items.map((item) => {
             const row = rows[item.index];
             if (!row) {
@@ -1020,11 +1192,22 @@ export function ConsoleView({
             }
             const line = lines[row.index];
             if (!line) return null;
-            // A plugin's whole-line rule replaces the level colour. The level colour is the
-            // inherited fallback; spans with their own ANSI colour win (rule styles replace those).
+            // a plugin's whole-line rule replaces the level colour; ANSI colours printed by the
+            // program win over log-level colouring so uncoloured gaps keep the default colour.
             const ruled = matchConsoleRules(line.text, line.kind, consoleRules);
             const pluginLinks = matchConsoleLinks(line.text, line.kind, consoleLinks);
-            const color = ruled?.line ? ruled.line.fg : logLineColor(line.text, line.kind, logColors);
+            const hasAnsiColor = line.spans.some((s) => !!s.fg);
+            const color = ruled?.line
+              ? ruled.line.fg
+              : line.level === "error"
+                ? "var(--danger)"
+                : line.level === "warn"
+                  ? "var(--warning)"
+                  : hasAnsiColor
+                    ? undefined
+                    : line.level && logColors.enabled
+                      ? logColors[line.level]
+                      : logLineColor(line.text, line.kind, logColors);
             return (
               <div
                 key={item.key}

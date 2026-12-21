@@ -7,6 +7,7 @@
 
 pub mod android;
 pub mod android_attrs;
+pub mod android_preview;
 pub mod android_resources;
 pub mod application_update;
 pub mod compile;
@@ -386,6 +387,7 @@ pub fn dependency_coordinates_with_classpaths(
         // reports): BOM-managed coordinates, Gradle's conflict selections and the transitive
         // dependencies of the reported configurations.
         let reports = gradle_deps::gradle_reports(root, &gradle::cache_dir(build_cache, &g.dir), g);
+        let catalogs = gradle::read_version_catalogs(&root.join(&g.dir));
         let mut reported = std::collections::HashSet::new();
         for report in &reports {
             // An explicit request can be replaced, substituted or unresolved. The script
@@ -420,7 +422,7 @@ pub fn dependency_coordinates_with_classpaths(
             }
             properties.extend(gradle::file_properties(&build_dir));
             for (_, text) in &scripts {
-                for (group_id, artifact_id, version) in gradle::script_dependencies(text, &properties) {
+                for (group_id, artifact_id, version) in gradle::script_dependencies(text, &properties, &catalogs) {
                     if !version.starts_with("latest.")
                         && !reported.contains(&(p.path.as_str(), group_id.as_str(), artifact_id.as_str()))
                         && !imported.contains(&(group_id.clone(), artifact_id.clone()))
@@ -838,6 +840,40 @@ mod tests {
             .map(|c| format!("{}{}:{}:{}", if c.gradle { "G " } else { "M " }, c.group_id, c.artifact_id, c.version))
             .collect();
         assert_eq!(names, ["M org.b:y:2", "M org.c:z:3", "G org.a:x:1.0"]);
+    }
+
+    #[test]
+    fn dependency_coordinates_resolve_version_catalog_aliases() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("gradle")).unwrap();
+        std::fs::write(
+            root.join("build.gradle.kts"),
+            "dependencies { implementation(libs.spring.boot.starter.web) implementation(libs.bundles.tools) }",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("gradle/libs.versions.toml"),
+            "[versions]\nspringboot = \"3.5.16\"\n\
+             [libraries]\nspring-boot-starter-web = { group = \"org.springframework.boot\", artifact = \"spring-boot-starter-web\", version.ref = \"springboot\" }\n\
+             slf4j = \"org.slf4j:slf4j-api:2.0.9\"\n\
+             guava = { module = \"com.google.guava:guava\", version = \"33.0.0-jre\" }\n\
+             [bundles]\ntools = [\"slf4j\", \"guava\"]\n",
+        )
+        .unwrap();
+        let model = BuildModel { maven: None, gradle: gradle::load(root).into_iter().collect(), sbt: Vec::new() };
+        let names: Vec<String> = dependency_coordinates(root, &model, root)
+            .into_iter()
+            .map(|c| format!("{}:{}:{}", c.group_id, c.artifact_id, c.version))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "com.google.guava:guava:33.0.0-jre",
+                "org.slf4j:slf4j-api:2.0.9",
+                "org.springframework.boot:spring-boot-starter-web:3.5.16",
+            ]
+        );
     }
 
     #[test]

@@ -26,7 +26,7 @@ import { LogIdContext } from "../logContext";
 import { loadLogDetails } from "../logDetails";
 import { useLogOptions } from "../logOptions";
 import { presentLogGraph } from "../logPresentation";
-import { survivingRowShift } from "../logScrollAnchor";
+import { anchoredScrollTop } from "../logScrollAnchor";
 import { nextSpeedMatch } from "../logSearch";
 import { changesDiffData, showChangesDiff, useLogChanges } from "../logChanges";
 import {
@@ -52,6 +52,15 @@ import { rootSegment } from "./RootCell";
 import { ROW, SUBJECT_COLUMN, type LogColumn, type RowEvents } from "./shared";
 
 const remoteNameSets = new WeakMap<readonly string[], ReadonlySet<string>>();
+
+/** The checked-out branch of a row's repository: the current repository's, or another root's. */
+function rowCurrentBranch(
+  repo: string | null | undefined,
+  heads: Record<string, { head: string | null }>,
+  currentHead: string | null,
+): string | null {
+  return repo && repo !== currentRepoRoot() ? (heads[repo]?.head ?? null) : currentHead;
+}
 
 /** A commit's own remote names (multi-root logs) as one set per array, else the shared one. */
 function rowRemoteNames(own: readonly string[] | undefined, shared: ReadonlySet<string>): ReadonlySet<string> {
@@ -115,8 +124,8 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
             {
               id: "date",
               title: "Date",
-              // Fits a 12-hour date and time ("11/05/2026 02:30 PM", "Yesterday 09:07 AM").
-              width: 140,
+              // Fits a 12-hour date and time ("11/05/2026 02:30 PM", "Yesterday 09:07 AM") without ellipsis.
+              width: 156,
               render: (c: Commit) => formatTime(opts.commitTimestamp ? (c.commitTimeMs ?? c.timeMs) : c.timeMs),
             },
           ]
@@ -158,6 +167,7 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
   // Date, No Merges and First Parent are applied by the backend with parent rewriting,
   // so the graph stays connected under them.
   const heads = useVcs((s) => s.heads);
+  const currentHead = useVcs((s) => s.branch?.head ?? null);
   const headKeys = useMemo(
     () =>
       new Set(
@@ -289,10 +299,10 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
     const previous = previousRows.current;
     previousRows.current = commits;
     if (!element || previous === commits || (revealTick !== lastRevealed.current && selectedIndex >= 0)) return;
+    // Preserve the first surviving visible commit and its pixel offset — unless the log
+    // sits at the top, where a prepended commit should just become the first row (#11001).
     const top = Math.max(0, Math.floor((element.scrollTop - ROW) / row));
-    // Preserve the first surviving visible commit and its pixel offset.
-    const shift = survivingRowShift(previous, commits, top);
-    if (shift !== null) element.scrollTop += shift * row;
+    element.scrollTop = anchoredScrollTop(previous, commits, top, row, element.scrollTop);
   }, [commits, revealTick, selectedIndex, row]);
   const finished = done;
   const virtualizer = useVirtualizer({
@@ -669,6 +679,7 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
                 outsideUnpicked={unmatchedByRepo?.get(commitRepo(c) ?? null)?.has(c.id) === false}
                 opts={opts}
                 remoteNames={rowRemoteNames((c as RepoCommit).remoteNames, remoteNames)}
+                currentBranch={rowCurrentBranch(commitRepo(c), heads, currentHead)}
                 onPick={pick}
                 hoverColor={hoverColor}
                 highlighted={highlighted}

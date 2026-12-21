@@ -31,6 +31,124 @@ const VERSION_CACHE_TTL: Duration = Duration::from_secs(60);
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct TextVersionCacheKey {
+    remote: bool,
+    program: String,
+    args: Vec<String>,
+    cwd: PathBuf,
+    env: Vec<(String, String)>,
+}
+
+impl TextVersionCacheKey {
+    pub(crate) fn new(
+        remote: bool,
+        program: String,
+        args: Vec<String>,
+        cwd: PathBuf,
+        env: Vec<(String, String)>,
+    ) -> Self {
+        Self { remote, program, args, cwd, env }
+    }
+}
+
+struct CachedTextVersion {
+    version: Option<String>,
+    checked_at: Instant,
+}
+
+type TextVersionSlot = Arc<Mutex<Option<CachedTextVersion>>>;
+
+fn text_version_cache() -> &'static Mutex<HashMap<TextVersionCacheKey, TextVersionSlot>> {
+    static CACHE: OnceLock<Mutex<HashMap<TextVersionCacheKey, TextVersionSlot>>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// A `--version` whose full text is cached across connections (local vs remote are kept apart).
+pub(crate) fn cached_text_version<F>(key: TextVersionCacheKey, probe: F) -> Option<String>
+where
+    F: FnOnce() -> Option<String>,
+{
+    let slot = {
+        let mut cache = text_version_cache().lock();
+        if cache.len() > 64 {
+            cache.retain(|_, slot| {
+                slot.try_lock()
+                    .is_none_or(|guard| guard.as_ref().is_some_and(|c| c.checked_at.elapsed() < VERSION_CACHE_TTL))
+            });
+        }
+        cache.entry(key).or_default().clone()
+    };
+    let mut guard = slot.lock();
+    if let Some(cached) = guard.as_ref()
+        && cached.checked_at.elapsed() < VERSION_CACHE_TTL
+    {
+        return cached.version.clone();
+    }
+    let version = probe();
+    *guard = Some(CachedTextVersion { version: version.clone(), checked_at: Instant::now() });
+    version
+}
+
+/// Runs `cmd`, killing the child and its process tree when the deadline is reached. Covers waiting
+/// for exit and reading its pipes (a hang there must not outlive [`VERSION_PROBE_TIMEOUT`]).
+/// The kill happens while this thread still owns the [`std::process::Child`], before wait reaps it.
+pub(crate) fn bounded_command_output(cmd: &mut std::process::Command) -> Option<std::process::Output> {
+    let deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
+    let mut child = cmd.spawn().ok()?;
+    let stdout = read_child_pipe(child.stdout.take());
+    let stderr = read_child_pipe(child.stderr.take());
+    loop {
+        if stdout.is_finished() && stderr.is_finished() {
+            let stdout = join_pipe(stdout);
+            let stderr = join_pipe(stderr);
+            if Instant::now() > deadline {
+                ide_core::process::kill_tree(&mut child);
+                return None;
+            }
+            return wait_for_probe_exit(&mut child, deadline).map(|status| std::process::Output {
+                status,
+                stdout,
+                stderr,
+            });
+        }
+        if Instant::now() >= deadline {
+            ide_core::process::kill_tree(&mut child);
+            let _ = join_pipe(stdout);
+            let _ = join_pipe(stderr);
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn read_child_pipe(pipe: Option<impl std::io::Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    })
+}
+
+fn join_pipe(handle: std::thread::JoinHandle<Vec<u8>>) -> Vec<u8> {
+    handle.join().unwrap_or_default()
+}
+
+fn wait_for_probe_exit(child: &mut std::process::Child, deadline: Instant) -> Option<std::process::ExitStatus> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            Ok(None) | Err(_) => {
+                ide_core::process::kill_tree(child);
+                return None;
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct VersionCacheKey {
     path: PathBuf,
     modified: Option<SystemTime>,
@@ -182,25 +300,13 @@ fn version_of(program: &Path) -> Option<Vec<u64>> {
     let mut cmd = std::process::Command::new(program);
     cmd.envs(ide_core::process::shell_env());
     ide_core::process::prepare_tool(&mut cmd, None);
-    let mut child = ide_core::process::own_group(&mut cmd)
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .ok()?;
-    let deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
-            _ => {
-                ide_core::process::kill_tree(&mut child);
-                return None;
-            }
-        }
-    }
-    let out = child.wait_with_output().ok()?;
+    let out = bounded_command_output(
+        ide_core::process::own_group(&mut cmd)
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped()),
+    )?;
     parse_version(&ide_core::output_encoding::decode_tool_output(&out.stdout))
 }
 
@@ -390,7 +496,8 @@ mod tests {
             std::fs::create_dir_all(path).unwrap();
         }
         let slow_agent = slow.join("agent");
-        std::fs::write(&slow_agent, "#!/bin/sh\nsleep 30\necho 9.9.9\n").unwrap();
+        let pid_file = dir.path().join("slow.pid");
+        std::fs::write(&slow_agent, format!("#!/bin/sh\necho $$ > '{}'\nexec sleep 30\n", pid_file.display())).unwrap();
         std::fs::set_permissions(&slow_agent, std::fs::Permissions::from_mode(0o755)).unwrap();
         let fast_agent = fast.join("agent");
         std::fs::write(&fast_agent, "#!/bin/sh\necho 2.10.0\n").unwrap();
@@ -400,5 +507,15 @@ mod tests {
         let start = Instant::now();
         assert_eq!(newest_install_in("agent", dirs.iter().cloned()), fast_agent.to_string_lossy());
         assert!(start.elapsed() < VERSION_PROBE_TIMEOUT + Duration::from_secs(5));
+        let pid: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        let gone = (0..50).any(|_| {
+            if ide_core::process::process_alive(pid) {
+                std::thread::sleep(Duration::from_millis(20));
+                false
+            } else {
+                true
+            }
+        });
+        assert!(gone, "timed-out version probe {pid} still running");
     }
 }

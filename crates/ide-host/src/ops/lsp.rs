@@ -1297,6 +1297,36 @@ pub async fn plugin_line_markers(host: &Host, window: &str, doc: DocId) -> IdeRe
     Ok(crate::plugins::LineMarkers { markers, late })
 }
 
+/// Alternate rendered HTML for one doc comment, from plugin `rendered-doc` providers (API 1.25).
+#[allow(clippy::too_many_arguments)]
+#[command(trust = trusted)]
+pub async fn plugin_rendered_doc(
+    host: &Host,
+    window: &str,
+    path: std::path::PathBuf,
+    language: String,
+    style: String,
+    start: u32,
+    end: u32,
+    text: String,
+    html: String,
+) -> IdeResult<Option<String>> {
+    const MAX_INPUT: usize = 256 << 10;
+    if text.len() > MAX_INPUT || html.len() > MAX_INPUT || !matches!(style.as_str(), "block" | "line") || start > end {
+        return Ok(None);
+    }
+    let Some(plugins) = editor_providers(ProviderKind::RenderedDoc) else { return Ok(None) };
+    let project = host.project(window)?;
+    let invocation = ide_plugin::Invocation {
+        workspace_root: Some(project.root.clone()),
+        client: Some(window.to_owned()),
+        ..Default::default()
+    };
+    let doc = ide_plugin::RenderedDoc { path: path.clone(), language, style, start, end, text, html };
+    let cancel = ide_core::CancellationToken::new();
+    Ok(plugin_call(move || plugins.provide_rendered_doc(&path, &doc, invocation, &cancel)).await.flatten())
+}
+
 /// The languages whose plugin line markers a save of `path` can change: those a plugin declares for
 /// `line-markers` along with the file's language (`"*"` for every language). Does not load plugin
 /// code. By path, not document: closing a tab saves it and then closes its document.
@@ -1315,7 +1345,8 @@ pub async fn plugin_line_marker_languages(
 }
 
 /// Where other files import the document's file (Find Usages on a file, a Vue component's
-/// usages). Cancel with `cancel_request(request)`.
+/// usages); for a Svelte component, also its tags and script references. Cancel with
+/// `cancel_request(request)`.
 #[command(trust = trusted)]
 pub async fn lsp_file_references(
     host: &Host,
@@ -1802,6 +1833,38 @@ pub async fn lsp_library_sources(
 pub async fn lsp_resolve_class_file(host: &Host, window: &str, path: std::path::PathBuf) -> IdeResult<String> {
     let archive = ide_vfs::split_archive_path(&path);
     host.project(window)?.lsp.java_class_file(&path, archive, read_internal_class_name(&path)).await
+}
+
+/// The Java server's document for a `.java` entry of a library archive (`src.zip`, a sources jar).
+/// The entry itself is no file a server knows, so nothing in it can be navigated.
+#[command(trust = trusted)]
+pub async fn lsp_resolve_library_source(
+    host: &Host,
+    window: &str,
+    path: std::path::PathBuf,
+) -> IdeResult<LibrarySourceDocument> {
+    let (archive, entry) = ide_vfs::split_archive_path(&path)
+        .ok_or_else(|| IdeError::invalid(format!("not an archive entry: {}", path.display())))?;
+    let (uri, used) = host.project(window)?.lsp.java_library_source(&archive, &entry).await?;
+    let used = used.as_deref().and_then(src_zip_jdk);
+    let asked = used.as_ref().and_then(|_| src_zip_jdk(&archive));
+    let other_java = used.map(|jdk| jdk.major).filter(|used| asked.is_some_and(|asked| asked.major != *used));
+    Ok(LibrarySourceDocument { uri, other_java })
+}
+
+/// A library source as the Java server shows it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LibrarySourceDocument {
+    /// A path, or a `jdt://` URI.
+    pub uri: String,
+    /// The Java version it is from, when the server uses another one than the JDK asked for.
+    pub other_java: Option<u32>,
+}
+
+/// The JDK whose sources are `src_zip` (`<home>/lib/src.zip`, `<home>/src.zip` in JDK 8).
+fn src_zip_jdk(src_zip: &Path) -> Option<ide_sdk::java::Jdk> {
+    src_zip.ancestors().skip(1).take(2).find_map(ide_sdk::java::jdk_at)
 }
 
 /// The archive entry behind a library file in java-analyzer's cache, for selecting it under
@@ -3316,7 +3379,8 @@ pub async fn lsp_stop(host: &Host, window: &str, server: ServerId) -> IdeResult<
 
 /// Restarts the language servers named `name` in every open project, so a tool installed or
 /// updated from one window is what all of them run (not only that window's project).
-pub async fn lsp_restart_named(host: &Host, name: &str) -> IdeResult<()> {
+#[command(trust = trusted)]
+pub async fn lsp_restart_named(host: &Host, name: String) -> IdeResult<()> {
     for project in host.projects() {
         let ids: Vec<ServerId> = project.lsp.servers().into_iter().filter(|s| s.name == name).map(|s| s.id).collect();
         if ids.is_empty() {
@@ -3324,7 +3388,7 @@ pub async fn lsp_restart_named(host: &Host, name: &str) -> IdeResult<()> {
         }
         for id in ids {
             if let Err(e) = project.lsp.restart(id).await {
-                tracing::warn!(server = name, root = %project.root.display(), "restart after a tool update: {e}");
+                tracing::warn!(server = %name, root = %project.root.display(), "restart after a tool update: {e}");
             }
         }
         if name == "jdtls"
@@ -4820,11 +4884,13 @@ ide_command::domain!(
     lsp_rename,
     lsp_resend_diagnostics,
     lsp_resolve_class_file,
+    lsp_resolve_library_source,
     lsp_resolve_code_action,
     lsp_resolve_command,
     lsp_resolve_enum,
     lsp_resolve_completion,
     lsp_restart,
+    lsp_restart_named,
     lsp_restore_revision,
     lsp_stop,
     lsp_semantic_tokens,
@@ -4841,6 +4907,7 @@ ide_command::domain!(
     plugin_gutter_actions,
     plugin_line_marker_languages,
     plugin_line_markers,
+    plugin_rendered_doc,
     prepare_workspace_edit,
     redo_workspace_edit,
     undo_workspace_edit,

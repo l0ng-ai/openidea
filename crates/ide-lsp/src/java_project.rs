@@ -5,6 +5,7 @@ use crate::library_source;
 use crate::server::{Running, Server};
 use crate::types::LibrarySourceOrigin;
 use crate::{ErrorKind, LspManager, Target, uri};
+use ide_core::ipc_path::to_ipc;
 use ide_core::{CancellationToken, IdeError, IdeResult, LanguageId, Location, Pos};
 use ide_language::LanguageServerConfig;
 use serde_json::{Value, json};
@@ -309,15 +310,82 @@ impl LspManager {
             let doc = result
                 .ok_or_else(|| IdeError::not_found(format!("{} could not resolve {}", server.name, path.display())))?;
             // Go-to-definition also opens these materialized file URIs as ordinary editor paths.
-            return uri::uri_to_path(&doc.uri)
-                .map(|path| path.to_string_lossy().into_owned())
-                .ok_or_else(|| IdeError::new(ErrorKind::Protocol, format!("{CLASS_FILE}: expected a file URI")));
+            // The UI compares path strings (`fileKey`), and sessions restore `/`-separated paths,
+            // so return the same IPC spelling as every other backend path. A native `C:\...`
+            // here would open the same source twice after a restart.
+            return resolved_class_file_path(&doc.uri);
         }
         // A preferred server found missing only now exposes the jdtls fallback.
         if self.java_served_by_jdtls(jdtls_route) {
             return self.jdtls_class_file(path, archive).await;
         }
         Err(crate::unsupported(&servers, "Java class-file resolution"))
+    }
+
+    /// The document the project's Java server shows for source `entry` of the library archive
+    /// `sources` (a JDK's `src.zip`, a `-sources.jar`): the entry itself is a file no server knows.
+    /// With it, the `src.zip` it is from when the server uses another JDK than the one asked for.
+    /// Not found for a source without a class of its name, when the server takes that class from
+    /// another library, which may be another version, and when its text is not the entry's: the
+    /// class of another JDK version, or one decompiled for want of its source, would show other
+    /// code than the file opened, which then opens as itself, read-only and without navigation.
+    pub async fn java_library_source(&self, sources: &Path, entry: &str) -> IdeResult<(String, Option<PathBuf>)> {
+        let found = self.server_library_source(sources, entry).await?;
+        if self.shows_library_source(&found.0, sources, entry).await {
+            Ok(found)
+        } else {
+            let path = ide_vfs::archive_entry_path(sources, entry);
+            Err(IdeError::not_found(format!("the Java server shows other text for {}", path.display())))
+        }
+    }
+
+    /// Whether the server's document `doc` (a path or a `jdt://` URI) has the text of `entry` in
+    /// `sources`, whatever the line ends and byte order mark.
+    async fn shows_library_source(&self, doc: &str, sources: &Path, entry: &str) -> bool {
+        let Some(source) = library_source::read_entry(sources, entry, None) else { return false };
+        let shown = if Path::new(doc).is_absolute() {
+            ide_vfs::load_text(Path::new(doc)).ok().filter(|t| !t.binary).map(|t| t.text)
+        } else {
+            self.virtual_document(doc).await.ok().map(|d| d.text)
+        };
+        let normal = |text: &str| text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+        shown.is_some_and(|shown| normal(&shown) == normal(&source.text))
+    }
+
+    /// [`Self::java_library_source`] whatever the text of the server's document.
+    async fn server_library_source(&self, sources: &Path, entry: &str) -> IdeResult<(String, Option<PathBuf>)> {
+        let path = ide_vfs::archive_entry_path(sources, entry);
+        let not_found = || IdeError::not_found(format!("no Java server document for {}", path.display()));
+        let class = source_class_entry(entry).ok_or_else(not_found)?;
+        let unused_name = || async { Err(IdeError::internal("an archive class has no file to read")) };
+        let is_jdk = |archive: &Path| archive.ends_with("src.zip");
+        let archives = crate::library_source::binary_archives(sources);
+        for archive in &archives {
+            let found = self.java_class_file(&path, Some((archive.clone(), class.clone())), unused_name()).await;
+            let Ok(doc) = found else { continue };
+            // jdtls matched the archive; java-analyzer looks classes up by name only.
+            if !Path::new(&doc).is_absolute() {
+                return Ok((doc, None));
+            }
+            let origin = self.java_source_origin(Path::new(&doc)).await?.ok_or_else(not_found)?;
+            let origin = PathBuf::from(origin.archive);
+            return if origin == dunce::canonicalize(sources).unwrap_or_else(|_| sources.to_owned()) {
+                Ok((doc, None))
+            } else if is_jdk(sources) && is_jdk(&origin) {
+                Ok((doc, Some(origin)))
+            } else {
+                Err(not_found())
+            };
+        }
+        if is_jdk(sources) && self.java_served_by_jdtls(&self.project_root) {
+            for archive in archives {
+                if let Ok(uri) = self.archive_class(archive, class.clone(), true).await {
+                    let jdk = crate::virtual_doc::jdt_archive(&uri);
+                    return Ok((uri, jdk.map(|jar| Path::new(&jar).with_file_name("src.zip"))));
+                }
+            }
+        }
+        Err(not_found())
     }
 
     /// Raw `java-analyzer/sourceOrigin` answer and the running instance that owns `path`.
@@ -599,6 +667,15 @@ struct ClassFileDocument {
     uri: String,
 }
 
+/// The class file compiled from source `entry` of an archive, without the module folder a JDK 9+
+/// `src.zip` starts with. `None` for `package-info.java` and `module-info.java`.
+pub(crate) fn source_class_entry(entry: &str) -> Option<String> {
+    let stem = entry.strip_suffix(".java")?;
+    // Unlike a module, a package folder can't have a dot in its name.
+    let class = stem.split_once('/').filter(|(module, _)| module.contains('.')).map_or(stem, |(_, class)| class);
+    (!class.ends_with("-info")).then(|| format!("{class}.class"))
+}
+
 fn disk_class_params(path: &Path, name: &str) -> Value {
     let entry = format!("{name}.class");
     // Supplying the output directory disambiguates classes with the same name in different modules.
@@ -642,6 +719,14 @@ fn binary(server: &Server) -> PathBuf {
     server.resolved_binary.read().clone().unwrap_or_else(|| server.effective_config().command.into())
 }
 
+/// The editor path for a materialized `java-analyzer/classFile` document. IPC paths are
+/// `/`-separated on every OS, matching session restore and the UI's path comparisons.
+fn resolved_class_file_path(uri: &str) -> IdeResult<String> {
+    uri::uri_to_path(uri)
+        .map(|path| to_ipc(&path))
+        .ok_or_else(|| IdeError::new(ErrorKind::Protocol, format!("{CLASS_FILE}: expected a file URI")))
+}
+
 /// Whether the server reports import via JDT LS status events. java-analyzer, which a
 /// user may configure under jdtls' name, uses a progress token instead.
 pub(crate) fn reports_import(server: &Server) -> bool {
@@ -660,6 +745,26 @@ mod tests {
     use ide_core::event::ServerStatus;
     use ide_language::LanguageRegistry;
     use std::sync::Arc;
+
+    #[test]
+    fn class_file_uri_roundtrips_to_an_ipc_path() {
+        let path = std::env::temp_dir().join("java-analyzer").join("module-info.java");
+        let uri = crate::uri::path_to_uri_string(&path);
+        assert_eq!(resolved_class_file_path(&uri).unwrap(), to_ipc(&path));
+        assert!(resolved_class_file_path("jdt://contents/x/module-info.class").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn class_file_uri_uses_forward_slashes_on_windows() {
+        assert_eq!(
+            resolved_class_file_path(
+                "file:///C:/Users/u/AppData/Local/java-analyzer/sources/stubs/abc/module-info.java"
+            )
+            .unwrap(),
+            "C:/Users/u/AppData/Local/java-analyzer/sources/stubs/abc/module-info.java"
+        );
+    }
 
     #[test]
     fn library_budget_accounts_for_every_module() {

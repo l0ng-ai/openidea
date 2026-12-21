@@ -52,17 +52,18 @@ pub async fn sdk_detect(host: &Host, window: &str, kind: SdkKind) -> IdeResult<V
     };
     // Explicitly added interpreters belong to the user, not to the project being opened.
     // Include them in discovery for every selector, even after a different interpreter is chosen.
-    let registered = if kind == SdkKind::Python {
-        host.global_settings.effective().languages.python.interpreters
-    } else {
-        Vec::new()
+    let mut languages = host.global_settings.effective().languages;
+    let registered = match kind {
+        SdkKind::Python => languages.python.interpreters,
+        SdkKind::Jdk => Vec::new(), // Already included via apply_added_jdks.
+        _ => serde_json::json!(kind).as_str().and_then(|key| languages.sdks.remove(key)).unwrap_or_default(),
     };
     blocking_value(move || {
         let mut sdks = ide_sdk::detect(kind, root.as_deref());
         let registered = registered.into_iter().map(PathBuf::from).filter(|path| path.is_absolute());
         for path in current.into_iter().chain(registered) {
             if !sdks.iter().any(|s| *s.path == *path)
-                && let Some(sdk) = ide_sdk::python_interpreter_sdk(&path, root.as_deref())
+                && let Some(sdk) = ide_sdk::inspect_sdk(kind, &path, root.as_deref())
                 && !sdks.iter().any(|s| s.path == sdk.path)
             {
                 sdks.push(sdk);
@@ -71,6 +72,14 @@ pub async fn sdk_detect(host: &Host, window: &str, kind: SdkKind) -> IdeResult<V
         sdks
     })
     .await
+}
+
+/// Inspect a path chosen in the SDK dialog before applying settings.
+#[command(trust = outside_restricted)]
+pub async fn sdk_inspect(host: &Host, window: &str, kind: SdkKind, path: PathBuf) -> IdeResult<Option<Sdk>> {
+    host.require_trust_if_project(window)?;
+    let root = host.project(window).ok().map(|p| p.root.clone());
+    blocking_value(move || ide_sdk::inspect_sdk(kind, &path, root.as_deref())).await
 }
 
 /// The .NET SDK `dotnet` resolves in the project, the installed ones and the `global.json` that
@@ -289,7 +298,7 @@ pub async fn sdk_php_language_level(host: &Host, window: &str, path: PathBuf) ->
         };
         PhpLanguageLevels {
             effective: ide_sdk::php::language_level(root, &settings),
-            auto: ide_sdk::php::composer_level(root),
+            auto: ide_sdk::php::composer_level_with_settings(root, &settings),
             member: member.map(ide_core::IpcPath),
         }
     })
@@ -316,9 +325,9 @@ pub async fn sdk_php_composer_install(
     if !project.is_trusted() {
         return Ok(None);
     }
-    let root = project.root.clone();
+    let (root, settings) = (project.root.clone(), project.settings.effective());
     blocking_value(move || {
-        ide_sdk::php::composer_install(&path, &root)
+        ide_sdk::php::composer_install_with_settings(&path, &root, &settings)
             .map(|(root, reason)| ComposerInstallState { root: ide_core::IpcPath::from(root), reason })
     })
     .await
@@ -1245,6 +1254,7 @@ mod tests {
 ide_command::domain!(
     sdk:
     sdk_detect,
+    sdk_inspect,
     sdk_dotnet_pin,
     sdk_dotnet_status,
     sdk_dotnet_user_secrets,

@@ -1,4 +1,4 @@
-package openidea:plugin@1.23.0;
+package openidea:plugin@1.25.0;
 
 /// Forking recorded native agent sessions into new tasks (API 1.18). Requires
 /// the `agents` capability. The session must belong to the invoking window's
@@ -35,4 +35,18 @@ interface agents {
     /// the prompt in the Agents window and sends it. With `fork`, the recorded session
     /// is validated and continued exactly as `fork-session` does.
     start-task: func(task: new-task) -> result<string, error>;
+    /// One usage-limit window reported by an agent (API 1.24).
+    record usage-limit {
+        /// The window as the agent names it (`five_hour`, `seven_day`, `seven_day_opus`, …).
+        window: string,
+        /// Share of the window used, 0–100.
+        used-percent: f64,
+        /// When the window resets (ms since the epoch), if the agent reported it.
+        resets-ms: option<f64>,
+    }
+    /// Returns the latest usage-limit windows reported by `provider` in a session for the
+    /// configured account (API 1.24). Requires the `agents.limits` capability. The host
+    /// does not poll upstream quota endpoints; an empty list is returned when the agent
+    /// has not reported limits, is signed out, or has none.
+    usage-limits: func(provider: string) -> result<list<usage-limit>, error>;
 }

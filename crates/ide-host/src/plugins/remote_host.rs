@@ -163,7 +163,7 @@ fn sanitize_web_tab_svg(icon: Option<&str>, icon_svg: &mut Option<String>) -> bo
 pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
     match &mut event {
         PluginEvent::ExecuteCommand { id, .. } => return plugin_command(id).then_some(event),
-        PluginEvent::OpenReviewDiff { plugin_id, session, diff, path, review } => {
+        PluginEvent::OpenReviewDiff { plugin_id, session, diff, path, review, .. } => {
             return (valid_id(plugin_id) && super::diff_review::valid_forwarded_review(session, diff, path, review))
                 .then_some(event);
         }
@@ -205,6 +205,7 @@ pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
             | PluginEvent::OutputChanged { .. }
             | PluginEvent::RevealOutput { .. }
             | PluginEvent::ContextChanged { .. }
+            | PluginEvent::HttpEnvironmentChanged { .. }
             | PluginEvent::TaskStarted { .. }
             | PluginEvent::TaskProgress { .. }
             | PluginEvent::TaskEnded { .. }
@@ -230,6 +231,7 @@ pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
             | PluginEvent::CommitRequested { .. }
             | PluginEvent::ClipboardRequested { .. }
             | PluginEvent::LineMarkersChanged { .. }
+            | PluginEvent::RenderedDocsChanged { .. }
             | PluginEvent::EndpointsChanged { .. }
     );
     ok.then_some(event)
@@ -396,7 +398,9 @@ impl RemotePlugins {
                 let _ = p.notify(EVENT_NOTIFICATION, PluginEventMessage { window: client.map(str::to_owned), event });
             }
         };
-        let host = Arc::new(PluginHost::new(data_dir.join(PLUGINS_DIR), Arc::new(sink), Limits::default())?);
+        let mut host = PluginHost::new(data_dir.join(PLUGINS_DIR), Arc::new(sink), Limits::default())?;
+        host.owns_secrets = false;
+        let host = Arc::new(host);
         host.set_net_hosts_session_only();
         projects.set_plugin_host(&host);
         host.set_workspace(Some(Arc::new(HostWorkspace(Arc::downgrade(projects)))));
@@ -447,6 +451,13 @@ impl RemotePlugins {
         for pkg in packages {
             if !valid_id(&pkg.id) {
                 report.failed.push(format!("{}: invalid plugin id", pkg.id));
+                continue;
+            }
+            // A previous cleanup may have failed (including on an older server).
+            // Finish it before comparing digests or applying grants to a placeholder.
+            let pending = self.host.plugins.read().get(&pkg.id).is_some_and(|p| p.meta.lock().uninstalling);
+            if pending && let Err(e) = self.host.uninstall(&pkg.id) {
+                report.failed.push(format!("{}: {e}", pkg.id));
                 continue;
             }
             if !pkg.enabled {
@@ -761,8 +772,15 @@ mod tests {
             diff: ide_plugin::FileDiff { right: Some("line".into()), ..Default::default() },
             path: "src/main.rs".into(),
             review: ide_plugin::DiffReview::default(),
+            at: Some(ide_plugin::DiffPosition { line: 42, side: ide_plugin::ReviewSide::Right }),
         };
-        assert!(forwarded(&event));
+        assert!(matches!(
+            sanitize_forwarded(event.clone()),
+            Some(PluginEvent::OpenReviewDiff {
+                at: Some(ide_plugin::DiffPosition { line: 42, side: ide_plugin::ReviewSide::Right }),
+                ..
+            })
+        ));
         if let PluginEvent::OpenReviewDiff { session, .. } = &mut event {
             *session = "../bad".into();
         }

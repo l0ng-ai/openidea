@@ -18,7 +18,8 @@ import {
 import type { EditorDocContext } from "@/editor/api";
 import type { Variable } from "@/platform/ipc";
 import { showHint } from "@/editor/lsp/hint";
-import { activeSession, useExecutionPoint } from "../state";
+import { activeSession, rootOf, useDebug, useExecutionPoint } from "../state";
+import { isJvmDebugAdapter, markForValue, useObjectMarks } from "../objectMarks";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { tx } from "@/platform/i18n";
 import { identifierOccurrences, identifiersIn, inlineValue, shownValue } from "../values";
@@ -87,6 +88,12 @@ function frameIdentifiers(
 interface InlinePart {
   name: string;
   text: string;
+  /** Leading text before the object mark badge, when marked. */
+  beforeMark?: string;
+  /** Session-scoped object label, when marked. */
+  mark?: string | null;
+  /** Trailing text after the object mark badge, when marked. */
+  afterMark?: string;
   variable: Variable;
   truncated: boolean;
 }
@@ -98,7 +105,10 @@ class InlineValues extends WidgetType {
   eq(o: InlineValues) {
     return (
       o.parts.length === this.parts.length &&
-      o.parts.every((part, i) => part.name === this.parts[i]?.name && part.text === this.parts[i]?.text)
+      o.parts.every(
+        (part, i) =>
+          part.name === this.parts[i]?.name && part.text === this.parts[i]?.text && part.mark === this.parts[i]?.mark,
+      )
     );
   }
   toDOM(view: EditorView) {
@@ -108,8 +118,19 @@ class InlineValues extends WidgetType {
       if (index > 0) span.append(document.createTextNode(", "));
       const piece = document.createElement("span");
       piece.className = styles.inlineValuePart!;
-      piece.textContent = part.text;
-      piece.title = `${part.name} = ${part.variable.value}`;
+      if (part.mark) {
+        if (part.beforeMark) piece.append(document.createTextNode(part.beforeMark));
+        const badge = document.createElement("span");
+        badge.className = styles.inlineMark!;
+        badge.textContent = `[${part.mark}]`;
+        piece.append(badge);
+        if (part.afterMark) piece.append(document.createTextNode(part.afterMark));
+      } else {
+        piece.textContent = part.text;
+      }
+      piece.title = part.mark
+        ? `${part.name} = ${part.variable.value} [${part.mark}]`
+        : `${part.name} = ${part.variable.value}`;
       piece.addEventListener("mousedown", (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -163,14 +184,18 @@ export function inlineValuesFor(
   text: string,
   values: Record<string, string | Variable>,
   variables?: Record<string, Variable>,
+  marks?: Readonly<Record<string, string>>,
+  jvmSession = false,
 ): InlinePart[] | null {
-  return inlinePartsFor(identifiersIn(text), values, variables);
+  return inlinePartsFor(identifiersIn(text), values, variables, marks, jvmSession);
 }
 
 function inlinePartsFor(
   identifiers: readonly string[],
   values: Record<string, string | Variable>,
   variables?: Record<string, Variable>,
+  marks?: Readonly<Record<string, string>>,
+  jvmSession = false,
 ): InlinePart[] | null {
   const parts: InlinePart[] = [];
   for (const id of identifiers) {
@@ -188,13 +213,29 @@ function inlinePartsFor(
           })
         : raw;
     const shown = shownValue(variable.value, variable.typeName);
-    const value = shown.text || shown.label || variable.value;
-    parts.push({
-      name: id,
-      text: `${id}: ${inlineValue(value, 40)}`,
-      variable,
-      truncated: value.length > 40,
-    });
+    const mark = markForValue(marks, variable.value, variable.typeName, jvmSession);
+    if (mark) {
+      const beforeMark = shown.label ? `${id}: ${shown.label} ` : `${id}: `;
+      const summary = shown.text ? inlineValue(shown.text, 40) : "";
+      const afterMark = summary ? ` ${summary}` : "";
+      parts.push({
+        name: id,
+        text: `${beforeMark}[${mark}]${afterMark}`,
+        beforeMark,
+        mark,
+        afterMark,
+        variable,
+        truncated: shown.text.length > 40,
+      });
+    } else {
+      const value = shown.text || shown.label || variable.value;
+      parts.push({
+        name: id,
+        text: `${id}: ${inlineValue(value, 40)}`,
+        variable,
+        truncated: value.length > 40,
+      });
+    }
     if (parts.length >= MAX_PER_LINE) break;
   }
   return parts.length ? parts : null;
@@ -275,11 +316,15 @@ export function executionPoint(ctx: EditorDocContext): Extension {
       decorations: DecorationSet = Decoration.none;
       private destroyed = false;
       private unsubSettings: () => void;
+      private unsubMarks: () => void;
       constructor(readonly view: EditorView) {
         this.decorations = this.build();
         this.unsubSettings = onWorkflowSettingsChange(
           (s) => s.debugger.inlineValues,
           () => queueMicrotask(() => !this.destroyed && this.view.dispatch({})),
+        );
+        this.unsubMarks = useObjectMarks.subscribe(() =>
+          queueMicrotask(() => !this.destroyed && this.view.dispatch({})),
         );
       }
 
@@ -298,8 +343,12 @@ export function executionPoint(ctx: EditorDocContext): Extension {
       build(): DecorationSet {
         const exec = this.view.state.field(execField);
         if (!workflowSettings().debugger.inlineValues) return Decoration.none;
-        const { values, variables } = useExecutionPoint.getState();
+        const { sessionId, values, variables } = useExecutionPoint.getState();
         if (!exec || !Object.keys(values).length) return Decoration.none;
+        const sid = sessionId ?? activeSession()?.id ?? null;
+        const marks = sid != null ? useObjectMarks.getState().bySession[sid] : undefined;
+        const sessionObj = sid != null ? useDebug.getState().sessions[sid] : undefined;
+        const jvmSession = !!sessionObj && isJvmDebugAdapter(rootOf(sessionObj).adapter);
         const state = this.view.state;
         const doc = state.doc;
         if (exec.line < 0 || exec.line >= doc.lines) return Decoration.none;
@@ -324,6 +373,8 @@ export function executionPoint(ctx: EditorDocContext): Extension {
               frameIdentifiers(line.text, line.from, tree, frame, values),
               values,
               variables,
+              marks,
+              jvmSession,
             );
             if (parts) widgets.push(Decoration.widget({ widget: new InlineValues(parts), side: 1 }).range(line.to));
           }
@@ -334,6 +385,7 @@ export function executionPoint(ctx: EditorDocContext): Extension {
       destroy() {
         this.destroyed = true;
         this.unsubSettings();
+        this.unsubMarks();
       }
     },
     { decorations: (v) => v.decorations },

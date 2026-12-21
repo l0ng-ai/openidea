@@ -2,11 +2,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { getAction, executeAction } from "@/platform/actions";
-import { BarButton, Button, Icon, IconButton, Popup, T, fileIconName } from "@/ui";
+import { BarButton, Button, Icon, IconButton, Popup, ProgressBar, T, fileIconName } from "@/ui";
 import { useEditorRegistry } from "@/editor/api";
 import { call, commands, isTauri, type ServerId } from "@/platform/ipc";
 import { downloadJdkActions } from "@/platform/jdk";
-import { relativePath, useProject } from "@/platform/project";
+import { basename, relativePath, useProject } from "@/platform/project";
 import {
   STATUS_LABEL,
   canStop,
@@ -19,7 +19,7 @@ import {
 } from "./servers";
 import styles from "./ServerStatus.module.css";
 import { tx } from "@/platform/i18n";
-import { useToolUpdates } from "@/workbench/contributions";
+import { useToolInstalls, useToolUpdates } from "@/workbench/contributions";
 
 export function ServerStatus() {
   const map = useServers((s) => s.servers);
@@ -53,6 +53,8 @@ export function ServerStatus() {
   const canInstall = !!getAction("tools.install");
   const canConfigure = !!getAction("tools.languageServers");
   const latestVersions = useToolUpdates((s) => s.latest);
+  const installableTools = useToolUpdates((s) => s.canInstall);
+  const installing = useToolInstalls((s) => s.installing);
   // Installed servers with a newer version; the same tool can back several servers.
   const updatable = canInstall ? servers.filter((s) => latestVersions[s.name]) : [];
   const label = currentSummary ? tx`Language servers: ${currentSummary.text}` : tx("Language servers");
@@ -69,7 +71,10 @@ export function ServerStatus() {
       >
         <span className={styles.widgetIcons} aria-hidden>
           {/* Servers have no icons of their own: one icon for the file however many serve it; the popup names them. */}
-          <Icon name={current.length && active ? fileIconName(active.path) : "file-json"} size={14} />
+          <Icon
+            name={current.length && active ? fileIconName(basename(active.path), active.path) : "file-json"}
+            size={14}
+          />
           {summary && <span className={clsx(styles.dot, styles.indicator, styles[summary.tone])} />}
         </span>
         {updateLabel && <Icon name="update-available" size={12} className={styles.updateBadge} />}
@@ -98,20 +103,29 @@ export function ServerStatus() {
                 // jdtls without a JDK new enough to run it: "Download JDK 25".
                 const [jdkFix] = s.status === "misconfigured" ? downloadJdkActions(s.message) : [];
                 const latest = latestVersions[s.name];
+                // Installing (or updating): the progress replaces Install / Update and the manual hint.
+                const install = installing[s.name];
+                const name = serverLabel(s);
                 return (
                   <div key={s.id} className={styles.server}>
                     <div className={styles.line}>
                       <span
                         className={clsx(
                           styles.dot,
-                          styles[s.status === "missing" && servedByOther(s, servers) ? "idle" : toneOf(s.status)],
+                          styles[
+                            install
+                              ? "busy"
+                              : s.status === "missing" && servedByOther(s, servers)
+                                ? "idle"
+                                : toneOf(s.status)
+                          ],
                         )}
                         aria-hidden
                       />
-                      <span className={styles.name}>{serverLabel(s)}</span>
-                      <span className={styles.status}>{STATUS_LABEL[s.status]}</span>
+                      <span className={styles.name}>{name}</span>
+                      <span className={styles.status}>{install ? <T>Installing…</T> : STATUS_LABEL[s.status]}</span>
                       <span className={styles.spacer} />
-                      {jdkFix ? (
+                      {install ? null : jdkFix ? (
                         <Button
                           size="small"
                           onClick={() => {
@@ -128,22 +142,18 @@ export function ServerStatus() {
                               size="small"
                               aria-label={tx`Update ${s.name}`}
                               title={tx`Version ${latest} is available.`}
-                              onClick={() => {
-                                setOpen(false);
-                                void executeAction("tools.install", s.name);
-                              }}
+                              // Stays open: the row turns into the install's progress.
+                              onClick={() => void executeAction("tools.install", s.name)}
                             >
                               <T>Update</T>
                             </Button>
                           )}
-                          {s.status === "missing" && canInstall && (
+                          {s.status === "missing" && canInstall && installableTools[s.name] === true && (
                             <Button
                               size="small"
                               aria-label={tx`Install ${s.name}`}
-                              onClick={() => {
-                                setOpen(false);
-                                void executeAction("tools.install", s.name);
-                              }}
+                              // Stays open: the row turns into the install's progress.
+                              onClick={() => void executeAction("tools.install", s.name)}
                             >
                               <T>Install</T>
                             </Button>
@@ -185,8 +195,19 @@ export function ServerStatus() {
                         {s.root && s.root !== root ? ` · ${relativePath(root, s.root) || s.root}` : ""}
                       </div>
                     )}
-                    {s.message && (
-                      <div className={clsx(styles.message, s.status === "missing" && styles.install)}>{s.message}</div>
+                    {install ? (
+                      <div className={styles.progress}>
+                        <ProgressBar value={install.fraction} aria-label={tx`Installing ${name}`} />
+                        <div className={styles.message} title={install.message ?? undefined}>
+                          {install.message ?? <T>Starting…</T>}
+                        </div>
+                      </div>
+                    ) : (
+                      s.message && (
+                        <div className={clsx(styles.message, s.status === "missing" && styles.install)}>
+                          {s.message}
+                        </div>
+                      )
                     )}
                   </div>
                 );

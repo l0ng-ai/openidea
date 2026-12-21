@@ -127,6 +127,10 @@ pub struct TerminalOptions {
     #[serde(default)]
     #[specta(optional)]
     pub shell_integration: bool,
+    /// Only interactive project shells opt into the selected local SDKs.
+    #[serde(default)]
+    #[specta(optional)]
+    pub use_project_sdks: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -582,6 +586,38 @@ impl TerminalManager {
         }
         Ok(busy_sessions(std::slice::from_ref(&session))[0])
     }
+
+    /// For each live terminal of `key` whose program reads keys itself, which of `pids` run in its
+    /// foreground. On Unix: the PTY's foreground process group, while the terminal is out of line
+    /// mode (a program that only prints would leave the input to the shell). On Windows: the
+    /// shell's descendants, since a console has no foreground group.
+    pub fn foreground_jobs(&self, key: &str, pids: &[u32]) -> Vec<ForegroundJob> {
+        let sessions: Vec<Arc<Session>> = self
+            .sessions
+            .lock()
+            .values()
+            .filter(|s| s.key == key && !s.exited.load(Ordering::Acquire))
+            .cloned()
+            .collect();
+        #[cfg(windows)]
+        let processes = win::processes();
+        let mut jobs: Vec<ForegroundJob> = sessions
+            .iter()
+            .filter_map(|session| {
+                #[cfg(unix)]
+                let pids = foreground_of(session, pids);
+                #[cfg(windows)]
+                let pids = session.info.pid.map(|shell| descendants_of(&processes, shell, pids)).unwrap_or_default();
+                #[cfg(not(any(unix, windows)))]
+                let pids: Vec<u32> = Vec::new();
+                let cwd = session.output.lock().scrollback.cwd.clone();
+                (!pids.is_empty()).then_some(ForegroundJob { id: session.info.id, cwd, pids })
+            })
+            .collect();
+        jobs.sort_by_key(|j| j.id);
+        jobs
+    }
+
     /// What terminal `id` is filed under ([`Self::list_key`]).
     pub fn key_of(&self, id: TerminalId) -> Option<String> {
         self.sessions.lock().get(&id).map(|s| s.key.clone())
@@ -761,6 +797,72 @@ fn busy_sessions(sessions: &[Arc<Session>]) -> Vec<bool> {
         .collect()
 }
 
+/// The processes in the foreground of one terminal ([`TerminalManager::foreground_jobs`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForegroundJob {
+    pub id: TerminalId,
+    /// The shell's directory, as it last reported it.
+    pub cwd: String,
+    pub pids: Vec<u32>,
+}
+
+#[cfg(unix)]
+fn foreground_of(session: &Session, pids: &[u32]) -> Vec<u32> {
+    let Io::Pty { master, .. } = &session.io else { return Vec::new() };
+    let master = master.lock();
+    let (Some(group), Some(fd)) = (master.process_group_leader(), master.as_raw_fd()) else { return Vec::new() };
+    // SAFETY: an all-zero termios is a valid value, filled in by the call; `fd` is the open PTY master.
+    let line_mode = unsafe {
+        let mut termios: libc::termios = std::mem::zeroed();
+        libc::tcgetattr(fd, &mut termios) != 0 || termios.c_lflag & libc::ICANON != 0
+    };
+    if line_mode {
+        return Vec::new();
+    }
+    // SAFETY: plain libc call; a dead pid returns -1.
+    pids.iter().copied().filter(|&pid| unsafe { libc::getpgid(pid as libc::pid_t) } == group).collect()
+}
+
+/// Those of `pids` that descend from `root` (or are it), given every process as `(pid, parent pid)`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn descendants_of(processes: &[(u32, u32)], root: u32, pids: &[u32]) -> Vec<u32> {
+    let parents: HashMap<u32, u32> = processes.iter().copied().collect();
+    // Windows reuses pids, so parent links may form a cycle: the walk is bounded.
+    let descends = |pid: u32| {
+        std::iter::successors(Some(pid), |p| parents.get(p).copied().filter(|&pp| pp != 0)).take(64).any(|p| p == root)
+    };
+    pids.iter().copied().filter(|&pid| descends(pid)).collect()
+}
+
+/// The directory process `pid` works in; `None` where the OS does not tell.
+pub fn process_cwd(pid: u32) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        // SAFETY: an all-zero proc_vnodepathinfo is a valid value of this plain C struct.
+        let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of_val(&info) as libc::c_int;
+        // SAFETY: `info` is a writable buffer of `size` bytes for PROC_PIDVNODEPATHINFO.
+        let got = unsafe {
+            libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDVNODEPATHINFO, 0, (&raw mut info).cast(), size)
+        };
+        if got != size {
+            return None;
+        }
+        let path: Vec<u8> = info.pvi_cdir.vip_path.iter().flatten().map(|&c| c as u8).take_while(|&b| b != 0).collect();
+        (!path.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&path)))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 /// Whether the shell `pid` runs a command, given every process as `(pid, parent pid)`: it
 /// has a child. A `launcher` runs the real shell as its only child, whose children count.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -892,12 +994,26 @@ fn terminate(session: &Session) {
                 std::thread::sleep(Duration::from_millis(25));
             }
             if !exited.load(Ordering::Acquire) {
-                unsafe {
-                    libc::kill(-pid, libc::SIGKILL);
-                    libc::kill(pid, libc::SIGKILL);
-                }
+                force_kill_group(pid);
             }
         });
+    }
+}
+
+/// SIGKILL the shell's process group. The bare pid is not signaled: after the leader
+/// is reaped that id may already belong to another process.
+#[cfg(unix)]
+fn force_kill_group(pid: i32) {
+    unix_kill(-pid, libc::SIGKILL);
+}
+
+#[cfg(unix)]
+fn unix_kill(pid: libc::pid_t, sig: libc::c_int) {
+    #[cfg(test)]
+    tests::record_kill(pid, sig);
+    // SAFETY: plain syscall; a stale pid yields ESRCH rather than affecting this process.
+    unsafe {
+        libc::kill(pid, sig);
     }
 }
 
@@ -1027,6 +1143,9 @@ fn spawn_pump(
 
         loop {
             let now = Instant::now();
+            if drain_deadline.is_some_and(|d| now >= d) {
+                break;
+            }
             let batch_wait = batch_started.map(|t| (t + batch_interval()).saturating_duration_since(now));
             let drain_wait = drain_deadline.map(|t| t.saturating_duration_since(now));
             let wait = match (batch_wait, drain_wait) {
@@ -1297,6 +1416,17 @@ fn default_chere_invoking(shell: &str, user: &BTreeMap<String, String>, inherite
 mod tests {
     use super::*;
 
+    static KILL_TRACE: Mutex<Vec<(libc::pid_t, libc::c_int)>> = Mutex::new(Vec::new());
+    static KILL_TRACE_LOCK: Mutex<()> = Mutex::new(());
+
+    pub(super) fn record_kill(pid: libc::pid_t, sig: libc::c_int) {
+        KILL_TRACE.lock().push((pid, sig));
+    }
+
+    fn take_kill_trace() -> Vec<(libc::pid_t, libc::c_int)> {
+        std::mem::take(&mut *KILL_TRACE.lock())
+    }
+
     #[test]
     fn output_past_the_byte_budget_blocks_the_producer_until_the_pump_drains() {
         let (feed, receiver) = feed();
@@ -1407,6 +1537,7 @@ mod tests {
             cols: 80,
             rows: 24,
             shell_integration: false,
+            use_project_sdks: false,
         }
     }
 
@@ -1447,6 +1578,77 @@ mod tests {
             }
         }
         all
+    }
+
+    #[test]
+    fn drain_deadline_finishes_the_pump_while_output_keeps_arriving() {
+        use std::collections::HashMap;
+        use std::sync::atomic::AtomicBool;
+
+        let id = TerminalId::next();
+        let (events_tx, events_rx) = mpsc::channel();
+        let sink: SharedSink = Arc::new(move |e: IdeEvent| {
+            let _ = events_tx.send(e);
+        });
+        let output = Arc::new(Mutex::new(OutputState::new(String::new(), "test".into(), Box::new(|_| {}))));
+        let exited = Arc::new(AtomicBool::new(false));
+        let sessions: Sessions = Arc::new(Mutex::new(HashMap::new()));
+        let (feed, feed_receiver) = feed();
+        spawn_pump(id, feed_receiver.into_parts(), output, exited, sessions, Arc::new(Mutex::new(sink)), None)
+            .expect("pump");
+        let flood = feed;
+        std::thread::spawn(move || {
+            flood.exited(Some(0));
+            let chunk = vec![b'y'; 16 * 1024];
+            // Saturate the feed before output stops fitting, like a noisy descendant.
+            for _ in 0..4096 {
+                flood.output(&chunk);
+            }
+            loop {
+                flood.output(&chunk);
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match events_rx.recv_timeout(left) {
+                Ok(IdeEvent::TerminalExited { terminal, code }) if terminal == id => {
+                    assert_eq!(code, Some(0));
+                    assert!(Instant::now() < deadline, "TerminalExited took longer than 2s");
+                    return;
+                }
+                Ok(_) => {}
+                Err(RecvTimeoutError::Timeout) => panic!("TerminalExited did not arrive within 2s"),
+                Err(RecvTimeoutError::Disconnected) => panic!("event channel disconnected"),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn descendant_output_after_exit_does_not_hold_terminal_open() {
+        let h = harness();
+        let (info, _output) = spawn_collect(&h, sh("(yes) & exit 0"));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let code = wait_exit_bounded(&h, info.id, deadline);
+        assert_eq!(code, Some(0), "TerminalExited did not arrive within 2s");
+        assert!(Instant::now() < deadline, "TerminalExited arrived only after the drain deadline window");
+    }
+
+    fn wait_exit_bounded(h: &Harness, id: TerminalId, deadline: Instant) -> Option<i32> {
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            match h.events.recv_timeout(left.min(Duration::from_millis(50))) {
+                Ok(IdeEvent::TerminalExited { terminal, code }) if terminal == id => return code,
+                Ok(_) => {}
+                Err(RecvTimeoutError::Timeout) if Instant::now() >= deadline => return None,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return None,
+            }
+        }
     }
 
     #[cfg(unix)]
@@ -1752,6 +1954,53 @@ mod tests {
         assert!(h.manager.is_busy(info.id).is_err());
     }
 
+    /// `foreground_jobs` as `(pids, cwd)` of the test's only terminal, for the test's own children.
+    #[cfg(unix)]
+    fn foreground_pids(h: &Harness) -> Vec<u32> {
+        let out = std::process::Command::new("ps").args(["-x", "-o", "pid="]).output().unwrap();
+        let pids: Vec<u32> =
+            String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse().ok()).collect();
+        assert!(h.manager.foreground_jobs("other", &pids).is_empty());
+        h.manager.foreground_jobs("test", &pids).into_iter().flat_map(|j| j.pids).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn foreground_jobs_are_the_programs_that_read_keys() {
+        let h = harness();
+        let mut opts = sh("");
+        opts.args = vec!["-i".into()];
+        opts.env.insert("ENV".into(), "/dev/null".into());
+        let (info, _rx) = spawn_collect(&h, opts);
+        let wait_for = |what: &str, want: &dyn Fn(&[u32]) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let pids = foreground_pids(&h);
+                if want(&pids) {
+                    return pids;
+                }
+                assert!(Instant::now() < deadline, "{what}: {pids:?}");
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        };
+        let shell = info.pid.unwrap();
+        // A program in line mode (it prints, or reads lines) gets nothing typed into it.
+        h.manager.write(info.id, "stty icanon; sleep 30\n").unwrap();
+        while !h.manager.is_busy(info.id).unwrap() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        wait_for("line mode", &|pids| pids.is_empty());
+        h.manager.write(info.id, "\u{3}").unwrap();
+        while h.manager.is_busy(info.id).unwrap() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        h.manager.write(info.id, "cd / && sh -c 'stty -icanon; sleep 30; :'\n").unwrap();
+        let pids = wait_for("key mode", &|pids| !pids.is_empty() && !pids.contains(&shell));
+        assert_eq!(process_cwd(pids[0]), Some(PathBuf::from("/")));
+        h.manager.kill(info.id).unwrap();
+        assert!(foreground_pids(&h).is_empty());
+    }
+
     #[test]
     fn large_output_is_batched_and_complete() {
         let h = harness();
@@ -1975,14 +2224,44 @@ mod tests {
         drop(feed);
         assert_eq!(wait_exit(&h, info.id), None);
     }
+
+    /// After the shell is reaped its process group is gone. Escalation must not
+    /// SIGKILL the bare pid: that id may already belong to another process.
+    #[test]
+    fn force_kill_does_not_signal_a_pid_after_its_group_is_gone() {
+        use std::os::unix::process::CommandExt;
+        let mut cmd = std::process::Command::new("true");
+        cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        cmd.process_group(0);
+        let mut child = cmd.spawn().expect("true");
+        let pid = child.id() as i32;
+        child.wait().expect("reap group leader");
+        let _trace_guard = KILL_TRACE_LOCK.lock();
+        let _ = take_kill_trace();
+        force_kill_group(pid);
+        let trace = take_kill_trace();
+        let bare: Vec<_> = trace.iter().copied().filter(|(target, _)| *target == pid).collect();
+        assert!(bare.is_empty(), "force_kill_group signaled pid {pid} after its process group was gone: {trace:?}");
+        assert!(
+            trace.iter().any(|(target, sig)| *target == -pid && *sig == libc::SIGKILL),
+            "force_kill_group should still signal the process group: {trace:?}"
+        );
+    }
 }
 
 /// `resolve_shell` / `default_msystem` / `default_chere_invoking` behave the
 /// same on every platform, so their Windows side (Git Bash login start-up,
-/// MSYSTEM, CHERE_INVOKING) is tested everywhere.
+/// MSYSTEM, CHERE_INVOKING) is tested everywhere. So is the process tree that
+/// Windows uses in place of a foreground process group.
 #[cfg(test)]
 mod shell_start_on_every_platform {
     use super::*;
+
+    #[test]
+    fn descendants_survive_parent_cycles() {
+        let processes = [(10, 1), (11, 10), (12, 11), (20, 1), (30, 31), (31, 30)];
+        assert_eq!(descendants_of(&processes, 10, &[10, 12, 20, 30, 99]), [10, 12]);
+    }
 
     #[test]
     fn a_shell_runs_a_command_while_it_has_a_child() {
@@ -2138,6 +2417,7 @@ mod windows_sessions {
             cols: 120,
             rows: 30,
             shell_integration,
+            use_project_sdks: false,
         }
     }
 
@@ -2242,6 +2522,7 @@ mod windows_environment {
             cols: 120,
             rows: 30,
             shell_integration: false,
+            use_project_sdks: false,
         }
     }
 
@@ -2332,6 +2613,7 @@ mod windows_busy {
             cols: 120,
             rows: 30,
             shell_integration,
+            use_project_sdks: false,
         };
         let on_output = Box::new(move |s| {
             let _ = tx.send(s);

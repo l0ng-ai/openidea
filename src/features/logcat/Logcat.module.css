@@ -60,6 +60,17 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* Soft-Wrap off: a message stays on one line and the log scrolls sideways; a long
+   row (and its hover band) grows past the viewport instead of wrapping. */
+.noWrap .row {
+  width: max-content;
+  min-width: 100%;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.noWrap .message {
+  flex: none;
+}
 .row:hover {
   background: var(--bg-hover);
 }

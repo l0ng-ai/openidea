@@ -46,17 +46,23 @@ openidea .                              # open the current folder as a project
 openidea src/main.rs README.md          # open files
 openidea --line 12 --column 5 src/main.rs
 openidea src/main.rs:12:5               # same, as path:line:column
+openidea --new-window notes.md          # open a file in a window of its own
 openidea diff before.txt after.txt      # compare two files
 openidea                                # bring OpenIDEA to the front
 ```
 
-- Folders open as projects. Files open in the window of the project that contains them, or on their own when no open project does.
+- Folders open as projects. Files open in the window of the project that contains them, otherwise in the active project window, or on their own when no project is open.
 - Lines and columns start at 1. `--line` and `--column` apply to the next path.
 - `path:line` and `path:line:column` are read as a position only when no file with that exact name exists.
 - Relative paths resolve against the current directory.
 - Use `--` before a file name that starts with `-`, or before a file named `diff`.
 
 ## Options
+
+<ParamField path="--new-window">
+  Open the files in a window of their own, even when a project window is active. A folder that is already open keeps its
+  window.
+</ParamField>
 
 <ParamField path="--line <n>">Put the caret on line `n` of the next file.</ParamField>
 

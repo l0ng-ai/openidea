@@ -122,12 +122,12 @@ test("checks out either a local branch or the detached revision from a commit", 
 test.describe("phone log branch actions", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 375, height: 667 } });
 
-  test("the actions button targets the linked branch without advancing to commits", async ({ page }) => {
+  test("the branch menu targets the linked branch without advancing to commits", async ({ page }) => {
     await page.goto("/");
     await page.locator("[data-mobile-shell]").waitFor();
     await openGitLog(page);
     const tree = page.getByRole("tree", { name: "Branches" });
-    await tree.getByRole("button", { name: "Actions for topic" }).tap();
+    await tree.getByRole("treeitem", { name: /topic/ }).click({ button: "right" });
     await expect(tree).toBeVisible();
     await page.getByRole("menuitem", { name: "Checkout", exact: true }).tap();
     await expect

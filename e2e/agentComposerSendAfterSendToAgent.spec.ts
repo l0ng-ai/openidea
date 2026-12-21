@@ -92,16 +92,24 @@ for (const [preset, send] of [
   }
 }
 
-test("switching editor tabs leaves the agent composer free of automatic attachments", async ({ workbench: page }) => {
+test("open file context follows the editor and can be removed by keyboard", async ({ workbench: page }) => {
   await openFromTree(page, "README.md");
   await seed(page, "toolWindow", "intellij-windows");
-  const box = messageBox(page);
-  await expect(box).toBeVisible();
   const remove = page.getByRole("button", { name: "Remove Open File" });
-  await expect(remove).toHaveCount(0);
+  const box = messageBox(page);
+  await expect(remove).toBeVisible();
+  await expect(remove.locator("..")).toHaveAttribute("title", "README.md");
   await box.focus();
-  await page.keyboard.insertText("explain");
-  await openFromTree(page, "App.tsx");
-  await expect(box).toHaveText("explain");
+  await page.keyboard.press("Backspace");
   await expect(remove).toHaveCount(0);
+  await page.keyboard.insertText("explain");
+  await page.keyboard.press("Control+Enter");
+  await expect(page.locator("html")).toHaveAttribute("data-agent-prompt-count", "1");
+  await expect(remove).toHaveCount(0);
+  await openFromTree(page, "App.tsx");
+  await expect(remove.locator("..")).toHaveAttribute("title", "App.tsx");
+  await remove.focus();
+  await page.keyboard.press("Enter");
+  await expect(remove).toHaveCount(0);
+  await expect(box).toBeFocused();
 });

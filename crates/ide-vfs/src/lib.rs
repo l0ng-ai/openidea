@@ -6,6 +6,7 @@ mod compare;
 mod decode_stream;
 mod encoding;
 mod ops;
+mod packages;
 mod private;
 mod rules;
 mod watch;
@@ -20,12 +21,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use archive::{
-    ARCHIVE_EXTENSIONS, archive_entry_path, archive_root, is_archive_file, is_archive_path, read_archive_dir,
-    read_archive_entry, split_archive_path,
+    ARCHIVE_EXTENSIONS, archive_entry_path, archive_file_names, archive_root, is_archive_file, is_archive_path,
+    read_archive_dir, read_archive_entry, split_archive_path,
 };
 pub use bytes::{
     ByteRange, FileProbe, MAX_IMAGE_SIZE, MAX_RANGE_LEN, base64, content_path_allowed, image_mime, on_local_drive,
-    probe, read_data_url, read_range, same_share,
+    probe, read_data_url, read_image_head, read_range, same_share,
 };
 pub use compare::{
     DirectoryCompareEntry, DirectoryCompareMode, DirectoryCompareProgress, DirectoryCompareStatus, DirectorySyncAction,
@@ -39,6 +40,7 @@ pub use encoding::{
     encode_properties_ascii, save_file, save_file_strict, save_properties_text, sync, sync_file, write_atomic,
     write_atomic_private, write_atomic_strict, write_atomic_unsynced,
 };
+pub use packages::find_package_dir;
 pub use private::create_private_dir;
 pub use rules::ExcludeMatcher;
 #[cfg(windows)]
@@ -166,6 +168,8 @@ pub(crate) fn read_dir_with(
     let base = gitignore.repo_root().or(exclude_base).unwrap_or(dir).to_path_buf();
     let excludes = ExcludeMatcher::new(excludes);
 
+    // Some file system drivers (WinBtrfs) list an entry more than once: the tree keys rows by path.
+    let mut seen = std::collections::HashSet::new();
     let listed: Vec<fs::DirEntry> = fs::read_dir(dir)?
         .filter_map(|entry| match entry {
             Ok(e) => Some(e),
@@ -174,6 +178,7 @@ pub(crate) fn read_dir_with(
                 None
             }
         })
+        .filter(|e| seen.insert(e.file_name()))
         .collect();
     // On Windows `DirEntry::metadata` comes with the listing (FindNextFileW) at no further
     // cost; a separate stat per entry was one network round trip each on an SMB share.

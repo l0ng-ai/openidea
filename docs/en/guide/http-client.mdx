@@ -69,12 +69,13 @@ Each occurrence of a dynamic variable generates a new value. In requests with pr
 
 Dynamic variables:
 
-| Variable                                | Value                                    |
-| --------------------------------------- | ---------------------------------------- |
-| `{{$uuid}}`, `{{$random.uuid}}`         | A random UUID                            |
-| `{{$timestamp}}`                        | Current Unix time in seconds             |
-| `{{$isoTimestamp}}`                     | Current UTC time, `YYYY-MM-DDTHH:MM:SSZ` |
-| `{{$randomInt}}`, `{{$random.integer}}` | A random integer from 0 to 999           |
+| Variable                                | Value                                                                                                |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `{{$uuid}}`, `{{$random.uuid}}`         | A random UUID                                                                                        |
+| `{{$timestamp}}`                        | Current Unix time in seconds                                                                         |
+| `{{$isoTimestamp}}`                     | Current UTC time, `YYYY-MM-DDTHH:MM:SSZ`                                                             |
+| `{{$randomInt}}`, `{{$random.integer}}` | A random integer from 0 to 999                                                                       |
+| `{{$random.integer(from, to)}}`         | A random integer from `from` up to, but not including, `to`, such as `{{$random.integer(100, 500)}}` |
 
 ### Environments
 
@@ -136,8 +137,19 @@ OpenIDEA indexes Spring Web endpoints (`@RestController` / `@Controller` classes
 - A gutter icon on each mapping and controller. **Generate Request in HTTP Client** and **Generate Requests for Controller** (also in the editor context menu and as intentions) add requests to a scratch file `generated-requests.http` and open it.
 - A globe icon before each mapping path opens **Actions for URL** (also <kbd>Alt</kbd>+<kbd>Enter</kbd> on that line): **Copy Full URL**, **Generate Request in HTTP Client**, and **Show All Endpoints of Module**.
 - Generated requests use `http://localhost:<server.port>` plus the context path from `application.properties` or `application.yml` (port 8080 by default). Path variables become `{{var}}`, and a JSON skeleton of the `@RequestBody` type is filled in.
+- When the HTTP Client environments define `host` (or `baseUrl`), generated requests from any framework write it as `{{host}}` instead of the address. The variable must resolve for `generated-requests.http`: in the environment selected there, or in `$shared` when none is selected. Its files are the ones in the scratches folder, else in the project root; files in subfolders do not apply. Without such a variable the request keeps the literal address. Select the environment before generating. The request is written so that it stays valid when you switch environments: if any value has a scheme, an `http` request is written as `{{host}}/…` and the client adds `http://` to bare values. When no single text suits all values (some end in `/` and others do not, or they disagree on including the context path, or the server is `https` and only some values have a scheme), the request keeps the literal address.
 - Search Everywhere has an **Endpoints** tab.
 - In a `.http` file, URL completion after the method suggests known endpoints.
+
+### JAX-RS
+
+JAX-RS (`jakarta.ws.rs` and `javax.ws.rs`) resources in Java and Kotlin are indexed next to Spring:
+
+- Classes annotated with `@Path` (as well as unimplemented JAX-RS interfaces such as OpenAPI-generated APIs, and resource classes inheriting method annotations or `default` methods from an interface or base class) and their methods annotated with `@GET`, `@POST`, `@PUT`, `@DELETE`, `@PATCH`, `@HEAD`, `@OPTIONS` or custom `@HttpMethod` meta-annotations are indexed with the class and method paths joined.
+- `@ApplicationPath` on an `Application` (or Jersey `ResourceConfig`) subclass and Quarkus's `quarkus.rest.path` / `quarkus.resteasy*.path` properties in `application.properties` or `application.yml` prefix every path in that module.
+- Sub-resource locators (`@Path` methods without an HTTP method) are followed to the returned class (including `Class<T>` and nested locators).
+- Regex path templates such as `{id: \d+}` are normalized to `{id}`, and `@Consumes` / `@Produces`, `@QueryParam` / `@HeaderParam` / `@DefaultValue` and entity body types feed generated requests (using `quarkus.http.port` / `quarkus.http.root-path` or `server.port` when configured).
+- The routes appear in the **Endpoints** tool window (under the **JAX-RS** framework filter) and Search Everywhere's **Endpoints** tab, complete and navigate in `.http` files, and get gutter icons and **Actions for URL** on `@Path` literals.
 
 ### Flask and FastAPI
 
@@ -181,7 +193,7 @@ In Java and Kotlin `@FeignClient` interfaces, click the **Go to Feign Endpoint**
 
 The built-in index matches HTTP methods and literal paths, including whole `{variable}` segments. A literal Feign `name` or `value` narrows candidates against an unambiguous `spring.application.name` in the destination module's `src/main/resources/application.properties`, `.yml` or `.yaml` (also under `resources/config`). Configuration is never inherited from a parent module or test sources. Conflicting profile names, dynamic or missing identities, and clients with explicit/dynamic `url` retain method/path candidates. No HTTP request is sent.
 
-To see which Feign interfaces declare a request to a Spring endpoint, open the endpoint’s gutter menu and choose **Find Feign Clients**. You can also invoke the action from the editor menu or Find Action with the caret in the controller method. A single service match opens directly. When several clients match, the chooser shows each interface method and its source path. Clients whose service cannot be established appear below known matches as **Possible match**, even when only one is found. A client known to target another service is excluded.
+To see what calls a Spring endpoint, open the endpoint’s gutter menu and choose **Find Clients**. You can also invoke the action from the editor menu or Find Action with the caret in the controller method. The chooser lists Feign interface methods together with `RestTemplate`, `WebClient` and `RestClient` calls whose URL is a single string literal, each call named after the method that makes it. The project is searched for those calls only when you run the action. A single service match opens directly. When a file could not be read, the search stopped early or more than 256 clients were found, a warning says the results may be incomplete and the chooser is shown instead; **Go to Feign Endpoint** does the same. Clients whose service cannot be established, such as a call to `localhost` or to a path without a host, appear below known matches as **Possible match**, even when only one is found. A client known to target another service is excluded.
 
 Navigation reads local source and module configuration, including unsaved editor changes. Custom source sets, composed or aliased annotations, inherited mappings, dynamic mapping paths, `@RequestLine`, Ant/regex path patterns, and runtime service discovery are outside its scope.
 

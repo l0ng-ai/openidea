@@ -4,6 +4,7 @@
 //! themselves are in `wit_host`.
 
 use crate::limiter::PluginLimiter;
+use crate::plugin_stderr::{DrainedStderr, LOG_CAP, PluginStderr};
 use crate::types::{
     CodeAction, CommitDraft, CommitProblem, CompletionItem, ConsoleLinkRule, FileOperation, InlineSuggestion,
     LineMarker, Location, PluginCompletionItemRef, PluginHover, PluginInlayHint, PluginResolvableCompletionList,
@@ -44,13 +45,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use wasmtime::component::{Component, HasSelf, Linker, Resource, ResourceTable};
 use wasmtime::{Config, Engine, Store, UpdateDeadline};
-use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 use crate::wit_host::execution_configurations_bindings::exports::openidea::plugin::execution_configurations as wit_exec;
 use crate::wit_host::execution_configurations_bindings::openidea::plugin::launch_configurations as wit_exec_launch;
 use crate::wit_host::hover_append_bindings::exports::openidea::plugin::hover_append_provider as wit_ha;
 use crate::wit_host::launch_configurations_bindings::exports::openidea::plugin::launch_configurations as wit_launch;
+use crate::wit_host::rendered_doc_bindings::exports::openidea::plugin::rendered_doc_provider as wit_rd;
 use crate::wit_host::run_configurations_bindings::exports::openidea::plugin::run_configurations as wit_configs;
 use crate::wit_host::test_results_bindings::exports::openidea::plugin::test_results as wit_tests;
 use bindings::openidea::plugin::events as wit_events;
@@ -73,13 +74,13 @@ use views_bindings::exports::openidea::plugin::view_provider as wit_view;
 use views_bindings::openidea::plugin::view_types as wit_vt;
 
 /// The API version of the world above, `major.minor` of [`host_api`].
-pub const API_VERSION: &str = "1.24";
+pub const API_VERSION: &str = "1.25";
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub(crate) const MAX_TEXT: usize = 1 << 20;
 /// The most text, and the most PNG bytes, `ui.read-clipboard` returns.
 pub const MAX_CLIPBOARD_BYTES: usize = 16 << 20;
 pub(crate) const MAX_TITLE: usize = 256;
-const STDERR_CAPACITY: usize = 256 << 10;
+const STDERR_CAPACITY: usize = LOG_CAP;
 /// Message of a call interrupted through [`Runtime::cancel_handle`].
 pub const CANCELLED: &str = "was cancelled";
 
@@ -404,6 +405,7 @@ pub trait HostApi: Send + Sync {
         timeout: Duration,
     ) -> Result<(), HostError>;
     /// Register the session before presenting it as an activation reply or a standalone event.
+    /// A `standalone` review of a key, path and diff already open in `client` gets its session back.
     fn register_diff_review(
         &self,
         client: &str,
@@ -411,6 +413,7 @@ pub trait HostApi: Send + Sync {
         key: String,
         path: &str,
         review: &crate::DiffReview,
+        standalone: bool,
     ) -> Result<String, HostError>;
     fn show_diff_review(
         &self,
@@ -419,6 +422,7 @@ pub trait HostApi: Send + Sync {
         diff: crate::FileDiff,
         path: String,
         review: crate::DiffReview,
+        at: Option<crate::DiffPosition>,
     );
     fn close_diff_review(&self, client: &str, session: &str);
     fn reply_diff_review(
@@ -631,6 +635,8 @@ pub trait HostApi: Send + Sync {
     fn document(&self, path: &Path) -> Option<(u64, String)>;
     /// Ask visible editors for this plugin's line markers again.
     fn refresh_line_markers(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError>;
+    /// Ask visible editors for this plugin's rendered documentation again (API 1.25).
+    fn refresh_rendered_docs(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError>;
     /// Applies edits to the open document at `path` if it is still at `version`.
     fn apply_edits(
         &self,
@@ -882,6 +888,19 @@ pub trait HostApi: Send + Sync {
     -> Result<(), HostError>;
     /// The IDE's UI language as a BCP 47 tag.
     fn locale(&self) -> String;
+    /// HTTP Client environment selected in `client`'s window for `path`, or selected there last.
+    fn http_environment(&self, _client: Option<&str>, _path: Option<&str>) -> Option<String> {
+        None
+    }
+    /// Sets the active HTTP Client environment in `client`'s window for `path` (or active `.http` editor).
+    fn set_http_environment(
+        &self,
+        _client: Option<&str>,
+        _path: Option<&str>,
+        _environment: Option<&str>,
+    ) -> Result<(), HostError> {
+        Ok(())
+    }
     /// A setting of the plugin as JSON (project over global over the schema default).
     fn setting(&self, root: Option<&Path>, key: &str) -> Option<String>;
     /// Reads and decodes a text file outside the project, whose real path an
@@ -1137,8 +1156,7 @@ pub struct StoreData {
     wasi: WasiCtx,
     pub(crate) table: ResourceTable,
     limiter: PluginLimiter,
-    stderr: MemoryOutputPipe,
-    stderr_seen: usize,
+    stderr: PluginStderr,
     pub(crate) plugin_id: String,
     pub(crate) granted: Vec<Capability>,
     pub(crate) subject: ide_extension::ledger::Subject,
@@ -1175,11 +1193,8 @@ impl WasiView for StoreData {
 
 impl StoreData {
     /// New guest stderr output since the last call (panic messages, eprintln!).
-    fn drain_stderr(&mut self) -> String {
-        let all = self.stderr.contents();
-        let new = String::from_utf8_lossy(&all[self.stderr_seen.min(all.len())..]).into_owned();
-        self.stderr_seen = all.len();
-        new
+    fn drain_stderr(&mut self) -> DrainedStderr {
+        self.stderr.drain()
     }
 }
 
@@ -1310,6 +1325,7 @@ struct Exports {
     diagnostics: Option<crate::wit_host::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider::Guest>,
     hover: Option<wit_hover::Guest>,
     hover_append: Option<wit_ha::Guest>,
+    rendered_doc: Option<wit_rd::Guest>,
     commit_checks: Option<wit_cc::Guest>,
     inlay: Option<wit_inlay::Guest>,
     syntax_decorations: Option<wit_syn::Guest>,
@@ -1328,6 +1344,8 @@ struct Exports {
 
 /// Most results one syntax call may return (more are dropped).
 const MAX_SYNTAX_ITEMS: usize = 200_000;
+/// Most HTML one `rendered-doc` provider may return (API 1.25).
+const MAX_RENDERED_DOC_HTML: usize = 256 << 10;
 /// Most events per delivered batch.
 const MAX_BATCH: usize = 1000;
 
@@ -1381,6 +1399,10 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
             kind: "input-mode-changed".into(),
             data: serde_json::to_string(&mode).expect("mode serializes"),
         }),
+        WorkbenchEvent::InputMethodChanged(state) => wit_events::Event::Other(wit_types::Extension {
+            kind: "input-method-changed".into(),
+            data: serde_json::to_string(&state).expect("input method state serializes"),
+        }),
         WorkbenchEvent::CaretMoved(caret) => wit_events::Event::Other(wit_types::Extension {
             kind: "caret-moved".into(),
             data: serde_json::json!({
@@ -1408,6 +1430,10 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
         WorkbenchEvent::AgentLimitsChanged(value) => wit_events::Event::Other(wit_types::Extension {
             kind: "agent-limits-changed".into(),
             data: serde_json::to_string(&value).expect("agent limits event serializes"),
+        }),
+        WorkbenchEvent::HttpEnvironmentChanged(value) => wit_events::Event::Other(wit_types::Extension {
+            kind: "http-environment-changed".into(),
+            data: serde_json::to_string(&value).expect("http environment event serializes"),
         }),
         WorkbenchEvent::EditorFocused(p) => wit_events::Event::EditorFocused(p),
         WorkbenchEvent::VcsChanged(p) => wit_events::Event::VcsChanged(p),
@@ -1442,7 +1468,7 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
 
 impl Runtime {
     pub fn instantiate(engine: &PluginEngine, component: &Component, setup: RuntimeSetup) -> Result<Self, String> {
-        let stderr = MemoryOutputPipe::new(STDERR_CAPACITY);
+        let stderr = PluginStderr::new();
         // No preopened dirs, env, args or network: host imports are the only way out.
         let wasi = WasiCtx::builder().stderr(stderr.clone()).build();
         let now = Instant::now();
@@ -1456,7 +1482,6 @@ impl Runtime {
             table: ResourceTable::new(),
             limiter: PluginLimiter::new(&setup.limits),
             stderr,
-            stderr_seen: 0,
             plugin_id: setup.plugin_id,
             granted: setup.granted,
             subject: setup.subject,
@@ -1505,6 +1530,7 @@ impl Runtime {
         use crate::wit_host::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider as wit_diag;
         let diagnostics_indices = wit_diag::GuestIndices::new(&pre).ok();
         let hover_append_indices = wit_ha::GuestIndices::new(&pre).ok();
+        let rendered_doc_indices = wit_rd::GuestIndices::new(&pre).ok();
         let hover_indices = wit_hover::GuestIndices::new(&pre).ok();
         let commit_check_indices = wit_cc::GuestIndices::new(&pre).ok();
         let inlay_indices = wit_inlay::GuestIndices::new(&pre).ok();
@@ -1577,6 +1603,7 @@ impl Runtime {
             None => None,
         };
         let hover_append = hover_append_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let rendered_doc = rendered_doc_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let hover = match hover_indices {
             Some(indices) => Some(indices.load(&mut store, &instance).map_err(api_hint)?),
             None => None,
@@ -1628,6 +1655,7 @@ impl Runtime {
                 diagnostics,
                 hover,
                 hover_append,
+                rendered_doc,
                 commit_checks,
                 inlay,
                 syntax_decorations,
@@ -2444,6 +2472,32 @@ impl Runtime {
             .map(|result| result.filter(|value| !value.trim().is_empty() && value.len() <= (16 << 10)))
     }
 
+    /// Alternate HTML for one rendered doc comment, from memory (API 1.25).
+    pub fn provide_rendered_doc(
+        &mut self,
+        doc: &crate::RenderedDoc,
+        invocation: Invocation,
+        timeout: Duration,
+    ) -> Result<Option<String>, CallError> {
+        if !self.store.data().granted.iter().any(|grant| grant.covers(&Capability::EditorRead)) {
+            return Ok(None);
+        }
+        if self.exports.rendered_doc.is_none() {
+            return Err(CallError::missing_export("rendered-doc-provider"));
+        }
+        let d = wit_rd::RenderedDoc {
+            path: to_ipc(&doc.path),
+            language: doc.language.clone(),
+            style: doc.style.clone(),
+            start: doc.start,
+            end: doc.end,
+            text: doc.text.clone(),
+            html: doc.html.clone(),
+        };
+        self.call(invocation, timeout, |e, store| e.rendered_doc.as_ref().expect("checked").call_render(store, &d))
+            .map(|result| result.filter(|html| !html.trim().is_empty() && html.len() <= MAX_RENDERED_DOC_HTML))
+    }
+
     pub fn provide_hover(
         &mut self,
         doc: &ProviderDocument,
@@ -2836,8 +2890,8 @@ impl Runtime {
             data.host.task_end(id);
         }
         let stderr = data.drain_stderr();
-        if !stderr.trim().is_empty() {
-            tracing::info!(plugin = %data.plugin_id, "stderr: {}", stderr.trim_end());
+        if !stderr.log.trim().is_empty() {
+            tracing::info!(plugin = %data.plugin_id, "stderr: {}", clip(stderr.log, STDERR_CAPACITY).trim_end());
         }
         let active_fuel = data.active_fuel;
         match result {
@@ -2845,10 +2899,8 @@ impl Runtime {
             Err(e) => {
                 let mut msg = describe_trap(&e, &self.limits, active_fuel);
                 // Typically the panic message: "panicked at src/lib.rs:1:2:\nboom".
-                let detail: Vec<&str> =
-                    stderr.lines().filter(|l| !l.trim().is_empty() && !l.starts_with("note:")).collect();
-                if !detail.is_empty() {
-                    let tail = detail[detail.len().saturating_sub(4)..].join("\n");
+                if !stderr.tail.is_empty() {
+                    let tail = stderr.tail.join("\n");
                     msg = format!("{msg}\n{}", clip(tail, 1024));
                 }
                 Err(CallError::Trap(msg))
@@ -3802,13 +3854,13 @@ mod tests {
     fn the_revision_comparison_import_links() {
         let engine = PluginEngine::new().unwrap();
         let fixture = r#"(component
-            (import "openidea:plugin/types@1.24.0" (instance $types
+            (import "openidea:plugin/types@1.25.0" (instance $types
                 (type $error (variant (case "denied" string) (case "stale")
                     (case "not-found" string) (case "invalid" string)
                     (case "cancelled") (case "failed" string)))
                 (export "error" (type (eq $error)))))
             (alias export $types "error" (type $error))
-            (import "openidea:plugin/views@1.24.0" (instance
+            (import "openidea:plugin/views@1.25.0" (instance
                 (export "error" (type $view-error (eq $error)))
                 (type $comparison (record (field "repository" string)
                     (field "left" string) (field "right" string)

@@ -158,16 +158,103 @@ pub fn classify(
 }
 
 const GO_BUILDINFO_MAGIC: &[u8] = b"\xff Go buildinf:";
-/// Go binaries carry their build info near the start of the data segment.
+/// Fallback scan for files that are not a recognised executable image.
 const GO_SCAN_LIMIT: u64 = 96 << 20;
+const GO_BINARY_CACHE_CAP: usize = 4096;
+const GO_BUILDINFO_SECTIONS: [&str; 2] = [".go.buildinfo", "__go_buildinfo"];
+
+struct GoBinaryCacheEntry {
+    size: u64,
+    modified: std::time::SystemTime,
+    is_go: bool,
+}
+
+fn go_binary_cache() -> &'static parking_lot::Mutex<std::collections::HashMap<std::path::PathBuf, GoBinaryCacheEntry>> {
+    static CACHE: std::sync::OnceLock<
+        parking_lot::Mutex<std::collections::HashMap<std::path::PathBuf, GoBinaryCacheEntry>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()))
+}
 
 /// Whether `exe` is a Go binary (has a `Go buildinf:` header). System locations are skipped.
 pub fn is_go_binary(exe: &str) -> bool {
-    use std::io::Read;
     let skip = ["/System/", "/usr/", "/bin/", "/sbin/", "/Library/Apple/", "/Applications/"];
     if skip.iter().any(|p| exe.starts_with(p)) || is_windows_system(exe) || !Path::new(exe).is_absolute() {
         return false;
     }
+    let path = Path::new(exe);
+    let Ok(meta) = std::fs::metadata(path) else { return false };
+    if !meta.is_file() {
+        return false;
+    }
+    let size = meta.len();
+    let modified = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+    {
+        let cache = go_binary_cache().lock();
+        if let Some(entry) = cache.get(path)
+            && entry.size == size
+            && entry.modified == modified
+        {
+            return entry.is_go;
+        }
+    }
+    let is_go = detect_go_binary(exe);
+    let mut cache = go_binary_cache().lock();
+    if cache.len() >= GO_BINARY_CACHE_CAP && !cache.contains_key(path) {
+        cache.clear();
+    }
+    cache.insert(path.to_path_buf(), GoBinaryCacheEntry { size, modified, is_go });
+    is_go
+}
+
+fn detect_go_binary(exe: &str) -> bool {
+    let Ok(file) = std::fs::File::open(exe) else { return false };
+    // SAFETY: the executable is opened read-only; a concurrent replace changes size or mtime
+    // and misses the cache on the next lookup.
+    match unsafe { memmap2::Mmap::map(&file) } {
+        Ok(mmap) => go_buildinfo_in_image(&mmap).unwrap_or_else(|| scan_go_buildinfo(&mmap)),
+        Err(_) => scan_go_buildinfo_file(exe),
+    }
+}
+
+/// `Some` when `data` is an ELF, Mach-O or PE image: true if the section Go's linker puts build
+/// info in holds the marker. A PE image has no section of its own for it, it is in `.data`.
+fn go_buildinfo_in_image(data: &[u8]) -> Option<bool> {
+    match object::FileKind::parse(data).ok()? {
+        object::FileKind::MachOFat32 => Some(fat_has_go_buildinfo::<object::read::macho::FatArch32>(data)),
+        object::FileKind::MachOFat64 => Some(fat_has_go_buildinfo::<object::read::macho::FatArch64>(data)),
+        object::FileKind::Elf32 | object::FileKind::Elf64 | object::FileKind::MachO32 | object::FileKind::MachO64 => {
+            Some(parsed_has_go_buildinfo(data, &GO_BUILDINFO_SECTIONS))
+        }
+        object::FileKind::Pe32 | object::FileKind::Pe64 => Some(parsed_has_go_buildinfo(data, &[".data"])),
+        _ => None,
+    }
+}
+
+fn fat_has_go_buildinfo<Fat: object::read::macho::FatArch>(data: &[u8]) -> bool {
+    let Ok(fat) = object::read::macho::MachOFatFile::<Fat>::parse(data) else { return false };
+    fat.arches()
+        .iter()
+        .any(|arch| arch.data(data).ok().is_some_and(|data| parsed_has_go_buildinfo(data, &GO_BUILDINFO_SECTIONS)))
+}
+
+fn parsed_has_go_buildinfo(data: &[u8], sections: &[&str]) -> bool {
+    use object::{Object, ObjectSection};
+    let Ok(file) = object::File::parse(data) else { return false };
+    sections.iter().any(|name| {
+        file.section_by_name(name)
+            .and_then(|section| section.data().ok())
+            .is_some_and(|section| memchr::memmem::find(section, GO_BUILDINFO_MAGIC).is_some())
+    })
+}
+
+fn scan_go_buildinfo(data: &[u8]) -> bool {
+    let limit = data.len().min(GO_SCAN_LIMIT as usize);
+    memchr::memmem::find(&data[..limit], GO_BUILDINFO_MAGIC).is_some()
+}
+
+fn scan_go_buildinfo_file(exe: &str) -> bool {
+    use std::io::Read;
     let Ok(file) = std::fs::File::open(exe) else { return false };
     let mut reader = std::io::BufReader::with_capacity(1 << 20, file.take(GO_SCAN_LIMIT));
     let finder = memchr::memmem::Finder::new(GO_BUILDINFO_MAGIC);
@@ -534,6 +621,102 @@ mod tests {
         assert!(is_go_binary(go.to_str().unwrap()));
         assert!(!is_go_binary(other.to_str().unwrap()));
         assert!(!is_go_binary("/usr/bin/true"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn caches_go_binary_verdict_until_the_file_changes() {
+        let dir = std::env::temp_dir().join(format!("openidea-attach-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bin");
+        std::fs::write(&path, vec![0u8; 4096]).unwrap();
+        assert!(!is_go_binary(path.to_str().unwrap()));
+        let mut bytes = vec![0u8; (1 << 20) - 5];
+        bytes.extend_from_slice(GO_BUILDINFO_MAGIC);
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(is_go_binary(path.to_str().unwrap()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ignores_go_magic_outside_the_buildinfo_section() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("openidea-attach-section-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let native = dir.join("native");
+        std::fs::copy(std::env::current_exe().unwrap(), &native).unwrap();
+        assert!(!is_go_binary(native.to_str().unwrap()));
+        let mut file = std::fs::OpenOptions::new().append(true).open(&native).unwrap();
+        file.write_all(&vec![0u8; 2 << 20]).unwrap();
+        file.write_all(GO_BUILDINFO_MAGIC).unwrap();
+        drop(file);
+        assert!(
+            !is_go_binary(native.to_str().unwrap()),
+            "a marker past the executable image must not classify a native binary as Go"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A minimal x86-64 PE image with a read-only `.rdata` and a writable `.data` section.
+    fn pe_image(rdata: &[u8], data: &[u8]) -> Vec<u8> {
+        const RAW_SIZE: usize = 0x200;
+        let mut image = vec![0u8; 0x40];
+        image[..2].copy_from_slice(b"MZ");
+        image[0x3c] = 0x40;
+        image.extend_from_slice(b"PE\0\0");
+        image.extend_from_slice(&0x8664u16.to_le_bytes()); // Machine
+        image.extend_from_slice(&2u16.to_le_bytes()); // NumberOfSections
+        image.extend_from_slice(&[0; 12]);
+        image.extend_from_slice(&112u16.to_le_bytes()); // SizeOfOptionalHeader
+        image.extend_from_slice(&[0; 2]);
+        image.extend_from_slice(&0x20bu16.to_le_bytes()); // PE32+, no data directories
+        image.extend_from_slice(&[0; 110]);
+        for (i, (name, flags)) in
+            [(b".rdata\0\0", 0x4000_0040u32), (b".data\0\0\0", 0xc000_0040)].into_iter().enumerate()
+        {
+            image.extend_from_slice(name);
+            for field in [RAW_SIZE, 0x1000 * (i + 1), RAW_SIZE, RAW_SIZE * (i + 1)] {
+                image.extend_from_slice(&(field as u32).to_le_bytes());
+            }
+            image.extend_from_slice(&[0; 12]);
+            image.extend_from_slice(&flags.to_le_bytes());
+        }
+        for (i, content) in [rdata, data].into_iter().enumerate() {
+            image.resize(RAW_SIZE * (i + 1), 0);
+            image.extend_from_slice(content);
+        }
+        image.resize(RAW_SIZE * 3, 0);
+        image
+    }
+
+    #[test]
+    fn finds_go_magic_only_in_the_data_section_of_a_pe_image() {
+        assert_eq!(go_buildinfo_in_image(&pe_image(b"", GO_BUILDINFO_MAGIC)), Some(true));
+        assert_eq!(go_buildinfo_in_image(&pe_image(GO_BUILDINFO_MAGIC, b"")), Some(false));
+        let mut appended = pe_image(b"", b"");
+        appended.extend_from_slice(GO_BUILDINFO_MAGIC);
+        assert_eq!(go_buildinfo_in_image(&appended), Some(false));
+    }
+
+    #[test]
+    fn detects_a_real_go_executable() {
+        let dir = std::env::temp_dir().join(format!("openidea-attach-real-go-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        if std::process::Command::new("go").arg("version").output().is_err() {
+            std::fs::remove_dir_all(&dir).unwrap();
+            return;
+        }
+        std::fs::write(dir.join("main.go"), "package main\nfunc main() {}\n").unwrap();
+        let bin = dir.join(if cfg!(windows) { "gobin.exe" } else { "gobin" });
+        let status = std::process::Command::new("go")
+            .args(["build", "-o"])
+            .arg(&bin)
+            .arg("main.go")
+            .current_dir(&dir)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(is_go_binary(bin.to_str().unwrap()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -1,4 +1,4 @@
-package openidea:plugin@1.23.0;
+package openidea:plugin@1.25.0;
 
 interface workspace {
     use types.{error, location};
@@ -156,6 +156,20 @@ interface editor {
     /// These background edits are non-undoable and are not re-emitted as
     /// `document-changed` events.
     apply-edits-at: func(project: borrow<project>, path: string, version: u64, edits: list<text-edit>) -> result<u64, error>;
+
+    /// Ask for this plugin's line markers again in a trusted project (API 1.24).
+    /// A project-relative path targets one file. With none, refresh every editor
+    /// of a declared language. Requests are debounced and hidden tabs wait until
+    /// shown. Available from commands and background events. Returns invalid
+    /// without a line-markers declaration.
+    refresh-line-markers: func(project: borrow<project>, path: option<string>) -> result<_, error>;
+
+    /// Ask for this plugin's rendered documentation again in a trusted project
+    /// (API 1.25). A path targets one file; with none, refresh every rendered
+    /// doc comment of this plugin in the open editors of its declared languages.
+    /// Available from commands and background events. Returns invalid without a
+    /// `rendered-doc` provider declaration.
+    refresh-rendered-docs: func(project: borrow<project>, path: option<string>) -> result<_, error>;
 
     /// A file open in an editor.
     resource text-editor {

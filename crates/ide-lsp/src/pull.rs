@@ -256,8 +256,23 @@ impl LspManager {
         items: Vec<lsp::Diagnostic>,
         enc: crate::text::Encoding,
     ) {
-        if let Some((path, items)) = self.injected_diagnostics(server, &path, enc, items) {
-            server.emit(&self.sink, IdeEvent::Diagnostics { path: path.into(), source: server.name.clone(), items });
+        if let Some(event) = self.diagnostics_event(server, path, items, enc) {
+            server.emit(&self.sink, event);
         }
+    }
+
+    /// The UI event for `items`, or `None` when they belong to no host file.
+    pub(crate) fn diagnostics_event(
+        &self,
+        server: &Server,
+        path: PathBuf,
+        items: Vec<lsp::Diagnostic>,
+        enc: crate::text::Encoding,
+    ) -> Option<IdeEvent> {
+        self.injected_diagnostics(server, &path, enc, items).map(|(path, items)| IdeEvent::Diagnostics {
+            path: path.into(),
+            source: server.name.clone(),
+            items,
+        })
     }
 }

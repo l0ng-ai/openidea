@@ -9,8 +9,10 @@ import {
   registerEditorBanner,
   registerOverlay,
   registerStatusItem,
+  useContributions,
 } from "@/workbench/contributions";
 import { _provideCodePreview, _provideCopyPathChooser, _provideDocumentAttacher, editorsFor } from "@/editor/api";
+import { useDocMeta } from "./model/document";
 import { openCopyPathChooser } from "./copyPathChooser";
 import { isUntitledUri } from "@/platform/virtualDocs";
 import { formatDocument } from "@/editor/lsp/format";
@@ -25,6 +27,8 @@ import {
   snapshotSplitLayouts,
 } from "./splitSizes";
 import { previewExtensions } from "./cm/preview";
+import { customDocuments, documentDirty } from "./model/customDocuments";
+import { releaseKeptViews } from "./model/slot";
 import { registerEditorActions } from "./actions";
 import { registerLibrarySourcesActions } from "./librarySources";
 import { installColorScheme } from "./colorSchemeRuntime";
@@ -60,9 +64,13 @@ export function activate(): void | (() => void) {
     activeCursor: () => ctrl.activeCursor(),
     saveAll: (opts) => ctrl.saveAll(opts),
     copyAs: (path, target) => ctrl.copyAs(path, target),
+    openEncoding: (path) => useDocMeta.getState()[path]?.encoding,
     dirtyDocumentIds: () => [...ctrl.manager.byId.values()].filter((m) => m.getMeta().dirty).map((m) => m.doc),
     untitledDirtyDocumentIds: () =>
       [...ctrl.manager.byId.values()].filter((m) => isUntitledUri(m.path) && m.getMeta().dirty).map((m) => m.doc),
+    dirtyCustomDocumentCount: () =>
+      [...customDocuments(useTabs.getState(), useContributions.getState().editorKinds).values()].filter(documentDirty)
+        .length,
     focus: () => ctrl.focus(),
     openPaths: () => ctrl.openPaths(),
     onOpenTabsChange: (fn) => useTabs.subscribe(fn),
@@ -72,6 +80,7 @@ export function activate(): void | (() => void) {
     onActiveInputChange: (fn, options) => ctrl.onActiveInputChange(fn, options),
     closePath: (path) => ctrl.closePath(path),
     closeInput: (key) => ctrl.closeInput(key),
+    withoutNavigationHistory: (run) => ctrl.withoutNavigationHistory(run),
     reloadFromDisk: (paths) => ctrl.reloadFromDisk(paths),
     suspendAutoSave: () => ctrl.suspendAutoSave(),
     prepareClose: () => ctrl.prepareClose(),
@@ -106,6 +115,9 @@ export function activate(): void | (() => void) {
       return maximizeInSplit(layout, activePane);
     },
     restoreSplitLayouts: (saved) => restoreSplitLayouts(useTabs.getState().layout, saved),
+    releaseCaches: () => {
+      releaseKeptViews();
+    },
   });
   _provideDocumentAttacher((path, options) => ctrl.attachDocument(path, options));
   _provideCopyPathChooser(openCopyPathChooser);

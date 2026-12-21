@@ -24,6 +24,8 @@ struct Seen {
     updates: Vec<(String, Value)>,
     /// `session/request_permission` params.
     asked: Vec<Value>,
+    /// Steer notifications: `(method, id, how many updates came before it)`.
+    steers: Vec<(String, String, usize)>,
 }
 
 struct TestClient {
@@ -34,9 +36,13 @@ struct TestClient {
 
 impl Handler for TestClient {
     fn on_notification(&self, method: &str, params: Value) {
+        let mut seen = self.seen.lock();
         if method == "session/update" {
             let session = params["sessionId"].as_str().unwrap_or_default().to_owned();
-            self.seen.lock().updates.push((session, params["update"].clone()));
+            seen.updates.push((session, params["update"].clone()));
+        } else if method.starts_with("_openidea/steer_") {
+            let at = seen.updates.len();
+            seen.steers.push((method.to_owned(), params["id"].as_str().unwrap_or_default().to_owned(), at));
         }
     }
 
@@ -80,6 +86,7 @@ impl Harness {
             config_dir: Some(config_dir.clone()),
             pending_dir: pending_dir.clone(),
             cwd: cwd.clone(),
+            remote: false,
         };
         let shim = Shim::new(config, cli.clone(), Arc::new(|line| eprintln!("[claude] {line}")));
         let client = super::super::serve(shim, Arc::new(TestClient { seen: seen.clone(), answers: answers.clone() }));
@@ -197,16 +204,16 @@ async fn interrupt(h: &Harness) -> (Outcome, String) {
     (vec![outcome("cancelled", r), outcome("again", again)], s)
 }
 
+fn banana(session: &str) -> Value {
+    json!({ "sessionId": session, "id": "s1", "prompt": [{ "type": "text", "text": "Also end your answer with the word BANANA." }] })
+}
+
 async fn steer(h: &Harness) -> (Outcome, String) {
     let s = h.new_session().await;
     let prompt = h.prompt(&s, "Run the Bash command `sleep 3 && echo done`, then tell me its output in one line.");
     let steer = async {
         tokio::time::sleep(Duration::from_millis(2500)).await;
-        h.request(
-            "_openidea/steer",
-            json!({ "sessionId": s, "prompt": [{ "type": "text", "text": "Also end your answer with the word BANANA." }] }),
-        )
-        .await
+        h.request("_openidea/steer", banana(&s)).await
     };
     let (r, steered) = tokio::join!(prompt, steer);
     (vec![outcome("prompt", r), outcome("steer", steered)], s)
@@ -218,12 +225,7 @@ async fn steer_stop(h: &Harness) -> (Outcome, String) {
     let prompt = h.prompt(&s, "Run the Bash command `sleep 5 && echo done`, then tell me its output in one line.");
     let steer_and_stop = async {
         tokio::time::sleep(Duration::from_millis(3000)).await;
-        let steered = h
-            .request(
-                "_openidea/steer",
-                json!({ "sessionId": s, "prompt": [{ "type": "text", "text": "Also end your answer with the word BANANA." }] }),
-            )
-            .await;
+        let steered = h.request("_openidea/steer", banana(&s)).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         h.client.notify("session/cancel", json!({ "sessionId": s })).unwrap();
         steered
@@ -234,6 +236,24 @@ async fn steer_stop(h: &Harness) -> (Outcome, String) {
         tokio::time::sleep(Duration::from_secs(8)).await;
     }
     (vec![outcome("prompt", r), outcome("steer", steered)], s)
+}
+
+/// Asks Claude to take a steered message at once while it waits for a long tool.
+async fn steer_send_now(h: &Harness) -> (Outcome, String) {
+    let s = h.new_session().await;
+    let prompt = h.prompt(&s, "Run the Bash command `sleep 10 && echo done`, then tell me its output in one line.");
+    let steer_then_now = async {
+        tokio::time::sleep(Duration::from_millis(3000)).await;
+        let steered = h.request("_openidea/steer", banana(&s)).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let now = h.request("_openidea/steer_now", json!({ "sessionId": s, "id": "s1" })).await;
+        (steered, now)
+    };
+    let (r, (steered, now)) = tokio::join!(prompt, steer_then_now);
+    if h.recording {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    (vec![outcome("prompt", r), outcome("steer", steered), outcome("now", now)], s)
 }
 
 async fn subagent(h: &Harness) -> (Outcome, String) {
@@ -278,6 +298,7 @@ const SCENARIOS: &[(&str, ScenarioFn)] = &[
     ("interrupt", |h| Box::pin(interrupt(h))),
     ("steer", |h| Box::pin(steer(h))),
     ("steer_stop", |h| Box::pin(steer_stop(h))),
+    ("steer_send_now", |h| Box::pin(steer_send_now(h))),
     ("subagent", |h| Box::pin(subagent(h))),
     ("resume", |h| Box::pin(resume(h))),
 ];
@@ -447,6 +468,11 @@ impl Replayed {
     fn sent(&self, n: usize) -> Vec<Value> {
         self.cli.sent.lock()[n].clone()
     }
+
+    /// The steer notifications, without where they came.
+    fn steers(&self) -> Vec<(String, String)> {
+        self.h.seen.lock().steers.iter().map(|(method, id, _)| (method.clone(), id.clone())).collect()
+    }
 }
 
 fn replay_cli(processes: Vec<Vec<Frame>>) -> Arc<Replay> {
@@ -460,7 +486,11 @@ fn replay_cli(processes: Vec<Vec<Frame>>) -> Arc<Replay> {
 }
 
 async fn replay(name: &str) -> Replayed {
-    let cli = replay_cli(load_fixture(name));
+    replay_frames(name, load_fixture(name)).await
+}
+
+async fn replay_frames(name: &str, processes: Vec<Vec<Frame>>) -> Replayed {
+    let cli = replay_cli(processes);
     let (config, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let cwd_path = std::fs::canonicalize(cwd.path()).unwrap();
     let h =
@@ -689,6 +719,58 @@ async fn the_ultracode_switch_follows_the_cli() {
     );
 }
 
+/// Claude Code answers for a model it doesn't list: it runs and stays listed, or its refusal is
+/// returned and the session keeps the model it had.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_claude_code_does_not_list_is_sent_as_typed() {
+    let mut process = load_fixture("simple").remove(0);
+    process.truncate(5);
+    let request = |id: &str, model: &str| {
+        Frame::Shim(json!({"type": "control_request", "request_id": id,
+            "request": {"subtype": "set_model", "model": model}}))
+    };
+    process.extend([
+        request("req_3", "relay/glm-6"),
+        Frame::Cli(json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": "req_3", "response": {}}})),
+        request("req_4", "typo"),
+        Frame::Cli(json!({"type": "control_response", "response": {
+            "subtype": "error", "request_id": "req_4", "error": "model typo not found"}})),
+        request("req_5", "relay/glm-6"),
+        Frame::Cli(json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": "req_5", "response": {}}})),
+    ]);
+    let cli = replay_cli(vec![process]);
+    let (dir, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let h = Harness::connect(cli.clone(), dir.path().into(), dir.path().join("p"), cwd.path().into(), Vec::new()).await;
+    let r = h.request("session/new", json!({ "cwd": h.cwd, "mcpServers": [] })).await.unwrap();
+    let session = r["sessionId"].as_str().unwrap().to_owned();
+    let set = |model: &'static str| {
+        h.request("session/set_config_option", {
+            let mut params = json!({ "sessionId": session, "configId": "model", "value": model });
+            params["_meta"] = json!({ "openidea": { "unlistedModel": true } });
+            params
+        })
+    };
+    for _ in 0..2 {
+        let r = set("relay/glm-6").await.unwrap();
+        let options = r["configOptions"].as_array().unwrap();
+        let model = options.iter().find(|o| o["id"] == "model").unwrap();
+        assert_eq!(model["currentValue"], "relay/glm-6");
+        let listed = model["options"].as_array().unwrap().iter().filter(|v| v["value"] == "relay/glm-6").count();
+        assert_eq!(listed, 1);
+        assert!(!options.iter().any(|o| o["id"] == "effort"), "no effort is made up for it");
+        if cli.sent.lock()[0].len() < 5 {
+            let refused = set("typo").await;
+            assert!(
+                matches!(&refused, Err(RpcError::Server { message, .. }) if message.contains("model typo not found")),
+                "{refused:?}"
+            );
+        }
+    }
+    assert!(cli.errors.lock().is_empty(), "{:?}", cli.errors.lock());
+}
+
 /// A Claude Code that doesn't offer ultracode for the session lists no switch and refuses the choice.
 #[tokio::test(flavor = "multi_thread")]
 async fn without_ultracode_the_switch_is_not_listed() {
@@ -777,25 +859,92 @@ async fn replay_interrupt() {
     assert!(r.sent(0).iter().any(|m| m["request"]["subtype"] == "interrupt"));
 }
 
+const TAKEN: &str = "_openidea/steer_taken";
+const DROPPED: &str = "_openidea/steer_dropped";
+
 #[tokio::test(flavor = "multi_thread")]
 async fn replay_steer() {
     let r = replay("steer").await;
-    assert!(r.result("steer").is_ok(), "{:?}", r.result("steer"));
+    assert_eq!(r.result("steer"), &Ok(json!({ "waits": true })));
     assert_eq!(r.stop("prompt"), "end_turn");
     assert!(r.h.text(&r.session, "agent_message_chunk").contains("BANANA"));
     let steer = r.sent(0).into_iter().filter(|m| m["type"] == "user").nth(1).unwrap();
     assert_eq!(steer["priority"], "next");
     assert!(steer["uuid"].as_str().unwrap().ends_with(history::STEER_MARK));
+    // Taken when the tool finished, before the answer that heeds it.
+    let seen = r.h.seen.lock();
+    let [(method, id, at)] = seen.steers.as_slice() else { panic!("{:?}", seen.steers) };
+    assert_eq!((method.as_str(), id.as_str()), (TAKEN, "s1"));
+    let (before, after) = seen.updates.split_at(*at);
+    assert!(before.iter().any(|(_, u)| u["sessionUpdate"] == "tool_call_update" && u["status"] == "completed"));
+    let text = |updates: &[(String, Value)]| -> String {
+        updates.iter().filter_map(|(_, u)| u["content"]["text"].as_str()).collect()
+    };
+    assert!(!text(before).contains("BANANA") && text(after).contains("BANANA"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn replay_steer_stop() {
     let r = replay("steer_stop").await;
-    assert!(r.result("steer").is_ok(), "{:?}", r.result("steer"));
+    assert_eq!(r.result("steer"), &Ok(json!({ "waits": true })));
     assert_eq!(r.stop("prompt"), "cancelled");
     assert!(!r.h.text(&r.session, "agent_message_chunk").contains("BANANA"));
     let interrupt = r.sent(0).into_iter().find(|m| m["request"]["subtype"] == "interrupt").unwrap();
     assert_eq!(interrupt["request"]["cancel_queued"], true);
+    assert_eq!(r.steers(), [(DROPPED.to_owned(), "s1".to_owned())]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_steer_send_now() {
+    let r = replay("steer_send_now").await;
+    assert_eq!(r.result("steer"), &Ok(json!({ "waits": true })));
+    assert!(r.result("now").as_ref().is_ok_and(|now| now["send_now"] == "delivering"), "{:?}", r.result("now"));
+    assert_eq!(r.stop("prompt"), "end_turn");
+    let sent = r.sent(0);
+    let steer = sent.iter().filter(|m| m["type"] == "user").nth(1).unwrap();
+    let interrupt = sent.iter().find(|m| m["request"]["subtype"] == "interrupt").unwrap();
+    assert_eq!(interrupt["request"]["send_now"], true);
+    assert_eq!(interrupt["request"]["message_uuid"], steer["uuid"]);
+    assert_eq!(r.steers(), [(TAKEN.to_owned(), "s1".to_owned())]);
+}
+
+/// A turn that ends while Claude Code still holds a steer withdraws it, so it can't run on
+/// its own later, and the client hears it was dropped.
+#[tokio::test(flavor = "multi_thread")]
+async fn steers_claude_never_took_are_withdrawn_when_the_turn_ends() {
+    let mut process = load_fixture("steer").remove(0);
+    let steer = process
+        .iter()
+        .find_map(|f| match f {
+            Frame::Shim(m) if m["priority"] == "next" => m["uuid"].as_str().map(str::to_owned),
+            _ => None,
+        })
+        .unwrap();
+    // The CLI never starts it, and its result names no message.
+    process.retain(|f| !matches!(f, Frame::Cli(m) if m["command_uuid"] == steer.as_str()));
+    let result = process.iter().position(|f| matches!(f, Frame::Cli(m) if m["type"] == "result")).unwrap();
+    if let Frame::Cli(m) = &mut process[result] {
+        let m = m.as_object_mut().unwrap();
+        m.remove("user_message_uuids");
+        m.remove("user_message_uuid");
+    }
+    process.splice(
+        result + 1..result + 1,
+        [
+            Frame::Shim(json!({"type": "control_request", "request_id": "withdraw",
+                "request": {"subtype": "cancel_async_message", "message_uuid": steer}})),
+            Frame::Cli(
+                json!({"type": "control_response", "response": {"subtype": "success", "request_id": "withdraw"}}),
+            ),
+        ],
+    );
+    let r = replay_frames("steer", vec![process]).await;
+    assert_eq!(r.stop("prompt"), "end_turn");
+    let sent = r.sent(0);
+    let steer = &sent.iter().filter(|m| m["type"] == "user").nth(1).unwrap()["uuid"];
+    let withdraw = sent.iter().find(|m| m["request"]["subtype"] == "cancel_async_message").unwrap();
+    assert_eq!(&withdraw["request"]["message_uuid"], steer);
+    assert_eq!(r.steers(), [(DROPPED.to_owned(), "s1".to_owned())]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1307,6 +1456,123 @@ async fn live_fork_and_rollback() {
     assert!(answer.contains("APPLE") && !answer.contains("BOAT"), "rolled back: {answer}");
 }
 
+// ---------- version probe ----------
+
+/// A shim connection used only for `initialize` (no session processes).
+#[cfg(unix)]
+struct VersionOnlyCli;
+
+#[cfg(unix)]
+impl Cli for VersionOnlyCli {
+    fn launch(&self, _: &Launch, _: OnStderr) -> std::io::Result<cli::CliIo> {
+        panic!("version probe tests must not launch a session")
+    }
+}
+
+#[cfg(unix)]
+fn fake_claude_version_script(dir: &Path, log: Option<&Path>) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let script = dir.join("fake-claude");
+    let pid_file = dir.join("version.pid");
+    let log_line = log.map(|p| format!("printf 'x\\n' >> '{}'\n", p.display())).unwrap_or_default();
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n{log_line}if [ \"$1\" = \"--version\" ]; then echo $$ > '{}'; exec sleep 60; fi\n",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+#[cfg(unix)]
+fn version_probe_pid(dir: &Path) -> u32 {
+    std::fs::read_to_string(dir.join("version.pid")).unwrap().trim().parse().unwrap()
+}
+
+#[cfg(unix)]
+fn assert_version_probe_gone(pid: u32) {
+    let gone = (0..50).any(|_| {
+        if ide_core::process::process_alive(pid) {
+            std::thread::sleep(Duration::from_millis(20));
+            false
+        } else {
+            true
+        }
+    });
+    assert!(gone, "version probe {pid} still running after the timeout");
+}
+
+#[cfg(unix)]
+async fn initialize_with_program(program: &str, remote: bool) -> (Value, Duration) {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let answers = Arc::new(Mutex::new(VecDeque::new()));
+    let cwd = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+    let config = Config {
+        program: program.into(),
+        args: Vec::new(),
+        env: Vec::new(),
+        config_dir: None,
+        pending_dir: tempfile::tempdir().unwrap().keep(),
+        cwd: cwd.clone(),
+        remote,
+    };
+    let shim = Shim::new(config, Arc::new(VersionOnlyCli), Arc::new(|_| {}));
+    let client = super::super::serve(shim, Arc::new(TestClient { seen, answers }));
+    let start = std::time::Instant::now();
+    let init = tokio::time::timeout(
+        Duration::from_secs(6),
+        client.request("initialize", json!({ "protocolVersion": 1, "clientCapabilities": { "subagents": {} } }), None),
+    )
+    .await
+    .expect("initialize must answer within six seconds")
+    .unwrap();
+    (init, start.elapsed())
+}
+
+/// A `claude --version` that never returns must not hold up `initialize` past the probe timeout.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hanging_version_probe_does_not_delay_initialize() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = fake_claude_version_script(dir.path(), None);
+    let (init, elapsed) = initialize_with_program(&script.to_string_lossy(), false).await;
+    assert!(elapsed < Duration::from_secs(6), "initialize took {:?}", elapsed);
+    assert!(init["agentInfo"]["version"].is_null());
+    assert_version_probe_gone(version_probe_pid(dir.path()));
+}
+
+/// Two local connections with the same probe key must reuse one `--version` run.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn version_probe_is_cached_across_connections() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("calls");
+    let script = fake_claude_version_script(dir.path(), Some(&log));
+    let program = script.to_string_lossy().into_owned();
+    let (_, first) = initialize_with_program(&program, false).await;
+    assert!(first < Duration::from_secs(6));
+    let (_, second) = initialize_with_program(&program, false).await;
+    assert!(second < Duration::from_millis(500), "cached probe took {:?}", second);
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
+}
+
+/// A remote launch must not reuse a local cache entry with the same program, cwd and env.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_version_probe_does_not_reuse_the_local_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("calls");
+    let script = fake_claude_version_script(dir.path(), Some(&log));
+    let program = script.to_string_lossy().into_owned();
+    initialize_with_program(&program, false).await;
+    initialize_with_program(&program, true).await;
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 2);
+}
+
 // ---------- pure translations ----------
 
 #[test]
@@ -1337,8 +1603,35 @@ fn prompts_become_user_messages() {
     assert!(!new_uuid(false).ends_with(history::STEER_MARK));
 }
 
+#[test]
+fn native_claude_passes_the_editor_context_block_as_text() {
+    let m = user_message(
+        &json!([
+            {"type": "text", "text": "fix it"},
+            {"type": "text", "text": "<ide-context>\nThe user has a.rs open in the editor.\n</ide-context>",
+             "_meta": {"openidea": {"editorContext": true}}},
+        ]),
+        "u1",
+        false,
+    );
+    assert_eq!(
+        m["message"]["content"],
+        json!([
+            {"type": "text", "text": "fix it"},
+            {"type": "text", "text": "<ide-context>\nThe user has a.rs open in the editor.\n</ide-context>"},
+        ])
+    );
+}
+
 fn turn(uuids: &[&str], cancelled: bool) -> Turn {
-    Turn { uuids: uuids.iter().map(|u| (*u).to_owned()).collect(), done: None, cancelled, failure: None }
+    Turn {
+        uuids: uuids.iter().map(|u| (*u).to_owned()).collect(),
+        finished: Vec::new(),
+        waiting: Vec::new(),
+        done: None,
+        cancelled,
+        failure: None,
+    }
 }
 
 #[test]
@@ -1350,6 +1643,26 @@ fn which_result_ends_a_turn() {
     assert!(!belongs(&t, &json!({"origin": {"kind": "task-notification"}})), "Claude Code's own turn");
     assert!(belongs(&t, &json!({"origin": {"kind": "human"}, "user_message_uuids": ["b"]})), "the prompt's own result");
     assert!(belongs(&turn(&["a", "b"], true), &json!({"user_message_uuids": ["a"]})));
+}
+
+#[test]
+fn a_turn_waits_for_a_steer_a_later_one_overtook() {
+    let waiting = |uuid: &str| Waiting { uuid: uuid.to_owned(), id: format!("id-{uuid}"), now: false };
+    let mut t = turn(&["p", "x", "y"], false);
+    t.waiting.push(waiting("x"));
+    t.finished = vec!["p".into(), "y".into()];
+    assert!(!t.over_after("y"), "x still waits");
+    assert!(!belongs(&t, &json!({"user_message_uuids": ["y"]})));
+
+    t.waiting.clear();
+    t.finished.push("x".into());
+    assert!(t.over_after("x"));
+    assert!(t.over_after("y"));
+
+    let mut stopped = turn(&["p", "x"], true);
+    stopped.waiting.push(waiting("x"));
+    stopped.finished.push("x".into());
+    assert!(stopped.over_after("p"), "Stop does not wait for steers");
 }
 
 #[test]
@@ -1853,6 +2166,208 @@ impl Cli for AsRoot {
     }
 }
 
+/// A CLI whose `initialize` handshake fails with `subtype: "error"`.
+struct InitHandshakeFails {
+    kills: Mutex<Vec<CancellationToken>>,
+}
+
+impl Cli for InitHandshakeFails {
+    fn launch(&self, _: &Launch, _: OnStderr) -> std::io::Result<cli::CliIo> {
+        let (shim_in, cli_in) = tokio::io::duplex(1 << 16);
+        let (mut cli_out, shim_out) = tokio::io::duplex(1 << 16);
+        let kill = CancellationToken::new();
+        self.kills.lock().push(kill.clone());
+        let token = kill.clone();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(cli_in).lines();
+            loop {
+                let line = tokio::select! {
+                    l = lines.next_line() => l,
+                    _ = token.cancelled() => break,
+                };
+                let Ok(Some(line)) = line else { break };
+                let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+                if msg["type"] != "control_request" || msg["request"]["subtype"] != "initialize" {
+                    continue;
+                }
+                let reply = json!({ "type": "control_response",
+                    "response": { "subtype": "error", "request_id": msg["request_id"], "error": "init failed" } });
+                if cli_out.write_all(format!("{reply}\n").as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill })
+    }
+}
+
+/// Emits a non-UTF-8 stdout line before answering control requests.
+struct NonUtf8Stdout {
+    kills: Mutex<Vec<CancellationToken>>,
+}
+
+impl Cli for NonUtf8Stdout {
+    fn launch(&self, _: &Launch, _: OnStderr) -> std::io::Result<cli::CliIo> {
+        let (shim_in, cli_in) = tokio::io::duplex(1 << 16);
+        let (mut cli_out, shim_out) = tokio::io::duplex(1 << 16);
+        let kill = CancellationToken::new();
+        self.kills.lock().push(kill.clone());
+        let token = kill.clone();
+        tokio::spawn(async move {
+            if cli_out.write_all(b"\xff\xfe junk\n").await.is_err() {
+                return;
+            }
+            let mut lines = BufReader::new(cli_in).lines();
+            loop {
+                let line = tokio::select! {
+                    l = lines.next_line() => l,
+                    _ = token.cancelled() => break,
+                };
+                let Ok(Some(line)) = line else { break };
+                let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+                if msg["type"] != "control_request" {
+                    continue;
+                }
+                let response = match msg["request"]["subtype"].as_str() {
+                    Some("initialize") => json!({ "commands": [], "models": [] }),
+                    _ => json!({}),
+                };
+                let reply = json!({ "type": "control_response",
+                    "response": { "subtype": "success", "request_id": msg["request_id"], "response": response } });
+                if cli_out.write_all(format!("{reply}\n").as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn non_utf8_stdout_does_not_end_session() {
+    let cli = Arc::new(NonUtf8Stdout { kills: Mutex::new(Vec::new()) });
+    let config = tempfile::tempdir().unwrap();
+    let pending = tempfile::tempdir().unwrap();
+    let h = Harness::connect(
+        cli.clone(),
+        config.path().to_path_buf(),
+        pending.path().to_path_buf(),
+        std::env::temp_dir(),
+        Vec::new(),
+    )
+    .await;
+    let result = h.request("session/new", json!({ "cwd": h.cwd, "mcpServers": [] })).await;
+    assert!(result.is_ok(), "session should survive non-UTF-8 stdout: {result:?}");
+    let session = result.unwrap()["sessionId"].as_str().unwrap().to_owned();
+    let later = h
+        .request("session/set_config_option", json!({ "sessionId": session, "configId": "mode", "value": "plan" }))
+        .await;
+    assert!(later.is_ok(), "stdout reader should still deliver control responses: {later:?}");
+    let kills = cli.kills.lock().clone();
+    assert_eq!(kills.len(), 1);
+    assert!(!kills[0].is_cancelled(), "the CLI process should stay running");
+}
+
+#[tokio::test]
+async fn stdout_reader_parses_json_after_a_non_utf8_line() {
+    let mut input = b"\xff\xfe junk\n".to_vec();
+    input.extend_from_slice(br#"{"type":"control_response","pad":""#);
+    input.extend(std::iter::repeat_n(b'x', ide_jsonrpc::output::MAX_LINE + 64));
+    input.extend_from_slice(b"\"}\n");
+    let mut reader = BufReader::new(&input[..]);
+    let mut buf = Vec::new();
+    assert!(read_stdout_line(&mut reader, &mut buf).await);
+    assert!(serde_json::from_slice::<Value>(&buf).is_err());
+    let text = stdout_diagnostic(&buf).expect("non-empty diagnostic");
+    assert!(text.contains("junk"), "{text}");
+    assert!(read_stdout_line(&mut reader, &mut buf).await);
+    let msg: Value = serde_json::from_slice(&buf).expect("JSON longer than the stderr line cap");
+    assert_eq!(msg["type"], "control_response");
+    assert_eq!(msg["pad"].as_str().unwrap().len(), ide_jsonrpc::output::MAX_LINE + 64);
+    assert!(!read_stdout_line(&mut reader, &mut buf).await);
+}
+
+#[test]
+fn discover_records_a_stdout_diagnostic_once() {
+    let output = Arc::new(Mutex::new(VecDeque::new()));
+    let on_stderr: OnStderr = {
+        let output = output.clone();
+        Arc::new(move |line: String| keep_output(&output, &line))
+    };
+    emit_stdout_diagnostic(b"\xff\xfe junk\n", &on_stderr);
+    let kept = output.lock();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(kept[0].contains("junk"), "{kept:?}");
+}
+
+/// Discovery uses the same stdout reader as a session, and talks to a real process.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn discovery_survives_non_utf8_stdout() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let script = tmp.path().join("fake-claude");
+    std::fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, sys
+sys.stdout.buffer.write(b"\xff\xfe junk\n")
+sys.stdout.buffer.flush()
+for line in sys.stdin:
+    request = json.loads(line)
+    subtype = request['request']['subtype']
+    if subtype == 'initialize':
+        response = {'commands': [{'name': 'review', 'description': 'Review', 'argumentHint': ''}],
+            'models': [{'value': 'default', 'displayName': 'Default', 'resolvedModel': 'opus'}]}
+    else:
+        response = {}
+    print(json.dumps({'type': 'control_response', 'response': {'subtype': 'success',
+        'request_id': request['request_id'], 'response': response}}), flush=True)
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let spec = crate::provider::ProviderSpec {
+        id: "claude".into(),
+        name: "Claude Code".into(),
+        driver: crate::provider::Driver::Claude,
+        command: script.to_string_lossy().into_owned(),
+        managed_cli: None,
+        args: Vec::new(),
+        additional_args_len: 0,
+        service: None,
+        env: Vec::new(),
+        login_hint: String::new(),
+        source: crate::AgentSource::Builtin,
+        base: None,
+        icon: Default::default(),
+    };
+    let found = discover(spec, tmp.path().to_path_buf()).await.unwrap();
+    assert_eq!(found.commands.len(), 1, "{:?}", found.commands);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_initialize_cancels_the_process() {
+    let cli = Arc::new(InitHandshakeFails { kills: Mutex::new(Vec::new()) });
+    let config = tempfile::tempdir().unwrap();
+    let pending = tempfile::tempdir().unwrap();
+    let h = Harness::connect(
+        cli.clone(),
+        config.path().to_path_buf(),
+        pending.path().to_path_buf(),
+        std::env::temp_dir(),
+        Vec::new(),
+    )
+    .await;
+    let result = h.request("session/new", json!({ "cwd": h.cwd, "mcpServers": [] })).await;
+    assert!(matches!(&result, Err(RpcError::Server { message, .. }) if message == "init failed"), "{result:?}");
+    let kills = cli.kills.lock().clone();
+    assert_eq!(kills.len(), 1, "one process was started");
+    tokio::time::timeout(Duration::from_secs(5), kills[0].cancelled())
+        .await
+        .expect("the process kill token was cancelled after a failed launch");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn as_root_starts_without_bypass_mode() {
     let cli = Arc::new(AsRoot { launched: Mutex::new(Vec::new()) });
@@ -1899,4 +2414,51 @@ fn usage_limits_read_percent_and_iso_reset() {
     let limits = crate::config::limits_of(&translate::usage_limits(&response));
     assert_eq!(limits[0].used_percent, 23.5);
     assert_eq!(limits[0].resets_ms, Some(1767225600000.));
+}
+
+/// Claude Code answers `initialize` only after loading its plugins, hooks and settings, which
+/// can take several seconds; discovery waits for it rather than reporting a timeout.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn discovery_waits_for_a_slow_initialize() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let script = tmp.path().join("fake-claude");
+    std::fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, sys, time
+for line in sys.stdin:
+    request = json.loads(line)
+    subtype = request['request']['subtype']
+    if subtype == 'initialize':
+        time.sleep(6)
+        response = {'commands': [{'name': 'review', 'description': 'Review', 'argumentHint': ''}],
+            'models': [{'value': 'default', 'displayName': 'Default', 'resolvedModel': 'opus'}]}
+    else:
+        response = {}
+    print(json.dumps({'type': 'control_response', 'response': {'subtype': 'success',
+        'request_id': request['request_id'], 'response': response}}), flush=True)
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let spec = crate::provider::ProviderSpec {
+        id: "claude".into(),
+        name: "Claude Code".into(),
+        driver: crate::provider::Driver::Claude,
+        command: script.to_string_lossy().into_owned(),
+        managed_cli: None,
+        args: Vec::new(),
+        additional_args_len: 0,
+        service: None,
+        env: Vec::new(),
+        login_hint: String::new(),
+        source: crate::AgentSource::Builtin,
+        base: None,
+        icon: Default::default(),
+    };
+    let found = discover(spec, tmp.path().to_path_buf()).await.unwrap();
+    assert_eq!(found.commands.len(), 1, "{:?}", found.commands);
+    assert!(found.options.to_string().contains("Default (opus)"), "{}", found.options);
 }

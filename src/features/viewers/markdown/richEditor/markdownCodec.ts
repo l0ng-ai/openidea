@@ -7,13 +7,15 @@
  *   tables (single-paragraph cells + column alignment, no merged cells), display
  *   TeX math (`$$...$$`), and verbatim preserved raw blocks (YAML front matter,
  *   reference link definitions, raw HTML blocks).
- * - Inline: bold, italic, strikethrough, inline code, links, images, inline TeX
+ * - Inline: bold, italic, strikethrough, inline code, links, images (including
+ *   an HTML `img` with a pixel width after resizing), inline TeX
  *   math (`$...$`), hard breaks. No underline, highlight, text color, or paragraph
  *   alignment.
  */
 import { Marked, type Token, type Tokens } from "marked";
 import type { JSONContent } from "@tiptap/react";
 import { mathExtension } from "@/editor/lsp/markdownMath";
+import { escapeHtml, sizedImageTokenizer, sizedImageWidth } from "../render";
 
 export type TableAlign = "left" | "center" | "right" | null;
 
@@ -32,7 +34,7 @@ interface MathToken extends Tokens.Generic {
 const FRONT_MATTER_RE = /^(---[ \t]*\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*)(?:\r?\n|$)/;
 const INLINE_BR_RE = /^<br\s*\/?>$/i;
 
-const lexer = new Marked({ gfm: true, breaks: false }).use(mathExtension());
+const lexer = new Marked({ gfm: true, breaks: false, tokenizer: sizedImageTokenizer }).use(mathExtension());
 
 /** Extracts leading YAML front matter if present, returning it verbatim alongside the body. */
 function splitFrontMatter(source: string): { frontMatter: string | null; body: string } {
@@ -171,7 +173,24 @@ function convertInlineTokens(tokens: readonly Token[] | undefined, marks: readon
       }
       case "html": {
         const raw = (token as Tokens.HTML).raw ?? (token as Tokens.HTML).text ?? "";
-        if (INLINE_BR_RE.test(raw.trim())) {
+        const width = sizedImageWidth(raw);
+        if (width !== null) {
+          // A template decodes entities without fetching the image. Only the
+          // regular image NodeView may resolve the source or request consent.
+          const template = document.createElement("template");
+          template.innerHTML = raw;
+          const img = template.content.firstElementChild!;
+          out.push({
+            type: "markdownImage",
+            attrs: {
+              src: img.getAttribute("src"),
+              alt: img.getAttribute("alt"),
+              title: img.getAttribute("title"),
+              width,
+            },
+            ...(marks.length ? { marks: marks.map((m) => ({ ...m })) } : {}),
+          });
+        } else if (INLINE_BR_RE.test(raw.trim())) {
           out.push({ type: "hardBreak" });
         } else {
           const node = makeTextNode(raw, marks);
@@ -410,8 +429,28 @@ function formatTitle(title: string | null | undefined): string {
   return ` "${title.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
+function imageAttribute(value: string): string {
+  // Keep links, GFM table cells and line breaks outside the tag intact.
+  return escapeHtml(value).replace(/[\\[\]|\r\n]/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+function formatImage(node: JSONContent): string {
+  const src = String(node.attrs?.src ?? "");
+  const alt = String(node.attrs?.alt ?? "");
+  const title = typeof node.attrs?.title === "string" ? node.attrs.title : null;
+  const width = node.attrs?.width;
+  if (Number.isSafeInteger(width) && width > 0) {
+    const tooltip = title === null ? "" : ` title="${imageAttribute(title)}"`;
+    return `<img src="${imageAttribute(src)}" alt="${imageAttribute(alt)}"${tooltip} width="${width}">`;
+  }
+  return `![${alt.replace(/([\\[\]])/g, "\\$1")}](${formatDestination(src)}${formatTitle(title)})`;
+}
+
 function escapeMarkdownText(text: string): string {
-  return text.replace(/([\\*_~`[\]])/g, "\\$1");
+  // An example typed as prose must not turn into a real image on reload.
+  return text.replace(/[\\*_~`[\]<]/g, (c, offset: number) =>
+    c === "<" && sizedImageWidth(text.slice(offset)) === null ? c : `\\${c}`,
+  );
 }
 
 /**
@@ -420,6 +459,7 @@ function escapeMarkdownText(text: string): string {
  * four leading spaces cannot re-parse as a different block on reload.
  */
 function escapeParagraphLineStart(line: string): string {
+  if (sizedImageWidth(line) !== null) return line;
   if (/^(?: {4}| {0,3}\t)/.test(line)) {
     return line[0] === "\t" ? `&#9;${line.slice(1)}` : `&#32;${line.slice(1)}`;
   }
@@ -497,13 +537,9 @@ function serializeInline(nodes: readonly JSONContent[] | undefined, inTableCell 
         break;
       }
       case "markdownImage": {
-        const alt = String(node.attrs?.alt ?? "").replace(/([\\[\]])/g, "\\$1");
-        const src = String(node.attrs?.src ?? "");
-        const title = typeof node.attrs?.title === "string" ? node.attrs.title : null;
-        const imgMd = `![${alt}](${formatDestination(src)}${formatTitle(title)})`;
         const marks = (node.marks as MarkSpec[] | undefined) ?? [];
         out += applyInlineMarks(
-          imgMd,
+          formatImage(node),
           marks.filter((m) => m.type === "link"),
         );
         break;

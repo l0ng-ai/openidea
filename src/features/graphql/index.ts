@@ -50,8 +50,11 @@ export function activate(): () => void {
     }),
     // New or deleted schema / config files change what discovery finds.
     onFileOperation((op) => {
-      if (!useGraphQL.getState().projects) return;
-      if (op.paths.some((p) => isSchemaFile(basename(p)) || isConfigFile(basename(p)))) void discoverSchemasNow();
+      if (!op.paths.some((p) => isSchemaFile(basename(p)) || isConfigFile(basename(p)))) return;
+      const { projects, discovery } = useGraphQL.getState();
+      // After a failure `projects` stays null. A schema or config change may search again.
+      if (!projects && discovery !== "error") return;
+      void discoverSchemasNow(true);
     }),
     registerActions([
       {
@@ -104,7 +107,7 @@ export function activate(): () => void {
         icon: "refresh",
         keywords: ["graphql", "schema", "refresh", "reload"],
         when: "projectOpen",
-        run: () => discoverSchemasNow(),
+        run: () => discoverSchemasNow(true),
       },
       {
         id: "graphql.runQuery",

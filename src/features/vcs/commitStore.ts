@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { Channel } from "@tauri-apps/api/core";
 import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
+import { useRemote } from "@/platform/remote";
 import type { ChangedFile, Commit, CommitMessages } from "@/bindings";
 import type { CheckState } from "./changes";
 import type { CommitCheckRun } from "./commitChecks";
@@ -18,6 +19,7 @@ import {
 import { gitPersonKey, readConfiguredGitIdentity } from "./gitIdentity";
 import { stagingAreaOn } from "./staging";
 import { currentPlan } from "./commitSelection";
+import { loadCommitInclusion, saveCommitInclusion } from "./commitInclusionStorage";
 import { useVcs, vcsKindOf } from "./store";
 
 export type AmendPreview =
@@ -722,14 +724,39 @@ export function installCommitMessages(): () => void {
     if (s.message !== prev.message) scheduleDraft();
     if (s.checks !== prev.checks) syncChangelist();
   });
+  const target = () => useRemote.getState().session?.target ?? null;
+  const offInclusion = useCommit.subscribe((s, prev) => {
+    if (
+      s.checks === prev.checks &&
+      s.excludedHunks === prev.excludedHunks &&
+      s.excludedHunkLines === prev.excludedHunkLines &&
+      s.excludedStagedRepos === prev.excludedStagedRepos
+    )
+      return;
+    const root = useVcs.getState().root;
+    if (root) saveCommitInclusion(root, target(), s);
+  });
   const initialRoot = useVcs.getState().root;
   if (initialRoot) {
-    const list = includedChangelist();
     const current = useCommit.getState();
+    const empty =
+      !current.checks.size &&
+      !current.excludedHunks.size &&
+      !current.excludedHunkLines.size &&
+      !current.excludedStagedRepos.size;
+    const loaded = empty ? loadCommitInclusion(initialRoot, target()) : null;
+    const checks = loaded ? loaded.checks : current.checks;
+    const list = includedChangelist(checks);
     displayCommitDraft({
       ...savedCommitAuthor(initialRoot, list),
       messageChangelist: list,
       message: current.messageChangelist === list && current.message ? current.message : savedDraft(initialRoot, list),
+      ...(loaded && {
+        checks: loaded.checks,
+        excludedHunks: loaded.excludedHunks,
+        excludedHunkLines: loaded.excludedHunkLines,
+        excludedStagedRepos: loaded.excludedStagedRepos,
+      }),
     });
   }
   watchMessages(useVcs.getState());
@@ -767,18 +794,18 @@ export function installCommitMessages(): () => void {
       flushDraft();
       keptMessage = null;
       appliedMessage = null;
-      const checks = new Map<string, CheckState>();
-      const list = includedChangelist(checks);
+      const inclusion = loadCommitInclusion(s.root, target());
+      const list = includedChangelist(inclusion.checks);
       displayCommitDraft({
         ...resetAmendDraft(),
         ...savedCommitAuthor(s.root, list),
         messageChangelist: list,
         message: s.root ? savedDraft(s.root, list) : "",
         fixupTarget: null,
-        checks,
-        excludedStagedRepos: new Set(),
-        excludedHunks: new Map(),
-        excludedHunkLines: new Map(),
+        checks: inclusion.checks,
+        excludedStagedRepos: inclusion.excludedStagedRepos,
+        excludedHunks: inclusion.excludedHunks,
+        excludedHunkLines: inclusion.excludedHunkLines,
         selection: [],
         selectionKeys: [],
         unstagedSelection: [],
@@ -804,6 +831,7 @@ export function installCommitMessages(): () => void {
     stopMessages?.();
     offVcs();
     offDraft();
+    offInclusion();
     offLists();
     offSettings();
     flushDraft();

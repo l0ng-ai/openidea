@@ -1,4 +1,4 @@
-package openidea:plugin@1.23.0;
+package openidea:plugin@1.25.0;
 
 /// Declarative views: tool windows declared
 /// under `[[contributes.views]]` and custom editors under
@@ -148,6 +148,24 @@ interface views {
     /// where the file doesn't exist (an added file has no left side, a deleted
     /// one no right side).
     record file-diff { left: option<string>, right: option<string>, left-label: option<string>, right-label: option<string>, title: option<string> }
+    /// An opt-in review of a single immutable file diff (API 1.24).
+    enum review-side { left, right }
+    record review-comment { author: string, body: string, date: string }
+    /// Zero-based, inclusive lines on the named side. The last line anchors the thread.
+    record review-thread {
+        id: string, side: review-side, start: u32, end: u32,
+        resolved: bool, can-reply: bool, can-resolve: bool, comments: list<review-comment>,
+    }
+    record diff-review { can-comment: bool, threads: list<review-thread> }
+    /// The key identifies the plugin's revision. Path is display data, never read from disk.
+    /// Actions come back only to the owner as diff-review-action events in this window.
+    open-review-diff: func(diff: file-diff, key: string, path: string, review: diff-review) -> result<_, error>;
+    /// `open-review-diff` with the viewer scrolled to zero-based `line` of `side`
+    /// (API 1.25), as a review plugin does when opening a file for a comment on that line.
+    /// A line past the end of that side shows its last line.
+    open-review-diff-at: func(diff: file-diff, key: string, path: string, review: diff-review, line: u32, side: review-side) -> result<_, error>;
+    /// Replace the threads and permissions, or reject the edit and keep its draft.
+    reply-diff-review: func(request-id: string, reply: result<diff-review, string>) -> result<_, error>;
     /// Optional updates to an outstanding action or Save request.
     record content-tab-reply {
         content: option<string>, saved: option<bool>, read-only: option<bool>,
@@ -180,6 +198,10 @@ interface views {
     /// and deleted files, instead of next to an empty text. Both sides none is
     /// `invalid`.
     open-file-diff: func(diff: file-diff, file-name: option<string>) -> result<_, error>;
+    /// `open-file-diff` with the viewer scrolled to zero-based `line` of `side`
+    /// (API 1.24), as a review plugin does for a comment on that line. A line past
+    /// the end of that side shows its last line.
+    open-file-diff-at: func(diff: file-diff, file-name: option<string>, line: u32, side: review-side) -> result<_, error>;
     /// Opens the IDE's comparison of two commits (API 1.21): a tab of the Compare
     /// tool window with the changed-file tree, as Compare Versions in the Git Log.
     /// From a command or event of a trusted project window; requires `vcs.read`.
@@ -191,6 +213,8 @@ interface views {
     refresh: func(view: string);
     /// Brings one of the plugin's own views to the front in the window the
     /// current command or event came from; `invalid` outside one.
+    /// A dialog declared `modeless = true` can also be revealed from a background
+    /// event. The desktop delivers it to one window when available (API 1.24).
     reveal: func(view: string) -> result<_, error>;
     /// Sets or clears the stripe badge of this plugin's view `view` in the invoking window (API 1.21).
     set-badge: func(view: string, badge: option<string>) -> result<_, error>;
@@ -287,6 +311,19 @@ interface views {
     /// Updates an open web tab's title, icon, params, or trailing badge (API 1.23).
     /// From a window call it updates that window; without a window it updates every window showing `key`.
     update-web-tab: func(tab-id: string, key: string, patch: web-tab-patch) -> result<_, error>;
+    /// Sets or clears a web tab's trailing badge with optional short label/count text (API 1.24).
+    /// `tab-badge::none` clears the badge. When `text` is `some(s)` (at most 4 characters, no
+    /// control characters, matching `set-badge`), numeric strings above 99 render as `"99+"`,
+    /// `"0"` clears the badge, and any non-empty text renders a pill in `tone`; `none` or
+    /// `some("")` renders a status dot in `tone`.
+    /// From a window call it updates that window; without a window it updates every window showing `key`.
+    set-web-tab-badge: func(
+        tab-id: string,
+        key: string,
+        tone: tab-badge,
+        text: option<string>,
+        tooltip: option<string>,
+    ) -> result<_, error>;
     /// Closes an open web tab by key in the invoking window (API 1.23).
     close-web-tab: func(tab-id: string, key: string) -> result<_, error>;
     /// Sends a message to the specific web tab `(tab-id, key)` (API 1.23).

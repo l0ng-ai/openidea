@@ -56,6 +56,7 @@ mod plugin_diagnostics;
 mod plugin_hover;
 mod plugin_indexing;
 mod plugin_inlay_hints;
+mod plugin_input_method;
 mod plugin_language_features;
 mod plugin_project_structure;
 mod plugin_project_view;
@@ -95,11 +96,13 @@ mod rpc;
 mod run_configs;
 mod sbt_linkage;
 mod search_encoding;
+mod settings_file_watch;
 mod settings_sync;
 mod shared_project;
 mod spell_check;
 mod spell_dictionary;
 mod ssh_terminal;
+mod svg_icons;
 mod svn;
 // Runs the machine's commands with `sh`.
 #[cfg(unix)]

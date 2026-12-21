@@ -14,7 +14,9 @@ import { useContributedSchemes } from "@/platform/themes";
 import {
   EDITOR_TAB_MIME,
   maybeEditorService,
+  notifyTabTitlesChanged,
   provideEmbeddedTerminal,
+  provideTerminalAgents,
   registerAgentContextSource,
   registerEditorDropHandler,
   registerEditorKind,
@@ -23,15 +25,17 @@ import {
   toolWindowService,
 } from "@/workbench/contributions";
 import { lazyComponent } from "@/ui";
+import { terminalAgentService } from "./agentSessions";
 import {
   CLI_KIND,
   CliDoneMark,
   TERMINAL_TAB_MIME,
-  cliData,
   cliEditorPayload,
+  cliTitle,
   moveEditorToTerminal,
   moveTerminalToEditor,
   openNewTerminalInEditor,
+  renameCli,
   splitCliTab,
   useClis,
 } from "./cli";
@@ -180,7 +184,8 @@ export function activate(): () => void {
     registerEditorKind({
       kind: CLI_KIND,
       component: lazyComponent(() => loadTerminalRuntime().then((rt) => rt.CliEditor)),
-      title: (input) => cliData(input)?.name ?? "Terminal",
+      title: cliTitle,
+      rename: renameCli,
       icon: () => "terminal",
       // A finished command not seen yet (#3712).
       trailing: (input) => createElement(CliDoneMark, { inputKey: input.key }),
@@ -431,6 +436,9 @@ export function activate(): () => void {
         keywords: ["search", "scrollback"],
         run: () => {
           const rt = terminalRuntime();
+          // A focused terminal editor tab searches its own session.
+          const cli = rt?.cliSessionFromElement(document.activeElement);
+          if (cli) return rt?.openTerminalFind(cli);
           if (!rt?.activeSession()) return;
           toolWindowService().show(WINDOW);
           rt.openTerminalFind();
@@ -483,6 +491,7 @@ export function activate(): () => void {
       () => {
         terminalRuntime()?.applySettingsToAll();
         terminalRuntime()?.applySettingsToClis();
+        notifyTabTitlesChanged();
       },
     ),
     // Font "same as editor" follows Editor › Font.
@@ -535,7 +544,8 @@ export function activate(): () => void {
       return useProject.subscribe((s) => {
         const nextLocation = projectLocation(s.project?.root);
         if (nextLocation === prevLocation) return;
-        const wasRemote = !!prevLocation && parseRemoteLocation(prevLocation) !== null;
+        const wasRemote =
+          !!prevLocation && (prevLocation.startsWith("phone:") || parseRemoteLocation(prevLocation) !== null);
         prevLocation = nextLocation;
         const rt = terminalRuntime();
         if (rt) {
@@ -577,6 +587,8 @@ export function activate(): () => void {
 
   provideEmbeddedTerminal(async (host, options) => (await loadTerminalRuntime()).createEmbeddedTerminal(host, options));
   disposers.push(() => provideEmbeddedTerminal(undefined));
+  provideTerminalAgents(terminalAgentService);
+  disposers.push(() => provideTerminalAgents(undefined));
 
   return () => {
     disposers.reverse().forEach((d) => d());

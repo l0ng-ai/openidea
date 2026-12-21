@@ -1,0 +1,74 @@
+---
+title: "Connect from a phone"
+description: "Join a desktop, connect directly to a server, switch projects and review agent requests on iOS or Android."
+---
+
+OpenIDEA Mobile is a client for your machines. Files, terminals and agents run there, not on your phone. You don't need an OpenIDEA account.
+
+## Add a connection
+
+In **Add Connection**, scan a QR code or tap **Enter pairing code manually** to pair over P2P (iroh) with either a desktop or a standalone server — the code identifies the destination automatically. Tap **Where do I find my QR code?** for desktop and server setup steps, or choose **Connect via SSH** to reach `openidea-server` directly over SSH.
+
+| Route                             | Connection                                           | When to use it                                                                                                |
+| --------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| **Paired computer (Local)**       | P2P                                                  | Share the running desktop's local projects, unsaved edits, terminals and agents.                              |
+| **Paired computer (via desktop)** | P2P to desktop, then SSH / P2P / WSL / Dev Container | Open the desktop's open or recent remote projects without copying SSH keys or pairing each remote separately. |
+| **Direct connection (P2P)**       | P2P                                                  | Connect directly to a running `openidea-server` without a desktop or an SSH key.                              |
+| **Direct connection (SSH)**       | SSH                                                  | Connect directly to `openidea-server` over SSH, even if you need to start it after a reboot.                  |
+
+Pairing a desktop once gives access to its local projects and any open or recent SSH, P2P, WSL and Dev Container projects right under that computer in **Connections**. That desktop must stay online while you work through it.
+
+For an SSH or P2P remote listed under a paired computer, open its **⋮** menu (or **Host details**) and choose **Connect without** that computer to authorize a separate direct P2P connection. Once authorized, the desktop can be off. No SSH credentials are copied.
+
+## Pair over P2P (iroh)
+
+- **Desktop:** In OpenIDEA on the computer, choose **Tools › Pair Mobile Device…**.
+- **Server:** If the desktop has an SSH or P2P project open, click its host in the status bar and choose **Pair Mobile Device with ‹host›…**. This pairs the phone directly with the host, not the desktop. You can also start `openidea-server --serve` and leave it running. In a second terminal on the same machine, run `openidea-server pair` as the same user. Start the server again after a reboot.
+
+Tap **Scan QR Code**, or tap **Enter pairing code manually** to paste the one-time code. Review the destination and **Device name** before tapping **Pair**. The suggested name, such as **Blue Heron · iPhone**, stays the same for this app installation. You can change it for this host. The name helps identify the phone; it isn't used to authorize access.
+
+If the code expires, request a new one. Treat the code as private: pairing grants access to projects, terminals and agents.
+
+[P2P](/en/guide/remote/p2p) is encrypted end to end. **Direct** and **Relay** describe how iroh reaches the endpoint. A network relay is different from **via** a desktop, which names a computer that must stay online.
+
+## Connect over SSH
+
+Even on a computer running OpenIDEA, SSH opens the separate server. It can't join the desktop session, mirror its unsaved edits or use it to reach another host. If you previously joined a desktop over SSH, pair it again over P2P. The phone doesn't support SSH jump hosts.
+
+1. Make sure the SSH account has a compatible `openidea-server` on its `PATH` on Linux or macOS. Nothing is installed automatically.
+2. Choose **Connect via SSH**, enter the host, port and user, and choose a phone key. Use **Share Public Key** to authorize its public key for the intended SSH account. The private key stays on the device, in iOS Keychain or Android Keystore. Scanning an OpenIDEA code doesn't authorize an SSH login.
+3. Tap **Verify Host Key**. Compare the SHA256 fingerprint with the host owner or a trusted console. Only if it matches, tap **Trust and Connect**. A changed fingerprint stops the connection. Verify the change independently before replacing the saved connection.
+
+If a compatible server is stopped, **Start Server and Connect** starts it for this user only after confirmation. This doesn't install a startup service. If SSH isn't available, use **P2P** instead.
+
+## Open and switch projects
+
+On a new server, tap **Open Folder**, browse to a directory, and tap **Open Folder** again. A project can open in Restricted Mode. Only trust a project if you trust its contents.
+
+The **Connections** screen lists **Paired Computers** and **Direct Connections**, with each host's saved projects nested right underneath it. Local desktop projects are labeled **Local**, bridged remotes show their transport and host (such as **SSH · Build VM**), and standalone server projects are labeled **Direct**. Tap a connection header to collapse or expand its projects—while scrolling through a long list, the active connection stays pinned at the top so you always know which host you are browsing and can fold it in one tap. Open **⋮** on a host for details, **Projects**, or **Open Folder**. Search by project or host, or pin a frequent checkout. Tapping a project connects on demand and opens it in one tap; launching the app doesn't automatically connect to saved machines. Host details show the route, connection status and when saved information was last updated. Changing a display name affects only this phone.
+
+Tap the project name in the workbench to open **Switch Project**. Each project shows its destination, such as **P2P · Studio** or **SSH · Build VM**. Tap another project to switch, or tap **Connections** to return home without closing the project.
+
+Cancelling or choosing **Keep Working** after a failed switch leaves the first project open. **Previous Project** takes you back. Two routes are grouped only after the backend and project root match. **Close Project** is different from switching: on a desktop it can close the project on the computer too.
+
+## Review agent requests
+
+Open **Agents** for this project's tasks. Tap the conversation title to switch tasks without sending the draft or stopping the current turn. A separate worktree keeps a new task's edits out of the shared checkout.
+
+The **Agents** badge counts the open project's tasks that need input. Open a request to check the task, execution host, branch and folder, especially for a team member. The phone checks the live request before replying. If confirmation is missing, use **Check Status** rather than sending again.
+
+## Remove access
+
+The pairing dialog lists each phone by the name it supplied when pairing. When names match, the short ID distinguishes the devices. **Not connected** means there's no active session, not that access was revoked.
+
+On the home screen, swipe left on a paired computer or direct connection and tap **Delete**, or open **⋮ › Delete Connection…**. If several connections share a name, check the short ID before confirming. This removes the connection and its saved project list and pins from this phone, even offline. It doesn't delete files on the host.
+
+For P2P connections, **Delete** also unpairs this phone from the selected computer or server. If the host is unreachable, OpenIDEA saves the request and retries while the app is running, including after you reopen it. Access remains authorized on the host until it processes the request. Pairing again with a new code protects the new pairing from an earlier deletion.
+
+Deleting a desktop connection on the phone keeps direct server connections, including those granted through **Connect without**. Deleting an SSH connection removes only the saved profile, not the authorized key.
+
+If the host runs an older version, unpairing isn't confirmed, or the phone is lost:
+
+- On the desktop, remove the phone in **Settings › Tools › Mobile Pairing**.
+- On a server, use **Revoke Access** in the same remote host pairing dialog, or run `openidea-server devices list`, then `openidea-server devices revoke <id>`.
+- For SSH, also remove the authorized public key from the SSH account. Check whether other connections use that key first.

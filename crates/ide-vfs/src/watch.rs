@@ -195,6 +195,44 @@ impl Watcher {
         crate::read_dir_with(dir, excludes, inside.then_some(&*self.rules), inside.then_some(self.root.as_path()))
     }
 
+    /// Reports changes found without the OS (Reload from Disk comparing the disk with the index
+    /// after events were dropped): they go through the same queue, filters and callbacks as the
+    /// watcher's own events, so the index, the language servers and open editors all hear of them.
+    pub fn report(&self, created: &[PathBuf], modified: &[PathBuf], removed: &[PathBuf]) {
+        let state = &self.inner.state;
+        if state.mode == WatchMode::PerDirectory {
+            // Folders whose watches went with the dropped events (or were created meanwhile): the
+            // topmost one is watched again, with everything below it.
+            let watched = state.watched.lock();
+            let dirs: BTreeSet<PathBuf> = created
+                .iter()
+                .chain(modified)
+                .filter_map(|p| p.parent())
+                .filter_map(|dir| {
+                    dir.ancestors().take_while(|d| d.starts_with(&self.root) && !watched.contains(*d)).last()
+                })
+                .map(Path::to_path_buf)
+                .collect();
+            drop(watched);
+            if !dirs.is_empty() {
+                state.enqueue(Event {
+                    paths: dirs.into_iter().collect(),
+                    ..Event::new(EventKind::Create(CreateKind::Folder))
+                });
+            }
+        }
+        let kinds = [
+            (created, EventKind::Create(CreateKind::File)),
+            (modified, EventKind::Modify(ModifyKind::Data(DataChange::Content))),
+            (removed, EventKind::Remove(RemoveKind::File)),
+        ];
+        for (paths, kind) in kinds {
+            if !paths.is_empty() {
+                state.enqueue(Event { paths: paths.to_vec(), ..Event::new(kind) });
+            }
+        }
+    }
+
     /// Number of OS-level watches (1 in recursive and flat mode).
     pub fn watch_count(&self) -> usize {
         self.inner.state.watched.lock().len()
@@ -269,7 +307,10 @@ impl Drop for Inner {
         let watcher = state.watcher.lock().take();
         drop(watcher);
         if let Some(t) = self.thread.take() {
-            let _ = t.join();
+            // The callback can drop the last `Arc<Watcher>` on this thread.
+            if std::thread::current().id() != t.thread().id() {
+                let _ = t.join();
+            }
         }
     }
 }
@@ -1088,7 +1129,14 @@ impl EventFilter {
                         }
                     }
                 },
-                EventKind::Modify(_) | EventKind::Any | EventKind::Other => {
+                // A folder's own mtime moving as entries come and go (Windows reports it with every
+                // entry added or removed; polling skips it the same way, see `is_dir_touch`): the
+                // entries carry the change. Reported, it reads as an edit of the folder to every
+                // listener, for each session file or log a running app writes into ignored storage.
+                EventKind::Modify(_) => {
+                    paths.iter().filter(|p| !p.is_dir()).for_each(|p| self.classify(p, Change::Modified, &mut changes))
+                }
+                EventKind::Any | EventKind::Other => {
                     paths.iter().for_each(|p| self.classify(p, Change::Modified, &mut changes))
                 }
             }
@@ -1113,10 +1161,11 @@ impl EventFilter {
             self.gitignore.reload_repo_level();
             rule_dirs.insert(self.root.clone());
         }
-        for dir in changes.iter().filter(|(_, c)| !matches!(c, Change::Modified | Change::Vcs)).map(|(p, _)| p) {
-            // A directory that appeared or vanished takes its cached rules with it.
-            self.gitignore.invalidate_tree(dir);
-        }
+        // A directory that appeared or vanished takes its cached rules with it. One call for the
+        // whole batch: the caches are walked once, not once per created or removed path.
+        self.gitignore.invalidate_trees(
+            changes.iter().filter(|(_, c)| !matches!(c, Change::Modified | Change::Vcs)).map(|(p, _)| p.as_path()),
+        );
 
         let mut batch = FsBatch::default();
         let mut excluded_dirs = BTreeSet::new();
@@ -1641,6 +1690,44 @@ mod tests {
         assert!(batch.removed.is_empty());
     }
 
+    /// Windows reports a folder as modified when an entry is added to it: the entry itself
+    /// is the change. A running Laravel app writing a session file into a folder that is
+    /// ignored from inside (`storage/framework/sessions/.gitignore: *`) or into an ignored
+    /// folder must not read as an edit of the folder.
+    #[test]
+    fn a_folder_modified_by_its_entries_is_not_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".gitignore"), "/public/build\n").unwrap();
+        let sessions = root.join("storage/framework/sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(sessions.join(".gitignore"), "*\n!.gitignore\n").unwrap();
+        std::fs::create_dir_all(root.join("public/build")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        for f in ["storage/framework/sessions/abc", "public/build/app.php", "src/new.php"] {
+            std::fs::write(root.join(f), "x").unwrap();
+        }
+        let filter = EventFilter::new(root.clone(), &[]);
+        let create_file = EventKind::Create(CreateKind::File);
+        let touch = EventKind::Modify(ModifyKind::Any);
+
+        let batch = filter.batch(&[
+            ev(create_file, vec![sessions.join("abc")]),
+            ev(touch, vec![sessions.clone()]),
+            ev(create_file, vec![root.join("public/build/app.php")]),
+            ev(touch, vec![root.join("public/build")]),
+        ]);
+        assert!(batch.created.is_empty() && batch.modified.is_empty() && batch.removed.is_empty(), "{batch:?}");
+        // The folders still list what came: the project tree hears of them.
+        assert_eq!(batch.excluded_dirs, vec![root.join("public/build"), sessions.clone()]);
+
+        // A source file created next to it is still reported, its folder's touch is not.
+        let batch = filter.batch(&[ev(create_file, vec![root.join("src/new.php")]), ev(touch, vec![root.join("src")])]);
+        assert_eq!(batch.created, vec![root.join("src/new.php")]);
+        assert!(batch.modified.is_empty(), "{batch:?}");
+    }
+
     /// Excluded contents remain pruned; ignored contents go only to the index.
     #[test]
     fn excluded_directories_are_pruned_and_ignored_contents_are_index_only() {
@@ -2118,6 +2205,78 @@ mod tests {
         std::fs::write(root.join("src/after-drop.txt"), "x").unwrap();
         std::thread::sleep(Duration::from_millis(400));
         assert_eq!(batches.lock().len(), n, "no events after drop");
+    }
+
+    #[test]
+    fn reported_changes_go_through_the_watcher_and_restore_lost_watches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        for d in ["src/service", "target"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("src/service/Edited.java"), "class Edited {}").unwrap();
+        std::fs::write(root.join("src/service/Gone.java"), "class Gone {}").unwrap();
+        let batches: Arc<Mutex<Vec<FsBatch>>> = Arc::default();
+        let events: Arc<Mutex<Vec<IdeEvent>>> = Arc::default();
+        let sink: SharedSink = {
+            let events = events.clone();
+            Arc::new(move |e: IdeEvent| events.lock().push(e))
+        };
+        let watcher = {
+            let batches = batches.clone();
+            Watcher::start_with(
+                &root,
+                vec!["target".into()],
+                sink,
+                Box::new(move |b| batches.lock().push(b.clone())),
+                WatchMode::PerDirectory,
+            )
+            .unwrap()
+        };
+        // The OS drops the events of `src` (and the watches below it): nothing reports the changes.
+        let state = watcher_state(&watcher);
+        state.unwatch_tree(&root.join("src"));
+        let before = watcher.watch_count();
+        let created = root.join("src/service/capitalisation/Added.java");
+        std::fs::create_dir_all(created.parent().unwrap()).unwrap();
+        std::fs::write(&created, "class Added {}").unwrap();
+        let edited = root.join("src/service/Edited.java");
+        std::fs::write(&edited, "class Edited { int x; }").unwrap();
+        let gone = root.join("src/service/Gone.java");
+        std::fs::remove_file(&gone).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        // Windows keeps delivering a removed watch's events, so only elsewhere is nothing reported.
+        if !cfg!(windows) {
+            assert!(batches.lock().is_empty(), "{:?}", batches.lock());
+        }
+
+        watcher.report(std::slice::from_ref(&created), std::slice::from_ref(&edited), std::slice::from_ref(&gone));
+        watcher.report(&[root.join("target/Built.java")], &[], &[]);
+        assert!(
+            wait_for(&batches, |b| {
+                b.iter().any(|b| b.created.contains(&created))
+                    && b.iter().any(|b| b.modified.contains(&edited))
+                    && b.iter().any(|b| b.removed.contains(&gone))
+            }),
+            "{:?}",
+            batches.lock()
+        );
+        assert!(!all_paths(&batches.lock()).contains(&root.join("target/Built.java")), "excluded folders stay out");
+        assert!(
+            events
+                .lock()
+                .iter()
+                .any(|e| matches!(e, IdeEvent::FsChanged { created: c, .. } if c.iter().any(|p| p.0 == created))),
+            "the windows hear of it too"
+        );
+        // The folders are watched again: later writes in them come from the OS.
+        assert!(watcher.watch_count() > before);
+        std::thread::sleep(Duration::from_millis(200));
+        for later in ["src/service/capitalisation/Later.java", "src/service/Other.java", "src/Top.java"] {
+            let later = root.join(later);
+            std::fs::write(&later, "class Later {}").unwrap();
+            assert!(wait_for(&batches, |b| all_paths(b).contains(&later)), "{later:?}: {:?}", batches.lock());
+        }
     }
 
     #[test]
@@ -2694,5 +2853,64 @@ mod tests {
         let reason = watcher.unwatched_reason().expect("watch limit must be reported");
         assert!(reason.contains("max_user_watches"), "{reason}");
         assert!(reason.contains("cannot watch"), "{reason}");
+    }
+
+    /// The project callback upgrades `Weak<Watcher>` on the debounce thread. If
+    /// that temporary `Arc` is the last strong ref, `Watcher` is dropped there
+    /// and `Drop for Inner` must not join the current thread.
+    #[test]
+    fn dropping_the_last_watcher_on_the_callback_thread_does_not_join_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::write(root.join("changed.rs"), "fn main() {}\n").unwrap();
+
+        let weak = Arc::new(std::sync::OnceLock::<Weak<Watcher>>::new());
+        let (holding_tx, holding_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let finished = Arc::new(AtomicBool::new(false));
+        let panicked = Arc::new(AtomicBool::new(false));
+        let entered = Arc::new(AtomicBool::new(false));
+
+        let watcher = {
+            let weak = weak.clone();
+            let finished = finished.clone();
+            let panicked = panicked.clone();
+            let entered = entered.clone();
+            Arc::new(
+                Watcher::start(
+                    &root,
+                    vec![],
+                    Arc::new(ide_core::NullSink),
+                    Box::new(move |_| {
+                        if entered.swap(true, Ordering::SeqCst) {
+                            return;
+                        }
+                        let held = weak.get().and_then(Weak::upgrade).expect("watcher still alive");
+                        holding_tx.send(()).expect("test waits for the callback");
+                        release_rx.lock().recv().expect("test drops the owner first");
+                        let drop_held = std::panic::AssertUnwindSafe(|| drop(held));
+                        if std::panic::catch_unwind(drop_held).is_err() {
+                            panicked.store(true, Ordering::SeqCst);
+                        }
+                        finished.store(true, Ordering::SeqCst);
+                    }),
+                )
+                .unwrap(),
+            )
+        };
+        weak.set(Arc::downgrade(&watcher)).unwrap();
+        watcher.report(&[], &[root.join("changed.rs")], &[]);
+
+        holding_rx.recv_timeout(Duration::from_secs(10)).expect("callback holds the upgraded Watcher");
+        drop(watcher);
+        release_tx.send(()).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !finished.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(finished.load(Ordering::SeqCst), "callback thread must finish after dropping the last Watcher");
+        assert!(!panicked.load(Ordering::SeqCst), "dropping Watcher on its own thread must not panic");
     }
 }

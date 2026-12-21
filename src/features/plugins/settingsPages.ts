@@ -1,8 +1,11 @@
 /**
  * Settings › Plugins for the standalone Settings window: registers the Plugins
- * page, projects plugin commands/keymaps/settings/themes, and follows plugin
- * updates without pulling in CodeMirror editor extensions.
+ * page, projects plugin commands/keymaps/settings/themes/snippets/templates,
+ * and follows plugin updates without pulling in CodeMirror editor extensions.
  */
+import type { PluginEvent } from "@/bindings";
+import type { DialogDecl } from "./views/dialog";
+import { deliverViewMessage } from "./views/viewStore";
 import { useFormFactor } from "@/platform/formFactor";
 import { isMacHost, registerExtensionBindings } from "@/platform/keymap";
 import { languageListChanged } from "@/platform/languageList";
@@ -17,6 +20,7 @@ import { defineUiPoint } from "./projection";
 import { refreshRunTargets, startRunTargets } from "./runTargets";
 import { projectSettings, type SettingsDecl } from "./settings";
 import { refreshPlugins, setActivePluginTheme, SETTINGS_PAGE_ID } from "./store";
+import { defineTemplateUiPoints } from "./templatePoints";
 import { providePluginThemePreviews, syncPluginProjection, trackPluginTheme } from "./themeRuntime";
 
 export function registerPluginsPage(): () => void {
@@ -53,19 +57,40 @@ const VIEW_ONLY_POINTS: ReadonlyArray<[string, string]> = [
   ["editorPanels", "Editor Panels"],
   ["overlays", "Overlays"],
   ["progressBar", "Progress Bars"],
-  ["dialogs", "Dialogs"],
   ["runConfigTypes", "Run Configuration Types"],
   ["runAnything", "Run Anything"],
   ["markerIcons", "Marker Icons"],
   ["fileIcons", "File Icons"],
   ["commitChecks", "Commit Checks"],
-  ["snippets", "Snippets"],
-  ["fileTemplates", "File Templates"],
 ];
+
+/** Keep the webview runtime out of Settings until a page action opens a dialog. */
+export function projectSettingsDialog(pluginId: string, decl: DialogDecl): () => void {
+  let disposed = false;
+  let remove: (() => void) | undefined;
+  const off = pluginsBackend().onEvent((e) => {
+    if ((e.type !== "revealView" && e.type !== "viewMessage") || e.pluginId !== pluginId || e.view !== decl.id) return;
+    if (e.type === "viewMessage") {
+      deliverViewMessage(pluginId, decl.id, e.message);
+      return;
+    }
+    void import("./views/dialog").then(({ projectDialog, openPluginDialog }) => {
+      if (disposed) return;
+      remove ??= projectDialog(pluginId, decl);
+      openPluginDialog(pluginId, decl.id);
+    });
+  });
+  return () => {
+    disposed = true;
+    off();
+    remove?.();
+  };
+}
 
 function defineSettingsUiPoints(): () => void {
   const disposers = [
     defineCoreUiPoints(),
+    defineTemplateUiPoints(),
     defineUiPoint<KeymapDecl>("keymaps", {
       title: "Shortcuts",
       project: ({ pluginId, decl }) =>
@@ -78,6 +103,10 @@ function defineSettingsUiPoints(): () => void {
     defineUiPoint<SettingsDecl>("settings", {
       title: "Settings",
       project: ({ pluginId, decl }) => projectSettings(pluginId, decl),
+    }),
+    defineUiPoint<DialogDecl>("dialogs", {
+      title: "Dialogs",
+      project: ({ pluginId, decl }) => projectSettingsDialog(pluginId, decl),
     }),
     ...VIEW_ONLY_POINTS.map(([point, title]) => defineUiPoint(point, { title })),
   ];
@@ -115,6 +144,27 @@ function followSettingsPluginChanges(): () => void {
   };
 }
 
+/** What a settings-page action can raise here: its questions and its result balloon. */
+const ACTION_REQUESTS = new Set(["notification", "promptRequested", "promptClosed", "promptWaiting"]);
+
+/**
+ * A page action asks the user and reports its result in this window, which has no plugin
+ * bridge: answer those with the runtime UI, pulled in when the first request arrives.
+ */
+function startPluginActionRequests(): () => void {
+  const queued: PluginEvent[] = [];
+  let handle: ((e: PluginEvent) => boolean) | undefined;
+  return pluginsBackend().onEvent((e) => {
+    if (!ACTION_REQUESTS.has(e.type)) return;
+    if (handle) return void handle(e);
+    queued.push(e);
+    void import("./runtimeUi").then(({ handlePluginRequest }) => {
+      handle = handlePluginRequest;
+      queued.splice(0).forEach((q) => handle?.(q));
+    });
+  });
+}
+
 export function activateSettingsPages(): () => void {
   const disposers = [
     registerPluginsPage(),
@@ -124,6 +174,7 @@ export function activateSettingsPages(): () => void {
     defineSettingsUiPoints(),
     followSettingsPluginChanges(),
     startRunTargets(false),
+    startPluginActionRequests(),
     syncPluginProjection(),
     trackPluginTheme(),
     providePluginThemePreviews(),

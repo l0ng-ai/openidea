@@ -163,6 +163,7 @@ async fn serve(app: AppHandle, session: Session) {
         let app = allowing.clone();
         async move { allow_on_host(&app, &c.window, &c.arg::<String>("location")?).await }
     });
+    add_workspace_commands(&mut dispatcher, &app);
     dispatcher.add("languages", TrustClass::Always, |c| async move {
         Ok(c.host.languages.all().iter().map(LanguageInfo::from).collect::<Vec<_>>())
     });
@@ -253,6 +254,42 @@ async fn serve(app: AppHandle, session: Session) {
         }
     }
     state.mobile.projects_changed();
+}
+
+fn add_workspace_commands(dispatcher: &mut Dispatcher, app: &AppHandle) {
+    #[cfg(unix)]
+    dispatcher.add("host_list_dir", TrustClass::Always, |c| async move {
+        let path: String = c.arg("path")?;
+        let home = dirs::home_dir().ok_or_else(|| IdeError::unavailable("cannot locate the home folder"))?;
+        tokio::task::spawn_blocking(move || ide_host::phones::list_host_dir(&path, &home))
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))?
+    });
+    let identifying = app.clone();
+    dispatcher.add("mobile_workspace_identity", TrustClass::Always, move |c| {
+        let app = identifying.clone();
+        async move {
+            let state = app.state::<AppState>();
+            let remote = state.mobile.remote.lock().get(&c.window).map(|r| r.connection.clone());
+            if let Some(remote) = remote {
+                let peer = remote.host_peer().ok_or_else(|| IdeError::unavailable("remote disconnected"))?;
+                let instance = crate::remote_dev::host_instance(&peer).await?;
+                return Ok(serde_json::json!({ "instance": instance, "home": remote.home }));
+            }
+            c.host.project(&c.window)?;
+            let instance = state
+                .mobile
+                .listener
+                .get()
+                .map(|listener| format!("desktop:{}:{}", listener.endpoint().id(), std::process::id()));
+            Ok(serde_json::json!({ "instance": instance, "home": dirs::home_dir() }))
+        }
+    });
+    dispatcher.add("mobile_retain_project", TrustClass::Always, |c| async move {
+        let project = c.host.project(&c.window)?;
+        c.host.retain_project(&project);
+        Ok(())
+    });
 }
 
 /// Exposes the desktop's installed font catalog and user font bytes to a paired phone.
@@ -365,8 +402,23 @@ async fn close_on_desktop(app: &AppHandle, location: &str) -> IdeResult<()> {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    let mut changed = false;
     if let Some(held) = held {
         state.host.close_retained_project(&held).await?;
+        changed = true;
+    }
+    let phone_views: Vec<String> = state
+        .host
+        .windows()
+        .into_iter()
+        .filter(|w| scope_of(w).is_some() && window_location(&state, w).as_deref() == Some(location))
+        .collect();
+    for view in phone_views {
+        leave_remote(&state, &view);
+        state.host.close_project_detached(&view);
+        changed = true;
+    }
+    if changed {
         state.mobile.projects_changed();
     }
     Ok(())
@@ -548,6 +600,8 @@ struct AllowedHost {
     name: String,
     /// The server's `iroh::EndpointAddr`.
     addr: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pairing_id: Option<String>,
 }
 
 /// The hosts each phone may reach directly, by the host's location (`ssh://name/`), and the
@@ -647,7 +701,11 @@ async fn allow_on_host(app: &AppHandle, window: &str, location: &str) -> IdeResu
         return Err(IdeError::cancelled());
     }
     tracing::info!(device = %name, host = %host_name, "a phone may reach the host directly");
-    Ok(AllowedHost { name: host_name, addr: reply.get("addr").cloned().unwrap_or(Value::Null) })
+    Ok(AllowedHost {
+        name: host_name,
+        addr: reply.get("addr").cloned().unwrap_or(Value::Null),
+        pairing_id: reply.get("pairingId").and_then(Value::as_str).map(str::to_owned),
+    })
 }
 
 /// Takes back device `id`'s access to the hosts it may reach directly: now on the connected ones,

@@ -79,6 +79,8 @@ pub struct EditorAppearanceSettings {
     /// Gutter numbering: `absolute` | `relative` | `hybrid` (absolute on the caret line, distances elsewhere).
     pub line_number_mode: String,
     pub method_separators: bool,
+    /// Paint color values in style sheets with their own color behind the text.
+    pub color_preview_background: bool,
     /// Sub-options of `editor.showWhitespace`.
     pub whitespace_leading: bool,
     pub whitespace_inner: bool,
@@ -111,6 +113,7 @@ impl Default for EditorAppearanceSettings {
             line_numbers: true,
             line_number_mode: "absolute".into(),
             method_separators: false,
+            color_preview_background: false,
             whitespace_leading: true,
             whitespace_inner: true,
             whitespace_trailing: true,
@@ -246,6 +249,8 @@ pub struct EditorTabsSettings {
     /// One row that doesn't fit: `scroll` the tabs panel | `squeeze` the tabs.
     pub one_row_overflow: String,
     pub pinned_separate_row: bool,
+    /// Tab titles in the small UI font.
+    pub small_labels: bool,
     pub show_file_icon: bool,
     pub show_extension: bool,
     pub show_directory_for_non_unique: bool,
@@ -272,6 +277,7 @@ impl Default for EditorTabsSettings {
             multiple_rows: false,
             one_row_overflow: "scroll".into(),
             pinned_separate_row: false,
+            small_labels: false,
             show_file_icon: true,
             show_extension: true,
             show_directory_for_non_unique: true,
@@ -280,7 +286,7 @@ impl Default for EditorTabsSettings {
             show_close_button: true,
             close_button_position: "right".into(),
             sort_alphabetically: false,
-            preview_tab: true,
+            preview_tab: false,
             open_at_end: false,
             tab_limit: 30,
             closing_policy: "lru".into(),
@@ -305,6 +311,8 @@ pub struct SmartKeysSettings {
     pub semicolon_at_statement_end: bool,
     /// Simultaneous `<tag></tag>` editing: renaming a tag renames its matching tag.
     pub simultaneous_tag_editing: bool,
+    /// Reformat a multi-line block when typing its closing `}`.
+    pub reformat_block_on_typing_brace: bool,
     /// Reformat on paste: `none` | `indentBlock` | `indentEachLine`.
     pub reformat_on_paste: String,
     /// Advanced Settings: Copy/Cut without a selection copies the whole caret lines.
@@ -356,6 +364,7 @@ impl Default for SmartKeysSettings {
             tab_out_of_pair: true,
             semicolon_at_statement_end: true,
             simultaneous_tag_editing: true,
+            reformat_block_on_typing_brace: true,
             reformat_on_paste: "indentEachLine".into(),
             copy_line_when_no_selection: true,
             select_copied_line: true,
@@ -657,6 +666,21 @@ impl Default for EncodingSettings {
             utf8_bom: "never".into(),
             mappings: BTreeMap::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod smart_keys_tests {
+    use super::SmartKeysSettings;
+
+    #[test]
+    fn reformat_block_on_typing_brace_defaults_to_true_for_existing_settings() {
+        let settings: SmartKeysSettings = serde_json::from_str(r#"{"pairBrackets":false}"#).unwrap();
+        assert!(!settings.pair_brackets);
+        assert!(settings.reformat_block_on_typing_brace);
+
+        let disabled: SmartKeysSettings = serde_json::from_str(r#"{"reformatBlockOnTypingBrace":false}"#).unwrap();
+        assert!(!disabled.reformat_block_on_typing_brace);
     }
 }
 

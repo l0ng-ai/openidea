@@ -12,7 +12,6 @@ pub mod app;
 pub mod caches;
 pub mod clipboard;
 pub mod db;
-pub mod debug;
 pub mod doc;
 pub mod file_dialog;
 pub mod fonts;
@@ -20,8 +19,6 @@ pub mod fs;
 pub mod hotkeys;
 pub mod http;
 pub mod input_method;
-pub mod lsp;
-pub mod nav;
 pub mod notification;
 pub mod perf;
 pub mod plugin;
@@ -197,16 +194,13 @@ fn catalogue() -> (tauri_specta::Commands<tauri::Wry>, Vec<Command>) {
         desktop caches;
         desktop clipboard;
         desktop db;
-        desktop debug;
         desktop file_dialog;
         desktop fonts;
         desktop fs;
         desktop hotkeys;
         desktop http;
         desktop input_method;
-        desktop lsp;
         desktop mobile;
-        desktop nav;
         desktop notification;
         desktop perf;
         desktop plugin;
@@ -276,6 +270,18 @@ mod tests {
         for name in ["plugin_secrets", "plugin_set_secret"] {
             assert_eq!(super::trust_of(name), Some(super::TrustClass::OutsideRestricted), "{name}");
         }
+    }
+
+    /// The only command a window editing loose files gets beyond Restricted Mode's: a plugin's page
+    /// comes from its package, never from the folder of the file.
+    #[test]
+    fn loose_files_allow_plugin_pages_only() {
+        let allowed: Vec<_> = super::declarations()
+            .iter()
+            .filter(|c| c.trust == super::TrustClass::OutsideProject)
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(allowed, ["plugin_web_page"]);
     }
 
     /// `openidea-server --web` serves the desktop's shell commands itself: each must be one the

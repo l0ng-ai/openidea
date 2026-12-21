@@ -36,7 +36,7 @@ import {
   type PendingEdits,
 } from "./model";
 import { loadCompletion, openDialog, openDdl, prefetchDdl, sourceById, useDatabase, withConnection } from "./store";
-import { tableInput, type TableRef } from "./tableInput";
+import { tableInput, takePendingColumn, usePendingColumns, type TableRef } from "./tableInput";
 import { relatedRows, type RelatedRows } from "./relatedRows";
 import styles from "./Database.module.css";
 import { registerTableEditor, tableEditorChanged, type TableEditorHandle } from "./tableEditorFocus";
@@ -385,6 +385,23 @@ export function TableEditor({ input }: { input: EditorInput }) {
 
   // The rows being loaded drop the edits: none can be added meanwhile.
   const rowsEditable = editable && !loading;
+  // As in IDEA, rows already marked for deletion cannot be deleted again.
+  const canDeleteRows = useCallback(
+    (rows: number[]) => rowsEditable && rows.length > 0 && !rows.every((r) => edits.deletes.has(r)),
+    [rowsEditable, edits.deletes],
+  );
+  // The grid's selected rows, read by the Delete Rows button. Only whether they can be deleted is state, so moving the
+  // selection re-renders the editor only when the button turns on or off. The grid reports the rows again when this
+  // callback changes, which is when the rule does.
+  const selectedRows = useRef<number[]>([]);
+  const [canDeleteSelected, setCanDeleteSelected] = useState(false);
+  const onSelectedRowsChange = useCallback(
+    (rows: number[]) => {
+      selectedRows.current = rows;
+      setCanDeleteSelected(canDeleteRows(rows));
+    },
+    [canDeleteRows],
+  );
   const dirty = hasEdits(edits);
   // Submit / Revert actions (⌘↩ / ⌥⌘Z) reach the latest state through the handle.
   const viewRef = useRef<HTMLDivElement>(null);
@@ -401,6 +418,14 @@ export function TableEditor({ input }: { input: EditorInput }) {
   handle.revert = () => setEdits(emptyEdits());
   const [columnsAt, setColumnsAt] = useState<{ x: number; y: number } | null>(null);
   const [revealColumn, setRevealColumn] = useState<{ col: number } | null>(null);
+  // A column the Database view opened this table at (double-click or Edit Data on a column).
+  const pendingColumn = usePendingColumns((s) => s[input.key]);
+  useEffect(() => {
+    if (pendingColumn === undefined || !page) return;
+    takePendingColumn(input.key);
+    const col = gridColumns.findIndex((c) => c.name === pendingColumn);
+    if (col >= 0) setRevealColumn({ col });
+  }, [pendingColumn, page, gridColumns, input.key]);
   handle.showColumns = () => {
     const r = viewRef.current?.getBoundingClientRect();
     if (page && r) setColumnsAt({ x: r.left + r.width / 2, y: r.top + 48 });
@@ -445,7 +470,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
         if (r) showExport({ x: r.left, y: r.bottom });
       },
     },
-    deleteRows: { enabled: (rows) => rowsEditable && rows.length > 0, run: deleteRows },
+    deleteRows: { enabled: canDeleteRows, run: deleteRows },
     restoreRows: { enabled: (rows) => editable && rows.some((r) => edits.deletes.has(r)), run: restoreRows },
     revertRows: {
       enabled: (rows) => editable && rowsHaveEdits(edits, rows, loaded),
@@ -505,6 +530,14 @@ export function TableEditor({ input }: { input: EditorInput }) {
               shortcut={shortcutLabel("db.addRow")}
               disabled={loading}
               onClick={addRow}
+            />
+            {/* After Add Row, as in IDEA's data editor toolbar. */}
+            <IconButton
+              icon="minus"
+              title="Delete Rows"
+              shortcut={shortcutLabel("db.deleteRows")}
+              disabled={!canDeleteSelected}
+              onClick={() => deleteRows(selectedRows.current)}
             />
             <IconButton
               icon="revert"
@@ -686,6 +719,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
             value={value}
             panel={panel}
             onPanelChange={setPanel}
+            onSelectedRowsChange={onSelectedRowsChange}
             copyFormat={copyFormatOf(extractor)}
             extractor={{
               value: extractor,
@@ -744,7 +778,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
               ...relatedMenu(rows),
               ...(editable
                 ? ([
-                    { kind: "action", action: "db.deleteRows", icon: "trash", arg: { rows, editor: handle } },
+                    { kind: "action", action: "db.deleteRows", icon: "minus", arg: { rows, editor: handle } },
                     { kind: "action", action: "db.restoreRows", arg: { rows, editor: handle } },
                     { kind: "action", action: "db.revertSelected", icon: "revert", arg: { rows, editor: handle } },
                   ] as MenuItem[])

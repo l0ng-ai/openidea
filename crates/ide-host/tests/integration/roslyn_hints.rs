@@ -278,18 +278,22 @@ async fn csharp_inlay_hints_and_parameter_info() {
 
     // The server's own settings (Settings › Language Servers) win, without a restart.
     let set = |value: &str| {
-        ops::project::settings_set(
-            &host,
-            WINDOW,
-            SettingsScope::Global,
-            "languageServers.roslyn-language-server.settings".into(),
-            value.into(),
-        )
-        .unwrap();
+        let value = value.to_owned();
+        async {
+            ops::project::settings_set(
+                &host,
+                WINDOW,
+                SettingsScope::Global,
+                "languageServers.roslyn-language-server.settings".into(),
+                value,
+            )
+            .await
+            .unwrap();
+        }
     };
-    set(r#"{"csharp|inlay_hints":{"dotnet_enable_inlay_hints_for_parameters":false}}"#);
+    set(r#"{"csharp|inlay_hints":{"dotnet_enable_inlay_hints_for_parameters":false}}"#).await;
     hints(&host, doc, |h| !h.is_empty() && h.iter().all(|h| matches!(h.kind, InlayKind::Type))).await;
-    set(r#"{"csharp|inlay_hints":{"csharp_enable_inlay_hints_for_types":false}}"#);
+    set(r#"{"csharp|inlay_hints":{"csharp_enable_inlay_hints_for_types":false}}"#).await;
     hints(&host, doc, |h| !h.is_empty() && h.iter().all(|h| matches!(h.kind, InlayKind::Parameter))).await;
 
     // Parameter info, with the bundled settings untouched.

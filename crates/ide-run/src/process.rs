@@ -47,15 +47,56 @@ const DEFAULT_PTY: (u16, u16) = (120, 30);
 
 type OutputFn = Arc<dyn Fn(OutputChunk) + Send + Sync>;
 
+/// Replaceable client endpoints for a run. The processing chain calls these;
+/// [`ProcessManager::reattach`] and [`ProcessManager::detach_output`] swap only this client.
+#[derive(Clone)]
+pub struct RunClient {
+    output: Arc<Mutex<OutputFn>>,
+    sink: Arc<Mutex<SharedSink>>,
+}
+
+impl RunClient {
+    pub fn new(sink: SharedSink, on_output: impl Fn(OutputChunk) + Send + Sync + 'static) -> Self {
+        Self { output: Arc::new(Mutex::new(Arc::new(on_output))), sink: Arc::new(Mutex::new(sink)) }
+    }
+
+    pub fn emit_output(&self, chunk: OutputChunk) {
+        let on_output = self.output.lock().clone();
+        on_output(chunk);
+    }
+
+    pub fn emit_event(&self, event: IdeEvent) {
+        let sink = self.sink.lock().clone();
+        sink.emit(event);
+    }
+
+    pub fn shared_sink(&self) -> SharedSink {
+        let client = self.clone();
+        Arc::new(move |event| client.emit_event(event))
+    }
+
+    fn replace_output(&self, on_output: OutputFn) {
+        *self.output.lock() = on_output;
+    }
+
+    fn replace_sink(&self, sink: SharedSink) {
+        *self.sink.lock() = sink;
+    }
+
+    fn detach_output(&self) {
+        self.replace_output(Arc::new(|_| {}));
+    }
+}
+
 struct RunOutputState {
     buffered: VecDeque<OutputChunk>,
     buffered_bytes: usize,
-    on_output: OutputFn,
+    handler: OutputFn,
 }
 
 impl RunOutputState {
-    fn new(on_output: OutputFn) -> Self {
-        Self { buffered: VecDeque::new(), buffered_bytes: 0, on_output }
+    fn new(handler: OutputFn) -> Self {
+        Self { buffered: VecDeque::new(), buffered_bytes: 0, handler }
     }
 
     fn emit(&mut self, chunk: OutputChunk) {
@@ -67,7 +108,7 @@ impl RunOutputState {
                 self.buffered_bytes = self.buffered_bytes.saturating_sub(chunk_len(&removed));
             }
         }
-        (self.on_output)(chunk);
+        (self.handler)(chunk);
     }
 }
 
@@ -137,6 +178,7 @@ struct Entry {
     stop: Option<StopCommand>,
     output: Mutex<RunOutputState>,
     sink: Mutex<SharedSink>,
+    client: RunClient,
     exited: AtomicBool,
     code: Mutex<Option<i32>>,
     stopping: AtomicBool,
@@ -175,7 +217,7 @@ pub struct StartOptions {
     pub python_paths: Vec<PathBuf>,
     /// Where the Ruby test reporter is installed (see [`crate::ruby_reporter`]); Ruby test runs load it.
     pub ruby_reporter: Option<PathBuf>,
-    /// The Plots tool window's matplotlib backend (see [`crate::plots`]); Python runs use it.
+    /// Python and R hooks for the Plots tool window (see [`crate::plots`]).
     pub plots: Option<crate::plots::Plots>,
     /// JUnit XML snapshot captured before this test run starts.
     pub junit_report_snapshot: Option<Arc<ReportSnapshot>>,
@@ -285,17 +327,19 @@ fn invocation_in(
     } else {
         (resolve_program_in(command, cwd, config, windows, search), command.into())
     };
-    if config.extras.display.is_some() {
+    let sensitive = config.kind == "external" && config.extras.params.contains_key("sensitiveArguments");
+    if !sensitive && config.extras.display.is_some() {
         tracing::debug!(command = %display_command, ?args, "the console shows a shorter command line");
     }
-    let display = config.extras.display.clone().unwrap_or_else(|| {
-        let mut display = quote(&display_command);
-        for a in &args {
-            display.push(' ');
-            display.push_str(&quote(a));
-        }
-        display
-    });
+    let display =
+        sensitive.then(|| config.name.clone()).or_else(|| config.extras.display.clone()).unwrap_or_else(|| {
+            let mut display = quote(&display_command);
+            for a in &args {
+                display.push(' ');
+                display.push_str(&quote(a));
+            }
+            display
+        });
     Invocation { program, args, raw_args: false, shell: false, display }
 }
 
@@ -514,6 +558,26 @@ impl ProcessManager {
         sink: SharedSink,
         on_output: Box<dyn Fn(OutputChunk) + Send + Sync>,
     ) -> IdeResult<RunInfo> {
+        let client = RunClient::new(sink, on_output);
+        let sink = client.shared_sink();
+        let on_output = {
+            let client = client.clone();
+            Box::new(move |chunk| client.emit_output(chunk))
+        };
+        self.start_tapped(root, config, options, client, sink, on_output)
+    }
+
+    /// Starts a run whose processing chain (`sink`, `on_output`) stays for the life of the
+    /// run. [`Self::reattach`] and [`Self::detach_output`] replace only `client`.
+    pub fn start_tapped(
+        &self,
+        root: &Path,
+        config: &RunConfig,
+        options: &StartOptions,
+        client: RunClient,
+        sink: SharedSink,
+        on_output: Box<dyn Fn(OutputChunk) + Send + Sync>,
+    ) -> IdeResult<RunInfo> {
         if config.command.trim().is_empty() {
             return Err(IdeError::invalid("run configuration has no command"));
         }
@@ -566,8 +630,13 @@ impl ProcessManager {
                 let user_set = |key: &str| config.env.contains_key(key);
                 crate::python_path::activate_conda(&mut env.vars, &conda.prefix, !env.clear, user_set)?;
             }
-            if let Some(plots) = &options.plots {
-                crate::plots::add(&mut env.vars, plots, (!env.clear).then_some(cwd.as_path()))?;
+        }
+        if let Some(plots) = &options.plots {
+            let inherit_in = (!env.clear).then_some(cwd.as_path());
+            if python {
+                crate::plots::add(&mut env.vars, plots, inherit_in)?;
+            } else if config.kind == "r" {
+                crate::plots::add_r(&mut env.vars, plots, inherit_in);
             }
         }
         if let Some(dir) = options.ruby_reporter.as_deref().filter(|_| crate::ruby_reporter::applies(config)) {
@@ -618,7 +687,7 @@ impl ProcessManager {
             return Err(IdeError::invalid("Go build and run requires the output console"));
         }
         if extras.emulate_terminal {
-            return self.start_pty(root, config, &inv, &cwd, &env, stop, options, sink, on_output, temp);
+            return self.start_pty(root, config, &inv, &cwd, &env, stop, options, sink, on_output, client, temp);
         }
 
         let mut cmd = Command::new(&inv.program);
@@ -703,6 +772,7 @@ impl ProcessManager {
             stop,
             output: Mutex::new(RunOutputState::new(on_output)),
             sink: Mutex::new(sink),
+            client,
             exited: AtomicBool::new(false),
             code: Mutex::new(None),
             stopping: AtomicBool::new(false),
@@ -780,6 +850,7 @@ impl ProcessManager {
         options: &StartOptions,
         sink: SharedSink,
         on_output: OutputFn,
+        client: RunClient,
         temp: TempFile,
     ) -> IdeResult<RunInfo> {
         let pair = native_pty_system()
@@ -808,9 +879,7 @@ impl ProcessManager {
             }
         }
         #[cfg(windows)]
-        if let Some(path) =
-            cmd.get_env("PATH").and_then(|path| ide_core::process::windows_child_path(inv.program.as_os_str(), path))
-        {
+        if let Some(path) = cmd.get_env("PATH").and_then(ide_core::process::windows_run_path) {
             cmd.env("PATH", path);
         }
         #[cfg(unix)]
@@ -862,6 +931,7 @@ impl ProcessManager {
             stop,
             output: Mutex::new(RunOutputState::new(on_output)),
             sink: Mutex::new(sink),
+            client,
             exited: AtomicBool::new(false),
             code: Mutex::new(None),
             stopping: AtomicBool::new(false),
@@ -978,10 +1048,12 @@ impl ProcessManager {
     pub fn stop_with_grace(&self, id: RunId, grace: Duration) -> IdeResult<()> {
         let entry = self.entry(id)?;
         let already_stopping = entry.stopping.swap(true, Ordering::AcqRel);
-        let Some(pid) = *entry.pid.lock() else { return Ok(()) };
+        if entry.pid.lock().is_none() {
+            return Ok(());
+        }
         // A run that ended by itself can leave members of its group behind: a Stop must
         // still be able to reach them.
-        if entry.exited.load(Ordering::Acquire) && !group_alive(pid, &entry) {
+        if entry.exited.load(Ordering::Acquire) && !current_group_alive(&entry) {
             return Ok(());
         }
         let entry = entry.clone();
@@ -989,18 +1061,18 @@ impl ProcessManager {
             .name(format!("openidea-run-stop-{}", id.0))
             .spawn(move || {
                 if already_stopping {
-                    kill_tree(&entry, pid, true);
+                    kill_tree(&entry, true);
                     return;
                 }
                 let exits_within = |limit: Duration| {
                     let deadline = Instant::now() + limit;
                     while Instant::now() < deadline {
-                        if !group_alive(pid, &entry) {
+                        if !current_group_alive(&entry) {
                             return true;
                         }
                         std::thread::sleep(Duration::from_millis(50));
                     }
-                    !group_alive(pid, &entry)
+                    !current_group_alive(&entry)
                 };
                 if let Some(stop) = &entry.stop {
                     run_stop_command(stop, &entry);
@@ -1010,23 +1082,27 @@ impl ProcessManager {
                 }
                 #[cfg(windows)]
                 {
+                    // Read the pid on its own: a guard held through the chain would deadlock
+                    // `exits_within`, which locks the pid again.
+                    let pid = *entry.pid.lock();
                     if entry.pty.is_none()
+                        && let Some(pid) = pid
                         && entry.job.as_ref().is_some_and(|job| crate::windows_console::interrupt(job, pid))
                         && exits_within(grace)
                     {
                         return;
                     }
-                    if group_alive(pid, &entry) {
-                        kill_tree(&entry, pid, true);
+                    if current_group_alive(&entry) {
+                        kill_tree(&entry, true);
                     }
                 }
                 #[cfg(unix)]
-                kill_tree(&entry, pid, false);
+                kill_tree(&entry, false);
                 // On Unix a first Stop only asks the process tree to exit, as IDEA does: it waits for
                 // the shutdown to finish (a Spring Boot app can take seconds) and a second Stop
                 // is what kills. Killing on a timer here cut shutdown logs off with SIGKILL.
                 #[cfg(unix)]
-                while group_alive(pid, &entry) {
+                while current_group_alive(&entry) {
                     std::thread::sleep(Duration::from_millis(50));
                 }
             })
@@ -1066,9 +1142,7 @@ impl ProcessManager {
     }
 
     pub fn has_live_runs(&self) -> bool {
-        self.runs.lock().values().any(|entry| {
-            !entry.exited.load(Ordering::Acquire) || entry.pid.lock().is_some_and(|pid| group_alive(pid, entry))
-        })
+        self.runs.lock().values().any(|entry| !entry.exited.load(Ordering::Acquire) || current_group_alive(entry))
     }
 
     /// Rebinds `id`'s output stream to `on_output`, returning its buffered console chunks
@@ -1080,22 +1154,22 @@ impl ProcessManager {
         on_output: Box<dyn Fn(OutputChunk) + Send + Sync>,
     ) -> IdeResult<RunAttach> {
         let entry = self.entry(id)?;
-        *entry.sink.lock() = sink;
+        entry.client.replace_sink(sink);
         let buffered = {
-            let mut out = entry.output.lock();
+            let out = entry.output.lock();
             let chunks: Vec<OutputChunk> = out.buffered.iter().cloned().collect();
-            out.on_output = Arc::from(on_output);
+            entry.client.replace_output(Arc::from(on_output));
             chunks
         };
         Ok(RunAttach { info: entry.info(), config: entry.config.clone(), buffered })
     }
 
     /// Drops live client output callbacks when a remote window disconnects, keeping
-    /// running processes and their console ring buffers alive.
+    /// running processes, their processing chain and console ring buffers alive.
     pub fn detach_output(&self) {
         let entries: Vec<Arc<Entry>> = self.runs.lock().values().cloned().collect();
         for entry in entries {
-            entry.output.lock().on_output = Arc::new(|_| {});
+            entry.client.detach_output();
         }
     }
 
@@ -1105,11 +1179,9 @@ impl ProcessManager {
     pub fn detach_project_kills(&self, root: &Path) -> DetachedProcessKills {
         let mut targets = Vec::new();
         for entry in self.runs.lock().values().filter(|e| e.project_root == root) {
-            if !entry.exited.load(Ordering::Acquire)
-                && let Some(pid) = *entry.pid.lock()
-            {
+            if !entry.exited.load(Ordering::Acquire) && entry.pid.lock().is_some() {
                 entry.stopping.store(true, Ordering::Release);
-                targets.push((entry.clone(), pid));
+                targets.push(entry.clone());
             }
         }
         DetachedProcessKills(targets)
@@ -1123,10 +1195,8 @@ impl ProcessManager {
     pub fn kill_all(&self) {
         for entry in self.runs.lock().values() {
             entry.stopping.store(true, Ordering::Release);
-            if !entry.exited.load(Ordering::Acquire)
-                && let Some(pid) = *entry.pid.lock()
-            {
-                kill_tree(entry, pid, true);
+            if !entry.exited.load(Ordering::Acquire) && entry.pid.lock().is_some() {
+                kill_tree(entry, true);
             }
         }
     }
@@ -1137,8 +1207,10 @@ impl ProcessManager {
         let entries: Vec<_> = self.runs.lock().values().cloned().collect();
         let mut stops = tokio::task::JoinSet::new();
         for entry in entries {
-            let Some(pid) = *entry.pid.lock() else { continue };
-            if entry.exited.load(Ordering::Acquire) && !group_alive(pid, &entry) {
+            if entry.pid.lock().is_none() {
+                continue;
+            }
+            if entry.exited.load(Ordering::Acquire) && !current_group_alive(&entry) {
                 continue;
             }
             stops.spawn_blocking(move || {
@@ -1147,8 +1219,8 @@ impl ProcessManager {
                 {
                     run_stop_command(stop, &entry);
                 }
-                if group_alive(pid, &entry) {
-                    kill_tree(&entry, pid, true);
+                if current_group_alive(&entry) {
+                    kill_tree(&entry, true);
                 }
             });
         }
@@ -1161,13 +1233,13 @@ impl ProcessManager {
 }
 
 /// Running process trees snapshotted from [`ProcessManager`] to be killed off the caller's thread.
-pub struct DetachedProcessKills(Vec<(Arc<Entry>, u32)>);
+pub struct DetachedProcessKills(Vec<Arc<Entry>>);
 
 impl DetachedProcessKills {
     pub fn kill(self) {
-        for (entry, pid) in self.0 {
+        for entry in self.0 {
             if !entry.exited.load(Ordering::Acquire) {
-                kill_tree(&entry, pid, true);
+                kill_tree(&entry, true);
             }
         }
     }
@@ -1353,7 +1425,7 @@ fn apply_env(cmd: &mut Command, env: &LaunchEnv) {
     }
     cmd.envs(&env.vars);
     #[cfg(windows)]
-    ide_core::process::prepare_windows_path(cmd, !env.clear);
+    ide_core::process::prepare_windows_run_path(cmd, !env.clear);
 }
 
 /// Runs `stop` and waits for it (bounded), echoing it and any error output to the console.
@@ -1443,6 +1515,13 @@ fn pty_size(cols: u16, rows: u16) -> PtySize {
     }
 }
 
+fn current_group_alive(entry: &Entry) -> bool {
+    match *entry.pid.lock() {
+        Some(pid) => group_alive(pid, entry),
+        None => false,
+    }
+}
+
 #[cfg(unix)]
 fn group_alive(pid: u32, _entry: &Entry) -> bool {
     // Signal 0 probes the group; it fails with ESRCH once every member is gone.
@@ -1465,19 +1544,27 @@ fn group_alive(_pid: u32, entry: &Entry) -> bool {
 }
 
 #[cfg(unix)]
-fn kill_tree(entry: &Entry, pid: u32, force: bool) {
-    let _ = entry;
+fn unix_kill(pid: libc::pid_t, sig: libc::c_int) -> libc::c_int {
+    #[cfg(test)]
+    tests::record_kill(pid, sig);
+    // SAFETY: plain syscall; a stale pid yields ESRCH rather than affecting this process.
+    unsafe { libc::kill(pid, sig) }
+}
+
+#[cfg(unix)]
+fn kill_tree(entry: &Entry, force: bool) {
     let sig = if force { libc::SIGKILL } else { libc::SIGINT };
+    // Hold the pid lock so `run_followup` cannot swap in a new leader between the
+    // read and the signal. Only the process group is signaled: once it is gone the
+    // bare pid may already belong to another process. `process_group(0)` makes the
+    // child a group leader before exec, so a live unreaped leader still has a group.
+    let pid = entry.pid.lock();
+    let Some(pid) = *pid else { return };
     let pid = pid as libc::pid_t;
     if pid <= 0 {
         return;
     }
-    unsafe {
-        if libc::kill(-pid, sig) != 0 {
-            // Not a group leader after all (e.g. setpgid raced); signal the process itself.
-            libc::kill(pid, sig);
-        }
-    }
+    unix_kill(-pid, sig);
 }
 
 #[cfg(windows)]
@@ -1494,7 +1581,7 @@ fn add_raw_args(cmd: &mut Command, args: &[String]) {
 }
 
 #[cfg(windows)]
-fn kill_tree(entry: &Entry, pid: u32, _force: bool) {
+fn kill_tree(entry: &Entry, _force: bool) {
     use std::os::windows::process::CommandExt;
     // The job ends the whole launch kernel-side, members included that the launcher
     // started after any snapshot would have been taken.
@@ -1502,6 +1589,7 @@ fn kill_tree(entry: &Entry, pid: u32, _force: bool) {
         return;
     }
     // Without a job the tree can only be found from the tracked root's pid.
+    let Some(pid) = *entry.pid.lock() else { return };
     let _ = Command::new("taskkill")
         .args(["/T", "/F", "/PID", &pid.to_string()])
         .creation_flags(ide_core::process::CREATE_NO_WINDOW)
@@ -1613,6 +1701,9 @@ fn spawn_pump(
 
         loop {
             let now = Instant::now();
+            if drain_deadline.is_some_and(|d| now >= d) {
+                break;
+            }
             let wait = [
                 batch_started.map(|t| (t + batch_interval()).saturating_duration_since(now)),
                 held_since.map(|t| (t + batch_interval()).saturating_duration_since(now)),
@@ -1703,11 +1794,8 @@ fn spawn_pump(
         // or the job, which ends this wait.
         #[cfg(unix)]
         {
-            let pid = *entry.pid.lock();
-            if entry.stopping.load(Ordering::Acquire)
-                && let Some(pid) = pid
-            {
-                while group_alive(pid, &entry) {
+            if entry.stopping.load(Ordering::Acquire) {
+                while current_group_alive(&entry) {
                     std::thread::sleep(Duration::from_millis(50));
                 }
             }
@@ -1832,6 +1920,54 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
+    #[cfg(unix)]
+    static KILL_TRACE: Mutex<Vec<(libc::pid_t, libc::c_int)>> = Mutex::new(Vec::new());
+    #[cfg(unix)]
+    static KILL_TRACE_LOCK: Mutex<()> = Mutex::new(());
+
+    #[cfg(unix)]
+    pub(super) fn record_kill(pid: libc::pid_t, sig: libc::c_int) {
+        KILL_TRACE.lock().push((pid, sig));
+    }
+
+    #[cfg(unix)]
+    fn take_kill_trace() -> Vec<(libc::pid_t, libc::c_int)> {
+        std::mem::take(&mut *KILL_TRACE.lock())
+    }
+
+    #[cfg(unix)]
+    fn test_entry(pid: Option<u32>) -> Arc<Entry> {
+        Arc::new(Entry {
+            project_root: PathBuf::from("."),
+            test_reports: None,
+            id: RunId::next(),
+            config: bare_config(BTreeMap::new()),
+            config_id: "t".into(),
+            name: "t".into(),
+            pid: Mutex::new(pid),
+            stdin: Mutex::new(None),
+            pty: None,
+            #[cfg(windows)]
+            job: None,
+            stop: None,
+            output: Mutex::new(RunOutputState::new(Arc::new(|_| {}))),
+            sink: Mutex::new(Arc::new(|_| {})),
+            client: RunClient::new(Arc::new(|_| {}), |_| {}),
+            exited: AtomicBool::new(false),
+            code: Mutex::new(None),
+            stopping: AtomicBool::new(false),
+        })
+    }
+
+    #[cfg(unix)]
+    fn spawn_group_leader(program: &str, args: &[&str]) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        let mut cmd = Command::new(program);
+        cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.process_group(0);
+        cmd.spawn().expect(program)
+    }
+
     #[test]
     fn executable_profile_host_is_not_a_shell_line_even_if_the_file_disappears() {
         let dir = tempfile::tempdir().unwrap();
@@ -1904,6 +2040,16 @@ mod tests {
             allow_parallel: false,
             extras: Default::default(),
         }
+    }
+
+    #[test]
+    fn external_password_is_not_echoed() {
+        let mut config = bare_config(BTreeMap::new());
+        config.kind = "external".into();
+        config.extras.params.insert("sensitiveArguments".into(), "true".into());
+        config.args = vec!["private-value".into()];
+        let inv = invocation(&config, Path::new("."));
+        assert_eq!(inv.display, config.name);
     }
 
     #[test]
@@ -2158,5 +2304,123 @@ mod tests {
         assert!(gone.try_recv().is_err(), "the reader ended while its pump was still there");
         drop(rx);
         gone.recv_timeout(Duration::from_secs(30)).expect("the reader stayed blocked after the pump was gone");
+    }
+
+    fn successful_child_status() -> std::process::ExitStatus {
+        if cfg!(windows) {
+            std::process::Command::new("cmd").args(["/C", "exit", "0"]).status().expect("exit 0")
+        } else {
+            std::process::Command::new("true").status().expect("true")
+        }
+    }
+
+    /// A descendant that keeps filling the queue after exit must not hold the run past
+    /// [`EXIT_DRAIN`]. Mirrors `sh -c '(yes) & exit 0'` when the writer outlives the shell.
+    #[test]
+    fn drain_deadline_finishes_the_pump_while_output_keeps_arriving() {
+        use ide_core::{IdeEvent, SharedSink};
+        use std::sync::atomic::AtomicBool;
+        use std::sync::mpsc;
+
+        let (events_tx, events_rx) = mpsc::channel();
+        let sink: SharedSink = Arc::new(move |e: IdeEvent| {
+            let _ = events_tx.send(e);
+        });
+        let id = RunId::next();
+        let dir = tempfile::tempdir().unwrap();
+        let entry = Arc::new(Entry {
+            project_root: dir.path().to_path_buf(),
+            test_reports: None,
+            id,
+            config: bare_config(BTreeMap::new()),
+            config_id: "t".into(),
+            name: "t".into(),
+            pid: Mutex::new(None),
+            stdin: Mutex::new(None),
+            pty: None,
+            #[cfg(windows)]
+            job: None,
+            stop: None,
+            output: Mutex::new(RunOutputState::new(Arc::new(|_| {}))),
+            sink: Mutex::new(sink.clone()),
+            client: RunClient::new(sink, |_| {}),
+            exited: AtomicBool::new(false),
+            code: Mutex::new(None),
+            stopping: AtomicBool::new(false),
+        });
+        // Use a deeper queue than production so Exited can sit ahead of a flood of output.
+        let (tx, rx) = mpsc::sync_channel(10_000);
+        let chunk = vec![b'y'; READ_BUF];
+        std::thread::spawn(move || {
+            for _ in 0..5_000 {
+                tx.send(Msg::Data(Stream::Stdout, chunk.clone())).expect("data");
+            }
+            let status = successful_child_status();
+            tx.send(Msg::Exited(Exit::Pipes(Ok(status)))).expect("exited");
+            loop {
+                let _ = tx.send(Msg::Data(Stream::Stdout, chunk.clone()));
+            }
+        });
+        spawn_pump(rx, entry.clone(), [OutputDecoder::for_pipes(None), OutputDecoder::for_pipes(None)], None).unwrap();
+        // Without the deadline the pump never finishes. The bound leaves room for working through
+        // the output queued ahead of Exited (80 MB), which takes seconds on a slow CI runner.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match events_rx.recv_timeout(left) {
+                Ok(IdeEvent::RunExited { run, code }) if run == id => {
+                    assert_eq!(code, Some(0));
+                    return;
+                }
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => panic!("RunExited did not arrive within 30s"),
+                Err(mpsc::RecvTimeoutError::Disconnected) => panic!("event channel disconnected"),
+            }
+        }
+    }
+
+    /// After the leader is reaped the process group is gone. A kill must not fall back
+    /// to the bare pid: that id may already belong to another process.
+    #[cfg(unix)]
+    #[test]
+    fn kill_tree_does_not_signal_a_pid_after_its_group_is_gone() {
+        let mut child = spawn_group_leader("true", &[]);
+        let pid = child.id();
+        child.wait().expect("reap group leader");
+        let entry = test_entry(Some(pid));
+        let _trace_guard = KILL_TRACE_LOCK.lock();
+        let _ = take_kill_trace();
+        kill_tree(&entry, true);
+        let trace = take_kill_trace();
+        let bare: Vec<_> = trace.iter().copied().filter(|(target, _)| *target == pid as libc::pid_t).collect();
+        assert!(bare.is_empty(), "kill_tree signaled pid {pid} after its process group was gone: {trace:?}");
+        assert!(
+            trace.iter().any(|(target, sig)| *target == -(pid as libc::pid_t) && *sig == libc::SIGKILL),
+            "kill_tree should still probe the process group: {trace:?}"
+        );
+    }
+
+    /// `run_followup` replaces the build pid. A kill that still uses the reaped id
+    /// misses the live follow-up and may hit a reused pid.
+    #[cfg(unix)]
+    #[test]
+    fn kill_tree_uses_the_pid_run_followup_stored() {
+        let mut first = spawn_group_leader("true", &[]);
+        let stale = first.id();
+        first.wait().expect("reap build");
+        let mut live = spawn_group_leader("sleep", &["30"]);
+        let current = live.id();
+        let entry = test_entry(Some(stale));
+        *entry.pid.lock() = Some(current);
+        let _trace_guard = KILL_TRACE_LOCK.lock();
+        let _ = take_kill_trace();
+        kill_tree(&entry, true);
+        let trace = take_kill_trace();
+        let _ = live.kill();
+        let _ = live.wait();
+        let signaled_stale = trace.iter().any(|(target, _)| target.abs() == stale as libc::pid_t);
+        let signaled_current = trace.iter().any(|(target, _)| *target == -(current as libc::pid_t));
+        assert!(!signaled_stale, "kill_tree signaled the reaped build pid {stale}: {trace:?}");
+        assert!(signaled_current, "kill_tree did not signal the follow-up pid {current}: {trace:?}");
     }
 }

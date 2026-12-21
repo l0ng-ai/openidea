@@ -10,11 +10,13 @@ import { notifications, onEndpointsChanged, searchEndpoints, type EndpointEntry 
 import { aspnetEndpointsOf, aspnetHost } from "./aspnet/routeIndex";
 import { appendGeneratedRequests } from "./generatedRequests";
 import { headerCompletion } from "./headers";
+import { applyHostVariable } from "./hostVariable";
 import { phpEndpointsOf } from "./php/routeIndex";
 import { pythonEndpointsOf } from "./python/routeIndex";
 import { sourceReader } from "./spring/editor";
 import { findHost } from "./spring/request";
 import { METHODS } from "./language";
+import { INLINE_SCRIPT, scriptEnd } from "./scriptScan";
 import styles from "./HttpClient.module.css";
 
 export const OPEN_ENDPOINT = "http.openEndpoint";
@@ -42,7 +44,8 @@ export async function endpointRequest(endpoint: EndpointEntry): Promise<string> 
     (!endpoint.pluginId && endpoint.framework === "ASP.NET Core"
       ? await aspnetHost(endpoint.path, root)
       : await findHost(endpoint.path, root, sourceReader));
-  return renderEndpoint(endpoint, host);
+  const [block] = await applyHostVariable([renderEndpoint(endpoint, host)], host);
+  return block!;
 }
 
 export async function openEndpoint(endpoint: EndpointEntry): Promise<void> {
@@ -53,24 +56,57 @@ export async function openEndpoint(endpoint: EndpointEntry): Promise<void> {
   }
 }
 
+const STANDARD_METHODS = new Set<string>(METHODS);
+const PRIOR_REQUEST_LINE = new RegExp(
+  `^\\s*(?:${METHODS.join("|")})\\s+|^\\s*[A-Z][A-Z0-9_-]*\\s+(?:https?://|\\{\\{|/)|^\\s*https?://`,
+);
+
+/** Lines of a request block outside `< {% … %}` / `> {% … %}` inline script blocks. */
+function preambleLinesOutsideScripts(block: string): string[] {
+  const out: string[] = [];
+  let inScript = false;
+  for (const line of block.split("\n")) {
+    if (inScript) {
+      if (scriptEnd(line) >= 0) inScript = false;
+      continue;
+    }
+    const open = INLINE_SCRIPT.exec(line);
+    if (open) {
+      if (scriptEnd(line.slice(open[0].length)) < 0) inScript = true;
+      continue;
+    }
+    out.push(line);
+  }
+  return out;
+}
+
 /** Only the URL of the first request line in a request block is completed. */
-export function completionTarget(text: string, pos: number): { from: number; method: string; prefix: string } | null {
+export function completionTarget(
+  text: string,
+  pos: number,
+): { from: number; method: string; prefix: string; isCustom?: boolean } | null {
   const before = text.slice(0, pos);
   const start = before.lastIndexOf("\n") + 1;
   const line = before.slice(start);
-  const m = new RegExp(`^\\s*(${METHODS.join("|")})\\s+(\\S*)$`).exec(line);
+  const m = new RegExp(`^\\s*(${METHODS.join("|")}|[A-Z][A-Z0-9_-]*)\\s+(\\S*)$`).exec(line);
   if (!m) return null;
   const block =
     before
       .slice(0, start)
       .split(/^\s*###.*$/m)
       .at(-1) ?? "";
-  if (block.split("\n").some((l) => new RegExp(`^\\s*(?:${METHODS.join("|")})\\s+|^\\s*https?://`).test(l)))
-    return null;
+  if (preambleLinesOutsideScripts(block).some((l) => PRIOR_REQUEST_LINE.test(l))) return null;
   const url = m[2]!;
   const origin = /^(?:https?:\/\/[^/\s]+|\{\{[^}]+\}\})(?=\/|$)/.exec(url)?.[0] ?? "";
   if (url && !origin && !url.startsWith("/")) return null;
-  return { from: pos - url.length + origin.length, method: m[1]!, prefix: url.slice(origin.length) };
+  const method = m[1]!;
+  const isCustom = !STANDARD_METHODS.has(method);
+  return {
+    from: pos - url.length + origin.length,
+    method,
+    prefix: url.slice(origin.length),
+    ...(isCustom ? { isCustom: true } : {}),
+  };
 }
 
 export async function endpointCompletion(context: CompletionContext): Promise<CompletionResult | null> {
@@ -84,8 +120,8 @@ export async function endpointCompletion(context: CompletionContext): Promise<Co
     from: target.from,
     options: endpoints
       .filter((e) => {
-        if ((e.method !== "*" && e.method !== target.method) || !e.url.startsWith(target.prefix) || seen.has(e.url))
-          return false;
+        const methodOk = target.isCustom ? e.method === target.method : e.method === "*" || e.method === target.method;
+        if (!methodOk || !e.url.startsWith(target.prefix) || seen.has(e.url)) return false;
         seen.add(e.url);
         return true;
       })
@@ -116,7 +152,7 @@ class EndpointMarker extends GutterMarker {
     button.dataset.iconSource = "endpoint";
     button.title = tx("Open in HTTP Client");
     button.setAttribute("aria-label", button.title);
-    button.innerHTML = gutterIconMarkup("file-http") ?? "";
+    button.innerHTML = gutterIconMarkup("gutter-endpoint") ?? "";
     return button;
   }
 }

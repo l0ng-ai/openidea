@@ -5,6 +5,7 @@ import { setLibraryRoots, viewShown, type EditorDocContext } from "@/editor/api"
 import { lspDoc } from "./lsp";
 import type { Diagnostic } from "@/bindings";
 import {
+  diagnosticMarks,
   diagnosticsAt,
   diagnosticsExtension,
   diagnosticsFor,
@@ -110,6 +111,19 @@ describe("toLintDiagnostics", () => {
     expect(toLintDiagnostics(doc, [d(0, 2, 2)])[0]).toMatchObject({ from: 2, to: 3 });
     // At a line end the previous character is used.
     expect(toLintDiagnostics(doc, [d(2, 1, 1)])[0]).toMatchObject({ from: doc.length - 1, to: doc.length });
+  });
+});
+
+describe("diagnosticMarks", () => {
+  const doc = Text.of(["import java.util.List;", "let x = 1;"]);
+
+  it("marks an unused-code warning, as IDEA does, but not an unused-code info or hint", () => {
+    const lint = toLintDiagnostics(doc, [
+      d(0, 7, 21, "warning", { unnecessary: true, message: "The import java.util.List is never used" }),
+      d(0, 0, 6, "info", { unnecessary: true, message: "Unused import `java.util.List`" }),
+      d(1, 4, 5, "hint", { unnecessary: true, message: "x is declared but never read" }),
+    ]);
+    expect(diagnosticMarks(lint).map((m) => [m.from, m.severity])).toEqual([[7, "warning"]]);
   });
 });
 

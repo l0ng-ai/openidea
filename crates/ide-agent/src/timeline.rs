@@ -21,6 +21,8 @@ pub(crate) struct Timeline {
     plan: Option<usize>,
     /// Subagent cards, by the subagent's session id.
     cards: HashMap<String, usize>,
+    /// Cursor can replay a launch tool before or after the card that replaces it.
+    launch_tools: HashMap<String, usize>,
     /// Session messages, by message id.
     messages: HashMap<String, usize>,
     /// The next agent text starts an entry of its own (see [`Timeline::seal`]).
@@ -56,13 +58,40 @@ impl Timeline {
     pub(crate) fn isolate_session(&mut self, start: usize) {
         self.tools.retain(|_, index| *index >= start);
         self.cards.retain(|_, index| *index >= start);
+        self.launch_tools.retain(|_, index| *index >= start);
         self.messages.retain(|_, index| *index >= start);
         self.plan = self.plan.filter(|index| *index >= start);
+    }
+
+    pub fn archive_cards(&mut self) {
+        self.cards.clear();
+        self.launch_tools.clear();
+    }
+
+    pub fn truncate(&mut self, len: usize) {
+        self.entries.truncate(len);
+        self.launch_tools.retain(|_, index| *index < len);
+        *self = Self {
+            launch_tools: std::mem::take(&mut self.launch_tools),
+            ..Self::from_entries(std::mem::take(&mut self.entries))
+        };
     }
 
     pub fn push(&mut self, entry: AgentEntry) -> usize {
         self.entries.push(entry);
         self.entries.len() - 1
+    }
+
+    /// Replaces the card of a subagent, or adds it when this timeline has none yet.
+    pub fn upsert_subagent_card(&mut self, entry: AgentEntry) {
+        let AgentEntry::Subagent { id, .. } = &entry else { return };
+        if let Some(&index) = self.cards.get(id) {
+            self.entries[index] = entry;
+            return;
+        }
+        let id = id.clone();
+        let index = self.push(entry);
+        self.cards.insert(id, index);
     }
 
     /// Applies one `session/update` `update` object.
@@ -93,6 +122,9 @@ impl Timeline {
             }
             "tool_call" => {
                 let id = str_field(update, "toolCallId");
+                if self.launch_tools.contains_key(&id) {
+                    return out;
+                }
                 let entry = AgentEntry::Tool {
                     id: id.clone(),
                     title: str_field(update, "title"),
@@ -137,7 +169,13 @@ impl Timeline {
                             .collect()
                     })
                     .unwrap_or_default();
-                let entry = AgentEntry::Plan { items };
+                let explanation = update
+                    .get("explanation")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let entry = AgentEntry::Plan { items, explanation };
                 let index = match self.plan {
                     Some(i) => {
                         self.entries[i] = entry;
@@ -199,6 +237,39 @@ impl Timeline {
         }
         if let Some(k) = update.get("kind").and_then(Value::as_str) {
             *kind = k.to_owned();
+        }
+        // Providers that report the generic `other` kind (DeepSeek Harness sends the tool
+        // name as the title and nothing else) carry the real shape only in `rawInput`;
+        // classify the call from it instead of leaving the row unnamed and unclickable.
+        if *kind == "other" {
+            let raw = update.get("rawInput");
+            let field = |key: &str| {
+                raw.and_then(|r| r.get(key)).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+            };
+            let file = field("file_path");
+            let command = field("command").or_else(|| field("cmd"));
+            let pattern = field("pattern");
+            // A call that also carries new text writes the file rather than reading it.
+            let writes = ["content", "new_string", "old_string", "edits"]
+                .iter()
+                .any(|key| raw.and_then(|r| r.get(*key)).is_some());
+            if let Some(file) = file {
+                *kind = if writes { "edit" } else { "read" }.into();
+                let path = crate::tool_diff::agent_path(file);
+                if !locs.contains(&path) {
+                    locs.push(path);
+                }
+                if is_bare_tool_name(title) {
+                    *title = file.rsplit(['/', '\\']).next().unwrap_or(file).to_owned();
+                }
+            } else if command.is_some() {
+                *kind = "execute".into();
+            } else if let Some(pattern) = pattern {
+                *kind = "search".into();
+                if is_bare_tool_name(title) {
+                    *title = pattern.to_owned();
+                }
+            }
         }
         if let Some(s) = tool_status(update.get("status")) {
             *status = s;
@@ -267,10 +338,12 @@ impl Timeline {
     /// Adds or updates the card of subagent `id` from its `subagent_update`; returns the
     /// card's index and whether the subagent just stopped working.
     pub fn subagent(&mut self, id: &str, update: &Value, now: f64) -> (usize, bool) {
-        let index = match self.cards.get(id) {
-            Some(&i) => i,
+        let existing = self.cards.get(id).copied();
+        let announce = is_announcement(update);
+        let index = match existing {
+            Some(i) => i,
             None => {
-                let i = self.push(AgentEntry::Subagent {
+                let card = AgentEntry::Subagent {
                     id: id.to_owned(),
                     title: None,
                     description: None,
@@ -283,7 +356,21 @@ impl Timeline {
                     started_ms: now,
                     ended_ms: None,
                     cancellable: false,
-                });
+                };
+                let launch = update
+                    .pointer("/_meta/cursor/toolCallId")
+                    .and_then(Value::as_str)
+                    .filter(|call| announce && !call.trim().is_empty());
+                // Windows already address later entries by index.
+                let i = if let Some(index) = launch.and_then(|call| self.tools.remove(call)) {
+                    self.entries[index] = card;
+                    index
+                } else {
+                    self.push(card)
+                };
+                if let Some(call) = launch {
+                    self.launch_tools.insert(call.to_owned(), i);
+                }
                 self.cards.insert(id.to_owned(), i);
                 i
             }
@@ -293,6 +380,17 @@ impl Timeline {
         else {
             return (index, false);
         };
+        // A replayed announcement may supply missing details after the child has stopped.
+        if announce && existing.is_some() {
+            for (field, key) in [(title, "title"), (description, "description")] {
+                if field.as_deref().is_none_or(str::is_empty)
+                    && let Some(value) = update[key].as_str().filter(|v| !v.is_empty())
+                {
+                    *field = Some(value.to_owned());
+                }
+            }
+            return (index, false);
+        }
         // Patch semantics: an omitted field is unchanged, `null` clears it.
         if let Some(v) = update.get("title") {
             *title = v.as_str().map(str::to_owned);
@@ -429,6 +527,10 @@ impl Timeline {
 
 fn str_field(v: &Value, key: &str) -> String {
     v.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
+pub(crate) fn is_announcement(update: &Value) -> bool {
+    update.pointer("/_meta/openidea/announce").and_then(Value::as_bool) == Some(true)
 }
 
 /// The status a subagent `state` reports, with its error message; `None` for an unknown state.
@@ -599,8 +701,14 @@ fn tool_status(v: Option<&Value>) -> Option<AgentToolStatus> {
 
 fn locations(v: Option<&Value>) -> Vec<IpcPath> {
     v.and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|l| l.get("path")?.as_str()).map(|p| IpcPath(p.into())).collect())
+        .map(|a| a.iter().filter_map(|l| l.get("path")?.as_str()).map(crate::tool_diff::agent_path).collect())
         .unwrap_or_default()
+}
+
+/// A lowercase single word like `read`, `glob` or `pwsh` is the tool's name, not a title
+/// a user can act on; a real title has other shapes.
+fn is_bare_tool_name(title: &str) -> bool {
+    !title.is_empty() && title.chars().all(|c| c.is_ascii_lowercase())
 }
 
 fn tail(mut text: String) -> String {
@@ -669,6 +777,49 @@ mod tests {
             serde_json::from_value(old).unwrap(),
             AgentEntry::Tool { command: None, description: None, .. }
         ));
+    }
+
+    #[test]
+    fn an_other_kind_call_is_classified_from_its_structured_input() {
+        let mut t = Timeline::default();
+        // DeepSeek Harness: the tool name as the title, kind "other", the shape in rawInput.
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "call_1", "title": "read",
+            "kind": "other", "rawInput": {"file_path": "hello.txt"}}));
+        assert!(matches!(&t.entries[0], AgentEntry::Tool { title, kind, locations, .. }
+            if title == "hello.txt" && kind == "read"
+            && locations.iter().any(|l| l.0.ends_with("hello.txt"))));
+        // A later update without rawInput keeps the classification.
+        t.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_1", "status": "completed"}));
+        assert!(matches!(&t.entries[0], AgentEntry::Tool { kind, status, .. }
+            if kind == "read" && *status == AgentToolStatus::Completed));
+
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "call_2", "title": "pwsh", "kind": "other",
+            "rawInput": {"command": "Get-Content hello.txt", "description": "Read hello.txt using Get-Content"}}));
+        assert!(matches!(&t.entries[1], AgentEntry::Tool { kind, command: Some(c), description: Some(d), .. }
+            if kind == "execute" && c.contains("Get-Content hello.txt") && d == "Read hello.txt using Get-Content"));
+
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "call_3", "title": "glob", "kind": "other",
+            "rawInput": {"pattern": "src/**/*.rs"}}));
+        assert!(matches!(&t.entries[2], AgentEntry::Tool { title, kind, .. }
+            if title == "src/**/*.rs" && kind == "search"));
+
+        // An unrecognizable other call stays generic instead of being guessed at.
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "call_4", "title": "mcp__x__run",
+            "kind": "other", "rawInput": {"args": [1]}}));
+        assert!(matches!(&t.entries[3], AgentEntry::Tool { title, kind, locations, .. }
+            if title == "mcp__x__run" && kind == "other" && locations.is_empty()));
+
+        // A call that writes the file it names is an edit, not a read.
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "call_6", "title": "write",
+            "kind": "other", "rawInput": {"file_path": "out.txt", "content": "hi"}}));
+        assert!(matches!(&t.entries[4], AgentEntry::Tool { title, kind, .. }
+            if title == "out.txt" && kind == "edit"));
+
+        // A provider that titles its read call properly keeps its title.
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "call_5", "title": "Reading README",
+            "kind": "other", "rawInput": {"file_path": "README.md"}}));
+        assert!(matches!(&t.entries[5], AgentEntry::Tool { title, kind, .. }
+            if title == "Reading README" && kind == "read"));
     }
 
     #[test]
@@ -851,6 +1002,7 @@ mod tests {
             options: vec![],
             questions: vec![],
             form: None,
+            url_elicitation: None,
             chosen: None,
         };
         t.push(permission(1));
@@ -861,6 +1013,28 @@ mod tests {
         let again = Timeline::from_entries(t.entries.clone());
         assert_eq!(again.plan, Some(0));
         assert_eq!(again.tools.get("c"), Some(&2));
+    }
+
+    #[test]
+    fn plan_carries_its_explanation_and_clears_it_when_the_next_update_has_none() {
+        let mut t = Timeline::default();
+        let plan = |explanation: Value| {
+            json!({
+                "sessionUpdate": "plan",
+                "entries": [{"content": "x", "priority": "medium", "status": "in_progress"}],
+                "explanation": explanation,
+            })
+        };
+        t.apply(&plan(json!("  Ship the goal view  ")));
+        let AgentEntry::Plan { explanation, .. } = &t.entries[0] else { panic!() };
+        assert_eq!(explanation.as_deref(), Some("Ship the goal view"));
+        // A plan saved before explanations existed restores without one.
+        let legacy = serde_json::json!({"type": "plan", "items": [{"content": "x", "status": "pending"}]});
+        let restored: AgentEntry = serde_json::from_value(legacy).unwrap();
+        assert!(matches!(restored, AgentEntry::Plan { explanation: None, .. }));
+        t.apply(&plan(json!(null)));
+        let AgentEntry::Plan { explanation, .. } = &t.entries[0] else { panic!() };
+        assert_eq!(*explanation, None);
     }
 
     #[test]

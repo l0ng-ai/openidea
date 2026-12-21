@@ -534,7 +534,7 @@ describe("log controls", () => {
     fireEvent.pointerMove(date, { pointerId: 6, clientX: 60 });
     fireEvent.pointerUp(date, { pointerId: 6, clientX: 60 });
     const widths = useLogOptions.getState().columnWidths;
-    expect(widths.date).toBe(180); // 140 + 40
+    expect(widths.date).toBe(196); // 156 + 40
     expect(widths.signature).toBe(60); // 100 - 40
     expect(widths.author).toBeUndefined(); // untouched
     expect(widths.subject).toBeUndefined(); // flexible column untouched
@@ -742,6 +742,32 @@ describe("commit details", () => {
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
     expect(list).toHaveFocus();
+  });
+
+  it("names the commit's repository in the message only when the log spans repositories", async () => {
+    useVcs.setState({ root: "/p", roots: ["/p/api", "/p/web"] });
+    const inApi = { ...c("tip"), repo: "/p/api" };
+    const view = render(<CommitMessage commit={inApi} />);
+    expect(await screen.findByText("Repository: api")).toBeInTheDocument();
+    view.unmount();
+    useVcs.setState({ root: "/repo", roots: ["/repo"] });
+    const onlyRepo = { ...c("tip"), repo: "/repo" };
+    render(<CommitMessage commit={onlyRepo} />);
+    expect(screen.queryByText(/Repository:/)).toBeNull();
+  });
+
+  it("drops the row's plain tooltips while its hover card is open", async () => {
+    api.commits = [c("hover-tip", ["middle"], ["main"]), c("middle")];
+    render(<LogView />);
+    const list = await screen.findByRole("listbox", { name: "Commits" });
+    const subject = within(list).getByText("hover-tip").parentElement!;
+    // The card shows the summary whole, so the plain ellipsis tooltip is opted out.
+    expect(subject).toHaveAttribute("data-no-tooltip");
+    const chip = within(list).getByText("main").parentElement!;
+    expect(chip).toHaveAttribute("title", "main");
+    fireEvent.pointerMove(subject);
+    await screen.findByRole("tooltip", {}, { timeout: 3000 });
+    expect(chip).not.toHaveAttribute("title");
   });
 
   it("keeps the file when both selected history commits predate its rename", async () => {

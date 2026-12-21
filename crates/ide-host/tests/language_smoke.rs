@@ -537,7 +537,7 @@ impl Smoke {
             Indent::Spaces(n) => (n, true),
             Indent::Tabs => (4, false),
         };
-        let options = FormatOptions { tab_size, insert_spaces, on_save: false, tool: None };
+        let options = FormatOptions { tab_size, insert_spaces, on_save: false, tool: None, lsp_only: false };
         let text = self
             .retry("format", self.warm_up, || async {
                 let edits = ops::lsp::lsp_format(&self.host, WINDOW, doc, None, options.clone()).await;
@@ -1023,7 +1023,7 @@ async fn typescript_import_style() {
     let set = async |key: &str, value: &str| {
         let scope = ide_workspace::settings::SettingsScope::Project;
         let key = format!("editor.codeStyle.languages.typescript.{key}");
-        ops::project::settings_set(&smoke.host, WINDOW, scope, key, value.into()).unwrap();
+        ops::project::settings_set(&smoke.host, WINDOW, scope, key, value.into()).await.unwrap();
         lsp.reconfigure().await;
     };
     let alpha = typed("src/app/main.ts", "export const ready", "alphaH");
@@ -1123,19 +1123,24 @@ async fn typescript_project_errors() {
         move || errors(file).is_some_and(|e| e.iter().any(|m| m.contains(text)))
     };
     let clear = |file: &'static str| move || errors(file).is_some_and(|e| e.is_empty());
-    let set = |on: bool| {
-        let scope = ide_workspace::settings::SettingsScope::Project;
-        ops::project::settings_set(
-            &smoke.host,
-            WINDOW,
-            scope,
-            "languages.typescript.watchProblems".into(),
-            on.to_string(),
-        )
-        .unwrap();
+    let host = smoke.host.clone();
+    let set = move |on: bool| {
+        let host = host.clone();
+        async move {
+            let scope = ide_workspace::settings::SettingsScope::Project;
+            ops::project::settings_set(
+                &host,
+                WINDOW,
+                scope,
+                "languages.typescript.watchProblems".into(),
+                on.to_string(),
+            )
+            .await
+            .unwrap();
+        }
     };
 
-    set(true);
+    set(true).await;
     wait("the first compilation", has("src/probe.ts", "not assignable")).await;
     wait("the solution's error", has("packages/app/index.ts", "not assignable to type 'string'")).await;
 
@@ -1158,7 +1163,7 @@ async fn typescript_project_errors() {
         move || errors("src/index.ts").is_some_and(|e| !e.is_empty() && !e.iter().any(|m| m.contains("formatMoney")));
     wait("index.ts fixed", fixed).await;
 
-    set(false);
+    set(false).await;
     wait("every error cleared", || {
         ["src/probe.ts", "src/index.ts", "packages/app/index.ts"].into_iter().all(|f| clear(f)())
     })

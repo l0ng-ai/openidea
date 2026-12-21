@@ -8,6 +8,7 @@
 //!   — and its index, language servers, terminals, runs and agent sessions — keeps running.
 //!   Earlier versions ran a daemon per project: one still serving `<project_path>` is retired
 //!   first, as another build's daemon is.
+//! * `--mobile-stdio` attaches to the same socket as a phone, without negotiating a build change.
 //! * `openidea-server --daemon <socket_path> <build>` is the process `--attach` starts.
 
 use crate::Host;
@@ -21,14 +22,14 @@ use std::future::Future;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::Shutdown;
 use std::os::fd::AsFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::signal::unix::{SignalKind, signal};
 
 /// Keep socket paths well below macOS (104) and Linux (108) `sun_path` limits.
@@ -42,6 +43,12 @@ pub type BuildId = [u8; 16];
 const ATTACHED: u8 = b'A';
 const RETIRING: u8 = b'R';
 const BUSY: u8 = b'B';
+// Build IDs are 16 ASCII hex digits. An older daemon waits for the remaining bytes and
+// times out without ever seeing a mismatched build that could make it retire.
+const PHONE_ATTACH: u8 = b'M';
+const DAEMON_LOG_ENV: &str = "OPENIDEA_DAEMON_LOG";
+const DAEMON_LOG_MAX_ENV: &str = "OPENIDEA_DAEMON_LOG_MAX_BYTES";
+const DEFAULT_DAEMON_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
 pub struct DaemonPaths {
     pub key: String,
@@ -167,6 +174,49 @@ pub fn connect_or_spawn_host(base: &Path, replace: bool) -> Result<UnixStream, S
     connect_or_spawn(&exe, &paths, &build_str, replace)
 }
 
+/// A phone can start a stopped daemon with consent, but cannot replace an existing one.
+pub fn connect_mobile_host(base: &Path, start: bool) -> Result<Option<UnixStream>, String> {
+    let paths = host_paths(base).map_err(|e| e.to_string())?;
+    let _lock = lock(&paths)?;
+    let mobile = || {
+        let Some(mut stream) = connect_socket(&paths.socket)? else { return Ok(None) };
+        let mut version = [0; 4];
+        stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).map_err(|e| e.to_string())?;
+        stream.write_all(&[PHONE_ATTACH]).map_err(|e| e.to_string())?;
+        stream.read_exact(&mut version).map_err(|e| e.to_string())?;
+        if u32::from_be_bytes(version) != rpc::PROTOCOL_VERSION {
+            return Err("incompatible mobile backend".to_owned());
+        }
+        stream.set_read_timeout(None).map_err(|e| e.to_string())?;
+        Ok(Some(stream))
+    };
+    if let Some(stream) = mobile()? {
+        return Ok(Some(stream));
+    }
+    if !start {
+        return Ok(None);
+    }
+    remove_stale_socket(&paths.socket).map_err(|e| e.to_string())?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let (_, build) = current_build_id()?;
+    spawn_daemon(&exe, &paths, &build, mobile).map(Some)
+}
+
+/// Unlike a regular desktop attach, a phone has no authority to replace a listener.
+fn remove_stale_socket(path: &Path) -> io::Result<()> {
+    let metadata = match path.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if metadata.file_type().is_socket()
+        && UnixStream::connect(path).is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused)
+    {
+        return std::fs::remove_file(path);
+    }
+    Err(io::ErrorKind::AddrInUse.into())
+}
+
 /// Prepares the host socket for foreground `--serve` mode, removing any stale socket and refusing
 /// to clobber an already-active same-build daemon.
 pub fn prepare_foreground_socket(base: &Path, replace: bool) -> Result<(PathBuf, BuildId), String> {
@@ -244,12 +294,22 @@ fn connect_or_spawn(exe: &Path, paths: &DaemonPaths, build: &str, replace: bool)
         Err(e) if replace && e.contains(rpc::OTHER_BUILD_BUSY) => stop_daemon(&paths.socket)?,
         Err(e) => return Err(e),
     }
-
     match std::fs::remove_file(&paths.socket) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("cannot remove stale socket {}: {e}", paths.socket.display())),
     }
+    spawn_daemon(exe, paths, build, || existing_daemon(paths, build))
+}
+
+fn spawn_daemon(
+    exe: &Path,
+    paths: &DaemonPaths,
+    build: &str,
+    connect: impl Fn() -> Result<Option<UnixStream>, String>,
+) -> Result<UnixStream, String> {
+    rotate_daemon_log(&paths.log, daemon_log_max_bytes())
+        .map_err(|e| format!("cannot rotate {}: {e}", paths.log.display()))?;
     let mut log_file = OpenOptions::new()
         .create(true)
         .append(true)
@@ -261,12 +321,8 @@ fn connect_or_spawn(exe: &Path, paths: &DaemonPaths, build: &str, replace: bool)
     let stderr_file = log_file.try_clone().map_err(|e| format!("cannot clone log handle: {e}"))?;
 
     let mut cmd = Command::new(exe);
-    cmd.arg("--daemon")
-        .arg(&paths.socket)
-        .arg(build)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::from(stderr_file));
+    cmd.arg("--daemon").arg(&paths.socket).arg(build).env(DAEMON_LOG_ENV, &paths.log);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::from(stderr_file));
     // SAFETY: `setsid` is an async-signal-safe POSIX call that detaches the daemon into
     // a new session without a controlling terminal, outliving the SSH / WSL / docker exec call.
     unsafe {
@@ -279,7 +335,7 @@ fn connect_or_spawn(exe: &Path, paths: &DaemonPaths, build: &str, replace: bool)
 
     let deadline = Instant::now() + STARTUP_TIMEOUT;
     loop {
-        if let Some(stream) = existing_daemon(paths, build)? {
+        if let Some(stream) = connect()? {
             return Ok(stream);
         }
         if let Ok(Some(status)) = child.try_wait() {
@@ -295,6 +351,14 @@ fn connect_or_spawn(exe: &Path, paths: &DaemonPaths, build: &str, replace: bool)
             return Err(format!("openidea-server daemon did not start: {detail}"));
         }
         std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn connect_socket(socket: &Path) -> Result<Option<UnixStream>, String> {
+    match UnixStream::connect(socket) {
+        Ok(stream) => Ok(Some(stream)),
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => Ok(None),
+        Err(e) => Err(format!("cannot connect to remote backend at {}: {e}", socket.display())),
     }
 }
 
@@ -316,11 +380,7 @@ fn existing_daemon(paths: &DaemonPaths, build: &str) -> Result<Option<UnixStream
             _ => Err(io::Error::other("unrecognized remote backend response")),
         }
     };
-    let stream = match UnixStream::connect(&paths.socket) {
-        Ok(stream) => stream,
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => return Ok(None),
-        Err(e) => return Err(format!("cannot connect to remote backend at {}: {e}", paths.socket.display())),
-    };
+    let Some(stream) = connect_socket(&paths.socket)? else { return Ok(None) };
     exchange(stream).map_err(|e| format!("cannot attach to {}: {e}", paths.socket.display()))
 }
 
@@ -391,6 +451,46 @@ fn daemon_pids_in(ps: &str, socket: &str) -> Vec<i32> {
             (words.next() == Some(socket)).then(|| pid.parse().ok()).flatten()
         })
         .collect()
+}
+
+fn daemon_log_max_bytes() -> u64 {
+    std::env::var(DAEMON_LOG_MAX_ENV)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .filter(|&bytes| bytes > 0)
+        .unwrap_or(DEFAULT_DAEMON_LOG_MAX_BYTES)
+}
+
+fn daemon_log_backup(path: &Path) -> PathBuf {
+    let mut backup = path.as_os_str().to_os_string();
+    backup.push(".1");
+    PathBuf::from(backup)
+}
+
+/// Rotates the daemon log when it exceeds the size limit, keeping one `.1` backup.
+fn maybe_rotate_daemon_log() {
+    let Ok(path) = std::env::var(DAEMON_LOG_ENV) else {
+        return;
+    };
+    if let Err(e) = rotate_daemon_log(Path::new(&path), daemon_log_max_bytes()) {
+        tracing::warn!("cannot rotate daemon log {}: {e}", path);
+    }
+}
+
+/// Copies the log to `.1` once it reaches `max` bytes, then truncates it in place. The daemon's
+/// stderr (and what its children inherited) was opened for appending, so it keeps writing at the
+/// new end of the file.
+fn rotate_daemon_log(path: &Path, max: u64) -> io::Result<()> {
+    let size = match path.metadata() {
+        Ok(meta) => meta.len(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if size < max {
+        return Ok(());
+    }
+    std::fs::copy(path, daemon_log_backup(path))?;
+    OpenOptions::new().write(true).open(path)?.set_len(0)
 }
 
 fn read_log_tail(file: &mut File, offset: u64) -> String {
@@ -493,6 +593,10 @@ pub async fn serve(
         }
     };
 
+    enum Hello {
+        Desktop(BuildId),
+        Phone(String),
+    }
     host.automations.start(&host);
     let idle_policy = idle_policy();
     let mut check = tokio::time::interval(Duration::from_secs(idle_policy.override_seconds.unwrap_or(5).min(5)));
@@ -519,19 +623,27 @@ pub async fn serve(
                 handshakes.spawn(async move {
                     let ready = async {
                         let mut requested_build = [0; 16];
-                        stream.read_exact(&mut requested_build).await.ok()?;
+                        requested_build[0] = stream.read_u8().await.ok()?;
+                        if requested_build[0] == PHONE_ATTACH {
+                            let nonce = *uuid::Uuid::new_v4().as_bytes();
+                            stream.write_u32(rpc::PROTOCOL_VERSION).await.ok()?;
+                            stream.write_u8(ide_pair::ssh::READY).await.ok()?;
+                            stream.write_all(&nonce).await.ok()?;
+                            return Some((stream, Hello::Phone(ide_pair::ssh::scope(nonce))));
+                        }
+                        stream.read_exact(&mut requested_build[1..]).await.ok()?;
                         stream.writable().await.ok()?;
-                        Some((stream, requested_build))
+                        Some((stream, Hello::Desktop(requested_build)))
                     };
                     tokio::time::timeout(HANDSHAKE_TIMEOUT, ready).await.ok().flatten()
                 });
             }
             ready = handshakes.join_next(), if !handshakes.is_empty() => {
-                let Some(Ok(Some((stream, requested_build)))) = ready else { continue };
+                let Some(Ok(Some((stream, hello)))) = ready else { continue };
                 if shutdown.is_cancelled() {
                     break Ok(());
                 }
-                if requested_build != build {
+                if matches!(&hello, Hello::Desktop(requested_build) if requested_build != &build) {
                     let busy = !clients.is_empty() || has_live_work(&host);
                     if busy {
                         let _ = stream.try_write(&[BUSY]);
@@ -542,18 +654,21 @@ pub async fn serve(
                     }
                     continue;
                 }
-                if !matches!(stream.try_write(&[ATTACHED]), Ok(1)) {
-                    continue;
-                }
+                let kind = match hello {
+                    Hello::Desktop(_) if matches!(stream.try_write(&[ATTACHED]), Ok(1)) => ClientKind::Pending,
+                    Hello::Desktop(_) => continue,
+                    Hello::Phone(scope) => ClientKind::Phone(scope),
+                };
                 let (reader, writer) = stream.into_split();
                 let (peer, generation) = rpc::connect_persistent(
                     host.clone(), dispatcher.clone(), clients.clone(), shutdown.clone(), idle_policy,
-                    ClientKind::Pending, reader, writer,
+                    kind, reader, writer,
                 );
                 tokio::spawn(watch_client(host.clone(), clients.clone(), peer, generation));
                 idle = None;
             }
             _ = check.tick() => {
+                maybe_rotate_daemon_log();
                 if !clients.is_empty() || has_live_work(&host) || clients.keep_alive() {
                     idle = None;
                 } else {
@@ -640,9 +755,25 @@ fn has_live_work(host: &Host) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{daemon_pids_in, wait_until_retired};
+    use super::{daemon_log_backup, daemon_pids_in, rotate_daemon_log, wait_until_retired};
     use std::io::Write;
     use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn rotate_daemon_log_keeps_one_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("server-test.log");
+        std::fs::write(&log, vec![b'x'; 3000]).unwrap();
+        rotate_daemon_log(&log, 4096).unwrap();
+        assert!(!daemon_log_backup(&log).exists(), "a log under the limit stays");
+        // The daemon's stderr: opened for appending before the rotation.
+        let mut stderr = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        rotate_daemon_log(&log, 2048).unwrap();
+        assert_eq!(std::fs::metadata(daemon_log_backup(&log)).unwrap().len(), 3000);
+        assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
+        stderr.write_all(b"after").unwrap();
+        assert_eq!(std::fs::read(&log).unwrap(), b"after", "writes continue at the new end, without a hole");
+    }
 
     #[test]
     fn a_daemon_that_closed_before_the_wait_has_retired() {

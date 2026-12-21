@@ -1,206 +1,498 @@
 .gate {
-  position: fixed;
-  inset: 0 0 auto;
-  height: var(--visible-height, 100%);
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  background: var(--bg-app);
-  color: var(--fg);
-  padding: env(safe-area-inset-top) var(--safe-area-right) env(safe-area-inset-bottom) var(--safe-area-left);
+  --h-button: 38px;
+  --h-field: 38px;
+  --toolbar-icon-button-size: 36px;
+  --fs-ui: 14px;
+  --fs-small: 12.5px;
   font-size: var(--fs-ui);
 }
-.gate[hidden] {
-  display: none;
+.notice,
+.recovery {
+  --h-button: 34px;
+  --fs-ui: var(--fs-input-large);
+  --fs-small: 13px;
+  font-size: var(--fs-ui);
 }
-.center {
-  flex: none;
-  margin: auto;
-  width: min(100%, 360px);
-  padding: var(--space-4);
+.gate {
+  position: fixed;
+  z-index: var(--z-panel);
+  inset: 0 0 auto;
+  height: var(--visible-height, 100%);
   display: flex;
   flex-direction: column;
+  padding: var(--safe-area-top) var(--safe-area-right) env(safe-area-inset-bottom) var(--safe-area-left);
+  background: var(--bg-frame);
+  color: var(--fg);
+}
+.screen {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.workbench {
+  height: 100%;
+}
+.workbench[inert] {
+  visibility: hidden;
+}
+.wordmark {
+  display: flex;
+  flex: none;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-1-5);
+  color: var(--fg-strong);
+  font-size: calc(var(--fs-input-large) + 2px);
+  font-weight: 600;
+  letter-spacing: -0.03em;
+}
+.brand {
+  height: calc(var(--phone-hit, 44px) + var(--space-3));
+  padding-inline-start: var(--space-3);
+}
+.bar {
+  flex: none;
+  display: flex;
+  height: 48px;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-1);
+}
+.barText {
+  flex: 1;
+  min-width: 0;
   text-align: center;
 }
-.center > button,
-.code {
-  width: 100%;
-}
-.title {
+.barText h1 {
   margin: 0;
-  font-size: 20px;
+  font-size: 17px;
   font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--fg-strong);
 }
-.hint {
-  margin: 0;
-  color: var(--fg-muted);
-  line-height: 1.5;
+.barText span,
+.barText h1,
+.widget strong,
+.widget small {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
-.detail {
-  margin: 0;
-  color: var(--fg-muted);
+.barText span {
   font-size: var(--fs-small);
-  word-break: break-word;
+  color: var(--fg-secondary);
 }
-.error {
-  margin: 0;
-  color: var(--danger);
-  font-size: var(--fs-small);
-  word-break: break-word;
+.bar .actions {
+  min-width: var(--phone-hit, 44px);
 }
-.gate:has(.page) {
-  background: var(--bg-frame);
+.bar button {
+  width: var(--phone-hit, 44px);
+  height: var(--phone-hit, 44px);
 }
-.page {
+.panel {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
+  margin: 0 var(--island-gap) var(--island-gap);
+  border-radius: var(--island-radius);
+  background: var(--bg-island);
+  overflow: hidden;
 }
-.bar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: 24px var(--space-4) var(--space-4);
+.codeEntry input::placeholder,
+.manualEntry input::placeholder {
+  color: var(--fg-muted);
 }
-.barText,
-.projectText {
+.deleteBody {
   display: flex;
-  flex: 1;
-  min-width: 0;
   flex-direction: column;
-  gap: var(--space-1);
-}
-.barTitle {
-  margin: 0;
-  font-size: 26px;
-  font-weight: 650;
-  line-height: 1.15;
-}
-.barSub,
-.footnote,
-.projectPath,
-.branch {
-  color: var(--fg-muted);
-  font-size: var(--fs-small);
-}
-.page > .hint,
-.page > .error {
-  padding: var(--space-4);
-}
-.disconnected {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   gap: var(--space-2);
-  padding: 0 var(--space-4) var(--space-3);
-  color: var(--fg-muted);
+  text-align: start;
 }
+.deleteBody strong {
+  color: var(--fg-strong);
+}
+.form,
 .scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 0 var(--space-4) var(--space-4);
+  padding: var(--space-2);
 }
-.list,
-.hostList {
-  padding: 0;
-  margin: 0;
-  list-style: none;
-  border-radius: var(--island-radius);
-  overflow: hidden;
-  background: var(--bg-island);
-}
-.list > li + li,
-.hostRow + .hostRow {
-  border-top: 1px solid var(--border);
-}
-.project,
-.hostRow {
+.form {
+  padding: var(--space-4);
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: var(--space-3);
-  padding: var(--space-3);
 }
-.project {
-  width: 100%;
-  min-height: 62px;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: start;
-}
-.project > svg,
-.hostRow > svg {
+.form > * {
   flex: none;
 }
-.project:active:not(:disabled) {
+.step,
+.codeEntry,
+.manualEntry,
+.pairPrimary,
+.bottom,
+.codeEntry label,
+.manualEntry label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+.pairPrimary {
+  /* The manual toggle's touch target extends past it; keep it off the scan button's. */
+  gap: var(--space-2);
+}
+.scanButton,
+.manualToggle {
+  width: 100%;
+  height: auto;
+  font-weight: 500;
+  border-radius: var(--radius-control);
+}
+.scanButton {
+  min-height: var(--phone-hit, 44px);
+  padding-block: var(--space-2);
+  font-size: var(--fs-ui);
+}
+.manualToggle {
+  min-height: 34px;
+  padding-block: var(--space-1);
+  font-size: var(--fs-small);
+  color: var(--link);
+  --icon-color: currentColor;
+}
+.manualEntry {
+  padding-top: var(--space-1);
+}
+.secondaryChoices {
+  display: flex;
+  flex-direction: column;
+  margin-top: var(--space-1);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+.helpBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+}
+.helpSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.helpSection + .helpSection {
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+.helpSection h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+.helpBody p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--fg-secondary);
+}
+.helpBody strong {
+  font-size: 13px;
+  font-weight: 530;
+  color: var(--fg-strong);
+}
+.bottom {
+  padding: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+.form h2,
+.empty h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--fg-strong);
+}
+.panel p,
+.form .choice > span > span,
+.tip,
+.empty {
+  font-size: 13px;
+  color: var(--fg-secondary);
+  line-height: 1.45;
+  margin: 0;
+}
+.form .choice > span > strong {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--fg-strong);
+}
+.form .choice > span > span {
+  font-size: 12.5px;
+  line-height: 17px;
+}
+.panel .error,
+.notice {
+  color: var(--danger);
+}
+.error,
+.notice > span,
+.choice,
+.tip,
+.endpoint,
+.identity strong,
+.directory {
+  overflow-wrap: anywhere;
+}
+.form strong,
+.codeEntry label,
+.manualEntry label {
+  font-weight: 530;
+  color: var(--fg-strong);
+}
+.codeEntry {
+  margin-top: auto;
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-4);
+}
+.codeEntry label,
+.manualEntry label {
+  font-size: 13px;
+}
+.gate input {
+  min-width: 0;
+  font-size: 16px;
+}
+.choice,
+.command,
+.directory,
+.identity {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  text-align: start;
+  min-height: 50px;
+  padding: var(--space-2-5, 10px) var(--space-2);
+  gap: var(--space-2);
+  border-radius: var(--radius-popup);
+}
+.choice > svg:last-child {
+  color: var(--fg-muted);
+}
+.choice + .choice {
+  border-top: 1px solid var(--border);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+.directory {
+  min-height: var(--phone-hit, 44px);
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4);
+  gap: var(--space-1-5);
+  border-radius: var(--radius-selection);
+}
+.choice > span {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+.choice svg,
+.tip svg,
+.directory svg,
+.notice button {
+  flex: none;
+}
+.choice,
+.directory {
+  transition: background-color var(--dur-fast) var(--ease);
+}
+.choice:active,
+.directory:active {
   background: var(--bg-hover);
 }
-.project:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
+.selected {
+  background: var(--bg-tree-selected);
+  padding-inline-start: var(--space-2);
 }
-.project:disabled {
-  opacity: 0.5;
+.identity,
+.command {
+  background: var(--bg-elev);
 }
-.nameLine,
-.branch {
+.command {
+  padding: var(--space-2) var(--space-3);
+  justify-content: space-between;
+}
+.command code,
+.endpoint {
+  font: 400 var(--fs-code)/var(--lh-code) var(--font-mono);
+  user-select: text;
+}
+.endpoint {
+  color: var(--fg-secondary);
+}
+.tip {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  background: var(--bg-feedback-info);
+  border: 1px solid var(--border-feedback-info);
+  border-radius: var(--radius-control);
+  padding: var(--space-3);
+}
+.pathBar,
+.actions,
+.recovery,
+.disconnected,
+.notice {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  min-width: 0;
-}
-.projectName,
-.hostName {
-  font-size: var(--fs-input-large);
-  font-weight: 600;
-}
-.projectName,
-.projectPath,
-.hostName,
-.branch > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.branch {
-  gap: var(--space-1);
-  max-width: 42%;
-}
-.branch svg {
   flex: none;
 }
-.section {
-  margin-top: 28px;
+.actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
-.sectionTitle {
-  margin: 0 0 var(--space-2) var(--space-1);
-  font-size: var(--fs-ui);
-  font-weight: 600;
-  color: var(--fg-muted);
+.form .actions button {
+  flex: 1;
+  min-height: var(--phone-hit, 44px);
+  padding-inline: var(--space-3);
+  font-size: 14px;
+  font-weight: 500;
+  border-radius: var(--radius-control);
 }
-.hostRow {
-  min-height: 48px;
+.pathBar {
+  padding: var(--space-2) var(--space-1) var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border);
+  /* Adjacent icon buttons keep separate fingertip targets. */
+  gap: var(--space-3);
 }
-.hostList + .pairAnother {
-  margin-top: var(--space-2);
-}
-.hostName {
+.pathBar > :first-child {
   flex: 1;
   min-width: 0;
 }
-.footnote {
-  margin: var(--space-2) var(--space-1) 0;
-  line-height: 1.4;
+.sectionTitle {
+  margin: 0;
+  padding: var(--space-3) var(--space-3) var(--space-1-5);
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
 }
-/* Scanning: the camera runs behind the webview, so everything but the viewfinder, its hint
-   and Cancel goes transparent. */
+.empty {
+  padding: var(--space-4);
+  margin: auto;
+  text-align: center;
+}
+.notice,
+.recovery,
+.disconnected {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--fs-small);
+  color: var(--fg-secondary);
+  background: var(--bg-frame);
+}
+.notice[role="alert"] {
+  background: var(--bg-feedback-error);
+  color: var(--fg-strong);
+  border: 1px solid var(--border-feedback-error);
+  border-radius: var(--radius-control);
+  margin: var(--space-1-5);
+  max-height: 40%;
+  overflow: auto;
+}
+.notice > span {
+  flex: 1 1 160px;
+}
+.notice > .actions {
+  margin-left: auto;
+}
+.notice button,
+.recovery button {
+  position: relative;
+  min-height: 34px;
+}
+.notice button::after,
+.recovery button::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
+}
+.recovery > span {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-inline-end: auto;
+}
+.widget {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  text-align: start;
+  min-height: var(--phone-hit, 44px);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-toolbar-button);
+  --remote-badge-ring: var(--bg-frame);
+}
+.widgetBadge {
+  width: 30px;
+  height: 30px;
+  font-size: 12px;
+}
+.widget > span:last-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.widget strong {
+  font-size: var(--fs-input-large);
+  font-weight: 520;
+  display: flex;
+  align-items: center;
+}
+.widget strong span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.widget strong svg {
+  flex: none;
+  margin-inline-start: var(--space-1);
+  vertical-align: middle;
+}
+.widget small {
+  /* A long host must not push the branch label out of the bar. */
+  contain: inline-size;
+  font-size: var(--fs-small);
+  color: var(--fg-secondary);
+}
+.widget small.relayed {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.widget small.relayed > span:last-child {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.relayDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warning);
+}
 :global(html[data-phone-scanning]),
 :global(html[data-phone-scanning]) body,
+:global(html[data-phone-scanning]) .panel,
 :global(html[data-phone-scanning]) .gate {
   background: transparent;
 }
@@ -226,45 +518,4 @@
   background: var(--bg-popup);
   color: var(--fg);
   text-align: center;
-}
-.row {
-  display: flex;
-  align-items: center;
-}
-.row > .project {
-  flex: 1;
-  min-width: 0;
-}
-.rowAction {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-inline-end: var(--space-2);
-}
-/* A recent project nothing has open: listed, but quieter than the open ones. */
-.closed .projectName {
-  color: var(--fg-muted);
-  font-weight: 500;
-}
-.closed .project > svg:first-child {
-  color: var(--fg-subtle);
-}
-
-.recovery {
-  flex: none;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-1) var(--space-2);
-  font-size: var(--fs-small);
-  color: var(--fg-muted);
-  background: var(--bg-frame);
-}
-.recovery > span {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin-inline-end: auto;
 }

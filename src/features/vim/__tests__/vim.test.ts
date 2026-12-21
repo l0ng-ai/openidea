@@ -157,6 +157,34 @@ describe("Vim engine", () => {
     }
   });
 
+  it(":s matches case unless ignorecase is set, with smartcase, \\c / \\C and the i / I flags (#11268)", () => {
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    const doc = "Xby xby XBY";
+    const view = new EditorView({ parent, state: EditorState.create({ doc, extensions: vimExtension() }) });
+    const sub = (cmd: string) => {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: doc } });
+      _handleEx(view, cmd);
+      return view.state.doc.toString();
+    };
+    try {
+      expect(sub("%s/xby/abc/g")).toBe("Xby abc XBY");
+      expect(sub("%s/xby/abc/gi")).toBe("abc abc abc");
+      expect(sub("%s/\\cxby/abc/g")).toBe("abc abc abc");
+      Vim.setOption("ignorecase", true);
+      expect(sub("%s/xby/abc/g")).toBe("abc abc abc");
+      expect(sub("%s/xby/abc/gI")).toBe("Xby abc XBY");
+      expect(sub("%s/\\Cxby/abc/g")).toBe("Xby abc XBY");
+      Vim.setOption("smartcase", true);
+      expect(sub("%s/Xby/abc/g")).toBe("abc xby XBY");
+      expect(sub("%s/xby/abc/g")).toBe("abc abc abc");
+    } finally {
+      Vim.setOption("ignorecase", false);
+      Vim.setOption("smartcase", false);
+      view.destroy();
+    }
+  });
+
   it(":action runs OpenIDEA actions by IdeaVim or OpenIDEA id", async () => {
     const view = makeView();
     _handleEx(view, "action GotoDeclaration");
@@ -638,6 +666,37 @@ describe("Vim engine", () => {
     await tick();
     expect(view.state.doc.toString()).toBe("你one two\nthree");
     view.destroy();
+  });
+
+  it("restores the focused cursor style when the window regains focus", async () => {
+    const view = makeView();
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    try {
+      const frame = () => new Promise((r) => setTimeout(r, 30));
+      vi.spyOn(view, "coordsAtPos").mockReturnValue(new DOMRect(0, 0, 8, 16));
+      view.focus();
+      await until(() => view.dom.classList.contains("cm-focused"));
+      await frame();
+      const beforeBlur = view.dom.querySelector(".cm-fat-cursor");
+      expect(beforeBlur).not.toBeNull();
+      hasFocus.mockReturnValue(false);
+      window.dispatchEvent(new Event("blur"));
+      await until(() => !view.dom.classList.contains("cm-focused"));
+      await frame();
+      const afterBlur = view.dom.querySelector(".cm-fat-cursor");
+      expect(afterBlur).not.toBeNull();
+      expect(afterBlur).not.toBe(beforeBlur);
+      hasFocus.mockReturnValue(true);
+      window.dispatchEvent(new Event("focus"));
+      await until(() => view.dom.classList.contains("cm-focused"));
+      await frame();
+      const afterFocus = view.dom.querySelector(".cm-fat-cursor");
+      expect(afterFocus).not.toBeNull();
+      expect(afterFocus).not.toBe(afterBlur);
+    } finally {
+      hasFocus.mockRestore();
+      view.destroy();
+    }
   });
 
   it("publishes the mode and leaves Insert mode on the Escape that closes a popup", () => {

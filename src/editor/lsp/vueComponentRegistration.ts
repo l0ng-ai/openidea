@@ -66,3 +66,80 @@ export function componentRegistration(text: string, tag: string): { from: number
   }
   return null;
 }
+
+/**
+ * Vue 2 also registers components globally: `Vue.component('tag', Component)` — in `main.js`,
+ * or through a Vue plugin's `install()` — which no `components: { … }` entry and nothing the
+ * server type-checks answers for. The registration's second argument is the binding whose
+ * import names the component's file.
+ */
+
+/** The end of the `open` parenthesis, counting nesting and skipping strings. */
+function parenEnd(text: string, open: number): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = open; i < text.length; i++) {
+    const c = text[i]!;
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = null;
+    } else if (c === "'" || c === '"' || c === "`") quote = c;
+    else if (c === "(") depth++;
+    else if (c === ")" && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/** Top-level argument spans of the call opening at `open`. */
+function argumentSpans(text: string, open: number, close: number): Array<{ from: number; to: number }> {
+  const spans: Array<{ from: number; to: number }> = [];
+  let depth = 0;
+  let start = open + 1;
+  for (let i = open + 1; i < close; i++) {
+    const c = text[i]!;
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") depth--;
+    else if (c === "," && depth === 0) {
+      spans.push({ from: start, to: i });
+      start = i + 1;
+    }
+  }
+  if (start < close) spans.push({ from: start, to: close });
+  return spans;
+}
+
+/** The identifier a trimmed span holds, if it is exactly one. */
+const identifier = (span: string) => (/^[A-Za-z_$][\w$]*$/.test(span) ? span : null);
+
+/**
+ * Where `text` registers the component `tag` globally: the first argument of
+ * `Vue.component(…)` is the tag in any of the three spellings (a string literal), the
+ * component's PascalCase identifier, or that identifier's `.name`; the second is the binding
+ * the component is imported as. Returns that binding's range.
+ */
+export function globalComponentRegistration(
+  text: string,
+  tag: string,
+): { from: number; to: number; binding: string } | null {
+  const want = normalized(tag);
+  for (const call of text.matchAll(/\bVue\s*\.\s*component\s*\(/g)) {
+    const open = call.index + call[0].length - 1;
+    const close = parenEnd(text, open);
+    if (close < 0) continue;
+    const spans = argumentSpans(text, open, close);
+    if (spans.length !== 2) continue;
+    const first = text.slice(spans[0]!.from, spans[0]!.to).trim();
+    const second = text.slice(spans[1]!.from, spans[1]!.to).trim();
+    const literal = /^(['"`])([^'"`]+)\1$/.exec(first)?.[2];
+    // `Vue.component(Name.name, Name)` registers by the component's PascalCase name.
+    const named = /^[A-Za-z_$][\w$]*\s*\.\s*[\w$]+$/.exec(first)?.[0].split(/\s*\.\s*/)[0];
+    const name = literal ?? named ?? identifier(first);
+    if (!name || normalized(name) !== want) continue;
+    const binding = identifier(second);
+    if (!binding) continue;
+    const raw = text.slice(spans[1]!.from, spans[1]!.to);
+    const at = spans[1]!.from + raw.indexOf(binding);
+    return { from: at, to: at + binding.length, binding };
+  }
+  return null;
+}

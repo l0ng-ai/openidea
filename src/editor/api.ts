@@ -109,6 +109,12 @@ export interface EditorContribution {
    * Compare Files): `ctx` is that document's (see {@link diffSideExtensions}).
    */
   diffExtensions?: (ctx: EditorDocContext) => Extension | Extension[];
+  /**
+   * Extensions for an editable diff viewer pane that shows a file's open document
+   * (the working copy, Compare Files): editing features the text editor has,
+   * such as code completion and live templates. `ctx` is that document's.
+   */
+  diffEditExtensions?: (ctx: EditorDocContext) => Extension | Extension[];
   /** Extensions for a diff pane that shows a past revision: it navigates through the working copy. */
   revisionExtensions?: (target: WorkingCopyResolver) => Extension | Extension[];
 }
@@ -241,6 +247,23 @@ export function diffSideExtensions(ctx: EditorDocContext): Extension[] {
     if (!c.diffExtensions) continue;
     try {
       out.push(c.diffExtensions(ctx));
+    } catch (e) {
+      console.error(`editor contribution ${c.id} failed`, e);
+    }
+  }
+  return out;
+}
+
+/**
+ * The `diffEditExtensions` of every contribution, for an editable diff pane
+ * showing the open document of `ctx`.
+ */
+export function diffEditSideExtensions(ctx: EditorDocContext): Extension[] {
+  const out: Extension[] = [];
+  for (const c of editorContributions()) {
+    if (!c.diffEditExtensions) continue;
+    try {
+      out.push(c.diffEditExtensions(ctx));
     } catch (e) {
       console.error(`editor contribution ${c.id} failed`, e);
     }
@@ -390,6 +413,40 @@ export const transientChange = Annotation.define<boolean>();
  * copy, so position-based requests that edit (format, rename) await it first.
  */
 export const documentSynced = Facet.define<() => Promise<void>, (() => Promise<void>) | null>({
+  combine: (values) => values[0] ?? null,
+});
+
+/**
+ * Marks the follow-up transaction that reformats a multi-line block when typing
+ * its closing `}`, so CodeMirror's undo history merges it into the `}` keystroke.
+ */
+export const reformatOnBraceAnnotation = Annotation.define<boolean>();
+
+/**
+ * Context passed to {@link BlockRangeFormatter} when a typed `}` closes a
+ * multi-line block. Callers must check {@link isCurrent} after every `await`
+ * before dispatching edits.
+ */
+export interface BlockFormatContext {
+  /** Start of the opening `{` line. */
+  from: number;
+  /** End of the typed `}` (`head`). */
+  to: number;
+  /** Timestamp of the `}` typing transaction, for merging into its undo step. */
+  typedTime?: number;
+  /** False once the view is destroyed, a newer brace edit started, or doc/selection/readOnly changed. */
+  isCurrent(): boolean;
+}
+
+/**
+ * Optional range formatter (contributed by LSP) tried before syntax-tree
+ * re-indentation when a typed `}` closes a multi-line block. Resolves `true`
+ * when handled (even with zero edits, or when {@link BlockFormatContext.isCurrent}
+ * became false while waiting), and `false` to fall back to syntax-tree re-indentation.
+ */
+export type BlockRangeFormatter = (view: EditorView, ctx: BlockFormatContext) => Promise<boolean>;
+
+export const blockRangeFormatter = Facet.define<BlockRangeFormatter, BlockRangeFormatter | null>({
   combine: (values) => values[0] ?? null,
 });
 
@@ -605,9 +662,12 @@ export type ContributedFormatter = (
 /** Go to Declaration / ⌘-click: `true` when it handled `pos`. May be async when
  * the answer needs a lookup; `false` hands the position back to the language server. */
 export interface ContributedDefinition {
-  (view: EditorView, pos: number): boolean | Promise<boolean>;
+  /** `superseded`: true once a later gesture or an edit outdated this one (check it after a lookup). */
+  (view: EditorView, pos: number, superseded?: () => boolean): boolean | Promise<boolean>;
   /** Cheap, side-effect-free eligibility for hover underline and navigation probing. */
   canHandle?(state: EditorState, pos: number): boolean;
+  /** The reference at `pos` it reads, which ⌘-hover underlines instead of guessing a link there. */
+  referenceAt?(state: EditorState, pos: number): { from: number; to: number } | null;
 }
 /** Hover and Quick Documentation: Markdown about the symbol at `pos`. */
 export type ContributedHover = (
@@ -955,7 +1015,7 @@ export function _provideOpenEditorPaths(provider: () => string[]) {
 
 // --- library sources -----------------------------------------------------------------
 
-const libraryRoots = new Map<string, readonly string[]>();
+const libraryRoots = new Map<string, { roots: readonly string[]; packages: readonly string[] }>();
 const libraryRootListeners = new Set<() => void>();
 
 export function onLibraryRootsChanged(listener: () => void): () => void {
@@ -965,23 +1025,35 @@ export function onLibraryRootsChanged(listener: () => void): () => void {
 
 /**
  * Folders of library / SDK sources ("External Libraries") contributed by `owner`;
- * files below them open read-only, like IDEA's library sources. Replaces the
- * owner's previous roots; returns a disposer.
+ * files below them open read-only, like IDEA's library sources. `packages` are the ones
+ * among them that hold Java packages. Replaces the owner's previous roots; returns a disposer.
  */
-export function setLibraryRoots(owner: string, roots: readonly string[]): () => void {
-  libraryRoots.set(owner, roots);
+export function setLibraryRoots(owner: string, roots: readonly string[], packages: readonly string[] = []): () => void {
+  const entry = { roots, packages };
+  libraryRoots.set(owner, entry);
   notifyEach(libraryRootListeners, (l) => l(), "library roots");
   return () => {
-    if (libraryRoots.get(owner) !== roots) return;
+    if (libraryRoots.get(owner) !== entry) return;
     libraryRoots.delete(owner);
     notifyEach(libraryRootListeners, (l) => l(), "library roots");
   };
 }
 
+/** Every library root ("External Libraries"), folders and archives (`<archive>!`). */
+export function libraryRootPaths(): string[] {
+  return [...libraryRoots.values()].flatMap((entry) => entry.roots);
+}
+
+/** The library roots that hold Java packages: the JDK's sources, then the dependencies. */
+export function packageLibraryRoots(): string[] {
+  return [...libraryRoots.values()].flatMap((entry) => entry.packages);
+}
+
 export function isLibraryPath(path: string): boolean {
   if (navigatedLibraryFiles.has(path)) return true;
-  for (const roots of libraryRoots.values())
-    for (const r of roots) if (path === r || path.startsWith(r.endsWith("/") ? r : `${r}/`)) return true;
+  for (const { roots } of libraryRoots.values())
+    for (const r of roots)
+      if (path === r || (path.startsWith(r) && (r.endsWith("/") || path.charCodeAt(r.length) === 47))) return true;
   return false;
 }
 
@@ -995,6 +1067,20 @@ function outsideProject(path: string): boolean {
 
 /** Files outside the project that code navigation opened: library sources, shown read-only. */
 const navigatedLibraryFiles = new Set<string>();
+
+/** Per library file: the project file the navigation that last opened it started from. */
+const libraryNavigationOrigins = new Map<string, string>();
+/** The project the origins belong to: another project's open starts them afresh. */
+let originsRoot: string | null = null;
+const currentRoot = () => useProject.getState().project?.root ?? null;
+
+/**
+ * The project file the navigation that last opened library file `path` started from: through
+ * other library files, the one it began in (Select In then picks that file's .NET project).
+ */
+export function libraryNavigationOrigin(path: string): string | null {
+  return (originsRoot === currentRoot() && libraryNavigationOrigins.get(path)) || null;
+}
 
 /** Marks `path` as a library source again, for a tab restored from a saved session. */
 export function markLibraryFile(path: string): void {
@@ -1012,7 +1098,20 @@ export async function openCodeLocation(
   selection?: { line: number; col: number; endLine?: number; endCol?: number },
   options: { focus?: boolean; scroll?: "center" | "visible" } = {},
 ): Promise<void> {
-  if (!isVirtualUri(path) && outsideProject(path)) navigatedLibraryFiles.add(path);
+  if (!isVirtualUri(path) && outsideProject(path)) {
+    if (originsRoot !== currentRoot()) {
+      libraryNavigationOrigins.clear();
+      originsRoot = currentRoot();
+    }
+    const from = maybeEditorService()?.activePath() ?? null;
+    // A csharp: or other virtual document is no project file: its navigation keeps no origin.
+    const origin =
+      from &&
+      !isVirtualUri(from) &&
+      (libraryNavigationOrigins.get(from) ?? (navigatedLibraryFiles.has(from) ? null : from));
+    if (origin && origin !== path) libraryNavigationOrigins.set(path, origin);
+    navigatedLibraryFiles.add(path);
+  }
   await maybeEditorService()?.openFile(path, { selection, scroll: options.scroll, focus: options.focus ?? true });
 }
 

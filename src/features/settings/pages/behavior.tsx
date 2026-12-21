@@ -8,6 +8,7 @@
 import { FontPicker } from "../components/FontPicker";
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
+import { useFormFactor } from "@/platform/formFactor";
 import { shortcutLabel } from "@/platform/keymap";
 import { usePlatform, webkitGtkAtLeast } from "@/platform/platformInfo";
 import { call, commands, isTauri } from "@/platform/ipc";
@@ -30,6 +31,7 @@ import {
 } from "../components/Form";
 import { useLabelMatch, useSearchQuery, useSetting } from "../components/context";
 import {
+  HIBERNATE_TAB_MINUTES_LIMITS,
   IDLE_LIMITS,
   PROJECT_COLOR_STRENGTH,
   TREE_STICKY_MAX_ROWS,
@@ -48,6 +50,7 @@ import {
   type PresentationAssistantPosition,
   type PresentationAssistantSize,
 } from "../model/behaviorSchema";
+import { defaultAppIcon, pngDataUrl, readAppIcon } from "../appIcon";
 import { labelMatches } from "../model/pages";
 import { ACCENT_PRESETS, LIMITS, type ThemeId } from "../model/schema";
 import type { PageSpec } from "./spec";
@@ -96,6 +99,7 @@ function Indented({ children }: { children: ReactNode }) {
 const showPicked = (id: ConcreteTheme) => previewTheme(id !== currentThemeChoice() ? id : null);
 
 function ThemeRow() {
+  const phone = useFormFactor((s) => s.formFactor === "phone");
   const [theme, setTheme] = useSetting<ThemeId>("appearance.theme");
   const [sync, setSync] = useSetting<boolean>("appearance.syncWithOs");
   const [light, setLight] = useSetting<ConcreteTheme>("appearance.preferredLightTheme");
@@ -138,7 +142,7 @@ function ThemeRow() {
         value={shown}
         options={themeSelectOptions(choices, shown)}
         onChange={setTheme}
-        onPreview={preview}
+        onPreview={phone ? undefined : preview}
         aria-label="Theme"
         className={styles.themeSelect}
         disabled={sync}
@@ -401,6 +405,7 @@ function ProjectColorsOption() {
             onChange={setStrength}
           />
         </Row>
+        <BoundToggle k="appearance.projectColorFullWidth" label="Use full-width project color" disabled={!on} />
       </Indented>
     </>
   );
@@ -699,6 +704,75 @@ function BackgroundImageRows() {
   );
 }
 
+/** Appearance › App icon: the user's own SVG instead of the installed icon. Applies at once. */
+function AppIconRow() {
+  const wayland = usePlatform((s) => s.wayland);
+  const input = useRef<HTMLInputElement>(null);
+  const choose = useRef<HTMLButtonElement>(null);
+  const [custom, setCustom] = useState<string | null>(null);
+  const [error, setError] = useState<string>();
+  const tr = useTx();
+  useEffect(() => {
+    if (!isTauri()) return;
+    let live = true;
+    commands.appIconPreview().then(
+      (png) => live && setCustom(png && pngDataUrl(png)),
+      (e: unknown) => console.warn("cannot read the app icon", e),
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  const change = async (file: File | null) => {
+    try {
+      const icon = file && (await readAppIcon(file));
+      if (isTauri()) await call(commands.appIconSet(icon && icon.images));
+      setCustom(icon && icon.preview);
+      setError(undefined);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  const hint =
+    error ??
+    (wayland
+      ? "On Wayland the desktop shows the launcher's icon, which this setting does not change"
+      : "Shown in the Dock or taskbar while OpenIDEA is running");
+  return (
+    <div className={styles.appIconGroup}>
+      <Row label="App icon" hint={hint}>
+        <img className={styles.appIconPreview} src={custom ?? defaultAppIcon} alt="" draggable={false} />
+        <Button ref={choose} size="small" onClick={() => input.current?.click()}>
+          Choose SVG…
+        </Button>
+        {custom && (
+          <Button
+            size="small"
+            onClick={() => {
+              choose.current?.focus();
+              void change(null);
+            }}
+          >
+            Reset
+          </Button>
+        )}
+        <input
+          ref={input}
+          type="file"
+          accept=".svg,image/svg+xml"
+          aria-label={tr("App icon")}
+          hidden
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) void change(file);
+          }}
+        />
+      </Row>
+    </div>
+  );
+}
+
 /** The theme the staged settings select, as `currentThemeChoice` resolves the applied ones. */
 function useStagedThemeChoice() {
   const [theme] = useSetting<string>("appearance.theme");
@@ -847,6 +921,19 @@ function OpenProjectInRow() {
         ))}
       </div>
     </Row>
+  );
+}
+
+/** Desktops (Spaces) are a macOS feature; the backend ignores the setting elsewhere. */
+function CycleWindowsOption() {
+  const mac = usePlatform((s) => s.os === "macos");
+  if (!mac) return null;
+  return (
+    <SettingToggle
+      k="general.cycleWindowsOnCurrentDesktop"
+      label="Switch only between windows on the current desktop"
+      hint="Next Project Window and Previous Project Window skip minimized windows and windows on other desktops. A full-screen window is a desktop of its own."
+    />
   );
 }
 
@@ -1200,6 +1287,12 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             keywords: ["UI font size", "Size", "font family", "fallback font"],
             component: CustomFontRow,
           },
+          {
+            kind: "custom",
+            label: "App icon",
+            keywords: ["logo", "Dock icon", "taskbar icon", "custom icon", "SVG"],
+            component: AppIconRow,
+          },
         ],
       },
       {
@@ -1269,6 +1362,7 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
               "Always show full path in window header",
               "Use project colors in main toolbar",
               "Project color strength",
+              "Use full-width project color",
               "Drag-and-drop with Alt pressed only",
               "Display icons in menu items",
               "Enable mnemonics in menu",
@@ -1369,7 +1463,18 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
     title: "System Settings",
     group: APPEARANCE_GROUP,
     order: 1,
-    keywords: ["general", "startup", "exit", "quit", "save", "local history", "welcome", "editor tabs"],
+    keywords: [
+      "general",
+      "startup",
+      "exit",
+      "quit",
+      "save",
+      "local history",
+      "welcome",
+      "editor tabs",
+      "hibernate",
+      "memory",
+    ],
     sections: [
       {
         options: [{ kind: "toggle", key: "general.confirmExit", label: "Confirm before exiting the IDE" }],
@@ -1383,6 +1488,11 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             label: "Open project in",
             keywords: ["New window", "Current window", "Ask"],
             component: OpenProjectInRow,
+          },
+          {
+            kind: "custom",
+            label: "Switch only between windows on the current desktop",
+            component: CycleWindowsOption,
           },
           { kind: "custom", label: "Default directory", component: DefaultDirectoryRow },
         ],
@@ -1459,6 +1569,27 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
           },
         ],
       },
+      {
+        title: "Memory",
+        options: [
+          {
+            kind: "toggle",
+            key: "general.hibernateInactiveTabs",
+            label: "Hibernate inactive project tabs",
+            hint: "Closes idle background project tabs and their backend services to free memory. Waking a sleeping tab reopens the project and reloads language servers (such as Java LSP), which can take a moment. Tabs with unsaved changes, open dialogs, database sessions, open terminals, or running tasks stay awake.",
+            children: [
+              {
+                kind: "number",
+                key: "general.hibernateInactiveTabsMinutes",
+                label: "After not being focused for",
+                ...HIBERNATE_TAB_MINUTES_LIMITS,
+                integer: true,
+                unit: "minutes",
+              },
+            ],
+          },
+        ],
+      },
     ],
   },
   {
@@ -1514,6 +1645,11 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "notifications.systemNotifications",
             label: "Enable system notifications",
+          },
+          {
+            kind: "toggle",
+            key: "notifications.flashTaskbarOnAgentRequest",
+            label: "Flash the taskbar or Dock icon when an agent waits for an answer",
           },
         ],
       },

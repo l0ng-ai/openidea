@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 import { useState } from "react";
-import { useToolbarLabelWidth } from "./toolbarLabelWidth";
+import { measureLabelWidth, useToolbarLabelWidth } from "./toolbarLabelWidth";
 
 function Bar({ clipped = false }: { clipped?: boolean }) {
   const [bar, setBar] = useState<HTMLElement | null>(null);
@@ -53,4 +53,30 @@ it.each([
   const { getByTestId } = render(<Bar clipped={clipped} />);
   // 200 wide, 30 (clipped: 2) for the squeezed item, the label item's other content 0: the rest for the label.
   expect(getByTestId("bar").style.getPropertyValue("--toolbar-label-width")).toBe(expected);
+});
+
+// Issue #11665: the run widget's label alternated between two caps every frame when capping it
+// moved another item's measured width by a few pixels.
+it("settles on the narrower cap when capping the label asks for the previous one back", () => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+    return this.tagName === "HEADER" ? 200 : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
+    return this.hasAttribute("data-toolbar-label") ? 300 : 0;
+  });
+  const cap = () => document.querySelector<HTMLElement>("header")?.style.getPropertyValue("--toolbar-label-width");
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    // With the label at 170px the other item measures 3px wider, which leaves the label 167px.
+    if (this.dataset.item === "squeezed") return box(cap() === "170px" ? 33 : 30) as DOMRect;
+    return box(this.dataset.item === "label" || this.hasAttribute("data-toolbar-label") ? 100 : 0) as DOMRect;
+  });
+  vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(() => [box(1)] as unknown as DOMRectList);
+  const { getByTestId } = render(<Bar clipped />);
+  const bar = getByTestId("bar");
+  const caps = [cap()];
+  for (let i = 0; i < 4; i++) {
+    measureLabelWidth(bar);
+    caps.push(cap());
+  }
+  expect(caps).toEqual(["170px", "167px", "167px", "167px", "167px"]);
 });

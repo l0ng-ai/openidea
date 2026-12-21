@@ -1,9 +1,9 @@
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import { EditorView, runScopeHandlers } from "@codemirror/view";
 import { indentService, indentUnit, LanguageSupport, StreamLanguage } from "@codemirror/language";
 import { closeBrackets, insertBracket } from "@codemirror/autocomplete";
-import { history, undo } from "@codemirror/commands";
+import { history, isolateHistory, undo } from "@codemirror/commands";
 import { java } from "@codemirror/lang-java";
 import { javascript } from "@codemirror/lang-javascript";
 import { languages as cmLanguages } from "@codemirror/language-data";
@@ -24,6 +24,9 @@ import {
 } from "./smartKeys";
 import { prefsExtension } from "./prefs";
 import { loadLanguageInfos } from "./languages";
+import { hungryBackspace } from "./lineDeletion";
+import { baseExtensions, type SetupOptions } from "./setup";
+import type { EditorSettings } from "@/platform/ipc";
 
 const STARLARK = {
   id: "starlark",
@@ -136,6 +139,12 @@ describe("Enter in a string literal", () => {
     // After a line continuation the next line's leading whitespace is dropped: indenting is fine.
     expect(enter('    let s = "ab\\|";', "rust", rs)).toBeNull();
     expect(enter("    s := `ab|cd`", "go", StreamLanguage.define(go))).toBe("    s := `ab\n|cd`");
+  });
+
+  it("breaks a Rust string right before an escape, but not inside it", async () => {
+    const rs = (await cmLanguages.find((l) => l.name === "Rust")!.load()) as LanguageSupport;
+    expect(enter('    let s = "ab|\\ncd";', "rust", rs)).toBe('    let s = "ab\n|\\ncd";');
+    expect(enter('    let s = "ab\\|ncd";', "rust", rs)).toBeNull();
   });
 
   it("indents as usual in triple-quoted strings and outside string literals", () => {
@@ -517,6 +526,25 @@ describe("smart angle brackets", () => {
     expect(show(outside)).toBe("fun f() {\n  val s = ${|x\n}");
   });
 
+  it("does not pair a template brace after an escaped dollar sign", () => {
+    const typed = (text: string) => {
+      const v = make(text, [JS, prefs("javascript", {})]);
+      type(v, "{");
+      return show(v);
+    };
+    expect(typed("const s = `$|`;")).toBe("const s = `${|}`;");
+    expect(typed("const s = `a\\$|`;")).toBe("const s = `a\\${|`;");
+    expect(typed("const s = `a\\\\$|`;")).toBe("const s = `a\\\\${|}`;");
+    expect(typed("const s = `\\n$|`;")).toBe("const s = `\\n${|}`;");
+    expect(typed("const s = `${a}\\$|`;")).toBe("const s = `${a}\\${|`;");
+  });
+
+  it("still pairs a template brace after a backslash in a Kotlin raw string", () => {
+    const v = make('val s = """C:\\$|"""', [KOTLIN, prefs("kotlin", {})]);
+    type(v, "{");
+    expect(show(v)).toBe('val s = """C:\\${|}"""');
+  });
+
   it("pairs capitalized type positions in C# (stream parser)", () => {
     pair("csharp", CSHARP, "class A {\n  List|\n}", "class A {\n  List<|>\n}");
     pair("csharp", CSHARP, "class Box|", "class Box<|>");
@@ -570,6 +598,218 @@ describe("smart angle brackets", () => {
     // Once out, Tab inserts whitespace again.
     insertTab(v);
     expect(show(v)).toBe("class A {\n  java.util.List<>  |\n}");
+  });
+
+  describe("Backspace", () => {
+    /** Backspace through the editor's keymaps: prefs', then setup's pair deletion and base keys. */
+    const press = (v: EditorView, key: string) => runScopeHandlers(v, new KeyboardEvent("keydown", { key }), "editor");
+    const backspace = (v: EditorView) => press(v, "Backspace");
+    /** The editor's own extensions (`baseExtensions`, as an editor slot builds them). */
+    const view = (language: string, support: Extension, text: string, extra: Extension = [], keys = {}) =>
+      make(text, [
+        baseExtensions({
+          ctx: { doc: 1, path: "", language, uiMode: null, readOnly: false },
+          settings: { smartKeys: keys } as unknown as EditorSettings,
+          info: { id: language } as SetupOptions["info"],
+          language: null,
+          docLength: text.length,
+          contributions: [],
+        }),
+        support,
+        extra,
+      ]);
+    /** Types `<` at the caret, then Backspace. */
+    const typedThenDeleted = (language: string, support: Extension, text: string) => {
+      const v = view(language, support, text);
+      type(v, "<");
+      expect(show(v)).toContain("<|>");
+      backspace(v);
+      return show(v);
+    };
+
+    it("deletes an inserted <> as one, in every language that pairs it", () => {
+      const field = "class A {\n  java.util.List|\n}";
+      expect(typedThenDeleted("java", JAVA, field)).toBe(field);
+      expect(typedThenDeleted("kotlin", KOTLIN, "class A {\n  val x: List|\n}")).toBe("class A {\n  val x: List|\n}");
+      expect(typedThenDeleted("csharp", CSHARP, "class A {\n  List|\n}")).toBe("class A {\n  List|\n}");
+      expect(typedThenDeleted("typescript", TS, "const a: Array|")).toBe("const a: Array|");
+      expect(typedThenDeleted("typescriptreact", TSX, "const a: Array|")).toBe("const a: Array|");
+      expect(typedThenDeleted("rust", RUST, "let v: Vec|")).toBe("let v: Vec|");
+      expect(typedThenDeleted("cpp", CPP, "std::vector|")).toBe("std::vector|");
+      expect(typedThenDeleted("c", CPP, "#include |")).toBe("#include |");
+      expect(typedThenDeleted("objective-c", CPP, "#include |")).toBe("#include |");
+      expect(typedThenDeleted("objective-cpp", CPP, "std::vector|")).toBe("std::vector|");
+      // A `<` earlier in the statement does not keep an inserted pair's `>`.
+      expect(typedThenDeleted("typescript", TS, "const small = a < b\nconst xs: Array|")).toBe(
+        "const small = a < b\nconst xs: Array|",
+      );
+      expect(typedThenDeleted("kotlin", KOTLIN, "val small = a < b\nval xs: List|")).toBe(
+        "val small = a < b\nval xs: List|",
+      );
+      expect(typedThenDeleted("c", CPP, "#if A < B\n#include |")).toBe("#if A < B\n#include |");
+    });
+
+    it("keeps an outer pair's > when the caret's < has none of its own", () => {
+      const v = view("java", JAVA, "class A {\n  java.util.List|\n}");
+      type(v, "<");
+      type(v, "Set");
+      type(v, "<");
+      press(v, "Delete");
+      expect(show(v)).toBe("class A {\n  java.util.List<Set<|>\n}");
+      backspace(v);
+      expect(show(v)).toBe("class A {\n  java.util.List<Set|>\n}");
+      // A second `<` typed inside an include's pair is not paired; the pair keeps its `>`.
+      const inc = view("c", CPP, "#include |");
+      type(inc, "<");
+      type(inc, "<");
+      expect(show(inc)).toBe("#include <<|>");
+      backspace(inc);
+      expect(show(inc)).toBe("#include <|>");
+    });
+
+    it("deletes the pair again once what was typed inside is deleted", () => {
+      const v = view("java", JAVA, "class A {\n  java.util.List|\n}");
+      type(v, "<");
+      type(v, "S");
+      backspace(v);
+      expect(show(v)).toBe("class A {\n  java.util.List<|>\n}");
+      backspace(v);
+      expect(show(v)).toBe("class A {\n  java.util.List|\n}");
+    });
+
+    it("deletes a typed <> too where the language pairs <, as IDEA, but not a comparison or a literal", () => {
+      const deleted = (text: string) => {
+        const v = view("java", JAVA, text);
+        backspace(v);
+        return show(v);
+      };
+      expect(deleted("class A {\n  java.util.List<|>\n}")).toBe("class A {\n  java.util.List|\n}");
+      expect(deleted("class A {\n  java.util.Map<java.util.List<|>> m;\n}")).toBe(
+        "class A {\n  java.util.Map<java.util.List|> m;\n}",
+      );
+      expect(deleted("class A {\n  void f() {\n    var a = new java.util.ArrayList<|>();\n  }\n}")).toBe(
+        "class A {\n  void f() {\n    var a = new java.util.ArrayList|();\n  }\n}",
+      );
+      expect(deleted('class A {\n  String s = "List<|>";\n}')).toBe('class A {\n  String s = "List|>";\n}');
+      expect(deleted("class A {\n  // List<|>\n}")).toBe("class A {\n  // List|>\n}");
+      // A comparison: `<` is not paired there, so the `>` typed after it stays.
+      const cmp = view("java", JAVA, "class A {\n  boolean b = a |\n}");
+      type(cmp, "<");
+      type(cmp, ">");
+      cmp.dispatch({ selection: { anchor: cmp.state.selection.main.head - 1 } });
+      backspace(cmp);
+      expect(show(cmp)).toBe("class A {\n  boolean b = a |>\n}");
+    });
+
+    it("deletes a typed <> by the same rules in the other languages", () => {
+      const deleted = (language: string, support: Extension, text: string) => {
+        const v = view(language, support, text);
+        backspace(v);
+        return show(v);
+      };
+      expect(deleted("typescript", TS, "let m: Map<string, Array<|>>;")).toBe("let m: Map<string, Array|>;");
+      expect(deleted("typescript", TS, "if (a <|> b) {}")).toBe("if (a |> b) {}");
+      expect(deleted("rust", RUST, "let m: HashMap<K, Vec<|>>;")).toBe("let m: HashMap<K, Vec|>;");
+      expect(deleted("kotlin", KOTLIN, "class A {\n  val x: List<|>\n}")).toBe("class A {\n  val x: List|\n}");
+      expect(deleted("csharp", CSHARP, "class A {\n  List<|> x;\n}")).toBe("class A {\n  List| x;\n}");
+      expect(deleted("typescriptreact", TSX, "const a: Array<|> = null;")).toBe("const a: Array| = null;");
+      expect(deleted("cpp", CPP, "std::vector<|> v;")).toBe("std::vector| v;");
+      expect(deleted("c", CPP, "#include <|>")).toBe("#include |");
+      expect(deleted("c", CPP, "#define MIN(a, b) ((a) < (b) ? (a) : (b))\n#include <|>")).toBe(
+        "#define MIN(a, b) ((a) < (b) ? (a) : (b))\n#include |",
+      );
+      expect(deleted("objective-c", CPP, "#include <|>")).toBe("#include |");
+      expect(deleted("objective-cpp", CPP, "std::vector<|> v;")).toBe("std::vector| v;");
+      expect(deleted("kotlin", KOTLIN, "fun f() {\n  val b = a <|> c\n}")).toBe("fun f() {\n  val b = a |> c\n}");
+      expect(deleted("java", JAVA, "class A {\n  Runnable r = () -<|> 1;\n}")).toBe(
+        "class A {\n  Runnable r = () -|> 1;\n}",
+      );
+    });
+
+    it("leaves a JSX fragment's <>", () => {
+      const v = view("typescriptreact", TSX, "const x = <|></>;");
+      backspace(v);
+      expect(show(v)).toBe("const x = |></>;");
+    });
+
+    it("goes as an inserted () does under every Unindent on Backspace mode", () => {
+      for (const backspaceUnindent of ["autoindent", "nearest", "none"]) {
+        const deleted = (open: string) => {
+          const v = view("java", JAVA, "class A {\n  java.util.List|\n}", [], { backspaceUnindent });
+          type(v, open);
+          backspace(v);
+          return show(v);
+        };
+        expect(deleted("<")).toBe(deleted("(").replace(")", ">"));
+      }
+    });
+
+    it("deletes the pair after the caret steps out of it and back", () => {
+      const v = view("java", JAVA, "class A {\n  java.util.List|\n}");
+      type(v, "<");
+      type(v, ">");
+      v.dispatch({ selection: { anchor: v.state.selection.main.head - 1 } });
+      backspace(v);
+      expect(show(v)).toBe("class A {\n  java.util.List|\n}");
+    });
+
+    it("deletes an inserted <> and a () under other carets together, as two brackets", () => {
+      const text = "class A {\n  java.util.List| a;\n  void f() {}\n}";
+      for (const main of [0, 1]) {
+        for (const hungry of [false, true]) {
+          const v = view("java", JAVA, text);
+          type(v, "<");
+          const parens = v.state.doc.toString().indexOf("()") + 1;
+          const angle = v.state.selection.main.head;
+          v.dispatch({
+            selection: EditorSelection.create([EditorSelection.cursor(angle), EditorSelection.cursor(parens)], main),
+          });
+          if (hungry) hungryBackspace(v);
+          else backspace(v);
+          expect(show(v)).toBe("class A {\n  java.util.List| a;\n  void f| {}\n}");
+          undo(v);
+          expect(v.state.doc.toString()).toBe("class A {\n  java.util.List<> a;\n  void f() {}\n}");
+        }
+      }
+      // A comparison's `<>` among them: nothing goes as a pair, as with any caret outside a pair.
+      const cmp = view("java", JAVA, "class A {\n  boolean b = a <|> c;\n  void f(|) {}\n}");
+      backspace(cmp);
+      expect(show(cmp)).toBe("class A {\n  boolean b = a |> c;\n  void f|) {}\n}");
+    });
+
+    it("with several carets, deletes the pairs only when every caret is inside one", () => {
+      const both = view("java", JAVA, "class A {\n  java.util.List| a;\n  java.util.Set| b;\n}");
+      type(both, "<");
+      backspace(both);
+      expect(show(both)).toBe("class A {\n  java.util.List| a;\n  java.util.Set| b;\n}");
+      const mixed = view("java", JAVA, "class A {\n  java.util.List| a;\n  java.util.Set| b;\n}");
+      type(mixed, "<");
+      mixed.dispatch({ changes: { from: mixed.state.selection.ranges[1]!.head + 1, insert: " x" } });
+      mixed.dispatch({
+        selection: EditorSelection.create([
+          EditorSelection.cursor(mixed.state.selection.ranges[0]!.head),
+          EditorSelection.cursor(mixed.state.doc.toString().indexOf(" x") + 2),
+        ]),
+      });
+      backspace(mixed);
+      expect(show(mixed)).toBe("class A {\n  java.util.List|> a;\n  java.util.Set<> | b;\n}");
+    });
+
+    it("is one undo step", () => {
+      const v = view("java", JAVA, "class A {\n  java.util.List|\n}");
+      type(v, "<");
+      v.dispatch({ annotations: isolateHistory.of("full") });
+      backspace(v);
+      undo(v);
+      expect(show(v)).toBe("class A {\n  java.util.List<|>\n}");
+    });
+
+    it("Hungry Backspace deletes the inserted pair as it does ()", () => {
+      const v = view("java", JAVA, "class A {\n  java.util.List|\n}");
+      type(v, "<");
+      expect(hungryBackspace(v)).toBe(true);
+      expect(show(v)).toBe("class A {\n  java.util.List|\n}");
+    });
   });
 });
 

@@ -7,7 +7,7 @@ import { formatLatencyMs, summarizeProcessEntries, type TurnUsageTarget } from "
 import styles from "../Session.module.css";
 import { formatDuration } from "../conversation";
 import { runDuration, summarizeWork, workParts, type WorkSummary } from "../timeline";
-import { liveTool, sameRow, type IndexedEntry, type ProcessRow, type ToolEntryData } from "./conversationRows";
+import { liveTool, sameRow, type ProcessRow, type ToolEntryData } from "./conversationRows";
 import { Fold } from "./Folds";
 import { commandTitle, type RowTask, samePropsExcept, shortTitle } from "./shared";
 import { PlanEntry, ThoughtEntry, ToolEntry } from "./toolEntries";
@@ -85,19 +85,26 @@ export const ProcessRun = memo(function ProcessRun({
   onDiagramDrawn,
 }: ProcessRunProps) {
   const tx = useTx();
-  const tools = row.entries.filter(
-    (item): item is IndexedEntry & { entry: ToolEntryData } => item.entry.type === "tool",
-  );
+  let live: ToolEntryData | undefined;
+  let toolCount = 0;
+  let hasPlan = false;
+  for (let i = row.entries.length - 1; i >= 0; i--) {
+    const entry = row.entries[i]!.entry;
+    if (entry.type === "tool") {
+      toolCount++;
+      if (!live && liveTool(entry)) live = entry;
+    } else if (entry.type === "plan" && entry.items.length > 0) {
+      hasPlan = true;
+    }
+  }
   const rawEntries = row.entries.map(({ entry }) => entry);
   const work = summarizeWork(rawEntries);
   const usage = summarizeProcessEntries(rawEntries);
   const elapsed = runDuration(rawEntries);
   const { added, removed } = work;
   const working = busy && row.entries.some(({ index }) => index === lastIndex);
-  const hasPlan = row.entries.some(({ entry }) => entry.type === "plan" && entry.items.length > 0);
-  const parts = workSummaryText(work, tx, tools.length, hasPlan);
+  const parts = workSummaryText(work, tx, toolCount, hasPlan);
   // What the run is doing now: the call still running, or the reasoning it ends with.
-  const live = [...tools].reverse().find(({ entry }) => liveTool(entry))?.entry;
   const last = row.entries.at(-1)!.entry;
   const current = live
     ? live.kind === "execute"
@@ -130,7 +137,7 @@ export const ProcessRun = memo(function ProcessRun({
             task: task.id,
             turn: turnIndex,
             facet,
-            focusEntry: failed ? offset + tools.find((t) => t.entry === calls[0])!.index : undefined,
+            focusEntry: failed ? offset + row.entries.find((item) => item.entry === calls[0])!.index : undefined,
           };
     return (
       <span className={clsx(styles.processStat, failed && styles.processFailed)}>
@@ -196,26 +203,28 @@ export const ProcessRun = memo(function ProcessRun({
         </summary>
       }
     >
-      <div className={styles.processBody}>
-        {row.entries.map(({ index, entry }) =>
-          entry.type === "tool" ? (
-            <ToolEntry key={index} task={task} entry={entry} entryIndex={index} />
-          ) : entry.type === "thought" ? (
-            <ThoughtEntry
-              key={index}
-              task={task}
-              sessionKey={sessionKey}
-              entryIndex={index}
-              text={entry.text}
-              took={thinking?.get(index) ?? null}
-              working={busy && index === lastIndex}
-              onDiagramDrawn={onDiagramDrawn}
-            />
-          ) : entry.type === "plan" ? (
-            <PlanEntry key={index} items={entry.items} foldId={`plan:${index}`} />
-          ) : null,
-        )}
-      </div>
+      {() => (
+        <div className={styles.processBody}>
+          {row.entries.map(({ index, entry }) =>
+            entry.type === "tool" ? (
+              <ToolEntry key={index} task={task} entry={entry} entryIndex={index} />
+            ) : entry.type === "thought" ? (
+              <ThoughtEntry
+                key={index}
+                task={task}
+                sessionKey={sessionKey}
+                entryIndex={index}
+                text={entry.text}
+                took={thinking?.get(index) ?? null}
+                working={busy && index === lastIndex}
+                onDiagramDrawn={onDiagramDrawn}
+              />
+            ) : entry.type === "plan" ? (
+              <PlanEntry key={index} items={entry.items} explanation={entry.explanation} foldId={`plan:${index}`} />
+            ) : null,
+          )}
+        </div>
+      )}
     </Fold>
   );
 }, sameRun);

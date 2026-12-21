@@ -4,14 +4,17 @@
 use ide_host::catalogue::Mode;
 
 /// Commands that read or write project files, Local History or `.env` files, diff two
-/// arbitrary texts, scan the project index or tree, read agent registries and transcripts, or
-/// call the OS keychain: they must do that work off the main thread. Commands that parse and
-/// validate another project's settings recurse deeply enough to overflow the main thread's stack
-/// in a debug build on Windows.
+/// arbitrary texts, scan the project index or tree, split a SQL console or script, read agent
+/// registries and transcripts, MCP settings and secrets, or call the OS keychain: they must do
+/// that work off the main thread. Commands that parse and validate another project's settings
+/// recurse deeply enough to overflow the main thread's stack in a debug build on Windows.
 const OFF_MAIN_THREAD: &[&str] = &[
     "project_workspace_members",
     "project_workspace_member_set",
     "fs_create_file",
+    "http_history",
+    "http_history_clear",
+    "http_history_get",
     "history_list",
     "history_content",
     "find_files",
@@ -65,6 +68,21 @@ const OFF_MAIN_THREAD: &[&str] = &[
     "python_route_sources",
     "php_route_sources",
     "aspnet_route_sources",
+    "cucumber_sources",
+    "cucumber_sources_for",
+    "ssh_set_secret",
+    "ssh_password_saved",
+    "ssh_needs_secret",
+    "settings_get",
+    "settings_get_global",
+    "settings_set",
+    "db_statements",
+    "agent_mcp_list",
+    "agent_mcp_save",
+    "agent_mcp_save_json",
+    "agent_mcp_set_enabled",
+    "agent_mcp_remove",
+    "agent_mcp_import",
 ];
 
 #[test]

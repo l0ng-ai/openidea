@@ -69,12 +69,13 @@ Content-Type: application/json
 
 动态变量：
 
-| 变量                                    | 值                                         |
-| --------------------------------------- | ------------------------------------------ |
-| `{{$uuid}}`、`{{$random.uuid}}`         | 随机 UUID                                  |
-| `{{$timestamp}}`                        | 当前 Unix 时间（秒）                       |
-| `{{$isoTimestamp}}`                     | 当前 UTC 时间，格式 `YYYY-MM-DDTHH:MM:SSZ` |
-| `{{$randomInt}}`、`{{$random.integer}}` | 0 到 999 的随机整数                        |
+| 变量                                    | 值                                                                        |
+| --------------------------------------- | ------------------------------------------------------------------------- |
+| `{{$uuid}}`、`{{$random.uuid}}`         | 随机 UUID                                                                 |
+| `{{$timestamp}}`                        | 当前 Unix 时间（秒）                                                      |
+| `{{$isoTimestamp}}`                     | 当前 UTC 时间，格式 `YYYY-MM-DDTHH:MM:SSZ`                                |
+| `{{$randomInt}}`、`{{$random.integer}}` | 0 到 999 的随机整数                                                       |
+| `{{$random.integer(from, to)}}`         | 不小于 `from`、小于 `to` 的随机整数，例如 `{{$random.integer(100, 500)}}` |
 
 ### 环境
 
@@ -137,8 +138,19 @@ OpenIDEA 会为 Java 和 Kotlin 中的 Spring Web 端点（带 `@RequestMapping`
 - 每个映射方法和控制器旁边都有边栏图标。**在 HTTP 客户端中生成请求** 和 **为控制器生成请求**（也在编辑器右键菜单和意图操作中）会把请求追加到草稿文件 `generated-requests.http` 并打开它。
 - 每个映射路径前的地球图标会打开 **URL 操作**（在该行按 <kbd>Alt</kbd>+<kbd>Enter</kbd> 也可以）：**复制完整 URL**、**在 HTTP 客户端中生成请求**、**显示模块的所有端点**。
 - 生成的请求使用 `http://localhost:<server.port>` 加上 `application.properties` 或 `application.yml` 中的上下文路径（端口默认 8080）。路径变量变成 `{{var}}`，并按 `@RequestBody` 类型填好 JSON 骨架。
+- HTTP 客户端环境定义了 `host`（或 `baseUrl`）时，各框架生成的请求都用 `{{host}}` 代替地址。该变量必须能在 `generated-requests.http` 中解析：在此文件所选的环境里，未选环境时在 `$shared` 里。生效的环境文件是 scratches 文件夹中的，否则是项目根目录中的；子文件夹中的文件不生效。没有这样的变量时，请求保留原地址。请先选择环境再生成。生成的写法在切换环境后仍然有效：只要有一个值带协议，`http` 请求就写成 `{{host}}/…`，客户端会给不带协议的值补上 `http://`。没有一种写法适用于所有值时（有的以 `/` 结尾、有的不是，或只有部分值包含上下文路径，或服务器是 `https` 且只有部分值带协议），请求保留原地址。
 - 随处搜索中有 **端点** 标签页。
 - 在 `.http` 文件中，方法后面的 URL 补全会提示已知端点。
+
+### JAX-RS
+
+Java 和 Kotlin 中的 JAX-RS（`jakarta.ws.rs` 与 `javax.ws.rs`）资源也会与 Spring 一并建立索引：
+
+- 带 `@Path` 注解的资源类（以及未被实现的 JAX-RS 接口，如 OpenAPI 生成的 API 接口，以及从接口或基类继承方法注解或 `default` 方法的资源类）及其带 `@GET`、`@POST`、`@PUT`、`@DELETE`、`@PATCH`、`@HEAD`、`@OPTIONS` 或自定义 `@HttpMethod` 元注解的方法会按类路径与方法路径拼接建立索引。
+- `Application`（或 Jersey `ResourceConfig`）子类上的 `@ApplicationPath`，以及 `application.properties` / `application.yml` 中 Quarkus 的 `quarkus.rest.path` / `quarkus.resteasy*.path` 属性会作为该模块所有端点的路径前缀。
+- 子资源定位方法（带 `@Path` 但没有 HTTP 方法注解的方法）会沿返回类型（含 `Class<T>` 与多级嵌套定位器）继续追踪到子资源类。
+- 正则路径模板（如 `{id: \d+}`）会规范为 `{id}`，`@Consumes` / `@Produces`、`@QueryParam` / `@HeaderParam` / `@DefaultValue` 以及请求体类型会一并用于生成 HTTP 请求（并读取 `quarkus.http.port` / `quarkus.http.root-path` 或 `server.port`）。
+- 这些端点会出现在 **端点** 工具窗口（**JAX-RS** 框架筛选项下）与随处搜索的 **端点** 标签页中，支持 `.http` 文件 URL 补全与跳转，并在 `@Path` 路径字面量旁提供边栏图标与 **URL 操作**。
 
 ### Flask 和 FastAPI
 
@@ -182,7 +194,7 @@ ASP.NET Core 的路由也会建立索引，来源是声明路由的 C# 文件和
 
 内置索引按 HTTP 方法和字面量路径匹配控制器，支持完整的 `{variable}` 路径段。Feign 的字面量 `name` 或 `value` 会与目标模块 `src/main/resources` 或其 `config` 子目录中 `application.properties`、`.yml`、`.yaml` 的明确 `spring.application.name` 比较。不会继承父模块或测试资源的配置。配置身份缺失、动态或有冲突，以及客户端指定显式或动态 `url` 时，仍保留方法和路径匹配的候选。导航不会发送 HTTP 请求。
 
-要查看哪些 Feign 接口声明了对 Spring 端点的请求，请打开端点的装订线菜单并选择**查找 Feign 客户端**。光标位于控制器方法中时，也可以从编辑器菜单或查找操作中执行。只有一个服务匹配时会直接打开该声明。多个结果会列出各接口方法及其源码路径。无法确认目标服务的客户端排在已知匹配之后，并标为**可能匹配**，即便只有一个候选也会显示选择器。明确指向其他服务的客户端会被排除。
+要查看哪些代码调用了 Spring 端点，请打开端点的装订线菜单并选择**查找客户端**。光标位于控制器方法中时，也可以从编辑器菜单或查找操作中执行。选择器会同时列出 Feign 接口方法，以及 URL 为单个字符串字面量的 `RestTemplate`、`WebClient`、`RestClient` 调用，调用以所在的方法命名。只有执行该操作时才会在项目中搜索这些调用。只有一个服务匹配时会直接打开该声明。若有文件无法读取、搜索提前结束或找到超过 256 个客户端，会提示结果可能不完整，并改为显示选择器；**跳转到 Feign 端点**也是如此。无法确认目标服务的客户端（例如调用 `localhost` 或不带主机的路径）排在已知匹配之后，并标为**可能匹配**，即便只有一个候选也会显示选择器。明确指向其他服务的客户端会被排除。
 
 导航读取本地源码和模块配置，包括未保存的修改。暂不支持自定义源码目录、组合或别名注解、继承映射、动态映射路径、`@RequestLine`、Ant/正则路径模式和运行时服务发现。
 

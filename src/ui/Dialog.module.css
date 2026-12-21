@@ -359,6 +359,59 @@
 .alert .buttons {
   gap: 18px;
 }
+:global(:root[data-form-factor="phone"]) .backdrop:has(> .alert) {
+  background: var(--bg-scrim);
+  padding: var(--space-4);
+}
+:global(:root[data-form-factor="phone"]) .alert {
+  width: min(336px, 100%) !important;
+  border-radius: var(--radius-dialog);
+  background: var(--bg-island);
+}
+:global(:root[data-form-factor="phone"]) .alert .message {
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: var(--space-3);
+  padding: 24px 20px 8px;
+  touch-action: pan-y;
+}
+:global(:root[data-form-factor="phone"]) .alert .messageTitle {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 22px;
+  color: var(--fg-strong);
+}
+:global(:root[data-form-factor="phone"]) .alert .messageBody {
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--fg-secondary);
+}
+:global(:root[data-form-factor="phone"]) .alert .messageExtra {
+  align-items: stretch;
+  width: 100%;
+  text-align: start;
+}
+:global(:root[data-form-factor="phone"]) .alert .messageFooter {
+  padding: var(--space-4);
+}
+:global(:root[data-form-factor="phone"]) .alert .buttons {
+  width: 100%;
+  gap: var(--space-2);
+}
+:global(:root[data-form-factor="phone"]) .alert .buttons:has(> button:nth-child(3)) {
+  flex-direction: column;
+}
+:global(:root[data-form-factor="phone"]) .alert .messageFooter button {
+  flex: 1;
+  min-height: 38px;
+  font-size: 14px;
+  font-weight: 500;
+  border-radius: var(--radius-control);
+}
+:global(:root[data-form-factor="phone"]) .alert .messageExtra label {
+  min-height: var(--phone-hit, 44px);
+}
 /* AlertDialog.RootLayout: a 22px close button inset by 2px, with no title bar. */
 .messageClose {
   position: absolute;
@@ -400,9 +453,17 @@
   align-items: stretch;
   background: var(--bg-app);
 }
-.sheetBackdrop:not(.bottomBackdrop),
-.bottomBackdrop .dialog.sheet {
-  animation: presentSheet var(--dur-slow) var(--ease);
+.sheetBackdrop:not(.bottomBackdrop) {
+  animation: presentPage var(--dur) var(--ease);
+}
+@keyframes presentPage {
+  from {
+    opacity: 0;
+    transform: translateY(var(--space-2));
+  }
+}
+:global(:root[data-form-factor="phone"]) .dialog:not(.sheet) {
+  animation-name: fade;
 }
 /* Over the dialog's own size (a search popup's fixed height). */
 .dialog.sheet {
@@ -415,16 +476,17 @@
   border: 0;
   border-radius: 0;
   box-shadow: none;
-  padding: env(safe-area-inset-top) var(--safe-area-right) env(safe-area-inset-bottom) var(--safe-area-left);
+  padding: var(--safe-area-top) var(--safe-area-right) env(safe-area-inset-bottom) var(--safe-area-left);
 }
 .sheetHeader {
   flex: none;
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr) 36px;
+  --sheet-hit: var(--phone-hit, 44px);
+  grid-template-columns: var(--sheet-hit) minmax(0, 1fr) var(--sheet-hit);
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
   min-height: 48px;
-  padding: 0 var(--space-2);
+  padding: 0 var(--space-1);
   border-bottom: 1px solid var(--border);
 }
 .sheetTitle {
@@ -437,8 +499,9 @@
 }
 /* Flat icon buttons in the foreground colour, as the toolbar's: ✕ / ‹ on the left, ✓ (the default button) on the right. */
 .sheetRound {
-  width: 36px;
-  height: 36px;
+  transition: background-color var(--dur-fast) var(--ease);
+  width: var(--sheet-hit);
+  height: var(--sheet-hit);
   display: grid;
   place-items: center;
   border: 0;
@@ -455,24 +518,40 @@
 .sheetRound:disabled {
   opacity: 0.4;
 }
-.sheetSpacer {
-  width: 36px;
-}
 
 .sheetBackdrop.bottomBackdrop {
   /* A submenu sheet can sit over an anchored popup. */
   z-index: var(--z-popup);
   align-items: flex-end;
+  background: transparent;
+}
+.alertBackdrop {
+  /* Confirmation and error alerts must sit above phone bottom sheets. */
+  z-index: calc(var(--z-popup) + 1);
+}
+.bottomBackdrop::before {
+  content: "";
+  position: absolute;
+  inset: 0;
   background: var(--bg-scrim);
+  animation: fade var(--dur) var(--ease);
+  pointer-events: none;
+}
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
 }
 @keyframes presentSheet {
   from {
-    transform: translateY(100%);
+    opacity: 0;
+    transform: translateY(var(--space-3));
   }
 }
 .bottomBackdrop .dialog.sheet {
+  animation: presentSheet var(--dur) var(--ease);
   height: auto !important;
-  max-height: calc(100% - env(safe-area-inset-top) - var(--space-4)) !important;
+  max-height: min(76%, calc(100% - var(--safe-area-top) - 64px)) !important;
   padding-top: 0;
   border-radius: var(--radius-dialog) var(--radius-dialog) 0 0;
 }

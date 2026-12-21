@@ -13,6 +13,7 @@ import { scratchesDir } from "@/platform/scratchesDir";
 import {
   editorService,
   notifications,
+  provideHttpClientEnvironmentService,
   registerMenuGroup,
   registerServiceView,
   registerToolWindow,
@@ -31,7 +32,7 @@ import {
 } from "./editor";
 import { HttpClientHeaderActions, HttpClientView } from "./HttpClientView";
 import { httpLanguageDescription } from "./language";
-import { SERVICE_VIEW, openEnvironmentFile, resetHttpClient, runAll } from "./store";
+import { SERVICE_VIEW, openEnvironmentFile, resetHttpClient, runAll, setEnvironment, useHttpClient } from "./store";
 import {
   GENERATE_CONTROLLER_REQUESTS,
   GENERATE_REQUEST,
@@ -58,6 +59,7 @@ import { moduleDir } from "./endpointsWindow/model";
 import { installEndpointsStore, refreshEndpoints } from "./endpointsWindow/store";
 import type { EndpointEntry } from "@/workbench/contributions";
 import { registerAspnetEndpointProvider } from "./aspnet/routeIndex";
+import { registerJaxrsEndpointProvider } from "./jaxrs/routeIndex";
 import { registerPhpEndpointProvider } from "./php/routeIndex";
 import { registerPythonEndpointProvider } from "./python/routeIndex";
 import { registerSpringEndpointProvider } from "./spring/routeIndex";
@@ -172,6 +174,7 @@ export function activate(): () => void {
       headerMenu: useEndpointsHeaderMenu,
     }),
     registerSpringEndpointProvider(),
+    registerJaxrsEndpointProvider(),
     registerPythonEndpointProvider(),
     registerPhpEndpointProvider(),
     registerAspnetEndpointProvider(),
@@ -227,10 +230,10 @@ export function activate(): () => void {
       },
       {
         id: FIND_FEIGN_CLIENTS,
-        title: "Find Feign Clients",
+        title: "Find Clients",
         category: "Navigate",
         icon: "search",
-        keywords: ["spring", "feign", "client", "endpoint", "caller"],
+        keywords: ["spring", "feign", "client", "endpoint", "caller", "resttemplate", "webclient", "restclient"],
         when: SPRING_WHEN,
         run: ({ arg }) => navigateFeign("clients", arg),
       },
@@ -382,5 +385,10 @@ export function activate(): () => void {
       },
     ]),
   ];
+  provideHttpClientEnvironmentService({
+    environmentsByFile: () => useHttpClient.getState().envByFile,
+    setEnvironment,
+  });
+  disposers.push(() => provideHttpClientEnvironmentService(undefined));
   return () => disposers.reverse().forEach((d) => d());
 }

@@ -84,6 +84,30 @@ test("preserves all lines in a drag selection across virtual windows", async ({ 
   expect(text).toContain("output 284");
 });
 
+test("Shift+click after scrolling selects every line from the caret (#11705)", async ({ page }) => {
+  const log = await consoleOutput(page);
+  await log.evaluate((el) => {
+    el.scrollTop = 200 * 20;
+  });
+  const start = log.locator('[data-index="205"]');
+  await expect(start).toBeVisible();
+  const box = (await start.boundingBox())!;
+  await page.mouse.click(box.x + 20, box.y + 10);
+  await log.evaluate((el) => {
+    el.scrollTop = 280 * 20;
+  });
+  const end = log.locator('[data-index="285"]');
+  await expect(end).toBeVisible();
+  const endBox = (await end.boundingBox())!;
+  await page.keyboard.down("Shift");
+  await page.mouse.click(endBox.x + 60, endBox.y + 10);
+  await page.keyboard.up("Shift");
+  const text = await page.evaluate(() => window.getSelection()?.toString());
+  expect(text).toContain("output 206\noutput 207");
+  expect(text).toContain("output 250\noutput 251");
+  expect(text).toContain("output 284");
+});
+
 test("Select All takes the whole buffer, not just the mounted rows", async ({ page }) => {
   const log = await consoleOutput(page);
   await page.evaluate(() => {
@@ -233,5 +257,45 @@ for (const softWrap of [false, true]) {
     expect(selected).not.toContain("\u200b");
     // Chromium drops the trailing break of a selection; the blank line in the middle stays one.
     expect(selected.split("\n")).toEqual(["first", "", "second"]);
+  });
+}
+
+for (const direction of ["down", "up"] as const) {
+  test(`a drag past the ${direction === "down" ? "bottom" : "top"} edge keeps selecting as the console scrolls (#11247)`, async ({
+    page,
+  }) => {
+    const log = await consoleOutput(page);
+    if (direction === "up") {
+      await log.evaluate((el) => {
+        // Leave room above the console to drag into.
+        let host: HTMLElement | null = el as HTMLElement;
+        while (host && getComputedStyle(host).position !== "fixed") host = host.parentElement;
+        host!.style.top = "150px";
+        el.scrollTop = el.scrollHeight;
+      });
+    }
+    const start = log.locator(`[data-index="${direction === "down" ? 1 : 495}"]`);
+    await expect(start).toBeVisible();
+    const box = (await start.boundingBox())!;
+    const logBox = (await log.boundingBox())!;
+    const outside = direction === "down" ? logBox.y + logBox.height + 40 : logBox.y - 40;
+    await page.mouse.move(box.x + 20, box.y + 5);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 40, box.y + (direction === "down" ? 40 : -40), { steps: 5 });
+    await page.mouse.move(box.x + 40, outside, { steps: 5 });
+    await expect
+      .poll(async () => {
+        await page.mouse.move(box.x + 41, outside);
+        await page.mouse.move(box.x + 40, outside);
+        return log.evaluate((el) =>
+          el.scrollTop === 0 || el.scrollTop + el.clientHeight >= el.scrollHeight - 1 ? 1 : 0,
+        );
+      })
+      .toBe(1);
+    await page.mouse.move(box.x + 41, outside);
+    await page.mouse.up();
+    const text = (await page.evaluate(() => window.getSelection()?.toString())) ?? "";
+    expect(text.split("\n").length).toBeGreaterThan(400);
+    expect(text).toContain("output 250\noutput 251");
   });
 }

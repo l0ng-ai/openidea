@@ -1,5 +1,6 @@
-//! Read-only browsing of zip archives (jar, zip, war…) and gzip'd tars (Zig
-//! keeps its fetched packages as `.tar.gz` blobs), IDEA's `jar://` file system:
+//! Read-only browsing of zip archives (jar, zip, war…) and tars, plain or
+//! gzip'd (Zig keeps its fetched packages as `.tar.gz` blobs, Helm its charts as
+//! `.tgz`), IDEA's `jar://` file system:
 //! `<archive>!` is the archive's root and `<archive>!/<entry>` an entry inside
 //! it. Listing and reading go through a small cache of parsed central
 //! directories, refreshed when the archive changes on disk.
@@ -14,8 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::SystemTime;
 
-/// File extensions browsed as zip archives.
-pub const ARCHIVE_EXTENSIONS: &[&str] = &["jar", "zip", "war", "ear", "aar", "srcjar"];
+/// File extensions browsed as zip archives: IDEA's, and the zip-based packages of
+/// Python (`whl`) and .NET (`nupkg`).
+pub const ARCHIVE_EXTENSIONS: &[&str] = &["jar", "zip", "war", "ear", "aar", "srcjar", "apk", "egg", "whl", "nupkg"];
 
 /// Separator between the archive and the entry path (`/jdk/lib/src.zip!/java.base/…`).
 pub const ARCHIVE_SEPARATOR: char = '!';
@@ -24,9 +26,9 @@ pub const ARCHIVE_SEPARATOR: char = '!';
 const CACHE_SIZE: usize = 8;
 
 /// Whether `path` names a file browsed as an archive: a zip extension, or a
-/// gzip'd tar (`x.tar.gz`).
+/// tar (`x.tar`, `x.tar.gz`, `x.tgz`).
 pub fn is_archive_file(path: &Path) -> bool {
-    if is_tar_gz(path) {
+    if tar_kind(path).is_some() {
         return true;
     }
     path.extension()
@@ -34,8 +36,30 @@ pub fn is_archive_file(path: &Path) -> bool {
         .is_some_and(|e| ARCHIVE_EXTENSIONS.iter().any(|a| a.eq_ignore_ascii_case(e)))
 }
 
-fn is_tar_gz(path: &Path) -> bool {
-    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().ends_with(".tar.gz"))
+#[derive(Clone, Copy)]
+enum TarKind {
+    Plain,
+    Gzip,
+}
+
+fn tar_kind(path: &Path) -> Option<TarKind> {
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+        Some(TarKind::Gzip)
+    } else if name.ends_with(".tar") {
+        Some(TarKind::Plain)
+    } else {
+        None
+    }
+}
+
+/// The tar stream of `file`, decompressed when gzip'd.
+fn tar_archive<'a>(kind: TarKind, file: impl Read + 'a) -> tar::Archive<Box<dyn Read + 'a>> {
+    let reader: Box<dyn Read + 'a> = match kind {
+        TarKind::Plain => Box::new(file),
+        TarKind::Gzip => Box::new(flate2::read::GzDecoder::new(file)),
+    };
+    tar::Archive::new(reader)
 }
 
 /// `(archive, entry)` for `<archive>!` (entry `""`) or `<archive>!/<entry>`;
@@ -98,11 +122,11 @@ struct Archive {
     contents: Contents,
 }
 
-/// Where entry contents come from: a random-access zip, or a gzip'd tar that
-/// is re-scanned per read (package tarballs are small).
+/// Where entry contents come from: a random-access zip, or a tar that is
+/// re-scanned per read (package tarballs are small).
 enum Contents {
     Zip(Mutex<zip::ZipArchive<File>>),
-    Tar(Mutex<File>),
+    Tar(TarKind, Mutex<File>),
 }
 
 /// Most recently used first.
@@ -134,8 +158,8 @@ fn parent_of(name: &str) -> (&str, &str) {
 impl Archive {
     fn open(path: &Path, stamp: (Option<SystemTime>, u64), mtime_ms: f64) -> IdeResult<Self> {
         let file = File::open(path)?;
-        let (nodes, contents) = if is_tar_gz(path) {
-            (tar_nodes(&file)?, Contents::Tar(Mutex::new(file)))
+        let (nodes, contents) = if let Some(kind) = tar_kind(path) {
+            (tar_nodes(kind, &file)?, Contents::Tar(kind, Mutex::new(file)))
         } else {
             let mut zip = zip::ZipArchive::new(file).map_err(|e| zip_error(path, e))?;
             let nodes = zip_nodes(&mut zip)?;
@@ -163,12 +187,12 @@ fn zip_nodes(zip: &mut zip::ZipArchive<File>) -> IdeResult<HashMap<String, Node>
     Ok(link_children(nodes))
 }
 
-/// The directory tree of a gzip'd tar, with each entry's ordinal position.
+/// The directory tree of a tar, with each entry's ordinal position.
 /// Entries are re-read by streaming the (decompressed) tar again.
-fn tar_nodes(file: &File) -> IdeResult<HashMap<String, Node>> {
+fn tar_nodes(kind: TarKind, file: &File) -> IdeResult<HashMap<String, Node>> {
     let mut nodes: HashMap<String, Node> = HashMap::new();
     nodes.insert(String::new(), Node { dir: true, size: 0, modified: None, index: None, children: Vec::new() });
-    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
+    let mut tar = tar_archive(kind, file);
     for (i, entry) in tar.entries()?.enumerate() {
         let Ok(entry) = entry else { break };
         let Ok(name) = entry.path().map(|p| p.to_string_lossy().into_owned()) else { continue };
@@ -259,6 +283,18 @@ fn archive(path: &Path) -> IdeResult<Arc<Archive>> {
     cache.insert(0, (path.to_path_buf(), parsed.clone()));
     cache.truncate(CACHE_SIZE);
     Ok(parsed)
+}
+
+/// The file entries of an archive (`/`-separated), read from its central directory (a tar's
+/// headers) without the browsing cache: listing every library archive for search must not evict
+/// the archives being browsed.
+pub fn archive_file_names(path: &Path) -> IdeResult<Vec<String>> {
+    let file = File::open(path)?;
+    let nodes = match tar_kind(path) {
+        Some(kind) => tar_nodes(kind, &file)?,
+        None => zip_nodes(&mut zip::ZipArchive::new(file).map_err(|e| zip_error(path, e))?)?,
+    };
+    Ok(nodes.into_iter().filter(|(_, n)| !n.dir).map(|(name, _)| name).collect())
 }
 
 /// Lists one folder of an archive (`dir` = `""` for its root): directories
@@ -374,10 +410,10 @@ pub(crate) fn with_archive_entry<R>(
             let size = file.size();
             f(&mut file, size)?
         }
-        Contents::Tar(file) => {
+        Contents::Tar(kind, file) => {
             let mut file = file.lock();
             file.seek(std::io::SeekFrom::Start(0))?;
-            let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(&mut *file));
+            let mut tar = tar_archive(*kind, &mut *file);
             let Some(entry) = tar.entries()?.nth(index) else {
                 return Err(IdeError::not_found(format!("{entry} not found in {}", archive_path.display())));
             };
@@ -504,6 +540,46 @@ pub(crate) mod tests {
         );
         assert!(!is_archive_file(Path::new("/a/data.gz")));
         assert!(is_archive_file(Path::new("/a/pack.TAR.GZ")));
+    }
+
+    #[test]
+    fn lists_and_reads_tgz_and_plain_tars() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chart = tmp.path().join("openbao-0.29.5.tgz");
+        write_tar_gz(
+            &chart,
+            &[("openbao/Chart.yaml", "name: openbao\n"), ("openbao/templates/server.yaml", "kind: x")],
+        );
+        let names = |dir: &Path| crate::read_dir(dir, &[]).unwrap().into_iter().map(|e| e.name).collect::<Vec<_>>();
+        assert_eq!(names(&chart), ["openbao"], "the archive file itself lists its root");
+        assert_eq!(names(&archive_entry_path(&chart, "openbao")), ["templates", "Chart.yaml"]);
+        let text = crate::load_text(&archive_entry_path(&chart, "openbao/Chart.yaml")).unwrap();
+        assert_eq!(text.text, "name: openbao\n");
+
+        let plain = tmp.path().join("bundle.TAR");
+        let mut b = tar::Builder::new(File::create(&plain).unwrap());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(2);
+        header.set_mode(0o644);
+        header.set_cksum();
+        b.append_data(&mut header, "docs/a.md", &b"# "[..]).unwrap();
+        b.into_inner().unwrap();
+        assert_eq!(names(&archive_root(&plain)), ["docs"]);
+        assert_eq!(read_archive_entry(&plain, "docs/a.md").unwrap().0, b"# ");
+    }
+
+    #[test]
+    fn recognizes_archive_extensions() {
+        for name in ["a.jar", "a.zip", "a.war", "a.apk", "a.egg", "a.whl", "a.nupkg", "a.tar", "a.tgz", "a.tar.gz"] {
+            assert!(is_archive_file(Path::new(name)), "{name}");
+        }
+        for name in ["a.gz", "a.tar.xz", "a.7z", "a.rar", "a.txt", "tar"] {
+            assert!(!is_archive_file(Path::new(name)), "{name}");
+        }
+        assert_eq!(
+            split_archive_path(Path::new("/c/openbao-0.29.5.tgz!/openbao/values.yaml")),
+            Some((PathBuf::from("/c/openbao-0.29.5.tgz"), "openbao/values.yaml".into()))
+        );
     }
 
     #[test]

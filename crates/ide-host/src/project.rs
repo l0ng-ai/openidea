@@ -77,6 +77,8 @@ pub struct Project {
     pub history: Arc<LocalHistory>,
     /// Android resource files parsed by earlier queries; empty without Android modules.
     pub(crate) android_resources: Mutex<ide_build::android_resources::ResourceIndex>,
+    /// Entries of the External Libraries archives, for Files with non-project items.
+    pub(crate) library_files: crate::ops::library_files::Cache,
     /// Undo stack of file move / rename refactorings.
     pub moves: FileMoves,
     /// Per refactoring in [`Self::moves`], where it put Git index entries: its undo moves only these back.
@@ -115,6 +117,10 @@ pub struct Project {
     external_roots: Arc<RwLock<Vec<SourceFolder>>>,
     /// The excluded folders of the workspace's other projects; see [`member_excludes`].
     pub(crate) member_excludes: MemberExcludes,
+    /// OpenIDEA's own runtime directories (`data_dir`, `local_data_dir`, and the server's
+    /// `logs`/`run`/`server`), excluded whenever they sit inside a watched root so opening `~`
+    /// or `/` cannot watch, index or snapshot the IDE's own state.
+    internal_dirs: Vec<PathBuf>,
     /// The roots language servers serve besides the project folder (content roots, workspace
     /// projects); a file's framework UI mode looks for markers up to the one holding it.
     framework_roots: FrameworkRoots,
@@ -152,6 +158,8 @@ pub struct Project {
     pub(crate) devtools: ide_flutter::ToolServer,
     /// Flutter Widget Preview; its server starts when its tool window first opens.
     pub(crate) widget_preview: ide_flutter::ToolServer,
+    /// Resident JVM worker for Android XML / Compose layout preview; lazily started on first render.
+    pub(crate) android_preview: Arc<ide_android_preview::worker::PreviewWorker>,
     pub(crate) kotlin_bridge: Option<Arc<crate::kotlin_bridge::KotlinBridge>>,
     pub(crate) phpstan: Option<Arc<crate::phpstan::Phpstan>>,
     pub(crate) swiftlint: Option<Arc<crate::swiftlint::SwiftLint>>,
@@ -220,6 +228,35 @@ fn configure_clangd_database(
     if dir.join("compile_commands.json").is_file() {
         cfg.args.push(format!("--compile-commands-dir={}", dir.display()));
     }
+}
+
+/// The libraries java-analyzer gets: Project Structure's, plus the `WEB-INF/lib` of each Web
+/// facet, or of the web folder holding `WEB-INF/web.xml` in a project that configures none. A
+/// build puts those JARs on the classpath and jdtls gets them as referenced libraries.
+fn java_analyzer_libraries(
+    root: &Path,
+    structure: &ide_core::settings::ProjectStructureSettings,
+) -> Vec<ide_core::settings::ProjectLibrary> {
+    let mut libraries = structure.libraries.clone();
+    let mut web: Vec<String> = structure.facets.iter().filter(|f| f.kind == "web").map(|f| f.web_dir()).collect();
+    if web.is_empty()
+        && let Some(dir) = ide_workspace::roots::eclipse::web_root(root)
+    {
+        web.push(dir);
+    }
+    let classes: Vec<String> = web
+        .iter()
+        .map(|dir| format!("{}/WEB-INF/lib", dir.trim_end_matches('/')))
+        .filter(|lib| root.join(lib).is_dir())
+        .collect();
+    if !classes.is_empty() {
+        libraries.push(ide_core::settings::ProjectLibrary {
+            name: "WEB-INF/lib".into(),
+            classes,
+            ..Default::default()
+        });
+    }
+    libraries
 }
 
 /// Selects the same managed Vue executable for Volar and the vtsls companion plugin.
@@ -369,12 +406,14 @@ impl Host {
             &build_cache,
             trusted.load(Ordering::Acquire),
         )));
-        let excludes = exclude_globs(
+        let internal_dirs = host_internal_dirs(&self.config_dir, &self.data_dir, &self.local_data_dir);
+        let mut excludes = exclude_globs(
             &root,
             &settings.effective(),
             &with_external(&detected_roots.read(), &external_roots.read()),
             &member_excludes.read(),
         );
+        excludes.extend(internal_exclude_globs(&root, &internal_dirs));
         let extra_roots = content_roots(&settings.effective(), &root, &build_cache, trusted.load(Ordering::Acquire));
         mark("roots");
 
@@ -391,6 +430,7 @@ impl Host {
         {
             let history = history.clone();
             let retention = history_retention(&settings.effective());
+            history.set_retention(retention);
             std::thread::Builder::new().name("openidea-history-prune".into()).spawn(move || {
                 if let Err(e) = history.apply_retention(retention) {
                     tracing::warn!("local history: {e}");
@@ -444,22 +484,34 @@ impl Host {
             let config_dir = self.config_dir.clone();
             let build_cache = self.local_data_dir.join("cache").join(&project_key).join("build");
             let sink = sink.clone();
+            let trusted = trusted.clone();
+            let trust_store = self.trust.clone();
             let formatter_problem = std::sync::Mutex::new(None);
             lsp.set_config_hook(Box::new(move |cfg, server_root| {
                 let member = ide_workspace::workspace::Workspace::load(&root).ok().flatten().and_then(|w| {
                     w.projects.into_iter().filter(|p| server_root.starts_with(p)).max_by_key(|p| p.components().count())
                 });
-                let mut effective = member
-                    .as_ref()
-                    .map(|p| SettingsStore::load(&config_dir, Some(p)).effective())
-                    .unwrap_or_else(|| settings.effective());
                 let window_root = &root;
                 let root = member.as_ref().unwrap_or(window_root);
+                let (ext_trusted_root, is_trusted, mut effective) = resolve_lsp_server_context(
+                    window_root,
+                    server_root,
+                    member.as_deref(),
+                    trusted.load(Ordering::Acquire),
+                    &trust_store,
+                    &config_dir,
+                    &settings,
+                );
+                let workspace_trust = match (&ext_trusted_root, is_trusted) {
+                    (_, false) => ide_sdk::apply::WorkspaceTrust::Untrusted,
+                    (Some(ext), true) => ide_sdk::apply::WorkspaceTrust::TrustedExternal(ext.as_path()),
+                    (None, true) => ide_sdk::apply::WorkspaceTrust::Trusted,
+                };
                 if matches!(cfg.name.as_str(), "vue-language-server" | "vtsls" | "typescript-language-server") {
                     configure_vue_release(&mut effective, root, &data_dir);
                 }
                 ide_sdk::apply::server_launch_overrides(cfg, &effective);
-                ide_sdk::apply::configure_server(cfg, root, server_root, &effective);
+                ide_sdk::apply::configure_server_with_trust(cfg, root, server_root, &effective, workspace_trust);
                 configure_clangd_database(cfg, root, &effective);
                 ide_sdk::json_schemas::configure(cfg, root, &effective.json_schemas);
                 crate::ts_code_style::configure(cfg, server_root, &effective);
@@ -472,7 +524,9 @@ impl Host {
                 let styled = ide_tools::managed_npm_plugin(&data_dir, "typescript-styled-plugin");
                 ide_sdk::apply::configure_styled(cfg, server_root, styled.as_deref());
                 // After the global plugins: they keep the IDE's copies.
-                ide_sdk::apply::configure_tsconfig_plugins(cfg, server_root, &data_dir);
+                if is_trusted {
+                    ide_sdk::apply::configure_tsconfig_plugins(cfg, server_root, &data_dir);
+                }
                 let container_python = effective.languages.python.run_target().is_some();
                 crate::ops::sdk::container_python::configure_server(cfg, &data_dir, root, &effective);
                 // Attached dependency projects are source, so basedpyright/Pyright should
@@ -500,7 +554,10 @@ impl Host {
                     ide_sdk::maven_profiles::configure_offline(cfg, ide_build::maven_offline(&cache));
                 }
                 ide_sdk::java::cap_java_home(cfg, &ide_sdk::java::installed_jdks());
-                ide_sdk::apply::configure_java_analyzer_libraries(cfg, root, &effective.project_structure.libraries);
+                if cfg.name == "java-analyzer" {
+                    let libraries = java_analyzer_libraries(root, &effective.project_structure);
+                    ide_sdk::apply::configure_java_analyzer_libraries(cfg, root, &libraries);
+                }
                 if cfg.name == "jdtls" {
                     let problem = ide_lsp::jdtls::configure_formatter(
                         cfg,
@@ -648,7 +705,7 @@ impl Host {
                     );
                     ide_sdk::apply::configure_gradle_import(
                         cfg,
-                        effective.languages.java.gradle.linked_projects.as_deref(),
+                        ide_build::gradle::explicit_links(root, &effective.languages.java.gradle).as_deref(),
                         build_files.as_deref(),
                     );
                     // After the import settings: they extend the workspace folder's name.
@@ -813,6 +870,7 @@ impl Host {
             let detected_roots = detected_roots.clone();
             let external_roots = external_roots.clone();
             let member_excludes = member_excludes.clone();
+            let internal_excludes = internal_exclude_globs(&root, &internal_dirs);
             let history = history.clone();
             let remote = self.remote.clone();
             let runtime = self.runtime.clone();
@@ -821,6 +879,8 @@ impl Host {
             let build_cache = build_cache.clone();
             let notify_watch_exhausted = notify_watch_exhausted.clone();
             let watcher_weak = watcher_weak.clone();
+            let host = self.this.clone();
+            let settings_file = settings.file(ide_workspace::settings::SettingsScope::Project).map(Path::to_path_buf);
             let (backends, vcs_providers, backend_scan, unresolved_markers) =
                 (backends.clone(), vcs_providers.clone(), backend_scan.clone(), unresolved_markers.clone());
             let repos_retried = repos_retried.clone();
@@ -889,6 +949,13 @@ impl Host {
                         documents.redetect_languages();
                     }
                     record_external_changes(&history, &changed, &batch.removed);
+                    // The project's settings file, edited outside the Settings UI (it may be ignored).
+                    if let Some(file) = &settings_file
+                        && changed.iter().chain(&batch.removed).chain(&batch.ignored).any(|p| p == file)
+                        && let Some(host) = host.upgrade()
+                    {
+                        crate::ops::project::project_settings_file_changed(&host, &root);
+                    }
                     if trusted.load(Ordering::Acquire) && !batch.removed.is_empty() {
                         delete_deployed(
                             &runtime,
@@ -978,12 +1045,13 @@ impl Host {
                             // leave the index and watcher too.
                             let effective = settings.effective();
                             let members = member_excludes.read();
-                            let fresh_excludes = exclude_globs(
+                            let mut fresh_excludes = exclude_globs(
                                 &root,
                                 &effective,
                                 &with_external(&fresh, &external_roots.read()),
                                 &members,
                             );
+                            fresh_excludes.extend(internal_excludes.iter().cloned());
                             index.set_scope(
                                 index_roots(
                                     &root,
@@ -1227,6 +1295,7 @@ impl Host {
                 root.clone(),
                 flutter_tool(&root, &settings, "flutter"),
             ),
+            android_preview: Arc::new(ide_android_preview::worker::PreviewWorker::new()),
             root,
             sink,
             views,
@@ -1235,6 +1304,7 @@ impl Host {
             documents,
             history,
             android_resources: Mutex::default(),
+            library_files: Mutex::default(),
             moves: FileMoves::new(),
             index_moves: Default::default(),
             index,
@@ -1252,6 +1322,7 @@ impl Host {
             detected_roots,
             external_roots,
             member_excludes,
+            internal_dirs,
             framework_roots,
             member_trust: RwLock::new(initial_member_trust),
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
@@ -1393,6 +1464,10 @@ impl Host {
         settings: &Arc<SettingsStore>,
         sink: &SharedSink,
     ) -> (Arc<ide_db::DbManager>, Arc<ide_http::History>, Arc<ide_agent::AgentManager>) {
+        let jdbc_jdks = {
+            let (root, settings, data_dir) = (root.to_path_buf(), settings.clone(), self.data_dir.clone());
+            move || ide_sdk::apply::jdbc_jdks(&root, &settings.effective(), &data_dir)
+        };
         let db = Arc::new(
             ide_db::DbManager::new(
                 root.to_path_buf(),
@@ -1401,6 +1476,7 @@ impl Host {
                 self.ssh.clone(),
             )
             .with_global_sources(self.data_dir.clone())
+            .with_jdbc_jdks(jdbc_jdks)
             .with_local_external_tunnels(self.local_database_tunnels),
         );
         let http_history = Arc::new(ide_http::History::new(self.data_dir.join("http-history").join(project_key)));
@@ -1702,6 +1778,7 @@ impl Host {
         let documents = documents(&sink, &languages, None, &FrameworkRoots::default());
         documents.set_file_defaults(ide_workspace::FileDefaults::from_settings(&effective, None));
         let history = Arc::new(LocalHistory::open(&self.data_dir.join("history"), &dir)?);
+        history.set_retention(history_retention(&effective));
         let index = ProjectIndex::unindexed(&dir, languages.clone(), self.syntax(), sink.clone())?;
         let lsp = LspManager::new(dir.clone(), languages.clone(), sink.clone());
         lsp.set_servers_hook(Box::new(|_, _| Vec::new()));
@@ -1746,6 +1823,7 @@ impl Host {
                 dir.clone(),
                 flutter_tool(&dir, &settings, "flutter"),
             ),
+            android_preview: Arc::new(ide_android_preview::worker::PreviewWorker::new()),
             sink,
             views,
             languages,
@@ -1753,6 +1831,7 @@ impl Host {
             documents,
             history,
             android_resources: Mutex::default(),
+            library_files: Mutex::default(),
             moves: FileMoves::new(),
             index_moves: Default::default(),
             index,
@@ -1770,6 +1849,7 @@ impl Host {
             detected_roots: Arc::default(),
             external_roots: Arc::default(),
             member_excludes: Arc::default(),
+            internal_dirs: host_internal_dirs(&self.config_dir, &self.data_dir, &self.local_data_dir),
             framework_roots: Arc::default(),
             member_trust: RwLock::default(),
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
@@ -1837,6 +1917,23 @@ impl Project {
         self.watcher.covers_file(path)
             || self.content_watchers.lock().iter().any(|(_, w)| w.covers_file(path))
             || self._scratch_watcher.as_ref().is_some_and(|w| w.covers_file(path))
+    }
+
+    /// Reports `changes` through the watcher covering each path, as if it had seen them: the
+    /// index, the language servers and open editors catch up with changes whose events the OS
+    /// dropped. Paths no watcher covers are left out.
+    pub(crate) fn report_disk_changes(&self, changes: &ide_index::DiskChanges) {
+        let content = self.content_watchers.lock();
+        let watchers: Vec<&Watcher> = std::iter::once(&*self.watcher).chain(content.iter().map(|(_, w)| w)).collect();
+        let owner = |path: &PathBuf| watchers.iter().position(|w| w.covers_file(path));
+        for (i, watcher) in watchers.iter().enumerate() {
+            let own =
+                |paths: &[PathBuf]| -> Vec<PathBuf> { paths.iter().filter(|p| owner(p) == Some(i)).cloned().collect() };
+            let (created, modified, removed) = (own(&changes.created), own(&changes.modified), own(&changes.removed));
+            if !(created.is_empty() && modified.is_empty() && removed.is_empty()) {
+                watcher.report(&created, &modified, &removed);
+            }
+        }
     }
 
     fn is_covered_by_watchers_nonblocking(&self, path: &Path) -> bool {
@@ -2771,13 +2868,15 @@ impl Project {
 
     /// `files.exclude`, the ignored names and the effective excluded roots (user-marked and detected).
     pub fn exclude_globs(&self) -> Vec<String> {
-        project_exclude_globs(
+        let mut globs = project_exclude_globs(
             &self.root,
             &self.settings.effective(),
             &self.detected_roots.read(),
             &self.external_roots.read(),
             &self.member_excludes.read(),
-        )
+        );
+        globs.extend(internal_exclude_globs(&self.root, &self.internal_dirs));
+        globs
     }
 
     /// [`Self::excluded_dirs`] when nothing they come from has changed.
@@ -2822,7 +2921,8 @@ impl Project {
         let detected = self.detected_roots.read().clone();
         let external = self.external_roots.read().clone();
         let members = self.member_excludes.read().clone();
-        let globs = project_exclude_globs(&self.root, settings, &detected, &external, &members);
+        let mut globs = project_exclude_globs(&self.root, settings, &detected, &external, &members);
+        globs.extend(internal_exclude_globs(&self.root, &self.internal_dirs));
         let (generation, matcher) = match cached.take() {
             Some(c) if c.globs == globs => (c.generation, c.matcher),
             c => (c.map_or(0, |c| c.generation + 1), Arc::new(dir_matcher(&globs))),
@@ -2846,8 +2946,14 @@ impl Project {
     /// The exclude globs below `dir` (the project folder or a content root), relative to it: a
     /// project attached to this one has its own excluded folders, the other roots share these.
     pub fn exclude_globs_in(&self, dir: &Path) -> Vec<String> {
-        let own = root_globs(&self.settings.effective(), &self.member_excludes.read(), dir);
-        own.unwrap_or_else(|| self.exclude_globs())
+        let mut globs = root_globs(&self.settings.effective(), &self.member_excludes.read(), dir)
+            .unwrap_or_else(|| self.exclude_globs());
+        for g in internal_exclude_globs(dir, &self.internal_dirs) {
+            if !globs.contains(&g) {
+                globs.push(g);
+            }
+        }
+        globs
     }
 
     /// The workspace projects outside this one's folder, which have exclusions of their own.
@@ -3541,14 +3647,15 @@ pub(crate) fn jdtls_maven_import(
     let maven = &settings.languages.java.maven;
     let gradle = &settings.languages.java.gradle;
     let hidden_links = !ide_build::maven::linked_poms_below_projects(root, &maven.linked_projects).is_empty();
-    if maven.auto_discover && maven.unlinked_projects.is_empty() && gradle.linked_projects.is_none() && !hidden_links {
+    let linked_gradle = ide_build::gradle::explicit_links(root, gradle).is_some();
+    if maven.auto_discover && maven.unlinked_projects.is_empty() && !linked_gradle && !hidden_links {
         return (Vec::new(), None);
     }
     let skip_dir = crate::ops::build::skip_build_dir(root, settings);
     let model = ide_build::maven::load_linked_skipping(root, maven, &skip_dir);
     let unlinked = ide_build::maven::UnlinkedProjects::from_model(&model, maven);
     let excluded = unlinked.poms().map(PathBuf::from).collect();
-    let explicit = !maven.auto_discover || gradle.linked_projects.is_some() || hidden_links;
+    let explicit = !maven.auto_discover || linked_gradle || hidden_links;
     let poms = unlinked.import_poms(&model).or_else(|| {
         explicit.then(|| {
             model
@@ -3804,6 +3911,9 @@ fn agent_worktree_globs() -> impl Iterator<Item = String> {
 /// that watches those globs picks up what a generator wrote without a restart.
 fn watched_files_changed(lsp: &ide_lsp::LspManager, batch: &ide_vfs::FsBatch) {
     lsp.java_build_files_changed(batch.created.iter().chain(&batch.removed));
+    if batch.rescan.is_some() {
+        lsp.watched_files_rescanned();
+    }
     let generated = &batch.generated;
     let ignored = &batch.ignored_changes;
     let ignored = [&ignored.created[..], &ignored.modified, &ignored.removed];
@@ -3847,6 +3957,84 @@ fn exclude_globs(
     globs.extend(agent_worktree_globs());
     globs.extend(linked_roots(root, settings, detected).excluded_globs());
     globs.extend(nested_member_globs(root, members));
+    globs
+}
+
+fn canonicalize_existing(path: &Path) -> PathBuf {
+    if let Ok(canon) = dunce::canonicalize(path) {
+        return canon;
+    }
+    let mut tail = Vec::new();
+    let mut cur = path;
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() {
+            tail.push(name.to_os_string());
+        }
+        if let Ok(mut canon) = dunce::canonicalize(parent) {
+            for part in tail.into_iter().rev() {
+                canon.push(part);
+            }
+            return canon;
+        }
+        cur = parent;
+    }
+    path.to_path_buf()
+}
+
+fn escape_glob_literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '*' | '?' | '[' | ']' | '{' | '}' => {
+                out.push('[');
+                out.push(ch);
+                out.push(']');
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Host-owned runtime directories that must not be watched or indexed if a user opens an
+/// ancestor directory (such as `~` or `/` over SSH). The config directory stays visible: it
+/// holds the user's settings, which a dotfiles project may track.
+fn host_internal_dirs(config_dir: &Path, data_dir: &Path, local_data_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![data_dir.to_path_buf(), local_data_dir.to_path_buf()];
+    // `openidea-server` lays out `<base>/{config,data,logs,run,server}` under `~/.openidea`.
+    // Exclude its runtime siblings too without hiding a project's own `.openidea/settings.toml`.
+    if data_dir.file_name().is_some_and(|n| n == "data")
+        && config_dir.file_name().is_some_and(|n| n == "config")
+        && let (Some(dp), Some(cp)) = (data_dir.parent(), config_dir.parent())
+        && dp == cp
+    {
+        for name in ["logs", "run", "server"] {
+            dirs.push(dp.join(name));
+        }
+    }
+    let mut out = Vec::with_capacity(dirs.len());
+    for dir in dirs {
+        let canonical = canonicalize_existing(&dir);
+        if !out.contains(&canonical) {
+            out.push(canonical);
+        }
+    }
+    out
+}
+
+/// Anchored exclude globs for any host internal directories nested under `root`.
+fn internal_exclude_globs(root: &Path, internal_dirs: &[PathBuf]) -> Vec<String> {
+    let canonical_root = canonicalize_existing(root);
+    let mut globs = Vec::new();
+    for dir in internal_dirs {
+        let rel = dir.strip_prefix(&canonical_root).or_else(|_| dir.strip_prefix(root));
+        if let Ok(rel) = rel
+            && !rel.as_os_str().is_empty()
+        {
+            let text = rel.to_string_lossy().replace('\\', "/");
+            globs.push(format!("/{}", escape_glob_literal(&text)));
+        }
+    }
     globs
 }
 
@@ -3994,9 +4182,8 @@ impl DocumentObserver for LspObserver {
 struct NotebookLspObserver(Arc<LspManager>);
 
 impl crate::notebook::NotebookObserver for NotebookLspObserver {
-    fn changed(&self, path: &Path, snapshot: &ide_notebook::NotebookSnapshot) {
-        let cells: Vec<ide_lsp::NotebookCell> = snapshot
-            .cells
+    fn changed(&self, path: &Path, cells: &[ide_notebook::NotebookCellText]) {
+        let cells: Vec<ide_lsp::NotebookCell> = cells
             .iter()
             .filter(|c| c.cell_type == "code")
             .map(|c| ide_lsp::NotebookCell { id: c.id.clone(), source: c.source.clone() })
@@ -4233,6 +4420,30 @@ mod maven_linkage_tests {
         settings.languages.java.gradle.linked_projects = None;
         settings.languages.java.maven.auto_discover = false;
         assert_eq!(super::jdtls_maven_import(root, &settings).1.unwrap(), [uri("app/settings.gradle")]);
+    }
+
+    #[test]
+    fn jdtls_imports_a_nested_gradle_build_linked_in_idea() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["", "mc/legacy"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("settings.gradle"), "").unwrap();
+        }
+        let settings = ide_core::settings::Settings::default();
+        assert_eq!(super::jdtls_maven_import(root, &settings).1, None);
+        std::fs::create_dir(root.join(".idea")).unwrap();
+        std::fs::write(
+            root.join(".idea/gradle.xml"),
+            r#"<project><option name="externalProjectPath" value="$PROJECT_DIR$/mc/legacy" /></project>"#,
+        )
+        .unwrap();
+        ide_build::gradle::forget_build_dirs(root);
+        let uri = |path: &str| ide_lsp::path_to_uri_string(&root.join(path));
+        assert_eq!(
+            super::jdtls_maven_import(root, &settings).1.unwrap(),
+            [uri("settings.gradle"), uri("mc/legacy/settings.gradle")]
+        );
     }
 
     #[test]
@@ -5451,5 +5662,230 @@ mod framework_root_tests {
         assert_eq!(found, PathBuf::from("/side/app"));
         let loose = framework_root(Path::new("/p"), &roots, Path::new("/elsewhere/a.html"));
         assert_eq!(loose, PathBuf::from("/p"));
+    }
+}
+
+#[cfg(test)]
+mod java_analyzer_library_tests {
+    use ide_core::settings::{FacetConfig, ProjectLibrary, ProjectStructureSettings};
+
+    #[test]
+    fn java_analyzer_gets_the_web_inf_lib_jars_of_a_web_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("WebRoot/WEB-INF/lib")).unwrap();
+        std::fs::write(root.join("WebRoot/WEB-INF/web.xml"), "<web-app/>").unwrap();
+        std::fs::write(root.join("WebRoot/WEB-INF/lib/hutool.jar"), "").unwrap();
+        let configured =
+            ProjectLibrary { name: "own".into(), classes: vec!["libs/a.jar".into()], ..Default::default() };
+        // No facet configured: the folder holding WEB-INF/web.xml.
+        let structure = ProjectStructureSettings { libraries: vec![configured.clone()], ..Default::default() };
+        let libraries = super::java_analyzer_libraries(root, &structure);
+        assert_eq!(libraries[0], configured);
+        assert_eq!(libraries[1].classes, ["WebRoot/WEB-INF/lib"]);
+        // A configured facet names the web folder.
+        std::fs::create_dir_all(root.join("site/WEB-INF/lib")).unwrap();
+        let facet =
+            FacetConfig { kind: "web".into(), module: ".".into(), web_root: "site".into(), ..Default::default() };
+        let structure = ProjectStructureSettings { facets: vec![facet], ..Default::default() };
+        assert_eq!(super::java_analyzer_libraries(root, &structure)[0].classes, ["site/WEB-INF/lib"]);
+        // Nothing to add without a WEB-INF/lib folder.
+        let plain = tempfile::tempdir().unwrap();
+        assert!(super::java_analyzer_libraries(plain.path(), &ProjectStructureSettings::default()).is_empty());
+    }
+}
+
+/// Resolves the TypeScript workspace trust boundary, trust decision, and settings layer for an
+/// LSP server launched at `server_root` inside a window opened on `window_root`.
+///
+/// - For an attached workspace member (`member = Some(p)`), trust and settings belong to `p`;
+///   an untrusted member never merges `p/.openidea/settings.toml` or loads `p/node_modules`.
+/// - For an external content root of a trusted non-workspace window (`member = None`,
+///   `!server_root.starts_with(window_root)`), `window_settings` belong to the trusted
+///   `window_root` and stay active, while TypeScript auto-discovery is allowed only if
+///   `server_root` sits inside a trusted root (`trusted_enclosing_root`) and is bounded to that
+///   external root so it never bleeds into `window_root/node_modules`.
+fn resolve_lsp_server_context(
+    window_root: &Path,
+    server_root: &Path,
+    member: Option<&Path>,
+    window_trusted: bool,
+    trust_store: &crate::trust::TrustStore,
+    config_dir: &Path,
+    window_settings: &SettingsStore,
+) -> (Option<PathBuf>, bool, ide_core::settings::Settings) {
+    if !window_trusted {
+        return (None, false, SettingsStore::load(config_dir, None).effective());
+    }
+    if let Some(p) = member {
+        return if trust_store.trusted(p).unwrap_or(false) {
+            (None, true, SettingsStore::load(config_dir, Some(p)).effective())
+        } else {
+            (None, false, SettingsStore::load(config_dir, None).effective())
+        };
+    }
+    let effective = window_settings.effective();
+    if server_root.starts_with(window_root) {
+        return (None, true, effective);
+    }
+    let ext_root = trust_store.trusted_enclosing_root(server_root).ok().flatten();
+    let is_trusted = ext_root.is_some();
+    (ext_root, is_trusted, effective)
+}
+
+#[cfg(test)]
+mod internal_exclude_tests {
+    use super::{host_internal_dirs, internal_exclude_globs};
+    use ide_vfs::ExcludeMatcher;
+    use std::path::Path;
+
+    #[test]
+    fn opening_home_excludes_server_runtime_dirs_but_keeps_project_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("root");
+        let server_home = home.join(".openidea");
+        let config_dir = server_home.join("config");
+        let data_dir = server_home.join("data");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let internal_dirs = host_internal_dirs(&config_dir, &data_dir, &data_dir);
+        let globs = internal_exclude_globs(&home, &internal_dirs);
+        let matcher = ExcludeMatcher::new(&globs);
+
+        assert!(matcher.is_excluded(Path::new(".openidea/data/history/abc/index.jsonl")));
+        assert!(matcher.is_excluded(Path::new(".openidea/data/index/xyz/segments")));
+        assert!(matcher.is_excluded(Path::new(".openidea/logs/server.log")));
+        assert!(matcher.is_excluded(Path::new(".openidea/run/h-123.sock")));
+        assert!(matcher.is_excluded(Path::new(".openidea/server/0.1.59/openidea-server")));
+
+        // The user's settings, project-level `.openidea/settings.toml` and source files remain visible.
+        assert!(!matcher.is_excluded(Path::new(".openidea/config/settings.toml")));
+        assert!(!matcher.is_excluded(Path::new(".openidea/settings.toml")));
+        assert!(!matcher.is_excluded(Path::new("src/main.rs")));
+
+        // Opening a normal subdirectory adds no internal excludes.
+        let subproject = home.join("repo");
+        std::fs::create_dir_all(&subproject).unwrap();
+        assert!(internal_exclude_globs(&subproject, &internal_dirs).is_empty());
+    }
+
+    #[test]
+    fn lsp_server_context_isolates_untrusted_members_and_external_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_dir = tmp.path().join("cfg");
+        let data_dir = tmp.path().join("data");
+        let ws = tmp.path().join("ws");
+        let trusted_member = tmp.path().join("trusted-member");
+        let untrusted_member = tmp.path().join("untrusted-member");
+        let ext_untrusted = tmp.path().join("ext-untrusted");
+        let ext_trusted = tmp.path().join("ext-trusted");
+        let ext_trusted_pkg = ext_trusted.join("packages/web");
+        let ext_trusted_local = ext_trusted.join("packages/local");
+        let ext_trusted_empty = tmp.path().join("ext-trusted-empty");
+        let ext_trusted_empty_pkg = ext_trusted_empty.join("packages/app");
+        for dir in [&ws, &trusted_member, &untrusted_member, &ext_untrusted, &ext_trusted, &ext_trusted_local] {
+            let lib = dir.join("node_modules/typescript/lib");
+            std::fs::create_dir_all(&lib).unwrap();
+            std::fs::write(lib.join("tsserver.js"), "").unwrap();
+            std::fs::write(lib.join("typescript.js"), "").unwrap();
+        }
+        std::fs::create_dir_all(&ext_trusted_pkg).unwrap();
+        std::fs::create_dir_all(&ext_trusted_empty_pkg).unwrap();
+
+        // Trusted window has project-scoped settings (must stay active for external content roots).
+        std::fs::create_dir_all(ws.join(".openidea")).unwrap();
+        std::fs::write(ws.join(".openidea/settings.toml"), "[languages.rust]\ncheckCommand = \"clippy\"\n").unwrap();
+
+        // Untrusted member tries to force `vtsls` to load its repo TypeScript via `.openidea/settings.toml`.
+        std::fs::create_dir_all(untrusted_member.join(".openidea")).unwrap();
+        std::fs::write(
+            untrusted_member.join(".openidea/settings.toml"),
+            "[languageServers.vtsls.initializationOptions.typescript]\ntsdk = \"node_modules/typescript/lib\"\n",
+        )
+        .unwrap();
+
+        let trust = crate::trust::TrustStore::load(&cfg_dir, &data_dir);
+        trust.decide(&ws, true, false).unwrap();
+        trust.decide(&trusted_member, true, false).unwrap();
+        trust.decide(&untrusted_member, false, false).unwrap();
+        trust.decide(&ext_untrusted, false, false).unwrap();
+        trust.decide(&ext_trusted, true, false).unwrap();
+        trust.decide(&ext_trusted_empty, true, false).unwrap();
+        let ws_settings = ide_workspace::SettingsStore::load(&cfg_dir, Some(&ws));
+
+        let configure_vtsls = |server_root: &Path, member: Option<&Path>| {
+            let root = member.unwrap_or(&ws);
+            let (ext_root, is_trusted, effective) =
+                super::resolve_lsp_server_context(&ws, server_root, member, true, &trust, &cfg_dir, &ws_settings);
+            let workspace_trust = match (&ext_root, is_trusted) {
+                (_, false) => ide_sdk::apply::WorkspaceTrust::Untrusted,
+                (Some(ext), true) => ide_sdk::apply::WorkspaceTrust::TrustedExternal(ext.as_path()),
+                (None, true) => ide_sdk::apply::WorkspaceTrust::Trusted,
+            };
+            let mut server: ide_language::LanguageServerConfig =
+                toml::from_str("name = \"vtsls\"\ncommand = \"vtsls\"").unwrap();
+            ide_sdk::apply::server_launch_overrides(&mut server, &effective);
+            ide_sdk::apply::configure_server_with_trust(&mut server, root, server_root, &effective, workspace_trust);
+            ide_sdk::apply::server_protocol_overrides(&mut server, &effective);
+            (
+                is_trusted,
+                effective.languages.rust.check_command,
+                server
+                    .initialization_options
+                    .and_then(|v| serde_json::to_value(v).ok())
+                    .and_then(|v| v.pointer("/typescript/tsdk").and_then(|p| p.as_str()).map(str::to_owned)),
+            )
+        };
+
+        let (ok, _, tsdk) = configure_vtsls(&trusted_member, Some(&trusted_member));
+        assert!(ok);
+        assert_eq!(
+            tsdk.as_deref(),
+            Some(trusted_member.join("node_modules/typescript/lib").to_string_lossy().as_ref())
+        );
+
+        let (ok, _, tsdk) = configure_vtsls(&untrusted_member, Some(&untrusted_member));
+        assert!(!ok);
+        assert_eq!(tsdk, None, "untrusted member settings.toml must not force workspace tsdk");
+
+        // Untrusted external root preserves window_root's project settings while blocking its node_modules.
+        let (ok, rust_check, tsdk) = configure_vtsls(&ext_untrusted, None);
+        assert!(!ok);
+        assert_eq!(rust_check, "clippy", "window project settings stay active for external content roots");
+        assert_eq!(tsdk, None, "untrusted external root outside window_root must not auto-load workspace tsdk");
+
+        // Trusted external sub-package finds hoisted TypeScript at ext_trusted or its own local install.
+        let (ok, rust_check, tsdk) = configure_vtsls(&ext_trusted_pkg, None);
+        assert!(ok);
+        assert_eq!(rust_check, "clippy");
+        assert_eq!(
+            tsdk.as_deref(),
+            Some(
+                dunce::canonicalize(&ext_trusted)
+                    .unwrap()
+                    .join("node_modules/typescript/lib")
+                    .to_string_lossy()
+                    .as_ref()
+            )
+        );
+
+        let (ok, _, tsdk) = configure_vtsls(&ext_trusted_local, None);
+        assert!(ok);
+        assert_eq!(
+            tsdk.as_deref(),
+            Some(
+                dunce::canonicalize(&ext_trusted_local)
+                    .unwrap()
+                    .join("node_modules/typescript/lib")
+                    .to_string_lossy()
+                    .as_ref()
+            )
+        );
+
+        // Trusted external root without TypeScript does NOT bleed into window_root's node_modules.
+        let (ok, _, tsdk) = configure_vtsls(&ext_trusted_empty_pkg, None);
+        assert!(ok);
+        assert_eq!(tsdk, None, "external root without TypeScript must not inherit unrelated window_root node_modules");
     }
 }

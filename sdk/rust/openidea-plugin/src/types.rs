@@ -414,6 +414,10 @@ pub enum EventKind {
     FileClosed,
     SettingsChanged,
     InputModeChanged,
+    /// The OS keyboard layout or IME open state changed (`Event::Other`
+    /// `"input-method-changed"`, JSON `{language, hkl, imeOpen}`, requires
+    /// `events.input`; API 1.25).
+    InputMethodChanged,
     RunStarted,
     /// Stdout/stderr line chunks from Run and Debug consoles (`Event::Other` `"run-output"`, requires `run.output`, API 1.21).
     RunOutput,
@@ -452,6 +456,9 @@ pub enum EventKind {
     /// An agent provider's cached usage limits changed or were cleared (`Event::Other`
     /// `"agent-limits-changed"`, JSON `{provider}`, requires `agents.limits`; API 1.24).
     AgentLimitsChanged,
+    /// The native HTTP Client active environment changed (`Event::Other`
+    /// `"http-environment-changed"`, JSON `{path, environment}`; requires `events`).
+    HttpEnvironmentChanged,
 }
 
 impl EventKind {
@@ -463,6 +470,7 @@ impl EventKind {
             Self::FileClosed => "file-closed",
             Self::SettingsChanged => "settings-changed",
             Self::InputModeChanged => "input-mode-changed",
+            Self::InputMethodChanged => "input-method-changed",
             Self::RunStarted => "run-started",
             Self::RunOutput => "run-output",
             Self::RunExited => "run-exited",
@@ -484,6 +492,7 @@ impl EventKind {
             Self::BuildSynced => "build-synced",
             Self::JavaClassesRedefined => "java-classes-redefined",
             Self::AgentLimitsChanged => "agent-limits-changed",
+            Self::HttpEnvironmentChanged => "http-environment-changed",
             Self::Scheduled => "scheduled",
         }
     }
@@ -1004,6 +1013,15 @@ pub struct StyledDecoration {
     pub markdown_hover: Option<String>,
     pub colors: Option<DecorationColors>,
 }
+/// A short label drawn over the text at `position` (API 1.25), for jump labels such as
+/// EasyMotion's: it covers the characters under it rather than pushing them aside.
+/// `text` is one line of 1-8 characters; absent colors keep the label's accent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineLabel {
+    pub position: Position,
+    pub text: String,
+    pub colors: Option<DecorationColors>,
+}
 /// A hover-card action button (API 1.21): runs one of this plugin's declared commands
 /// as if the user ran it from Find Action, then closes the card. No new capability.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1056,6 +1074,24 @@ pub struct AgentUsageLimit {
 #[serde(rename_all = "camelCase")]
 pub struct AgentLimitsChangedEvent {
     pub provider: String,
+}
+/// Payload delivered by `http-environment-changed` events.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpEnvironmentChangedEvent {
+    pub path: String,
+    pub environment: Option<String>,
+}
+/// Payload delivered by `input-method-changed` events (API 1.25).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputMethodChangedEvent {
+    /// `CN` while a Chinese layout's IME is open, `EN` otherwise.
+    pub language: String,
+    /// Active keyboard layout, as 8 hex digits of its Win32 HKL value.
+    pub hkl: String,
+    /// Whether the IME is open.
+    pub ime_open: bool,
 }
 /// A project-tree annotation. Badge is at most two Unicode characters.
 #[derive(Clone, Debug, PartialEq, Eq)]

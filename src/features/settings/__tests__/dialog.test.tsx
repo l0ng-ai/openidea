@@ -86,6 +86,50 @@ async function openDialog(page?: string) {
 }
 
 describe("Settings dialog", () => {
+  it("rejects partial heap values and applies or clears a javac limit", async () => {
+    const dialog = await openDialog("build.compiler");
+    const heap = within(dialog).getByLabelText("Java build process heap size (MB)");
+    const apply = within(dialog).getByRole("button", { name: "Apply" });
+    expect(heap).toHaveValue("");
+    for (const invalid of ["0", "4g", "4.5", "-1", "4294967296"]) {
+      fireEvent.change(heap, { target: { value: "4" } });
+      fireEvent.change(heap, { target: { value: invalid } });
+      expect(heap).toHaveAttribute("aria-invalid", "true");
+      fireEvent.blur(heap);
+      expect(heap).toHaveValue("");
+      expect(apply).toBeDisabled();
+    }
+    fireEvent.change(heap, { target: { value: "4096" } });
+    fireEvent.blur(heap);
+    expect(settingsSet).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(apply));
+    expect(settingsSet).toHaveBeenCalledWith("global", "build.javacHeapMb", "4096");
+    fireEvent.change(heap, { target: { value: "" } });
+    fireEvent.blur(heap);
+    await act(async () => fireEvent.click(apply));
+    expect(settingsSet).toHaveBeenLastCalledWith("global", "build.javacHeapMb", "null");
+  });
+
+  it("keeps the project javac limit separate from the global limit", async () => {
+    const global = setAt(current, "build.javacHeapMb", 2048);
+    settingsGetGlobal.mockResolvedValue(global);
+    current = setAt(current, "build.javacHeapMb", 3072);
+    useProject.setState({
+      settings: current,
+      project: { root: "/synthetic", name: "synthetic", settings: current } as never,
+    });
+    const dialog = await openDialog("build.compiler");
+    const heap = () => within(dialog).getByLabelText("Java build process heap size (MB)");
+    fireEvent.click(within(dialog).getByRole("radio", { name: "This project" }));
+    expect(heap()).toHaveValue("3072");
+    fireEvent.change(heap(), { target: { value: "4096" } });
+    fireEvent.blur(heap());
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Global" }));
+    expect(heap()).toHaveValue("2048");
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
+    expect(settingsSet).toHaveBeenCalledExactlyOnceWith("project", "build.javacHeapMb", "4096");
+  });
+
   it("applies a whole-number code insight file size limit from Editor General", async () => {
     const dialog = await openDialog("editor.general");
     const limit = within(dialog).getByLabelText("Maximum file size for code insight");

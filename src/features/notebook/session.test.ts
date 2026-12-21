@@ -103,7 +103,12 @@ function model() {
         canUndo: true,
         cells: document.cells.map((cell) => (cell.id === edit.cell ? { ...cell, source: edit.source } : cell)),
       };
-      return structuredClone(document);
+      return {
+        version: document.version,
+        dirty: document.dirty,
+        canUndo: document.canUndo,
+        canRedo: document.canRedo,
+      };
     },
     save: async () => {
       document = { ...document, dirty: false };
@@ -922,6 +927,56 @@ describe("shared notebook mutation session", () => {
     expect(session.getState().error).toBeNull();
     await session.close();
   });
+
+  it("keeps cell outputs when a source edit is acknowledged without a snapshot", async () => {
+    const m = model();
+    const outputs = [{ output_type: "display_data", data: { "image/png": "abc" }, metadata: {} }];
+    m.replace({
+      ...snapshot(),
+      cells: [{ ...snapshot().cells[0]!, outputs, executionCount: 1 }],
+    });
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+    session.edit({ type: "setSource", cell: "cell-a", source: "typed" });
+    await session.settled();
+    expect(session.getState().snapshot?.cells[0]?.source).toBe("typed");
+    expect(session.getState().snapshot?.cells[0]?.outputs).toEqual(outputs);
+    expect(session.getState().snapshot?.version).toBe(2);
+    expect(session.getState().snapshot?.canUndo).toBe(true);
+    await session.close();
+  });
+
+  it("refetches outputs when a source acknowledgement version moved because a cell ran", async () => {
+    const m = model();
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+    m.backend.edit = async (_id, _version, edit) => {
+      if (edit.type !== "setSource") throw new Error("expected a source edit");
+      m.replace({
+        ...m.read(),
+        version: 4,
+        dirty: true,
+        canUndo: true,
+        cells: [
+          {
+            ...m.read().cells[0]!,
+            source: edit.source,
+            executionCount: 1,
+            outputs: [{ output_type: "stream", name: "stdout", text: "ran\n" }],
+          },
+        ],
+      });
+      return { version: 4, dirty: true, canUndo: true, canRedo: false };
+    };
+    session.edit({ type: "setSource", cell: "cell-a", source: "typed while running" });
+    await session.settled();
+    expect(session.getState().snapshot?.version).toBe(4);
+    expect(session.getState().snapshot?.cells[0]?.source).toBe("typed while running");
+    expect(session.getState().snapshot?.cells[0]?.outputs).toEqual([
+      { output_type: "stream", name: "stdout", text: "ran\n" },
+    ]);
+    await session.close();
+  });
 });
 
 describe("caretAfterHistory", () => {
@@ -1073,6 +1128,15 @@ describe("notebook run progress", () => {
         content: { key, date: "2026-01-01T00:00:00Z", status },
       });
     };
+    const emit = (event: Record<string, unknown>) => {
+      channel.onmessage({
+        id: "document-a",
+        version: 1,
+        changedCells: [],
+        content: {},
+        ...event,
+      });
+    };
     const paint = () => frames.splice(0).forEach((frame) => frame(0));
     const finish = async () => {
       done.resolve(m.read());
@@ -1082,7 +1146,7 @@ describe("notebook run progress", () => {
       executing: session.getState().executing?.cell ?? null,
       queued: [...session.getState().queued],
     });
-    return { session, send, paint, finish, state };
+    return { session, send, emit, paint, finish, state };
   }
 
   it("queues every cell, then marks the one the kernel is busy with", async () => {
@@ -1109,6 +1173,25 @@ describe("notebook run progress", () => {
       ["cell-a", true],
       ["cell-b", false],
     ]);
+    await run.finish();
+  });
+
+  it("records output truncation before the buffer and clears it when the cell starts again", async () => {
+    const run = await running();
+    run.emit({ cell: "cell-a", kind: "output_truncated", content: { reason: "messages" } });
+    expect(run.session.truncated.has("cell-a")).toBe(true);
+    expect(run.session.truncated.has("cell-b")).toBe(false);
+    for (let i = 0; i < 300; i++) {
+      run.emit({ cell: "cell-b", kind: "stream", content: { name: "stdout", text: `${i}\n` } });
+    }
+    run.emit({ cell: "cell-b", kind: "output_truncated", content: { reason: "bytes" } });
+    expect(run.session.truncated.has("cell-b")).toBe(true);
+    expect(run.session.truncated.has("cell-a")).toBe(true);
+    run.send("cell-a", "iopub.status.busy");
+    expect(run.session.truncated.has("cell-a")).toBe(false);
+    expect(run.session.truncated.has("cell-b")).toBe(true);
+    run.send("cell-b", "iopub.status.busy");
+    expect(run.session.truncated.has("cell-b")).toBe(false);
     await run.finish();
   });
 

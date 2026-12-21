@@ -459,6 +459,7 @@ export function WebView({
         syncContentTabSession(key, data);
         void editorService().openInput({
           kind: PLUGIN_CONTENT_EDITOR_KIND,
+          ...(data.session ? { skipReopen: true } : {}),
           key,
           data,
         });

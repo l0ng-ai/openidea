@@ -114,11 +114,99 @@ fn server_env(home: &Path, server_home: &Path, idle_seconds: u64) -> [(String, S
 }
 
 fn attach_client(home: &Path, server_home: &Path, attach_arg: &str, idle_seconds: u64) -> (Peer, Arc<Client>) {
+    attach_client_with_extra_env(home, server_home, attach_arg, idle_seconds, &[])
+}
+
+fn attach_client_with_extra_env(
+    home: &Path,
+    server_home: &Path,
+    attach_arg: &str,
+    idle_seconds: u64,
+    extra: &[(&str, &str)],
+) -> (Peer, Arc<Client>) {
     let client = Arc::new(Client::default());
     let args = vec!["--attach".to_owned(), attach_arg.to_owned()];
-    let env = server_env(home, server_home, idle_seconds);
+    let mut env = server_env(home, server_home, idle_seconds).into_iter().collect::<Vec<_>>();
+    env.extend(extra.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())));
     let peer = Peer::spawn(SERVER, &args, home, &env, client.clone(), Box::new(|line| eprintln!("{line}"))).unwrap();
     (peer, client)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mobile_ssh_starts_only_with_consent_and_cannot_take_over_a_desktop() {
+    use ide_pair::ssh;
+    use std::process::Stdio;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let tmp = tempfile::tempdir_in("../..").unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = root.as_path();
+    let base = home.join("s");
+    let main = ide_host::daemon::host_paths(&base).unwrap().socket;
+    let _guard = DaemonGuard(main.clone());
+    let request = async |action, expected| {
+        let mut bridge = tokio::process::Command::new(SERVER)
+            .arg("--mobile-stdio")
+            .envs(server_env(home, &base, 60))
+            .env("OPENIDEA_PAIR_LOOPBACK", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut send = bridge.stdin.take().unwrap();
+        let mut recv = bridge.stdout.take().unwrap();
+        let banner = ssh::server_banner(rpc::PROTOCOL_VERSION);
+        let mut received = vec![0; banner.len()];
+        recv.read_exact(&mut received).await.unwrap();
+        assert_eq!(received, banner.as_bytes());
+        send.write_u8(action).await.unwrap();
+        assert_eq!(recv.read_u8().await.unwrap(), expected);
+        (bridge, recv, send)
+    };
+    tokio::time::timeout(Duration::from_secs(45), async {
+        request(ssh::ATTACH, ssh::STOPPED).await;
+        assert!(!main.exists());
+
+        // Even with startup consent, a running older daemon must not receive a build
+        // handshake (that would retire it), be replaced or be opened as a desktop.
+        let old = tokio::net::UnixListener::bind(&main).unwrap();
+        request(ssh::START, ssh::INCOMPATIBLE).await;
+        let (mut existing, _) = old.accept().await.unwrap();
+        let mut hello = Vec::new();
+        existing.read_to_end(&mut hello).await.unwrap();
+        assert!(!hello.is_empty() && hello.len() < test_build().len(), "must probe without sending a build ID");
+        drop(old);
+        std::fs::remove_file(&main).unwrap();
+
+        let (_bridge, mut recv, send) = request(ssh::START, ssh::READY).await;
+        let mut session = [0; 16];
+        recv.read_exact(&mut session).await.unwrap();
+        let phone = Peer::connect(recv, send, Arc::new(Client::default()));
+        let (desktop, observer) = attach_client(home, &base, "~", 60);
+        let init = json!({ "client": "desktop", "version": rpc::PROTOCOL_VERSION });
+        desktop.request::<_, ServerInfo>("initialize", init.clone(), None).await.unwrap();
+        phone.request::<_, ServerInfo>("initialize", init, None).await.unwrap();
+        assert!(invoke(&phone, "host_instance", json!({})).await.is_err());
+        let window = format!("{}main", ssh::scope(session));
+        let call = |cmd: &str| Invoke { window: window.clone(), cmd: cmd.into(), args: json!({}) };
+        let instance: Value = phone.request("invoke", call("host_instance"), None).await.unwrap();
+        assert_eq!(instance, invoke(&desktop, "host_instance", json!({})).await.unwrap());
+        assert!(phone.request::<_, Value>("invoke", call("pair_start"), None).await.is_err());
+        assert!(phone.request::<_, Value>("invoke", call("mobile_host_allow"), None).await.is_err());
+        let _: Value = phone.request("invoke", call("host_list_dir"), None).await.unwrap();
+        phone.request::<_, ()>("shutdown", Value::Null, None).await.unwrap();
+        assert_eq!(instance, invoke(&desktop, "host_instance", json!({})).await.unwrap());
+        assert!(!observer.taken_over.load(Ordering::Acquire));
+        let (_second, mut recv, _send) = request(ssh::ATTACH, ssh::READY).await;
+        let mut next = [0; 16];
+        recv.read_exact(&mut next).await.unwrap();
+        assert_ne!(session, next);
+        phone.kill();
+        desktop.kill();
+    })
+    .await
+    .expect("mobile SSH bridge timed out");
 }
 
 #[tokio::test]
@@ -1275,18 +1363,22 @@ async fn a_background_ssh_attach_can_allow_a_phone_without_opening_a_project() {
     desktop.kill();
     desktop.closed().await;
 
-    let addr = serde_json::from_value(allowed["addr"].clone()).unwrap();
-    let (_link, _, send, recv) = ide_pair::connect(&endpoint, addr, "Pixel", None).await.unwrap();
+    let addr: ide_pair::EndpointAddr = serde_json::from_value(allowed["addr"].clone()).unwrap();
+    let (_link, welcome, send, recv) = ide_pair::connect(&endpoint, addr.clone(), "Pixel", None).await.unwrap();
+    assert!(!welcome.pairing_id.is_empty());
+    assert_eq!(allowed["pairingId"], welcome.pairing_id);
     let phone = Peer::connect(recv, send, Arc::new(Client::default()));
     initialize(&phone).await;
     let window = format!("{}main", ide_pair::scope_for(&device));
     assert_eq!(invoke_in(&phone, &window, "recent_projects", json!({})).await.unwrap(), json!([]));
     phone.kill();
-    endpoint.close().await;
-
     // A host with a paired phone stays up even when the last client disconnects.
     let (cleanup, _) = ssh_attach(&ssh, "openidea-test-attach").await;
     initialize(&cleanup).await;
+    let link = endpoint.connect(addr, ide_pair::ALPN).await.unwrap();
+    assert!(ide_pair::unpair(link, &welcome.pairing_id).await.unwrap());
+    assert_eq!(invoke(&cleanup, "pair_devices", json!({})).await.unwrap(), json!([]));
+    endpoint.close().await;
     shutdown(&cleanup).await;
 }
 
@@ -1506,4 +1598,36 @@ for raw in sys.stdin:
     .await;
 
     shutdown(&second).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daemon_log_rotates_while_the_daemon_stays_up() {
+    use std::io::Write as _;
+
+    const LIMIT: usize = 2048;
+
+    let tmp = tempfile::tempdir_in("../..").unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let base = home.join("s");
+    let paths = ide_host::daemon::host_paths(&base).unwrap();
+    let _guard = DaemonGuard(paths.socket.clone());
+
+    let (peer, _) =
+        attach_client_with_extra_env(&home, &base, "~", 3600, &[("OPENIDEA_DAEMON_LOG_MAX_BYTES", &LIMIT.to_string())]);
+    initialize(&peer).await;
+
+    {
+        let mut log = std::fs::OpenOptions::new().append(true).open(&paths.log).unwrap();
+        log.write_all(&vec![b'x'; LIMIT + 512]).unwrap();
+    }
+
+    let mut backup = paths.log.as_os_str().to_os_string();
+    backup.push(".1");
+    let backup = PathBuf::from(backup);
+
+    until("daemon log rotation", || backup.exists()).await;
+
+    assert!(std::fs::metadata(&backup).is_ok_and(|meta| meta.len() >= LIMIT as u64));
+    invoke(&peer, "host_instance", json!({})).await.unwrap();
+    shutdown(&peer).await;
 }

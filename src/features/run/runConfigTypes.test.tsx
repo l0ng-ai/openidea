@@ -92,12 +92,15 @@ it.each([undefined, false])(
 );
 
 describe("configuration types", () => {
-  it("runs a new Shell Script in a terminal, other new types in the plain console", () => {
+  it("runs a new Shell Script or npm configuration in a terminal, other new types in the plain console", () => {
     expect(newConfigOfType(typeFor("shell")!, []).emulateTerminal).toBe(true);
+    expect(newConfigOfType(typeFor("npm")!, []).emulateTerminal).toBe(true);
     expect(newConfigOfType(typeFor("jar-application")!, []).emulateTerminal).toBeUndefined();
     // A template that turned it off still wins.
     const template = { ...newConfigOfType(typeFor("shell")!, []), emulateTerminal: false };
     expect(newConfigOfType(typeFor("shell")!, [], template).emulateTerminal).toBe(false);
+    const npmTemplate = { ...newConfigOfType(typeFor("npm")!, []), emulateTerminal: false };
+    expect(newConfigOfType(typeFor("npm")!, [], npmTemplate).emulateTerminal).toBe(false);
   });
 
   it("shows the JAR fields, validates the path and edits shared working directory and environment", () => {
@@ -144,6 +147,10 @@ describe("configuration types", () => {
     fireEvent.click(screen.getByRole("button", { name: "Insert Macro…" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /\$PROJECT_DIR\$/ }));
     expect(change.mock.calls.at(-1)?.[0]).toMatchObject({ cwd: "$PROJECT_DIR$/web" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Insert Macro…" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /\$ModuleFileDir\$/ }));
+    expect(change.mock.calls.at(-1)?.[0]).toMatchObject({ cwd: "$ModuleFileDir$/web" });
   });
 
   it("runs an Application with the chosen JRE and the classpath of the chosen module", () => {

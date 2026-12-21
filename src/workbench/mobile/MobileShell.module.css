@@ -4,7 +4,25 @@
   display: flex;
   flex-direction: column;
   background: var(--bg-frame);
-  padding: env(safe-area-inset-top) var(--safe-area-right) 0 var(--safe-area-left);
+  padding: var(--safe-area-top) var(--safe-area-right) 0 var(--safe-area-left);
+}
+
+.paired {
+  background: transparent;
+}
+.paired .appBar {
+  min-height: calc(var(--phone-hit) + var(--space-2));
+}
+.paired .navBar {
+  grid-template-columns: var(--phone-hit) minmax(0, 1fr) minmax(var(--phone-hit), auto);
+  --toolbar-icon-button-size: var(--phone-hit);
+}
+.paired .navBar > .iconButton {
+  width: var(--phone-hit);
+  height: var(--phone-hit);
+}
+.paired .tab {
+  min-height: var(--phone-hit);
 }
 
 .appBar {
@@ -39,6 +57,37 @@
 .switchers > :not(:first-child) [data-toolbar-label] {
   --toolbar-label-max: 112px;
 }
+.paired .switchers {
+  container-type: inline-size;
+  --h-toolbar-widget: var(--phone-hit);
+  --toolbar-dropdown-gap: var(--space-1);
+  --toolbar-dropdown-pad-start: var(--space-1);
+  --toolbar-dropdown-pad-end: var(--space-1);
+}
+.paired .switchers > :first-child {
+  flex-grow: 1;
+}
+.paired .switchers > :not(:first-child) {
+  max-width: 54%;
+}
+@container (max-width: 300px) {
+  .switchers [data-branches-widget] > svg:last-child {
+    display: none;
+  }
+}
+@container (max-width: 268px) {
+  .switchers [data-phone-project-text] svg {
+    display: none;
+  }
+}
+@container (max-width: 220px) {
+  .switchers [data-branches-widget] {
+    --toolbar-dropdown-gap: var(--space-0-5);
+  }
+  .switchers [data-remote-badge] {
+    display: none;
+  }
+}
 .iconButton {
   flex: none;
   width: var(--h-button);
@@ -49,6 +98,14 @@
   border-radius: var(--radius-toolbar-button);
   background: none;
   color: var(--fg-icon);
+}
+.iconButton,
+.segment,
+.tile,
+.tab {
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
 .iconButton:active {
   background: var(--bg-hover);
@@ -86,6 +143,7 @@
   border-radius: var(--island-radius);
 }
 .page {
+  composes: push from "../../ui/phoneMotion.module.css";
   position: absolute;
   inset: 0;
   display: flex;
@@ -105,15 +163,9 @@
 }
 .page:is([data-swiping="x"], [data-entering]) {
   z-index: 1;
+}
+.page[data-swiping="x"] {
   box-shadow: var(--shadow-popup);
-}
-.page[data-entering]:not([data-swiping]) {
-  animation: push var(--dur-slow) var(--ease);
-}
-@keyframes push {
-  from {
-    transform: translateX(100%);
-  }
 }
 .more {
   flex: 1;
@@ -259,6 +311,13 @@
 .navActions {
   display: flex;
   justify-content: flex-end;
+}
+.paired .navActions > button:has([data-phone-project-text]) {
+  min-width: var(--phone-hit);
+  justify-content: center;
+}
+.navActions [data-phone-project-text] {
+  display: none;
 }
 
 .moreHead {

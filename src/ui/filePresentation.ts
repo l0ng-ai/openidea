@@ -2,14 +2,14 @@
 import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 import { fileIconName, fileIconsForCode, useFileIconRevision, type IconName } from "./icons";
-import { call, commands, isTauri, onIdeEvent, type JvmPresentation } from "@/platform/ipc";
+import { call, commands, isTauri, onIdeEvent, type ClassKind, type JvmPresentation } from "@/platform/ipc";
 import { basename, relativePath, useProject } from "@/platform/project";
 import { rootFor, type RootFolder } from "@/platform/languageSettings";
 import { useDetectedRoots, useEffectiveRoots, useProjectRoots, type AttachedProject } from "@/platform/projectRoots";
 import { useProjectPresentation } from "@/platform/projectPresentation";
 import { projectScopeForPath } from "./folderPresentation";
 
-const JVM = /\.(java|kt)$/;
+const JVM = /\.(java|kt|class)$/;
 const MAX_CACHE = 4096;
 const pending = new Map<string, number>();
 const visible = new Map<string, number>();
@@ -160,6 +160,11 @@ const JAVA_KINDS: Record<NonNullable<JvmPresentation["kind"]>, IconName> = {
   exception: "exception",
   object: "kotlin-object",
 };
+
+/** Icon of a class file's declared type, read from its access flags (External Libraries). */
+export function classKindIcon(kind: ClassKind | null): IconName | null {
+  return kind ? JAVA_KINDS[kind] : null;
+}
 
 /** Kotlin has no record or exception icon: IDEA draws those declarations as plain classes. */
 const KOTLIN_KINDS: Record<NonNullable<JvmPresentation["kind"]>, IconName> = {

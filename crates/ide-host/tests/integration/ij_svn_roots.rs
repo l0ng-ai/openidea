@@ -292,7 +292,9 @@ async fn one_commit_across_a_working_copy_and_the_ones_inside_it() {
     for repo in &all {
         let stage: Vec<PathBuf> = files.iter().filter(|f| root_of(f).as_ref() == Some(repo)).cloned().collect();
         let options = CommitOptions { stage: stage.into_iter().map(Into::into).collect(), ..Default::default() };
-        vcs::vcs_commit(&host, "main", Some(repo.clone()), "everywhere".into(), options).await.unwrap();
+        vcs::vcs_commit(&host, "main", Some(repo.clone()), "everywhere".into(), options, ide_core::RequestId::next())
+            .await
+            .unwrap();
     }
     assert!(vcs::vcs_status(&host, "main").await.unwrap().is_empty());
     for url in [

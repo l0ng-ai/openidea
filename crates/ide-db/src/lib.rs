@@ -404,6 +404,8 @@ pub struct DbManager {
     local_external_tunnels: bool,
     /// App-wide SSH connections and host-key trust.
     ssh: Arc<SshManager>,
+    /// JDKs for custom JDBC drivers, asked on every connect ([`DbManager::with_jdbc_jdks`]).
+    jdbc_jdks: jdbc::JdkCandidates,
     saved_passwords: Arc<SecretStore>,
     /// Directory of the global data sources and their saved passwords ([`DbManager::with_global_sources`]).
     global: Option<(PathBuf, Arc<SecretStore>)>,
@@ -679,12 +681,23 @@ impl DbManager {
             routes: Mutex::default(),
             local_external_tunnels: false,
             ssh,
+            jdbc_jdks: Arc::new(|| ide_sdk::java::installed_jdks().to_vec()),
             session_passwords: Mutex::default(),
             on_disk: Mutex::default(),
             sessions: Mutex::default(),
             cursors: conn::Cursors::default(),
             workspace_run: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// Which JDKs custom JDBC drivers try, best first; by default the installed ones.
+    pub fn with_jdbc_jdks(mut self, candidates: impl Fn() -> Vec<ide_sdk::java::Jdk> + Send + Sync + 'static) -> Self {
+        self.jdbc_jdks = Arc::new(candidates);
+        self
+    }
+
+    pub(crate) fn jdk_candidates(&self) -> jdbc::JdkCandidates {
+        self.jdbc_jdks.clone()
     }
 
     /// Also lists the global data sources stored in `dir` (the app data directory).
@@ -2077,12 +2090,13 @@ impl DbManager {
         if !matches!(source.driver, DbDriver::Sqlite | DbDriver::Postgres | DbDriver::Mysql | DbDriver::Oracle) {
             return Err(conn::read_only_unsupported(source.driver));
         }
-        self.pool(id).await?.execute_read_only(statement, max_rows, cancel).await
+        self.connection_cancellable(id, cancel).await?.pool.execute_read_only(statement, max_rows, cancel).await
     }
 
     /// Refuses transaction control anywhere in a guarded console script before running its first statement.
     pub async fn validate_script(&self, id: &str, statements: &[split::SqlStatement]) -> IdeResult<()> {
-        self.validate_console_script(id, statements, None).await
+        let cancel = CancellationToken::new();
+        self.validate_console_script(id, statements, None, &cancel).await
     }
 
     pub async fn validate_console_script(
@@ -2090,10 +2104,11 @@ impl DbManager {
         id: &str,
         statements: &[split::SqlStatement],
         console: Option<ConsoleId<'_>>,
+        cancel: &CancellationToken,
     ) -> IdeResult<()> {
         if statements.len() > 1
             && self.source(id).is_ok_and(|s| s.driver == DbDriver::Postgres && s.read_only)
-            && self.pool(id).await?.transaction_read_only()
+            && self.connection_cancellable(id, cancel).await?.pool.transaction_read_only()
         {
             for statement in statements {
                 if let Err(error) = conn::validate_pg_read_only(&statement.text) {
@@ -2309,7 +2324,7 @@ impl DbManager {
         console: Option<ConsoleId<'_>>,
         paging: bool,
     ) -> IdeResult<QueryResult> {
-        let connection = self.connection(id).await?;
+        let connection = self.connection_cancellable(id, cancel).await?;
         let pool = connection.pool;
         let expected_manual = console.and_then(|console| console.expected_manual);
         if expected_manual.is_some() && !matches!(&*pool, Pool::Postgres(_)) {
@@ -2359,7 +2374,7 @@ impl DbManager {
                             "This read-only result is no longer open at this page. Run the query again.",
                         ));
                     }
-                    let mut held = Held::acquire(&pool).await?;
+                    let mut held = cancellable(cancel, Held::acquire(&pool)).await?;
                     held.apply_context(schema).await?;
                     self.cursors.start(held, pool.clone(), key, skip, max_rows, cancel).await
                 }
@@ -2371,7 +2386,7 @@ impl DbManager {
                 return pool.execute_from(statement, skip, max_rows, cancel).await;
             }
             // Like `Pool::execute_from`, with the schema applied to the connection first.
-            let mut conn = Held::acquire(&pool).await?;
+            let mut conn = cancellable(cancel, Held::acquire(&pool)).await?;
             let r = match conn.apply_context(schema).await {
                 Ok(()) => conn.execute_from(&pool, statement, skip, max_rows, cancel).await,
                 Err(e) => Err(e),
@@ -2380,7 +2395,7 @@ impl DbManager {
                 conn.discard().await;
                 return Err(IdeError::cancelled());
             }
-            conn.release_after(statement, pool.driver()).await;
+            conn.release_after(statement, pool.driver(), r.as_ref().is_ok_and(|result| result.has_more)).await;
             return r;
         };
         if pool.driver() == DbDriver::Clickhouse {
@@ -2559,6 +2574,13 @@ impl DbManager {
             .collect::<IdeResult<Vec<_>>>()?;
         pool.transaction(&statements).await
     }
+
+    async fn connection_cancellable(&self, id: &str, cancel: &CancellationToken) -> IdeResult<route::Connection> {
+        if let Some(connection) = self.opened_connection(id).filter(|c| !c.is_closed()) {
+            return Ok(connection);
+        }
+        cancellable(cancel, self.connection(id)).await
+    }
 }
 
 /// The columns of `table` whose bytes the grid shows as `0x…` hex, looked up only when an edit
@@ -2589,6 +2611,17 @@ async fn binary_columns(
             it.next().flatten().is_some_and(|t| sql::binary_column(driver, &t)).then_some(name)
         })
         .collect())
+}
+
+async fn cancellable<T>(
+    cancel: &CancellationToken,
+    fut: impl std::future::Future<Output = IdeResult<T>>,
+) -> IdeResult<T> {
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => Err(IdeError::cancelled()),
+        result = fut => result,
+    }
 }
 
 #[cfg(test)]
@@ -2890,5 +2923,49 @@ mod tests {
         assert!(error.message.contains("table editing is unsupported"));
         assert!(!db.is_connected("clickhouse"));
         db.set_manual_commit("clickhouse", false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelled_token_aborts_pending_connection_and_read_only_execution_immediately() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // Accept sockets and never respond, simulating a stalled remote ClickHouse / Postgres handshake.
+        let _server = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+            }
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let ssh = Arc::new(SshManager::new(root.join("ssh-passwords.json")));
+        let db = DbManager::new(root.clone(), root.join("passwords.json"), root.join("history.json"), ssh);
+        db.save_sources(vec![DataSource {
+            id: "ch".into(),
+            name: "ch".into(),
+            driver: DbDriver::Clickhouse,
+            host: "127.0.0.1".into(),
+            port: Some(port),
+            ..Default::default()
+        }])
+        .await
+        .unwrap();
+        let cancel = CancellationToken::new();
+        let stopper = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            stopper.cancel();
+        });
+        let started = std::time::Instant::now();
+        let error = db.execute_in_console("ch", "SELECT 1", 0, 100, &cancel, None, None).await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Cancelled);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+
+        let pre_cancelled = CancellationToken::new();
+        pre_cancelled.cancel();
+        let started = std::time::Instant::now();
+        let error = cancellable(&pre_cancelled, std::future::pending::<IdeResult<()>>()).await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Cancelled);
+        assert!(started.elapsed() < std::time::Duration::from_millis(100));
     }
 }

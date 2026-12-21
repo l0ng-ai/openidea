@@ -211,6 +211,7 @@ struct State {
     markdown_decorations: BTreeMap<(String, String), Vec<MarkdownDecoration>>,
     styled_decorations: BTreeMap<(String, String), Vec<StyledDecoration>>,
     actionable_decorations: BTreeMap<(String, String), Vec<ActionableDecoration>>,
+    inline_labels: BTreeMap<(String, String), Vec<InlineLabel>>,
     file_decorations: BTreeMap<(String, String), FileDecoration>,
     file_notes: BTreeMap<(String, String), (String, Option<String>)>,
     file_icons: BTreeMap<(String, String), (String, Option<String>)>,
@@ -227,6 +228,7 @@ struct State {
     next_child: u64,
     refreshed: Vec<String>,
     line_marker_refreshes: Vec<(String, Option<String>)>,
+    rendered_doc_refreshes: Vec<(String, Option<String>)>,
     project_view_refreshes: Vec<(String, Option<String>)>,
     project_view_selections: Vec<(String, String, bool)>,
     view_messages: Vec<(String, String)>,
@@ -246,6 +248,8 @@ struct State {
     /// `open_file_diff_at`: index into `diffs`, line and side.
     diff_positions: Vec<(usize, u32, crate::ReviewSide)>,
     review_diffs: Vec<(crate::FileDiff, String, String, crate::DiffReview)>,
+    /// `open_review_diff_at`: index into `review_diffs`, line and side.
+    review_diff_positions: Vec<(usize, u32, crate::ReviewSide)>,
     review_replies: Vec<(String, Result<crate::DiffReview, String>)>,
     revision_comparisons: Vec<RevisionComparison>,
     database_sources: BTreeMap<(String, String), PluginDataSource>,
@@ -291,6 +295,7 @@ struct State {
     locations: Vec<(String, u32, u32)>,
     settings: BTreeMap<String, String>,
     locale: Option<String>,
+    http_environments: BTreeMap<String, String>,
 }
 
 /// What the plugin sent a language server.
@@ -496,6 +501,9 @@ impl MockHost {
     /// Styled decoration snapshots (API 1.17) keyed by (set id, absolute path), colors normalized.
     pub fn styled_decorations(&self) -> BTreeMap<(String, String), Vec<StyledDecoration>> {
         self.state.borrow().styled_decorations.clone()
+    }
+    pub fn inline_labels(&self) -> BTreeMap<(String, String), Vec<InlineLabel>> {
+        self.state.borrow().inline_labels.clone()
     }
     pub fn actionable_decorations(&self) -> BTreeMap<(String, String), Vec<ActionableDecoration>> {
         self.state.borrow().actionable_decorations.clone()
@@ -837,6 +845,11 @@ impl MockHost {
         self.state.borrow().line_marker_refreshes.clone()
     }
 
+    /// Project roots and optional paths passed to [`crate::Project::refresh_rendered_docs`], in order.
+    pub fn rendered_doc_refreshes(&self) -> Vec<(String, Option<String>)> {
+        self.state.borrow().rendered_doc_refreshes.clone()
+    }
+
     pub fn project_view_refreshes(&self) -> Vec<(String, Option<String>)> {
         self.state.borrow().project_view_refreshes.clone()
     }
@@ -1170,6 +1183,11 @@ impl MockHost {
     }
     pub fn opened_review_diffs(&self) -> Vec<(crate::FileDiff, String, String, crate::DiffReview)> {
         self.state.borrow().review_diffs.clone()
+    }
+    /// Where `open_review_diff_at` scrolled each review diff: its index in
+    /// [`opened_review_diffs`](Self::opened_review_diffs), the line and side.
+    pub fn opened_review_diff_positions(&self) -> Vec<(usize, u32, crate::ReviewSide)> {
+        self.state.borrow().review_diff_positions.clone()
     }
     pub fn diff_review_replies(&self) -> Vec<(String, Result<crate::DiffReview, String>)> {
         self.state.borrow().review_replies.clone()
@@ -1645,6 +1663,31 @@ pub mod current {
 
     pub fn locale() -> String {
         with(|s| s.locale.clone().unwrap_or_else(|| "en".into()))
+    }
+
+    pub fn http_environment(path: Option<&str>) -> Option<String> {
+        with(|s| {
+            if let Some(p) = path
+                && let Some(v) = s.http_environments.get(p)
+            {
+                return Some(v.clone());
+            }
+            s.http_environments.get("").cloned()
+        })
+    }
+
+    pub fn set_http_environment(path: Option<&str>, environment: Option<&str>) -> Result<(), Error> {
+        with(|s| {
+            let key = path.unwrap_or("").to_owned();
+            if let Some(env) = environment.filter(|e| !e.is_empty()) {
+                s.http_environments.insert(key, env.to_owned());
+                s.http_environments.insert(String::new(), env.to_owned());
+            } else {
+                s.http_environments.remove(&key);
+                s.http_environments.remove("");
+            }
+            Ok(())
+        })
     }
 
     pub fn open_url(url: &str) -> Result<(), Error> {
@@ -2186,6 +2229,11 @@ pub mod current {
         Ok(())
     }
 
+    pub fn project_refresh_rendered_docs(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        with(|s| s.rendered_doc_refreshes.push((p.root.clone(), path.map(str::to_owned))));
+        Ok(())
+    }
+
     pub fn project_apply_document_edits(
         project: &ProjectRes,
         path: &str,
@@ -2356,25 +2404,30 @@ pub mod current {
             s.markdown_decorations.clone(),
             s.styled_decorations.clone(),
             s.actionable_decorations.clone(),
+            s.inline_labels.clone(),
         );
         s.decorations.remove(&key);
         s.markdown_decorations.remove(&key);
         s.styled_decorations.remove(&key);
         s.actionable_decorations.remove(&key);
+        s.inline_labels.remove(&key);
         insert(s, key);
         let names = (s.decorations.keys())
             .chain(s.markdown_decorations.keys())
             .chain(s.styled_decorations.keys())
             .chain(s.actionable_decorations.keys())
+            .chain(s.inline_labels.keys())
             .map(|(set, _)| set)
             .collect::<BTreeSet<_>>()
             .len();
         let count = per_file(&s.decorations, path)
             + per_file(&s.markdown_decorations, path)
             + per_file(&s.styled_decorations, path)
-            + per_file(&s.actionable_decorations, path);
+            + per_file(&s.actionable_decorations, path)
+            + per_file(&s.inline_labels, path);
         if set.is_empty() || set.len() > 128 || names > 50 || count > 10_000 {
-            (s.decorations, s.markdown_decorations, s.styled_decorations, s.actionable_decorations) = saved;
+            (s.decorations, s.markdown_decorations, s.styled_decorations, s.actionable_decorations, s.inline_labels) =
+                saved;
             return Err(Error::Invalid("decoration limit".into()));
         }
         Ok(())
@@ -2452,6 +2505,33 @@ pub mod current {
             })
         })
     }
+    /// The host's checks: labels are 1-8 characters on one line, colors as for styled items.
+    pub fn set_inline_labels(path: &str, set: &str, items: &[InlineLabel]) -> Result<(), Error> {
+        with(|s| {
+            require(s, "project.read")?;
+            let path = decoration_path(s, path)?;
+            let mut kept = Vec::new();
+            for item in items {
+                let mut item = item.clone();
+                let n = item.text.chars().count();
+                if !(1..=8).contains(&n)
+                    || item.text.trim().is_empty()
+                    || item.text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                {
+                    return Err(Error::Invalid("a label is 1-8 characters on one line".into()));
+                }
+                if let Some(c) = &mut item.colors {
+                    c.foreground = c.foreground.as_deref().map(color).transpose()?;
+                    c.background = c.background.as_deref().map(color).transpose()?;
+                }
+                item.colors = item.colors.filter(|c| c.foreground.is_some() || c.background.is_some());
+                kept.push(item);
+            }
+            replace_decorations(s, set, &path, |s, key| {
+                s.inline_labels.insert(key, kept);
+            })
+        })
+    }
     fn check_card_actions(actions: &[CardAction]) -> Result<(), Error> {
         if actions.len() > 4 {
             return Err(Error::Invalid("at most 4 actions per decoration".into()));
@@ -2476,6 +2556,7 @@ pub mod current {
             s.markdown_decorations.retain(|(id, _), _| id != set);
             s.styled_decorations.retain(|(id, _), _| id != set);
             s.actionable_decorations.retain(|(id, _), _| id != set);
+            s.inline_labels.retain(|(id, _), _| id != set);
             Ok(())
         })
     }
@@ -2816,7 +2897,9 @@ pub mod current {
     pub fn subscribe(kind: EventKind) -> Result<(), Error> {
         with(|s| {
             let cap = match kind {
-                EventKind::ActionPerformed | EventKind::InputModeChanged => Some("events.input"),
+                EventKind::ActionPerformed | EventKind::InputModeChanged | EventKind::InputMethodChanged => {
+                    Some("events.input")
+                }
                 EventKind::RunOutput => Some("run.output"),
                 EventKind::AgentLimitsChanged => Some("agents.limits"),
                 EventKind::Scheduled
@@ -4246,6 +4329,18 @@ pub mod current {
     ) -> Result<(), Error> {
         validate_diff_sides(diff)?;
         with(|s| s.review_diffs.push((diff.clone(), key.into(), path.into(), review.clone())));
+        Ok(())
+    }
+    pub fn open_review_diff_at(
+        diff: &crate::FileDiff,
+        key: &str,
+        path: &str,
+        review: &crate::DiffReview,
+        line: u32,
+        side: crate::ReviewSide,
+    ) -> Result<(), Error> {
+        open_review_diff(diff, key, path, review)?;
+        with(|s| s.review_diff_positions.push((s.review_diffs.len() - 1, line, side)));
         Ok(())
     }
     pub fn reply_diff_review(request: &str, reply: Result<&crate::DiffReview, &str>) -> Result<(), Error> {

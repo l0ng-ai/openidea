@@ -40,6 +40,8 @@ When the project has a `pom.xml`, a **Maven** tool window appears on the right. 
 
 The tree shows **Profiles**, then each project with **Lifecycle**, **Plugins** (expand to see goals), **Dependencies**, **Run Configurations** and its modules. Double-click a goal to run it, or select several and run them together. Right-click a goal for **Run '…'**, **Debug '…'** and **Create Run Configuration…**. Running a goal from the tree creates a temporary run configuration.
 
+**Lifecycle** lists the nine basic phases (`clean` … `deploy`). Turn off **Show Basic Phases Only** in the tool window's **⋮** menu to list every phase, such as `generate-sources` or `integration-test`.
+
 Toolbar:
 
 - **Reload All Maven Projects** re-reads the POMs and dependency trees.
@@ -52,13 +54,15 @@ Toolbar:
 
 Profile checkboxes in the tree apply to every Maven run as well.
 
+Right-click a dependency for **Jump to Source** (`F4`), which opens the module's `pom.xml` at its `<dependency>` (for a transitive dependency, the direct dependency that brings it in), or **Copy Coordinates**.
+
 ### Reloading after changes
 
 When you edit a POM in the editor, the tool window shows **Build files changed since the last reload** with a **Load Maven Changes** button. When build files change outside the editor (a `git pull`, another tool), the Maven project reloads on its own.
 
 ### Editor support in `pom.xml`
 
-`⌘`-click / `Ctrl`-click (or **Navigate › Declaration or Usages**, `⌘B` / `Ctrl+B`) on a `${property}` opens the property that defines it, in this POM or a parent POM. On a dependency or plugin without a version, it opens the `<dependencyManagement>` or `<pluginManagement>` entry that supplies it.
+`⌘`-click / `Ctrl`-click (or **Navigate › Declaration or Usages**, `⌘B` / `Ctrl+B`) on a `${property}` opens the property that defines it, in this POM or a parent POM. On a dependency or plugin without a version, it opens the `<dependencyManagement>` or `<pluginManagement>` entry that supplies it. On a `<module>` (or Maven 4 `<subproject>`), it opens that module's `pom.xml`.
 
 ### Maven settings
 
@@ -77,11 +81,15 @@ When you edit a POM in the editor, the tool window shows **Build files changed s
 | **Thread count**                            | Passed as `-T` (for example `4` or `2C`)                                                                                                                                 |
 | **Use Maven Daemon (mvnd)**                 | Runs builds, sync and run configurations through `mvnd`; falls back to `mvn` if it is missing or the JDK is older than 17                                                |
 
+**Open settings.xml** (Find Action, or the context menu of a module's `pom.xml`) opens the user settings file set above, else `~/.m2/settings.xml`, and creates it from a template first if it doesn't exist.
+
 ## Gradle
 
 When the project has Gradle build files, a **Gradle** tool window appears on the right. On first open, OpenIDEA reads the task list with Gradle in the background.
 
-The tree shows the root project with its **Tasks** (grouped), **Run Configurations** and subprojects. Double-click a task to run it. The toolbar has **Reload All Gradle Projects**, **Link Gradle Projects** (add a build the project did not find), **Run Gradle Task**, **Execute Gradle Task…**, **Toggle Offline Mode** (`--offline`) and **Analyze Dependencies…**.
+The tree shows the root project with its **Tasks** (grouped), **Run Configurations** and subprojects. Double-click a task to run it. The toolbar has **Reload All Gradle Projects**, **Link Gradle Projects** (add a build the project did not find), **Run Gradle Task**, **Execute Gradle Task…**, **Toggle Offline Mode** (`--offline`) and **Analyze Dependencies…**. Builds included with `includeBuild` are listed with their own tasks.
+
+Builds linked in IntelliJ IDEA (`.idea/gradle.xml`) are imported too, also when they are nested in another build. Once you link or unlink a build in OpenIDEA, the project's own list is used instead.
 
 When a build script changes, the tool window shows **Build files changed since the last reload** with a **Load Gradle Changes** button.
 

@@ -32,6 +32,27 @@ function joinPath(dir: string, name: string): string {
   return `${dir.replace(/[\\/]+$/, "")}/${name}`;
 }
 
+const EXPORT_DIR_KEY = "openidea.database.exportDir.v1";
+
+/** The folder of the last file exported on this machine, where the next export starts. */
+function lastExportDir(): string | null {
+  try {
+    return localStorage.getItem(EXPORT_DIR_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+function rememberExportDir(file: string): void {
+  const dir = file.replace(/[\\/][^\\/]*$/, "");
+  if (!dir || dir === file) return;
+  try {
+    localStorage.setItem(EXPORT_DIR_KEY, dir);
+  } catch {
+    // The next export starts in the home folder.
+  }
+}
+
 export function ExportDialog({
   data,
   source,
@@ -45,10 +66,10 @@ export function ExportDialog({
   const [options, setOptions] = useState<ExportOptions>(DEFAULT_EXPORT_OPTIONS);
   const ext = EXPORT_FORMATS.find((f) => f.id === format)!.extension;
   const paired = hasMachineRoute();
-  const [dir, setDir] = useState(() => (paired ? (useProject.getState().project?.root ?? null) : null));
+  const [dir, setDir] = useState(() => (paired ? (useProject.getState().project?.root ?? null) : lastExportDir()));
   const [file, setFile] = useState(() => (dir ? joinPath(dir, `${data.table}.${ext}`) : `${data.table}.${ext}`));
   useEffect(() => {
-    if (paired) return;
+    if (paired || lastExportDir()) return;
     void import("@tauri-apps/api/path")
       .then((p) => p.homeDir())
       .then((home) => {
@@ -99,7 +120,10 @@ export function ExportDialog({
     try {
       // The phone has no desktop file writer. Create a new file on the project host without overwriting.
       if (paired) await call(commands.fsCreateFileBytes(target, toBase64(new TextEncoder().encode(text()))));
-      else await call(commands.dbExportFile(target, text()));
+      else {
+        await call(commands.dbExportFile(target, text()));
+        rememberExportDir(target);
+      }
       notifications().notify({
         level: "info",
         title: `${data.rows.length} rows exported`,

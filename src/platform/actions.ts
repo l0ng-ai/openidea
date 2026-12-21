@@ -56,6 +56,12 @@ export interface Action {
   keyWhen?: string;
   /** Focus condition for preset and inherited keys when independent shortcuts can run project-wide. */
   sharedKeyWhen?: string;
+  /**
+   * The same edit on the selection of a focused text field (a search field, say), where the
+   * keyboard runs it when the editor action itself is off. With no selection it takes the word
+   * at the caret, made of `word` characters. The result stays selected.
+   */
+  fieldEdit?: { edit: (text: string) => string | null; word: RegExp };
   /** Extra search terms for the Actions tab. */
   keywords?: string[];
   /** The title comes from outside the IDE (a plugin) and is shown as written; the category still names an IDE group. */
@@ -352,6 +358,20 @@ async function runAction(id: string, arg: unknown, propagateError: boolean): Pro
     if (action.indicatesRunning) trackRun(id, -1);
   }
   return true;
+}
+
+/**
+ * `executeAction` for a run the IDE starts on its own (the disk sync on window activation, a tool's
+ * Synchronize files after execution): listeners such as the Presentation Assistant, macro recording
+ * and plugins' `action-performed` only see the actions the user runs.
+ */
+export function executeActionQuietly(id: string, arg?: unknown): Promise<boolean> {
+  nesting++;
+  try {
+    return runAction(id, arg, false);
+  } finally {
+    nesting--;
+  }
 }
 
 /** `executeAction`, telling listeners how the user started it. */

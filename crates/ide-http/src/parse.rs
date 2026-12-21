@@ -42,6 +42,14 @@ pub struct HttpRequestBlock {
     pub end_line: u32,
     /// `"request"` or `"run"`.
     pub kind: String,
+    /// First and last line (0-based, inclusive) of an inline-only body; absent when empty, non-contiguous, or containing `< file` includes.
+    #[serde(default)]
+    pub body_start_line: Option<u32>,
+    #[serde(default)]
+    pub body_end_line: Option<u32>,
+    /// Value of the first `Content-Type` header as written (variables not substituted).
+    #[serde(default)]
+    pub content_type: Option<String>,
 }
 
 /// A body line: literal text or `< path` (file contents).
@@ -152,6 +160,13 @@ fn file_variable(line: &str) -> Option<(String, String)> {
     Some((name.to_owned(), value.trim().to_owned()))
 }
 
+/// RFC 9110 uppercase extension method token (`PROPFIND`, `LOCK`, `MKCOL`, …).
+fn is_custom_method(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_uppercase())
+        && bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
 /// `METHOD url [HTTP/x]` or a bare URL (GET).
 fn request_line(line: &str) -> Option<(String, String)> {
     let t = line.trim();
@@ -166,6 +181,8 @@ fn request_line(line: &str) -> Option<(String, String)> {
         if rest.is_empty() {
             return None;
         }
+        (first.to_owned(), rest)
+    } else if is_custom_method(first) && looks_like_url(rest) {
         (first.to_owned(), rest)
     } else if looks_like_url(t) {
         ("GET".to_owned(), t)
@@ -357,6 +374,9 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
                         start_line: line_no,
                         end_line: line_no,
                         kind: "run".to_owned(),
+                        body_start_line: None,
+                        body_end_line: None,
+                        content_type: None,
                     },
                     target: parsed.target,
                     overrides: parsed.overrides,
@@ -440,7 +460,7 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
         }
         let body_start = i.min(lines.len());
         let mut body_imports = Vec::new();
-        let (body, more_handlers) =
+        let ParsedBody { parts: body, inline_lines, handlers: more_handlers } =
             body_and_handlers(&lines[body_start..], start + body_start as u32, &mut body_imports, cancel)?;
         if block_index > 0 {
             file.misplaced_imports.extend(
@@ -456,6 +476,11 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
         while last > req_idx + 1 && lines[last - 1].trim().is_empty() {
             last -= 1;
         }
+        let content_type = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.clone());
+        let (body_start_line, body_end_line) = match inline_lines {
+            Some((s, e)) => (Some(s), Some(e)),
+            None => (None, None),
+        };
         let index = file.entries.len() as u32;
         file.entries.push(Entry::Request(RawRequest {
             block: HttpRequestBlock {
@@ -467,6 +492,9 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
                 start_line,
                 end_line: start + last.saturating_sub(1) as u32,
                 kind: "request".to_owned(),
+                body_start_line,
+                body_end_line,
+                content_type,
             },
             headers,
             body,
@@ -622,15 +650,22 @@ fn take_inline(lines: &[&str], at: &mut usize, marker: char) -> String {
     trim_handler_source(&source)
 }
 
-/// Body parts and response handlers. `imports` receives the lines that read as an `import`
-/// directive (offset into `lines`, path); they stay in the body.
+struct ParsedBody {
+    parts: Vec<BodyPart>,
+    inline_lines: Option<(u32, u32)>,
+    handlers: Vec<Script>,
+}
+
+/// Body parts, inline-only contiguous line range `(start, end)` (0-based, inclusive), and response
+/// handlers. `imports` receives the lines that read as an `import` directive (offset into `lines`,
+/// path); they stay in the body.
 fn body_and_handlers(
     lines: &[&str],
     first: u32,
     imports: &mut Vec<(usize, String)>,
     cancel: &CancellationToken,
-) -> IdeResult<(Vec<BodyPart>, Vec<Script>)> {
-    let mut out = Vec::new();
+) -> IdeResult<ParsedBody> {
+    let mut out: Vec<(u32, BodyPart)> = Vec::new();
     let mut handlers = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -664,19 +699,28 @@ fn body_and_handlers(
         if let Some(path) = import_directive(l) {
             imports.push((i, path));
         }
+        let line_no = first + i as u32;
         if let Some(path) = t.strip_prefix("< ") {
-            out.push(BodyPart::File(path.trim().to_owned()));
+            out.push((line_no, BodyPart::File(path.trim().to_owned())));
         } else {
-            out.push(BodyPart::Text(l.to_owned()));
+            out.push((line_no, BodyPart::Text(l.to_owned())));
         }
         i += 1;
     }
-    while matches!(out.last(), Some(BodyPart::Text(t)) if t.trim().is_empty()) {
+    while matches!(out.last(), Some((_, BodyPart::Text(t))) if t.trim().is_empty()) {
         out.pop();
     }
-    let leading = out.iter().take_while(|part| matches!(part,BodyPart::Text(t) if t.trim().is_empty())).count();
+    let leading = out.iter().take_while(|(_, part)| matches!(part, BodyPart::Text(t) if t.trim().is_empty())).count();
     out.drain(..leading);
-    Ok((out, handlers))
+    let inline_range = if !out.is_empty() && out.iter().all(|(_, p)| matches!(p, BodyPart::Text(_))) {
+        let start = out.first().unwrap().0;
+        let end = out.last().unwrap().0;
+        (end - start + 1 == out.len() as u32).then_some((start, end))
+    } else {
+        None
+    };
+    let parts = out.into_iter().map(|(_, p)| p).collect();
+    Ok(ParsedBody { parts, inline_lines: inline_range, handlers })
 }
 
 fn trim_handler_source(source: &str) -> String {
@@ -731,6 +775,18 @@ Content-Type: application/json
 ### bare
 https://example.com/health
 "#;
+
+    #[test]
+    fn parses_custom_http_methods_only_with_url_targets() {
+        let f = parse("### Lock\nLOCK https://{{host}}/locks/1 HTTP/1.1\n\n### Propfind\nPROPFIND /files/doc\n");
+        assert_eq!(f.request_len(), 2);
+        assert_eq!(f.request(0).block.method, "LOCK");
+        assert_eq!(f.request(0).block.url, "https://{{host}}/locks/1");
+        assert_eq!(f.request(1).block.method, "PROPFIND");
+        assert_eq!(f.request(1).block.url, "/files/doc");
+        // Plain uppercase prose without a URL target is not mistaken for a request line.
+        assert_eq!(parse("TODO finish this later\n").request_len(), 0);
+    }
 
     #[test]
     fn parses_requests_names_and_blocks() {
@@ -1131,5 +1187,90 @@ https://example.com/health
         let err = super::parse("< {%\nclient.log(1)\n%}\nrun #login\n").unwrap_err();
         assert!(err.message.contains("pre-request script has no request below it"), "{}", err.message);
         assert!(err.message.contains("line 1"), "{}", err.message);
+    }
+
+    #[test]
+    fn request_blocks_report_inline_body_line_range_and_written_content_type() {
+        let text = [
+            "POST https://example.test/one",
+            "Content-Type: application/json; charset={{charset}}",
+            "",
+            "",
+            "{",
+            r#"  "name": "alice""#,
+            "}",
+            "",
+            "> {%",
+            r#"  client.test("ok", function() {});"#,
+            "%}",
+            "",
+            "### Headerless JSON",
+            "POST https://example.test/two",
+            "",
+            r#"{"id": 1}"#,
+            "",
+            "### File include body has no inline range",
+            "POST https://example.test/file",
+            "Content-Type: application/json",
+            "",
+            "< ./payload.json",
+            "",
+            "### Interleaved script inside body has no contiguous range",
+            "POST https://example.test/interleaved",
+            "Content-Type: application/json",
+            "",
+            "{",
+            "> {% client.log(1); %}",
+            r#"  "a": 1"#,
+            "}",
+            "",
+            "### Multipart keeps written Content-Type",
+            "POST https://example.test/upload",
+            "content-type: multipart/form-data; boundary=WebAppBoundary",
+            "",
+            "--WebAppBoundary",
+            "Content-Disposition: form-data; name=\"field\"",
+            "",
+            "value",
+            "--WebAppBoundary--",
+            "",
+            "### Run directive has no body or Content-Type",
+            "run #login",
+        ]
+        .join("\n");
+
+        let blocks = requests(&text).unwrap();
+        assert_eq!(blocks.len(), 6);
+
+        // Request 0: inline JSON with leading/trailing blank lines trimmed and handler script excluded.
+        assert_eq!(blocks[0].body_start_line, Some(4));
+        assert_eq!(blocks[0].body_end_line, Some(6));
+        assert_eq!(blocks[0].content_type.as_deref(), Some("application/json; charset={{charset}}"));
+
+        // Request 1: headerless single-line JSON body.
+        assert_eq!(blocks[1].body_start_line, Some(15));
+        assert_eq!(blocks[1].body_end_line, Some(15));
+        assert_eq!(blocks[1].content_type, None);
+
+        // Request 2: `< file` include omits body range while keeping Content-Type.
+        assert_eq!(blocks[2].body_start_line, None);
+        assert_eq!(blocks[2].body_end_line, None);
+        assert_eq!(blocks[2].content_type.as_deref(), Some("application/json"));
+
+        // Request 3: script interleaved inside body omits body range.
+        assert_eq!(blocks[3].body_start_line, None);
+        assert_eq!(blocks[3].body_end_line, None);
+        assert_eq!(blocks[3].content_type.as_deref(), Some("application/json"));
+
+        // Request 4: multipart reports its Content-Type as written (case-insensitive header match).
+        assert_eq!(blocks[4].body_start_line, Some(36));
+        assert_eq!(blocks[4].body_end_line, Some(40));
+        assert_eq!(blocks[4].content_type.as_deref(), Some("multipart/form-data; boundary=WebAppBoundary"));
+
+        // Entry 5: `run` directive has no body or Content-Type.
+        assert_eq!(blocks[5].kind, "run");
+        assert_eq!(blocks[5].body_start_line, None);
+        assert_eq!(blocks[5].body_end_line, None);
+        assert_eq!(blocks[5].content_type, None);
     }
 }

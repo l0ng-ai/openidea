@@ -5,6 +5,13 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { OpenProject, RecentProject, RecentProjectGroup } from "@/platform/ipc";
 import { remoteLocation } from "@/platform/remote";
 
+const writeClipboardText = vi.fn(async (_text: string) => {});
+vi.mock("@/platform/clipboard", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/platform/clipboard")>()),
+  writeClipboardText: (text: string) => writeClipboardText(text),
+}));
+vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn() }));
+
 const wsl = { kind: "wsl", distro: "Ubuntu-24.04" } as const;
 let open: OpenProject[] = [];
 let recent: RecentProject[] = [];
@@ -46,6 +53,9 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 });
 vi.mock("@tauri-apps/api/path", () => ({ homeDir: async () => "/Users/me" }));
 
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { usePlatform } from "@/platform/platformInfo";
+import { ContextMenuHost, hideContextMenu } from "@/ui";
 import { ProjectPopup } from "./ProjectPopup";
 
 const project = (name: string, at: number): RecentProject => ({
@@ -57,6 +67,8 @@ const project = (name: string, at: number): RecentProject => ({
 
 beforeEach(() => {
   openRecent.mockClear();
+  writeClipboardText.mockClear();
+  vi.mocked(revealItemInDir).mockClear();
 });
 
 describe("ProjectPopup", () => {
@@ -270,6 +282,71 @@ describe("ProjectPopup", () => {
     for (const row of matches) {
       expect(row.querySelector("[data-remote-badge]")).not.toBeNull();
       expect(row.querySelector("mark")?.textContent).toBe("devbox");
+    }
+  });
+
+  it("gives an open project's menu its folder actions, colour and icon", async () => {
+    open = [{ name: "acme", root: "/w/acme", current: true, remote: null }];
+    recent = [];
+    groups = [];
+    const previous = usePlatform.getState().os;
+    usePlatform.setState({ os: "windows" });
+    const anchor = createRef<HTMLButtonElement>();
+    render(
+      <>
+        <button ref={anchor} />
+        <ProjectPopup anchor={anchor} onClose={() => {}} />
+        <ContextMenuHost />
+      </>,
+    );
+    try {
+      await screen.findByText("Open Projects");
+      const row = within(screen.getByRole("listbox")).getByText("acme").closest('[role="option"]')!;
+      fireEvent.contextMenu(row, { clientX: 10, clientY: 10 });
+      const menu = await screen.findByRole("menu");
+      const labels = within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent);
+      expect(labels).toEqual(["Show in Explorer", "Copy Path", "Change Project Color…", "Change Project Icon…"]);
+
+      fireEvent.click(within(menu).getByRole("menuitem", { name: "Show in Explorer" }));
+      await vi.waitFor(() => expect(revealItemInDir).toHaveBeenCalledExactlyOnceWith("/w/acme"));
+
+      fireEvent.contextMenu(row, { clientX: 10, clientY: 10 });
+      const reopened = await screen.findByRole("menu");
+      fireEvent.click(within(reopened).getByRole("menuitem", { name: "Copy Path" }));
+      expect(writeClipboardText).toHaveBeenCalledExactlyOnceWith("/w/acme");
+    } finally {
+      hideContextMenu();
+      usePlatform.setState({ os: previous });
+    }
+  });
+
+  it("copies a remote open project's path without offering the local file manager or icon", async () => {
+    open = [{ name: "remote", root: "/srv/remote", current: true, remote: { kind: "ssh", config: "box" } }];
+    recent = [];
+    groups = [];
+    const anchor = createRef<HTMLButtonElement>();
+    render(
+      <>
+        <button ref={anchor} />
+        <ProjectPopup anchor={anchor} onClose={() => {}} />
+        <ContextMenuHost />
+      </>,
+    );
+    try {
+      await screen.findByText("Open Projects");
+      const row = within(screen.getByRole("listbox")).getByText("remote").closest('[role="option"]')!;
+      fireEvent.contextMenu(row, { clientX: 10, clientY: 10 });
+      const menu = await screen.findByRole("menu");
+      const labels = within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent);
+      expect(labels).toEqual(["Copy Path", "Change Project Color…"]);
+      fireEvent.click(within(menu).getByRole("menuitem", { name: "Copy Path" }));
+      expect(writeClipboardText).toHaveBeenCalledExactlyOnceWith("ssh://box/srv/remote");
+    } finally {
+      hideContextMenu();
     }
   });
 });

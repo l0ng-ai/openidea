@@ -3,7 +3,7 @@
  * Svelte's blocks (`{#if a}`). HTML reads the component with the expressions masked, and their own
  * trees, made from the real text, are mounted on the result.
  */
-import { Language, LanguageSupport, type LRLanguage } from "@codemirror/language";
+import { Language, LanguageSupport, foldService, indentService, type LRLanguage } from "@codemirror/language";
 import { html, htmlLanguage } from "@codemirror/lang-html";
 import {
   Parser,
@@ -16,14 +16,16 @@ import {
   type Tree,
 } from "@lezer/common";
 import { lessLanguage } from "@codemirror/lang-less";
-import { sassLanguage } from "@codemirror/lang-sass";
 import { componentTagNames } from "../customTags";
-import { HTML_SCRIPT_TYPES } from "../htmlScripts";
+import { HTML_SCRIPT_TYPES, HTML_STYLE_ATTRIBUTE } from "../htmlScripts";
+import { sassParser } from "../sassParser";
+import { blockFoldAt, blockIndent } from "./blocks";
 import { expressionParser, genericsParser, tsParser } from "./expression";
 import { maskExpressions, scanExpressions, type Expression } from "./scan";
 
 const markup = html({
   selfClosingTags: true,
+  nestedAttributes: HTML_STYLE_ATTRIBUTE,
   nestedLanguages: [
     {
       tag: "script",
@@ -31,7 +33,7 @@ const markup = html({
       parser: tsParser,
     },
     ...HTML_SCRIPT_TYPES,
-    { tag: "style", attrs: (a) => a.lang === "scss" || a.lang === "sass", parser: sassLanguage.parser },
+    { tag: "style", attrs: (a) => a.lang === "scss" || a.lang === "sass", parser: sassParser },
     { tag: "style", attrs: (a) => a.lang === "less", parser: lessLanguage.parser },
   ],
 });
@@ -70,7 +72,7 @@ function mountExpressions(expressions: readonly Expression[]) {
     for (let i = firstAfter(expressions, node.from); i < expressions.length; i++) {
       const { from, to, place } = expressions[i]!;
       if (to > node.to) break;
-      if (from >= node.from && place !== "component") overlay.push({ from, to });
+      if (from >= node.from && place !== "component" && place !== "end") overlay.push({ from, to });
     }
     return overlay.length ? { parser: expressionParser, overlay } : null;
   };
@@ -175,5 +177,11 @@ class ComponentParser extends Parser {
 export const svelteLanguage = new Language(htmlLanguage.data, new ComponentParser(), [], "svelte");
 
 export function svelte(): LanguageSupport {
-  return new LanguageSupport(svelteLanguage, [markup.support, componentTagNames]);
+  return new LanguageSupport(svelteLanguage, [
+    markup.support,
+    componentTagNames,
+    foldService.of(blockFoldAt),
+    indentService.of((cx, pos) => (svelteLanguage.isActiveAt(cx.state, pos) ? blockIndent(cx, pos) : undefined)),
+    svelteLanguage.data.of({ indentOnInput: /^\s*\{\s*[:/][a-z][^}]*\}$/ }),
+  ]);
 }

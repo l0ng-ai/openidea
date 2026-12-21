@@ -1,5 +1,5 @@
 /** Update Project and Push dialogs. */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   Branch,
   BranchInfo,
@@ -18,8 +18,9 @@ import { tx, txPart } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { workflowSettings, type UpdateMethod } from "@/platform/workflowSettings";
 import { notifications } from "@/workbench/contributions";
-import { Button, Checkbox, Dialog, List, Radio, Select, Spinner, T, Tree } from "@/ui";
+import { Button, Checkbox, Dialog, List, Radio, Select, Spinner, T, Tree, type TreeHandle } from "@/ui";
 import { ask } from "@/workbench/messages";
+import { activeRepository } from "./activeRepository";
 import { isProtectedBranch } from "./branches";
 import { validateBranchName } from "./branchOps";
 import { isDialogOpen, openDialog } from "./dialogs";
@@ -406,16 +407,20 @@ function RefreshedPushDialog({
   }, [refreshed, project, onClose]);
   const isMulti = () =>
     repositories ? repositories.length > 1 : useVcs.getState().roots.length > 1 && !target.branch && !target.revision;
+  // The single or multi size, from the repositories known before the refresh.
+  const [multi] = useState(isMulti);
+  const [initialSize] = useState(() => loadPushDialogSize(multi));
   if (!ready)
     return (
       <Dialog
         open
         title="Push Commits"
         onClose={onClose}
-        width={isMulti() ? MULTI_PUSH_DIALOG_WIDTH : PUSH_DIALOG_WIDTH}
         minWidth={PUSH_DIALOG_MIN_WIDTH}
-        minHeight={340}
-        maxHeight={PUSH_DIALOG_MAX_HEIGHT}
+        minHeight={PUSH_DIALOG_MIN_HEIGHT}
+        resizable="both"
+        initialSize={initialSize}
+        onResized={(size) => savePushDialogSize(multi, size)}
         className={styles.pushDialog}
         buttons={[
           { label: "Push", role: "default", disabled: true },
@@ -482,12 +487,42 @@ interface PushNode {
   children?: PushNode[];
 }
 
-const PUSH_DIALOG_MAX_HEIGHT = 720;
 const PUSH_DIALOG_WIDTH = 800;
 /** Each repository row names the repository, its branch, the remote and the target branch. */
 const MULTI_PUSH_DIALOG_WIDTH = 1000;
+const PUSH_DIALOG_HEIGHT = 500;
 const PUSH_DIALOG_MIN_WIDTH = 420;
+const PUSH_DIALOG_MIN_HEIGHT = 340;
 const EMPTY_PUSH_COMMITS: Commit[] = [];
+
+const pushDialogSizeKey = (multi: boolean) =>
+  multi ? "openidea.vcs.multiPushDialogSize" : "openidea.vcs.pushDialogSize";
+
+/**
+ * Like IDEA's Push dialog, one size from the loading spinner to the loaded commits: the last one
+ * it was resized to, else the default. Single and multi-repository dialogs remember theirs apart.
+ */
+function loadPushDialogSize(multi: boolean): { w: number; h: number } {
+  try {
+    const v = JSON.parse(localStorage.getItem(pushDialogSizeKey(multi)) ?? "null") as {
+      w?: unknown;
+      h?: unknown;
+    } | null;
+    if (typeof v?.w === "number" && typeof v.h === "number" && v.w > 0 && v.h > 0)
+      return { w: Math.max(PUSH_DIALOG_MIN_WIDTH, v.w), h: Math.max(PUSH_DIALOG_MIN_HEIGHT, v.h) };
+  } catch {
+    // Unreadable: the default size.
+  }
+  return { w: multi ? MULTI_PUSH_DIALOG_WIDTH : PUSH_DIALOG_WIDTH, h: PUSH_DIALOG_HEIGHT };
+}
+
+function savePushDialogSize(multi: boolean, size: { w: number; h: number }) {
+  try {
+    localStorage.setItem(pushDialogSizeKey(multi), JSON.stringify({ w: Math.round(size.w), h: Math.round(size.h) }));
+  } catch {
+    // Private mode etc.: the size just isn't remembered.
+  }
+}
 
 function PushCommitSubject({ commit }: { commit: Commit }) {
   const metadata = [commit.shortId, commit.author, formatTime(commit.timeMs)].filter(Boolean).join(" · ");
@@ -558,6 +593,7 @@ function MultiPushDialog({
   onClose,
 }: MultiPushDialogProps) {
   const rowHeight = useRowHeight(22);
+  const [initialSize] = useState(() => loadPushDialogSize(true));
   const allRoots = useVcs((s) => s.roots);
   const kinds = useVcs((s) => s.kinds);
   const roots = useMemo(
@@ -569,8 +605,11 @@ function MultiPushDialog({
   const [expanded, setExpanded] = useState<Set<string>>(
     () => new Set(repositories ?? (only === undefined ? [] : [only])),
   );
-  // The selected row: a repository shows all its outgoing changes, a commit its own.
-  const [shown, setShown] = useState<PushNode | null>(null);
+  // The selected row's key: a repository shows all its outgoing changes, a commit its own.
+  const [selection, setSelection] = useState<{ root: string; commit: string | null } | null>(null);
+  const tree = useRef<TreeHandle>(null);
+  // One current repository for the initial ticks and the selected row, as IntelliJ's PushController.
+  const [current] = useState(activeRepository);
   const [loadErrors, setLoadErrors] = useState<Array<{ root: string; message: string }>>([]);
   const [project] = useState(() => useProject.getState().project);
   const [force, setForce] = useState(false);
@@ -630,7 +669,6 @@ function MultiPushDialog({
       setRepos(list);
       // Push all checks what has outgoing commits, plus a new branch of the current repository;
       // Push… from one repository checks it unless it is up to date.
-      const current = currentRepo();
       setChecked(
         new Set(
           list
@@ -650,7 +688,7 @@ function MultiPushDialog({
       alive = false;
       for (const request of requests) void commands.cancelRequest(request).catch(() => undefined);
     };
-  }, [roots, only, repositories, selected, selectedBranch, review]);
+  }, [roots, only, repositories, selected, selectedBranch, review, current]);
 
   const toggle = (root: string) =>
     setChecked((prev) => {
@@ -829,14 +867,35 @@ function MultiPushDialog({
     repo,
     children: outgoingOf(repo).map((commit) => ({ key: `${repo.root}:${commit.id}`, repo, commit })),
   }));
+  // Read from the latest nodes; a commit missing while its repository's commits reload shows
+  // its repository until it is back.
+  const shownNode = selection ? nodes.find((n) => n.repo.root === selection.root) : undefined;
+  const shown =
+    (selection?.commit && shownNode?.children?.find((n) => n.commit?.id === selection.commit)) || shownNode || null;
+  // Like IntelliJ's PushController: Push for the whole project selects the current repository (or
+  // the first); Push for given repositories selects one that is included and has commits, the
+  // current one first. Through the tree, so its keyboard lead follows.
+  const candidates =
+    only === undefined && !repositories && !selected
+      ? nodes
+      : nodes.filter((n) => n.children?.length && (only !== undefined || checked.has(n.repo.root)));
+  const preselect = !shownNode
+    ? ((candidates.find((n) => n.repo.root === current) ?? candidates[0])?.key ?? null)
+    : // A selected commit gone once its repository's commits have reloaded: select its repository.
+      selection?.commit && !shown?.commit && outgoing?.key === outgoingKey
+      ? shownNode.key
+      : null;
+  useLayoutEffect(() => {
+    if (preselect) tree.current?.reveal(preselect);
+  }, [preselect]);
 
   const shownRepo = shown?.repo ?? (only !== undefined ? (repos?.[0] ?? null) : null);
   const repoCommits = shownRepo ? outgoingOf(shownRepo) : EMPTY_PUSH_COMMITS;
-  const shownCommits = useMemo(
-    () =>
-      shown?.commit && repoCommits.some((commit) => commit.id === shown.commit?.id) ? [shown.commit] : repoCommits,
-    [shown, repoCommits],
-  );
+  const shownCommitId = shown?.commit?.id;
+  const shownCommits = useMemo(() => {
+    const commit = shownCommitId && repoCommits.find((c) => c.id === shownCommitId);
+    return commit ? [commit] : repoCommits;
+  }, [shownCommitId, repoCommits]);
   const {
     diff,
     show: showDiff,
@@ -849,12 +908,12 @@ function MultiPushDialog({
       title={only === undefined ? "Push Commits" : tx`Push Commits to ${repoName(only)}`}
       onClose={onClose}
       primaryEnter
-      width={MULTI_PUSH_DIALOG_WIDTH}
       minWidth={PUSH_DIALOG_MIN_WIDTH}
-      minHeight={340}
-      maxHeight={PUSH_DIALOG_MAX_HEIGHT}
+      minHeight={PUSH_DIALOG_MIN_HEIGHT}
       className={styles.pushDialog}
       resizable="both"
+      initialSize={initialSize}
+      onResized={(size) => savePushDialogSize(true, size)}
       footerStart={
         <div className={styles.pushOptions}>
           <Checkbox
@@ -904,8 +963,9 @@ function MultiPushDialog({
             onKeyDown={(e) => {
               // Space on a selected repository row includes or excludes it, as its checkbox does.
               const target = e.target as HTMLElement;
-              if (e.key !== " " || e.metaKey || e.ctrlKey || e.altKey || only !== undefined) return;
-              if (!shown || shown.commit || target.closest("input, button, textarea, [contenteditable]")) return;
+              if (e.defaultPrevented || e.key !== " " || e.metaKey || e.ctrlKey || e.altKey || only !== undefined)
+                return;
+              if (!shown || selection?.commit || target.closest("input, button, textarea, [contenteditable]")) return;
               e.preventDefault();
               toggle(shown.repo.root);
             }}
@@ -947,7 +1007,10 @@ function MultiPushDialog({
                 }
                 selected={new Set(shown ? [shown.key] : [])}
                 multiSelect={false}
-                onSelectionChange={(_sel, lead) => setShown(lead)}
+                onSelectionChange={(_sel, lead) =>
+                  setSelection(lead ? { root: lead.repo.root, commit: lead.commit?.id ?? null } : null)
+                }
+                handleRef={tree}
                 rowHeight={rowHeight}
                 aria-label="Outgoing commits"
                 className={styles.boxList}
@@ -1154,6 +1217,7 @@ function PushDialog({
   onClose: () => void;
 }) {
   const rowHeight = useRowHeight(22);
+  const [initialSize] = useState(() => loadPushDialogSize(false));
   const [project] = useState(() => useProject.getState().project);
   const [repo] = useState(() => pushTarget.repo ?? currentRepo());
   const [root] = useState(() => repo ?? currentRepoRoot());
@@ -1396,12 +1460,12 @@ function PushDialog({
       }
       onClose={onClose}
       primaryEnter
-      width={commits?.length ? PUSH_DIALOG_WIDTH : 620}
       minWidth={PUSH_DIALOG_MIN_WIDTH}
-      minHeight={340}
-      maxHeight={PUSH_DIALOG_MAX_HEIGHT}
+      minHeight={PUSH_DIALOG_MIN_HEIGHT}
       className={styles.pushDialog}
       resizable="both"
+      initialSize={initialSize}
+      onResized={(size) => savePushDialogSize(false, size)}
       footerStart={
         <div className={styles.pushOptions}>
           <span

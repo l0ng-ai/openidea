@@ -12,7 +12,7 @@ OpenIDEA 打开 JavaScript（`.js`、`.mjs`、`.cjs`、`.jsx`）和 TypeScript�
 | JS、JSX、TS、TSX            | `vtsls`                                       | 默认的 TypeScript 服务器。                                                                                                           |
 | JS、JSX、TS、TSX            | `typescript-language-server`                  | 备选：仅在未安装 `vtsls` 时使用。                                                                                                    |
 | `.vue`                      | `vue-language-server` + `vtsls`               | Vue 的 hybrid 模式：`.vue` 中的 TypeScript 由加载了 `@vue/typescript-plugin` 的 `vtsls` 处理。                                       |
-| `.svelte`                   | `svelte-language-server`                      |                                                                                                                                      |
+| `.svelte`                   | `svelte-language-server`                      | TS 和 JS 文件通过加载了 `typescript-svelte-plugin` 的 `vtsls` 识别 `.svelte` 导入。                                                  |
 | `.astro`                    | `astro-ls`                                    | 需要 Node.js 和 TypeScript 库。                                                                                                      |
 | Angular 项目中的 TS 和 HTML | `angular-language-server`（`ngserver`）       | 只在 `angular.json` 或 `node_modules/@angular/core` 所在目录之下启用。                                                               |
 | 以上全部                    | `oxlint`                                      | 只在存在 `.oxlintrc.json`、`.oxlintrc.jsonc`、`oxlint.config.ts` 或 `oxlint.config.mts` 的目录之下启用。                             |
@@ -36,7 +36,8 @@ TypeScript 服务器以 `tsconfig.json`、`jsconfig.json` 或 `package.json` 所
 
 **设置 › 语言和框架 › TypeScript** 决定 `vtsls` 和 `typescript-language-server` 加载哪个 TypeScript：
 
-- **捆绑**（默认）：语言服务器自带的 TypeScript。
+- **自动**（默认）：在受信任的项目中优先使用项目已安装且兼容的 `node_modules/typescript`，未找到时回退到 **捆绑**（未受信任的项目始终使用 **捆绑**）。
+- **捆绑**：语言服务器自带的 TypeScript。
 - 项目中已安装的 `node_modules/typescript`。
 - 通过文件夹按钮选择任意 TypeScript `lib` 目录。
 
@@ -137,7 +138,7 @@ Cypress 运行时使用 Cypress 内置的 `teamcity` 报告器（配置里指定
 
 - **React**：JSX 和 TSX 有各自的高亮模式，并获得完整的 TypeScript 服务器支持。输入 `>` 会自动闭合标签，修改开始或结束标签名会同步修改另一端，补全属性名或在属性名后输入 `=` 会按属性类型插入 `""`（字符串）或 `{}`（其他类型）。在元素的子内容中或 `return` / `=>` 之后，`⇥` / `Tab` 会展开 Emmet 缩写：`.card` 会变成 `<div className="card"></div>`。
 - **Vue**：`.vue` 文件按块高亮，由 Vue Language Server 以 hybrid 模式提供支持。没有 `tsconfig.json` 的 Vue CLI 项目会读取 webpack 的 `resolve.alias`（如 `@/`），让 import 能正确解析。Prettier 可格式化 `.vue` 文件，模板中可用 Emmet。
-- **Svelte**：使用 Svelte Language Server；有专门的高亮模式：标记中的块（`{#if}`、`{#each}`）和表达式按 TypeScript 高亮，style 按 CSS、SCSS 或 Less 高亮。标记部分可用 Emmet。
+- **Svelte**：使用 Svelte Language Server；有专门的高亮模式：标记中的块（`{#if}`、`{#each}`）和表达式按 TypeScript 高亮，style 按 CSS、SCSS 或 Less 高亮；块还可以折叠，块内内容自动缩进。标记部分可用 Emmet。
 - **Astro**：使用 Astro Language Server，有专门的高亮模式。它需要 Node.js，找不到时请在 **设置 › 语言和框架 › JavaScript 运行时** 中选择。
 - **Angular**：在含 `angular.json` 或已安装 `@angular/core` 的项目中，HTML 模板和组件里内联的 `template:` 字符串使用 Angular 高亮，Angular Language Server 提供模板补全、跳转和重命名，并按项目的 Angular 版本配置。
 
