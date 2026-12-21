@@ -2722,7 +2722,7 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// Command typed into a new terminal to activate the project virtualenv
+/// Command run in a new terminal to activate the project virtualenv
 /// (Tools › Terminal › "Activate virtualenv"). `shell` must be the resolved PTY shell.
 pub fn terminal_activation(root: &Path, s: &Settings, shell: &str) -> Option<String> {
     if !s.languages.python.activate_virtualenv {
