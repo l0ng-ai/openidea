@@ -40,6 +40,18 @@ pub struct PreviewGradleModel {
     pub compile_tasks: Vec<String>,
 }
 
+impl PreviewGradleModel {
+    /// Returns `true` when Gradle exported no classes, resources, or classpath entries
+    /// (for example, when run against a non-Android root project `":"`).
+    pub fn is_empty(&self) -> bool {
+        self.class_dirs.is_empty()
+            && self.r_class_jars.is_empty()
+            && self.classpath.is_empty()
+            && self.aar_res_dirs.is_empty()
+            && self.merged_assets_dirs.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct CachedPreviewModel {
     version: u32,
@@ -121,7 +133,7 @@ pub fn load_cached_preview_model(
     let path = cache_file_path(cache_dir, &gradle_model.dir, module_path, variant);
     let bytes = std::fs::read(&path).ok()?;
     let cached: CachedPreviewModel = serde_json::from_slice(&bytes).ok()?;
-    if cached.version != PREVIEW_MODEL_CACHE_VERSION {
+    if cached.version != PREVIEW_MODEL_CACHE_VERSION || cached.model.is_empty() {
         return None;
     }
     let expected_hash = build_files_hash(project_root, &project_root.join(&gradle_model.dir), Some(gradle_model));
@@ -144,6 +156,9 @@ fn save_cached_preview_model(
     gradle_model: Option<&GradleModel>,
     model: &PreviewGradleModel,
 ) {
+    if model.is_empty() {
+        return;
+    }
     let rel_dir = gradle_model.map(|m| m.dir.as_str()).unwrap_or("");
     let path = cache_file_path(cache_dir, rel_dir, &model.project_path, &model.variant);
     let Some(parent) = path.parent() else { return };
@@ -390,5 +405,41 @@ mod tests {
         .unwrap();
         let miss = load_cached_preview_model(&root, &cache, &gradle_model, ":app", "debug");
         assert_eq!(miss, None);
+    }
+
+    #[test]
+    fn empty_preview_model_is_never_cached_or_loaded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        let cache = root.join("cache");
+        std::fs::write(root.join("settings.gradle.kts"), "rootProject.name = \"demo\"\n").unwrap();
+
+        let gm = GradleModel { dir: String::new(), ..GradleModel::default() };
+        let empty_model = PreviewGradleModel {
+            project_path: ":".into(),
+            variant: "debug".into(),
+            class_dirs: Vec::new(),
+            r_class_jars: Vec::new(),
+            classpath: Vec::new(),
+            aar_res_dirs: Vec::new(),
+            merged_assets_dirs: Vec::new(),
+            has_ui_tooling: false,
+            compile_tasks: Vec::new(),
+        };
+        assert!(empty_model.is_empty());
+
+        save_cached_preview_model(&root, &cache, &root, Some(&gm), &empty_model);
+        let cache_path = cache_file_path(&cache, "", ":", "debug");
+        assert!(!cache_path.exists(), "empty preview model must not be written to cache");
+
+        // Even if a pre-existing empty cache file is present from an older version, ignore it.
+        std::fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
+        let stale = CachedPreviewModel {
+            version: PREVIEW_MODEL_CACHE_VERSION,
+            build_files_hash: build_files_hash(&root, &root, Some(&gm)),
+            model: empty_model,
+        };
+        std::fs::write(&cache_path, serde_json::to_vec(&stale).unwrap()).unwrap();
+        assert!(load_cached_preview_model(&root, &cache, &gm, ":", "debug").is_none());
     }
 }

@@ -14905,7 +14905,7 @@
   "Android preview diagnostics": "Android 预览诊断",
   "Render diagnostics ({length})": "渲染诊断（{length}）",
   "Unknown custom View rendered as placeholder": "未知自定义 View 已降级为占位框",
-  "Custom View classes are not loaded in XML-only preview and are replaced with placeholder boxes.": "纯 XML 预览不加载自定义 View 类，未知自定义 View 将以占位框显示。",
+  "Build the module to populate the preview classpath so compiled custom View and library classes can be rendered.": "编译当前模块以生成预览 classpath，加载已编译的自定义 View 与依赖库组件。",
   "Preparing preview engine download…": "正在准备下载预览引擎…",
   "Preparing JDK 21 download…": "正在准备下载 JDK 21…",
   "Android layout preview is only available locally": "Android 布局预览仅在本机可用",

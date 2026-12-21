@@ -8101,7 +8101,7 @@
   "Android preview diagnostics": "Android preview diagnostics",
   "Render diagnostics ({length})": "Render diagnostics ({length})",
   "Unknown custom View rendered as placeholder": "Unknown custom View rendered as placeholder",
-  "Custom View classes are not loaded in XML-only preview and are replaced with placeholder boxes.": "Custom View classes are not loaded in XML-only preview and are replaced with placeholder boxes.",
+  "Build the module to populate the preview classpath so compiled custom View and library classes can be rendered.": "Build the module to populate the preview classpath so compiled custom View and library classes can be rendered.",
   "Preparing preview engine download…": "Preparing preview engine download…",
   "Preparing JDK 21 download…": "Preparing JDK 21 download…",
   "Android layout preview is only available locally": "Android layout preview is only available locally",
