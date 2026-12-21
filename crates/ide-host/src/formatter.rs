@@ -980,17 +980,15 @@ async fn provider_edits(
     if options.tool.is_none()
         && let Some(plugins) = crate::plugins::editor_plugin_host()
     {
-        let explicit_id =
-            settings.languages.plugin_formatters.get(snap.language.as_str()).filter(|s| !s.is_empty()).cloned();
-        let candidates: Vec<String> = match explicit_id {
-            Some(id) => vec![id],
-            None => plugins
-                .formatter_choices()
-                .into_iter()
-                .filter(|c| c.languages.iter().any(|l| l == snap.language.as_str() || l == "*"))
-                .map(|c| c.id)
-                .collect(),
-        };
+        // Only the formatter chosen in Settings: an installed plugin doesn't take over formatting by itself.
+        let candidates: Vec<String> = settings
+            .languages
+            .plugin_formatters
+            .get(snap.language.as_str())
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .into_iter()
+            .collect();
         if !candidates.is_empty() {
             if options.on_save && !settings.editor.format_on_save {
                 return Ok(None);
