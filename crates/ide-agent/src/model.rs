@@ -950,9 +950,14 @@ pub enum AgentEntry {
         started_ms: Option<f64>,
         #[serde(default)]
         ended_ms: Option<f64>,
-        /// The command an `execute` call runs, from its structured input; `None` when the agent gave none.
+        /// The command an `execute` call runs, from its structured input with a shell wrapper
+        /// (`sh -c`, `pwsh -Command`) unwrapped; `None` when the agent gave none.
         #[serde(default)]
         command: Option<String>,
+        /// The command line from the structured input before that unwrapping, for Copy Command
+        /// and the tooltip; `None` when the agent gave no command or it was saved before this was kept.
+        #[serde(default)]
+        raw_command: Option<Box<String>>,
         /// The purpose the agent supplied for this command.
         #[serde(default)]
         description: Option<String>,
@@ -1332,6 +1337,18 @@ pub struct AgentChanges {
     /// Commits from the task's start (exclusive) to `HEAD` (inclusive), newest first. Empty
     /// for tasks working in the project's own checkout.
     pub commits: Vec<AgentCommit>,
+}
+
+/// A file recorded as edited by a task from its own history, independent of Git status or checkpoint expiry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRecordedChange {
+    pub path: IpcPath,
+    pub rel_path: String,
+    pub added: u32,
+    pub removed: u32,
+    /// True when the file's pre-task content is still available to view or diff.
+    pub has_before: bool,
 }
 
 /// Authoritative choices for new tasks, independent of any running session's settings.

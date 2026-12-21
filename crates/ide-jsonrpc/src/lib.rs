@@ -177,7 +177,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
@@ -298,7 +298,8 @@ struct Inner {
     closed: watch::Sender<Option<Option<i32>>>,
     /// Fired by [`Peer::kill`]; stops tasks and kills the child.
     kill: CancellationToken,
-    pid: Option<u32>,
+    /// Shared PID slot (`0` = none). Updated live when an in-process shim owns the child.
+    pid: Arc<AtomicU32>,
     /// Fired when the reader task has stopped (EOF, error or kill).
     reader_done: CancellationToken,
     /// Fired once the child process has exited and been reaped (after [`Peer::kill`],
@@ -533,10 +534,10 @@ impl Peer {
         let stdin = child.stdin.take().ok_or_else(|| std::io::Error::other("child stdin unavailable"))?;
         let stdout = child.stdout.take().ok_or_else(|| std::io::Error::other("child stdout unavailable"))?;
         let stderr = child.stderr.take();
-        let pid = child.id();
+        let pid = Arc::new(AtomicU32::new(child.id().unwrap_or(0)));
 
         let on_output: Arc<dyn Fn(String) + Send + Sync> = Arc::from(on_stderr);
-        let peer = Self::start(stdout, stdin, handler, false, pid, framing, Some(on_output.clone()), None);
+        let peer = Self::start(stdout, stdin, handler, false, true, pid, framing, Some(on_output.clone()), None);
 
         let stderr_task = stderr.map(|stderr| {
             let name = command.to_owned();
@@ -590,7 +591,17 @@ impl Peer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::start(reader, writer, handler, true, None, Framing::ContentLength, None, None)
+        Self::start(
+            reader,
+            writer,
+            handler,
+            true,
+            false,
+            Arc::new(AtomicU32::new(0)),
+            Framing::ContentLength,
+            None,
+            None,
+        )
     }
 
     /// Like [`Peer::connect`], with diagnostics from a launcher sharing the stdout stream.
@@ -604,7 +615,17 @@ impl Peer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::start(reader, writer, handler, true, None, Framing::ContentLength, Some(Arc::new(on_output)), None)
+        Self::start(
+            reader,
+            writer,
+            handler,
+            true,
+            false,
+            Arc::new(AtomicU32::new(0)),
+            Framing::ContentLength,
+            Some(Arc::new(on_output)),
+            None,
+        )
     }
 
     /// [`connect`](Self::connect) with the given wire framing.
@@ -613,7 +634,23 @@ impl Peer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::start(reader, writer, handler, true, None, framing, None, None)
+        Self::start(reader, writer, handler, true, false, Arc::new(AtomicU32::new(0)), framing, None, None)
+    }
+
+    /// [`connect_framed`](Self::connect_framed) reporting the PID of a child process managed
+    /// outside this peer (for example, by an in-process protocol shim).
+    pub fn connect_framed_with_pid<R, W>(
+        reader: R,
+        writer: W,
+        handler: Arc<dyn Handler>,
+        framing: Framing,
+        pid: Arc<AtomicU32>,
+    ) -> Self
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        Self::start(reader, writer, handler, true, false, pid, framing, None, None)
     }
 
     /// [`Peer::connect`] over streams served by `child` (a server reached over a socket
@@ -630,7 +667,8 @@ impl Peer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        let peer = Self::start(reader, writer, handler, true, child.id(), Framing::ContentLength, None, None);
+        let pid = Arc::new(AtomicU32::new(child.id().unwrap_or(0)));
+        let peer = Self::start(reader, writer, handler, true, true, pid, Framing::ContentLength, None, None);
         peer.supervise(child, None);
         peer
     }
@@ -647,7 +685,17 @@ impl Peer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::start(reader, writer, handler, true, None, Framing::ContentLength, None, Some(write_timeout))
+        Self::start(
+            reader,
+            writer,
+            handler,
+            true,
+            false,
+            Arc::new(AtomicU32::new(0)),
+            Framing::ContentLength,
+            None,
+            Some(write_timeout),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -656,7 +704,8 @@ impl Peer {
         mut writer: W,
         handler: Arc<dyn Handler>,
         close_on_eof: bool,
-        pid: Option<u32>,
+        supervised: bool,
+        pid: Arc<AtomicU32>,
         framing: Framing,
         on_noise: Option<Arc<dyn Fn(String) + Send + Sync>>,
         write_timeout: Option<std::time::Duration>,
@@ -680,7 +729,7 @@ impl Peer {
             reader_done: CancellationToken::new(),
             exited: CancellationToken::new(),
         });
-        if pid.is_none() {
+        if !supervised {
             inner.exited.cancel();
         }
 
@@ -911,9 +960,10 @@ impl Peer {
         self.inner.transport_closed.load(Ordering::Acquire)
     }
 
-    /// OS process id when this peer owns a child process.
+    /// OS process id when this peer owns (or wraps) a local child process.
     pub fn pid(&self) -> Option<u32> {
-        self.inner.pid
+        let pid = self.inner.pid.load(Ordering::Acquire);
+        (pid != 0).then_some(pid)
     }
 
     /// Kills the child process (if any) and tears down the connection.

@@ -38,6 +38,7 @@ import {
   formatAsFile,
   formatAttachedDocument,
   formatDocument,
+  reformatCode,
   reformatDialog,
   snapshotImportsCleanup,
   vcsChangedRanges,
@@ -132,7 +133,7 @@ function inFile(run: (view: EditorView) => unknown): Action["run"] {
   };
 }
 
-const reformat = (v: EditorView) => formatDocument(v, { explicit: true });
+const reformat = (v: EditorView) => reformatCode(v);
 /** WebStorm's Fix ESLint Problems: vscode-eslint's fix-all for the whole file. */
 const fixEslintProblems = (v: EditorView) =>
   runKindAction(v, "source.fixAll.eslint", {

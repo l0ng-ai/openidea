@@ -403,6 +403,55 @@ describe("shelf scope and diffs", () => {
     expect(mocks.execute).toHaveBeenCalledWith("vcs.shelf.delete", { id: "work", path: undefined });
   });
 
+  it("deletes the selected shelf with Backspace only where the keymap binds it to Delete", async () => {
+    const { useKeymap } = await import("@/platform/keymap");
+    const { usePlatform } = await import("@/platform/platformInfo");
+    const keymap = useKeymap.getState();
+    const platform = usePlatform.getState();
+    try {
+      useShelf.setState({ shelves: [entry] });
+      useCommit.setState({ selectedShelf: "work" });
+      usePlatform.setState({ os: "windows" });
+      useKeymap.setState({ preset: "intellij-windows", overrides: {} });
+      render(<ShelfPanel />);
+      await waitFor(() => expect(screen.getByText("Work")).toBeTruthy());
+      fireEvent.keyDown(screen.getByRole("tree"), { key: "Backspace", code: "Backspace" });
+      expect(mocks.execute).not.toHaveBeenCalledWith("vcs.shelf.delete", expect.anything());
+      act(() => {
+        usePlatform.setState({ os: "macos" });
+        useKeymap.setState({ preset: "intellij-macos", overrides: {} });
+      });
+      fireEvent.keyDown(screen.getByRole("tree"), { key: "Backspace", code: "Backspace" });
+      expect(mocks.execute).toHaveBeenCalledWith("vcs.shelf.delete", { id: "work", path: undefined });
+    } finally {
+      useKeymap.setState(keymap, true);
+      usePlatform.setState(platform, true);
+    }
+  });
+
+  it("keeps Delete for a shelf in keymaps that bind project.delete elsewhere, and ignores a held key", async () => {
+    const { useKeymap } = await import("@/platform/keymap");
+    const { usePlatform } = await import("@/platform/platformInfo");
+    const keymap = useKeymap.getState();
+    const platform = usePlatform.getState();
+    try {
+      useShelf.setState({ shelves: [entry] });
+      useCommit.setState({ selectedShelf: "work" });
+      usePlatform.setState({ os: "macos" });
+      useKeymap.setState({ preset: "intellij-macos", overrides: {} });
+      render(<ShelfPanel />);
+      await waitFor(() => expect(screen.getByText("Work")).toBeTruthy());
+      fireEvent.keyDown(screen.getByRole("tree"), { key: "Backspace", code: "Backspace", repeat: true });
+      expect(mocks.execute).not.toHaveBeenCalledWith("vcs.shelf.delete", expect.anything());
+      act(() => useKeymap.setState({ preset: "vscode-macos", overrides: {} }));
+      fireEvent.keyDown(screen.getByRole("tree"), { key: "Delete", code: "Delete" });
+      expect(mocks.execute).toHaveBeenCalledWith("vcs.shelf.delete", { id: "work", path: undefined });
+    } finally {
+      useKeymap.setState(keymap, true);
+      usePlatform.setState(platform, true);
+    }
+  });
+
   it("leaves Delete pressed on the toolbars to the toolbars", async () => {
     act(() => useProject.setState({ settings: { vcs: { commit: { nonModal: false } } } as never }));
     render(<ShelfPanel />);

@@ -455,6 +455,7 @@ async fn local_deployment_runs_on_the_project_host() {
         "remote_mkdir",
         "remote_rename",
         "remote_download_into",
+        "http_environment_sources",
         "http_environments",
         "http_execute",
         "http_history",

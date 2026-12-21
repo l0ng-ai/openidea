@@ -159,10 +159,12 @@ impl Shared {
         self.filter.read().clone()
     }
 
-    pub(crate) fn set_filter(&self, filter: PathFilter) {
-        *self.filter.write() = std::sync::Arc::new(filter);
+    /// Returns the filter it replaced.
+    pub(crate) fn replace_filter(&self, filter: std::sync::Arc<PathFilter>) -> std::sync::Arc<PathFilter> {
+        let previous = std::mem::replace(&mut *self.filter.write(), filter);
         // Folders may have left the scope; one that stays pays at most one more pass.
         self.miscounted.lock().clear();
+        previous
     }
 
     pub(crate) fn enqueue(&self, job: Job) {
@@ -1236,7 +1238,10 @@ impl Shared {
         if !rule_dirs.is_empty() {
             {
                 let mut filter = self.filter.write();
-                *filter = std::sync::Arc::new(filter.reload());
+                let reloaded = std::sync::Arc::new(filter.reload());
+                // New ignore rules can change which folders are walked as roots of their own.
+                rescan |= filter.reopened(&reloaded).is_none();
+                *filter = reloaded;
             }
             rule_dirs.sort();
             rule_dirs.dedup();
@@ -1248,8 +1253,15 @@ impl Shared {
             }
             if !rescan {
                 self.scan(Some(&roots), &[], None, SystemTime::now());
-                changed.retain(|p| !roots.iter().any(|root| p.starts_with(root)));
-                removed.retain(|p| !roots.iter().any(|root| p.starts_with(root)));
+                // That scan leaves out content roots nested below the folders: paths there stay queued.
+                let filter = self.filter();
+                let covered = |p: &PathBuf| {
+                    roots.iter().any(|root| {
+                        p.starts_with(root) && !filter.roots_below(root).any(|(_, nested)| p.starts_with(nested))
+                    })
+                };
+                changed.retain(|p| !covered(p));
+                removed.retain(|p| !covered(p));
             }
         }
         if rescan {
@@ -1769,6 +1781,95 @@ mod metric_tests {
         let roots = ScanStaleRoots::new(trees.as_deref(), &shallow_dirs);
         let per_path: usize = paths.iter().map(|p| roots.contains_with_comparisons(p).1).sum();
         assert_eq!(opt_cmp, per_path, "one ancestor walk (plus shallow parent check) per indexed path");
+    }
+
+    /// `set_scope` queues a reopened folder as removed: excluded, deleted and reopened before
+    /// the worker ran, its old files go.
+    #[test]
+    fn a_folder_reopened_after_it_was_deleted_leaves_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("build")).unwrap();
+        std::fs::write(root.join("build/gen.rs"), "fn generated() {}\n").unwrap();
+        std::fs::write(root.join("keep.rs"), "fn kept() {}\n").unwrap();
+        let shared = shared(&root);
+        shared.scan(None, &[], None, SystemTime::now()).unwrap();
+        assert_eq!(shared.data.read().file_count, 2);
+
+        std::fs::remove_dir_all(root.join("build")).unwrap();
+        // `/build` added then dropped again, both queued before the worker ran.
+        let filter = |excludes: &[&str]| {
+            let excludes: Vec<String> = excludes.iter().map(|e| (*e).to_owned()).collect();
+            Arc::new(PathFilter::new(&root, &crate::IndexRoots::from(Vec::new()), &excludes))
+        };
+        let (before, excluded, reopened) = (shared.filter(), filter(&["/build"]), filter(&[]));
+        let mut jobs = crate::scope_jobs(&before, &excluded);
+        jobs.extend(crate::scope_jobs(&excluded, &reopened));
+        shared.replace_filter(reopened);
+        shared.process(jobs);
+
+        let data = shared.data.read();
+        assert_eq!(data.file_count, 1);
+        assert!(data.get(&root.join("build/gen.rs")).is_none());
+    }
+
+    /// Ignore rules that change in the same batch rescan the project's folder, whose walk leaves
+    /// a content root nested in an ignored folder to its own walk: a folder reopened there is not
+    /// covered by that scan.
+    #[test]
+    fn a_folder_reopened_in_a_nested_content_root_is_walked_beside_an_ignore_rule_rescan() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
+        let sdk = root.join("vendor/sdk");
+        std::fs::create_dir_all(sdk.join("build")).unwrap();
+        std::fs::write(root.join(".gitignore"), "vendor/\n").unwrap();
+        std::fs::write(sdk.join("build/Foo.java"), "class Foo {}\n").unwrap();
+        let roots = |excludes: &[&str]| crate::IndexRoots {
+            include_root: true,
+            folders: vec![sdk.clone()],
+            excludes: [(sdk.clone(), excludes.iter().map(|e| (*e).to_owned()).collect())].into(),
+        };
+        let shared = shared(&root);
+        shared.replace_filter(Arc::new(PathFilter::new(&root, &roots(&["/build"]), &[])));
+        shared.scan(None, &[], None, SystemTime::now()).unwrap();
+        let indexed = |name: &str| shared.data.read().get(&sdk.join(name)).is_some();
+        assert!(!indexed("build/Foo.java"));
+
+        let next = Arc::new(PathFilter::new(&root, &roots(&[]), &[]));
+        let mut jobs = vec![Job::IgnoreRules(vec![root.clone()])];
+        jobs.extend(crate::scope_jobs(&shared.replace_filter(next.clone()), &next));
+        shared.process(jobs);
+
+        assert!(indexed("build/Foo.java"));
+    }
+
+    /// A content root resolving elsewhere when ignore rules reload is walked again: the scope
+    /// changes compare filters, so a reload must not leave one in place that walks other folders.
+    #[cfg(unix)]
+    #[test]
+    fn ignore_rules_reloading_a_content_root_that_now_resolves_elsewhere_walk_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(dir.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        for (v, name) in [("v1", "Old"), ("v2", "New")] {
+            std::fs::create_dir_all(base.join(v)).unwrap();
+            std::fs::write(base.join(v).join(format!("{name}.java")), format!("class {name} {{}}\n")).unwrap();
+        }
+        let link = base.join("current");
+        std::os::unix::fs::symlink(base.join("v1"), &link).unwrap();
+        let shared = shared(&root);
+        shared.replace_filter(Arc::new(PathFilter::new(&root, &crate::IndexRoots::from(vec![link.clone()]), &[])));
+        shared.scan(None, &[], None, SystemTime::now()).unwrap();
+        assert!(shared.data.read().get(&base.join("v1/Old.java")).is_some());
+
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(base.join("v2"), &link).unwrap();
+        shared.process(vec![Job::IgnoreRules(vec![root.clone()])]);
+
+        let data = shared.data.read();
+        assert!(data.get(&base.join("v1/Old.java")).is_none());
+        assert!(data.get(&base.join("v2/New.java")).is_some());
     }
 
     #[test]
@@ -2395,7 +2496,11 @@ mod metric_tests {
         let root = ide_core::canonicalize(root).unwrap();
         let mut shared = shared(&root);
         let excludes = ["**/node_modules".to_owned()];
-        shared.set_filter(PathFilter::new(&root, &crate::IndexRoots::from(Vec::new()), &excludes));
+        shared.replace_filter(std::sync::Arc::new(PathFilter::new(
+            &root,
+            &crate::IndexRoots::from(Vec::new()),
+            &excludes,
+        )));
         shared.store = Some(Store::open(&dir.path().join("cache"), &root, "stat-threads").unwrap());
         let guard = || SystemTime::now() + std::time::Duration::from_secs(2);
         shared.scan(None, &[], None, guard()).unwrap();
@@ -2567,7 +2672,11 @@ mod metric_tests {
             let mut shared = shared(&root);
             // The default files.exclude, plus the flat case's logs.
             let excludes = ["**/.git", "**/node_modules", "**/target", "**/*.log"].map(String::from);
-            shared.set_filter(PathFilter::new(&root, &crate::IndexRoots::from(Vec::new()), &excludes));
+            shared.replace_filter(std::sync::Arc::new(PathFilter::new(
+                &root,
+                &crate::IndexRoots::from(Vec::new()),
+                &excludes,
+            )));
             shared.store = Some(Store::open(&tmp.path().join("cache"), &root, "snapshot-bench").unwrap());
             let guard = || SystemTime::now() + std::time::Duration::from_secs(5);
             let t = Instant::now();

@@ -494,6 +494,24 @@ impl AutomationService {
         }
     }
 
+    /// Live local agent processes owned by headless retained project managers or the chat-only manager.
+    pub fn running_agent_processes(&self) -> Vec<(Option<PathBuf>, ide_agent::AgentProcess)> {
+        let headless: Vec<(PathBuf, Arc<AgentManager>)> =
+            self.headless_agents.lock().iter().map(|(root, mgr)| (root.clone(), mgr.clone())).collect();
+        let mut out = Vec::new();
+        for (root, mgr) in headless {
+            for proc in mgr.running_processes() {
+                out.push((Some(root.clone()), proc));
+            }
+        }
+        if let Some(chat) = self.chat_agents.lock().clone() {
+            for proc in chat.running_processes() {
+                out.push((None, proc));
+            }
+        }
+        out
+    }
+
     #[cfg(test)]
     pub(crate) fn test_headless_agents(&self, host: &Host, root: &Path) -> IdeResult<Arc<AgentManager>> {
         self.resolve_project_agents(host, root)

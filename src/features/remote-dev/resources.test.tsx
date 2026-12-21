@@ -561,4 +561,72 @@ describe("remote resources widget and dashboard", () => {
     expect(screen.getByRole("columnheader", { name: "Memory" }).getAttribute("aria-sort")).toBe("descending");
     expect(pidsIn("Debug adapters & processes")[0]).toBe("PID 304 · 2 processes");
   });
+
+  it("expands multi-process agent rows and confirms ending an individual child process", async () => {
+    const remoteCalls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+    useProject.setState((s) => ({
+      project: s.project
+        ? { ...s.project, trusted: true }
+        : ({ name: "checkout-api", displayName: "checkout-api", root: "/work/checkout-api", trusted: true } as never),
+    }));
+    const withAgent: HostMetrics = {
+      ...sampleMetrics,
+      processes: [
+        ...sampleMetrics.processes,
+        {
+          category: "agent",
+          label: "GitHub Copilot",
+          detail: "Fix worker latency · checkout-api",
+          pid: 500,
+          processes: 3,
+          bytes: 3400 * MB,
+          cpuPercent: 129,
+          children: [
+            { pid: 502, label: "rustc", detail: "worker", bytes: 3200 * MB, cpuPercent: 128, isSelf: false },
+            { pid: 500, label: "copilot", detail: null, bytes: 140 * MB, cpuPercent: 0, isSelf: true },
+            { pid: 501, label: "openidea", detail: "MCP", bytes: 10 * MB, cpuPercent: 0, isSelf: false },
+          ],
+        },
+      ],
+    };
+    mockIPC((cmd, payload) => {
+      if (cmd === "remote_invoke") {
+        const p = payload as { cmd: string; args: string };
+        remoteCalls.push({ cmd: p.cmd, args: JSON.parse(p.args) as Record<string, unknown> });
+        if (p.cmd === "host_end_process") return JSON.stringify(true);
+        if (p.cmd === "host_metrics") return JSON.stringify(withAgent);
+      }
+      return null;
+    });
+    act(() => enableRemote(sshSession("dev@orbit-vm")));
+
+    render(
+      <RemoteResourcesDashboard
+        hostLabel="SSH: dev@orbit-vm"
+        metrics={withAgent}
+        rttMs={18}
+        history={[{ cpuPercent: 34, memoryPercent: 37.5, netBytesPerSec: 1000, diskBytesPerSec: null, rttMs: 18 }]}
+      />,
+    );
+
+    const agentsGroup = screen.getByRole("group", { name: "Agents" });
+    expect(agentsGroup.textContent).toContain("GitHub Copilot");
+    expect(agentsGroup.textContent).toContain("+2");
+    expect(screen.queryByText("rustc")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand GitHub Copilot" }));
+    expect(agentsGroup.textContent).toContain("rustc");
+    expect(agentsGroup.textContent).toContain("self");
+    expect(screen.queryByRole("button", { name: "End Process copilot" })).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "End Process rustc" }));
+    });
+    const confirm = screen.getByRole("dialog", { name: "End Remote Process" });
+    expect(confirm.textContent).toContain("End 'rustc' (PID 502) on the remote host?");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "End Process" }));
+    });
+    expect(remoteCalls).toContainEqual({ cmd: "host_end_process", args: { pid: 502 } });
+  });
 });

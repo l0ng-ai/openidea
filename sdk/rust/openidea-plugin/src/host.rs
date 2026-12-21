@@ -274,6 +274,27 @@ mod imp {
         wit::ui::pick_many(title, &pick_items(items)).map_err(error)
     }
 
+    pub fn pick_search(
+        title: &str,
+        initial: &[PickItem],
+        multiple: bool,
+        mut search: impl FnMut(&str, Option<&str>) -> Result<PickPage, Error>,
+    ) -> Result<Option<Vec<String>>, Error> {
+        use wit::ui::PickStep;
+        let mut step = wit::ui::pick_search(title, &pick_items(initial), multiple).map_err(error)?;
+        loop {
+            match step {
+                PickStep::Finished(keys) => return Ok(keys),
+                PickStep::Search(query) => {
+                    let page = search(&query.text, query.cursor.as_deref())
+                        .map(|page| wit::ui::PickPage { items: pick_items(&page.items), next: page.next })
+                        .map_err(|err| err.to_string());
+                    step = wit::ui::pick_reply(page.as_ref().map_err(String::as_str)).map_err(error)?;
+                }
+            }
+        }
+    }
+
     pub fn input(prompt: &str, value: Option<&str>) -> Result<Option<String>, Error> {
         wit::ui::input(prompt, value).map_err(error)
     }
@@ -689,6 +710,10 @@ mod imp {
         wit::vcs::fetch(p).map_err(error)
     }
 
+    pub fn vcs_mark_resolved(p: &ProjectRes, path: &str) -> Result<(), Error> {
+        wit::vcs::mark_resolved(p, path).map_err(error)
+    }
+
     pub fn vcs_remotes(p: &ProjectRes) -> Result<Vec<(String, String)>, Error> {
         wit::vcs::remotes(p).map_err(error)
     }
@@ -778,6 +803,10 @@ mod imp {
 
     pub fn begin_task(title: &str, cancellable: bool) -> TaskRes {
         wit::tasks::begin(title, cancellable)
+    }
+
+    pub fn begin_detached_task(id: &str, title: &str) -> Result<TaskRes, Error> {
+        wit::tasks::begin_detached(id, title).map_err(error)
     }
 
     pub fn task_report(t: &TaskRes, done: u32, total: Option<u32>, message: Option<&str>) {
@@ -2228,6 +2257,17 @@ impl Project {
         imp::vcs_fetch(&self.inner)
     }
 
+    /// Marks the conflicted file at `path` (absolute or project-relative) resolved with its
+    /// content on disk, as the built-in merge editor's Apply does: Git stages it, Subversion
+    /// runs `svn resolve --accept working`. The Conflicts dialog and the Commit window then
+    /// refresh, and the dialog comes back while the repository has other conflicts. A file
+    /// outside the project or not in conflict is `Error::Invalid`. Call it after writing the
+    /// merge result, typically from the editor a `[[contributes.mergeEditor]]` command opened
+    /// (API 1.26). Needs `vcs.write` and a trusted project.
+    pub fn vcs_mark_resolved(&self, path: &str) -> Result<(), Error> {
+        imp::vcs_mark_resolved(&self.inner, path)
+    }
+
     /// Project files whose root-relative path matches `glob` (`**/*Mapper.xml`),
     /// at most `limit`, as absolute paths; ignored files are skipped. Needs `project.read`.
     pub fn find_files(&self, glob: &str, limit: u32) -> Result<Vec<String>, Error> {
@@ -2447,9 +2487,10 @@ pub fn setting(key: &str) -> Option<String> {
 /// Opens Settings at one of the plugin's own pages in the window the current
 /// command or event came from (API 1.19): `page` is the `id` of a
 /// `[[contributes.settings.pages]]` entry, `None` for the plugin's settings
-/// node itself. Lets a notice say "change it in Settings" with a button that
+/// node itself, or `#<key>` / `<page>#<key>` to scroll to and focus a specific
+/// setting field. Lets a notice say "change it in Settings" with a button that
 /// goes there. `Invalid` outside a command or event; `NotFound` for an
-/// undeclared page.
+/// undeclared page or setting key.
 pub fn open_settings(page: Option<&str>) -> Result<(), Error> {
     imp::open_settings(page)
 }
@@ -2703,8 +2744,7 @@ pub fn call_budget() -> CallBudget {
     imp::call_budget()
 }
 
-/// Long-running work shown in the status bar; dropping it ends it. While a
-/// task is open, the current call may run for up to 60 s instead of 5 s.
+/// A progress indicator in the status bar. Drop the handle to finish.
 pub struct Task {
     inner: imp::TaskRes,
 }
@@ -2721,9 +2761,18 @@ impl Task {
     }
 }
 
-/// Starts a task (see [`Task`]).
+/// Starts a task for this call, extending its budget to 60 s instead of 5 s.
 pub fn begin_task(title: &str, cancellable: bool) -> Task {
     Task { inner: imp::begin_task(title, cancellable) }
+}
+
+/// Starts a window-bound task that survives across calls without extending
+/// their budgets (API 1.26). Keep the handle until the job finishes. Cancel
+/// delivers [`crate::Event::Other`] with kind `task-cancelled` and the id as
+/// a JSON string, and releases the idle pin. Up to four may be open, each
+/// with a unique 1–128 byte id.
+pub fn begin_detached_task(id: &str, title: &str) -> Result<Task, Error> {
+    imp::begin_detached_task(id, title).map(|inner| Task { inner })
 }
 
 /// Writes to the IDE log, tagged with the plugin id.
@@ -2814,6 +2863,20 @@ pub fn pick_at(title: &str, path: &str, line: u32, items: &[PickItem]) -> Result
 /// Like [`pick`], with any number of items chosen.
 pub fn pick_many(title: &str, items: &[PickItem]) -> Result<Option<Vec<String>>, Error> {
     imp::pick_many(title, items)
+}
+
+/// Opens a searchable picker in a window command or event. The host filters
+/// loaded items immediately, then asks for a page after typing pauses. Reuse
+/// the same key for each item across queries. Errors are displayed for retry.
+/// The callback runs in this invocation with its existing grants and budget.
+/// Returns all chosen keys (one for single selection), or None on dismissal.
+pub fn pick_search(
+    title: &str,
+    initial: &[PickItem],
+    multiple: bool,
+    search: impl FnMut(&str, Option<&str>) -> Result<PickPage, Error>,
+) -> Result<Option<Vec<String>>, Error> {
+    imp::pick_search(title, initial, multiple, search)
 }
 
 /// Asks for a line of text, pre-filled with `value`; `None` when dismissed.

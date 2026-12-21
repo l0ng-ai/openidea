@@ -6,6 +6,7 @@
  */
 import { AGENT_IDLE_RELEASE_LIMITS, DEFAULT_AGENT_SETTINGS } from "@/platform/agentSettings";
 import { DEFAULT_FILE_COLORS, validateFileColors, type FileColorSettings } from "@/platform/fileColors";
+import { validateQuickLists, type QuickListValid } from "../quickLists";
 import { validateScopes, type NamedScope } from "@/platform/scopes";
 import { validateCMake, validateToolchains, type ToolchainValid } from "@/platform/cmakeSettings";
 import { SUPPORTED_LOCALES, type Locale } from "@/platform/i18n";
@@ -108,6 +109,8 @@ export interface ValidSettings extends WorkflowSettings {
   /** Languages & Frameworks › JSON Schema Mappings. */
   jsonSchemas: JsonSchemaMappingValid[];
   fileColors: FileColorSettings;
+  /** Appearance & Behavior › Quick Lists (global). */
+  quickLists: QuickListValid[];
   /** Database › Data Editor and Viewer and Query Execution. */
   database: ReturnType<typeof validateSqlDialectSettings> & {
     /** Data grids shade every second row (IDEA's Data Editor and Viewer › Alternate row colors). */
@@ -287,6 +290,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   scopes: [],
   jsonSchemas: [],
   fileColors: DEFAULT_FILE_COLORS,
+  quickLists: [],
   database: {
     alternateRowColors: false,
     tableColorMapping: DEFAULT_COLOR_MAPPING,
@@ -594,6 +598,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
     scopes: validateScopes(root.scopes),
     jsonSchemas: validateJsonSchemas(root.jsonSchemas),
     fileColors: validateFileColors(root.fileColors),
+    quickLists: validateQuickLists(root.quickLists),
     database: {
       ...validateSqlDialectSettings(root.database),
       alternateRowColors: bool(obj(root.database).alternateRowColors, d.database.alternateRowColors),
@@ -716,6 +721,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       showWorkTime: bool(agents.showWorkTime, d.agents.showWorkTime),
       showUsageLimits: bool(agents.showUsageLimits, d.agents.showUsageLimits),
       showCost: bool(agents.showCost, d.agents.showCost),
+      showClaudeStatusLine: bool(agents.showClaudeStatusLine, d.agents.showClaudeStatusLine),
       smoothText: bool(agents.smoothText, d.agents.smoothText),
       fitWindowWidth: bool(agents.fitWindowWidth, d.agents.fitWindowWidth),
       optimizePromptButton: bool(agents.optimizePromptButton, d.agents.optimizePromptButton),

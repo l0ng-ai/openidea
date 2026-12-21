@@ -408,10 +408,12 @@ export const ToolEntry = memo(function ToolEntry({
   const run = entry.kind === "execute" ? toolRun(entry) : null;
   // Commands lose the `cd <dir> &&` agents start them with; another folder shows as a tag.
   const commandText = entry.command?.trim() || run?.command || null;
-  const fullTitle = (entry.kind === "execute" && commandText) || entry.title || entry.kind;
+  // Copy Command and the tooltip keep the full line the agent ran, shell wrapper included.
+  const fullTitle =
+    (entry.kind === "execute" && (entry.rawCommand?.trim() || commandText)) || entry.title || entry.kind;
   const { title, dir } =
     entry.kind === "execute"
-      ? commandTitle(task, commandText, fullTitle)
+      ? commandTitle(task, commandText, entry.title || fullTitle)
       : { title: shortTitle(task, entry.title || entry.kind), dir: null };
   const isExecuteCard = entry.kind === "execute";
   const isEditCard = entry.diffs.length > 0;

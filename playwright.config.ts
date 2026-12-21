@@ -38,6 +38,7 @@ export default defineConfig({
         "agentChipAlignment.spec.ts",
         "agentSelectionDrag.spec.ts",
         "debugValueLayout.spec.ts",
+        "findInFilesArrows.spec.ts",
         "gitInlineBlameLayout.spec.ts",
         "mobileAgentTasks.spec.ts",
         "mobileWorkspaces.spec.ts",

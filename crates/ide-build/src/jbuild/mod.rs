@@ -1153,53 +1153,85 @@ impl JavaBuild<'_> {
         let mut upstream_failure = None;
         let info = |text: String| BuildMessage { severity: Severity::Info, text, path: None, range: None, code: None };
         for top in tops {
-            // The other reactors are prepared first: this one resolves their linked projects from
-            // what their prepare runs gave (#9365).
+            // Only the other reactors `top` may depend on are prepared first: this one resolves
+            // their linked projects from what their prepare runs gave (#9365), without touching
+            // unrelated sibling reactors in the workspace.
             // The reactors whose prepare run failed, with why. The ones waiting for this build were
             // prepared before it, and are offered as they were.
             let mut skip: HashMap<String, String> = HashMap::new();
-            if matches!(top, Reactor::Maven(_)) {
-                let others = self.other_maven_reactors(top);
-                // A reactor prepared before a linked project it uses was offered is prepared again,
-                // until what this one is offered stops changing.
-                let mut offered = None;
-                loop {
-                    for other in &others {
-                        // One that failed is tried again: what it was offered changed.
-                        if nest.building.contains(&other.key()) {
-                            continue;
-                        }
-                        let (workspace, _) = self.linked_workspace(*other, &skip, &nest.models);
-                        let other_dir = model::reactor_dir(self.cache, &other.key());
-                        let lock = self.service.lock(&other_dir);
-                        let _guard = lock.lock().unwrap();
-                        match self.prepared(*other, &other_dir, BuildKind::Build, cancel, &nested, &workspace)? {
-                            Some(prepared) => {
-                                skip.remove(&other.key());
-                                nest.models.insert(other.key(), prepared);
-                            }
-                            None => {
-                                nest.models.remove(&other.key());
-                                skip.insert(other.key(), "the IDE could not prepare its build".to_owned());
-                            }
-                        }
-                    }
-                    let now: Vec<String> =
-                        self.linked_workspace(top, &skip, &nest.models).0.into_iter().map(|l| l.coordinates).collect();
-                    if offered.as_ref() == Some(&now) {
-                        break;
-                    }
-                    offered = Some(now);
-                }
-            }
-            let (linked, kept) = self.linked_workspace(top, &skip, &nest.models);
             let dir = model::reactor_dir(self.cache, &top.key());
             let lock = self.service.lock(&dir);
-            let _guard = lock.lock().unwrap();
-            let Some(reactor_model) = self.prepared(top, &dir, kind, cancel, &nested, &linked)? else {
-                // The build tool's own build reports why (a build script error, a version the
-                // extension doesn't load in).
-                return Ok(Built::Unsupported(format!("{} could not prepare the build", top.name())));
+            let (reactor_model, linked, kept, _guard) = loop {
+                if matches!(top, Reactor::Maven(_)) {
+                    // A reactor prepared before a linked project it uses was offered is prepared
+                    // again, until what this one is offered (and the discovered dependency graph)
+                    // stops changing.
+                    let mut offered: Option<Vec<WorkspaceOffer>> = None;
+                    let mut passes = 0usize;
+                    loop {
+                        let others = self.relevant_maven_reactors(top, nest);
+                        if others.is_empty() {
+                            break;
+                        }
+                        let mut discovered_in_others = false;
+                        for other in &others {
+                            // One that failed is tried again: what it was offered changed.
+                            if nest.building.contains(&other.key()) {
+                                continue;
+                            }
+                            let (workspace, _) = self.linked_workspace(*other, &skip, nest);
+                            let other_dir = model::reactor_dir(self.cache, &other.key());
+                            let lock = self.service.lock(&other_dir);
+                            let _guard = lock.lock().unwrap();
+                            let (prepared, fresh) = self.prepared_cached(
+                                *other,
+                                &other_dir,
+                                BuildKind::Build,
+                                cancel,
+                                &nested,
+                                &workspace,
+                                nest,
+                            )?;
+                            match prepared {
+                                Some(prepared) => {
+                                    skip.remove(&other.key());
+                                    if fresh && self.discover_workspace_reactors(*other, &prepared, nest) {
+                                        discovered_in_others = true;
+                                    }
+                                    nest.models.insert(other.key(), prepared);
+                                }
+                                None => {
+                                    nest.models.remove(&other.key());
+                                    skip.insert(other.key(), "the IDE could not prepare its build".to_owned());
+                                }
+                            }
+                        }
+                        let (now_linked, _) = self.linked_workspace(top, &skip, nest);
+                        let now = workspace_offer(&now_linked, &nest.model_gen);
+                        passes += 1;
+                        if !discovered_in_others && (offered.as_ref() == Some(&now) || passes >= others.len() + 2) {
+                            break;
+                        }
+                        offered = Some(now);
+                    }
+                }
+                let (linked, kept) = self.linked_workspace(top, &skip, nest);
+                let guard = lock.lock().unwrap();
+                let (Some(reactor_model), fresh) =
+                    self.prepared_cached(top, &dir, kind, cancel, &nested, &linked, nest)?
+                else {
+                    // The build tool's own build reports why (a build script error, a version the
+                    // extension doesn't load in).
+                    return Ok(Built::Unsupported(format!("{} could not prepare the build", top.name())));
+                };
+                // If `top` resolved an installed jar of another workspace reactor that was not
+                // statically referenced (e.g. transitively through an external library), prepare
+                // that reactor and re-prepare `top` with it offered.
+                if fresh && self.discover_workspace_reactors(top, &reactor_model, nest) {
+                    drop(guard);
+                    continue;
+                }
+                break (reactor_model, linked, kept, guard);
             };
             nest.models.insert(top.key(), reactor_model.clone());
             let mut force = BTreeSet::new();
@@ -1351,7 +1383,8 @@ impl JavaBuild<'_> {
         let mut out: Vec<&maven::MavenProject> = Vec::new();
         for (project, test) in projects {
             let set = project.set(*test);
-            for entry in set.classpath.iter().chain(&set.runtime_classpath) {
+            let processors = set.compiler.iter().flat_map(|c| c.processor_path.iter().flatten());
+            for entry in set.classpath.iter().chain(&set.runtime_classpath).chain(processors) {
                 let Some(candidates) = entry.file_name().and_then(|n| n.to_str()).and_then(|n| by_jar.get(n)) else {
                     continue;
                 };
@@ -1375,11 +1408,147 @@ impl JavaBuild<'_> {
         out
     }
 
-    /// The Maven reactors of the workspace other than `top`.
-    fn other_maven_reactors(&self, top: Reactor) -> Vec<Reactor<'_>> {
-        let own = top.key();
-        let projects = self.model.maven.iter().flat_map(|m| m.projects.iter().filter(|p| !p.aggregated));
-        projects.map(Reactor::Maven).filter(|r| r.key() != own).collect()
+    /// The reactor's model prepared in this outer build, else its on-disk record (cached once per
+    /// outer build).
+    fn recorded_model<'a>(&self, key: &str, nest: &'a mut Nesting) -> Option<&'a ReactorModel> {
+        if let Some(model) = nest.models.get(key) {
+            return Some(model);
+        }
+        nest.disk_models
+            .entry(key.to_owned())
+            .or_insert_with(|| model::load_record(&model::reactor_dir(self.cache, key)).map(|r| r.model))
+            .as_ref()
+    }
+
+    /// Seeds `nest.extra_reactors` for `reactor` with any other workspace reactors whose outputs
+    /// appear in its previously recorded model (or whose installed jar appears after a fallback
+    /// prepare), so dynamically discovered reactors survive across launches without invalidating
+    /// the prepare cache.
+    fn seed_extra_reactors(&self, reactor: Reactor, nest: &mut Nesting) {
+        let key = reactor.key();
+        if !nest.seeded.insert(key.clone()) {
+            return;
+        }
+        let Some(m) = &self.model.maven else { return };
+        let Some(recorded) = self.recorded_model(&key, nest).cloned() else { return };
+        let other_roots: Vec<(&str, PathBuf)> = m
+            .projects
+            .iter()
+            .filter(|p| !p.aggregated && p.dir != key)
+            .map(|p| (p.dir.as_str(), model::output_root(self.cache, &p.dir)))
+            .collect();
+        if other_roots.is_empty() {
+            return;
+        }
+        let mut found = HashSet::new();
+        for p in &recorded.projects {
+            for set in [&p.main, &p.test] {
+                let processors = set.compiler.iter().flat_map(|c| c.processor_path.iter().flatten());
+                for path in set.classpath.iter().chain(&set.runtime_classpath).chain(processors) {
+                    for (other_dir, root) in &other_roots {
+                        if path.starts_with(root) {
+                            found.insert((*other_dir).to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        if model::reactor_dir(self.cache, &key).join("fallback.txt").is_file() {
+            let all_sets: Vec<(&ProjectModel, bool)> =
+                recorded.projects.iter().flat_map(|p| [(p, false), (p, true)]).collect();
+            for p in self.workspace_artifacts(reactor, &all_sets) {
+                if let Some(r) = maven_reactor_dir(m, &p.dir)
+                    && r.dir != key
+                {
+                    found.insert(r.dir.clone());
+                }
+            }
+        }
+        if !found.is_empty() {
+            nest.extra_reactors.entry(key).or_default().extend(found);
+        }
+    }
+
+    /// Records any workspace reactors whose installed jar `model` still resolved, returning `true`
+    /// when a previously unknown dependency reactor was discovered for `reactor`.
+    fn discover_workspace_reactors(&self, reactor: Reactor, model: &ReactorModel, nest: &mut Nesting) -> bool {
+        let Some(m) = &self.model.maven else { return false };
+        if !matches!(reactor, Reactor::Maven(_)) {
+            return false;
+        }
+        let own = reactor.key();
+        let already: HashSet<String> =
+            self.relevant_maven_reactors(reactor, nest).into_iter().map(|r| r.key()).collect();
+        let all_sets: Vec<(&ProjectModel, bool)> =
+            model.projects.iter().flat_map(|p| [(p, false), (p, true)]).collect();
+        let mut discovered = false;
+        for p in self.workspace_artifacts(reactor, &all_sets) {
+            if let Some(r) = maven_reactor_dir(m, &p.dir)
+                && r.dir != own
+                && !already.contains(&r.dir)
+                && !nest.building.contains(&r.dir)
+                && nest.extra_reactors.entry(own.clone()).or_default().insert(r.dir.clone())
+            {
+                discovered = true;
+            }
+        }
+        discovered
+    }
+
+    /// Direct static Maven reactor dependencies of `cur`, computed once per reactor and cached in
+    /// `nest.static_deps`.
+    fn direct_static_reactors(
+        &self,
+        m: &maven::MavenModel,
+        cur: &maven::MavenProject,
+        nest: &mut Nesting,
+    ) -> Vec<String> {
+        if let Some(cached) = nest.static_deps.get(&cur.dir) {
+            return cached.clone();
+        }
+        let refs = reactor_coord_refs(self.root, m, cur);
+        let mut deps = Vec::new();
+        if !refs.is_empty() {
+            for cand in m.projects.iter().filter(|p| !p.aggregated && p.dir != cur.dir) {
+                let members = reactor_projects_of(m, cand);
+                if members.iter().any(|p| refs.iter().any(|r| coord_matches(r, p))) {
+                    deps.push(cand.dir.clone());
+                }
+            }
+        }
+        nest.static_deps.insert(cur.dir.clone(), deps.clone());
+        deps
+    }
+
+    /// Other Maven reactors in the workspace that `top` may (transitively) depend on based on
+    /// static POM references, previously recorded outputs, and any dynamically discovered reactors.
+    fn relevant_maven_reactors<'a>(&'a self, top: Reactor<'a>, nest: &mut Nesting) -> Vec<Reactor<'a>> {
+        let Some(m) = &self.model.maven else { return Vec::new() };
+        let Reactor::Maven(top_project) = top else { return Vec::new() };
+        let all_tops: Vec<&maven::MavenProject> = m.projects.iter().filter(|p| !p.aggregated).collect();
+        if all_tops.len() <= 1 {
+            return Vec::new();
+        }
+        let by_dir: HashMap<&str, &maven::MavenProject> = all_tops.iter().map(|r| (r.dir.as_str(), *r)).collect();
+        let mut visited: HashSet<String> = HashSet::from([top_project.dir.clone()]);
+        let mut selected: HashSet<String> = HashSet::new();
+        let mut queue: VecDeque<&maven::MavenProject> = VecDeque::from([top_project]);
+        while let Some(cur) = queue.pop_front() {
+            self.seed_extra_reactors(Reactor::Maven(cur), nest);
+            let mut next_dirs = self.direct_static_reactors(m, cur, nest);
+            if let Some(extras) = nest.extra_reactors.get(&cur.dir) {
+                next_dirs.extend(extras.iter().cloned());
+            }
+            for dir in next_dirs {
+                if let Some(cand) = by_dir.get(dir.as_str())
+                    && visited.insert(dir.clone())
+                {
+                    selected.insert(dir);
+                    queue.push_back(cand);
+                }
+            }
+        }
+        all_tops.into_iter().filter(|r| selected.contains(&r.dir)).map(Reactor::Maven).collect()
     }
 
     /// The linked Maven projects of other reactors that `top`'s prepare run resolves as Maven
@@ -1387,25 +1556,23 @@ impl JavaBuild<'_> {
     /// prepare run gave them (its profiles and properties applied) and their outputs, in place
     /// of the installed artifacts (#9365). The others stay installed, by project folder with
     /// why: the reactors in `skip` (with the reason), and projects the IDE doesn't build.
-    /// `models`: the reactors' models prepared in this build, used before what the records hold.
     fn linked_workspace(
         &self,
         top: Reactor,
         skip: &HashMap<String, String>,
-        models: &HashMap<String, ReactorModel>,
+        nest: &mut Nesting,
     ) -> (Vec<Linked>, HashMap<PathBuf, String>) {
         let mut linked = Vec::new();
         let mut kept = HashMap::new();
         let Some(m) = &self.model.maven else { return (linked, kept) };
-        for other in self.other_maven_reactors(top) {
+        for other in self.relevant_maven_reactors(top, nest) {
             let Reactor::Maven(other_top) = other else { continue };
             let dir = model::reactor_dir(self.cache, &other.key());
             let record = match skip.get(&other.key()) {
                 Some(reason) => Err(reason.clone()),
-                None => models
-                    .get(&other.key())
+                None => self
+                    .recorded_model(&other.key(), nest)
                     .cloned()
-                    .or_else(|| model::load_record(&dir).map(|r| r.model))
                     .ok_or_else(|| "the IDE could not prepare its build".to_owned()),
             };
             // A reactor using this one's outputs depends on it: offered back, each would build
@@ -1468,8 +1635,43 @@ impl JavaBuild<'_> {
         (linked, kept)
     }
 
-    /// The reactor's model, from the record when it is current, else from a prepare run.
-    /// `None` when the prepare run failed.
+    /// Per-outer-build memoized wrapper around [`Self::prepared`]: skips re-hashing inputs when
+    /// `top` was already checked with the exact same offered workspace in this outer build.
+    /// Returns `(model, fresh)` where `fresh` is `false` on an in-memory hit.
+    #[allow(clippy::too_many_arguments)]
+    fn prepared_cached(
+        &self,
+        top: Reactor,
+        dir: &Path,
+        kind: BuildKind,
+        cancel: &CancellationToken,
+        on_event: &(dyn Fn(BuildEvent) + Sync),
+        workspace: &[Linked],
+        nest: &mut Nesting,
+    ) -> IdeResult<(Option<ReactorModel>, bool)> {
+        let key = top.key();
+        let offer = workspace_offer(workspace, &nest.model_gen);
+        if kind != BuildKind::Rebuild
+            && let Some((prev_offer, prev_model)) = nest.prepared.get(&key)
+            && *prev_offer == offer
+        {
+            return Ok((prev_model.clone(), false));
+        }
+        let (model, ran) = match self.prepared(top, dir, kind, cancel, on_event, workspace)? {
+            Some((model, ran)) => (Some(model), ran),
+            None => (None, true),
+        };
+        let status_changed = nest.prepared.get(&key).is_some_and(|(_, prev)| prev.is_some() != model.is_some());
+        if ran || status_changed {
+            *nest.model_gen.entry(key.clone()).or_default() += 1;
+            nest.disk_models.remove(&key);
+        }
+        nest.prepared.insert(key, (offer, model.clone()));
+        Ok((model, true))
+    }
+
+    /// The reactor's model, from the record when it is current, else from a prepare run, along
+    /// with whether a prepare run actually executed. `None` when the prepare run failed.
     fn prepared(
         &self,
         top: Reactor,
@@ -1478,7 +1680,7 @@ impl JavaBuild<'_> {
         cancel: &CancellationToken,
         on_event: &(dyn Fn(BuildEvent) + Sync),
         workspace: &[Linked],
-    ) -> IdeResult<Option<ReactorModel>> {
+    ) -> IdeResult<Option<(ReactorModel, bool)>> {
         let out = model::output_root(self.cache, &top.key());
         let model_file = dir.join("model.json");
         // The Maven run without the linked projects, when it has some.
@@ -1536,7 +1738,7 @@ impl JavaBuild<'_> {
             if let Ok(text) = std::fs::read_to_string(dir.join("fallback.txt")) {
                 on_event(BuildEvent::Output { text, stderr: false });
             }
-            return Ok(Some(record.model));
+            return Ok(Some((record.model, false)));
         }
         on_event(BuildEvent::Progress {
             message: format!("Generating sources and reading the {} build", top.name()),
@@ -1579,7 +1781,7 @@ impl JavaBuild<'_> {
                 model::write_json(&state_path(dir, project, test, "resources"), &stamp)?;
             }
         }
-        Ok(Some(reactor_model))
+        Ok(Some((reactor_model, true)))
     }
 
     /// Processes the resources that changed since they were last processed, with the build
@@ -1943,6 +2145,43 @@ struct Nesting {
     done: HashSet<(PathBuf, bool)>,
     /// The reactors' models prepared so far, by key.
     models: HashMap<String, ReactorModel>,
+    /// On-disk recorded models loaded on demand during this outer build, by key.
+    disk_models: HashMap<String, Option<ReactorModel>>,
+    /// Cached direct static reactor references (`reactor.dir -> other reactor dirs`), computed
+    /// lazily once per reactor so POM XML is parsed at most once per outer build.
+    static_deps: HashMap<String, Vec<String>>,
+    /// Extra reactors discovered dynamically (from previous recorded models or post-prepare
+    /// `workspace_artifacts`), by reactor key.
+    extra_reactors: HashMap<String, HashSet<String>>,
+    /// Reactors whose `extra_reactors` were already seeded from their recorded model.
+    seeded: HashSet<String>,
+    /// Cached `prepared()` results within this outer build: `reactor.key() -> (offer, model)`.
+    prepared: HashMap<String, (Vec<WorkspaceOffer>, Option<ReactorModel>)>,
+    /// Monotonic generation per reactor, bumped whenever a prepare run executes or flips status.
+    model_gen: HashMap<String, u64>,
+}
+
+/// Snapshot of the linked workspace offered to a reactor's prepare run.
+#[derive(Clone, PartialEq, Eq)]
+struct WorkspaceOffer {
+    coordinates: String,
+    pom: PathBuf,
+    main: PathBuf,
+    test: Option<PathBuf>,
+    reactor_gen: u64,
+}
+
+fn workspace_offer(workspace: &[Linked], model_gen: &HashMap<String, u64>) -> Vec<WorkspaceOffer> {
+    workspace
+        .iter()
+        .map(|l| WorkspaceOffer {
+            coordinates: l.coordinates.clone(),
+            pom: l.pom.clone(),
+            main: l.main.clone(),
+            test: l.test.clone(),
+            reactor_gen: model_gen.get(&l.reactor).copied().unwrap_or(0),
+        })
+        .collect()
 }
 
 /// A linked Maven project of another reactor, resolved from the workspace.
@@ -1964,6 +2203,88 @@ impl PartialEq for Linked {
     fn eq(&self, other: &Self) -> bool {
         self.module == other.module
     }
+}
+
+/// A coordinate reference from a Maven model or POM file, used to find other workspace reactors
+/// a reactor may depend on before preparing them.
+struct CoordRef {
+    group_id: Option<String>,
+    artifact_id: String,
+    version: Option<String>,
+}
+
+fn coord_matches(r: &CoordRef, p: &maven::MavenProject) -> bool {
+    if r.artifact_id != p.artifact_id {
+        return false;
+    }
+    if let Some(g) = &r.group_id
+        && !g.contains("${")
+        && !p.group_id.is_empty()
+        && !p.group_id.contains("${")
+        && g != &p.group_id
+    {
+        return false;
+    }
+    if let Some(v) = &r.version
+        && !v.contains("${")
+        && !v.starts_with(['[', '('])
+        && !p.version.is_empty()
+        && !p.version.contains("${")
+        && v != &p.version
+    {
+        return false;
+    }
+    true
+}
+
+fn collect_dep_refs(deps: &[maven::MavenDependency], out: &mut Vec<CoordRef>) {
+    for d in deps {
+        if !d.artifact_id.is_empty() {
+            out.push(CoordRef {
+                group_id: (!d.group_id.is_empty()).then(|| d.group_id.clone()),
+                artifact_id: d.artifact_id.clone(),
+                version: d.version.clone(),
+            });
+        }
+        collect_dep_refs(&d.children, out);
+    }
+}
+
+fn collect_xml_refs(el: &crate::xml::Element, is_root: bool, out: &mut Vec<CoordRef>) {
+    if el.name == "exclusion" {
+        return;
+    }
+    if !is_root && let Some(artifact_id) = el.text_of("artifactId") {
+        out.push(CoordRef { group_id: el.text_of("groupId"), artifact_id, version: el.text_of("version") });
+    }
+    for child in &el.children {
+        collect_xml_refs(child, false, out);
+    }
+}
+
+fn reactor_coord_refs(root: &Path, m: &maven::MavenModel, top: &maven::MavenProject) -> Vec<CoordRef> {
+    let mut refs = Vec::new();
+    for q in reactor_projects_of(m, top) {
+        collect_dep_refs(&q.dependencies, &mut refs);
+        if let Some(parent) = &q.parent {
+            let mut parts = parent.split(':');
+            if let (Some(g), Some(a)) = (parts.next(), parts.next())
+                && !a.is_empty()
+            {
+                refs.push(CoordRef {
+                    group_id: (!g.is_empty()).then(|| g.to_owned()),
+                    artifact_id: a.to_owned(),
+                    version: parts.next().filter(|v| !v.is_empty()).map(str::to_owned),
+                });
+            }
+        }
+        if let Some(text) = crate::xml::read_text(&subdir(root, &q.pom))
+            && let Some(doc) = crate::xml::parse(&text)
+        {
+            collect_xml_refs(&doc, true, &mut refs);
+        }
+    }
+    refs
 }
 
 /// Why the IDE doesn't compile `projects`, if it doesn't.

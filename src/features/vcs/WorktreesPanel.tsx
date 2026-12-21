@@ -7,6 +7,7 @@ import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { HighlightedText, Icon, IconButton, Menu, Tree, type MenuItem } from "@/ui";
 import { useRowHeight } from "@/ui/density";
+import { deleteShortcut, isDeleteStroke } from "./deleteKey";
 import { confirmDialog } from "./dialogs";
 import { baseName } from "./model";
 import { errorMessage } from "./ops";
@@ -303,6 +304,7 @@ export function WorktreesPanel({ className, listClassName }: { className?: strin
     },
     {
       label: removeLabel,
+      shortcut: deleteShortcut(),
       disabled: busy || !canRemove,
       danger: true,
       run: () => void remove(),
@@ -316,7 +318,18 @@ export function WorktreesPanel({ className, listClassName }: { className?: strin
 
   return (
     <div className={clsx(layout.panel, className)}>
-      <div className={clsx(layout.body, hasReviews && layout.hasReviews)} style={columns}>
+      <div
+        className={clsx(layout.body, hasReviews && layout.hasReviews)}
+        style={columns}
+        onKeyDown={(e) => {
+          // IDEA's Remove Working Tree takes the Delete key ($Delete) in the tree, not on the toolbar.
+          if (e.defaultPrevented || busy || !canRemove || !isDeleteStroke(e.nativeEvent)) return;
+          if (!(e.target instanceof Element) || !e.target.closest('[role="tree"]')) return;
+          e.preventDefault();
+          e.stopPropagation();
+          void remove();
+        }}
+      >
         <div className={layout.toolbar} role="toolbar" aria-label={tx("Worktrees")} aria-orientation="vertical">
           <IconButton
             icon="refresh"

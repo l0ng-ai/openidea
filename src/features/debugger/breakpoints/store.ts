@@ -66,6 +66,7 @@ function sanitize(raw: unknown): BreakpointEntry[] {
         ...(b.suspend === false || (b.suspend === undefined && typeof b.logMessage === "string" && b.logMessage.trim())
           ? { suspend: false }
           : {}),
+        ...(b.suspendPolicy === "thread" ? { suspendPolicy: "thread" as const } : {}),
         ...(b.logHit === true ? { logHit: true } : {}),
       })),
   );

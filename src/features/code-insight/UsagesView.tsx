@@ -13,7 +13,7 @@ import { writeDesktopText } from "@/platform/desktopFiles";
 import { formatMessage, tx, useTx } from "@/platform/i18n";
 import { useEditorPrefs } from "@/platform/editorSettings";
 import { BUNDLED_MONO_FAMILY, monoFontFamily } from "@/platform/fonts";
-import { shortcutLabel } from "@/platform/keymap";
+import { formatBinding, shortcutLabel } from "@/platform/keymap";
 import { basename, relativeDir, useProject } from "@/platform/project";
 import type { RootFolder } from "@/platform/languageSettings";
 import { currentRoots, useEffectiveRoots, type ProjectFileSet } from "@/platform/projectRoots";
@@ -311,7 +311,7 @@ export function UsagesView() {
   if (!search)
     return (
       <EmptyState>
-        <T>Use Find Usages (⌥F7) on a symbol to see its usages here</T>
+        {tx`Use Find Usages (${shortcutLabel("find.usages") ?? formatBinding("Alt+F7")}) on a symbol to see its usages here`}
       </EmptyState>
     );
   const total = usageCount(search.groups);

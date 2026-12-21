@@ -1,8 +1,9 @@
+import { readFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
 import type { ReviewRequest } from "../src/bindings";
 import { expect, test } from "./fixtures";
 
-async function openReview(page: Page, reviewInEditor = false) {
+async function installReview(page: Page, reviewInEditor = false) {
   await page.evaluate(async (reviewInEditor) => {
     if (reviewInEditor) {
       const project = "/src/platform/project.ts";
@@ -32,6 +33,7 @@ async function openReview(page: Page, reviewInEditor = false) {
     });
     setPluginsBackend({
       ...base,
+      webPageUrl: async () => "/compare.html",
       review: async (_plugin: string, _view: string, _id: string, request: ReviewRequest) => {
         const comparisonKey = "config:1-" + stage;
         const notes = (request.kind === "activate" || request.kind === "preview") && request.value.rowKey === "notes";
@@ -84,7 +86,8 @@ async function openReview(page: Page, reviewInEditor = false) {
             directory = request.value;
             break;
           case "locate":
-            if (request.value !== comparisonKey) throw new Error("Comparison unavailable");
+            if (request.value !== comparisonKey && request.value !== "notes:added")
+              throw new Error("Comparison unavailable");
             expanded = true;
             break;
           case "preview":
@@ -110,6 +113,12 @@ async function openReview(page: Page, reviewInEditor = false) {
       ui: [
         {
           pluginId,
+          point: "webTabs",
+          key: "comparison",
+          decl: { id: "comparison", title: "Compare", web: "web/compare.html", review: true },
+        },
+        {
+          pluginId,
           point: "views",
           key: "changes",
           decl: { id: "changes", title: "Changes", location: "left", review: true, reviewInEditor },
@@ -117,6 +126,10 @@ async function openReview(page: Page, reviewInEditor = false) {
       ],
     });
   }, reviewInEditor);
+}
+
+async function openReview(page: Page, reviewInEditor = false) {
+  await installReview(page, reviewInEditor);
   await page.locator('[data-stripe-button="plugin.test.review.changes"]').click();
 }
 
@@ -173,8 +186,11 @@ test("a plugin review browses snapshots in the native tree, preview and read-onl
   await page.evaluate(async () => {
     const store = "/src/features/plugins/store.ts";
     const { usePlugins } = await import(/* @vite-ignore */ store);
-    const [item] = usePlugins.getState().ui;
-    usePlugins.setState({ ui: [{ ...item, decl: { ...item.decl, reviewGeneration: "2" } }] });
+    usePlugins.setState({
+      ui: usePlugins
+        .getState()
+        .ui.map((item: { decl: object }) => ({ ...item, decl: { ...item.decl, reviewGeneration: "2" } })),
+    });
   });
   await expect(pane.getByRole("treeitem")).toHaveCount(3);
   await button("Collapse All").click();
@@ -232,4 +248,74 @@ test("a review preview keeps an unsent comment when selecting another file", asy
   await notes.click();
   await expect(draft).toHaveText("Unsent draft");
   await expect(page.getByRole("tab", { name: "notes.md" })).toHaveCount(1);
+});
+
+async function openComparison(page: Page, key: string) {
+  await page.evaluate(async (key) => {
+    const path = "/src/features/plugins/runtimeUi.tsx";
+    const { handleRuntimeEvent } = await import(/* @vite-ignore */ path);
+    handleRuntimeEvent({
+      type: "openWebTab",
+      pluginId: "test.review",
+      tab: { tabId: "comparison", key, title: key, focus: true, placement: "active" },
+    });
+  }, key);
+}
+
+test("a web tab keeps its own native review within the visible slot", async ({ workbench: page }) => {
+  const bridge = (await readFile("src/features/plugins/views/frame-bridge.js", "utf8")).trim().replace(/;$/, "");
+  const html = await readFile("crates/ide-plugin/tests/fixtures/change-review/web/compare.html", "utf8");
+  await page.route("**/compare.html*", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: html.replace("</head>", () => `<script>(${bridge})(null);</script></head>`),
+    }),
+  );
+  await installReview(page);
+  await openComparison(page, "First");
+  const frame = page.locator('iframe[data-plugin-webview="test.review"]:visible').contentFrame();
+  const pane = page.locator("[data-readonly-review]:visible");
+  const preview = pane.locator(".cm-merge-b .cm-content");
+  await expect(preview).toHaveText("timeout = 20");
+  await expect(preview).toHaveAttribute("contenteditable", "false");
+  await frame.getByRole("button", { name: "notes.md" }).click();
+  await expect(preview).toHaveText("notes");
+  await pane
+    .getByRole("treeitem", { name: /config.toml/ })
+    .last()
+    .click();
+  await expect(preview).toHaveText("timeout = 20");
+  const slot = frame.locator("main");
+  await slot.evaluate((el) => {
+    el.style.flex = "none";
+    el.style.height = "100vh";
+    window.scrollTo(0, 16);
+  });
+  await page.setViewportSize({ width: 1100, height: 700 });
+  await expect
+    .poll(async () => {
+      const box = await slot.boundingBox();
+      const overlay = await pane.locator("..").boundingBox();
+      const iframe = await page.locator('iframe[data-plugin-webview="test.review"]:visible').boundingBox();
+      return (
+        !!box &&
+        !!iframe &&
+        !!overlay &&
+        Math.abs(overlay.y - box.y) < 1 &&
+        Math.abs(overlay.width - box.width) < 1 &&
+        Math.abs(overlay.y + overlay.height - iframe.y - iframe.height) < 1
+      );
+    })
+    .toBe(true);
+  await expect(preview).toHaveText("timeout = 20");
+  await frame.getByRole("button", { name: "notes.md" }).click();
+  await expect(preview).toHaveText("notes");
+  await openComparison(page, "Second");
+  await expect(preview).toHaveText("timeout = 20");
+  await openComparison(page, "First");
+  await expect(preview).toHaveText("notes");
+  await frame.getByRole("button", { name: "Close review" }).click();
+  await expect(pane).toHaveCount(0);
+  await frame.getByRole("button", { name: "config.toml" }).click();
+  await expect(preview).toHaveText("timeout = 20");
 });

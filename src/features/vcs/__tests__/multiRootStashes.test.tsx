@@ -1,7 +1,8 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-const { apply, list, files, action, menu } = vi.hoisted(() => ({
+const { apply, drop, list, files, action, menu } = vi.hoisted(() => ({
   apply: vi.fn(),
+  drop: vi.fn(),
   list: vi.fn(),
   files: vi.fn(),
   action: vi.fn(),
@@ -21,6 +22,7 @@ vi.mock("@/platform/ipc", async (original) => {
 vi.mock("../changeOps", async (original) => ({
   ...(await original<typeof import("../changeOps")>()),
   applyStash: apply,
+  dropStash: drop,
 }));
 vi.mock("@/platform/actions", async (original) => ({
   ...(await original<typeof import("@/platform/actions")>()),
@@ -35,10 +37,20 @@ import { useProject } from "@/platform/project";
 import { useCommit } from "../commitStore";
 import { focusedDiffSource } from "../diffSource";
 import { useVcs } from "../store";
+import { useKeymap } from "@/platform/keymap";
+import { usePlatform } from "@/platform/platformInfo";
+
+const initialKeymap = useKeymap.getState();
+const initialPlatform = usePlatform.getState();
+afterEach(() => {
+  useKeymap.setState(initialKeymap, true);
+  usePlatform.setState(initialPlatform, true);
+});
 
 beforeEach(() => {
   useProject.setState({ settings: null });
   apply.mockReset();
+  drop.mockReset();
   action.mockReset();
   menu.mockReset();
   files.mockReset().mockResolvedValue({
@@ -243,4 +255,38 @@ it("shows repository names as written in Chinese", async () => {
   } finally {
     _resetI18nForTests();
   }
+});
+
+it.each([
+  ["macos", "intellij-macos", "Backspace"],
+  ["windows", "intellij-windows", "Delete"],
+] as const)("drops the selected stash with the keymap's Delete key (%s)", async (os, preset, key) => {
+  usePlatform.setState({ os });
+  useKeymap.setState({ preset, overrides: {} });
+  render(<StashesPanel />);
+  fireEvent.mouseDown(await screen.findByText("Second"), { button: 0 });
+  const stashes = screen.getByRole("tree", { name: "Stashes" });
+  if (os === "windows") {
+    // Backspace is not a delete key in the Windows keymap.
+    fireEvent.keyDown(stashes, { key: "Backspace", code: "Backspace" });
+    expect(drop).not.toHaveBeenCalled();
+  }
+  fireEvent.keyDown(stashes, { key, code: key });
+  expect(drop).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "/p/back-stash" }), "/p/back");
+});
+
+it("leaves the Delete key to the stash's files, the toolbar and the speed search", async () => {
+  usePlatform.setState({ os: "macos" });
+  useKeymap.setState({ preset: "intellij-macos", overrides: {} });
+  render(<StashesPanel />);
+  const file = await screen.findByText("app.ts");
+  fireEvent.mouseDown(file, { button: 0 });
+  fireEvent.keyDown(screen.getByRole("tree", { name: "Changed files" }), { key: "Delete", code: "Delete" });
+  fireEvent.keyDown(screen.getByRole("button", { name: "Drop Stash" }), { key: "Delete", code: "Delete" });
+  const stashes = screen.getByRole("tree", { name: "Stashes" });
+  fireEvent.keyDown(stashes, { key: "s", code: "KeyS" });
+  fireEvent.keyDown(stashes, { key: "Backspace", code: "Backspace" });
+  // Holding ⌫ on after the query is empty.
+  fireEvent.keyDown(stashes, { key: "Backspace", code: "Backspace", repeat: true });
+  expect(drop).not.toHaveBeenCalled();
 });

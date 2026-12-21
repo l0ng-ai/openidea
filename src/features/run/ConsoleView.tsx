@@ -30,8 +30,8 @@ import {
 } from "@/ui/consoleRules";
 import { notifications, useConsoleLinks, useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
 import type { ConsoleLine, ConsoleModel } from "./console";
-import { findOutputLinks, type OutputLink } from "./links";
-import { debugConsoleUrl, openTarget, openUrl } from "./navigate";
+import { findOutputLinks, type FileTarget, type OutputLink } from "./links";
+import { debugConsoleUrl, findByName, openTarget, openUrl } from "./navigate";
 import { mergeSegmentLinks, segmentLine, type SegmentLink, type SegmentMark } from "./segments";
 import styles from "./Run.module.css";
 import { useConsoleSelection } from "@/ui/useConsoleSelection";
@@ -60,12 +60,25 @@ const CURRENT_MARK_COLOR = "var(--bg-search-match-current)";
 /** A wheel gesture's events arrive closer together than this; a pause starts a new one. */
 const WHEEL_GESTURE_MS = 150;
 
+// Open lines mutate as output arrives. Reuse parsing across viewport scans and row renders.
+const parsed = new WeakMap<ConsoleLine, { text: string; links: OutputLink[]; frame?: FileTarget }>();
+function lineLinks(line: ConsoleLine) {
+  const cached = parsed.get(line);
+  if (cached?.text === line.text) return cached;
+  const links = line.kind === "system" ? [] : findOutputLinks(line.text);
+  const frame = links.find((l) => l.kind === "file" && l.target.resolve === "name" && l.target.className);
+  const result = { text: line.text, links, frame: frame?.kind === "file" ? frame.target : undefined };
+  parsed.set(line, result);
+  return result;
+}
+
 const Line = memo(
   function Line({
     line,
     marks,
     rules,
     pluginLinks,
+    library,
     cwd,
     module,
     container,
@@ -75,6 +88,7 @@ const Line = memo(
     marks?: readonly SegmentMark[];
     rules?: ConsoleRuleMatch;
     pluginLinks: readonly PluginConsoleLinkMatch[];
+    library: boolean;
     length: number;
     cwd: string;
     /** The run's owning module, which picks between same-named files of a multi-module build. */
@@ -86,7 +100,8 @@ const Line = memo(
   }) {
     // Not memoised: the open (last) line mutates in place; `memo` below re-renders on length changes only.
     const spans = rules ? styleSpans(line.spans, rules) : line.spans;
-    const links = line.kind === "system" ? [] : mergeSegmentLinks(findOutputLinks(line.text), pluginLinks);
+    const { links: outputLinks, frame } = lineLinks(line);
+    const links = line.kind === "system" ? [] : mergeSegmentLinks(outputLinks, pluginLinks);
     const segments = segmentLine(spans, links, marks);
     const activate = (e: MouseEvent, link: SegmentLink) => {
       e.preventDefault();
@@ -122,7 +137,15 @@ const Line = memo(
               href={seg.link.kind === "url" ? seg.link.url : undefined}
               title={seg.link.kind === "plugin" ? (seg.link.tooltip ?? undefined) : undefined}
               className={clsx(styles.link, seg.link.start === currentLink && styles.currentLink)}
-              style={style}
+              style={
+                seg.link.kind === "file" && seg.link.target === frame && !seg.mark
+                  ? {
+                      ...style,
+                      color: library ? "var(--fg-muted)" : "var(--link)",
+                      textDecorationColor: "currentColor",
+                    }
+                  : style
+              }
               onClick={(e) => activate(e, seg.link!)}
               role="link"
               tabIndex={-1}
@@ -150,6 +173,7 @@ const Line = memo(
     a.length === b.length &&
     a.cwd === b.cwd &&
     a.module === b.module &&
+    a.library === b.library &&
     a.container === b.container &&
     a.marks === b.marks &&
     a.rules === b.rules &&
@@ -937,7 +961,10 @@ export function ConsoleView({
         },
       },
       ...(input
-        ? [{ kind: "separator" } as const, { label: "Send EOF", shortcut: "⌃D", run: () => input.onEof() }]
+        ? [
+            { kind: "separator" } as const,
+            { label: "Send EOF", shortcut: formatBinding("Ctrl+D"), run: () => input.onEof() },
+          ]
         : []),
     ]);
   };
@@ -1104,6 +1131,33 @@ export function ConsoleView({
     );
 
   const items = virtualizer.getVirtualItems();
+  // One bounded batch for the viewport, shared by repeated frames and subsequent scrolls.
+  const cache = useMemo(() => ({ classes: new Map<string, boolean>(), busy: false }), [model, module]);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    if (cache.busy) return;
+    const missing = new Map<string, FileTarget>();
+    for (const item of items) {
+      const row = rows[item.index];
+      const line = row?.kind === "line" && lines[row.index];
+      const target = line && lineLinks(line).frame;
+      if (target && target.className && !cache.classes.has(target.className)) missing.set(target.className, target);
+      if (missing.size === 8) break;
+    }
+    if (!missing.size) return;
+    cache.busy = true;
+    void Promise.all(
+      [...missing].map(async ([name, target]) => {
+        // A failed lookup keeps the link coloured, and must not leave the batch busy for good.
+        const path = await findByName(target, module).catch(() => undefined);
+        return [name, path === null] as const;
+      }),
+    ).then((results) => {
+      cache.busy = false;
+      for (const [name, library] of results) cache.classes.set(name, library);
+      setRevision((n) => n + 1);
+    });
+  }, [items, rows, lines, cache, module, version, revision]);
   return (
     <div className={styles.consoleWrap}>
       {/* A console whose find bar is not driven by a toolbar (a stack-trace tab, say) still
@@ -1283,6 +1337,7 @@ export function ConsoleView({
                   marks={marksByLine.get(row.index)}
                   rules={ruled}
                   pluginLinks={pluginLinks}
+                  library={cache.classes.get(lineLinks(line).frame?.className ?? "") === true}
                   length={line.text.length}
                   cwd={cwd}
                   module={module}
