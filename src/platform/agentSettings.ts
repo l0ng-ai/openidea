@@ -5,6 +5,7 @@ import { useProject } from "@/platform/project";
 
 export type ResolvedAgentSettings = Required<AgentSettings> & {
   navigation: Required<Required<AgentSettings>["navigation"]>;
+  panel: Required<Required<AgentSettings>["panel"]>;
 };
 
 /** Settings › Agents › General: default and bounds for `agents.idleReleaseMinutes` (0 = never release on idle). */
@@ -75,6 +76,9 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   navigation: {
     click: "window",
   },
+  panel: {
+    scope: "all",
+  },
 };
 
 export function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {
@@ -95,6 +99,12 @@ export function resolveAgentSettings(s: AgentSettings | null | undefined): Resol
       ...Object.fromEntries(Object.entries(s?.navigation ?? {}).filter(([, v]) => v !== undefined && v !== null)),
       // A setting from a future version, or hand-edited: the default is safer than breaking.
       click: s?.navigation?.click === "project" ? "project" : "window",
+    },
+    panel: {
+      ...DEFAULT_AGENT_SETTINGS.panel,
+      ...Object.fromEntries(Object.entries(s?.panel ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+      // A setting from a future version, or hand-edited: the default is safer than breaking.
+      scope: s?.panel?.scope === "current" ? "current" : "all",
     },
   };
 }

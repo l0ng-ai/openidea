@@ -53,6 +53,9 @@ describe("agent chat settings", () => {
       navigation: {
         click: "window",
       },
+      panel: {
+        scope: "all",
+      },
       plugins: {
         marketplaces: [],
         entries: {},

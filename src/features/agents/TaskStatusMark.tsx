@@ -7,7 +7,7 @@ import { useTx } from "@/platform/i18n";
 import { isBusy, isWaitingForNetwork, taskAttentionTone, taskStatusLabel } from "./model";
 import { useAgents } from "./store";
 
-export function TaskStatusMark({ task }: { task: string }) {
+export function TaskStatusMark({ task, decorative }: { task: string; decorative?: boolean }) {
   const tx = useTx();
   const current = useAgents((s) => s.tasks.get(task));
   const unread = useAgents((s) => s.unread.has(task));
@@ -20,7 +20,11 @@ export function TaskStatusMark({ task }: { task: string }) {
   if (!busy && !tone) return null;
   const label = tx(taskStatusLabel(current));
   return (
-    <span {...tooltipAttrs(label, undefined, true)} style={{ display: "inline-flex", alignItems: "center" }}>
+    <span
+      {...tooltipAttrs(label, undefined, true)}
+      aria-hidden={decorative || undefined}
+      style={{ display: "inline-flex", alignItems: "center" }}
+    >
       {busy ? (
         <Spinner size={10} variant="spokes" label={label} />
       ) : (
