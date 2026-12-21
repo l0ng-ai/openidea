@@ -2282,7 +2282,19 @@ pub async fn build_run(
                 // No build tool: a Java project builds from its Project Structure.
                 Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => {
                     let (ps, roots, jdk) = structure_inputs(&root, &settings, &detected);
-                    if let (Some(jdk), Some(jar)) = (jdk.as_ref(), ide_sdk::java::java_build_jar(&data_dir)) {
+                    let javac = || {
+                        compile::structure_plan(
+                            &root,
+                            &ps,
+                            &roots,
+                            jdk.as_ref(),
+                            &settings.languages.java.language_level,
+                            kind,
+                            &cache,
+                        )
+                    };
+                    let jar = ide_sdk::java::java_build_jar(&data_dir);
+                    let java = if let (Some(jdk), Some(jar)) = (jdk.as_ref(), jar) {
                         let ctx = compile::StructureBuildContext {
                             root: &root,
                             ps: &ps,
@@ -2317,7 +2329,7 @@ pub async fn build_run(
                                 }
                                 return Ok(res);
                             }
-                            Ok(None) => return Err(e),
+                            Ok(None) => None,
                             Err(err) if err.kind == ide_core::error::ErrorKind::Cancelled => return Err(err),
                             Err(err) => {
                                 tracing::warn!(
@@ -2328,19 +2340,22 @@ pub async fn build_run(
                                     text: format!("Incremental build failed, falling back to javac: {}\n", err.message),
                                     stderr: true,
                                 });
+                                javac()?
                             }
                         }
+                    } else {
+                        javac()?
+                    };
+                    match java {
+                        Some(plan) => plan,
+                        None if file.is_none() => {
+                            let (_, excludes) = launch_project.excluded_dirs(&settings);
+                            let skip = |dir: &Path| crate::project::is_excluded_dir(&root, &excludes, dir);
+                            let plan = compile::go_modules_plan(&root, kind, &skip, &token)?.ok_or(e)?;
+                            prepare_plan(plan, &root, &settings)?
+                        }
+                        None => return Err(e),
                     }
-                    compile::structure_plan(
-                        &root,
-                        &ps,
-                        &roots,
-                        jdk.as_ref(),
-                        &settings.languages.java.language_level,
-                        kind,
-                        &cache,
-                    )?
-                    .ok_or(e)?
                 }
                 Err(e) => return Err(e),
             }
@@ -3022,6 +3037,38 @@ mod build_tool_settings_tests {
                 assert_eq!(step.env["PROFILE"], "release");
             }
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn build_project_compiles_deep_go_modules_without_a_workspace_file() {
+        if ide_core::process::find_executable("go", &ide_core::tool_path::search_path()).is_none() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
+        let root = base.join("project");
+        for name in ["services/team/notes/api", "shared"] {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("go.mod"), format!("module example.com/{name}\ngo 1.22\n")).unwrap();
+            std::fs::write(dir.join("lib.go"), "package lib\n").unwrap();
+        }
+        let host = Host::new(crate::HostConfig::for_test(&base));
+        host.trust.decide(&root, true, false).unwrap();
+        host.open_project("main", &root).unwrap();
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let sink = steps.clone();
+        let events = Channel::new(move |event| {
+            if let BuildEvent::Step { cwd, .. } = event {
+                sink.lock().unwrap().push(PathBuf::from(cwd));
+            }
+        });
+        let built = build_run(&host, "main", BuildKind::Build, None, None, RequestId::next(), vec![], events).await;
+        host.shutdown().await;
+        let built = built.unwrap();
+        assert_eq!(built.system, compile::BuildSystem::Go);
+        assert!(built.success, "{:?}", built.messages);
+        assert_eq!(*steps.lock().unwrap(), [root.join("services/team/notes/api"), root.join("shared")]);
     }
 
     #[test]
