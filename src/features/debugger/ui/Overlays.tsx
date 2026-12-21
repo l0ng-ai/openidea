@@ -1109,7 +1109,7 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
       const view = field.current?.view();
       if (!view) return;
       view.focus();
-      view.dispatch({ selection: { anchor: view.state.doc.length } });
+      view.dispatch({ selection: { anchor: view.state.doc.length }, scrollIntoView: true });
     });
   };
   // After Vim: Enter in Insert mode (or without Vim) evaluates; keys Vim used never get here.

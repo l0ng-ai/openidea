@@ -442,6 +442,14 @@ test("Evaluate keeps a multiline expression and its result visible in a short di
   await option.press("Enter");
   await expect(field.locator(".cm-line")).toHaveText(expression.split("\n"));
   await expect(field).toBeFocused();
+  // The caret lands at the end of the recalled text, scrolled into view.
+  await expect
+    .poll(async () => {
+      const box = (await dialog.locator(".cm-scroller").boundingBox())!;
+      const last = (await field.locator(".cm-line").last().boundingBox())!;
+      return last.y + last.height <= box.y + box.height + 1;
+    })
+    .toBe(true);
 });
 
 test("Variables keeps evaluation, watches and expression history together in a narrow dock", async ({
