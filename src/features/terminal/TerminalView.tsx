@@ -117,7 +117,7 @@ function paneMenu(e: MouseEvent, key: string) {
   const exited = session.state.status === "exited" || session.state.status === "error";
   const mac = usePlatform.getState().os === "macos";
   const items: MenuItem[] = [
-    { label: "Find in Terminal", icon: "search", shortcut: mac ? "⌘F" : undefined, run: openTerminalFind },
+    { label: "Find in Terminal", icon: "search", shortcut: mac ? "⌘F" : undefined, run: () => openTerminalFind() },
     { kind: "action", action: "terminal.new" },
     ...(exited ? [{ label: "Restart Session", icon: "rerun", run: () => session.restart() }] : []),
     {
