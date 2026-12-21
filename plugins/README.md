@@ -2281,12 +2281,12 @@ languages = ["*"]
 [[contributes.commands]]
 id = "translate-doc"
 title = "Translate Documentation"
-when = "editorRenderedDoc && !editorRenderedDocTranslated"
 hidden = true
 
 [[contributes.menus]]
 menu = "renderedDoc.context"
 command = "translate-doc"
+when = "editorRenderedDoc && !editorRenderedDocTranslated"
 ```
 
 Register with `register_plugin!(MyPlugin, rendered_doc)` and implement
@@ -2301,8 +2301,11 @@ answer changes; at most 256 KiB of HTML is accepted. Only enabled plugins with t
 
 `renderedDoc.context` is the right-click menu of a rendered doc comment. Only the
 menu's `when` sees `editorRenderedDoc` (true there) and `editorRenderedDocTranslated`
-(whether the comment currently shows the provider's HTML); the command's argument
-is JSON `{path, language, style, start, end, text, html, translated}`. See the
+(whether the comment currently shows the provider's HTML). Put these conditions on
+the menu entry, not the command: a command's own `when` is evaluated against the
+workbench context, where those keys are absent, so the entry would show greyed out.
+The command's argument is JSON
+`{path, language, style, start, end, text, html, translated}`. See the
 `rendered-doc` fixture.
 
 #### Diagnostics while typing
