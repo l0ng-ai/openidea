@@ -84,6 +84,11 @@
 //! command = "laravel.modelView"    # a command the server leaves to the client
 //! run = "model-view"               # this plugin's command; needs `lsp:phoxite`
 //!
+//! [[contributes.mergeEditor]]
+//! command = "open-merge-editor"    # API 1.26: runs with the conflicted file once the user picks
+//!                                  # this plugin in Settings › Version Control › Confirmation
+//! when = "resourceExtname != .lock" # optional; false opens the built-in merge editor
+//!
 //! [[contributes.fileTemplates]]
 //! id = "drawing"
 //! name = "Excalidraw Drawing"
@@ -127,6 +132,8 @@ pub const MARKER_ICONS: &str = "markerIcons";
 pub const FILE_TEMPLATES: &str = "fileTemplates";
 pub const COMMIT_CHECKS: &str = "commitChecks";
 pub const SERVER_COMMANDS: &str = "serverCommands";
+/// A merge editor the user can choose instead of the built-in one (API 1.26).
+pub const MERGE_EDITOR: &str = "mergeEditor";
 
 const VIEW_ITEM_MENU: &str = "viewItem.context";
 /// The toolbar above the commit message (Commit tool window and dialog).
@@ -2259,6 +2266,35 @@ pub(super) fn server_command(pkg: &Package, decl: toml::Value) -> Result<UiDecl,
     Ok(UiDecl::new(format!("{}:{}", d.server, d.command), d.command.clone(), json(&d)?))
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct MergeEditorDecl {
+    /// The plugin's command (`[[contributes.commands]]`); it gets the conflicted file's
+    /// absolute path as its argument and as the invocation's selected path.
+    command: String,
+    /// Evaluated with the conflicted file as the resource; false opens the built-in editor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    when: Option<String>,
+}
+
+/// `[[contributes.mergeEditor]]` (API 1.26): a merge editor offered in Settings › Version
+/// Control. Only the user's choice there makes the IDE open it; one per plugin.
+pub(super) fn merge_editor(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+    let d: MergeEditorDecl = decode(MERGE_EDITOR, decl)?;
+    pkg.manifest.needs_api(&format!("contributes.{MERGE_EDITOR}"), 26)?;
+    if pkg.manifest.declarations(MERGE_EDITOR).len() > 1 {
+        return Err(format!("contributes.{MERGE_EDITOR}: a plugin declares one merge editor"));
+    }
+    if pkg.manifest.wasm.is_none() {
+        return Err(format!("contributes.{MERGE_EDITOR}: needs `wasm` (the command runs in the plugin's code)"));
+    }
+    declared_command(pkg, MERGE_EDITOR, &d.command)?;
+    if let Some(when) = &d.when {
+        validate_when(when).map_err(|e| format!("contributes.{MERGE_EDITOR}: {e}"))?;
+    }
+    Ok(UiDecl::new(d.command.clone(), d.command.clone(), json(&d)?))
+}
+
 const MAX_CATALOG_ENTRIES: usize = 20_000;
 
 pub fn locale_asset(tag: &str) -> String {
@@ -3187,6 +3223,34 @@ web = "web/view.html"
             (source.replace("height = 20", "height = 20\ninteractive = true"), "interactive"),
             (source.replace("web/index.html", "web/missing.html"), "no such file"),
             (source.replace(r#"id = "probe""#, r#"id = "Pro Be""#), "id"),
+        ] {
+            let err = check(&bad).unwrap_err();
+            assert!(err.contains(error), "{bad}\n→ {err}");
+        }
+    }
+
+    #[test]
+    fn merge_editor_validates_api_command_when_code_and_count() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/merge-editor");
+        let source = std::fs::read_to_string(root.join("plugin.toml")).unwrap().replace("\r\n", "\n");
+        let check = |source: &str| {
+            let manifest = ide_extension::Manifest::parse(source)?;
+            let decl = manifest.declarations(MERGE_EDITOR).into_iter().next().unwrap();
+            merge_editor(&Package::new(manifest, root.clone()), decl)
+        };
+        let valid = check(&source).unwrap();
+        assert_eq!(valid.key, "open");
+        assert_eq!(valid.json, serde_json::json!({ "command": "open" }));
+        let when = source.replace("command = \"open\"\n", "command = \"open\"\nwhen = \"resourceExtname != .lock\"\n");
+        assert_eq!(check(&when).unwrap().json["when"], "resourceExtname != .lock");
+        let second = "\n[[contributes.mergeEditor]]\ncommand = \"open\"\n";
+        for (bad, error) in [
+            (source.replace("command = \"open\"\n", "command = \"other\"\n"), "\"other\" is not declared"),
+            (source.replace("^1.26", "^1.25"), "1.26"),
+            (source.replace("command = \"open\"\n", "command = \"open\"\nwhen = \"a &&\"\n"), "when"),
+            (source.replace("command = \"open\"\n", "command = \"open\"\ntitle = \"Merge\"\n"), "title"),
+            (source.replace("wasm = \"dist/plugin.wasm\"\n", ""), "needs `wasm`"),
+            (format!("{source}{second}"), "one merge editor"),
         ] {
             let err = check(&bad).unwrap_err();
             assert!(err.contains(error), "{bad}\n→ {err}");
