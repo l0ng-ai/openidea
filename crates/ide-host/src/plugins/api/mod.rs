@@ -248,7 +248,8 @@ pub trait PluginWorkspace: Send + Sync {
     }
     /// Marks conflicted `path` of the project at `root` resolved with its content on disk, as
     /// the built-in merge editor's Apply does (`git add`, `svn resolve --accept working`).
-    fn vcs_mark_resolved(&self, _client: Option<&str>, _root: &Path, _path: &Path) -> Result<(), HostError> {
+    /// Returns the path it marked, under the project root as the window knows the file.
+    fn vcs_mark_resolved(&self, _client: Option<&str>, _root: &Path, _path: &Path) -> Result<PathBuf, HostError> {
         Err(HostError::NotFound("no open project repositories".into()))
     }
     /// Root of the project open in `window`.
@@ -3845,8 +3846,10 @@ impl HostApi for PluginApi {
         if !workspace.trusted(root) {
             return Err(HostError::Failed("the project is in Restricted Mode: git does not run there".into()));
         }
-        workspace.vcs_mark_resolved(client, root, path)?;
-        let event = PluginEvent::ConflictResolved { plugin_id: self.id().to_owned(), path: path.to_path_buf().into() };
+        // Name the file the operation marked, under the project root, so the window refreshes
+        // exactly what was staged.
+        let marked = workspace.vcs_mark_resolved(client, root, path)?;
+        let event = PluginEvent::ConflictResolved { plugin_id: self.id().to_owned(), path: marked.into() };
         self.shared.sink.emit(client, event);
         Ok(())
     }

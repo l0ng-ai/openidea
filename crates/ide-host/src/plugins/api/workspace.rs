@@ -557,7 +557,7 @@ impl PluginWorkspace for HostWorkspace {
         }
     }
 
-    fn vcs_mark_resolved(&self, client: Option<&str>, root: &Path, path: &Path) -> Result<(), HostError> {
+    fn vcs_mark_resolved(&self, client: Option<&str>, root: &Path, path: &Path) -> Result<PathBuf, HostError> {
         let project = self
             .project_for(client, root)
             .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
@@ -573,7 +573,8 @@ impl PluginWorkspace for HostWorkspace {
             ide_core::error::ErrorKind::InvalidInput => HostError::Invalid(e.message),
             ide_core::error::ErrorKind::Unavailable => HostError::NotFound(e.message),
             _ => failed(e.message),
-        })
+        })?;
+        Ok(path)
     }
 
     fn project_of(&self, window: &str) -> Option<PathBuf> {

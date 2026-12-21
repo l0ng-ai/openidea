@@ -147,6 +147,23 @@ async fn marking_the_file_resolved_stages_it_and_refreshes_the_window() {
     );
 }
 
+/// A path the plugin got through a symlink: the event names the file the operation marked,
+/// under the project root the window knows, so the window refreshes the right conflict.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_event_names_the_file_that_was_marked() {
+    let f = Fixture::new(Consent::all(), true).await;
+    let link = f.root.with_file_name("link");
+    std::os::unix::fs::symlink(&f.root, &link).unwrap();
+    f.open(&link.join("a.txt")).await.unwrap();
+    assert_eq!(status(&f.root, "a.txt"), "M  a.txt");
+    let marked = f.host.project("main").unwrap().root.join("a.txt");
+    assert_eq!(
+        f.resolved_events(),
+        [(Some("main".to_owned()), PluginEvent::ConflictResolved { plugin_id: PLUGIN.into(), path: marked.into() })]
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_conflicted_files_inside_the_project_are_marked_resolved() {
     let f = Fixture::new(Consent::all(), true).await;
