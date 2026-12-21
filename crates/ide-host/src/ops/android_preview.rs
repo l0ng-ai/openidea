@@ -26,7 +26,8 @@ use ide_android_preview::worker::{
     WorkerAnimationEvent, WorkerLaunchSpec, XML_RENDER_TIMEOUT,
 };
 use ide_build::android_preview::{
-    PreviewGradleModel, PreviewModelRequest, compile_preview_module, extract_preview_model, load_cached_preview_model,
+    FastCompileOutcome, PreviewGradleModel, PreviewModelRequest, compile_preview_module, extract_preview_model,
+    fast_compile_kotlin_file, fast_compile_overlay_dir, find_cached_ui_tooling_jars, load_cached_preview_model,
 };
 use ide_command::command;
 use ide_core::event::AndroidPreviewAnimationItem;
@@ -543,6 +544,105 @@ fn resolve_gradle_preview_model(
     Ok((Some(extracted), false))
 }
 
+/// If a subproject (e.g. a KMP feature module) omitted `ui-tooling` on its own runtime classpath,
+/// borrow the standard `ui-tooling*.jar` already resolved by a sibling module in the same Gradle build.
+fn apply_sibling_ui_tooling_fallback(project: &Project, file_path: &Path, ctx: &mut ResolvedLayoutContext) {
+    if ctx.has_ui_tooling != Some(false) {
+        return;
+    }
+    let Some(target) = find_gradle_target(project, file_path, ctx) else {
+        return;
+    };
+    let fallback_jars = find_cached_ui_tooling_jars(&target.cache_dir, &target.gradle.dir);
+    if fallback_jars.is_empty() {
+        return;
+    }
+    for jar in fallback_jars {
+        if !ctx.classpath.contains(&jar) {
+            ctx.classpath.push(jar);
+        }
+    }
+    ctx.has_ui_tooling = Some(true);
+}
+
+/// Prepends a Fast Preview single-file overlay directory so `ProjectClassLoader` and
+/// `PreviewCache` prefer the freshly compiled `.class` files ahead of module outputs.
+fn apply_overlay_dir(ctx: &mut ResolvedLayoutContext, overlay_dir: Option<PathBuf>) {
+    let Some(dir) = overlay_dir else {
+        return;
+    };
+    if !dir.is_dir() {
+        return;
+    }
+    ctx.class_dirs.retain(|d| d != &dir);
+    ctx.class_dirs.insert(0, dir.clone());
+    ctx.classpath.retain(|d| d != &dir);
+    ctx.classpath.insert(0, dir);
+}
+
+/// Resolves the Compose preview model for `file_path`, attempting a single-file Fast Preview
+/// compilation via public `K2JVMCompiler` before falling back to Gradle incremental compile.
+fn resolve_compose_preview_model_for_file(
+    project: &Project,
+    ctx: &ResolvedLayoutContext,
+    file_path: &Path,
+    compile: bool,
+    helper_jar: Option<&Path>,
+    cancel: &CancellationToken,
+) -> IdeResult<(Option<PreviewGradleModel>, Option<PathBuf>, bool)> {
+    let is_kt = file_path.extension().is_some_and(|e| e.eq_ignore_ascii_case("kt"));
+    if is_kt && let Some(target) = find_gradle_target(project, file_path, ctx) {
+        let cache_dir = &target.cache_dir;
+        if let Some(cached) =
+            load_cached_preview_model(&target.root, cache_dir, &target.gradle, &target.module_path, &target.variant)
+            && dir_has_class_files(&cached.class_dirs)
+        {
+            if compile && cached.kotlin_fast_compile.is_some() {
+                let req = PreviewModelRequest {
+                    project_root: &target.root,
+                    build_dir: &target.build_dir,
+                    cache_dir,
+                    gradle_command: &target.gradle.command,
+                    env: &target.gradle.env,
+                    module_path: &target.module_path,
+                    variant: &target.variant,
+                    compile: true,
+                    offline: false,
+                    gradle_model: Some(&target.gradle),
+                };
+                match fast_compile_kotlin_file(&req, &cached, file_path, helper_jar, cancel, &|msg| {
+                    tracing::debug!(target: "ide_host::android_preview", "{msg}");
+                })? {
+                    FastCompileOutcome::Compiled(overlay_dir) => {
+                        return Ok((Some(cached), Some(overlay_dir), true));
+                    }
+                    FastCompileOutcome::FallbackToGradle(reason) => {
+                        tracing::debug!(
+                            target: "ide_host::android_preview",
+                            file = %file_path.display(),
+                            "Fast Preview single-file compile fell back to Gradle: {reason}"
+                        );
+                    }
+                }
+            } else if !compile {
+                let overlay_dir = fast_compile_overlay_dir(
+                    cache_dir,
+                    &target.gradle.dir,
+                    &target.module_path,
+                    &target.variant,
+                    file_path,
+                );
+                let active_overlay =
+                    if dir_has_class_files(std::slice::from_ref(&overlay_dir)) { Some(overlay_dir) } else { None };
+                return Ok((Some(cached), active_overlay, false));
+            }
+        }
+    }
+
+    let (model, did_compile) = resolve_gradle_preview_model(project, file_path, ctx, compile, true, cancel)?;
+    Ok((model, None, did_compile))
+}
+
 fn build_status(data_dir: &Path, project: Option<&Project>, file_path: Option<PathBuf>) -> AndroidPreviewStatus {
     let platform = Platform::current();
     let required_arch = required_jvm_arch(platform);
@@ -760,10 +860,19 @@ pub async fn android_preview_list_previews(
 
         let mut ctx = resolve_layout_context_for_project(&project, &req.file_path);
 
-        let (gradle_model, compiled) =
-            resolve_gradle_preview_model(&project, &req.file_path, &ctx, req.compile, true, &cancel)?;
+        let helper_jar = req.compile.then(|| ide_sdk::java::android_preview_jar(&data_dir)).flatten();
+        let (gradle_model, overlay_dir, compiled) = resolve_compose_preview_model_for_file(
+            &project,
+            &ctx,
+            &req.file_path,
+            req.compile,
+            helper_jar.as_deref(),
+            &cancel,
+        )?;
         if let Some(gm) = gradle_model.as_ref() {
             ctx.apply_gradle_preview_model(gm);
+            apply_sibling_ui_tooling_fallback(&project, &req.file_path, &mut ctx);
+            apply_overlay_dir(&mut ctx, overlay_dir);
         }
 
         let has_ui_tooling = ctx.has_ui_tooling.unwrap_or(false);
@@ -972,10 +1081,18 @@ pub async fn android_preview_render(
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| IdeError::invalid("Compose preview render requires `method`."))?;
 
-                let (gradle_model, _) =
-                    resolve_gradle_preview_model(&project, &req.file_path, &ctx, req.compile, true, &cancel)?;
+                let (gradle_model, overlay_dir, _) = resolve_compose_preview_model_for_file(
+                    &project,
+                    &ctx,
+                    &req.file_path,
+                    req.compile,
+                    Some(helper_jar.as_path()),
+                    &cancel,
+                )?;
                 if let Some(gm) = gradle_model.as_ref() {
                     ctx.apply_gradle_preview_model(gm);
+                    apply_sibling_ui_tooling_fallback(&project, &req.file_path, &mut ctx);
+                    apply_overlay_dir(&mut ctx, overlay_dir);
                 }
 
                 if ctx.has_ui_tooling == Some(false) {
@@ -1136,10 +1253,18 @@ pub async fn android_preview_session_start(
 
         let mut ctx = resolve_layout_context_for_project(&project, &req.file_path);
 
-        let (gradle_model, _) =
-            resolve_gradle_preview_model(&project, &req.file_path, &ctx, req.compile, true, &cancel)?;
+        let (gradle_model, overlay_dir, _) = resolve_compose_preview_model_for_file(
+            &project,
+            &ctx,
+            &req.file_path,
+            req.compile,
+            Some(helper_jar.as_path()),
+            &cancel,
+        )?;
         if let Some(gm) = gradle_model.as_ref() {
             ctx.apply_gradle_preview_model(gm);
+            apply_sibling_ui_tooling_fallback(&project, &req.file_path, &mut ctx);
+            apply_overlay_dir(&mut ctx, overlay_dir);
         }
         if ctx.has_ui_tooling == Some(false) {
             return Err(IdeError::unavailable(
