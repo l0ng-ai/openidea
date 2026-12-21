@@ -525,11 +525,61 @@ const CALLABLE = new Set(["function", "method", "constructor"]);
 /** Lines where a callable is named, not called (imports, `use` paths). */
 const IMPORT_LINE = /^\s*(import|from|use|pub\s+use|export\s+\{|#include|require)\b/;
 
+/** Kinds that name a callable only when their type is a function (`const f = () => …`, an imported function). */
+const FUNCTION_TYPED = new Set(["variable", "constant", "field", "property"]);
+
+/** From `(` at `open`, the index of its matching `)`, or -1. */
+function closingParen(text: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === "(") depth++;
+    else if (text[i] === ")" && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/** Past a generic parameter list (`<T extends () => void>`) at `at`, if there is one. */
+function skipTypeParams(text: string, at: number): number {
+  if (text[at] !== "<") return at;
+  let depth = 0;
+  for (let i = at; i < text.length; i++) {
+    if (text[i] === "<") depth++;
+    else if (text[i] === ">" && text[i - 1] !== "=" && --depth === 0) return i + 1;
+  }
+  return at;
+}
+
+/**
+ * The parameter list a declaration-style detail shows, or null when it shows none:
+ * `(alias) function f(a: T): R` and `(method) K.f(a: T): R` (when `named` callables count),
+ * `const f: (a: T) => R` and `(property) f?: () => void` (a function type, as TypeScript
+ * describes an imported function or a function-typed binding).
+ */
+function detailParams(detail: string, named: boolean): string | null {
+  const text = detail.replace(/^\s*\([\p{L} ]+\)\s+/u, "");
+  const fn = /^(?:declare\s+)?(?:async\s+)?function\*?\s+[\p{L}\p{N}_$]+\s*/u.exec(text);
+  const call = named ? /^[\p{L}\p{N}_$.]+\s*(?=[(<])/u.exec(text) : null;
+  const head = fn ?? call;
+  if (head) {
+    const open = skipTypeParams(text, head[0].length);
+    const close = text[open] === "(" ? closingParen(text, open) : -1;
+    return close < 0 ? null : text.slice(open + 1, close);
+  }
+  const typed = /^(?:(?:const|let|var|readonly)\s+)*[\p{L}\p{N}_$.]+\??\s*:\s*/u.exec(text);
+  if (!typed) return null;
+  const open = skipTypeParams(text, typed[0].length);
+  if (text[open] !== "(") return null;
+  const close = closingParen(text, open);
+  return close >= 0 && /^\s*=>/.test(text.slice(close + 1)) ? text.slice(open + 1, close) : null;
+}
+
 /**
  * Code Completion › Insert parentheses automatically: `()` after a function or
  * method name inserted as plain text (snippets bring their own), with the
- * caret `inside` unless the signature shows no parameters. Null when the
- * name is followed by `(` or an identifier, or names an import.
+ * caret `inside` unless the signature shows no parameters. A variable or
+ * property counts when its detail shows a function type: TypeScript lists an
+ * imported function as a variable. Null when the name is followed by `(` or an
+ * identifier, or names an import.
  */
 export function callParens(
   item: Pick<CompletionItem, "kind" | "insertText" | "isSnippet" | "labelDetail" | "detail">,
@@ -538,13 +588,17 @@ export function callParens(
   end: number,
 ): "inside" | "after" | null {
   // An empty text is inserted by the item's server command (kotlin-lsp), parentheses included.
-  if (item.isSnippet || !item.kind || !CALLABLE.has(item.kind) || !item.insertText || /[(<[{]/.test(item.insertText))
-    return null;
+  if (item.isSnippet || !item.kind || !item.insertText || /[(<[{]/.test(item.insertText)) return null;
+  const callable = CALLABLE.has(item.kind);
+  const params = detailParams(item.detail ?? "", callable);
+  if (!callable && (!FUNCTION_TYPED.has(item.kind) || params === null)) return null;
   const next = charAround(line.text, end - line.from);
   if (next && /[(\p{L}\p{N}_$'"`]/u.test(next)) return null;
   if (IMPORT_LINE.test(line.text.slice(0, start - line.from))) return null;
   const sig = item.labelDetail ?? item.detail ?? "";
-  return /^\s*\(\s*\)/.test(sig) || /^\s*fn\s*\(\s*\)|^\s*\(\)\s*(=>|->|:)/.test(sig) ? "after" : "inside";
+  if (/^\s*\(\s*\)/.test(sig) || /^\s*fn\s*\(\s*\)|^\s*\(\)\s*(=>|->|:)/.test(sig)) return "after";
+  // `function f(): void (+1 overload)`: another overload may take arguments.
+  return params?.trim() === "" && !/\(\+\d+ overloads?\)/.test(sig) ? "after" : "inside";
 }
 
 /**
