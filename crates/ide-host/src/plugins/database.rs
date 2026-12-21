@@ -39,6 +39,7 @@ pub(super) fn settings(source: PluginDataSource) -> Result<DataSource, HostError
         "sqlServer" => DbDriver::SqlServer,
         "clickhouse" => DbDriver::Clickhouse,
         "oracle" => DbDriver::Oracle,
+        "redis" => DbDriver::Redis,
         _ => return Err(bad()),
     };
     let secret = |key: &str| {
@@ -265,6 +266,7 @@ fn driver_name(driver: DbDriver) -> &'static str {
         DbDriver::Clickhouse => "clickhouse",
         DbDriver::Oracle => "oracle",
         DbDriver::Snowflake => "snowflake",
+        DbDriver::Redis => "redis",
         DbDriver::Jdbc => "jdbc",
     }
 }
@@ -457,7 +459,7 @@ mod tests {
     }
     #[test]
     fn rejects_secrets_without_echoing_them_and_documents_every_driver_id() {
-        for driver in ["sqlite", "postgres", "mysql", "sqlServer", "clickhouse", "oracle"] {
+        for driver in ["sqlite", "postgres", "mysql", "sqlServer", "clickhouse", "oracle", "redis"] {
             assert!(settings(PluginDataSource { driver: driver.into(), ..source() }).is_ok(), "{driver}");
         }
         for url in [

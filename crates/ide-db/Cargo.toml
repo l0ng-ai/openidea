@@ -37,6 +37,8 @@ flate2 = "1"
 rsa = { version = "0.10.0-rc.18", features = ["sha2", "pkcs5"] }
 zeroize = "1"
 open = "5"
+redis.workspace = true
+shell-words = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

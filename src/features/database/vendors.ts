@@ -71,6 +71,7 @@ export const VENDORS: readonly DbVendor[] = [
   },
   { id: "oracle", label: "Oracle", driver: "oracle", port: 1521, icon: "db-oracle", scheme: "oracle" },
   { id: "postgres", label: "PostgreSQL", driver: "postgres", port: 5432, icon: "db-postgres", scheme: "postgresql" },
+  { id: "redis", label: "Redis", driver: "redis", port: 6379, icon: "db-redis", scheme: "redis" },
   {
     id: "singlestore",
     label: "SingleStore",
@@ -132,6 +133,10 @@ export function vendorPreset(v: DbVendor): Partial<DataSource> {
     preset.database = "default";
     preset.ssl = "disable";
   }
+  if (v.driver === "redis") {
+    preset.ssl = "disable";
+    preset.database = "0";
+  }
   if (v.driver === "snowflake") {
     // The account identifier has no useful default; key pairs are what Snowflake recommends.
     preset.host = "";
@@ -178,6 +183,10 @@ const SCHEMES: Record<string, string> = {
   sqlserver: "sqlServer",
   mssql: "sqlServer",
   snowflake: "snowflake",
+  redis: "redis",
+  rediss: "redis",
+  valkey: "redis",
+  valkeys: "redis",
 };
 
 export const vendorOfScheme = (scheme: string): DbVendor | undefined => BY_ID.get(SCHEMES[scheme.toLowerCase()] ?? "");
@@ -211,6 +220,12 @@ export function sourceUrl(s: DataSource): string {
     const account = snowflakeHost(s.host ?? "") || "<account>.snowflakecomputing.com";
     const text = query.toString();
     return `jdbc:snowflake://${account}${s.port && s.port !== 443 ? `:${s.port}` : ""}/${text ? `?${text}` : ""}`;
+  }
+  if (v.driver === "redis") {
+    const database = s.database ? `/${encodeURIComponent(s.database)}` : "/0";
+    const scheme = s.ssl !== "disable" ? "rediss" : "redis";
+    const user = s.user ? encodeURIComponent(s.user) + "@" : "";
+    return `${scheme}://${user}${host}${port ? `:${port}` : ""}${database}`;
   }
   if (v.driver === "clickhouse") {
     const secure = s.ssl != null && s.ssl !== "disable" && s.ssl !== "prefer";

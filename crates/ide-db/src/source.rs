@@ -27,6 +27,8 @@ pub enum DbDriver {
     /// Oracle Database (pure-Rust thin driver, no client library).
     Oracle,
     Snowflake,
+    /// Redis key-value store. Redis uses RESP commands rather than SQL.
+    Redis,
     Jdbc,
 }
 
@@ -41,6 +43,7 @@ impl DbDriver {
             DbDriver::Clickhouse => "ClickHouse",
             DbDriver::Oracle => "Oracle",
             DbDriver::Snowflake => "Snowflake",
+            DbDriver::Redis => "Redis",
             DbDriver::Jdbc => "JDBC",
         }
     }
@@ -54,6 +57,7 @@ impl DbDriver {
             DbDriver::Clickhouse => Some(8123),
             DbDriver::Oracle => Some(1521),
             DbDriver::Snowflake => Some(443),
+            DbDriver::Redis => Some(6379),
         }
     }
 }
@@ -505,6 +509,7 @@ pub fn scheme_driver(scheme: &str) -> Option<DbDriver> {
         "clickhouse" | "http" | "https" => Some(DbDriver::Clickhouse),
         "oracle" | "oracledb" => Some(DbDriver::Oracle),
         "snowflake" => Some(DbDriver::Snowflake),
+        "redis" | "rediss" | "valkey" | "valkeys" => Some(DbDriver::Redis),
         _ => None,
     }
 }
@@ -770,6 +775,15 @@ impl DataSource {
         }
         properties.append(&mut s.properties);
         s.properties = properties;
+        if s.driver == DbDriver::Redis {
+            let raw = self.url.trim().to_ascii_lowercase();
+            let url = raw.strip_prefix("jdbc:").unwrap_or(&raw);
+            if url.starts_with("rediss://") || url.starts_with("valkeys://") {
+                s.ssl = DbSslMode::VerifyFull;
+            } else if !explicit_ssl {
+                s.ssl = DbSslMode::Disable;
+            }
+        }
         if s.driver == DbDriver::Clickhouse {
             let raw_url = self.url.trim().to_ascii_lowercase();
             let url = raw_url.strip_prefix("jdbc:").unwrap_or(&raw_url);
@@ -1263,6 +1277,8 @@ mod tests {
     #[test]
     fn sqlserver_defaults() {
         assert_eq!(DbDriver::SqlServer.default_port(), Some(1433));
+        assert_eq!(DbDriver::Redis.default_port(), Some(6379));
+        assert_eq!(DbDriver::Redis.display_name(), "Redis");
         assert_eq!(scheme_driver("sqlserver"), Some(DbDriver::SqlServer));
         assert_eq!(scheme_driver("mssql"), Some(DbDriver::SqlServer));
         assert_eq!(scheme_driver("mssqlserver"), Some(DbDriver::SqlServer));

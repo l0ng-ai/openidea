@@ -165,6 +165,7 @@ const MAX_OUTPUT = 2000;
 export type Loaded<T> = { status: "loading" } | { status: "error"; message: string } | { status: "ok"; value: T };
 
 export type DialogState =
+  | { kind: "redis"; id: string }
   /** Data source properties; `preset` seeds a new one (New › Data Source › PostgreSQL). */
   | { kind: "source"; source: DataSource | null; preset?: Partial<DataSource>; password?: string | null }
   /** Data Source from URL. */
@@ -936,6 +937,7 @@ const lastUsed = new Map<string, number>();
 /** Options › Transaction control: a manual data source's consoles start in manual commit. */
 function applyConnectDefaults(id: string) {
   if (
+    sourceById(id)?.driver !== "redis" &&
     sourceById(id)?.driver !== "clickhouse" &&
     sourceById(id)?.driver !== "jdbc" &&
     sourceById(id)?.options?.transaction === "manual" &&
@@ -1162,6 +1164,10 @@ function loadedLevels(id: string): LoadedLevels {
  * reloading the levels that were loaded (`levels`) so the tree keeps its expanded nodes.
  */
 export async function refresh(id: string, levels = loadedLevels(id)): Promise<void> {
+  if (sourceById(id)?.driver === "redis") {
+    await connect(id);
+    return;
+  }
   const whole = !splitTarget(id).database;
   const { tables, details } = levels;
   const schemas = [...levels.schemas];
@@ -1214,6 +1220,7 @@ export async function loadDatabases(id: string): Promise<void> {
 }
 
 export async function loadSchemas(id: string, catalog?: string): Promise<void> {
+  if (sourceById(id)?.driver === "redis") return;
   const key = schemasKey(id, catalog);
   const current = metadataRequest(id, "schemas", key);
   try {
@@ -1651,6 +1658,10 @@ export function consoleSource(path: string): string | null {
 
 /** Opens (creating it on first use) the query console of data source `id`, switched to `schema` if given. */
 export async function openConsole(id: string, schema?: string): Promise<void> {
+  if (sourceById(id)?.driver === "redis") {
+    if (await connect(id)) openDialog({ kind: "redis", id });
+    return;
+  }
   try {
     const path = await call(commands.dbConsolePath(id));
     if (!(await rebindConsole(path, id))) return;
@@ -1676,6 +1687,7 @@ export async function openConsoleFile(id: string, path: string, schema?: string)
 
 /** Creates and opens another query console of data source `id` (DataGrip's New › Query Console). */
 export async function newConsole(id: string, schema?: string): Promise<void> {
+  if (sourceById(id)?.driver === "redis") return openConsole(id);
   try {
     const before = new Set(await consoleFiles(id));
     const after = await call(commands.dbConsoles(id, true));

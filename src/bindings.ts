@@ -752,6 +752,16 @@ export const commands = {
 	dbJdbcDriverClasses: (jars: string[]) => typedError<string[], IdeError>(__TAURI_INVOKE("db_jdbc_driver_classes", { jars })),
 	dbJdbcDrivers: () => typedError<DbJdbcDriver_Serialize[], IdeError>(__TAURI_INVOKE("db_jdbc_drivers")),
 	dbObjectDdl: (id: string, schema: string, kind: DbObjectKind, name: string) => typedError<string, IdeError>(__TAURI_INVOKE("db_object_ddl", { id, schema, kind, name })),
+	dbRedisCommand: (request: RequestId, id: string, line: string, confirmed: boolean) => typedError<RedisReply, IdeError>(__TAURI_INVOKE("db_redis_command", { request, id, line, confirmed })),
+	dbRedisEdit: (id: string, key: RedisKey, edit: RedisEdit) => typedError<null, IdeError>(__TAURI_INVOKE("db_redis_edit", { id, key, edit })),
+	/**
+	 *  One page of the Redis key tree (`SCAN`), with `TYPE` and `PTTL` per key.
+	 *  Cancel with `cancel_request(request)`.
+	 */
+	dbRedisScan: (request: RequestId, id: string, cursor: string, pattern: string | null, count: number, typeFilter: string | null) => typedError<RedisScanPage, IdeError>(__TAURI_INVOKE("db_redis_scan", { request, id, cursor, pattern, count, typeFilter })),
+	dbRedisTtl: (id: string, key: RedisKey) => typedError<number, IdeError>(__TAURI_INVOKE("db_redis_ttl", { id, key })),
+	/**  Read a bounded string preview or one collection page. */
+	dbRedisValue: (request: RequestId, id: string, key: RedisKey, cursor: string, count: number | null) => typedError<RedisValue, IdeError>(__TAURI_INVOKE("db_redis_value", { request, id, key, cursor, count })),
 	dbReleaseConsole: (console: string, id: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("db_release_console", { console, id })),
 	/**  Closes what the pages of a result keep open on the server (its result tab was closed). */
 	dbReleaseResult: (id: string, statement: string, schema: string | null, console: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("db_release_result", { id, statement, schema, console })),
@@ -9438,7 +9448,9 @@ export type DbDriver = "sqlite" | "postgres" |
 /**  Microsoft SQL Server. */
 "sqlServer" | "clickhouse" | 
 /**  Oracle Database (pure-Rust thin driver, no client library). */
-"oracle" | "snowflake" | "jdbc";
+"oracle" | "snowflake" | 
+/**  Redis key-value store. Redis uses RESP commands rather than SQL. */
+"redis" | "jdbc";
 
 /**  How to open an existing DuckLake catalog read-only through DuckDB. */
 export type DbDuckLake = DbDuckLake_Serialize | DbDuckLake_Deserialize;
@@ -18984,6 +18996,33 @@ export type RedirectHop = {
 	statusText: string,
 	location: string,
 };
+
+export type RedisEdit = { kind: "create"; value: string } | { kind: "update"; value: string; original: string } | { kind: "delete" } | { kind: "rename"; name: string } | { kind: "expire"; milliseconds: number } | { kind: "persist" };
+
+export type RedisEntry = {
+	field: string,
+	value: string,
+};
+
+export type RedisKey = {
+	text: string,
+	hex: boolean,
+};
+
+export type RedisKeyInfo = {
+	key: RedisKey,
+	kind: string,
+	ttlMs: number | null,
+};
+
+export type RedisReply = { kind: "confirm" } | { kind: "output"; text: string; truncated: boolean; written: boolean };
+
+export type RedisScanPage = {
+	cursor: string,
+	keys: RedisKeyInfo[],
+};
+
+export type RedisValue = { kind: "string"; value: string; hex: boolean; truncated: boolean } | { kind: "collection"; datatype: string; items: RedisEntry[]; total: number; next: string | null } | { kind: "unsupported"; datatype: string };
 
 export type RefactoringProblem = {
 	severity: ProblemSeverity,

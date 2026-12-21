@@ -515,6 +515,7 @@ const ICONS = {
   "db-properties": "openidea/database/dataSourceProperties",
   "db-disconnect": "openidea/database/disconnect",
   "db-sqlite": "openidea/database/sqlite",
+  "db-redis": "openidea/database/redis",
   "db-postgres": "openidea/database/postgres",
   "db-clickhouse": "openidea/database/clickhouse",
   "db-duckdb": "openidea/database/duckdb",

@@ -472,6 +472,7 @@ function DropDatabaseDialog({ id, databases }: { id: string; databases: string[]
 
 const TYPES: Record<DbDriver, string[]> = {
   jdbc: [],
+  redis: [],
   snowflake: [
     "NUMBER(38,0)",
     "NUMBER(10,2)",

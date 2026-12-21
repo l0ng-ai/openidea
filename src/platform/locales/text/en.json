@@ -8146,5 +8146,22 @@
   "Select an icon for {name}": "Select an icon for {name}",
   "uses {name} in trusted projects, else bundled": "uses {name} in trusted projects, else bundled",
   "uses node_modules/typescript in trusted projects, else bundled": "uses node_modules/typescript in trusted projects, else bundled",
-  "The file was changed or deleted on disk after you edited it. Save it, or load the changes from disk, then try again.": "The file was changed or deleted on disk after you edited it. Save it, or load the changes from disk, then try again."
+  "The file was changed or deleted on disk after you edited it. Save it, or load the changes from disk, then try again.": "The file was changed or deleted on disk after you edited it. Save it, or load the changes from disk, then try again.",
+  "ACL username": "ACL username",
+  "Browse Redis Keys…": "Browse Redis Keys…",
+  "Confirm Redis command": "Confirm Redis command",
+  "Database number": "Database number",
+  "Load more": "Load more",
+  "Pattern, e.g. app:*": "Pattern, e.g. app:*",
+  "Persist": "Persist",
+  "Redis": "Redis",
+  "Redis Keys": "Redis Keys",
+  "Redis command": "Redis command",
+  "Run {command}?": "Run {command}?",
+  "Save value": "Save value",
+  "Select a key to inspect it.": "Select a key to inspect it.",
+  "Unsupported Redis type": "Unsupported Redis type",
+  "Use RESP2 for Redis 5. ACL usernames and RESP3 require Redis 6 or later. connect_timeout is in seconds.": "Use RESP2 for Redis 5. ACL usernames and RESP3 require Redis 6 or later. connect_timeout is in seconds.",
+  "TTL": "TTL",
+  "No keys found": "No keys found"
 }

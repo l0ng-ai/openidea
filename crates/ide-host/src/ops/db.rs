@@ -6,6 +6,7 @@ use super::{Channel, blocking};
 use crate::Host;
 use ide_command::command;
 use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath, RequestId};
+use ide_db::redis::{RedisEdit, RedisKey, RedisReply, RedisScanPage, RedisValue};
 use ide_db::split::SqlStatement;
 use ide_db::workspace::WorkspaceJoinPlan;
 use ide_db::{
@@ -204,6 +205,73 @@ pub async fn db_test_tunnel(
     db.test_tunnel(&source, ssh_secret).await
 }
 
+/// One page of the Redis key tree (`SCAN`), with `TYPE` and `PTTL` per key.
+/// Cancel with `cancel_request(request)`.
+#[allow(clippy::too_many_arguments)]
+#[command(trust = trusted)]
+pub async fn db_redis_scan(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    id: String,
+    cursor: String,
+    pattern: Option<String>,
+    count: u32,
+    type_filter: Option<String>,
+) -> IdeResult<RedisScanPage> {
+    let db = host.project(window)?.db.clone();
+    let cancel = host.begin_request(request);
+    let result = db.redis_scan(&id, &cursor, pattern.as_deref(), count, type_filter.as_deref(), &cancel).await;
+    host.end_request(request);
+    result
+}
+
+/// Read a bounded string preview or one collection page.
+#[command(trust = trusted)]
+pub async fn db_redis_value(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    id: String,
+    key: RedisKey,
+    cursor: String,
+    count: Option<u32>,
+) -> IdeResult<RedisValue> {
+    let db = host.project(window)?.db.clone();
+    let cancel = host.begin_request(request);
+    let result = db.redis_value(&id, &key, &cursor, count, &cancel).await;
+    host.end_request(request);
+    result
+}
+
+#[command(trust = trusted)]
+pub async fn db_redis_ttl(host: &Host, window: &str, id: String, key: RedisKey) -> IdeResult<i64> {
+    let db = host.project(window)?.db.clone();
+    db.redis_ttl(&id, &key, &CancellationToken::new()).await
+}
+
+#[command(trust = trusted)]
+pub async fn db_redis_edit(host: &Host, window: &str, id: String, key: RedisKey, edit: RedisEdit) -> IdeResult<()> {
+    let db = host.project(window)?.db.clone();
+    db.redis_edit(&id, &key, edit, &CancellationToken::new()).await
+}
+
+#[command(trust = trusted)]
+pub async fn db_redis_command(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    id: String,
+    line: String,
+    confirmed: bool,
+) -> IdeResult<RedisReply> {
+    let db = host.project(window)?.db.clone();
+    let cancel = host.begin_request(request);
+    let result = db.redis_command(&id, &line, confirmed, &cancel).await;
+    host.end_request(request);
+    result
+}
+
 #[command(trust = trusted)]
 pub async fn db_set_ssh_secret(
     host: &Host,
@@ -235,7 +303,7 @@ pub fn db_connected(host: &Host, window: &str) -> IdeResult<Vec<String>> {
 pub async fn db_connect(host: &Host, window: &str, id: String) -> IdeResult<()> {
     // Connects (fails with `permissionDenied` when the password is missing or wrong).
     let db = host.project(window)?.db.clone();
-    db.pool(&id).await.map(|_| ())
+    db.connect(&id).await
 }
 
 #[command(trust = trusted)]
@@ -1020,6 +1088,11 @@ ide_command::domain!(
     db_save_jdbc_driver,
     db_remove_jdbc_driver,
     db_object_ddl,
+    db_redis_command,
+    db_redis_edit,
+    db_redis_scan,
+    db_redis_ttl,
+    db_redis_value,
     db_release_result,
     db_release_console,
     db_result_row,

@@ -40,6 +40,7 @@ pub fn explain_statement(driver: DbDriver, statement: &str) -> String {
         DbDriver::SqlServer => format!("SET SHOWPLAN_TEXT ON; {s}"),
         DbDriver::Oracle => format!("EXPLAIN PLAN FOR {s}"),
         DbDriver::Snowflake => format!("EXPLAIN USING TABULAR {s}"),
+        DbDriver::Redis => unreachable!("Redis keys have no SQL execution plans"),
     }
 }
 
@@ -78,6 +79,7 @@ pub fn parse(driver: DbDriver, result: &QueryResult) -> IdeResult<Vec<PlanNode>>
             Ok(mysql(&names, &result.rows))
         }
         DbDriver::Jdbc => Err(IdeError::invalid("Custom JDBC execution plans are unsupported")),
+        DbDriver::Redis => Err(IdeError::invalid("Redis keys have no SQL execution plans")),
         DbDriver::SqlServer => Ok(Vec::new()),
         DbDriver::Snowflake => {
             let names: Vec<&str> = result.columns.iter().map(|c| c.name.as_str()).collect();

@@ -432,6 +432,7 @@ export function activate(): () => void {
           const connected = await connect(id);
           if (!current()) return;
           if (!connected) throw new Error(tx("Database connection failed"));
+          if (sourceById(id)?.driver === "redis") return;
           if (listsTreeDatabases(sourceById(id))) await loadDatabases(id);
           else await loadSchemas(id);
         },

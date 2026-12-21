@@ -341,6 +341,18 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
         (node): node is Extract<DbNode, { kind: "source" }> => node.kind === "source",
       );
       const movable = selectedSources.length ? selectedSources : [n];
+      if (n.source.driver === "redis")
+        return [
+          act("db.openConsole", n, { label: "Browse Redis Keys…", icon: "db-key" }),
+          act("db.properties", n, { label: "Properties" }),
+          act("db.disconnect", n, { disabled: !connected }),
+          sep,
+          { label: "Copy/Paste", submenu: [copyRef, act("db.duplicateSource", n)] },
+          moveSourcesMenu(movable),
+          rename,
+          sep,
+          act("db.drop", n, { label: "Remove Data Source…" }),
+        ];
       return [
         act("db.properties", n, { label: "Properties" }),
         sep,
