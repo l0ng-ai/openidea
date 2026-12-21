@@ -328,6 +328,14 @@
 .hiddenFence {
   display: none;
 }
+/* Plain ``` markdown block inside a sent message: rendered as formatted markdown. */
+.markdownBlock {
+  margin: 4px 0;
+  padding: 6px 10px;
+  background: var(--bg-hover, var(--bg-editor-inline, var(--bg-elev)));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+}
 
 /* A web link: at most a line's part wide, its page named in full on hover. */
 .link {

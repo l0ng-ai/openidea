@@ -313,9 +313,10 @@ function paint(state: EditorState): Painted {
     const from = doc.line(fence.open + 1).from;
     const to = doc.line(fence.close + 1).to;
     for (let n = fence.open + 1; n <= fence.close + 1; n++) coded.add(n);
-    if (head > from && head <= to) {
-      // Hide both fence lines while the caret edits inside the block so raw ``` never
-      // flashes into view during navigation (the fence text stays in the draft).
+    const isPlainMarkdown = fence.info.trim() === "";
+    if (isPlainMarkdown || (head > from && head <= to)) {
+      // Hide both fence lines while the caret edits inside the block (and always for plain
+      // markdown blocks, which stay as a shaded rounded zone instead of collapsing to a card).
       for (let n = fence.open + 1; n <= fence.close + 1; n++) {
         const line = doc.line(n);
         const isFence = n === fence.open + 1 || n === fence.close + 1;
