@@ -1546,7 +1546,9 @@ describe("a Branch filter entry the Log fails to resolve", () => {
     await waitFor(() => expect(vcsLog.mock.calls.map(([, query]) => query.branches ?? [])).toContainEqual(["main"]));
     // The first query carried the raw filter; the retry carries only what the repository has.
     expect(vcsLog.mock.calls.some(([, query]) => query.branches?.includes("ghost"))).toBe(true);
-    expect(repoData.branchReads).toEqual(["/p"]);
+    // One read by the failed load's recovery and one by the row hydration that follows the retry
+    // (the test has no refsVersion cache key, so the fresh list is not kept in the shared cache).
+    await waitFor(() => expect(repoData.branchReads).toEqual(["/p", "/p"]));
     expect(repoData.tagReads).toEqual(["/p"]);
     // The filter itself still shows both entries, and the retry succeeds.
     expect(useGitLog.getState().filters.branches).toEqual(["ghost", "main"]);
