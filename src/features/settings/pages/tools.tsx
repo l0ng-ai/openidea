@@ -322,13 +322,10 @@ function TerminalFont() {
   const [monoSetting, setMonoOnly] = useSetting<boolean>("editor.onlyMonospacedFonts");
   const monoOnly = monoSetting !== false;
 
-  useSettingFocus(
-    "font",
-    sectionRef,
-    (root) =>
-      useEditor
-        ? root.querySelector<HTMLElement>('input[type="checkbox"]:not(:disabled)')
-        : root.querySelector<HTMLElement>("[data-terminal-font-size] input:not(:disabled)"),
+  useSettingFocus("font", sectionRef, (root) =>
+    useEditor
+      ? root.querySelector<HTMLElement>('input[type="checkbox"]:not(:disabled)')
+      : root.querySelector<HTMLElement>("[data-terminal-font-size] input:not(:disabled)"),
   );
 
   return (
