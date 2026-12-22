@@ -194,6 +194,8 @@ export function configIcon(config: Pick<RunConfig, "kind" | "isTest"> & { id?: s
     case "zig":
     case "zig-application":
       return "file-zig";
+    case "gleam":
+      return "file-gleam";
     case "native":
       return "file-binary";
     case "python":

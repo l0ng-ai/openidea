@@ -1,18 +1,46 @@
 import { useMemo, type ReactNode } from "react";
 import { create } from "zustand";
-import { describe, expect, it } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { buildPageTree } from "@/features/settings/model/pages";
+import { stage, useSettingsDialog } from "@/features/settings/model/staging";
+import { validateSettings } from "@/features/settings/model/schema";
 import { SettingsFormContext, useSettingsPages, type SettingsForm } from "@/workbench/contributions";
 import { AgentPolicyPage } from "./AgentPolicyPage";
 import { activateSettingsPages } from "./index";
 import { AGENTS_GROUP, POLICY_PAGE } from "./model";
 
-const useFormStore = create<{ agentSecurity?: unknown; approvals?: string; staged: Array<[string, unknown]> }>(() => ({
+vi.mock("@/platform/ipc", async (original) => {
+  const real = await original<typeof import("@/platform/ipc")>();
+  return {
+    ...real,
+    isTauri: () => true,
+    commands: {
+      ...real.commands,
+      settingsProjectBlockedCommands: vi.fn(async () => ({ status: "ok", data: ["shutdown*", "npm publish*"] })),
+    },
+  };
+});
+
+const useFormStore = create<{
+  agentSecurity?: unknown;
+  approvals?: string;
+  blocked?: string[];
+  staged: Array<[string, unknown]>;
+}>(() => ({
   agentSecurity: undefined,
   approvals: "bypass",
   staged: [],
 }));
+
+beforeEach(() => {
+  useSettingsDialog.setState({
+    base: validateSettings(undefined),
+    globalBase: validateSettings(undefined),
+    staged: {},
+    error: null,
+  });
+});
 
 function FormWrapper({ children }: { children: ReactNode }) {
   const form = useMemo<SettingsForm>(
@@ -25,13 +53,60 @@ function FormWrapper({ children }: { children: ReactNode }) {
         ),
       set: (key, value) => {
         if (key === "agentSecurity") {
-          useFormStore.setState((s) => ({ agentSecurity: value, staged: [...s.staged, [key, value]] }));
+          useFormStore.setState((s) => ({
+            agentSecurity: value,
+            staged: [...s.staged, [key, value]],
+          }));
         } else if (key === "agents.newTaskApprovals") {
-          useFormStore.setState((s) => ({ approvals: String(value), staged: [...s.staged, [key, value]] }));
+          useFormStore.setState((s) => ({
+            approvals: String(value),
+            staged: [...s.staged, [key, value]],
+          }));
         }
       },
       setMapEntry: () => undefined,
-      useExternal: (_key, base) => ({ value: base, current: base, set: () => undefined, saving: false }),
+      useExternal: (_key, base) => ({
+        value: base,
+        current: base,
+        set: () => undefined,
+        saving: false,
+      }),
+    }),
+    [],
+  );
+  return <SettingsFormContext.Provider value={form}>{children}</SettingsFormContext.Provider>;
+}
+
+function ProjectFormWrapper({ children }: { children: ReactNode }) {
+  const form = useMemo<SettingsForm>(
+    () => ({
+      scope: "project",
+      apply: async () => true,
+      // The real form's `useValue` falls back to the merged effective settings when nothing
+      // is staged; a user-level block must not reach the project's own list through it.
+      useValue: (key) =>
+        useFormStore((s) =>
+          key === "agentSecurity.blockedCommands"
+            ? (s.blocked ?? ["rm -rf *", "shutdown*", "npm publish*"])
+            : undefined,
+        ),
+      set: (key, value) => {
+        if (key === "agentSecurity.blockedCommands") {
+          useFormStore.setState((s) => ({
+            blocked: value as string[],
+            staged: [...s.staged, [key, value]],
+          }));
+          // The real form stages into the dialog store; the component reads its edits there.
+          stage(POLICY_PAGE, "project", key, value);
+        }
+      },
+      setMapEntry: () => undefined,
+      useExternal: (_key, base) => ({
+        value: base,
+        current: base,
+        set: () => undefined,
+        saving: false,
+      }),
     }),
     [],
   );
@@ -39,7 +114,7 @@ function FormWrapper({ children }: { children: ReactNode }) {
 }
 
 describe("Permissions sub-page", () => {
-  it("registers under Agents group in settings without project scope", () => {
+  it("registers under Agents group in settings", () => {
     const dispose = activateSettingsPages();
     try {
       const tree = buildPageTree(useSettingsPages.getState().pages.values());
@@ -47,15 +122,19 @@ describe("Permissions sub-page", () => {
       expect(agentsGroup).toBeDefined();
       const policyNode = agentsGroup?.children.find((n) => n.key === POLICY_PAGE);
       expect(policyNode?.title).toBe("Permissions");
-      // A project's settings file can't decide what agents run without asking.
-      expect(policyNode?.page?.projectScope).not.toBe(true);
+      // A project only adds blocked commands on top of the user's rules.
+      expect(policyNode?.page?.projectScope).toBe(true);
     } finally {
       dispose();
     }
   });
 
   it("links default approval mode with command rules and stages edits via SettingsForm", () => {
-    useFormStore.setState({ agentSecurity: undefined, approvals: "bypass", staged: [] });
+    useFormStore.setState({
+      agentSecurity: undefined,
+      approvals: "bypass",
+      staged: [],
+    });
     render(
       <FormWrapper>
         <AgentPolicyPage />
@@ -94,5 +173,76 @@ describe("Permissions sub-page", () => {
     removePattern("Blocked Commands", "git push --force*");
     expect(within(policy).queryByText("git push --force*")).toBeNull();
     expect(useFormStore.getState().staged).toHaveLength(5);
+  });
+
+  it("project scope edits only this project's blocked commands", async () => {
+    useFormStore.setState({
+      agentSecurity: undefined,
+      approvals: "bypass",
+      blocked: ["npm publish*"],
+      staged: [],
+    });
+    render(
+      <ProjectFormWrapper>
+        <AgentPolicyPage />
+      </ProjectFormWrapper>,
+    );
+
+    // The layer load resolves before the editor appears.
+    const policy = await screen.findByRole("region", { name: "Permissions" });
+    expect(within(policy).queryByRole("button", { name: "New tasks start" })).toBeNull();
+    expect(within(policy).getByText(/These add to your user-level blocked commands/)).toBeInTheDocument();
+
+    const region = within(policy)
+      .getAllByRole("region", { name: "Blocked Commands" })
+      .find((r) => within(r).queryByRole("button", { name: "Add" })) as HTMLElement;
+    // The file's own patterns show, one it repeats from the built-in list included.
+    expect(within(region).getByText("npm publish*")).toBeInTheDocument();
+    expect(within(region).getByText("shutdown*")).toBeInTheDocument();
+    expect(within(region).queryByText("rm -rf *")).toBeNull();
+
+    fireEvent.click(within(region).getByRole("button", { name: "Add" }));
+    const input = within(region).getByRole("textbox");
+    fireEvent.change(input, { target: { value: "rm -rf *" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    // The write keeps the file's patterns and copies none of the others into it.
+    expect(useFormStore.getState().staged).toEqual([
+      ["agentSecurity.blockedCommands", ["shutdown*", "npm publish*", "rm -rf *"]],
+    ]);
+
+    // Applied: the file is read again rather than showing the list from before the edit.
+    const ipc = await import("@/platform/ipc");
+    vi.mocked(ipc.commands.settingsProjectBlockedCommands).mockResolvedValueOnce({ status: "ok", data: ["curl*"] });
+    act(() => useSettingsDialog.setState({ base: validateSettings(undefined), staged: {} }));
+    expect(await within(region).findByText("curl*")).toBeInTheDocument();
+    expect(within(region).queryByText("npm publish*")).toBeNull();
+
+    // Reset removes the key: nothing of the project's own is left.
+    act(() => stage(POLICY_PAGE, "project", "agentSecurity.blockedCommands", null));
+    expect(within(region).queryByText("curl*")).toBeNull();
+  });
+
+  it("keeps editing off after a failed layer read and retries on demand", async () => {
+    const ipc = await import("@/platform/ipc");
+    vi.mocked(ipc.commands.settingsProjectBlockedCommands).mockRejectedValueOnce(new Error("read failed"));
+    useFormStore.setState({ agentSecurity: undefined, approvals: "bypass", blocked: undefined, staged: [] });
+    render(
+      <ProjectFormWrapper>
+        <AgentPolicyPage />
+      </ProjectFormWrapper>,
+    );
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/Could not read this project's blocked commands/);
+    // No editor while the list is unknown, so an empty list cannot be edited and saved over it.
+    expect(screen.queryByRole("textbox")).toBeNull();
+
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    const region = (await screen.findAllByRole("region", { name: "Blocked Commands" })).find((r) =>
+      within(r).queryByRole("button", { name: "Add" }),
+    ) as HTMLElement;
+    expect(within(region).getByText("npm publish*")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
