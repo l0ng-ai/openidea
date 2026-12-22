@@ -4,8 +4,8 @@ import { configFolder } from "./configRoot";
 
 const project = (root: string, projects?: string[]) =>
   ({ root, name: "ws", workspace: projects ? { projects } : null }) as unknown as ProjectInfo;
-const rootOf = (config: { module?: string; cwd?: string }, p: ProjectInfo) =>
-  configFolder({ module: null, cwd: null, ...config }, p)?.root ?? null;
+const rootOf = (config: { name?: string; module?: string; cwd?: string }, p: ProjectInfo) =>
+  configFolder({ name: "app", module: null, cwd: null, ...config }, p)?.root ?? null;
 
 describe("configFolder", () => {
   const roots = ["/ws/a", "/ws/b"];
@@ -26,6 +26,11 @@ describe("configFolder", () => {
     expect(rootOf({ module: "" }, project("/ws/b", roots))).toBe("/ws/b");
     expect(rootOf({ cwd: "/ws/ab" }, project("/ws/a", ["/ws/a", "/ws/ab"]))).toBe("/ws/ab");
     expect(rootOf({ cwd: "/ws/a/sub/x" }, project("/ws/a", ["/ws/a", "/ws/a/sub"]))).toBe("/ws/a/sub");
+  });
+
+  it("does not repeat the folder a detected configuration's name starts with", () => {
+    expect(rootOf({ name: "b / npm run start", cwd: "/ws/b" }, project("/ws/a", roots))).toBeNull();
+    expect(rootOf({ name: "b", cwd: "/ws/b" }, project("/ws/a", roots))).toBe("/ws/b");
   });
 
   it("names no folder for a configuration outside every one", () => {

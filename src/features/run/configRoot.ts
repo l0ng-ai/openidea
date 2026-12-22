@@ -5,12 +5,14 @@ import { joinPath } from "./links";
 
 /**
  * The folder of a multi-root workspace holding `config`: its `module` (absolute, or relative to
- * the project root) decides, else its working directory. `null` elsewhere.
+ * the project root) decides, else its working directory. `null` elsewhere, and for a detected
+ * configuration of an attached project, whose name starts with the folder already.
  */
 export function configFolder(
-  config: Pick<RunConfig, "module" | "cwd">,
+  config: Pick<RunConfig, "name" | "module" | "cwd">,
   project: ProjectInfo | null,
 ): { root: string; name: string } | null {
   if (!project?.workspace || project.workspace.projects.length < 2) return null;
-  return projectFolder(project, joinPath(project.root, config.module?.trim() || config.cwd || ""));
+  const folder = projectFolder(project, joinPath(project.root, config.module?.trim() || config.cwd || ""));
+  return folder && config.name.startsWith(`${folder.name} / `) ? null : folder;
 }
