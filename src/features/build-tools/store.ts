@@ -335,6 +335,9 @@ async function readModel(recheck: boolean): Promise<void> {
   }
 }
 
+/** The Maven sync that ran when a project was last linked. */
+let linkedDuringSync: number | null = null;
+
 const UNLINKED_PROJECTS = "languages.java.maven.unlinkedProjects";
 const LINKED_PROJECTS = "languages.java.maven.linkedProjects";
 
@@ -362,14 +365,24 @@ async function setLinked(root: string, poms: string[], linked: boolean) {
     model = await call(commands.buildModel());
     if (useProject.getState().project?.root !== root) return;
   }
-  const known = new Set(model?.maven?.projects.map((p) => p.pom));
-  const current = linked ? extra : unlinked;
-  const additions = poms.filter((pom) => known.has(pom) !== linked && !current.includes(pom));
+  const known = new Map(model?.maven?.projects.map((p) => [p.pom, p]));
+  let current = linked ? extra : unlinked;
+  if (removed) {
+    // Another window may have changed the list while the model loaded.
+    const latest = (await commands.settingsGet()).languages.java?.maven;
+    current = (linked ? latest?.linkedProjects : latest?.unlinkedProjects) ?? [];
+    if (useProject.getState().project?.root !== root) return;
+  }
+  // A discovered top-level project is linked too: only linked ones share a Java language server.
+  const additions = poms.filter(
+    (pom) => (linked ? !known.get(pom)?.aggregated : known.has(pom)) && !current.includes(pom),
+  );
   if (linked) {
     setPomsSkipped(poms, false);
     linkedByUser.add("maven");
   }
   if (!removed && !additions.length) return;
+  if (linked) linkedDuringSync = useBuild.getState().syncing.maven?.request ?? null;
   if (additions.length) {
     await call(
       commands.settingsSet(
@@ -929,10 +942,14 @@ export async function syncTool(
       if (!skipModel) next = reply;
     }
     if (!next) return;
-    if (useBuild.getState().root !== root || gen !== generation) return;
+    const superseded = () => gen !== generation && linkedDuringSync !== request;
+    if (useBuild.getState().root !== root || superseded()) return;
     const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
-    if (useBuild.getState().root !== root || gen !== generation) return;
-    useBuild.setState({ model: next, configs });
+    if (useBuild.getState().root !== root || superseded()) return;
+    // `next` misses a project linked meanwhile, but the sync still has a result to report.
+    if (linkedDuringSync === request) await loadModel();
+    else useBuild.setState({ model: next, configs });
+    if (useBuild.getState().root !== root) return;
     const error =
       tool === "maven"
         ? next.maven?.syncError

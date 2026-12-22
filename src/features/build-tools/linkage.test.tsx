@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { _emitEditorEvent } from "@/editor/api";
 import { executeAction, registerAction, allActions, isActionEnabled } from "@/platform/actions";
@@ -415,14 +415,124 @@ it("re-adds a picked POM using the plus button and preserves other unlinked root
   );
 });
 
-it.each([null, "/p/a/build.xml", "/p/a/pom.xml", "not-a-file"])(
-  "ignores cancelled, invalid or already linked picks: %s",
-  async (picked) => {
-    mocks.open.mockResolvedValue(picked);
-    await executeAction("maven.addProjects");
+it.each([null, "/p/a/build.xml", "not-a-file"])("ignores cancelled or invalid picks: %s", async (picked) => {
+  mocks.open.mockResolvedValue(picked);
+  await executeAction("maven.addProjects");
+  expect(mocks.set).not.toHaveBeenCalled();
+});
+
+describe("adding projects that discovery already found", () => {
+  const top = (pom: string) => ({ ...model.maven!.projects[0]!, pom, dir: pom.slice(0, pom.lastIndexOf("/")) });
+  const add = async (...picked: string[]) => {
+    mocks.open.mockResolvedValue(picked.map((pom) => `/p/${pom}`));
+    await act(async () => {
+      await executeAction("maven.addProjects");
+    });
+  };
+  const setup = (maven: { linkedProjects: string[]; unlinkedProjects: string[] }) => {
+    const all = ["a/pom.xml", "b/pom.xml", "c/pom.xml"].map(top);
+    const module = { ...top("a/core/pom.xml"), aggregated: true, parent: "a/pom.xml" };
+    mocks.get.mockResolvedValue({ languages: { java: { maven } } });
+    mocks.set.mockImplementation(async (_scope: string, key: string, value: string) => {
+      maven[key.split(".").pop() as keyof typeof maven] = JSON.parse(value);
+    });
+    const current = (): BuildModel => ({
+      ...model,
+      maven: { ...model.maven!, projects: [...all, module].filter((p) => !maven.unlinkedProjects.includes(p.pom)) },
+    });
+    mocks.model.mockImplementation(async () => current());
+    act(() => useBuild.setState({ model: current() }));
+  };
+
+  it("links them, so they share a Java language server, and keeps the others", async () => {
+    const maven = { linkedProjects: [] as string[], unlinkedProjects: [] as string[] };
+    setup(maven);
+    await add("a/pom.xml", "b/pom.xml");
+    expect(maven.linkedProjects).toEqual(["a/pom.xml", "b/pom.xml"]);
+    expect(useBuild.getState().model?.maven?.projects.map((p) => p.pom)).toContain("c/pom.xml");
+  });
+
+  it("does not link one twice, nor a module of a listed reactor", async () => {
+    const maven = { linkedProjects: ["a/pom.xml"], unlinkedProjects: [] as string[] };
+    setup(maven);
+    await add("a/pom.xml", "a/core/pom.xml");
     expect(mocks.set).not.toHaveBeenCalled();
-  },
-);
+  });
+
+  it("keeps a project another window links while the model loads", async () => {
+    const maven = { linkedProjects: [] as string[], unlinkedProjects: ["b/pom.xml"] };
+    setup(maven);
+    const load = mocks.model.getMockImplementation()!;
+    mocks.get.mockImplementation(async () => structuredClone({ languages: { java: { maven } } }));
+    mocks.model.mockImplementationOnce(async () => {
+      maven.linkedProjects = ["/other/pom.xml"];
+      return load();
+    });
+    await add("b/pom.xml");
+    expect(maven.linkedProjects).toEqual(["/other/pom.xml", "b/pom.xml"]);
+  });
+
+  it("still reports a sync that ends after a project was linked", async () => {
+    const maven = { linkedProjects: [] as string[], unlinkedProjects: [] as string[] };
+    setup(maven);
+    let finish!: (value: BuildModel) => void;
+    mocks.sync.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    const sync = syncTool("maven");
+    await add("a/pom.xml");
+    const failed = await mocks.model();
+    failed.maven.syncError = "broken";
+    mocks.model.mockResolvedValue(failed);
+    await act(async () => {
+      finish(failed);
+      await sync;
+    });
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Maven sync finished with errors" }));
+    expect(useBuild.getState().model?.maven?.syncError).toBe("broken");
+  });
+
+  it("links pom.xml and pom-*.xml files, also two in one folder, and unlinks each on its own", async () => {
+    const maven = { linkedProjects: [] as string[], unlinkedProjects: [] as string[] };
+    setup(maven);
+    const picks = ["a/pom.xml", "a/pom-dev.xml", "b/pom-dev.xml"];
+    const load = mocks.model.getMockImplementation()!;
+    // The backend also lists linked POMs that discovery does not find.
+    mocks.model.mockImplementation(async () => {
+      const loaded = await load();
+      const alternates = maven.linkedProjects.filter((pom) => pom.endsWith("-dev.xml")).map(top);
+      return { ...loaded, maven: { ...loaded.maven, projects: [...loaded.maven.projects, ...alternates] } };
+    });
+    const listed = () => useBuild.getState().model?.maven?.projects.map((p) => p.pom);
+    const unlink = (pom: string) =>
+      act(async () => {
+        await executeAction("maven.unlinkProjects", { pom });
+      });
+    await add(...picks);
+    expect(maven.linkedProjects).toEqual(picks);
+    expect(listed()).toEqual(expect.arrayContaining([...picks, "b/pom.xml", "c/pom.xml"]));
+
+    mocks.set.mockClear();
+    await add(...picks);
+    await act(() => loadModel());
+    expect(mocks.set).not.toHaveBeenCalled();
+    expect(listed()).toEqual(expect.arrayContaining(picks));
+
+    await unlink("a/pom.xml");
+    expect(maven).toEqual({ linkedProjects: ["a/pom-dev.xml", "b/pom-dev.xml"], unlinkedProjects: ["a/pom.xml"] });
+    await unlink("a/pom-dev.xml");
+    expect(maven).toEqual({ linkedProjects: ["b/pom-dev.xml"], unlinkedProjects: ["a/pom.xml"] });
+    expect(listed()).not.toContain("a/pom-dev.xml");
+
+    await add("a/pom.xml");
+    expect(maven).toEqual({ linkedProjects: ["b/pom-dev.xml", "a/pom.xml"], unlinkedProjects: [] });
+  });
+
+  it("links one that was unlinked before", async () => {
+    const maven = { linkedProjects: [] as string[], unlinkedProjects: ["b/pom.xml"] };
+    setup(maven);
+    await add("b/pom.xml");
+    expect(maven).toEqual({ linkedProjects: ["b/pom.xml"], unlinkedProjects: [] });
+  });
+});
 
 it("imports a module directory from Project Structure when that directory contains pom.xml", async () => {
   mocks.get.mockResolvedValue({
@@ -657,7 +767,7 @@ it("links a manually picked alternate POM beside pom.xml", async () => {
   expect(mocks.set).toHaveBeenCalledWith("project", "languages.java.maven.linkedProjects", '["pom-xc.xml"]');
 });
 
-it("links picked POMs that no reactor lists as independent top-level projects", async () => {
+it("links picked POMs as independent top-level projects", async () => {
   mocks.get.mockResolvedValue({
     languages: { java: { maven: { unlinkedProjects: ["b/pom.xml"], linkedProjects: ["tools/pom.xml"] } } },
   });
@@ -673,7 +783,7 @@ it("links picked POMs that no reactor lists as independent top-level projects", 
   expect(mocks.set).toHaveBeenCalledWith(
     "project",
     "languages.java.maven.linkedProjects",
-    '["tools/pom.xml","stub/pom.xml"]',
+    '["tools/pom.xml","stub/pom.xml","b/pom.xml","a/pom.xml"]',
   );
 });
 
