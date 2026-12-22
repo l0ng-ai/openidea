@@ -1251,6 +1251,8 @@ export function tableDropTarget(nodes: readonly DbNode[]) {
       objects.push(o);
     }
   }
+  // Views first: a table that a selected view reads cannot be dropped before the view.
+  objects.sort((a, b) => Number(b.kind === "view") - Number(a.kind === "view"));
   return objects.length > 1 ? { kind: "dropObjects" as const, id: first.id, objects } : null;
 }
 
@@ -2216,7 +2218,14 @@ async function run(
  * Table…) on `id`, logging them to Output; false (and a notification) on error.
  * With `schema` and `path`, they run as that console's statements do.
  */
-export async function runSql(id: string, texts: string[], schema?: string, path?: string): Promise<boolean> {
+/** `report` takes the place of the error notification, for callers that show their own. */
+export async function runSql(
+  id: string,
+  texts: string[],
+  schema?: string,
+  path?: string,
+  report?: (error: string) => void,
+): Promise<boolean> {
   const statements = texts.map((t) => {
     const text = t.trim().replace(/;$/, "");
     return { from: 0, to: text.length, text };
@@ -2225,16 +2234,19 @@ export async function runSql(id: string, texts: string[], schema?: string, path?
     const outcomes = await run(id, statements, nextRequestId(), undefined, 0, schema, path);
     const failed = outcomes.find((o) => o.error);
     if (failed) {
-      notifications().notify({
-        level: "error",
-        title: `[${targetLabel(id)}] ${failed.statement.text}`,
-        body: failed.error ?? "",
-      });
+      if (report) report(failed.error ?? "");
+      else
+        notifications().notify({
+          level: "error",
+          title: `[${targetLabel(id)}] ${failed.statement.text}`,
+          body: failed.error ?? "",
+        });
       return false;
     }
     return true;
   } catch (e) {
-    if (!isCancelled(e))
+    if (report) report(message(e));
+    else if (!isCancelled(e))
       notifications().notify({ level: "error", title: `Cannot execute on ${targetLabel(id)}`, body: message(e) });
     return false;
   }
@@ -2458,8 +2470,9 @@ export async function dropObjects(id: string, plan: readonly { name: string; sql
   for (const { name, sql } of plan) {
     // An edited or removed data source must not receive the remaining drops.
     if (sourceById(id) !== source) break;
+    let error = "";
     // oxlint-disable-next-line no-await-in-loop -- earlier drops must succeed before continuing
-    if (!(await runSql(id, [sql]))) {
+    if (!(await runSql(id, [sql], undefined, undefined, (text) => (error = text)))) {
       const done = plan
         .slice(0, dropped)
         .map((item) => item.name)
@@ -2467,7 +2480,7 @@ export async function dropObjects(id: string, plan: readonly { name: string; sql
       notifications().notify({
         level: "error",
         title: tx`Cannot drop ${name}`,
-        body: done ? tx`Dropped before the failure: ${done}` : tx`Nothing was dropped.`,
+        body: `${error}\n${done ? tx`Dropped before the failure: ${done}` : tx`Nothing was dropped.`}`,
       });
       break;
     }

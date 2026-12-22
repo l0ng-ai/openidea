@@ -65,7 +65,7 @@ test("disabled with a view and a table of different kinds in the selection, canc
   await tree.getByText("orders", { exact: true }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Drop 2 Objects…" }).click();
   const dialog = page.getByRole("dialog", { name: "Confirm Drop" });
-  await expect(dialog.getByLabel("Preview SQL")).toHaveText("drop table orders;\ndrop view daily_totals;");
+  await expect(dialog.getByLabel("Preview SQL")).toHaveText("drop view daily_totals;\ndrop table orders;");
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toHaveCount(0);
   expect(await page.evaluate(() => window.__ipc.calls.filter(({ cmd }) => cmd === "db_execute"))).toEqual([]);

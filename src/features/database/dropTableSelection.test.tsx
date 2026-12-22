@@ -4,7 +4,11 @@ import { getAction } from "@/platform/actions";
 import type { DataSource } from "@/platform/ipc";
 import type { DbNode } from "./nodes";
 
-const backend = vi.hoisted(() => ({ execute: vi.fn() }));
+const backend = vi.hoisted(() => ({ execute: vi.fn(), notify: vi.fn() }));
+vi.mock("@/workbench/contributions", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/workbench/contributions")>();
+  return { ...actual, notifications: () => ({ notify: backend.notify }) };
+});
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/platform/ipc")>();
   return { ...actual, commands: { ...actual.commands, dbExecute: backend.execute } };
@@ -39,6 +43,7 @@ let dispose: () => void;
 beforeEach(() => {
   dispose = registerDatabaseTreeActions();
   backend.execute.mockReset();
+  backend.notify.mockReset();
   backend.execute.mockImplementation(async (_r, _id, statements) => ({
     status: "ok",
     data: statements.map((s: { text: string }) => ok(s.text)),
@@ -72,6 +77,13 @@ describe("Drop several tables", () => {
     const mixed = menuDrop(orders, [orders, stats])!;
     expect(mixed.label).toBe("Drop 2 Objects…");
     expect(mixed.disabled).toBe(false);
+  });
+
+  it("orders views before the tables they may read, otherwise as selected", async () => {
+    await drop([orders, stats, users]);
+    expect(useDatabase.getState().dialog).toMatchObject({
+      objects: [{ name: "stats" }, { name: "orders" }, { name: "users" }],
+    });
   });
 
   it("Delete key uses the selection and equals the menu", async () => {
@@ -180,6 +192,11 @@ describe("Drop several tables dialog", () => {
     await waitFor(() => expect(backend.execute).toHaveBeenCalledTimes(2));
     await act(async () => {});
     expect(useDatabase.getState().dialog).toMatchObject({ kind: "dropObjects" });
+    const errors = backend.notify.mock.calls.map(([item]) => item).filter((item) => item.level === "error");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ title: "Cannot drop stats" });
+    expect(errors[0]!.body).toContain("permission denied");
+    expect(errors[0]!.body).toContain("orders");
     // Only the failed and untouched objects remain.
     expect(screen.getByText(/Drop 2 objects/)).toBeTruthy();
     expect(document.body.textContent).not.toContain("drop table public.orders;");
