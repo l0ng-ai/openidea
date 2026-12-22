@@ -386,6 +386,7 @@ export function PermissionLine({
             ) : (
               <span className={styles.permissionDetail}>{shortTitle(task, detail)}</span>
             )}
+            {entry.reason && <span className={styles.permissionDetail}>{entry.reason}</span>}
             {children}
             {!asksInCard(entry) && (
               <PermissionAnswers task={task} entry={entry} className={styles.permissionAnswers} onReply={onReply} />
