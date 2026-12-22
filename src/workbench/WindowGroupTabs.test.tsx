@@ -415,3 +415,134 @@ describe("WindowGroupTabs drag reordering", () => {
     expect(executeAction).toHaveBeenCalledWith("window.reorderTabs", ["b", "a", "c"]);
   });
 });
+
+describe("WindowGroupTabs stripe alignment", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("ignores nested workbench DOM mutations while still tracking stripe resize, mount, unmount, and remount", async () => {
+    let leftWidth = 44;
+    let rightWidth = 36;
+    const observed = new Set<Element>();
+    const observeCalls: Element[] = [];
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class FakeResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(el: Element) {
+        observed.add(el);
+        observeCalls.push(el);
+      }
+      unobserve(el: Element) {
+        observed.delete(el);
+      }
+      disconnect() {
+        observed.clear();
+      }
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const side = this.getAttribute("data-stripe-side");
+      if (side === "left") return new DOMRect(0, 0, leftWidth, 600);
+      if (side === "right") return new DOMRect(0, 0, rightWidth, 600);
+      return new DOMRect(0, 0, 0, 0);
+    });
+
+    const { container } = render(
+      <div data-testid="workbench-content">
+        <WindowGroupTabs />
+        <div data-toolwindow-frame="">
+          <nav data-stripe-side="left" />
+          <div data-testid="editor-stream" />
+          <nav data-stripe-side="right" />
+        </div>
+      </div>,
+    );
+
+    const bar = container.querySelector<HTMLElement>("[data-window-group]")!;
+    expect(bar.style.getPropertyValue("--window-tabs-left")).toBe("44px");
+    expect(bar.style.getPropertyValue("--window-tabs-right")).toBe("36px");
+    expect(observeCalls).toHaveLength(2);
+
+    const setPropertySpy = vi.spyOn(bar.style, "setProperty");
+    rectSpy.mockClear();
+
+    // Mutate deeply inside the editor/tool-window subtree (streaming output, typing, tree updates).
+    const stream = screen.getByTestId("editor-stream");
+    for (let i = 0; i < 20; i++) {
+      const row = document.createElement("div");
+      row.textContent = `chunk ${i}`;
+      stream.appendChild(row);
+    }
+    await Promise.resolve();
+    expect(rectSpy).not.toHaveBeenCalled();
+    expect(setPropertySpy).not.toHaveBeenCalled();
+    expect(observeCalls).toHaveLength(2);
+
+    // Resizing an observed stripe updates the CSS variable without re-subscribing.
+    leftWidth = 68;
+    resizeCallbacks.forEach((cb) => cb([], {} as ResizeObserver));
+    expect(bar.style.getPropertyValue("--window-tabs-left")).toBe("68px");
+    expect(observeCalls).toHaveLength(2);
+
+    // Removing the right stripe updates --window-tabs-right to the gap fallback.
+    const toolFrame = container.querySelector("[data-toolwindow-frame]")!;
+    const rightStripe = toolFrame.querySelector('[data-stripe-side="right"]')!;
+    rightStripe.remove();
+    await Promise.resolve();
+    expect(bar.style.getPropertyValue("--window-tabs-right")).toBe("var(--island-gap)");
+    expect(observed.has(rightStripe)).toBe(false);
+
+    // Remounting the tool window frame (as on project switch) rebinds the stripe observer.
+    leftWidth = 56;
+    rightWidth = 48;
+    const nextFrame = document.createElement("div");
+    nextFrame.setAttribute("data-toolwindow-frame", "");
+    const nextLeft = document.createElement("nav");
+    nextLeft.setAttribute("data-stripe-side", "left");
+    const nextRight = document.createElement("nav");
+    nextRight.setAttribute("data-stripe-side", "right");
+    nextFrame.append(nextLeft, nextRight);
+    toolFrame.replaceWith(nextFrame);
+    await Promise.resolve();
+    expect(bar.style.getPropertyValue("--window-tabs-left")).toBe("56px");
+    expect(bar.style.getPropertyValue("--window-tabs-right")).toBe("48px");
+    expect(observed.has(nextLeft)).toBe(true);
+    expect(observed.has(nextRight)).toBe(true);
+  });
+
+  it("re-aligns with stripes when showProjectTabs is toggled back on", () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute("data-stripe-side") === "left" ? new DOMRect(0, 0, 52, 600) : new DOMRect(0, 0, 0, 0);
+    });
+    useProject.setState({ settings: { appearance: { showProjectTabs: false } } as unknown as Settings });
+    const { container, rerender } = render(
+      <div>
+        <WindowGroupTabs />
+        <div data-toolwindow-frame="">
+          <nav data-stripe-side="left" />
+        </div>
+      </div>,
+    );
+    expect(container.querySelector("[data-window-group]")).toBeNull();
+
+    useProject.setState({ settings: { appearance: { showProjectTabs: true } } as unknown as Settings });
+    rerender(
+      <div>
+        <WindowGroupTabs />
+        <div data-toolwindow-frame="">
+          <nav data-stripe-side="left" />
+        </div>
+      </div>,
+    );
+    const bar = container.querySelector<HTMLElement>("[data-window-group]")!;
+    expect(bar.style.getPropertyValue("--window-tabs-left")).toBe("52px");
+    expect(bar.style.getPropertyValue("--window-tabs-right")).toBe("var(--island-gap)");
+  });
+});

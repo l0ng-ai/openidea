@@ -1952,6 +1952,11 @@ impl LspManager {
                 init_options["triggerFiles"] = json!(triggers);
             }
         }
+        if server.name == "java-analyzer" {
+            // It imports the project right after `initialize`: with the Maven profiles only in the
+            // `didChangeConfiguration` that follows, it would import twice.
+            init_options = handler::all_settings(&cfg);
+        }
         let locale = server.effective_locale().unwrap_or_else(|| self.current_locale());
         let mut params = json!({
             "processId": std::process::id(),

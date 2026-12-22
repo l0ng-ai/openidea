@@ -68,6 +68,7 @@ import {
 } from "./composerModel";
 import { highestImageNumber, prependImagePrompt, retainedImages } from "./composerImages";
 import { withQuote } from "./conversation";
+import { asksInCard } from "./permission";
 import { loadSwarms, onSwarmEvent, resetSwarms, stripSwarmCommand } from "./swarm";
 import { receiveOrganization, startOrganizationSync, stopOrganizationSync } from "./organizationSync";
 import { EMPTY_ORGANIZE, loadOrganize, pruneOrganize, saveOrganize } from "./organize";
@@ -3130,6 +3131,27 @@ export const stopBackgroundTask = (task: string, background: string) =>
   call(commands.agentStopBackground(task, background));
 export const respond = (task: string, permission: number, option: string | null) =>
   call(commands.agentRespond(task, permission, option));
+
+/**
+ * Denies the pending permission requests of `task` that aren't in `denied` yet: the first reject
+ * option of each, else a cancel. Resolves to whether something else waits for a person (a question,
+ * a form), which is left unanswered.
+ */
+export async function denyPendingPermissions(task: string, denied: Set<number>): Promise<boolean> {
+  const entries =
+    useAgents.getState().entries.get(task) ?? (await call(commands.agentEntries(task, null)).catch(() => []));
+  const pending = entries.filter(
+    (entry): entry is Extract<AgentEntry, { type: "permission" }> =>
+      entry.type === "permission" && entry.chosen === null && !denied.has(entry.id),
+  );
+  for (const entry of pending) {
+    if (asksInCard(entry)) continue;
+    denied.add(entry.id);
+    const reject = entry.options.find((o) => o.kind.startsWith("reject"))?.id ?? null;
+    respond(task, entry.id, reject).catch(() => denied.delete(entry.id));
+  }
+  return pending.some(asksInCard);
+}
 export const answerQuestion = (task: string, question: string, answer: string | null) =>
   call(commands.agentAnswerQuestion(task, question, answer));
 export const unarchiveTask = (task: string) => call(commands.agentUnarchive(task));

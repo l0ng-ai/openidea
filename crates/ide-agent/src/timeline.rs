@@ -187,6 +187,18 @@ impl Timeline {
                 self.plan = Some(index);
                 out.changed.push(index);
             }
+            "notice" => {
+                let entry = AgentEntry::Notice {
+                    title: str_field(update, "title"),
+                    description: str_field(update, "description"),
+                    severity: {
+                        let s = str_field(update, "severity");
+                        if s.is_empty() { "info".to_owned() } else { s }
+                    },
+                    meta: update.get("_meta").filter(|m| m.is_object()).cloned(),
+                };
+                out.changed.push(self.push(entry));
+            }
             _ => {}
         }
         out
@@ -751,6 +763,48 @@ mod tests {
     }
 
     #[test]
+    fn notice_updates_get_their_own_entries_and_unknown_kinds_stay_empty() {
+        let mut t = Timeline::default();
+        assert_eq!(t.apply(&json!({"sessionUpdate": "future_kind", "x": 1})).changed, Vec::<usize>::new());
+        assert_eq!(t.apply(&json!({"sessionUpdate": "notice"})).changed, vec![0]);
+        assert!(matches!(
+            &t.entries[0],
+            AgentEntry::Notice { title, description, severity, .. }
+                if title.is_empty() && description.is_empty() && severity == "info"
+        ));
+        // A non-string field is not one: the entry keeps the defaults.
+        assert_eq!(
+            t.apply(&json!({"sessionUpdate": "notice", "title": 5, "description": {"nested": true}})).changed,
+            vec![1]
+        );
+        assert!(matches!(
+            &t.entries[1],
+            AgentEntry::Notice { title, description, severity, .. }
+                if title.is_empty() && description.is_empty() && severity == "info"
+        ));
+        // jcode's cache-miss and memory-injection notices keep their `_meta` payloads.
+        let miss = json!({"sessionUpdate": "notice", "title": "KV cache miss", "severity": "warning",
+            "description": "The cache missed 1200 tokens",
+            "_meta": {"com.jcode/kvCacheMiss": {"reason": "edited file", "harness_caused": false,
+                "missed_tokens": 1200, "expected_tokens": 1200, "read_tokens": 0}}});
+        assert_eq!(t.apply(&miss).changed, vec![2]);
+        let memory = json!({"sessionUpdate": "notice", "title": "Memory injected", "severity": "info",
+            "description": "2 memories injected",
+            "_meta": {"com.jcode/memoryInjection": {"count": 2, "prompt_chars": 900, "computed_age_ms": 50,
+                "prompt": "...", "entries": [{"id": "m1", "scope": "project"}, {"id": "m2", "scope": "global"}]}}});
+        assert_eq!(t.apply(&memory).changed, vec![3]);
+        let entries = serde_json::to_string(&t.entries[2..]).unwrap();
+        let parsed: Vec<AgentEntry> = serde_json::from_str(&entries).unwrap();
+        assert!(parsed.iter().any(|e| matches!(e, AgentEntry::Notice { meta: Some(m), .. }
+                if m.get("com.jcode/kvCacheMiss").and_then(|k| k.get("harness_caused")) == Some(&Value::Bool(false)))));
+        assert!(parsed.iter().any(|e| matches!(e, AgentEntry::Notice { meta: Some(m), .. }
+                if m.get("com.jcode/memoryInjection").and_then(|k| k.pointer("/entries/1/scope"))
+                .and_then(Value::as_str) == Some("global"))));
+        let saved = serde_json::to_string(&t.entries).unwrap();
+        assert_eq!(Timeline::from_entries(serde_json::from_str(&saved).unwrap()).entries, t.entries);
+    }
+
+    #[test]
     fn an_execute_call_keeps_the_command_from_its_structured_input() {
         let mut t = Timeline::default();
         let command = |t: &Timeline, i: usize| match &t.entries[i] {
@@ -1079,6 +1133,7 @@ mod tests {
             retry_attempt: None,
             turn_tokens: None,
             turn_diffs: Vec::new(),
+            turn_summary: None,
         };
         let mut t = Timeline::default();
         t.push(user(1.0));
@@ -1104,6 +1159,7 @@ mod tests {
             retry_attempt: None,
             turn_tokens: None,
             turn_diffs: Vec::new(),
+            turn_summary: None,
         };
         let mut t = Timeline::default();
         t.push(user(1.0, false));
@@ -1155,6 +1211,7 @@ mod tests {
             retry_attempt: None,
             turn_tokens: None,
             turn_diffs: Vec::new(),
+            turn_summary: None,
         });
         t.apply(&serde_json::json!({
             "sessionUpdate": "tool_call",

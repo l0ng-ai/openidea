@@ -926,7 +926,7 @@ const popups: Scenario = {
     const findActionQueryMs = await h.measure(
       () => h.page.keyboard.insertText("memory indicator"),
       '[role="dialog"] [role="option"]',
-      "Memory Indicator",
+      "System Resources",
     );
     // Editing the query: Backspace → list re-filtered and painted.
     const refresh = await h.refreshMs();

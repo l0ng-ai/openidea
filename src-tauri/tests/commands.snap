@@ -949,6 +949,7 @@ settings_get                                 always             project_host bin
 settings_get_global                          always             project_host bindings async
 settings_import                              always             desktop      bindings async
 settings_list_jetbrains_ides                 always             desktop      bindings async
+settings_project_blocked_commands            always             project_host bindings async
 settings_read_jetbrains                      always             desktop      bindings async
 settings_removed_theme                       always             project_host bindings sync
 settings_set                                 always             project_host bindings async
@@ -1232,7 +1233,7 @@ window_flash_taskbar                         always             desktop      bin
 window_group_cancel_close                    always             desktop      bindings sync
 window_group_close                           always             desktop      bindings sync
 window_group_close_tabs                      always             desktop      bindings async
-window_group_current                         always             desktop      bindings sync
+window_group_current                         always             desktop      bindings async
 window_group_detach                          always             desktop      bindings async
 window_group_hibernate                       always             desktop      bindings sync
 window_group_join                            always             desktop      bindings async
