@@ -19145,6 +19145,11 @@ export type ProjectRoots = {
 	roots: SourceFolder[],
 	/**  Every auto-detected root, including ones the user overrode or unmarked. */
 	detected: SourceFolder[],
+	/**
+	 *  Folders of the Maven modules linked from outside the project (absolute), whose roots are in
+	 *  `detected` too. Only the `project_roots` command fills them in.
+	 */
+	linkedModules: IpcPath[],
 };
 
 export type ProjectStructureSettings = ProjectStructureSettings_Serialize | ProjectStructureSettings_Deserialize;

@@ -3138,6 +3138,11 @@ impl Project {
         member.cloned().unwrap_or_else(|| self.root.clone())
     }
 
+    /// Folders of the Maven modules the project links from outside its own folder.
+    pub fn linked_modules(&self) -> Vec<PathBuf> {
+        linked_maven_modules(&self.root, &self.settings.effective(), &self.build_cache_dir(), self.is_trusted())
+    }
+
     /// Project Structure content roots besides the project folder (existing directories).
     pub fn content_roots(&self) -> Vec<PathBuf> {
         content_roots(&self.settings.effective(), &self.root, &self.build_cache_dir(), self.is_trusted())
@@ -3981,6 +3986,21 @@ fn overlay_reported_roots(
     out
 }
 
+/// The folders [`external_maven_roots`] detects roots in, canonical: one that holds the project
+/// itself is not a module beside it.
+fn linked_maven_modules(
+    root: &Path,
+    settings: &ide_core::settings::Settings,
+    build_cache: &Path,
+    trusted: bool,
+) -> Vec<PathBuf> {
+    ide_build::maven_external_roots(root, build_cache, &settings.languages.java.maven, trusted)
+        .into_iter()
+        .map(|dir| ide_core::canonicalize(&dir).unwrap_or(dir))
+        .filter(|dir| !dir.starts_with(root) && !root.starts_with(dir))
+        .collect()
+}
+
 /// Roots detected in the Maven modules outside `root` that the project links (linked POMs and,
 /// when trusted, `../` reactor modules), as IDEA gives such modules source folders of their own.
 /// Paths are absolute in `normalize` form (`Users/me/svc/src/main/java`), the form the UI
@@ -3992,11 +4012,7 @@ fn external_maven_roots(
     trusted: bool,
 ) -> Vec<SourceFolder> {
     let mut out: Vec<SourceFolder> = Vec::new();
-    for dir in ide_build::maven_external_roots(root, build_cache, &settings.languages.java.maven, trusted) {
-        let dir = ide_core::canonicalize(&dir).unwrap_or(dir);
-        if dir.starts_with(root) || root.starts_with(&dir) {
-            continue;
-        }
+    for dir in linked_maven_modules(root, settings, build_cache, trusted) {
         let base = dir.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_owned();
         for folder in ide_workspace::roots::detect(&dir) {
             let abs = if folder.path.is_empty() { base.clone() } else { format!("{base}/{}", folder.path) };
