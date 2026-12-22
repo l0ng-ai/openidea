@@ -110,8 +110,7 @@ const OBSERVE_ONLY: Readonly<Record<string, true>> = {
   "search_long_line/1mb": true,
   "search_long_line/5mb": true,
   "search_long_line/20mb": true,
-  // Pending launches and Windows thread counts depend on the host's process table.
-  "plugins/run_metrics_tick_8_resolved": true,
+  // Pending launches scan the entire process table on each tick.
   "plugins/run_metrics_tick_8_pending": true,
   "jsonrpc/prepare_notify/small": true,
   "jsonrpc/prepare_notify/text_1mb": true,
