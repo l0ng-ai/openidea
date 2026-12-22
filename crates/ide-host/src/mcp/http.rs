@@ -217,6 +217,9 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
             if let Some(env) = &env {
                 detail.push_str(&format!("\nEnvironment: {env}"));
             }
+            if !prepared.verify_certificate {
+                detail.push_str("\nServer certificate: not verified");
+            }
             if !headers.is_empty() {
                 detail.push_str(&format!("\nHeaders: {}", headers.join(", ")));
             }
