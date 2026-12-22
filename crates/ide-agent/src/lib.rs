@@ -1822,6 +1822,8 @@ struct PendingRequest {
     rpc_id: Option<Value>,
     /// The `elicitationId` of a URL-mode elicitation, matched by `elicitation/complete`.
     elicitation_id: Option<String>,
+    /// Only the user may answer it, whatever mode the task is in (see [`security::EXPLICIT_ASK`]).
+    explicit: bool,
     /// Where to send the chosen option id; `None` cancels the request.
     reply: std::sync::mpsc::Sender<Option<String>>,
 }
@@ -11306,6 +11308,10 @@ impl Task {
         let command = security::extract_command(params);
         // What the card names as the command: not for a request that grants more than running it.
         let shown = command.as_deref().filter(|_| !security::widens_access(params)).map(shown_command);
+        let asked_for = security::explicit_ask(params);
+        let explicit = asked_for.is_some();
+        let reason =
+            asked_for.and_then(|ask| ask["reason"].as_str()).filter(|r| !r.trim().is_empty()).map(str::to_owned);
         let is_judge = self.state.lock().task.batch.as_deref().is_some_and(|b| b.role == AgentBatchRole::Judge);
         if is_judge {
             let reject = options
@@ -11317,6 +11323,7 @@ impl Task {
                 id,
                 title,
                 command: shown,
+                reason,
                 options,
                 questions: Vec::new(),
                 form: None,
@@ -11338,6 +11345,7 @@ impl Task {
                         id,
                         title,
                         command: shown.clone(),
+                        reason,
                         options,
                         questions: Vec::new(),
                         form: None,
@@ -11349,7 +11357,7 @@ impl Task {
                         None => json!({ "outcome": { "outcome": "cancelled" } }),
                     };
                 }
-                security::PolicyDecision::Allowed if !security::widens_access(params) => {
+                security::PolicyDecision::Allowed if !explicit && !security::widens_access(params) => {
                     if let Some(allow) = options
                         .iter()
                         .find(|o| o.kind == "allow_once")
@@ -11363,6 +11371,7 @@ impl Task {
         }
         // Short-circuit bypass approvals without recording a permission entry, flashing NeedsInput, or persisting.
         if !self.cancel_pending.load(Ordering::Acquire)
+            && !explicit
             && questions.is_empty()
             && let Some(option) = options.iter().find(|o| o.kind == "allow_once")
             && config::bypass_approvals(&self.state.lock().task.config)
@@ -11381,6 +11390,7 @@ impl Task {
                     id,
                     title,
                     command: shown,
+                    reason,
                     options: options.clone(),
                     questions,
                     form: None,
@@ -11388,7 +11398,9 @@ impl Task {
                     chosen: None,
                 });
                 let session = s.history.conversation.owner(params.get("sessionId").and_then(Value::as_str));
-                self.permissions.lock().insert(id, PendingRequest { session, rpc_id, elicitation_id: None, reply: tx });
+                self.permissions
+                    .lock()
+                    .insert(id, PendingRequest { session, rpc_id, elicitation_id: None, explicit, reply: tx });
                 s.change_status(AgentStatus::NeedsInput, None);
                 entry
             };
@@ -11525,6 +11537,7 @@ impl Task {
                     id,
                     title,
                     command: None,
+                    reason: None,
                     options: elicitation::options(),
                     questions: questions.clone().unwrap_or_default(),
                     form: form_field,
@@ -11532,7 +11545,9 @@ impl Task {
                     chosen: None,
                 });
                 let session = s.history.conversation.owner(params.get("sessionId").and_then(Value::as_str));
-                self.permissions.lock().insert(id, PendingRequest { session, rpc_id, elicitation_id, reply: tx });
+                self.permissions
+                    .lock()
+                    .insert(id, PendingRequest { session, rpc_id, elicitation_id, explicit: false, reply: tx });
                 s.change_status(AgentStatus::NeedsInput, None);
                 entry
             };
@@ -11615,6 +11630,7 @@ impl Task {
             if let AgentEntry::Permission { id, options, questions, chosen: None, .. } = entry
                 && questions.is_empty()
                 && let Some(option) = options.iter().find(|o| o.kind == "allow_once")
+                && pending.get(id).is_some_and(|request| !request.explicit)
                 && let Some(request) = pending.remove(id)
             {
                 let _ = request.reply.send(Some(option.id.clone()));

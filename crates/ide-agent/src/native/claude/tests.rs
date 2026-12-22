@@ -1059,7 +1059,8 @@ async fn a_reloaded_session_knows_its_subagents() {
                 "task_id": "a1", "run_id": "second", "tool_use_id": "send", "is_backgrounded": true})),
                 Frame::Cli(json!({"type": "control_request", "request_id": "ask", "request": {
                 "subtype": "can_use_tool", "agent_id": "a1", "tool_use_id": "bash", "tool_name": "Bash",
-                "input": {"command": "sleep 1"}}})),
+                "input": {"command": "sleep 1"},
+                "decision_reason": "confirm", "decision_reason_type": "hook"}})),
                 Frame::Shim(json!({"type": "control_response"})),
             ],
         );
@@ -1083,6 +1084,7 @@ async fn a_reloaded_session_knows_its_subagents() {
         let seen = h.seen.lock();
         assert_eq!(seen.asked.len(), 1);
         assert_eq!(seen.asked[0]["sessionId"], "child", "{status}");
+        assert_eq!(security::explicit_ask(&seen.asked[0]), Some(&json!({"reason": "confirm"})));
     }
 }
 
@@ -1974,6 +1976,23 @@ fn failures_reported_as_assistant_messages() {
     assert!(message.contains("auth"));
     let real = json!({"type": "assistant", "message": {"model": "claude-haiku-5-5", "content": [{"type": "text", "text": "You've hit your stride"}]}});
     assert_eq!(failure_of(&real, None), None);
+}
+
+/// What the CLI sends in `bypassPermissions` for a hook's `ask` and for an `ask` rule.
+#[test]
+fn a_hook_or_rule_that_asks_is_told_from_an_ordinary_request() {
+    let hook = json!({"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "touch probe-file"},
+        "decision_reason": "confirm this command", "decision_reason_type": "hook",
+        "decision_reason_hook_event": "PreToolUse", "decision_reason_hook_source": "settings"});
+    assert_eq!(explicit_ask(&hook), Some(json!({"reason": "confirm this command"})));
+    let rule = json!({"decision_reason_type": "rule", "decision_reason_rule_source": "userSettings"});
+    assert_eq!(explicit_ask(&rule), Some(json!({"reason": null})));
+    assert_eq!(explicit_ask(&json!({"tool_name": "Bash"})), None);
+    let ids = |explicit| -> Vec<Value> {
+        permission_options("Bash", explicit).as_array().unwrap().iter().map(|o| o["optionId"].clone()).collect()
+    };
+    assert_eq!(ids(false), ["allow", "allow-always", "reject"]);
+    assert_eq!(ids(true), ["allow", "reject"]);
 }
 
 #[test]

@@ -25,6 +25,14 @@ pub fn extract_command(params: &Value) -> Option<String> {
     raw_cmd.and_then(command_from_value)
 }
 
+/// The `_meta` key of a permission request the user's own agent settings ask for (a hook, an
+/// `ask` rule), holding its `reason`: no bypass mode or command policy approves it.
+pub const EXPLICIT_ASK: &str = "explicitAsk";
+
+pub fn explicit_ask(params: &Value) -> Option<&Value> {
+    params.get("_meta")?.get(EXPLICIT_ASK).filter(|ask| !ask.is_null())
+}
+
 /// Whether allowing the request grants more than running its command, such as network access
 /// for it: the command policy may block such a request but never approves it.
 pub fn widens_access(params: &Value) -> bool {
