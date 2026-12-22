@@ -215,11 +215,6 @@ pub enum IdeEvent {
         #[serde(default)]
         #[specta(optional)]
         ignore_rules: Vec<crate::IpcPath>,
-        /// Ignored files removed from disk (`removed` stays worktree-only); the editor
-        /// closes their clean tabs (#11980).
-        #[serde(default)]
-        #[specta(optional)]
-        ignored_removed: Vec<crate::IpcPath>,
     },
     /// Excluded or ignored folders whose contents changed; they stay out of `FsChanged`.
     ExcludedDirsChanged {

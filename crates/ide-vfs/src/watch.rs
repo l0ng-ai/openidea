@@ -100,17 +100,13 @@ impl Watcher {
             if !(batch.created.is_empty()
                 && batch.modified.is_empty()
                 && batch.removed.is_empty()
-                && batch.ignore_rules.is_empty()
-                && batch.ignored_changes.removed.is_empty())
+                && batch.ignore_rules.is_empty())
             {
                 sink.emit(IdeEvent::FsChanged {
                     created: batch.created.iter().map(Into::into).collect(),
                     modified: batch.modified.iter().map(Into::into).collect(),
                     removed: batch.removed.iter().map(Into::into).collect(),
                     ignore_rules: batch.ignore_rules.iter().map(Into::into).collect(),
-                    // Only removals reach the frontend: the editor closes the clean
-                    // tabs of files deleted outside the IDE (#11980).
-                    ignored_removed: batch.ignored_changes.removed.iter().map(Into::into).collect(),
                 });
             }
             if !batch.excluded_dirs.is_empty() {
@@ -2669,50 +2665,6 @@ mod tests {
         );
         assert!(state.watched.lock().contains(&root.join("incoming/gen/deep")));
         assert!(!state.watched.lock().iter().any(|p| p.starts_with(root.join("incoming/deps"))));
-    }
-
-    /// A removed ignored file keeps out of `FsChanged.removed` (worktree-only), but the
-    /// frontend still hears of it: the editor closes the clean tab (#11980).
-    #[test]
-    fn ignored_file_removal_reaches_the_frontend_as_ignored_removed() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = ide_core::canonicalize(tmp.path()).unwrap();
-        std::fs::create_dir_all(root.join(".git/info")).unwrap();
-        std::fs::write(root.join(".git/info/exclude"), "notes/\n").unwrap();
-        let note = root.join("notes/a.log");
-        std::fs::create_dir_all(note.parent().unwrap()).unwrap();
-        std::fs::write(&note, "log\n").unwrap();
-        let events: Arc<Mutex<Vec<IdeEvent>>> = Arc::default();
-        let sink: SharedSink = {
-            let events = events.clone();
-            Arc::new(move |e: IdeEvent| events.lock().push(e))
-        };
-        let watcher = Watcher::start_with(&root, vec![], sink, Box::new(|_| {}), WatchMode::PerDirectory).unwrap();
-        std::thread::sleep(Duration::from_millis(300));
-        events.lock().clear();
-
-        std::fs::remove_file(&note).unwrap();
-        watcher.report(&[], &[], &[note.clone()]);
-
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut heard = false;
-        while Instant::now() < deadline {
-            let events = events.lock().clone();
-            assert!(
-                !events
-                    .iter()
-                    .any(|e| matches!(e, IdeEvent::FsChanged { removed, .. } if removed.iter().any(|p| p.0 == note))),
-                "an ignored removal stays out of `removed`"
-            );
-            heard = events.iter().any(
-                |e| matches!(e, IdeEvent::FsChanged { ignored_removed, .. } if ignored_removed.iter().any(|p| p.0 == note)),
-            );
-            if heard {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(heard, "the frontend hears of the ignored removal: {:?}", events.lock());
     }
 
     fn start_limited<const ALLOWED: usize>(root: &Path, batches: Arc<Mutex<Vec<FsBatch>>>) -> IdeResult<Inner> {

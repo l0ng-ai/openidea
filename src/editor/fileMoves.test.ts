@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { trackFileMove } from "@/platform/fileOps";
 import { emitLocalIdeEvent, onIdeEvent } from "@/platform/ipc";
 import { provideEditorService, type EditorService } from "@/workbench/contributions";
@@ -19,6 +19,7 @@ afterEach(() => {
 function setup(files: Record<string, string>) {
   const backend = createMemoryBackend(files);
   backend.onFsChanged = (h) => onIdeEvent("fsChanged", h);
+  backend.onExcludedDirsChanged = (h) => onIdeEvent("excludedDirsChanged", h);
   const controller = new EditorController(backend);
   controller.start();
   ctrl = controller;
@@ -193,29 +194,60 @@ it("still forgets the places of a deleted file", async () => {
   expect(getNavigationHistory().entries.map((e) => e.path)).toEqual(["/p/A.java", "/p/C.java"]);
 });
 
-it("closes the clean tab of a deleted ignored file (#11980)", async () => {
-  const { controller } = setup({ "/p/A.java": "a\n", "/p/notes/a.log": "log\n" });
-  await controller.openFile("/p/A.java");
-  await controller.openFile("/p/notes/a.log");
+describe("files deleted in an ignored folder", () => {
+  const opened = async () => {
+    const { controller, backend } = setup({ "/p/A.java": "a\n", "/p/notes/a.log": "log\n", "/p/notes/b.log": "log\n" });
+    await controller.openFile("/p/notes/a.log");
+    await controller.openFile("/p/notes/b.log");
+    await controller.openFile("/p/A.java");
+    const isMissing = vi.fn(async (path: string) => !backend.files.has(path));
+    backend.isMissing = isMissing;
+    return { controller, backend, isMissing };
+  };
 
-  emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: [], ignoredRemoved: ["/p/notes/a.log"] });
+  it.each(["/p/notes", "/p"])("closes the clean tab when %s is reported", async (dir) => {
+    const { backend, isMissing } = await opened();
+    backend.files.delete("/p/notes/a.log");
 
-  await vi.waitFor(() => expect(tabPaths()).toEqual(["/p/A.java"]));
-});
+    emitLocalIdeEvent({ type: "excludedDirsChanged", dirs: [dir] });
 
-it("keeps a dirty ignored file's tab when the file is deleted (#11980)", async () => {
-  const { controller } = setup({ "/p/A.java": "a\n", "/p/notes/a.log": "log\n" });
-  await controller.openFile("/p/A.java");
-  await controller.openFile("/p/notes/a.log");
-  const state = useTabs.getState();
-  const slot = (await controller.ensureSlot(state.panes[state.activePane]!.active!))!;
-  const end = slot.currentState().doc.length;
-  slot.dispatchLocal({ changes: { from: end, to: end, insert: "dirty\n" }, userEvent: "input.type" });
-  await vi.waitFor(() => expect(controller.manager.get("/p/notes/a.log")?.getMeta().dirty).toBe(true));
+    await vi.waitFor(() => expect(tabPaths()).toEqual(["/p/notes/b.log", "/p/A.java"]));
+    if (dir === "/p/notes") expect(isMissing).not.toHaveBeenCalledWith("/p/A.java");
+  });
 
-  emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: [], ignoredRemoved: ["/p/notes/a.log"] });
+  it("keeps the tab and the history of a file with unsaved edits", async () => {
+    const { controller, backend, isMissing } = await opened();
+    await controller.openFile("/p/notes/a.log");
+    const state = useTabs.getState();
+    const slot = (await controller.ensureSlot(state.panes[state.activePane]!.active!))!;
+    const end = slot.currentState().doc.length;
+    slot.dispatchLocal({ changes: { from: end, to: end, insert: "dirty\n" }, userEvent: "input.type" });
+    await vi.waitFor(() => expect(controller.manager.get("/p/notes/a.log")?.getMeta().dirty).toBe(true));
+    backend.files.delete("/p/notes/a.log");
+    const history = getNavigationHistory().entries.map((e) => e.path);
 
-  expect(tabPaths()).toEqual(["/p/A.java", "/p/notes/a.log"]);
-  // A protected tab keeps its place in the history too.
-  expect(getNavigationHistory().entries.map((e) => e.path)).toEqual(["/p/A.java", "/p/notes/a.log"]);
+    emitLocalIdeEvent({ type: "excludedDirsChanged", dirs: ["/p/notes"] });
+    await vi.waitFor(() => expect(isMissing).toHaveBeenCalledWith("/p/notes/a.log"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(tabPaths()).toContain("/p/notes/a.log");
+    expect(getNavigationHistory().entries.map((e) => e.path)).toEqual(history);
+  });
+
+  it("leaves the tab of an archive's entry open", async () => {
+    const { isMissing } = await opened();
+    const entry = { key: "jar", input: { kind: "text", key: "jar", path: "/p/notes/lib.jar!/A.class" } };
+    useTabs.setState((state) => {
+      const pane = state.panes[state.activePane]!;
+      return {
+        panes: { ...state.panes, [pane.id]: { ...pane, tabs: [...pane.tabs, { ...pane.tabs[0]!, ...entry }] } },
+      };
+    });
+
+    emitLocalIdeEvent({ type: "excludedDirsChanged", dirs: ["/p/notes"] });
+    await vi.waitFor(() => expect(isMissing).toHaveBeenCalledWith("/p/notes/b.log"));
+
+    expect(isMissing).not.toHaveBeenCalledWith("/p/notes/lib.jar!/A.class");
+    expect(tabPaths()).toContain("/p/notes/lib.jar!/A.class");
+  });
 });
