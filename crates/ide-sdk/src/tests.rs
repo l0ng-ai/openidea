@@ -4846,3 +4846,64 @@ fn missing_imports_install_with_uv_add_in_a_uv_project_and_with_pip_elsewhere() 
     let err = add(&python, "nope-not-a-package", Some(uv)).unwrap_err();
     assert!(err.to_string().contains("No solution found"), "{err}");
 }
+
+#[test]
+fn gleam_runs_use_the_pinned_gleam_erlang_and_rebar3() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = |path: std::path::PathBuf| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    };
+    let tools = tmp.path().join("tools");
+    let (gleam, erlang, erlang_26, rebar3) =
+        (tools.join("gleam"), tools.join("erlang-27"), tools.join("erlang-26"), tools.join("rebar3"));
+    file(gleam.join(exe("gleam")));
+    file(erlang.join("bin").join(exe("erl")));
+    file(erlang_26.join("bin").join(exe("erl")));
+    file(rebar3.join("rebar3"));
+    let workspace = tmp.path().join("exercism");
+    let pins = format!(
+        "[tools]\n\"aqua:gleam-lang/gleam\" = 'path:{}'\nerlang = 'path:{}'\n\"github:erlang/rebar3\" = 'path:{}'\n",
+        gleam.display(),
+        erlang.display(),
+        rebar3.display()
+    );
+    std::fs::create_dir_all(workspace.join("lasagna")).unwrap();
+    std::fs::create_dir_all(workspace.join("accumulate")).unwrap();
+    std::fs::write(workspace.join("mise.toml"), pins).unwrap();
+    std::fs::write(
+        workspace.join("accumulate/mise.toml"),
+        format!("[tools]\nerlang = 'path:{}'\n", erlang_26.display()),
+    )
+    .unwrap();
+    let nested = |name: &str| {
+        let mut c = run("gleam", "gleam", &["test"]);
+        c.cwd = Some(Path::new(name).into());
+        c.extras.module = Some(name.into());
+        c
+    };
+    let mut own = run("gleam", "gleam", &["run"]);
+    own.env.insert("PATH".into(), "/usr/bin".into());
+    let s = Settings::default();
+    let mut configs = vec![
+        nested("lasagna"),
+        nested("accumulate"),
+        own,
+        run("rebar3", "rebar3", &["eunit"]),
+        run("mix", "mix", &["test"]),
+    ];
+    apply_to_run_configs(&mut configs, &workspace, &s);
+    let leading =
+        |c: &RunConfig| -> Vec<std::path::PathBuf> { std::env::split_paths(&c.env["PATH"]).take(3).collect() };
+    assert_eq!(leading(&configs[0]), [gleam.clone(), erlang.join("bin"), rebar3.clone()]);
+    assert_eq!(configs[0].command, "gleam");
+    assert_eq!(leading(&configs[1]), [gleam, erlang_26.join("bin"), rebar3], "the exercise's own pin wins");
+    assert_eq!(configs[2].env["PATH"], "/usr/bin", "the configuration's own PATH");
+    assert!(!configs[3].env.contains_key("PATH") && !configs[4].env.contains_key("PATH"));
+
+    let saved = without_derived(&configs[0], &workspace, &s);
+    assert!(!saved.env.contains_key("PATH"));
+    let mut reloaded = [saved];
+    apply_to_run_configs(&mut reloaded, &workspace, &s);
+    assert_eq!(reloaded[0].env["PATH"], configs[0].env["PATH"]);
+}

@@ -260,6 +260,11 @@ web = "web/index.html"   # 页面；它所在的目录就是它能加载的范�
 | `onFileDragState(fn)`                | 文件拖过已订阅的页面时回调 `{ active: boolean }`，用于展示拖放遮罩；返回取消订阅函数                                                                                                  |
 | `postMessage` / `onMessage`          | 与插件代码（如果有）互发消息                                                                                                                                                          |
 
+独立标签页中的 Web 自定义编辑器可以通过 Structure 工具窗口和 File Structure 弹窗展示层级结构。
+调用 `document.setOutline(nodes)`，传入形如 `{ id, label, detail?, children }` 的节点数组。
+每棵树中的 ID 必须唯一，标签为纯文本，子节点为嵌套数组。传入空数组即可清空结构树。
+通过 `document.onOutlineNavigate(fn)` 接收用户选择的节点 ID，并在编辑器中定位。
+
 页面获得焦点时，它自己不处理的 IDE 快捷键（保存、关闭、查找操作等）仍然有效；编辑类按键交给页面。
 声明 `clipboard` 权限后，页面可以使用 `navigator.clipboard`。
 
