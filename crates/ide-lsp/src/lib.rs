@@ -805,6 +805,9 @@ const JAVA_IMPLEMENTATIONS: &str = "openidea.java.implementations";
 /// with it, for implementation classes in dependencies: its standard request puts those at the
 /// start of the decompiled class instead of at the method.
 const JAVA_IMPLEMENTATION_LOCATIONS: &str = "openidea.java.implementationLocations";
+/// jdtls command (`java/java-usages`): the implementations of several types and methods of a
+/// library class. The standard request searches the JDK too, for one of them at a time.
+const JAVA_IMPLEMENTATION_MARKERS: &str = "openidea.java.implementationMarkers";
 
 /// The answer of [`JAVA_IMPLEMENTATIONS`]: `complete` when the type is declared in the
 /// sources, so no dependency can implement it.
@@ -3158,7 +3161,54 @@ impl LspManager {
         positions: &[Pos],
         cancel: CancellationToken,
     ) -> IdeResult<Vec<Vec<Location>>> {
+        let library = self.snapshot(doc).is_ok_and(|snap| virtual_doc::scheme(snap.uri.as_str()) == "jdt");
+        if library {
+            return self.java_library_implementations(doc, positions, cancel).await;
+        }
         self.goto_each(GotoKind::Implementation, doc, positions, cancel).await
+    }
+
+    /// [`Self::implementations`] in a library class jdtls opened, in one request.
+    async fn java_library_implementations(
+        &self,
+        doc: DocId,
+        positions: &[Pos],
+        cancel: CancellationToken,
+    ) -> IdeResult<Vec<Vec<Location>>> {
+        let (_, cap, feature) = goto_method(GotoKind::Implementation);
+        let (snap, targets) = self.doc_targets(doc, feature, |c| c.has(cap)).await?;
+        let supported = |t: &&Target| {
+            t.server.name == jdtls::SERVER && t.caps().commands().iter().any(|c| c == JAVA_IMPLEMENTATION_MARKERS)
+        };
+        let Some(t) = targets.iter().find(supported) else {
+            return Err(IdeError::unavailable("the language server lists no implementations for library classes"));
+        };
+        let at: Vec<_> = positions
+            .iter()
+            .map(|pos| {
+                let position = &snap.pos_params(t, *pos)["position"];
+                json!([position["line"], position["character"]])
+            })
+            .collect();
+        let uri = snap.pos_params(t, Pos::default())["textDocument"]["uri"].clone();
+        let found: Vec<Vec<lsp::Location>> = self
+            .call(
+                t,
+                "workspace/executeCommand",
+                json!({ "command": JAVA_IMPLEMENTATION_MARKERS, "arguments": [uri, at] }),
+                Some(&cancel),
+                LONG_TIMEOUT,
+            )
+            .await?;
+        let mut out = Vec::with_capacity(positions.len());
+        for locations in found {
+            let mut locs = convert::goto_response(&self.conv(t.enc()), lsp::GotoDefinitionResponse::Array(locations));
+            locs.iter_mut().for_each(|l| self.use_open_jdt_source(&snap, l));
+            self.note_virtual(&t.server, locs.iter().map(|l| l.uri.as_deref()));
+            out.push(locs);
+        }
+        out.resize_with(positions.len(), Vec::new);
+        Ok(out)
     }
 
     /// The same `kind` of go-to request at each of `positions`, with the answers of
