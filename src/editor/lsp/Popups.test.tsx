@@ -53,7 +53,10 @@ describe("imports on paste dialog", () => {
     const onApply = vi.fn();
     openPopup({
       kind: "importsOnPaste",
-      imports: ["Import java.util.List", "Import java.util.Map"],
+      imports: [
+        { title: "Import java.util.List", choice: null },
+        { title: "Import java.util.Map", choice: null },
+      ],
       onApply,
       onClose: vi.fn(),
     });
@@ -69,10 +72,40 @@ describe("imports on paste dialog", () => {
     dispose();
   });
 
+  it("leaves the candidates of an ambiguous name to the user, one at a time", () => {
+    const dispose = registerImportsOnPasteActions();
+    const onApply = vi.fn();
+    openPopup({
+      kind: "importsOnPaste",
+      imports: [
+        { title: "Import java.util.Map", choice: null },
+        { title: "Import java.awt.List", choice: 0 },
+        { title: "Import java.util.List", choice: 0 },
+      ],
+      onApply,
+      onClose: vi.fn(),
+    });
+    render(<LspPopups />);
+    const boxes = screen.getAllByRole("checkbox");
+    const checked = () => boxes.map((box) => (box as HTMLInputElement).checked);
+    expect(checked()).toEqual([true, false, false]);
+    fireEvent.click(boxes[1]!);
+    fireEvent.click(boxes[2]!);
+    expect(checked()).toEqual([true, false, true]);
+    fireEvent.click(screen.getByRole("button", { name: "Add Imports" }));
+    expect(onApply).toHaveBeenCalledWith([0, 2]);
+    dispose();
+  });
+
   it("Cancel dismisses the dialog without applying imports", () => {
     const onClose = vi.fn();
     const onApply = vi.fn();
-    openPopup({ kind: "importsOnPaste", imports: ["Import java.util.List"], onApply, onClose });
+    openPopup({
+      kind: "importsOnPaste",
+      imports: [{ title: "Import java.util.List", choice: null }],
+      onApply,
+      onClose,
+    });
     render(<LspPopups />);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onClose).toHaveBeenCalledOnce();
