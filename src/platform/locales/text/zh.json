@@ -15138,5 +15138,11 @@
   "Install package {pkg}": "安装软件包 {pkg}",
   "Installing package {pkg}": "正在安装软件包 {pkg}",
   "Package {pkg} installed": "已安装软件包 {pkg}",
-  "Cannot install package {pkg}": "无法安装软件包 {pkg}"
+  "Cannot install package {pkg}": "无法安装软件包 {pkg}",
+  "Agent notice: error": "智能体通知：错误",
+  "Agent notice: information": "智能体通知：信息",
+  "Agent notice: warning": "智能体通知：警告",
+  "Open the changes of the last turn": "打开上一轮的更改",
+  "{n} file changed": "已更改 {n} 个文件",
+  "{n} files changed": "已更改 {n} 个文件"
 }
