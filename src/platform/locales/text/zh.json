@@ -15200,5 +15200,10 @@
   "Server groups": "服务器组",
   "No server groups. Use Add › Server Group to create one.": "没有服务器组。使用「添加 › 服务器组」创建。",
   "Other servers": "其他服务器",
-  "SSH and P2P": "SSH 与 P2P"
+  "SSH and P2P": "SSH 与 P2P",
+  "Stop Using as Default": "取消默认",
+  "Choose a server…": "选择服务器…",
+  "Choose a server to browse its files": "选择服务器以浏览其文件",
+  "Automatic upload needs a default server": "自动上传需要默认服务器",
+  "Needs a default server; without one, nothing is uploaded automatically.": "需要默认服务器；没有默认服务器时不会自动上传任何文件。"
 }
