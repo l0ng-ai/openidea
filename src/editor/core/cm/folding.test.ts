@@ -778,6 +778,29 @@ describe("foldChipWidth", () => {
     view.destroy();
   });
 
+  it("includes kept closing text rendered in flow after the folded chip", () => {
+    const view = editor("function f({\n  x\n}) {\n  console.log(1)\n}\n");
+    const realCreateRange = document.createRange.bind(document);
+    document.createRange = () =>
+      ({
+        selectNodeContents() {},
+        getBoundingClientRect: () => ({ width: 30 }) as DOMRect,
+      }) as unknown as Range;
+    try {
+      // Fold from the end of line 1 to the start of `}` on line 3, keeping `}) {` in flow.
+      view.dispatch({ effects: foldEffect.of({ from: view.state.doc.line(1).to, to: view.state.doc.line(3).from }) });
+      const chip = view.dom.querySelector(".cm-foldPlaceholder")!;
+      chip.getBoundingClientRect = () => ({ width: 18 }) as DOMRect;
+      const anchor = document.createElement("span");
+      chip.before(anchor);
+      expect(view.dom.querySelector(".cm-line")?.textContent).toContain("}) {");
+      expect(foldChipWidth(anchor)).toBe(48);
+    } finally {
+      document.createRange = realCreateRange;
+      view.destroy();
+    }
+  });
+
   it("is zero with no chip on the line, or when the chip precedes the anchor", () => {
     const view = editor("const a = 1\nconst b = 2");
     const other = document.createElement("span");
@@ -792,6 +815,27 @@ describe("foldChipWidth", () => {
     chip.after(anchor);
     expect(foldChipWidth(anchor)).toBe(0);
     view.destroy();
+  });
+
+  it("is zero when the chip precedes the anchor even with kept closing text after the chip", () => {
+    const view = editor("function f({\n  x\n}) {\n  console.log(1)\n}\n");
+    const realCreateRange = document.createRange.bind(document);
+    document.createRange = () =>
+      ({
+        selectNodeContents() {},
+        getBoundingClientRect: () => ({ width: 30 }) as DOMRect,
+      }) as unknown as Range;
+    try {
+      view.dispatch({ effects: foldEffect.of({ from: view.state.doc.line(1).to, to: view.state.doc.line(3).from }) });
+      const chip = view.dom.querySelector(".cm-foldPlaceholder")!;
+      chip.getBoundingClientRect = () => ({ width: 18 }) as DOMRect;
+      const anchor = document.createElement("span");
+      chip.after(anchor);
+      expect(foldChipWidth(anchor)).toBe(0);
+    } finally {
+      document.createRange = realCreateRange;
+      view.destroy();
+    }
   });
 });
 
