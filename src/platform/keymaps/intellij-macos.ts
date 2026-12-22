@@ -538,6 +538,7 @@ export const intellijMacos: Record<string, string[]> = {
   "db.nextPage": ["Meta+Alt+Down"],
   "db.lastPage": [],
   "db.addRow": ["Meta+N"],
+  "db.duplicateRows": ["Meta+D"],
   "db.deleteRows": [],
   "db.restoreRows": [],
   // Revert Selected takes ⌥⌘Z while the selected rows have changes; Revert (everything) otherwise.

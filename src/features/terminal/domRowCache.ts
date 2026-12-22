@@ -19,6 +19,7 @@
  * Remove the cache once xterm's DomRenderer does this itself (xterm 6.1.0 does not).
  */
 import type { Terminal } from "@xterm/xterm";
+import { createFontProbeCanvas } from "@/platform/fonts";
 
 const MARKUP = Symbol("rowMarkup");
 
@@ -66,12 +67,15 @@ function glyphFits(renderer: DomRenderer): { line?: Fit; block?: Fit } {
   const key = `${fontWeight}|${fontSize}|${fontFamily}|${height}`;
   if (fits?.key === key) return fits;
   fits = { key };
-  const context = height > 0 && fontSize ? document.createElement("canvas").getContext("2d") : null;
+  if (!(height > 0) || !fontSize) return fits;
+  const canvas = createFontProbeCanvas();
+  const context = canvas.getContext("2d");
   if (context) {
     context.font = `${fontWeight ?? "normal"} ${fontSize}px ${fontFamily}`;
     fits.line = fitOf(context, "\u2502", height);
     fits.block = fitOf(context, "\u2588", height);
   }
+  canvas.remove();
   return fits;
 }
 

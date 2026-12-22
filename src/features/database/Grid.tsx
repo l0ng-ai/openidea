@@ -147,6 +147,8 @@ export interface GridProps {
   initialScrollLeft?: number;
   /** Reports horizontal scroll changes to a caller that keeps view state across mounts. */
   onHorizontalScroll?: (left: number) => void;
+  /** Fired when the user scrolls near the bottom of the grid (partial preview auto-loading). */
+  onReachEnd?: () => void;
   "aria-label"?: string;
 }
 
@@ -1030,7 +1032,13 @@ export function Grid(props: GridProps) {
         pointerFocus.current = true;
         setTimeout(() => (pointerFocus.current = false));
       }}
-      onScroll={(e) => props.onHorizontalScroll?.(e.currentTarget.scrollLeft)}
+      onScroll={(e) => {
+        props.onHorizontalScroll?.(e.currentTarget.scrollLeft);
+        if (props.onReachEnd) {
+          const { scrollTop, clientHeight, scrollHeight } = e.currentTarget;
+          if (scrollTop > 0 && scrollTop + clientHeight >= scrollHeight - 160) props.onReachEnd();
+        }
+      }}
       onPaste={onPaste}
       onContextMenu={onContextMenu}
     >

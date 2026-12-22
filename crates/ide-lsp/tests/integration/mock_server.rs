@@ -3802,6 +3802,27 @@ async fn eslint_configuration_includes_workspace_folder() {
     assert_eq!(other, json!([{ "flag": true, "nested": { "deep": 1 } }]));
 }
 
+/// Pyright asks only for `python`: the interpreter is at the top of the options, the analysis
+/// settings are under `settings` (#11280).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_section_kept_in_both_places_is_answered_whole() {
+    let h = harness_configured("mock", "mk", &[("mock", incremental_caps())], |cfg| {
+        cfg.initialization_options = Some(
+            toml::Value::try_from(json!({
+                "python": { "pythonPath": "/env/python", "analysis": { "logLevel": "Trace" } },
+                "settings": { "python": { "analysis": { "extraPaths": ["/deps/lib"], "logLevel": "Error" } } },
+            }))
+            .unwrap(),
+        );
+    });
+    h.open("a.mk", "x");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let items = json!({ "items": [{ "section": "python" }, { "section": "python.analysis" }] });
+    let answer: Value = h.launcher.state("mock").peer().request("workspace/configuration", items, None).await.unwrap();
+    let analysis = json!({ "extraPaths": ["/deps/lib"], "logLevel": "Trace" });
+    assert_eq!(answer, json!([{ "pythonPath": "/env/python", "analysis": analysis }, analysis]));
+}
+
 /// The server's own section is answered with its own settings block, not with the whole
 /// configuration wrapped again: Intelephense asks `intelephense` and reads `files` and
 /// `environment` off the answer, and the Workspace Configuration editor saves the
@@ -10465,6 +10486,54 @@ async fn spring_configuration_navigation_keeps_a_document_open_on_java_analyzer(
     h.mgr.shutdown_all().await;
 }
 
+/// With the shipped definitions, java-analyzer completes Spring Boot's YAML next to the YAML
+/// server, keys still navigate to one place, and other YAML is not sent to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_configuration_yaml_is_completed_by_java_analyzer() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
+    let registry = Arc::new(LanguageRegistry::load(None).unwrap());
+    let launcher = Arc::new(MockLauncher::default());
+    let (java, yaml) = (launcher.state("java-analyzer"), launcher.state("yaml-language-server"));
+    for server in [&java, &yaml] {
+        *server.caps.lock() = incremental_caps();
+    }
+    let port = json!([{"uri": uri_of(&root.join("ServerProperties.java")),
+        "range": {"start": {"line": 3, "character": 4}, "end": {"line": 3, "character": 8}}}]);
+    java.respond("textDocument/completion", json!([{"label": "port", "kind": 10}]));
+    java.respond("textDocument/definition", port.clone());
+    java.respond("textDocument/references", port);
+    for method in ["completion", "definition", "references"] {
+        yaml.respond(&format!("textDocument/{method}"), json!([]));
+    }
+    let mgr = LspManager::with_launcher(root.clone(), registry, Arc::new(|_| {}), launcher.clone());
+    let open = |name: &str| {
+        let (doc, path, text) = (DocId::next(), root.join(name), "server:\n  po");
+        std::fs::write(&path, text).unwrap();
+        mgr.did_open(doc, &path, &LanguageId::new("yaml"), 1, text);
+        (doc, path)
+    };
+    let at = Pos::new(1, 3);
+
+    let (other, other_path) = open("deployment.yml");
+    eventually(|| notified_for(&yaml, &other_path, "textDocument/didOpen") == 1).await;
+    assert!(mgr.completion(other, at, None, Default::default()).await.unwrap().items.is_empty());
+
+    for name in ["application.yml", "application-dev.yaml", "bootstrap.yml"] {
+        let (doc, path) = open(name);
+        eventually(|| [&java, &yaml].iter().all(|s| notified_for(s, &path, "textDocument/didOpen") == 1)).await;
+        let list = mgr.completion(doc, at, None, Default::default()).await.unwrap();
+        assert_eq!(list.items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["port"], "{name}");
+        assert_eq!(mgr.goto(doc, at, GotoKind::Definition).await.unwrap().len(), 1, "{name}");
+        let found = mgr.references_streaming(doc, at, true, true, true, Default::default(), None).await.unwrap();
+        assert_eq!(found.locations.len(), 1, "{name}");
+    }
+    assert_eq!(notified_for(&java, &other_path, "textDocument/didOpen"), 0);
+    assert!(launcher.state("jdtls").requested("initialize").is_empty());
+    mgr.shutdown_all().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn configuration_usages_merge_native_and_unsaved_profiles_without_sibling_modules() {
     let mut caps = incremental_caps();
@@ -11224,6 +11293,36 @@ async fn gradle_running_out_of_heap_during_a_kotlin_import_warns_once() {
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("(configured max heap: 4 GiB)"), "{}", warnings[0]);
     assert!(warnings[0].contains("org.gradle.jvmargs in gradle.properties"), "{}", warnings[0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_kotlin_import_warns_once_with_its_cause() {
+    let (h, s) = kotlin_lsp_harness();
+    h.open("Main.kt", "fun main() {}");
+    h.wait_status("kotlin-lsp", ServerStatus::Ready).await;
+    let warnings = |h: &Harness| -> Vec<String> {
+        h.events
+            .lock()
+            .iter()
+            .filter_map(|e| match e {
+                IdeEvent::Notify { title, body: Some(b), .. } if title == "Kotlin project import failed" => {
+                    Some(b.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    import_finished(&s, &[(&h.root, "SUCCESS")]);
+    import_log(&h, &s, "[ERROR] \tCould not find artifact org.acme:lib:jar:9 in central").await;
+    assert!(warnings(&h).is_empty(), "a successful import warns about nothing");
+
+    for _ in 0..2 {
+        import_finished(&s, &[(&h.root, "FAILED")]);
+    }
+    import_log(&h, &s, "[INFO] after").await;
+    let warnings = warnings(&h);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("Could not find artifact org.acme:lib:jar:9 in central"), "{}", warnings[0]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

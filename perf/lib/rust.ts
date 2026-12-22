@@ -38,6 +38,7 @@ export const RUST_BENCHMARKS: Readonly<Record<string, readonly string[]>> = {
     "index_100k/find_symbols/renderView",
     "index_100k/find_symbols/q",
     "index_100k/find_symbols_types/UsSe",
+    "index_100k/hydrate_snapshot",
     "startup_20k/reopen_wait_idle",
   ],
   "ide-search": [
@@ -60,6 +61,13 @@ export const RUST_BENCHMARKS: Readonly<Record<string, readonly string[]>> = {
     "jsonrpc/roundtrip/notify_text_1mb",
     "jsonrpc/roundtrip/echo_items_10k",
   ],
+  "ide-vfs": [
+    "vfs/natural_sort/numbered_10k",
+    "vfs/natural_sort/numbered_100k",
+    "vfs/natural_sort/source_names_10k",
+    "vfs/natural_sort/unicode_10k",
+    "vfs/read_dir/numbered_10k",
+  ],
 };
 
 const OBSERVE_ONLY: Readonly<Record<string, true>> = {
@@ -68,6 +76,7 @@ const OBSERVE_ONLY: Readonly<Record<string, true>> = {
   "lsp/did_change_incremental_1mb": true,
   "index_100k/find_files/zzzz": true,
   "index_100k/find_symbols/renderView": true,
+  "index_100k/hydrate_snapshot": true,
   "startup_20k/reopen_wait_idle": true,
   "search_excluded_subtrees/5k_dependencies": true,
   "search_long_line/1mb": true,
@@ -79,6 +88,11 @@ const OBSERVE_ONLY: Readonly<Record<string, true>> = {
   "jsonrpc/prepare_notify/items_10k": true,
   "jsonrpc/roundtrip/notify_text_1mb": true,
   "jsonrpc/roundtrip/echo_items_10k": true,
+  "vfs/natural_sort/numbered_10k": true,
+  "vfs/natural_sort/numbered_100k": true,
+  "vfs/natural_sort/source_names_10k": true,
+  "vfs/natural_sort/unicode_10k": true,
+  "vfs/read_dir/numbered_10k": true,
 };
 
 export function selectRustPackages(packages: readonly string[] = Object.keys(RUST_BENCHMARKS)): string[] {

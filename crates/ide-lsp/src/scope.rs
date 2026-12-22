@@ -225,8 +225,7 @@ impl LspManager {
         let roots: IdeResult<Vec<String>> =
             self.call(t, "workspace/executeCommand", params, Some(cancel), crate::DEFAULT_TIMEOUT).await;
         match roots {
-            // java-usages answers Java's `file:/p`.
-            Ok(roots) => roots.iter().filter_map(|uri| crate::jdtls::project_path(uri)).collect(),
+            Ok(roots) => roots.iter().filter_map(|uri| crate::uri::uri_to_path(uri)).collect(),
             Err(e) => {
                 tracing::debug!("{}: covered roots unavailable: {}", t.server.name, e.message);
                 Vec::new()

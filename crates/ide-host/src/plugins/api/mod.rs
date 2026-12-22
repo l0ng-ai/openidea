@@ -1791,8 +1791,7 @@ fn replace_entry(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut tmp =
         tempfile::Builder::new().prefix(".entry-").suffix(".tmp").tempfile_in(path.parent().expect("has parent"))?;
     tmp.write_all(bytes)?;
-    tmp.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    ide_core::replace::persist(tmp, path)
 }
 
 /// A key's file name: its hash, since keys may hold any character.
@@ -4535,10 +4534,21 @@ impl HostApi for PluginApi {
     }
 
     fn secret_set(&self, name: &str, value: Option<&str>) -> Result<(), HostError> {
-        if !self.shared.ui.items(super::providers::SECRETS_POINT, Some(self.id())).iter().any(|s| s.key == name) {
+        if !super::providers::secret_name_ok(
+            &super::providers::ui_keys(&self.shared.ui, super::providers::SECRETS_POINT, self.id()),
+            &super::providers::ui_keys(&self.shared.ui, super::providers::SECRET_GROUPS_POINT, self.id()),
+            name,
+        ) {
             return Err(HostError::NotFound(format!("undeclared secret {name:?}")));
         }
-        self.shared.secrets.read().set(self.id(), name, value).map_err(HostError::Failed)
+        let store = self.shared.secrets.read().clone();
+        if value.is_some()
+            && store.get(self.id(), name).is_none()
+            && store.names(self.id()).len() >= super::MAX_SECRETS_PER_PLUGIN
+        {
+            return Err(HostError::Failed(format!("plugin stores at most {} secrets", super::MAX_SECRETS_PER_PLUGIN)));
+        }
+        store.set(self.id(), name, value).map_err(HostError::Failed)
     }
     fn begin_loopback(&self, client: &str, path: &str) -> Result<(u64, String), HostError> {
         self.begin_loopback_port(client, path, 0)

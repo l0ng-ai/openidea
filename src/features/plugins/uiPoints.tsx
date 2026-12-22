@@ -626,9 +626,30 @@ interface StatusDecl {
   command?: string | null;
   align: "left" | "right";
   priority: number;
+  /** API 1.26: while false the item is not shown. */
+  when?: string | null;
 }
 
 function projectStatusBar(pluginId: string, decl: StatusDecl, plugin: PluginInfo | undefined): () => void {
+  if (!decl.when) return declareDeclaredStatusBar(pluginId, decl, plugin);
+  let dispose = () => {};
+  let visible = false;
+  const refresh = () => {
+    const next = evaluateWhen(decl.when ?? undefined);
+    if (next === visible) return;
+    dispose();
+    visible = next;
+    dispose = next ? declareDeclaredStatusBar(pluginId, decl, plugin) : () => {};
+  };
+  const unsubscribe = useContextKeys.subscribe(refresh);
+  refresh();
+  return () => {
+    unsubscribe();
+    dispose();
+  };
+}
+
+function declareDeclaredStatusBar(pluginId: string, decl: StatusDecl, plugin: PluginInfo | undefined): () => void {
   let disposed = false;
   const initialIcon = decl.icon
     ? decl.icon.endsWith(".svg")

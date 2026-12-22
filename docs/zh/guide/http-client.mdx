@@ -118,14 +118,23 @@ OpenIDEA 会从请求文件所在目录开始，逐级向上查找到项目根�
 - **请求**：实际发出的请求（已替换变量）。请求体中的二进制文件显示为它的 `< ./file` 行。
 - **测试**：请求前脚本的日志（有日志时）以及响应处理脚本的测试和日志。请求有其中之一时就会出现这个标签页。
 
-工具栏有 **停止请求**、**重新加载历史记录** 和 **清除历史记录**。每个项目最多保留最近 100 条记录。
+工具栏有 **停止请求**、**重新加载历史记录**、**Cookie** 和 **清除历史记录**。每个项目最多保留最近 100 条记录。
+
+## Cookie
+
+响应（包括重定向）中的 Cookie 会保存下来，并随之后域和路径匹配的请求一起发送，直到过期。会话 Cookie 会一直保留到你删除为止。你在 `Cookie` 请求头中写的 Cookie 优先于已保存的同名 Cookie。
+
+每个项目有自己的 Cookie 存储，最多 300 个，重启后仍然保留。由于包含会话凭据，它保存在发送请求的那台机器的应用数据目录中，而不是项目里。
+
+- 要查看或删除已保存的 Cookie，点击 HTTP 客户端工具栏中的 **Cookie**。
+- 不想保存某个请求收到的 Cookie 时，在请求行之前写 `# @no-cookie-jar`（或 `// @no-cookie-jar`）。已保存的 Cookie 仍会发送。
 
 ## 连接行为
 
 - 支持 HTTP/1.1 和 HTTP/2，自动解码 gzip、deflate 和 brotli。
 - TLS 证书按系统信任库校验。
 - 自动跟随重定向（最多 50 次）：303 之后以不带请求体的 GET 继续，其余重定向保留方法与请求体，并在响应中显示跳转链。
-- 请求之间不保留 Cookie。
+- 请求之间会保留 Cookie，见 [Cookie](#cookie)。
 - 连接超时为 30 秒，没有整体请求超时。
 - 代理使用 **设置 › 外观与行为 › 系统设置 › HTTP 代理** 中的配置。
 
@@ -333,7 +342,7 @@ client.global.set("token", response.body.token);
 - `$auth` 和 `Security` 块。
 - 在被导入文件的 `import` 里查找 `run #name`。请直接导入定义这个名字的文件。
 - 在 `.http` 文件中发送 WebSocket、gRPC 和 GraphQL 请求。GraphQL 在 `.graphql` 文件中有单独的支持。
-- 按请求配置 SSL、客户端证书、关闭重定向和 Cookie 存储。
+- 按请求配置 SSL、客户端证书和关闭重定向。
 - XML 的 DOM API、响应处理脚本中的 Crypto API、shell `exec`，以及 ES 模块 `import`。
 - 请求前脚本中没有：`client.test`、`client.assert`、`crypto.subtle`、`jwt`、`crypto.hmac.sha3`、`client.global.headers`、`client.variables`、`request.iteration()`、`request.templateValue()`，以及传给 `request.variables.set` 的数组（`collections are not supported`）。调用其中之一会以 `… is not supported in pre-request scripts` 结束脚本（数组的错误是 `collections are not supported`），请求不会发送。
 - `sleep()`、`setTimeout()`、`clearTimeout()`，以及请求前脚本顶层的 `await`。顶层 `await` 的错误是 `await is not supported in pre-request scripts`。

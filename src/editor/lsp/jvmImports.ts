@@ -44,6 +44,17 @@ export function narrowByImports<T>(
   qualified: (candidate: T) => string | null,
 ): T[] {
   if (!isJvmLanguage(language) || candidates.length < 2) return [...candidates];
+  const matches = matchImports(fromText, name, candidates, qualified);
+  return matches.length ? matches : [...candidates];
+}
+
+/** Like {@link narrowByImports}, but none when the imports and the package don't name any. */
+export function matchImports<T>(
+  fromText: string,
+  name: string,
+  candidates: readonly T[],
+  qualified: (candidate: T) => string | null,
+): T[] {
   const { single, onDemand } = importsOf(fromText);
   const own = packageOf(fromText);
   const join = (pkg: string) => (pkg ? `${pkg}.${name}` : name);
@@ -55,13 +66,10 @@ export function narrowByImports<T>(
     });
   // A single-type import shadows the package's own classes: when it names a class the
   // candidates don't include, nothing else decides either.
-  if (named.length) {
-    const imported = matching(new Set(named));
-    return imported.length ? imported : [...candidates];
-  }
+  if (named.length) return matching(new Set(named));
   for (const wanted of [new Set([join(own)]), new Set(onDemand.map(join))]) {
     const matches = matching(wanted);
     if (matches.length) return matches;
   }
-  return [...candidates];
+  return [];
 }
