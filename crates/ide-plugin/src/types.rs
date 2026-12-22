@@ -1485,12 +1485,72 @@ pub struct Decoration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub label: Option<String>,
+    /// Typography override for the decoration (API 1.26 `set-fonts` / `set-label-fonts`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub font: Option<DecorationFont>,
 }
 /// Colors of a styled editor decoration (API 1.17).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct DecorationColors {
     pub foreground: Option<String>,
     pub background: Option<String>,
+}
+/// Font family of a decoration (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DecorationFontFamily {
+    /// The editor's configured font family.
+    Editor,
+    /// The monospace font family.
+    Monospace,
+    /// The UI font family.
+    Ui,
+}
+/// Font weight of a decoration (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DecorationFontWeight {
+    Normal,
+    Medium,
+    Semibold,
+    Bold,
+}
+/// Font style of a decoration (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DecorationFontStyle {
+    Normal,
+    Italic,
+}
+/// Typography override of an editor decoration (API 1.26). Unset dimensions
+/// keep the decoration's normal styling.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DecorationFont {
+    /// Font family; `None` keeps the editor font.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub family: Option<DecorationFontFamily>,
+    /// Font size as a percentage of the editor font size, 50-200.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub size_percent: Option<u16>,
+    /// Font weight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub weight: Option<DecorationFontWeight>,
+    /// Font style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub style: Option<DecorationFontStyle>,
+}
+
+impl DecorationFont {
+    /// Whether no typography dimension is set.
+    pub fn is_empty(&self) -> bool {
+        self.family.is_none() && self.size_percent.is_none() && self.weight.is_none() && self.style.is_none()
+    }
 }
 /// A hover-card action button (API 1.21): runs one of the plugin's declared commands
 /// as if the user ran it from Find Action, then closes the card. No new capability.

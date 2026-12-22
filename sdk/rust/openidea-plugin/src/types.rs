@@ -1080,6 +1080,60 @@ pub struct InlineLabel {
     pub text: String,
     pub colors: Option<DecorationColors>,
 }
+/// Font family of a decoration (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecorationFontFamily {
+    /// The editor's configured font family.
+    Editor,
+    /// The monospace font family.
+    Monospace,
+    /// The UI font family.
+    Ui,
+}
+/// Font weight of a decoration (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecorationFontWeight {
+    Normal,
+    Medium,
+    Semibold,
+    Bold,
+}
+/// Font style of a decoration (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecorationFontStyle {
+    Normal,
+    Italic,
+}
+/// Typography override of an editor decoration (API 1.26). Unset dimensions keep
+/// the decoration's normal styling.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DecorationFont {
+    pub family: Option<DecorationFontFamily>,
+    /// Percentage of the editor font size, 50-200.
+    pub size_percent: Option<u16>,
+    pub weight: Option<DecorationFontWeight>,
+    pub style: Option<DecorationFontStyle>,
+}
+/// An editor annotation with typography overrides (API 1.26).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontDecoration {
+    pub range: Range,
+    pub style: String,
+    pub hover: Option<String>,
+    pub after: Option<String>,
+    pub markdown_hover: Option<String>,
+    pub colors: Option<DecorationColors>,
+    pub actions: Vec<CardAction>,
+    pub font: Option<DecorationFont>,
+}
+/// An inline label with typography overrides (API 1.26).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontInlineLabel {
+    pub position: Position,
+    pub text: String,
+    pub colors: Option<DecorationColors>,
+    pub font: Option<DecorationFont>,
+}
 /// A hover-card action button (API 1.21): runs one of this plugin's declared commands
 /// as if the user ran it from Find Action, then closes the card. No new capability.
 #[derive(Clone, Debug, PartialEq, Eq)]

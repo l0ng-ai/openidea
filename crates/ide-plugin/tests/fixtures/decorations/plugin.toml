@@ -51,3 +51,15 @@ title = "Decorations: Drain Problems Events"
 [[contributes.commands]]
 id = "read-problems"
 title = "Decorations: Read Problems"
+
+[[contributes.commands]]
+id = "fonts"
+title = "Decorations: Publish Typography"
+
+[[contributes.commands]]
+id = "label-fonts"
+title = "Decorations: Publish Label Typography"
+
+[[contributes.commands]]
+id = "fonts-bad"
+title = "Decorations: Publish Invalid Typography"
