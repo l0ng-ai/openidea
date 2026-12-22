@@ -82,9 +82,47 @@ export function mutedNotifications(): MutedNotification[] {
   );
 }
 
+/** Per project root and never in `.openidea/settings.toml`, which the team shares (IDEA's workspace.xml). */
+const PROJECT_MUTED_PREFIX = "openidea.mutedNotifications.v1:";
+
+/** Notifications muted via "Don't Show Again for This Project" in the project at `root`. */
+export function projectMutedNotifications(root: string | undefined): MutedNotification[] {
+  if (!root) return [];
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(PROJECT_MUTED_PREFIX + root) ?? "[]");
+    if (!Array.isArray(raw)) return [];
+    return (raw as Array<Partial<MutedNotification> | null>).flatMap((m) =>
+      typeof m?.id === "string" && m.id
+        ? [{ id: m.id, title: typeof m.title === "string" ? m.title : m.id, verbatim: m.verbatim === true }]
+        : [],
+    );
+  } catch {
+    return [];
+  }
+}
+
+function storeProjectMuted(root: string, muted: MutedNotification[]) {
+  try {
+    if (muted.length) localStorage.setItem(PROJECT_MUTED_PREFIX + root, JSON.stringify(muted));
+    else localStorage.removeItem(PROJECT_MUTED_PREFIX + root);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+/** Shows the notifications `ids` in the project at `root` again; returns the ones still muted there. */
+export function restoreInProject(root: string, ids: ReadonlySet<string>): MutedNotification[] {
+  const muted = projectMutedNotifications(root).filter((m) => !ids.has(m.id));
+  storeProjectMuted(root, muted);
+  return muted;
+}
+
+/** Muted everywhere or in the open project. */
 export function isMuted(n: { key?: string; title?: string }): boolean {
   const id = notificationSuppressionId(n);
-  return !!id && mutedNotifications().some((m) => m.id === id);
+  if (!id) return false;
+  const root = useProject.getState().project?.root;
+  return [...mutedNotifications(), ...projectMutedNotifications(root)].some((m) => m.id === id);
 }
 
 /** Errors always show; other notifications offer Don't Show Again, which mutes this notification only (Settings › Notifications lists muted ones). */
@@ -99,6 +137,19 @@ export function canSuppress(
   );
 }
 
+/** `canSuppress`, for the open project only; app-wide notifications (updates) belong to no project. */
+export function canSuppressInProject(n: Parameters<typeof canSuppress>[0]): boolean {
+  return !!useProject.getState().project && n.group !== "updates" && canSuppress(n);
+}
+
+/** `muted` with `n` added, replacing an earlier entry. */
+function withMuted(muted: MutedNotification[], n: { key?: string; title?: string; verbatim?: boolean }) {
+  const id = notificationSuppressionId(n);
+  // The title is kept for Settings: a muted notification never shows again to name itself.
+  const entry: MutedNotification = { id, title: n.title || id, verbatim: n.verbatim === true };
+  return [...muted.filter((m) => m.id !== id), entry].sort((a, b) => a.id.localeCompare(b.id));
+}
+
 /**
  * "Don't Show Again": mutes this notification by key (or title when it has no
  * key) without changing its group setting (Settings › Notifications lists muted ones).
@@ -106,11 +157,23 @@ export function canSuppress(
 export async function suppressKey(n: { key?: string; title?: string; verbatim?: boolean }): Promise<void> {
   const id = notificationSuppressionId(n);
   if (!id) return;
-  // The title is kept for Settings: a muted notification never shows again to name itself.
-  const entry: MutedNotification = { id, title: n.title || id, verbatim: n.verbatim === true };
-  const muted = [...mutedNotifications().filter((m) => m.id !== id), entry].sort((a, b) => a.id.localeCompare(b.id));
+  const muted = withMuted(mutedNotifications(), n);
   const settings = await call(commands.settingsSet("global", "notifications.muted", JSON.stringify(muted)));
   useProject.setState({ settings });
+  dismissMuted(id);
+}
+
+/** "Don't Show Again for This Project": as `suppressKey`, in the open project only. */
+export function suppressKeyInProject(n: { key?: string; title?: string; verbatim?: boolean }): void {
+  const id = notificationSuppressionId(n);
+  const root = useProject.getState().project?.root;
+  if (!id || !root) return;
+  storeProjectMuted(root, withMuted(projectMutedNotifications(root), n));
+  dismissMuted(id);
+}
+
+/** Closes the balloons of a notification just muted; the tool window keeps its entries. */
+function dismissMuted(id: string) {
   useNotifications.setState((s) => ({
     items: s.items.flatMap((x) =>
       notificationSuppressionId(x) !== id || !x.balloon ? [x] : x.logged ? [{ ...x, balloon: false }] : [],
