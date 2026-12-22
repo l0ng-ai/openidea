@@ -997,6 +997,8 @@ export function ContextMenuHost() {
         <MenuList
           items={items}
           numbers={menu.numbers}
+          // As in IDEA, typing filters only choosers (titled or numbered); a plain context menu jumps by letter.
+          speedSearch={menu.numbers || !!menu.title}
           onDone={hideContextMenu}
           aria-label={menu.title ? label : "Context menu"}
         />
