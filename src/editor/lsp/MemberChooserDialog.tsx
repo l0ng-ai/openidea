@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import clsx from "clsx";
 import { Dialog, Icon } from "@/ui";
+import { useTx } from "@/platform/i18n";
 import { useMemberChooser, type MemberChooserRequest } from "./memberChooser";
 import styles from "./MemberChooserDialog.module.css";
 
@@ -18,6 +19,7 @@ function range(from: number, to: number): Set<number> {
 }
 
 function MemberChooserInner({ request }: { request: MemberChooserRequest }) {
+  const tx = useTx();
   const { members } = request;
   const [selected, setSelected] = useState<ReadonlySet<number>>(
     () => new Set(members.flatMap((m, i) => (m.checked ? [i] : []))),
@@ -35,6 +37,10 @@ function MemberChooserInner({ request }: { request: MemberChooserRequest }) {
     if (useMemberChooser.getState().request === request) useMemberChooser.setState({ request: null });
     request.resolve(ids);
     request.view.focus();
+  };
+
+  const accept = () => {
+    if (selected.size) finish(members.filter((_, i) => selected.has(i)).map((m) => m.id));
   };
 
   /** Moves the active row; with Shift the selection grows from the anchor, else it is that row alone. */
@@ -70,6 +76,7 @@ function MemberChooserInner({ request }: { request: MemberChooserRequest }) {
     else if (e.key === "Home") moveTo(0, e.shiftKey);
     else if (e.key === "End") moveTo(members.length - 1, e.shiftKey);
     else if (e.key === " ") toggle(active);
+    else if (e.key === "Enter" && !e.shiftKey && !e.altKey) accept();
     else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a") setSelected(new Set(members.keys()));
     else return;
     e.preventDefault();
@@ -91,7 +98,7 @@ function MemberChooserInner({ request }: { request: MemberChooserRequest }) {
           label: "OK",
           role: "default",
           disabled: !selected.size,
-          onClick: () => finish(members.filter((_, i) => selected.has(i)).map((m) => m.id)),
+          onClick: accept,
         },
         {
           label: allSelected ? "Select None" : "Select All",
@@ -106,7 +113,7 @@ function MemberChooserInner({ request }: { request: MemberChooserRequest }) {
           className={styles.table}
           role="listbox"
           aria-multiselectable="true"
-          aria-label={request.title}
+          aria-label={tx(request.title)}
           aria-activedescendant={`member-${request.seq}-${active}`}
           tabIndex={0}
           data-autofocus
@@ -129,6 +136,9 @@ function MemberChooserInner({ request }: { request: MemberChooserRequest }) {
                 data-grouped={m.group ? "" : undefined}
                 title={m.label + (m.detail ?? "")}
                 onClick={(e) => onClickRow(i, e)}
+                onDoubleClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey) accept();
+                }}
               >
                 <Icon name={m.icon} size={16} className={styles.icon} />
                 <span className={styles.label}>

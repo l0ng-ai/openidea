@@ -6,6 +6,7 @@
 import { indentUnit, syntaxTree } from "@codemirror/language";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
+import { tx } from "@/platform/i18n";
 import { showHint } from "../../hint";
 import { chooseMembers } from "../../memberChooser";
 import type { GenerateEntry } from "../languages";
@@ -30,16 +31,28 @@ interface PhpClass {
   hasConstructor: boolean;
 }
 
-const MODIFIERS = new Set(["Visibility", "static", "readonly", "var", "final", "abstract"]);
+const MODIFIERS = new Set(["Attributes", "Visibility", "static", "readonly", "var", "final", "abstract"]);
 const CLASSES = new Set(["ClassDeclaration", "TraitDeclaration"]);
 
-/** The class or trait around `pos`, with its instance properties and method names. */
+/** `readonly class A`, whose properties all are. The grammar does not know the modifier. */
+function readonlyClass(view: EditorView, node: SyntaxNode): boolean {
+  const keyword = node.getChild("class");
+  if (!keyword) return false;
+  const before = view.state.sliceDoc(Math.max(0, keyword.from - 100), keyword.from);
+  return /(?:^|[\s\]}])readonly(?:\s+(?:final|abstract))*\s+$/i.test(before);
+}
+
+/** The class or trait around `pos`, with its instance properties and method names; none in an anonymous class. */
 export function phpClassAt(view: EditorView, pos = view.state.selection.main.head): PhpClass | null {
   const doc = view.state.doc;
   let node: SyntaxNode | null = syntaxTree(view.state).resolveInner(pos, -1);
-  while (node && !CLASSES.has(node.name)) node = node.parent;
+  while (node && !CLASSES.has(node.name)) {
+    if (node.name === "DeclarationList" && !CLASSES.has(node.parent?.name ?? "")) return null;
+    node = node.parent;
+  }
   const body = node?.getChild("DeclarationList");
   if (!node || !body) return null;
+  const allReadonly = readonlyClass(view, node);
   const properties: PhpProperty[] = [];
   const methods = new Set<string>();
   const typeOf = (from: number, to: number) => doc.sliceString(from, to).trim() || null;
@@ -57,7 +70,7 @@ export function phpClassAt(view: EditorView, pos = view.state.selection.main.hea
           properties.push({
             name: doc.sliceString(name.from, name.to).replace(/^\$/, ""),
             type,
-            readonly: !!m.getChild("readonly"),
+            readonly: allReadonly || !!m.getChild("readonly"),
             promoted: false,
           });
       }
@@ -74,7 +87,7 @@ export function phpClassAt(view: EditorView, pos = view.state.selection.main.hea
           properties.push({
             name: doc.sliceString(variable.from, variable.to).replace(/^\$/, ""),
             type: typeFrom < 0 ? null : typeOf(typeFrom, variable.from),
-            readonly: !!p.getChild("readonly"),
+            readonly: allReadonly || !!p.getChild("readonly"),
             promoted: true,
           });
         }
@@ -138,7 +151,7 @@ interface MagicMethod {
 /** The magic methods PHP calls itself, with the signatures PHP 8 gives them. */
 const MAGIC_METHODS: readonly MagicMethod[] = [
   { name: "__construct", signature: "()", body: [] },
-  { name: "__destruct", signature: "(): void", body: [] },
+  { name: "__destruct", signature: "()", body: [] },
   { name: "__call", signature: "(string $name, array $arguments): mixed", body: ["return null;"] },
   { name: "__callStatic", signature: "(string $name, array $arguments): mixed", body: ["return null;"], static: true },
   { name: "__get", signature: "(string $name): mixed", body: ["return null;"] },
@@ -164,7 +177,8 @@ const free = (cls: PhpClass, names: readonly string[]) => names.every((n) => !cl
 
 /**
  * Inserts `blocks` into the body of `cls`: after its last member, or with `beforeMethods` after
- * the last member that precedes its first method (the constructor goes with the properties).
+ * the last member that precedes its first method and that method's comments (the constructor goes
+ * with the properties).
  */
 function insertBlocks(view: EditorView, cls: PhpClass, blocks: readonly Block[], beforeMethods = false) {
   const doc = view.state.doc;
@@ -178,6 +192,13 @@ function insertBlocks(view: EditorView, cls: PhpClass, blocks: readonly Block[],
   const text = blocks.map((b) => b(indent, unit)).join("\n\n");
   const firstMethod = beforeMethods ? members.find((m) => m.name === "MethodDeclaration") : undefined;
   const before = members.filter((m) => !firstMethod || m.to <= firstMethod.from);
+  // A comment behind a property on its line belongs to that property.
+  while (firstMethod && before.length) {
+    const comment = before[before.length - 1]!;
+    const line = doc.lineAt(comment.from);
+    if (!comment.name.endsWith("Comment") || doc.sliceString(line.from, comment.from).trim()) break;
+    before.pop();
+  }
   const last = before[before.length - 1];
   const open = cls.body.firstChild!;
   let change: { from: number; to?: number; insert: string };
@@ -280,7 +301,7 @@ export async function implementPhpMagicMethods(view: EditorView): Promise<void> 
       label: m.name,
       detail: m.signature,
       icon: "method",
-      group: "Magic methods",
+      group: tx("Magic methods"),
     })),
   });
   if (!ids?.length || !unchanged(view, text)) return;

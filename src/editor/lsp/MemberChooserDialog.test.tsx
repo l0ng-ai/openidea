@@ -82,4 +82,21 @@ describe("MemberChooserDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await expect(chosen).resolves.toBeNull();
   });
+
+  it("accepts the selection with Enter in the list, and a row with a double click", async () => {
+    const { chosen, list } = open();
+    fireEvent.keyDown(list, { key: "Enter" });
+    expect(useMemberChooser.getState().request).not.toBeNull();
+    fireEvent.keyDown(list, { key: "ArrowDown" });
+    fireEvent.keyDown(list, { key: "Enter" });
+    await expect(chosen).resolves.toEqual(["b"]);
+
+    let again!: Promise<string[] | null>;
+    act(() => void (again = chooseMembers(view, { title: "Select Methods to Override", members })));
+    const row = screen.getByText("__repr__");
+    fireEvent.click(row);
+    fireEvent.click(row);
+    fireEvent.doubleClick(row);
+    await expect(again).resolves.toEqual(["c"]);
+  });
 });

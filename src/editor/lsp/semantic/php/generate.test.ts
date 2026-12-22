@@ -194,4 +194,45 @@ describe("PHP Generate", () => {
       ["$translator", "__construct", "method"],
     ]);
   });
+
+  it("reads a property's type behind its attributes", () => {
+    const view = open(
+      "<?php\nclass A\n{|\n    #[ORM\\Column(length: 5)]\n    private ?string $name;\n    public function __construct(#[Id] private readonly int $id) {}\n}\n",
+    );
+    expect(phpClassAt(view)!.properties).toEqual([
+      { name: "name", type: "?string", readonly: false, promoted: false },
+      { name: "id", type: "int", readonly: true, promoted: true },
+    ]);
+  });
+
+  it.each(["readonly class", "final readonly class", "readonly final class"])("writes no setters in a %s", (head) => {
+    const view = open(`<?php\n${head} A\n{|\n    private int $x;\n}\n`);
+    expect(phpClassAt(view)!.properties).toEqual([{ name: "x", type: "int", readonly: true, promoted: false }]);
+  });
+
+  it("does not offer the outer class in an anonymous one", () => {
+    const doc = "<?php\nclass A { private int $a; function f() { return new class { |private int $b; }; } }\n";
+    expect(phpGenerateEntries(open(doc))).toEqual([]);
+  });
+
+  it("keeps the first method's comment with it when a constructor goes before", async () => {
+    const view = open(
+      "<?php\nclass A\n{|\n    private int $x; // count\n\n    /** Runs. */\n    #[Test]\n    public function run() {}\n}\n",
+    );
+    await generatePhpConstructor(view);
+    expect(view.state.doc.toString()).toBe(
+      "<?php\nclass A\n{\n    private int $x; // count\n\n    public function __construct(int $x)\n    {\n        $this->x = $x;\n    }\n\n    /** Runs. */\n    #[Test]\n    public function run() {}\n}\n",
+    );
+    const only = open("<?php\nclass A\n{|\n    /** Runs. */\n    public function run() {}\n}\n");
+    await generatePhpConstructor(only);
+    expect(only.state.doc.toString()).toBe(
+      "<?php\nclass A\n{\n    public function __construct()\n    {\n    }\n\n    /** Runs. */\n    public function run() {}\n}\n",
+    );
+  });
+
+  it("declares no return type for a constructor or destructor, which PHP rejects", async () => {
+    const view = open("<?php\nclass A\n{|\n}\n");
+    await implementPhpMagicMethods(view);
+    expect(view.state.doc.toString()).toMatch(/function __construct\(\)\n[^]*function __destruct\(\)\n/);
+  });
 });
