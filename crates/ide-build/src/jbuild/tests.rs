@@ -72,6 +72,26 @@ fn war_web_files_do_not_invalidate_the_java_build_model() {
 }
 
 #[test]
+fn linked_maven_reactors_use_member_relative_cache_keys() {
+    let temp = tempfile::tempdir().unwrap();
+    let member_path = temp.path().join("member");
+    fs::create_dir_all(member_path.join("nested")).unwrap();
+    let member = dunce::canonicalize(member_path).unwrap();
+    let nested = member.join("nested");
+
+    let root = maven::MavenProject {
+        project_root: Some(member.to_string_lossy().into_owned()),
+        dir: member.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    assert_eq!(maven_reactor_cache_key(&root), "");
+
+    let mut child = root.clone();
+    child.dir = nested.to_string_lossy().into_owned();
+    assert_eq!(maven_reactor_cache_key(&child), "nested");
+}
+
+#[test]
 fn maven_resources_select_projects_by_coordinates_not_by_basedir() {
     // Maven reports absolute basedirs whose spelling can differ from the opened folder on Windows
     // (`D:/worktree/jxc/organ` against `d:\\worktree\\jxc`); coordinates always name a reactor project.

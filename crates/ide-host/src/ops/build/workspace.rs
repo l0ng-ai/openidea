@@ -175,7 +175,7 @@ pub(super) fn load_scopes_with(root: &Path, scopes: &[Scope], load: impl Fn(&Sco
     combined
 }
 
-pub(super) fn load_project(project: &Project, config: &Path) -> IdeResult<BuildModel> {
+pub(in crate::ops) fn load_project(project: &Project, config: &Path) -> IdeResult<BuildModel> {
     Ok(load_scopes(&project.root, &scopes(project, config)?))
 }
 
