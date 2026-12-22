@@ -5581,7 +5581,7 @@ async fn java_library_class_markers_take_one_request() {
         let doc = DocId::next();
         h.mgr.did_open_virtual(doc, library, &h.lang, 1, text);
         let at = [Pos::new(1, 10), Pos::new(2, 9)];
-        let found = h.mgr.implementations(doc, &at, Default::default()).await;
+        let found = h.mgr.goto_each(GotoKind::Implementation, doc, &at, Default::default()).await;
         if supported {
             let found = found.unwrap();
             assert_eq!(found[0].iter().map(|l| l.uri.as_deref()).collect::<Vec<_>>(), [Some(own)]);
