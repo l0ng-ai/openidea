@@ -786,6 +786,7 @@ pub mod bench_support {
         recent: Vec<PathBuf>,
     }
 
+    const ROOT: &str = "/bench";
     const DIRS: &[&str] = &["src", "lib", "app", "core", "ui", "server", "client", "util", "test", "model"];
     const WORDS: &[&str] = &[
         "order", "user", "account", "payment", "invoice", "session", "cache", "event", "report", "search", "index",
@@ -826,7 +827,7 @@ pub mod bench_support {
                     })
                     .collect();
                 let record = FileRecord { symbols, ..Default::default() };
-                let (entry, symbols) = FileEntry::new(PathBuf::from("/bench").join(&rel), rel, record);
+                let (entry, symbols) = FileEntry::new(PathBuf::from(ROOT).join(&rel), rel, record);
                 data.insert(entry, symbols);
             }
             let recent = data.paths().take(MAX_RECENT).map(Path::to_path_buf).collect();
@@ -852,5 +853,27 @@ pub mod bench_support {
         pub fn find_symbols(&self, query: &str, filter: SymbolFilter, limit: usize) -> Vec<SymbolMatch> {
             matching::find_symbols(&self.data, &matching::Recents::new(&self.recent), query, filter, limit)
         }
+
+        /// Writes the warm-start snapshot of this index into `cache`.
+        pub fn save_snapshot(&self, cache: &Path) {
+            let root = Path::new(ROOT);
+            let filter = filter::PathFilter::new(root, &Vec::new().into(), &[]);
+            let store = store::Store::open(cache, root, "bench").expect("cache folder");
+            let written = store.save_snapshot(&self.data, &filter, std::time::SystemTime::now());
+            assert_eq!(written, Ok(None));
+        }
+    }
+
+    /// The warm start of the snapshot [`SyntheticIndex::save_snapshot`] wrote into `cache`,
+    /// without checking its files against the disk: decodes it and builds the index.
+    pub fn hydrate_snapshot(cache: &Path) -> SyntheticIndex {
+        let root = Path::new(ROOT);
+        let store = store::Store::open(cache, root, "bench").expect("cache folder");
+        let snapshot = store.load_snapshot().expect("a snapshot");
+        let files = (0..snapshot.len()).map(|i| (snapshot.file_entry(i, root), i)).collect();
+        let mut data = IndexData::default();
+        snapshot.load_into(&mut data, files, root);
+        data.shrink();
+        SyntheticIndex { data, recent: Vec::new() }
     }
 }

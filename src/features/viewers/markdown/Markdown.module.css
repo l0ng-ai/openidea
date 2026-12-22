@@ -390,7 +390,7 @@
   }
 }
 
-/* Static MDX documentation tags rendered safely through DOMPurify */
+/* GitHub alerts and static MDX documentation tags, rendered safely through DOMPurify */
 .preview :global(aside[data-mdx-callout]) {
   margin: 0 0 1em;
   padding: 10px 14px;
@@ -406,6 +406,9 @@
 .preview :global(aside[data-mdx-callout="tip"]),
 .preview :global(aside[data-mdx-callout="check"]) {
   border-left-color: var(--success);
+}
+.preview :global(aside[data-mdx-callout="important"]) {
+  border-left-color: var(--accent);
 }
 .preview :global(aside[data-mdx-callout="warning"]) {
   border-left-color: var(--warning);

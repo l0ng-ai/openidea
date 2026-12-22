@@ -1067,6 +1067,9 @@ pub enum AgentEntry {
         /// any other request, whatever its title says.
         #[serde(default)]
         command: Option<String>,
+        /// Why the user's own agent settings ask about this one, as their hook words it.
+        #[serde(default)]
+        reason: Option<String>,
         options: Vec<AgentPermissionOption>,
         /// Set when the request asks `AskUserQuestion`'s questions; answered with a JSON object
         /// of question to answer instead of an option.

@@ -77,12 +77,12 @@ flowchart TB
 Taking Find in Files as an example:
 
 1. The search feature allocates a `RequestId`, creates a `Channel`, and calls `commands.searchStart(request, query, channel)` from `src/bindings.ts`.
-2. Tauri dispatches to `search_start` in `src-tauri/src/commands/search.rs`, after the invoke handler has checked project trust.
-3. The command forwards to `ide_host::ops::search::start`, which registers a `CancellationToken` for the request and runs the `ide-search` engine on a blocking thread.
-4. Each file's matches are sent through the channel as they are found; the command resolves after sending `Done`.
+2. The generated Tauri adapter calls `search_start` in `crates/ide-host/src/ops/search.rs`.
+3. `host.begin_request(request)` registers a `CancellationToken`. The command runs `search_project` on a blocking thread.
+4. The command streams each file’s matches through the channel, then sends `Done` on success.
 5. If the user cancels, the UI calls `cancel_request(request)` and the token stops the walk.
 
-The same `ops::search::start` serves a remote window: the frontend's `invoke` is routed to `remote_invoke`, the server runs the identical function, and channel values come back tagged with their channel id.
+The same `ops::search::search_start` serves a remote window: the frontend's `invoke` is routed to `remote_invoke`, the server runs the identical function, and channel values come back tagged with their channel id.
 
 ## Where to go next
 

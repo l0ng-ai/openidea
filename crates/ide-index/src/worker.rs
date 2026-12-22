@@ -415,7 +415,8 @@ impl Shared {
             by_dir.entry(dir).or_default().push(i);
         }
         let by_dir: Vec<(&str, Vec<usize>)> = by_dir.into_iter().collect();
-        let entries: Option<Vec<Vec<Indexed>>> = INDEX_POOL.install(|| {
+        // Without their symbols, which move from the snapshot into the index below.
+        let entries: Option<Vec<Vec<(FileEntry, usize)>>> = INDEX_POOL.install(|| {
             by_dir
                 .par_iter()
                 .map(|(dir, files)| {
@@ -440,7 +441,7 @@ impl Shared {
                             {
                                 return None;
                             }
-                            Some(snapshot.entry(i, root))
+                            Some((snapshot.file_entry(i, root), i))
                         })
                         .collect::<Option<Vec<_>>>()
                 })
@@ -451,23 +452,18 @@ impl Shared {
             return Err("cancelled");
         }
         let Some(entries) = entries else { return Err("file changed") };
-        let entries: Vec<(FileEntry, Vec<StoredSymbol>)> = entries.into_iter().flatten().collect();
-        let dirs: Vec<(Box<str>, PathBuf, u32)> = (0..snapshot.dirs_len())
-            .filter_map(|i| {
-                let rel = snapshot.dir(i);
-                (!rel.is_empty() && snapshot.dir_count(i) > 0).then(|| {
-                    let key = format!("{rel}/");
-                    (key.into_boxed_str(), root.join(rel), snapshot.dir_count(i))
-                })
-            })
-            .collect();
+        let mut entries: Vec<(FileEntry, usize)> = entries.into_iter().flatten().collect();
+        // The folders came out of a hash map; slots follow the snapshot's text instead.
+        entries.sort_unstable_by_key(|&(_, file)| file);
+        let hydrated = snapshot.len();
         let insert_started = Instant::now();
         let mut d = self.data.write();
-        d.load_bulk(entries, dirs);
+        snapshot.load_into(&mut d, entries, root);
+        d.shrink();
         drop(d);
         tracing::info!(
             mode = "snapshot",
-            snapshot_hydrated = snapshot.len(),
+            snapshot_hydrated = hydrated,
             discovered = 0usize,
             symbol_extractions = 0usize,
             load_ms = loaded.as_millis() as u64,
@@ -497,6 +493,9 @@ impl Shared {
             }
         }
         r.truncate(MAX_RECENT);
+        drop(r);
+        // The decoded snapshot is gone; hand its memory back as after a full scan.
+        ide_core::memory::release_free_pages();
         Ok(())
     }
 
@@ -1505,9 +1504,6 @@ impl<'a> ScanStaleRoots<'a> {
     }
 }
 
-/// A file validated on a warm start, with its stored symbols.
-type Indexed = (FileEntry, Vec<StoredSymbol>);
-
 /// `Some(prev_hash)` when `f` is missing or stale in `d` (`None` inner hash when
 /// the file must be parsed fresh); `None` when `d` is already current for `f`.
 fn prev_hash_if_stale(d: &IndexData, f: &Found) -> Option<Option<ContentHash>> {
@@ -2223,6 +2219,114 @@ mod metric_tests {
         assert_eq!((counts.discovered, counts.metadata_reused, counts.scheduled), (1, 1, 0));
         assert_eq!(counts.outcomes, ExtractionCounts::default());
         assert_eq!(index.data.read().symbol_count, 1);
+    }
+
+    /// Everything queries read from the index, independent of the slot each file landed in.
+    fn contents(index: &Shared) -> (u32, u32, Vec<String>, Vec<String>) {
+        let d = index.data.read();
+        let mut files: Vec<String> = d
+            .files
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, e)| Some((slot, e.as_ref()?)))
+            .map(|(slot, e)| {
+                let row = d.hot.row(slot).expect("a live file has a row");
+                let named: std::collections::BTreeSet<&str> =
+                    d.slots_named(e.name()).iter().map(|&s| d.hot.rel(s)).collect();
+                let masks: Vec<u64> = d.syms.heads(row.sym_start, row.sym_len).iter().map(|h| h.mask).collect();
+                format!(
+                    "{:?} {} {:?} {} {named:?} {} {masks:?} {:?}",
+                    e.path,
+                    e.rel,
+                    (row.rel(d.hot.text()), row.name_start, row.dir_mask, row.ascii, row.ignored),
+                    row.sym_mask,
+                    e.hash.iter().map(|b| u64::from(*b)).sum::<u64>(),
+                    d.record(e),
+                )
+            })
+            .collect();
+        files.sort();
+        let mut dirs: Vec<String> = d
+            .dirs
+            .iter()
+            .map(|(rel, (path, count, row))| {
+                let row = &d.dirs_hot.rows[*row as usize];
+                assert_eq!(row.rel(d.dirs_hot.text()), &**rel);
+                format!("{rel} {path:?} {count} {} {}", row.name_start, row.rel_mask)
+            })
+            .collect();
+        dirs.sort();
+        (d.file_count, d.symbol_count, files, dirs)
+    }
+
+    #[test]
+    fn a_warm_start_holds_the_same_index_as_the_scan_that_wrote_the_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        for (rel, text) in [
+            (
+                "src/config.rs",
+                "pub struct Config;\nimpl Config {\n    fn load() {}\n    fn save() {}\n}\nfn main() {}\n",
+            ),
+            ("src/deep/config.rs", "pub trait Loader { fn load(&self); }\n"),
+            ("py/model.py", "class Child(Base, pkg.mod.Other):\n    def run(self):\n        pass\n"),
+            ("kt/Single.kt", "object Single {\n    fun café() {}\n}\nabstract class Shape\n"),
+            ("c/proto.c", "void f(void);\nvoid f(void) {}\n"),
+            ("docs/ünïcode notes.txt", "text"),
+            (".ignore", "gen/\n"),
+            ("gen/hidden.rs", "fn hidden() {}\n"),
+            ("empty.rs", ""),
+        ] {
+            std::fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(root.join(rel), text).unwrap();
+        }
+        let root = ide_core::canonicalize(root).unwrap();
+        let cache = dir.path().join("cache");
+        let open = || {
+            let mut index = shared(&root);
+            index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
+            index
+        };
+        let scanned = open();
+        scanned.scan(None, &[], None, SystemTime::now() + Duration::from_secs(2)).unwrap();
+        let expected = contents(&scanned);
+        let warm = open();
+        assert_eq!(warm.try_fast_start(), Ok(()));
+        let found = contents(&warm);
+        assert_eq!(found, expected);
+        // Slots follow the order of the snapshot's text, so a symbol scan reads it front to back.
+        let order = |index: &Shared| -> Vec<String> {
+            index.data.read().files.iter().flatten().map(|e| e.rel.to_string()).collect()
+        };
+        assert_eq!(order(&warm), order(&scanned));
+        // The fixture reaches every optional symbol column.
+        let all = found.2.join("\n");
+        for part in ["container: Some(", "bases: [\"", "flavor: Some(", "definition: false", "ignored: true"] {
+            assert!(all.contains(part), "{part} in {all}");
+        }
+        // Later edits and compaction read the adopted arena like an interned one.
+        for index in [&scanned, &warm] {
+            let mut d = index.data.write();
+            let record_of = |d: &crate::data::IndexData, rel: &str| {
+                d.record(d.files.iter().flatten().find(|e| &*e.rel == rel).expect("indexed"))
+            };
+            let put = |d: &mut crate::data::IndexData, rel: &str, record| {
+                let (entry, symbols) = crate::data::FileEntry::new(root.join(rel), rel.to_owned(), record);
+                d.insert(entry, symbols);
+            };
+            let model = record_of(&d, "py/model.py");
+            let kotlin = record_of(&d, "kt/Single.kt");
+            put(&mut d, "added/model.py", model);
+            put(&mut d, "src/config.rs", kotlin);
+            let mut unchanged = record_of(&d, "src/deep/config.rs");
+            unchanged.mtime += 1;
+            put(&mut d, "src/deep/config.rs", unchanged);
+            d.remove(&root.join("py/model.py")).expect("removed");
+            d.shrink();
+        }
+        let edited = contents(&warm);
+        assert_ne!(edited, expected);
+        assert_eq!(edited, contents(&scanned));
     }
 
     #[test]

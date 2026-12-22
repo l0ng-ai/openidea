@@ -3,7 +3,7 @@
 
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use ide_index::SymbolFilter;
-use ide_index::bench_support::SyntheticIndex;
+use ide_index::bench_support::{SyntheticIndex, hydrate_snapshot};
 
 fn bench(c: &mut Criterion) {
     let index = SyntheticIndex::new(100_000, 10);
@@ -25,6 +25,12 @@ fn bench(c: &mut Criterion) {
     g.bench_function("find_symbols_types/UsSe", |b| {
         b.iter(|| black_box(index.find_symbols("UsSe", SymbolFilter::Types, 50).len()))
     });
+    let cache = tempfile::tempdir().unwrap();
+    index.save_snapshot(cache.path());
+    let hydrated = hydrate_snapshot(cache.path());
+    assert_eq!((hydrated.file_count(), hydrated.symbol_count()), (index.file_count(), index.symbol_count()));
+    drop(hydrated);
+    g.bench_function("hydrate_snapshot", |b| b.iter_with_large_drop(|| hydrate_snapshot(cache.path())));
     g.finish();
 }
 

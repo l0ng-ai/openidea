@@ -515,7 +515,7 @@ export async function setAmend(on: boolean, target: EarlierAmend | null = null) 
   const last = [...new Set(messages.map((m) => m.replace(/\s+$/, "")).filter((m) => m.trim()))].join("\n");
   const beforeMessage = useCommit.getState().message;
   if (last && beforeMessage.trim() !== last.trim()) {
-    if (!amendData) rememberMessage(beforeMessage);
+    if (beforeMessage !== amendData?.amend) rememberMessage(beforeMessage);
     amendData = { before: amendData?.before ?? beforeMessage, amend: last };
     useCommit.setState((s) => ({ message: last, focusTick: s.focusTick + 1 }));
   }

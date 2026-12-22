@@ -77,12 +77,12 @@ flowchart TB
 以 Find in Files 为例：
 
 1. 搜索功能分配一个 `RequestId`，创建一个 `Channel`，调用 `src/bindings.ts` 里的 `commands.searchStart(request, query, channel)`。
-2. invoke handler 检查完项目信任后，Tauri 分派到 `src-tauri/src/commands/search.rs` 的 `search_start`。
-3. 命令转发给 `ide_host::ops::search::start`，后者为该请求注册一个 `CancellationToken`，并在阻塞线程上运行 `ide-search` 引擎。
-4. 每找到一个文件的匹配就通过 channel 发出去；发送 `Done` 之后命令返回。
+2. 自动生成的 Tauri 适配器调用 `crates/ide-host/src/ops/search.rs` 中的 `search_start`。
+3. `host.begin_request(request)` 注册一个 `CancellationToken`。命令在阻塞线程上运行 `search_project`。
+4. 命令通过 channel 逐个发送文件的匹配结果，搜索成功结束时发送 `Done`。
 5. 用户取消时，UI 调用 `cancel_request(request)`，token 中止遍历。
 
-远程窗口用的也是同一个 `ops::search::start`：前端的 `invoke` 被路由到 `remote_invoke`，服务端运行完全相同的函数，channel 的值带着 channel id 传回来。
+远程窗口用的也是同一个 `ops::search::search_start`：前端的 `invoke` 被路由到 `remote_invoke`，服务端运行完全相同的函数，channel 的值带着 channel id 传回来。
 
 ## 继续阅读
 

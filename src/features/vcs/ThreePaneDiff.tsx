@@ -278,9 +278,13 @@ export function ThreePaneDiff({
           );
         })}
       </div>
-      {find.pane !== null && (
-        <div className={styles.findRow} data-pane={find.pane}>
-          {find.panel()}
+      {find.anyOpen && (
+        <div className={styles.findRow}>
+          {[0, 1, 2].map((pane) => (
+            <div key={pane} data-pane={pane}>
+              {find.panel(pane)}
+            </div>
+          ))}
         </div>
       )}
       {model?.binary ? (

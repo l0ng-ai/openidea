@@ -5760,7 +5760,7 @@
   "The language server JDK ({path}) must be a full JDK with jdk.compiler, jdk.jdi and jdk.unsupported for Java language support and debugging. jdtls needs JDK {version} or newer. Download JDK {version}, choose a full JDK in {setting}, or set it to Auto.": "Le JDK du serveur de langage ({path}) doit être un JDK complet avec jdk.compiler, jdk.jdi et jdk.unsupported pour la prise en charge du langage Java et le débogage. jdtls nécessite le JDK {version} ou une version plus récente. Téléchargez le JDK {version}, choisissez un JDK complet dans {setting} ou réglez-le sur Auto.",
   "Apple's clangd does not run clang-tidy, so checks from .clang-tidy are not shown. Install clangd (LLVM) to get them.": "Le clangd d'Apple n'exécute pas clang-tidy : les vérifications de .clang-tidy ne sont donc pas affichées. Installez clangd (LLVM) pour les obtenir.",
   "Run `auggie login` in a terminal.": "Exécutez `auggie login` dans un terminal.",
-  "Run `claude` in a terminal and sign in.": "Exécutez `claude` dans un terminal et connectez-vous.",
+  "Run `claude auth login` in a terminal.": "Exécutez `claude auth login` dans un terminal.",
   "Run `codex login` in a terminal.": "Exécutez `codex login` dans un terminal.",
   "Run `cursor-agent login` in a terminal.": "Exécutez `cursor-agent login` dans un terminal.",
   "Run `gemini` in a terminal and sign in.": "Exécutez `gemini` dans un terminal et connectez-vous.",

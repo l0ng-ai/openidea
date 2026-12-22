@@ -2862,6 +2862,18 @@ impl Project {
         self.recorded(operation, || self.with_repo_at(at, Backend::status), || self.with_repo_at(at, f))
     }
 
+    /// [`Self::with_repo_recorded`] for an operation that rewrites nothing but `paths`: only those
+    /// are looked at and kept, however many files a merge in progress has changed.
+    pub fn with_repo_paths_recorded<T>(
+        &self,
+        at: Option<&Path>,
+        paths: &[PathBuf],
+        operation: Option<&str>,
+        f: impl FnOnce(&Repo) -> IdeResult<T>,
+    ) -> IdeResult<T> {
+        self.recorded(operation, || self.with_repo_at(at, |r| r.status_paths(paths)), || self.with_repo_at(at, f))
+    }
+
     /// Runs `run` with the Local History labels and snapshots of [`Self::with_repo_recorded`]:
     /// `changed` lists the files to snapshot.
     fn recorded<T>(
@@ -3403,16 +3415,15 @@ fn nested_member_globs(root: &Path, members: &BTreeMap<PathBuf, Vec<String>>) ->
     out
 }
 
-/// The member roots of an explicit workspace container (empty for a plain
-/// project): how the editor and the language servers resolve a file's own
+/// The member roots of a workspace container, or the projects attached to `root`
+/// (empty for a plain project): how the editor and the language servers resolve a file's own
 /// project in a project window group. Also the roots the plugin surface may
 /// reach into — see `plugins::api`.
 pub(crate) fn workspace_member_roots(root: &Path) -> Vec<PathBuf> {
     ide_workspace::workspace::Workspace::load(root)
         .ok()
         .flatten()
-        .filter(|w| w.is_container(root))
-        .map(|w| w.projects)
+        .map(|w| w.projects.into_iter().filter(|p| p != root).collect())
         .unwrap_or_default()
 }
 
