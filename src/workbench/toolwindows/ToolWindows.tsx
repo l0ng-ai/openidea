@@ -41,6 +41,7 @@ import {
   type ToolWindowContribution,
 } from "../contributions";
 import { useDistractionFree } from "../distractionFree";
+import { ErrorBoundary } from "../ErrorBoundary";
 import { ProjectWindowRail } from "../ProjectWindowRail";
 import {
   hideToolWindow,
@@ -1011,14 +1012,18 @@ export function ToolWindowView({ tw, hidden }: { tw: ToolWindowContribution; hid
         <HeaderRow tw={tw} title actions>
           {Tabs && (
             <TabStripRegistry.Provider value={tabRegistry}>
-              <Tabs id={tw.id} />
+              <ErrorBoundary name={`tool window ${tw.id} tabs`}>
+                <Tabs id={tw.id} />
+              </ErrorBoundary>
             </TabStripRegistry.Provider>
           )}
         </HeaderRow>
       )}
       <div className={styles.body} data-toolwindow-body="">
         <ToolWindowFrame.Provider value={frame}>
-          <ToolWindowShownProvider value={!hidden}>{content}</ToolWindowShownProvider>
+          <ToolWindowShownProvider value={!hidden}>
+            <ErrorBoundary name={`tool window ${tw.id}`}>{content}</ErrorBoundary>
+          </ToolWindowShownProvider>
         </ToolWindowFrame.Provider>
       </div>
     </section>

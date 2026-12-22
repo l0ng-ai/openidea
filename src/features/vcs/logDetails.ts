@@ -73,9 +73,12 @@ function flush() {
       .then(
         (details) =>
           entries.forEach((entry, i) => {
-            if (details[i]) {
+            const raw = Array.isArray(details) ? details[i] : undefined;
+            if (raw && typeof raw === "object") {
               entry.settled = true;
-              const result = details[i]!;
+              const result: LogDetails = Array.isArray(raw.containingBranches)
+                ? raw
+                : { ...raw, containingBranches: [] };
               if (result.signature !== "N") entry.expires = performance.now() + SIGNATURE_TTL_MS;
               entry.resolve(result);
             } else {

@@ -114,6 +114,25 @@ describe("commit detail jobs", () => {
     finish({ status: "ok", data: [{ message: "shared" }] });
     await Promise.all([first, second]);
   });
+
+  it("normalizes missing or non-array containingBranches and rejects non-array batch payloads", async () => {
+    api.batch.mockResolvedValueOnce({
+      status: "ok",
+      data: [
+        { message: "missing-branches", signature: "N", signer: "", key: "", fingerprint: "" },
+        { message: "null-branches", containingBranches: null, signature: "N", signer: "", key: "", fingerprint: "" },
+      ],
+    });
+    const [missing, nonArray] = await Promise.all([
+      loadLogDetails(commit("missing-branches")),
+      loadLogDetails(commit("null-branches")),
+    ]);
+    expect(missing.containingBranches).toEqual([]);
+    expect(nonArray.containingBranches).toEqual([]);
+
+    api.batch.mockResolvedValueOnce({ status: "ok", data: "unexpected-string" });
+    await expect(loadLogDetails(commit("bad-batch"))).rejects.toThrow();
+  });
 });
 
 describe("useCommitDetails", () => {

@@ -464,6 +464,53 @@ describe("tool window split areas", () => {
       useProject.setState({ project: null });
     }
   });
+
+  it("isolates a crashing tool window body and header tabs without unmounting the editor or sibling windows", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const BrokenBody = vi.fn((): never => {
+      throw new TypeError("e is not iterable");
+    });
+    const BrokenTabs = vi.fn((): never => {
+      throw new Error("broken tabs");
+    });
+    const disposers = [
+      registerToolWindow({
+        id: "broken-git",
+        title: "Git",
+        icon: "git",
+        anchor: "bottom",
+        requiresProject: false,
+        component: BrokenBody,
+        headerContent: BrokenTabs,
+      }),
+      registerToolWindow({
+        id: "healthy-project",
+        title: "Project",
+        icon: "folder",
+        anchor: "left",
+        requiresProject: false,
+        component: () => <div>healthy-tree</div>,
+      }),
+    ];
+    loadToolWindowLayout("/isolated-crash");
+    const { container, unmount } = render(<ToolWindowLayout editor={<div>editor-alive</div>} />);
+    try {
+      act(() => {
+        showToolWindow("healthy-project");
+        showToolWindow("broken-git");
+      });
+      expect(BrokenBody).toHaveBeenCalled();
+      expect(BrokenTabs).toHaveBeenCalled();
+      expect(screen.getByText("editor-alive")).toBeVisible();
+      expect(screen.getByText("healthy-tree")).toBeVisible();
+      const brokenWindow = container.querySelector<HTMLElement>('[data-toolwindow="broken-git"]')!;
+      expect(within(brokenWindow).getByRole("button", { name: "Hide" })).toBeVisible();
+    } finally {
+      unmount();
+      disposers.forEach((d) => d());
+      errorSpy.mockRestore();
+    }
+  });
 });
 
 describe("workbench shell", () => {
