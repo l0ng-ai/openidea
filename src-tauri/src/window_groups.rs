@@ -190,7 +190,7 @@ pub fn current(app: &AppHandle, caller: &str) -> Vec<WindowTab> {
                 let loc = crate::remote_dev::remote_location(&c.target, &c.root);
                 (c.display_name.clone(), Some(PathBuf::from(loc).into()), Some(c.host.clone()))
             } else if let Ok(p) = host.project(label) {
-                (ide_host::ops::project::info(&p).display_name, Some(p.root.clone().into()), None)
+                (ide_host::ops::project::display_name(&p), Some(p.root.clone().into()), None)
             } else if let Some(launch) = state.pending(label) {
                 if let Some(remote) = launch.remote {
                     let loc = crate::remote_dev::remote_location(&remote.target, &remote.path);
@@ -255,7 +255,6 @@ pub fn focused(app: &AppHandle, label: &str) {
                 }
             }
         }
-        changed(app);
         app.state::<AppState>().sink.emit(IdeEvent::WindowFullscreenChanged);
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -432,15 +431,36 @@ fn wake_dormant_successor(app: &AppHandle, first: &str) -> Option<WebviewWindow>
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SelectEvents {
+    groups_changed: bool,
+    fullscreen_changed: bool,
+}
+
+/// Which broadcast events `select_returning_label` must emit.
+///
+/// Switching between already-live tabs changes neither tab membership, order, titles, dormancy,
+/// nor any window's `current` flag (`label == caller`), so broadcasting `WindowGroupsChanged`
+/// would trigger redundant `window_group_current` and `loadRecent` IPC storms in every open
+/// window. Structural changes (`join`, `merge`, `reorder`, `detach`, waking a dormant tab) still
+/// emit `WindowGroupsChanged`.
+fn select_events(woke_dormant: bool, selection_changed: bool, succeeded: bool) -> SelectEvents {
+    SelectEvents { groups_changed: woke_dormant, fullscreen_changed: succeeded && (woke_dormant || selection_changed) }
+}
+
 /// Selects `target`, waking it first when it is a dormant tab; returns the selected window's label.
 fn select_returning_label(app: &AppHandle, caller: &str, target: &str) -> IdeResult<String> {
     let state = app.state::<WindowsState>();
+    let mut woke_dormant = false;
     let live_target = if state.is_dormant(target) {
         if !state.groups.lock().in_same_group(caller, target) {
             return Err(IdeError::invalid("The window is not in this group"));
         }
         match wake_dormant_in_place(app, target, true, false)? {
-            Some(window) => window.label().to_owned(),
+            Some(window) => {
+                woke_dormant = true;
+                window.label().to_owned()
+            }
             None => {
                 state.groups.lock().detach(target);
                 state.take_dormant(target);
@@ -484,9 +504,14 @@ fn select_returning_label(app: &AppHandle, caller: &str, target: &str) -> IdeRes
             }
         }
     }
-    changed(app);
-    // A tab shown in a fullscreen group is in full screen too; its title bar asks again.
-    app.state::<AppState>().sink.emit(IdeEvent::WindowFullscreenChanged);
+    let events = select_events(woke_dormant, previous.selected != live_target, result.is_ok());
+    if events.groups_changed {
+        changed(app);
+    }
+    if events.fullscreen_changed {
+        // A tab shown in a fullscreen group is in full screen too; its title bar asks again.
+        app.state::<AppState>().sink.emit(IdeEvent::WindowFullscreenChanged);
+    }
     result.map(|()| live_target)
 }
 
@@ -574,7 +599,7 @@ pub fn join(app: &AppHandle, anchor: &str, new_window: &str) -> IdeResult<()> {
     };
     let result = select(app, anchor, new_window);
     let rolled_back = result.is_err() && rollback_join(&mut state.groups.lock(), anchor, new_window, &rollback);
-    if rolled_back {
+    if result.is_ok() || rolled_back {
         changed(app);
     }
     if let Err(error) = &result {
@@ -737,7 +762,9 @@ pub async fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
     let mut merged = members;
     merged.extend(dormant_extras);
     state.groups.lock().merge(merged, caller)?;
-    select(app, caller, caller)
+    let result = select(app, caller, caller);
+    changed(app);
+    result
 }
 
 #[cfg(target_os = "macos")]
@@ -1659,7 +1686,7 @@ pub fn hibernate(app: &AppHandle, label: &str) -> IdeResult<()> {
     let window = app.get_webview_window(label).ok_or_else(|| IdeError::not_found("Window closed"))?;
     let dormant = windows::DormantTab {
         path: project.root.clone(),
-        name: ide_host::ops::project::info(&project).display_name,
+        name: ide_host::ops::project::display_name(&project),
         remote_host: None,
     };
     let dormant_label = state.insert_dormant(dormant);
@@ -1896,5 +1923,27 @@ mod tests {
         assert!(!state.is_whole_window_close("main"));
         state.close_settled("main");
         assert!(!state.is_single_tab_close("main"));
+    }
+
+    #[test]
+    fn select_events_skip_group_broadcast_for_live_tab_switches() {
+        use super::{SelectEvents, select_events};
+
+        // Switching between two already-live tabs changes no tab membership, order, title, or dormancy.
+        assert_eq!(select_events(false, true, true), SelectEvents { groups_changed: false, fullscreen_changed: true });
+        // Selecting the already-selected live tab emits neither broadcast.
+        assert_eq!(
+            select_events(false, false, true),
+            SelectEvents { groups_changed: false, fullscreen_changed: false }
+        );
+        // Waking a dormant tab changes its label and dormancy state across all windows.
+        assert_eq!(select_events(true, true, true), SelectEvents { groups_changed: true, fullscreen_changed: true });
+        // A failed live switch rolled back without changing membership or fullscreen state.
+        assert_eq!(
+            select_events(false, true, false),
+            SelectEvents { groups_changed: false, fullscreen_changed: false }
+        );
+        // Even if native selection failed after waking a dormant tab, membership still changed.
+        assert_eq!(select_events(true, true, false), SelectEvents { groups_changed: true, fullscreen_changed: false });
     }
 }

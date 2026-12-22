@@ -1229,7 +1229,7 @@ window_flash_taskbar                         always             desktop      bin
 window_group_cancel_close                    always             desktop      bindings sync
 window_group_close                           always             desktop      bindings sync
 window_group_close_tabs                      always             desktop      bindings async
-window_group_current                         always             desktop      bindings sync
+window_group_current                         always             desktop      bindings async
 window_group_detach                          always             desktop      bindings async
 window_group_hibernate                       always             desktop      bindings sync
 window_group_join                            always             desktop      bindings async
