@@ -108,18 +108,15 @@
   height: calc(var(--scroll-pad-top) + var(--radius-popup-large) + 1px);
   background: var(--bg-app);
 }
-/* The header's own background, painted over the cover. */
+/* Paint the border with the header background so the cover cannot hide the top edge. */
 .header::after {
   content: "";
   position: absolute;
   z-index: -1;
-  inset: 0;
-  border-start-start-radius: calc(var(--radius-popup-large) - 1px);
-  border-start-end-radius: calc(var(--radius-popup-large) - 1px);
+  inset: -1px;
+  border: inherit;
+  border-radius: inherit;
   background: var(--bg-editor);
-}
-.block[data-collapsed] .header::after {
-  border-radius: calc(var(--radius-popup-large) - 1px);
 }
 .block[data-collapsed] .header {
   margin-bottom: -1px;
