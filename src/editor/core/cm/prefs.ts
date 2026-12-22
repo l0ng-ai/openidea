@@ -649,12 +649,28 @@ export function resetAllEditorsFontZoom(): void {
   for (const listener of sharedFontZoomListeners) listener(0, true);
 }
 
+/** Dismisses whichever editor's font zoom indicator is currently visible. */
+export function dismissActiveEditorFontZoom(): void {
+  activeFontZoomListener?.(null);
+  activeFontZoomListener = undefined;
+}
+
 /** Steps font zoom according to `editor.general.wheelZoomScope` (`active` editor by default, or `all` editors). */
-export function stepConfiguredEditorsFontZoom(origin: EditorView, delta: number): void {
+export function stepConfiguredEditorsFontZoom(
+  origin: EditorView,
+  delta: number,
+  options?: { notify?: boolean },
+): boolean {
   const before = origin.state.field(fontZoom, false);
   if (editorPrefs().general.wheelZoomScope === "all") stepAllEditorsFontZoom(origin, delta);
   else stepFontZoom(origin, delta);
-  showFontZoom(origin, before);
+  const after = origin.state.field(fontZoom, false);
+  if (options?.notify === false) {
+    dismissActiveEditorFontZoom();
+  } else {
+    showFontZoom(origin, before);
+  }
+  return after !== undefined && after !== before;
 }
 
 /**

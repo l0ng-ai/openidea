@@ -238,7 +238,7 @@ impl Run {
 }
 
 fn bp(line: u32) -> Breakpoint {
-    Breakpoint { line, condition: None, hit_condition: None, log_message: None, enabled: true }
+    Breakpoint { line, condition: None, hit_condition: None, log_message: None, suspend_thread: false, enabled: true }
 }
 
 fn expect_line(f: &StackFrame, line: u32, what: &str) -> Result<(), String> {

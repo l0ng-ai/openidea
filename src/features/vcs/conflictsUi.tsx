@@ -15,7 +15,7 @@ import {
   showContextMenu,
   T,
 } from "@/ui";
-import { editorService, notifications } from "@/workbench/contributions";
+import { editorService, notifications, useMergeEditors } from "@/workbench/contributions";
 import { blockAt, parseConflicts, resolutionText, type Resolution } from "./conflicts";
 import { confirmDialog, openDialog } from "./dialogs";
 import { mergeConflictSession, type MergeConflictSession } from "./mergeCompletion";
@@ -27,6 +27,7 @@ import { executeAction } from "@/platform/actions";
 import { conflictedFiles, currentRepoRoot, refreshNow, repoOf, useVcs, vcsKindOf, type VcsState } from "./store";
 import styles from "./ConflictsDialog.module.css";
 import { tx } from "@/platform/i18n";
+import { workflowSettings } from "@/platform/workflowSettings";
 
 export interface UnstashConflictContext {
   repo: string;
@@ -159,8 +160,26 @@ export async function revertResolved(paths: string[]) {
   });
 }
 
+/**
+ * Opens conflicted `path` in the merge editor chosen in Settings (`vcs.mergeEditor`): a plugin's
+ * while it is enabled and takes the file, otherwise the built-in one.
+ */
 export function openMergeEditor(path: string) {
-  void editorService().openInput(mergeInput(stripSlash(path)), { focus: true });
+  const file = stripSlash(path);
+  const chosen = workflowSettings().vcs.mergeEditor;
+  const contributed = chosen ? useMergeEditors.getState().editors.get(chosen) : undefined;
+  if (contributed?.accepts(file)) {
+    void contributed.open(file);
+    return;
+  }
+  void editorService().openInput(mergeInput(file), { focus: true });
+}
+
+/** A plugin's merge editor marked `path` resolved: what the built-in editor's Apply does next. */
+export async function mergeResolved(path: string) {
+  if (!repoOf(path)) return;
+  await refreshNow();
+  showRemainingConflicts(path);
 }
 
 /** Accept Yours / Accept Theirs for whole conflicted files. */

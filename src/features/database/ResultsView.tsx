@@ -19,7 +19,7 @@ import clsx from "clsx";
 import { useShallow } from "zustand/react/shallow";
 import { basename } from "@/platform/project";
 import { call, commands, type DbPlanNode, type DbQueryResult } from "@/platform/ipc";
-import { shortcutLabel } from "@/platform/keymap";
+import { formatBinding, hostBinding, shortcutLabel } from "@/platform/keymap";
 import { setContext } from "@/platform/context";
 import { EmptyState, Icon, IconButton, Select, Spinner, Tabs, Tree, showContextMenu, T, Toolbar } from "@/ui";
 import { notifications } from "@/workbench/contributions";
@@ -944,7 +944,7 @@ export function ResultsContent({ path, clientSelector }: { path?: string; client
   if (path === undefined && !results.length && !hasOutput)
     return (
       <EmptyState title="No results">
-        <T>Execute a statement in a query console with ⌘↩.</T>
+        {tx`Execute a statement in a query console with ${shortcutLabel("db.execute") ?? formatBinding(hostBinding("Meta+Enter"))}.`}
       </EmptyState>
     );
   const tab = results.find((r) => r.id === active);

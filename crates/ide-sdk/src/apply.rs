@@ -435,21 +435,34 @@ fn resolve_gradle_command(root: &Path, build_dir: &Path, s: &Settings, use_wrapp
     {
         return home.join("bin").join(name);
     }
-    let wrapper = build_dir.join(if cfg!(windows) { "gradlew.bat" } else { "gradlew" });
-    if use_wrapper && wrapper.is_file() {
-        // `gradlew` can't start without its jar, which `.gitignore`s with `*.jar` often leave
-        // out: run the distribution the wrapper already unpacked instead.
-        if build_dir.join("gradle/wrapper/gradle-wrapper.jar").is_file() {
-            return wrapper;
+    let wrapper_name = if cfg!(windows) { "gradlew.bat" } else { "gradlew" };
+    if use_wrapper {
+        // Walk from `build_dir` up to `root` so nested Gradle builds (e.g. `build-logic` or
+        // included builds without their own wrapper) reuse the enclosing project's wrapper
+        // instead of falling back to a bare `gradle(.bat)` that may not be on PATH.
+        let mut dir = Some(build_dir);
+        while let Some(cur) = dir {
+            let wrapper = cur.join(wrapper_name);
+            if wrapper.is_file() {
+                // `gradlew` can't start without its jar, which `.gitignore`s with `*.jar` often leave
+                // out: run the distribution the wrapper already unpacked instead.
+                if cur.join("gradle/wrapper/gradle-wrapper.jar").is_file() {
+                    return wrapper;
+                }
+                let home = setting_path(root, &g.user_home)
+                    .or_else(|| std::env::var_os("GRADLE_USER_HOME").map(PathBuf::from))
+                    .or_else(|| Some(crate::home_dir()?.join(".gradle")));
+                if let Some(gradle) = home.and_then(|home| unpacked_wrapper_distribution(cur, &home)) {
+                    return gradle;
+                }
+                // Nothing to run instead: the wrapper's failure explains what is missing.
+                return wrapper;
+            }
+            if cur == root || !cur.starts_with(root) {
+                break;
+            }
+            dir = cur.parent();
         }
-        let home = setting_path(root, &g.user_home)
-            .or_else(|| std::env::var_os("GRADLE_USER_HOME").map(PathBuf::from))
-            .or_else(|| Some(crate::home_dir()?.join(".gradle")));
-        if let Some(gradle) = home.and_then(|home| unpacked_wrapper_distribution(build_dir, &home)) {
-            return gradle;
-        }
-        // Nothing to run instead: the wrapper's failure explains what is missing.
-        return wrapper;
     }
     pinned::pinned_install(build_dir, Tool::Gradle)
         .map(|(home, _)| home.join("bin").join(name))

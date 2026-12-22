@@ -2832,7 +2832,8 @@ impl Project {
     /// Runs a VCS operation that rewrites the working tree (checkout, merge,
     /// rebase, pull, reset, stash, rollback): Local History gets a label and a
     /// snapshot of every locally changed file before, and a label after.
-    /// Clean buffers follow the resulting files before returning; `None` omits the history labels.
+    /// Clean buffers follow the resulting files before returning, and rust-analyzer hears of them
+    /// once it ends; `None` omits the history labels and doesn't hold it back.
     pub fn with_repo_recorded<T>(
         &self,
         at: Option<&Path>,
@@ -2851,6 +2852,7 @@ impl Project {
         run: impl FnOnce() -> IdeResult<T>,
     ) -> IdeResult<T> {
         let Some(name) = operation else { return self.with_disk_sync(run) };
+        let _held = self.lsp.hold_watched_files();
         self.history_label(&format!("Before {name}"));
         if let Ok(changed) = changed() {
             for file in changed.iter().take(HISTORY_BATCH_LIMIT) {

@@ -21,8 +21,9 @@ function load() {
   void listen<string | null>(APP_ICON_EVENT, ({ payload }) => {
     changed = true;
     useCustom.setState({ custom: payload });
-  });
-  commands.appIconPreview().then(
+  }).catch((e: unknown) => console.warn("cannot follow app icon changes", e));
+  // `async` turns a missing command (a partial test mock) into a rejection, not a render error.
+  void (async () => commands.appIconPreview())().then(
     (png) => changed || useCustom.setState({ custom: png && `data:image/png;base64,${png}` }),
     (e: unknown) => console.warn("cannot read the app icon", e),
   );

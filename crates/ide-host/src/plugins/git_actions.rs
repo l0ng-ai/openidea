@@ -1,12 +1,14 @@
 //! Git context menu invocations and native revision comparisons for plugins.
 
 use super::api::PluginApi;
-use super::ui_points::{GIT_BRANCH_CONTEXT_MENU, GIT_BRANCHES_POPUP_MENU, MENUS};
+use super::ui_points::{GIT_BRANCH_CONTEXT_MENU, GIT_BRANCHES_POPUP_MENU, GIT_LOG_CONTEXT_MENU, MENUS};
 use super::{PluginHost, WindowRequest};
 use ide_core::{CancellationToken, IdeError, IdeResult, ipc_path::to_ipc};
 use ide_plugin::{GitActionBranch, GitActionContext, HostError, Invocation, RevisionComparison};
 use ide_vcs::{Repo, Repos};
 use std::{collections::HashSet, path::Path, time::Duration};
+
+const MAX_GIT_ACTION_COMMITS: usize = 1000;
 
 fn repository<'a>(repos: &'a Repos, path: &str) -> Option<&'a Repo> {
     let path = Path::new(path);
@@ -25,20 +27,67 @@ fn valid_branch(branch: &GitActionBranch) -> bool {
 }
 
 fn validated_context(mut context: GitActionContext, repos: &Repos) -> IdeResult<GitActionContext> {
-    if context.repositories.is_empty() || context.branch.as_ref().is_some_and(|branch| !valid_branch(branch)) {
+    if context.branch.is_some() && !context.commits.is_empty() {
         return Err(IdeError::invalid("invalid Git menu context"));
     }
-    let mut seen = HashSet::new();
-    let mut repositories = Vec::with_capacity(context.repositories.len());
+    if context.commits.is_empty() {
+        if context.repositories.is_empty() || context.branch.as_ref().is_some_and(|branch| !valid_branch(branch)) {
+            return Err(IdeError::invalid("invalid Git menu context"));
+        }
+        let mut seen = HashSet::new();
+        let mut repositories = Vec::with_capacity(context.repositories.len());
+        for path in &context.repositories {
+            let repo =
+                repository(repos, path).ok_or_else(|| IdeError::not_found("Git repository is outside this project"))?;
+            let root = to_ipc(repo.root());
+            if seen.insert(root.clone()) {
+                repositories.push(root);
+            }
+        }
+        context.repositories = repositories;
+        return Ok(context);
+    }
+    if context.commits.len() > MAX_GIT_ACTION_COMMITS {
+        return Err(IdeError::invalid(format!("expected at most {MAX_GIT_ACTION_COMMITS} selected commits")));
+    }
+    let mut declared_repos = HashSet::new();
     for path in &context.repositories {
         let repo =
             repository(repos, path).ok_or_else(|| IdeError::not_found("Git repository is outside this project"))?;
+        declared_repos.insert(to_ipc(repo.root()));
+    }
+    let mut seen_commits = HashSet::new();
+    let mut seen_repos = HashSet::new();
+    let mut repositories = Vec::new();
+    let mut commits = Vec::with_capacity(context.commits.len());
+    for mut commit in context.commits {
+        if !ide_vcs::is_full_commit_id(&commit.hash) {
+            return Err(IdeError::invalid("expected full Git commit object IDs"));
+        }
+        commit.hash.make_ascii_lowercase();
+        let repo = repository(repos, &commit.repository)
+            .ok_or_else(|| IdeError::not_found("Git repository is outside this project"))?;
         let root = to_ipc(repo.root());
-        if seen.insert(root.clone()) {
-            repositories.push(root);
+        if !declared_repos.is_empty() && !declared_repos.contains(&root) {
+            return Err(IdeError::invalid("commit repository does not match Git menu repositories"));
+        }
+        let Some(subject) = repo.commit_subject(&commit.hash)? else {
+            return Err(IdeError::not_found(format!("commit {} is not in this repository", commit.hash)));
+        };
+        if seen_commits.insert((root.clone(), commit.hash.clone())) {
+            if seen_repos.insert(root.clone()) {
+                repositories.push(root.clone());
+            }
+            commit.repository = root;
+            commit.subject = subject;
+            commits.push(commit);
         }
     }
+    if !declared_repos.is_empty() && declared_repos != seen_repos {
+        return Err(IdeError::invalid("Git menu repositories do not match selected commits"));
+    }
     context.repositories = repositories;
+    context.commits = commits;
     Ok(context)
 }
 
@@ -51,7 +100,12 @@ impl PluginHost {
         context: GitActionContext,
         repos: &Repos,
     ) -> IdeResult<Option<String>> {
-        let menu = if context.branch.is_some() { GIT_BRANCH_CONTEXT_MENU } else { GIT_BRANCHES_POPUP_MENU };
+        let menu = match (context.branch.is_some(), !context.commits.is_empty()) {
+            (true, true) => return Err(IdeError::invalid("invalid Git menu context")),
+            (true, false) => GIT_BRANCH_CONTEXT_MENU,
+            (false, true) => GIT_LOG_CONTEXT_MENU,
+            (false, false) => GIT_BRANCHES_POPUP_MENU,
+        };
         let key = format!("{menu}/{command}");
         if !self.ui.items(MENUS, Some(plugin)).iter().any(|item| item.key == key) {
             return Err(IdeError::not_found("the plugin does not declare this Git menu command"));
@@ -284,14 +338,185 @@ mod tests {
                 full_ref: "refs/remotes/origin/release".into(),
                 remote: true,
             }),
+            commits: Vec::new(),
         };
         let checked = validated_context(context.clone(), &repos).unwrap();
         assert_eq!(checked.repositories, [root]);
         assert_eq!(checked.branch, context.branch);
         context.branch.as_mut().unwrap().full_ref = "refs/heads/origin/release".into();
         assert!(validated_context(context, &repos).is_err());
-        let other = GitActionContext { repositories: vec![to_ipc(outside.path())], branch: None };
+        let other = GitActionContext { repositories: vec![to_ipc(outside.path())], branch: None, commits: Vec::new() };
         assert!(validated_context(other, &repos).is_err());
+    }
+
+    #[test]
+    fn git_log_context_validates_commits_order_subjects_and_repositories() {
+        use ide_plugin::GitActionCommit;
+
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let repo_a = project.path().join("a");
+        let repo_b = project.path().join("b");
+        for dir in [&repo_a, &repo_b] {
+            std::fs::create_dir(dir).unwrap();
+            ide_vcs::init(dir).unwrap();
+        }
+        ide_vcs::init(outside.path()).unwrap();
+
+        let commit_in = |dir: &Path, subject: &str| {
+            git(
+                dir,
+                &[
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "--allow-empty",
+                    "-qm",
+                    subject,
+                ],
+            );
+            git(dir, &["rev-parse", "HEAD"])
+        };
+        let first_a = commit_in(&repo_a, "first in a");
+        let second_a = commit_in(&repo_a, "second in a\n\nbody line");
+        let first_b = commit_in(&repo_b, "first in b");
+        let outside_commit = commit_in(outside.path(), "outside");
+        // A blob object ID (not a commit) must be rejected.
+        let blob = git(&repo_a, &["hash-object", "-w", "--stdin"]);
+
+        let repos = Repos::discover(project.path(), &|_| false).unwrap();
+        let root_a = to_ipc(repos.at_root(&repo_a).unwrap().root());
+        let root_b = to_ipc(repos.at_root(&repo_b).unwrap().root());
+
+        // Uppercase hashes normalize, duplicates collapse preserving display order, subjects come from Git.
+        let checked = validated_context(
+            GitActionContext {
+                repositories: vec![root_b.clone(), root_a.clone()],
+                branch: None,
+                commits: vec![
+                    GitActionCommit {
+                        repository: root_a.clone(),
+                        hash: second_a.to_ascii_uppercase(),
+                        subject: "spoofed".into(),
+                    },
+                    GitActionCommit { repository: root_b.clone(), hash: first_b.clone(), subject: String::new() },
+                    GitActionCommit { repository: root_a.clone(), hash: second_a.clone(), subject: "dup".into() },
+                    GitActionCommit { repository: root_a.clone(), hash: first_a.clone(), subject: String::new() },
+                ],
+            },
+            &repos,
+        )
+        .unwrap();
+        assert_eq!(checked.repositories, [root_a.clone(), root_b.clone()]);
+        assert_eq!(checked.branch, None);
+        assert_eq!(
+            checked.commits,
+            [
+                GitActionCommit { repository: root_a.clone(), hash: second_a.clone(), subject: "second in a".into() },
+                GitActionCommit { repository: root_b.clone(), hash: first_b.clone(), subject: "first in b".into() },
+                GitActionCommit { repository: root_a.clone(), hash: first_a.clone(), subject: "first in a".into() },
+            ]
+        );
+
+        // Mixed branch + commits is invalid.
+        assert!(
+            validated_context(
+                GitActionContext {
+                    repositories: vec![root_a.clone()],
+                    branch: Some(GitActionBranch {
+                        name: "main".into(),
+                        full_ref: "refs/heads/main".into(),
+                        remote: false,
+                    }),
+                    commits: vec![GitActionCommit {
+                        repository: root_a.clone(),
+                        hash: second_a.clone(),
+                        subject: String::new(),
+                    }],
+                },
+                &repos,
+            )
+            .is_err()
+        );
+
+        // Short hash / ref name / blob / missing commit / outside repo / mismatched repositories are all rejected.
+        for bad in [
+            GitActionContext {
+                repositories: vec![root_a.clone()],
+                branch: None,
+                commits: vec![GitActionCommit {
+                    repository: root_a.clone(),
+                    hash: "HEAD".into(),
+                    subject: String::new(),
+                }],
+            },
+            GitActionContext {
+                repositories: vec![root_a.clone()],
+                branch: None,
+                commits: vec![GitActionCommit { repository: root_a.clone(), hash: blob, subject: String::new() }],
+            },
+            GitActionContext {
+                repositories: vec![root_a.clone()],
+                branch: None,
+                commits: vec![GitActionCommit {
+                    repository: root_a.clone(),
+                    hash: "0".repeat(40),
+                    subject: String::new(),
+                }],
+            },
+            GitActionContext {
+                repositories: vec![root_a.clone()],
+                branch: None,
+                commits: vec![GitActionCommit {
+                    repository: root_a.clone(),
+                    hash: "0".repeat(64),
+                    subject: String::new(),
+                }],
+            },
+            GitActionContext {
+                repositories: vec![to_ipc(outside.path())],
+                branch: None,
+                commits: vec![GitActionCommit {
+                    repository: to_ipc(outside.path()),
+                    hash: outside_commit,
+                    subject: String::new(),
+                }],
+            },
+            GitActionContext {
+                repositories: vec![root_a.clone(), root_b.clone()],
+                branch: None,
+                commits: vec![GitActionCommit {
+                    repository: root_a.clone(),
+                    hash: second_a.clone(),
+                    subject: String::new(),
+                }],
+            },
+            GitActionContext {
+                repositories: vec![root_a.clone()],
+                branch: None,
+                commits: vec![GitActionCommit {
+                    repository: root_b.clone(),
+                    hash: first_b.clone(),
+                    subject: String::new(),
+                }],
+            },
+        ] {
+            assert!(validated_context(bad, &repos).is_err());
+        }
+
+        // Over MAX_GIT_ACTION_COMMITS is rejected.
+        let too_many = vec![
+            GitActionCommit { repository: root_a.clone(), hash: second_a, subject: String::new() };
+            MAX_GIT_ACTION_COMMITS + 1
+        ];
+        assert!(
+            validated_context(GitActionContext { repositories: vec![root_a], branch: None, commits: too_many }, &repos)
+                .is_err()
+        );
     }
 
     #[test]

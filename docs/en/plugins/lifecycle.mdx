@@ -110,6 +110,8 @@ Types are `boolean`, `string` (optionally with `enum` or `multiline`), `number` 
 
 API 1.3 adds multiple pages (`[[contributes.settings.pages]]`), groups, string lists, tables and action buttons that run one of the plugin's commands. See [`plugins/README.md`](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#multiple-pages-groups-lists-and-tables-api-13) and the [`settings-pages` fixture](https://github.com/l0ng-ai/openidea/tree/main/crates/ide-plugin/tests/fixtures/settings-pages).
 
+API 1.26 adds `group` on `[contributes.settings]` (`"plugins"`, `"languages"`, or `"tools"`, requiring `engines.openidea = "^1.26"`) so a plugin can place its settings node under **Settings › Languages & Frameworks** or **Settings › Tools** instead of **Settings › Plugins**. Child `pages`, stored values (`plugins.<id>.*`), project overrides, search and `host::open_settings` all work the same in the new group.
+
 Secrets are not settings: declare them with `[[contributes.secrets]]` (see [Permissions and capabilities](/en/plugins/capabilities#secrets)).
 
 ### Controls, option labels and conditions (API 1.21)

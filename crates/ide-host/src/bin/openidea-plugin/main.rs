@@ -1217,6 +1217,88 @@ command = "acme-tool"
         assert!(err.contains(".md or .markdown"), "{err}");
     }
 
+    #[test]
+    fn check_validates_settings_group_and_api_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("perl");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(src.join("settings.json"), r#"{"properties":{"perlPath":{"type":"string","default":""}}}"#)
+            .unwrap();
+        let write_manifest = |engine: &str, group: &str| {
+            std::fs::write(
+                src.join("plugin.toml"),
+                format!(
+                    r#"
+id = "acme.perl"
+name = "Perl"
+version = "0.1.0"
+engines.openidea = "{engine}"
+
+[contributes.settings]
+title = "Perl"
+group = "{group}"
+schema = "settings.json"
+"#
+                ),
+            )
+            .unwrap();
+        };
+
+        write_manifest("^1.26", "languages");
+        check(&src).unwrap();
+
+        write_manifest("^1.26", "tools");
+        check(&src).unwrap();
+
+        write_manifest("^1.26", "plugins");
+        check(&src).unwrap();
+
+        write_manifest("^1.26", "invalid-group");
+        let err = check(&src).unwrap_err();
+        assert!(err.contains("unknown group"), "{err}");
+
+        write_manifest("^1.25", "languages");
+        let err = check(&src).unwrap_err();
+        assert!(err.contains("new in plugin API 1.26"), "{err}");
+    }
+
+    #[test]
+    fn check_validates_git_log_context_menu_and_api_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("patcher");
+        std::fs::create_dir(&src).unwrap();
+        let write_manifest = |engine: &str, extra: &str| {
+            std::fs::write(
+                src.join("plugin.toml"),
+                format!(
+                    r#"
+id = "acme.patcher"
+name = "PatchExport"
+version = "0.1.0"
+engines.openidea = "{engine}"
+
+[[contributes.commands]]
+id = "export"
+title = "Export Commit"
+
+[[contributes.menus]]
+menu = "git.log.context"
+command = "export"
+{extra}
+"#
+                ),
+            )
+            .unwrap();
+        };
+
+        write_manifest("^1.26", "submenu = \"PatchExport\"\nwhen = \"vcsKind == git\"");
+        check(&src).unwrap();
+
+        write_manifest("^1.25", "");
+        let err = check(&src).unwrap_err();
+        assert!(err.contains("new in plugin API 1.26"), "{err}");
+    }
+
     /// `cargo test` of a new Rust plugin (its own tests against the mock host) with this SDK.
     #[test]
     fn the_command_template_builds_against_the_sdk() {

@@ -127,7 +127,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const phone = useContext(PhoneSession);
   const member = !!task?.swarm && task.swarm.member !== "coordinator";
   const entries = useAgentsWhileShown(shown, (s) => s.entries.get(id));
-  const { changes, commits } = useTaskChanges(id);
+  const { changes, commits, recorded } = useTaskChanges(id);
   useChangesRefresh(id);
   const project = useProject((s) => s.project);
   const head = useLocalHead(
@@ -295,6 +295,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
                 focusRoot={sessionRoot}
                 entries={entries ?? null}
                 changes={changes ?? null}
+                recordedChanges={recorded}
                 commits={commits}
                 onOpenChanges={() => openTaskChanges(id)}
                 onOpenSubagent={openSubagent}

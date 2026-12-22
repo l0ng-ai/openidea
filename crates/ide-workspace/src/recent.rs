@@ -3,6 +3,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +43,9 @@ pub struct RecentProjects {
     items: Mutex<Vec<RecentProject>>,
     groups_file: PathBuf,
     groups: Mutex<Vec<RecentProjectGroup>>,
+    /// How many ungrouped projects the list keeps; 1 at least, [`MAX_RECENT_PROJECTS`] by default
+    /// (Settings › General › Project › recent projects limit).
+    max: AtomicUsize,
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(file: &Path) -> Option<T> {
@@ -84,14 +88,14 @@ fn normalize(groups: Vec<RecentProjectGroup>) -> Vec<RecentProjectGroup> {
 }
 
 /// Keeps the newest [`MAX_RECENT_PROJECTS`] projects outside groups; grouped ones stay.
-fn cap(items: &mut Vec<RecentProject>, groups: &[RecentProjectGroup]) {
+fn cap(items: &mut Vec<RecentProject>, groups: &[RecentProjectGroup], max: usize) {
     let mut ungrouped = 0;
     items.retain(|p| {
         if groups.iter().any(|g| g.paths.contains(&p.path)) {
             return true;
         }
         ungrouped += 1;
-        ungrouped <= MAX_RECENT_PROJECTS
+        ungrouped <= max
     });
 }
 
@@ -292,12 +296,18 @@ impl RecentProjects {
         items.sort_by(|a, b| b.opened_at_ms.total_cmp(&a.opened_at_ms));
         let mut seen = std::collections::HashSet::new();
         items.retain(|p| seen.insert(p.path.clone()));
-        cap(&mut items, &groups);
+        cap(&mut items, &groups, MAX_RECENT_PROJECTS);
         // A group lists only projects that are still recent.
         for g in &mut groups {
             g.paths.retain(|p| items.iter().any(|i| i.path == *p));
         }
-        Self { file, items: Mutex::new(items), groups_file, groups: Mutex::new(groups) }
+        Self {
+            file,
+            items: Mutex::new(items),
+            groups_file,
+            groups: Mutex::new(groups),
+            max: AtomicUsize::new(MAX_RECENT_PROJECTS),
+        }
     }
 
     pub fn list(&self) -> Vec<RecentProject> {
@@ -307,6 +317,24 @@ impl RecentProjects {
     /// Like [`list`], but each `branch` is refreshed from that project's `.git/HEAD` when readable.
     pub fn list_live(&self) -> Vec<RecentProject> {
         with_live_branches(self.list())
+    }
+
+    /// The current cap on ungrouped projects.
+    pub fn max(&self) -> usize {
+        self.max.load(Ordering::Relaxed)
+    }
+
+    /// Caps the list at `max` ungrouped projects (1 at least); trims and persists when the new cap
+    /// is lower than what is stored. Grouped projects stay regardless of the cap.
+    pub fn set_max(&self, max: usize) -> IdeResult<()> {
+        self.max.store(max.max(1), Ordering::Relaxed);
+        let mut items = self.items.lock();
+        let before = items.len();
+        cap(&mut items, &self.groups.lock(), self.max());
+        if items.len() != before {
+            self.persist(&items)?;
+        }
+        Ok(())
     }
 
     pub fn groups(&self) -> Vec<RecentProjectGroup> {
@@ -331,7 +359,7 @@ impl RecentProjects {
         items.retain(|p| p.path != path);
         let name = folder_name(path);
         items.insert(0, RecentProject { path: path.into(), name, opened_at_ms: now_ms(), branch, missing: false });
-        cap(&mut items, &self.groups.lock());
+        cap(&mut items, &self.groups.lock(), self.max());
         self.persist(&items)
     }
 
@@ -433,7 +461,7 @@ impl RecentProjects {
             index += 1;
             index <= existing || !g.paths.is_empty()
         });
-        cap(&mut new_items, &new_groups);
+        cap(&mut new_items, &new_groups, self.max());
         summary.imported = added.iter().filter(|p| new_items.iter().any(|i| i.path == **p)).count() as u32;
         summary.groups = (new_groups.len() - existing) as u32;
         if dry_run {
@@ -470,6 +498,31 @@ mod tests {
         {
             assert!(!is_missing(Path::new(path)), "{path}");
         }
+    }
+
+    #[test]
+    fn configured_max_trims_ungrouped_but_keeps_grouped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("config");
+        let recent = RecentProjects::load(&cfg);
+        for i in 0..10 {
+            recent.touch(&PathBuf::from(format!("/p/proj{i}")), None).unwrap();
+        }
+        recent
+            .set_groups(vec![RecentProjectGroup {
+                name: "work".into(),
+                paths: vec!["/p/proj9".into()],
+                expanded: true,
+            }])
+            .unwrap();
+        recent.set_max(3).unwrap();
+        let list = recent.list();
+        assert_eq!(list.len(), 4, "3 ungrouped + the grouped proj9");
+        assert!(list.iter().any(|p| p.path == PathBuf::from("/p/proj9")));
+        let reloaded = RecentProjects::load(&cfg);
+        // The trimmed list persists; `load` restores the default cap, callers apply the setting.
+        assert_eq!(reloaded.list().len(), 4);
+        assert_eq!(reloaded.max(), MAX_RECENT_PROJECTS);
     }
 
     #[test]

@@ -27,7 +27,7 @@ import { JsonValueWindow } from "./JsonValueEditor";
 import styles from "./Database.module.css";
 import { tx } from "@/platform/i18n";
 import { isImeKey } from "@/platform/ime";
-import { hasPrimaryModifier } from "@/platform/keymap";
+import { formatBinding, hasPrimaryModifier, hostBinding } from "@/platform/keymap";
 import { CELL_PREVIEW_LIMIT, cellPreview, hasLineBreak } from "./cellPreview";
 import {
   booleanLiterals,
@@ -922,7 +922,7 @@ export function Grid(props: GridProps) {
     e.preventDefault();
     if (!sel) return;
     const items: MenuItem[] = [
-      { label: "Copy", shortcut: "⌘C", run: copySelection },
+      { label: "Copy", shortcut: formatBinding(hostBinding("Meta+C")), run: copySelection },
       {
         label: "Copy as",
         submenu: [
@@ -1131,7 +1131,7 @@ export function Grid(props: GridProps) {
                 title={
                   `${c.name}: ${c.type}` +
                   (c.comment?.trim() ? `\n${c.comment}` : "") +
-                  (onSort ? "\nClick to sort, ⇧-click to add to the sort" : "") +
+                  (onSort ? `\nClick to sort, ${formatBinding("Shift")}-click to add to the sort` : "") +
                   (movable ? "\nDrag onto another header to move the column before it" : "")
                 }
               >

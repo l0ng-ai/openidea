@@ -530,26 +530,40 @@ pub(crate) fn remove(
     force: bool,
     timeout: Duration,
 ) -> Option<IdeResult<()>> {
-    let addr = address(ep)?;
-    Some((|| -> IdeResult<()> {
-        for id in ids {
-            let mut path = format!(
-                "{}{}",
-                match object {
-                    DockerObject::Container => "/containers/",
-                    DockerObject::Image => "/images/",
-                    DockerObject::Volume => "/volumes/",
-                    DockerObject::Network => "/networks/",
-                },
-                path_segment(id)
-            );
-            if force && matches!(object, DockerObject::Container | DockerObject::Image | DockerObject::Volume) {
-                path.push_str("?force=1");
-            }
-            check(request(&addr, "DELETE", &path, timeout)?)?;
+    Some(remove_at(&address(ep)?, object, ids, force, timeout))
+}
+
+/// Tries every id, as `docker <object> rm a b c` does: one that cannot go (in use,
+/// gone already) doesn't keep the others; the failures come back together.
+fn remove_at(addr: &Address, object: DockerObject, ids: &[String], force: bool, timeout: Duration) -> IdeResult<()> {
+    let mut failures: Vec<IdeError> = Vec::new();
+    for id in ids {
+        let mut path = format!(
+            "{}{}",
+            match object {
+                DockerObject::Container => "/containers/",
+                DockerObject::Image => "/images/",
+                DockerObject::Volume => "/volumes/",
+                DockerObject::Network => "/networks/",
+            },
+            path_segment(id)
+        );
+        if force && matches!(object, DockerObject::Container | DockerObject::Image | DockerObject::Volume) {
+            path.push_str("?force=1");
         }
-        Ok(())
-    })())
+        if let Err(e) = request(addr, "DELETE", &path, timeout).and_then(check) {
+            failures.push(e);
+        }
+    }
+    match failures.len() {
+        0 => Ok(()),
+        1 => Err(failures.remove(0)),
+        n => Err(IdeError::internal(format!(
+            "{n} of {} could not be removed:\n{}",
+            ids.len(),
+            failures.iter().map(|e| e.message.as_str()).collect::<Vec<_>>().join("\n")
+        ))),
+    }
 }
 
 /// The daemon's `inspect` of one object, pretty-printed.
@@ -1009,6 +1023,16 @@ fn path_segment(id: &str) -> String {
     out
 }
 
+/// Docker sends `null` for an empty list or map, such as `"Labels": null` on a volume
+/// created without labels; read it as empty rather than failing the whole listing.
+fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "PascalCase", default)]
 struct ApiContainer {
@@ -1020,8 +1044,11 @@ struct ApiContainer {
     created: i64,
     state: String,
     status: String,
+    #[serde(deserialize_with = "null_default")]
     ports: Vec<ApiPort>,
+    #[serde(deserialize_with = "null_default")]
     labels: BTreeMap<String, String>,
+    #[serde(deserialize_with = "null_default")]
     mounts: Vec<ApiMount>,
     network_settings: ApiNetworkSettings,
 }
@@ -1105,6 +1132,7 @@ fn mount_text(m: &ApiMount) -> Option<String> {
 struct ApiImage {
     #[serde(rename = "Id")]
     id: String,
+    #[serde(deserialize_with = "null_default")]
     repo_tags: Vec<String>,
     created: i64,
     size: i64,
@@ -1143,6 +1171,7 @@ fn map_images(body: &str) -> Vec<DockerImage> {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "PascalCase", default)]
 struct ApiVolumes {
+    #[serde(deserialize_with = "null_default")]
     volumes: Vec<ApiVolume>,
 }
 
@@ -1153,6 +1182,7 @@ struct ApiVolume {
     driver: String,
     mountpoint: String,
     scope: String,
+    #[serde(deserialize_with = "null_default")]
     labels: BTreeMap<String, String>,
 }
 
@@ -1187,6 +1217,7 @@ struct ApiNetwork {
     #[serde(rename = "EnableIPv6")]
     ipv6: bool,
     internal: bool,
+    #[serde(deserialize_with = "null_default")]
     labels: BTreeMap<String, String>,
 }
 
@@ -1560,6 +1591,25 @@ mod tests {
     }
 
     #[test]
+    fn null_lists_and_labels_read_as_empty() {
+        let volumes = map_volumes(
+            r#"{"Volumes":[{"Name":"plain","Driver":"local","Labels":null,"Options":null,"Scope":"local"},
+                           {"Name":"app_data","Driver":"local","Labels":{"com.docker.compose.project":"app"}}]}"#,
+        );
+        assert_eq!(volumes.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["app_data", "plain"]);
+        assert!(volumes[1].labels.is_empty());
+        assert!(map_volumes(r#"{"Volumes":null}"#).is_empty());
+        let networks = map_networks(r#"[{"Name":"bridge","Id":"n1","Driver":"bridge","Labels":null}]"#);
+        assert_eq!(networks.len(), 1);
+        let containers = map_containers(
+            r#"[{"Id":"c1","Names":["/web"],"State":"exited","Labels":null,"Ports":null,"Mounts":null}]"#,
+        );
+        assert_eq!(containers.len(), 1);
+        let images = map_images(r#"[{"Id":"sha256:abc","RepoTags":null,"Size":1,"Created":0}]"#);
+        assert_eq!(images.len(), 1);
+    }
+
+    #[test]
     fn sizes_and_durations_read_like_the_cli_prints_them() {
         for (bytes, text) in
             [(0, "0B"), (999, "999B"), (123_000, "123kB"), (45_600_000, "45.6MB"), (1_234_000_000, "1.234GB")]
@@ -1591,6 +1641,46 @@ mod tests {
         assert_eq!(path_segment("postgres:16"), "postgres%3A16");
         assert_eq!(path_segment("a/b"), "a%2Fb");
         assert_eq!(path_segment(" sha256:ab "), "sha256%3Aab");
+    }
+
+    #[test]
+    fn remove_tries_every_id_and_reports_the_failures_together() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let mut paths = Vec::new();
+            for _ in 0..3 {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut req_buf = [0u8; 512];
+                let n = sock.read(&mut req_buf).unwrap();
+                let req = String::from_utf8_lossy(&req_buf[..n]).into_owned();
+                let path = req.split(' ').nth(1).unwrap().to_owned();
+                let resp = if path.starts_with("/images/i3") {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]".to_owned()
+                } else {
+                    let body = format!(r#"{{"message":"conflict: unable to delete {}"}}"#, &path[8..10]);
+                    format!("HTTP/1.1 409 Conflict\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+                };
+                sock.write_all(resp.as_bytes()).unwrap();
+                paths.push(path);
+            }
+            paths
+        });
+
+        let ids = ["i1", "i2", "i3"].map(String::from);
+        let err = remove_at(
+            &Address::Tcp { host: "127.0.0.1".into(), port },
+            DockerObject::Image,
+            &ids,
+            false,
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert_eq!(server.join().unwrap(), ["/images/i1", "/images/i2", "/images/i3"]);
+        assert_eq!(
+            err.message,
+            "2 of 3 could not be removed:\nconflict: unable to delete i1\nconflict: unable to delete i2"
+        );
     }
 
     #[test]

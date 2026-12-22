@@ -7,6 +7,7 @@ import type {
   AgentConfigOption,
   AgentEntry,
   AgentQueued,
+  AgentRecordedChange,
   AgentTask,
   SendKey,
   SessionSchedule_Serialize as SessionSchedule,
@@ -30,7 +31,7 @@ import {
   type MenuItem,
   type SelectOption,
 } from "@/ui";
-import { notifications, usePaneShown } from "@/workbench/contributions";
+import { editorService, notifications, usePaneShown } from "@/workbench/contributions";
 import clsx from "clsx";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { PhoneSession, isOpenRequest } from "../phoneTasks";
@@ -70,6 +71,7 @@ import {
 import { formatDuration } from "../conversation";
 import { useEffortFocus } from "../effortFocus";
 import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork, providerLogo } from "../model";
+import { deriveRecordedChangesFromEntries, recordedPathKey } from "../recordedChanges";
 import { asksInCard, type PermissionEntry } from "../permission";
 import { ClaudeStatusline } from "../statusline/ClaudeStatusline";
 import {
@@ -100,7 +102,7 @@ import {
   useAgentCommands,
   useAgents,
 } from "../store";
-import { acceptTaskFile, openChangeDiff, rollbackTaskFile } from "./ChangesTab";
+import { acceptTaskFile, openChangeDiff, openRecordedChangeDiff, rollbackTaskFile } from "./ChangesTab";
 import { ContextMeter } from "./ContextMeter";
 import { PermissionLine } from "./QuestionForm";
 import { Elapsed } from "./WorkingRow";
@@ -302,6 +304,7 @@ function ActivityBar({
   task,
   entries,
   changes,
+  recordedChanges,
   commits,
   schedules,
   onOpenChanges,
@@ -311,6 +314,7 @@ function ActivityBar({
   task: AgentTask;
   entries: AgentEntry[] | null;
   changes: AgentChange[] | null;
+  recordedChanges?: AgentRecordedChange[];
   commits: readonly AgentCommit[];
   schedules: readonly SessionSchedule[];
   onOpenChanges: () => void;
@@ -323,16 +327,33 @@ function ActivityBar({
   const pending =
     !phone && entries?.find((e): e is PermissionEntry => e.type === "permission" && !e.chosen && !asksInCard(e));
   const plan = entries?.findLast((e): e is Extract<AgentEntry, { type: "plan" }> => e.type === "plan");
-  const [drawer, setDrawer] = useState<"plan" | "edits" | null>(null);
+  const [drawer, setDrawer] = useState<"plan" | "edits" | "recorded" | null>(null);
   const done = plan?.items.filter((i) => i.status === "completed").length ?? 0;
   const planShown = !!plan && plan.items.length > 0 && done < plan.items.length;
   const activeStep = plan?.items.find((i) => i.status === "in_progress")?.content ?? null;
 
   const changeCount = changes?.length ?? 0;
   const commitCount = commits.length;
+  const extraRecorded = useMemo(() => {
+    if (changes === null) return [];
+    const base = recordedChanges ?? (entries ? deriveRecordedChangesFromEntries(entries, task.cwd) : []);
+    if (!base.length) return [];
+    if (changeCount === 0 && commitCount === 0) return base;
+    const covered = new Set<string>();
+    for (const c of changes) covered.add(recordedPathKey(c.path));
+    for (const commit of commits) {
+      for (const f of commit.files) covered.add(recordedPathKey(f.path));
+    }
+    return base.filter((r) => !covered.has(recordedPathKey(r.path)));
+  }, [changes, changeCount, commitCount, commits, recordedChanges, entries, task.cwd]);
+  const recordedCount = extraRecorded.length;
+  const recordedOnly = changeCount === 0 && commitCount === 0 && recordedCount > 0;
   const added = changes?.reduce((n, c) => n + c.added, 0) ?? 0;
   const removed = changes?.reduce((n, c) => n + c.removed, 0) ?? 0;
-  const hasEdits = (changeCount > 0 || commitCount > 0) && !(phone && entries?.some(isOpenRequest));
+  const recordedAdded = extraRecorded.reduce((n, c) => n + c.added, 0);
+  const recordedRemoved = extraRecorded.reduce((n, c) => n + c.removed, 0);
+  const hasEdits =
+    (changeCount > 0 || commitCount > 0 || recordedCount > 0) && !(phone && entries?.some(isOpenRequest));
 
   const workingSubagents = (entries ?? []).some(
     (e) => e.type === "subagent" && (e.status === "running" || e.status === "needsInput"),
@@ -350,10 +371,19 @@ function ActivityBar({
 
   if (!hasAnything) return null;
 
-  const openDrawer = (drawer === "plan" && planShown) || (drawer === "edits" && changeCount > 0) ? drawer : null;
+  const openDrawer =
+    (drawer === "plan" && planShown) ||
+    (drawer === "edits" && changeCount > 0) ||
+    (drawer === "recorded" && recordedCount > 0)
+      ? drawer
+      : null;
   const filesLabel =
     changeCount > 0
       ? tx(changeCount === 1 ? "1 changed file" : "{count} changed files").replace("{count}", String(changeCount))
+      : "";
+  const recordedLabel =
+    recordedCount > 0
+      ? tx(recordedCount === 1 ? "1 edited file" : "{count} edited files").replace("{count}", String(recordedCount))
       : "";
   const commitsLabel =
     commitCount > 0
@@ -409,6 +439,25 @@ function ActivityBar({
                 {removed > 0 && <span className={styles.removed}>−{removed}</span>}
               </button>
             )}
+            {hasEdits && recordedCount > 0 && (
+              <button
+                type="button"
+                className={styles.activityChip}
+                aria-expanded={openDrawer === "recorded"}
+                title={recordedLabel}
+                onClick={() => setDrawer((d) => (d === "recorded" ? null : "recorded"))}
+              >
+                <Icon
+                  name="chevron-right"
+                  size={11}
+                  className={clsx(styles.activityChevron, openDrawer === "recorded" && styles.activityChevronOpen)}
+                />
+                <Icon name="edit" size={12} />
+                <span className={styles.activityChipText}>{recordedLabel}</span>
+                {recordedAdded > 0 && <span className={styles.added}>+{recordedAdded}</span>}
+                {recordedRemoved > 0 && <span className={styles.removed}>−{recordedRemoved}</span>}
+              </button>
+            )}
             {commitCount > 0 && (
               <button type="button" className={styles.activityChip} title={commitsLabel} onClick={onOpenChanges}>
                 <Icon name="commit" size={12} />
@@ -451,6 +500,14 @@ function ActivityBar({
                   />
                 </>
               )}
+              {recordedOnly && task.expiredCheckpoints?.baseline && (
+                <IconButton
+                  size="small"
+                  icon="revert"
+                  title="File rollback is unavailable because this checkpoint expired."
+                  disabled
+                />
+              )}
               <button type="button" className={styles.activityAction} onClick={onOpenChanges}>
                 <T>Review</T>
               </button>
@@ -461,6 +518,55 @@ function ActivityBar({
       {openDrawer === "plan" && plan && (
         <div className={styles.activityDrawer}>
           <PlanList items={plan.items} explanation={plan.explanation} />
+        </div>
+      )}
+      {openDrawer === "recorded" && recordedCount > 0 && (
+        <div className={styles.activityDrawer}>
+          {extraRecorded.map((c) => {
+            const rel = c.relPath || c.path;
+            const name = basename(rel);
+            const slash = rel.lastIndexOf("/");
+            const dir = slash > 0 ? rel.slice(0, slash) : "";
+            return (
+              <div key={c.path} className={styles.activityFileRow}>
+                <button
+                  type="button"
+                  className={styles.activityFileMain}
+                  title={rel}
+                  onClick={() =>
+                    c.hasBefore
+                      ? void openRecordedChangeDiff(task, c.path)
+                      : void editorService().openFile(c.path, { focus: true })
+                  }
+                >
+                  <Icon name={fileIconName(name, c.path)} size={13} className={styles.activityFileIcon} />
+                  <span className={styles.activityFileName}>{name}</span>
+                  {dir && <span className={styles.activityFileDir}>{dir}</span>}
+                  <span className={styles.activityFileStats}>
+                    {c.added > 0 && <span className={styles.added}>+{c.added}</span>}
+                    {c.removed > 0 && <span className={styles.removed}>−{c.removed}</span>}
+                  </span>
+                </button>
+                <span className={styles.activityFileActions}>
+                  {c.hasBefore ? (
+                    <IconButton
+                      size="small"
+                      icon="history"
+                      title="View Before Task"
+                      onClick={() => void openRecordedChangeDiff(task, c.path)}
+                    />
+                  ) : (
+                    <IconButton
+                      size="small"
+                      icon="file"
+                      title="Open File"
+                      onClick={() => void editorService().openFile(c.path, { focus: true })}
+                    />
+                  )}
+                </span>
+              </div>
+            );
+          })}
         </div>
       )}
       {openDrawer === "edits" && changes && changes.length > 0 && (
@@ -568,6 +674,7 @@ export function SessionComposer({
   focusRoot,
   entries,
   changes,
+  recordedChanges,
   commits,
   onOpenChanges,
   onOpenSubagent,
@@ -578,6 +685,7 @@ export function SessionComposer({
   focusRoot: RefObject<HTMLDivElement | null>;
   entries: AgentEntry[] | null;
   changes: AgentChange[] | null;
+  recordedChanges?: AgentRecordedChange[];
   commits: readonly AgentCommit[];
   onOpenChanges: () => void;
   onOpenSubagent: (id: string) => void;
@@ -890,6 +998,7 @@ export function SessionComposer({
         task={task}
         entries={entries}
         changes={changes}
+        recordedChanges={recordedChanges}
         commits={commits}
         schedules={taskSchedules}
         onOpenChanges={onOpenChanges}
@@ -951,12 +1060,8 @@ export function SessionComposer({
                   : whileRunning === "steer"
                     ? "Queue a message for when the agent is done"
                     : canSteer
-                      ? sendWith === "enter"
-                        ? "Queue a message for when the agent is done (⌘↵ sends it into the turn)"
-                        : "Queue a message for when the agent is done (⌘⇧↵ sends it into the turn)"
-                      : sendWith === "enter"
-                        ? "Queue a message for when the agent is done (⌘↵ sends it now)"
-                        : "Queue a message for when the agent is done (⌘⇧↵ sends it now)"
+                      ? t`Queue a message for when the agent is done (${alternateKey} sends it into the turn)`
+                      : t`Queue a message for when the agent is done (${alternateKey} sends it now)`
         }
         root={task.cwd}
         projectRoot={task.projectRoot ?? project?.root ?? task.cwd}

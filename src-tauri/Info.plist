@@ -10,5 +10,9 @@
   <string>A program started in OpenIDEA wants to use the camera.</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>A program started in OpenIDEA wants to use the microphone.</string>
+  <!-- Draws the custom app icon on the Dock tile while the app is not running (dock-tile/).
+       Tauri bundles and signs it as a framework; the Dock accepts a path relative to PlugIns. -->
+  <key>NSDockTilePlugIn</key>
+  <string>../Frameworks/OpenIDEADockTile.framework</string>
 </dict>
 </plist>

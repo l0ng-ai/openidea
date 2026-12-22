@@ -126,7 +126,7 @@ function localize(source: Action): Action {
   const action = override ? { ...source, title: override } : source;
   // An override is text, not the id's catalog entry (which names the registered title).
   const title = action.verbatim ? undefined : localized(override ? null : `action.${action.id}`, action.title);
-  const description = localized(`action.${action.id}.description`, action.description);
+  const description = action.verbatim ? undefined : localized(`action.${action.id}.description`, action.description);
   const category = localized(`action.category.${action.category}`, action.category);
   if (!title && !description && !category) return action;
   return {
