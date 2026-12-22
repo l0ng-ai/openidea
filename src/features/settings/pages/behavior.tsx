@@ -1390,12 +1390,6 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
           },
           { kind: "select", key: "appearance.navigationBar", label: "Navigation bar", options: NAV_BAR_OPTIONS },
           {
-            kind: "toggle",
-            key: "appearance.fullPathInNavigationBar",
-            label: "Always show full path in navigation bar",
-            hint: "Show every folder instead of eliding the middle of long paths",
-          },
-          {
             kind: "custom",
             label: "Main menu",
             keywords: ["Hamburger button", "Merged with main toolbar"],

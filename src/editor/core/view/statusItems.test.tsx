@@ -192,31 +192,6 @@ it("shows the member and its directories in workspace breadcrumbs", async () => 
   useProject.setState({ project: null });
 });
 
-it("elides the middle of deep navigation paths unless full paths are enabled", () => {
-  const project = {
-    root: "/workspace",
-    name: "Workspace",
-    settings: {},
-    trusted: true,
-    isGit: false,
-    workspace: { version: 1, name: "Workspace", projects: ["/workspace"] },
-  };
-  useProject.setState({ project, settings: { appearance: {} } as unknown as Settings });
-  useEditorStatus.setState({ status: { ...caret(0, 0), path: "/workspace/a/b/c/d/e/Foo.ts" } });
-  const view = render(<Breadcrumbs inStatusBar />);
-  const crumbs = () => screen.getByRole("navigation", { name: "Breadcrumbs" }).textContent;
-  expect(crumbs()).toBe("workspacea…deFoo.ts");
-
-  act(() =>
-    useProject.setState({
-      settings: { appearance: { fullPathInNavigationBar: true } } as unknown as Settings,
-    }),
-  );
-  expect(crumbs()).toBe("workspaceabcdeFoo.ts");
-  view.unmount();
-  useProject.setState({ project: null, settings: null });
-});
-
 it("keeps the top bar on the project node when no editor is active", async () => {
   useProject.setState({
     project: {
@@ -446,15 +421,17 @@ it("shows the file's code element icon once its JVM presentation resolves", asyn
   useProject.setState({ project: null, settings: null });
 });
 
-it("elides the middle of a deep path without a duplicate React key", () => {
+it("shows every folder of a deep path, also when names repeat", () => {
   useProject.setState({
     project: { root: "/p", name: "app", settings: {}, trusted: true, isGit: false },
     settings: { appearance: { navigationBar: "top" } } as unknown as Settings,
   });
-  useEditorStatus.setState({ status: { ...caret(0, 0), path: "/p/src/main/java/com/example/orders/Rule.java" } });
+  useEditorStatus.setState({ status: { ...caret(0, 0), path: "/p/src/main/java/com/example/main/Rule.java" } });
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   const view = render(<Breadcrumbs className="nav" />);
-  expect(screen.getByRole("navigation", { name: "Breadcrumbs" }).textContent).toBe("appsrc…exampleordersRule.java");
+  expect(screen.getByRole("navigation", { name: "Breadcrumbs" }).textContent).toBe(
+    "appsrcmainjavacomexamplemainRule.java",
+  );
   expect(error).not.toHaveBeenCalled();
   error.mockRestore();
   view.unmount();

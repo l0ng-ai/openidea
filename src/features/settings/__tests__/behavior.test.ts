@@ -166,12 +166,6 @@ describe("appearance & behavior settings", () => {
     expect(validateAppearanceExtras({ navigationBar: "everywhere" }).navigationBar).toBe("statusBar");
   });
 
-  it("defaults Always show full path in navigation bar to off and honours the stored value", () => {
-    expect(validateAppearanceExtras({}).fullPathInNavigationBar).toBe(false);
-    expect(validateAppearanceExtras({ fullPathInNavigationBar: true }).fullPathInNavigationBar).toBe(true);
-    expect(validateAppearanceExtras({ fullPathInNavigationBar: "yes" }).fullPathInNavigationBar).toBe(false);
-  });
-
   it("applies Compact mode to the root attribute and the JS density store", () => {
     const root = document.createElement("div");
     applyAppearanceOptions(validateSettings({ appearance: { compactMode: true } }), root);

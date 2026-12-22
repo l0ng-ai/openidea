@@ -7254,8 +7254,6 @@ export type AppearanceSettings_Deserialize = {
 	 *  the status bar by default, above the editor, or not at all.
 	 */
 	navigationBar?: NavigationBarPosition,
-	/**  Show every folder in the Navigation Bar instead of eliding the middle of long paths. */
-	fullPathInNavigationBar?: boolean,
 	/**
 	 *  Status bar widgets shown (`true`) or hidden (`false`) by the user
 	 *  (status bar context menu); widgets not listed use their default.
@@ -7357,8 +7355,6 @@ export type AppearanceSettings_Serialize = {
 	 *  the status bar by default, above the editor, or not at all.
 	 */
 	navigationBar: NavigationBarPosition,
-	/**  Show every folder in the Navigation Bar instead of eliding the middle of long paths. */
-	fullPathInNavigationBar: boolean,
 	/**
 	 *  Status bar widgets shown (`true`) or hidden (`false`) by the user
 	 *  (status bar context menu); widgets not listed use their default.
