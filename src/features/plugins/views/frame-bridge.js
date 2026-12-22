@@ -18,8 +18,9 @@
  * `?openidea=dialog`) `openidea.dialog`, run-configuration forms
  * (`[[contributes.runConfigTypes]]`, `?openidea=run-config`) `openidea.runConfig`,
  * keyed web editor tabs (`[[contributes.webTabs]]`, `?openidea=web-tab`) `openidea.tab`,
- * and progress bar skins (`[[contributes.progressBar]]`, `?openidea=progress`)
- * `openidea.progress`.
+ * progress bar skins (`[[contributes.progressBar]]`, `?openidea=progress`)
+ * `openidea.progress`, and caret effects (`[[contributes.caretEffects]]`,
+ * `?openidea=caret`) `openidea.caret`.
  */
 (initialTheme) => {
   const TAG = "openidea-view";
@@ -47,6 +48,7 @@
   const runConfigFrame = /(?:^|[?&])openidea=run-config(?:&|$)/.test(location.search.slice(1));
   const webTabFrame = /(?:^|[?&])openidea=web-tab(?:&|$)/.test(location.search.slice(1));
   const progressFrame = /(?:^|[?&])openidea=progress(?:&|$)/.test(location.search.slice(1));
+  const caretFrame = /(?:^|[?&])openidea=caret(?:&|$)/.test(location.search.slice(1));
   const pending = new Map();
   const root = document.documentElement;
   let theme = null;
@@ -104,6 +106,76 @@
   };
 
   if (initialTheme) applyTheme(initialTheme);
+
+  // A fresh port for each loaded document. The only reply is whether this
+  // document painted the current snapshot. The page gets no editor commands.
+  if (caretFrame) {
+    let port;
+    let latest;
+    let renderer;
+    let settings = Object.freeze(Object.create(null));
+    const paint = () => {
+      if (!port || !latest) return;
+      let ready = false;
+      try {
+        ready = renderer?.(latest.snapshot) === true;
+      } catch (err) {
+        console.error(err);
+      }
+      port.postMessage({ sequence: latest.sequence, ready });
+    };
+    const release = () => {
+      port?.postMessage(null);
+      port?.close();
+      port = latest = undefined;
+    };
+    window.addEventListener("pagehide", release);
+    window.addEventListener("error", release);
+    window.addEventListener("unhandledrejection", release);
+    window.addEventListener("message", (e) => {
+      if (e.source !== window.parent || e.data?.tag !== TAG) return;
+      if (e.data.theme) {
+        // Theme listeners can repaint immediately. Install the matching settings first.
+        settings = Object.freeze(Object.assign(Object.create(null), e.data.caretSettings));
+        applyTheme(e.data.theme);
+      }
+      if (e.data.caret !== true || !e.ports[0]) return;
+      release();
+      port = e.ports[0];
+      port.onmessage = ({ data }) => {
+        for (const rect of data.snapshot.carets) Object.freeze(rect);
+        Object.freeze(data.snapshot.carets);
+        Object.freeze(data.snapshot);
+        latest = data;
+        paint();
+      };
+    });
+    window.openidea = Object.freeze({
+      get theme() {
+        return theme;
+      },
+      onThemeChange: (fn) => {
+        if (typeof fn === "function") themeListeners.push(fn);
+      },
+      caret: Object.freeze({
+        get settings() {
+          return settings;
+        },
+        /** Draw the latest snapshot and each change. Return true only after painting all visible carets. */
+        render(fn) {
+          if (typeof fn !== "function") throw new TypeError("Expected a caret renderer");
+          renderer = fn;
+          paint();
+          return () => {
+            if (renderer !== fn) return;
+            renderer = undefined;
+            paint();
+          };
+        },
+      }),
+    });
+    return;
+  }
 
   const stepFrameFontZoom = (delta) => {
     const cur = Math.round((parseFloat(root.style.zoom || "1") || 1) * 100);
