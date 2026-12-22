@@ -733,6 +733,20 @@ impl SettingsStore {
         Settings::default()
     }
 
+    /// The `agentSecurity.blockedCommands` written in the project's own file, as they are there.
+    pub fn project_blocked_commands(&self) -> IdeResult<Vec<String>> {
+        let Some(file) = self.file(SettingsScope::Project) else { return Ok(Vec::new()) };
+        let text = match std::fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let layer =
+            parse_layer(&text).map_err(|e| IdeError::invalid(format!("{} is not valid TOML: {e}", file.display())))?;
+        let blocked = layer.pointer("/agentSecurity/blockedCommands").and_then(Json::as_array);
+        Ok(blocked.into_iter().flatten().filter_map(Json::as_str).map(str::to_owned).collect())
+    }
+
     /// Sets one dotted key, e.g. `editor.fontSize`, to a JSON value in `scope`.
     /// `null` removes the key from that layer. Unknown keys and values of the
     /// wrong type are rejected with `InvalidInput`; the file is left untouched.
@@ -2728,6 +2742,14 @@ mod tests {
         assert!(s.agent_security.blocked_commands.contains(&"rm -rf /".to_owned()));
         let s = store.set(SettingsScope::Project, "agents.showCost", json!(true)).unwrap();
         assert!(s.agents.show_cost);
+
+        // The project's own list keeps what it repeats from the lists below.
+        store.set(SettingsScope::Project, "agentSecurity.blockedCommands", json!(["curl*", "rm -rf /"])).unwrap();
+        assert_eq!(store.project_blocked_commands().unwrap(), ["curl*", "rm -rf /"]);
+        std::fs::write(&project_file, "[agentSecurity\n").unwrap();
+        assert!(store.project_blocked_commands().is_err());
+        std::fs::remove_file(&project_file).unwrap();
+        assert!(store.project_blocked_commands().unwrap().is_empty());
     }
 
     #[test]

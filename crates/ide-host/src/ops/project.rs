@@ -148,6 +148,15 @@ pub async fn settings_get_global(host: &Arc<Host>) -> Settings {
         .expect("settings_get_global worker")
 }
 
+/// The blocked agent commands the project's own settings file adds, without the user's and the
+/// built-in ones it is merged with. Fails when the file can't be read, so that an unknown list
+/// is never edited as an empty one.
+#[command(trust = always)]
+pub async fn settings_project_blocked_commands(host: &Arc<Host>, window: &str) -> IdeResult<Vec<String>> {
+    let project = host.project(window)?;
+    host.blocking(move || project.settings.project_blocked_commands()).await
+}
+
 /// Read the same host-wide value for the close dialog and the idle timer: another project's
 /// daemon may have edited the file since this host loaded its settings.
 #[command(trust = always)]
@@ -1006,6 +1015,7 @@ ide_command::domain!(
     remote_idle_timeout_minutes,
     settings_get,
     settings_get_global,
+    settings_project_blocked_commands,
     settings_removed_theme,
     settings_set,
     settings_take_warnings,

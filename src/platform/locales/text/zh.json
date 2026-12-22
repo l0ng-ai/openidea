@@ -5644,6 +5644,7 @@
   "Install Bun 1.0 or later: https://bun.sh": "请安装 Bun 1.0 或更高版本: https://bun.sh",
   "Install CLI": "安装 CLI",
   "Install CodeLLDB and Debug": "安装 CodeLLDB 并调试",
+  "Install Clif in Settings › Languages & Frameworks › Language Servers": "在设置 › 语言和框架 › 语言服务器中安装 Clif",
   "Install Composer: https://getcomposer.org/download/": "请安装 Composer: https://getcomposer.org/download/",
   "Install Docker Desktop, OrbStack, Colima or the Docker Engine and make sure": "请安装 Docker Desktop、OrbStack、Colima 或 Docker Engine，并确保",
   "Install Elixir: https://elixir-lang.org/install.html": "请安装 Elixir: https://elixir-lang.org/install.html",
@@ -15148,5 +15149,9 @@
   "System resources: {tooltip}": "系统资源：{tooltip}",
   "Memory {used} / {total}": "内存 {used} / {total}",
   "Disk {used} / {total} ({free} free)": "磁盘 {used} / {total}（可用 {free}）",
-  "Disk {free} free": "磁盘可用 {free}"
+  "Disk {free} free": "磁盘可用 {free}",
+  "This Project": "此项目",
+  "These add to your user-level blocked commands; a project cannot allow what you block. Allowed commands and approval modes are user settings.": "这些会加入到你的用户级禁用命令；项目无法放行你禁用的命令。允许的命令和审批模式属于用户设置。",
+  "Always rejected here, even when allowed. Supports * and ? wildcards.": "在此项目中始终拒绝，即使已允许。支持 * 和 ? 通配符。",
+  "Could not read this project's blocked commands. Editing stays off until it loads.": "无法读取此项目的禁用命令。加载完成前无法编辑。"
 }
