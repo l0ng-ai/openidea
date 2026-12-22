@@ -1204,7 +1204,11 @@ async fn compact_and_lru_evict_idle_saved_task_histories_and_reload_on_demand() 
     assert!(loaded_count <= MAX_LOADED_IDLE_HISTORIES + 1, "loaded_count={loaded_count}");
 
     // Unloaded history reloads seamlessly with identical entries.
+    let picked_at = oldest.history_access.load(Ordering::Relaxed);
     assert_eq!(restored.entries(&ids[0], None).unwrap(), expected_first);
+    // An eviction that picked it before this read leaves it loaded.
+    assert!(!oldest.unload_history_if_idle(Some(picked_at)));
+    assert!(oldest.state.lock().history.is_loaded());
 
     // Busy tasks are never unloaded by compact().
     restored.task(&ids[0]).unwrap().state.lock().busy = true;
