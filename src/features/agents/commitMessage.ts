@@ -226,7 +226,7 @@ function preferredModel(
 /** Resolves when the task's turn ends; rejects when it can't produce an answer. */
 function turnEnd(task: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    let denying = false;
+    const denied = new Set<number>();
     const off = useAgents.subscribe(check);
     const timer = setTimeout(
       () =>
@@ -238,7 +238,6 @@ function turnEnd(task: string): Promise<void> {
       TIMEOUT_MS,
     );
     function settle(error?: string) {
-      denying = false;
       off();
       clearTimeout(timer);
       if (error === undefined) resolve();
@@ -247,7 +246,6 @@ function turnEnd(task: string): Promise<void> {
     function check() {
       const current = useAgents.getState().tasks.get(task);
       if (!current) return settle(tx("The agent task was removed"));
-      if (current.status !== "needsInput") denying = false;
       switch (current.status) {
         case "ready":
           return settle(current.interrupted ? tx("The agent stopped") : undefined);
@@ -256,10 +254,10 @@ function turnEnd(task: string): Promise<void> {
         case "limited":
           return settle(tx("The agent's usage limit was reached"));
         case "needsInput":
-          if (!denying) {
-            denying = true;
-            void denyPendingPermissions(task);
-          }
+          // Nobody sees this task: refuse what it asks for and let it answer without.
+          void denyPendingPermissions(task, denied).then((asksPerson) => {
+            if (asksPerson) settle(tx("The agent asked for permission to continue"));
+          });
           return;
         case "archived":
           return settle(tx("The agent task was archived"));
