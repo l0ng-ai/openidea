@@ -225,7 +225,11 @@ function RevisionSource({ repo, revision, path, external }: RevisionData) {
   return (
     <div className={styles.revisionSource} ref={root} onKeyDown={find.onKeyDown}>
       {error?.key === key && <div role="alert">{error.message}</div>}
-      {find.pane !== null && <div className={diffStyles.findRow}>{find.panel()}</div>}
+      {find.isOpen() && (
+        <div className={diffStyles.findRow}>
+          <div>{find.panel()}</div>
+        </div>
+      )}
       <div className={styles.revisionSource} ref={host} />
     </div>
   );
