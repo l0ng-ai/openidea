@@ -7,6 +7,7 @@ import { isJvmApplication, parseJavaArgs } from "@/platform/javaLaunch";
 import { useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
 import { editorService, notifications } from "@/workbench/contributions";
+import { isJunitRunner } from "./application";
 import { joinPath } from "./links";
 import { formParams, typeFor } from "./types";
 
@@ -94,7 +95,7 @@ async function firstFile(dir: string, names: string[], pattern?: RegExp): Promis
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** The class's source among the project's files; a Kotlin file class `AppKt` is `App.kt`. */
-async function mainClassSource(mainClass: string, module: string): Promise<ConfigSource | null> {
+async function mainClassSource(mainClass: string, module: string, method?: string): Promise<ConfigSource | null> {
   const name = mainClass.trim();
   if (!name) return null;
   const dot = name.lastIndexOf(".");
@@ -111,9 +112,11 @@ async function mainClassSource(mainClass: string, module: string): Promise<Confi
     : [];
   const path = inModule[0] ?? matching[0];
   if (!path) return null;
-  const declaration = path.endsWith(`${fileClass}.kt`)
-    ? /^[ \t]*fun\s+main\b/m
-    : new RegExp(String.raw`\b(class|interface|enum|record|object)\s+${escape(simple)}\b`);
+  const declaration = method
+    ? new RegExp(String.raw`^[ \t]*(?:[\w<>\[\],.?]+\s+)+${escape(method)}\s*\(`, "m")
+    : path.endsWith(`${fileClass}.kt`)
+      ? /^[ \t]*fun\s+main\b/m
+      : new RegExp(String.raw`\b(class|interface|enum|record|object)\s+${escape(simple)}\b`);
   return file(path, declaration);
 }
 
@@ -125,7 +128,13 @@ export async function configSource(config: RunConfig): Promise<ConfigSource | nu
   const at = (path: string | undefined, base = cwd) => (path?.trim() ? joinPath(base, path.trim()) : null);
   if (isJvmApplication(config)) {
     const module = config.module ? joinPath(root, config.module) : "";
-    return mainClassSource(p.mainClass || parseJavaArgs(config.args).mainClass || "", module);
+    const parsed = parseJavaArgs(config.args);
+    if (isJunitRunner(config)) {
+      // The runner's selector is `Class#method`: the test class, then the method to line up on.
+      const [testClass = "", method] = (parsed.programArgs[0] ?? "").split("#");
+      return mainClassSource(testClass, module, method);
+    }
+    return mainClassSource(p.mainClass || parsed.mainClass || "", module);
   }
   switch (config.kind) {
     case "python":
