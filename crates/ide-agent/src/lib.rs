@@ -1534,6 +1534,17 @@ impl TaskState {
         Ok(())
     }
 
+    fn settle_stopped_work(&mut self) -> Vec<(Session, usize)> {
+        let dirty = self.history.conversation.settle(now_ms());
+        self.task.background.clear();
+        self.background_tasks.clear();
+        // A cancelled permission can resume the task while rollback still holds it busy.
+        if matches!(self.task.status, AgentStatus::NeedsInput | AgentStatus::Running) {
+            self.change_status(AgentStatus::Ready, None);
+        }
+        dirty
+    }
+
     fn change_status(&mut self, status: AgentStatus, error: Option<String>) {
         self.task.retry = None;
         if matches!(status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::Archived) {
@@ -4258,7 +4269,12 @@ impl AgentManager {
                 .await
                 .map_err(|e| IdeError::internal(task.describe(e)))?;
             let restamped = self.write_rewind(&task, planned).await?;
-            let (first, dir, kept) = {
+            // Claude replaces its process on rollback; Codex keeps its subagents running.
+            let stopped_work = live.driver == provider::Driver::Claude;
+            if stopped_work {
+                task.cancel_permissions();
+            }
+            let (first, dir, kept, dirty) = {
                 let mut s = task.state.lock();
                 let first = match s.history.conversation.main.entries.get(cut) {
                     Some(AgentEntry::User { text, .. }) => {
@@ -4267,16 +4283,20 @@ impl AgentManager {
                     _ => None,
                 };
                 s.history.conversation.truncate(cut);
+                let dirty = if stopped_work { s.settle_stopped_work() } else { Vec::new() };
                 s.ide_mcp_invocations.retain(|r| r.turn_index > 0 && r.turn_index <= turns);
                 s.task.prompt_suggestions.clear();
                 s.task.updated_ms = now_ms();
                 Self::finish_rewind(&mut s, turns as usize, restamped);
-                (first, task.turn_dir(), s.history.turns.clone())
+                (first, task.turn_dir(), s.history.turns.clone(), dirty)
             };
             drop(guard);
             task.streamed.lock().clear();
             task.persist();
             self.shared.emit(AgentEvent::Truncated { task: id.to_owned(), length: cut as u32 });
+            if !dirty.is_empty() {
+                task.mark_dirty(dirty);
+            }
             task.emit_task();
             self.prune_turn_copies(dir, kept).await;
             // Undoing may have started the agent: it stops again once idle.
@@ -4299,7 +4319,7 @@ impl AgentManager {
             s.pending_model = None;
             s.model_choice += 1;
             s.discovering_model = None;
-            let dirty = if turns == 0 {
+            let mut dirty = if turns == 0 {
                 s.history.conversation = Conversation::default();
                 s.ide_mcp_invocations.clear();
                 s.task.previous_agents.clear();
@@ -4313,6 +4333,7 @@ impl AgentManager {
                 }
                 s.history.conversation.archive_session()
             };
+            dirty.extend(s.settle_stopped_work());
             s.needs_handoff = turns != 0;
             // The fresh session reports its own usage; nothing carries over.
             s.task.usage = None;
