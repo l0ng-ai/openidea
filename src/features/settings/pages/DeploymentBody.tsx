@@ -135,7 +135,11 @@ function RemoteFolderDialog({
   const [path, setPath] = useState(initial.trim() || "~");
   const [draft, setDraft] = useState(path);
   const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<{ key: string; folders?: RemoteEntry[]; error?: unknown } | null>(null);
+  const [result, setResult] = useState<{
+    key: string;
+    folders?: RemoteEntry[];
+    error?: unknown;
+  } | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const connectionKey = JSON.stringify(connection);
   const key = `${path}\n${attempt}`;
@@ -198,7 +202,12 @@ function RemoteFolderDialog({
       width={520}
       buttons={[
         { label: "Cancel", role: "cancel" },
-        { label: "OK", role: "default", disabled: !!error || chosen === "~", onClick: () => onChoose(chosen) },
+        {
+          label: "OK",
+          role: "default",
+          disabled: !!error || chosen === "~",
+          onClick: () => onChoose(chosen),
+        },
       ]}
     >
       <div className={styles.chooser}>
@@ -409,10 +418,17 @@ type TestState =
 function ConnectionTab({
   server,
   update,
+  servers,
+  groups,
+  updateGroupById,
 }: {
   server: DeploymentServerValid;
   update: (patch: Partial<DeploymentServerValid>) => void;
+  servers: readonly DeploymentServerValid[];
+  groups: readonly DeploymentGroupValid[];
+  updateGroupById: (id: string, group: DeploymentGroupValid) => void;
 }) {
+  const tx = useTx();
   const [browsing, setBrowsing] = useState(false);
   const [result, setTest] = useState<TestState | null>(null);
   const connection = deploymentConnection(server);
@@ -507,6 +523,24 @@ function ConnectionTab({
         ) : (
           <span className={styles.error}>{errorText(test.error)}</span>
         ))}
+      <div className={styles.groupMembers} role="group" aria-label={tx("Server groups")}>
+        <div className={styles.groupTitle}>
+          <T>Server groups</T>
+        </div>
+        {groups.length === 0 && (
+          <div className={styles.note}>
+            <T>No server groups. Use Add › Server Group to create one.</T>
+          </div>
+        )}
+        {groups.map((g) => (
+          <Checkbox
+            key={g.id}
+            checked={g.servers.includes(server.id)}
+            onChange={() => updateGroupById(g.id, toggleGroupServer(g, server.id, servers))}
+            label={<span className={styles.groupLabel}>{g.name || g.id}</span>}
+          />
+        ))}
+      </div>
       {browsing && (
         <RemoteFolderDialog
           connection={connection}
@@ -551,7 +585,11 @@ function MappingsTab({
     if (!projectRoot) return;
     const current = mappings[i]?.local.trim() ?? "";
     const start = isAbsolute(current) ? current : current ? `${projectRoot}/${current}` : projectRoot;
-    const picked = await choosePath({ directory: true, title: "Choose Folder", defaultPath: start });
+    const picked = await choosePath({
+      directory: true,
+      title: "Choose Folder",
+      defaultPath: start,
+    });
     const rel = picked === null ? null : folderWithin(projectRoot, picked);
     if (rel !== null) set(i, { local: rel });
   };
@@ -764,12 +802,18 @@ export function DeploymentServersEditor() {
   const updateGroup = (patch: Partial<DeploymentGroupValid>) => {
     if (currentGroup) setGroups(groupList.map((g) => (g.id === currentGroup.id ? { ...g, ...patch } : g)));
   };
-  const add = (base?: DeploymentServerValid) => {
+  const add = (base?: DeploymentServerValid, groupId?: string) => {
     const server = newServer(list, base);
-    commit([...list, server]);
+    const next = [...list, server];
+    commit(next);
+    if (groupId) {
+      setGroups(groupList.map((g) => (g.id === groupId ? toggleGroupServer(g, server.id, next) : g)));
+    }
     setSelected({ kind: "server", id: server.id });
     setTab("connection");
   };
+  const updateGroupById = (id: string, group: DeploymentGroupValid) =>
+    setGroups(groupList.map((g) => (g.id === id ? group : g)));
   const addGroup = () => {
     const group = newGroup(groupList);
     setGroups([...groupList, group]);
@@ -812,10 +856,11 @@ export function DeploymentServersEditor() {
     setSelected(next ? { kind: "server", id: next.id } : null);
   };
   const isSelected = (kind: "server" | "group", id: string) => selected?.kind === kind && selected.id === id;
-  const addItems: MenuItem[] = [
-    { label: "Server", icon: "web", run: () => add() },
+  const addItemsFor = (groupId?: string): MenuItem[] => [
+    { label: "Server", icon: "web", run: () => add(undefined, groupId) },
     { label: "Server Group", icon: "folder", run: addGroup },
   ];
+  const addItems = addItemsFor();
   // Right-click on a row works on that row (it is selected first); on the empty list it only adds.
   const rowMenu = (e: ReactMouseEvent, target: Selection) => {
     e.preventDefault();
@@ -829,9 +874,20 @@ export function DeploymentServersEditor() {
       run: () => setDefaultServer(id),
     });
     showContextMenu(e, [
-      { label: "Add", icon: "plus", submenu: addItems },
+      {
+        label: "Add",
+        icon: "plus",
+        submenu: target?.kind === "group" ? addItemsFor(target.id) : addItems,
+      },
       ...(server
-        ? [{ label: "Duplicate", icon: "copy", run: () => add(server) } as MenuItem, defaultItem(server.id)]
+        ? [
+            {
+              label: "Duplicate",
+              icon: "copy",
+              run: () => add(server),
+            } as MenuItem,
+            defaultItem(server.id),
+          ]
         : []),
       ...(target?.kind === "group" ? [defaultItem(target.id)] : []),
       { kind: "separator" },
@@ -938,7 +994,16 @@ export function DeploymentServersEditor() {
               { id: "excluded", label: tx("Excluded Paths") },
             ]}
           />
-          {tab === "connection" && <ConnectionTab key={current.id} server={current} update={update} />}
+          {tab === "connection" && (
+            <ConnectionTab
+              key={current.id}
+              server={current}
+              update={update}
+              servers={list}
+              groups={groupList}
+              updateGroupById={updateGroupById}
+            />
+          )}
           {tab === "mappings" && <MappingsTab key={current.id} server={current} update={update} />}
           {tab === "excluded" && <ExcludedPathsTab server={current} update={update} />}
         </div>

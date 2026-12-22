@@ -9,15 +9,35 @@ import { stagedValue, useSettingsDialog } from "../model/staging";
 import { DEPLOYMENT_PAGES } from "../pages/deployment";
 import { preloadBuiltinPage } from "../pages/lazyPage";
 
-const server = (id: string, name: string) => ({ ...DEFAULT_DEPLOYMENT_SERVER, id, name });
-const DEPLOYMENT_CONTEXT = { pageId: "build.deployment", scope: "project" } as const;
+const server = (id: string, name: string) => ({
+  ...DEFAULT_DEPLOYMENT_SERVER,
+  id,
+  name,
+});
+let scope: "project" | "global" = "project";
+const CONTEXTS = {
+  project: { pageId: "build.deployment", scope: "project" },
+  global: { pageId: "build.deployment", scope: "global" },
+} as const;
 
 beforeAll(() => preloadBuiltinPage("build.deployment"));
 
 beforeEach(() => {
-  const base = structuredClone(DEFAULT_SETTINGS) as typeof DEFAULT_SETTINGS & { deployment: Record<string, unknown> };
-  base.deployment = { ...base.deployment, servers: [server("a", "Alpha"), server("b", "Beta")], defaultServer: "a" };
-  useSettingsDialog.setState({ base, globalBase: structuredClone(DEFAULT_SETTINGS), staged: {}, query: "" });
+  scope = "project";
+  const base = structuredClone(DEFAULT_SETTINGS) as typeof DEFAULT_SETTINGS & {
+    deployment: Record<string, unknown>;
+  };
+  base.deployment = {
+    ...base.deployment,
+    servers: [server("a", "Alpha"), server("b", "Beta")],
+    defaultServer: "a",
+  };
+  useSettingsDialog.setState({
+    base,
+    globalBase: structuredClone(base),
+    staged: {},
+    query: "",
+  });
 });
 afterEach(() => {
   act(() => useContextMenuStore.setState({ menu: null }));
@@ -31,7 +51,7 @@ function renderList() {
     .find((o) => o.kind === "custom" && o.label === "Deployment servers");
   const Editor = (option as unknown as { component: ComponentType }).component;
   render(
-    <PageContext.Provider value={DEPLOYMENT_CONTEXT}>
+    <PageContext.Provider value={CONTEXTS[scope]}>
       <Editor />
     </PageContext.Provider>,
   );
@@ -44,7 +64,7 @@ const menuItem = (label: string) => {
   };
   return item;
 };
-const staged = (key: string) => stagedValue(useSettingsDialog.getState(), "project", key);
+const staged = (key: string) => stagedValue(useSettingsDialog.getState(), scope, key);
 
 it("offers Add, Duplicate, Use as Default and Remove on a server row", () => {
   renderList();
@@ -71,4 +91,112 @@ it("only adds from the empty part of the list", () => {
   fireEvent.contextMenu(screen.getByRole("listbox", { name: "Deployment servers" }));
   const labels = useContextMenuStore.getState().menu!.items.map((i) => ("label" in i ? i.label : i.kind));
   expect(labels).toEqual(["Add"]);
+});
+
+const group = (id: string, name: string, servers: string[]) => ({
+  id,
+  name,
+  servers,
+});
+const withGroups = (groups: ReturnType<typeof group>[]) =>
+  act(() =>
+    useSettingsDialog.setState((s) => ({
+      base: {
+        ...s.base,
+        deployment: { ...s.base.deployment, groups },
+      } as typeof s.base,
+    })),
+  );
+const members = () =>
+  (staged("deployment.groups") as { id: string; servers: string[] }[]).map((g) => [g.id, g.servers]);
+
+it("shows no groups message when none exist", () => {
+  renderList();
+  fireEvent.mouseDown(screen.getByRole("option", { name: /Alpha/ }));
+  expect(screen.getByText("No server groups. Use Add › Server Group to create one.")).toBeInTheDocument();
+});
+
+it("lists a checkbox per group with the server's membership, and edits it from the server side", () => {
+  withGroups([group("g1", "Web", ["a"]), group("g2", "Db", []), group("g3", "Both", ["a", "b"])]);
+  renderList();
+  fireEvent.mouseDown(screen.getByRole("option", { name: /Alpha/ }));
+  const box = (name: string) => screen.getByRole("checkbox", { name });
+  expect([box("Web"), box("Db"), box("Both")].map((c) => (c as HTMLInputElement).checked)).toEqual([true, false, true]);
+  fireEvent.click(box("Db"));
+  fireEvent.click(box("Web"));
+  expect(members()).toEqual([
+    ["g1", []],
+    ["g2", ["a"]],
+    ["g3", ["a", "b"]],
+  ]);
+  // The group's own list shows the same members and the row badge the count.
+  fireEvent.mouseDown(screen.getByRole("option", { name: /Db/ }));
+  expect(screen.getByRole("checkbox", { name: "Alpha" })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "Beta" })).not.toBeChecked();
+});
+
+it("Beta is in several groups only where listed", () => {
+  withGroups([group("g1", "Web", ["a"]), group("g3", "Both", ["a", "b"])]);
+  renderList();
+  fireEvent.mouseDown(screen.getByRole("option", { name: /Beta/ }));
+  expect(screen.getByRole("checkbox", { name: "Web" })).not.toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "Both" })).toBeChecked();
+});
+
+it("Add › Server on a group's menu puts the new server in that group; elsewhere it does not", () => {
+  withGroups([group("g1", "Web", ["a"])]);
+  renderList();
+  fireEvent.contextMenu(screen.getByRole("option", { name: /Web/ }));
+  const addGroupItems = (
+    menuItem("Add") as unknown as {
+      submenu: { label: string; run: () => void }[];
+    }
+  ).submenu;
+  act(() => addGroupItems.find((i) => i.label === "Server")!.run());
+  const servers = staged("deployment.servers") as {
+    id: string;
+    name: string;
+  }[];
+  expect(servers).toHaveLength(3);
+  expect(members()).toEqual([["g1", ["a", servers[2]!.id]]]);
+
+  fireEvent.contextMenu(screen.getByRole("option", { name: /Alpha/ }));
+  const plain = (
+    menuItem("Add") as unknown as {
+      submenu: { label: string; run: () => void }[];
+    }
+  ).submenu;
+  act(() => plain.find((i) => i.label === "Server")!.run());
+  expect(members()).toEqual([["g1", ["a", servers[2]!.id]]]);
+});
+
+it("removing a member server drops it from groups; renaming a group keeps membership", () => {
+  withGroups([group("g1", "Web", ["a", "b"])]);
+  renderList();
+  fireEvent.contextMenu(screen.getByRole("option", { name: /Alpha/ }));
+  act(() => menuItem("Remove").run!());
+  expect(members()).toEqual([["g1", ["b"]]]);
+  fireEvent.mouseDown(screen.getByRole("option", { name: /Beta/ }));
+  expect(screen.getByRole("checkbox", { name: "Web" })).toBeChecked();
+});
+
+it("edits membership in the Global scope too, and staged edits are discarded by Cancel", () => {
+  scope = "global";
+  act(() =>
+    useSettingsDialog.setState((s) => ({
+      globalBase: {
+        ...s.globalBase,
+        deployment: {
+          ...s.globalBase.deployment,
+          groups: [group("g1", "Web", [])],
+        },
+      } as typeof s.globalBase,
+    })),
+  );
+  renderList();
+  fireEvent.mouseDown(screen.getByRole("option", { name: /Alpha/ }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Web" }));
+  expect(members()).toEqual([["g1", ["a"]]]);
+  act(() => useSettingsDialog.setState({ staged: {} }));
+  expect(members()).toEqual([["g1", []]]);
 });
