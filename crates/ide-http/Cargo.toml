@@ -28,6 +28,11 @@ hyper-util = { version = "0.1", default-features = false, features = ["client-pr
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
 uuid.workspace = true
+tracing.workspace = true
+# Parses `Set-Cookie` for the cookie jar.
+cookie = "0.18"
+# Public Suffix List, compiled in: a site must not set a cookie for all of `co.uk`.
+psl = "2.1"
 # Response-handler scripts (`> {% … %}`): JetBrains HTTP Client subset of client/response.
 rquickjs = { version = "0.14", default-features = true, features = ["classes", "properties"] }
 

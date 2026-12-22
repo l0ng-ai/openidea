@@ -44,16 +44,16 @@ export interface CsvTable {
 }
 
 /**
- * The file's table: blank lines skipped, short rows padded so every row has every column.
- * `header` overrides the guess; columns without a header name are numbered, and repeated
- * names get a suffix so sorting and filtering can tell them apart.
+ * Resolves header detection and disambiguated column names for parsed CSV/TSV records
+ * without cloning row arrays.
  */
-export function parseCsv(text: string, path: string, header?: boolean): CsvTable {
-  const delimiter = detectDelimiter(text, path);
-  const rows = parseDelimited(text, delimiter, true);
-  const named = header ?? looksLikeHeader(rows);
-  const width = rows.reduce((w, r) => Math.max(w, r.length), 0);
-  const names = named ? rows.shift()! : [];
+export function resolveCsvColumns(
+  records: readonly (readonly string[])[],
+  width: number,
+  header?: boolean,
+): { header: boolean; columns: string[] } {
+  const named = header ?? looksLikeHeader(records as readonly string[][]);
+  const names = named ? (records[0] ?? []) : [];
   const seen = new Set<string>();
   const columns = Array.from({ length: width }, (_, i) => {
     const base = names[i]?.trim() || `C${i + 1}`;
@@ -62,8 +62,22 @@ export function parseCsv(text: string, path: string, header?: boolean): CsvTable
     seen.add(name);
     return name;
   });
-  for (const r of rows) while (r.length < width) r.push("");
-  return { delimiter, header: named, columns, rows };
+  return { header: named, columns };
+}
+
+/**
+ * The file's table: blank lines skipped, short rows padded so every row has every column.
+ * `header` overrides the guess; columns without a header name are numbered, and repeated
+ * names get a suffix so sorting and filtering can tell them apart.
+ */
+export function parseCsv(text: string, path: string, header?: boolean): CsvTable {
+  const delimiter = detectDelimiter(text, path);
+  const rows = parseDelimited(text, delimiter, true);
+  const width = rows.reduce((w, r) => Math.max(w, r.length), 0);
+  const { header: named, columns } = resolveCsvColumns(rows, width, header);
+  const data = named ? rows.slice(1) : rows;
+  for (const r of data) while (r.length < width) r.push("");
+  return { delimiter, header: named, columns, rows: data };
 }
 
 /**
