@@ -1,4 +1,11 @@
+import type { Locator } from "@playwright/test";
 import { expect, openFromTree, test } from "./fixtures";
+
+async function popupBox(popup: Locator) {
+  await expect(popup).toHaveAttribute("data-positioned", "true");
+  await popup.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+  return (await popup.boundingBox())!;
+}
 
 test("Copy Path/Reference keeps its preview and shortcut visible and can be resized", async ({
   workbench: page,
@@ -27,13 +34,15 @@ test("Copy Path/Reference keeps its preview and shortcut visible and can be resi
   await page.mouse.down();
   await page.mouse.move(corner.x + 125, corner.y + 25, { steps: 5 });
   await page.mouse.up();
-  await expect.poll(async () => (await popup.boundingBox())!.width).toBeGreaterThan(595);
+  await expect.poll(async () => (await handle.boundingBox())!.x + corner.width / 2).toBeCloseTo(corner.x + 125, 0);
   await expect.poll(async () => (await popup.boundingBox())!.height).toBeGreaterThan(height + 10);
 
   await page.setViewportSize({ width: 440, height: 660 });
   await expect(popup).toBeInViewport({ ratio: 1 });
   await expect(shortcut).toBeInViewport({ ratio: 1 });
   await expect(preview).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize({ width: 720, height: 220 });
+  await expect(popup).toBeInViewport({ ratio: 1 });
   const path = await preview.getAttribute("title");
   await page.keyboard.type("absolute");
   await expect(absolute).toHaveAttribute("aria-selected", "true");
@@ -56,4 +65,34 @@ test("Copy Path/Reference… in the Project view previews what each row copies",
   await page.keyboard.press("Enter");
   await expect(popup).toBeHidden();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("build.gradle.kts");
+});
+
+test("Copy Path/Reference… in the active editor stays at a fixed top-centre position", async ({ workbench: page }) => {
+  const editor = await openFromTree(page, "build.gradle.kts");
+  const popup = page.getByRole("dialog", { name: "Copy Path/Reference…" });
+  const tab = page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab", { name: "build.gradle.kts" });
+  const lines = editor.locator(".cm-line");
+
+  await lines.nth(1).click();
+  await tab.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy Path/Reference…" }).click();
+  await expect(
+    popup.getByRole("option", { name: /^Absolute Path with line number/ }).locator('[title$=":2"]'),
+  ).toBeVisible();
+  const fromMenu = await popupBox(popup);
+  await page.keyboard.press("Escape");
+  await expect(popup).toBeHidden();
+
+  await lines.nth(17).click();
+  await editor.locator(".cm-content").press("Meta+Shift+C");
+  await expect(
+    popup.getByRole("option", { name: /^Absolute Path with line number/ }).locator('[title$=":18"]'),
+  ).toBeVisible();
+  const fromShortcut = await popupBox(popup);
+
+  const { width, height } = page.viewportSize()!;
+  expect(Math.abs(fromShortcut.x - fromMenu.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs(fromShortcut.y - fromMenu.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs(fromMenu.x + fromMenu.width / 2 - width / 2)).toBeLessThanOrEqual(1);
+  expect(fromMenu.y).toBeLessThan(height / 3);
 });
