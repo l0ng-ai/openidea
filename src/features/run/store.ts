@@ -35,7 +35,7 @@ import {
   remoteJavaAgentNote,
 } from "@/platform/javaLaunch";
 import { downloadJdkActions } from "@/platform/jdk";
-import { buildToolRecovery } from "@/platform/buildToolRecovery";
+import { buildToolRecovery, goSdkRecovery, goSettingsAction } from "@/platform/buildToolRecovery";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
 import { executeAction } from "@/platform/actions";
@@ -1665,7 +1665,8 @@ async function startRunIn(
       if (check && runtimes.get(sessionId) === rt) patchSession(sessionId, { status: "failed", endedAt: Date.now() });
       return getSession(sessionId) ?? null;
     }
-    const message = e instanceof Error ? e.message : String(e);
+    const recovery = goSdkRecovery(e);
+    const message = recovery?.body ?? (e instanceof Error ? e.message : String(e));
     enqueue(sessionId, { kind: "stderr", text: tx`Error running '${config.name}': ${message}\n` });
     flush(sessionId);
     patchSession(sessionId, { status: "failed", endedAt: Date.now() });
@@ -1674,7 +1675,7 @@ async function startRunIn(
         group: "run",
         level: "error",
         title: `Error running '${remoteLabel(config)}'`,
-        ...(config.kind === ANDROID_KIND ? androidRecovery(message, config) : buildToolRecovery(message)),
+        ...(recovery ?? (config.kind === ANDROID_KIND ? androidRecovery(message, config) : buildToolRecovery(message))),
       });
   }
   return getSession(sessionId) ?? null;
@@ -1942,7 +1943,7 @@ function notifyExit(sessionId: string, code: number | null) {
       key: `run-exit-${sessionId}`,
       title: tx("Choose a Go SDK"),
       body: tx("The Go version manager has no SDK selected. Choose an installed SDK in Go settings and run again."),
-      actions: [{ label: tx("Go Settings…"), run: () => void executeAction("file.settings", "languages.go") }],
+      actions: [goSettingsAction()],
     });
     return;
   }
