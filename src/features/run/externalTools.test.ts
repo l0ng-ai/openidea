@@ -292,6 +292,14 @@ describe("external tools in context menus", () => {
       expected: { args: ["/p/src/B.ts", "/p/src", "L", "C", "S"], cwd: "/p/src" },
     },
     {
+      name: "uses the current node of several selected ones",
+      editorFocus: false,
+      lead: { path: "/p/sub", dir: true },
+      menu: "projectView" as const,
+      ctx: { paths: ["/p/src/B.ts", "/p/sub"], dirs: [false, true] },
+      expected: { args: ["/p/sub", "/p/sub", "L", "C", "S"], cwd: "/p/sub" },
+    },
+    {
       name: "preserves editor caret macros when invoked from the active editor menu (#12187)",
       editorFocus: true,
       lead: null,

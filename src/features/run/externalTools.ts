@@ -241,12 +241,19 @@ function toolActions(tools: readonly ExternalToolValid[]): Action[] {
     }));
 }
 
+/** The file a menu's tools run on: of several selected ones, the Project view's current node. */
+function menuTarget({ paths, dirs }: MenuGroupContext): ExternalToolTarget | undefined {
+  const at = Math.max(0, paths.indexOf(projectViewContextLead()?.path ?? ""));
+  const path = paths[at];
+  return path ? { path, dir: !!dirs?.[at] } : undefined;
+}
+
 /**
  * The editor and Project view context menus' External Tools: one submenu per tool group (the
  * default group is "External Tools"), each running its tool against the menu's file.
  */
 export function externalToolMenuItems(tools: readonly ExternalToolValid[], ctx?: MenuGroupContext): MenuItem[] {
-  const arg = ctx?.paths[0] ? { path: ctx.paths[0], dir: !!ctx.dirs?.[0] } : undefined;
+  const arg = ctx && menuTarget(ctx);
   const groups = new Map<string, MenuItem[]>();
   for (const t of tools) {
     if (!t.enabled) continue;
