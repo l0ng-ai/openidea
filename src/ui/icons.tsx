@@ -407,6 +407,8 @@ const ICONS = {
   split: "general/splitVertically",
   "split-horizontal": "general/splitHorizontally",
   "editor-only": "general/editorOnly",
+  "move-to-editor": "openidea/general/moveToEditor",
+  "move-to-terminal": "openidea/general/moveToTerminal",
   "live-preview": "openidea/general/livePreview",
   "align-left": "openidea/general/alignLeft",
   "align-center": "openidea/general/alignCenter",

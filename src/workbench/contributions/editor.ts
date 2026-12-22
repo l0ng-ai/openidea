@@ -34,6 +34,8 @@ export interface EditorKindContribution {
   icon?: (input: EditorInput) => string;
   /** Small marker rendered in the tab's trailing slot (a status dot for live state). */
   trailing?: (input: EditorInput) => ReactNode;
+  /** Buttons rendered at the right end of the tab row while this kind's tab is active (a terminal's Move to Terminal). */
+  tabActions?: ComponentType<{ input: EditorInput }>;
   /**
    * CSS colour tinting the tab, for kinds that are not files and so have no path for
    * `setFileDecorations` to hang a decoration on (a table shows its data source's colour).

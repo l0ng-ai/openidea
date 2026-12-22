@@ -1,0 +1,6 @@
+<!-- OpenIDEA: move a terminal tab into the editor area (arrow rising from a tray inside a panel) -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<rect x="2.5" y="2.5" width="11" height="11" rx="2.5" stroke="#6C707E"/>
+<path d="M2.5 10.5H13.5" stroke="#6C707E"/>
+<path d="M8 10.5V4.5M5.5 7L8 4.5L10.5 7" stroke="#6C707E" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

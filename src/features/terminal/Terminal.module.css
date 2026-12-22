@@ -7,7 +7,16 @@
   background: var(--bg-island, var(--bg-app));
 }
 
+/* The header content hugs its tabs by default; let the terminal's grow to fill the header so the
+   trailing actions (and Move to Editor) reach the right edge, while still shrinking to fit a narrow
+   panel so the tab scroller keeps the selected tab in view. */
+div:has(> .tabs) {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .tabs {
+  flex: 1 1 auto;
   min-width: 0;
   display: flex;
   align-items: center;
@@ -17,12 +26,21 @@
   border: 0;
   background: none;
 }
+.tabs > .tabStrip {
+  flex: 1;
+}
 
 .tabActions {
   display: flex;
+  flex: 1;
   align-items: center;
   gap: var(--space-0-5);
   padding: 0 2px;
+}
+
+/* Move to Editor sits at the far right of the tab strip, apart from New Tab / the session menu. */
+.moveToEditor {
+  margin-left: auto;
 }
 
 /* A tab group: its header (while split) over its tabs' terminals. */

@@ -19,7 +19,7 @@ import { useTx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
 import { isRemoteWindow, useRemote } from "@/platform/remote";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { Badge } from "@/ui";
+import { Badge, IconButton } from "@/ui";
 import { loadTerminalRuntime } from "./loader";
 import type { SessionSnapshot } from "./session";
 import type { TerminalDropTarget } from "./store";
@@ -135,6 +135,16 @@ export function CliDoneMark({ inputKey }: { inputKey: string }) {
   const tx = useTx();
   if (!unseen) return null;
   return createElement(Badge, { dot: true, tone: "accent", children: tx("Finished") });
+}
+
+/** The editor tab row's Move to Terminal button: sends this terminal tab back to the tool window. */
+export function CliTabActions({ input }: { input: EditorInput }) {
+  return createElement(IconButton, {
+    icon: "move-to-terminal",
+    size: "small",
+    action: "terminal.moveToToolWindow",
+    actionArg: input.key,
+  });
 }
 
 /** Keeps `input.data.terminalId` in sync once the session's PTY spawns, so saved editor sessions can reattach. */

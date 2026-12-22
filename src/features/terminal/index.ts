@@ -29,6 +29,7 @@ import { terminalAgentService } from "./agentSessions";
 import {
   CLI_KIND,
   CliDoneMark,
+  CliTabActions,
   TERMINAL_TAB_MIME,
   cliEditorPayload,
   cliTitle,
@@ -170,6 +171,8 @@ export function activate(): () => void {
         { kind: "action", action: "terminal.splitRight" },
         { kind: "action", action: "terminal.splitDown" },
         { kind: "separator" },
+        { kind: "action", action: "terminal.moveToEditor" },
+        { kind: "separator" },
         { kind: "action", action: "file.settings", arg: "tools.terminal", label: "Settings", icon: "settings" },
       ],
       onStripeDrop: {
@@ -189,6 +192,7 @@ export function activate(): () => void {
       icon: () => "terminal",
       // A finished command not seen yet (#3712).
       trailing: (input) => createElement(CliDoneMark, { inputKey: input.key }),
+      tabActions: CliTabActions,
       // A reopened tab shows Start: nothing runs on its own.
       restorable: true,
       keepAlive: true,
@@ -216,6 +220,7 @@ export function activate(): () => void {
         title: "Move to Editor",
         description: "Moves a terminal tab, with its running session, into the editor area (arg: tab id).",
         category: "Terminal",
+        icon: "move-to-editor",
         when: "projectOpen",
         keywords: ["terminal", "editor", "cli", "claude", "codex"],
         run: ({ arg }) => moveTerminalToEditor(typeof arg === "string" ? arg : undefined),
@@ -226,7 +231,7 @@ export function activate(): () => void {
         description:
           "Moves a terminal editor tab, with its running session, back to the Terminal tool window (arg: input key).",
         category: "Terminal",
-        icon: "terminal",
+        icon: "move-to-terminal",
         when: "projectOpen",
         enabled: ({ arg }) => typeof arg === "string" || maybeEditorService()?.activeInput?.()?.kind === CLI_KIND,
         keywords: ["terminal", "editor", "dock", "tool window"],

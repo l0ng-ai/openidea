@@ -624,6 +624,14 @@ function GroupTabs({ group }: { group: string }) {
                 setMenuOpen((v) => !v);
               }}
             />
+            <IconButton
+              icon="move-to-editor"
+              size="small"
+              className={styles.moveToEditor}
+              action="terminal.moveToEditor"
+              actionArg={selected ?? undefined}
+              disabled={!selected}
+            />
             <Menu
               open={menuOpen}
               anchor={menuRef}

@@ -1017,6 +1017,7 @@ function EditorTabActions({ paneId, tab }: { paneId: string; tab: Tab }) {
   const wrappers = useTextEditorWrappers((s) => s.wrappers);
   const wrapperOverrides = useTextEditorWrappers((s) => s.overrides);
   const LayoutActions = wrapperForInput(wrappers, wrapperOverrides, tab.input)?.tabActions;
+  const KindActions = useContributions((s) => s.editorKinds).get(tab.input.kind)?.tabActions;
   const [open, setOpen] = useState(false);
   const moreRef = useRef<HTMLButtonElement>(null);
   const phone = useFormFactor((s) => s.formFactor === "phone");
@@ -1049,6 +1050,7 @@ function EditorTabActions({ paneId, tab }: { paneId: string; tab: Tab }) {
   return (
     <div className={styles.tabActions}>
       <ContributedToolbar slot="editor.title" />
+      {KindActions && <KindActions input={tab.input} />}
       {LayoutActions && <LayoutActions path={tab.input.path!} tabId={tab.id} />}
       {phone && text && !LayoutActions && <IconButton icon="search" action="find.inFile" title="Find" size="small" />}
       {touch && (!phone || text) && (
