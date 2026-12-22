@@ -49,6 +49,7 @@ const POINTER_OWNERS = new Set(
       ["src/features/settings/dialog/SettingsDialog.module.css", ".reset"],
       ["src/features/settings/languages/Sdk.module.css", ".psDialogReset"],
       ["src/features/vcs/CommitView.module.css", ".inspectionFix"],
+      ["src/features/vcs/DiffEditor.module.css", ".filesCounter"],
       ["src/features/android-preview/AndroidPreview.module.css", ".zoomBtn"],
       ["src/features/android-preview/AndroidPreview.module.css", ".staticInspectWrapClickable"],
       ["src/features/android-preview/AndroidPreview.module.css", ".interactiveFrame"],
