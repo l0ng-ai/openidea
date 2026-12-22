@@ -33,9 +33,6 @@ mod session;
 mod stream_trace;
 mod swiftpm;
 pub mod unity;
-#[cfg(any(windows, test))]
-#[cfg_attr(not(windows), allow(dead_code))]
-mod utf8_console;
 
 pub use dotnet_symbols::{fetch_source, set_cache_root, set_decompiler};
 
@@ -2425,7 +2422,11 @@ impl DebugManager {
         let program = program
             .as_mut()
             .ok_or_else(|| IdeError::invalid("The program doesn't read input from the debug console"))?;
-        program.write(text).map_err(|e| IdeError::internal(format!("cannot write to the program: {e}")))
+        program.write(text).map_err(|e| IdeError::internal(format!("cannot write to the program: {e}")))?;
+        if !program.echoes() {
+            session.emit(ide_core::event::DebugEvent::Output { category: "input".into(), output: text.to_owned() });
+        }
+        Ok(())
     }
 
     /// Flutter's DAP adapter: injects the changed sources into the running app.
