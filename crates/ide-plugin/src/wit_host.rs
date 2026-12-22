@@ -526,6 +526,36 @@ impl StoreData {
         sandbox::resolve_granted(&granted, path).map_err(Into::into)
     }
 
+    /// The real path of a script library: a file `fs` lets the plugin read, or one in the
+    /// project at `root` under `project.read`.
+    fn library_file(&self, root: &Path, path: &str) -> Result<PathBuf, wit::Error> {
+        if !Path::new(path).is_absolute() {
+            return Err(wit::Error::Invalid(format!("{path:?} is not an absolute path")));
+        }
+        let real = match self.granted_file(path) {
+            Ok(real) => real,
+            Err(denied) => match self.resolve_in_project(root, path) {
+                Ok(real) => {
+                    self.require(Capability::ProjectRead)?;
+                    real
+                }
+                Err(e) if e.ends_with("no such file") => {
+                    self.require(Capability::ProjectRead)?;
+                    return Err(wit::Error::NotFound(e));
+                }
+                Err(_) => return Err(denied),
+            },
+        };
+        match std::fs::metadata(&real) {
+            Ok(meta) if meta.is_file() => Ok(real),
+            Ok(_) => Err(wit::Error::Invalid(format!("{path}: not a file"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(wit::Error::NotFound(format!("{path}: no such file")))
+            }
+            Err(e) => Err(wit::Error::Failed(format!("{path}: {e}"))),
+        }
+    }
+
     /// The same for `fs.write:…`: a file that does not exist yet is resolved
     /// through the directory it would be created in.
     fn writable_file(&self, path: &str) -> Result<PathBuf, wit::Error> {
@@ -5380,6 +5410,9 @@ impl bindings::openidea::plugin::language_servers::Host for StoreData {
     }
 }
 
+/// The most files in one plugin's script libraries for a project.
+const MAX_SCRIPT_LIBRARIES: usize = 1_000;
+
 impl bindings::openidea::plugin::project_structure::Host for StoreData {
     fn set(
         &mut self,
@@ -5428,6 +5461,29 @@ impl bindings::openidea::plugin::project_structure::Host for StoreData {
                 .collect(),
         };
         Ok(self.host.set_project_structure(&root, structure).map_err(to_wit))
+    }
+
+    fn set_script_libraries(
+        &mut self,
+        project: Resource<ProjectRes>,
+        libraries: bindings::openidea::plugin::project_structure::ScriptLibraries,
+    ) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("project-structure.set-script-libraries", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require(Capability::ProjectStructure) {
+            return Ok(Err(e));
+        }
+        if libraries.files.len() > MAX_SCRIPT_LIBRARIES {
+            return Ok(Err(wit::Error::Invalid(format!("at most {MAX_SCRIPT_LIBRARIES} script library files"))));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let files = match libraries.files.iter().map(|path| self.library_file(&root, path)).collect() {
+            Ok(files) => files,
+            Err(e) => return Ok(Err(e)),
+        };
+        let libraries = crate::ScriptLibraries { files, lib: libraries.lib, shared_globals: libraries.shared_globals };
+        Ok(self.host.set_script_libraries(&root, libraries).map_err(to_wit))
     }
 }
 

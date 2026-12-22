@@ -1560,6 +1560,16 @@ pub struct StructureContribution {
     pub modules: Vec<StructureModule>,
 }
 
+/// Script libraries a plugin contributes (`project-structure.set-script-libraries`, API 1.26).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScriptLibraries {
+    /// Real paths the plugin may read.
+    pub files: Vec<PathBuf>,
+    /// `compilerOptions.lib` names.
+    pub lib: Vec<String>,
+    pub shared_globals: bool,
+}
+
 /// A library of a [`StructureContribution`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StructureLibrary {
