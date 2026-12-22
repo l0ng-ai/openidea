@@ -316,6 +316,10 @@ impl Repos {
             let mut missing_revision = false;
             let mut compare = || -> IdeResult<(String, Vec<WorkingTreeChange>)> {
                 // --quiet documents exit 1 for an unresolved revision; other failures keep their diagnostics.
+                // No `--end-of-options` (Git 2.30+ for `rev-parse`): a revision is never an option here.
+                if revision.starts_with('-') {
+                    return Err(IdeError::invalid(format!("Invalid revision: {revision}")));
+                }
                 let resolve_args = ["rev-parse", "--verify", "--quiet", &format!("{revision}^{{commit}}")];
                 let resolved = cli::run_cancellable_raw(repo.root(), &resolve_args, cancel)?;
                 if resolved.code != Some(0) {
