@@ -8,6 +8,7 @@
 //! signed-in `claude`; uses Haiku).
 
 use super::*;
+use crate::{AgentEntry, AgentToolStatus, timeline::Timeline};
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
@@ -622,6 +623,47 @@ async fn a_compaction_without_its_token_count_reads_the_context_usage() {
     }
     assert!(cli.errors.lock().is_empty(), "{:?}", cli.errors.lock());
     assert_eq!(usage.last().map(|u| (u["used"].clone(), u["size"].clone())), Some((json!(4200), json!(200000))));
+    // The compaction's row learns it too.
+    let row = h.updates(&session, "tool_call_update").pop().unwrap();
+    assert_eq!(row["_meta"]["openidea"]["compaction"]["postTokens"], 4200);
+}
+
+/// A reloaded session shows the compaction its transcript records, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_loaded_session_shows_its_compaction() {
+    let (config, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let cwd_path = std::fs::canonicalize(cwd.path()).unwrap();
+    let id = "11111111-1111-4111-8111-111111111111";
+    let dir = config.path().join("projects").join(history::escape(&cwd_path));
+    std::fs::create_dir_all(&dir).unwrap();
+    let lines = [
+        json!({"type": "user", "uuid": "u0", "parentUuid": null, "message": {"role": "user", "content": "before"}}),
+        json!({"type": "system", "subtype": "compact_boundary", "uuid": "b1", "parentUuid": null, "logicalParentUuid": "u0",
+            "content": "Conversation compacted", "level": "info",
+            "compactMetadata": {"trigger": "auto", "preTokens": 120000, "postTokens": 32000, "durationMs": 14000}}),
+        json!({"type": "user", "uuid": "u1", "parentUuid": "b1", "message": {"role": "user", "content": "after"}}),
+    ];
+    std::fs::write(dir.join(format!("{id}.jsonl")), lines.map(|l| l.to_string()).join("\n")).unwrap();
+    let h = Harness::connect(
+        replay_cli(load_fixture("simple")),
+        config.path().into(),
+        config.path().join("pending"),
+        cwd_path.clone(),
+        Vec::new(),
+    )
+    .await;
+    let load = json!({ "sessionId": id, "cwd": cwd_path, "mcpServers": [] });
+    let _: Result<Value, _> = h.client.request("session/load", load, None).await;
+    let rows = h.updates(id, "tool_call");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (rows[0]["toolCallId"].as_str(), rows[0]["status"].as_str()),
+        (Some("compaction:b1"), Some("completed"))
+    );
+    assert_eq!(
+        rows[0]["_meta"]["openidea"]["compaction"],
+        json!({"preTokens": 120000, "postTokens": 32000, "durationMs": 14000})
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1878,8 +1920,136 @@ fn a_compaction_replaces_the_context_usage() {
     // The `/compact` turn's result reports what compaction left, not the count from before.
     assert_eq!(t.on_result(&result)[0].update["used"], 120);
     // Without `post_tokens` nothing is known yet (the driver asks): the stale count stays out.
-    assert!(t.on_message(&boundary(json!({"trigger": "auto", "pre_tokens": 950}))).is_empty());
+    let out = t.on_message(&boundary(json!({"trigger": "auto", "pre_tokens": 950})));
+    assert!(out.iter().all(|u| u.update["sessionUpdate"] != "usage_update"));
     assert!(t.on_result(&result).is_empty());
+}
+
+/// The compaction rows a conversation shows after the updates of `t` for `messages`.
+fn compaction_rows(t: &mut Translator, timeline: &mut Timeline, messages: &[Value]) -> Vec<AgentEntry> {
+    for msg in messages {
+        let updates = match msg["type"].as_str() {
+            Some("system") if msg["subtype"] == "status" => t.on_compact_status(msg, false).into_iter().collect(),
+            Some("result") => t.on_result(msg),
+            _ => t.on_message(msg),
+        };
+        for u in updates {
+            timeline.apply(&u.update);
+        }
+    }
+    timeline.entries.iter().filter(|e| matches!(e, AgentEntry::Tool { compaction: Some(_), .. })).cloned().collect()
+}
+
+fn compact_status(status: Value) -> Value {
+    let mut msg = json!({"type": "system", "subtype": "status", "status": null, "uuid": "s", "session_id": "s"});
+    msg.as_object_mut().unwrap().extend(status.as_object().unwrap().clone());
+    msg
+}
+
+fn compact_boundary(uuid: &str, meta: Value) -> Value {
+    json!({"type": "system", "subtype": "compact_boundary", "uuid": uuid, "session_id": "s", "compact_metadata": meta})
+}
+
+/// (status, tokens before, tokens after, stopped, whether its duration is known) of a row.
+fn compaction_state(e: &AgentEntry) -> (AgentToolStatus, Option<u32>, Option<u32>, bool, bool) {
+    let AgentEntry::Tool { status, compaction: Some(c), started_ms, ended_ms, .. } = e else { panic!("{e:?}") };
+    (*status, c.pre_tokens, c.post_tokens, c.stopped, started_ms.is_some() && ended_ms.is_some())
+}
+
+#[test]
+fn compactions_show_as_one_row_each_with_their_tokens() {
+    let (mut t, mut timeline) = (Translator::new("s", PathBuf::from("/w"), true), Timeline::default());
+    let start = compact_status(json!({"status": "compacting"}));
+    let done = compact_status(json!({"compact_result": "success"}));
+    // Claude Code repeats `compacting` while it runs; a mode change meanwhile ends nothing.
+    let mode = compact_status(json!({"permissionMode": "plan"}));
+    let rows = compaction_rows(&mut t, &mut timeline, &[start.clone(), start.clone(), mode]);
+    assert_eq!(
+        rows.iter().map(compaction_state).collect::<Vec<_>>(),
+        [(AgentToolStatus::Running, None, None, false, false)]
+    );
+    let first = compact_boundary("b1", json!({"trigger": "manual", "pre_tokens": 120_000, "post_tokens": 32_000}));
+    let rows = compaction_rows(&mut t, &mut timeline, &[done.clone(), first]);
+    let one = (AgentToolStatus::Completed, Some(120_000), Some(32_000), false, true);
+    assert_eq!(rows.iter().map(compaction_state).collect::<Vec<_>>(), [one]);
+    // The next one, with its boundary ahead of its result.
+    let second = compact_boundary("b2", json!({"trigger": "auto", "pre_tokens": 90_000, "post_tokens": 20_000}));
+    let rows = compaction_rows(&mut t, &mut timeline, &[start, second, done]);
+    let two = (AgentToolStatus::Completed, Some(90_000), Some(20_000), false, true);
+    assert_eq!(rows.iter().map(compaction_state).collect::<Vec<_>>(), [one, two]);
+}
+
+#[test]
+fn a_compaction_nobody_saw_start_shows_only_a_reported_duration() {
+    let (mut t, mut timeline) = (Translator::new("s", PathBuf::from("/w"), true), Timeline::default());
+    let rows = compaction_rows(
+        &mut t,
+        &mut timeline,
+        &[
+            compact_boundary("b1", json!({"trigger": "auto", "pre_tokens": 90_000})),
+            compact_boundary(
+                "b2",
+                json!({"trigger": "auto", "pre_tokens": 90_000, "post_tokens": 9_000, "duration_ms": 4200}),
+            ),
+        ],
+    );
+    assert_eq!(
+        rows.iter().map(compaction_state).collect::<Vec<_>>(),
+        [
+            (AgentToolStatus::Completed, Some(90_000), None, false, false),
+            (AgentToolStatus::Completed, Some(90_000), Some(9_000), false, true)
+        ]
+    );
+    let AgentEntry::Tool { started_ms: Some(from), ended_ms: Some(to), .. } = &rows[1] else { panic!() };
+    assert_eq!((to - from).round(), 4200.0);
+}
+
+#[test]
+fn a_failed_compaction_says_why_and_the_next_one_gets_its_own_row() {
+    let (mut t, mut timeline) = (Translator::new("s", PathBuf::from("/w"), true), Timeline::default());
+    let failed =
+        compact_status(json!({"compact_result": "failed", "compact_error": "Not enough messages to compact."}));
+    let rows =
+        compaction_rows(&mut t, &mut timeline, &[compact_status(json!({"status": "compacting"})), failed.clone()]);
+    assert_eq!(rows.len(), 1);
+    let AgentEntry::Tool { status, output, compaction: Some(c), .. } = &rows[0] else { panic!() };
+    assert_eq!((*status, c.stopped), (AgentToolStatus::Failed, false));
+    assert_eq!(output.as_deref(), Some("Not enough messages to compact."));
+    // Refused before it started, in a later turn.
+    t.new_turn();
+    let rows = compaction_rows(&mut t, &mut timeline, &[failed]);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(compaction_state(&rows[1]).0, AgentToolStatus::Failed);
+    // The conversation goes on; a boundary now is another compaction's.
+    let said = json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m", "content": [{"type": "text", "text": "ok"}]}});
+    let rows = compaction_rows(&mut t, &mut timeline, &[said, compact_boundary("b", json!({"pre_tokens": 9}))]);
+    assert_eq!(rows.len(), 3);
+}
+
+#[test]
+fn a_cut_off_compaction_stops_and_a_late_boundary_completes_it() {
+    let start = compact_status(json!({"status": "compacting"}));
+    let stopped = (AgentToolStatus::Failed, None, None, true, true);
+    // Its turn ends with nothing more about it, or Claude Code gives up, or the user stopped it.
+    for end in [
+        json!({"type": "result"}),
+        compact_status(json!({})),
+        compact_status(json!({"compact_result": "failed", "compact_error": "aborted"})),
+    ] {
+        let (mut t, mut timeline) = (Translator::new("s", PathBuf::from("/w"), true), Timeline::default());
+        let rows = compaction_rows(&mut t, &mut timeline, &[start.clone(), end.clone()]);
+        assert_eq!(rows.iter().map(compaction_state).collect::<Vec<_>>(), [stopped], "{end}");
+        let late = compact_boundary("b", json!({"pre_tokens": 100, "post_tokens": 10}));
+        let rows = compaction_rows(&mut t, &mut timeline, &[late]);
+        let done = (AgentToolStatus::Completed, Some(100), Some(10), false, true);
+        assert_eq!(rows.iter().map(compaction_state).collect::<Vec<_>>(), [done], "{end}");
+    }
+    let mut t = Translator::new("s", PathBuf::from("/w"), true);
+    t.on_compact_status(&start, false);
+    let failed = compact_status(json!({"compact_result": "failed", "compact_error": "Request was aborted."}));
+    let update = t.on_compact_status(&failed, true).unwrap().update;
+    assert_eq!(update["_meta"]["openidea"]["compaction"]["stopped"], true);
+    assert_eq!(update.get("content"), None);
 }
 
 #[test]

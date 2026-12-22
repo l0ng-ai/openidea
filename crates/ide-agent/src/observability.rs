@@ -3172,6 +3172,7 @@ mod tests {
                     ended_ms: Some(1_002_200.0),
                     command: None,
                     raw_command: None,
+                    compaction: None,
                     description: None,
                     attribution: Some(Box::new(AgentToolAttribution {
                         raw_name: "mcp__openidea__dengliu_kubernetes__inspect_resource".into(),
@@ -3197,6 +3198,7 @@ mod tests {
                     ended_ms: Some(1_003_150.0),
                     command: None,
                     raw_command: None,
+                    compaction: None,
                     description: None,
                     attribution: Some(Box::new(AgentToolAttribution {
                         raw_name: "Read".into(),
@@ -3218,6 +3220,7 @@ mod tests {
                     ended_ms: Some(1_005_000.0),
                     command: None,
                     raw_command: None,
+                    compaction: None,
                     description: None,
                     attribution: Some(Box::new(AgentToolAttribution {
                         raw_name: "mcp__github__get_pr".into(),
@@ -3403,6 +3406,7 @@ mod tests {
                 ended_ms: Some(1_010.0 + f64::from(i) * 20.0),
                 command: None,
                 raw_command: None,
+                compaction: None,
                 description: None,
                 attribution: Some(Box::new(AgentToolAttribution {
                     raw_name: "Read".into(),
@@ -3442,6 +3446,7 @@ mod tests {
                 ended_ms: Some(3_500.0),
                 command: None,
                 raw_command: None,
+                compaction: None,
                 description: None,
                 attribution: Some(Box::new(AgentToolAttribution {
                     raw_name: "Read".into(),
@@ -3516,6 +3521,7 @@ mod tests {
                     ended_ms: Some(1_200.0),
                     command: None,
                     raw_command: None,
+                    compaction: None,
                     description: None,
                     attribution: None,
                 },
@@ -3563,6 +3569,7 @@ mod tests {
                     ended_ms: Some(3_600.0),
                     command: None,
                     raw_command: None,
+                    compaction: None,
                     description: None,
                     attribution: Some(Box::new(AgentToolAttribution {
                         raw_name: "mcp__github__list_prs".into(),
@@ -3643,6 +3650,7 @@ mod tests {
                     ended_ms: Some(7_000.0),
                     command: None,
                     raw_command: None,
+                    compaction: None,
                     description: None,
                     attribution: None,
                 },
@@ -3659,6 +3667,7 @@ mod tests {
                     ended_ms: Some(8_000.0),
                     command: None,
                     raw_command: None,
+                    compaction: None,
                     description: None,
                     attribution: Some(Box::new(AgentToolAttribution {
                         raw_name: "mcp__openidea__dengliu_kubernetes__inspect_resource".into(),
@@ -3733,6 +3742,7 @@ mod tests {
                         ended_ms: Some(2_400.0),
                         command: None,
                         raw_command: None,
+                        compaction: None,
                         description: None,
                         attribution: None,
                     }],
@@ -3809,6 +3819,7 @@ mod tests {
                     ended_ms: Some(2_500.0),
                     command: None,
                     raw_command: None,
+                    compaction: None,
                     description: None,
                     attribution: Some(Box::new(AgentToolAttribution {
                         raw_name: "mcp__openidea__read_file".into(),
@@ -3832,6 +3843,7 @@ mod tests {
                     ended_ms: Some(1_700.0),
                     command: None,
                     raw_command: None,
+                    compaction: None,
                     description: None,
                     attribution: Some(Box::new(AgentToolAttribution {
                         raw_name: "mcp__openidea__read_file".into(),
@@ -3856,6 +3868,7 @@ mod tests {
                     ended_ms: Some(2_900.0),
                     command: None,
                     raw_command: None,
+                    compaction: None,
                     description: None,
                     attribution: None,
                 },
@@ -3877,6 +3890,7 @@ mod tests {
                     ended_ms: Some(1_300.0),
                     command: None,
                     raw_command: None,
+                    compaction: None,
                     description: None,
                     attribution: None,
                 }],

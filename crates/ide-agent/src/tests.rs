@@ -8200,6 +8200,7 @@ fn a_running_tools_output_is_sent_as_appends() {
         ended_ms: None,
         command: None,
         raw_command: None,
+        compaction: None,
         description: None,
         attribution: None,
     };
