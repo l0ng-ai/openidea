@@ -43,6 +43,7 @@ export const UI_KEYS: Record<string, string[]> = {
   "--border-popup": ["Popup.borderColor", "Popup.Border.color"],
   "--border-strong": ["Component.borderColor", "Borders.ContrastBorderColor"],
   "--border-window": ["Borders.ContrastBorderColor", "Component.borderColor"],
+  "--border-island": ["Island.borderColor"],
   "--fg": ["Label.foreground"],
   "--fg-emphasis": ["Label.foreground"],
   "--fg-strong": ["Label.selectedForeground", "Label.foreground"],

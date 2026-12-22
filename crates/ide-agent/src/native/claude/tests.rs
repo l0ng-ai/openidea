@@ -448,7 +448,13 @@ impl Cli for Replay {
             token.cancelled().await;
             drop(cli_out);
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
+        Ok(cli::CliIo {
+            stdin: Box::pin(shim_in),
+            stdout: Box::pin(shim_out),
+            kill,
+            stop_with_commands: None,
+            pid: None,
+        })
     }
 }
 
@@ -1053,7 +1059,8 @@ async fn a_reloaded_session_knows_its_subagents() {
                 "task_id": "a1", "run_id": "second", "tool_use_id": "send", "is_backgrounded": true})),
                 Frame::Cli(json!({"type": "control_request", "request_id": "ask", "request": {
                 "subtype": "can_use_tool", "agent_id": "a1", "tool_use_id": "bash", "tool_name": "Bash",
-                "input": {"command": "sleep 1"}}})),
+                "input": {"command": "sleep 1"},
+                "decision_reason": "confirm", "decision_reason_type": "hook"}})),
                 Frame::Shim(json!({"type": "control_response"})),
             ],
         );
@@ -1077,6 +1084,7 @@ async fn a_reloaded_session_knows_its_subagents() {
         let seen = h.seen.lock();
         assert_eq!(seen.asked.len(), 1);
         assert_eq!(seen.asked[0]["sessionId"], "child", "{status}");
+        assert_eq!(security::explicit_ask(&seen.asked[0]), Some(&json!({"reason": "confirm"})));
     }
 }
 
@@ -1276,7 +1284,13 @@ impl Cli for Recorder {
                 }
             }
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill: real.kill, pid: real.pid })
+        Ok(cli::CliIo {
+            stdin: Box::pin(shim_in),
+            stdout: Box::pin(shim_out),
+            kill: real.kill,
+            stop_with_commands: None,
+            pid: real.pid,
+        })
     }
 }
 
@@ -1548,6 +1562,81 @@ async fn a_failed_turn_reports_its_failure() {
         };
         assert_eq!(message, format!("Claude Code authentication failed: {text}"));
     }
+}
+
+struct RollbackCli {
+    replay: Arc<Replay>,
+    events: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl Cli for RollbackCli {
+    fn launch(&self, launch: &Launch, stderr: OnStderr) -> std::io::Result<cli::CliIo> {
+        let mut io = self.replay.launch(launch, stderr)?;
+        self.events.lock().push("launch");
+        let (stop, mut requests) = tokio::sync::mpsc::channel::<oneshot::Sender<()>>(1);
+        let events = self.events.clone();
+        let kill = io.kill.clone();
+        tokio::spawn(async move {
+            if let Some(done) = requests.recv().await {
+                events.lock().push("stop with commands");
+                kill.cancel();
+                let _ = done.send(());
+            }
+        });
+        io.stop_with_commands = Some(stop);
+        Ok(io)
+    }
+}
+
+async fn check_command_stop_on_rollback(reject: bool) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let handshake: Vec<_> = ["initialize", "get_settings"].into_iter().flat_map(|request| [
+        Frame::Shim(json!({"type": "control_request", "request_id": format!("id-{request}"), "request": {"subtype": request}})),
+        Frame::Cli(json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": format!("id-{request}"), "response": {}
+        }})),
+    ]).collect();
+    let cli = Arc::new(RollbackCli { replay: replay_cli(vec![handshake.clone(), handshake]), events: events.clone() });
+    let config = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let h = Harness::connect(
+        cli,
+        config.path().into(),
+        config.path().join("pending"),
+        cwd.path().canonicalize().unwrap(),
+        vec![],
+    )
+    .await;
+    let id = h.new_session().await;
+    let path = history::transcript(config.path(), &h.cwd, &id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let entries = [
+        json!({"type":"user","uuid":"u1","message":{"content":"first"}}),
+        json!({"type":"user","uuid":"u2","parentUuid":"u1","message":{"content":"second"}}),
+    ];
+    std::fs::write(path, entries.map(|e| e.to_string()).join("\n")).unwrap();
+    assert_eq!(*events.lock(), ["launch"]);
+    events.lock().clear();
+    let turns = if reject { 3 } else { 1 };
+    let answer = h.request("_openidea/rollback", json!({"sessionId":id,"turns":turns})).await;
+    events.lock().push("answer");
+    if reject {
+        assert!(answer.unwrap_err().to_string().contains("the session has only 2 turns"));
+        assert_eq!(*events.lock(), ["answer"]);
+    } else {
+        answer.unwrap();
+        assert_eq!(*events.lock(), ["stop with commands", "launch", "answer"]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_stops_the_commands_before_it_answers() {
+    check_command_stop_on_rollback(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rejected_rollback_leaves_commands_running() {
+    check_command_stop_on_rollback(true).await;
 }
 
 /// Fork and undo against the real CLI, across connections, in a symlinked directory
@@ -1887,6 +1976,23 @@ fn failures_reported_as_assistant_messages() {
     assert!(message.contains("auth"));
     let real = json!({"type": "assistant", "message": {"model": "claude-haiku-5-5", "content": [{"type": "text", "text": "You've hit your stride"}]}});
     assert_eq!(failure_of(&real, None), None);
+}
+
+/// What the CLI sends in `bypassPermissions` for a hook's `ask` and for an `ask` rule.
+#[test]
+fn a_hook_or_rule_that_asks_is_told_from_an_ordinary_request() {
+    let hook = json!({"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "touch probe-file"},
+        "decision_reason": "confirm this command", "decision_reason_type": "hook",
+        "decision_reason_hook_event": "PreToolUse", "decision_reason_hook_source": "settings"});
+    assert_eq!(explicit_ask(&hook), Some(json!({"reason": "confirm this command"})));
+    let rule = json!({"decision_reason_type": "rule", "decision_reason_rule_source": "userSettings"});
+    assert_eq!(explicit_ask(&rule), Some(json!({"reason": null})));
+    assert_eq!(explicit_ask(&json!({"tool_name": "Bash"})), None);
+    let ids = |explicit| -> Vec<Value> {
+        permission_options("Bash", explicit).as_array().unwrap().iter().map(|o| o["optionId"].clone()).collect()
+    };
+    assert_eq!(ids(false), ["allow", "allow-always", "reject"]);
+    assert_eq!(ids(true), ["allow", "reject"]);
 }
 
 #[test]
@@ -2625,7 +2731,13 @@ impl Cli for AsRoot {
                 }
             });
         }
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
+        Ok(cli::CliIo {
+            stdin: Box::pin(shim_in),
+            stdout: Box::pin(shim_out),
+            kill,
+            stop_with_commands: None,
+            pid: None,
+        })
     }
 }
 
@@ -2660,7 +2772,13 @@ impl Cli for InitHandshakeFails {
                 }
             }
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
+        Ok(cli::CliIo {
+            stdin: Box::pin(shim_in),
+            stdout: Box::pin(shim_out),
+            kill,
+            stop_with_commands: None,
+            pid: None,
+        })
     }
 }
 
@@ -2702,7 +2820,13 @@ impl Cli for NonUtf8Stdout {
                 }
             }
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
+        Ok(cli::CliIo {
+            stdin: Box::pin(shim_in),
+            stdout: Box::pin(shim_out),
+            kill,
+            stop_with_commands: None,
+            pid: None,
+        })
     }
 }
 

@@ -36,6 +36,7 @@ import { useProject } from "@/platform/project";
 import { CommitToolWindow, nodeMenu, useIncludedFiles } from "../CommitView";
 import { stashTabs } from "../gitTabs";
 import { toggleBlock } from "../hunkInclusion";
+import { useChangelists } from "../changelists";
 import { useCommit } from "../commitStore";
 import { registerHistoryActions } from "../historyActions";
 import { commitMenu } from "../log/commitMenu";
@@ -102,6 +103,62 @@ describe("a project with Git and Subversion roots", () => {
       expect(included.result.current).toEqual([svnFile]);
       expect(git.result.current).toBe(false);
     } finally {
+      useProject.setState({ settings: null });
+    }
+  });
+
+  it("follows the changelist chosen in the Commit dialog", () => {
+    const lists = useChangelists.getState().state;
+    useChangelists.setState({
+      state: {
+        lists: [
+          { id: "git", name: "Git", comment: "" },
+          { id: "svn", name: "Subversion", comment: "" },
+        ],
+        active: "git",
+        files: { "app/src/main.ts": "git", "wc/notes.txt": "svn" },
+      },
+    });
+    try {
+      useCommit.setState({ dialogList: "git" });
+      const git = renderHook(() => useCommitTargetsGit());
+      expect(git.result.current).toBe(true);
+      act(() => useCommit.setState({ dialogList: "svn" }));
+      expect(git.result.current).toBe(false);
+      act(() => useCommit.setState({ dialogList: "git" }));
+      expect(git.result.current).toBe(true);
+    } finally {
+      useCommit.setState({ dialogList: null });
+      useChangelists.setState({ state: lists });
+    }
+  });
+
+  it("follows the staged repositories checked again, or no longer grouped", () => {
+    const staged = (path: string): FileStatus => ({ ...file(path), staged: "modified", unstaged: null });
+    useProject.setState({
+      settings: {
+        vcs: { git: { stagingArea: true }, commit: { nonModal: true, includeChangesByDefault: false } },
+      } as never,
+    });
+    useVcs.setState({
+      roots: ["/p/app", "/p/lib", "/p/wc"],
+      kinds: { "/p/app": "git", "/p/lib": "git", "/p/wc": "subversion" },
+      status: [staged(gitFile), staged("/p/lib/util.ts"), file(svnFile)],
+    });
+    const both = new Set(["/p/app", "/p/lib"]);
+    const grouped = useCommit.getState().groupByRepo;
+    useCommit.setState({ groupByRepo: true, excludedStagedRepos: both, checks: new Map([[svnFile, "all" as const]]) });
+    try {
+      const git = renderHook(() => useCommitTargetsGit());
+      expect(git.result.current).toBe(false);
+      act(() => useCommit.setState({ excludedStagedRepos: new Set(["/p/lib"]) }));
+      expect(git.result.current).toBe(true);
+      act(() => useCommit.setState({ excludedStagedRepos: both }));
+      expect(git.result.current).toBe(false);
+      act(() => useCommit.setState({ groupByRepo: false }));
+      expect(git.result.current).toBe(true);
+    } finally {
+      useCommit.setState({ groupByRepo: grouped, excludedStagedRepos: new Set() });
       useProject.setState({ settings: null });
     }
   });
