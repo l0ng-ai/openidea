@@ -259,7 +259,10 @@ pub async fn settings_set(
 /// Off the UI thread: Gradle source roots may walk the project for builds, slow on a share.
 #[command(trust = always, desktop_body = spawn)]
 pub fn project_roots(host: &Host, window: &str) -> IdeResult<ide_workspace::ProjectRoots> {
-    Ok(host.project(window)?.roots())
+    let project = host.project(window)?;
+    let mut roots = project.roots();
+    roots.linked_modules = project.linked_modules().into_iter().map(ide_core::IpcPath::from).collect();
+    Ok(roots)
 }
 
 /// A project attached to the window's project, with its own Project Structure.
