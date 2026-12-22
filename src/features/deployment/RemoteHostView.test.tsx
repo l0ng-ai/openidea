@@ -6,6 +6,7 @@ import type { RemoteEntry } from "@/platform/ipc";
 const mocks = vi.hoisted(() => ({
   menu: vi.fn(),
   execute: vi.fn(),
+  groups: [] as { id: string; name: string; servers: string[] }[],
 }));
 // The context menu host is not mounted here: read the items it was given.
 vi.mock("@/ui", async (importOriginal) => ({
@@ -21,7 +22,7 @@ vi.mock("@/platform/workflowSettings", () => ({
     select({
       deployment: {
         servers: [{ ...DEFAULT_DEPLOYMENT_SERVER, id: "staging", name: "Staging", rootPath: "/srv/www" }],
-        groups: [],
+        groups: mocks.groups,
         defaultServer: null,
       },
       ssh: { configs: [] },
@@ -66,6 +67,7 @@ const compareItem = (name: string) => menuAt(name).find((i) => i.id === "compare
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.groups = [];
   openProject(true);
   useDeployment.setState({
     remoteServer: "staging",
@@ -143,5 +145,38 @@ describe("Remote Host › symbolic links", () => {
     expect(mark("current.php")).toBeInTheDocument();
     expect(mark("site")).toBeNull();
     expect(mark("README.md")).toBeNull();
+  });
+});
+
+describe("Remote Host › server groups in the selector", () => {
+  const setup = () => {
+    mocks.groups = [
+      { id: "g1", name: "A very long group name that cannot fit the tool window", servers: ["staging"] },
+      { id: "g2", name: "Edge", servers: ["staging"] },
+    ];
+    return render(<RemoteHostView />);
+  };
+
+  it("lists a server under each of its groups, and keeps its checkmark on the picked row", () => {
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: "Deployment server" }));
+    expect(screen.getAllByRole("option", { name: "Staging" })).toHaveLength(2);
+    expect(screen.getAllByRole("option", { selected: true })).toHaveLength(1);
+    expect(screen.getAllByText("Edge").length).toBeGreaterThan(0);
+    expect(screen.queryByRole("option", { name: "Edge" })).toBeNull();
+    fireEvent.click(screen.getAllByRole("option", { name: "Staging" })[1]!);
+    expect(useDeployment.getState().remoteServer).toBe("staging");
+    fireEvent.click(screen.getByRole("button", { name: "Deployment server" }));
+    const rows = screen.getAllByRole("option", { name: "Staging" });
+    expect(rows.map((r) => r.getAttribute("aria-selected"))).toEqual(["false", "true"]);
+  });
+
+  it("keeps a group heading while one of its servers matches the filter", () => {
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: "Deployment server" }));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "stag" } });
+    expect(screen.getAllByText("Edge").length).toBeGreaterThan(0);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "zzz" } });
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
   });
 });

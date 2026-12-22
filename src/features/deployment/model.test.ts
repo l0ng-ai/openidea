@@ -8,6 +8,7 @@ import {
   localPathForRemote,
   p2pTargetId,
   pathsFromArg,
+  remoteHostOptions,
   remoteHostTargets,
   remoteName,
   remoteParent,
@@ -289,5 +290,56 @@ describe("remote paths", () => {
       p2pHosts,
     )!;
     expect(targetSshConfig(standalone, sshConfigs)).toBeNull();
+  });
+
+  describe("remoteHostOptions", () => {
+    const server = (id: string) => ({ ...DEFAULT_DEPLOYMENT_SERVER, id, name: id });
+    const group = (id: string, name: string, servers: string[]) => ({ id, name, servers });
+    const ssh = [{ ...DEFAULT_SSH_CONFIG, id: "box", name: "Box", host: "box.example" }];
+    const build = (deployment: typeof DEFAULT_DEPLOYMENT) =>
+      remoteHostOptions(deployment, remoteHostTargets(deployment, ssh));
+
+    it("is the flat target list when no group has a server", () => {
+      const deployment = {
+        ...DEFAULT_DEPLOYMENT,
+        servers: [server("a")],
+        groups: [group("g", "Empty", []), group("h", "Gone", ["missing"])],
+      };
+      expect(build(deployment).map((r) => [r.value, r.section])).toEqual([
+        ["a", undefined],
+        [sshTargetId("box"), undefined],
+      ]);
+    });
+
+    it("lists groups as headings, a server under each of its groups, then ungrouped servers and SSH", () => {
+      const deployment = {
+        ...DEFAULT_DEPLOYMENT,
+        servers: [server("a"), server("b"), server("c")],
+        groups: [group("g1", "Web", ["a", "b"]), group("g2", "Edge", ["b", "gone"])],
+      };
+      const rows = build(deployment);
+      expect(rows.map((r) => [r.section ? "#" : (r.tree?.depth ?? 0), r.label, r.targetId])).toEqual([
+        ["#", "Web", undefined],
+        [1, "a", "a"],
+        [1, "b", "b"],
+        ["#", "Edge", undefined],
+        [1, "b", "b"],
+        ["#", "Other servers", undefined],
+        [0, "c", "c"],
+        ["#", "SSH and P2P", undefined],
+        [0, "SSH: Box", sshTargetId("box")],
+      ]);
+      expect(new Set(rows.map((r) => r.value)).size).toBe(rows.length);
+    });
+
+    it("keeps the first target, and so the fallback server, in server order", () => {
+      const deployment = {
+        ...DEFAULT_DEPLOYMENT,
+        servers: [server("a"), server("b")],
+        groups: [group("g", "Only b", ["b"])],
+      };
+      expect(remoteHostTargets(deployment, ssh)[0]!.id).toBe("a");
+      expect(resolveRemoteHostTarget(deployment, ssh, null)?.id).toBe("a");
+    });
   });
 });

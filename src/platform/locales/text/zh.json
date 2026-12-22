@@ -15156,5 +15156,7 @@
   "Always rejected here, even when allowed. Supports * and ? wildcards.": "在此项目中始终拒绝，即使已允许。支持 * 和 ? 通配符。",
   "Could not read this project's blocked commands. Editing stays off until it loads.": "无法读取此项目的禁用命令。加载完成前无法编辑。",
   "Server groups": "服务器组",
-  "No server groups. Use Add › Server Group to create one.": "没有服务器组。使用「添加 › 服务器组」创建。"
+  "No server groups. Use Add › Server Group to create one.": "没有服务器组。使用「添加 › 服务器组」创建。",
+  "Other servers": "其他服务器",
+  "SSH and P2P": "SSH 与 P2P"
 }

@@ -8355,5 +8355,7 @@
   "Always rejected here, even when allowed. Supports * and ? wildcards.": "Always rejected here, even when allowed. Supports * and ? wildcards.",
   "Could not read this project's blocked commands. Editing stays off until it loads.": "Could not read this project's blocked commands. Editing stays off until it loads.",
   "Server groups": "Server groups",
-  "No server groups. Use Add › Server Group to create one.": "No server groups. Use Add › Server Group to create one."
+  "No server groups. Use Add › Server Group to create one.": "No server groups. Use Add › Server Group to create one.",
+  "Other servers": "Other servers",
+  "SSH and P2P": "SSH and P2P"
 }
