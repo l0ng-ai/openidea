@@ -8339,7 +8339,7 @@
   "The agent hasn't changed any files in this scope.": "The agent hasn't changed any files in this scope.",
   "Writes each agent session's changed files, with the turns and agents that changed them, as Markdown and JSON. Applies to this project only.": "Writes each agent session's changed files, with the turns and agents that changed them, as Markdown and JSON. Applies to this project only.",
   "Changed outside an edit": "Changed outside an edit",
-  "Changed in the working copy during the turn, for example by a shell command.": "Changed in the working copy during the turn, for example by a shell command."
+  "Changed in the working copy during the turn, for example by a shell command.": "Changed in the working copy during the turn, for example by a shell command.",
   "0 = the default of 30": "0 = the default of 30",
   "Keep recent projects": "Keep recent projects",
   "Recent projects limit": "Recent projects limit",

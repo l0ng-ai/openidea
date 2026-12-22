@@ -15143,7 +15143,7 @@
   "The agent hasn't changed any files in this scope.": "在此范围内，智能体未更改任何文件。",
   "Writes each agent session's changed files, with the turns and agents that changed them, as Markdown and JSON. Applies to this project only.": "将每个智能体会话更改的文件，以及更改它们的轮次和智能体，写入为 Markdown 和 JSON。仅适用于此项目。",
   "Changed outside an edit": "在编辑之外更改",
-  "Changed in the working copy during the turn, for example by a shell command.": "在该轮次期间于工作副本中更改，例如由 Shell 命令更改。"
+  "Changed in the working copy during the turn, for example by a shell command.": "在该轮次期间于工作副本中更改，例如由 Shell 命令更改。",
   "0 = the default of 30": "0 = 默认的 30 个",
   "Keep recent projects": "保留最近项目",
   "Recent projects limit": "最近项目数量上限",

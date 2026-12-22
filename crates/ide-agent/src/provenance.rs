@@ -385,6 +385,7 @@ mod tests {
             started_ms: Some(at),
             ended_ms: Some(at + 10.0),
             command: None,
+            raw_command: None,
             description: None,
             attribution: None,
         }
