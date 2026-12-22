@@ -41,8 +41,22 @@ describe("PHP class name completion tail", () => {
       "#[AuthSer",
       " * @param AuthSer",
       "// AuthSer",
+      "public static ?AuthSer",
+      '$x = "App\\AuthSer',
+      "$x = 'it\\'s AuthSer",
     ])
       expect(tail(text), text).toBeNull();
+  });
+
+  it("knows a parameter list or a declaration that began on an earlier line", () => {
+    const at = (above: string, text: string) =>
+      phpClassTail(klass, "php", { from: 0, text }, text.indexOf("AuthSer"), text.length, above);
+    expect(at("class A {\n  public function f(\n    int $a,\n", "    AuthSer")).toBeNull();
+    expect(at("$f = fn(\n", "    ?AuthSer")).toBeNull();
+    expect(at("class A implements\n    Foo,\n", "    AuthSer")).toBeNull();
+    expect(at("function f(int $a) {\n", "    AuthSer")).toEqual({ text: "::", inside: false });
+    expect(at("$x = foo(\n    $a,\n", "    AuthSer")).toEqual({ text: "::", inside: false });
+    expect(at("use App\\Foo;\n\n", "AuthSer")).toEqual({ text: "::", inside: false });
   });
 
   it("leaves a name that already has what follows", () => {

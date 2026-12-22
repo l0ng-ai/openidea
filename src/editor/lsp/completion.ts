@@ -453,7 +453,7 @@ export function applyLspCompletion(
   } else {
     const tail =
       reference === undefined && editorPrefs().completion.insertParentheses
-        ? completionTail(item, req.languageId, state.doc.lineAt(start), start, end)
+        ? completionTail(item, req.languageId, state.doc, start, end)
         : null;
     staticAccess = tail?.text === "::";
     insertedParens = tail?.text === "()" ? (tail.inside ? "inside" : "after") : null;
@@ -536,7 +536,7 @@ function applyAtCarets(
     const insertText = completionInsertText(item, languageId, state.doc, site.from, site.to);
     if (item.isSnippet) return lspSnippetToPlainWithCaret(insertText, snippetVariables(path));
     const tail = editorPrefs().completion.insertParentheses
-      ? completionTail(item, languageId, state.doc.lineAt(site.from), site.from, site.to)
+      ? completionTail(item, languageId, state.doc, site.from, site.to)
       : null;
     const text = insertText + (tail?.text ?? "");
     return { text, caret: text.length - (tail?.inside ? 1 : 0) };
@@ -644,13 +644,15 @@ export function callParens(
 function completionTail(
   item: CompletionItem,
   languageId: string | undefined,
-  line: { from: number; text: string },
+  doc: Text,
   start: number,
   end: number,
 ): { text: "()" | "::"; inside: boolean } | null {
+  const line = doc.lineAt(start);
   const parens = callParens(item, line, start, end);
   if (parens) return { text: "()", inside: parens === "inside" };
-  return phpClassTail(item, languageId, line, start, end);
+  if (languageId !== "php") return null;
+  return phpClassTail(item, languageId, line, start, end, doc.sliceString(Math.max(0, line.from - 4000), line.from));
 }
 
 /**
