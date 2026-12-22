@@ -206,6 +206,7 @@ function batchSourceMenu(sources: Extract<DbNode, { kind: "source" }>[]): MenuIt
 function batchTableDropLabel(objects: readonly DbObjectRef[]): string | undefined {
   const count = objects.length;
   if (count <= 1) return undefined;
+  if (objects.some((object) => object.kind !== objects[0]!.kind)) return tx`Drop ${count} Objects…`;
   switch (objects[0]?.kind) {
     case "table":
       return tx`Drop ${count} Tables…`;

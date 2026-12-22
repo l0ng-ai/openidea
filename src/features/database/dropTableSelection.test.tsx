@@ -136,6 +136,22 @@ describe("Drop table/view multi-selection", () => {
     });
   });
 
+  it("drops tables and views together, views first", async () => {
+    const item = menuDrop(t1, [t1, v1, t2])!;
+    expect(item.disabled).toBe(false);
+    expect(item.label).toBe("Drop 3 Objects…");
+    await drop(item.arg);
+    expect(useDatabase.getState().dialog).toEqual({
+      kind: "drop",
+      id: "shop",
+      objects: [
+        { kind: "view", schema: "app", name: "active_orders" },
+        { kind: "table", schema: "app", name: "orders" },
+        { kind: "table", schema: "app", name: "customers" },
+      ],
+    });
+  });
+
   it("keeps single table menu label unchanged and targets only the right-clicked table when outside the selection", async () => {
     const item = menuDrop(t3, [t1, t2])!;
     expect(item.disabled).toBe(false);
@@ -166,7 +182,7 @@ describe("Drop table/view multi-selection", () => {
   });
 
   it.each<[string, DbNode]>([
-    ["mixed table and view", v1],
+    ["mixed table and materialized view", tableNode("totals", { kind: "materializedView" })],
     ["different schema", tableNode("customers", { schema: "other_schema" })],
     ["different data source", tableNode("customers", { id: "other" })],
     ["different database on same server", tableNode("customers", { id: "pg:other", schema: "app" })],

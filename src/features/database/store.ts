@@ -1226,14 +1226,17 @@ export function databaseDropTarget(nodes: readonly DbNode[]) {
   return { kind: "dropDatabase" as const, id, databases: [...names] };
 }
 
-/** Drop never narrows a table/view selection to a subset, mixes object kinds, crosses schemas or data sources, or writes to read-only sources. */
+/**
+ * Drop never narrows a table/view selection to a subset, crosses schemas or data sources, or writes to read-only
+ * sources. Tables and views may be dropped together, views first; materialized views only among themselves.
+ */
 export function tableDropTarget(nodes: readonly DbNode[]) {
   const first = nodes[0];
   if (first?.kind !== "table" || first.catalog !== undefined) return null;
   const source = sourceById(first.id);
   if (!source || source.readOnly) return null;
   const driver = source.driver ?? "sqlite";
-  const kind = first.table.kind;
+  const materialized = first.table.kind === "materializedView";
   const objects: DbObjectRef[] = [];
   const seen = new Set<string>();
   for (const node of nodes) {
@@ -1242,16 +1245,18 @@ export function tableDropTarget(nodes: readonly DbNode[]) {
       node.catalog !== undefined ||
       node.id !== first.id ||
       node.schema !== first.schema ||
-      node.table.kind !== kind ||
+      (node.table.kind === "materializedView") !== materialized ||
       !node.table.name
     )
       return null;
-    const object: DbObjectRef = { kind, schema: node.schema, name: node.table.name };
+    const object: DbObjectRef = { kind: node.table.kind, schema: node.schema, name: node.table.name };
     if (!canDrop(driver, object)) return null;
     if (seen.has(node.table.name)) continue;
     seen.add(node.table.name);
     objects.push(object);
   }
+  // A table that a selected view reads cannot be dropped before the view.
+  objects.sort((a, b) => Number(b.kind === "view") - Number(a.kind === "view"));
   return objects.length ? { kind: "drop" as const, id: first.id, objects } : null;
 }
 
