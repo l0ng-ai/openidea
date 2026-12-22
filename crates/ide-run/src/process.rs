@@ -166,6 +166,8 @@ struct Entry {
     config_id: String,
     name: String,
     pid: Mutex<Option<u32>>,
+    #[cfg(unix)]
+    own_session: bool,
     stdin: Mutex<Option<ide_core::input::InputWriter>>,
     /// The PTY master of a terminal-emulated run (resize; dropped on exit).
     pty: Option<Mutex<Option<Box<dyn MasterPty + Send>>>>,
@@ -211,6 +213,8 @@ pub struct CondaEnvironment {
 /// Per-start options taken from settings.
 #[derive(Clone, Debug, Default)]
 pub struct StartOptions {
+    /// On Unix, isolate launchers such as Air that create separate process groups for their children.
+    pub own_session: bool,
     /// Output encoding label (`UTF-8`, `GBK`, `windows-1252`…); `None` = UTF-8.
     pub encoding: Option<String>,
     /// Project content and source roots added to Python launch environments.
@@ -711,10 +715,10 @@ impl ProcessManager {
             }
         };
         apply_env(&mut cmd, &env);
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
+        if options.own_session {
+            ide_core::process::own_session(&mut cmd);
+        } else {
+            ide_core::process::own_group(&mut cmd);
         }
         #[cfg(windows)]
         {
@@ -765,6 +769,8 @@ impl ProcessManager {
             config_id: config.id.clone(),
             name: config.name.clone(),
             pid: Mutex::new(Some(child.id())),
+            #[cfg(unix)]
+            own_session: options.own_session,
             stdin: Mutex::new(stdin),
             pty: None,
             #[cfg(windows)]
@@ -923,6 +929,8 @@ impl ProcessManager {
             config_id: config.id.clone(),
             name: config.name.clone(),
             pid: Mutex::new(child.process_id()),
+            #[cfg(unix)]
+            own_session: options.own_session,
             stdin: Mutex::new(Some(writer)),
             pty: Some(Mutex::new(Some(pair.master))),
             // By pid, not by handle: the PTY's child exposes its id only.
@@ -1552,6 +1560,22 @@ fn unix_kill(pid: libc::pid_t, sig: libc::c_int) -> libc::c_int {
 }
 
 #[cfg(unix)]
+fn kill_session_children(leader: libc::pid_t) {
+    // Air gives each build and server a new process group. Their session survives
+    // the watcher, even when the OS has already reparented the children.
+    let table = ide_workspace::memory::ProcessTable::snapshot();
+    let mut groups = std::collections::HashSet::new();
+    for process in table.entries().filter(|p| p.pid > 1) {
+        let pid = process.pid as libc::pid_t;
+        // SAFETY: these queries take process IDs only. A vanished process returns -1.
+        let group = unsafe { libc::getpgid(pid) };
+        if group > 1 && group != leader && unsafe { libc::getsid(pid) } == leader && groups.insert(group) {
+            unix_kill(-group, libc::SIGKILL);
+        }
+    }
+}
+
+#[cfg(unix)]
 fn kill_tree(entry: &Entry, force: bool) {
     let sig = if force { libc::SIGKILL } else { libc::SIGINT };
     // Hold the pid lock so `run_followup` cannot swap in a new leader between the
@@ -1561,10 +1585,13 @@ fn kill_tree(entry: &Entry, force: bool) {
     let pid = entry.pid.lock();
     let Some(pid) = *pid else { return };
     let pid = pid as libc::pid_t;
-    if pid <= 0 {
+    if pid <= 1 {
         return;
     }
     unix_kill(-pid, sig);
+    if force && entry.own_session {
+        kill_session_children(pid);
+    }
 }
 
 #[cfg(windows)]
@@ -1733,6 +1760,12 @@ fn spawn_pump(
                     }
                 }
                 Ok(Msg::Exited(s)) => {
+                    #[cfg(unix)]
+                    if entry.own_session
+                        && let Some(pid) = *entry.pid.lock()
+                    {
+                        kill_session_children(pid as libc::pid_t);
+                    }
                     status = Some(s);
                     drain_deadline = Some(Instant::now() + EXIT_DRAIN);
                 }
@@ -1945,6 +1978,7 @@ mod tests {
             config_id: "t".into(),
             name: "t".into(),
             pid: Mutex::new(pid),
+            own_session: false,
             stdin: Mutex::new(None),
             pty: None,
             #[cfg(windows)]
@@ -2336,6 +2370,8 @@ mod tests {
             config_id: "t".into(),
             name: "t".into(),
             pid: Mutex::new(None),
+            #[cfg(unix)]
+            own_session: false,
             stdin: Mutex::new(None),
             pty: None,
             #[cfg(windows)]

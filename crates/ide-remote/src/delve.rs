@@ -20,29 +20,6 @@ pub fn go_debug(config: &RunConfig) -> bool {
     config.debug_adapter.as_deref() == Some("delve")
 }
 
-/// Build flags that take a value as the next argument (`-tags x`); the others are switches.
-const BUILD_FLAGS_WITH_VALUE: &[&str] = &[
-    "-C",
-    "-asmflags",
-    "-buildmode",
-    "-compiler",
-    "-coverpkg",
-    "-covermode",
-    "-exec",
-    "-gccgoflags",
-    "-gcflags",
-    "-installsuffix",
-    "-ldflags",
-    "-mod",
-    "-modfile",
-    "-o",
-    "-overlay",
-    "-p",
-    "-pgo",
-    "-pkgdir",
-    "-tags",
-    "-toolexec",
-];
 const BUILD_SWITCHES: &[&str] =
     &["-a", "-asan", "-buildvcs", "-cover", "-linkshared", "-msan", "-n", "-race", "-trimpath", "-v", "-work", "-x"];
 
@@ -123,7 +100,7 @@ fn split(test: bool, args: &[String]) -> IdeResult<Split> {
         }
         let name = flag_name(arg);
         let inline = arg.contains('=');
-        if BUILD_FLAGS_WITH_VALUE.contains(&name) {
+        if ide_run::go::BUILD_FLAGS_WITH_VALUE.contains(&name) {
             out.build.push(arg.clone());
             if !inline {
                 let value = args.get(i).ok_or_else(|| IdeError::invalid(format!("`{arg}` has no value")))?;

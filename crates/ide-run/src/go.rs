@@ -3,14 +3,130 @@ use crate::RunConfig;
 use ide_core::{IdeError, IdeResult};
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+/// Build flags that take a value as the next argument (`-tags x`); the others are switches.
+pub const BUILD_FLAGS_WITH_VALUE: &[&str] = &[
+    "-C",
+    "-asmflags",
+    "-buildmode",
+    "-compiler",
+    "-coverpkg",
+    "-covermode",
+    "-debug-actiongraph",
+    "-debug-runtime-trace",
+    "-debug-trace",
+    "-exec",
+    "-gccgoflags",
+    "-gcflags",
+    "-installsuffix",
+    "-ldflags",
+    "-mod",
+    "-modfile",
+    "-o",
+    "-overlay",
+    "-p",
+    "-pgo",
+    "-pkgdir",
+    "-tags",
+    "-toolexec",
+];
+
+#[derive(Default)]
+pub struct BuildFlags {
+    pub target_index: usize,
+    pub dry_run: bool,
+    pub overrides_launch: bool,
+}
+
+fn build_dir(root: &Path, config: &RunConfig) -> PathBuf {
+    let params = &config.extras.params;
+    if !params.contains_key("goKind") {
+        return crate::wrap::run_dir(root, config);
+    }
+    let module = root.join(params.get("module").map_or(".", String::as_str));
+    if params.get("scope").is_some_and(|s| s == "directory") {
+        module.join(params.get("target").map_or("", String::as_str))
+    } else {
+        module
+    }
+}
+
+// `go env -w` persists defaults in GOENV, used only when the environment variable is empty.
+fn default_flags(root: &Path, config: &RunConfig) -> IdeResult<Option<String>> {
+    let env = crate::process::resolved_env(root, config)?;
+    let get = |key: &str| env.get(key).filter(|s| !s.is_empty()).map(String::as_str);
+    if let Some(flags) = get("GOFLAGS") {
+        return Ok(Some(flags.to_owned()));
+    }
+    let file = match get("GOENV") {
+        Some("off") => return Ok(None),
+        Some(path) => build_dir(root, config).join(path),
+        None => {
+            let dir = if cfg!(windows) {
+                get("APPDATA").map(PathBuf::from)
+            } else if cfg!(target_os = "macos") {
+                get("HOME").map(|p| Path::new(p).join("Library/Application Support"))
+            } else {
+                get("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| get("HOME").map(|p| Path::new(p).join(".config")))
+            };
+            let Some(dir) = dir else { return Ok(None) };
+            dir.join("go/env")
+        }
+    };
+    if !file.is_file() {
+        return Ok(None);
+    }
+    Ok(std::fs::read_to_string(file)
+        .ok()
+        .and_then(|text| text.lines().rev().find_map(|line| line.strip_prefix("GOFLAGS=")).map(str::to_owned)))
+}
+
+/// Go reads GOFLAGS first, then command-line flags up to the first package or source file.
+pub fn build_flags(root: &Path, config: &RunConfig) -> IdeResult<BuildFlags> {
+    let mut flags = BuildFlags::default();
+    if let Some(defaults) = default_flags(root, config)? {
+        parse_flags(&crate::import::split_args(&defaults), &mut flags);
+    }
+    parse_flags(config.args.get(1..).unwrap_or_default(), &mut flags);
+    Ok(flags)
+}
+
+fn parse_flags(args: &[String], flags: &mut BuildFlags) {
+    let mut i = 0;
+    while let Some(arg) = args.get(i).filter(|arg| arg.starts_with('-') && arg.as_str() != "-") {
+        i += 1;
+        if arg == "--" {
+            break;
+        }
+        let flag = if arg.starts_with("--") { &arg[1..] } else { arg };
+        let (name, value) = flag.split_once('=').unwrap_or((flag, ""));
+        match name {
+            // Go allows repeated boolean flags. Leave invalid values to Go for diagnostics.
+            "-n" => flags.dry_run = !matches!(value, "0" | "f" | "F" | "false" | "False" | "FALSE"),
+            "-exec" | "-C" => flags.overrides_launch = true,
+            _ => {}
+        }
+        if i < args.len() && BUILD_FLAGS_WITH_VALUE.contains(&flag) {
+            i += 1;
+        }
+    }
+    flags.target_index = i;
+}
+
 pub struct Plan {
     pub build: RunConfig,
     pub run: Option<RunConfig>,
+}
+
+/// Keep distinct entry points from overwriting one another during concurrent runs.
+pub fn binary_name(config: &RunConfig) -> String {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    config.id.hash(&mut hash);
+    format!("go-app-{:x}{}", hash.finish(), std::env::consts::EXE_SUFFIX)
 }
 
 pub fn plan(root: &Path, config: &RunConfig) -> IdeResult<Option<Plan>> {
@@ -21,16 +137,15 @@ pub fn plan(root: &Path, config: &RunConfig) -> IdeResult<Option<Plan>> {
     let get = |key: &str| p.get(key).map(String::as_str).unwrap_or("");
     let module = root.join(if get("module").is_empty() { "." } else { get("module") });
     let mut build = config.clone();
-    build.cwd = Some(module.clone().into());
+    build.cwd = Some(build_dir(root, config).into());
     let test = get("goKind") == "test";
-    if get("scope") == "directory" {
-        let target = module.join(get("target"));
-        build.cwd = Some(target.into());
-        if let Some(arg) = build.args.iter_mut().skip(1).find(|a| a.as_str() == get("target")) {
-            *arg = ".".into();
-        }
+    if get("scope") == "directory"
+        && let Some(arg) = build.args.iter_mut().skip(1).find(|a| a.as_str() == get("target"))
+    {
+        *arg = ".".into();
     }
-    if test {
+    // A dry run can succeed without writing a binary. Never launch a previous build.
+    if test || build_flags(root, &build)?.dry_run {
         return Ok(Some(Plan { build, run: None }));
     }
     let output = if get("outputDir").is_empty() {
@@ -50,9 +165,7 @@ pub fn plan(root: &Path, config: &RunConfig) -> IdeResult<Option<Plan>> {
         }
         return Ok(Some(Plan { build, run: None }));
     }
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    config.id.hash(&mut hash);
-    let mut binary = output.join(format!("go-app-{:x}{}", hash.finish(), std::env::consts::EXE_SUFFIX));
+    let mut binary = output.join(binary_name(config));
     // An explicit Go -o selects the executable just as it does on the command line.
     let mut i = 1;
     while i < build.args.len() {
@@ -80,19 +193,25 @@ pub fn plan(root: &Path, config: &RunConfig) -> IdeResult<Option<Plan>> {
     let run = if get("runAfterBuild") == "true" {
         let mut run = config.clone();
         run.command = binary.to_string_lossy().into_owned();
-        // Program args are stored separately as an argv vector by the form.
-        run.args = p
-            .get("programArgv")
-            .map(|s| serde_json::from_str(s))
-            .transpose()
-            .map_err(|e| IdeError::invalid(e.to_string()))?
-            .unwrap_or_default();
+        run.args = program_args(config)?;
         run.extras.params.clear();
         Some(run)
     } else {
         None
     };
     Ok(Some(Plan { build, run }))
+}
+
+/// The Go configuration form stores program arguments separately from build arguments.
+pub fn program_args(config: &RunConfig) -> IdeResult<Vec<String>> {
+    config
+        .extras
+        .params
+        .get("programArgv")
+        .map(|s| serde_json::from_str(s))
+        .transpose()
+        .map_err(|e| IdeError::invalid(e.to_string()))
+        .map(Option::unwrap_or_default)
 }
 
 /// Uses Go's own build-file selection, including platform suffixes, cgo and build tags.

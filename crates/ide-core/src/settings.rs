@@ -2488,6 +2488,16 @@ impl Default for UnitySettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum GoAirMode {
+    // Use Air when the module or project root contains .air.toml.
+    #[default]
+    Auto,
+    Always,
+    Off,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct GoSettings {
@@ -2497,6 +2507,12 @@ pub struct GoSettings {
     pub gopath: String,
     /// Format with gofumpt, a stricter gofmt (gopls `gofumpt`).
     pub gofumpt: bool,
+    /// When to run Go applications with Air for live reload.
+    pub air_mode: GoAirMode,
+    /// Air executable. Empty searches the tool path.
+    pub air_path: String,
+    /// Fallback configuration for Always mode, relative to the Go module or absolute.
+    pub air_config: String,
     pub build_tags: GoBuildTags,
     pub modules: GoModules,
 }
@@ -3936,6 +3952,9 @@ mod go_module_tests {
     #[test]
     fn old_go_settings_inherit_module_defaults() {
         let old: GoSettings = serde_json::from_str(r#"{"goroot":"/go"}"#).unwrap();
+        assert_eq!(old.air_mode, GoAirMode::Auto);
+        assert!(old.air_path.is_empty());
+        assert!(old.air_config.is_empty());
         assert!(old.modules.auto_vendor);
         assert!(old.modules.env.is_empty());
         let configured: GoSettings =

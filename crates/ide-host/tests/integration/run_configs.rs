@@ -133,6 +133,40 @@ async fn workspace_cmake_before_launch_tasks_resolve_in_the_member() {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn go_air_uses_the_member_root_for_a_nested_module() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
+    let workspace = root.join("workspace");
+    let member = root.join("service");
+    let module = member.join("api");
+    std::fs::create_dir_all(&module).unwrap();
+    std::fs::write(module.join("go.mod"), "module example.com/api\n").unwrap();
+    std::fs::write(module.join("main.go"), "package main\nfunc main() {}\n").unwrap();
+    ide_workspace::workspace::Workspace::save(&workspace, "Services", vec![member.clone()], true).unwrap();
+    for dir in [&workspace, &member] {
+        std::fs::write(dir.join(".air.toml"), "").unwrap();
+    }
+    let host = host(&root.join("app"));
+    host.trust.decide(&workspace, true, false).unwrap();
+    host.trust.decide(&member, true, false).unwrap();
+    host.open_project("main", &workspace).unwrap();
+    ops::project::set_settings(
+        &host,
+        "main",
+        ide_workspace::settings::SettingsScope::Global,
+        "languages.go.airPath",
+        r#""/bin/echo""#,
+    )
+    .unwrap();
+    let config = ops::run::configs(&host, "main").unwrap().into_iter().find(|c| c.id.ends_with(":go:run:api")).unwrap();
+    let info = ops::run::run_start(&host, "main", config, ops::Channel::new(|_| {}), None).await.unwrap();
+    let launch = host.processes.reattach(info.id, Arc::new(|_: ide_core::IdeEvent| {}), Box::new(|_| {})).unwrap();
+    assert_eq!(launch.config.cwd.as_deref(), Some(member.as_path()));
+    assert_eq!(launch.config.args, ["-c", &member.join(".air.toml").to_string_lossy()]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gradle_init_scripts_are_written_by_the_host_that_runs_the_build() {
     let text = "allprojects { }\n".to_string();

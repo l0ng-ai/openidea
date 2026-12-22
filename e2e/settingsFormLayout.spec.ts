@@ -92,7 +92,7 @@ test("toolchain, encoding and Subversion settings align field frames across sect
   await page.keyboard.press("Meta+,");
   const body = page.getByRole("dialog", { name: "Settings", exact: true }).locator("[class*='pageBody']");
   for (const [id, title, count] of [
-    ["languages.go", "Go", 2],
+    ["languages.go", "Go", 5],
     ["languages.java", "Java", 4],
     ["languages.rust", "Rust", 4],
     ["languages.node", "JavaScript Runtime", 4],
@@ -103,6 +103,15 @@ test("toolchain, encoding and Subversion settings align field frames across sect
   ] as const) {
     await selectPage(page, id);
     await expect(page.getByLabel("Breadcrumb").locator('[aria-current="page"]')).toHaveText(title);
+    if (id === "languages.go") {
+      const air = body.getByRole("button", { name: "Air mode" });
+      await expect(air).toHaveText("Auto");
+      await expect(body.getByRole("textbox", { name: /Air executable/ })).toBeEnabled();
+      await expect(body.getByRole("textbox", { name: /Configuration file/ })).toHaveCount(0);
+      await air.click();
+      await page.getByRole("option", { name: "Always on", exact: true }).click();
+      await expect(body.getByRole("textbox", { name: /Configuration file/ })).toBeEnabled();
+    }
     if (id === "vcs.svn") {
       await body.getByRole("checkbox", { name: "Use custom configuration directory" }).check();
       await expect(body.getByRole("textbox", { name: /Configuration directory/ })).toBeEnabled();

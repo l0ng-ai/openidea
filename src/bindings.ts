@@ -13142,6 +13142,8 @@ export type GlobalJson = {
 	rollForward: string | null,
 };
 
+export type GoAirMode = "auto" | "always" | "off";
+
 export type GoBuildTags = {
 	/**  Empty values inherit the selected toolchain's defaults. */
 	os?: string,
@@ -13166,6 +13168,12 @@ export type GoSettings = {
 	gopath?: string,
 	/**  Format with gofumpt, a stricter gofmt (gopls `gofumpt`). */
 	gofumpt?: boolean,
+	/**  When to run Go applications with Air for live reload. */
+	airMode?: GoAirMode,
+	/**  Air executable. Empty searches the tool path. */
+	airPath?: string,
+	/**  Fallback configuration for Always mode, relative to the Go module or absolute. */
+	airConfig?: string,
 	buildTags?: GoBuildTags,
 	modules?: GoModules,
 };

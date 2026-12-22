@@ -2,6 +2,7 @@ use super::{Channel, Emit};
 use crate::Host;
 use ide_command::command;
 use ide_core::remote_settings::RunTargetKind;
+use ide_core::settings::GoAirMode;
 use ide_core::{IdeError, IdeResult, RunId};
 use ide_run::{OutputChunk, RunAttach, RunClient, RunConfig, RunInfo, StartOptions};
 use std::path::{Path, PathBuf};
@@ -589,6 +590,7 @@ async fn start_inner(
                 &project.root,
                 &config,
                 &StartOptions {
+                    own_session: false,
                     encoding: Some(settings.console.encoding).filter(|e| !e.trim().is_empty()),
                     python_paths: Vec::new(),
                     ruby_reporter: None,
@@ -622,6 +624,7 @@ async fn start_inner(
             }
             let encoding = settings.console.encoding;
             let options = StartOptions {
+                own_session: false,
                 encoding: Some(encoding).filter(|e| !e.trim().is_empty()),
                 python_paths: Vec::new(),
                 // A folder on this machine: not in the container or distribution.
@@ -795,12 +798,18 @@ async fn start_inner(
             })
             .await?;
     }
-    if config.kind == "go" && config.extras.params.get("scope").is_some_and(|s| s == "file") {
-        let root = project.root.clone();
-        config = host
+    let mut own_session = false;
+    if config.kind == "go"
+        && (settings.languages.go.air_mode != GoAirMode::Off
+            || config.extras.params.get("scope").is_some_and(|s| s == "file"))
+    {
+        let root = root.clone();
+        let go = settings.languages.go.clone();
+        (config, own_session) = host
             .blocking(move || {
                 ide_run::go::prepare_test_file(&root, &mut config)?;
-                Ok(config)
+                let air = !plugin_authorized && ide_sdk::go::prepare_air(&root, &mut config, &go)?;
+                Ok((config, air))
             })
             .await?;
     }
@@ -855,6 +864,7 @@ async fn start_inner(
     }
     let encoding = settings.console.encoding;
     let options = StartOptions {
+        own_session,
         encoding: Some(encoding).filter(|e| !e.trim().is_empty()),
         python_paths,
         ruby_reporter: ruby_reporter_dir(host, &config),

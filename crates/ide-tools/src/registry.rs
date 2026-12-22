@@ -792,6 +792,17 @@ pub static TOOLS: &[ToolSpec] = &[
         needs: &[],
     },
     ToolSpec {
+        name: "air",
+        display: "Air",
+        kind: Cli,
+        commands: &["air"],
+        method: Method::Go { module: "github.com/air-verse/air@latest" },
+        fallback: None,
+        version: Some(("air", &["-v"])),
+        homepage: "https://github.com/air-verse/air",
+        needs: &[],
+    },
+    ToolSpec {
         name: "sqls",
         display: "sqls",
         kind: LanguageServer,
@@ -1595,6 +1606,7 @@ pub const PLUGIN_HOSTS: &[(&str, &str)] =
 /// Command-line tools the IDE runs on one language's files or programs (dotnet-trace,
 /// dotnet-counters and dotnet-gcdump inspect a .NET program), listed with that language.
 pub const LANGUAGE_CLIS: &[(&str, &str)] = &[
+    ("air", "Go"),
     ("swiftlint", "Swift"),
     ("csharpier", "C#"),
     ("ilspycmd", "C#"),
