@@ -765,6 +765,12 @@ describe("read-only results with a reason", () => {
       [["Ann"]],
       "Read-only: the result has no primary key of public.users.",
     ],
+    [
+      "SELECT name, users.* FROM users",
+      [{ name: "name" }, { name: "id" }, { name: "name" }],
+      [["Ann", "1", "Annie"]],
+      "Read-only: the result has several columns with the same name.",
+    ],
   ])("explains %s", async (text, columns, rows, expected) => {
     show(text, columns, rows);
     await act(async () => render(<ResultsView />));

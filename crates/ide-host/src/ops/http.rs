@@ -109,6 +109,8 @@ pub async fn http_execute(
     let overrides_prepare = overrides;
     let globals_prepare = globals.clone();
     let cancel_prepare = cancel.clone();
+    let cookies = project.http_cookies.clone();
+    let cookies_prepare = cookies.clone();
     // Scripts run on the blocking pool. The globals lock is not held across the send.
     let result = async {
         let prepared = blocking(move || {
@@ -123,13 +125,13 @@ pub async fn http_execute(
                     env_file: env_path_prepare.as_deref(),
                     env_mount: ctx.mount_root.as_deref(),
                     env_dir: env_dir_prepare.as_deref(),
+                    cookies: Some(&cookies_prepare),
                 },
                 &globals_prepare,
                 &cancel_prepare,
             )
         })
         .await?;
-        let cookies = project.http_cookies.clone();
         ide_http::execute_prepared(prepared, path.as_deref(), &globals, Some(cookies), &cancel).await
     }
     .await;
@@ -203,7 +205,9 @@ pub async fn http_curl(
     #[default] env_dir: Option<IpcPath>,
 ) -> IdeResult<String> {
     let ctx = env_context(host, window, path.as_deref());
-    let globals = host.project(window).map(|p| p.http_globals.lock().clone()).unwrap_or_default();
+    let project = host.project(window).ok();
+    let globals = project.as_ref().map(|p| p.http_globals.lock().clone()).unwrap_or_default();
+    let cookies = project.map(|p| p.http_cookies.clone());
     blocking(move || {
         ide_http::curl(
             &ide_http::RunInput {
@@ -216,6 +220,7 @@ pub async fn http_curl(
                 env_file: None,
                 env_mount: ctx.mount_root.as_deref(),
                 env_dir: env_dir.as_deref(),
+                cookies: cookies.as_ref(),
             },
             &globals,
         )

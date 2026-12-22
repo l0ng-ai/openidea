@@ -2,7 +2,7 @@
 //! pre-request scripts (`< {% … %}`, `< file.js`, [`run_pre_request`]).
 //!
 //! Handler surface: `client.global`, `client.test` / `assert` / `log` / `exit`, and
-//! `response.status` / `body` / `headers` / `contentType`. Scripts run in
+//! `response.status` / `body` / `headers` / `contentType` / `cookies`. Scripts run in
 //! QuickJS with no filesystem or network host APIs beyond loading the script
 //! file itself. `crypto` exists only in pre-request scripts.
 
@@ -84,10 +84,11 @@ impl GlobalsDelta {
     }
 }
 
-/// Runs every handler against `response`, updating `globals` in place.
+/// Runs every handler against `response` to the request sent to `url`, updating `globals` in place.
 pub fn run_handlers(
     handlers: &[Script],
     response: Option<&HttpResponse>,
+    url: &str,
     globals: &mut HashMap<String, String>,
     base_dir: Option<&Path>,
 ) -> Option<HttpScriptResult> {
@@ -107,7 +108,7 @@ pub fn run_handlers(
                 break;
             }
         };
-        match eval_handler(&source, response, globals) {
+        match eval_handler(&source, response, url, globals) {
             Ok(partial) => {
                 result.logs.extend(partial.logs);
                 result.tests.extend(partial.tests);
@@ -141,6 +142,7 @@ fn load_handler(handler: &Script, base_dir: Option<&Path>) -> Result<String, Str
 fn eval_handler(
     source: &str,
     response: &HttpResponse,
+    url: &str,
     globals: &mut HashMap<String, String>,
 ) -> Result<HttpScriptResult, String> {
     use rquickjs::{Context, Runtime};
@@ -162,7 +164,7 @@ fn eval_handler(
     })));
     let context = Context::full(&runtime).map_err(|e| format!("javascript context: {e}"))?;
 
-    let prelude = prelude_js(response, globals)?;
+    let prelude = prelude_js(response, url, globals)?;
     let program = format!(
         "{prelude}\nvar __scriptError = null;\ntry {{\n{source}\n}} catch (e) {{\n  if (!__exited) __scriptError = String(e && e.message ? e.message : e);\n}}\n__finish();\n"
     );
@@ -204,8 +206,8 @@ fn eval_handler(
     })
 }
 
-fn prelude_js(response: &HttpResponse, globals: &HashMap<String, String>) -> Result<String, String> {
-    let response_json = serde_json::to_string(&response_json(response)).map_err(|e| e.to_string())?;
+fn prelude_js(response: &HttpResponse, url: &str, globals: &HashMap<String, String>) -> Result<String, String> {
+    let response_json = serde_json::to_string(&response_json(response, url)).map_err(|e| e.to_string())?;
     let globals_json = serde_json::to_string(globals).map_err(|e| e.to_string())?;
     Ok(format!(
         r#"
@@ -245,6 +247,11 @@ var response = {{
       }}
       return out;
     }}
+  }},
+  cookies: function() {{ return __response.cookies.slice(); }},
+  cookiesByName: function(name) {{
+    name = String(name);
+    return __response.cookies.filter(function(c) {{ return c.name === name; }});
   }},
   contentType: {{
     mimeType: __response.contentType.mimeType || "",
@@ -294,7 +301,7 @@ function __finish() {{
     ))
 }
 
-fn response_json(response: &HttpResponse) -> Json {
+fn response_json(response: &HttpResponse, url: &str) -> Json {
     let body = match response.body.as_deref() {
         Some(text) if is_json_response(response) => match serde_json::from_str::<Json>(text) {
             Ok(v) => v,
@@ -304,11 +311,16 @@ fn response_json(response: &HttpResponse) -> Json {
         None => Json::Null,
     };
     let (mime, charset) = content_type_parts(response.content_type.as_deref());
+    // The last hop answered, not the URL the request was sent to.
+    let url = response.redirects.last().map_or(url, |hop| hop.location.as_str());
+    let cookies: Vec<Json> =
+        crate::cookies::set_by_response(url, &response.headers).iter().map(crate::HttpCookie::for_script).collect();
     json!({
         "status": response.status,
         "statusText": response.status_text,
         "body": body,
         "headers": response.headers,
+        "cookies": cookies,
         "contentType": { "mimeType": mime, "charset": charset },
     })
 }
@@ -359,6 +371,41 @@ mod tests {
     use super::*;
     use crate::exec::HttpResponse;
 
+    const URL: &str = "https://app.example.com/login";
+
+    #[test]
+    fn handlers_read_the_cookies_of_the_response() {
+        let mut globals = HashMap::new();
+        let mut response = json_response("{}");
+        response.headers = [
+            "XSRF-TOKEN=a%3D; Path=/; Secure; SameSite=Lax",
+            "id=1; Domain=example.com; Path=/api; HttpOnly; Max-Age=60",
+            "id=2; Path=/",
+            "foreign=x; Domain=other.com",
+        ]
+        .map(|v| ("set-cookie".to_owned(), v.to_owned()))
+        .to_vec();
+        let script = r#"
+            client.log(response.cookies().map(function(c) { return c.name + "=" + c.value; }).join(" "));
+            var c = response.cookiesByName("XSRF-TOKEN")[0];
+            client.log([c.value, c.domain, c.path, c.secure, c.httpOnly, c.expires === null].join(" "));
+            var id = response.cookiesByName("id");
+            client.log([id.length, id[0].domain, id[0].path, id[0].httpOnly, id[0].expires > Date.now()].join(" "));
+            client.log(response.cookiesByName("xsrf-token").length);
+        "#;
+        let result = run_handlers(&[Script::Inline(script.into())], Some(&response), URL, &mut globals, None).unwrap();
+        assert_eq!(result.error, None);
+        assert_eq!(
+            result.logs,
+            [
+                "XSRF-TOKEN=a%3D id=1 id=2",
+                "a%3D app.example.com / true false true",
+                "2 example.com /api true true",
+                "0",
+            ]
+        );
+    }
+
     fn json_response(body: &str) -> HttpResponse {
         HttpResponse {
             status: 201,
@@ -390,6 +437,7 @@ mod tests {
                 .into(),
             )],
             Some(&response),
+            URL,
             &mut globals,
             None,
         )
@@ -409,6 +457,7 @@ mod tests {
                 r#"client.test("status", function() { client.assert(response.status === 200, "nope"); });"#.into(),
             )],
             Some(&response),
+            URL,
             &mut globals,
             None,
         )
@@ -423,7 +472,8 @@ mod tests {
         let response = json_response("{}");
         let started = std::time::Instant::now();
         let result =
-            run_handlers(&[Script::Inline("while (true) {}".into())], Some(&response), &mut globals, None).unwrap();
+            run_handlers(&[Script::Inline("while (true) {}".into())], Some(&response), URL, &mut globals, None)
+                .unwrap();
         assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
         assert_eq!(result.error.as_deref(), Some("handler timed out"));
     }
@@ -435,6 +485,7 @@ mod tests {
         let result = run_handlers(
             &[Script::Inline("var a = []; while (true) a.push(new Array(1 << 16).fill(1));".into())],
             Some(&response),
+            URL,
             &mut globals,
             None,
         )
@@ -446,9 +497,14 @@ mod tests {
     fn unbounded_recursion_fails() {
         let mut globals = HashMap::new();
         let response = json_response("{}");
-        let result =
-            run_handlers(&[Script::Inline("function f() { f(); } f();".into())], Some(&response), &mut globals, None)
-                .unwrap();
+        let result = run_handlers(
+            &[Script::Inline("function f() { f(); } f();".into())],
+            Some(&response),
+            URL,
+            &mut globals,
+            None,
+        )
+        .unwrap();
         assert!(result.error.is_some());
     }
 
@@ -459,6 +515,7 @@ mod tests {
         let result = run_handlers(
             &[Script::Inline(r#"client.test("spin", function() { while (true) {} });"#.into())],
             Some(&response),
+            URL,
             &mut globals,
             None,
         )
@@ -481,6 +538,7 @@ mod tests {
                 .into(),
             )],
             Some(&response),
+            URL,
             &mut globals,
             None,
         )
