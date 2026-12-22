@@ -284,11 +284,21 @@ function highlighted(
   let pos = 0;
   let lineStart = 0;
   let line = 0;
+  // Segments are asked for in order, so the tokens are walked once: `tokenSpans`
+  // gets only those overlapping the segment, not the whole body's every time.
+  let first = 0;
+  const spans = (from: number, to: number) => {
+    if (!tokens) return tokenSpans(body, from, to, null);
+    while (first < tokens.length && tokens[first]!.to <= from) first++;
+    let end = first;
+    while (end < tokens.length && tokens[end]!.from < to) end++;
+    return tokenSpans(body, from, to, tokens.slice(first, end));
+  };
   matches.forEach((m, i) => {
     while (line < m.line) lineStart += lines[line++]!.text.length + 1;
     const from = lineStart + m.start;
     const to = lineStart + m.end;
-    out.push(...tokenSpans(body, pos, from, tokens, `g${i}:`));
+    out.push(...spans(pos, from));
     out.push(
       <mark
         // oxlint-disable-next-line react/no-array-index-key -- matches have no id; position is the identity
@@ -296,12 +306,12 @@ function highlighted(
         className={clsx(styles.match, i === current && styles.matchCurrent)}
         data-find-current={i === current ? "" : undefined}
       >
-        {tokenSpans(body, from, to, tokens, `t${i}:`)}
+        {spans(from, to)}
       </mark>,
     );
     pos = to;
   });
-  out.push(...tokenSpans(body, pos, body.length, tokens, "e:"));
+  out.push(...spans(pos, body.length));
   return <Fragment>{out}</Fragment>;
 }
 

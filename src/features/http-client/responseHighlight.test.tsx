@@ -65,12 +65,19 @@ describe("HTTP response highlighting", () => {
     expect(body.innerHTML).not.toContain("<g/>");
   });
 
-  it("leaves Show Raw, plain text and invalid JSON uncoloured", async () => {
+  it("leaves Show Raw uncoloured", async () => {
     const body = show(exchange("application/json", '{"a":1}'));
     await waitFor(() => expect(coloured(body)).toBeGreaterThan(0));
     fireEvent.click(screen.getByRole("button", { name: "Show Raw" }));
     expect(coloured(screen.getByLabelText("Response body"))).toBe(0);
     expect(screen.getByLabelText("Response body").textContent).toBe('{"a":1}');
+  });
+
+  it("colours what parses of invalid JSON and keeps the text as received", async () => {
+    const broken = '{"a": 1, oops "b": [}';
+    const body = show(exchange("application/json", broken));
+    await waitFor(() => expect(coloured(body)).toBeGreaterThan(0));
+    expect(body.textContent).toBe(broken);
   });
 
   it("does not colour text/plain", async () => {
