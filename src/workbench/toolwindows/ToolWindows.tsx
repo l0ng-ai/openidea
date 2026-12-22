@@ -1484,6 +1484,7 @@ export function ToolWindowLayout({ editor }: { editor: ReactNode }) {
   return (
     <div
       ref={frameRef}
+      data-toolwindow-frame=""
       className={clsx(styles.frame, !rightStripe && styles.frameNoRight, !leftStripe && styles.frameNoLeft)}
     >
       {leftStripe && stripe("left")}

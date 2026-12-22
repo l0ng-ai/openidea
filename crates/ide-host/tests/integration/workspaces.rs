@@ -731,3 +731,49 @@ async fn creating_never_replaces_attachments_or_an_unreadable_workspace_file() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn display_name_matches_project_info_across_project_and_workspace_modes() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
+    let (primary, other, third, container) =
+        (base.join("primary"), base.join("other"), base.join("third"), base.join("container"));
+    for dir in [&primary, &other, &third] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let host = Host::new(common::host_config(&base));
+    for dir in [&primary, &other, &third] {
+        host.trust.decide(dir, true, false).unwrap();
+    }
+
+    // Plain folder project.
+    let project = host.open_project("main", &primary).unwrap();
+    assert_eq!(ops::project::display_name(&project), "primary");
+    assert_eq!(ops::project::display_name(&project), ops::project::info(&project).display_name);
+
+    // Custom project name via rename.
+    ops::project::rename(&host, "main", "Core App").unwrap();
+    assert_eq!(ops::project::display_name(&project), "Core App");
+    assert_eq!(ops::project::display_name(&project), ops::project::info(&project).display_name);
+
+    // Attached workspace with 2 and 3 members (including custom member name).
+    ide_workspace::SettingsStore::load(&base.join("config"), Some(&other))
+        .set(ide_workspace::SettingsScope::Project, "general.projectName", serde_json::json!("Companion"))
+        .unwrap();
+    ops::project::attach_workspace(&host, "main", &other).unwrap();
+    assert_eq!(ops::project::display_name(&project), "Core App, Companion");
+    assert_eq!(ops::project::display_name(&project), ops::project::info(&project).display_name);
+
+    ops::project::attach_workspace(&host, "main", &third).unwrap();
+    assert_eq!(ops::project::display_name(&project), "Core App, Companion...");
+    assert_eq!(ops::project::display_name(&project), ops::project::info(&project).display_name);
+    host.close_project("main");
+
+    // Container workspace.
+    Workspace::save(&container, "Full Stack", vec![primary.clone(), other.clone()], true).unwrap();
+    host.trust.decide(&container, true, false).unwrap();
+    let ws_project = host.open_project("main", &container).unwrap();
+    assert_eq!(ops::project::display_name(&ws_project), "Full Stack");
+    assert_eq!(ops::project::display_name(&ws_project), ops::project::info(&ws_project).display_name);
+    host.close_project("main");
+}

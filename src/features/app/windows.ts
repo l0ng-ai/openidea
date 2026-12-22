@@ -627,6 +627,7 @@ export function windowActions(): Action[] {
             level: "error",
             title: tx("Cannot hibernate tab"),
             body: errorText(e),
+            userInitiated: true,
           });
         }
       },

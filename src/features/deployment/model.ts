@@ -202,6 +202,49 @@ export function remoteHostTargets(
   return [...deployments, ...sshTargets, ...p2pTargets];
 }
 
+/** A row of the Remote Host server selector; `targetId` is the target a picked row opens (none for headings). */
+export interface RemoteHostOption {
+  value: string;
+  label: string;
+  targetId?: string;
+  section?: boolean;
+  /** The label is user text, shown as written. */
+  verbatim?: boolean;
+  tree?: { depth: number };
+  detail?: string;
+}
+
+/**
+ * Selector rows: server groups as headings with their servers under them (a server in two groups
+ * appears under both, with a row value per group), then ungrouped servers, then SSH and P2P targets.
+ * Without a non-empty group the rows are the targets, flat.
+ */
+export function remoteHostOptions(
+  deployment: DeploymentSettingsValid,
+  targets: readonly RemoteHostTarget[],
+): RemoteHostOption[] {
+  const flat = (t: RemoteHostTarget): RemoteHostOption => ({ value: t.id, label: t.label, targetId: t.id });
+  const servers = new Map(targets.flatMap((t) => (t.kind === "deployment" ? [[t.id, t] as const] : [])));
+  const groups = deployment.groups
+    .map((g) => ({ g, members: [...new Set(g.servers)].flatMap((id) => servers.get(id) ?? []) }))
+    .filter(({ members }) => members.length > 0);
+  if (!groups.length) return targets.map(flat);
+  const grouped = new Set(groups.flatMap(({ members }) => members.map((t) => t.id)));
+  const rows: RemoteHostOption[] = [];
+  for (const { g, members } of groups) {
+    rows.push({ value: `group:${g.id}`, label: g.name.trim() || g.id, section: true, verbatim: true });
+    for (const t of members)
+      rows.push({ value: `group:${g.id}:${t.id}`, label: t.label, targetId: t.id, tree: { depth: 1 } });
+  }
+  const ungrouped = targets.filter((t) => t.kind === "deployment" && !grouped.has(t.id));
+  if (ungrouped.length) rows.push({ value: "ungrouped", label: tx`Other servers`, section: true });
+  rows.push(...ungrouped.map(flat));
+  const connections = targets.filter((t) => t.kind !== "deployment");
+  if (connections.length) rows.push({ value: "connections", label: tx`SSH and P2P`, section: true });
+  rows.push(...connections.map(flat));
+  return rows;
+}
+
 export function resolveRemoteHostTarget(
   deployment: DeploymentSettingsValid,
   sshConfigs: readonly SshConfigValid[],

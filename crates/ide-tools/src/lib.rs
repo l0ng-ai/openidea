@@ -887,7 +887,7 @@ impl Tools {
         let languages = usage.map(|u| u.languages.clone()).unwrap_or_default();
         let install_hint = usage.and_then(|u| u.install_hint.clone());
         let env_ok = usage.is_none_or(|u| self.required_env_set(u));
-        let info = if let Some(spec) = spec {
+        let mut info = if let Some(spec) = spec {
             let (status, path, version) = self.detect(spec);
             let unavailable_reason = self.unavailable_reason(spec);
             let bundled = matches!(spec.method, Method::Bundled { .. });
@@ -943,6 +943,12 @@ impl Tools {
         };
         if !env_ok {
             return Some(ToolInfo { status: ToolStatus::Missing, path: None, version: None, ..info });
+        }
+        if info.status == ToolStatus::Missing
+            && info.custom_error.is_none()
+            && let Some(release) = &self.vue_version
+        {
+            info.install_hint = Some(vue::install_hint(release));
         }
         Some(info)
     }

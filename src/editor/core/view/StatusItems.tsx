@@ -147,22 +147,10 @@ function pathCrumbs(
     segments.push({ label, icon: "folder", title: target, nav: { kind: "dir", path: target, label } });
   }
   if (project && target !== project.root && target.startsWith(project.root + "/")) {
-    // Every directory from the root to the file, eliding the middle of deep paths.
-    const dirs = relativePath(project.root, target).split("/");
-    const shown = dirs.length > 4 ? [...dirs.slice(0, 1), "…", ...dirs.slice(-2)] : dirs;
-    let consumed = 0;
-    for (const label of shown) {
-      if (label === "…") {
-        consumed = dirs.length - 2;
-        segments.push({
-          label,
-          title: dirs.join("/"),
-          run: () => void executeAction("navigate.selectIn", { path: target }),
-        });
-        continue;
-      }
-      consumed += 1;
-      const at = `${project.root}/${dirs.slice(0, consumed).join("/")}`;
+    // Every directory from the root to the file; the strip scrolls when they don't fit.
+    let at = project.root;
+    for (const label of relativePath(project.root, target).split("/")) {
+      at = `${at}/${label}`;
       segments.push({
         label,
         icon: "folder",

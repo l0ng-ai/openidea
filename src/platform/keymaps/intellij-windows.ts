@@ -412,6 +412,7 @@ export const intellijWindows: Record<string, string[]> = {
   // VCS
   "vcs.operations": ["Alt+`"],
   "vcs.commit": ["Ctrl+K"],
+  "vcs.reviewChanges": ["Ctrl+Alt+Shift+D"],
   "vcs.push": ["Ctrl+Shift+K"],
   "vcs.commitAndPush": ["Ctrl+Alt+K"],
   "vcs.toggleAmend": ["Alt+M"],
