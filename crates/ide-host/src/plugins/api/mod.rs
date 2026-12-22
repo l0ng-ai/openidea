@@ -985,6 +985,55 @@ fn pipe_ready(_pipe: &impl Read) -> std::io::Result<bool> {
     Ok(true)
 }
 
+/// Where a plugin's process call spent its time. A slow one is logged when it ends, however it
+/// ends: starting a process can wait for other work in the IDE or for the system.
+struct ProcessStages<'a> {
+    plugin: &'a str,
+    program: &'a str,
+    last: Instant,
+    approve: Duration,
+    prepare: Duration,
+    spawn: Duration,
+    run: Duration,
+}
+
+impl<'a> ProcessStages<'a> {
+    const SLOW_START: Duration = Duration::from_secs(1);
+    const SLOW_RUN: Duration = Duration::from_secs(5);
+
+    fn new(plugin: &'a str, program: &'a str) -> Self {
+        let none = Duration::ZERO;
+        Self { plugin, program, last: Instant::now(), approve: none, prepare: none, spawn: none, run: none }
+    }
+
+    fn lap(&mut self) -> Duration {
+        std::mem::replace(&mut self.last, Instant::now()).elapsed()
+    }
+
+    fn slow(&self, rest: Duration) -> bool {
+        self.approve + self.prepare + self.spawn >= Self::SLOW_START || self.run + rest >= Self::SLOW_RUN
+    }
+}
+
+impl Drop for ProcessStages<'_> {
+    fn drop(&mut self) {
+        // The stage that was under way: reading the output, or the one that failed.
+        let rest = self.last.elapsed();
+        if self.slow(rest) {
+            tracing::info!(
+                plugin = %self.plugin,
+                program = %self.program,
+                approve_ms = self.approve.as_millis() as u64,
+                prepare_ms = self.prepare.as_millis() as u64,
+                spawn_ms = self.spawn.as_millis() as u64,
+                run_ms = self.run.as_millis() as u64,
+                rest_ms = rest.as_millis() as u64,
+                "slow plugin process"
+            );
+        }
+    }
+}
+
 fn drain_captured_pipes(
     stdout: &CapturedPipe,
     stderr: &CapturedPipe,
@@ -4570,13 +4619,16 @@ impl HostApi for PluginApi {
             .and_then(|o| o.max_output_bytes)
             .map(|b| (b as usize).clamp(1 << 10, MAX_ALLOWED_OUTPUT))
             .unwrap_or(MAX_OUTPUT);
+        let mut stages = ProcessStages::new(self.id(), &cmd.program);
         self.require_process_trust(cmd.approval_root.as_deref())?;
         let binary = self.approved_program_in_project(&cmd.program, cwd.or(cmd.approval_root.as_deref()))?;
+        stages.approve = stages.lap();
         let cwd = self.spawn_dir(cwd);
         let mut command = StdCommand::new(&binary);
         ide_core::process::prepare(&mut command);
         append_process_env(&mut command, &cmd.env)?;
         ide_core::process::own_group(&mut command);
+        stages.prepare = stages.lap();
         let mut child = command
             .args(&cmd.args)
             .current_dir(&cwd)
@@ -4585,6 +4637,7 @@ impl HostApi for PluginApi {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| HostError::Failed(format!("{}: {e}", binary.display())))?;
+        stages.spawn = stages.lap();
         if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
             std::thread::spawn(move || {
                 use std::io::Write;
@@ -4617,6 +4670,7 @@ impl HostApi for PluginApi {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
+        stages.run = stages.lap();
         if let Err(err) = drain_captured_pipes(&stdout_cap, &stderr_cap, cancel, deadline) {
             stop_readers(&stop, &stdout_cap, &stderr_cap, stdout_thread, stderr_thread);
             return Err(err);
