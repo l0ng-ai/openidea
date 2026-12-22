@@ -1209,6 +1209,7 @@
   "Background & Reboot Survival": "后台运行与重启自启",
   "App icon": "应用图标",
   "Choose SVG…": "选择 SVG…",
+  "Choose Lookup Item Replace": "选择查找项并替换",
   "Shown in the Dock or taskbar instead of the installed icon, also while OpenIDEA is closed": "代替安装时的图标显示在程序坞或任务栏中，OpenIDEA 关闭后也是如此",
   "Also changes the launcher's icon, which Wayland desktops show for the window. AppImage and Flatpak installs keep the installed icon": "同时更改启动器图标，Wayland 桌面上的窗口图标也随之改变。AppImage 和 Flatpak 安装保留原图标",
   "The agent cannot read a path with both spaces and double quotes.": "智能体无法读取同时包含空格和双引号的路径。",

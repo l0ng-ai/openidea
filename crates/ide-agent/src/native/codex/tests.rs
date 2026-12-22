@@ -630,6 +630,29 @@ fn a_windows_powershell_command_keeps_its_raw_line_and_an_unwrapped_title() {
 }
 
 #[test]
+fn an_unclassified_powershell_read_is_titled_by_what_it_does() {
+    let call = |actions: Value, script: &str| {
+        let raw = format!(r#""C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -Command '{script}'"#);
+        let item = json!({"id": "c", "type": "commandExecution", "command": raw, "cwd": "C:\\repo",
+            "status": "inProgress", "commandActions": actions});
+        (tool_call(&item, false, Some("C:\\repo"), None).unwrap(), raw)
+    };
+    for actions in [json!([]), json!([{"type": "unknown", "command": "Get-Content README.md"}])] {
+        let (call, raw) = call(actions, "Get-Content README.md");
+        assert_eq!((call["title"].as_str(), call["kind"].as_str()), (Some("Read README.md"), Some("read")));
+        assert_eq!(call["locations"], json!([{"path": "C:\\repo\\README.md"}]));
+        assert_eq!(call["rawInput"]["command"], raw);
+    }
+    let script = "Get-Content a.txt; Remove-Item a.txt";
+    let (call, _) = call(json!([{"type": "unknown", "command": script}]), script);
+    assert_eq!((call["title"].as_str(), call["kind"].as_str()), (Some(script), Some("execute")));
+    // Only in PowerShell do these words mean its cmdlets.
+    let item = json!({"id": "c", "type": "commandExecution", "command": "/bin/zsh -lc 'type ls'", "cwd": "/p",
+        "status": "inProgress", "commandActions": [{"type": "unknown", "command": "type ls"}]});
+    assert_eq!(tool_call(&item, false, Some("/p"), None).unwrap()["title"], "type ls");
+}
+
+#[test]
 fn file_changes_carry_diffs() {
     let item = json!({"id": "f", "type": "fileChange", "status": "completed", "changes": [
         {"path": "/p/new.txt", "kind": {"type": "add"}, "diff": "hello\n"},

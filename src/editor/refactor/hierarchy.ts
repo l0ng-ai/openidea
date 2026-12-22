@@ -15,18 +15,18 @@ import type {
   HierarchyRefactoring,
   Pos,
   RefactoringProblem,
-  WorkspaceEdit,
 } from "@/bindings";
 import { commands, isCancelled, nextRequestId, unavailableText } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
-import { whenAllSynced, whenSynced } from "@/editor/api";
+import { whenSynced } from "@/editor/api";
 import { ask } from "@/workbench/messages";
-import { docOf, isUnavailable, lspRequest, reportLspError } from "@/editor/lsp/lsp";
+import { docOf, isUnavailable, lspRequest } from "@/editor/lsp/lsp";
 import { offsetToPos } from "@/editor/lsp/positions";
 import { showHint } from "@/editor/lsp/hint";
 import { openPopup } from "@/editor/lsp/popupStore";
 import { summarizeWorkspaceEdit } from "@/editor/lsp/workspaceEdit";
 import { cannotPerform } from "./catalog";
+import { applyEdit, cancellable } from "./signature";
 
 export interface MemberRow {
   id: string;
@@ -130,15 +130,6 @@ export async function startHierarchyRefactoring(view: EditorView, kind: Hierarch
   }
 }
 
-async function applyEdit(view: EditorView, edit: WorkspaceEdit) {
-  try {
-    await whenAllSynced();
-    await lspRequest(() => commands.applyWorkspaceEdit(edit));
-  } catch (e) {
-    reportLspError(view, e, true);
-  }
-}
-
 /** IDEA's "Problems Detected": true to go on anyway. */
 async function confirmConflicts(messages: readonly string[]): Promise<boolean> {
   const { button } = await ask({
@@ -168,6 +159,8 @@ export async function refactorHierarchy(
   target: string | null,
   choices: HierarchyChoice[],
   preview: boolean,
+  /** The dialog closed: nothing is confirmed, previewed or applied any more. */
+  signal?: AbortSignal,
 ): Promise<RefactorOutcome> {
   const { view, kind } = request;
   // The position names the class: after an edit it may name another one.
@@ -175,11 +168,12 @@ export async function refactorHierarchy(
   let refactored;
   try {
     await whenSynced(view);
-    refactored = await lspRequest(() =>
-      commands.lspHierarchyRefactor(nextRequestId(), request.doc, request.pos, kind, target, choices),
+    refactored = await cancellable(signal, (id, wanted) =>
+      lspRequest(() => commands.lspHierarchyRefactor(id, request.doc, request.pos, kind, target, choices), wanted),
     );
+    if (signal?.aborted) return { status: "stay" };
   } catch (e) {
-    if (isCancelled(e)) return { status: "stay" };
+    if (isCancelled(e) || signal?.aborted) return { status: "stay" };
     return { status: "stay", error: errorText(e) };
   }
   const fatal = fatalProblem(refactored.problems);
@@ -189,7 +183,7 @@ export async function refactorHierarchy(
     return { status: "stay", error: blocking ?? "Nothing to change" };
   }
   const found = conflicts(refactored.problems);
-  if (found.length && !(await confirmConflicts(found))) return { status: "stay" };
+  if (found.length && (!(await confirmConflicts(found)) || signal?.aborted)) return { status: "stay" };
   const edit = refactored.edit;
   const summary = summarizeWorkspaceEdit(edit);
   if (!summary.files) return { status: "stay", error: "Nothing to change" };
@@ -205,7 +199,7 @@ export async function refactorHierarchy(
       onConfirm: () => void applyEdit(view, edit),
     });
   } else {
-    await applyEdit(view, edit);
+    await applyEdit(view, edit, signal);
   }
   return { status: "done" };
 }
