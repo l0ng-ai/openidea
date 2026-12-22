@@ -288,6 +288,8 @@ mod tests {
         assert!(err.message.contains("no longer exists"), "{}", err.message);
     }
 
+    // Docker toolchains need a Linux or macOS host.
+    #[cfg(not(windows))]
     #[test]
     fn a_cmake_run_configuration_runs_in_the_container_and_is_stopped_there() {
         let settings = settings(vec![docker()]);
