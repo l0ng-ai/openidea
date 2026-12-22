@@ -1437,6 +1437,10 @@ fn maven_upstream_projects<'a>(
                 || dep.scope == "system"
                 || (dep.scope == "test" && (!test || p.pom != start.pom))
                 || (runtime_only && (dep.scope == "provided" || non_runtime.contains(&dependency_key(dep))))
+                // A classifier selects an attach artifact (maven-jar-plugin `<includes>` output),
+                // not the module's main classes; Maven's probe resolves that jar.
+                || dep.classifier.as_deref().is_some_and(|c| !c.is_empty())
+                || !matches!(dep.kind.as_str(), "jar" | "pom")
             {
                 continue;
             }
@@ -2618,6 +2622,7 @@ mod tests {
                     group_id: "probe".into(),
                     artifact_id: (*d).into(),
                     version: Some("1".into()),
+                    kind: "jar".into(),
                     scope: "compile".into(),
                     ..Default::default()
                 })

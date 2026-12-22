@@ -1114,6 +1114,48 @@ done
         assert!(args.lines().any(|a| a == "-DincludeScope=test"), "{args}");
     }
 
+    /// A dependency declared with a classifier selects that classified artifact, not the
+    /// module's whole `target/classes`. Reactor class directories may only shadow the
+    /// plain (`jar`, no classifier) artifact of an upstream module (#12209).
+    #[cfg(unix)]
+    #[test]
+    fn classifier_dependencies_do_not_pull_reactor_class_directories() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root_buf = ide_core::canonicalize(dir.path()).unwrap();
+        let root = root_buf.as_path();
+        fixture(root);
+        // `app` consumes `lib` only through a `persistence` classified artifact, as a
+        // `maven-jar-plugin` `<includes>` filter would produce it.
+        let pom = fs::read_to_string(root.join("app/pom.xml")).unwrap();
+        write(
+            root,
+            "app/pom.xml",
+            &pom.replace(
+                "<artifactId>lib</artifactId><version>1</version>",
+                "<artifactId>lib</artifactId><version>1</version><classifier>persistence</classifier>",
+            ),
+        );
+        let script = root.join("mvnw");
+        fs::write(
+            &script,
+            probe_script("printf '%s\\\\n' \"$@\" > args.txt\npl='.'\nwhile [ $# -gt 0 ]; do\nif [ \"$1\" = \"-pl\" ]; then pl=\"$2\"; shift 2; else shift; fi\ndone\nmkdir -p \"$pl/target\"\nprintf '/repo/order-persistence.jar' > \"$pl/$probe\"\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir_all(root.join("lib/target/classes")).unwrap();
+        let model = crate::load(root, &root.join("cache"), None);
+        let target = single_file_target(root, &model, &root.join("app/src/main/java/demo/Main.java")).unwrap();
+        let cp = single_file_classpath(root, &model, &target).unwrap();
+        let paths: Vec<_> = std::env::split_paths(&cp).collect();
+        assert!(
+            !paths.contains(&root.join("lib/target/classes")),
+            "classified dependency must not carry the module's target/classes: {cp}"
+        );
+        assert!(paths.contains(&PathBuf::from("/repo/order-persistence.jar")), "{cp}");
+    }
+
     /// Launches request Maven's matching scope without adding reactor test outputs.
     #[cfg(unix)]
     #[test]
