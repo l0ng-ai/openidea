@@ -37,6 +37,16 @@ struct Child {
     done: bool,
 }
 
+/// The compaction reported last, for what still comes about it.
+struct Compaction {
+    /// Its tool call.
+    id: String,
+    /// How it ended was sent.
+    ended: bool,
+    /// Its `compact_boundary` came: the next one is another compaction's.
+    bounded: bool,
+}
+
 pub(super) struct Translator {
     root: String,
     cwd: PathBuf,
@@ -64,6 +74,7 @@ pub(super) struct Translator {
     context_max: Option<(Option<String>, u64)>,
     /// The session's cost so far in USD, as the last `result` reported it.
     cost_usd: Option<f64>,
+    compaction: Option<Compaction>,
 }
 
 impl Translator {
@@ -83,6 +94,7 @@ impl Translator {
             windows: HashMap::new(),
             context_max: None,
             cost_usd: None,
+            compaction: None,
         }
     }
 
@@ -214,6 +226,10 @@ impl Translator {
         let msg_id = str_of(&message, "id");
         if parent.is_none() && message.get("model").and_then(Value::as_str) != Some("<synthetic>") {
             self.note_usage(message.get("usage"), message.get("model"));
+        }
+        if parent.is_none() {
+            // The conversation went on: the next boundary is not that of one that failed.
+            self.compaction = self.compaction.take().filter(|c| !c.ended || c.bounded);
         }
         let mut out = Vec::new();
         for block in message.get("content").and_then(Value::as_array).into_iter().flatten() {
@@ -468,7 +484,9 @@ impl Translator {
             // the driver asks Claude Code instead (`Session::refresh_usage`).
             Some("compact_boundary") => {
                 self.used = msg.pointer("/compact_metadata/post_tokens").and_then(Value::as_u64);
-                self.usage_update().into_iter().collect()
+                let mut out: Vec<Update> = self.usage_update().into_iter().collect();
+                out.push(self.on_compacted(msg));
+                out
             }
             // A turn's background tasks (`run_in_background`) outlive it: the task keeps
             // the list and stays up while it isn't empty (see `Task::release_when_idle`).
@@ -481,6 +499,98 @@ impl Translator {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// A `status` message as far as it tells of a compaction: `compacting` when one starts (and
+    /// again while it runs), then how it ended. `cancelled`: the user stopped the turn.
+    pub fn on_compact_status(&mut self, msg: &Value, cancelled: bool) -> Option<Update> {
+        let s = |k: &str| msg.get(k).and_then(Value::as_str);
+        let open = self.compaction.as_ref().is_some_and(|c| !c.ended);
+        match (s("status"), s("compact_result")) {
+            (Some("compacting"), _) if !open => {
+                let id = format!("compaction:{}", uuid::Uuid::new_v4());
+                self.compaction = Some(Compaction { id: id.clone(), ended: false, bounded: false });
+                Some(self.compaction_call(&id, true, "in_progress", json!({})))
+            }
+            (_, Some("success")) if open => self.end_compaction("completed", json!({})),
+            (_, Some("failed")) => {
+                // Refused before it started, or how the last one ended is known already.
+                if !open && self.compaction.is_some() {
+                    return None;
+                }
+                let error = s("compact_error").filter(|e| !e.trim().is_empty());
+                let stopped = cancelled || error == Some("aborted");
+                let meta = json!({ "stopped": stopped });
+                let mut update = match open {
+                    true => self.end_compaction("failed", meta)?,
+                    false => {
+                        let id = format!("compaction:{}", uuid::Uuid::new_v4());
+                        self.compaction = Some(Compaction { id: id.clone(), ended: true, bounded: false });
+                        self.compaction_call(&id, true, "failed", meta)
+                    }
+                };
+                if let Some(error) = error.filter(|_| !stopped) {
+                    update.update["content"] =
+                        json!([{ "type": "content", "content": { "type": "text", "text": error } }]);
+                }
+                Some(update)
+            }
+            // Given up without a result. A mode change has no status either.
+            (None, None) if open && s("permissionMode").is_none() => self.stop_compaction(),
+            _ => None,
+        }
+    }
+
+    /// The conversation was compacted (`compact_boundary`): completes the call of the compaction
+    /// that was running, or shows one nothing was heard of before.
+    fn on_compacted(&mut self, msg: &Value) -> Update {
+        let n = |k: &str| msg.pointer(&format!("/compact_metadata/{k}")).and_then(Value::as_u64);
+        let meta =
+            json!({ "preTokens": n("pre_tokens"), "postTokens": n("post_tokens"), "durationMs": n("duration_ms") });
+        let known = self.compaction.take().filter(|c| !c.bounded);
+        let first = known.is_none();
+        let id = known.map(|c| c.id).unwrap_or_else(|| {
+            let uuid = msg.get("uuid").and_then(Value::as_str).map(str::to_owned);
+            format!("compaction:{}", uuid.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()))
+        });
+        self.compaction = Some(Compaction { id: id.clone(), ended: true, bounded: true });
+        self.compaction_call(&id, first, "completed", meta)
+    }
+
+    /// What the context holds after the last compaction, which didn't report it itself.
+    pub fn on_compacted_usage(&self, used: u64) -> Option<Update> {
+        let c = self.compaction.as_ref().filter(|c| c.bounded)?;
+        let update = json!({ "sessionUpdate": "tool_call_update", "toolCallId": c.id,
+            "_meta": { "openidea": { "compaction": { "postTokens": used } } } });
+        Some(Update { session: self.root.clone(), update })
+    }
+
+    /// Ends a compaction still running when its turn or its process is over.
+    pub fn stop_compaction(&mut self) -> Option<Update> {
+        self.end_compaction("failed", json!({ "stopped": true }))
+    }
+
+    /// A new turn starts: what comes about a compaction is not about an earlier turn's.
+    pub fn new_turn(&mut self) {
+        self.compaction = None;
+    }
+
+    fn end_compaction(&mut self, status: &str, meta: Value) -> Option<Update> {
+        let c = self.compaction.as_mut().filter(|c| !c.ended)?;
+        c.ended = true;
+        let id = c.id.clone();
+        Some(self.compaction_call(&id, false, status, meta))
+    }
+
+    fn compaction_call(&self, id: &str, first: bool, status: &str, meta: Value) -> Update {
+        let mut update = json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "status": status,
+            "_meta": { "openidea": { "compaction": meta } } });
+        if first {
+            update["sessionUpdate"] = json!("tool_call");
+            update["title"] = json!("Compact conversation");
+            update["kind"] = json!("other");
+        }
+        Update { session: self.root.clone(), update }
     }
 
     /// Marks subagent `session` waiting for (or no longer waiting for) the user.
@@ -570,7 +680,7 @@ impl Translator {
         if let Some(cost) = result.get("total_cost_usd").and_then(Value::as_f64).filter(|c| c.is_finite()) {
             self.cost_usd = Some(cost);
         }
-        self.usage_update().into_iter().collect()
+        self.stop_compaction().into_iter().chain(self.usage_update()).collect()
     }
 
     /// The context usage Claude Code reports (`get_context_usage`), as a usage update.

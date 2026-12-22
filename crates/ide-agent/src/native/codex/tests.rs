@@ -7,6 +7,7 @@
 
 use super::translate::*;
 use super::*;
+use crate::{AgentEntry, AgentToolStatus};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -898,6 +899,18 @@ fn history_replays_turns() {
         ["user_message_chunk", "agent_thought_chunk", "agent_message_chunk", "tool_call", "tool_call_update"]
     );
     assert_eq!(updates[4]["status"], "completed");
+}
+
+#[test]
+fn a_compaction_in_history_is_one_finished_call_without_a_duration() {
+    let thread =
+        json!({"turns": [{"id": "t", "status": "completed", "items": [{"type": "contextCompaction", "id": "k"}]}]});
+    let updates = history(&thread, None);
+    assert_eq!(updates.len(), 1);
+    let mut timeline = crate::timeline::Timeline::default();
+    timeline.apply(&updates[0]);
+    assert!(matches!(&timeline.entries[..], [AgentEntry::Tool {
+        status: AgentToolStatus::Completed, started_ms: None, compaction: Some(c), .. }] if !c.stopped));
 }
 
 #[test]
@@ -2992,6 +3005,40 @@ async fn a_command_left_running_by_a_completed_turn_is_not_a_failure() {
             Vec::new()
         };
         assert_eq!(updates, expected, "turn {status}");
+        acp.kill();
+        native.kill();
+    }
+}
+
+/// How a compaction's row ends when its item completes, and when its turn ends without that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_compaction_ends_with_its_item_or_its_turn() {
+    let failed = json!({"id": "t1", "status": "failed", "error": {"message": "Stream disconnected"}});
+    for (completes, turn, expected) in [
+        (true, json!({"id": "t1", "status": "completed"}), (AgentToolStatus::Completed, false, None)),
+        (false, json!({"id": "t1", "status": "completed"}), (AgentToolStatus::Completed, false, None)),
+        (false, json!({"id": "t1", "status": "interrupted"}), (AgentToolStatus::Failed, true, None)),
+        (false, failed, (AgentToolStatus::Failed, false, Some("Stream disconnected".to_owned()))),
+    ] {
+        let client = Arc::new(Client::default());
+        let (native, acp) = terminal_session(TerminalServer::new(Vec::new(), true), client.clone()).await;
+        let item = json!({"threadId": "s", "turnId": "t1", "item": {"type": "contextCompaction", "id": "k"}});
+        native.notify("item/started", item.clone()).unwrap();
+        if completes {
+            native.notify("item/completed", item).unwrap();
+        }
+        native.notify("turn/completed", json!({"threadId": "s", "turn": turn})).unwrap();
+        until("the compaction to end", || client.of("s").iter().any(|u| u["sessionUpdate"] == "tool_call_update"))
+            .await;
+        let mut timeline = crate::timeline::Timeline::default();
+        client.of("s").iter().for_each(|u| drop(timeline.apply(u)));
+        let [AgentEntry::Tool { status, output, compaction: Some(c), started_ms, ended_ms, .. }] =
+            &timeline.entries[..]
+        else {
+            panic!("{:?}", timeline.entries)
+        };
+        assert_eq!((*status, c.stopped, output.clone()), expected, "{turn}");
+        assert!(started_ms.is_some() && ended_ms.is_some());
         acp.kill();
         native.kill();
     }
