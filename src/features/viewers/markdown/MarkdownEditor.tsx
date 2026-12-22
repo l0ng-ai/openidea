@@ -150,7 +150,7 @@ async function anchorLine(path: string, anchor: string): Promise<number | undefi
 }
 
 function openExternal(url: string) {
-  void openExternalUrl(url).catch(() => {});
+  void openExternalUrl(url, { allowHandlers: true }).catch(() => {});
 }
 
 /** Wrapper that gives each preview image its own ⌘/Ctrl+wheel pan/zoom, like a Mermaid diagram. */

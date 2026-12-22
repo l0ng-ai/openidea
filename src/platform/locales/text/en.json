@@ -68,6 +68,8 @@
   "Last update: {time}": "Last update: {time}",
   "Merge Editors": "Merge Editors",
   "Merge editor": "Merge editor",
+  "URL Handlers": "URL Handlers",
+  "Open {host} links you click inside the IDE instead of the browser": "Open {host} links you click inside the IDE instead of the browser",
   "Monthly limit": "Monthly limit",
   "No Python interpreter configured for the project": "No Python interpreter configured for the project",
   "Not available": "Not available",
