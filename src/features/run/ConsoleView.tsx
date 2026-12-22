@@ -560,7 +560,7 @@ export function ConsoleView({
   const lastRow = folded[folded.length - 1];
   const lineOpen = !!model.openLine && lastRow?.kind === "line" && lines[lastRow.index] === model.openLine;
   const inputInline = !!input && lineOpen;
-  // As in IDEA, output that ends with a line break has an empty line after it, where the caret goes at the end.
+  // Output that ends with a line break has an empty line after it, where the caret goes at the end.
   const endRow = !lineOpen && (!!input || folded.length > 0);
   const [widest] = useState(() => new WidestColumns());
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` marks in-place appends to `lines`

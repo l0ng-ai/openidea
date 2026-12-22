@@ -219,7 +219,7 @@ describe("the Run console's caret", () => {
   it("goes to the start / end of the output with Ctrl+Home / Ctrl+End, following it at the end", () => {
     const { click, press, caret, follows } = setup(OUTPUT);
     click(1, 2);
-    // Output that ends with a line break ends on an empty line, as in IDEA.
+    // Output that ends with a line break ends on an empty line.
     press("End", { ctrlKey: true });
     expect(caret().focus).toEqual({ row: 5, offset: 0 });
     expect(follows.at(-1)).toBe(true);
