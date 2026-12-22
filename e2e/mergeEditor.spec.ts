@@ -744,7 +744,7 @@ test("says when every change is processed and saves the result from the notice",
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
-test("Find opens the editor's find bar over the focused merge pane", async ({ page }) => {
+test("Find opens the editor's find bar over each merge pane", async ({ page }) => {
   await mountMerge(page);
   const host = page.locator("#merge-host");
   await result(page).locator(".cm-line").first().click();
@@ -765,7 +765,8 @@ test("Find opens the editor's find bar over the focused merge pane", async ({ pa
   await theirs.locator(".cm-line").first().click();
   await page.keyboard.press("Meta+R");
   await expect(theirs.getByRole("search", { name: "Find in file" })).toBeVisible();
-  await expect(result(page).getByRole("search")).toHaveCount(0);
+  // Each pane keeps its own bar.
+  await expect(result(page).getByRole("search", { name: "Replace in file" })).toBeVisible();
   await expect(host.locator(".cm-search")).toHaveCount(0);
 });
 
