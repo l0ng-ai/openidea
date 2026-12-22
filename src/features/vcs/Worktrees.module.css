@@ -86,21 +86,16 @@
   padding-inline-end: var(--space-4);
 }
 
-/* A cell's copy button shows on row hover or selection; a hidden one takes no clicks. */
+/* A cell's copy button shows on hovering that cell; a hidden one takes no clicks. */
 .cellCopy {
   opacity: 0;
   pointer-events: none;
 }
 
-.body [role="treeitem"]:hover .cellCopy,
-.body [role="treeitem"][aria-selected="true"] .cellCopy,
+.name:hover .cellCopy,
+.branchCell:hover .cellCopy,
+.pathCell:hover .cellCopy,
 .cellCopy:focus-visible {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-/* A touch screen has no hover: a row's buttons stay visible once it is tapped. */
-:global(:root[data-touch]) .cellCopy {
   opacity: 1;
   pointer-events: auto;
 }
