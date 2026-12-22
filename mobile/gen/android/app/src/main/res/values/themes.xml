@@ -1,6 +1,7 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <!-- Base application theme. -->
+    <!-- Base application theme aligned with Islands Light frame surface. -->
     <style name="Theme.openidea_mobile" parent="Theme.Material3.DayNight.NoActionBar">
-        <!-- Customize your theme here. -->
+        <item name="android:windowBackground">@color/islands_frame_light</item>
+        <item name="android:colorBackground">@color/islands_frame_light</item>
     </style>
 </resources>

@@ -9111,6 +9111,8 @@
   "Reconnecting opens the project again. Unsaved changes in {count} files can't be saved to {host} and will be lost.": "重新连接会重新打开项目。{count} 个文件中未保存的更改无法保存到 {host}，将会丢失。",
   "Reconnecting takes over the remote session and disconnects the other window.": "重新连接会接管远程会话并断开另一个窗口的连接。",
   "Reconnecting to {host}…": "正在重新连接到 {host}…",
+  "Connection is slow — reconnecting…": "网络较慢 — 正在重新连接…",
+  "Offline — waiting for network…": "离线 — 正在等待网络…",
   "Reconnecting…": "正在重新连接…",
   "Record": "记录",
   "Record the source of cherry-picked commits from protected branches": "记录从受保护分支拣选的提交来源",

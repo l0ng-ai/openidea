@@ -10,12 +10,37 @@
   font-size: var(--fs-small);
 }
 .peer {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+.peerText {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+}
+.dot[data-quality="slow"] {
+  background: var(--warning);
+}
+.dot[data-quality="poor"] {
+  background: var(--danger);
 }
 .latency {
   flex: none;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+.latency[data-quality="slow"] {
+  color: var(--warning);
+}
+.latency[data-quality="poor"] {
+  color: var(--danger);
 }

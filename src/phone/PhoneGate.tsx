@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from "react";
+import clsx from "clsx";
 import { listen } from "@tauri-apps/api/event";
 import { executeAction, registerActions } from "@/platform/actions";
 import { emitLocalIdeEvent, onIdeEvent, type IdeEvent, type ProjectInfo } from "@/platform/ipc";
@@ -27,6 +28,8 @@ import {
   type Catalog,
 } from "./catalog";
 import { AddConnection, FolderBrowser, PhoneBrand } from "./connections";
+import type { AndroidNetworkChangeDetail } from "./androidEvents";
+import { triggerHaptic } from "./haptics";
 import { forgetPhoneProject, onPhoneProjectsChanged, registerPhoneOpener, rememberPhoneProject } from "./project";
 import { recoverPhone } from "./recovery";
 import {
@@ -709,14 +712,22 @@ export function PhoneGate({
     const changes = onPhoneProjectsChanged(changed);
     const offline = () => disconnected();
     const check = () => void resumeConnection().catch(report);
+    const onAndroidNetwork = (event: Event) => {
+      const detail = (event as CustomEvent<AndroidNetworkChangeDetail>).detail;
+      if (!detail) return;
+      if (!detail.online) disconnected();
+      else void resumeConnection().catch(report);
+    };
     window.addEventListener("offline", offline);
     window.addEventListener("online", check);
+    window.addEventListener("openidea:network-change", onAndroidNetwork);
     document.addEventListener("visibilitychange", check);
     return () => {
       live = false;
       invalidate();
       window.removeEventListener("offline", offline);
       window.removeEventListener("online", check);
+      window.removeEventListener("openidea:network-change", onAndroidNetwork);
       document.removeEventListener("visibilitychange", check);
       changes();
       offRemote();
@@ -921,6 +932,9 @@ export function PhoneGate({
     if (!current) return null;
     const kind = transportOf(current);
     const isRelayed = kind === "iroh" && !current.via && relayed === true;
+    const highRtt = rttMs !== undefined && rttMs >= 300;
+    const poorRtt = rttMs !== undefined && rttMs >= 1000;
+    const degraded = isRelayed || highRtt;
     return (
       <button
         ref={widgetRef}
@@ -951,6 +965,7 @@ export function PhoneGate({
             cleanup,
             timer: window.setTimeout(() => {
               press.fired = true;
+              triggerHaptic("longPress");
               setQuickMenu(true);
             }, 450),
           };
@@ -985,10 +1000,16 @@ export function PhoneGate({
             <span>{current.name}</span>
             <Icon name="chevron-down" size={14} />
           </strong>
-          {isRelayed ? (
+          {degraded ? (
             <small className={styles.relayed}>
-              <span className={styles.relayDot} aria-hidden="true" />
-              <span>{`${t("Relay")} · ${current.hostName}`}</span>
+              <span className={clsx(styles.relayDot, poorRtt && styles.poorDot)} aria-hidden="true" />
+              <span>
+                {isRelayed
+                  ? highRtt
+                    ? `${t("Relay")} · ${rttMs} ms · ${current.hostName}`
+                    : `${t("Relay")} · ${current.hostName}`
+                  : `${rttMs} ms · ${current.hostName}`}
+              </span>
             </small>
           ) : (
             <small>{current.via ? t`${current.hostName} via ${current.via}` : current.hostName}</small>
@@ -996,7 +1017,7 @@ export function PhoneGate({
         </span>
       </button>
     );
-  }, [current, picker, quickMenu, relayed, t, widgetDetail]);
+  }, [current, picker, quickMenu, relayed, rttMs, t, widgetDetail]);
   const quickMenuItems = useMemo<MenuItem[]>(() => {
     if (!current) return [];
     const items: MenuItem[] = [];
@@ -1025,6 +1046,16 @@ export function PhoneGate({
   const quickStatusTone = !activeHost?.connected ? "neutral" : relayed ? "warning" : "success";
   const ms = rttMs || "<1";
   const quickStatusText = rttMs !== undefined ? `${widgetDetail} · ${t`${ms} ms`}` : widgetDetail;
+  const pullRefresh = async () => {
+    if (!navigator.onLine) return;
+    await syncStatus().catch(report);
+    await Promise.all(
+      [...sessions.current.entries()].map(async ([hostId, session]) => {
+        const host = hostFor(hostId);
+        if (host) await refresh(session, host).catch(report);
+      }),
+    );
+  };
   const projectsProps = {
     hosts: catalog.hosts,
     workspaces,
@@ -1037,7 +1068,10 @@ export function PhoneGate({
     onAllow: (w: Workspace) => void grant(w),
     onFolder: (host: PhoneHost) => void selectHost(host, "folder"),
     onConnections: () => showConnections(),
+    onRefresh: pullRefresh,
   };
+  const screenKey = screen.kind === "connections" && detailHost ? `connections:${detailHost.id}` : screen.kind;
+  const animateScreen = screen.kind !== "loading" && screen.kind !== "projects";
   const notices = !showing && notice;
   return (
     <>
@@ -1045,7 +1079,11 @@ export function PhoneGate({
         <div ref={gate} className={styles.gate} data-phone-bar-surface="">
           {visible && <MessagesHost />}
           {notice}
-          <div className={styles.screen} inert={operation?.initializing}>
+          <div
+            key={screenKey}
+            className={clsx(styles.screen, animateScreen && styles.screenEnter)}
+            inert={operation?.initializing}
+          >
             {screen.kind === "loading" && <PhoneBrand loading />}
             {screen.kind === "projects" && <WorkspaceHome {...projectsProps} />}
             {screen.kind === "connections" &&

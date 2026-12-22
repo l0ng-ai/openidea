@@ -21,6 +21,8 @@ import { Icon } from "@/ui";
 import { backFromPopup, isPopupOpen, topPopupElement } from "@/ui/popupState";
 import { installSwipe, isIOSDevice } from "@/ui/swipe";
 import { dismissPhoneSurface, phoneDetail } from "@/ui/phoneMotion";
+import { installAndroidPredictiveBack } from "@/phone/androidEvents";
+import { triggerHaptic } from "@/phone/haptics";
 import { tx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
 import { Balloons } from "../Notifications";
@@ -97,6 +99,7 @@ function TabButton({
       aria-current={current ? "page" : undefined}
       onClick={() => {
         if (editing) return;
+        if (!current) triggerHaptic("selection");
         if (isTabSlot(tab.page)) openDestination(tab.page);
         else setMobilePage(tab.page);
       }}
@@ -183,6 +186,7 @@ function TabBar({ tabs, current, editing }: { tabs: Tab[]; current: MobilePage; 
       // A long press on the bar edits it (on More).
       onContextMenu={(e) => {
         e.preventDefault();
+        triggerHaptic("longPress");
         setMobilePage("more");
         setEditingTabs(true);
       }}
@@ -334,8 +338,12 @@ export function MobileShell() {
   const wanted = [page, ...pinned].filter((t) => t.startsWith("tool:")).map((t) => t.slice("tool:".length));
   const wantedKey = page === "more" ? null : wanted.join(" ");
   useEffect(() => {
-    if (wantedKey === null) startDeferredFeatures();
-    else for (const id of wantedKey.split(" ").filter(Boolean)) startDeferredFeatures(id);
+    if (wantedKey === null) {
+      // Yield a frame so tapping More paints immediately before registering deferred features.
+      const timer = window.setTimeout(() => startDeferredFeatures(), 40);
+      return () => window.clearTimeout(timer);
+    }
+    for (const id of wantedKey.split(" ").filter(Boolean)) startDeferredFeatures(id);
   }, [wantedKey]);
 
   const titled = (id: string, fallback: string) => {
@@ -424,24 +432,41 @@ export function MobileShell() {
     };
   }, [page, offBar]);
   useEffect(() => {
-    if (!isIOSDevice()) return;
+    const resolveBackTarget = () => {
+      if (!canGoBack()) return null;
+      const layer = isPopupOpen() ? topPopupElement() : active.current;
+      if (!layer) return null;
+      const detail = phoneDetail(layer);
+      if (detail) return detail;
+      if (layer === active.current) return layer;
+      return layer.matches("[data-phone-sheet='page']") ? layer.closest<HTMLElement>("[data-dialog-backdrop]") : null;
+    };
+    const updateParallax = (progress: number) => {
+      const container = active.current?.parentElement;
+      if (!container) return;
+      if (progress > 0) container.style.setProperty("--swipe-progress", progress.toFixed(3));
+      else container.style.removeProperty("--swipe-progress");
+    };
+    if (!isIOSDevice()) {
+      return installAndroidPredictiveBack({
+        canGoBack,
+        target: resolveBackTarget,
+        onProgress: updateParallax,
+      });
+    }
     return installSwipe(window, {
       axis: "x",
       accept: (touch, event) =>
         touch.clientX <= EDGE_SWIPE_WIDTH &&
         canGoBack() &&
         !(event.target as Element).closest("nav, input, textarea, select, [role=slider]"),
-      target: () => {
-        if (!canGoBack()) return null;
-        const layer = isPopupOpen() ? topPopupElement() : active.current;
-        if (!layer) return null;
-        const detail = phoneDetail(layer);
-        if (detail) return detail;
-        if (layer === active.current) return layer;
-        return layer.matches("[data-phone-sheet='page']") ? layer.closest<HTMLElement>("[data-dialog-backdrop]") : null;
-      },
+      target: resolveBackTarget,
+      onProgress: updateParallax,
       // Commit the pop before the browser can paint the outgoing page back at x = 0.
-      complete: () => flushSync(() => goBack()),
+      complete: () => {
+        triggerHaptic("selection");
+        flushSync(() => goBack());
+      },
     });
   }, []);
 

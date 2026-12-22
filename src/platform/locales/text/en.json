@@ -4939,6 +4939,8 @@
   "Reconnecting opens the project again. Unsaved changes in {count} files can't be saved to {host} and will be lost.": "Reconnecting opens the project again. Unsaved changes in {count} files can't be saved to {host} and will be lost.",
   "Reconnecting takes over the remote session and disconnects the other window.": "Reconnecting takes over the remote session and disconnects the other window.",
   "Reconnecting to {host}…": "Reconnecting to {host}…",
+  "Connection is slow — reconnecting…": "Connection is slow — reconnecting…",
+  "Offline — waiting for network…": "Offline — waiting for network…",
   "Reconnecting…": "Reconnecting…",
   "Record the source of cherry-picked commits from protected branches": "Record the source of cherry-picked commits from protected branches",
   "Record where the debugged page spends its time": "Record where the debugged page spends its time",
