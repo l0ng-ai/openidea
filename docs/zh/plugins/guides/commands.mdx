@@ -250,9 +250,11 @@ tooltip = "Current branch" # 最多 1 KiB
 command = "refresh"        # 点击时执行的插件命令
 align = "right"            # left 或 right（默认 right）
 priority = 100             # 0–1000
+when = "workspaceContains:pom.xml" # API 1.26：为 false 时该项隐藏
 ```
 
-声明的状态栏项在代码运行前就会显示。在代码中：
+声明的状态栏项在代码运行前就会显示。`when` 会随文件和上下文键的变化重新求值；隐藏的项连同
+它的点击目标一起消失，代码用 `set_status_item` 设置的项不受影响。在代码中：
 
 - `host::set_status_item(id, &StatusItem { text, tooltip, command })` 在所有窗口中显示或更新状态栏项
   （每个插件最多 8 个；插件空闲时仍保留）；`remove_status_item(id)` 移除。

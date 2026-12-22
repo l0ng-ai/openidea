@@ -21,7 +21,9 @@ import { useRowHeight } from "@/ui/density";
 import type { RunConfig } from "@/platform/ipc";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { useDebugRunSessions } from "@/workbench/contributions";
+import { useProject } from "@/platform/project";
 import { commandLine, configIcon, groupConfigs } from "./configs";
+import { configFolder } from "./configRoot";
 import {
   cmakeChooserConfigs,
   cmakeConfigName,
@@ -226,6 +228,7 @@ function ConfigChooser() {
   const phone = useFormFactor((s) => s.formFactor === "phone");
   const rowHeight = useRowHeight(phone ? 32 : ROW);
   const configs = useRun((s) => s.configs);
+  const project = useProject((s) => s.project);
   const selectedId = useRun((s) => s.selectedId);
   const temporary = useRun((s) => s.temporary);
   const pinned = useRun((s) => s.pinned);
@@ -522,6 +525,7 @@ function ConfigChooser() {
             const c = r.config;
             const name = cmakeConfigName(c);
             const target = c.target ? targetName(c, runTargets) : null;
+            const folder = configFolder(c, project);
             const running = selectedTarget(c.id, sessions, debugSessions);
             return (
               <span className={styles.chooserRow} title={commandLine(c)}>
@@ -536,6 +540,11 @@ function ConfigChooser() {
                 <span className={clsx(styles.chooserName, c.id === selectedId && styles.chooserSelected)} title={name}>
                   {r.indices ? <HighlightedText text={name} indices={r.indices} /> : name}
                 </span>
+                {folder && (
+                  <span className={styles.chooserMuted} title={folder.root}>
+                    {folder.name}
+                  </span>
+                )}
                 {target && (
                   <span className={styles.chooserMuted} title={target}>
                     @ {target}

@@ -3,6 +3,7 @@
 use crate::body::RequestBody;
 use crate::charset;
 use crate::client::{describe, with_scheme};
+use crate::cookies::RequestCookies;
 use crate::env::{Environments, Resolver};
 use crate::parse::{BodyPart, RawRequest};
 use base64::Engine;
@@ -425,6 +426,36 @@ fn same_origin(original: &reqwest::Url, url: &reqwest::Url) -> bool {
         && url.port_or_known_default() == original.port_or_known_default()
 }
 
+/// `headers` as sent to `url`: the sensitive ones dropped unless `keep_sensitive`, and the jar's
+/// cookies for `url` added to the `Cookie` header.
+fn headers_to(
+    headers: &[(String, String)],
+    cookies: &RequestCookies,
+    url: &reqwest::Url,
+    keep_sensitive: bool,
+) -> Vec<(String, String)> {
+    let mut headers: Vec<(String, String)> = headers
+        .iter()
+        .filter(|(k, _)| keep_sensitive || !SENSITIVE_HEADERS.iter().any(|s| k.eq_ignore_ascii_case(s)))
+        .cloned()
+        .collect();
+    let written: Vec<&str> =
+        headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("cookie")).map(|(_, v)| v.as_str()).collect();
+    if let Some(cookie) = cookies.header(url, (!written.is_empty()).then(|| written.join("; ")).as_deref()) {
+        headers.retain(|(k, _)| !k.eq_ignore_ascii_case("cookie"));
+        headers.push(("Cookie".to_owned(), cookie));
+    }
+    headers
+}
+
+/// `req`'s headers as its first hop sends them, for the history.
+pub(crate) fn sent_headers(req: &PreparedRequest, cookies: &RequestCookies) -> Vec<(String, String)> {
+    match req.url.parse() {
+        Ok(url) => headers_to(&req.headers, cookies, &url, true),
+        Err(_) => req.headers.clone(),
+    }
+}
+
 /// The request for one hop: `req`'s headers and body against `url`, the
 /// sensitive headers dropped when the redirect crosses to another origin
 /// (different scheme, host, or port).
@@ -433,15 +464,13 @@ fn request_to(
     method: &reqwest::Method,
     req: &PreparedRequest,
     body: Option<&RequestBody>,
+    cookies: &RequestCookies,
     original: &reqwest::Url,
     url: &reqwest::Url,
 ) -> IdeResult<reqwest::Request> {
-    let keep_sensitive = same_origin(original, url);
     let mut builder = client.request(method.clone(), url.clone());
-    for (k, v) in &req.headers {
-        if keep_sensitive || !SENSITIVE_HEADERS.iter().any(|s| k.eq_ignore_ascii_case(s)) {
-            builder = builder.header(k, v);
-        }
+    for (k, v) in headers_to(&req.headers, cookies, url, same_origin(original, url)) {
+        builder = builder.header(k, v);
     }
     if let Some(body) = body {
         builder = builder.body(body.to_bytes());
@@ -458,7 +487,7 @@ pub(crate) fn check_sendable(req: &PreparedRequest) -> IdeResult<()> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err(IdeError::invalid(format!("invalid request: unsupported URL scheme {}", url.scheme())));
     }
-    request_to(&client, &method, req, None, &url, &url).map(drop)
+    request_to(&client, &method, req, None, &RequestCookies::default(), &url, &url).map(drop)
 }
 
 /// Sends `request`; cancelled when `cancel` fires.
@@ -480,8 +509,13 @@ async fn send(
 /// so a `POST` redirected to `https` on the same host is re-sent as a `POST`.
 /// Sensitive headers (Authorization, cookies, proxy credentials) are not
 /// re-sent across hosts. The followed hops are reported in the response.
+/// Every hop sends the `cookies` that match it and adds the ones it receives.
 /// Cancelled when `cancel` fires.
-pub async fn execute(req: &PreparedRequest, cancel: &CancellationToken) -> IdeResult<HttpResponse> {
+pub async fn execute(
+    req: &PreparedRequest,
+    cookies: &mut RequestCookies,
+    cancel: &CancellationToken,
+) -> IdeResult<HttpResponse> {
     let client = crate::client::shared_without_redirects()?;
     let method = reqwest::Method::from_bytes(req.method.as_bytes())
         .map_err(|_| IdeError::invalid(format!("invalid method {}", req.method)))?;
@@ -493,8 +527,9 @@ pub async fn execute(req: &PreparedRequest, cancel: &CancellationToken) -> IdeRe
     let started = Instant::now();
     let mut response;
     loop {
-        let request = request_to(&client, &method, req, body, &original, &url)?;
+        let request = request_to(&client, &method, req, body, cookies, &original, &url)?;
         response = send(&client, request, cancel).await?;
+        cookies.receive(&url, response.headers());
         let status = response.status();
         if redirects.len() >= MAX_REDIRECTS || !REDIRECT_STATUSES.contains(&status.as_u16()) {
             break;
@@ -829,7 +864,7 @@ mod tests {
             headers: vec![("Content-Type".into(), "application/json".into())],
             body: Some("{}".into()),
         };
-        let r = execute(&req, &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), &CancellationToken::new()).await.unwrap();
         assert_eq!(r.status, 201);
         assert_eq!(r.status_text, "Created");
         assert_eq!(r.body.as_deref(), Some("{\"ok\":true}"));
@@ -860,7 +895,7 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             c.cancel();
         });
-        let err = execute(&req, &cancel).await.unwrap_err();
+        let err = execute(&req, &mut RequestCookies::default(), &cancel).await.unwrap_err();
         assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
     }
 
@@ -877,7 +912,7 @@ mod tests {
                 headers: vec![("Content-Type".into(), "application/json".into())],
                 body: Some("{\"a\":1}".into()),
             };
-            let r = execute(&req, &CancellationToken::new()).await.unwrap();
+            let r = execute(&req, &mut RequestCookies::default(), &CancellationToken::new()).await.unwrap();
             let seen = server.await.unwrap();
             let (head, body) = &seen[1];
             assert_eq!(head.lines().next().unwrap(), "POST /landing HTTP/1.1", "{status_line}");
@@ -908,7 +943,7 @@ mod tests {
             headers: vec![],
             body: Some("{\"a\":1}".into()),
         };
-        let r = execute(&req, &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), &CancellationToken::new()).await.unwrap();
         let seen = server.await.unwrap();
         assert_eq!(seen[1].0.lines().next().unwrap(), "GET /after HTTP/1.1");
         assert_eq!(seen[1].1, "");
@@ -931,7 +966,7 @@ mod tests {
             headers: vec![("Authorization".into(), "Bearer secret".into())],
             body: None,
         };
-        execute(&req, &CancellationToken::new()).await.unwrap();
+        execute(&req, &mut RequestCookies::default(), &CancellationToken::new()).await.unwrap();
         let seen = server.await.unwrap();
         assert!(seen[1].0.to_ascii_lowercase().contains("authorization: bearer secret"), "{}", seen[1].0);
     }
@@ -952,7 +987,7 @@ mod tests {
             headers: vec![("Authorization".into(), "Bearer secret".into())],
             body: Some("{\"a\":1}".into()),
         };
-        let r = execute(&req, &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), &CancellationToken::new()).await.unwrap();
         let seen_a = server_a.await.unwrap();
         let seen_b = server_b.await.unwrap();
         assert!(seen_a[0].0.to_ascii_lowercase().contains("authorization: bearer secret"), "{}", seen_a[0].0);
@@ -976,7 +1011,7 @@ mod tests {
             headers: vec![("Authorization".into(), "Bearer secret".into())],
             body: None,
         };
-        let r = execute(&req, &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), &CancellationToken::new()).await.unwrap();
         let seen_a = server_a.await.unwrap();
         let seen_b = server_b.await.unwrap();
         assert!(seen_a[0].0.to_ascii_lowercase().contains("authorization: bearer secret"), "{}", seen_a[0].0);
@@ -1004,7 +1039,7 @@ mod tests {
             headers: vec![],
             body: None,
         };
-        let r = execute(&req, &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), &CancellationToken::new()).await.unwrap();
         let seen = server.await.unwrap();
         assert_eq!(r.status, 301);
         assert_eq!(r.status_text, "Moved Permanently");
@@ -1027,7 +1062,7 @@ mod tests {
             headers: vec![],
             body: None,
         };
-        let r = execute(&req, &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), &CancellationToken::new()).await.unwrap();
         let seen = server.await.unwrap();
         assert_eq!(r.status, 200);
         assert_eq!(r.body.as_deref(), Some("end"));
