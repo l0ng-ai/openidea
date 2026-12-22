@@ -155,8 +155,6 @@ export function StagingDiff({
   onJumpToSource,
   onClose,
   toolbarActions,
-  combined,
-  fit,
   metadataLoading = false,
 }: DiffEditorProps & { metadataLoading?: boolean }) {
   const data = input.data as DiffData & { middle: DiffSide };
@@ -314,7 +312,7 @@ export function StagingDiff({
   );
 
   const reveal = useCallback(
-    (all: ThreePanes<EditorView>, index: number, focus = true) => {
+    (all: ThreePanes<EditorView>, index: number) => {
       const change = snapshot?.model.changes[index];
       if (!change) return;
       const { pair, chunk } = change;
@@ -333,49 +331,12 @@ export function StagingDiff({
         selection: { anchor: otherHead },
         effects: EditorView.scrollIntoView(otherHead, { y: "center" }),
       });
-      target.dispatch({
-        selection: { anchor: head },
-        effects: combined ? [] : EditorView.scrollIntoView(head, { y: "center" }),
-      });
-      if (focus) target.focus();
-      combined?.scroll(target, head);
+      target.dispatch({ selection: { anchor: head }, effects: EditorView.scrollIntoView(head, { y: "center" }) });
+      target.focus();
       setSelected(index);
     },
-    [snapshot, combined],
+    [snapshot],
   );
-
-  const file = useCallback(
-    (dir: 1 | -1) => {
-      if (combined) return combined.file(dir);
-      const next = chainNeighbour(data, dir);
-      if (!next) return;
-      setPendingFile(0);
-      if (onNeighbour) onNeighbour(next);
-      else void openDiff(next, { preview: true });
-    },
-    [combined, data, onNeighbour],
-  );
-  const step = useCallback(
-    (dir: 1 | -1) => {
-      if (!views.current) return combined?.file(dir);
-      const index = selected < 0 && dir === -1 ? changes.length - 1 : selected + dir;
-      if (index >= 0 && index < changes.length) {
-        setPendingFile(0);
-        reveal(views.current, index);
-      } else if (combined || pendingFile === dir) {
-        file(dir);
-      } else if (chainNeighbour(data, dir)) {
-        setPendingFile(dir);
-      }
-    },
-    [combined, selected, changes.length, reveal, pendingFile, file, data],
-  );
-  const navigate = useCallback(() => {
-    const pending = combined?.take();
-    if (!pending) return;
-    if (typeof pending.move === "number") return step(pending.move);
-    if (views.current) reveal(views.current, pending.move === "first" ? 0 : changes.length - 1, pending.focus);
-  }, [combined, step, reveal, changes.length]);
 
   const onEditors = useCallback(
     (next: ThreePanes<EditorView> | null) => {
@@ -393,8 +354,6 @@ export function StagingDiff({
       if (!next || !shown) return;
       revealedRequest.current = request;
       const remembered = position.current;
-      if (fit && !remembered) return navigate();
-      if (fit) position.current = null;
       // Without a line to show, the diff opens at its first difference, as IDEA's does.
       const to = data.reveal ?? (data.line == null ? "first" : undefined);
       if (!remembered && to && snapshot?.model.changes.length) {
@@ -411,7 +370,7 @@ export function StagingDiff({
       view.focus();
       setSelected(-1);
     },
-    [data.col, data.line, data.lineSide, data.reveal, request, reveal, shown, snapshot, fit, navigate],
+    [data.col, data.line, data.lineSide, data.reveal, request, reveal, shown, snapshot],
   );
   useEffect(() => {
     if (!shown || !views.current || revealedRequest.current === request) return;
@@ -419,9 +378,25 @@ export function StagingDiff({
     onEditors(views.current);
   }, [onEditors, request, shown]);
 
-  useEffect(() => {
-    if (combined && shown && (views.current || error || (full && (!snapshot || snapshot.model.binary)))) navigate();
-  }, [combined, shown, error, full, snapshot, navigate]);
+  const file = (dir: 1 | -1) => {
+    const next = chainNeighbour(data, dir);
+    if (!next) return;
+    setPendingFile(0);
+    if (onNeighbour) onNeighbour(next);
+    else void openDiff(next, { preview: true });
+  };
+  const step = (dir: 1 | -1) => {
+    if (!views.current) return;
+    const index = selected < 0 && dir === -1 ? changes.length - 1 : selected + dir;
+    if (index >= 0 && index < changes.length) {
+      setPendingFile(0);
+      reveal(views.current, index);
+    } else if (pendingFile === dir) {
+      file(dir);
+    } else if (chainNeighbour(data, dir)) {
+      setPendingFile(dir);
+    }
+  };
   const jumpToSource = () => {
     const local = views.current?.[2];
     if (!local || snapshot?.model.texts[2] == null) return;

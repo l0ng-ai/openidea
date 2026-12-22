@@ -685,6 +685,25 @@ fn a_compaction_shows_as_a_tool_call() {
         }
     }
     assert_eq!(tool(&t.entries[0]), ("Compact conversation", AgentToolStatus::Completed, Some("Fixed the lexer")));
+    assert!(matches!(&t.entries[0], AgentEntry::Tool { compaction: Some(c), started_ms: Some(_), .. } if !c.stopped));
+}
+
+#[test]
+fn a_cancelled_compaction_is_stopped_and_a_failed_one_says_why() {
+    let (mut n, mut t) = (Normalizer::default(), Timeline::default());
+    for u in [
+        json!({ "sessionUpdate": "compaction_update", "compactionId": "c1", "status": "in_progress" }),
+        json!({ "sessionUpdate": "compaction_update", "compactionId": "c1", "status": "cancelled" }),
+        json!({ "sessionUpdate": "compaction_update", "compactionId": "c2", "status": "failed", "error": "No quota" }),
+    ] {
+        for v in n.normalize("s", &u) {
+            t.apply(&v);
+        }
+    }
+    let stopped = |e: &AgentEntry| matches!(e, AgentEntry::Tool { compaction: Some(c), .. } if c.stopped);
+    assert_eq!(tool(&t.entries[0]), ("Compact conversation", AgentToolStatus::Failed, None));
+    assert_eq!(tool(&t.entries[1]), ("Compact conversation", AgentToolStatus::Failed, Some("No quota")));
+    assert_eq!((stopped(&t.entries[0]), stopped(&t.entries[1])), (true, false));
 }
 
 #[test]

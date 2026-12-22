@@ -81,6 +81,7 @@ export const DEPLOYMENT_PAGES: PageSpec[] = [
             kind: "select",
             key: "deployment.autoUpload",
             label: "Upload changed files automatically to the default server",
+            hint: "Needs a default server; without one, nothing is uploaded automatically.",
             options: [
               { value: "never", label: "Never" },
               { value: "onExplicitSave", label: "On explicit save action" },

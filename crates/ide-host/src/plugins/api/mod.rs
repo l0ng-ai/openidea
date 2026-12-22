@@ -205,6 +205,18 @@ pub trait PluginWorkspace: Send + Sync {
     }
     /// Removes the Project Structure `plugin` contributes from every open project.
     fn clear_project_structure(&self, _plugin: &str) {}
+    /// Replaces the script libraries `plugin` contributes to the project at `root` and applies
+    /// them (API 1.26).
+    fn set_script_libraries(
+        &self,
+        _plugin: &str,
+        _root: &Path,
+        _libraries: ide_lsp::ScriptLibraries,
+    ) -> Result<(), HostError> {
+        Err(HostError::NotFound("no project is open".into()))
+    }
+    /// Removes the script libraries `plugin` contributes from the open projects whose root `keep` refuses.
+    fn retain_script_libraries(&self, _plugin: &str, _keep: &dyn Fn(&Path) -> bool) {}
     /// Current index of the project rooted at `root`; never reads disk or calls LSP.
     fn symbols(
         &self,
@@ -4091,6 +4103,15 @@ impl HostApi for PluginApi {
         workspace.set_project_structure(self.id(), root, structure)
     }
 
+    fn set_script_libraries(&self, root: &Path, libraries: ide_plugin::ScriptLibraries) -> Result<(), HostError> {
+        let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
+        if !workspace.trusted(root) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        let libraries = super::project_structure::checked_script_libraries(libraries)?;
+        workspace.set_script_libraries(self.id(), root, libraries)
+    }
+
     fn build_maven_projects(&self, root: &Path) -> Result<Vec<ide_plugin::MavenProjectInfo>, HostError> {
         self.require_api("`build.maven-projects`", 23)?;
         let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
@@ -5478,6 +5499,15 @@ impl PluginApi {
         items
             .iter_mut()
             .for_each(|d| d.colors = d.colors.take().filter(|c| c.foreground.is_some() || c.background.is_some()));
+        // Typography (API 1.26): a size outside 50-200% is rejected; an empty override is dropped.
+        for item in &items {
+            if let Some(size) = item.font.as_ref().and_then(|f| f.size_percent)
+                && !(50..=200).contains(&size)
+            {
+                return Err(HostError::Invalid("decoration font size must be 50-200 percent".into()));
+            }
+        }
+        items.iter_mut().for_each(|d| d.font = d.font.take().filter(|f| !f.is_empty()));
         // Hover-card actions (API 1.21): bounded, and each command must be one the plugin declares.
         for item in &items {
             if item.actions.len() > 4 {
@@ -5514,9 +5544,11 @@ impl PluginApi {
         }) {
             return Err(HostError::Invalid("a label is 1-8 characters on one line".into()));
         }
-        // An item with its own colors (API 1.17) may leave the style empty, and so may a label.
+        // An item with its own colors (API 1.17) may leave the style empty, and so may a
+        // label or a typography override (API 1.26).
         items.retain(|d| {
-            decoration_style(&d.style) || (d.style.is_empty() && (d.colors.is_some() || d.label.is_some()))
+            decoration_style(&d.style)
+                || (d.style.is_empty() && (d.colors.is_some() || d.label.is_some() || d.font.is_some()))
         });
         if items.iter().any(|d| d.range.start > d.range.end) {
             return Err(HostError::Invalid("reversed decoration range".into()));

@@ -483,6 +483,29 @@ impl PluginWorkspace for HostWorkspace {
         Ok(())
     }
 
+    fn set_script_libraries(
+        &self,
+        plugin: &str,
+        root: &Path,
+        libraries: ide_lsp::ScriptLibraries,
+    ) -> Result<(), HostError> {
+        let project = self
+            .projects()
+            .into_iter()
+            .find(|p| p.root == root && !p.light)
+            .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
+        project.lsp.set_script_libraries(plugin, libraries);
+        Ok(())
+    }
+
+    fn retain_script_libraries(&self, plugin: &str, keep: &dyn Fn(&Path) -> bool) {
+        for project in self.projects() {
+            if !keep(&project.root) {
+                project.lsp.set_script_libraries(plugin, Default::default());
+            }
+        }
+    }
+
     fn clear_project_structure(&self, plugin: &str) {
         let Some(host) = self.0.upgrade() else { return };
         for project in self.projects() {

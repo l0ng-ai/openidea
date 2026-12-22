@@ -242,7 +242,8 @@ for (const softWrap of [false, true]) {
     const heights = await log.evaluate((el) =>
       [...el.querySelectorAll("[data-index]")].map((row) => Math.round(row.getBoundingClientRect().height)),
     );
-    expect(heights).toHaveLength(3);
+    // The output's three lines and the empty one after its last line break.
+    expect(heights).toHaveLength(4);
     expect(new Set(heights).size).toBe(1);
     expect(heights[0]).toBeGreaterThan(0);
 
@@ -255,8 +256,8 @@ for (const softWrap of [false, true]) {
       return selection.toString();
     });
     expect(selected).not.toContain("\u200b");
-    // Chromium drops the trailing break of a selection; the blank line in the middle stays one.
-    expect(selected.split("\n")).toEqual(["first", "", "second"]);
+    // The blank line in the middle stays one, and so does the output's last line break.
+    expect(selected.split("\n")).toEqual(["first", "", "second", ""]);
   });
 }
 

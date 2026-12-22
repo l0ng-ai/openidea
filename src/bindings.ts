@@ -1545,7 +1545,7 @@ export const commands = {
 	/**  Cancellable code actions with the kinds the servers advertise (Refactor This, refactoring availability). */
 	lspCodeActionQuery: (request: RequestId, doc: DocId, range: Range, only: string[]) => typedError<CodeActionQuery, IdeError>(__TAURI_INVOKE("lsp_code_action_query", { request, doc, range, only })),
 	lspCodeActions: (doc: DocId, range: Range, only: string[]) => typedError<CodeAction[], IdeError>(__TAURI_INVOKE("lsp_code_actions", { doc, range, only })),
-	lspCodeLens: (doc: DocId) => typedError<CodeLens[], IdeError>(__TAURI_INVOKE("lsp_code_lens", { doc })),
+	lspCodeLens: (doc: DocId, implementations: boolean) => typedError<CodeLens[], IdeError>(__TAURI_INVOKE("lsp_code_lens", { doc, implementations })),
 	/**  How the server that reported `color` writes it with new components. */
 	lspColorPresentations: (doc: DocId, color: DocumentColor) => typedError<ColorPresentation[], IdeError>(__TAURI_INVOKE("lsp_color_presentations", { doc, color })),
 	lspCompletion: (request: RequestId, doc: DocId, pos: Pos, trigger: string | null) => typedError<CompletionList_Serialize, IdeError>(__TAURI_INVOKE("lsp_completion", { request, doc, pos, trigger })),
@@ -3686,12 +3686,6 @@ export const commands = {
 	author?: string | null,
 	authorDate?: string | null,
 } | null, IdeError>(__TAURI_INVOKE("vcs_review_apply_commit", { repo, request })),
-	/**  Page through a pinned first-parent range, oldest first. */
-	vcsReviewCommits: (repo: string, range: ReviewRange, offset: number, request: RequestId) => typedError<ReviewPage, IdeError>(__TAURI_INVOKE("vcs_review_commits", { repo, range, offset, request })),
-	/**  Line counts and review fingerprints for up to 100 files from a summary. */
-	vcsReviewDetails: (repo: string, endpoints: ReviewEndpoints, paths: ChangedFile[], request: RequestId) => typedError<ReviewFileDetail[], IdeError>(__TAURI_INVOKE("vcs_review_details", { repo, endpoints, paths, request })),
-	/**  Resolve the review base and count changes, optionally returning their paths. */
-	vcsReviewSummary: (repo: string, target: BranchReviewTarget, detail: ReviewDetail, request: RequestId) => typedError<ReviewSummary, IdeError>(__TAURI_INVOKE("vcs_review_summary", { repo, target, detail, request })),
 	vcsRevisionChildren: (repo: string | null, revision: string, directory: string) => typedError<string[], IdeError>(__TAURI_INVOKE("vcs_revision_children", { repo, revision, directory })),
 	vcsRevisionFiles: (repo: string | null, revision: string) => typedError<string[], IdeError>(__TAURI_INVOKE("vcs_revision_files", { repo, revision })),
 	/**
@@ -4533,6 +4527,15 @@ export type AgentCommit = {
 	files: AgentChange[],
 };
 
+/**  What an [`AgentEntry::Tool`] call that compacted the conversation reported. */
+export type AgentCompaction = {
+	/**  Tokens in the context before and after, when the agent reported them. */
+	preTokens?: number | null,
+	postTokens?: number | null,
+	/**  It was cancelled or cut off (the call's status is `Failed`), rather than failing itself. */
+	stopped?: boolean,
+};
+
 /**  A setting chosen for a new task, by [`AgentConfigOption::id`]. */
 export type AgentConfigChoice = {
 	id: string,
@@ -4665,7 +4668,9 @@ rawCommand?: string | null;
 /**  The purpose the agent supplied for this command. */
 description?: string | null; 
 /**  Structured provenance (MCP server/tool, skill, memory, plugin, confidence, permission wait). */
-attribution?: AgentToolAttribution | null } | { type: "plan"; items: AgentPlanItem[]; 
+attribution?: AgentToolAttribution | null; 
+/**  Set on the call that stands for a compaction of the conversation. */
+compaction?: AgentCompaction | null } | { type: "plan"; items: AgentPlanItem[]; 
 /**  What the plan works toward, when the agent states it (Codex's plan explanation). */
 explanation?: string | null } | 
 /**  A subagent the agent started: its own session, whose entries are listed separately. */
@@ -7906,12 +7911,6 @@ export type BranchRebasePlan = {
 	onto: string,
 };
 
-/**
- *  A range compares the first parent of its oldest commit to the newest
- *  commit, or to the working tree when it includes Uncommitted.
- */
-export type BranchReviewTarget = { kind: "all"; base: string | null } | { kind: "uncommitted" } | { kind: "range"; oldest: string; newest: string | null };
-
 export type BranchUpdate = BranchUpdate_Serialize | BranchUpdate_Deserialize;
 
 /**  What Update Selected did to one local branch. */
@@ -10557,6 +10556,57 @@ export type DecorationColors = {
 	background: string | null,
 };
 
+/**
+ *  Typography override of an editor decoration (API 1.26). Unset dimensions
+ *  keep the decoration's normal styling.
+ */
+export type DecorationFont = DecorationFont_Serialize | DecorationFont_Deserialize;
+
+/**  Font family of a decoration (API 1.26). */
+export type DecorationFontFamily = 
+/**  The editor's configured font family. */
+"editor" | 
+/**  The monospace font family. */
+"monospace" | 
+/**  The UI font family. */
+"ui";
+
+/**  Font style of a decoration (API 1.26). */
+export type DecorationFontStyle = "normal" | "italic";
+
+/**  Font weight of a decoration (API 1.26). */
+export type DecorationFontWeight = "normal" | "medium" | "semibold" | "bold";
+
+/**
+ *  Typography override of an editor decoration (API 1.26). Unset dimensions
+ *  keep the decoration's normal styling.
+ */
+export type DecorationFont_Deserialize = {
+	/**  Font family; `None` keeps the editor font. */
+	family?: DecorationFontFamily | null,
+	/**  Font size as a percentage of the editor font size, 50-200. */
+	sizePercent?: number | null,
+	/**  Font weight. */
+	weight?: DecorationFontWeight | null,
+	/**  Font style. */
+	style?: DecorationFontStyle | null,
+};
+
+/**
+ *  Typography override of an editor decoration (API 1.26). Unset dimensions
+ *  keep the decoration's normal styling.
+ */
+export type DecorationFont_Serialize = {
+	/**  Font family; `None` keeps the editor font. */
+	family?: DecorationFontFamily | null,
+	/**  Font size as a percentage of the editor font size, 50-200. */
+	sizePercent?: number | null,
+	/**  Font weight. */
+	weight?: DecorationFontWeight | null,
+	/**  Font style. */
+	style?: DecorationFontStyle | null,
+};
+
 /**  A plugin-owned editor or project-tree decoration set for one file. */
 export type DecorationSet = DecorationSet_Serialize | DecorationSet_Deserialize;
 
@@ -10603,6 +10653,8 @@ export type Decoration_Deserialize = {
 	 *  (an empty range) instead of marking it.
 	 */
 	label?: string | null,
+	/**  Typography override for the decoration (API 1.26 `set-fonts` / `set-label-fonts`). */
+	font?: DecorationFont_Deserialize | null,
 };
 
 /**  An editor decoration. */
@@ -10628,6 +10680,8 @@ export type Decoration_Serialize = {
 	 *  (an empty range) instead of marking it.
 	 */
 	label?: string | null,
+	/**  Typography override for the decoration (API 1.26 `set-fonts` / `set-label-fonts`). */
+	font?: DecorationFont_Serialize | null,
 };
 
 export type DefaultPushTarget = {
@@ -12027,6 +12081,12 @@ export type EventKind = "document-changed" | "websocket-ready" | "file-closed" |
 "input-method-changed" | "run-started" | "run-output" | "run-exited" | "terminal-exited" | "content-tab-action" | "diff-review-action" | "extensions-changed" | "file-opened" | "file-saved" | "files-changed" | "editor-focused" | "caret-moved" | "action-performed" | "vcs-changed" | 
 /**  Problems of the window's files changed (a language server or a report). */
 "problems-changed" | 
+/**
+ *  Problems of specific files changed (API 1.26): JSON `{paths, full}`.
+ *  `paths` are bounded, deduplicated workspace paths; `full` asks for a full
+ *  `problems` refresh when the change cannot be described by paths.
+ */
+"problems-changed-paths" | 
 /**  A project was closed (or its window closed): the project root path. */
 "project-closed" | 
 /**  Paths outside the project watched with `events.watch-paths` changed (API 1.18). */
@@ -18746,6 +18806,21 @@ export type ProblemSeverity = "info" | "warning" | "error" |
 "fatal";
 
 /**
+ *  Paths whose problems changed, delivered to `problems-changed-paths`
+ *  subscribers (API 1.26).
+ */
+export type ProblemsChangedPathsEvent = {
+	/**  Deduplicated workspace paths whose problems changed. */
+	paths?: string[],
+	/**
+	 *  The host could not name the changed files (for example a local
+	 *  diagnostics update or a burst above the path bound): re-read all
+	 *  problems with `problems(None)`.
+	 */
+	full?: boolean,
+};
+
+/**
  *  One process inside a multi-process [`ProcessMemory`] row: either the root
  *  process's own footprint (`is_self = true`) or a descendant process.
  */
@@ -20124,33 +20199,10 @@ export type ReviewComment = {
 	date: string,
 };
 
-export type ReviewCommit = {
-	id: string,
-	parents: string[],
-	subject: string,
-};
-
-export type ReviewDetail = "count" | "files";
-
-/**  A missing left side is the empty tree. A missing right side is the worktree. */
-export type ReviewEndpoints = {
-	from: string | null,
-	to: string | null,
-};
-
 export type ReviewFile = {
 	name: string,
 	comparisonKey: string,
 	status: ReviewStatus,
-};
-
-export type ReviewFileDetail = {
-	path: string,
-	added: number | null,
-	removed: number | null,
-	/**  Missing for files that could not be fully read within the preview limits. */
-	viewed: string | null,
-	snapshot: string | null,
 };
 
 export type ReviewModel = {
@@ -20159,22 +20211,6 @@ export type ReviewModel = {
 	toolbar: ViewButton[],
 	status: string | null,
 };
-
-export type ReviewPage = {
-	total: number,
-	commits: ReviewCommit[],
-};
-
-/**
- *  A first-parent walk. For parent N of a merge, exclude the preceding parents
- *  as well as everything already excluded by the enclosing walk.
- */
-export type ReviewRange = {
-	tip: string,
-	exclude: string[],
-};
-
-export type ReviewReason = "unborn" | "detached" | "onBase" | "missingBase" | "noCommonAncestor";
 
 export type ReviewReply = { kind: "mounted"; value: string } | { kind: "fallback" } | { kind: "model"; value: ReviewModel } | { kind: "message"; value: string } | { kind: "diff"; value: FileDiff } | { kind: "opened"; value: {
 	diff: FileDiff,
@@ -20197,17 +20233,6 @@ export type ReviewRow = {
 export type ReviewSide = "left" | "right";
 
 export type ReviewStatus = "added" | "modified" | "deleted" | "renamed" | "copied" | "untracked" | "conflicted" | "typeChanged";
-
-export type ReviewSummary = {
-	head: string | null,
-	branch: string | null,
-	base: string | null,
-	mergeBase: string | null,
-	reason: ReviewReason | null,
-	endpoints: ReviewEndpoints,
-	total: number,
-	files: ChangedFile[] | null,
-};
 
 export type ReviewTarget = {
 	rowKey: string,
@@ -24373,6 +24398,11 @@ export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged }
 { kind: "inputMethodChanged"; value: InputMethodChangedEvent } | { kind: "fileOpened"; value: string } | { kind: "fileSaved"; value: string } | { kind: "filesChanged"; value: FilesChanged } | { kind: "editorFocused"; value: string | null } | { kind: "caretMoved"; value: CaretMoved } | { kind: "actionPerformed"; value: ActionPerformed } | { kind: "vcsChanged"; value: string } | 
 /**  Problems of the window's files changed; plugins re-read `problems`. */
 { kind: "problemsChanged" } | 
+/**
+ *  Problems of specific files changed (API 1.26); plugins re-read those
+ *  paths with `problems(Some(path))` or everything on `full`.
+ */
+{ kind: "problemsChangedPaths"; value: ProblemsChangedPathsEvent } | 
 /**  A project closed (API 1.18); payload is the canonical absolute root path. */
 { kind: "projectClosed"; value: string } | 
 /**

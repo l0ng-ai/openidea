@@ -1166,9 +1166,6 @@ vcs_restore_tag                              trusted            project_host bin
 vcs_restore_unstaged                         trusted            project_host bindings async
 vcs_revert_resolved                          trusted            project_host bindings async
 vcs_review_apply_commit                      always             project_host bindings async
-vcs_review_commits                           always             project_host bindings async
-vcs_review_details                           always             project_host bindings async
-vcs_review_summary                           always             project_host bindings async
 vcs_revision_children                        always             project_host bindings async
 vcs_revision_files                           always             project_host bindings async
 vcs_reword                                   trusted            project_host bindings async

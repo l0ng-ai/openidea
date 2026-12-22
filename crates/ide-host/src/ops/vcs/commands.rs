@@ -3146,57 +3146,6 @@ pub async fn vcs_compare_paths(
     result
 }
 
-/// Resolve the review base and count changes, optionally returning their paths.
-#[command(trust = always)]
-pub async fn vcs_review_summary(
-    host: &Host,
-    window: &str,
-    repo: PathBuf,
-    target: BranchReviewTarget,
-    detail: ReviewDetail,
-    request: RequestId,
-) -> IdeResult<ReviewSummary> {
-    let project = host.project(window)?;
-    let cancel = host.begin_project_read_request(window, request);
-    let result = blocking(move || project.repos().review_summary(&repo, &target, detail, &cancel)).await;
-    host.end_request(request);
-    result
-}
-
-/// Page through a pinned first-parent range, oldest first.
-#[command(trust = always)]
-pub async fn vcs_review_commits(
-    host: &Host,
-    window: &str,
-    repo: PathBuf,
-    range: ReviewRange,
-    offset: u32,
-    request: RequestId,
-) -> IdeResult<ReviewPage> {
-    let project = host.project(window)?;
-    let cancel = host.begin_project_read_request(window, request);
-    let result = blocking(move || project.repos().review_commits(&repo, &range, offset, &cancel)).await;
-    host.end_request(request);
-    result
-}
-
-/// Line counts and review fingerprints for up to 100 files from a summary.
-#[command(trust = always)]
-pub async fn vcs_review_details(
-    host: &Host,
-    window: &str,
-    repo: PathBuf,
-    endpoints: ReviewEndpoints,
-    paths: Vec<ChangedFile>,
-    request: RequestId,
-) -> IdeResult<Vec<ReviewFileDetail>> {
-    let project = host.project(window)?;
-    let cancel = host.begin_project_read_request(window, request);
-    let result = blocking(move || project.repos().review_details(&repo, &endpoints, &paths, &cancel)).await;
-    host.end_request(request);
-    result
-}
-
 /// Compare with Local: tracked files that differ between `rev` and the working tree.
 #[command(trust = always)]
 pub async fn vcs_diff_with_worktree(
@@ -3986,9 +3935,6 @@ ide_command::domain!(
     vcs_commit_selection_changes,
     vcs_compare_paths,
     vcs_compare_scope,
-    vcs_review_summary,
-    vcs_review_commits,
-    vcs_review_details,
     vcs_config_get,
     vcs_config_get_bool,
     vcs_signing_config,

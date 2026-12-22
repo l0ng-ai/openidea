@@ -46,6 +46,7 @@ import {
   revealOpened,
   runScriptFileOn,
   sourceById,
+  tableDropTarget,
   tablesKey,
   targetLabel,
   toggleSeparateProceduresAndFunctions,
@@ -619,11 +620,17 @@ export function registerDatabaseTreeActions(): () => void {
         // The menu snapshots visible rows; the keyboard acts on the current selection.
         if (Array.isArray(arg) && !arg.every(isNode)) return;
         const nodes: DbNode[] = Array.isArray(arg) ? arg : nodesFrom(arg);
-        if (Array.isArray(arg) || nodes.some((node) => node.kind === "database")) {
+        if (nodes.some((node) => node.kind === "database")) {
           const target = databaseDropTarget(nodes);
           if (target) openDialog(target);
           return;
         }
+        if (nodes.some((node) => node.kind === "table")) {
+          const target = tableDropTarget(nodes);
+          if (target) openDialog(target);
+          return;
+        }
+        if (Array.isArray(arg)) return;
         const sources = sourcesFrom(arg);
         if (sources.length > 1) return void removeSources(sources.map((source) => source.source));
         const n = nodeFrom(arg);
@@ -631,9 +638,10 @@ export function registerDatabaseTreeActions(): () => void {
         if (n.kind === "sourceFolder") return void removeSourceFolder(n.folder);
         const id = nodeTarget(n);
         if (n.kind === "source") return void removeSources([n.source]);
-        if (n.kind === "database") return; // A deselected lead is not a drop target.
+        if (n.kind === "database" || n.kind === "table") return; // A deselected lead is not a drop target.
         const o = objectOf(n);
-        if (id && o && canDrop(driverOf(id), o)) openDialog({ kind: "drop", id, object: o });
+        if (id && o && canDrop(driverOf(id), o) && !sourceById(id)?.readOnly)
+          openDialog({ kind: "drop", id, objects: [o] });
       },
     }),
     tree({

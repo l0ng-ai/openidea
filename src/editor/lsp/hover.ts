@@ -420,7 +420,7 @@ export async function hoverSource(view: EditorView, pos: number) {
       if (!entry) return tooltip;
       // The same documentation view as F1's popup: links open in place, ← / →, Edit Source.
       dom.classList.add("cm-lsp-hover-doc");
-      const doc = hoverDoc(entry, () => view.dispatch({ effects: closeHoverTooltips }));
+      const doc = hoverDoc(entry, () => view.dispatch({ effects: closeHoverTooltips }), view.themeClasses);
       const unmountDoc = mountHoverDoc(dom.appendChild(document.createElement("div")), doc);
       tooltip.destroy = unmountDoc;
       if (source && contextAtHover) {

@@ -1236,6 +1236,13 @@ impl Session {
                         let msg = json!({ "type": "assistant", "message": e.get("message"), "parent_tool_use_id": Value::Null });
                         updates.extend(st.tr.on_message(&msg));
                     }
+                    Some("system") if e.get("subtype").and_then(Value::as_str) == Some("compact_boundary") => {
+                        let n = |k: &str| e.pointer(&format!("/compactMetadata/{k}"));
+                        let msg = json!({ "type": "system", "subtype": "compact_boundary", "uuid": e.get("uuid"),
+                            "compact_metadata": { "pre_tokens": n("preTokens"), "post_tokens": n("postTokens"),
+                                "duration_ms": n("durationMs") } });
+                        updates.extend(st.tr.on_message(&msg));
+                    }
                     _ => {}
                 }
             }
@@ -1267,6 +1274,7 @@ impl Session {
             if st.cancel_at.take().is_some_and(|t| t.elapsed() < EARLY_CANCEL) {
                 return Ok(TurnEnd::Stop("cancelled"));
             }
+            st.tr.new_turn();
             let (tx, rx) = oneshot::channel();
             st.turn = Some(Turn {
                 uuids: vec![uuid],
@@ -1386,7 +1394,12 @@ impl Session {
         if proc.kill.is_cancelled() || !current {
             return;
         }
-        let updates = self.st.lock().tr.stop_children();
+        let updates = {
+            let mut st = self.st.lock();
+            let mut updates = st.tr.stop_children();
+            updates.extend(st.tr.stop_compaction());
+            updates
+        };
         let Some(shim) = self.shim() else { return };
         shim.notify(updates);
         self.fail_turn(&exit_message(&proc.output.lock()));
@@ -1459,6 +1472,8 @@ impl Session {
                         st.sends_now = capabilities.iter().any(|c| c == "interrupt_send_now_v1");
                     }
                     Some("status") => {
+                        let cancelled = st.turn.as_ref().is_some_and(|t| t.cancelled);
+                        updates.extend(st.tr.on_compact_status(&msg, cancelled));
                         if let Some(mode) = msg.get("permissionMode").and_then(Value::as_str)
                             && mode != st.settings.mode
                         {
@@ -1611,9 +1626,13 @@ impl Session {
             };
             let n = |k: &str| usage.get(k).and_then(Value::as_u64);
             let (Some(used), Some(size)) = (n("totalTokens"), n("maxTokens").filter(|m| *m > 0)) else { return };
-            let update = me.st.lock().tr.on_context_usage(used, size);
+            let updates = {
+                let mut st = me.st.lock();
+                let usage = st.tr.on_context_usage(used, size);
+                std::iter::once(usage).chain(st.tr.on_compacted_usage(used)).collect()
+            };
             if let Some(shim) = me.shim() {
-                shim.notify(vec![update]);
+                shim.notify(updates);
             }
         });
     }

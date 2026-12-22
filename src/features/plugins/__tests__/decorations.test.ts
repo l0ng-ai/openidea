@@ -159,6 +159,98 @@ it("draws inline labels over the character they mark without adding text, and ma
   await vi.waitFor(() => expect(drawn()).toEqual([]));
 });
 
+it("applies typography overrides to marks, after labels, and inline labels", async () => {
+  const at = (col: number) => ({ line: 0, col });
+  const full = { family: "editor" as const, sizePercent: 150, weight: "bold" as const, style: "italic" as const };
+  const styled = {
+    range,
+    style: "highlight",
+    hover: null,
+    after: " + note",
+    markdownHover: null,
+    colors: null,
+    font: full,
+  };
+  setPluginDecorations("test", [{ ...set(), items: [styled] }]);
+  const styleText = (el: Element | null | undefined) => el?.getAttribute("style") ?? "";
+  const mark = [...editor.view.contentDOM.querySelectorAll<HTMLElement>("span")].find((el) => el.textContent === "te");
+  expect(styleText(mark)).toContain("font-family: var(--openidea-editor-font, var(--font-mono))");
+  expect(styleText(mark)).toContain("font-size: 150%");
+  expect(styleText(mark)).toContain("font-weight: 700");
+  expect(styleText(mark)).toContain("font-style: italic");
+  const after = editor.view.dom.querySelector(".cm-plugin-after")?.firstElementChild;
+  expect(styleText(after)).toContain("font-size: 150%");
+  expect(styleText(after)).toContain("font-weight: 700");
+
+  // A partial override only sets its own dimension, and an empty style is kept when font is set.
+  setPluginDecorations("test", [
+    {
+      ...set(),
+      items: [
+        {
+          range,
+          style: "",
+          hover: null,
+          after: null,
+          markdownHover: null,
+          colors: null,
+          font: { weight: "semibold" as const },
+        },
+        {
+          range: { start: at(0), end: at(0) },
+          style: "",
+          hover: null,
+          after: null,
+          markdownHover: null,
+          colors: null,
+          label: "L",
+          font: { family: "ui" as const, sizePercent: 80, weight: "medium" as const, style: "normal" as const },
+        },
+      ],
+    },
+  ]);
+  await vi.waitFor(() =>
+    expect(
+      [...editor.view.contentDOM.querySelectorAll<HTMLElement>("span")].some((el) => el.textContent === "te"),
+    ).toBe(true),
+  );
+  const partial = [...editor.view.contentDOM.querySelectorAll<HTMLElement>("span")].find(
+    (el) => el.textContent === "te",
+  );
+  expect(styleText(partial)).toContain("font-weight: 600");
+  expect(styleText(partial)).not.toContain("font-family");
+  expect(styleText(partial)).not.toContain("font-size");
+  const label = editor.view.contentDOM.querySelector<HTMLElement>('[data-label="L"]')!;
+  expect(label.style.getPropertyValue("--label-font-family")).toBe("var(--font-ui)");
+  expect(label.style.getPropertyValue("--label-font-size")).toBe("80%");
+  expect(label.style.getPropertyValue("--label-font-weight")).toBe("500");
+  expect(label.style.getPropertyValue("--label-font-style")).toBe("normal");
+
+  // Invalid or unknown font values are dropped defensively rather than injected.
+  setPluginDecorations("test", [
+    {
+      ...set(),
+      items: [
+        {
+          range,
+          style: "",
+          hover: null,
+          after: null,
+          markdownHover: null,
+          colors: null,
+          font: { family: "serif" as never, sizePercent: 20, weight: "heavy" as never, style: "oblique" as never },
+        },
+      ],
+    },
+  ]);
+  await vi.waitFor(() =>
+    expect(
+      [...editor.view.contentDOM.querySelectorAll<HTMLElement>("span")].some((el) => el.textContent === "te"),
+    ).toBe(false),
+  );
+  setPluginDecorations("test", []);
+});
+
 it("draws a label that would cross the text's right edge leftwards from its character", async () => {
   const label = (text: string, col: number) => ({
     range: { start: { line: 0, col }, end: { line: 0, col } },

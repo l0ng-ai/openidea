@@ -106,11 +106,9 @@ export function syncSteps(choices: Record<string, SyncChoice>): { path: string; 
     .map(([path, action]) => ({ path, action }));
 }
 
-/** The server an action uses: `id`, else the default server, else the only one. */
+/** The server an action uses: `id`, else the default server; null when there is no default. */
 export function resolveServer(settings: DeploymentSettingsValid, id: string | null): DeploymentServerValid | null {
-  const { servers, defaultServer } = settings;
-  if (id) return servers.find((s) => s.id === id) ?? null;
-  return servers.find((s) => s.id === defaultServer) ?? (servers.length === 1 ? servers[0]! : null);
+  return settings.servers.find((s) => s.id === (id || settings.defaultServer)) ?? null;
 }
 
 export const serverLabel = (s: Pick<DeploymentServerValid, "id" | "name">) => s.name.trim() || s.id;
@@ -245,6 +243,7 @@ export function remoteHostOptions(
   return rows;
 }
 
+/** The target `id`, else the default server or the default group's first server; null when there is no default. */
 export function resolveRemoteHostTarget(
   deployment: DeploymentSettingsValid,
   sshConfigs: readonly SshConfigValid[],
@@ -253,18 +252,18 @@ export function resolveRemoteHostTarget(
 ): RemoteHostTarget | null {
   const all = remoteHostTargets(deployment, sshConfigs, p2pHosts);
   if (id) return all.find((t) => t.id === id) ?? null;
-  const def = resolveServer(deployment, null);
-  return (def ? all.find((t) => t.kind === "deployment" && t.id === def.id) : null) ?? all[0] ?? null;
+  const def = resolveServer(deployment, null) ?? defaultGroup(deployment)?.servers[0];
+  return all.find((t) => t.kind === "deployment" && t.id === def?.id) ?? null;
 }
 
-/** The default target when it is a server group: its name and servers, in upload order. */
+/** The default target when it is a server group with servers: its name and servers, in upload order. */
 export function defaultGroup(
   settings: DeploymentSettingsValid,
 ): { name: string; servers: DeploymentServerValid[] } | null {
   const group = settings.groups.find((g) => g.id === settings.defaultServer);
   if (!group) return null;
   const servers = group.servers.flatMap((id) => settings.servers.find((s) => s.id === id) ?? []);
-  return { name: group.name.trim() || group.id, servers };
+  return servers.length ? { name: group.name.trim() || group.id, servers } : null;
 }
 
 /** Transfer entries of the Deployment menu: named after the default server, choosers when there are several. */
