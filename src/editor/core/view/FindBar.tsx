@@ -390,6 +390,8 @@ export function FindBar({ paneId }: { paneId: string }) {
 
 export interface FindPanelProps {
   target: FindTarget;
+  /** Focus moved into the bar. */
+  onFocus?: () => void;
   /** Changes when the target's view does (another tab, a rebuilt viewer). */
   version: unknown;
   replace: boolean;
@@ -401,7 +403,7 @@ export interface FindPanelProps {
   onClose(): void;
 }
 
-export function FindPanel({ target, version, replace, seq, onReplaceShown, onClose }: FindPanelProps) {
+export function FindPanel({ target, version, replace, seq, onFocus, onReplaceShown, onClose }: FindPanelProps) {
   const id = target.id;
   const lastOptions = useFindOptions();
   const opts = useFindSessions((s) => s[id]) ?? lastOptions;
@@ -658,6 +660,7 @@ export function FindPanel({ target, version, replace, seq, onReplaceShown, onClo
       <div
         ref={panelRef}
         onFocusCapture={() => {
+          onFocus?.();
           focusedTarget = target;
           setContext("findBarFocus", true);
           setContext(

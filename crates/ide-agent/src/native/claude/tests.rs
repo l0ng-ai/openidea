@@ -1455,6 +1455,33 @@ async fn a_background_wake_without_session_state_can_be_stopped() {
     assert!(cli.errors.lock().is_empty(), "{:?}", cli.errors.lock());
 }
 
+/// Claude Code sends its suggestion after the turn; one that comes once the next prompt runs is
+/// about the conversation before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn suggests_the_next_prompt_between_turns() {
+    let suggestion = |text: &str| Frame::Cli(json!({ "type": "prompt_suggestion", "suggestion": text }));
+    let mut process = load_fixture("simple").remove(0);
+    process.extend([
+        suggestion("add unit tests for it"),
+        Frame::Shim(json!({"type": "user", "uuid": "next-prompt"})),
+        suggestion("too late"),
+        Frame::Cli(json!({"type": "result", "origin": {"kind": "human"}, "user_message_uuid": "next-prompt"})),
+    ]);
+    let cli = replay_cli(vec![process]);
+    let (dir, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let h = Harness::connect(cli.clone(), dir.path().into(), dir.path().join("p"), cwd.path().into(), Vec::new()).await;
+    let s = h.new_session().await;
+    h.prompt(&s, "start").await.unwrap();
+    h.settle().await;
+    h.prompt(&s, "next").await.unwrap();
+    h.settle().await;
+    let suggested = h.updates(&s, "prompt_suggestions_update");
+    assert_eq!(suggested.len(), 1, "{suggested:?}");
+    assert_eq!(suggested[0]["suggestions"][0]["prompt"][0]["text"], "add unit tests for it");
+    assert_eq!(cli.sent.lock()[0][0]["request"]["promptSuggestions"], true);
+    assert!(cli.errors.lock().is_empty(), "{:?}", cli.errors.lock());
+}
+
 /// A stop that reaches the shim before its prompt (they race) still stops the turn.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_ahead_of_its_prompt_cancels_it() {

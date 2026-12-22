@@ -87,6 +87,8 @@ pub struct PreparedRun {
     pub pre_result: Option<HttpPreScriptResult>,
     /// `# @no-cookie-jar`: received cookies are not saved.
     pub no_cookie_jar: bool,
+    /// Off when the environment sets `SSLConfiguration.verifyHostCertificate` to `false`.
+    pub verify_certificate: bool,
 }
 
 /// Prepares and sends request `index` of `text`. Preparation errors (bad
@@ -152,7 +154,7 @@ pub async fn execute_prepared(
         Some(jar) => tokio::task::spawn_blocking(move || jar.for_request()).await.map_err(blocking)?,
         None => RequestCookies::default(),
     };
-    let mut exchange = send(prepared.request, file, &mut cookies, cancel).await?;
+    let mut exchange = send(prepared.request, file, &mut cookies, prepared.verify_certificate, cancel).await?;
     if let Some(jar) = jar.filter(|_| !prepared.no_cookie_jar) {
         let saved = tokio::task::spawn_blocking(move || jar.save(cookies)).await.map_err(blocking)?;
         if let Err(e) = saved {
@@ -172,6 +174,7 @@ pub async fn send(
     mut request: PreparedRequest,
     file: Option<&Path>,
     cookies: &mut RequestCookies,
+    verify_certificate: bool,
     cancel: &CancellationToken,
 ) -> IdeResult<HttpExchange> {
     let time_ms = std::time::SystemTime::now()
@@ -179,7 +182,7 @@ pub async fn send(
         .map(|d| d.as_secs_f64() * 1000.0)
         .unwrap_or_default();
     let sent_headers = exec::sent_headers(&request, cookies);
-    let result = exec::execute(&request, cookies, cancel).await;
+    let result = exec::execute(&request, cookies, verify_certificate, cancel).await;
     request.headers = sent_headers;
     if let Err(e) = &result
         && e.kind == ide_core::error::ErrorKind::Cancelled
@@ -338,6 +341,7 @@ fn prepare_unchecked(
         pre_globals,
         pre_result,
         no_cookie_jar: raw.no_cookie_jar,
+        verify_certificate: envs.verifies_certificate(input.env),
     })
 }
 
@@ -427,7 +431,8 @@ pub fn body_files(text: &str, index: u32) -> Vec<String> {
 
 /// Convert to cURL and Copy: request `index` of `text`, resolved, as a cURL command.
 pub fn curl(input: &RunInput<'_>, globals: &HashMap<String, String>) -> IdeResult<String> {
-    prepare(input, globals).map(|r| curl::to_curl(&r))
+    let run = prepare_unchecked(input, globals, &CancellationToken::new())?;
+    Ok(curl::to_curl(&run.request, run.verify_certificate))
 }
 
 /// Environment names available to `file`.
