@@ -60,7 +60,8 @@ it("offers Add, Duplicate, Use as Default and Remove on a server row", () => {
   act(() => menuItem("Use as Default").run!());
   expect(staged("deployment.defaultServer")).toBe("b");
   fireEvent.contextMenu(screen.getByRole("option", { name: /Beta/ }));
-  expect(menuItem("Use as Default").disabled).toBe(true);
+  expect(menuItem("Use as Default")).toBeUndefined();
+  expect(menuItem("Stop Using as Default")).toBeDefined();
   act(() => menuItem("Duplicate").run!());
   expect((staged("deployment.servers") as { name: string }[]).map((s) => s.name)).toEqual([
     "Alpha",
@@ -189,4 +190,89 @@ it("edits membership in the Global scope too, and staged edits are discarded by 
   expect(members()).toEqual([["g1", ["a"]]]);
   act(() => useSettingsDialog.setState({ staged: {} }));
   expect(members()).toEqual([["g1", []]]);
+});
+
+const setBase = (deployment: Record<string, unknown>) =>
+  act(() =>
+    useSettingsDialog.setState((s) => {
+      const base = { ...s.base, deployment: { ...s.base.deployment, ...deployment } } as typeof s.base;
+      return { base, globalBase: base };
+    }),
+  );
+const badges = () => screen.queryAllByText("default");
+const add = () => {
+  fireEvent.contextMenu(screen.getByRole("listbox", { name: "Deployment servers" }));
+  const items = addSubmenu();
+  act(() => items.find((i) => i.label === "Server")!.run());
+};
+const remove = (name: RegExp) => {
+  fireEvent.contextMenu(screen.getByRole("option", { name }));
+  act(() => menuItem("Remove").run!());
+};
+
+it.each(["project", "global"] as const)(
+  "stops using the default from the context menu, and adding or removing servers picks no new one (%s)",
+  (in_) => {
+    scope = in_;
+    renderList();
+    expect(badges()).toHaveLength(1);
+    fireEvent.contextMenu(screen.getByRole("option", { name: /Alpha/ }));
+    act(() => menuItem("Stop Using as Default").run!());
+    // Written as an empty value: in a project it hides the global default instead of falling back to it.
+    expect(useSettingsDialog.getState().staged[`${in_}|deployment.defaultServer`]?.value).toBe("");
+    expect(badges()).toHaveLength(0);
+    add();
+    remove(/Alpha/);
+    expect(staged("deployment.defaultServer")).toBe("");
+    expect(badges()).toHaveLength(0);
+  },
+);
+
+it("toggles the default from the toolbar with the keyboard, keeping focus on the button", async () => {
+  renderList();
+  screen.getByRole("button", { name: "Stop Using as Default" }).focus();
+  await userEvent.keyboard("{Enter}");
+  expect(staged("deployment.defaultServer")).toBe("");
+  expect(screen.getByRole("button", { name: "Use as Default" })).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  expect(staged("deployment.defaultServer")).toBe("a");
+});
+
+it("stops using a default group", () => {
+  setBase({ groups: [group("g1", "Web", ["a"])], defaultServer: "g1" });
+  renderList();
+  fireEvent.contextMenu(screen.getByRole("option", { name: /Web/ }));
+  act(() => menuItem("Stop Using as Default").run!());
+  expect(staged("deployment.defaultServer")).toBe("");
+  expect(badges()).toHaveLength(0);
+});
+
+it("leaves no default when the default server or group is removed", () => {
+  renderList();
+  remove(/Alpha/);
+  expect(staged("deployment.defaultServer")).toBe("");
+  cleanup();
+  act(() => useSettingsDialog.setState({ staged: {} }));
+  setBase({ groups: [group("g1", "Web", ["a"])], defaultServer: "g1" });
+  renderList();
+  remove(/Web/);
+  expect(staged("deployment.defaultServer")).toBe("");
+});
+
+it("shows no default badge when the stored default is empty or no longer exists", () => {
+  setBase({ defaultServer: "" });
+  renderList();
+  expect(badges()).toHaveLength(0);
+  setBase({ defaultServer: "gone" });
+  expect(badges()).toHaveLength(0);
+});
+
+it("makes the first server added to an empty list the default, and not the second", () => {
+  setBase({ servers: [], defaultServer: "" });
+  renderList();
+  add();
+  const [first] = staged("deployment.servers") as { id: string }[];
+  expect(staged("deployment.defaultServer")).toBe(first!.id);
+  add();
+  expect(staged("deployment.defaultServer")).toBe(first!.id);
 });
