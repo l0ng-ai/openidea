@@ -1483,9 +1483,29 @@ async fn java_analyzer_program_runs_on_pipes() {
     let h = harness(Script { run_in_terminal: Some(program), ..Script::default() });
     let session = h.start(LaunchConfig { adapter: crate::adapter::JAVA_ANALYZER.into(), ..config() }).await.unwrap();
     h.wait_event(|e| matches!(e, DebugEvent::ProgramInput)).await;
-    let line = format!("{long}\n");
-    h.wait_event(|e| matches!(e, DebugEvent::Output { category, output } if category == "stdout" && *output == line))
-        .await;
+    // The program may write a line in several pieces.
+    let stdout = || {
+        let events = h.events.lock();
+        events
+            .iter()
+            .filter_map(|e| match e {
+                IdeEvent::Debug { event: DebugEvent::Output { category, output }, .. } if category == "stdout" => {
+                    Some(output.as_str())
+                }
+                _ => None,
+            })
+            .collect::<String>()
+    };
+    let wait_stdout = async |end: &str| {
+        for _ in 0..500 {
+            if stdout().ends_with(end) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{end:?} not printed; got {:?}", h.events.lock());
+    };
+    wait_stdout(&format!("{long}\n")).await;
     h.wait_event(
         |e| matches!(e, DebugEvent::Output { category, output } if category == "stderr" && output == "oops\n"),
     )
@@ -1493,10 +1513,7 @@ async fn java_analyzer_program_runs_on_pipes() {
     h.manager.send_input(session, "Bob\n").unwrap();
     h.wait_event(|e| matches!(e, DebugEvent::Output { category, output } if category == "input" && output == "Bob\n"))
         .await;
-    h.wait_event(
-        |e| matches!(e, DebugEvent::Output { category, output } if category == "stdout" && output == "hello Bob\n"),
-    )
-    .await;
+    wait_stdout("hello Bob\n").await;
     h.manager.stop(session).await.unwrap();
 }
 
