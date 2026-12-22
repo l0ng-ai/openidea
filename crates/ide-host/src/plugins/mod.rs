@@ -57,6 +57,7 @@ mod mcp;
 pub mod navigation;
 mod network_inbox;
 mod points;
+mod problems_changed;
 mod project_generators;
 mod project_structure;
 mod project_view;
@@ -2787,6 +2788,12 @@ impl PluginHost {
                 }
             }
         }
+        // Older frontends only know the payload-less event. Keep advertising it
+        // when a plugin opted into paths: the host turns their legacy event into
+        // a `full` refresh for path subscribers.
+        if out.contains(&EventKind::ProblemsChangedPaths) {
+            out.insert(EventKind::ProblemsChanged);
+        }
         out
     }
 
@@ -2927,14 +2934,26 @@ impl PluginHost {
         let plugins: Vec<_> = self.plugins.read().values().cloned().collect();
         let mut per_plugin = Vec::new();
         let client_project = client.and_then(|c| self.shared.project_of(c));
+        let has_legacy_problems = events.iter().any(|e| matches!(e, WorkbenchEvent::ProblemsChanged));
+        let has_problem_paths = events.iter().any(|e| matches!(e, WorkbenchEvent::ProblemsChangedPaths(_)));
         for p in plugins {
             if client_project.is_some() && !self.enabled_for_project(&p, client_project.as_deref()) {
                 continue;
             }
-            let wanted: Vec<WorkbenchEvent> = events
+            let runtime = subs.kinds.get(p.id());
+            let wants_legacy_problems = Self::wants(&p, EventKind::ProblemsChanged, runtime);
+            let wants_problem_paths = Self::wants(&p, EventKind::ProblemsChangedPaths, runtime);
+            let mut wanted: Vec<WorkbenchEvent> = events
                 .iter()
                 .filter(|event| !matches!(event, WorkbenchEvent::WebsocketReady(ready) if ready.plugin_id != p.id()))
-                .filter(|e| Self::wants(&p, e.kind(), subs.kinds.get(p.id())))
+                .filter(|e| match e.kind() {
+                    // A path subscriber also accepts the old payload-less event: older
+                    // frontends (and remote desktops) only send that one, and the host
+                    // turns it into a `full` refresh below.
+                    EventKind::ProblemsChanged => wants_legacy_problems || (wants_problem_paths && !has_problem_paths),
+                    EventKind::ProblemsChangedPaths => wants_problem_paths,
+                    kind => Self::wants(&p, kind, runtime),
+                })
                 .filter(|e| {
                     if let WorkbenchEvent::FilesChanged(f) = e {
                         let root = f.project.as_deref().map(Path::new).or(client_project.as_deref());
@@ -2944,6 +2963,10 @@ impl PluginHost {
                     }
                 })
                 .filter_map(|e| match e {
+                    WorkbenchEvent::ProblemsChanged => wants_legacy_problems.then_some(WorkbenchEvent::ProblemsChanged),
+                    WorkbenchEvent::ProblemsChangedPaths(payload) => Some(WorkbenchEvent::ProblemsChangedPaths(
+                        problems_changed::sanitize(payload, client_project.as_deref()),
+                    )),
                     WorkbenchEvent::SettingsChanged(_) => {
                         let keys = self.shared.changed_settings(&p.pkg, client);
                         (!keys.is_empty()).then_some(WorkbenchEvent::SettingsChanged(keys))
@@ -2960,6 +2983,14 @@ impl PluginHost {
                     _ => Some(e.clone()),
                 })
                 .collect();
+            // Version skew both ways: a new subscriber fed only the legacy event gets a
+            // full refresh, and a legacy subscriber fed only paths gets the legacy event.
+            if wants_problem_paths && has_legacy_problems && !has_problem_paths {
+                wanted.push(problems_changed::full_event());
+            }
+            if wants_legacy_problems && has_problem_paths && !has_legacy_problems {
+                wanted.push(WorkbenchEvent::ProblemsChanged);
+            }
             let wanted = Self::filter_path_events(&self.shared, &p, client, &wanted, &subs);
             if !wanted.is_empty() {
                 per_plugin.push((p.id().to_owned(), wanted));
@@ -3026,6 +3057,8 @@ impl PluginHost {
                         event,
                         WorkbenchEvent::FilesChanged(_)
                             | WorkbenchEvent::WatchedFilesChanged(_)
+                            | WorkbenchEvent::ProblemsChanged
+                            | WorkbenchEvent::ProblemsChangedPaths(_)
                             | WorkbenchEvent::RunStarted(_)
                             | WorkbenchEvent::RunExited(_)
                             | WorkbenchEvent::TerminalExited(_)
@@ -3197,10 +3230,16 @@ impl PluginHost {
                 if let WorkbenchEvent::DiffReviewAction(action) = event {
                     return shared.review_request_live(plugin.id(), client, &action.request_id);
                 }
-                !matches!(
-                    event,
-                    WorkbenchEvent::FileOpened(_) | WorkbenchEvent::FileSaved(_) | WorkbenchEvent::FilesChanged(_)
-                ) || Self::wants(plugin, event.kind(), subs.kinds.get(plugin.id()))
+                match event {
+                    WorkbenchEvent::FileOpened(_)
+                    | WorkbenchEvent::FileSaved(_)
+                    | WorkbenchEvent::FilesChanged(_)
+                    | WorkbenchEvent::ProblemsChanged
+                    | WorkbenchEvent::ProblemsChangedPaths(_) => {
+                        Self::wants(plugin, event.kind(), subs.kinds.get(plugin.id()))
+                    }
+                    _ => true,
+                }
             })
             .collect()
     }
@@ -3214,6 +3253,8 @@ impl PluginHost {
             && !kinds.contains(&EventKind::InputMethodChanged)
             && !kinds.contains(&EventKind::Scheduled)
             && !kinds.contains(&EventKind::FilesChanged)
+            && !kinds.contains(&EventKind::ProblemsChanged)
+            && !kinds.contains(&EventKind::ProblemsChangedPaths)
             && !kinds.iter().any(|k| {
                 matches!(
                     k,

@@ -2291,6 +2291,11 @@ impl events::Host for StoreData {
         {
             return Ok(Err(to_wit(e)));
         }
+        if kind == EventKind::ProblemsChangedPaths
+            && let Err(e) = self.host.require_api(kind.name(), 26)
+        {
+            return Ok(Err(to_wit(e)));
+        }
         if matches!(kind, EventKind::AgentLimitsChanged | EventKind::DiffReviewAction)
             && let Err(e) = self.host.require_api(kind.name(), 24)
         {

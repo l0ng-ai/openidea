@@ -186,6 +186,39 @@ reports of the invoking window's project, grouped by file and source, including 
 server and plugin diagnostics, optionally for one file. It needs `project.read` and an
 invoking window, and returns an empty list for remote projects.
 
+### Incremental problem changes (API 1.26)
+
+With the `events` capability, subscribe to `problems-changed-paths` (or declare
+`on-event:problems-changed-paths`) to receive `Event::ProblemsChangedPaths`:
+
+```rust
+use openidea_plugin::{Event, EventKind, host};
+
+host::subscribe(EventKind::ProblemsChangedPaths)?;
+
+// In Plugin::handle_events:
+Event::ProblemsChangedPaths(change) => {
+    if change.full {
+        let all = host::problems(None)?; // re-read the full snapshot
+        let _ = all;
+    } else {
+        for path in &change.paths {
+            let problems = host::problems(Some(path))?; // only the changed files
+            let _ = problems;
+        }
+    }
+}
+```
+
+`paths` contains up to 256 deduplicated files inside the invoking window's project;
+`full: true` means the host cannot name the changed files (a burst above the bound, an
+outside or unresolvable path, a change without a window, or an older frontend event) and
+the plugin should read everything with `host::problems(None)`. The legacy
+`problems-changed` event still works: the host advertises it alongside the new kind and
+synthesizes a `full` paths event for a path subscriber when only the legacy event arrives.
+Repeated notifications coalesce in the host queue, and both kinds are kept even when the
+queue is full.
+
 ## Testing
 
 ```rust
