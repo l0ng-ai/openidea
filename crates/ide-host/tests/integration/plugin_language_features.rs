@@ -117,7 +117,7 @@ async fn editor_ops_merge_the_fixture_format_selection_and_execute_owned_command
     let links = ops::lsp::lsp_document_links(&host, "main", doc.id).await.unwrap();
     assert_eq!(links.len(), 2);
     assert_eq!(links[0].path.as_ref().unwrap().0, root.join("next.txt"));
-    let lenses = ops::lsp::lsp_code_lens(&host, "main", doc.id).await.unwrap();
+    let lenses = ops::lsp::lsp_code_lens(&host, "main", doc.id, true).await.unwrap();
     assert_eq!(lenses.len(), 1, "undeclared command was dropped");
     ops::lsp::lsp_execute_command(&host, "main", doc.id, lenses[0].command.clone().unwrap()).await.unwrap();
     assert_eq!(p.run_command(ID, "state", None, Invocation::default()).unwrap().as_deref(), Some("lens"));

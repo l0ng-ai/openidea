@@ -740,14 +740,23 @@ pub(crate) fn parse_numstat(text: &str) -> Vec<(String, u32, u32)> {
 /// a rename); an empty list, or one too long for the command line, diffs every file.
 pub(crate) fn diff_numstat(r: &Repo, from: &str, to: &str, paths: &[String]) -> IdeResult<Vec<FileLineStats>> {
     check_commits(&[from.to_string(), to.to_string()])?;
-    let mut args = vec!["diff", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv", from, to];
     // Windows command lines are short; past this, the unfiltered diff still contains these paths.
-    let limited = !paths.is_empty() && paths.iter().map(|p| p.len() + 1).sum::<usize>() <= 16_000;
-    if limited {
+    let paths = if paths.iter().map(|p| p.len() + 1).sum::<usize>() <= 16_000 { paths } else { &[] };
+    revision_stats(from, to, paths, |args| run(r.root(), args, None))
+}
+
+pub(crate) fn revision_stats(
+    from: &str,
+    to: &str,
+    paths: &[String],
+    run_diff: impl FnOnce(&[&str]) -> IdeResult<cli::Output>,
+) -> IdeResult<Vec<FileLineStats>> {
+    let mut args = vec!["diff", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv", from, to];
+    if !paths.is_empty() {
         args.push("--");
         args.extend(paths.iter().filter(|p| !p.is_empty()).map(String::as_str));
     }
-    let out = run(r.root(), &args, None)?;
+    let out = run_diff(&args)?;
     Ok(parse_numstat_z(&out.stdout_str()))
 }
 
@@ -776,13 +785,26 @@ pub(crate) fn parse_numstat_z(text: &str) -> Vec<FileLineStats> {
 
 /// Files that differ between two revisions (Update Project's "N files updated").
 pub(crate) fn diff_revisions(r: &Repo, from: &str, to: &str) -> IdeResult<Vec<ChangedFile>> {
+    revision_changes(r, from, to, &CancellationToken::new())
+}
+
+pub(crate) fn revision_changes(
+    r: &Repo,
+    from: &str,
+    to: &str,
+    cancel: &CancellationToken,
+) -> IdeResult<Vec<ChangedFile>> {
     check_commits(&[from.to_string(), to.to_string()])?;
-    let out = run(r.root(), &["diff", "--raw", "-z", "-M", "--no-ext-diff", "--no-textconv", from, to, "--"], None)?;
+    let args = ["diff", "--raw", "-z", "-M", "--no-ext-diff", "--no-textconv", from, to, "--"];
+    let out = cli::run_bounded(r.root(), &args, cancel, 32 << 20)?;
     let mut files = parse_raw_diff(&out.stdout_str());
-    if files.iter().any(|(_, link)| *link) {
+    if files.iter().any(|entry| entry.link) {
         let repo = r.gix()?;
         let (old_tree, new_tree) = (crate::repo::tree_of(&repo, from)?, crate::repo::tree_of(&repo, to)?);
-        for (file, link) in &mut files {
+        for RawChange { file, link, .. } in &mut files {
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
             if *link {
                 // A deleted link is described as it was at `from`.
                 let tree = if file.kind == ChangeKind::Deleted { old_tree.as_ref() } else { new_tree.as_ref() };
@@ -790,18 +812,25 @@ pub(crate) fn diff_revisions(r: &Repo, from: &str, to: &str) -> IdeResult<Vec<Ch
             }
         }
     }
-    Ok(files.into_iter().map(|(file, _)| file).collect())
+    Ok(files.into_iter().map(|entry| entry.file).collect())
+}
+
+pub(crate) struct RawChange {
+    pub file: ChangedFile,
+    link: bool,
+    /// For unstaged content Git reports a zero destination object ID.
+    pub worktree_base: Option<gix::ObjectId>,
 }
 
 /// Parses `git diff --raw -z` output: each file, and whether it is a symbolic link after the
 /// change (before it, for a deletion).
-fn parse_raw_diff(text: &str) -> Vec<(ChangedFile, bool)> {
+pub(crate) fn parse_raw_diff(text: &str) -> Vec<RawChange> {
     const LINK_MODE: &str = "120000";
     let mut parts = text.split('\0').filter(|s| !s.is_empty());
     let mut out = Vec::new();
     while let Some(header) = parts.next() {
         let fields: Vec<&str> = header.trim_start_matches(':').split(' ').collect();
-        let [old_mode, new_mode, _, _, status] = fields[..] else { continue };
+        let [old_mode, new_mode, old_id, new_id, status] = fields[..] else { continue };
         let kind = match status.as_bytes().first() {
             Some(b'A') | Some(b'C') => ChangeKind::Added,
             Some(b'D') => ChangeKind::Deleted,
@@ -817,10 +846,15 @@ fn parse_raw_diff(text: &str) -> Vec<(ChangedFile, bool)> {
         };
         let link = if kind == ChangeKind::Deleted { old_mode == LINK_MODE } else { new_mode == LINK_MODE };
         if !path.is_empty() {
-            out.push((ChangedFile { path, kind, old_path, link: None }, link));
+            let worktree_base = if status == "M" && old_mode == new_mode && new_id.bytes().all(|b| b == b'0') {
+                gix::ObjectId::from_hex(old_id.as_bytes()).ok()
+            } else {
+                None
+            };
+            out.push(RawChange { file: ChangedFile { path, kind, old_path, link: None }, link, worktree_base });
         }
     }
-    out.sort_by(|a, b| a.0.path.cmp(&b.0.path));
+    out.sort_by(|a, b| a.file.path.cmp(&b.file.path));
     out
 }
 
@@ -882,8 +916,10 @@ mod tests {
              :{link} {none} {z} {z} D\0gone\0:{link} {link} {z} {z} R100\0old\0renamed\0\
              :{link} {file} {z} {z} T\0now file\0"
         );
-        let files: Vec<_> =
-            parse_raw_diff(&text).into_iter().map(|(f, link)| (f.path, f.kind, f.old_path, link)).collect();
+        let files: Vec<_> = parse_raw_diff(&text)
+            .into_iter()
+            .map(|entry| (entry.file.path, entry.file.kind, entry.file.old_path, entry.link))
+            .collect();
         assert_eq!(
             files,
             [

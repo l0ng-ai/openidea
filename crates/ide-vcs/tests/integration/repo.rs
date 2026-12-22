@@ -8,6 +8,8 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+mod review;
+
 struct Fixture {
     _tmp: tempfile::TempDir,
     dir: PathBuf,

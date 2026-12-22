@@ -98,8 +98,61 @@ describe("external tool macros", () => {
     expect((await argsFor())?.slice(-3)).toEqual(["L2", "C4", "Stwo"]);
   });
 
-  it("falls back to the editor for a selected directory", async () => {
-    setProjectViewLead({ path: "/p/lib", dir: true });
+  it("resolves the file macros to the folder selected in the Project view (#12137)", async () => {
+    setProjectViewLead({ path: "/p/lib/util", dir: true });
+    expect(await argsFor()).toEqual([
+      "/p/lib/util",
+      "/p/lib/util",
+      "util",
+      "util",
+      "",
+      "lib/util",
+      "lib/util",
+      "L",
+      "C",
+      "S",
+    ]);
+  });
+
+  it("resolves the folder macros against the folder itself, not its parent (#12137)", async () => {
+    setProjectViewLead({ path: "/p/lib/v1.2", dir: true });
+    const config = await externalToolConfig({
+      ...tool,
+      arguments: "$FileDirName$ $FileParentDir$ $FileRelativeDir$ $FileNameWithoutExtension$ $FileExt$",
+      workingDirectory: "$FileDir$",
+    });
+    expect(config?.args).toEqual(["v1.2", "/p/lib", "lib/v1.2", "v1", "2"]);
+    expect(config?.cwd).toBe("/p/lib/v1.2");
+  });
+
+  it("resolves the module of a selected folder from the folder itself (#12137)", async () => {
+    setProjectViewLead({ path: "/p/mod", dir: true });
+    vi.spyOn(commands, "fsReadTexts").mockImplementation(async (paths) => ({
+      status: "ok",
+      data: paths.map((p) => (p === "/p/mod/pom.xml" ? "<project/>" : null)),
+    }));
+    const config = await externalToolConfig({ ...tool, arguments: "$ModuleFileDir$ $FilePathRelativeToProjectRoot$" });
+    expect(config?.args).toEqual(["/p/mod", ""]);
+  });
+
+  it("gives a selected folder no caret macros and no file text (#12137)", async () => {
+    setProjectViewLead({ path: "/p/src", dir: true });
+    const read = vi.spyOn(commands, "fsReadText");
+    const config = await externalToolConfig({
+      ...tool,
+      arguments: "$FileFQPackage$|$FilePackage$|$LineNumber$|$SelectedText$",
+    });
+    expect(config?.args).toEqual(["|||"]);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("selects the project root as a folder (#12137)", async () => {
+    setProjectViewLead({ path: "/p", dir: true });
+    expect((await argsFor())?.slice(0, 7)).toEqual(["/p", "/p", "p", "p", "", "", ""]);
+  });
+
+  it("uses the editor's file when the selected folder is a virtual URI", async () => {
+    setProjectViewLead({ path: "jar:file:///x.jar!/pkg", dir: true });
     expect((await argsFor())?.[0]).toBe("/p/src/A.java");
   });
 

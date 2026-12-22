@@ -299,6 +299,12 @@ web = "web/index.html"   # the page; its directory is what it can load
 | `onFileDragState(fn)`                | Called with `{ active: boolean }` while files are dragged over an opted-in frame; returns an unsubscribe function                                                                                      |
 | `postMessage` / `onMessage`          | To and from the plugin's code, when it has some                                                                                                                                                        |
 
+A web custom editor in its own tab can publish its hierarchy to the Structure tool window and
+File Structure popup. Call `document.setOutline(nodes)` with an array of nodes of the form
+`{ id, label, detail?, children }`. IDs must be unique within that outline, labels are plain text,
+and children are nested arrays. An empty array clears the tree. Register
+`document.onOutlineNavigate(fn)` to receive the selected node ID and navigate within the editor.
+
 IDE shortcuts the page doesn't handle (Save, Close, Find Action…) still work while it has
 focus; editing keys stay with the page. With the `clipboard` capability the page may use
 `navigator.clipboard`.

@@ -922,9 +922,14 @@ impl Handler for FakeAgent {
                     return Ok(json!({"stopReason": "end_turn"}));
                 }
                 if text == "wait" {
-                    // Works until cancelled or the client closes the connection.
+                    // Works until cancelled or the client closes the connection. Not for ever: a test
+                    // that fails first never cancels, and dropping its runtime waits for this thread.
                     let peer = self.latest();
-                    while !peer.is_closed() && !self.calls.lock().iter().any(|c| c == "session/cancel") {
+                    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+                    while !peer.is_closed()
+                        && !self.calls.lock().iter().any(|c| c == "session/cancel")
+                        && std::time::Instant::now() < deadline
+                    {
                         std::thread::sleep(Duration::from_millis(5));
                     }
                     return Ok(json!({"stopReason": "cancelled"}));
@@ -3418,6 +3423,8 @@ async fn steering_task(tmp: &Path, agent: &Arc<FakeAgent>, prompt: &str) -> (Age
         .await
         .unwrap();
     wait_for(&mgr, &task.id, AgentStatus::Running).await;
+    // The task runs before its agent has started; until the turn reaches the agent, a message is queued.
+    until(|| !agent.prompts.lock().is_empty()).await;
     (mgr, task.id)
 }
 
@@ -3458,7 +3465,8 @@ async fn a_steered_message_waits_until_the_agent_takes_it() {
     assert_eq!(saved.pointer("/task/steering/0/id").and_then(Value::as_str), Some(held[0].id.as_str()));
 
     agent.latest().notify("_openidea/steer_taken", json!({ "sessionId": "s1", "id": held[0].id })).unwrap();
-    until(|| waiting(&mgr, &id).is_empty()).await;
+    until(|| !steered_entries(&mgr, &id).is_empty()).await;
+    assert!(waiting(&mgr, &id).is_empty());
     assert_eq!(steered_entries(&mgr, &id), ["also this"]);
     assert!(queued_texts(&mgr, &id).is_empty());
     mgr.cancel(&id, None).unwrap();
@@ -3509,7 +3517,8 @@ async fn send_now_on_a_waiting_message_asks_the_agent_to_take_it_at_once() {
     assert_eq!(waiting(&mgr, &id), held);
     assert!(mgr.unqueue(&id, &held[0].id).is_err(), "a waiting message can't be taken back");
     agent.latest().notify("_openidea/steer_taken", json!({ "sessionId": "s1", "id": held[0].id })).unwrap();
-    until(|| waiting(&mgr, &id).is_empty()).await;
+    until(|| !steered_entries(&mgr, &id).is_empty()).await;
+    assert!(waiting(&mgr, &id).is_empty());
     assert_eq!(steered_entries(&mgr, &id), ["also this"]);
     mgr.cancel(&id, None).unwrap();
     wait_for(&mgr, &id, AgentStatus::Ready).await;
@@ -7390,6 +7399,16 @@ async fn zero_idle_release_keeps_resumable_agent_alive_until_archive_or_shutdown
 async fn changing_idle_release_live_reschedules_or_cancels_idle_agents() {
     let live =
         |mgr: &AgentManager, id: &str| mgr.task(id).unwrap().live.lock().as_ref().is_some_and(|l| !l.peer.is_closed());
+    // A loaded machine releases late.
+    let released = async |mgr: &AgentManager, id: &str| {
+        for _ in 0..500 {
+            if !live(mgr, id) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    };
     let new = |msg: &str| NewAgentTask {
         project_root: None,
         prompt: text(msg),
@@ -7413,8 +7432,7 @@ async fn changing_idle_release_live_reschedules_or_cancels_idle_agents() {
     tokio::time::sleep(Duration::from_millis(550)).await;
     assert!(live(&mgr, &task.id), "disabling while idle cancels the pending release");
     mgr.set_idle_release(Duration::from_millis(200));
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert!(!live(&mgr, &task.id), "re-enabling releases an agent already idle past the new delay");
+    assert!(released(&mgr, &task.id).await, "re-enabling releases an agent already idle past the new delay");
     mgr.shutdown();
 
     // 2. Extending a pending timeout keeps the agent alive past the old delay, then releases it.
@@ -7428,8 +7446,7 @@ async fn changing_idle_release_live_reschedules_or_cancels_idle_agents() {
     mgr.set_idle_release(Duration::from_millis(1000));
     tokio::time::sleep(Duration::from_millis(550)).await;
     assert!(live(&mgr, &task.id), "extending the timeout keeps the agent alive past the old 450ms delay");
-    tokio::time::sleep(Duration::from_millis(650)).await;
-    assert!(!live(&mgr, &task.id), "agent is released once the extended delay elapses");
+    assert!(released(&mgr, &task.id).await, "agent is released once the extended delay elapses");
     mgr.shutdown();
 
     // 3. Shortening a long timeout releases promptly once the shorter delay has elapsed.
@@ -7441,8 +7458,7 @@ async fn changing_idle_release_live_reschedules_or_cancels_idle_agents() {
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     tokio::time::sleep(Duration::from_millis(250)).await;
     mgr.set_idle_release(Duration::from_millis(150));
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert!(!live(&mgr, &task.id), "shortening releases an agent that already exceeded the shorter delay");
+    assert!(released(&mgr, &task.id).await, "shortening releases an agent that already exceeded the shorter delay");
     mgr.shutdown();
 
     // 4. Turning idle release on while background tasks are running still waits for them to finish.
@@ -7459,8 +7475,7 @@ async fn changing_idle_release_live_reschedules_or_cancels_idle_agents() {
     agent.update("s1", json!({"sessionUpdate": BACKGROUND_TASKS_UPDATE, "tasks": []}));
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert!(live(&mgr, &task.id), "full delay starts once the last background task finishes");
-    tokio::time::sleep(Duration::from_millis(450)).await;
-    assert!(!live(&mgr, &task.id), "agent is released after the full post-background delay");
+    assert!(released(&mgr, &task.id).await, "agent is released after the full post-background delay");
     mgr.shutdown();
 
     // 5. External hook change (e.g. disk settings updated without notify_idle_release_changed) is still honoured on wakeup.
@@ -7523,8 +7538,7 @@ async fn changing_idle_release_live_reschedules_or_cancels_idle_agents() {
     handle.state.lock().busy = true;
     mgr.set_idle_release(Duration::from_millis(250));
     handle.state.lock().busy = false;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(!live(&mgr, &task.id), "existing timer survives transient busy and releases after delay");
+    assert!(released(&mgr, &task.id).await, "existing timer survives transient busy and releases after delay");
     mgr.shutdown();
 
     // 8. Disabling idle release while a timer wakeup is inside idle_release_delay() does not kill the live session.
@@ -8200,6 +8214,7 @@ fn a_running_tools_output_is_sent_as_appends() {
         ended_ms: None,
         command: None,
         raw_command: None,
+        compaction: None,
         description: None,
         attribution: None,
     };

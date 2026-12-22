@@ -117,6 +117,7 @@ import {
   installBuildTomcatSync,
   listenForApplicationDeactivation,
   showApplicationUpdate,
+  updateClasses,
   updatableSessions,
 } from "./applicationUpdate";
 import { hotReload, hotReloadSession, hotRestart, syncFlutterRunApps } from "./flutterHotReload";
@@ -623,7 +624,7 @@ function useRunningCount(): number | null {
 }
 
 const CONFIG_FILES =
-  /(?:^|\/)(?:\.openidea\/run(?:\.local)?\.toml|package\.json|deno\.jsonc?|Cargo\.toml|build\.gradle(?:\.kts)?|pom\.xml|go\.(?:mod|work)|pyproject\.toml|setup\.cfg|pytest\.ini|manage\.py|Makefile|justfile|CMakeLists\.txt|CMakeCache\.txt|index-[^/]+\.json)$/;
+  /(?:^|\/)(?:\.openidea\/run(?:\.local)?\.toml|package\.json|deno\.jsonc?|Cargo\.toml|gleam\.toml|build\.gradle(?:\.kts)?|pom\.xml|go\.(?:mod|work)|pyproject\.toml|setup\.cfg|pytest\.ini|manage\.py|Makefile|justfile|CMakeLists\.txt|CMakeCache\.txt|index-[^/]+\.json)$/;
 
 const RELOAD_DEBOUNCE_MS = 300;
 const RELOAD_MAX_WAIT_MS = 1000;
@@ -837,6 +838,14 @@ export function activate(): () => void {
         icon: "refresh",
         when: "run.updatableRunning",
         run: () => showApplicationUpdate(),
+      },
+      {
+        id: "run.updateClasses",
+        title: "Update classes and resources",
+        category: "Run",
+        hidden: true,
+        run: ({ arg }) =>
+          updateClasses(arg && typeof arg === "object" && "configId" in arg ? String(arg.configId) : ""),
       },
       {
         id: "run.run",

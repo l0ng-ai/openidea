@@ -5,6 +5,7 @@
 import { writeClipboardText } from "@/platform/clipboard";
 import { formatDateTime } from "@/platform/dateFormat";
 import { canOpenWithSystemApp } from "@/platform/fileManager";
+import { isImeKey } from "@/platform/ime";
 import { useWorkflowSettings, workflowSettings } from "@/platform/workflowSettings";
 import { formatBinding, hostBinding, macStroke, normalizeBinding, shortcutLabel, strokeOf } from "@/platform/keymap";
 import {
@@ -885,7 +886,7 @@ function usePreviewDiff(tree: PreviewTree, path: string | null | undefined) {
  * (issue #1599).
  */
 function ChangesPanel() {
-  const included = useIncludedCount();
+  const runner = useCommitRunner(useIncludedCount());
   const preview = useCommit((s) => s.commitDiffPreview);
   const path = useCommit((s) => (s.selection.length === 1 ? s.selection[0] : null));
   const selectionKey = useCommit((s) => (s.selectionKeys.length === 1 ? s.selectionKeys[0] : null));
@@ -910,11 +911,11 @@ function ChangesPanel() {
       <SplitPanel id="commit" defaultSize="62%" minSize="20%">
         <SplitGroup orientation="vertical" className={styles.split} storageKey="openidea.vcs.commitMessageSplit">
           <SplitPanel id="changes" defaultSize="62%" minSize="20%" className={styles.changesPanel}>
-            <ChangesTree mode="commit" amended={amended} />
+            <ChangesTree mode="commit" amended={amended} runner={runner} />
           </SplitPanel>
           <SplitHandle />
           <SplitPanel id="message" defaultSize="38%" minSize="120px">
-            <CommitPanel included={included} />
+            <CommitPanel runner={runner} />
           </SplitPanel>
         </SplitGroup>
       </SplitPanel>
@@ -1005,9 +1006,10 @@ const changeDragSources = new WeakMap<DragData, readonly ChangeNode[]>();
 interface ChangesTreeProps {
   mode: "commit" | "local" | "dialog";
   amended?: ChangeNode | null;
+  runner?: CommitRunner;
 }
 
-function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { storageKey: string | null }) {
+function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreeProps & { storageKey: string | null }) {
   useFileIconRevision();
   const status = useVcs((s) => s.status);
   const statusLoaded = useVcs((s) => s.statusLoaded);
@@ -1356,6 +1358,13 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
       <div
         className={styles.treeWrap}
         data-changes-tree={mode}
+        onKeyDownCapture={(e) => {
+          if (!runner || e.key !== "Enter" || e.defaultPrevented || isImeKey(e.nativeEvent)) return;
+          if (strokeOf(e.nativeEvent) !== hostBinding("Meta+Enter")) return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (!e.repeat && runner.canCommit) void runner.run(false);
+        }}
         onKeyDown={(e) => {
           if (e.defaultPrevented) return;
           if (e.key === " " && !e.metaKey && !e.ctrlKey && selectedNodes().some(checkable)) {
@@ -2076,7 +2085,7 @@ export function commitLabel(amend: boolean, problems: boolean, all = false, perf
 export const commitAndPushLabel = (amend: boolean) => (amend ? "Amend and Push…" : "Commit and Push…");
 
 /** The message and the Commit buttons of the Commit tool window. */
-function CommitPanel({ included }: { included: number }) {
+function CommitPanel({ runner }: { runner: CommitRunner }) {
   const git = useCommitTargetsGit();
   const perforce = usePerforce();
   const amend = useCommit((s) => s.amend);
@@ -2087,7 +2096,6 @@ function CommitPanel({ included }: { included: number }) {
   const optionsRef = useRef<HTMLButtonElement>(null);
   const authorRef = useRef<HTMLButtonElement>(null);
   const [optionsOpen, setOptionsOpen] = useState<"options" | "author" | null>(null);
-  const runner = useCommitRunner(included);
   const legend = commitLegend(useIncludedFiles());
   const { canCommit } = runner;
   // After Fixup… / Squash Into…, the second button commits and autosquashes the target.

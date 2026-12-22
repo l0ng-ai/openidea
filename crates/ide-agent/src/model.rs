@@ -901,6 +901,17 @@ pub struct AgentToolAttribution {
     pub result_bytes: Option<u32>,
 }
 
+/// What an [`AgentEntry::Tool`] call that compacted the conversation reported.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentCompaction {
+    /// Tokens in the context before and after, when the agent reported them.
+    pub pre_tokens: Option<u32>,
+    pub post_tokens: Option<u32>,
+    /// It was cancelled or cut off (the call's status is `Failed`), rather than failing itself.
+    pub stopped: bool,
+}
+
 /// Authoritative server-side record emitted by OpenIDEA's built-in `ide-mcp` server when an
 /// agent session invokes a built-in IDE tool or IDE WASM plugin MCP tool.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -1011,6 +1022,10 @@ pub enum AgentEntry {
         /// Structured provenance (MCP server/tool, skill, memory, plugin, confidence, permission wait).
         #[serde(default)]
         attribution: Option<Box<AgentToolAttribution>>,
+        /// Set on the call that stands for a compaction of the conversation.
+        #[serde(default)]
+        #[specta(optional)]
+        compaction: Option<Box<AgentCompaction>>,
     },
     Plan {
         items: Vec<AgentPlanItem>,

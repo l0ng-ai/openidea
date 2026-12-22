@@ -457,6 +457,19 @@ are always available. Calling a gated function without its capability returns
 API 1.26.0 is in development on `main`. Use `engines.openidea = "^1.26"` and the
 matching SDK. Plugins for 1.25 and earlier keep working.
 
+**Incremental problems.** With `events`, subscribe to `problems-changed-paths` (or declare
+`on-event:problems-changed-paths`) to receive `Event::ProblemsChangedPaths` with JSON
+`{paths, full}`. `paths` are up to 256 deduplicated absolute files whose problems changed
+in the invoking window's project; read only those with `host::problems(Some(path))` instead
+of re-reading the whole snapshot. `full` is true when the host cannot name the files — a
+burst above the bound, a path outside the project, a change without an invoking window, or
+an older frontend that only sends `problems-changed` — and the plugin should call
+`problems(None)`. The payload-less `problems-changed` remains available: the host advertises
+both kinds for a path subscriber, turns a legacy event into a `full` paths event, and turns
+a paths payload into a legacy event for legacy subscribers. Queued problems notifications
+coalesce (one bounded paths union plus at most one legacy event), and path subscribers are
+not dropped by the event queue cap.
+
 [`[[contributes.caretEffects]]`](#caret-effects) lets a package web page draw
 the visible carets in each text editor using `openidea.caret.render`.
 
@@ -1976,25 +1989,27 @@ log/blame return empty lists and diff returns `None`.
 
 ### Events
 
-| Kind                    | Capability     | Delivered                                                                                                                                                  |
-| ----------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `document-changed`      | `events`       | API 1.6: a committed local edit as versioned UTF-16 replacements; `subscribe-paths` only, also needs `project.read` and `editor.read`                      |
-| `websocket-ready`       | `events`       | API 1.6: a bounded host-owned WebSocket has frames or a final close state to drain                                                                         |
-| `file-opened`           | `events`       | a file opens in an editor                                                                                                                                  |
-| `file-closed`           | `events`       | API 1.4, `Event::Other`: JSON path string                                                                                                                  |
-| `settings-changed`      | `events`       | API 1.4, `Event::Other`: JSON array of this plugin's changed setting keys (effective values)                                                               |
-| `extensions-changed`    | —              | API 1.5, `Event::Other`: JSON array of this plugin's extension points whose contributions changed                                                          |
-| `input-mode-changed`    | `events.input` | API 1.4, `Event::Other`: JSON `{path, mode, sub}` on focused Vim mode changes; `ctx.editor()` includes the document and current selections                 |
-| `input-method-changed`  | `events.input` | API 1.25, `Event::Other`: JSON `{language, hkl, imeOpen}` when the OS keyboard layout or IME state changes on Windows, and once when subscribing           |
-| `files-changed`         | `events`       | debounced created, modified and removed paths in open projects (API 1.3)                                                                                   |
-| `file-saved`            | `events`       | after the file is written                                                                                                                                  |
-| `editor-focused`        | `events`       | the focused editor changes (path, or none)                                                                                                                 |
-| `vcs-changed`           | `events`       | a repository's state changed (commit, checkout, fetch…; its root)                                                                                          |
-| `action-performed`      | `events.input` | an IDE action ran: id, title, source (keyboard, menu, toolbar…), shortcut                                                                                  |
-| `project-closed`        | `events`       | API 1.18: a project was closed or detached; JSON root path string (`Event::ProjectClosed`)                                                                 |
-| `watched-files-changed` | `events`       | API 1.18: paths watched with `host::watch_paths` changed; JSON like `files-changed` with absolute paths (`Event::WatchedFilesChanged`)                     |
-| `project-tree-expanded` | `events`       | API 1.21: Project view folders expanded, as a JSON array of absolute paths (`Event::Other`); once with the folders already open when the plugin subscribes |
-| `scheduled`             | —              | the `on-schedule` period elapsed                                                                                                                           |
+| Kind                     | Capability     | Delivered                                                                                                                                                  |
+| ------------------------ | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `document-changed`       | `events`       | API 1.6: a committed local edit as versioned UTF-16 replacements; `subscribe-paths` only, also needs `project.read` and `editor.read`                      |
+| `websocket-ready`        | `events`       | API 1.6: a bounded host-owned WebSocket has frames or a final close state to drain                                                                         |
+| `file-opened`            | `events`       | a file opens in an editor                                                                                                                                  |
+| `file-closed`            | `events`       | API 1.4, `Event::Other`: JSON path string                                                                                                                  |
+| `settings-changed`       | `events`       | API 1.4, `Event::Other`: JSON array of this plugin's changed setting keys (effective values)                                                               |
+| `extensions-changed`     | —              | API 1.5, `Event::Other`: JSON array of this plugin's extension points whose contributions changed                                                          |
+| `input-mode-changed`     | `events.input` | API 1.4, `Event::Other`: JSON `{path, mode, sub}` on focused Vim mode changes; `ctx.editor()` includes the document and current selections                 |
+| `input-method-changed`   | `events.input` | API 1.25, `Event::Other`: JSON `{language, hkl, imeOpen}` when the OS keyboard layout or IME state changes on Windows, and once when subscribing           |
+| `problems-changed`       | `events`       | problems changed; re-read all problems with `host::problems(None)`                                                                                         |
+| `problems-changed-paths` | `events`       | API 1.26, `Event::ProblemsChangedPaths`: JSON `{paths, full}`; up to 256 deduplicated in-project paths, or `full: true` to re-read all problems            |
+| `files-changed`          | `events`       | debounced created, modified and removed paths in open projects (API 1.3)                                                                                   |
+| `file-saved`             | `events`       | after the file is written                                                                                                                                  |
+| `editor-focused`         | `events`       | the focused editor changes (path, or none)                                                                                                                 |
+| `vcs-changed`            | `events`       | a repository's state changed (commit, checkout, fetch…; its root)                                                                                          |
+| `action-performed`       | `events.input` | an IDE action ran: id, title, source (keyboard, menu, toolbar…), shortcut                                                                                  |
+| `project-closed`         | `events`       | API 1.18: a project was closed or detached; JSON root path string (`Event::ProjectClosed`)                                                                 |
+| `watched-files-changed`  | `events`       | API 1.18: paths watched with `host::watch_paths` changed; JSON like `files-changed` with absolute paths (`Event::WatchedFilesChanged`)                     |
+| `project-tree-expanded`  | `events`       | API 1.21: Project view folders expanded, as a JSON array of absolute paths (`Event::Other`); once with the folders already open when the plugin subscribes |
+| `scheduled`              | —              | the `on-schedule` period elapsed                                                                                                                           |
 
 Vim `input-mode-changed` and OS `input-method-changed` flush the frontend queue
 and wake the event pump. Their subscribers bypass the idle delay. A subsequent
@@ -2020,6 +2035,19 @@ The Rust SDK exposes `Event::FilesChanged(FilesChanged)` and
 Subscribe with `host::subscribe(EventKind::FilesChanged)` or
 `activation = ["on-event:files-changed"]`. Plugins using this event must declare
 `engines.openidea = "^1.3"`.
+
+API 1.26 adds `problems-changed-paths` (`Event::ProblemsChangedPaths`, activation
+`on-event:problems-changed-paths`). Its JSON is `{paths, full}`: `paths` names up to 256
+deduplicated files inside the invoking window's project whose problems changed, so a plugin
+can call `host::problems(Some(path))` for just those files; `full: true` means the host
+cannot name them (a burst above 256, an unresolvable or outside path, a post without a
+window, or a legacy frontend event) and the plugin should read everything with
+`problems(None)`. The host advertises `problems-changed` alongside it so older frontends
+keep sending the payload-less event; a path subscriber receives a legacy-only event as
+`{paths: [], full: true}`, and a legacy subscriber receives `problems-changed` when a paths
+payload arrives. Repeated notifications coalesce in the queue to one bounded paths union and
+at most one legacy event, and are exempt from the queue overflow cap. Requires `events` and
+`engines.openidea = "^1.26"`.
 
 Kinds are names (`subscribe` takes a string), so later IDEs add kinds without
 a new API: an IDE refuses a kind it doesn't know with `invalid`, and a kind

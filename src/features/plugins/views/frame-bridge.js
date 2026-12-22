@@ -27,6 +27,7 @@
   const listeners = [];
   const themeListeners = [];
   const documentListeners = [];
+  const outlineNavigateListeners = [];
   const runConfigListeners = [];
   const tabListeners = [];
   const progressListeners = [];
@@ -244,6 +245,8 @@
       const p = pending.get(m.reply);
       pending.delete(m.reply);
       if (p) "error" in m ? p.reject(new Error(String(m.error))) : p.resolve(m.value);
+    } else if (typeof m.outlineNavigate === "string") {
+      for (const l of outlineNavigateListeners) safely(l, m.outlineNavigate);
     } else if (m.document) {
       for (const l of documentListeners) safely(l, m.document);
     } else if (runConfigFrame && m.runConfig && typeof m.runConfig === "object") {
@@ -277,6 +280,10 @@
     bytes: () => call("document.bytes"),
     size: () => call("document.size"),
     readRange: (offset, length) => call("document.readRange", { offset, length }),
+    setOutline: (nodes) => call("document.setOutline", { nodes }),
+    onOutlineNavigate: (fn) => {
+      if (typeof fn === "function") outlineNavigateListeners.push(fn);
+    },
     /** Called with `{ version, text }` when the document changes other than through this frame. */
     onChange: (fn) => {
       if (typeof fn === "function") documentListeners.push(fn);
