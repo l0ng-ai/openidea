@@ -64,6 +64,13 @@ export const commands = {
 "lastTurn" | null) => typedError<AgentChange[], IdeError>(__TAURI_INVOKE("agent_changes", { task, view })),
 	/**  Checks out (or creates and checks out) a Git branch in an idle task's working directory. */
 	agentCheckoutBranch: (task: string, branch: string, create: boolean) => typedError<CheckoutOutcome, IdeError>(__TAURI_INVOKE("agent_checkout_branch", { task, branch, create })),
+	/**  The account Claude Code agent `id` is signed in to; `None` when unknown. */
+	agentClaudeAuthStatus: (id: string) => typedError<{
+	signedIn: boolean,
+	/**  Absent when signed in with an API key or a cloud provider. */
+	email: string | null,
+	organization: string | null,
+} | null, IdeError>(__TAURI_INVOKE("agent_claude_auth_status", { id })),
 	/**  Installs a missing built-in CLI on the project host using the command shown in Agent Setup. */
 	agentCliInstall: (provider: string, approvedCommand: string, request: RequestId) => typedError<AgentCliInstallResult, IdeError>(__TAURI_INVOKE("agent_cli_install", { provider, approvedCommand, request })),
 	/**  Removes the IDE-managed CLI prefix for a built-in agent so it falls back to PATH. */
@@ -8506,6 +8513,14 @@ export type ClassifiedReference = {
 	kind: ReferenceKind,
 	/**  The usage's line, when the server has it at hand (a library class's). */
 	text?: string | null,
+};
+
+/**  The account Claude Code is signed in to. Not `Debug`, so account details stay out of logs. */
+export type ClaudeAuthStatus = {
+	signedIn: boolean,
+	/**  Absent when signed in with an API key or a cloud provider. */
+	email: string | null,
+	organization: string | null,
 };
 
 export type ClearCachesResult = {

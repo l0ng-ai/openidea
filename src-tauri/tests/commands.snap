@@ -20,6 +20,7 @@ agent_before_text                            trusted            project_host bin
 agent_cancel                                 always             project_host bindings sync
 agent_changes                                trusted            project_host bindings async
 agent_checkout_branch                        trusted            project_host bindings async
+agent_claude_auth_status                     outside_restricted project_host bindings async
 agent_cli_install                            trusted            project_host bindings async
 agent_cli_remove_managed                     trusted            project_host bindings async
 agent_cli_update                             trusted            project_host bindings async
