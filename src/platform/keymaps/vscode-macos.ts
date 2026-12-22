@@ -447,7 +447,6 @@ export const vscodeMacos: Record<string, string[]> = {
   "vcs.rollback": [],
   "vcs.addToVcs": [],
   "vcs.showDiff": [],
-  "vcs.reviewChanges": [],
   "vcs.log.changes.showDiff": [],
   "vcs.log.changes.createPatch": [],
   "vcs.log.changes.copyPatch": [],
