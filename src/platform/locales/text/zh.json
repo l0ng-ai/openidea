@@ -10101,7 +10101,7 @@
   "Run Widget": "运行微件",
   "Run `agy acp --login` in a terminal.": "在终端中运行 `agy acp --login`。",
   "Run `auggie login` in a terminal.": "在终端中运行 `auggie login`。",
-  "Run `claude` in a terminal and sign in.": "在终端中运行 `claude` 并登录。",
+  "Run `claude auth login` in a terminal.": "在终端中运行 `claude auth login`。",
   "Run `codebuddy` in a terminal and sign in.": "在终端中运行 `codebuddy` 并登录。",
   "Run `codex login` in a terminal.": "在终端中运行 `codex login`。",
   "Run `cursor-agent login` in a terminal.": "在终端中运行 `cursor-agent login`。",

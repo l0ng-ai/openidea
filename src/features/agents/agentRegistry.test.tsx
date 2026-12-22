@@ -482,7 +482,7 @@ const claudeProvider = (command: string): AgentProvider => ({
   args: [],
   defaultProgram: "claude",
   defaultArgs: [],
-  loginHint: "Run `claude` in a terminal and sign in.",
+  loginHint: "Run `claude auth login` in a terminal.",
   commandOverridden: command !== "claude",
   commandEditable: true,
   commandReadOnlyReason: null,
@@ -753,7 +753,7 @@ describe("Built-in executable overrides", () => {
       },
     ];
     const section = await openCommands(commands);
-    expect(within(section).getByText("claude", { selector: "p code" })).toBeInTheDocument();
+    expect(within(section).getByText("claude auth login", { selector: "p code" })).toBeInTheDocument();
     expect(screen.getByText("Found on PATH")).toBeInTheDocument();
     expect(screen.getByRole("option", { name: "Claude Code" })).toBeInTheDocument();
     try {
