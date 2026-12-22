@@ -68,6 +68,7 @@ pub(crate) const SOURCES: &[(&str, &str)] = generators![
     "apple-framework",
     "elixir",
     "phoenix",
+    "gleam",
     "haskell",
     "html",
     // IDE
