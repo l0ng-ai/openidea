@@ -20,6 +20,7 @@ import {
   connectedTargets,
   createsDatabases,
   databaseDropTarget,
+  tableDropTarget,
   detailsKey,
   disconnect,
   duplicateSource,
@@ -619,6 +620,11 @@ export function registerDatabaseTreeActions(): () => void {
         // The menu snapshots visible rows; the keyboard acts on the current selection.
         if (Array.isArray(arg) && !arg.every(isNode)) return;
         const nodes: DbNode[] = Array.isArray(arg) ? arg : nodesFrom(arg);
+        if (nodes.length > 1 && nodes.some((node) => node.kind === "table")) {
+          const target = tableDropTarget(nodes);
+          if (target) openDialog(target);
+          return;
+        }
         if (Array.isArray(arg) || nodes.some((node) => node.kind === "database")) {
           const target = databaseDropTarget(nodes);
           if (target) openDialog(target);

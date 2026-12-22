@@ -15153,5 +15153,12 @@
   "This Project": "此项目",
   "These add to your user-level blocked commands; a project cannot allow what you block. Allowed commands and approval modes are user settings.": "这些会加入到你的用户级禁用命令；项目无法放行你禁用的命令。允许的命令和审批模式属于用户设置。",
   "Always rejected here, even when allowed. Supports * and ? wildcards.": "在此项目中始终拒绝，即使已允许。支持 * 和 ? 通配符。",
-  "Could not read this project's blocked commands. Editing stays off until it loads.": "无法读取此项目的禁用命令。加载完成前无法编辑。"
+  "Could not read this project's blocked commands. Editing stays off until it loads.": "无法读取此项目的禁用命令。加载完成前无法编辑。",
+  "Drop {count} Tables…": "删除 {count} 个表…",
+  "Drop {count} Views…": "删除 {count} 个视图…",
+  "Drop {count} Objects…": "删除 {count} 个对象…",
+  "Drop {count} objects? This cannot be undone.": "删除这 {count} 个对象？此操作无法撤销。",
+  "Cannot drop {name}": "无法删除 {name}",
+  "Dropped before the failure: {done}": "失败前已删除：{done}",
+  "Nothing was dropped.": "没有删除任何对象。"
 }

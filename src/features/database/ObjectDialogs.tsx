@@ -73,6 +73,7 @@ import {
   connectedTargets,
   createDatabase,
   dropDatabases,
+  dropObjects,
   renameDatabase,
   loadDetails,
   loadGrants,
@@ -247,6 +248,67 @@ function DropDialog({ id, object }: { id: string; object: DbObjectRef }) {
           disabled={driver !== "postgres"}
         />
         <SqlPreview sql={sql} />
+      </div>
+    </Dialog>
+  );
+}
+
+function DropObjectsDialog({ id, objects }: { id: string; objects: DbObjectRef[] }) {
+  const driver = driverOf(id);
+  const [ifExists, setIfExists] = useState(false);
+  const [cascade, setCascade] = useState(false);
+  const [completed, setCompleted] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const running = useRef(false);
+  const pending = objects.slice(completed);
+  const plan = pending.map((o) => ({ name: o.name, sql: dropSql(driver, o, { ifExists, cascade }) }));
+  const sql = plan.map((item) => item.sql).join("\n");
+  const submit = async () => {
+    if (running.current) return;
+    running.current = true;
+    setBusy(true);
+    const dialog = useDatabase.getState().dialog;
+    try {
+      const dropped = await dropObjects(id, plan);
+      if (useDatabase.getState().dialog !== dialog) return;
+      if (dropped === plan.length) closeDialog();
+      else setCompleted(completed + dropped);
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  };
+  const cancel = () => {
+    if (!running.current) closeDialog();
+  };
+  return (
+    <Dialog
+      open
+      onClose={cancel}
+      title="Confirm Drop"
+      width={520}
+      buttons={[
+        { label: "Cancel", role: "cancel", disabled: busy },
+        { label: "OK", role: "default", disabled: busy, onClick: () => void submit() },
+      ]}
+    >
+      <div className={styles.dialogBody}>
+        <div className={styles.dialogLead}>{tx`Drop ${pending.length} objects? This cannot be undone.`}</div>
+        <ul className={styles.dropList}>
+          {pending.map((o) => (
+            <li key={o.name}>
+              <strong>{reference(driver, o)}</strong>
+            </li>
+          ))}
+        </ul>
+        <Checkbox checked={ifExists} onChange={setIfExists} label="Use IF EXISTS syntax" disabled={busy} />
+        <Checkbox
+          checked={cascade}
+          onChange={setCascade}
+          label="Use DROP CASCADE syntax"
+          disabled={busy || driver !== "postgres"}
+        />
+        <SqlPreview key={sql} sql={sql} />
       </div>
     </Dialog>
   );
@@ -1588,6 +1650,10 @@ export function ObjectDialogs() {
       return <SourceFolderDialog key={dialog.folder?.id ?? "new"} folder={dialog.folder} sources={dialog.sources} />;
     case "drop":
       return <DropDialog id={dialog.id} object={dialog.object} />;
+    case "dropObjects":
+      return (
+        <DropObjectsDialog key={JSON.stringify([dialog.id, dialog.objects])} id={dialog.id} objects={dialog.objects} />
+      );
     case "truncate":
       return <TruncateDialog id={dialog.id} schema={dialog.schema} table={dialog.table} />;
     case "createDatabase":

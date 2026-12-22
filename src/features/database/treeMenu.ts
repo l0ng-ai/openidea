@@ -18,6 +18,7 @@ import {
   connectedTargets,
   createsDatabases,
   databaseDropTarget,
+  tableDropTarget,
   moveSourcesToFolder,
   newSchemaTarget,
   openDialog,
@@ -211,6 +212,20 @@ export function nodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
     const disabled = !databaseDropTarget(selected);
     builtin = builtin.map((item) =>
       "action" in item && item.action === "db.drop" ? { ...item, arg: selected, disabled } : item,
+    );
+  }
+  if (selected.length > 1 && selected.some((node) => node.kind === "table")) {
+    const target = tableDropTarget(selected);
+    const count = selected.length;
+    const kinds = new Set(selected.map((node) => (node.kind === "table" ? node.table.kind : "")));
+    const label =
+      kinds.size === 1 && kinds.has("table")
+        ? tx`Drop ${count} Tables…`
+        : kinds.size === 1 && kinds.has("view")
+          ? tx`Drop ${count} Views…`
+          : tx`Drop ${count} Objects…`;
+    builtin = builtin.map((item) =>
+      "action" in item && item.action === "db.drop" ? { ...item, label, arg: selected, disabled: !target } : item,
     );
   }
   let plugins: MenuItem[] = [];

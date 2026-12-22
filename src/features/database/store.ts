@@ -75,12 +75,12 @@ import {
   splitTarget,
   targetOf,
 } from "./model";
-import { nodeTarget, tableFolder, type DbNode } from "./nodes";
+import { nodeTarget, objectOf, tableFolder, type DbNode } from "./nodes";
 import { MANAGED_CONSOLE_PATH, SQL_LANGUAGE } from "./sqlLanguage";
 import { TABLE_KIND, type TableRef } from "./tableInput";
 import type { DiagramData } from "./erDiagram";
 import type { ExportData, ExportFormat } from "./export";
-import type { DbObjectRef } from "./objects";
+import { canDrop, type DbObjectRef } from "./objects";
 import type { SqlCatalog } from "./sql/complete";
 import { nameMatcher, sqlDriverOf } from "./sql/dialect";
 import { formatted } from "./sql/format";
@@ -283,6 +283,7 @@ export type DialogState =
   | { kind: "createSchema"; id: string }
   /** Drop the selected databases of one data source. */
   | { kind: "dropDatabase"; id: string; databases: string[] }
+  | { kind: "dropObjects"; id: string; objects: DbObjectRef[] }
   /** Modify Table (`table` null: New › Table); `focusColumn` selects a column, `addColumn` starts a new one. */
   | { kind: "modifyTable"; id: string; schema: string; table: string | null; focusColumn?: string; addColumn?: boolean }
   /** Quick Documentation of a tree node, shown at `anchor` (client coordinates). */
@@ -1224,6 +1225,33 @@ export function databaseDropTarget(nodes: readonly DbNode[]) {
     names.add(node.name);
   }
   return { kind: "dropDatabase" as const, id, databases: [...names] };
+}
+
+/** Drop on several tables and views of one schema; never a subset of the selection. */
+export function tableDropTarget(nodes: readonly DbNode[]) {
+  const first = nodes[0];
+  if (nodes.length < 2 || first?.kind !== "table") return null;
+  const driver = sourceById(first.id)?.driver;
+  if (!driver || sourceById(first.id)?.readOnly) return null;
+  const seen = new Set<string>();
+  const objects: DbObjectRef[] = [];
+  for (const node of nodes) {
+    if (
+      node.kind !== "table" ||
+      node.id !== first.id ||
+      node.schema !== first.schema ||
+      node.catalog !== first.catalog ||
+      (node.table.kind !== "table" && node.table.kind !== "view")
+    )
+      return null;
+    const o = objectOf(node);
+    if (!o || !canDrop(driver, o)) return null;
+    if (!seen.has(o.name)) {
+      seen.add(o.name);
+      objects.push(o);
+    }
+  }
+  return objects.length > 1 ? { kind: "dropObjects" as const, id: first.id, objects } : null;
 }
 
 /** The target New › Schema creates a schema in: a database node, or a data source that shows schemas directly. */
@@ -2420,6 +2448,32 @@ export async function dropDatabases(id: string, plan: readonly { database: strin
     }
   }
   if (dropped && current()) void refresh(id);
+  return dropped;
+}
+
+/** Runs the drops one by one and stops at the first failure; returns how many were dropped. */
+export async function dropObjects(id: string, plan: readonly { name: string; sql: string }[]): Promise<number> {
+  const source = sourceById(id);
+  let dropped = 0;
+  for (const { name, sql } of plan) {
+    // An edited or removed data source must not receive the remaining drops.
+    if (sourceById(id) !== source) break;
+    // oxlint-disable-next-line no-await-in-loop -- earlier drops must succeed before continuing
+    if (!(await runSql(id, [sql]))) {
+      const done = plan
+        .slice(0, dropped)
+        .map((item) => item.name)
+        .join(", ");
+      notifications().notify({
+        level: "error",
+        title: tx`Cannot drop ${name}`,
+        body: done ? tx`Dropped before the failure: ${done}` : tx`Nothing was dropped.`,
+      });
+      break;
+    }
+    dropped++;
+  }
+  if (sourceById(id) === source) void refresh(id);
   return dropped;
 }
 

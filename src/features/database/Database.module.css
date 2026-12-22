@@ -2087,3 +2087,10 @@
   pointer-events: none;
   z-index: var(--z-tooltip);
 }
+
+.dropList {
+  margin: 0;
+  padding: 0 0 0 var(--space-4);
+  max-height: 160px;
+  overflow-y: auto;
+}
