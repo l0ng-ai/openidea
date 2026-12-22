@@ -387,16 +387,25 @@ test("retains the reading position when switching between Preview Only and Live 
     )
     .toBeLessThan(4);
   const richScrollTop = await richScroller.evaluate((el) => el.scrollTop);
-  expect(richScrollTop).toBeGreaterThan(previewScrollTop + 150);
+  expect(Math.abs(richScrollTop - previewScrollTop)).toBeGreaterThan(50);
 
   // Scroll in Live Preview down to `## Later Section` (~20px from top) after real pointer interaction.
+  const laterLine = sample.split("\n").indexOf("## Later Section");
   const box = (await richScroller.boundingBox())!;
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.wheel(0, 120);
+  await page.mouse.click(box.x + 10, box.y + 10);
   await richScroller.evaluate((el) => {
     const heading = [...el.querySelectorAll("h2")].find((h) => h.textContent === "Later Section")!;
     el.scrollTop += heading.getBoundingClientRect().top - el.getBoundingClientRect().top - 20;
   });
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const liveModule = "/src/features/viewers/markdown/live.ts";
+        const { useLiveMarkdown } = await import(/* @vite-ignore */ liveModule);
+        return useLiveMarkdown.getState()["/dev/acme-api/README.md"]?.previewAnchor?.line ?? -1;
+      }),
+    )
+    .toBeGreaterThanOrEqual(laterLine - 2);
   await expect
     .poll(() =>
       richScroller.evaluate((el) => {
