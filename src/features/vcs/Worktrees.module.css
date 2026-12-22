@@ -93,7 +93,14 @@
 }
 
 .body [role="treeitem"]:hover .cellCopy,
-.body [role="treeitem"][aria-selected="true"] .cellCopy {
+.body [role="treeitem"][aria-selected="true"] .cellCopy,
+.cellCopy:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* A touch screen has no hover: a row's buttons stay visible once it is tapped. */
+:global(:root[data-touch]) .cellCopy {
   opacity: 1;
   pointer-events: auto;
 }
