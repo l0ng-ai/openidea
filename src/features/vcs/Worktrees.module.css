@@ -12,6 +12,8 @@
   min-width: 0;
   min-height: 0;
   font-size: var(--fs-ui);
+  /* A cell's copy button and its gap, reserved in the measured columns. */
+  --worktree-copy-width: calc(var(--size-icon-button-small) + var(--space-1));
 }
 
 .toolbar {
@@ -46,7 +48,7 @@
   flex: none;
   align-items: center;
   gap: var(--space-1);
-  width: calc(var(--worktree-name-width) + var(--space-4) * 2);
+  width: calc(var(--worktree-name-width) + var(--space-4) * 2 + var(--worktree-copy-width));
   max-width: 35%;
   min-width: 0;
   padding-inline-end: var(--space-4);
@@ -56,25 +58,44 @@
   flex: none;
 }
 
-.branch {
+.branchCell {
+  display: flex;
   flex: none;
-  width: calc(var(--worktree-branch-width) + var(--space-4) * 2);
+  align-items: center;
+  gap: var(--space-1);
+  width: calc(var(--worktree-branch-width) + var(--space-4) * 2 + var(--worktree-copy-width));
   max-width: 30%;
   padding-inline-end: var(--space-4);
   color: var(--fg-muted);
 }
 
-.path {
+.pathCell {
+  display: flex;
   flex: 1 1 0;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
   color: var(--fg-muted);
 }
 
 /* When any row has an open review, keep path to a fixed column so review titles line up. */
-.hasReviews .path {
+.hasReviews .pathCell {
   flex: 0 1 auto;
-  width: calc(var(--worktree-path-width) + var(--space-4) * 2);
+  width: calc(var(--worktree-path-width) + var(--space-4) * 2 + var(--worktree-copy-width));
   max-width: 35%;
   padding-inline-end: var(--space-4);
+}
+
+/* A cell's copy button shows on row hover or selection; a hidden one takes no clicks. */
+.cellCopy {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.body [role="treeitem"]:hover .cellCopy,
+.body [role="treeitem"][aria-selected="true"] .cellCopy {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .truncated {

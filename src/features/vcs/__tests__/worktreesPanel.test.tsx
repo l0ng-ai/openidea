@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
-const { list, add, branches, move, remove, open, confirm, windowOpenRemote } = vi.hoisted(() => ({
+const { list, add, branches, move, remove, open, confirm, windowOpenRemote, copy } = vi.hoisted(() => ({
   list: vi.fn(),
   add: vi.fn(),
   branches: vi.fn(),
@@ -10,6 +10,11 @@ const { list, add, branches, move, remove, open, confirm, windowOpenRemote } = v
   open: vi.fn(),
   confirm: vi.fn(),
   windowOpenRemote: vi.fn(),
+  copy: vi.fn(async (_text: string) => {}),
+}));
+vi.mock("@/platform/clipboard", async (original) => ({
+  ...(await original<typeof import("@/platform/clipboard")>()),
+  writeClipboardText: copy,
 }));
 vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
@@ -67,6 +72,7 @@ beforeEach(() => {
   remove.mockReset();
   open.mockReset();
   confirm.mockReset().mockResolvedValue(true);
+  copy.mockClear();
   useVcs.setState({ root: "/work/app-feature", roots: ["/work/app-feature"], repo: null });
 });
 
@@ -124,6 +130,18 @@ it("marks both opened roots current while grouping their repository once", async
   expect((await rowAt("/work/app")).getByRole("img", { name: "current" })).toBeInTheDocument();
   // One repository lists its worktrees without a section row.
   expect(screen.getAllByRole("treeitem")).toHaveLength(2);
+});
+
+it("copies a worktree cell's text from the cell's copy button", async () => {
+  render(<WorktreesPanel />);
+  const row = await rowAt("/work/app-feature");
+  fireEvent.click(row.getByRole("button", { name: "Copy Name" }));
+  expect(copy).toHaveBeenLastCalledWith("app-feature");
+  fireEvent.click(row.getByRole("button", { name: "Copy Branch Name" }));
+  expect(copy).toHaveBeenLastCalledWith("feature");
+  fireEvent.click(row.getByRole("button", { name: "Copy Path" }));
+  expect(copy).toHaveBeenLastCalledWith("/work/app-feature");
+  expect(copy).toHaveBeenCalledTimes(3);
 });
 
 it("opens the selected branch's review and clears it after a refresh with no match", async () => {
