@@ -63,7 +63,7 @@
   "Serializable class without 'serialVersionUID'": "'serialVersionUID'가 없는 serializable 클래스",
   "Reports classes that implement Serializable but declare no serialVersionUID field. Alt+Enter on the class name adds a default or a generated ID. The Java language server checks it, and restarts when this is changed.": "Serializable을 구현하지만 serialVersionUID 필드를 선언하지 않은 클래스를 보고합니다. 클래스 이름에서 Alt+Enter를 누르면 기본 ID 또는 생성된 ID를 추가합니다. Java 언어 서버가 검사하며, 이 설정을 변경하면 언어 서버가 다시 시작됩니다.",
   "Run `auggie login` in a terminal.": "터미널에서 `auggie login`을 실행하세요.",
-  "Run `claude` in a terminal and sign in.": "터미널에서 `claude`를 실행하고 로그인하세요.",
+  "Run `claude auth login` in a terminal.": "터미널에서 `claude auth login`을 실행하세요.",
   "Run `codex login` in a terminal.": "터미널에서 `codex login`을 실행하세요.",
   "Run `cursor-agent login` in a terminal.": "터미널에서 `cursor-agent login`을 실행하세요.",
   "Run `gemini` in a terminal and sign in.": "터미널에서 `gemini`를 실행하고 로그인하세요.",
