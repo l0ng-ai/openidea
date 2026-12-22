@@ -374,6 +374,35 @@ describe("Markdown navigation history with mouse click and Option+Command+Left/R
     expect(preview!.scrollTop).toBe(180);
   });
 
+  it("in Split mode, scrolling the preview scrolls the source to the same line without moving the caret (#12008)", async () => {
+    const { slot, preview } = await mountMarkdownTab("/p/README.md", "split");
+    const scrollSpy = vi.spyOn(EditorView, "scrollIntoView");
+    const caretBefore = slot.caret().line;
+
+    preview!.scrollTop = middleLine * LINE;
+    fireEvent.scroll(preview!);
+    await waitFor(() => expect(scrollSpy).toHaveBeenCalledTimes(1));
+    expect(scrollSpy.mock.calls[0]![0]).toBe(slot.view!.state.doc.line(middleLine + 1).from);
+    expect(slot.caret().line).toBe(caretBefore);
+  });
+
+  it("in Split mode, a preview scroll landing on the editor's current line does not bounce it (#12008)", async () => {
+    const { preview } = await mountMarkdownTab("/p/README.md", "split");
+    const scrollSpy = vi.spyOn(EditorView, "scrollIntoView");
+    useLiveMarkdown.setState((s) => ({
+      "/p/README.md": {
+        ...s["/p/README.md"]!,
+        topLine: 0,
+        scrollSeq: (s["/p/README.md"]?.scrollSeq ?? 0) + 1,
+      },
+    }));
+
+    preview!.scrollTop = 0;
+    fireEvent.scroll(preview!);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(scrollSpy).not.toHaveBeenCalled();
+  });
+
   it("in Editor Only mode, mouse-clicking positions records history and supports Option+Command+Left/Right", async () => {
     const { slot } = await mountMarkdownTab("/p/README.md", "editor");
     const view = slot.view!;

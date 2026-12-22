@@ -1696,24 +1696,31 @@ function MarkdownPreview({
 
   const onScroll = () => {
     const root = ref.current;
-    if (!root || sync || scrollFrame.current || restoreAnchor.current) return;
+    if (!root || scrollFrame.current || restoreAnchor.current) return;
     scrollFrame.current = requestAnimationFrame(() => {
       scrollFrame.current = 0;
       const own = scrolledTo.current !== null && Math.abs(root.scrollTop - scrolledTo.current) < 1;
       if (own) return;
       scrolledTo.current = null;
       restoreRetry.current = null;
-      setShownLine(path, previewLineAtOffset(blocks.current, root.scrollTop));
+      const line = previewLineAtOffset(blocks.current, root.scrollTop);
+      if (sync) {
+        if (!follower.current?.isSyncing()) followPreviewScroll(line);
+        return;
+      }
+      setShownLine(path, line);
     });
   };
 
+  const liveView = () =>
+    draftView ??
+    slot?.live ??
+    editorsFor(path).find((ed) => ed.tabId === tabId)?.view ??
+    editorsFor(path)[0]?.view ??
+    null;
+
   const recordPreviewLine = (line: number, userEvent: "select.pointer" | "select.reveal", revealEditor: boolean) => {
-    const view =
-      draftView ??
-      slot?.live ??
-      editorsFor(path).find((ed) => ed.tabId === tabId)?.view ??
-      editorsFor(path)[0]?.view ??
-      null;
+    const view = liveView();
     if (!view) return false;
     const targetLine = Math.max(0, Math.min(view.state.doc.lines - 1, Math.floor(line)));
     const pos = view.state.doc.line(targetLine + 1).from;
@@ -1725,6 +1732,21 @@ function MarkdownPreview({
       annotations: previewClickNavigation.of(true),
     });
     return true;
+  };
+
+  // Split mode: the preview is the reading surface; its scroll moves the source, never the caret (#12008).
+  const followPreviewScroll = (line: number) => {
+    const view = liveView();
+    if (!view) return;
+    const targetLine = Math.max(0, Math.min(view.state.doc.lines - 1, Math.floor(line)));
+    const current = useLiveMarkdown.getState()[path];
+    // The follower animation lands on the editor's own line: bouncing back would fight it.
+    if (current && Math.floor(current.topLine) === targetLine) return;
+    view.dispatch({
+      effects: EditorView.scrollIntoView(view.state.doc.line(targetLine + 1).from, { y: "start" }),
+      userEvent: "scroll",
+      annotations: previewClickNavigation.of(true),
+    });
   };
 
   const onClick = (e: MouseEvent) => {

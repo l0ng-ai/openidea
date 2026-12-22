@@ -77,6 +77,7 @@ export function followMarkdownSource(path: string, root: HTMLElement, offsetForL
   root.addEventListener("pointerdown", stop, { passive: true });
   return {
     align,
+    isSyncing: () => frame !== 0,
     pause() {
       paused = true;
       stop();

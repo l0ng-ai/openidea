@@ -172,3 +172,29 @@ it("lets wheel input interrupt contained-preview settling before a delayed heigh
     follow.dispose();
   }
 });
+
+it("reports whether it is animating via isSyncing", () => {
+  const root = document.createElement("div");
+  Object.defineProperties(root, { scrollHeight: { value: 900 }, clientHeight: { value: 100 } });
+  let callback: FrameRequestCallback | undefined;
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+    callback = cb;
+    return 1;
+  });
+  vi.stubGlobal("cancelAnimationFrame", () => {
+    callback = undefined;
+  });
+  const follow = followMarkdownSource("doc", root, (line) => line * 10);
+  try {
+    expect(follow.isSyncing()).toBe(false);
+    useLiveMarkdown.setState((s) => ({
+      doc: { ...s.doc!, topLine: 40, scrollSeq: (s.doc?.scrollSeq ?? 0) + 1 },
+    }));
+    expect(follow.isSyncing()).toBe(true);
+    callback?.(16);
+    root.dispatchEvent(new Event("wheel"));
+    expect(follow.isSyncing()).toBe(false);
+  } finally {
+    follow.dispose();
+  }
+});
