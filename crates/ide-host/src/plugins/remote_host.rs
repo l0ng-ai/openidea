@@ -322,7 +322,11 @@ impl PluginHost {
         if !plugin.meta.lock().granted.iter().any(|g| g.covers(&ide_extension::Capability::Secrets)) {
             return None;
         }
-        if !self.ui.items(super::providers::SECRETS_POINT, Some(plugin.id())).iter().any(|s| s.key == name) {
+        if !super::providers::secret_name_ok(
+            &super::providers::ui_keys(&self.ui, super::providers::SECRETS_POINT, plugin.id()),
+            &super::providers::ui_keys(&self.ui, super::providers::SECRET_GROUPS_POINT, plugin.id()),
+            name,
+        ) {
             return None;
         }
         let store = self.shared.secrets.read().clone();
@@ -382,6 +386,13 @@ impl SecretStore for ClientSecrets {
             self.runtime.block_on(ask)
         };
         answer.map_err(|_| "desktop timed out".to_owned())?.map_err(|e| e.to_string())?
+    }
+
+    /// The desktop's keychain has no enumeration request; writes are capped
+    /// there (`remote_secret_write`), so an empty list only skips the local
+    /// pre-check.
+    fn names(&self, _plugin: &str) -> Vec<String> {
+        Vec::new()
     }
 }
 
@@ -681,13 +692,24 @@ impl PluginHost {
         if !plugin.meta.lock().granted.iter().any(|g| g.covers(&ide_extension::Capability::Secrets)) {
             return Err("secrets capability not granted".into());
         }
-        if !self.ui.items(super::providers::SECRETS_POINT, Some(plugin.id())).iter().any(|s| s.key == request.name) {
+        if !super::providers::secret_name_ok(
+            &super::providers::ui_keys(&self.ui, super::providers::SECRETS_POINT, plugin.id()),
+            &super::providers::ui_keys(&self.ui, super::providers::SECRET_GROUPS_POINT, plugin.id()),
+            &request.name,
+        ) {
             return Err("undeclared secret".into());
         }
         if request.value.as_ref().is_some_and(|v| v.len() > 64 << 10) {
             return Err("secret value too long".into());
         }
-        self.shared.secrets.read().set(plugin.id(), &request.name, request.value.as_deref())
+        let store = self.shared.secrets.read().clone();
+        if request.value.is_some() && store.get(plugin.id(), &request.name).is_none() {
+            let count = store.names(plugin.id()).len();
+            if count >= super::MAX_SECRETS_PER_PLUGIN {
+                return Err(format!("plugin stores at most {} secrets", super::MAX_SECRETS_PER_PLUGIN));
+            }
+        }
+        store.set(plugin.id(), &request.name, request.value.as_deref())
     }
     /// Serves a connected remote instance using this connection's actual window.
     pub fn remote_auth(&self, window: &str, request: AuthRequest) -> Result<serde_json::Value, ide_plugin::HostError> {

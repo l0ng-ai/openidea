@@ -615,6 +615,41 @@
   margin-top: 0;
 }
 
+/* Secret groups: one collapsible row per group, entries inside. */
+.secretGroup {
+  border-bottom: 1px solid var(--border);
+}
+.secretGroup:last-child {
+  border-bottom: none;
+}
+.secretGroupSummary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.secretGroupSummary::-webkit-details-marker {
+  display: none;
+}
+.secretGroupSummary::marker {
+  content: "";
+}
+.secretGroup > details > .description {
+  padding: 0 var(--space-2) var(--space-2);
+}
+.secretGroupEntries {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--border);
+}
+.secretGroupEntries .secretRow {
+  border-top: none;
+}
+
 /* Permission dialog and notices */
 .capabilityItem {
   min-width: 0;

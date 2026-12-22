@@ -1481,6 +1481,9 @@ fn private_uninstall_retains_failed_secret_cleanup_for_retry() {
         fn set(&self, _: &str, _: &str, _: Option<&str>) -> Result<(), String> {
             Err("keychain locked".into())
         }
+        fn names(&self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
     }
     let f = fixture(Limits::default());
     let id = "test.private-dir";
@@ -1573,6 +1576,9 @@ fn private_uninstall_blocks_inactive_reactivation_during_cleanup() {
             self.entered.wait();
             self.release.wait();
             Ok(())
+        }
+        fn names(&self, _: &str) -> Vec<String> {
+            Vec::new()
         }
     }
     let f = fixture(Limits::default());
@@ -5225,6 +5231,9 @@ fn uninstalling_deletes_the_plugins_secrets() {
             };
             Ok(())
         }
+        fn names(&self, plugin: &str) -> Vec<String> {
+            self.0.lock().keys().filter(|(p, _)| p == plugin).map(|(_, n)| n.clone()).collect()
+        }
     }
     let f = fixture(Limits::default());
     let keychain = Arc::new(Keychain::default());
@@ -5234,6 +5243,84 @@ fn uninstalling_deletes_the_plugins_secrets() {
     assert!(keychain.get("test.ai-completion", "api-key").is_some());
     f.host.uninstall("test.ai-completion").unwrap();
     assert!(keychain.0.lock().is_empty(), "{:?}", keychain.0.lock().keys().collect::<Vec<_>>());
+}
+
+/// A declared secret group takes runtime entries: `group/id` names are stored,
+/// listed by `secrets`, refused when the group or the entry is not declared,
+/// and removed with the plugin.
+#[test]
+fn secret_groups_store_list_and_clean_up() {
+    #[derive(Default)]
+    struct Keychain(Mutex<std::collections::HashMap<(String, String), String>>);
+
+    impl SecretStore for Keychain {
+        fn get(&self, plugin: &str, name: &str) -> Option<String> {
+            self.0.lock().get(&(plugin.into(), name.into())).cloned()
+        }
+        fn set(&self, plugin: &str, name: &str, value: Option<&str>) -> Result<(), String> {
+            let key = (plugin.to_owned(), name.to_owned());
+            match value {
+                Some(v) => self.0.lock().insert(key, v.into()),
+                None => self.0.lock().remove(&key),
+            };
+            Ok(())
+        }
+        fn names(&self, plugin: &str) -> Vec<String> {
+            self.0.lock().keys().filter(|(p, _)| p == plugin).map(|(_, n)| n.clone()).collect()
+        }
+    }
+
+    let f = fixture(Limits::default());
+    let keychain = Arc::new(Keychain::default());
+    f.host.set_secret_store(keychain.clone());
+    let pkg = f._tmp.path().join("grouped");
+    copy_dir(&sample("ai-completion"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        manifest,
+        format!("{text}\n[[contributes.secretGroups]]\nname = \"credential\"\nlabel = \"Connection passwords\"\n"),
+    )
+    .unwrap();
+    f.install(&pkg);
+    let id = "test.ai-completion";
+    f.host.set_secret(id, "credential/one", Some("pw-1")).unwrap();
+    f.host.set_secret(id, "credential/two", Some("pw-2")).unwrap();
+    assert!(f.host.set_secret(id, "other/one", Some("x")).is_err(), "undeclared group");
+    assert!(f.host.set_secret(id, "credential/", Some("x")).is_err(), "empty entry");
+    assert!(f.host.set_secret(id, "credential/a/b", Some("x")).is_err(), "nested entry");
+    assert!(f.host.set_secret(id, "nope", Some("x")).is_err(), "undeclared secret");
+    let list = f.host.secrets(id).unwrap();
+    assert!(list.contains(&("credential/one".to_owned(), true)));
+    assert!(list.contains(&("credential/two".to_owned(), true)));
+    assert!(list.contains(&("api-key".to_owned(), false)));
+    f.host.set_secret(id, "credential/one", None).unwrap();
+    assert!(!f.host.secrets(id).unwrap().iter().any(|(n, _)| n == "credential/one"));
+    f.host.uninstall(id).unwrap();
+    assert!(keychain.0.lock().is_empty(), "entries outlive the plugin: {:?}", keychain.0.lock());
+}
+
+/// One plugin stores at most `MAX_SECRETS_PER_PLUGIN` secrets, group entries
+/// included; a new entry past the ceiling is refused, an overwrite still works.
+#[test]
+fn secret_groups_are_capped_per_plugin() {
+    let f = fixture(Limits::default());
+    let pkg = f._tmp.path().join("capped");
+    copy_dir(&sample("ai-completion"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        manifest,
+        format!("{text}\n[[contributes.secretGroups]]\nname = \"credential\"\nlabel = \"Connection passwords\"\n"),
+    )
+    .unwrap();
+    f.install(&pkg);
+    let id = "test.ai-completion";
+    for i in 0..MAX_SECRETS_PER_PLUGIN {
+        f.host.set_secret(id, &format!("credential/{i}"), Some("x")).unwrap();
+    }
+    assert!(f.host.set_secret(id, "credential/over", Some("x")).is_err(), "ceiling not enforced");
+    f.host.set_secret(id, &format!("credential/{}", MAX_SECRETS_PER_PLUGIN - 1), Some("y")).unwrap();
 }
 
 /// Plugin API 1.0 leaves room to grow: event kinds are names, and the editor

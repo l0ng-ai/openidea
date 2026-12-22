@@ -4535,8 +4535,21 @@ impl HostApi for PluginApi {
     }
 
     fn secret_set(&self, name: &str, value: Option<&str>) -> Result<(), HostError> {
-        if !self.shared.ui.items(super::providers::SECRETS_POINT, Some(self.id())).iter().any(|s| s.key == name) {
+        if !super::providers::secret_name_ok(
+            &super::providers::ui_keys(&self.shared.ui, super::providers::SECRETS_POINT, self.id()),
+            &super::providers::ui_keys(&self.shared.ui, super::providers::SECRET_GROUPS_POINT, self.id()),
+            name,
+        ) {
             return Err(HostError::NotFound(format!("undeclared secret {name:?}")));
+        }
+        if value.is_some_and(|v| !v.trim().is_empty()) {
+            let store = self.shared.secrets.read().clone();
+            if store.get(self.id(), name).is_none() && store.names(self.id()).len() >= super::MAX_SECRETS_PER_PLUGIN {
+                return Err(HostError::Failed(format!(
+                    "plugin stores at most {} secrets",
+                    super::MAX_SECRETS_PER_PLUGIN
+                )));
+            }
         }
         self.shared.secrets.read().set(self.id(), name, value).map_err(HostError::Failed)
     }

@@ -18,9 +18,19 @@
 //! label = "API key"
 //! description = "Create one at https://example.com/keys"
 //! ```
+//!
+//! And `[[contributes.secretGroups]]`: a namespace whose entries a plugin
+//! creates at runtime with `host::secret_set("<group>/<id>", …)`, usable as
+//! `{{secret:<group>/<id>}}`. Settings › Plugins shows one row per group.
+//!
+//! ```toml
+//! [[contributes.secretGroups]]
+//! name = "credential"
+//! label = "Connection passwords"
+//! ```
 
 use ide_extension::{
-    Capability, Disposable, ExtensionPoint, Package, Placement, Prepared, UiDecl, decode, validate_item_id,
+    Capability, Disposable, ExtensionPoint, Package, Placement, Prepared, UiDecl, UiStore, decode, validate_item_id,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -30,6 +40,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const POINT_ID: &str = "providers";
 pub const SECRETS_POINT: &str = "secrets";
+pub const SECRET_GROUPS_POINT: &str = "secretGroups";
 
 /// What a plugin can provide in the editor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
@@ -328,6 +339,45 @@ pub(super) fn secret(_pkg: &Package, decl: toml::Value) -> Result<UiDecl, String
     }
     let json = serde_json::to_value(&d).map_err(|e| e.to_string())?;
     Ok(UiDecl::new(d.name.clone(), d.label, json))
+}
+
+/// One `[[contributes.secretGroups]]` entry: a namespace the plugin fills
+/// at runtime with `host::secret_set("<name>/<id>", …)`.
+#[derive(Clone, Debug, Deserialize, Serialize, specta::Type)]
+pub struct SecretGroupDecl {
+    /// Names the group in the manifest and Settings; stable across releases.
+    pub name: String,
+    /// What the user is storing, in their own words.
+    pub label: String,
+    /// Where to get the values, or how they are used; may be empty.
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+pub(super) fn secret_group(_pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+    let d: SecretGroupDecl = decode(SECRET_GROUPS_POINT, decl)?;
+    validate_item_id(&d.name, "secret group name")?;
+    if d.label.trim().is_empty() || d.label.len() > 128 || d.description.as_ref().is_some_and(|x| x.len() > 1024) {
+        return Err(format!("secret group {:?}: `label` 1–128 bytes, `description` up to 1 KiB", d.name));
+    }
+    let json = serde_json::to_value(&d).map_err(|e| e.to_string())?;
+    Ok(UiDecl::new(d.name.clone(), d.label, json))
+}
+
+/// True when `name` is a declared secret, or a `group/entry` pair whose
+/// group the plugin declares and whose entry is a valid id.
+pub(super) fn secret_name_ok(declared: &[String], groups: &[String], name: &str) -> bool {
+    declared.iter().any(|d| d == name)
+        || name.split_once('/').is_some_and(|(group, entry)| {
+            !entry.is_empty()
+                && validate_item_id(entry, "secret group entry").is_ok()
+                && groups.iter().any(|g| g == group)
+        })
+}
+
+/// The keys a plugin declares under one UI point.
+pub(super) fn ui_keys(ui: &UiStore, point: &str, plugin: &str) -> Vec<String> {
+    ui.items(point, Some(plugin)).into_iter().map(|c| c.key).collect()
 }
 
 // ---- dispatch ---------------------------------------------------------------
