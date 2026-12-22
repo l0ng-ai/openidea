@@ -4129,56 +4129,43 @@ pub(crate) mod tests {
         assert!(otel_json.contains("tool execution failed"));
     }
 
+    /// An entry as a saved session holds it: fields the test doesn't name take their defaults.
+    pub(crate) fn saved_entry(json: serde_json::Value) -> AgentEntry {
+        serde_json::from_value(json).unwrap()
+    }
+
+    fn user_entry(text: &str, turn_diffs: serde_json::Value) -> AgentEntry {
+        saved_entry(serde_json::json!({ "type": "user", "text": text, "attachments": [], "turnDiffs": turn_diffs }))
+    }
+
+    fn edit_entry(id: &str, status: AgentToolStatus, at: f64, diffs: &[(&str, u32, u32)]) -> AgentEntry {
+        let diffs: Vec<_> = diffs
+            .iter()
+            .map(|(path, added, removed)| serde_json::json!({ "path": path, "added": added, "removed": removed }))
+            .collect();
+        saved_entry(serde_json::json!({
+            "type": "tool", "id": id, "title": format!("Edit {id}"), "kind": "edit", "status": status,
+            "locations": [], "diffs": diffs, "startedMs": at, "endedMs": at + 10.0,
+        }))
+    }
+
+    fn subagent_entry(id: &str, title: &str, started_ms: f64, ended_ms: f64) -> AgentEntry {
+        saved_entry(serde_json::json!({
+            "type": "subagent", "id": id, "title": title, "status": AgentSubagentStatus::Done, "tools": 1,
+            "startedMs": started_ms, "endedMs": ended_ms, "cancellable": false,
+        }))
+    }
+
     #[test]
     fn file_changes_attribute_each_file_to_its_agents_turns_and_subagents() {
-        fn user(text: &str) -> AgentEntry {
-            AgentEntry::User {
-                text: text.into(),
-                attachments: Vec::new(),
-                images: Vec::new(),
-                sent_ms: None,
-                done_ms: None,
-                steered: false,
-                recovery: None,
-                retry_attempt: None,
-                turn_tokens: None,
-                turn_diffs: Vec::new(),
-            }
-        }
-        fn edit(id: &str, status: AgentToolStatus, at: f64, diffs: &[(&str, u32, u32)]) -> AgentEntry {
-            AgentEntry::Tool {
-                id: id.into(),
-                title: format!("Edit {id}"),
-                kind: "edit".into(),
-                status,
-                locations: Vec::new(),
-                images: Vec::new(),
-                output: None,
-                diffs: diffs
-                    .iter()
-                    .map(|(path, added, removed)| crate::model::AgentToolDiff {
-                        path: IpcPath(PathBuf::from(path)),
-                        added: *added,
-                        removed: *removed,
-                        preview: None,
-                        after_tool_id: None,
-                    })
-                    .collect(),
-                started_ms: Some(at),
-                ended_ms: Some(at + 10.0),
-                command: None,
-                raw_command: None,
-                description: None,
-                attribution: None,
-            }
-        }
+        use {edit_entry as edit, user_entry as user};
         let mut task = sample_task("t_changes", "codex");
         // Entries 0..3 were written by Claude before the task was handed to Codex.
         task.previous_agents = Box::new(vec![crate::model::AgentSegment { provider: "claude".into(), end_entry: 3 }]);
         let snap = TaskObservabilitySnapshot {
             task,
             entries: vec![
-                user("Turn one"),
+                user("Turn one", serde_json::json!([])),
                 edit(
                     "c1",
                     AgentToolStatus::Completed,
@@ -4186,35 +4173,15 @@ pub(crate) mod tests {
                     &[("/repo/src/lib.rs", 5, 1), ("/repo/src/lib.rs", 2, 0)],
                 ),
                 edit("c2", AgentToolStatus::Failed, 200.0, &[("/repo/src/main.rs", 9, 9)]),
-                {
-                    // A file that changed in the working copy without an edit reporting it.
-                    let mut turn_two = user("Turn two");
-                    if let AgentEntry::User { turn_diffs, .. } = &mut turn_two {
-                        turn_diffs.push(crate::model::AgentToolDiff {
-                            path: IpcPath(PathBuf::from("/repo/gen/schema.rs")),
-                            added: 12,
-                            removed: 0,
-                            preview: None,
-                            after_tool_id: Some("c3".into()),
-                        });
-                    }
-                    turn_two
-                },
+                // A file that changed in the working copy without an edit reporting it.
+                user(
+                    "Turn two",
+                    serde_json::json!([
+                        { "path": "/repo/gen/schema.rs", "added": 12, "removed": 0, "afterToolId": "c3" }
+                    ]),
+                ),
                 edit("c3", AgentToolStatus::Completed, 300.0, &[("src/lib.rs", 1, 1)]),
-                AgentEntry::Subagent {
-                    id: "sub_1".into(),
-                    title: Some("refactor".into()),
-                    description: None,
-                    status: AgentSubagentStatus::Done,
-                    error: None,
-                    prompt: None,
-                    reply: None,
-                    tools: 1,
-                    activity: None,
-                    started_ms: 400.0,
-                    ended_ms: Some(600.0),
-                    cancellable: false,
-                },
+                subagent_entry("sub_1", "refactor", 400.0, 600.0),
             ],
             subagents: vec![(
                 "sub_1".into(),
@@ -4266,40 +4233,10 @@ pub(crate) mod tests {
 
     #[test]
     fn a_file_edited_by_a_subagent_and_after_a_handoff_by_the_parent_credits_both() {
-        let edit = |id: &str, at: f64, added: u32| AgentEntry::Tool {
-            id: id.into(),
-            title: format!("Edit {id}"),
-            kind: "edit".into(),
-            status: AgentToolStatus::Completed,
-            locations: Vec::new(),
-            images: Vec::new(),
-            output: None,
-            diffs: vec![crate::model::AgentToolDiff {
-                path: IpcPath(PathBuf::from("/repo/src/probe.rs")),
-                added,
-                removed: 0,
-                preview: None,
-                after_tool_id: None,
-            }],
-            started_ms: Some(at),
-            ended_ms: Some(at + 10.0),
-            command: None,
-            raw_command: None,
-            description: None,
-            attribution: None,
+        let edit = |id: &str, at: f64, added: u32| {
+            edit_entry(id, AgentToolStatus::Completed, at, &[("/repo/src/probe.rs", added, 0)])
         };
-        let user = |text: &str| AgentEntry::User {
-            text: text.into(),
-            attachments: Vec::new(),
-            images: Vec::new(),
-            sent_ms: None,
-            done_ms: None,
-            steered: false,
-            recovery: None,
-            retry_attempt: None,
-            turn_tokens: None,
-            turn_diffs: Vec::new(),
-        };
+        let user = |text: &str| user_entry(text, serde_json::json!([]));
         let mut task = sample_task("t_handoff", "codex");
         // Claude ran turn one (entries 0..2) and delegated the edit; Codex took over for turn two.
         task.previous_agents = Box::new(vec![crate::model::AgentSegment { provider: "claude".into(), end_entry: 2 }]);
@@ -4307,20 +4244,7 @@ pub(crate) mod tests {
             task,
             entries: vec![
                 user("Harden the probe"),
-                AgentEntry::Subagent {
-                    id: "sub_claude".into(),
-                    title: Some("probe".into()),
-                    description: None,
-                    status: AgentSubagentStatus::Done,
-                    error: None,
-                    prompt: None,
-                    reply: None,
-                    tools: 1,
-                    activity: None,
-                    started_ms: 100.0,
-                    ended_ms: Some(300.0),
-                    cancellable: false,
-                },
+                subagent_entry("sub_claude", "probe", 100.0, 300.0),
                 user("Add a timeout"),
                 edit("parent", 1_000.0, 2),
             ],

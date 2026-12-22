@@ -37,7 +37,7 @@ function ProvenanceSection() {
     <Section title="AI Provenance">
       <Toggle
         label="Save AI provenance after every turn"
-        hint="Writes each agent session's changed files, with the turns and agents that changed them, as Markdown and JSON. Applies to this project only."
+        hint="Writes each agent session's changed files, with the turns and agents that changed them, as Markdown and JSON. Includes file and branch names and the first line of each prompt. Applies to this project only."
         checked={entry.enabled}
         disabled={!root}
         onChange={async (enabled) => {

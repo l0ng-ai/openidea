@@ -34,7 +34,8 @@ pub struct ProvenanceGenerator {
 }
 
 /// Paths and prompts are kept short on purpose: the file often lives in the repository, so it
-/// holds no absolute paths (they name the user's home folder) and only the first line of each prompt.
+/// never names the user's home folder (files outside both the project and home keep their full
+/// path) and holds only the first line of each prompt.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProvenanceTask {
@@ -348,61 +349,27 @@ fn code(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{AgentPermissionOption, AgentSegment, AgentToolDiff, AgentToolStatus};
+    use crate::model::AgentSegment;
+    use crate::observability::tests::saved_entry;
     use ide_core::IpcPath;
+    use serde_json::json;
 
-    fn user(text: &str, sent: f64) -> AgentEntry {
-        AgentEntry::User {
-            text: text.into(),
-            attachments: Vec::new(),
-            images: Vec::new(),
-            sent_ms: Some(sent),
-            done_ms: Some(sent + 1_000.0),
-            steered: false,
-            recovery: None,
-            retry_attempt: None,
-            turn_tokens: None,
-            turn_diffs: Vec::new(),
-        }
+    fn user(text: &str, sent: f64, turn_diffs: serde_json::Value) -> AgentEntry {
+        saved_entry(json!({
+            "type": "user", "text": text, "attachments": [], "sentMs": sent, "doneMs": sent + 1_000.0,
+            "turnDiffs": turn_diffs,
+        }))
     }
 
     fn edit(path: &str, added: u32, at: f64) -> AgentEntry {
-        AgentEntry::Tool {
-            id: format!("edit-{at}"),
-            title: "Edit".into(),
-            kind: "edit".into(),
-            status: AgentToolStatus::Completed,
-            locations: Vec::new(),
-            images: Vec::new(),
-            output: None,
-            diffs: vec![AgentToolDiff {
-                path: IpcPath(PathBuf::from(path)),
-                added,
-                removed: 1,
-                preview: None,
-                after_tool_id: None,
-            }],
-            started_ms: Some(at),
-            ended_ms: Some(at + 10.0),
-            command: None,
-            raw_command: None,
-            description: None,
-            attribution: None,
-        }
+        saved_entry(json!({
+            "type": "tool", "id": format!("edit-{at}"), "title": "Edit", "kind": "edit", "status": "completed",
+            "locations": [], "diffs": [{ "path": path, "added": added, "removed": 1 }],
+            "startedMs": at, "endedMs": at + 10.0,
+        }))
     }
 
     fn snapshot() -> TaskObservabilitySnapshot {
-        let mut add_test = user("Add a test", 5_000.0);
-        if let AgentEntry::User { turn_diffs, .. } = &mut add_test {
-            // `cargo test` rewrote the lockfile without an edit event.
-            turn_diffs.push(AgentToolDiff {
-                path: IpcPath(PathBuf::from("/repo/Cargo.lock")),
-                added: 2,
-                removed: 2,
-                preview: None,
-                after_tool_id: None,
-            });
-        }
         let mut task = crate::observability::tests::sample_task("abc123def4567890", "claude");
         task.title = "Fix | the probe".into();
         task.cwd = IpcPath(PathBuf::from("/repo"));
@@ -411,22 +378,17 @@ mod tests {
         TaskObservabilitySnapshot {
             task,
             entries: vec![
-                user("Harden the probe\nwith details", 1_000.0),
+                user("Harden the probe\nwith details", 1_000.0, json!([])),
                 edit("/repo/src/probe.rs", 5, 1_100.0),
-                add_test,
-                AgentEntry::Permission {
-                    id: 1,
-                    title: "Edit tests/probe.rs".into(),
-                    command: None,
-                    options: vec![
-                        AgentPermissionOption { id: "a".into(), name: "Allow".into(), kind: "allow_once".into() },
-                        AgentPermissionOption { id: "r".into(), name: "Reject".into(), kind: "reject_once".into() },
+                // `cargo test` rewrote the lockfile without an edit event.
+                user("Add a test", 5_000.0, json!([{ "path": "/repo/Cargo.lock", "added": 2, "removed": 2 }])),
+                saved_entry(json!({
+                    "type": "permission", "id": 1, "title": "Edit tests/probe.rs", "chosen": "Allow",
+                    "options": [
+                        { "id": "a", "name": "Allow", "kind": "allow_once" },
+                        { "id": "r", "name": "Reject", "kind": "reject_once" },
                     ],
-                    questions: Vec::new(),
-                    form: None,
-                    url_elicitation: None,
-                    chosen: Some("Allow".into()),
-                },
+                })),
                 edit("/repo/tests/probe.rs", 9, 5_100.0),
                 edit("/home/dev/.config/tool.toml", 1, 5_200.0),
             ],
@@ -460,7 +422,10 @@ mod tests {
         assert!(md.contains("### Turn 2 · claude"));
         assert!(md.contains("approvals: 1 asked, 1 allowed, 0 rejected"));
         let json = serde_json::to_string(&record).unwrap();
-        assert!(!json.contains("/repo") && !json.contains("/home/dev"), "no absolute paths: {json}");
+        assert!(
+            !json.contains("/repo") && !json.contains("/home/dev"),
+            "neither the project nor the home folder is named: {json}"
+        );
     }
 
     #[test]
