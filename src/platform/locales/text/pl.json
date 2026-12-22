@@ -23,7 +23,7 @@
   "Not found on PATH": "Nie znaleziono w PATH",
   "Reports newer crate versions that Cargo.toml requirements do not already allow.": "Zgłasza nowsze wersje pakietów (crates), na które wymagania w Cargo.toml jeszcze nie pozwalają.",
   "Run `auggie login` in a terminal.": "Uruchom `auggie login` w terminalu.",
-  "Run `claude` in a terminal and sign in.": "Uruchom `claude` w terminalu i zaloguj się.",
+  "Run `claude auth login` in a terminal.": "Uruchom `claude auth login` w terminalu.",
   "Run `codex login` in a terminal.": "Uruchom `codex login` w terminalu.",
   "Run `cursor-agent login` in a terminal.": "Uruchom `cursor-agent login` w terminalu.",
   "Run `gemini` in a terminal and sign in.": "Uruchom `gemini` w terminalu i zaloguj się.",

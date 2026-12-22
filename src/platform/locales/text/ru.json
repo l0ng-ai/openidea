@@ -960,7 +960,7 @@
   "Serializable class without 'serialVersionUID'": "Сериализуемый класс без 'serialVersionUID'",
   "Reports classes that implement Serializable but declare no serialVersionUID field. Alt+Enter on the class name adds a default or a generated ID. The Java language server checks it, and restarts when this is changed.": "Сообщает о классах, которые реализуют Serializable, но не объявляют поле serialVersionUID. Нажатие Alt+Enter на имени класса добавляет идентификатор по умолчанию или сгенерированный идентификатор. Это проверяется языковым сервером Java, который перезапускается при изменении данного параметра.",
   "Run `auggie login` in a terminal.": "Выполните `auggie login` в терминале.",
-  "Run `claude` in a terminal and sign in.": "Запустите `claude` в терминале и выполните вход.",
+  "Run `claude auth login` in a terminal.": "Выполните `claude auth login` в терминале.",
   "Run `codex login` in a terminal.": "Выполните `codex login` в терминале.",
   "Run `cursor-agent login` in a terminal.": "Выполните `cursor-agent login` в терминале.",
   "Run `gemini` in a terminal and sign in.": "Запустите `gemini` в терминале и выполните вход.",

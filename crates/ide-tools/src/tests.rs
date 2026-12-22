@@ -200,7 +200,13 @@ fn interchangeable_servers_list_their_alternatives() {
     let java = ["java-analyzer", "jdtls", "kmp-lsp"];
     for name in java {
         assert_eq!(find(&list, name).alternatives, java);
-        assert_eq!(find(&list, name).languages, if name == "kmp-lsp" { &["Java", "Kotlin"][..] } else { &["Java"] });
+        let languages: &[&str] = match name {
+            // It completes Spring Boot configuration keys in YAML.
+            "java-analyzer" => &["Java", "YAML"],
+            "kmp-lsp" => &["Java", "Kotlin"],
+            _ => &["Java"],
+        };
+        assert_eq!(find(&list, name).languages, languages);
     }
     for name in ["kotlin-lsp", "kotlin-language-server"] {
         assert_eq!(find(&list, name).alternatives, ["kotlin-lsp", "kotlin-language-server", "kmp-lsp"]);
