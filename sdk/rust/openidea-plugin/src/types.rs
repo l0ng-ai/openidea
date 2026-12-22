@@ -1238,6 +1238,20 @@ pub struct ProjectStructure {
     pub modules: Vec<StructureModule>,
 }
 
+/// Script libraries a plugin contributes with [`crate::Project::set_script_libraries`]
+/// (API 1.26): what JavaScript and TypeScript code without a `tsconfig.json` /
+/// `jsconfig.json` knows beyond its own files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScriptLibraries {
+    /// Absolute paths of `.d.ts` / `.js` files the plugin may read, at most 1,000.
+    pub files: Vec<String>,
+    /// TypeScript's own libraries as in `compilerOptions.lib` (`ES2020`, `DOM`). Empty keeps
+    /// the default, which includes the DOM.
+    pub lib: Vec<String>,
+    /// Files without `import` / `export` share one global scope.
+    pub shared_globals: bool,
+}
+
 /// A library of a [`ProjectStructure`]: jars or class folders with their sources.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StructureLibrary {

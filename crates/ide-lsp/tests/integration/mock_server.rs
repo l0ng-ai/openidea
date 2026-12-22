@@ -9698,6 +9698,70 @@ async fn external_projects_carry_plugin_files_and_module_aliases() {
     h.mgr.shutdown_all().await;
 }
 
+#[tokio::test]
+async fn external_projects_take_and_drop_script_libraries() {
+    let mut caps = incremental_caps();
+    caps["executeCommandProvider"] = json!({ "commands": ["typescript.tsserverRequest"] });
+    let h = harness_configured("javascript", "js", &[("vtsls", caps)], |cfg| cfg.tsserver_project = true);
+    let s = h.launcher.state("vtsls");
+    s.respond("workspace/executeCommand", json!({ "success": true, "body": true }));
+    let outside = tempfile::tempdir().unwrap();
+    let (types, helper) = (outside.path().join("types.d.ts"), outside.path().join("helper.js"));
+    std::fs::write(&types, "declare const App: string;").unwrap();
+    std::fs::write(&helper, "function help() {}").unwrap();
+    h.open("main.js", "App");
+    h.wait_status("vtsls", ServerStatus::Ready).await;
+    let registered = |n: usize| {
+        let args = project_requests(&s)[n]["arguments"][1].clone();
+        let files: Vec<PathBuf> =
+            args["rootFiles"].as_array().unwrap().iter().map(|f| f["fileName"].as_str().unwrap().into()).collect();
+        (files, args["options"].clone())
+    };
+    let (sources, plain) = registered(0);
+    assert_eq!((plain["moduleDetection"].as_str(), plain.get("lib")), (Some("force"), None));
+
+    // Two contributors are merged; setting the same again asks for nothing.
+    let first = ide_lsp::ScriptLibraries {
+        files: vec![types.clone(), outside.path().join("missing.d.ts")],
+        lib: vec!["lib.es2020.d.ts".into()],
+        shared_globals: false,
+    };
+    h.mgr.set_script_libraries("a", first.clone());
+    eventually(|| project_requests(&s).len() >= 2).await;
+    let (files, options) = registered(1);
+    assert_eq!(files.len(), sources.len() + 1);
+    assert!(files.contains(&types));
+    assert_eq!((&options["lib"], &options["moduleDetection"]), (&json!(["lib.es2020.d.ts"]), &json!("force")));
+    // The open files are checked again: once for the first registration, once for the change.
+    let checks = || s.requested("workspace/executeCommand").iter().filter(|r| r["arguments"][0] == "geterr").count();
+    eventually(|| checks() == 2).await;
+    h.mgr.set_script_libraries("a", first);
+    let second = ide_lsp::ScriptLibraries { files: vec![helper.clone()], shared_globals: true, ..Default::default() };
+    h.mgr.set_script_libraries("b", second);
+    eventually(|| project_requests(&s).len() >= 3).await;
+    let (files, options) = registered(2);
+    assert!(files.contains(&types) && files.contains(&helper));
+    assert_eq!((&options["lib"], &options["moduleDetection"]), (&json!(["lib.es2020.d.ts"]), &json!("legacy")));
+
+    // Options alone count as a change too.
+    let options_only = ide_lsp::ScriptLibraries { shared_globals: true, ..Default::default() };
+    h.mgr.set_script_libraries("a", options_only);
+    eventually(|| project_requests(&s).len() >= 4).await;
+    assert_eq!(registered(3).1.get("lib"), None);
+
+    h.mgr.set_script_libraries("a", Default::default());
+    h.mgr.set_script_libraries("b", Default::default());
+    eventually(|| project_requests(&s).len() >= 5).await;
+    assert_eq!(registered(4), (sources, plain));
+
+    // A tree with its own configuration takes none.
+    std::fs::write(h.root.join("jsconfig.json"), "{}").unwrap();
+    h.mgr.set_script_libraries("b", ide_lsp::ScriptLibraries { files: vec![helper], ..Default::default() });
+    eventually(|| project_requests(&s).len() >= 6).await;
+    assert_eq!(project_requests(&s)[5]["arguments"][0], "closeExternalProject");
+    h.mgr.shutdown_all().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn gopls_interactive_command_validates_before_execution_and_applies_edits() {
     let mut caps = incremental_caps();

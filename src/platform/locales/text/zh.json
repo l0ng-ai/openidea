@@ -1838,6 +1838,7 @@
   "Capturing a heap snapshot…": "正在捕获堆快照…",
   "Card action": "卡片操作",
   "Caret": "光标",
+  "Caret Effects": "光标特效",
   "Caret blinking (ms):": "光标闪烁（毫秒）：",
   "Caret column number (1-based)": "光标所在列号（从 1 开始）",
   "Caret line number (1-based)": "光标所在行号（从 1 开始）",

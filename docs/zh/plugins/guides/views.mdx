@@ -376,6 +376,22 @@ frames = ["https://play.example.com"]   # 最多 16 个来源
 消息字段和限制见 [插件指南](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#web-frame-ptys-api-13)；
 `crates/ide-plugin/tests/fixtures/` 下已构建的 `web-pty`、`web-log`、`web-content` 测试插件演示了这些协议。
 
+## 光标特效
+
+从 API 1.26 起，可以通过 `[[contributes.caretEffects]]` 声明 `id`、插件包内的 `web` 页面和可选的 `when` 条件。IDE 选用第一个符合条件的特效，为每个文本编辑器创建独立的透明页面。页面不接收鼠标或键盘输入。受限模式下不加载特效。
+
+调用 `openidea.caret.render(fn)` 注册绘制函数。回调收到可见光标的矩形、滚动偏移、视口尺寸、焦点和输入法组字状态。坐标以绘制页面左上角为原点，单位为 CSS 像素，已计入滚动偏移。绘制完所有光标后同步返回 `true`。
+
+拖选时 `dragging` 为 `true`，光标矩形跟随每个选区的活动端。矩形选区增减行数时，可以通过 `primary` 跟踪主光标。选区稳定后若仍有选中文本，或输入法正在组字，IDE 会发送空数组并恢复原生光标。此时应停止绘制。若要在确认输入时播放动画，可以保留组字前的光标位置，待组字结束后再绘制到新位置的动画。
+
+主光标矩形可能包含 `fromX` 和 `fromY`，每份快照只使用一次该起点。单击另一个分屏时，起点位于进入当前分屏的边界。在行号栏拖选整行时，起点是可见的选区锚点。快速拖选时，最后的位置可能在松开鼠标后才送达，此时 `dragging` 为 `false`。
+
+在同一编辑器内单击，将选区收起为单个光标时，若原主选区的活动端仍可见，IDE 会把它作为起点。完整字段和示例见 [Caret effects](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#caret-effects)。
+
+特效页面可通过只读的 `openidea.caret.settings` 读取本插件声明的布尔值、数值、整数、字符串枚举和颜色。这个对象初始为空。页面加载和用户应用设置时，IDE 会先替换该对象，再调用 `openidea.onThemeChange`。在回调中重新读取设置即可更新画面。缺失或无效的值会回退到声明的默认值。页面无法读取自由文本、集合、密钥或其他插件的设置。
+
+若字符串设置 `ink` 指定了 `"presentation": "color"`，还可以通过 `openidea.theme.vars["--openidea-plugin-color-ink"]` 或同名 CSS 变量读取颜色。
+
 ## 进度条皮肤
 
 从 API 1.23 起，`[[contributes.progressBar]]` 允许用插件包内的网页绘制状态栏后台任务的进度指示器。省略 `surfaces` 或填写 `surfaces = ["status-bar"]`，IDE 会使用第一个符合条件的皮肤。任务列表、项目打开、启动和设置仍使用原生指示器。
