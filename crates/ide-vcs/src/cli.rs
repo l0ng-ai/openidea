@@ -417,7 +417,7 @@ pub(crate) fn command(root: &Path) -> IdeResult<Command> {
 
 fn command_with_transport(root: &Path, settings_transport: bool) -> IdeResult<Command> {
     let restricted = !crate::execution_allowed();
-    let binary = if restricted {
+    let binary = if !crate::git_executable_allowed() {
         detected_git().ok_or_else(|| IdeError::unavailable("git executable not found"))?.to_path_buf()
     } else {
         git_binary()?
