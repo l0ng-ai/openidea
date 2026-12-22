@@ -10,7 +10,7 @@ import { openCodeLocation } from "@/editor/api";
 import { useMemo, useSyncExternalStore } from "react";
 import { LanguageDescription, type Language } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
-import { classHighlighter, highlightTree } from "@lezer/highlight";
+import { classHighlighter, highlightTree, tagHighlighter, tags } from "@lezer/highlight";
 import type { Markup } from "@/bindings";
 import { openExternalUrl } from "@/platform/openUrl";
 import { onOtherShare } from "@/platform/paths";
@@ -122,6 +122,9 @@ export async function highlightTokens(text: string, language: string | null): Pr
   return (await codeHighlighter(text, language))?.(0, text.length) ?? [];
 }
 
+/** `classHighlighter` has no class for markup tags; the editor colours them apart from types. */
+const tagNames = tagHighlighter([{ tag: [tags.tagName, tags.angleBracket], class: "tok-tagName" }]);
+
 /**
  * Parses `text` once; the result gives the highlighted ranges (positions in
  * `text`) between `from` and `to`, so a line is coloured with the whole file
@@ -144,7 +147,7 @@ export async function codeHighlighter(
       const out: CodeToken[] = [];
       highlightTree(
         tree,
-        classHighlighter,
+        [classHighlighter, tagNames],
         (a, b, cls) => {
           const s = Math.max(a, from);
           const e = Math.min(b, to);

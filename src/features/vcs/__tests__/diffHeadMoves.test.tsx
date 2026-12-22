@@ -221,7 +221,7 @@ describe("a revision ↔ Your version diff when the revision moves", () => {
   it("unified: the deleted lines follow the new text, and the view stays", async () => {
     start("one\n", "one\ntwo\n");
     render(<DiffEditor input={diff("unified")} />);
-    await waitFor(() => expect(counter()).toContain("difference"));
+    await waitFor(() => expect(counter()).toContain("1 difference"));
     const [view] = editors();
     act(() => view!.dispatch({ selection: { anchor: 5 } }));
 

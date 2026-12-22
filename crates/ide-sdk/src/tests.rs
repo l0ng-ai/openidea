@@ -2994,6 +2994,48 @@ fn jdk_library_lists_modules_under_full_name() {
 }
 
 #[test]
+fn jdk_library_is_named_like_idea_with_its_version_and_home() {
+    use crate::libraries::jdk_suggested_name as name;
+    let release =
+        |implementor: &str, version: &str| format!("IMPLEMENTOR=\"{implementor}\"\nJAVA_VERSION=\"{version}\"\n");
+    assert_eq!(name(&release("Eclipse Adoptium", "17.0.9")).as_deref(), Some("temurin-17"));
+    assert_eq!(name(&release("Amazon.com Inc.", "1.8.0_392")).as_deref(), Some("corretto-1.8"));
+    assert_eq!(name(&release("Azul Systems, Inc.", "21.0.2")).as_deref(), Some("azul-21"));
+    assert_eq!(name(&release("Oracle Corporation", "22")).as_deref(), Some("openjdk-22"));
+    assert_eq!(
+        name(&format!("{}BUILD_TYPE=\"commercial\"\n", release("Oracle Corporation", "21.0.1"))).as_deref(),
+        Some("oracle-21")
+    );
+    assert_eq!(
+        name(&format!(
+            "{}IMPLEMENTOR_VERSION=\"IBM Semeru Runtime Open Edition\"\n",
+            release("IBM Corporation", "17.0.8")
+        ))
+        .as_deref(),
+        Some("semeru-17")
+    );
+    assert_eq!(name(&release("Acme", "17.0.9")), None);
+    assert_eq!(name("IMPLEMENTOR=\"Eclipse Adoptium\"\n"), None);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("jdk-17.0.9+9");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("release"),
+        "IMPLEMENTOR=\"Eclipse Adoptium\"\nJAVA_VERSION=\"17.0.9\"\nJAVA_RUNTIME_VERSION=\"17.0.9+9\"\n",
+    )
+    .unwrap();
+    let g = crate::libraries::jdk_library(&crate::java::Jdk { major: 17, home: home.clone() }).unwrap();
+    assert_eq!((g.name.as_str(), g.detail.as_deref()), ("temurin-17", Some("17.0.9+9")));
+    assert_eq!(g.note, Some(home.display().to_string()));
+
+    // An unknown vendor keeps the folder name.
+    std::fs::write(home.join("release"), "IMPLEMENTOR=\"Acme\"\nJAVA_VERSION=\"17.0.9\"\n").unwrap();
+    let g = crate::libraries::jdk_library(&crate::java::Jdk { major: 17, home }).unwrap();
+    assert_eq!((g.name.as_str(), g.detail.as_deref()), ("jdk-17.0.9+9", Some("17.0.9")));
+}
+
+#[test]
 fn build_dependencies_resolve_to_local_jars() {
     use crate::libraries::{BuildDependency, dependency_libraries};
     let tmp = tempfile::tempdir().unwrap();
