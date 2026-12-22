@@ -79,7 +79,7 @@ export function markdownSupport(resolve: FencedCodeResolver): LanguageSupport {
     base: markdownLanguage,
     codeLanguages: (info) => resolve(info)?.language ?? null,
     // Autolinks are their own link text. Explicit links and images have a separate destination.
-    extensions: { props: [styleTags({ URL: t.link, "Link/URL Image/URL LinkReference/URL": t.url })] },
+    extensions: { props: [styleTags({ URL: t.special(t.link), "Link/URL Image/URL LinkReference/URL": t.url })] },
   });
   return new LanguageSupport(base.language, [base.support, fencedCodeScopePlugin(resolve)]);
 }
