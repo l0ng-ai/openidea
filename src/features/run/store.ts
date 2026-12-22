@@ -35,7 +35,7 @@ import {
   remoteJavaAgentNote,
 } from "@/platform/javaLaunch";
 import { downloadJdkActions } from "@/platform/jdk";
-import { buildToolRecovery } from "@/platform/buildToolRecovery";
+import { buildToolRecovery, goSdkRecovery, goSettingsAction } from "@/platform/buildToolRecovery";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
 import { executeAction } from "@/platform/actions";
@@ -636,11 +636,21 @@ export function persistTemporary() {
     .catch(() => {});
 }
 
-/** IDEA's `isConfigurationFromContext` for an Application: the same main class of the same module. */
+/**
+ * IDEA's `isConfigurationFromContext` for an Application: the same main class of the same module.
+ * Test runs share the runner's main class, so for them the tests it selects (its arguments) must
+ * match too, as IDEA's JUnit configurations compare the class and method.
+ */
 function sameApplication(a: RunConfig, b: RunConfig): boolean {
   if (!isJvmApplication(a) || !isJvmApplication(b)) return false;
-  const main = parseJavaArgs(a.args).mainClass;
-  return main !== null && main === parseJavaArgs(b.args).mainClass && (a.module ?? a.cwd) === (b.module ?? b.cwd);
+  const [x, y] = [parseJavaArgs(a.args), parseJavaArgs(b.args)];
+  if (x.mainClass === null || x.mainClass !== y.mainClass || (a.module ?? a.cwd) !== (b.module ?? b.cwd)) return false;
+  if (!a.isTest && !b.isTest) return true;
+  return (
+    a.isTest === b.isTest &&
+    x.programArgs.length === y.programArgs.length &&
+    x.programArgs.every((arg, i) => arg === y.programArgs[i])
+  );
 }
 
 /** Split Maven's attached and separate profile options from the other arguments. */
@@ -1678,7 +1688,8 @@ async function startRunIn(
       if (check && runtimes.get(sessionId) === rt) patchSession(sessionId, { status: "failed", endedAt: Date.now() });
       return getSession(sessionId) ?? null;
     }
-    const message = e instanceof Error ? e.message : String(e);
+    const recovery = goSdkRecovery(e);
+    const message = recovery?.body ?? (e instanceof Error ? e.message : String(e));
     enqueue(sessionId, { kind: "stderr", text: tx`Error running '${config.name}': ${message}\n` });
     flush(sessionId);
     patchSession(sessionId, { status: "failed", endedAt: Date.now() });
@@ -1687,7 +1698,7 @@ async function startRunIn(
         group: "run",
         level: "error",
         title: `Error running '${remoteLabel(config)}'`,
-        ...(config.kind === ANDROID_KIND ? androidRecovery(message, config) : buildToolRecovery(message)),
+        ...(recovery ?? (config.kind === ANDROID_KIND ? androidRecovery(message, config) : buildToolRecovery(message))),
       });
   }
   return getSession(sessionId) ?? null;
@@ -1955,7 +1966,7 @@ function notifyExit(sessionId: string, code: number | null) {
       key: `run-exit-${sessionId}`,
       title: tx("Choose a Go SDK"),
       body: tx("The Go version manager has no SDK selected. Choose an installed SDK in Go settings and run again."),
-      actions: [{ label: tx("Go Settings…"), run: () => void executeAction("file.settings", "languages.go") }],
+      actions: [goSettingsAction()],
     });
     return;
   }

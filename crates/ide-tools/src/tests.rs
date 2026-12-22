@@ -813,6 +813,13 @@ printf '#!/bin/sh\necho %s\n' "$version" > "$prefix/node_modules/.bin/vue-langua
         .with_downloads(ToolDownloadSettings { vue_language_server_version: "3.1.2".into(), ..Default::default() });
     let install = |tools: &Tools| tools.install(vue::SERVER, &langs(), &CancellationToken::new(), &|_| {}).unwrap();
     let stable_info = install(&tools);
+    // The default server is installed, but neither isolated release is available yet.
+    for (selected, release) in [(&legacy, "3.0.x"), (&manual, "3.1.2")] {
+        let info = selected.info(vue::SERVER, &langs()).unwrap();
+        assert_eq!(info.status, ToolStatus::Missing);
+        let hint = info.install_hint.unwrap();
+        assert!(hint.contains(release) && !hint.contains("npm i -g"), "{hint}");
+    }
     let legacy_info = install(&legacy);
     let manual_info = install(&manual);
     assert_eq!(stable_info.version.as_deref(), Some("3.2.0"));

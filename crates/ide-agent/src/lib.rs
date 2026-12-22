@@ -13969,6 +13969,7 @@ fn tool_event(
         raw_command,
         description,
         attribution,
+        compaction,
     } = entry
     else {
         return None;
@@ -13992,6 +13993,7 @@ fn tool_event(
             stripped.result_bytes = None;
             Box::new(stripped)
         }),
+        compaction: compaction.clone(),
     };
     let text = output.as_deref().unwrap_or_default();
     let key = (subagent, i);

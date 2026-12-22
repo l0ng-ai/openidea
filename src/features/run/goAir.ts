@@ -1,4 +1,5 @@
 import { executeAction } from "@/platform/actions";
+import { goSettingsAction } from "@/platform/buildToolRecovery";
 import { airPromptEnabled, airPromptKey, setAirPromptEnabled } from "@/platform/goAirPrompt";
 import { tx, txTemplate } from "@/platform/i18n";
 import { IpcError, type RunConfig, type RunInfo } from "@/platform/ipc";
@@ -34,7 +35,7 @@ export async function startGoWithAir(
         key: "run.air-path",
         title: tx("Running without Air"),
         body: txTemplate(e.message),
-        actions: [{ label: "Go Settings…", run: () => void executeAction("file.settings", "languages.go") }],
+        actions: [goSettingsAction()],
       });
       return attempt("skip");
     }

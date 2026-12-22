@@ -1077,7 +1077,12 @@ mod incoming;
 mod refs;
 mod remotes;
 mod repo;
+mod review;
 pub use repo::DiffEntry;
+pub use review::{
+    BranchReviewTarget, ReviewCommit, ReviewDetail, ReviewEndpoints, ReviewFileDetail, ReviewPage, ReviewRange,
+    ReviewReason, ReviewSummary,
+};
 mod roots;
 pub mod settings_repo;
 pub use compare::{CompareResult, CompareScope, RepositoryComparison, WorkingTreeChange};
@@ -2927,6 +2932,7 @@ fn decode_conflict_blobs(blobs: [Option<Vec<u8>>; 3], encoding: TextEncoding) ->
 #[derive(Clone)]
 struct Grant {
     allowed: bool,
+    read_only: bool,
     git: Option<std::sync::Arc<Path>>,
 }
 
@@ -2943,8 +2949,8 @@ impl ExecutionScope {
         EXECUTION.with(|current| {
             let mut current = current.borrow_mut();
             let grant = match current.as_ref() {
-                Some(outer) => Grant { allowed: outer.allowed && allowed, git: outer.git.clone() },
-                None => Grant { allowed, git },
+                Some(outer) => Grant { allowed: outer.allowed && allowed, ..outer.clone() },
+                None => Grant { allowed, read_only: false, git },
             };
             Self(current.replace(grant))
         })
@@ -2956,9 +2962,13 @@ impl Drop for ExecutionScope {
     }
 }
 pub(crate) fn execution_allowed() -> bool {
+    EXECUTION.with(|current| current.borrow().as_ref().is_some_and(|grant| grant.allowed && !grant.read_only))
+}
+fn git_executable_allowed() -> bool {
     EXECUTION.with(|current| current.borrow().as_ref().is_some_and(|grant| grant.allowed))
 }
-/// The git executable of the repository whose scope this thread is in, when it may execute.
+/// Only trusted repositories supply a project executable. Read-only operations
+/// may still prohibit repository programs launched by that executable.
 pub(crate) fn scoped_git_executable() -> Option<std::sync::Arc<Path>> {
     EXECUTION
         .with(|current| current.borrow().as_ref().filter(|grant| grant.allowed).and_then(|grant| grant.git.clone()))
@@ -3003,6 +3013,11 @@ impl Repo {
     pub(crate) fn execution_scope(&self) -> ExecutionScope {
         let git = self.git_executable.read().unwrap_or_else(|p| p.into_inner()).clone();
         ExecutionScope::enter_with(self.execution_allowed.load(std::sync::atomic::Ordering::Acquire), git)
+    }
+    fn read_only_scope(&self) -> ExecutionScope {
+        let scope = self.execution_scope();
+        EXECUTION.with(|current| current.borrow_mut().as_mut().expect("just entered a scope").read_only = true);
+        scope
     }
 }
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EditorState } from "@codemirror/state";
+import { EditorState, Text } from "@codemirror/state";
 import { EditorView, type ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { java } from "@codemirror/lang-java";
 import { codeLensExtension } from "@/editor/core/cm/codeLens";
@@ -180,11 +180,37 @@ describe("usages lens targets", () => {
         item("<function>", "function", 3),
       ]),
     ];
-    expect(lensTargets(items).map((t) => t.name)).toEqual(["Cart", "count"]);
+    expect(lensTargets(items, "typescript", Text.empty).map((t) => t.name)).toEqual(["Cart", "count"]);
+  });
+
+  it("skips the PHP closures and anonymous classes Intelephense names `Closure` and `class`", () => {
+    const lines = [
+      "function page($query) {",
+      "    return 1 |> (fn (int $x) => min($x, 100))",
+      "        |> (static function ($p) { return $p; });",
+      "}",
+      "$o = new class { public function named() {} };",
+      "function Closure() {}",
+    ];
+    const at = (name: string, kind: OutlineItem["kind"], line: number, word: string, children?: OutlineItem[]) => {
+      const pos = { line, col: lines[line]!.indexOf(word) };
+      return { ...item(name, kind, line, children), selection_range: { start: pos, end: pos } };
+    };
+    const items = [
+      at("page", "function", 0, "page", [at("Closure", "function", 1, "fn"), at("Closure", "function", 2, "static")]),
+      at("class", "class", 4, "class", [at("named", "method", 4, "named")]),
+      at("Closure", "function", 5, "Closure"),
+    ];
+    const targets = lensTargets(items, "php", Text.of(lines));
+    expect(targets.map((t) => [t.name, t.line])).toEqual([
+      ["page", 0],
+      ["named", 4],
+      ["Closure", 5],
+    ]);
   });
 
   it("counts a CSS selector's usages from its name, past the `.`", () => {
-    const targets = lensTargets([item(".button", "class", 0), item("button", "class", 1)]);
+    const targets = lensTargets([item(".button", "class", 0), item("button", "class", 1)], "css", Text.empty);
     expect(targets.map((t) => t.col)).toEqual([1, 0]);
   });
 });

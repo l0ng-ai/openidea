@@ -832,6 +832,7 @@ async fn start_inner(
         let go = settings.languages.go.clone();
         (config, own_session) = host
             .blocking(move || {
+                ide_sdk::go::check_run_sdk(&root, &config)?;
                 ide_run::go::prepare_test_file(&root, &mut config)?;
                 let air = !plugin_authorized && ide_sdk::go::prepare_air(&root, &mut config, &go)?;
                 Ok((config, air))

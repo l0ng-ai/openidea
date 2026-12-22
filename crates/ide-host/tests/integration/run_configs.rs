@@ -178,6 +178,40 @@ async fn go_air_uses_the_member_root_for_a_nested_module() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn go_air_checks_the_local_sdk_before_replacing_the_go_command() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
+    std::fs::write(root.join("go.mod"), "module example.com/api\ngo 1.25\n").unwrap();
+    std::fs::write(root.join("main.go"), "package main\nfunc main() {}\n").unwrap();
+    std::fs::write(root.join(".air.toml"), "[build]\ncmd = 'go build .'").unwrap();
+    let bin = root.join("sdk/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(root.join("sdk/VERSION"), "go1.24.9\n").unwrap();
+    for name in ["go", "air"] {
+        let path = bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&path, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let host = host(&root.join("app"));
+    host.trust.decide(&root, true, false).unwrap();
+    host.open_project("main", &root).unwrap();
+    let mut config = ops::run::configs(&host, "main").unwrap().into_iter().find(|c| c.id == "go:run").unwrap();
+    config.env.insert("PATH".into(), bin.to_string_lossy().into_owned());
+    config.env.insert("GOTOOLCHAIN".into(), "local".into());
+    config.env.insert("GOWORK".into(), "off".into());
+    config.env.insert("GO111MODULE".into(), "on".into());
+    let preview = ops::run::run_go_air_preview(&host, "main", config.clone()).await.unwrap();
+    assert_eq!(preview.status, ide_sdk::go::GoAirStatus::Active);
+    let err = ops::run::run_start(&host, "main", config, ops::Channel::new(|_| {}), None).await.unwrap_err();
+    assert!(err.message.contains("1.24.9") && err.message.contains("1.25") && err.message.contains("go.mod"), "{err}");
+    assert!(host.processes.list().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gradle_init_scripts_are_written_by_the_host_that_runs_the_build() {
     let text = "allprojects { }\n".to_string();
     let path = ops::run::run_gradle_init_script("openidea-gradle-tests".into(), text.clone()).await.unwrap();

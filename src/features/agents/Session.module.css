@@ -1115,6 +1115,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Gives way before the title it follows. */
+.compactionTokens {
+  composes: toolTitle;
+  flex-shrink: 1000;
+  color: var(--fg-subtle);
+}
 .toolChevron {
   flex: none;
 }

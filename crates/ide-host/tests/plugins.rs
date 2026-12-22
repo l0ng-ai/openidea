@@ -8708,7 +8708,7 @@ fn actionable_decoration_requires_api_1_21() {
     copy_dir(&sample("decorations"), &pkg);
     let manifest = pkg.join("plugin.toml");
     let text = std::fs::read_to_string(&manifest).unwrap();
-    let text = text.replace("engines.openidea = \"^1.21\"", "engines.openidea = \"^1.17\"");
+    let text = text.replace("engines.openidea = \"^1.26\"", "engines.openidea = \"^1.17\"");
     std::fs::write(&manifest, text).unwrap();
     f.install(&pkg);
     let err = f.run("decorations", "actionable", Some("src/notes.txt")).unwrap_err();

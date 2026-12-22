@@ -421,15 +421,17 @@ it("shows the file's code element icon once its JVM presentation resolves", asyn
   useProject.setState({ project: null, settings: null });
 });
 
-it("elides the middle of a deep path without a duplicate React key", () => {
+it("shows every folder of a deep path, also when names repeat", () => {
   useProject.setState({
     project: { root: "/p", name: "app", settings: {}, trusted: true, isGit: false },
     settings: { appearance: { navigationBar: "top" } } as unknown as Settings,
   });
-  useEditorStatus.setState({ status: { ...caret(0, 0), path: "/p/src/main/java/com/example/orders/Rule.java" } });
+  useEditorStatus.setState({ status: { ...caret(0, 0), path: "/p/src/main/java/com/example/main/Rule.java" } });
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   const view = render(<Breadcrumbs className="nav" />);
-  expect(screen.getByRole("navigation", { name: "Breadcrumbs" }).textContent).toBe("appsrc…exampleordersRule.java");
+  expect(screen.getByRole("navigation", { name: "Breadcrumbs" }).textContent).toBe(
+    "appsrcmainjavacomexamplemainRule.java",
+  );
   expect(error).not.toHaveBeenCalled();
   error.mockRestore();
   view.unmount();

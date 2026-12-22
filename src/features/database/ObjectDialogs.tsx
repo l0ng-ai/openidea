@@ -3,7 +3,7 @@
  * Drop, Truncate, Modify Table / New Table, New Database / New Schema (with a
  * Preview of the SQL they run), Remove Data Source, Data Source from URL, and the Quick Documentation popup.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   call,
   commands,
@@ -73,6 +73,7 @@ import {
   connectedTargets,
   createDatabase,
   dropDatabases,
+  dropObjects,
   renameDatabase,
   loadDetails,
   loadGrants,
@@ -95,7 +96,7 @@ import { tx, txPart } from "@/platform/i18n";
 /** Read-only SQL with the editor's syntax colours (IDEA's dialog Preview pane). */
 function SqlPreview({ sql, label = "Preview" }: { sql: string; label?: string }) {
   const ref = useRef<HTMLPreElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     el.textContent = sql;
@@ -210,43 +211,116 @@ function RenameDialog({ id, object, database }: { id: string; object: DbObjectRe
 
 // ---- Drop / Truncate -----------------------------------------------------------
 
-function DropDialog({ id, object }: { id: string; object: DbObjectRef }) {
+function batchDropLead(objects: readonly DbObjectRef[]): string {
+  const count = objects.length;
+  const kind = objects[0]!.kind;
+  if (objects.some((object) => object.kind !== kind)) return tx`Drop ${count} objects:`;
+  switch (kind) {
+    case "view":
+      return tx`Drop ${count} views:`;
+    case "materializedView":
+      return tx`Drop ${count} materialized views:`;
+    default:
+      return tx`Drop ${count} tables:`;
+  }
+}
+
+function DropDialog({ id, objects }: { id: string; objects: DbObjectRef[] }) {
   const driver = driverOf(id);
+  const [completed, setCompleted] = useState(0);
   const [ifExists, setIfExists] = useState(false);
   const [cascade, setCascade] = useState(false);
-  const { busy, runAndClose } = useRunner();
-  const sql = dropSql(driver, object, { ifExists, cascade });
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<{ dropped: string[]; failed: { name: string; error: string } } | null>(null);
+  const running = useRef(false);
+  const pending = objects.slice(completed);
+  const count = pending.length;
+  const first = pending[0] ?? objects[0]!;
+  const isBatch = objects.length > 1;
+  const plan = pending.map((object) => ({
+    name: isBatch ? object.name : reference(driver, object),
+    sql: dropSql(driver, object, { ifExists, cascade }),
+    object,
+  }));
+  const sql = plan.map((item) => item.sql).join("\n");
+  const submit = async () => {
+    if (running.current || !plan.length) return;
+    running.current = true;
+    setBusy(true);
+    setFailure(null);
+    const dialog = useDatabase.getState().dialog;
+    try {
+      const result = await dropObjects(id, plan);
+      if (useDatabase.getState().dialog !== dialog) return;
+      if (result.dropped.length === plan.length) {
+        closeDialog();
+        return;
+      }
+      const nextCompleted = completed + result.dropped.length;
+      setCompleted(nextCompleted);
+      if (result.failed) {
+        const dropped = objects
+          .slice(0, nextCompleted)
+          .map((object) => (isBatch ? object.name : reference(driver, object)));
+        setFailure({ dropped, failed: result.failed });
+      }
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  };
+  const cancel = () => {
+    if (!running.current) closeDialog();
+  };
+  const names = failure ? failure.dropped.join(", ") : "";
+  const name = failure?.failed.name ?? "";
+  const error = failure?.failed.error ?? "";
   return (
     <Dialog
       open
-      onClose={closeDialog}
+      onClose={cancel}
       title="Confirm Drop"
       width={520}
       buttons={[
-        { label: "Cancel", role: "cancel" },
-        { label: "OK", role: "default", disabled: busy, onClick: () => void runAndClose(id, [sql]) },
+        { label: "Cancel", role: "cancel", disabled: busy },
+        { label: "OK", role: "default", disabled: busy || !count, onClick: () => void submit() },
       ]}
     >
       <div className={styles.dialogBody}>
         <div className={styles.dialogLead}>
-          {tx`Drop ${txPart(KIND_LABEL[object.kind])}`} <strong>{reference(driver, object)}</strong>
-          {tx`? This cannot be undone.`}
+          {count === 1 ? (
+            <>
+              {tx`Drop ${txPart(KIND_LABEL[first.kind])}`} <strong>{reference(driver, first)}</strong>
+              {tx`? This cannot be undone.`}
+            </>
+          ) : (
+            <>
+              {batchDropLead(pending)} <strong>{pending.map((object) => object.name).join(", ")}</strong>
+              {tx`? This cannot be undone.`}
+            </>
+          )}
         </div>
+        {failure && isBatch && (
+          <div className={styles.dropFailure} role="alert">
+            {failure.dropped.length > 0 && <div>{tx`Dropped: ${names}`}</div>}
+            <div>{tx`Failed on ${name}: ${error}`}</div>
+          </div>
+        )}
         <Checkbox
           checked={ifExists}
           onChange={setIfExists}
           label="Use IF EXISTS syntax"
           disabled={
-            (object.kind === "column" && driver !== "postgres") || (object.kind === "index" && driver === "mysql")
+            busy || (first.kind === "column" && driver !== "postgres") || (first.kind === "index" && driver === "mysql")
           }
         />
         <Checkbox
           checked={cascade}
           onChange={setCascade}
           label="Use DROP CASCADE syntax"
-          disabled={driver !== "postgres"}
+          disabled={busy || driver !== "postgres"}
         />
-        <SqlPreview sql={sql} />
+        <SqlPreview key={sql} sql={sql} />
       </div>
     </Dialog>
   );
@@ -1587,7 +1661,7 @@ export function ObjectDialogs() {
     case "sourceFolder":
       return <SourceFolderDialog key={dialog.folder?.id ?? "new"} folder={dialog.folder} sources={dialog.sources} />;
     case "drop":
-      return <DropDialog id={dialog.id} object={dialog.object} />;
+      return <DropDialog key={JSON.stringify([dialog.id, dialog.objects])} id={dialog.id} objects={dialog.objects} />;
     case "truncate":
       return <TruncateDialog id={dialog.id} schema={dialog.schema} table={dialog.table} />;
     case "createDatabase":

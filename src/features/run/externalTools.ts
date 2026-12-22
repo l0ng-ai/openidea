@@ -19,6 +19,8 @@ export interface MacroContext {
   projectRoot: string;
   projectName: string;
   filePath: string | null;
+  /** The file macros' file is a folder (selected in the Project view): `$FileDir$` is the folder itself. */
+  fileIsDir?: boolean;
   line: number | null;
   column: number | null;
   selectedText: string;
@@ -38,7 +40,7 @@ export function macroValue(name: string, ctx: MacroContext): string | undefined 
   if (ctx.values && Object.hasOwn(ctx.values, name)) return ctx.values[name];
   if (ctx.selection && Object.hasOwn(ctx.selection, name)) return ctx.selection[name];
   const file = ctx.filePath;
-  const dir = file ? file.slice(0, Math.max(file.lastIndexOf("/"), 0)) || "/" : "";
+  const dir = !file ? "" : ctx.fileIsDir ? file : file.slice(0, Math.max(file.lastIndexOf("/"), 0)) || "/";
   const base = file ? file.slice(file.lastIndexOf("/") + 1) : "";
   const rel = (p: string) =>
     p === ctx.projectRoot ? "" : p.startsWith(ctx.projectRoot + "/") ? p.slice(ctx.projectRoot.length + 1) : p;
@@ -82,19 +84,19 @@ export function expandMacros(text: string, ctx: MacroContext, prompt = ""): stri
 /**
  * The file macros resolve against, as IDEA's data context: the Project view's file while the
  * tree is the user's context (it hands the context back on editor focus or a tab switch), else
- * the editor's file.
+ * the editor's file. A selected folder is the file, as in IDEA.
  */
-function contextFile(editorPath: string | null): string | null {
+function contextFile(editorPath: string | null): { path: string | null; dir: boolean } {
   const lead = projectViewContextLead();
-  if (lead && !lead.dir && !isVirtualUri(lead.path)) return lead.path;
-  return editorPath;
+  if (lead && !isVirtualUri(lead.path)) return { path: lead.path, dir: lead.dir };
+  return { path: editorPath, dir: false };
 }
 
 function currentContext(): MacroContext | null {
   const project = useProject.getState().project;
   if (!project) return null;
   const ed = activeEditor();
-  const filePath = contextFile(ed?.ctx.path ?? null);
+  const { path: filePath, dir: fileIsDir } = contextFile(ed?.ctx.path ?? null);
   let line: number | null = null;
   let column: number | null = null;
   let selectedText = "";
@@ -126,6 +128,7 @@ function currentContext(): MacroContext | null {
     projectRoot: project.root,
     projectName: project.name,
     filePath,
+    fileIsDir,
     line,
     column,
     selectedText,

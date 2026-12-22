@@ -1,8 +1,10 @@
 //! Selection-scoped revision → working-tree comparison over the existing root registry.
-use crate::{ChangeKind, Repos, cli, ops};
+use crate::repo::{comparison_blob, comparison_bytes, comparison_mode, entry_at, regular_comparison_path};
+use crate::{ChangeKind, ChangedFile, Repo, Repos, cli, ops};
 use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath};
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -58,7 +60,188 @@ fn comparison_children(path: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Keep name discovery independent of numstat so review counters never read
+/// ordinary untracked files or compute patches for the whole worktree.
+pub(crate) struct WorktreeDiff<'a> {
+    repo: &'a Repo,
+    revision: &'a str,
+    cancel: &'a CancellationToken,
+    overrides: Vec<String>,
+}
+
+impl<'a> WorktreeDiff<'a> {
+    pub(crate) fn new(repo: &'a Repo, revision: &'a str, cancel: &'a CancellationToken) -> IdeResult<Self> {
+        Ok(Self { repo, revision, cancel, overrides: cli::filter_overrides(repo.root(), cancel)? })
+    }
+
+    fn run(&self, args: &[&str]) -> IdeResult<cli::Output> {
+        let mut full: Vec<_> = self.overrides.iter().map(String::as_str).collect();
+        full.extend_from_slice(args);
+        cli::run_bounded(self.repo.root(), &full, self.cancel, 32 << 20)
+    }
+
+    fn diff(&self, options: &[&str]) -> IdeResult<cli::Output> {
+        let fixed = &["diff", "--no-ext-diff", "--no-textconv"][..];
+        self.run(
+            &[&cli::NO_RELATIVE_DIFF[..], fixed, cli::submodule_guards(), options, &[self.revision, "--"]].concat(),
+        )
+    }
+
+    // Git applies its own built-in conversions (including text/eol and
+    // autocrlf) without loading either blob into the preview buffer.
+    fn unchanged(&self, candidates: HashMap<String, gix::ObjectId>) -> IdeResult<HashSet<String>> {
+        let mut paths = Vec::new();
+        for path in candidates.keys() {
+            if self.cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            if regular_comparison_path(self.repo.root(), path).is_some() {
+                paths.push(path.clone());
+            }
+        }
+        let mut unchanged = HashSet::new();
+        if paths.is_empty() {
+            return Ok(unchanged);
+        }
+        let trusted = crate::execution_allowed();
+        let _scope = self.repo.read_only_scope();
+        let restricted;
+        let overrides = if trusted {
+            restricted = cli::filter_overrides(self.repo.root(), self.cancel)?;
+            &restricted
+        } else {
+            &self.overrides
+        };
+        let mut args: Vec<_> = overrides.iter().map(String::as_str).collect();
+        args.extend(["hash-object", "--"]);
+        let base = cli::base_command_line_len(&args);
+        for batch in cli::batch_paths(base, &paths, cli::command_line_limit()) {
+            let len = args.len();
+            args.extend(batch.iter().map(String::as_str));
+            let hashes = cli::run_bounded(self.repo.root(), &args, self.cancel, 4 << 20);
+            args.truncate(len);
+            let hashes = match hashes {
+                Ok(output) => output,
+                // A concurrent checkout may have removed a file since --raw.
+                Err(_)
+                    if !self.cancel.is_cancelled()
+                        && batch.iter().any(|p| regular_comparison_path(self.repo.root(), p).is_none()) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            for (path, hash) in batch.iter().zip(hashes.stdout_str().lines()) {
+                if gix::ObjectId::from_hex(hash.as_bytes()).ok().as_ref() == candidates.get(path) {
+                    unchanged.insert(path.clone());
+                }
+            }
+        }
+        Ok(unchanged)
+    }
+
+    pub(crate) fn files(
+        &self,
+        contains: impl Fn(&str) -> bool,
+        mut counts: Option<&mut HashMap<String, (u32, u32)>>,
+    ) -> IdeResult<Vec<ChangedFile>> {
+        let names = self.diff(&["--raw", "--no-abbrev", "-z", "-M"])?;
+        let others = self.run(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+        let others = others.stdout_str();
+        let mut local: HashSet<_> = others.split('\0').filter(|p| !p.is_empty() && contains(p)).collect();
+        let mut files = Vec::new();
+        let mut reappeared = Vec::new();
+        let mut candidates = HashMap::new();
+        for entry in ops::parse_raw_diff(&names.stdout_str()) {
+            if self.cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            let Some(mut file) = selected(entry.file, &contains) else { continue };
+            // Restricted Git disables diff.autoRefreshIndex. An unstaged edit
+            // may exactly cancel the change in the index.
+            if let Some(base) = entry.worktree_base {
+                candidates.insert(file.path.clone(), base);
+            }
+            if file.kind == ChangeKind::Renamed
+                && let Some(old) = file.old_path.take_if(|old| local.remove(old.as_str()))
+            {
+                file.kind = ChangeKind::Added;
+                reappeared.push(old);
+            }
+            if file.kind == ChangeKind::Deleted && local.remove(file.path.as_str()) {
+                reappeared.push(file.path);
+                continue;
+            }
+            files.push(file);
+        }
+        // Compare ambiguous paths once, including deletions back as untracked files.
+        if !reappeared.is_empty() {
+            let git = self.repo.gix()?;
+            for path in &reappeared {
+                if self.cancel.is_cancelled() {
+                    return Err(IdeError::cancelled());
+                }
+                if let Some((mode, id)) = entry_at(&git, path, self.revision)?
+                    && mode.is_blob()
+                    && regular_comparison_path(self.repo.root(), path).is_some()
+                    && comparison_mode(&git, self.repo.root(), path) == Some(format!("{:o}", mode.value()))
+                {
+                    candidates.insert(path.clone(), id);
+                }
+                if let Some(counts) = counts.as_deref_mut() {
+                    let old = comparison_blob(&git, path, self.revision);
+                    let new = comparison_bytes(self.repo.root(), path);
+                    let lines = old
+                        .zip(new)
+                        .filter(|(old, new)| !crate::diff::too_many_comparison_lines(&old.bytes, new))
+                        .map(|(old, new)| crate::diff::line_counts(&old.bytes, &new))
+                        .unwrap_or_default();
+                    counts.insert(path.clone(), lines);
+                }
+                files.push(ChangedFile { path: path.clone(), kind: ChangeKind::Modified, old_path: None, link: None });
+            }
+        }
+        let unchanged = self.unchanged(candidates)?;
+        files.retain(|file| !unchanged.contains(&file.path));
+        for path in local {
+            if self.cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            files.push(ChangedFile { path: path.to_owned(), kind: ChangeKind::Untracked, old_path: None, link: None });
+        }
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(files)
+    }
+}
+
+/// A rename crossing a selection boundary appears only on the selected side.
+pub(crate) fn selected(mut file: ChangedFile, contains: impl Fn(&str) -> bool) -> Option<ChangedFile> {
+    let new_in = contains(&file.path);
+    let old_in = file.old_path.as_deref().is_some_and(contains);
+    if !new_in && !old_in {
+        return None;
+    }
+    if new_in != old_in
+        && let Some(old) = file.old_path.take()
+    {
+        if old_in {
+            file.path = old;
+            file.kind = ChangeKind::Deleted;
+        } else {
+            file.kind = ChangeKind::Added;
+        }
+    }
+    Some(file)
+}
+
 impl Repos {
+    pub(crate) fn owns(&self, repo: &Repo, rel: &str) -> bool {
+        let path = repo.root().join(rel);
+        !self.all().iter().any(|nested| {
+            nested.root() != repo.root() && nested.root().starts_with(repo.root()) && path.starts_with(nested.root())
+        })
+    }
+
     pub fn compare_scope(&self, paths: &[PathBuf]) -> CompareScope {
         let paths: Vec<_> = paths.iter().map(|p| normalized(p)).collect();
         let repositories = self
@@ -132,14 +315,6 @@ impl Repos {
             let _scope = repo.execution_scope();
             let mut missing_revision = false;
             let mut compare = || -> IdeResult<(String, Vec<WorkingTreeChange>)> {
-                // Worktree comparisons must not run repository-defined clean/process filters
-                // in Restricted Mode. External diff and textconv are disabled below as well.
-                let overrides = cli::filter_overrides(repo.root(), cancel)?;
-                let run = |args: &[&str]| {
-                    let mut full: Vec<&str> = overrides.iter().map(String::as_str).collect();
-                    full.extend_from_slice(args);
-                    cli::run_cancellable(repo.root(), &full, cancel)
-                };
                 // --quiet documents exit 1 for an unresolved revision; other failures keep their diagnostics.
                 // No `--end-of-options` (Git 2.30+ for `rev-parse`): a revision is never an option here.
                 if revision.starts_with('-') {
@@ -152,156 +327,52 @@ impl Repos {
                     return Err(cli::failure(&resolve_args, &resolved.stderr, &resolved.stdout, resolved.code));
                 }
                 let resolved = resolved.stdout_str().trim().to_owned();
-                // Disable textconv/external diff; these are also safe in untrusted projects.
-                let diff = |options: &[&str]| {
-                    let fixed = &["diff", "--no-ext-diff", "--no-textconv"][..];
-                    run(&[fixed, cli::submodule_guards(), options, &[resolved.as_str(), "--"]].concat())
-                };
-                let names = diff(&["--name-status", "-z", "-M"])?;
-                let stats = diff(&["--numstat", "-z", "--no-renames"])?;
-                let stats: std::collections::HashMap<_, _> = ops::parse_numstat(&stats.stdout_str())
+                let diff = WorktreeDiff::new(repo, &resolved, cancel)?;
+                let mut reappeared = HashMap::new();
+                let changes = diff.files(
+                    |rel| {
+                        let absolute = repo.root().join(rel);
+                        self.owns(repo, rel) && paths.iter().any(|p| absolute.starts_with(p))
+                    },
+                    Some(&mut reappeared),
+                )?;
+                let stats = diff.diff(&["--numstat", "-z", "--no-renames"])?;
+                let counts: HashMap<_, _> = ops::parse_numstat(&stats.stdout_str())
                     .into_iter()
                     .map(|(path, added, removed)| (path, (added, removed)))
                     .collect();
-                let mut files = Vec::new();
-                let contains = |rel: &str| {
-                    let absolute = repo.root().join(rel);
-                    // Nested clones contribute their own files, never the enclosing repo's entries.
-                    let own = self.at_root(&absolute).or_else(|| self.for_path(&absolute));
-                    own.is_some_and(|r| r.root() == repo.root()) && paths.iter().any(|p| absolute.starts_with(p))
-                };
-                let untracked: Vec<String> = run(&["ls-files", "--others", "--exclude-standard", "-z"])?
-                    .stdout_str()
-                    .split('\0')
-                    .filter(|p| !p.is_empty() && contains(p))
-                    .map(str::to_owned)
-                    .collect();
-                let local: std::collections::HashSet<&str> = untracked.iter().map(String::as_str).collect();
-                let mut reappeared = std::collections::BTreeSet::new();
-                for mut file in ops::parse_name_status(&names.stdout_str()) {
+                let mut renamed = HashMap::new();
+                if changes.iter().any(|f| f.kind == ChangeKind::Renamed) {
+                    let stats = diff.diff(&["--numstat", "-z", "-M"])?;
+                    for stat in ops::parse_numstat_z(&stats.stdout_str()) {
+                        renamed.insert(stat.path, (stat.added, stat.removed));
+                    }
+                }
+                let mut files = Vec::with_capacity(changes.len());
+                for ChangedFile { path, kind, old_path, .. } in changes {
                     if cancel.is_cancelled() {
                         return Err(IdeError::cancelled());
                     }
-                    let new_in = contains(&file.path);
-                    let old_in = file.old_path.as_deref().is_some_and(contains);
-                    if !new_in && !old_in {
-                        continue;
-                    }
-                    let original = file.path.clone();
-                    if file.old_path.is_some() && new_in != old_in {
-                        if old_in {
-                            file.path = file.old_path.take().unwrap();
-                            file.kind = ChangeKind::Deleted;
-                        } else {
-                            file.old_path = None;
-                            file.kind = ChangeKind::Added;
-                        }
-                    }
-                    if file.kind == ChangeKind::Renamed
-                        && let Some(old) = file.old_path.take_if(|old| local.contains(old.as_str()))
-                    {
-                        file.kind = ChangeKind::Added;
-                        reappeared.insert(old);
-                    }
-                    if file.kind == ChangeKind::Deleted && local.contains(file.path.as_str()) {
-                        reappeared.insert(file.path);
-                        continue;
-                    }
-                    let count = |path: &str| stats.get(path).copied().unwrap_or_default();
-                    let (added, removed) = match &file.old_path {
-                        Some(old) => (count(&original).0, count(old).1),
-                        None => count(&file.path),
-                    };
-                    files.push(WorkingTreeChange {
-                        path: file.path,
-                        kind: file.kind,
-                        old_path: file.old_path,
-                        added,
-                        removed,
-                    });
-                }
-                if files.iter().any(|f| f.kind == ChangeKind::Renamed) {
-                    let renamed = diff(&["--numstat", "-z", "-M"])?;
-                    let indexes: std::collections::HashMap<_, _> = files
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, f)| f.kind == ChangeKind::Renamed)
-                        .map(|(index, f)| (f.path.clone(), index))
-                        .collect();
-                    let mut records =
-                        renamed.stdout_str().split('\0').map(str::to_owned).collect::<Vec<_>>().into_iter();
-                    while let Some(record) = records.next() {
-                        if cancel.is_cancelled() {
-                            return Err(IdeError::cancelled());
-                        }
-                        let fields: Vec<_> = record.splitn(3, '\t').collect();
-                        if fields.len() == 3 && fields[2].is_empty() {
-                            let _old = records.next();
-                            if let Some(path) = records.next()
-                                && let Some(index) = indexes.get(&path)
-                            {
-                                let file = &mut files[*index];
-                                file.added = fields[0].parse().unwrap_or(0);
-                                file.removed = fields[1].parse().unwrap_or(0);
+                    let (added, removed) = if kind == ChangeKind::Untracked {
+                        let added = comparison_bytes(repo.root(), &path).map_or(0, |bytes| {
+                            if bytes.contains(&0) {
+                                0
+                            } else {
+                                (bytes.iter().filter(|b| **b == b'\n').count()
+                                    + usize::from(!bytes.is_empty() && bytes.last() != Some(&b'\n')))
+                                    as u32
                             }
-                        }
-                    }
-                }
-                // A path of the revision that is back as an untracked file is one change, not a
-                // deletion plus an untracked file: modified when its content differs, else unchanged.
-                if !reappeared.is_empty() {
-                    let gix = repo.gix()?;
-                    for path in &reappeared {
-                        if cancel.is_cancelled() {
-                            return Err(IdeError::cancelled());
-                        }
-                        let old = crate::repo::blob_at(&gix, path, &resolved)?.unwrap_or_default();
-                        let new = std::fs::read(repo.root().join(path));
-                        if new.as_ref().is_ok_and(|new| *new == old) {
-                            continue;
-                        }
-                        let (added, removed) = match new {
-                            Ok(new) if old.len().max(new.len()) <= 10 * 1024 * 1024 => {
-                                crate::diff::line_counts(&old, &new)
-                            }
-                            _ => (0, 0),
-                        };
-                        files.push(WorkingTreeChange {
-                            path: path.clone(),
-                            kind: ChangeKind::Modified,
-                            old_path: None,
-                            added,
-                            removed,
                         });
-                    }
-                }
-                for path in untracked.iter().filter(|p| !reappeared.contains(*p)) {
-                    if cancel.is_cancelled() {
-                        return Err(IdeError::cancelled());
-                    }
-                    let absolute = repo.root().join(path);
-                    // Match the existing diff viewer's large/binary-file policy without loading large files for counts.
-                    let added = if std::fs::metadata(&absolute).is_ok_and(|m| m.len() <= 10 * 1024 * 1024) {
-                        let bytes = std::fs::read(&absolute).unwrap_or_default();
-                        if bytes.contains(&0) {
-                            0
-                        } else {
-                            (bytes.iter().filter(|b| **b == b'\n').count()
-                                + usize::from(!bytes.is_empty() && bytes.last() != Some(&b'\n')))
-                                as u32
-                        }
+                        (added, 0)
+                    } else if let Some(counts) = reappeared.get(&path) {
+                        *counts
+                    } else if kind == ChangeKind::Renamed {
+                        renamed.get(&path).copied().unwrap_or_default()
                     } else {
-                        0
+                        counts.get(&path).copied().unwrap_or_default()
                     };
-                    files.push(WorkingTreeChange {
-                        path: path.clone(),
-                        kind: ChangeKind::Untracked,
-                        old_path: None,
-                        added,
-                        removed: 0,
-                    });
+                    files.push(WorkingTreeChange { path, kind, old_path, added, removed });
                 }
-                files.sort_by(|a, b| a.path.cmp(&b.path));
                 Ok((resolved, files))
             };
             let comparison = match compare() {
