@@ -15192,6 +15192,7 @@
   "Drop Foreign Key": "删除外键",
   "Keep Foreign Key": "保留外键",
   "Foreign key columns": "外键列",
+  "Referenced schema": "引用架构",
   "Referenced table": "引用表",
   "Referenced columns": "引用列",
   "Referenced column of {column}": "{column} 的引用列",
@@ -15203,5 +15204,6 @@
   "Set null": "设为 NULL",
   "Set default": "设为默认值",
   "This foreign key has no name, so it cannot be dropped here.": "此外键没有名称，无法在此删除。",
-  "SQLite cannot add or drop a foreign key of an existing table.": "SQLite 无法为现有表添加或删除外键。"
+  "SQLite cannot add or drop a foreign key of an existing table.": "SQLite 无法为现有表添加或删除外键。",
+  "This table has no primary or unique key to reference.": "此表没有可引用的主键或唯一键。"
 }

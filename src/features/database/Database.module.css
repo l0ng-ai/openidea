@@ -1192,7 +1192,7 @@
 }
 .modifyProps {
   display: grid;
-  grid-template-columns: minmax(0, 27%) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 30%) minmax(0, 1fr);
   /* The scrolling column list would otherwise collapse onto its neighbours in a short panel. */
   grid-auto-rows: max-content;
   align-content: start;

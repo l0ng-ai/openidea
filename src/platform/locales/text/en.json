@@ -8391,6 +8391,7 @@
   "Drop Foreign Key": "Drop Foreign Key",
   "Keep Foreign Key": "Keep Foreign Key",
   "Foreign key columns": "Foreign key columns",
+  "Referenced schema": "Referenced schema",
   "Referenced table": "Referenced table",
   "Referenced columns": "Referenced columns",
   "Referenced column of {column}": "Referenced column of {column}",
@@ -8403,5 +8404,6 @@
   "Set null": "Set null",
   "Set default": "Set default",
   "This foreign key has no name, so it cannot be dropped here.": "This foreign key has no name, so it cannot be dropped here.",
-  "SQLite cannot add or drop a foreign key of an existing table.": "SQLite cannot add or drop a foreign key of an existing table."
+  "SQLite cannot add or drop a foreign key of an existing table.": "SQLite cannot add or drop a foreign key of an existing table.",
+  "This table has no primary or unique key to reference.": "This table has no primary or unique key to reference."
 }

@@ -5,7 +5,7 @@ test("a new foreign key is in view and its column list keeps clear of the other 
 }) => {
   await page.evaluate(async () => {
     const path = "/src/features/database/store.ts";
-    const { detailsKey, openDialog, tablesKey, useDatabase } = await import(/* @vite-ignore */ path);
+    const { detailsKey, openDialog, schemasKey, tablesKey, useDatabase } = await import(/* @vite-ignore */ path);
     const column = (name: string) => ({ name, dataType: "integer", nullable: true, default: null, primaryKey: false });
     const value = { columns: ["id", "customer_id", "product_id", "note"].map(column), triggers: [] };
     const foreignKey = {
@@ -21,6 +21,7 @@ test("a new foreign key is in view and its column list keeps clear of the other 
     };
     useDatabase.setState({
       sources: [{ id: "pg", name: "Shop", driver: "postgres" }],
+      schemas: { [schemasKey("pg")]: { status: "ok", value: ["public"] } },
       tables: { [tablesKey("pg", "public")]: { status: "ok", value: [{ name: "customers", kind: "table" }] } },
       details: {
         [detailsKey("pg", "public", "orders")]: {
@@ -40,7 +41,7 @@ test("a new foreign key is in view and its column list keeps clear of the other 
   await dialog.getByRole("button", { name: "Add Foreign Key" }).click();
   await expect(dialog.getByRole("option", { name: /^orders_fk/ })).toBeInViewport();
   const box = async (label: string) => (await dialog.getByLabel(label, { exact: true }).boundingBox())!;
-  const [field, list, table] = [await box("Name"), await box("Foreign key columns"), await box("Referenced table")];
+  const [field, list, schema] = [await box("Name"), await box("Foreign key columns"), await box("Referenced schema")];
   expect(field.y + field.height).toBeLessThanOrEqual(list.y);
-  expect(list.y + list.height).toBeLessThanOrEqual(table.y);
+  expect(list.y + list.height).toBeLessThanOrEqual(schema.y);
 });

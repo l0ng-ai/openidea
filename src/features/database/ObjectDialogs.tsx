@@ -9,6 +9,7 @@ import {
   commands,
   type DbColumnInfo,
   type DbDriver,
+  type DbIndexInfo,
   type DbPersistence,
   type DbReferentialAction,
   type DbSourceFolder,
@@ -55,6 +56,7 @@ import {
   keyName,
   keySupport,
   propertySupport,
+  referenceableColumns,
   referentialActionSql,
   referentialActions,
   renameDatabaseSql,
@@ -83,6 +85,7 @@ import {
   renameDatabase,
   loadDetails,
   loadGrants,
+  loadSchemas,
   loadTables,
   openSourceDialog,
   readableDdl,
@@ -90,6 +93,7 @@ import {
   renameSourceFolder,
   renameSource,
   runSql,
+  schemasKey,
   sourceById,
   tablesKey,
   useDatabase,
@@ -727,10 +731,13 @@ function objectGroups(
   columns: readonly ColumnDraft[],
   indexes: readonly IndexDraft[],
   foreignKeys: readonly ForeignKeyDraft[],
+  schema: string,
   details: DbTableDetails | null | undefined,
 ): Array<{ id: string; label: string; icon: string; rows: ObjectRow[] }> {
   const pk = columns.filter((c) => c.primaryKey && !c.dropped).map((c) => c.name);
   const list = (names: readonly string[]) => `(${names.join(", ")})`;
+  const refName = (fk: ForeignKeyDraft) =>
+    fk.refSchema && fk.refSchema !== schema ? `${fk.refSchema}.${fk.refTable}` : fk.refTable;
   const draftRow = (d: IndexDraft): ObjectRow => ({
     key: `d-${d.key}`,
     name: d.name,
@@ -759,7 +766,7 @@ function objectGroups(
         // SQL, not UI text.
         detail: [
           ...(fk.name ? [list(fk.columns)] : []),
-          fk.refTable && `→ ${fk.refTable} ${list(fk.refColumns)}`,
+          fk.refTable && `→ ${refName(fk)} ${list(fk.refColumns)}`,
           referentialActionSql("delete", fk.onDelete).toUpperCase(),
           referentialActionSql("update", fk.onUpdate).toUpperCase(),
         ]
@@ -984,13 +991,30 @@ function ModifyTableForm({
   const indexFixed = !!currentIndex && (!!currentIndex.original || currentIndex.dropped);
   const fkLocked = !!currentFk?.original && !canAlterForeignKey(driver, currentFk);
   const liveColumns = columns.filter((c) => !c.dropped && c.name.trim());
+  // A foreign key to this table itself references its columns and keys as edited here.
+  const ownTable: OwnTable | null =
+    table === null
+      ? null
+      : {
+          name: table,
+          columns: liveColumns.map((c) => ({ name: c.name.trim(), dataType: c.dataType, primaryKey: c.primaryKey })),
+          indexes: indexes
+            .filter((d) => !d.dropped)
+            .map((d) => ({
+              unique: d.unique,
+              key: d.kind === "unique" ? "unique" : null,
+              columns: d.original
+                ? d.columns.map((n) => columns.find((c) => c.original?.name === n)?.name.trim() ?? n)
+                : d.columns,
+            })),
+        };
   // The list's filter (names and types) and its collapsed groups.
   const [filter, setFilter] = useState("");
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const query = filter.trim().toLowerCase();
   const matches = (...texts: string[]) => !query || texts.some((t) => t.toLowerCase().includes(query));
   const shownColumns = columns.filter((c) => matches(c.name, c.dataType));
-  const groups = objectGroups(columns, indexes, foreignKeys, details)
+  const groups = objectGroups(columns, indexes, foreignKeys, schema, details)
     .map((g) => ({ ...g, rows: g.rows.filter((r) => matches(r.name, r.detail)) }))
     .filter((g) => g.rows.length);
   const toggleGroup = (group: string) =>
@@ -1325,6 +1349,7 @@ function ModifyTableForm({
                   schema={schema}
                   draft={fkDrafts.find((d) => d.key === currentFk.key) ?? currentFk}
                   columns={liveColumns}
+                  ownTable={ownTable}
                   locked={fkLocked}
                   onChange={(p) => {
                     // The name follows the referenced table until it is edited.
@@ -1360,9 +1385,17 @@ const ACTIONS: Record<DbReferentialAction, string> = {
   setDefault: "Set default",
 };
 
+/** The table being modified, as edited so far. */
+interface OwnTable {
+  name: string;
+  columns: Pick<DbColumnInfo, "name" | "dataType" | "primaryKey">[];
+  indexes: Pick<DbIndexInfo, "unique" | "columns" | "key">[];
+}
+
 /**
- * The Modify Table panel of a foreign key: its name, columns, referenced table and columns, and
- * actions. An existing key is shown, not edited; the referenced columns start as that table's primary key.
+ * The Modify Table panel of a foreign key: its name, columns, referenced schema, table and columns,
+ * and actions. An existing key is shown, not edited; the referenced columns are those of the table's
+ * primary and unique keys, and start as its primary key.
  */
 function ForeignKeyPanel({
   id,
@@ -1370,6 +1403,7 @@ function ForeignKeyPanel({
   schema,
   draft,
   columns,
+  ownTable,
   locked,
   onChange,
 }: {
@@ -1378,22 +1412,30 @@ function ForeignKeyPanel({
   schema: string;
   draft: FkDraft;
   columns: readonly ColumnDraft[];
+  /** `null` for a table not created yet, which no key can reference. */
+  ownTable: OwnTable | null;
   locked: boolean;
   onChange: (p: Partial<FkDraft>) => void;
 }) {
   const fixed = !!draft.original || draft.dropped;
   const refSchema = draft.refSchema || schema;
+  const schemas = useDatabase((s) => s.schemas[schemasKey(id)]);
   const tables = useDatabase((s) => s.tables[tablesKey(id, refSchema)]);
   const refDetails = useDatabase((s) =>
     draft.refTable ? s.details[detailsKey(id, refSchema, draft.refTable)] : undefined,
   );
+  useEffect(() => {
+    if (!fixed && !schemas) void loadSchemas(id);
+  }, [fixed, id, schemas]);
   useEffect(() => {
     if (!fixed && !tables) void loadTables(id, refSchema);
   }, [fixed, id, refSchema, tables]);
   useEffect(() => {
     if (!fixed && draft.refTable && !refDetails) void loadDetails(id, refSchema, draft.refTable);
   }, [fixed, id, refSchema, draft.refTable, refDetails]);
-  const refColumns = refDetails?.status === "ok" ? refDetails.value.columns : [];
+  const loaded = refDetails?.status === "ok" ? refDetails.value : null;
+  const target = refSchema === schema && draft.refTable === ownTable?.name ? ownTable : loaded;
+  const refColumns = target?.columns ?? [];
   const refPk = refColumns.filter((c) => c.primaryKey).map((c) => c.name);
   // A newly picked table's columns start as its primary key, also when they arrive later.
   useEffect(() => {
@@ -1401,18 +1443,28 @@ function ForeignKeyPanel({
     onChange({ refColumns: draft.columnKeys.map((_, i) => refPk[i] ?? "") });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once the referenced table's columns arrive
   }, [draft.refTable, refPk.join(",")]);
+  const schemaOptions: SelectOption[] = (schemas?.status === "ok" ? schemas.value : []).map((n) => ({
+    value: n,
+    label: n,
+    verbatim: true,
+  }));
+  if (!schemaOptions.some((o) => o.value === refSchema))
+    schemaOptions.unshift({ value: refSchema, label: refSchema, verbatim: true });
   const tableOptions: SelectOption[] = (tables?.status === "ok" ? tables.value : [])
     .filter((t) => t.kind === "table")
     .map((t) => ({ value: t.name, label: t.name, verbatim: true }));
   if (draft.refTable && !tableOptions.some((o) => o.value === draft.refTable))
     tableOptions.unshift({ value: draft.refTable, label: draft.refTable, verbatim: true });
-  const refOptions: SelectOption[] = refColumns.map((c) => ({
-    value: c.name,
-    label: c.name,
-    detail: c.dataType,
-    verbatim: true,
-    verbatimDetail: true,
-  }));
+  const referenceable = referenceableColumns(driver, refColumns, target?.indexes ?? []);
+  const refOptions: SelectOption[] = refColumns
+    .filter((c) => referenceable.has(c.name))
+    .map((c) => ({
+      value: c.name,
+      label: c.name,
+      detail: c.dataType,
+      verbatim: true,
+      verbatimDetail: true,
+    }));
   // Each column with its referenced column; `at` is its place in `columnKeys` and `refColumns`.
   const pairs = draft.original
     ? draft.original.columns.map((column, at) => ({ column, ref: draft.original!.refColumns[at] ?? "", at }))
@@ -1481,6 +1533,18 @@ function ForeignKeyPanel({
               );
             })}
       </div>
+      <label className={styles.formLabel} htmlFor="db-fk-schema">
+        <T>Referenced schema</T>
+      </label>
+      <Select
+        id="db-fk-schema"
+        value={refSchema}
+        options={schemaOptions}
+        disabled={fixed}
+        onChange={(s) => {
+          if (s !== refSchema) onChange({ refSchema: s, refTable: "", refColumns: draft.columnKeys.map(() => "") });
+        }}
+      />
       <label className={styles.formLabel} htmlFor="db-fk-table">
         <T>Referenced table</T>
       </label>
@@ -1492,6 +1556,14 @@ function ForeignKeyPanel({
         disabled={fixed}
         onChange={(refTable) => onChange({ refTable, refColumns: draft.columnKeys.map(() => "") })}
       />
+      {!fixed && target && !refOptions.length && (
+        <>
+          <span />
+          <span className={styles.formHint}>
+            <T>This table has no primary or unique key to reference.</T>
+          </span>
+        </>
+      )}
       {pairs.length > 0 && (
         <>
           <span className={`${styles.formLabel} ${styles.modifyHeading}`}>

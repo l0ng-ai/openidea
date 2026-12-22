@@ -597,6 +597,21 @@ export function canAlterForeignKey(driver: DbDriver, d: ForeignKeyDraft): boolea
 }
 
 /**
+ * The columns of the primary and unique keys of a table, which a foreign key can reference. A unique
+ * index counts as a key, except on Oracle, which takes constraints only.
+ */
+export function referenceableColumns(
+  driver: DbDriver,
+  columns: readonly Pick<DbColumnInfo, "name" | "primaryKey">[],
+  indexes: readonly Pick<DbIndexInfo, "unique" | "columns" | "key">[],
+): Set<string> {
+  return new Set([
+    ...columns.filter((c) => c.primaryKey).map((c) => c.name),
+    ...indexes.filter((i) => (driver === "oracle" ? i.key === "unique" : i.unique)).flatMap((i) => i.columns),
+  ]);
+}
+
+/**
  * The actions a foreign key of `driver` can take on delete and on update, the default
  * (`noAction`) first. Oracle has no `on update`, and no `restrict` or `set default`.
  */

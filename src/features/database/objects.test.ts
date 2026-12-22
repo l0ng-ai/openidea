@@ -11,6 +11,7 @@ import {
   indexDraftOf,
   keyName,
   keySupport,
+  referenceableColumns,
   referentialActions,
   type ForeignKeyDraft,
   type IndexDraft,
@@ -542,6 +543,18 @@ describe("foreign keys in Modify Table (DataGrip)", () => {
     expect(add({ refSchema: "sales", columns: ["region", "customer_id"], refColumns: ["region", "id"] })).toEqual([
       "alter table public.orders add constraint orders_customers_fk foreign key (region, customer_id) references sales.customers (region, id);",
     ]);
+  });
+
+  it("references the columns of primary and unique keys, and of unique indexes except on Oracle", () => {
+    const columns = ["id", "code", "email", "note"].map((n) => col(n, "int", { primaryKey: n === "id" }));
+    const indexes: DbIndexInfo[] = [
+      { name: "customers_code_key", unique: true, columns: ["code"], key: "unique" },
+      { name: "customers_email", unique: true, columns: ["email"] },
+      { name: "customers_note", unique: false, columns: ["note"] },
+    ];
+    expect([...referenceableColumns("postgres", columns, indexes)]).toEqual(["id", "code", "email"]);
+    expect([...referenceableColumns("oracle", columns, indexes)]).toEqual(["id", "code"]);
+    expect([...referenceableColumns("postgres", [col("note", "int")], [])]).toEqual([]);
   });
 
   it("leaves out a foreign key that is not complete yet", () => {
