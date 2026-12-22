@@ -3299,7 +3299,7 @@ impl LspManager {
         let mut out = Vec::with_capacity(positions.len());
         for locations in found {
             let mut locs = convert::goto_response(&self.conv(t.enc()), lsp::GotoDefinitionResponse::Array(locations));
-            locs.iter_mut().for_each(|l| self.use_open_jdt_source(&snap, l));
+            locs.iter_mut().for_each(|l| self.use_open_jdt_source(&snap, &mut l.path, &mut l.uri));
             self.note_virtual(&t.server, locs.iter().map(|l| l.uri.as_deref()));
             out.push(locs);
         }
@@ -3576,7 +3576,7 @@ impl LspManager {
             match r {
                 Ok(Some(r)) => {
                     let mut locs = convert::goto_response(&self.conv(t.enc()), r);
-                    locs.iter_mut().for_each(|l| self.use_open_jdt_source(snap, l));
+                    locs.iter_mut().for_each(|l| self.use_open_jdt_source(snap, &mut l.path, &mut l.uri));
                     let locs = library_sources(snap, &self.project_root, pos, locs).await;
                     // Only explicit Go to Implementation: gutter markers ask for every line.
                     let locs = if method == "textDocument/implementation" && partial.is_some() {
@@ -3732,7 +3732,7 @@ impl LspManager {
                         .into_iter()
                         .filter_map(|r| {
                             let mut location = conv.location(&r.location)?;
-                            self.use_open_jdt_source(snap, &mut location);
+                            self.use_open_jdt_source(snap, &mut location.path, &mut location.uri);
                             Some(ClassifiedReference { location, kind: r.kind, access: r.access, text: r.text })
                         })
                         .collect::<Vec<_>>())
@@ -5805,7 +5805,10 @@ impl LspManager {
             .call(t, "textDocument/prepareCallHierarchy", snap.pos_params(t, pos), Some(cancel), DEFAULT_TIMEOUT)
             .await?;
         let items = items.filter(|i| !i.is_empty()).ok_or_else(no_hierarchy_target)?;
-        let root = convert::call_item(&self.conv(t.enc()), &items[0], Vec::new());
+        let mut root = convert::call_item(&self.conv(t.enc()), &items[0], Vec::new());
+        if let Some(root) = &mut root {
+            self.use_open_jdt_source(&snap, &mut root.path, &mut root.uri);
+        }
         let query = || async {
             let mut out = Vec::new();
             for item in &items {
@@ -5923,24 +5926,24 @@ impl LspManager {
     /// A library source that is open keeps its URI in jdtls' answers, which can come from another
     /// project of the workspace: the declaration at the caret would be a jump to itself in a
     /// second tab, and the file's own usages would be another file's.
-    fn use_open_jdt_source(&self, snap: &DocSnap, location: &mut Location) {
-        let Some(uri) = location.uri.as_deref().filter(|u| u.starts_with("jdt:") && *u != snap.uri.as_str()) else {
+    fn use_open_jdt_source(&self, snap: &DocSnap, path: &mut ide_core::IpcPath, uri: &mut Option<String>) {
+        let Some(named) = uri.as_deref().filter(|u| u.starts_with("jdt:") && *u != snap.uri.as_str()) else {
             return;
         };
-        let open = if virtual_doc::same_jdt_source(snap.uri.as_str(), uri) {
+        let open = if virtual_doc::same_jdt_source(snap.uri.as_str(), named) {
             snap.uri.to_string()
         } else {
             let docs = self.docs.lock();
-            let mut same = docs.values().map(|d| d.uri.as_str()).filter(|u| virtual_doc::same_jdt_source(u, uri));
+            let mut same = docs.values().map(|d| d.uri.as_str()).filter(|u| virtual_doc::same_jdt_source(u, named));
             let Some(first) = same.next() else { return };
             // The one it names comes first when several are open.
-            if first == uri || same.any(|u| u == uri) {
+            if first == named || same.any(|u| u == named) {
                 return;
             }
             first.to_owned()
         };
-        location.path = PathBuf::from(&open).into();
-        location.uri = Some(open);
+        *path = PathBuf::from(&open).into();
+        *uri = Some(open);
     }
 
     fn note_virtual<'u>(&self, server: &Arc<Server>, uris: impl Iterator<Item = Option<&'u str>>) {

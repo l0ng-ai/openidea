@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { HierarchyItem, OutlineItem, ReferencesIncomplete, SymbolKind } from "@/bindings";
+import type { CallHierarchy, HierarchyItem, OutlineItem, SymbolKind } from "@/bindings";
 
 const hint = vi.fn();
 const hide = vi.hoisted(() => vi.fn());
@@ -50,7 +50,7 @@ const item = (name: string, fromRanges: HierarchyItem["fromRanges"] = []): Hiera
   fromRanges,
 });
 
-const callHierarchy = vi.fn((): { items: HierarchyItem[]; incomplete: ReferencesIncomplete | null } => ({
+const callHierarchy = vi.fn((): CallHierarchy => ({
   items: [item("main", [range(12, 4, 12, 8)])],
   incomplete: null,
 }));
@@ -90,6 +90,8 @@ vi.mock("@/editor/navigation/inheritanceGraph", async (orig) => {
   };
 });
 let serverUnavailable = false;
+/** How long the caret's edits take to reach the backend. */
+let caretSynced: () => Promise<void> = async () => {};
 /** How long a document takes to open before a hierarchy request. */
 let openDocument: (path: string) => Promise<void> = async () => {};
 /** A partial answer a Python server gives (it resolved only its own root). */
@@ -97,6 +99,7 @@ let servedOverride: HierarchyItem[] | null = null;
 let caret = { doc: 1, path: "/p/Orders.java", line: 4, col: 10, word: "x", view: null };
 /** Every document's outline (the classes of Types.java sit below Orders' lines). */
 let outline: OutlineItem[] = OUTLINE;
+let docOutline: () => Promise<OutlineItem[]> = async () => outline;
 
 vi.mock("@/platform/ipc", async (orig) => {
   const real = await orig<typeof import("@/platform/ipc")>();
@@ -105,7 +108,7 @@ vi.mock("@/platform/ipc", async (orig) => {
     call: async <T>(p: Promise<T>) => p,
     commands: {
       ...real.commands,
-      docOutline: async () => outline,
+      docOutline: () => docOutline(),
       cancelRequest,
       lspTypeHierarchy: async (_request: number, _doc: number, pos: { line: number; col: number }) => {
         if (serverUnavailable) throw new real.IpcError({ kind: "unavailable", message: "no type hierarchy" });
@@ -122,6 +125,7 @@ vi.mock("@/platform/ipc", async (orig) => {
 vi.mock("./ipc", async (orig) => ({
   ...(await orig<typeof import("./ipc")>()),
   caretContext: () => caret,
+  caretSynced: () => caretSynced(),
   withDocument: async <T>(path: string, fn: (doc: number) => Promise<T>) => {
     await openDocument(path);
     return fn(1);
@@ -491,6 +495,133 @@ describe("Python type hierarchy", () => {
         ).toEqual(["Base"]),
       );
       expect(useHierarchy.getState().failed.size).toBe(0);
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe("a call hierarchy opened where a method is called", () => {
+  const declared = (name: string, path: string, line: number): HierarchyItem => ({
+    ...item(name),
+    path,
+    selectionRange: range(line, 14, line, 14 + name.length),
+  });
+  const restore = () => {
+    caret = { doc: 1, path: "/p/Orders.java", line: 4, col: 10, word: "x", view: null };
+    servedAt = (pos) => pos.line === 2 && pos.col === 7;
+  };
+
+  it("is rooted at the called method, not at the call", async () => {
+    resetHierarchy();
+    caret = { ...caret, word: "save" };
+    servedAt = () => true;
+    callHierarchy.mockReturnValueOnce({
+      root: declared("save", "/p/OrderService.java", 20),
+      items: [item("main")],
+      incomplete: null,
+    });
+    const shown = { name: "save", path: "/p/OrderService.java", line: 20, col: 14 };
+    try {
+      await showHierarchy("call");
+      expect(useHierarchy.getState().root).toMatchObject(shown);
+      // Another project's server may not know the callers here: requests keep asking at the call.
+      const asked: unknown[] = [];
+      servedAt = (pos) => asked.push(pos) > 0;
+      callHierarchy.mockReturnValueOnce({
+        root: declared("save", "/p/OrderService.java", 20),
+        items: [item("main")],
+        incomplete: null,
+      });
+      refreshHierarchy();
+      await vi.waitFor(() => expect(useHierarchy.getState().loading).toBe(false));
+      expect(asked).toEqual([{ line: 4, col: 10 }]);
+      expect(useHierarchy.getState().root).toMatchObject(shown);
+    } finally {
+      restore();
+    }
+  });
+
+  it("ignores a replaced call hierarchy's answer while the next one waits for the caret's edits", async () => {
+    resetHierarchy();
+    servedAt = () => true;
+    let answer: (v: CallHierarchy) => void = () => {};
+    let synced: () => void = () => {};
+    try {
+      caret = { ...caret, word: "alpha", line: 4 };
+      callHierarchy.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)) as never);
+      const first = showHierarchy("call");
+      await new Promise((resolve) => setTimeout(resolve));
+      caretSynced = () => new Promise((resolve) => (synced = resolve));
+      caret = { ...caret, word: "beta", line: 10 };
+      const second = showHierarchy("call");
+      answer({ root: declared("alpha", "/p/OrderService.java", 1), items: [], incomplete: null });
+      await first;
+      expect(useHierarchy.getState().root).toMatchObject({ name: "beta", line: 10 });
+      callHierarchy.mockReturnValueOnce({
+        root: declared("beta", "/p/OrderService.java", 2),
+        items: [],
+        incomplete: null,
+      });
+      synced();
+      await second;
+      expect(useHierarchy.getState().root).toMatchObject({ name: "beta", line: 2 });
+    } finally {
+      caretSynced = async () => {};
+      restore();
+    }
+  });
+
+  it("ignores a late outline once the same method's hierarchy is opened from a call", async () => {
+    resetHierarchy();
+    let outlined: () => void = () => {};
+    docOutline = () => new Promise((resolve) => (outlined = () => resolve([])));
+    servedAt = () => false;
+    hint.mockClear();
+    try {
+      caret = { ...caret, path: "/p/OrderService.java", word: "save", line: 20, col: 14 };
+      const first = showHierarchy("call");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      servedAt = () => true;
+      caret = { ...caret, path: "/p/Orders.java", line: 4, col: 10 };
+      callHierarchy.mockReturnValueOnce({
+        root: declared("save", "/p/OrderService.java", 20),
+        items: [item("main")],
+        incomplete: null,
+      });
+      await showHierarchy("call");
+      outlined();
+      await first;
+      const s = useHierarchy.getState();
+      expect(s.children.get(ROOT_ID)?.map((n) => n.item.name)).toEqual(["main"]);
+      expect(s.failed.size).toBe(0);
+      expect(hint).not.toHaveBeenCalled();
+    } finally {
+      docOutline = async () => outline;
+      restore();
+    }
+  });
+
+  it("names the root after a refresh as the server does now", async () => {
+    resetHierarchy();
+    caret = { ...caret, word: "return" };
+    servedAt = () => true;
+    const answers = (name: string) =>
+      callHierarchy.mockReturnValueOnce({
+        root: declared(name, "/p/Orders.java", 2),
+        items: [],
+        incomplete: null,
+      });
+    try {
+      answers("run(int) : int");
+      await showHierarchy("call");
+      expect(useHierarchy.getState().root?.name).toBe("run(int) : int");
+      answers("run(long) : int");
+      refreshHierarchy();
+      await vi.waitFor(() => expect(useHierarchy.getState().root?.name).toBe("run(long) : int"));
+      // No answer for the root: where it was opened, not what it was before.
+      refreshHierarchy();
+      await vi.waitFor(() => expect(useHierarchy.getState().root).toMatchObject({ name: "return", line: 4 }));
     } finally {
       restore();
     }
