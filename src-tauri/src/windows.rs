@@ -310,16 +310,22 @@ pub(crate) fn wake_dormant_window(app: &AppHandle, path: &Path, hidden: bool) ->
     reopen_saved_window_with(app, path, hidden)
 }
 
+/// The window that has the project saved at `path` open.
+pub(crate) fn saved_project_window(app: &AppHandle, path: &Path) -> Option<WebviewWindow> {
+    let Some(remote) = saved_remote(path) else { return find_project_window(app, path) };
+    let label = app.try_state::<AppState>()?.remote_dev.window_of(&remote.target, &remote.path)?;
+    app.get_webview_window(&label)
+}
+
 fn reopen_saved_window_with(app: &AppHandle, path: &Path, hidden: bool) -> IdeResult<Option<WebviewWindow>> {
     let Some(launch) = saved_project_launch(path) else {
         return Ok(None);
     };
+    if let Some(w) = saved_project_window(app, path) {
+        return Ok(Some(w));
+    }
     let placement = if hidden { TabPlacement::RestoreHidden } else { TabPlacement::Restore };
     if let Some(remote) = launch.remote.clone() {
-        let open = app.try_state::<AppState>().and_then(|s| s.remote_dev.window_of(&remote.target, &remote.path));
-        if let Some(w) = open.and_then(|label| app.get_webview_window(&label)) {
-            return Ok(Some(w));
-        }
         let title = remote
             .path
             .trim_end_matches('/')
@@ -328,9 +334,6 @@ fn reopen_saved_window_with(app: &AppHandle, path: &Path, hidden: bool) -> IdeRe
             .filter(|n| !n.is_empty() && *n != "~")
             .map(str::to_owned);
         return Ok(Some(create_window_for(app, title, launch, placement)?));
-    }
-    if let Some(w) = find_project_window(app, path) {
-        return Ok(Some(w));
     }
     if hidden {
         let title = path.file_name().map(|n| n.to_string_lossy().into_owned());
@@ -1185,7 +1188,7 @@ pub fn cli_launch(args: &[String], cwd: &Path) -> IdeResult<Option<Launch>> {
     }
     let request = cli::parse(args, cwd).map_err(IdeError::invalid)?;
     let canonical = |path: &Path| {
-        dunce::canonicalize(path).map_err(|e| IdeError::invalid(format!("Cannot open {}: {e}", path.display())))
+        ide_core::canonicalize(path).map_err(|e| IdeError::invalid(format!("Cannot open {}: {e}", path.display())))
     };
     let launch = if let Some(file) = request.file {
         let file = canonical(&file)?;
@@ -1201,7 +1204,8 @@ pub fn cli_launch(args: &[String], cwd: &Path) -> IdeResult<Option<Launch>> {
         }
         path_launch_of(project, vec![file])
     } else if let Some(path) = request.path {
-        path_launch(canonical(&path)?)
+        let path = canonical(&path)?;
+        path_launch(if request.position.is_none() { project_folder(path) } else { path })
     } else {
         return Ok(None);
     };
@@ -1786,7 +1790,7 @@ pub fn open_recent_project(app: &AppHandle, path: &Path, join_tabs: bool) -> Ide
     match open_project_window(app, path, false, Vec::new(), None) {
         Ok(OpenOutcome::Focused { .. } | OpenOutcome::Opened { .. }) => Ok(()),
         Ok(OpenOutcome::Current) => {
-            let root = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            let root = ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
             create_window_with(app, Some(root), Vec::new(), placement).map(|_| ())
         }
         // The folder is gone: a Welcome window that tries to open it reports that.
@@ -1811,7 +1815,7 @@ pub fn open_project_window(
     if let Some(remote) = wsl_launch(path) {
         return open_remote_window(app, &remote.target, &remote.path, new_window, tab_anchor);
     }
-    let root = dunce::canonicalize(path).map_err(|e| IdeError::not_found(format!("{}: {e}", path.display())))?;
+    let root = ide_core::canonicalize(path).map_err(|e| IdeError::not_found(format!("{}: {e}", path.display())))?;
     tracing::info!("open_project_window {} new_window={new_window} tab_anchor={tab_anchor:?}", root.display());
     if let Some(w) = find_project_window(app, &root) {
         let anchor = tab_anchor.map(str::to_owned).or_else(|| {
@@ -1858,7 +1862,7 @@ pub fn open_file_in_new_window(app: &AppHandle, project: Option<PathBuf>, file: 
 /// Loose local `files` asked for by window `caller` (File | Open File, a drop on the Welcome
 /// screen), routed by [`plan_open`]; returns the files `caller` opens itself.
 pub fn open_files_window(app: &AppHandle, caller: &str, files: Vec<PathBuf>) -> Vec<ide_core::IpcPath> {
-    let files = files.into_iter().map(|f| dunce::canonicalize(&f).unwrap_or(f)).collect();
+    let files = files.into_iter().map(|f| ide_core::canonicalize(&f).unwrap_or(f)).collect();
     let (steps, here) = plan_open_files(caller, files, &window_holds_with_dormant(app, Some(caller)));
     run_open(app, steps);
     here.into_iter().map(Into::into).collect()
@@ -2112,12 +2116,23 @@ pub fn plan_open_files(
     (steps, here)
 }
 
+/// The folder of an Unreal project opened by its `.uproject`, as dropping one on a window opens it;
+/// any other path as it is.
+fn project_folder(path: PathBuf) -> PathBuf {
+    match path.parent() {
+        Some(folder) if ide_workspace::unreal::is_project_file(&path) => folder.to_path_buf(),
+        _ => path,
+    }
+}
+
 /// Canonical existing `paths` with whether each is a folder; the others are logged and dropped.
-fn resolve(paths: Vec<PathBuf>) -> Vec<(PathBuf, bool)> {
+/// A project file asked for at a line (`positions`) opens as a file.
+fn resolve(paths: Vec<PathBuf>, positions: &[FilePosition]) -> Vec<(PathBuf, bool)> {
     paths
         .into_iter()
-        .filter_map(|path| match dunce::canonicalize(&path) {
+        .filter_map(|path| match ide_core::canonicalize(&path) {
             Ok(p) => {
+                let p = if positions.iter().any(|at| *at.path == *p) { p } else { project_folder(p) };
                 let is_dir = p.is_dir();
                 Some((p, is_dir))
             }
@@ -2149,7 +2164,7 @@ fn open_paths_at(app: &AppHandle, paths: Vec<PathBuf>, positions: &[FilePosition
     let preferred = target_window(app).map(|w| w.label().to_owned());
     if let Err(error) = run_open_at(
         app,
-        plan_targets(resolve(existing), &window_holds_with_dormant(app, preferred.as_deref()), new_window),
+        plan_targets(resolve(existing, positions), &window_holds_with_dormant(app, preferred.as_deref()), new_window),
         positions,
         false,
     ) {
@@ -2231,7 +2246,7 @@ fn window_holds_with_dormant(app: &AppHandle, preferred: Option<&str>) -> Vec<(S
     if let Some(state) = app.try_state::<WindowsState>() {
         for (label, dormant) in state.dormant_entries() {
             if dormant.remote_host.is_none() {
-                let root = dunce::canonicalize(&dormant.path).unwrap_or(dormant.path);
+                let root = ide_core::canonicalize(&dormant.path).unwrap_or(dormant.path);
                 out.push((label, Holds::Project(root)));
             }
         }
@@ -2242,7 +2257,7 @@ fn window_holds_with_dormant(app: &AppHandle, preferred: Option<&str>) -> Vec<(S
 /// Opens external paths while the app is starting, before `main` exists: it takes them as its launch.
 pub fn open_paths_at_launch(app: &AppHandle, paths: Vec<PathBuf>) {
     let main = pending_holds(app.state::<WindowsState>().pending(MAIN).as_ref());
-    run_open(app, plan_open(resolve(paths), &[(MAIN.to_owned(), main)]));
+    run_open(app, plan_open(resolve(paths, &[]), &[(MAIN.to_owned(), main)]));
 }
 
 fn run_open(app: &AppHandle, steps: Vec<OpenStep>) {
@@ -2289,7 +2304,7 @@ pub(crate) fn run_open_at(
             }
             OpenStep::Launch(label, mut launch) => {
                 if let Some(root) = launch.project.as_deref() {
-                    let canonical = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+                    let canonical = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
                     let files: Vec<PathBuf> = launch.files.iter().map(|p| PathBuf::from(p.as_os_str())).collect();
                     let wake_files: &[PathBuf] = if positions.is_empty() { &files } else { &[] };
                     if let Some(live_label) =
@@ -2313,7 +2328,7 @@ pub(crate) fn run_open_at(
             }
             OpenStep::New(project, files) => {
                 if let Some(root) = project.as_deref() {
-                    let canonical = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+                    let canonical = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
                     let wake_files: &[PathBuf] = if positions.is_empty() { &files } else { &[] };
                     if let Some(label) = crate::window_groups::wake_dormant_by_path(app, &canonical, wake_files, None)?
                     {
@@ -2452,7 +2467,7 @@ fn target_positions(targets: &[ide_cli::Target]) -> Vec<FilePosition> {
             if t.path.is_dir() {
                 return None;
             }
-            let path = dunce::canonicalize(&t.path).unwrap_or_else(|_| t.path.clone());
+            let path = ide_core::canonicalize(&t.path).unwrap_or_else(|_| t.path.clone());
             Some(FilePosition {
                 path: path.into(),
                 line: line.saturating_sub(1),
@@ -4283,7 +4298,7 @@ mod tests {
     #[test]
     fn installed_command_positions_follow_canonical_file_paths() {
         let temp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(temp.path()).unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
         let first = root.join("first.cs");
         let second = root.join("second.cs");
         std::fs::write(&first, "").unwrap();
@@ -4407,7 +4422,7 @@ mod tests {
     #[test]
     fn external_open_has_an_explicit_project_and_validates_paths() {
         let temp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(temp.path()).unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
         let project = root.join("Game with spaces");
         std::fs::create_dir_all(project.join("Assets")).unwrap();
         let file = project.join("Assets/角色.cs");
@@ -4465,6 +4480,21 @@ mod tests {
             plan_targets(vec![(dir, true), (file.clone(), false)], &windows, true),
             vec![OpenStep::Focus("main".into()), OpenStep::New(None, vec![file])]
         );
+    }
+
+    #[test]
+    fn an_unreal_project_file_opens_its_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = ide_core::canonicalize(temp.path()).unwrap();
+        let file = folder.join("Game.uproject");
+        std::fs::write(&file, "{}").unwrap();
+        let launch = |arg: String| cli_launch(&["openidea".into(), arg], &folder).unwrap().unwrap();
+        let opened = launch(file.display().to_string());
+        assert_eq!((opened.project, opened.files), (Some(folder.clone().into()), vec![]));
+        assert_eq!(resolve(vec![file.clone()], &[]), [(folder.clone(), true)]);
+        // Asked for at a line, it is a file to read.
+        let position = FilePosition { path: file.clone().into(), line: 2, column: 0 };
+        assert_eq!(resolve(vec![file.clone()], &[position]), [(file, false)]);
     }
 
     #[test]

@@ -76,8 +76,11 @@ test("overview marks and vertical scrollbar thumb stay in separate lanes in narr
   await expect(mark).toBeVisible();
   await expect(thumb).toBeVisible();
 
-  const [markBox, thumbBox] = await Promise.all([mark.boundingBox(), thumb.boundingBox()]);
-  expect(markBox!.x + markBox!.width).toBeLessThanOrEqual(thumbBox!.x);
+  // The marks are redrawn as results arrive, so a measured one may be replaced mid-read.
+  await expect(async () => {
+    const [markBox, thumbBox] = await Promise.all([mark.boundingBox(), thumb.boundingBox()]);
+    expect(markBox!.x + markBox!.width).toBeLessThanOrEqual(thumbBox!.x);
+  }).toPass({ timeout: 5000 });
 
   const scroller = editor.locator(".cm-scroller");
   await expect
@@ -99,28 +102,47 @@ test("overview marks and vertical scrollbar thumb stay in separate lanes in narr
   );
   const lastMark = editor.locator('.cm-openidea-overviewMark[title="Last-line diagnostic"]');
   await expect(lastMark).toBeVisible();
-  const { bottom, trackTop, visibleHeight, markCoversScrollbar } = await lastMark.evaluate((el) => {
-    const lane = el.parentElement!.getBoundingClientRect();
-    const scroller = el.closest(".cm-editor")!.querySelector(".cm-scroller")!;
-    const trackTop = scroller.getBoundingClientRect().top + scroller.clientHeight;
-    const mark = el.getBoundingClientRect();
-    return {
-      bottom: lane.bottom,
-      trackTop,
-      visibleHeight: Math.min(mark.bottom, lane.bottom) - Math.max(mark.top, lane.top),
-      markCoversScrollbar: document.elementFromPoint(mark.x + mark.width / 2, trackTop + 1) === el,
-    };
-  });
-  expect(Math.abs(bottom - trackTop)).toBeLessThanOrEqual(1);
-  expect(markCoversScrollbar).toBe(false);
-  expect(visibleHeight).toBeGreaterThanOrEqual(2.9);
+  await expect(async () => {
+    const { bottom, trackTop, visibleHeight, markCoversScrollbar } = await lastMark.evaluate((el) => {
+      const lane = el.parentElement!.getBoundingClientRect();
+      const scroller = el.closest(".cm-editor")!.querySelector(".cm-scroller")!;
+      const trackTop = scroller.getBoundingClientRect().top + scroller.clientHeight;
+      const mark = el.getBoundingClientRect();
+      return {
+        bottom: lane.bottom,
+        trackTop,
+        visibleHeight: Math.min(mark.bottom, lane.bottom) - Math.max(mark.top, lane.top),
+        markCoversScrollbar: document.elementFromPoint(mark.x + mark.width / 2, trackTop + 1) === el,
+      };
+    });
+    expect(Math.abs(bottom - trackTop)).toBeLessThanOrEqual(1);
+    expect(markCoversScrollbar).toBe(false);
+    expect(visibleHeight).toBeGreaterThanOrEqual(2.9);
+  }).toPass({ timeout: 5000 });
 
   await scroller.evaluate((s) => (s.scrollTop = 0));
+  const thumbBox = await thumb.boundingBox();
   const dragX = thumbBox!.x + thumbBox!.width / 2;
   const dragY = thumbBox!.y + 6;
   await page.mouse.move(dragX, dragY);
   await page.mouse.down();
   await page.mouse.move(dragX, dragY + 120, { steps: 8 });
   await page.mouse.up();
+  expect(await scroller.evaluate((s) => s.scrollTop)).toBeGreaterThan(0);
+});
+
+test("selecting text marks its off-screen occurrences and a mark jumps there (#11759)", async ({ workbench: page }) => {
+  const editor = await openFromTree(page, "build.gradle.kts");
+  await editor.locator(".cm-content").click();
+  await page.keyboard.press("Meta+a");
+  const lines = Array.from({ length: 400 }, (_, i) => (i % 150 === 0 ? "needle" : `val v${i} = ${i}`));
+  await page.keyboard.insertText(lines.join("\n"));
+  const scroller = editor.locator(".cm-scroller");
+  await scroller.evaluate((s) => (s.scrollTop = 0));
+  await editor.locator(".cm-line", { hasText: "needle" }).first().dblclick();
+  const marks = editor.locator(".cm-openidea-overviewMark");
+  await expect(marks).toHaveCount(2);
+  await marks.last().click({ position: { x: 1, y: 1 } });
+  await expect(editor.locator(".cm-line", { hasText: "needle" })).toBeInViewport();
   expect(await scroller.evaluate((s) => s.scrollTop)).toBeGreaterThan(0);
 });

@@ -4,6 +4,7 @@
  */
 
 import { FontPicker } from "../../components/FontPicker";
+import { useSettingFocus } from "../../components/settingFocus";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { Checkbox, type SelectOption, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import { monoFontFamily } from "@/platform/fonts";
@@ -48,27 +49,33 @@ function FontRow() {
 }
 
 function SizeRow() {
+  const rowRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useSetting<number>("editor.fontSize");
   const [line, setLine] = useSetting<number>("editor.lineHeight");
   const sizeId = useId();
   const lineId = useId();
+
+  useSettingFocus("fontSize", rowRef, () => document.getElementById(sizeId));
+
   return (
-    <Row label="Size" htmlFor={sizeId} className={styles.fontRow}>
-      <NumberInput id={sizeId} value={size} onChange={setSize} {...LIMITS.fontSize} aria-label="Size" unit="px" />
-      <span className={styles.inline}>
-        <label htmlFor={lineId} className={styles.inlineLabel}>
-          <SearchLabel text="Line height" />
-        </label>
-        <NumberInput
-          id={lineId}
-          value={line}
-          onChange={setLine}
-          {...LIMITS.lineHeight}
-          aria-label="Line height"
-          unit="px"
-        />
-      </span>
-    </Row>
+    <div ref={rowRef}>
+      <Row label="Size" htmlFor={sizeId} className={styles.fontRow}>
+        <NumberInput id={sizeId} value={size} onChange={setSize} {...LIMITS.fontSize} aria-label="Size" unit="px" />
+        <span className={styles.inline}>
+          <label htmlFor={lineId} className={styles.inlineLabel}>
+            <SearchLabel text="Line height" />
+          </label>
+          <NumberInput
+            id={lineId}
+            value={line}
+            onChange={setLine}
+            {...LIMITS.lineHeight}
+            aria-label="Line height"
+            unit="px"
+          />
+        </span>
+      </Row>
+    </div>
   );
 }
 

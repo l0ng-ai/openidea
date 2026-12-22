@@ -162,7 +162,7 @@ fn parse(watcher: &Value) -> Option<(Option<PathBuf>, bool, u64, Glob)> {
             let base = base.get("uri").unwrap_or(base).as_str()?;
             let base = uri::uri_to_path(base)?;
             // Changes are reported for canonical paths (`/tmp` is `/private/tmp` on macOS).
-            (Some(dunce::canonicalize(&base).unwrap_or(base)), relative.get("pattern")?.as_str()?)
+            (Some(ide_core::canonicalize(&base).unwrap_or(base)), relative.get("pattern")?.as_str()?)
         }
     };
     let glob = GlobBuilder::new(pattern).literal_separator(true).build().ok()?;

@@ -246,7 +246,8 @@ export const openideaTheme = EditorView.theme({
     lineHeight: "var(--openidea-editor-line-height, var(--lh-code))",
   },
   // Paint the editor's opaque background onto the composited scroll layer so Chromium/WebView2 keeps LCD subpixel text.
-  ".cm-scroller": { overscrollBehavior: "contain", backgroundColor: "inherit" },
+  // No horizontal bounce: it pulls the gutter away from the edge.
+  ".cm-scroller": { overscrollBehavior: "none contain", backgroundColor: "inherit" },
   ".cm-content": {
     // no top padding: the first line starts at the top edge, as in IDEA, and so does its selection
     padding: "0 0 8px 0",
@@ -463,6 +464,9 @@ export const openideaTheme = EditorView.theme({
   // their own `max-height` + `overflow` for the space they get when not squeezed.
   ".cm-tooltip.cm-tooltip-hover": { display: "flex", flexDirection: "column" },
   ".cm-tooltip-hover > .cm-tooltip-section": { minHeight: 0, flexShrink: 1 },
+  // CodeMirror's light base theme hardcodes a `#bbb` top border here; stacked sections
+  // separate with the popup border, like every other divider in the app.
+  ".cm-tooltip-hover > .cm-tooltip-section:not(:first-child)": { borderTop: "1px solid var(--border-popup)" },
   ".cm-tooltip .cm-tooltip-arrow:before": {
     borderTopColor: "var(--border-popup)",
     borderBottomColor: "var(--border-popup)",

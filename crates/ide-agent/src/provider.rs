@@ -101,14 +101,14 @@ fn read_icon(file: &str) -> IdeResult<String> {
 /// `(id, name, driver, command line, sign-in hint)`. npm adapters are pinned so a
 /// session's protocol does not change under the user.
 const BUILTIN: &[(&str, &str, Driver, &[&str], &str)] = &[
-    ("claude", "Claude Code", Driver::Claude, &["claude"], "Run `claude` in a terminal and sign in."),
+    ("claude", "Claude Code", Driver::Claude, &["claude"], "Run `claude auth login` in a terminal."),
     ("codex", "Codex", Driver::Codex, &["codex", "app-server"], "Run `codex login` in a terminal."),
     (
         "claude-acp",
         "Claude Code (ACP)",
         Driver::Acp,
         &["npx", "-y", "@agentclientprotocol/claude-agent-acp@0.97.0"],
-        "Run `claude` in a terminal and sign in.",
+        "Run `claude auth login` in a terminal.",
     ),
     (
         "codex-acp",
@@ -329,7 +329,7 @@ impl ProviderSpec {
         };
 
         if let Some((separate_cmd, separate_args)) = match self.base_id() {
-            "claude-acp" => Some(("claude", &[][..])),
+            "claude-acp" => Some(("claude", &["auth", "login"][..])),
             "codex-acp" => Some(("codex", &["login"][..])),
             "vibe" => Some(("vibe", &[][..])),
             _ => None,
@@ -389,7 +389,7 @@ impl ProviderSpec {
         auto.command = builtin.command.clone();
         auto.managed_cli = managed.as_deref().and_then(Path::to_str).map(str::to_owned);
         let auto = auto.resolve_launch(cwd, false, true).command;
-        let real = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let real = |p: &Path| ide_core::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let auto = real(Path::new(&auto));
         let dirs = if builtin.driver == Driver::Codex {
             codex_install_dirs(&self.env, cwd)
@@ -700,7 +700,7 @@ fn render_login_hint(spec: &ProviderSpec, program: &Path, on_path: Option<&Path>
         return spec.login_hint.clone();
     };
     let same_path = |a: &Path, b: &Path| {
-        a == b || dunce::canonicalize(a).ok().zip(dunce::canonicalize(b).ok()).is_some_and(|(a, b)| a == b)
+        a == b || ide_core::canonicalize(a).ok().zip(ide_core::canonicalize(b).ok()).is_some_and(|(a, b)| a == b)
     };
     if on_path.is_some_and(|path| same_path(path, program)) {
         return spec.login_hint.clone();
@@ -1681,6 +1681,8 @@ mod tests {
             assert!(builtin_login_args(&spec).is_some(), "{}: {}", spec.id, spec.login_hint);
         }
         let args = |id: &str| builtin_login_args(&builtin_spec(id).unwrap()).unwrap();
+        // Bare `claude` opens a session that never exits when an account is already signed in.
+        assert_eq!(args("claude"), ["auth", "login"]);
         assert_eq!(args("copilot"), ["login"]);
         assert_eq!(args("goose"), ["configure"]);
         assert_eq!(args("hermes"), ["model"]);
@@ -2728,7 +2730,7 @@ github.com
         assert_eq!(work.base.as_deref(), Some("claude"));
         assert!(!work.can_duplicate && !work.can_check_cli_update && !work.command_editable);
         assert_eq!(work.command_read_only_reason, Some(AgentCommandReadOnlyReason::CustomAgent));
-        assert_eq!(work.login_hint.as_deref(), Some("Run `claude` in a terminal and sign in."));
+        assert_eq!(work.login_hint.as_deref(), Some("Run `claude auth login` in a terminal."));
         let claude = info("claude");
         assert!(claude.can_duplicate && claude.base.is_none());
         let mine = info("mine");
@@ -2749,7 +2751,7 @@ github.com
         assert!(spec.can_sign_in(dir.path(), None));
         let launch = spec.login_launch(dir.path(), None).unwrap();
         assert_eq!(launch.program, bin);
-        assert!(launch.args.is_empty());
+        assert_eq!(launch.args, ["auth", "login"]);
         assert_eq!(launch.env.get("CLAUDE_CONFIG_DIR").map(String::as_str), Some("/home/me/.claude-work"));
     }
 

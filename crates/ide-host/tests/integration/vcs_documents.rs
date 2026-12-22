@@ -24,7 +24,7 @@ struct Fixture {
 impl Fixture {
     async fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         // The command must synchronize documents even when watcher delivery is excluded.
         let path = root.join("node_modules/query.sql");
@@ -81,7 +81,7 @@ async fn linked_editor_files_use_target_history_and_unsaved_text() {
     use std::os::unix::fs::symlink;
 
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let target = base.join("target");
     let root = base.join("workspace");
     std::fs::create_dir_all(target.join("sub")).unwrap();

@@ -338,6 +338,7 @@ export function activate(): () => void {
       trailing: (input) => createElement(TaskStatusMark, { task: (input.data as { task: string }).task }),
       // Tabs of tasks deleted meanwhile are closed when the tasks load (`connect`).
       restorable: true,
+      listedInRecent: true,
       canNavigate: (input, open) => {
         if (open) return true;
         const task = (input.data as { task?: string } | undefined)?.task;

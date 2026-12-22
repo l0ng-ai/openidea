@@ -41,7 +41,7 @@ fn actionable_decoration_bounds_are_enforced() {
     let before = mock.actionable_decorations();
 
     let base = actionable("continue");
-    // API 1.25 allows 8 actions per decoration (4 before).
+    // API 1.26 allows 8 actions per decoration (4 before).
     let mut nine = base.clone();
     nine.actions = vec![base.actions[0].clone(); 9];
     let mut empty_label = base.clone();

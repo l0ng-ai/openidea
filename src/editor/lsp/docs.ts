@@ -66,7 +66,8 @@ export function moveDocPopupToWindow(host: "popup" | HoverDoc = "popup"): boolea
   const h = history(host);
   if (!h) return false;
   const popup = useLspPopup.getState().popup;
-  const themeClasses = host === "popup" && popup?.kind === "doc" ? popup.themeClasses : "";
+  const themeClasses =
+    host === "popup" ? (popup?.kind === "doc" ? popup.themeClasses : "") : host.getState().themeClasses;
   useDocWindow.setState((s) => ({ entries: h.entries, index: h.index, themeClasses: themeClasses || s.themeClasses }));
   closeHost(host);
   toolWindowService().show(DOCUMENTATION_WINDOW, true);
@@ -79,12 +80,13 @@ export function moveDocPopupToWindow(host: "popup" | HoverDoc = "popup"): boolea
 
 interface HoverDocState extends DocHistory {
   close: () => void;
+  themeClasses: string;
 }
 
 export type HoverDoc = StoreApi<HoverDocState>;
 
-export function hoverDoc(entry: DocEntry, close: () => void): HoverDoc {
-  return createStore<HoverDocState>(() => ({ entries: [entry], index: 0, close }));
+export function hoverDoc(entry: DocEntry, close: () => void, themeClasses = ""): HoverDoc {
+  return createStore<HoverDocState>(() => ({ entries: [entry], index: 0, close, themeClasses }));
 }
 
 /** The size the documentation popup was last resized to, kept across sessions as IDEA does. */

@@ -235,7 +235,8 @@ impl StoreData {
         if self.review_activation.as_ref().is_some_and(|a| a.opened.is_some()) {
             return Err(crate::HostError::Invalid("review activation already opened a diff".into()));
         }
-        let session = self.host.register_diff_review(client, &diff, key, &path, &review)?;
+        let standalone = self.review_activation.is_none();
+        let session = self.host.register_diff_review(client, &diff, key, &path, &review, standalone)?;
         if let Some(activation) = &mut self.review_activation {
             activation.opened = Some(ReviewReply::Discussion { session, diff, path, review, at });
         } else {
@@ -317,7 +318,7 @@ impl Runtime {
                 return Err(invalid("too many open reviews"));
             }
             let resource = self
-                .call(inv, self.limits.timeout, |e, store| {
+                .call("review.open", inv, self.limits.timeout, |e, store| {
                     let ctx = store.data_mut().new_invocation()?;
                     let result =
                         e.review.as_ref().unwrap().call_open(&mut *store, view, Resource::new_borrow(ctx.rep()));
@@ -352,7 +353,7 @@ impl Runtime {
             }
             R::Render => {
                 let model = self
-                    .call(inv, self.limits.timeout, |e, store| {
+                    .call("review.render", inv, self.limits.timeout, |e, store| {
                         let ctx = store.data_mut().new_invocation()?;
                         let result = e.review.as_ref().unwrap().review_view().call_render(
                             &mut *store,
@@ -375,7 +376,7 @@ impl Runtime {
             }
             R::Preview(target) => {
                 let reply = self
-                    .call(inv, self.limits.timeout, |e, store| {
+                    .call("review.preview", inv, self.limits.timeout, |e, store| {
                         let ctx = store.data_mut().new_invocation()?;
                         let result = e.review.as_ref().unwrap().review_view().call_read_preview(
                             &mut *store,
@@ -408,11 +409,13 @@ impl Runtime {
                     R::Activate(target) => Some(Activation { target: target.clone(), opened: None }),
                     _ => None,
                 };
+                // An embedded page can request a file without a user gesture.
+                let automatic = view.starts_with("tab:") && matches!(event, R::Locate(_));
                 let event = mount.event(event)?;
-                let (result, opened) = self.call(inv, self.limits.timeout, |e, store| {
+                let (result, opened) = self.call("review.handle", inv, self.limits.timeout, |e, store| {
                     let ctx = store.data_mut().new_invocation()?;
-                    store.data_mut().interactive = true;
-                    store.data_mut().user_invoked = true;
+                    store.data_mut().interactive = !automatic;
+                    store.data_mut().user_invoked = !automatic;
                     store.data_mut().review_activation = activation;
                     let result = e.review.as_ref().unwrap().review_view().call_handle(
                         &mut *store,
@@ -438,7 +441,9 @@ impl Runtime {
 
     fn drop_review(&mut self, id: &str) -> Result<(), CallError> {
         if let Some(mount) = self.reviews.remove(id) {
-            self.call(Invocation::default(), self.limits.timeout, |_, store| mount.resource.resource_drop(store))?;
+            self.call("review.close", Invocation::default(), self.limits.timeout, |_, store| {
+                mount.resource.resource_drop(store)
+            })?;
         }
         Ok(())
     }

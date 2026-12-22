@@ -1,4 +1,6 @@
-use openidea_plugin::{Error, GitActionBranch, GitActionContext, RevisionComparison, host, mock::MockHost};
+use openidea_plugin::{
+    Error, GitActionBranch, GitActionCommit, GitActionContext, RevisionComparison, host, mock::MockHost,
+};
 
 #[test]
 fn opens_a_native_comparison_with_immutable_revisions() {
@@ -38,4 +40,24 @@ fn exposes_a_git_branch_snapshot_only_with_vcs_read() {
     }
     let mock = MockHost::install().with_capabilities(&["vcs.read"]).with_git_action_context(context.clone());
     assert_eq!(mock.invocation().git_action_context(), Some(context));
+}
+
+#[test]
+fn exposes_selected_git_log_commits_only_with_vcs_read() {
+    let commits = vec![
+        GitActionCommit { repository: "/repo-a".into(), hash: "a".repeat(40), subject: "feat: newest".into() },
+        GitActionCommit { repository: "/repo-b".into(), hash: "b".repeat(40), subject: "fix: second".into() },
+        GitActionCommit { repository: "/repo-a".into(), hash: "c".repeat(40), subject: "chore: oldest".into() },
+    ];
+    {
+        let mock = MockHost::install().with_capabilities(&[]).with_git_action_commits(commits.clone());
+        assert!(mock.invocation().git_action_commits().is_empty());
+        assert_eq!(mock.invocation().git_action_context(), None);
+    }
+    let mock = MockHost::install().with_capabilities(&["vcs.read"]).with_git_action_commits(commits.clone());
+    assert_eq!(mock.invocation().git_action_commits(), commits);
+    assert_eq!(
+        mock.invocation().git_action_context(),
+        Some(GitActionContext { repositories: vec!["/repo-a".into(), "/repo-b".into()], branch: None })
+    );
 }

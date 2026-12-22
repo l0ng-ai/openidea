@@ -216,7 +216,7 @@ impl Smoke {
         warm_up: Duration,
     ) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join(fixture);
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join(fixture);
         copy_dir(&fixture_dir(fixture), &root);
         for (path, text) in files {
             let path = root.join(path);

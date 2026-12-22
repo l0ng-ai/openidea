@@ -38,6 +38,7 @@
   align-items: center;
   gap: var(--space-1);
   height: var(--h-header);
+  min-width: 0;
   padding: 0 8px;
   background: var(--bg-editor);
   border-bottom: 1px solid var(--border);
@@ -47,6 +48,18 @@
 }
 .toolbarLabel {
   margin-left: 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.sourceSelect {
+  max-width: 280px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.envSelect {
+  max-width: 180px;
+  min-width: 0;
+  flex: 0 1 auto;
 }
 
 /* Tool window. */
@@ -194,6 +207,9 @@
   -webkit-user-select: text;
   user-select: text;
 }
+.pre :global(.tok-tagName) {
+  color: var(--syn-tag);
+}
 .truncated {
   color: var(--fg-muted);
 }
@@ -251,8 +267,71 @@
   color: var(--fg-search-match);
   background: var(--bg-search-match);
 }
+/* The mark's text colour wins over syntax colours, which can be unreadable on it. */
+.pre .match span {
+  color: inherit;
+}
 .matchCurrent {
   background: var(--bg-search-match-current);
+}
+/* Cookies dialog: the table scrolls under its header. */
+.cookies {
+  height: 260px;
+  margin: var(--space-3) var(--space-4);
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control, 4px);
+}
+.cookieTable {
+  width: 100%;
+  min-width: 600px;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.cookieTable th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: var(--h-list-row);
+  padding: 0 8px;
+  text-align: left;
+  font-weight: normal;
+  color: var(--fg-muted);
+  background: var(--bg-dialog);
+}
+.cookieTable td {
+  height: var(--h-list-row);
+  padding: 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.cookieTable tbody tr:hover {
+  background: var(--bg-tree-hover);
+}
+.cookieName {
+  width: 20%;
+}
+.cookieDomain {
+  width: 18%;
+}
+.cookiePath {
+  width: 10%;
+}
+.cookieExpires {
+  width: 19%;
+}
+.cookieDelete {
+  width: 40px;
+}
+.cookieDeleteButton {
+  opacity: 0;
+}
+tr:hover .cookieDeleteButton,
+.cookieDeleteButton:focus-visible {
+  opacity: 1;
 }
 .headers .statusOk {
   color: var(--success);

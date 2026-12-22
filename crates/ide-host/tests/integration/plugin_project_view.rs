@@ -6,7 +6,8 @@ use ide_host::plugins::commands::{plugin_project_view_modify, plugin_run_git_com
 use ide_host::plugins::{Consent, HostWorkspace, PluginHost};
 use ide_host::{Host, ops};
 use ide_plugin::{
-    GitActionBranch, GitActionContext, Limits, ProjectViewNativeNode, ProjectViewNodeKind, ProjectViewProjectionNode,
+    GitActionBranch, GitActionCommit, GitActionContext, Limits, ProjectViewNativeNode, ProjectViewNodeKind,
+    ProjectViewProjectionNode,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,7 +26,7 @@ fn node(path: &Path, kind: ProjectViewNodeKind) -> ProjectViewNativeNode {
 }
 
 async fn setup(tmp: &Path) -> (Arc<Host>, Arc<PluginHost>, PathBuf) {
-    let root = dunce::canonicalize(tmp).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp).unwrap().join("project");
     std::fs::create_dir_all(root.join("src")).unwrap();
     for file in ["mod_a.go", "mod_b.go", "main.go"] {
         std::fs::write(root.join("src").join(file), "package main\n").unwrap();
@@ -91,6 +92,7 @@ async fn a_git_branch_menu_command_receives_the_repository_and_full_ref() {
     let context = |repositories: Vec<String>| GitActionContext {
         repositories,
         branch: Some(GitActionBranch { name: "main".into(), full_ref: "refs/heads/main".into(), remote: false }),
+        commits: Vec::new(),
     };
     let run = |context: GitActionContext| {
         plugin_run_git_command(&host, &plugins, "main", "test.project-view".into(), "branch".into(), context, None)
@@ -105,4 +107,165 @@ async fn a_git_branch_menu_command_receives_the_repository_and_full_ref() {
     let mut wrong_ref = context(vec![repo]);
     wrong_ref.branch.as_mut().unwrap().full_ref = "refs/remotes/main".into();
     assert!(run(wrong_ref).await.is_err(), "the full ref must name the branch");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_git_log_menu_command_receives_selected_commits_and_repositories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, plugins, root) = setup(tmp.path()).await;
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").current_dir(&root).args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    for subject in ["initial commit", "second commit"] {
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            subject,
+        ]);
+    }
+    let older = git(&["rev-parse", "HEAD~1"]);
+    let newer = git(&["rev-parse", "HEAD"]);
+    let repo = to_ipc(host.project("main").unwrap().repos().primary().unwrap().root());
+
+    let context = GitActionContext {
+        repositories: vec![repo.clone()],
+        branch: None,
+        commits: vec![
+            GitActionCommit { repository: repo.clone(), hash: newer.clone(), subject: "ignored".into() },
+            GitActionCommit { repository: repo.clone(), hash: older.clone(), subject: String::new() },
+        ],
+    };
+    let answer = plugin_run_git_command(
+        &host,
+        &plugins,
+        "main",
+        "test.project-view".into(),
+        "commits".into(),
+        context.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        answer.as_deref(),
+        Some(format!("{repo}|{repo}@{newer}=second commit;{repo}@{older}=initial commit").as_str())
+    );
+
+    // A command declared only for `git.branch.context` cannot run with `git.log.context` commits.
+    assert!(
+        plugin_run_git_command(&host, &plugins, "main", "test.project-view".into(), "branch".into(), context, None)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn git_log_context_enforces_vcs_read_and_api21_branch_plugins_still_work() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, _, root) = setup(tmp.path()).await;
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").current_dir(&root).args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "only commit",
+    ]);
+    let head = git(&["rev-parse", "HEAD"]);
+    let repo = to_ipc(host.project("main").unwrap().repos().primary().unwrap().root());
+
+    let copy_fixture = |name: &str, manifest_edit: &dyn Fn(&str) -> String| {
+        let dir = tmp.path().join(name);
+        std::fs::create_dir_all(dir.join("dist")).unwrap();
+        std::fs::copy(fixture().join("dist/plugin.wasm"), dir.join("dist/plugin.wasm")).unwrap();
+        // A Windows checkout may have CRLF.
+        let manifest = std::fs::read_to_string(fixture().join("plugin.toml")).unwrap().replace("\r\n", "\n");
+        std::fs::write(dir.join("plugin.toml"), manifest_edit(&manifest)).unwrap();
+        dir
+    };
+
+    // 1. Without `vcs.read` granted, both `git_action_context()` and `git_action_commits()` return empty/None.
+    let no_vcs_dir = copy_fixture("no-vcs-read", &|m| {
+        m.replace(
+            "required = [\"project.read\", \"vcs.read\"]",
+            "required = [\"project.read\"]\noptional = [\"vcs.read\"]",
+        )
+    });
+    let no_vcs_plugins = Arc::new(
+        PluginHost::new(tmp.path().join("plugins-no-vcs"), Arc::new(|_: Option<&str>, _| {}), Limits::default())
+            .unwrap(),
+    );
+    no_vcs_plugins.set_workspace(Some(Arc::new(HostWorkspace(Arc::downgrade(&host)))));
+    no_vcs_plugins.install_from_dir(&no_vcs_dir, &Consent::default()).unwrap();
+    let commit_ctx = GitActionContext {
+        repositories: vec![repo.clone()],
+        branch: None,
+        commits: vec![GitActionCommit { repository: repo.clone(), hash: head, subject: String::new() }],
+    };
+    let answer = plugin_run_git_command(
+        &host,
+        &no_vcs_plugins,
+        "main",
+        "test.project-view".into(),
+        "commits".into(),
+        commit_ctx,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        answer.as_deref(),
+        Some("|"),
+        "without vcs.read both git_action_context and git_action_commits are empty"
+    );
+
+    // 2. An API 1.21 manifest keeps working for `git.branch.context` on the 1.26 host.
+    let api21_dir = copy_fixture("api21-branch", &|m| {
+        m.replace("engines.openidea = \"^1.26\"", "engines.openidea = \"^1.21\"")
+            .split("[[contributes.menus]]\nmenu = \"git.log.context\"")
+            .next()
+            .unwrap()
+            .to_owned()
+    });
+    let api21_plugins = Arc::new(
+        PluginHost::new(tmp.path().join("plugins-api21"), Arc::new(|_: Option<&str>, _| {}), Limits::default())
+            .unwrap(),
+    );
+    api21_plugins.set_workspace(Some(Arc::new(HostWorkspace(Arc::downgrade(&host)))));
+    api21_plugins.install_from_dir(&api21_dir, &Consent::all()).unwrap();
+    let branch_ctx = GitActionContext {
+        repositories: vec![repo.clone()],
+        branch: Some(GitActionBranch { name: "main".into(), full_ref: "refs/heads/main".into(), remote: false }),
+        commits: Vec::new(),
+    };
+    let branch_answer = plugin_run_git_command(
+        &host,
+        &api21_plugins,
+        "main",
+        "test.project-view".into(),
+        "branch".into(),
+        branch_ctx,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(branch_answer.as_deref(), Some(format!("{repo}|refs/heads/main").as_str()));
 }

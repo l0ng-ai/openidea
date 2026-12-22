@@ -1502,7 +1502,7 @@ fn m8_layouts_and_empty_logs() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(dir.path()).unwrap();
+    let base = ide_core::canonicalize(dir.path()).unwrap();
     assert!(Command::new("svnadmin").arg("create").arg(base.join("repo")).status().unwrap().success());
     let url = file_url(&base.join("repo"));
     let checkout = |from: &str, name: &str| {

@@ -17,6 +17,7 @@ import {
   MCP_BACKGROUND_MODES,
   MCP_BACKGROUND_PROJECT_LIMITS,
   MCP_PORT_LIMITS,
+  MCP_TOOL_PROFILES,
 } from "../model/schema";
 import { useSettingsDialog } from "../model/staging";
 import type { PageSpec } from "./spec";
@@ -285,6 +286,12 @@ const BACKGROUND_MODE_LABELS: Record<(typeof MCP_BACKGROUND_MODES)[number], stri
 };
 const BACKGROUND_MODES = MCP_BACKGROUND_MODES.map((value) => ({ value, label: BACKGROUND_MODE_LABELS[value] }));
 
+const TOOL_PROFILE_LABELS: Record<(typeof MCP_TOOL_PROFILES)[number], string> = {
+  all: "All tools",
+  ideOnly: "IDE-exclusive tools only",
+};
+const TOOL_PROFILES = MCP_TOOL_PROFILES.map((value) => ({ value, label: TOOL_PROFILE_LABELS[value] }));
+
 /** Settings › Agents › MCP › IDE Server: rendered by the Agents feature, indexed for search by the registry. */
 export const MCP_SERVER_PAGE: PageSpec = {
   id: "agents.mcp.server",
@@ -328,6 +335,24 @@ export const MCP_SERVER_PAGE: PageSpec = {
           label: "Endpoint",
           keywords: ["Copy HTTP Config", "Copy Stdio Config", "Client configuration", "Status"],
           component: McpServerEndpoint,
+        },
+      ],
+    },
+    {
+      title: "Tool Exposure",
+      options: [
+        {
+          kind: "select",
+          key: "mcpServer.toolProfile",
+          label: "Tool profile",
+          options: TOOL_PROFILES,
+          hint: "IDE-exclusive hides file, text-search, shell, and Git tools that duplicate an agent's built-in CLI tools while keeping LSP navigation, diagnostics, refactoring, editors, and debugging.",
+        },
+        {
+          kind: "toggle",
+          key: "mcpServer.contextualTools",
+          label: "Hide tools for unused project features",
+          hint: "Omits Database, Dev Containers, HTTP Client, and Plugin view tools from tools/list when the project has no matching configuration or files.",
         },
       ],
     },

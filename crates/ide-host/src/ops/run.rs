@@ -254,7 +254,7 @@ fn linked_build_dirs(
         dirs.dedup();
         dirs
     };
-    let canonical = |dir: &Path| dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let canonical = |dir: &Path| ide_core::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let activation = ide_build::maven::ProfileActivation::new(
         root,
         &settings.languages.java.maven,
@@ -651,13 +651,17 @@ async fn start_inner(
     }
     let mut config = config;
     let (root, settings, fallback) = settings_for(host, &project, &mut config)?;
-    // A CMake profile's toolchain environment: its script or vcvarsall can take seconds the first time.
-    if super::build::cmake_toolchain_of(&config).is_some() {
+    // A CMake profile's toolchain environment: its script or vcvarsall can take seconds the first
+    // time. A Docker toolchain's launch runs in its container, so the binary it built is there.
+    if let Some(name) = super::build::cmake_toolchain_of(&config).map(|n| n.unwrap_or_default().to_owned()) {
         let mut applied = config.clone();
         let tool_settings = settings.clone();
+        let docker_dir = host.data_dir.clone();
+        let project_root = root.clone();
         config = host
             .blocking(move || {
                 super::build::apply_cmake_toolchain(&mut applied, &tool_settings)?;
+                super::build::wrap_cmake_container(&mut applied, &project_root, &tool_settings, &name, &docker_dir)?;
                 Ok(applied)
             })
             .await?;
@@ -795,11 +799,14 @@ async fn start_inner(
             })
             .await?;
     }
-    if config.kind == "go" && config.extras.params.get("scope").is_some_and(|s| s == "file") {
+    if config.kind == "go" {
         let root = project.root.clone();
         config = host
             .blocking(move || {
-                ide_run::go::prepare_test_file(&root, &mut config)?;
+                ide_sdk::go::check_run_sdk(&root, &config)?;
+                if config.extras.params.get("scope").is_some_and(|s| s == "file") {
+                    ide_run::go::prepare_test_file(&root, &mut config)?;
+                }
                 Ok(config)
             })
             .await?;
@@ -1210,7 +1217,7 @@ mod ownership_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn maven_reactor_run_completes_and_returns_module_reports() {
         let temp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(temp.path()).unwrap().join("project");
+        let root = ide_core::canonicalize(temp.path()).unwrap().join("project");
         std::fs::create_dir_all(root.join("child")).unwrap();
         std::fs::write(
             root.join("pom.xml"),
@@ -1533,7 +1540,7 @@ mod ownership_tests {
 
         // A POM linked from outside the project folder (an extra content root).
         let (temp, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let external = dunce::canonicalize(outside.path()).unwrap().join("svc");
+        let external = ide_core::canonicalize(outside.path()).unwrap().join("svc");
         std::fs::create_dir_all(&external).unwrap();
         std::fs::write(external.join("pom.xml"), BOOT_POM).unwrap();
         let mut settings = ide_core::settings::Settings::default();
@@ -1547,7 +1554,7 @@ mod ownership_tests {
     #[test]
     fn cmake_configs_skips_unrelated_language_detectors() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir_all(root.join("cpp_mod")).unwrap();
         std::fs::write(root.join("cpp_mod/CMakeLists.txt"), "cmake_minimum_required(VERSION 3.16)\nproject(cpp_mod)\n")
             .unwrap();
@@ -1567,7 +1574,7 @@ mod ownership_tests {
     #[test]
     fn detected_configs_skip_excluded_folders_and_nested_worktrees() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
 
         // Main nested repo with a CMake project.
         let app = root.join("app");

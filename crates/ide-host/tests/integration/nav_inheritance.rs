@@ -22,7 +22,7 @@ struct Opened {
 /// waits for the index to settle (it walks content roots, so dependency roots are covered).
 async fn open() -> Opened {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("proj");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("proj");
     let src = root.join("src");
     let dep = root.join("vendor");
     std::fs::create_dir_all(&src).unwrap();

@@ -12,7 +12,7 @@ import styles from "./decorationHover.module.css";
 type Edge = "n" | "e" | "s" | "w" | "se";
 type Bounds = Pick<DOMRect, "left" | "top" | "width" | "height">;
 
-/** Buttons a card shows; with more actions (API 1.25), one fewer and a More Actions menu. */
+/** Buttons a card shows; with more actions (API 1.26), one fewer and a More Actions menu. */
 const CARD_BUTTONS = 4;
 
 /**
@@ -253,7 +253,7 @@ export function resizableDecorationHover(
     return x >= a.left + (b.left - a.left) * fraction - 4 && x <= a.right + (b.right - a.right) * fraction + 4;
   };
   const transpose = (rect: Rect): Rect => ({ left: rect.top, right: rect.bottom, top: rect.left, bottom: rect.right });
-  // An action row's More Actions menu (API 1.25) is drawn outside the card.
+  // An action row's More Actions menu (API 1.26) is drawn outside the card.
   const menuOpen = () => !!dom.querySelector("[data-context-menu-open]");
   const keepOpen = (event: MouseEvent) => {
     if (stopDrag || menuOpen() || options.containsSource(event)) return true;

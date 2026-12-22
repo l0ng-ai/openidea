@@ -8,6 +8,7 @@ import { writeClipboardText } from "@/platform/clipboard";
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -25,6 +26,7 @@ import {
   Icon,
   IconButton,
   Input,
+  Menu,
   Popup,
   SearchField,
   Select,
@@ -36,7 +38,7 @@ import {
   type MenuItem,
 } from "@/ui";
 import { EXPORT_FORMATS, SQL_FORMATS, exportData, selectionWhere, type ExportData, type ExportFormat } from "./export";
-import { boundRange, Grid, type CopyFormat, type GridColumn, type GridProps, type GridRange } from "./Grid";
+import { boundRange, Grid, rangeRows, type CopyFormat, type GridColumn, type GridProps, type GridRange } from "./Grid";
 import type { Cell } from "./model";
 import {
   AGGREGATE_ROWS,
@@ -52,7 +54,7 @@ import {
   type LocalSort,
   type SearchOptions,
 } from "./resultView";
-import { openDialog } from "./store";
+import { openDialog, TABLE_COLOR_MAPPING_SCOPES, TABLE_COLOR_MAPPINGS } from "./store";
 import { hasLineBreak } from "./cellPreview";
 import {
   initialJsonText,
@@ -65,6 +67,7 @@ import {
 import { JsonValueEditor, JsonValueWindow, type JsonEditorApi } from "./JsonValueEditor";
 import styles from "./Database.module.css";
 import { tx, txPart } from "@/platform/i18n";
+import { formatBinding } from "@/platform/keymap";
 
 export type DataPanel = "record" | "value" | "aggregates";
 
@@ -203,6 +206,42 @@ function setPanelPosition(position: PanelPosition): void {
   }
 }
 
+/** The rows of Table Coloring Options, as in IDEA's group: the mapping, its range, boolean columns. Each row is checked by its action. */
+const TABLE_COLORING_ITEMS: MenuItem[] = [
+  { kind: "header", label: "Table Color Mapping" },
+  ...TABLE_COLOR_MAPPINGS.map(({ action, label }): MenuItem => ({ kind: "action", action, label })),
+  { kind: "header", label: "Options" },
+  ...TABLE_COLOR_MAPPING_SCOPES.map(({ action, label }): MenuItem => ({ kind: "action", action, label })),
+  { kind: "separator" },
+  { kind: "action", action: "db.toggleColorBooleanColumns" },
+];
+
+/** The toolbar's Table Coloring Options menu (IDEA's TableViewColoringGroup, which follows its record view toggle). */
+export function TableColoringMenu() {
+  const button = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <IconButton
+        ref={button}
+        icon="db-table-coloring"
+        title="Table Coloring Options"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      />
+      <Menu
+        open={open}
+        anchor={button}
+        items={TABLE_COLORING_ITEMS}
+        placement="bottom-end"
+        onClose={() => setOpen(false)}
+        aria-label="Table Coloring Options"
+      />
+    </>
+  );
+}
+
 /** The Record / Value / Aggregates panel's toggle (IDEA's "Show Value Editor"). */
 export function PanelToggle({ panel, onChange }: { panel: DataPanel | null; onChange: (p: DataPanel | null) => void }) {
   const bottom = usePanelPosition((s) => s.position === "bottom");
@@ -239,6 +278,7 @@ export interface DataViewProps extends Pick<
   | "loadFull"
   | "initialScrollLeft"
   | "onHorizontalScroll"
+  | "onReachEnd"
 > {
   columns: readonly GridColumn[];
   rowCount: number;
@@ -250,6 +290,11 @@ export interface DataViewProps extends Pick<
   /** The side panel shown (`null`: hidden). */
   panel: DataPanel | null;
   onPanelChange: (panel: DataPanel | null) => void;
+  /**
+   * The selected rows, as `rowMenu` gets them (the loaded rows), for the owner's toolbar (Delete Rows): called when
+   * they change or a new callback comes, and with none when the grid unmounts.
+   */
+  onSelectedRowsChange?: (rows: number[]) => void;
   /** Plain ⌘C's copy format (the toolbar's extractor; TSV by default). */
   copyFormat?: CopyFormat;
   /** The toolbar's extractor, also offered in the grid's context menu with the whole table to copy. */
@@ -337,6 +382,17 @@ export function DataView(props: DataViewProps) {
   }, [revealCell]);
   const shown = order ? order.length : rowCount;
   const activeRange = useMemo(() => boundRange(range, shown, columns.length), [range, shown, columns.length]);
+  const { onSelectedRowsChange } = props;
+  const selectedRows = useMemo(
+    () => (activeRange ? rangeRows(activeRange).map((r) => (order ? order[r]! : r)) : []),
+    [activeRange, order],
+  );
+  // The owner passes a new callback when what it can do with the rows changes, so it hears the same rows again.
+  useEffect(() => onSelectedRowsChange?.(selectedRows), [selectedRows, onSelectedRowsChange]);
+  // Without the grid nothing is selected: the owner's toolbar must not act on rows it no longer shows. Cleared on
+  // unmount only, since clearing before each report would re-render the owner on every selection move.
+  const clearSelectedRows = useEffectEvent(() => onSelectedRowsChange?.([]));
+  useEffect(() => () => clearSelectedRows(), []);
   const extractor = props.extractor;
   const copySelectedCells =
     extractor && SQL_FORMATS.has(extractor.value)
@@ -460,6 +516,8 @@ export function DataView(props: DataViewProps) {
             columns={columns}
             rowCount={shown}
             value={(r, c) => value(at(r), c)}
+            loadedValue={value}
+            loadedRowCount={rowCount}
             truncated={props.truncated && ((r, c) => props.truncated!(at(r), c))}
             loadFull={
               props.loadFull && ((cells) => props.loadFull!(cells.map(({ row, col }) => ({ row: at(row), col }))))
@@ -481,12 +539,14 @@ export function DataView(props: DataViewProps) {
               return own.length ? [...own, { kind: "separator" }, ...view] : view;
             }}
             rowNumber={(r) => (props.firstRowNumber ?? 1) + at(r)}
+            loadedRow={at}
             copyFormat={props.copyFormat}
             onSelectionChange={setRange}
             onFilter={(col, anchor) => setFilterAt({ col, anchor })}
             filtered={(col) => filter.has(col)}
             initialScrollLeft={props.initialScrollLeft}
             onHorizontalScroll={props.onHorizontalScroll}
+            onReachEnd={!order ? props.onReachEnd : undefined}
           />
           {filter.size > 0 && (
             <div className={styles.filterPill} role="status">
@@ -609,7 +669,7 @@ function GridSearchBar(props: {
             id: "case",
             icon: "case",
             title: "Match Case",
-            shortcut: "⌥C",
+            shortcut: formatBinding("Alt+C"),
             pressed: search.options.caseSensitive,
             onToggle: () => toggle("caseSensitive"),
           },
@@ -617,7 +677,7 @@ function GridSearchBar(props: {
             id: "word",
             icon: "word",
             title: "Words",
-            shortcut: "⌥W",
+            shortcut: formatBinding("Alt+W"),
             pressed: search.options.wholeWord,
             onToggle: () => toggle("wholeWord"),
           },
@@ -625,7 +685,7 @@ function GridSearchBar(props: {
             id: "regex",
             icon: "regex",
             title: "Regex",
-            shortcut: "⌥X",
+            shortcut: formatBinding("Alt+X"),
             pressed: search.options.regex,
             onToggle: () => toggle("regex"),
           },
@@ -637,7 +697,7 @@ function GridSearchBar(props: {
       <IconButton
         icon="arrow-up"
         title="Previous Occurrence"
-        shortcut="⇧↵"
+        shortcut={formatBinding("Shift+Enter")}
         size="small"
         disabled={count === 0}
         onClick={onPrevious}

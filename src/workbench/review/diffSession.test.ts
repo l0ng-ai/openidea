@@ -40,3 +40,31 @@ it("drops late replies and never routes old actions to the next project", async 
   expect(close).not.toHaveBeenCalled();
   expect(old.current()).toBe(initial);
 });
+
+it("registering an open session again shows the new snapshot and keeps its drafts and listeners", () => {
+  const close = vi.fn(async () => {});
+  const context = registerDiffReview("reopened", initial, async () => initial, close);
+  const open = diffReviewSession(context)!;
+  open.addDraft("left", { start: 0, end: 0 });
+  open.reply("one").setState({ text: "Unsent reply" });
+  const refresh = vi.fn();
+  open.subscribe(refresh);
+  const thread = {
+    id: "one",
+    side: "left" as const,
+    start: 0,
+    end: 0,
+    resolved: false,
+    canReply: true,
+    canResolve: true,
+    comments: [{ author: "Ann Example", body: "Why?", date: "Today" }],
+  };
+  const next = { canComment: true, threads: [thread] };
+  expect(registerDiffReview("reopened", next, async () => next, close)).toEqual(context);
+  expect(diffReviewSession(context)).toBe(open);
+  expect(open.current()).toBe(next);
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(open.drafts.size).toBe(1);
+  expect(open.hasReply("one")).toBe(true);
+  expect(close).not.toHaveBeenCalled();
+});

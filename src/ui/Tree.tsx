@@ -26,12 +26,13 @@ import {
 } from "react";
 import clsx from "clsx";
 import { observeElementOffset, observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
-import { Icon, type IconName } from "./icons";
+import type { IconName } from "./icons";
 import { Spinner } from "./Feedback";
 import { Scrollbar, hideNativeHorizontalScrollbar, hideNativeScrollbar, scrollNow } from "./Scrollbar";
 import { IconButton } from "./Button";
 import { fuzzyMatch } from "./match";
 import { acquirePopup } from "./popupState";
+import { SpeedSearchQuery } from "./SpeedSearchQuery";
 import styles from "./Tree.module.css";
 import { T } from "./T";
 import { setContext } from "@/platform/context";
@@ -1256,15 +1257,8 @@ export function Tree<T>(props: TreeProps<T>) {
       {searching &&
         (speedSearchField ? (
           // Typing stays in the tree: a press here must not take its focus, which would end the search.
-          <div
-            className={clsx(styles.speedSearch, styles.speedField, noMatch && styles.noMatch)}
-            onMouseDown={(e) => e.preventDefault()}
-          >
-            <Icon name="search" size={14} />
-            <span className={styles.speedQuery} role="status" aria-live="polite">
-              {query}
-            </span>
-            <span className={styles.caret} aria-hidden="true" />
+          <div className={clsx(styles.speedSearch, styles.speedField)} onMouseDown={(e) => e.preventDefault()}>
+            <SpeedSearchQuery caret noMatch={noMatch} query={query} iconSize={14} queryClassName={styles.fieldQuery} />
             <IconButton
               icon="filter"
               size="small"
@@ -1275,14 +1269,14 @@ export function Tree<T>(props: TreeProps<T>) {
             />
           </div>
         ) : (
-          <div
-            className={clsx(styles.speedSearch, speedSearchAbove && styles.speedAbove, noMatch && styles.noMatch)}
-            role="status"
-            aria-live="polite"
-          >
-            <Icon name="search" size={speedSearchAbove ? 16 : 12} />
-            <span className={styles.speedQuery}>{query}</span>
-            {speedSearchAbove && <span className={styles.caret} aria-hidden="true" />}
+          <div className={clsx(styles.speedSearch, speedSearchAbove && styles.speedAbove)}>
+            <SpeedSearchQuery
+              caret={speedSearchAbove}
+              noMatch={noMatch}
+              query={query}
+              iconSize={speedSearchAbove ? 16 : 12}
+              caretClassName={styles.aboveCaret}
+            />
           </div>
         ))}
     </div>

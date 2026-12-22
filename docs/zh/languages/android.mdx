@@ -36,6 +36,10 @@ Android 项目的 Gradle 同步结束后，OpenIDEA 会对照同步到的模块�
 
 Gradle 使用 **设置 › 构建、执行、部署 › Gradle › Gradle 使用的 JVM** 中选择的 JDK，用于 Gradle 同步、任务、运行配置和测试；运行配置中显式设置的 `JAVA_HOME` 优先。请选择你的 Android Gradle 插件支持的 JDK；AGP 8 需要 JDK 17 或更高版本。OpenIDEA 如何查找、下载 JDK，以及语言服务器使用哪个 JDK，见 Java 与 Kotlin 指南中的 [JDK 检测](/zh/languages/java#jdk-检测)。
 
+## 新建项目
+
+**文件 › 新建项目 › Android**（位于 Kotlin 分组下）会创建与 Android Studio **Empty Activity** 模板相同的应用：一个 `app` 模块，包含 Jetpack Compose 的 `MainActivity`、Material 3 主题、使用版本目录（`gradle/libs.versions.toml`）的 Gradle Kotlin DSL 构建脚本和 Gradle Wrapper。可以设置 **包名**（同时作为应用 ID；至少两段，每段以字母开头，且不能是 Java 或 Kotlin 关键字）、**最低 SDK**（API 24 到 37；Jetpack Compose 至少需要 24）以及运行 Gradle 的 JDK（17 或更高）。Wrapper 由 `PATH` 中的 `gradle` 生成；没有 `gradle` 时会跳过这一步并给出提示，之后在项目中运行 `gradle wrapper` 即可补上。首次构建时，如果缺少编译所用的 SDK 平台，会自动下载。
+
 ## 打开项目
 
 打开项目文件夹（含 `settings.gradle(.kts)` 的那一层）。OpenIDEA 按普通 Gradle 项目导入；**Gradle** 工具窗口里有任务和 **重新加载所有 Gradle 项目**，见[构建工具](/zh/guide/build-tools#gradle)。Gradle 同步同时会报告 Android 模块，构建脚本修改后加载更改时会再次同步。
@@ -87,6 +91,17 @@ Kotlin 文件默认使用 `kotlin-lsp`，Java 文件使用 `java-analyzer` 或 `
 使用 ViewBinding 时，在绑定类（`ActivityMainBinding`）上按 <kbd>⌘B</kbd> 跳到对应布局，在视图字段（`binding.title`）上跳到布局里的 `@+id/title`。
 
 包含所有 source set 和带限定符的目录（`values-zh`、`layout-land`）。框架资源（`@android:…`、`android.R`）暂不解析。
+
+## 布局与 Compose 预览
+
+OpenIDEA 内置基于公共 `layoutlib` 的本地预览引擎，支持在编辑器右侧分屏或独立预览面板中查看：
+
+- **XML 布局预览**（`res/layout*/**.xml`）：保存时自动增量刷新，支持切换设备尺寸、横竖屏、屏幕密度（DPI）、深浅色模式、语言（Locale）与主题（默认自动读取 `AndroidManifest.xml`）。
+- **Jetpack Compose `@Preview`**：自动从编译产物扫描 `@Preview` 与 Multipreview 注解（包括 `@PreviewLightDark`、`@file:JvmName`、`@PreviewParameter`），模块需添加 `debugImplementation("androidx.compose.ui:ui-tooling")`。默认关闭保存自动编译，代码改动后会提示点击 **编译并刷新预览**。
+- **交互模式（Interactive Mode）**：在 Compose 预览工具栏中点击交互模式按钮，可直接点击、拖拽和向预览画布发送键盘输入，驱动组件状态变化并通过 IPC 通道实时刷新画面（画面静止后自动休眠）。
+- **动画预览（Animation Preview）**：在 Compose 预览工具栏中点击动画预览按钮，自动追踪 `animate*AsState`、`updateTransition`、`AnimatedVisibility` 等 Compose 动画，支持播放/暂停、循环、倍速、拖动时间轴与切换动画状态。
+
+预览需要 **JDK 21 或更高版本**（Windows ARM64 需使用 x64 JDK 21+）以及首次按需下载的本地预览引擎（可在 **设置 › 语言和框架 › Android** 中管理引擎与缓存）。预览仅在本机受信任的项目中可用，不支持远程开发会话。
 
 ## 运行与调试
 

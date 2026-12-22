@@ -569,6 +569,7 @@
   max-width: 35%;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--fg-faint);
   font-size: var(--fs-small);
 }
@@ -1973,4 +1974,26 @@ html[data-os="linux"] .formSettings {
 .pairError {
   color: var(--danger);
   white-space: pre-wrap;
+}
+
+/* A folded command line: its program and ` ...` (IDEA's command line folding). */
+.commandFold {
+  padding-inline: 2px 6px;
+}
+/* Folds an expanded command line again from its end, as IDEA's gutter marks a fold's end too. */
+.commandFoldEnd {
+  display: inline-grid;
+  place-items: center;
+  width: var(--space-3);
+  margin-inline-start: 1ch;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-small);
+  background: none;
+  color: var(--fg-faint);
+  vertical-align: middle;
+}
+.commandFoldEnd:hover {
+  color: var(--fg);
+  background: var(--bg-fold-placeholder);
 }

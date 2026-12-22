@@ -1,4 +1,4 @@
-import { executeAction } from "@/platform/actions";
+import { executeActionQuietly } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 
 /** One debounced disk check per window activation, scoped to its current project. */
@@ -28,8 +28,8 @@ export function installDiskSync(sync: () => Promise<void>, canSync: () => boolea
       try {
         await sync();
         if (enabled() && useProject.getState().project === project && !lightEdit) {
-          void executeAction("project.refresh");
-          void executeAction("vcs.refresh");
+          void executeActionQuietly("project.refresh");
+          void executeActionQuietly("vcs.refresh");
         }
       } catch (e) {
         console.warn("Cannot synchronize external file changes", e);

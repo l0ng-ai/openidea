@@ -595,6 +595,14 @@ export function VariablesView({
     <div
       className={clsx(styles.root, className)}
       onKeyDown={onKeyDown}
+      onCopy={(e) => {
+        // Text selected inside a row, or an edit field, copies as itself.
+        if (editing || e.currentTarget.ownerDocument.getSelection()?.toString()) return;
+        const node = leadNode();
+        if (!node) return;
+        e.preventDefault();
+        void copyValue(node);
+      }}
       onFocus={() => focusDebugView(viewCommands())}
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) blurDebugView("variables");

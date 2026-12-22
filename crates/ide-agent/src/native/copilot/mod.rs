@@ -28,7 +28,7 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use tokio::sync::oneshot;
@@ -145,7 +145,7 @@ pub(crate) fn catalog_cache_key(spec: &ProviderSpec) -> String {
     };
     field(&mut hash, b"openidea.copilot.catalog.v2");
     let exe = spec.executable();
-    let canonical = dunce::canonicalize(exe).unwrap_or_else(|_| PathBuf::from(exe));
+    let canonical = ide_core::canonicalize(exe).unwrap_or_else(|_| PathBuf::from(exe));
     field(&mut hash, canonical.as_os_str().as_encoded_bytes());
     hash_file_meta(&mut hash, &canonical);
     field(&mut hash, &(spec.args.len() as u64).to_le_bytes());
@@ -353,7 +353,7 @@ async fn discover_once(
     .await
     .map_err(|e| DiscoverError { message: e.to_string(), acp_fallback: AcpFallback::None })?
     .map_err(|e| DiscoverError { message: e, acp_fallback: AcpFallback::None })?;
-    let cwd = dunce::canonicalize(&cwd).unwrap_or(cwd);
+    let cwd = ide_core::canonicalize(&cwd).unwrap_or(cwd);
     let args = headless_args(&launch.args);
     let peer = Peer::spawn_framed(
         &launch.command,
@@ -443,7 +443,7 @@ async fn probe_auth_once(spec: ProviderSpec, cwd: PathBuf, strip_ambient: bool) 
     .await
     .ok()?
     .ok()?;
-    let cwd = dunce::canonicalize(&cwd).unwrap_or(cwd);
+    let cwd = ide_core::canonicalize(&cwd).unwrap_or(cwd);
     let args = headless_args(&launch.args);
     let peer = Peer::spawn_framed(
         &launch.command,
@@ -508,12 +508,14 @@ pub(super) fn attach_with_context(
     });
     let copilot = connect_copilot(Arc::new(CopilotEvents(Arc::downgrade(&shim))))?;
     let _ = shim.copilot.set(copilot.clone());
-    let ours = super::serve(shim.clone(), client);
+    let pid = Arc::new(AtomicU32::new(copilot.pid().unwrap_or(0)));
+    let ours = super::serve_with_pid(shim.clone(), client, pid.clone());
     let to_client = shim.client.get().cloned().expect("serve attaches the client");
     {
-        let (shim, copilot, to_client) = (shim.clone(), copilot.clone(), to_client.clone());
+        let (shim, copilot, to_client, pid) = (shim.clone(), copilot.clone(), to_client.clone(), pid);
         tokio::spawn(async move {
             copilot.closed().await;
+            pid.store(0, Ordering::Release);
             shim.copilot_gone();
             tokio::time::sleep(EXIT_GRACE).await;
             to_client.kill();
@@ -952,7 +954,7 @@ impl CopilotShim {
                 "promptCapabilities": { "image": true, "audio": false, "embeddedContext": true },
                 "mcpCapabilities": { "http": true, "sse": true, "stdio": true },
                 "sessionCapabilities": { "fork": {}, "close": {}, "list": {} },
-                "_meta": { "openidea": { "steer": true, "backgroundTasks": true, "contextUsage": true } },
+                "_meta": { "openidea": { "steer": true, "backgroundTasks": true, "contextUsage": true, "documents": true } },
             },
             "agentInfo": {
                 "name": "copilot",
@@ -2270,7 +2272,23 @@ fn build_prompt_payload(session_id: &str, blocks: &[Value]) -> (String, Vec<Valu
                 }
             }
             Some("resource") => {
-                if let Some(uri) = block.pointer("/resource/uri").and_then(Value::as_str)
+                if let (Some(blob), Some(mime)) = (
+                    block.pointer("/resource/blob").and_then(Value::as_str).filter(|b| !b.is_empty()),
+                    block.pointer("/resource/mimeType").and_then(Value::as_str).filter(|m| !m.is_empty()),
+                ) {
+                    let display_name = block
+                        .pointer("/resource/uri")
+                        .and_then(Value::as_str)
+                        .and_then(file_path_from_uri)
+                        .and_then(|p| Path::new(&p).file_name().and_then(|n| n.to_str()).map(str::to_owned))
+                        .unwrap_or_else(|| "attachment".to_owned());
+                    attachments.push(json!({
+                        "type": "blob",
+                        "data": blob,
+                        "mimeType": mime,
+                        "displayName": display_name,
+                    }));
+                } else if let Some(uri) = block.pointer("/resource/uri").and_then(Value::as_str)
                     && let Some(path) = file_path_from_uri(uri)
                 {
                     let kind = if Path::new(&path).is_dir() { "directory" } else { "file" };

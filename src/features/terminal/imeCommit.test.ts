@@ -160,6 +160,29 @@ describe("ImeCommitGate", () => {
     expect(gate.accept("text")).toBe(false);
   });
 
+  it("sends composed text once when a key made xterm send it before the composition ended", () => {
+    const { gate, run } = gateWithRebase();
+    const sent: string[] = [];
+    const emit = (data: string) => {
+      const text = gate.remaining(data);
+      if (text && gate.accept(text)) sent.push(text);
+    };
+    gate.compositionStart();
+    emit("你好");
+    emit("\r");
+    gate.finish();
+    emit("你好世界");
+    run();
+    expect(sent).toEqual(["你好", "\r", "世界"]);
+
+    // The next one composes the same text, without such a key.
+    gate.compositionStart();
+    gate.finish();
+    emit("你好");
+    run();
+    expect(sent).toEqual(["你好", "\r", "世界", "你好"]);
+  });
+
   it("accepts every emission while composing", () => {
     const { gate } = gateWithRebase();
     gate.compositionStart();

@@ -158,7 +158,7 @@ pub(crate) fn blame_inputs_changed(r: &Repo, changed: &[PathBuf]) -> bool {
         .chain(configured_ignore_revs(r))
         .chain(mailmap)
         .chain([r.root().join(BLAME_IGNORE_REVS_FILE)])
-        .map(|p| dunce::canonicalize(&p).unwrap_or(p))
+        .map(|p| ide_core::canonicalize(&p).unwrap_or(p))
         .collect::<Vec<_>>();
     changed.iter().any(|p| inputs.iter().any(|input| p.starts_with(input)))
 }
@@ -2094,7 +2094,10 @@ pub(crate) fn merge_attempt(r: &Repo, args: &[&str], options: &MergeOptions, sma
         return result;
     }
     let restored = crate::preserve::restore(r);
-    let value = result?;
+    let value = match result {
+        Ok(value) => value,
+        Err(error) => return crate::preserve::with_restored(Err(error), restored),
+    };
     if let Err(error) = restored {
         if !unmerged_paths(r)?.is_empty() {
             return Ok(MergeOutcome::Conflicts);
@@ -2868,11 +2871,11 @@ fn fast_forward(
     }
     let updated = if let Some(worktree) = holder {
         let path = &worktree.path.0;
-        let canonical = dunce::canonicalize(path)?;
-        if canonical != dunce::canonicalize(r.root())? {
+        let canonical = ide_core::canonicalize(path)?;
+        if canonical != ide_core::canonicalize(r.root())? {
             let tree = gix::discover(path).map_err(gx)?;
-            if tree.workdir().and_then(|root| dunce::canonicalize(root).ok()).as_deref() != Some(&canonical)
-                || dunce::canonicalize(tree.common_dir())? != dunce::canonicalize(r.gix()?.common_dir())?
+            if tree.workdir().and_then(|root| ide_core::canonicalize(root).ok()).as_deref() != Some(&canonical)
+                || ide_core::canonicalize(tree.common_dir())? != ide_core::canonicalize(r.gix()?.common_dir())?
             {
                 return Err(IdeError::invalid(format!(
                     "The worktree at '{}' no longer belongs to this repository",

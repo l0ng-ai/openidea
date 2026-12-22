@@ -72,8 +72,8 @@ fn destination(root: &Path, file: &str) -> IdeResult<PathBuf> {
         return Err(IdeError::invalid("The destination must be a .py file inside the project"));
     }
     // a linked folder may lead outside the project
-    let real = path.ancestors().find_map(|p| dunce::canonicalize(p).ok());
-    if !real.zip(dunce::canonicalize(root).ok()).is_some_and(|(real, root)| real.starts_with(root)) {
+    let real = path.ancestors().find_map(|p| ide_core::canonicalize(p).ok());
+    if !real.zip(ide_core::canonicalize(root).ok()).is_some_and(|(real, root)| real.starts_with(root)) {
         return Err(IdeError::invalid("The destination must be a .py file inside the project"));
     }
     // `utils.py` next to the package `utils/` (or inside a folder shadowed by `pkg.py`) is never imported

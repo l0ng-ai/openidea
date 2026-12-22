@@ -523,6 +523,9 @@ impl Session {
                 if let Some(m) = b.log_message.as_deref().filter(|m| !m.is_empty()) {
                     v["logMessage"] = m.into();
                 }
+                if b.suspend_thread {
+                    v["suspendPolicy"] = "thread".into();
+                }
                 v
             })
             .collect();
@@ -1023,6 +1026,7 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
             tokio::spawn(async move {
                 if first {
                     wait_for_debuggee(&s, true).await;
+                    report_program_exit(&s).await;
                     report_stop_exit(&s);
                     s.emit(DebugEvent::Terminated);
                 }
@@ -1137,31 +1141,41 @@ fn as_typed(text: &str) -> std::borrow::Cow<'_, str> {
     if text.contains('\n') { text.replace("\r\n", "\r").replace('\n', "\r").into() } else { text.into() }
 }
 
-/// A `runInTerminal` program and the pseudo-terminal it runs in.
+/// A `runInTerminal` program and the pseudo-terminal (or the pipes, see [`on_pipes`]) it runs on.
 pub(crate) struct ProgramTerminal {
     writer: Arc<ide_core::input::InputWriter>,
     killer: Box<dyn portable_pty::ChildKiller + Send + Sync>,
     #[cfg_attr(not(unix), allow(dead_code))]
     pid: Option<u32>,
-    /// Set once the program has exited and been reaped.
-    exited: Arc<AtomicBool>,
-    _master: Box<dyn portable_pty::MasterPty + Send>,
+    /// The exit code and signal, set once the program has exited and been reaped.
+    exit: ProgramExit,
+    /// `None` when the program runs on pipes.
+    master: Option<Box<dyn portable_pty::MasterPty + Send>>,
 }
 
 impl ProgramTerminal {
     pub(crate) fn write(&mut self, text: &str) -> std::io::Result<()> {
-        self.writer.write(as_typed(text).as_bytes())
+        if self.master.is_some() {
+            self.writer.write(as_typed(text).as_bytes())
+        } else {
+            self.writer.write(text.as_bytes())
+        }
+    }
+
+    /// Whether what is typed shows up in the program's output by itself.
+    pub(crate) fn echoes(&self) -> bool {
+        self.master.is_some()
     }
 
     /// The program's process id while it runs.
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn process_id(&self) -> Option<u32> {
-        if self.exited.load(Ordering::Acquire) { None } else { self.pid }
+        if self.exit.get().is_some() { None } else { self.pid }
     }
 
     pub(crate) fn kill(&mut self) {
         // After the reap the pid may belong to another process.
-        if !self.exited.load(Ordering::Acquire) {
+        if self.exit.get().is_none() {
             let _ = self.killer.kill();
         }
     }
@@ -1170,19 +1184,77 @@ impl ProgramTerminal {
 /// Reaps the program as soon as it exits. Until then it stays a zombie that `kill(pid, 0)` still
 /// finds: js-debug polls the `processId` it was given and keeps the session (and its terminal)
 /// open while that process looks alive, and Stop would wait for it as for a running program.
-fn reap_on_exit(mut child: Box<dyn portable_pty::Child + Send + Sync>, exited: Arc<AtomicBool>) {
+fn reap_on_exit(mut child: Box<dyn portable_pty::Child + Send + Sync>, exit: ProgramExit) {
     let _ = std::thread::Builder::new().name("openidea-debug-reap".into()).spawn(move || {
-        let _ = child.wait();
-        exited.store(true, Ordering::Release);
+        let status = child.wait();
+        let _ = exit.set(status.map_or((1, None), |status| exit_of(&status)));
     });
 }
 
-/// The argv that runs `argv` in a console whose output code page is UTF-8 (`chcp 65001`):
-/// a Windows pseudo-console decodes what the program writes in that code page, so a JVM
-/// writing UTF-8 (java-analyzer sets it, and logback's `<charset>` ignores `-Dstdout.encoding`
-/// anyway) shows 应用 as 搴旂敤 on a Chinese system (#9059). `None` when `cmd` would read an
-/// argument as syntax: `%` expands, `"` and `^` and `!` escape, and unquoted (no whitespace)
-/// `& | < > ( )` split the line.
+/// Exit code and signal of a `runInTerminal` program, once it has been reaped.
+type ProgramExit = Arc<std::sync::OnceLock<(i32, Option<i32>)>>;
+
+/// Exit code and signal as the Run console reports them: a signalled program exits with 128 + signal.
+fn exit_of(status: &portable_pty::ExitStatus) -> (i32, Option<i32>) {
+    #[cfg(unix)]
+    if let Some(sig) = status.signal().and_then(signal_number) {
+        return (128 + sig, Some(sig));
+    }
+    (status.exit_code() as i32, None)
+}
+
+/// The number of a signal from the `strsignal` description portable-pty reports.
+#[cfg(unix)]
+fn signal_number(description: &str) -> Option<i32> {
+    (1..32).find(|&sig| {
+        // SAFETY: `strsignal` returns a NUL-terminated C string valid until the next call on this
+        // thread; it is copied before that.
+        let name = unsafe { libc::strsignal(sig) };
+        !name.is_null() && unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy() == description
+    })
+}
+
+/// How long the end of a session waits for the `runInTerminal` program to exit by itself: the
+/// adapter may report `terminated` as soon as its debug connection to the program closes.
+const PROGRAM_EXIT_WAIT: Duration = Duration::from_secs(2);
+
+/// Waits briefly for the `runInTerminal` program to exit, unless the adapter reported its exit;
+/// returns its exit code and signal once it has.
+pub(crate) async fn wait_for_program(s: &Arc<Session>) -> Option<(i32, Option<i32>)> {
+    let exit = s.program.lock().as_ref().map(|p| p.exit.clone())?;
+    let deadline = tokio::time::Instant::now() + PROGRAM_EXIT_WAIT;
+    while exit.get().is_none() && !s.exited.load(Ordering::Acquire) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    exit.get().copied()
+}
+
+/// Reports how the `runInTerminal` program exited when its adapter sends `terminated` without
+/// `exited` (java-analyzer runs the JVM this way and never reports its exit). The IDE started that
+/// program, so its real exit status is known. An adapter-reported exit is never duplicated.
+pub(crate) async fn report_program_exit(s: &Arc<Session>) {
+    if let Some((code, signal)) = wait_for_program(s).await
+        && !s.exited.swap(true, Ordering::AcqRel)
+    {
+        s.emit(DebugEvent::Exited { code, signal });
+    }
+}
+
+/// Whether the debuggee runs on pipes, as the Run console starts it, instead of a pseudo-terminal.
+/// ConPTY re-renders what a JVM prints as a 200-column screen: long lines come back wrapped, with
+/// stray repaint characters, and are decoded in the system code page (#12072, #9059). Tests cover
+/// this path on every platform.
+fn on_pipes(adapter: &str) -> bool {
+    adapter == crate::adapter::JAVA_ANALYZER && (cfg!(windows) || cfg!(test))
+}
+
+/// The charset the JVM started by `argv` writes `stream` in: java-analyzer sets UTF-8 unless the
+/// user chose another. The last occurrence wins, as it does for the JVM.
+pub(crate) fn java_stream_encoding<'a>(argv: &'a [String], stream: &str) -> Option<&'a str> {
+    let options = [format!("-D{stream}.encoding="), format!("-Dsun.{stream}.encoding=")];
+    options.iter().find_map(|option| argv.iter().rev().find_map(|a| a.strip_prefix(option.as_str())))
+}
+
 /// `runInTerminal`: starts the debuggee on a pseudo-terminal, as an IDE terminal would (CodeLLDB
 /// starts a launcher that gives the program its terminal, and the program reads input only from
 /// a terminal), forwards its output to the console, and keeps the terminal for typed input.
@@ -1198,19 +1270,6 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
         return Err("runInTerminal without args".into());
     };
     s.print_launch_echo(Some((program, rest)));
-    let pair = native_pty_system()
-        .openpty(PtySize { rows: 24, cols: 200, pixel_width: 0, pixel_height: 0 })
-        .map_err(|e| format!("cannot open a terminal for {program}: {e}"))?;
-    #[cfg(unix)]
-    let wait_writable = ide_core::input::nonblocking(
-        pair.master.as_raw_fd().ok_or_else(|| format!("terminal of {program}: PTY has no file descriptor"))?,
-    )
-    .map_err(|e| format!("terminal of {program}: {e}"))?;
-    #[cfg(unix)]
-    let wait_readable = ide_core::input::readable(
-        pair.master.as_raw_fd().ok_or_else(|| format!("terminal of {program}: PTY has no file descriptor"))?,
-    )
-    .map_err(|e| format!("terminal of {program}: {e}"))?;
     let mut cmd = CommandBuilder::new(program);
     // CodeLLDB's launcher clears the terminal first; the console keeps the session's earlier output.
     cmd.args(rest.iter().filter(|a| s.adapter == crate::adapter::JAVA_ANALYZER || *a != "--clear-screen"));
@@ -1225,7 +1284,9 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
             cmd.env(k, v);
         }
     }
-    cmd.env("TERM", "xterm-256color");
+    if !on_pipes(&s.adapter) {
+        cmd.env("TERM", "xterm-256color");
+    }
     cmd.cwd(cwd);
     if let Some(env) = args.get("env").and_then(Value::as_object) {
         for (k, v) in env {
@@ -1240,6 +1301,22 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
             };
         }
     }
+    if on_pipes(&s.adapter) {
+        return run_on_pipes(s, &argv, &cmd);
+    }
+    let pair = native_pty_system()
+        .openpty(PtySize { rows: 24, cols: 200, pixel_width: 0, pixel_height: 0 })
+        .map_err(|e| format!("cannot open a terminal for {program}: {e}"))?;
+    #[cfg(unix)]
+    let wait_writable = ide_core::input::nonblocking(
+        pair.master.as_raw_fd().ok_or_else(|| format!("terminal of {program}: PTY has no file descriptor"))?,
+    )
+    .map_err(|e| format!("terminal of {program}: {e}"))?;
+    #[cfg(unix)]
+    let wait_readable = ide_core::input::readable(
+        pair.master.as_raw_fd().ok_or_else(|| format!("terminal of {program}: PTY has no file descriptor"))?,
+    )
+    .map_err(|e| format!("terminal of {program}: {e}"))?;
     let reader = pair.master.try_clone_reader().map_err(|e| format!("terminal of {program}: {e}"))?;
     let writer = pair.master.take_writer().map_err(|e| format!("terminal of {program}: {e}"))?;
     let writer = ide_core::input::InputWriter::new(
@@ -1253,16 +1330,6 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
     )
     .map_err(|e| format!("terminal input worker: {e}"))?;
     let writer = Arc::new(writer);
-    // java-analyzer's JVM writes UTF-8, whatever code page the pseudo-console reads.
-    #[cfg(windows)]
-    let (reader, mute) = {
-        let mute = crate::utf8_console::Mute::new();
-        let switch = s.adapter == crate::adapter::JAVA_ANALYZER
-            && ide_core::output_encoding::console_code_page().is_some()
-            && crate::utf8_console::writes_utf8(&argv);
-        let reader: Box<dyn std::io::Read + Send> = if switch { Box::new(mute.reader(reader)) } else { reader };
-        (reader, switch.then_some(mute))
-    };
     forward_terminal_output(
         s,
         reader,
@@ -1270,30 +1337,123 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
         #[cfg(unix)]
         wait_readable,
     );
-    #[cfg(windows)]
-    if let Some(mute) = mute {
-        mute.switch_to_utf8(&*pair.slave);
-    }
     let child = pair.slave.spawn_command(cmd).map_err(|e| format!("failed to start {program}: {e}"))?;
+    drop(pair.slave);
+    Ok(program_started(s, writer, child, Some(pair.master)))
+}
+
+/// Starts `argv` with the directory and environment of `cmd` on pipes, as the Run console does.
+fn run_on_pipes(s: &Arc<Session>, argv: &[String], cmd: &portable_pty::CommandBuilder) -> Result<Value, String> {
+    use std::process::{Command, Stdio};
+    let program = &argv[0];
+    let mut command = Command::new(program);
+    command.args(&argv[1..]).env_clear().envs(cmd.iter_full_env_as_str());
+    if let Some(cwd) = cmd.get_cwd() {
+        command.current_dir(cwd);
+    }
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    ide_core::process::own_group(&mut command);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(ide_core::process::CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn().map_err(|e| format!("failed to start {program}: {e}"))?;
+    let started = (|| {
+        let stdin = child.stdin.take().ok_or_else(|| std::io::Error::other("no input pipe"))?;
+        #[cfg(unix)]
+        let wait_writable = ide_core::input::nonblocking(std::os::fd::AsRawFd::as_raw_fd(&stdin))?;
+        let writer = ide_core::input::InputWriter::new(
+            format!("openidea-debug-input-{}", s.id.0),
+            Box::new(stdin),
+            #[cfg(unix)]
+            wait_writable,
+            |e| {
+                tracing::warn!("debug input: {e}");
+            },
+        )?;
+        if let Some(out) = child.stdout.take() {
+            forward_piped_output(s, out, "stdout", java_stream_encoding(argv, "stdout"))?;
+        }
+        if let Some(err) = child.stderr.take() {
+            forward_piped_output(s, err, "stderr", java_stream_encoding(argv, "stderr"))?;
+        }
+        Ok(writer)
+    })();
+    match started {
+        Ok(writer) => Ok(program_started(s, Arc::new(writer), Box::new(child), None)),
+        Err(e) => {
+            let e: std::io::Error = e;
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(format!("output of {program}: {e}"))
+        }
+    }
+}
+
+/// Keeps the started program in the session and reports that it reads typed input.
+fn program_started(
+    s: &Session,
+    writer: Arc<ide_core::input::InputWriter>,
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    master: Option<Box<dyn portable_pty::MasterPty + Send>>,
+) -> Value {
+    let pid = child.process_id();
     // The program joins the session's job, so Stop reaches what it starts (its children),
     // though only the program itself is the session's child.
     #[cfg(windows)]
-    if let Some(pid) = child.process_id()
+    if let Some(pid) = pid
         && let Some(job) = s.job.lock().as_ref()
     {
         job.assign_pid(pid);
     }
-    drop(pair.slave);
-    let pid = child.process_id();
     let killer = child.clone_killer();
-    let exited = Arc::new(AtomicBool::new(false));
-    reap_on_exit(child, exited.clone());
-    let program = ProgramTerminal { writer, killer, pid, exited, _master: pair.master };
+    let exit = ProgramExit::default();
+    reap_on_exit(child, exit.clone());
+    let program = ProgramTerminal { writer, killer, pid, exit, master };
     if let Some(mut previous) = s.program.lock().replace(program) {
         previous.kill();
     }
     s.owner.sink.emit(IdeEvent::Debug { session: s.id, event: DebugEvent::ProgramInput });
-    Ok(json!({ "processId": pid }))
+    json!({ "processId": pid })
+}
+
+/// One output pipe of the program, decoded as `encoding` (`\r\n` as `\n`; colours are kept).
+fn forward_piped_output(
+    s: &Session,
+    mut reader: impl std::io::Read + Send + 'static,
+    category: &'static str,
+    encoding: Option<&str>,
+) -> std::io::Result<()> {
+    let session = s.id;
+    let sink = s.owner.sink.clone();
+    let mut decoder = ide_run::OutputDecoder::for_label(encoding);
+    std::thread::Builder::new().name(format!("openidea-debuggee-{category}-{}", session.0)).spawn(move || {
+        let emit = |output: String| {
+            if !output.is_empty() {
+                sink.emit(IdeEvent::Debug { session, event: DebugEvent::Output { category: category.into(), output } });
+            }
+        };
+        let mut buf = vec![0u8; 8192];
+        let mut text = String::new();
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => decoder.decode_into(&buf[..n], &mut text),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    tracing::warn!(%session, "debuggee {category}: {e}");
+                    break;
+                }
+            }
+            // A `\r` at the end may start a `\r\n`.
+            let rest = if text.ends_with('\r') { text.split_off(text.len() - 1) } else { String::new() };
+            emit(std::mem::replace(&mut text, rest).replace("\r\n", "\n"));
+        }
+        text.push_str(&decoder.finish());
+        emit(text.replace("\r\n", "\n"));
+    })?;
+    Ok(())
 }
 
 /// A terminal's cursor position query (DSR). ConPTY sends one when it starts and runs the program
@@ -1484,6 +1644,10 @@ pub(crate) fn shorten_java_analyzer_classpath(s: &Arc<Session>, args: &mut Value
     Ok(())
 }
 
+/// What java-analyzer adds to the `java` line it launches, at most: `-Dfile.encoding=…`, the four
+/// `-D…encoding=UTF-8` output properties and `-agentlib:jdwp=…,address=<host:port>` (about 250).
+const JAVA_ANALYZER_ADDED_ARGS_LEN: usize = 512;
+
 fn shorten_java_analyzer_classpath_with(
     args: &mut Value,
     cwd: &Path,
@@ -1502,10 +1666,13 @@ fn shorten_java_analyzer_classpath_with(
     if requested.is_none() {
         let java = Path::new(args.get("javaExec").and_then(Value::as_str).unwrap_or("java"));
         let module_paths = json_string_list(args, "modulePaths");
+        // The same line java-analyzer measures before it shortens on its own (`auto`), so Debug
+        // shortens exactly when Run does instead of a 4 KiB reserve earlier.
         let extra_len = json_args_len(args, "vmArgs")
             + json_args_len(args, "args")
-            + args.get("mainClass").and_then(Value::as_str).map_or(0, |s| s.len() + 3);
-        if !java_cmdline::classpath_too_long(java, &class_paths, &module_paths, extra_len, windows) {
+            + args.get("mainClass").and_then(Value::as_str).map_or(0, |s| s.len() + 3)
+            + JAVA_ANALYZER_ADDED_ARGS_LEN;
+        if !java_cmdline::paths_too_long(java, &class_paths, &module_paths, extra_len, windows) {
             return Ok(None);
         }
         let paths = class_paths.iter().chain(&module_paths).map(String::as_str).collect::<String>();
@@ -1873,18 +2040,16 @@ mod tests {
     fn a_terminal_program_is_reaped_when_it_exits() {
         use ide_core::pty::native_pty_system;
         use portable_pty::{CommandBuilder, PtySize};
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
         let pair =
             native_pty_system().openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 }).unwrap();
         let mut cmd = CommandBuilder::new("/bin/sh");
         cmd.args(["-c", "exit 0"]);
         let child = pair.slave.spawn_command(cmd).unwrap();
         let pid = child.process_id().unwrap() as libc::pid_t;
-        let exited = Arc::new(AtomicBool::new(false));
-        super::reap_on_exit(child, exited.clone());
+        let exit = super::ProgramExit::default();
+        super::reap_on_exit(child, exit.clone());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !exited.load(Ordering::Acquire) {
+        while exit.get().is_none() {
             assert!(std::time::Instant::now() < deadline, "program was not reaped");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -1942,6 +2107,23 @@ mod tests {
         assert!(jar.is_none());
         assert_eq!(modern["shortenCommandLine"], "argfile");
         assert_eq!(modern["classPaths"].as_array().unwrap().len(), many.len());
+
+        // A line that fits, as Run measures it, isn't shortened for Debug either: a 30,000-character
+        // classpath with the arguments java-analyzer adds stays under Windows' 32,000.
+        let mut fits: Vec<String> = Vec::new();
+        while fits.join(";").len() < 30_000 {
+            fits.push(format!(r"C:\Users\dev\.m2\repository\org\example\lib-{0:04}\lib-{0:04}.jar", fits.len()));
+        }
+        let mut near_limit = serde_json::json!({
+            "javaExec": jdk.join("bin/java.exe").to_string_lossy(),
+            "mainClass": "com.example.App",
+            "classPaths": fits,
+            "vmArgs": ["-Dspring.output.ansi.enabled=always"],
+            "args": ["--spring.profiles.active=dev"],
+        });
+        let jar = super::shorten_java_analyzer_classpath_with(&mut near_limit, dir.path(), true, dir.path()).unwrap();
+        assert!(jar.is_none());
+        assert!(near_limit.get("shortenCommandLine").is_none());
 
         for key in ["classPaths", "modulePaths"] {
             let mut unicode = modern.clone();

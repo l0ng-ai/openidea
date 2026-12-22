@@ -41,7 +41,7 @@ import {
   type DocumentAttachment,
   type WorkingCopyTarget,
 } from "@/editor/api";
-import { findChangedRanges, setFindOpen } from "@/editor/core/cm/find";
+import { findChangedRanges } from "@/editor/core/cm/find";
 import { codeSoftWraps, softWrapActive } from "@/editor/core/cm/prefs";
 import { useDocMeta } from "@/editor/core/model/document";
 import { unifiedChunkRows } from "./chunkRows";
@@ -137,7 +137,12 @@ import { setAllInOneDiff } from "./allInOneDiff";
 import { diffPlacementMenuItems } from "./diffPlacement";
 import { annotationsShown, blameSlot } from "./blame";
 import { diffBlamePane, toggleDiffBlame } from "./diffBlame";
-import { applyDiffFontZoom, currentDiffSurfaceFontZoom, useDiffFontZoomSurface } from "./diffFontZoom";
+import {
+  applyDiffFontZoom,
+  currentDiffSurfaceFontZoom,
+  DiffFontZoomIndicator,
+  useDiffFontZoomSurface,
+} from "./diffFontZoom";
 import { changedChainNeighbour } from "./diffNavigation";
 import { movedCodeHighlights } from "./movedCode";
 import {
@@ -676,7 +681,11 @@ function TwoPaneDiff({
   const reloadTicket = useRef(0);
   const hostRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
-  const { surfaceKey: fontZoomKey, fontZoom } = useDiffFontZoomSurface(rootRef, {
+  const {
+    surfaceKey: fontZoomKey,
+    fontZoom,
+    indicator: zoomIndicator,
+  } = useDiffFontZoomSurface(rootRef, {
     enabled: !binary,
   });
   useEmbeddedStagedSave(!!data.embedded, indexDoc, rootRef);
@@ -1028,7 +1037,7 @@ function TwoPaneDiff({
       changedRanges,
       wrapSlot.of(codeSoftWraps(softWrapRef.current, softWrapIndentRef.current)),
       // Esc closes the find bar before it collapses the selection (a found match); open popups go first.
-      Prec.high(keymap.of([{ key: "Escape", run: () => findEscape.current() }])),
+      Prec.high(keymap.of([{ key: "Escape", run: (view) => findEscape.current(view) }])),
       lang,
       blameSlot(),
       att?.extension ?? [],
@@ -1738,59 +1747,69 @@ function TwoPaneDiff({
     }
   };
 
-  // Find (⌘F / ⌘R / ⌘G): the editor's find bar over the focused side.
-  const [find, setFind] = useState<{ side: Side; replace: boolean; seq: number } | null>(null);
+  // Find (⌘F / ⌘R / ⌘G): each side has the editor's find bar, with its own query and options, as in IDEA.
+  const [find, setFind] = useState<Partial<Record<Side, { replace: boolean; seq: number }>>>({});
   const findWatchers = useRef<Record<Side, Set<ViewUpdateFn>>>({ a: new Set(), b: new Set() });
-  const findEscape = useRef<() => boolean>(() => false);
-  /** The side the bar searches (the last one, once closed: closing clears its highlights). */
-  const findSide = useRef<Side>("b");
-  const findOpen = useRef(false);
-  /** The find bar's Search In Changes, for this diff (as IDEA keeps it in the diff's context). */
-  const searchInChanges = useRef(false);
+  const findEscape = useRef<(view: EditorView) => boolean>(() => false);
+  const findOpen = useRef<Record<Side, boolean>>({ a: false, b: false });
+  /** The bars' Search In Changes, kept while this diff is open. */
+  const searchInChanges = useRef<Record<Side, boolean>>({ a: false, b: false });
   const findId = useId();
   const viewOf = (s: Side) => (s === "a" && viewsRef.current?.a) || viewsRef.current?.b || null;
-  const findTarget = useMemo<FindTarget>(() => {
-    const sideOf = (): Side => {
-      const views = viewsRef.current;
-      return views?.a ? findSide.current : views ? mainSide(views) : "b";
-    };
-    return {
-      id: `diff:${findId}`,
-      view: () => (sideOf() === "a" && viewsRef.current?.a) || viewsRef.current?.b || null,
+  const findTargets = useMemo<Record<Side, FindTarget>>(() => {
+    const target = (s: Side): FindTarget => ({
+      id: `diff:${findId}:${s}`,
+      view: () => (s === "a" && viewsRef.current?.a) || viewsRef.current?.b || null,
       watch(fn) {
-        const set = findWatchers.current[sideOf()];
+        // The unified viewer's one editor reports as its main side.
+        const views = viewsRef.current;
+        const set = findWatchers.current[!views || views.a ? s : mainSide(views)];
         set.add(fn);
         return () => void set.delete(fn);
       },
-      isOpen: () => findOpen.current,
+      isOpen: () => findOpen.current[s],
       inChanges: {
-        get: () => searchInChanges.current,
-        set: (on) => void (searchInChanges.current = on),
+        get: () => searchInChanges.current[s],
+        set: (on) => void (searchInChanges.current[s] = on),
       },
-    };
+    });
+    return { a: target("a"), b: target("b") };
   }, [findId]);
   const editableSide = (s: Side) => (s === "a" ? editableA : editableB);
 
+  /** The side whose bar the keys use: in the unified viewer the bar shown, whichever side opened it. */
+  const activeFindSide = (views: Views): Side => {
+    if (views.a) return focusedSide.current;
+    const main = mainSide(views);
+    const other = main === "a" ? "b" : "a";
+    return !findOpen.current[main] && findOpen.current[other] ? other : main;
+  };
   const openFind = (replace: boolean) => {
     const views = viewsRef.current;
     if (!views) return;
-    const s = views.a ? focusedSide.current : mainSide(views);
-    if (findOpen.current && findSide.current !== s)
-      viewOf(findSide.current)?.dispatch({ effects: setFindOpen.of(false) });
-    findSide.current = s;
-    findOpen.current = true;
-    const withReplace = replace && editableSide(s);
-    seedFind(findTarget, withReplace);
-    setFind((f) => ({ side: s, replace: withReplace, seq: (f?.seq ?? 0) + 1 }));
+    const s = activeFindSide(views);
+    findOpen.current[s] = true;
+    const withReplace = replace && editableSide(views.a ? s : mainSide(views));
+    seedFind(findTargets[s], withReplace);
+    setFind((f) => ({ ...f, [s]: { replace: withReplace, seq: (f[s]?.seq ?? 0) + 1 } }));
   };
-  const closeFind = () => {
-    findOpen.current = false;
-    setFind(null);
-    viewOf(findSide.current)?.focus();
+  /** The sides whose bars show: the unified viewer has room and an editor for one. */
+  const findBars: Side[] = (unifiedOnLeft ? (["a", "b"] as const) : (["b", "a"] as const)).filter((s) => find[s]);
+  if (viewMode === "split") findBars.sort();
+  else findBars.splice(1);
+  const closeFind = (s: Side) => {
+    // The unified viewer shows one bar; the other side's, open since it was side by side, goes with it.
+    const closed: Side[] = viewsRef.current?.a ? [s] : ["a", "b"];
+    for (const side of closed) findOpen.current[side] = false;
+    setFind((f) => ({ ...f, ...Object.fromEntries(closed.map((side) => [side, undefined])) }));
+    viewOf(s)?.focus();
   };
-  findEscape.current = () => {
-    if (!findOpen.current) return false;
-    closeFind();
+  findEscape.current = (view) => {
+    const views = viewsRef.current;
+    if (!views) return false;
+    const s = views.a ? (view === views.a ? "a" : "b") : activeFindSide(views);
+    if (!findOpen.current[s]) return false;
+    closeFind(s);
     return true;
   };
   /** Select Opposite Diff Pane (⌃⇧⇥): the other side keeps its own caret, as in IDEA. */
@@ -1848,9 +1867,10 @@ function TwoPaneDiff({
     if (isStrokeOf(e, "find.inFile")) openFind(false);
     else if (isStrokeOf(e, "find.replaceInFile")) openFind(true);
     else if (isStrokeOf(e, "find.next") || isStrokeOf(e, "find.previous")) {
-      if (!findOpen.current) findSide.current = focusedSide.current;
-      if (!searchAgain(findTarget, isStrokeOf(e, "find.next"))) openFind(false);
-    } else if (e.key === "Escape" && findOpen.current) closeFind();
+      const views = viewsRef.current;
+      if (!views || !searchAgain(findTargets[activeFindSide(views)], isStrokeOf(e, "find.next"))) openFind(false);
+    } else if (e.key === "Escape" && (findOpen.current.a || findOpen.current.b))
+      closeFind(findOpen.current[focusedSide.current] ? focusedSide.current : findOpen.current.a ? "a" : "b");
     // Esc that nothing in the diff took (find bar, selection, completion) closes its tab, as in IDEA.
     else if (!plainEscape(e) || isPopupOpen() || !close()) return;
     e.preventDefault();
@@ -2574,26 +2594,27 @@ function TwoPaneDiff({
           </Button>
         </div>
       )}
-      {find && ready && (
-        <div
-          className={clsx(
-            styles.findRow,
-            viewMode === "split" && styles.findRowSplit,
-            viewMode === "split" && find.side === "b" && styles.findRowRight,
-          )}
-        >
-          <FindPanel
-            target={findTarget}
-            version={`${viewsGen}:${find.side}`}
-            replace={find.replace}
-            seq={find.seq}
-            onReplaceShown={
-              editableSide(viewMode === "split" ? find.side : unifiedOnLeft ? "a" : "b")
-                ? (replace) => setFind((f) => f && { ...f, replace })
-                : undefined
-            }
-            onClose={closeFind}
-          />
+      {ready && findBars.length > 0 && (
+        <div className={clsx(styles.findRow, viewMode === "split" && styles.findRowSplit)}>
+          {findBars.map((s) => (
+            <div key={s} data-side={s}>
+              <FindPanel
+                target={findTargets[s]}
+                version={viewsGen}
+                replace={find[s]!.replace}
+                seq={find[s]!.seq}
+                onFocus={() => {
+                  focusedSide.current = s;
+                }}
+                onReplaceShown={
+                  editableSide(viewMode === "split" ? s : unifiedOnLeft ? "a" : "b")
+                    ? (replace) => setFind((f) => (f[s] ? { ...f, [s]: { ...f[s], replace } } : f))
+                    : undefined
+                }
+                onClose={() => closeFind(s)}
+              />
+            </div>
+          ))}
         </div>
       )}
       {binary ? (
@@ -2624,6 +2645,7 @@ function TwoPaneDiff({
           {tx(navHint)}
         </div>
       )}
+      <DiffFontZoomIndicator indicator={zoomIndicator} />
     </div>
   );
 }

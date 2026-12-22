@@ -225,8 +225,7 @@ impl LspManager {
         let roots: IdeResult<Vec<String>> =
             self.call(t, "workspace/executeCommand", params, Some(cancel), crate::DEFAULT_TIMEOUT).await;
         match roots {
-            // java-usages answers Java's `file:/p`.
-            Ok(roots) => roots.iter().filter_map(|uri| crate::jdtls::project_path(uri)).collect(),
+            Ok(roots) => roots.iter().filter_map(|uri| crate::uri::uri_to_path(uri)).collect(),
             Err(e) => {
                 tracing::debug!("{}: covered roots unavailable: {}", t.server.name, e.message);
                 Vec::new()
@@ -345,7 +344,7 @@ impl LspManager {
         let files = tokio::task::spawn_blocking(move || {
             let cancelled = || stop.is_cancelled();
             let read = |path: &Path| {
-                if let Some(text) = dunce::canonicalize(path).ok().and_then(|key| open.get(&key)) {
+                if let Some(text) = ide_core::canonicalize(path).ok().and_then(|key| open.get(&key)) {
                     return Some(text.as_str().to_owned());
                 }
                 std::fs::read_to_string(path).ok()
@@ -529,7 +528,7 @@ impl LspManager {
                     if cancel.is_cancelled() {
                         break;
                     }
-                    let canonical = dunce::canonicalize(&f).unwrap_or_else(|_| f.clone());
+                    let canonical = ide_core::canonicalize(&f).unwrap_or_else(|_| f.clone());
                     if open.contains(&canonical) {
                         continue;
                     }

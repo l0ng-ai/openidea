@@ -347,4 +347,82 @@ describe("preview-only scroll position", () => {
     expect(preview.scrollTop).toBe(60);
     expect(useLiveMarkdown.getState()[mdCtx.path]?.previewTop).toBe(60);
   });
+
+  it("retains the reading position when switching between Preview Only and Live Preview in both directions", async () => {
+    const view = open(mdCtx);
+    activate(view);
+    const source = ["# Title", "", "Intro.", "", "## Middle", "", "Middle body.", "", "## Bottom", "", "End."].join(
+      "\n",
+    );
+    act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: source } }));
+
+    // Preview Only puts `## Middle` (line 4) at 300px and `## Bottom` (line 8) at 700px;
+    // Live Preview uses taller offsets (420px and 900px) to verify line-anchored mapping.
+    const previewTops: Record<string, number> = { "0": 16, "2": 80, "4": 300, "6": 360, "8": 700, "10": 760 };
+    const offsetTop = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetTop");
+    Object.defineProperty(HTMLElement.prototype, "offsetTop", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.dataset?.line ? (previewTops[this.dataset.line] ?? 0) : 0;
+      },
+    });
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const scroller = this.closest<HTMLElement>('[class*="scroll"]');
+      const scrollTop = scroller?.scrollTop ?? 0;
+      if (this.className.includes("scroll")) return new DOMRect(0, 0, 800, 400);
+      if (this.tagName === "H1") return new DOMRect(0, 16 - scrollTop, 740, 40);
+      if (this.tagName === "H2") {
+        const y = this.textContent === "Middle" ? 420 : 900;
+        return new DOMRect(0, y - scrollTop, 740, 32);
+      }
+      if (this.tagName === "P") {
+        const y = this.textContent === "Intro." ? 90 : this.textContent === "Middle body." ? 480 : 960;
+        return new DOMRect(0, y - scrollTop, 740, 24);
+      }
+      return new DOMRect(0, 0, 0, 0);
+    });
+
+    try {
+      act(() => useMarkdownModes.setState((s) => ({ byTab: { ...s.byTab, t: "preview" } })));
+      const { container } = render(
+        <MarkdownEditor path={mdCtx.path} tabId="t">
+          <div />
+        </MarkdownEditor>,
+      );
+
+      // Scroll Preview Only so `## Middle` sits 20px below the top edge.
+      const preview = screen.getByRole("document", { name: "Markdown preview" });
+      await vi.waitFor(() => expect(preview.querySelector("[data-line='4']")).not.toBeNull());
+      await act(async () => {
+        preview.scrollTop = 280;
+        preview.dispatchEvent(new Event("scroll"));
+      });
+      expect(useLiveMarkdown.getState()[mdCtx.path]?.previewAnchor).toEqual({ line: 4, offset: -20 });
+
+      // Preview Only -> Live Preview lands on `## Middle` (420 - 20 = 400).
+      act(() => useMarkdownModes.setState((s) => ({ byTab: { ...s.byTab, t: "live" } })));
+      await vi.waitFor(() => expect(container.querySelector("[data-markdown-rich-editor] h2")).not.toBeNull());
+      const richScroller = container.querySelector<HTMLElement>('[data-markdown-rich-editor] [class*="scroll"]')!;
+      expect(richScroller.scrollTop).toBe(400);
+
+      // Scroll Live Preview down so `## Bottom` sits 30px below the top edge (900 - 30 = 870).
+      await act(async () => {
+        richScroller.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+        richScroller.scrollTop = 870;
+        richScroller.dispatchEvent(new Event("scroll"));
+      });
+      expect(useLiveMarkdown.getState()[mdCtx.path]?.previewAnchor).toEqual({ line: 8, offset: -30 });
+
+      // Live Preview -> Preview Only lands on `## Bottom` (700 - 30 = 670).
+      act(() => useMarkdownModes.setState((s) => ({ byTab: { ...s.byTab, t: "preview" } })));
+      const previewAgain = await screen.findByRole("document", { name: "Markdown preview" });
+      await vi.waitFor(() => expect(previewAgain.scrollTop).toBe(670));
+    } finally {
+      rectSpy.mockRestore();
+      if (offsetTop) Object.defineProperty(HTMLElement.prototype, "offsetTop", offsetTop);
+      else delete (HTMLElement.prototype as unknown as { offsetTop?: unknown }).offsetTop;
+    }
+  });
 });

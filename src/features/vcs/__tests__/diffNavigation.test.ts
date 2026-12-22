@@ -57,11 +57,19 @@ it("skips binary, oversized and unreadable working files before loading their te
   expect(probe).toHaveBeenCalledTimes(3);
 });
 
-it("uses the viewer whitespace policy and stops when no textual changes remain", async () => {
-  const data = withChain([diff("a"), diff("space", " before \n")], 0);
+it("uses the viewer whitespace policy and stops at the end of the chain", async () => {
+  const data = withChain([diff("a"), diff("space", " before \n"), diff("z")], 0);
   expect(await changedChainNeighbour(data, 1, "none")).toMatchObject({ path: "/repo/space" });
-  expect(await changedChainNeighbour(data, 1, "whitespace")).toBeNull();
+  expect(await changedChainNeighbour(data, 1, "whitespace")).toMatchObject({ path: "/repo/z" });
   expect(await changedChainNeighbour(diff("single"), 1, "none")).toBeNull();
+});
+
+it("moves to the neighbour when no changed file is left, as the hint promised", async () => {
+  // Several commits list a file one of them changed and another reverted.
+  const data = withChain([diff("a"), diff("reverted", "before\n"), diff("binary", "\0binary")], 0);
+  expect(await changedChainNeighbour(data, 1, "none")).toMatchObject({ path: "/repo/reverted", reveal: "first" });
+  const back = withChain([diff("space", " before \n"), diff("z")], 1);
+  expect(await changedChainNeighbour(back, -1, "whitespace")).toMatchObject({ path: "/repo/space", reveal: "last" });
 });
 
 it("normalizes line endings like the viewer when skipping unchanged files", async () => {

@@ -29,6 +29,7 @@ import { registerShellActions } from "./shellActions";
 import { MainToolbarDialogHost } from "./MainToolbarDialog";
 import { BackgroundTasksHost, StatusInfo, TaskStatus } from "./StatusBar";
 import { installTaskEvents } from "./tasks";
+import { installClearConsoleAction } from "./clearConsole";
 import { installToolWindowActions } from "./toolwindows/actions";
 import { installToolWindowLayoutsSync, loadProjectToolWindowLayout } from "./toolwindows/layouts";
 import { installToolWindowLayoutSync, setFocusedToolWindow, toolWindowServiceImpl } from "./toolwindows/store";
@@ -74,6 +75,7 @@ export function activateWorkbench(): () => void {
     useRemote.subscribe(syncProjectContext),
     registerShellActions(),
     installToolWindowActions(),
+    installClearConsoleAction(),
     installToolWindowLayoutsSync(),
     installToolWindowLayoutSync(),
     installToolWindowAvailability(),

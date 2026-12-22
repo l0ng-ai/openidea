@@ -11,6 +11,7 @@ import { aspnetEndpointsOf, aspnetHost } from "./aspnet/routeIndex";
 import { appendGeneratedRequests } from "./generatedRequests";
 import { headerCompletion } from "./headers";
 import { applyHostVariable } from "./hostVariable";
+import { nodeEndpointsOf } from "./node/routeIndex";
 import { phpEndpointsOf } from "./php/routeIndex";
 import { pythonEndpointsOf } from "./python/routeIndex";
 import { sourceReader } from "./spring/editor";
@@ -27,12 +28,17 @@ export function renderEndpoint(e: EndpointEntry, host = "http://localhost:8080")
   return `### ${e.handler ?? `${e.method} ${e.url}`}\n${e.method === "*" ? "GET" : e.method} ${host}${endpointUrl(e.url)}\n`;
 }
 
-/** The development servers' default addresses (`flask run`, `uvicorn`, `artisan serve`, the Symfony server). */
+/** The development servers' default addresses (`flask run`, `uvicorn`, `artisan serve`, Symfony, Node.js servers). */
 const DEFAULT_HOSTS: Record<string, string> = {
   Flask: "http://127.0.0.1:5000",
   FastAPI: "http://127.0.0.1:8000",
   Laravel: "http://127.0.0.1:8000",
   Symfony: "http://127.0.0.1:8000",
+  Express: "http://localhost:3000",
+  Fastify: "http://localhost:3000",
+  NestJS: "http://localhost:3000",
+  Koa: "http://localhost:3000",
+  Hono: "http://localhost:3000",
 };
 
 /** The endpoint as an HTTP Client request block, with the development server's address resolved. */
@@ -191,7 +197,8 @@ export function endpointEditorExtension(ctx: EditorDocContext): Extension {
           const root = useProject.getState().project?.root ?? null;
           // Plugin endpoints, and the file's own routes as typed (not as last saved): Flask / FastAPI
           // in a Python file, Laravel / Symfony in a PHP file or a routes YAML, ASP.NET Core in a C#
-          // file or a Razor Page. Spring draws its own icons, with request bodies.
+          // file or a Razor Page, and Express / Fastify / NestJS / Koa / Hono in a JS / TS file.
+          // Spring draws its own icons, with request bodies.
           const text = () => this.view.state.doc.toString();
           const own: Promise<EndpointEntry[]> = !root
             ? Promise.resolve([])
@@ -201,7 +208,9 @@ export function endpointEditorExtension(ctx: EditorDocContext): Extension {
                 ? Promise.resolve(phpEndpointsOf(root, ctx.path, text()))
                 : /\.(?:cs|cshtml)$/i.test(ctx.path)
                   ? aspnetEndpointsOf(root, ctx.path, text()).catch(() => [])
-                  : Promise.resolve([]);
+                  : /\.(?:[cm]?[jt]s|[jt]sx)$/i.test(ctx.path)
+                    ? nodeEndpointsOf(root, ctx.path, text()).catch(() => [])
+                    : Promise.resolve([]);
           void Promise.all([searchEndpoints(root, isPluginProvider), own]).then(([plugins, routes]) => {
             const entries = [...plugins.filter((e) => e.pluginId), ...routes];
             if (this.destroyed || seq !== this.seq) return;

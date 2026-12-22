@@ -1,7 +1,9 @@
 /** Python Packages: the project interpreter's packages, with PyPI lookup, in a tool window. */
 import { registerActions } from "@/platform/actions";
 import { lazyComponent } from "@/ui";
+import { registerEditorContribution } from "@/editor/api";
 import { registerToolWindow, toolWindowService } from "@/workbench/contributions";
+import { missingImportFixes } from "./missingImport";
 
 const ID = "pythonPackages";
 
@@ -17,6 +19,7 @@ export function activate(): () => void {
       order: 28,
       component: lazyComponent(() => import("./PackagesView").then((m) => m.PackagesView)),
     }),
+    registerEditorContribution({ id: "python.missingImports", extensions: missingImportFixes }),
     registerActions([
       {
         id: "python.packages.show",

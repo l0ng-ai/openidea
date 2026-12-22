@@ -96,6 +96,11 @@ impl Conversation {
         }
     }
 
+    /// Every subagent id and its timeline entries, in start order.
+    pub fn subagent_entries(&self) -> impl Iterator<Item = (&str, &[AgentEntry])> {
+        self.subagents.iter().map(|s| (s.id.as_str(), s.timeline.entries.as_slice()))
+    }
+
     fn timeline_mut(&mut self, session: &Session) -> Option<&mut Timeline> {
         match session {
             None => Some(&mut self.main),
@@ -137,8 +142,11 @@ impl Conversation {
                 }
                 let parent = self.parent_of(id).cloned().flatten();
                 let Some(timeline) = self.timeline_mut(&parent) else { return out };
-                let (index, stopped) = timeline.subagent(id, update, now);
+                let (index, stopped, resumed) = timeline.subagent(id, update, now);
                 out.push((parent, index));
+                if resumed && let Some(child) = self.timeline_mut(&Some(id.to_owned())) {
+                    child.seal();
+                }
                 if stopped && let Some(child) = self.timeline_mut(&Some(id.to_owned())) {
                     let id = Some(id.to_owned());
                     out.extend(child.end_turn(None, &HashSet::new()).into_iter().map(|i| (id.clone(), i)));
@@ -201,6 +209,7 @@ impl Conversation {
             .collect();
         let mut dirty = Vec::new();
         let mut archive = |owner: Session, timeline: &mut Timeline| {
+            timeline.archive_cards();
             for (index, entry) in timeline.entries.iter_mut().enumerate() {
                 match entry {
                     AgentEntry::Subagent { id, .. } if ids.contains_key(id) => *id = ids[id].clone(),
@@ -228,9 +237,7 @@ impl Conversation {
 
     /// Keeps the task's first `len` entries, and the subagents still shown in them.
     pub fn truncate(&mut self, len: usize) {
-        let mut entries = std::mem::take(&mut self.main.entries);
-        entries.truncate(len);
-        self.main = Timeline::from_entries(entries);
+        self.main.truncate(len);
         let shown = |c: &Conversation, id: &str| {
             c.main.entries.iter().any(|e| matches!(e, AgentEntry::Subagent { id: card, .. } if card == id))
         };
@@ -273,6 +280,89 @@ mod tests {
 
     fn card(c: &Conversation, session: &Session, index: usize) -> AgentEntry {
         c.timeline(session).unwrap().entries[index].clone()
+    }
+
+    #[test]
+    fn cursor_launch_tools_are_hidden_only_in_their_own_session() {
+        let tool = json!({"sessionUpdate": "tool_call", "toolCallId": "t", "title": "Task: Explore"});
+        let done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed"});
+        let spawn = json!({"sessionUpdate": "subagent_update", "sessionId": "child", "title": "Explore",
+            "_meta": {"openidea": {"announce": true}, "cursor": {"toolCallId": "t"}}});
+        for tool_first in [false, true] {
+            let mut c = Conversation::default();
+            if tool_first {
+                c.apply(None, &tool, 1.0);
+            }
+            assert_eq!(c.apply(None, &spawn, 2.0), [(None, 0)]);
+            assert!(c.apply(None, &done, 3.0).is_empty());
+            assert!(c.apply(None, &tool, 4.0).is_empty());
+            assert!(c.apply(None, &done, 5.0).is_empty());
+            assert!(matches!(c.main.entries.as_slice(), [AgentEntry::Subagent { .. }]));
+            c.apply(Some("child"), &tool, 6.0);
+            assert!(matches!(card(&c, &Some("child".into()), 0), AgentEntry::Tool { .. }));
+            c.main.isolate_session(1);
+            assert_eq!(c.apply(None, &tool, 7.0), [(None, 1)]);
+        }
+        for cursor in [json!({}), json!({"toolCallId": ""})] {
+            let mut c = Conversation::default();
+            let mut unlinked = spawn.clone();
+            unlinked["_meta"]["cursor"] = cursor;
+            c.apply(None, &tool, 1.0);
+            assert_eq!(c.apply(None, &unlinked, 2.0), [(None, 1)]);
+            assert_eq!(c.apply(None, &done, 3.0), [(None, 0)]);
+        }
+    }
+
+    #[test]
+    fn cursor_launch_links_follow_cards_through_rollback_and_archive() {
+        let mut c = Conversation::default();
+        let spawn = |id: &str, tool: &str| {
+            json!({"sessionUpdate": "subagent_update", "sessionId": id,
+            "_meta": {"openidea": {"announce": true}, "cursor": {"toolCallId": tool}}})
+        };
+        let tool = |id: &str| json!({"sessionUpdate": "tool_call", "toolCallId": id});
+        c.apply(None, &spawn("child", "a"), 1.0);
+        c.apply(Some("child"), &tool("inner"), 2.0);
+        c.apply(None, &spawn("other", "b"), 3.0);
+        c.truncate(1);
+        assert!(c.apply(None, &tool("a"), 4.0).is_empty());
+        assert_eq!(c.apply(None, &tool("b"), 5.0), [(None, 1)]);
+        assert_eq!(c.owner(Some("other")), None);
+
+        c.archive_session();
+        let AgentEntry::Subagent { id: archived, .. } = card(&c, &None, 0) else { panic!() };
+        assert_ne!(archived, "child");
+        assert_eq!(c.apply(None, &tool("a"), 6.0), [(None, 2)]);
+        assert_eq!(c.apply(None, &spawn("child", "a"), 7.0), [(None, 2)]);
+        assert!(matches!(card(&c, &Some(archived), 0), AgentEntry::Tool { id, .. } if id == "inner"));
+        assert!(c.timeline(&Some("child".into())).unwrap().entries.is_empty());
+    }
+
+    #[test]
+    fn repeated_announcements_only_fill_missing_card_details() {
+        let mut c = Conversation::default();
+        let mut spawn = json!({"sessionUpdate": "subagent_update", "sessionId": "child",
+            "title": "", "state": {"state": "running"}, "_meta": {"openidea": {"announce": true}}});
+        c.apply(None, &spawn, 1.0);
+        let failed = json!({"sessionUpdate": "subagent_update", "sessionId": "child",
+            "state": {"state": "idle", "stopReason": "error", "error": {"message": "offline"}}});
+        c.apply(None, &failed, 2.0);
+        spawn["title"] = json!("Explore");
+        spawn["description"] = json!("Find tests");
+        c.apply(None, &spawn, 3.0);
+        spawn["title"] = json!("Other");
+        spawn["description"] = json!("Other task");
+        c.apply(None, &spawn, 4.0);
+        assert!(matches!(c.main.entries.as_slice(), [AgentEntry::Subagent {
+            title: Some(title), description: Some(description), status: AgentSubagentStatus::Failed,
+            error: Some(error), ended_ms: Some(ended), ..
+        }] if title == "Explore" && description == "Find tests" && error == "offline" && *ended == 2.0));
+        let running = json!({"sessionUpdate": "subagent_update", "sessionId": "child", "state": {"state": "running"}});
+        c.apply(None, &running, 5.0);
+        assert!(matches!(
+            c.main.entries.as_slice(),
+            [AgentEntry::Subagent { status: AgentSubagentStatus::Running, error: None, ended_ms: None, .. }]
+        ));
     }
 
     /// Claude Code's Agent tool, as `claude-agent-acp` reports it to a client with subagent sessions.
@@ -333,6 +423,63 @@ mod tests {
             }
         );
         assert_eq!(c.label("child").as_deref(), Some("Explore"));
+    }
+
+    fn child_state(state: &str) -> Value {
+        json!({"sessionUpdate": "subagent_update", "sessionId": "child", "state": {"state": state}})
+    }
+
+    #[test]
+    fn a_resumed_subagent_starts_a_new_message() {
+        let mut c = Conversation::default();
+        for text in ["one", "two"] {
+            c.apply(Some("root"), &child_state("running"), 1.0);
+            c.apply(
+                Some("child"),
+                &json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": text}}),
+                2.0,
+            );
+            c.apply(Some("root"), &child_state("idle"), 3.0);
+        }
+        assert_eq!(
+            c.timeline(&Some("child".into())).unwrap().entries,
+            [AgentEntry::Agent { text: "one".into() }, AgentEntry::Agent { text: "two".into() }]
+        );
+    }
+
+    #[test]
+    fn a_second_session_message_replaces_the_reply_on_the_card() {
+        let mut c = Conversation::default();
+        for text in ["one", "two"] {
+            c.apply(Some("root"), &child_state("running"), 1.0);
+            c.apply(Some("root"), &child_state("idle"), 2.0);
+            let reply = json!({"sessionUpdate": "session_message", "messageId": "child:reply",
+                "senderSessionId": "child", "recipientSessionId": "root", "content": [{"type": "text", "text": text}]});
+            c.apply(Some("root"), &reply, 2.0);
+            let AgentEntry::Subagent { reply, .. } = card(&c, &None, 0) else { panic!() };
+            assert_eq!(reply.as_deref(), Some(text));
+        }
+    }
+
+    #[test]
+    fn a_resumed_subagent_keeps_its_start_time_and_settles_on_restart() {
+        for restart in [false, true] {
+            let mut c = Conversation::default();
+            c.apply(Some("root"), &child_state("running"), 10.0);
+            c.apply(Some("root"), &child_state("idle"), 20.0);
+            c.apply(Some("root"), &child_state("running"), 30.0);
+            assert!(matches!(card(&c, &None, 0), AgentEntry::Subagent { ended_ms: None, .. }));
+            let expected = if restart {
+                c.settle(40.0);
+                AgentSubagentStatus::Cancelled
+            } else {
+                c.apply(Some("root"), &child_state("idle"), 40.0);
+                AgentSubagentStatus::Done
+            };
+            let AgentEntry::Subagent { status, started_ms, ended_ms, .. } = card(&c, &None, 0) else { panic!() };
+            assert_eq!((status, started_ms, ended_ms), (expected, 10.0, Some(40.0)));
+        }
     }
 
     #[test]

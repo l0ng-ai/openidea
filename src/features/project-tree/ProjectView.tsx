@@ -7,6 +7,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -40,10 +41,12 @@ import {
   opensExternally,
   menuGroupItems,
   prepareMenuGroups,
+  usePaneShown,
   documentLabel,
   useDocumentLabels,
   useFileDecoration,
   useFileDecorations,
+  useFileIconThumbnail,
   type DecorationSegment,
 } from "@/workbench/contributions";
 import { useFileColors } from "@/workbench/fileColors";
@@ -549,7 +552,8 @@ const Row = memo(function Row({
   );
   const typeBadge = !deco.icon && projectType ? projectTypeFolderBadge(projectType) : undefined;
   const fileRow = !node.dir && !node.placeholder && !node.icon;
-  const codeBadge = !deco.icon && fileRow ? presentationBadge(node.path, file, roots, root) : null;
+  const iconThumb = useFileIconThumbnail(!deco.icon && fileRow ? node.path : "", node.entry?.mtimeMs ?? undefined);
+  const codeBadge = !deco.icon && !iconThumb && fileRow ? presentationBadge(node.path, file, roots, root) : null;
   const icon =
     deco.icon ??
     (projectType && !typeBadge
@@ -592,7 +596,18 @@ const Row = memo(function Row({
       onPointerDown={(e) => onPointerDown(node, e)}
     >
       <span className={styles.iconStack}>
-        <Icon name={icon} size={16} className={clsx(styles.icon, dimIcon && styles.faded)} />
+        {iconThumb ? (
+          <img
+            src={iconThumb}
+            alt=""
+            width={16}
+            height={16}
+            className={clsx(styles.icon, dimIcon && styles.faded)}
+            style={{ objectFit: "contain" }}
+          />
+        ) : (
+          <Icon name={icon} size={16} className={clsx(styles.icon, dimIcon && styles.faded)} />
+        )}
         {typeBadge && projectType && (
           <Icon
             name={typeBadge}
@@ -911,6 +926,7 @@ export function ProjectView() {
   const [drag, setDrag] = useState<DragState | null>(null);
   const [blankDrop, setBlankDrop] = useState(false);
   const revealing = useRef(false);
+  const passiveReveal = useRef(false);
 
   const labelProviders = useDocumentLabels((s) => s.providers);
   const pluginSettings = useProject((s) => s.settings?.plugins);
@@ -1026,7 +1042,9 @@ export function ProjectView() {
     }
     clearRevealRequest(seq);
     revealing.current = true;
+    passiveReveal.current = !focus;
     handle.current?.reveal(key);
+    passiveReveal.current = false;
     revealing.current = false;
     if (focus) handle.current?.focus();
     const shown = model.byKey.get(key)?.path;
@@ -1046,8 +1064,11 @@ export function ProjectView() {
   const tabPath = useSyncExternalStore(subscribeActiveTab, activeTabPath);
   const tabDoc = useDocMeta((s) => (tabPath ? s[tabPath]?.doc : undefined));
   const activePath = tabDoc != null && tabDoc === editorDoc ? tabPath : editorPath;
+  const paneShown = usePaneShown();
+  // An explicit navigation may itself open Project. Finishing it must not trigger another reveal.
+  const hasExplicitTarget = useEffectEvent(() => editing || revealRequest?.focus || revealRequest?.explain);
   useEffect(() => {
-    if (!options.autoscrollFromSource || !activePath) return;
+    if (!paneShown || !options.autoscrollFromSource || !activePath || hasExplicitTarget()) return;
     const tree = useProjectTree.getState();
     const parent = parentOf(activePath);
     const entries = tree.listings.get(parent);
@@ -1067,7 +1088,7 @@ export function ProjectView() {
       };
     }
     revealPath(activePath, false, { from: libraryNavigationOrigin(activePath) });
-  }, [activePath, options.autoscrollFromSource]);
+  }, [activePath, options.autoscrollFromSource, paneShown]);
 
   const isExpandable = useCallback(
     (n: ProjectNode) =>
@@ -1147,7 +1168,7 @@ export function ProjectView() {
   const openedOnSelection = useRef<string | null>(null);
 
   const onSelectionChange = useCallback((next: Set<string>, lead: ProjectNode | null, reason?: "contextMenu") => {
-    setSelection(next, lead?.key ?? null);
+    setSelection(next, lead?.key ?? null, undefined, { passive: passiveReveal.current });
     const { options: o } = useProjectTree.getState();
     const preview = previewTabEnabled();
     if (

@@ -181,7 +181,9 @@ export function useConsoleCaret(options: ConsoleCaretOptions) {
     if (anchor.row !== focus.row) options.markKeyboardSelection({ anchor: anchor.row, focus: focus.row });
     const end = same(focus, endOf());
     live().atEnd = end && !key.extend;
-    if (end !== options.follow) options.onFollowChange(end);
+    // Following again drops the selection, so extending one to the end doesn't start it.
+    const follow = end && (options.follow || !key.extend);
+    if (follow !== options.follow) options.onFollowChange(follow);
     const paged = key.move === "pageUp" || key.move === "pageDown";
     options.reveal(focus.row, paged ? focus.row - current.focus.row : 0);
     apply();

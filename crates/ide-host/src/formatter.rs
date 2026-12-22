@@ -483,7 +483,7 @@ fn copy_edits(
     let name = path.file_name().ok_or_else(|| IdeError::invalid(format!("{tool}: file has no name")))?;
     let dir = tempfile::tempdir()?;
     // The tools name the copy by its real path (on macOS `/var/…` is `/private/var/…`).
-    let folder = dunce::canonicalize(dir.path())?;
+    let folder = ide_core::canonicalize(dir.path())?;
     let copy = folder.join(name);
     std::fs::write(&copy, unsaved)?;
     fix(&folder, name)?;
@@ -728,7 +728,7 @@ pub async fn format(
             None => return Err(e),
         },
     };
-    format_source(host, window, &project, source, range, options).await
+    format_source(host, &project, source, range, options).await
 }
 
 /// The file name a formatter is given for a cell's text. It only picks the language and the
@@ -755,7 +755,7 @@ pub async fn format_text(
     }
     let language = project.documents.language_of(&path, text.lines().next()).language;
     let source = FormatSource { path: path.into(), language, text, doc: None, version: 0, read_only: false };
-    format_source(host, window, &project, source, None, options).await
+    format_source(host, &project, source, None, options).await
 }
 
 /// Ruff safe fixes are independent of the formatter selection, language server and format-on-save setting.
@@ -794,7 +794,6 @@ fn ruff_fix_edits(
 
 async fn ruff_fix_source(
     host: &Host,
-    window: &str,
     project: &crate::Project,
     snap: &FormatSource,
     on_save: bool,
@@ -803,12 +802,12 @@ async fn ruff_fix_source(
     if !ruff_fix_enabled(&snap.language, on_save, &settings) {
         return Ok(Vec::new());
     }
-    host.require_trust(window)?;
+    project.require_file_trust(&snap.path)?;
     if snap.read_only {
         return Err(IdeError::invalid("The file is read-only"));
     }
     let tools = Tools::new(&host.local_data_dir);
-    let root = project.root.clone();
+    let root = project.tool_root(&snap.path);
     let path = snap.path.0.clone();
     let language = snap.language.clone();
     let text = snap.text.clone();
@@ -830,7 +829,7 @@ pub async fn ruff_fix(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<Te
         version: snap.version,
         read_only: snap.read_only,
     };
-    ruff_fix_source(host, window, &project, &source, true).await
+    ruff_fix_source(host, &project, &source, true).await
 }
 
 /// Apply Ruff's safe lint fixes to a separate snapshot using the file's language and Ruff settings.
@@ -844,7 +843,7 @@ pub async fn ruff_fix_text(host: &Host, window: &str, path: PathBuf, text: Strin
     }
     let language = project.documents.language_of(&path, text.lines().next()).language;
     let source = FormatSource { path: path.into(), language, text, doc: None, version: 0, read_only: false };
-    ruff_fix_source(host, window, &project, &source, false).await
+    ruff_fix_source(host, &project, &source, false).await
 }
 
 struct FormatSource {
@@ -858,7 +857,6 @@ struct FormatSource {
 
 async fn format_source(
     host: &Host,
-    window: &str,
     project: &crate::Project,
     snap: FormatSource,
     range: Option<Range>,
@@ -867,7 +865,7 @@ async fn format_source(
     let settings = project.settings.effective();
     let alignment = php_alignment(&settings, &snap.language);
     let original = alignment.any().then(|| (snap.language.clone(), snap.text.clone()));
-    let Some(edits) = provider_edits(host, window, project, snap, settings, range, options).await? else {
+    let Some(edits) = provider_edits(host, project, snap, settings, range, options).await? else {
         return Ok(Vec::new());
     };
     let Some((language, text)) = original else {
@@ -946,13 +944,17 @@ fn map_offset(changes: &ChangeSet, offset: u32, end: bool) -> u32 {
 /// (formatting on save is off for it).
 async fn provider_edits(
     host: &Host,
-    window: &str,
     project: &crate::Project,
     snap: FormatSource,
     settings: Settings,
     range: Option<Range>,
     options: FormatOptions,
 ) -> IdeResult<Option<Vec<TextEdit>>> {
+    // A file edited without a project gets no formatter at all until it is trusted.
+    if project.light {
+        project.require_file_trust(&snap.path)?;
+    }
+    let root = project.tool_root(&snap.path);
     let doc = snap.doc;
     if options.lsp_only {
         if options.on_save && !settings.editor.format_on_save {
@@ -978,56 +980,90 @@ async fn provider_edits(
     }
     let language = project.languages.get(&snap.language);
     if options.tool.is_none()
-        && let Some(id) = settings.languages.plugin_formatters.get(snap.language.as_str()).filter(|s| !s.is_empty())
+        && let Some(plugins) = crate::plugins::editor_plugin_host()
     {
-        if options.on_save && !settings.editor.format_on_save {
-            return Ok(None);
+        // Only the formatter chosen in Settings: an installed plugin doesn't take over formatting by itself.
+        let candidates: Vec<String> = settings
+            .languages
+            .plugin_formatters
+            .get(snap.language.as_str())
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .into_iter()
+            .collect();
+        if !candidates.is_empty() {
+            if options.on_save && !settings.editor.format_on_save {
+                return Ok(None);
+            }
+            if snap.read_only {
+                return Err(IdeError::invalid("The file is read-only"));
+            }
+            for id in candidates {
+                let d = ide_plugin::ProviderDocument {
+                    path: snap.path.0.clone(),
+                    language: snap.language.0.clone(),
+                    version: u64::from(snap.version),
+                    text: snap.text.clone(),
+                };
+                let plugin_id = id.clone();
+                let project_root = project.root.clone();
+                let text = snap.text.clone();
+                let plugins = plugins.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    let edits = plugins.language_format(
+                        &plugin_id,
+                        Some(&project_root),
+                        &d,
+                        range,
+                        ide_plugin::language_features::FormatOptions {
+                            tab_size: options.tab_size,
+                            insert_spaces: options.insert_spaces,
+                        },
+                    )?;
+                    let edits = minimal_edits(&text, edits);
+                    Ok::<_, IdeError>(match range {
+                        Some(range) => within_lines(&text, edits, range),
+                        None => edits,
+                    })
+                })
+                .await
+                .map_err(|e| IdeError::internal(e.to_string()))?;
+                match result {
+                    Ok(edits) => return Ok(Some(edits)),
+                    Err(e)
+                        if matches!(
+                            e.kind,
+                            ide_core::error::ErrorKind::NotFound | ide_core::error::ErrorKind::Unavailable
+                        ) =>
+                    {
+                        tracing::debug!(
+                            plugin = %id,
+                            reason = %e.message,
+                            "plugin formatter declined; falling back to next or default formatter"
+                        );
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
         }
-        if snap.read_only {
-            return Err(IdeError::invalid("The file is read-only"));
-        }
-        let plugins = crate::plugins::editor_plugin_host()
-            .ok_or_else(|| IdeError::not_found("The selected plugin formatter is unavailable"))?;
-        let d = ide_plugin::ProviderDocument {
-            path: snap.path.0,
-            language: snap.language.0,
-            version: u64::from(snap.version),
-            text: snap.text,
-        };
-        let id = id.clone();
-        return tokio::task::spawn_blocking(move || {
-            plugins.language_format(
-                &id,
-                &d,
-                range,
-                ide_plugin::language_features::FormatOptions {
-                    tab_size: options.tab_size,
-                    insert_spaces: options.insert_spaces,
-                },
-            )
-        })
-        .await
-        .map_err(|e| IdeError::internal(e.to_string()))?
-        .map(Some);
     }
     // A committed PHP-CS-Fixer or Laravel Pint configuration takes over Reformat Code for PHP
     // files, as Settings › PHP chooses.
     if options.tool.is_none()
-        && let Some(php_tool) =
-            php_formatter(&snap.path, &snap.language, &project.root, &settings.languages.php).transpose()
+        && let Some(php_tool) = php_formatter(&snap.path, &snap.language, &root, &settings.languages.php).transpose()
     {
         if options.on_save && !settings.editor.format_on_save {
             return Ok(None);
         }
         let php_tool = php_tool?;
-        host.require_trust(window)?;
+        project.require_file_trust(&snap.path)?;
         if snap.read_only {
             return Err(IdeError::invalid("The file is read-only"));
         }
-        let php = ide_sdk::apply::setting_path(&project.root, &settings.languages.php.interpreter);
+        let php = ide_sdk::apply::setting_path(&root, &settings.languages.php.interpreter);
         let tools = Tools::new(&host.local_data_dir);
         let container = crate::ops::run::container::php_target(&settings);
-        let (data_dir, root) = (host.data_dir.clone(), project.root.clone());
+        let (data_dir, root) = (host.data_dir.clone(), root.clone());
         let title = php_tool.name();
         let edits = tokio::task::spawn_blocking(move || match (php_tool, container) {
             (PhpFormatter::CsFixer(fixer), Some(target)) => {
@@ -1057,8 +1093,8 @@ async fn provider_edits(
     // It runs the project's tool, so Restricted Mode keeps the server too.
     if options.tool.is_none()
         && range.is_none()
-        && project.require_trust().is_ok()
-        && let Some(command) = csharpier_for(&Tools::new(&host.local_data_dir), &snap.path, &project.root)
+        && project.require_file_trust(&snap.path).is_ok()
+        && let Some(command) = csharpier_for(&Tools::new(&host.local_data_dir), &snap.path, &root)
     {
         if options.on_save && !settings.editor.format_on_save {
             return Ok(None);
@@ -1089,14 +1125,14 @@ async fn provider_edits(
     let dprint = &settings.languages.dprint;
     let forced_dprint = options.tool == Some(ExternalFormatter::Dprint);
     let auto_dprint = options.tool.is_none()
-        && (dprint.prefer || dprint_project(&snap.path, &project.root))
-        && project.require_trust().is_ok();
+        && (dprint.prefer || dprint_project(&snap.path, &root))
+        && project.require_file_trust(&snap.path).is_ok();
     let mut selected = None;
     if forced_dprint || auto_dprint {
-        host.require_trust(window)?;
+        project.require_file_trust(&snap.path)?;
         let tools = Tools::new(&host.local_data_dir);
-        let custom = ide_sdk::apply::setting_path(&project.root, &dprint.path);
-        let (path, root) = (snap.path.clone(), project.root.clone());
+        let custom = ide_sdk::apply::setting_path(&root, &dprint.path);
+        let (path, root) = (snap.path.clone(), root.clone());
         let covers =
             tokio::task::spawn_blocking(move || dprint_covers(&tools, custom.as_deref(), &path, &root, forced_dprint))
                 .await
@@ -1126,7 +1162,7 @@ async fn provider_edits(
         && !settings.languages.formatter(tool).prefer
     {
         takes_over = project_takes_over(tool, snap.language.as_str(), &snap.path, || {
-            let custom = ide_sdk::apply::setting_path(&project.root, &settings.languages.formatter(tool).path);
+            let custom = ide_sdk::apply::setting_path(&root, &settings.languages.formatter(tool).path);
             Tools::new(&host.local_data_dir).formatter_command(tool.name(), &snap.path, custom.as_deref()).is_ok()
         });
         if !takes_over
@@ -1162,7 +1198,7 @@ async fn provider_edits(
     {
         return Ok(None);
     }
-    host.require_trust(window)?;
+    project.require_file_trust(&snap.path)?;
     if snap.read_only {
         return Err(IdeError::invalid("The file is read-only"));
     }
@@ -1178,17 +1214,16 @@ async fn provider_edits(
         .expect("external_tool selects languages with a formatter");
     let tool = selected.name();
     let name = formatter::display_name(tool);
-    let mut custom = ide_sdk::apply::setting_path(&project.root, &tool_settings.path);
+    let mut custom = ide_sdk::apply::setting_path(&root, &tool_settings.path);
     if custom.is_none() && matches!(selected, ExternalFormatter::Ruff | ExternalFormatter::Black) {
-        let (root, near, settings) =
-            (project.root.clone(), snap.path.parent().map(Path::to_path_buf), settings.clone());
+        let (root, near, settings) = (root.clone(), snap.path.parent().map(Path::to_path_buf), settings.clone());
         custom = tokio::task::spawn_blocking(move || interpreter_tool(&root, near.as_deref(), &settings, tool))
             .await
             .map_err(|e| IdeError::internal(e.to_string()))?;
     }
     let tools = Tools::new(&host.local_data_dir);
     let unsupported_range = range.is_some() && !formatter::supports_range(tool, &config);
-    let project_root = project.root.clone();
+    let project_root = root.clone();
     let configuration_directory = settings.languages.ruff.configuration_directory.clone();
     let style_settings = settings.clone();
     let documents = project.documents.clone();
@@ -1300,13 +1335,13 @@ pub async fn python_import_edits(
 ) -> IdeResult<Option<(ide_core::IpcPath, Vec<TextEdit>)>> {
     let project = host.project(window)?;
     let snap = project.documents.snapshot(doc)?;
-    if snap.language.as_str() != "python" || snap.read_only || project.require_trust().is_err() {
+    if snap.language.as_str() != "python" || snap.read_only || project.require_file_trust(&snap.path).is_err() {
         return Ok(None);
     }
     let settings = project.settings.effective();
-    let custom = ide_sdk::apply::setting_path(&project.root, &settings.languages.ruff.path);
+    let root = project.tool_root(&snap.path);
+    let custom = ide_sdk::apply::setting_path(&root, &settings.languages.ruff.path);
     let configured = settings.languages.ruff.configuration_directory.clone();
-    let root = project.root.clone();
     let tools = Tools::new(&host.local_data_dir);
     tokio::task::spawn_blocking(move || {
         let config_file = ide_sdk::apply::ruff_configuration(&root, &configured)?;
@@ -1924,7 +1959,7 @@ mod tests {
     #[ignore = "requires a Docker daemon and the php:8.3-cli image"]
     fn php_cs_fixer_fixes_the_copy_in_a_container_run_target() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         std::fs::create_dir_all(root.join("vendor/bin")).unwrap();
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join(".php-cs-fixer.dist.php"), "<?php").unwrap();
@@ -2115,7 +2150,7 @@ file_put_contents($file, str_replace('  echo', '    echo', file_get_contents($fi
     fn pint_formats_a_copy_of_the_unsaved_text() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         php_project(&root, false, true);
         let pint = formatter::pint(&root.join("src/Invoice.php"), None).unwrap();
         let php = root.join("php");
@@ -2182,7 +2217,7 @@ file_put_contents($file, str_replace('  echo', '    echo', file_get_contents($fi
     #[ignore = "requires a Docker daemon and the php:8.3-cli image"]
     fn pint_fixes_the_copy_in_a_container_run_target() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         php_project(&root, false, true);
         // Stands in for Pint: it reads the configuration beside `vendor`, keeps its cache beside
         // the copy, runs without Xdebug, and indents the file it is given.
@@ -2388,7 +2423,7 @@ file_put_contents($file, str_replace('  echo', '    echo', file_get_contents($fi
     #[test]
     fn wsl_target_errors_cleanly_for_php_formatters_instead_of_falling_back() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         std::fs::create_dir_all(root.join("vendor/bin")).unwrap();
         std::fs::write(root.join("vendor/bin/php-cs-fixer"), "").unwrap();
         std::fs::write(root.join(".php-cs-fixer.php"), "").unwrap();

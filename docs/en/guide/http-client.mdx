@@ -89,9 +89,21 @@ Put environments in `http-client.env.json`, and secrets in `http-client.private.
 }
 ```
 
-OpenIDEA looks for each file in the request file's folder, then in each parent folder up to the project root, and uses the closest one. For requests started with `run`, OpenIDEA looks from the folder of the file where you started `run` or Run All. Files at different levels are not merged. Only string, number and boolean values are used.
+OpenIDEA looks for environment files in the request file's folder, then in each parent folder up to the project root (or the containing scratch or mounted folder root, never leaving the mount), and uses the closest one by default. For requests started with `run`, OpenIDEA looks from the folder of the file where you started `run` or Run All. Files in different directories are not merged, and private overrides are not mixed across directories when choosing a source. Only string, number and boolean values are used.
 
-Pick the environment in the editor toolbar under **Run with:** (**No Environment** or one of the names). The choice is remembered per file. Click **Reload Environments** after editing the files.
+To send requests to a server with a self-signed certificate or one from a private authority, add the authority to your system's trusted certificates. If you can't, turn the certificate check off for an environment in `http-client.private.env.json`:
+
+```json http-client.private.env.json
+{
+  "dev": {
+    "SSLConfiguration": { "verifyHostCertificate": false }
+  }
+}
+```
+
+The setting is ignored in `http-client.env.json`. Under `$shared` it applies to every environment that doesn't set it. Without the check, anyone on the network path can read and change the traffic, so use it for development servers only.
+
+When more than one folder along the ancestor chain has environment files, an **Environment file** selector appears next to **Run with:** showing each source's relative path so you can pick the file and then an environment from that file. Both choices are remembered per request file and apply to Run, Run All, Copy as cURL, and variable navigation. Click **Reload Environments** after editing the files.
 
 ## Run requests
 
@@ -112,19 +124,28 @@ You can also click the run icon in the gutter next to a request line. The editor
 The **HTTP Client** tab in the Services tool window lists past exchanges on the left, newest first, with status, method, name and time. For the selected one it shows:
 
 - The status, HTTP version, total time (hover for the time to headers) and size.
-- **Response**: the body. JSON, XML and HTML are pretty-printed; switch with **Show Raw** / **Show Formatted**. Binary bodies show their type and size only. Bodies over 16 MiB are cut off.
+- **Response**: the body. JSON, XML and HTML are pretty-printed and coloured with the editor colour scheme (bodies over 200,000 characters stay plain); switch with **Show Raw** / **Show Formatted**. **Show Raw** is plain text. Binary bodies show their type and size only. Bodies over 16 MiB are cut off.
 - **Headers**: the response headers.
 - **Request**: the request as it was sent, after variable substitution. A binary file in the body shows as its `< ./file` line.
 - **Tests**: logs from a pre-request script, when it logged anything, and the response handler's tests and logs. The tab is there when the request had either.
 
-The toolbar has **Stop Request**, **Reload History** and **Clear History**. The history keeps the last 100 exchanges per project.
+The toolbar has **Stop Request**, **Reload History**, **Cookies** and **Clear History**. The history keeps the last 100 exchanges per project.
+
+## Cookies
+
+Cookies from responses, redirects included, are saved in a cookie jar and sent with later requests whose URL matches their domain and path, until they expire. Session cookies stay until you delete them. A cookie you write in the `Cookie` header wins over a saved one with the same name.
+
+Each project has its own jar of up to 300 cookies. It survives a restart and is stored in the app data folder on the machine that sends the requests, not in the project, because it holds session credentials.
+
+- To see or delete saved cookies, click **Cookies** in the HTTP Client toolbar.
+- To keep a request's cookies out of the jar, put `# @no-cookie-jar` (or `// @no-cookie-jar`) before its request line. Cookies already in the jar are still sent.
 
 ## Connection behaviour
 
 - HTTP/1.1 and HTTP/2. gzip, deflate and brotli responses are decoded.
 - TLS certificates are verified against the system trust store.
 - Redirects are followed (up to 50): a 303 continues as GET without the body, other redirects keep the method and body, and the hops are shown in the response.
-- Cookies are not kept between requests.
+- Cookies are kept between requests, see [Cookies](#cookies).
 - Connections time out after 30 seconds; there is no overall request timeout.
 - The proxy comes from **Settings › Appearance & Behavior › System Settings › HTTP Proxy**.
 
@@ -185,6 +206,18 @@ ASP.NET Core routes are indexed too, from the C# files and Razor Pages that decl
 - Route parameters are written `{name}` (`{id:int}`, `{id?}` and `{**path}` become `{id}` and `{path}`). The routes show in the **Endpoints** tool window and the **Endpoints** tab of Search Everywhere, and complete in `.http` files.
 - Each route gets an **Open in HTTP Client** gutter icon, which follows the file as you type; the request goes to the `applicationUrl` of the project's `Properties/launchSettings.json` (its `http://` address), or `http://localhost:5000` without one.
 
+### Node.js (Express, Fastify, NestJS, Koa and Hono)
+
+Node.js routes are indexed too, from the JavaScript and TypeScript files (`.js`, `.ts`, `.mjs`, `.cjs`, `.mts`, `.cts`, `.jsx`, `.tsx`) that use Express, Fastify, NestJS, Koa (`@koa/router` / `koa-router`) or Hono (`node_modules`, `dist`, `build` and excluded folders are skipped):
+
+- Express: `app.get` / `post` / `put` / `patch` / `delete` / `head` / `options` / `all`, `router.route(path).get(…).post(…)`, `express.Router()` / `Router({ mergeParams: true })`, and `app.use(prefix, router)` including nested routers, mounted sub-apps, router factories and routers imported via ESM `import` or CommonJS `require`. Only resolved Express apps and routers count (and single-argument `app.get("port")` setting reads are skipped).
+- Fastify: `fastify.get` / `post` / … (including TypeScript generic type arguments), `fastify.route({ method, url })`, and plugins registered with `fastify.register(plugin, { prefix })` (inline callbacks, typed or plain-JS plugin modules, and `fastify-plugin` wrappers).
+- NestJS: `@Controller(…)` classes (string, array, or `{ path }`, plus inherited routes from base controllers) with `@Get` / `@Post` / `@Put` / `@Patch` / `@Delete` / `@Head` / `@Options` / `@All` methods, and `app.setGlobalPrefix(…)` (including `{ exclude }`).
+- Koa: `@koa/router` and `koa-router` instances with `{ prefix }` or `.prefix(…)`, HTTP verbs including `.del(…)`, named routes, `.register(…)`, and nested `parent.use(prefix, child.routes())`.
+- Hono: `new Hono()` (including `hono/tiny` and `hono/quick`), `.basePath(…)`, `.get` / `post` / … / `.on(method, path, …)`, chained declarations, and `.route(prefix, subApp)` sub-applications.
+- Paths and prefixes may be string literals, static template literals, `+` concatenations, or constants (including imported constants, object constants and string enums). Routes whose path or prefix is only known at runtime (dynamic template expressions, regex paths, environment lookups) are left out rather than shown under a wrong URL.
+- Path parameters are written `{name}` (`:id`, `:id?`, `:id(\d+)`, Hono's `:id{[0-9]+}` and `*splat` become `{id}` and `{splat}`). The routes show in the **Endpoints** tool window and Search Everywhere's **Endpoints** tab, complete and navigate in `.http` files, and get an **Open in HTTP Client** gutter icon (requesting `http://localhost:3000` by default) that follows the file as you type.
+
 Plugins can contribute endpoints of other frameworks; they get an **Open in HTTP Client** gutter icon.
 
 ### Feign navigation
@@ -230,6 +263,7 @@ The script can use:
 - `client.global.set`, `get`, `clear`, `clearAll` and `isEmpty`.
 - `client.log`, `console.log` and `client.exit`.
 - `request.headers.all()` and `findByName` (the name is matched ignoring case). Each header has `name`, `getRawValue()` and `tryGetSubstitutedValue()`.
+- `request.cookiesByName(name)`, the [saved cookies](#cookies) with that name (case-sensitive) that match the request's URL. Each has `name`, `value`, `domain`, `path`, `secure`, `httpOnly` and `expires` (milliseconds since 1970, `null` for a session cookie). Set the variables of the URL first: if the final URL does not match a cookie the script has read, the request is not sent.
 - `tryGetSubstituted()` on the URL and the body, and `tryGetSubstitutedValue()` on a header. The header preview includes Base64 encoding for `Authorization: Basic user password`. The body preview decodes included files as UTF-8, replacing invalid byte sequences. The request sends the original bytes, so don’t use binary file previews for signatures that require an exact byte match.
 - `crypto` and `crypto.hmac` with `sha1`, `sha256`, `sha384`, `sha512` and `md5`: `updateWithText`, `updateWithHex`, `updateWithBase64`, `withTextSecret`, `withHexSecret`, `withBase64Secret`, `digest().toHex()` and `digest().toBase64()`. `encoding` accepts only `UTF-8` or `UTF8`, in any letter case.
 
@@ -262,6 +296,19 @@ Authorization: Bearer {{access_token}}
 ```
 
 Supported in the handler: `client.global.set` / `get` / `clear` / `clearAll` / `isEmpty`, `client.test`, `client.assert`, `client.log`, `client.exit`, `console.log`, and `response.status`, `response.body` (parsed JSON when the content type is JSON), `response.headers.valueOf` / `valuesOf`, `response.contentType.mimeType` / `charset`. Inline `> {% … %}` and `> file.js` both work. Globals live for the project session (cleared when the project closes or the IDE restarts) and are looked up in the order under Variables.
+
+`response.cookies()` and `response.cookiesByName(name)` return the cookies of the response's `Set-Cookie` headers, with the same fields as `request.cookiesByName` in a pre-request script. Cookies the server may not set, such as one for another domain, are left out. After redirects, they are the cookies of the last response.
+
+For example, Laravel Sanctum expects the value of its `XSRF-TOKEN` cookie in a header. The cookie is saved, so a pre-request script can read it, also after a restart:
+
+```http
+< {%
+const xsrf = request.cookiesByName("XSRF-TOKEN")[0];
+if (xsrf) request.variables.set("xsrf", decodeURIComponent(xsrf.value));
+%}
+POST https://example.test/login
+X-XSRF-TOKEN: {{xsrf}}
+```
 
 ## Import and run
 
@@ -318,7 +365,7 @@ The HTTP client tool for agents lists each entry's `kind` (`request` or `run`). 
 - `$auth` and `Security` blocks.
 - Searching for a `run #name` in the imports of an imported file. Import the file that defines the name.
 - WebSocket, gRPC and GraphQL requests in `.http` files. GraphQL has its own support in `.graphql` files.
-- Per-request SSL options, client certificates, turning off redirects, and cookie jars.
+- Per-request SSL options, client certificates, and turning off redirects.
 - DOM APIs for XML bodies, Crypto API in response handlers, shell `exec`, and ES module `import`.
 - In pre-request scripts: `client.test`, `client.assert`, `crypto.subtle`, `jwt`, `crypto.hmac.sha3`, `client.global.headers`, `client.variables`, `request.iteration()`, `request.templateValue()`, and an array passed to `request.variables.set` (`collections are not supported`). Calling one ends the script with `… is not supported in pre-request scripts` (the array says `collections are not supported`), and the request is not sent.
 - `sleep()`, `setTimeout()`, `clearTimeout()`, and `await` at the top level of a pre-request script. Top-level `await` fails with `await is not supported in pre-request scripts`.

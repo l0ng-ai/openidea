@@ -201,6 +201,31 @@ test("a single click stays selected by default, and reuses the preview tab when 
   await expect(tabs.getByRole("tab", { name: "README.md" })).toHaveCount(0);
 });
 
+test("⌘1 reveals the unchanged editor file when reopening Project with Always Select Opened File", async ({
+  workbench: page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 440 });
+  const tree = page.getByRole("tree", { name: "Project" });
+  const file = tree.getByRole("treeitem", { name: "settings.gradle.kts", exact: true });
+  await file.dblclick();
+  await expect(page.getByRole("tab", { name: "settings.gradle.kts" })).toHaveAttribute("aria-selected", "true");
+  await page.evaluate(async () => {
+    const store = "/src/features/project-tree/store.ts";
+    const { expandAll, setViewOption } = await import(/* @vite-ignore */ store);
+    setViewOption("autoscrollFromSource", true);
+    await expandAll();
+  });
+  await tree.evaluate((el) => (el.scrollTop = 0));
+  await tree.getByRole("treeitem", { name: /acme-api/ }).click();
+  await expect(file).not.toBeInViewport();
+  await page.keyboard.press("Meta+1");
+  await expect(tree).toBeHidden();
+  await page.keyboard.press("Meta+1");
+  await expect(tree).toBeFocused();
+  await expect(file).toBeInViewport({ ratio: 1 });
+  await expect(file).toHaveAttribute("aria-selected", "true");
+});
+
 test("Always Select Opened File keeps the clicked row in place for the second click", async ({ workbench: page }) => {
   await page.setViewportSize({ width: 1200, height: 440 });
   const tree = page.getByRole("tree", { name: "Project" });

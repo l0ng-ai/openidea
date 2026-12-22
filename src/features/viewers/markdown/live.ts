@@ -103,14 +103,18 @@ function publish(path: string, patch: Partial<LiveMarkdown>) {
   });
 }
 
-/** Steps or resets the Markdown preview's font zoom through its backing editor. */
-export function stepMarkdownPreviewFontZoom(path: string, previewRoot: HTMLElement | null, delta: number): void {
+/** Steps or resets the Markdown preview's font zoom through its backing editor. Returns true when zoom changed. */
+export function stepMarkdownPreviewFontZoom(path: string, previewRoot: HTMLElement | null, delta: number): boolean {
   const pane = previewRoot?.closest("[data-pane-id]");
   const editors = [...useEditorRegistry.getState().editors].filter((ed) => ed.ctx.path === path);
   const match = (pane ? editors.find((ed) => pane.contains(ed.view.dom)) : undefined) ?? editors[0];
-  if (!match) return;
-  if (delta === 0) resetConfiguredEditorsFontZoom(match.view);
-  else stepConfiguredEditorsFontZoom(match.view, delta);
+  if (!match) return false;
+  if (delta === 0) {
+    const hadZoom = (match.view.state.field(fontZoom, false) ?? 0) !== 0;
+    resetConfiguredEditorsFontZoom(match.view);
+    return hadZoom;
+  }
+  return stepConfiguredEditorsFontZoom(match.view, delta, { notify: false });
 }
 
 /** Records the preview's own scroll offset, published by the preview's scroll listener. */

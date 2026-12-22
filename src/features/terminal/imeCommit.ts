@@ -28,6 +28,10 @@
  * that commit only — it must not disable the gate for the session, because the very next
  * punctuation commit still needs deduplication.
  *
+ * A key the IME leaves alone during a real composition (the shortcut that ends Doubao's voice
+ * input) makes xterm send the text composed so far at once, and the whole text again on
+ * `compositionend`. `remaining` takes the part already sent off the second one.
+ *
  * xterm never clears its hidden textarea by itself, so every commit ends with a rebase: the
  * textarea is emptied after xterm's own senders have run, keeping the next commit from
  * carrying old text.
@@ -50,6 +54,8 @@ export class ImeCommitGate {
   private open = false;
   private sent = false;
   private composing = false;
+  /** What xterm sent of the current composition before it ended. */
+  private early = "";
   private timer: number | null = null;
   private readonly rebase: () => void;
   private readonly scheduler: ImeScheduler;
@@ -90,6 +96,7 @@ export class ImeCommitGate {
    */
   compositionStart(): void {
     this.composing = true;
+    this.early = "";
     this.cancelTimer();
     this.open = false;
     this.sent = false;
@@ -122,6 +129,19 @@ export class ImeCommitGate {
     return true;
   }
 
+  /** `data` without the text a key already made xterm send while it was being composed. */
+  remaining(data: string): string {
+    if (data.startsWith("\x1b")) return data;
+    if (this.composing) {
+      this.early ||= data;
+      return data;
+    }
+    const early = this.early;
+    if (!early || !data.startsWith(early)) return data;
+    this.early = "";
+    return data.slice(early.length);
+  }
+
   /** Ends the commit and rebases the textarea to an empty value. */
   close(): void {
     this.cancelTimer();
@@ -129,6 +149,7 @@ export class ImeCommitGate {
     if (this.composing) return;
     this.open = false;
     this.sent = false;
+    this.early = "";
     this.rebase();
   }
 

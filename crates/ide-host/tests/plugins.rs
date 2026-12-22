@@ -421,7 +421,7 @@ fn fixture(limits: Limits) -> Fixture {
     std::fs::create_dir_all(project.join("src")).unwrap();
     std::fs::write(project.join("src/notes.txt"), "one two three\nfour five\n").unwrap();
     std::fs::write(tmp.path().join("secret.txt"), "top secret").unwrap();
-    let project = dunce::canonicalize(project).unwrap();
+    let project = ide_core::canonicalize(project).unwrap();
     let events: Events = Arc::default();
     let sink = {
         let events = events.clone();
@@ -877,6 +877,162 @@ fn plugin_processes_end_with_their_owner() {
     }
 }
 
+fn begin_detached(f: &Fixture, key: &str) -> String {
+    let result = f.run("timers", "begin-task", Some(key)).unwrap().unwrap();
+    let budget: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert!(budget["interrupt_ms"].as_u64().unwrap() <= 5000, "{result}");
+    let events = f.take_events();
+    assert!(!events.iter().any(|(_, e)| matches!(e, PluginEvent::TaskEnded { .. })));
+    events
+        .into_iter()
+        .find_map(|(window, event)| match event {
+            PluginEvent::TaskStarted { task_id, title, cancellable, .. } => {
+                assert_eq!(window.as_deref(), Some("main"));
+                assert!(cancellable);
+                assert_eq!(title, "Build");
+                Some(task_id)
+            }
+            _ => None,
+        })
+        .expect("the task stays visible after the command returns")
+}
+
+#[test]
+fn detached_task_reports_from_a_timer_and_ends_in_its_original_window() {
+    let f = fixture(Limits::default());
+    f.install(&sample("timers"));
+    let id = begin_detached(&f, "build");
+    f.run("timers", "schedule", Some("build 300")).unwrap();
+    f.host.flush_events_at(Instant::now() + Duration::from_secs(1));
+    assert!(f.host.wait_events(Duration::from_secs(5)));
+    assert!(f.take_events().iter().any(|(window, e)| window.as_deref() == Some("main")
+        && matches!(e, PluginEvent::TaskProgress { task_id, done: 1, total: Some(2), message: Some(m), .. }
+            if task_id == &id && m == "Building")));
+
+    let other = Invocation { client: Some("other".into()), ..f.inv() };
+    let result = f.host.run_command("timers", "check-task", Some("build"), other.clone()).unwrap().unwrap();
+    let state: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(state["cancelled"], false);
+    assert!(state["budget"]["interrupt_ms"].as_u64().unwrap() <= 5000, "{result}");
+    f.host.run_command("timers", "end-task", Some("build"), other).unwrap();
+    let events = f.take_events();
+    assert!(events.iter().any(|(window, e)| window.as_deref() == Some("main")
+        && matches!(e, PluginEvent::TaskProgress { task_id, done: 2, .. } if task_id == &id)));
+    assert!(events.iter().any(|(window, e)| window.as_deref() == Some("main")
+        && matches!(e, PluginEvent::TaskEnded { task_id, .. } if task_id == &id)));
+    assert!(!f.host.cancel_task("main", &id));
+}
+
+#[test]
+fn detached_task_pins_the_instance_until_cancelled_even_if_the_plugin_keeps_the_handle() {
+    let f = fixture(Limits { idle_timeout: Some(Duration::ZERO), ..Limits::default() });
+    f.install(&sample("timers"));
+    #[cfg(unix)]
+    {
+        f.host.set_capability("timers", "process:cat", true).unwrap();
+        f.run("timers", "start-child", None).unwrap();
+    }
+    let id = begin_detached(&f, "build");
+    assert!(!f.host.cancel_task("other", &id));
+    f.host.tick();
+    assert_eq!(f.status("timers"), PluginStatus::Active);
+    #[cfg(unix)]
+    f.run("timers", "check-child", None).unwrap();
+    assert!(f.host.cancel_task("main", &id));
+    assert!(f.host.cancel_task("main", &id));
+    assert_eq!(f.run("timers", "fired", None).unwrap().as_deref(), Some(r#"["build"]"#));
+    let result = f.run("timers", "check-task", Some("build")).unwrap().unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&result).unwrap()["cancelled"], true);
+    assert!(eventually(|| {
+        f.host.tick();
+        f.status("timers") == PluginStatus::Inactive
+    }));
+    assert!(eventually(|| f
+        .events
+        .lock()
+        .iter()
+        .any(|(_, e)| matches!(e, PluginEvent::TaskEnded { task_id, .. } if task_id == &id))));
+}
+
+#[test]
+fn detached_task_ids_and_cancellation_are_private_to_each_plugin() {
+    let f = fixture(Limits::default());
+    f.install(&sample("timers"));
+    let id = begin_detached(&f, "build");
+    let copy = f._tmp.path().join("other");
+    copy_dir(&sample("timers"), &copy);
+    let manifest = copy.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap().replacen("timers", "other", 1);
+    std::fs::write(&manifest, &text).unwrap();
+    f.install(&copy);
+    f.run("other", "begin-task", Some("build")).unwrap();
+    assert!(f.host.cancel_task("main", &id));
+    assert_eq!(f.run("timers", "fired", None).unwrap().as_deref(), Some(r#"["build"]"#));
+    assert_eq!(f.run("other", "fired", None).unwrap(), None);
+    let result = f.run("other", "check-task", Some("build")).unwrap().unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&result).unwrap()["cancelled"], false);
+}
+
+#[test]
+fn detached_task_ids_are_bounded_per_plugin_and_reusable_after_drop() {
+    let f = fixture(Limits::default());
+    f.install(&sample("timers"));
+    assert!(f.host.run_command("timers", "begin-task", Some("a"), Invocation::default()).is_err());
+    for key in ["", &"界".repeat(43)] {
+        assert!(f.run("timers", "begin-task", Some(key)).unwrap_err().contains("128"));
+    }
+    let id = begin_detached(&f, "build");
+    assert!(f.host.cancel_task("main", &id));
+    assert!(f.run("timers", "begin-task", Some("build")).unwrap_err().contains("already"));
+    for key in ["b", "c", &"d".repeat(128)] {
+        begin_detached(&f, key);
+    }
+    assert!(f.run("timers", "begin-task", Some("fifth")).unwrap_err().contains("four"));
+    f.run("timers", "end-task", Some("build")).unwrap();
+    f.take_events();
+    assert_ne!(begin_detached(&f, "build"), id);
+}
+
+#[test]
+fn detached_tasks_end_on_window_close_reload_disable_and_traps() {
+    for reason in ["close", "reload", "disable", "trap"] {
+        let f = fixture(Limits { fuel: 250_000, ..Limits::default() });
+        f.install(&sample("timers"));
+        let id = begin_detached(&f, "build");
+        match reason {
+            "close" => {
+                f.host.forget_client("other");
+                assert!(!f.events.lock().iter().any(|(_, e)| matches!(e, PluginEvent::TaskEnded { .. })));
+                f.host.forget_client("main");
+                f.host.reopen_client("main");
+                let result = f.run("timers", "check-task", Some("build")).unwrap().unwrap();
+                assert_eq!(serde_json::from_str::<serde_json::Value>(&result).unwrap()["cancelled"], true);
+            }
+            "reload" => {
+                f.host.reload("timers").unwrap();
+            }
+            "disable" => {
+                f.host.set_enabled("timers", false).unwrap();
+                f.host.set_enabled("timers", true).unwrap();
+            }
+            _ => {
+                // Neither reporting nor polling a detached task can refill CPU fuel.
+                let error = f.run("timers", "spin-task", Some("build")).unwrap_err();
+                assert!(error.contains("exceeded its CPU budget (250000 fuel per call)"), "{error}");
+            }
+        }
+        assert!(
+            eventually(|| f
+                .events
+                .lock()
+                .iter()
+                .any(|(_, e)| matches!(e, PluginEvent::TaskEnded { task_id, .. } if task_id == &id))),
+            "{reason}"
+        );
+        assert!(!f.host.cancel_task("main", &id));
+    }
+}
+
 /// A task that keeps reporting progress is still working: each report renews
 /// the background budget, so the call outlives the 400 ms it began with. A task
 /// that goes quiet is still cut off (see `tasks_that_stop_reporting_are_cut_off`).
@@ -1325,6 +1481,9 @@ fn private_uninstall_retains_failed_secret_cleanup_for_retry() {
         fn set(&self, _: &str, _: &str, _: Option<&str>) -> Result<(), String> {
             Err("keychain locked".into())
         }
+        fn names(&self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
     }
     let f = fixture(Limits::default());
     let id = "test.private-dir";
@@ -1417,6 +1576,9 @@ fn private_uninstall_blocks_inactive_reactivation_during_cleanup() {
             self.entered.wait();
             self.release.wait();
             Ok(())
+        }
+        fn names(&self, _: &str) -> Vec<String> {
+            Vec::new()
         }
     }
     let f = fixture(Limits::default());
@@ -1615,19 +1777,25 @@ async fn granted_agents_start_task_fork_reuses_fork_validation() {
     host.close_project_detached("main");
 }
 
-/// API 1.25: up to 8 actions on a card (those past 3 go to its More Actions menu); 9 fail the call.
+/// API 1.26: up to 8 actions on a card (those past 3 go to its More Actions menu). A plugin for
+/// an older API keeps the limit of 4.
 #[test]
-fn api25_allows_eight_actions_per_decoration() {
+fn api26_allows_eight_actions_per_decoration() {
     let f = fixture(Limits::default());
-    let pkg = f._tmp.path().join("decorations-125");
+    let pkg = f._tmp.path().join("decorations-old");
     copy_dir(&sample("decorations"), &pkg);
     let manifest = pkg.join("plugin.toml");
     let text = std::fs::read_to_string(&manifest).unwrap();
-    std::fs::write(&manifest, text.replace("engines.openidea = \"^1.21\"", "engines.openidea = \"^1.25\"")).unwrap();
+    let old = text.replace("engines.openidea = \"^1.26\"", "engines.openidea = \"^1.25\"");
+    assert_ne!(old, text);
+    std::fs::write(&manifest, old).unwrap();
     f.install(&pkg);
-    let err = f.run("decorations", "actionable-bad", Some("9 src/notes.txt")).unwrap_err();
-    assert!(err.contains("at most 8 actions"), "{err}");
+    let err = f.run("decorations", "actionable-bad", Some("5 src/notes.txt")).unwrap_err();
+    assert!(err.contains("more than 4 actions per decoration is new in plugin API 1.26"), "{err}");
     assert!(f.host.decoration_sets().get("decorations").is_none_or(|s| s.is_empty()), "nothing is stored");
+
+    let f = fixture(Limits::default());
+    f.install(&sample("decorations"));
     f.run("decorations", "actionable-bad", Some("8 src/notes.txt")).unwrap();
     let sets = f.host.decoration_sets();
     let labels: Vec<_> = sets["decorations"][0].items[0].actions.iter().map(|a| a.label.as_str()).collect();
@@ -2436,7 +2604,7 @@ fn plugin_languages_join_the_registry_and_start_only_granted_servers() {
     f.host.set_capability("language-toy", "process:toylsp", true).unwrap();
     let server = project.get(&toy).unwrap().language_servers[0].clone();
     let pin = server.pinned.expect("pinned");
-    assert_eq!(pin.verify().unwrap(), dunce::canonicalize(bin.join("toylsp")).unwrap());
+    assert_eq!(pin.verify().unwrap(), ide_core::canonicalize(bin.join("toylsp")).unwrap());
     // Replaced afterwards: refused when it would start.
     std::fs::write(bin.join("toylsp"), "#!/bin/sh\necho replaced\n").unwrap();
     assert!(pin.verify().unwrap_err().contains("changed since it was approved"));
@@ -2545,7 +2713,7 @@ fn run_detectors_offer_granted_commands_in_marked_projects() {
         (config.id.as_str(), config.name.as_str(), config.is_test),
         ("plugin:acme.forge:test", "forge test", true)
     );
-    assert_eq!(detection.launch(config).unwrap(), dunce::canonicalize(bin.join("forge")).unwrap());
+    assert_eq!(detection.launch(config).unwrap(), ide_core::canonicalize(bin.join("forge")).unwrap());
 
     std::fs::write(bin.join("forge"), "#!/bin/sh\necho swapped\n").unwrap();
     assert!(detection.launch(config).unwrap_err().contains("changed since it was approved"));
@@ -2592,7 +2760,7 @@ fn java_agent_loads_only_while_granted_and_unchanged() {
     let info = f.host.set_capability("java-agent", "java.agent", true).unwrap();
     assert!(info.capabilities.iter().any(|c| c.id == "java.agent" && c.granted));
     assert!(info.java_agent.as_ref().is_some_and(|agent| agent.approved));
-    let jar = dunce::canonicalize(f.installed("java-agent").join("agent/fixture agent.jar")).unwrap();
+    let jar = ide_core::canonicalize(f.installed("java-agent").join("agent/fixture agent.jar")).unwrap();
     let option = format!("-javaagent:{}=mode=test", jar.display());
     let mut with_agent = plain.clone();
     with_agent.insert(3, option.clone());
@@ -2645,7 +2813,7 @@ fn an_executor_bound_java_agent_loads_only_through_its_executor() {
     assert!(ungranted.notes[0].contains("needs the java.agent permission"), "{:?}", ungranted.notes);
 
     f.host.set_capability("java-agent", "java.agent", true).unwrap();
-    let jar = dunce::canonicalize(f.installed("java-agent").join("agent/fixture agent.jar")).unwrap();
+    let jar = ide_core::canonicalize(f.installed("java-agent").join("agent/fixture agent.jar")).unwrap();
     let option = format!("-javaagent:{}=mode=test", jar.display());
     let plain = ide_run::java_agent::for_executor(&source.agents(), None, None);
     assert_eq!(plain, ide_run::java_agent::Agents::default(), "a plain Run leaves it out");
@@ -2866,7 +3034,7 @@ fn thousands_of_icons_install_and_reload_within_budget() {
 
 /// Simulate the CLI updating links.json, then let the host pick up the change.
 fn set_links(host: &PluginHost, paths: &[&Path]) {
-    let paths: Vec<_> = paths.iter().map(|path| dunce::canonicalize(path).unwrap()).collect();
+    let paths: Vec<_> = paths.iter().map(|path| ide_core::canonicalize(path).unwrap()).collect();
     let links = serde_json::json!({ "paths": paths });
     std::fs::write(host.plugins_dir().join("links.json"), links.to_string()).unwrap();
     host.sync_links();
@@ -3262,9 +3430,9 @@ fn ai_completion_cancels_superseded_requests() {
     let took = started.elapsed();
     let (old, old_done) = slow.join().unwrap();
     let old_took = old_done.saturating_duration_since(cancelled);
-    assert!(old.is_none(), "the superseded request yields nothing");
+    assert!(old.is_empty(), "the superseded request yields nothing");
     assert!(old_took < Duration::from_secs(1), "cancelled, not waited out: {old_took:?}");
-    assert_eq!(second.map(|(_, s)| s.insert_text).as_deref(), Some("a + b"));
+    assert_eq!(second.into_iter().map(|(_, s)| s.insert_text).collect::<Vec<_>>(), ["a + b"]);
     eprintln!("inline completion after cancelling the previous request: {took:?}");
     let info = host.host.info_of("test.ai-completion").unwrap();
     assert_eq!((info.stats.crashes, info.stats.activations), (0, 1), "cooperative: same instance");
@@ -3274,7 +3442,7 @@ fn ai_completion_cancels_superseded_requests() {
     let mut times = Vec::new();
     for _ in 0..10 {
         let started = Instant::now();
-        assert!(host.host.provide_inline_completion(&doc, at, &ide_core::CancellationToken::new()).is_some());
+        assert!(!host.host.provide_inline_completion(&doc, at, &ide_core::CancellationToken::new()).is_empty());
         times.push(started.elapsed());
     }
     times.sort();
@@ -3298,7 +3466,7 @@ fn ai_completion_explains_a_refused_network_permission() {
         text: "let x = ".into(),
     };
     for _ in 0..2 {
-        assert!(f.host.provide_inline_completion(&doc, ide_core::Pos::new(0, 8), &Default::default()).is_none());
+        assert!(f.host.provide_inline_completion(&doc, ide_core::Pos::new(0, 8), &Default::default()).is_empty());
     }
     assert!(seen.lock().is_empty(), "denied before connecting");
     let notices: Vec<String> = f
@@ -3537,6 +3705,37 @@ fn conditional_and_grouped_views_need_api_1_3() {
     assert_eq!(view.decl["when"], "workspaceContains:pom.xml || plugin.hello.ready");
     f.host.set_enabled("hello", false).unwrap();
     assert!(f.host.ui_items("views").is_empty());
+}
+
+#[test]
+fn web_tab_reviews_are_bound_to_the_declared_tab_key_revision_and_window() {
+    use ide_plugin::review::{ReviewReply as Reply, ReviewRequest as Request};
+    let f = fixture(Limits::default());
+    let info = f.install(&sample("change-review"));
+    assert!(info.error.is_none(), "{:?}", info.error);
+    let call = |window: &str, view: &str, mount: &str, request| {
+        f.host.review("change-review", view, mount.into(), request, f.host.review_window(window)?, f.project.clone())
+    };
+    let first = "tab:comparison:1:sample:1";
+    for invalid in ["tab:changes:1:a", "tab:comparison:1:", "tab:comparison:x:a", "tab:comparison:4294967296:a"] {
+        assert!(call("main", invalid, "", Request::Open).is_err(), "{invalid}");
+    }
+    let open = |view| {
+        let Reply::Mounted(id) = call("main", view, "", Request::Open).unwrap() else { panic!("missing mount") };
+        id
+    };
+    let second = "tab:comparison:1:sample:2";
+    let a = open(first);
+    let b = open(second);
+    assert_ne!(a, b);
+    assert!(call("main", second, &a, Request::Render).is_err());
+    assert!(call("main", "tab:comparison:2:sample:1", &a, Request::Render).is_err());
+    assert!(call("other", first, &a, Request::Render).is_err());
+    call("main", first, &a, Request::Locate("notes:added".into())).unwrap();
+    call("main", first, &a, Request::Close).unwrap();
+    assert!(call("main", first, &a, Request::Render).is_err());
+    assert!(matches!(call("main", second, &b, Request::Render).unwrap(), Reply::Model(_)));
+    call("main", second, &b, Request::Close).unwrap();
 }
 
 #[test]
@@ -3909,7 +4108,7 @@ fn views_open_locations_use_invoking_root_and_reject_symlink_escapes() {
     f.install(&sample("jobs"));
     let other = f._tmp.path().join("project-b");
     std::fs::create_dir_all(&other).unwrap();
-    let other = dunce::canonicalize(other).unwrap();
+    let other = ide_core::canonicalize(other).unwrap();
     for root in [&f.project, &other] {
         std::fs::write(root.join("jobs.log"), "build\ndeploy\nfailed\n").unwrap();
     }
@@ -4142,6 +4341,76 @@ fn pick_at_fixture_anchors_the_prompt_and_returns_the_chosen_key() {
         }
     );
     assert_eq!(result.unwrap().as_deref(), Some("C:/work/a.txt:b"));
+}
+
+#[test]
+fn search_picker_uses_one_component_call_and_only_its_own_window() {
+    let f = fixture(Limits::default());
+    f.install(&sample("pick-at"));
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    for dismiss in [false, true] {
+        std::thread::scope(|scope| {
+            let running = scope.spawn(|| f.run("test.pick-at", "pick-search", None));
+            let (id, prompt) = prompt_in_window(&f, "main");
+            assert!(matches!(prompt, Prompt::SearchPick { items, multiple: true, .. } if items[0].key == "a"));
+            let send = |window: &str, action| rt.block_on(f.host.picker_action(window, &id, action));
+            let finish = || PickerAction::Finish { keys: None };
+            assert!(send("other", finish()).is_err());
+            assert!(send("main", PickerAction::Finish { keys: Some(vec!["unknown".into()]) }).is_err());
+            assert!(!f.host.answer_prompt(&id, None));
+            let search = |request, text: &str, cursor| PickerAction::Search { request, text: text.into(), cursor };
+            if !dismiss {
+                send("main", PickerAction::Cancel { request: 1 }).unwrap();
+                assert!(send("main", search(1, "stale", None)).is_err());
+                let failure = send("main", search(2, "fail", None)).unwrap_err();
+                assert!(failure.message.contains("Try again"));
+                let retry = send("main", search(3, "fail", None)).unwrap().unwrap();
+                assert_eq!(retry.items[0].label, "fail");
+                let page = send("main", search(4, "beta", None)).unwrap().unwrap();
+                assert_eq!(page.items[0].key, "beta");
+                assert_eq!(page.next.as_deref(), Some("beta-2"));
+                let page = send("main", search(5, "beta", page.next)).unwrap().unwrap();
+                assert_eq!(page.items[0].key, "beta-2");
+                assert!(page.next.is_none());
+            }
+            let keys = (!dismiss).then(|| vec!["a".into(), "beta-2".into()]);
+            send("main", PickerAction::Finish { keys }).unwrap();
+            assert_eq!(running.join().unwrap().unwrap().as_deref(), Some(if dismiss { "none" } else { "a,beta-2" }));
+            assert!(send("main", finish()).is_err());
+        });
+    }
+}
+
+#[test]
+fn search_picker_releases_the_actor_when_its_window_closes() {
+    let f = fixture(Limits::default());
+    f.install(&sample("pick-at"));
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| f.run("test.pick-at", "pick-search", None));
+        let _ = prompt_in_window(&f, "main");
+        f.host.forget_client("main");
+        f.host.reopen_client("main");
+        assert!(running.join().unwrap().is_err());
+    });
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| f.run("test.pick-at", "pick-at", None));
+        let (id, _) = prompt_in_window(&f, "main");
+        assert!(f.host.answer_prompt(&id, Some(vec!["a".into()])));
+        assert!(running.join().unwrap().unwrap().unwrap().ends_with(":a"));
+    });
+}
+
+#[test]
+fn search_picker_requires_api_1_26() {
+    let f = fixture(Limits::default());
+    let copy = f._tmp.path().join("old-picker");
+    copy_dir(&sample("pick-at"), &copy);
+    let manifest = copy.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap().replace("^1.26", "^1.22");
+    std::fs::write(manifest, text).unwrap();
+    f.install(&copy);
+    let error = f.run("test.pick-at", "pick-search", None).unwrap_err();
+    assert!(error.contains("ui.pick-search") && error.contains("1.26"), "{error}");
 }
 
 #[test]
@@ -4504,6 +4773,26 @@ path = "templates/new.draw"
     f.host.set_enabled("web-demo", false).unwrap();
     assert!(file(&format!("{rev}/web/index.html")).is_err());
     assert!(f.host.web_page("web-demo", "draw").is_err());
+}
+
+#[test]
+fn a_caret_effect_is_served_only_while_enabled() {
+    let f = fixture(Limits::default());
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/caret-effect");
+    let info = f.install(&package);
+    assert_eq!(info.status, PluginStatus::Static, "{:?}", info.error);
+    assert!(info.capabilities.is_empty());
+    let items = f.host.ui_items("caretEffects");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].key, "probe");
+    let page = f.host.web_page("caret-effect", "probe").unwrap();
+    let path = page.path.strip_prefix("caret-effect/").unwrap();
+    let file = f.host.web_file("caret-effect", path).unwrap();
+    assert!(file.mime.starts_with("text/html"));
+    assert!(std::str::from_utf8(&file.bytes).unwrap().contains("openidea.caret"));
+    f.host.set_enabled("caret-effect", false).unwrap();
+    assert!(f.host.ui_items("caretEffects").is_empty());
+    assert!(f.host.web_page("caret-effect", "probe").is_err());
 }
 
 #[test]
@@ -4967,6 +5256,9 @@ fn uninstalling_deletes_the_plugins_secrets() {
             };
             Ok(())
         }
+        fn names(&self, plugin: &str) -> Vec<String> {
+            self.0.lock().keys().filter(|(p, _)| p == plugin).map(|(_, n)| n.clone()).collect()
+        }
     }
     let f = fixture(Limits::default());
     let keychain = Arc::new(Keychain::default());
@@ -4976,6 +5268,90 @@ fn uninstalling_deletes_the_plugins_secrets() {
     assert!(keychain.get("test.ai-completion", "api-key").is_some());
     f.host.uninstall("test.ai-completion").unwrap();
     assert!(keychain.0.lock().is_empty(), "{:?}", keychain.0.lock().keys().collect::<Vec<_>>());
+}
+
+/// A declared secret group takes runtime entries: `group/id` names are stored,
+/// listed by `secrets`, refused when the group or the entry is not declared,
+/// and removed with the plugin.
+#[test]
+fn secret_groups_store_list_and_clean_up() {
+    #[derive(Default)]
+    struct Keychain(Mutex<std::collections::HashMap<(String, String), String>>);
+
+    impl SecretStore for Keychain {
+        fn get(&self, plugin: &str, name: &str) -> Option<String> {
+            self.0.lock().get(&(plugin.into(), name.into())).cloned()
+        }
+        fn set(&self, plugin: &str, name: &str, value: Option<&str>) -> Result<(), String> {
+            let key = (plugin.to_owned(), name.to_owned());
+            match value {
+                Some(v) => self.0.lock().insert(key, v.into()),
+                None => self.0.lock().remove(&key),
+            };
+            Ok(())
+        }
+        fn names(&self, plugin: &str) -> Vec<String> {
+            self.0.lock().keys().filter(|(p, _)| p == plugin).map(|(_, n)| n.clone()).collect()
+        }
+    }
+
+    let f = fixture(Limits::default());
+    let keychain = Arc::new(Keychain::default());
+    f.host.set_secret_store(keychain.clone());
+    let pkg = f._tmp.path().join("grouped");
+    copy_dir(&sample("ai-completion"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        manifest,
+        format!("{text}\n[[contributes.secretGroups]]\nname = \"credential\"\nlabel = \"Connection passwords\"\n"),
+    )
+    .unwrap();
+    let old = f._tmp.path().join("grouped-old");
+    copy_dir(&pkg, &old);
+    let gated = std::fs::read_to_string(old.join("plugin.toml")).unwrap().replace("^1.26", "^1.25");
+    std::fs::write(old.join("plugin.toml"), gated).unwrap();
+    let refused = f.host.install_from_dir(&old, &Consent::default());
+    assert!(format!("{refused:?}").contains("new in plugin API 1.26"), "{refused:?}");
+    f.install(&pkg);
+    let id = "test.ai-completion";
+    f.host.set_secret(id, "credential/one", Some("pw-1")).unwrap();
+    f.host.set_secret(id, "credential/two", Some("pw-2")).unwrap();
+    assert!(f.host.set_secret(id, "other/one", Some("x")).is_err(), "undeclared group");
+    assert!(f.host.set_secret(id, "credential/", Some("x")).is_err(), "empty entry");
+    assert!(f.host.set_secret(id, "credential/a/b", Some("x")).is_err(), "nested entry");
+    assert!(f.host.set_secret(id, "nope", Some("x")).is_err(), "undeclared secret");
+    let list = f.host.secrets(id).unwrap();
+    assert!(list.contains(&("credential/one".to_owned(), true)));
+    assert!(list.contains(&("credential/two".to_owned(), true)));
+    assert!(list.contains(&("api-key".to_owned(), false)));
+    f.host.set_secret(id, "credential/one", None).unwrap();
+    assert!(!f.host.secrets(id).unwrap().iter().any(|(n, _)| n == "credential/one"));
+    f.host.uninstall(id).unwrap();
+    assert!(keychain.0.lock().is_empty(), "entries outlive the plugin: {:?}", keychain.0.lock());
+}
+
+/// One plugin stores at most `MAX_SECRETS_PER_PLUGIN` secrets, group entries
+/// included; a new entry past the ceiling is refused, an overwrite still works.
+#[test]
+fn secret_groups_are_capped_per_plugin() {
+    let f = fixture(Limits::default());
+    let pkg = f._tmp.path().join("capped");
+    copy_dir(&sample("ai-completion"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        manifest,
+        format!("{text}\n[[contributes.secretGroups]]\nname = \"credential\"\nlabel = \"Connection passwords\"\n"),
+    )
+    .unwrap();
+    f.install(&pkg);
+    let id = "test.ai-completion";
+    for i in 0..MAX_SECRETS_PER_PLUGIN {
+        f.host.set_secret(id, &format!("credential/{i}"), Some("x")).unwrap();
+    }
+    assert!(f.host.set_secret(id, "credential/over", Some("x")).is_err(), "ceiling not enforced");
+    f.host.set_secret(id, &format!("credential/{}", MAX_SECRETS_PER_PLUGIN - 1), Some("y")).unwrap();
 }
 
 /// Plugin API 1.0 leaves room to grow: event kinds are names, and the editor
@@ -7084,6 +7460,85 @@ fn fetch_stream_reads_events_before_the_body_ends() {
     assert_eq!(out.as_deref(), Some("200|message:one|delta:two|done"));
 }
 
+/// A plugin's WebSocket sends `send-text` as a text frame and `send` as a binary one;
+/// `send-text` is refused to a plugin declaring an API older than 1.26.
+#[test]
+fn websocket_text_and_binary_frames_reach_the_server() {
+    use tokio_tungstenite::tungstenite::{Message, accept};
+    fn frames_server() -> (String, std::thread::JoinHandle<Vec<Message>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://localhost:{}/socket", listener.local_addr().unwrap().port());
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut socket = accept(stream).unwrap();
+            let mut frames = Vec::new();
+            while let Ok(message) = socket.read() {
+                match message {
+                    Message::Text(_) | Message::Binary(_) => frames.push(message),
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            frames
+        });
+        (url, server)
+    }
+    fn grant(f: &Fixture) {
+        f.host.set_capability("api14", "net:localhost", true).unwrap();
+        f.host.set_capability("api14", "project.read", true).unwrap();
+    }
+
+    let old = fixture(Limits::default());
+    old.host.install_from_dir(&sample("api14"), &Consent::default()).unwrap();
+    grant(&old);
+    let (url, server) = frames_server();
+    let err = old.run("api14", "websocket", Some(&url)).unwrap_err();
+    assert!(err.contains("net.websocket.send-text") && err.contains("1.26"), "{err}");
+    drop(old);
+    assert!(server.join().unwrap().is_empty());
+
+    let f = fixture(Limits::default());
+    let copy = f._tmp.path().join("api14-126");
+    copy_dir(&sample("api14"), &copy);
+    let manifest_path = copy.join("plugin.toml");
+    let manifest = std::fs::read_to_string(&manifest_path).unwrap().replace("^1.5", "^1.26");
+    std::fs::write(&manifest_path, manifest).unwrap();
+    f.host.install_from_dir(&copy, &Consent::default()).unwrap();
+    grant(&f);
+    let (url, server) = frames_server();
+    f.run("api14", "websocket", Some(&url)).unwrap();
+    assert_eq!(
+        server.join().unwrap(),
+        [Message::Text(r#"{"type":"hello"}"#.into()), Message::Binary(b"binary".to_vec().into())]
+    );
+}
+
+/// `ui.appearance()` reports what the windows last set, without a capability;
+/// a plugin declaring an API older than 1.26 gets the default, light.
+#[test]
+fn appearance_follows_the_windows_theme() {
+    let old = fixture(Limits::default());
+    old.host.install_from_dir(&sample("api14"), &Consent::default()).unwrap();
+    old.host.set_ui_appearance(ide_plugin::Appearance::Dark);
+    assert_eq!(old.run("api14", "appearance", None).unwrap().as_deref(), Some("Light"));
+    drop(old);
+
+    let f = fixture(Limits::default());
+    let copy = f._tmp.path().join("api14-126");
+    copy_dir(&sample("api14"), &copy);
+    let manifest_path = copy.join("plugin.toml");
+    let manifest = std::fs::read_to_string(&manifest_path).unwrap().replace("^1.5", "^1.26");
+    std::fs::write(&manifest_path, manifest).unwrap();
+    f.host.install_from_dir(&copy, &Consent::default()).unwrap();
+    assert_eq!(f.run("api14", "appearance", None).unwrap().as_deref(), Some("Light"));
+    f.host.set_ui_appearance(ide_plugin::Appearance::Dark);
+    assert_eq!(f.host.ui_appearance(), ide_plugin::Appearance::Dark);
+    assert_eq!(f.run("api14", "appearance", None).unwrap().as_deref(), Some("Dark"));
+    f.host.set_ui_appearance(ide_plugin::Appearance::Light);
+    assert_eq!(f.run("api14", "appearance", None).unwrap().as_deref(), Some("Light"));
+}
+
 /// `net:ask`: a first request to a host outside the manifest asks the user
 /// from an invoking window ("once" allows this request, "always" remembers
 /// the host, refusal and dismissal deny). Background calls are denied without
@@ -7967,8 +8422,8 @@ fn api14_stage3_configurations_test_results_and_content_actions_use_real_exports
 #[tokio::test(flavor = "multi_thread")]
 async fn a_standalone_diff_keeps_the_plugin_alive_until_its_last_session_closes() {
     let f = execution_fixture();
-    let open = || {
-        f.run("execution", "review", None).unwrap();
+    let open = |key| {
+        f.run("execution", "review", Some(key)).unwrap();
         f.take_events()
             .into_iter()
             .find_map(|(_, event)| match event {
@@ -7977,8 +8432,8 @@ async fn a_standalone_diff_keeps_the_plugin_alive_until_its_last_session_closes(
             })
             .unwrap()
     };
-    let first = open();
-    let second = open();
+    let first = open("revision-1");
+    let second = open("revision-2");
     f.host.close_diff_review("main", &first);
     tokio::time::sleep(Duration::from_millis(120)).await;
     f.host.tick();
@@ -7986,6 +8441,58 @@ async fn a_standalone_diff_keeps_the_plugin_alive_until_its_last_session_closes(
     f.host.close_diff_review("main", &second);
     f.host.tick();
     assert_eq!(f.host.instances(), 0);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_the_same_review_diff_again_reuses_its_session() {
+    use ide_plugin::{DiffReviewAction, ReviewSide};
+
+    let f = execution_fixture();
+    f.take_events();
+    let open = |arg| {
+        f.run("execution", "review", Some(arg)).unwrap();
+        f.take_events()
+            .into_iter()
+            .find_map(|(_, event)| match event {
+                PluginEvent::OpenReviewDiff { session, review, .. } => Some((session, review.threads.len())),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (first, threads) = open("revision-1");
+    assert_eq!(threads, 0);
+    // The same key, path and diff: the same session, so the desktop reuses its tab.
+    assert_eq!(open("revision-1").0, first);
+    // A new revision, or a different diff under the same key, gets its own session.
+    let (other, _) = open("revision-2");
+    assert_ne!(other, first);
+    let (changed, _) = open("revision-1:first\nchanged");
+    assert!(changed != first && changed != other);
+
+    let host = &f.host;
+    let send = |session: String, action| async move {
+        let response = host.diff_review_action("main", &session, action);
+        tokio::pin!(response);
+        loop {
+            tokio::select! {
+                result = &mut response => break result.unwrap(),
+                _ = tokio::time::sleep(Duration::from_millis(10)) => {
+                    host.flush_events_at(Instant::now() + Duration::from_secs(3));
+                }
+            }
+        }
+    };
+    let comment = DiffReviewAction::Comment { side: ReviewSide::Left, start: 0, end: 0, body: "Why?".into() };
+    send(first.clone(), comment).await;
+    // Reopening carries the plugin's new threads, and the session accepts actions on them.
+    assert_eq!(open("revision-1"), (first.clone(), 1));
+    let resolved = send(first.clone(), DiffReviewAction::SetResolved { thread: "0".into(), resolved: true }).await;
+    assert!(resolved.threads[0].resolved);
+
+    // Once its tab is closed, the next open starts a new session.
+    f.host.close_diff_review("main", &first);
+    assert_ne!(open("revision-1").0, first);
 }
 
 #[cfg(unix)]
@@ -8318,7 +8825,7 @@ fn actionable_decoration_bounds_are_enforced() {
     let f = fixture(Limits::default());
     f.install(&sample("decorations"));
     for (mode, needle) in [
-        ("5", "more than 4 actions per decoration is new in plugin API 1.25"),
+        ("9", "at most 8 actions"),
         ("empty-label", "label"),
         ("big-label", "label"),
         ("control-label", "label"),
@@ -8339,12 +8846,117 @@ fn actionable_decoration_requires_api_1_21() {
     copy_dir(&sample("decorations"), &pkg);
     let manifest = pkg.join("plugin.toml");
     let text = std::fs::read_to_string(&manifest).unwrap();
-    let text = text.replace("engines.openidea = \"^1.21\"", "engines.openidea = \"^1.17\"");
+    let text = text.replace("engines.openidea = \"^1.26\"", "engines.openidea = \"^1.17\"");
     std::fs::write(&manifest, text).unwrap();
     f.install(&pkg);
     let err = f.run("decorations", "actionable", Some("src/notes.txt")).unwrap_err();
     assert!(err.contains("set engines.openidea"), "{err}");
     assert!(err.contains("1.21"), "{err}");
+    let info = f.host.info_of("decorations").unwrap();
+    assert_eq!((info.status, info.stats.crashes), (PluginStatus::Active, 0), "the instance lives on");
+}
+
+/// API 1.26: font decorations carry typography overrides; unset dimensions stay
+/// unset, an empty override is dropped, and a style may be empty when font is set.
+#[test]
+fn font_decorations_carry_typography_and_partial_overrides() {
+    let f = fixture(Limits::default());
+    f.install(&sample("decorations"));
+    f.take_events();
+    f.run("decorations", "fonts", Some("src/notes.txt")).unwrap();
+    let sets = f.host.decoration_sets();
+    let set = &sets["decorations"][0];
+    assert_eq!((set.set_id.as_str(), set.tree), ("example", false));
+    assert_eq!(set.items.len(), 3);
+    let full = ide_plugin::DecorationFont {
+        family: Some(ide_plugin::DecorationFontFamily::Editor),
+        size_percent: Some(150),
+        weight: Some(ide_plugin::DecorationFontWeight::Bold),
+        style: Some(ide_plugin::DecorationFontStyle::Italic),
+    };
+    assert_eq!(set.items[0].font, Some(full.clone()));
+    assert_eq!(set.items[1].style, "", "an empty style is allowed when the item carries a font");
+    assert_eq!(
+        set.items[1].font,
+        Some(ide_plugin::DecorationFont {
+            weight: Some(ide_plugin::DecorationFontWeight::Semibold),
+            ..Default::default()
+        })
+    );
+    assert_eq!(set.items[2].font, None, "an empty font override is dropped");
+    let carried = f
+        .take_events()
+        .into_iter()
+        .find_map(|(_, e)| match e {
+            PluginEvent::DecorationsChanged { plugin_id, sets } if plugin_id == "decorations" => Some(sets),
+            _ => None,
+        })
+        .expect("DecorationsChanged emitted");
+    assert_eq!(carried[0].items[0].font, Some(full));
+    f.run("decorations", "clear", None).unwrap();
+    assert!(f.host.decoration_sets()["decorations"].is_empty());
+}
+
+/// API 1.26: inline labels carry typography overrides and their colors normalize as usual.
+#[test]
+fn label_fonts_carry_typography_and_colors() {
+    let f = fixture(Limits::default());
+    f.install(&sample("decorations"));
+    f.run("decorations", "label-fonts", Some("src/notes.txt")).unwrap();
+    let sets = f.host.decoration_sets();
+    let set = &sets["decorations"][0];
+    assert_eq!(set.items.len(), 2);
+    assert_eq!(set.items[0].label.as_deref(), Some("a"));
+    assert_eq!(set.items[0].range.start, ide_core::Pos { line: 0, col: 0 });
+    assert_eq!(set.items[0].range.start, set.items[0].range.end);
+    assert_eq!(
+        set.items[0].colors,
+        Some(ide_plugin::DecorationColors { foreground: Some("#101010".into()), background: Some("#fafafa".into()) })
+    );
+    assert_eq!(
+        set.items[0].font,
+        Some(ide_plugin::DecorationFont {
+            family: Some(ide_plugin::DecorationFontFamily::Ui),
+            size_percent: Some(80),
+            weight: Some(ide_plugin::DecorationFontWeight::Medium),
+            style: Some(ide_plugin::DecorationFontStyle::Normal),
+        })
+    );
+    assert_eq!(set.items[1].label.as_deref(), Some("s"));
+    assert_eq!(set.items[1].range.start, ide_core::Pos { line: 0, col: 4 });
+    assert_eq!(set.items[1].colors, None);
+    assert_eq!(
+        set.items[1].font,
+        Some(ide_plugin::DecorationFont { style: Some(ide_plugin::DecorationFontStyle::Italic), ..Default::default() })
+    );
+}
+
+/// API 1.26: a font size outside 50-200% fails the whole call and stores nothing.
+#[test]
+fn font_decoration_size_bounds_are_enforced() {
+    let f = fixture(Limits::default());
+    f.install(&sample("decorations"));
+    for mode in ["small", "large"] {
+        let err = f.run("decorations", "fonts-bad", Some(&format!("{mode} src/notes.txt"))).unwrap_err();
+        assert!(err.contains("50-200"), "{mode}: {err}");
+        assert!(f.host.decoration_sets().get("decorations").is_none_or(|s| s.is_empty()), "{mode}: nothing is stored");
+    }
+}
+
+/// API 1.26: a pre-1.26 `engines.openidea` is refused by `require_api` for font calls, not trapped.
+#[test]
+fn font_decorations_require_api_1_26() {
+    let f = fixture(Limits::default());
+    let pkg = f._tmp.path().join("decorations-125");
+    copy_dir(&sample("decorations"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let text = text.replace("engines.openidea = \"^1.26\"", "engines.openidea = \"^1.25\"");
+    std::fs::write(&manifest, text).unwrap();
+    f.install(&pkg);
+    let err = f.run("decorations", "fonts", Some("src/notes.txt")).unwrap_err();
+    assert!(err.contains("set engines.openidea"), "{err}");
+    assert!(err.contains("1.26"), "{err}");
     let info = f.host.info_of("decorations").unwrap();
     assert_eq!((info.status, info.stats.crashes), (PluginStatus::Active, 0), "the instance lives on");
 }
@@ -8370,19 +8982,29 @@ struct GroupFixture {
 
 impl GroupFixture {
     fn new() -> Self {
+        Self::with(false)
+    }
+
+    /// `alpha` opened as a project with `beta` attached to it: `root` is `alpha`.
+    fn attached() -> Self {
+        Self::with(true)
+    }
+
+    fn with(attached: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
-        let (root, alpha, beta) = (base.join("workspace"), base.join("alpha"), base.join("beta"));
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
+        let (alpha, beta) = (base.join("alpha"), base.join("beta"));
+        let root = if attached { alpha.clone() } else { base.join("workspace") };
         let inner = alpha.join("inner");
         for dir in [alpha.join("src"), inner.join("mappers"), beta.join("src")] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        ide_workspace::workspace::Workspace::save(
-            &root,
-            "Group",
-            vec![alpha.clone(), inner.clone(), beta.clone()],
-            true,
-        )
+        if attached {
+            ide_workspace::workspace::Workspace::attach(&root, "Alpha", vec![alpha.clone(), beta.clone()])
+        } else {
+            let members = vec![alpha.clone(), inner.clone(), beta.clone()];
+            ide_workspace::workspace::Workspace::save(&root, "Group", members, true)
+        }
         .unwrap();
         std::fs::write(alpha.join("src/needle.php"), "alpha needle\n").unwrap();
         std::fs::write(inner.join("mappers/route.idx"), "def route:item\nref route:item\n").unwrap();
@@ -8422,7 +9044,7 @@ impl GroupFixture {
     fn run(&self, id: &str, command: &str, arg: Option<&str>, root: Option<&Path>) -> Result<Option<String>, String> {
         let inv = Invocation {
             client: Some("main".into()),
-            workspace_root: Some(dunce::canonicalize(root.unwrap_or(&self.root)).unwrap()),
+            workspace_root: Some(ide_core::canonicalize(root.unwrap_or(&self.root)).unwrap()),
             ..Default::default()
         };
         self.plugins.run_command(id, command, arg, inv).map_err(|e| e.message)
@@ -8454,14 +9076,14 @@ fn projects_list_the_workspace_members() {
         f.listed_roots(),
         [f.alpha.clone(), f.inner.clone(), f.beta.clone(), f.root.clone()]
             .iter()
-            .map(|p| dunce::canonicalize(p).unwrap())
+            .map(|p| ide_core::canonicalize(p).unwrap())
             .collect::<Vec<_>>()
     );
     assert_eq!(
         HostWorkspace(Arc::downgrade(&f.host)).member_roots(&f.root),
         [f.alpha.clone(), f.inner.clone(), f.beta.clone()]
             .iter()
-            .map(|p| dunce::canonicalize(p).unwrap())
+            .map(|p| ide_core::canonicalize(p).unwrap())
             .collect::<Vec<_>>()
     );
     // A member has no members of its own.
@@ -8534,6 +9156,35 @@ fn project_search_reaches_workspace_members() {
     assert!(!own.contains("needle.php"), "{own}");
     // What is outside every root is never found.
     assert!(!search(&f.root, "top secret").contains("secret.txt"));
+}
+
+/// The same holds for projects attached to an open one, whose own root comes first in
+/// the workspace.
+#[test]
+fn attached_projects_are_reached_like_workspace_members() {
+    let f = GroupFixture::attached();
+    let host = HostWorkspace(Arc::downgrade(&f.host));
+    assert_eq!(f.listed_roots(), [f.alpha.clone(), f.beta.clone()]);
+    assert_eq!(host.member_roots(&f.root), std::slice::from_ref(&f.beta));
+
+    f.install(&sample("path-events"));
+    let notes = f.beta.join("src/Notes.txt");
+    let project =
+        |path: &Path| f.run("test.path-events", "project", Some(path.to_str().unwrap()), None).unwrap().unwrap();
+    assert_eq!(project(&f.alpha.join("src/needle.php")), to_ipc(&f.alpha));
+    assert_eq!(project(&notes), to_ipc(&f.beta));
+
+    f.install(&misbehave_pkg());
+    assert_eq!(f.run("misbehave", "read", Some(notes.to_str().unwrap()), None).unwrap().unwrap(), "beta needle\n");
+    let outside = f.base.join("secret.txt");
+    let err = f.run("misbehave", "read", Some(outside.to_str().unwrap()), None).unwrap_err();
+    assert!(err.contains("outside the project root"), "{err}");
+
+    f.install(&sample("api14"));
+    let search = |root: &Path| f.run("api14", "search-text", Some("needle"), Some(root)).unwrap().unwrap();
+    let all = search(&f.root);
+    assert!(all.contains("needle.php") && all.contains("Notes.txt"), "{all}");
+    assert!(!search(&f.beta).contains("needle.php"));
 }
 
 /// The document-indexer covers member files: discovery offers them, indexing
@@ -9331,13 +9982,18 @@ fn line_markers_refresh_from_a_timer_and_a_window_command_in_every_window() {
 #[test]
 fn line_marker_refresh_requires_a_provider_a_relative_path_and_project_trust() {
     let f = fixture(Limits::default());
-    for (id, from, to) in [("no-provider", "line-markers", "definition"), ("old-api", "^1.24", "^1.23")] {
+    for id in ["no-provider", "old-api"] {
         let pkg = f._tmp.path().join(id);
         copy_dir(&sample("timers"), &pkg);
         let manifest = pkg.join("plugin.toml");
-        let text = std::fs::read_to_string(&manifest).unwrap();
-        let text = text.replace("id = \"timers\"", &format!("id = \"{id}\"")).replace(from, to);
-        std::fs::write(&manifest, text).unwrap();
+        let mut plugin: toml::Table = std::fs::read_to_string(&manifest).unwrap().parse().unwrap();
+        plugin["id"] = id.into();
+        if id == "old-api" {
+            plugin["engines"]["openidea"] = "^1.23".into();
+        } else {
+            plugin["contributes"]["providers"][0]["kinds"][0] = "definition".into();
+        }
+        std::fs::write(&manifest, toml::to_string(&plugin).unwrap()).unwrap();
         f.install(&pkg);
     }
     f.install(&sample("timers"));

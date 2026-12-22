@@ -74,6 +74,9 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
 pub async fn recent_projects(app: tauri::AppHandle) -> Vec<RecentProject> {
     let state = app.state::<AppState>();
     state.note_ipc();
+    if let Err(e) = state.sync_recent_limit() {
+        tracing::warn!("cannot apply the recent projects limit: {e}");
+    }
     let items = state.recent.list();
     // Reading every project's `.git/HEAD` may touch slow disks: off the async runtime.
     match tauri::async_runtime::spawn_blocking(move || ide_workspace::recent::with_live_branches(items)).await {
@@ -526,7 +529,7 @@ pub(crate) async fn project_trust_set(window: Window, path: PathBuf, trusted: bo
     let state = window.state::<AppState>();
     state.host.set_project_trust(&path, trusted, folder).await?;
     if !trusted {
-        state.plugins.restrict_project(&dunce::canonicalize(&path).unwrap_or(path));
+        state.plugins.restrict_project(&ide_core::canonicalize(&path).unwrap_or(path));
     }
     Ok(())
 }

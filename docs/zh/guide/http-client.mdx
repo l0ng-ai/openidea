@@ -89,10 +89,22 @@ Content-Type: application/json
 }
 ```
 
-OpenIDEA 会从请求文件所在目录开始，逐级向上查找到项目根目录，每种文件取离得最近的那个，不同层级的文件不会合并。
+OpenIDEA 会从请求文件所在目录开始，逐级向上查找到项目根目录（或所属的临时文件/挂载文件夹根目录，不会越出挂载目录），默认使用离得最近的目录。不同层级的文件不会合并，选择环境文件来源时也不会混入其他目录的值或私有覆盖文件。
 通过 `run` 启动的请求，包括嵌套的 `run`，改为从你启动 `run` 或运行全部的那个文件所在目录向上查找。只使用字符串、数字和布尔值。
 
-在编辑器工具栏的 **运行环境：** 中选择环境（**无环境** 或某个环境名），选择按文件记住。修改环境文件后点击 **重新加载环境**。
+如果服务器使用自签名证书或私有 CA 签发的证书，请把该 CA 加入系统的受信任证书。无法添加时，可以在 `http-client.private.env.json` 中为某个环境关闭证书校验：
+
+```json http-client.private.env.json
+{
+  "dev": {
+    "SSLConfiguration": { "verifyHostCertificate": false }
+  }
+}
+```
+
+该设置写在 `http-client.env.json` 中不生效。写在 `$shared` 下时，对所有未单独设置的环境生效。关闭校验后，网络路径上的任何人都能读取和篡改通信内容，因此只应用于开发服务器。
+
+当祖先目录链上有多个包含环境文件的目录时，编辑器工具栏的 **运行环境：** 旁会显示 **环境文件** 选择器，按相对路径列出各个来源，便于先选择文件再选择其中的环境名。文件来源和环境选择都会按请求文件记住，并统一应用于运行、运行全部、复制为 cURL 和变量跳转。修改环境文件后点击 **重新加载环境**。
 
 ## 运行请求
 
@@ -113,19 +125,28 @@ OpenIDEA 会从请求文件所在目录开始，逐级向上查找到项目根�
 服务工具窗口的 **HTTP 客户端** 标签页左侧按时间倒序列出历史请求，显示状态、方法、名称和耗时。选中某条后显示：
 
 - 状态码、HTTP 版本、总耗时（悬停可看收到响应头的时间）和大小。
-- **响应**：响应体。JSON、XML 和 HTML 会自动格式化，可用 **显示原始内容** / **显示格式化内容** 切换。二进制响应只显示类型和大小。超过 16 MiB 的响应体会被截断。
+- **响应**：响应体。JSON、XML 和 HTML 会自动格式化，并按编辑器配色方案着色（超过 200,000 个字符的响应体保持纯文本），可用 **显示原始内容** / **显示格式化内容** 切换；**显示原始内容** 为纯文本。二进制响应只显示类型和大小。超过 16 MiB 的响应体会被截断。
 - **标头**：响应头。
 - **请求**：实际发出的请求（已替换变量）。请求体中的二进制文件显示为它的 `< ./file` 行。
 - **测试**：请求前脚本的日志（有日志时）以及响应处理脚本的测试和日志。请求有其中之一时就会出现这个标签页。
 
-工具栏有 **停止请求**、**重新加载历史记录** 和 **清除历史记录**。每个项目最多保留最近 100 条记录。
+工具栏有 **停止请求**、**重新加载历史记录**、**Cookie** 和 **清除历史记录**。每个项目最多保留最近 100 条记录。
+
+## Cookie
+
+响应（包括重定向）中的 Cookie 会保存下来，并随之后域和路径匹配的请求一起发送，直到过期。会话 Cookie 会一直保留到你删除为止。你在 `Cookie` 请求头中写的 Cookie 优先于已保存的同名 Cookie。
+
+每个项目有自己的 Cookie 存储，最多 300 个，重启后仍然保留。由于包含会话凭据，它保存在发送请求的那台机器的应用数据目录中，而不是项目里。
+
+- 要查看或删除已保存的 Cookie，点击 HTTP 客户端工具栏中的 **Cookie**。
+- 不想保存某个请求收到的 Cookie 时，在请求行之前写 `# @no-cookie-jar`（或 `// @no-cookie-jar`）。已保存的 Cookie 仍会发送。
 
 ## 连接行为
 
 - 支持 HTTP/1.1 和 HTTP/2，自动解码 gzip、deflate 和 brotli。
 - TLS 证书按系统信任库校验。
 - 自动跟随重定向（最多 50 次）：303 之后以不带请求体的 GET 继续，其余重定向保留方法与请求体，并在响应中显示跳转链。
-- 请求之间不保留 Cookie。
+- 请求之间会保留 Cookie，见 [Cookie](#cookie)。
 - 连接超时为 30 秒，没有整体请求超时。
 - 代理使用 **设置 › 外观与行为 › 系统设置 › HTTP 代理** 中的配置。
 
@@ -186,6 +207,18 @@ ASP.NET Core 的路由也会建立索引，来源是声明路由的 C# 文件和
 - 路由参数写成 `{name}`（`{id:int}`、`{id?}` 和 `{**path}` 变成 `{id}` 和 `{path}`）。这些路由会出现在 **端点** 工具窗口和随处搜索的 **端点** 标签页中，并在 `.http` 文件里参与补全。
 - 每个路由旁都有 **在 HTTP 客户端中打开** 边栏图标，会随输入跟随文件更新；请求发往项目 `Properties/launchSettings.json` 中的 `applicationUrl`（其 `http://` 地址），没有该文件时发往 `http://localhost:5000`。
 
+### Node.js（Express、Fastify、NestJS、Koa 和 Hono）
+
+Node.js 的路由也会建立索引，来源是使用 Express、Fastify、NestJS、Koa（`@koa/router` / `koa-router`）或 Hono 的 JavaScript 和 TypeScript 文件（`.js`、`.ts`、`.mjs`、`.cjs`、`.mts`、`.cts`、`.jsx`、`.tsx`，跳过 `node_modules`、`dist`、`build` 以及排除的文件夹）：
+
+- Express：`app.get` / `post` / `put` / `patch` / `delete` / `head` / `options` / `all`、`router.route(path).get(…).post(…)`、`express.Router()` / `Router({ mergeParams: true })`，以及 `app.use(prefix, router)`（含嵌套路由、挂载的子应用、路由工厂函数，以及通过 ESM `import` 或 CommonJS `require` 引入的路由）。只有解析为 Express 应用或路由器的接收者才算（单参数的 `app.get("port")` 配置读取会被跳过）。
+- Fastify：`fastify.get` / `post` / …（含 TypeScript 泛型参数）、`fastify.route({ method, url })`，以及通过 `fastify.register(plugin, { prefix })` 注册的插件（内联回调、带类型或纯 JS 插件模块，以及 `fastify-plugin` 包装）。
+- NestJS：`@Controller(…)` 类（字符串、数组或 `{ path }`，以及继承自基类控制器的路由）上的 `@Get` / `@Post` / `@Put` / `@Patch` / `@Delete` / `@Head` / `@Options` / `@All` 方法，以及 `app.setGlobalPrefix(…)`（支持 `{ exclude }`）。
+- Koa：`@koa/router` 和 `koa-router` 实例上的 `{ prefix }` 或 `.prefix(…)`、HTTP 方法（含 `.del(…)`）、命名路由、`.register(…)`，以及嵌套的 `parent.use(prefix, child.routes())`。
+- Hono：`new Hono()`（含 `hono/tiny` 和 `hono/quick`）、`.basePath(…)`、`.get` / `post` / … / `.on(method, path, …)`、链式声明以及 `.route(prefix, subApp)` 子应用。
+- 路径和前缀可以是字符串字面量、静态模板字符串、`+` 拼接或常量（含导入的常量、对象常量和字符串枚举）。路径或前缀只有在运行时才能确定的路由（动态模板插值、正则路径、环境变量）会被略过，而不是显示在错误的 URL 下。
+- 路径参数写成 `{name}`（`:id`、`:id?`、`:id(\d+)`、Hono 的 `:id{[0-9]+}` 和 `*splat` 会变成 `{id}` 和 `{splat}`）。这些路由会出现在 **端点** 工具窗口和随处搜索的 **端点** 标签页中，在 `.http` 文件里参与补全与跳转，并在编辑器边栏提供随输入实时更新的 **在 HTTP 客户端中打开** 图标（默认发往 `http://localhost:3000`）。
+
 插件可以提供其他框架的端点，这些端点旁会有 **在 HTTP 客户端中打开** 边栏图标。
 
 ### Feign 导航
@@ -231,6 +264,7 @@ GET https://example.test/items?timestamp={{ts}}&signature={{sig}}
 - `client.global.set`、`get`、`clear`、`clearAll` 和 `isEmpty`。
 - `client.log`、`console.log` 和 `client.exit`。
 - `request.headers.all()` 和 `findByName`（名称不区分大小写）。每个请求头有 `name`、`getRawValue()` 和 `tryGetSubstitutedValue()`。
+- `request.cookiesByName(name)`，返回与请求 URL 匹配的同名[已保存 Cookie](#cookie)（名称区分大小写）。每个 Cookie 有 `name`、`value`、`domain`、`path`、`secure`、`httpOnly` 和 `expires`（自 1970 年起的毫秒数，会话 Cookie 为 `null`）。请先设置 URL 中的变量：如果最终的 URL 与脚本读取过的某个 Cookie 不匹配，请求不会发送。
 - 对 URL 和请求体调用 `tryGetSubstituted()`，对请求头调用 `tryGetSubstitutedValue()`。请求头预览中的 `Authorization: Basic user password` 已经是 Base64。请求体预览按 UTF-8 解码引入的文件，并替换无效的字节序列。实际请求发送的是原始字节，因此需要逐字节精确匹配的签名不能使用二进制文件的预览内容。
 - `crypto` 和 `crypto.hmac` 的 `sha1`、`sha256`、`sha384`、`sha512`、`md5`：`updateWithText`、`updateWithHex`、`updateWithBase64`、`withTextSecret`、`withHexSecret`、`withBase64Secret`、`digest().toHex()` 和 `digest().toBase64()`。`encoding` 只接受 `UTF-8` 或 `UTF8`（不区分大小写）。
 
@@ -263,6 +297,19 @@ Authorization: Bearer {{access_token}}
 ```
 
 脚本中支持：`client.global.set` / `get` / `clear` / `clearAll` / `isEmpty`、`client.test`、`client.assert`、`client.log`、`client.exit`、`console.log`，以及 `response.status`、`response.body`（JSON 内容类型时解析为对象）、`response.headers.valueOf` / `valuesOf`、`response.contentType.mimeType` / `charset`。内联 `> {% … %}` 和 `> file.js` 都可以。全局变量在项目会话内有效（关闭项目或重启 IDE 后清空），查找顺序见上面的「变量」。
+
+`response.cookies()` 和 `response.cookiesByName(name)` 返回响应的 `Set-Cookie` 头中的 Cookie，字段与请求前脚本的 `request.cookiesByName` 相同。服务器无权设置的 Cookie（例如属于其他域名的）不会返回。发生重定向时，返回的是最后一个响应的 Cookie。
+
+例如，Laravel Sanctum 要求在请求头中带上 `XSRF-TOKEN` Cookie 的值。这个 Cookie 已经保存，所以请求前脚本可以读取它，重启之后也可以：
+
+```http
+< {%
+const xsrf = request.cookiesByName("XSRF-TOKEN")[0];
+if (xsrf) request.variables.set("xsrf", decodeURIComponent(xsrf.value));
+%}
+POST https://example.test/login
+X-XSRF-TOKEN: {{xsrf}}
+```
 
 ## 导入与 run
 
@@ -321,7 +368,7 @@ client.global.set("token", response.body.token);
 - `$auth` 和 `Security` 块。
 - 在被导入文件的 `import` 里查找 `run #name`。请直接导入定义这个名字的文件。
 - 在 `.http` 文件中发送 WebSocket、gRPC 和 GraphQL 请求。GraphQL 在 `.graphql` 文件中有单独的支持。
-- 按请求配置 SSL、客户端证书、关闭重定向和 Cookie 存储。
+- 按请求配置 SSL、客户端证书和关闭重定向。
 - XML 的 DOM API、响应处理脚本中的 Crypto API、shell `exec`，以及 ES 模块 `import`。
 - 请求前脚本中没有：`client.test`、`client.assert`、`crypto.subtle`、`jwt`、`crypto.hmac.sha3`、`client.global.headers`、`client.variables`、`request.iteration()`、`request.templateValue()`，以及传给 `request.variables.set` 的数组（`collections are not supported`）。调用其中之一会以 `… is not supported in pre-request scripts` 结束脚本（数组的错误是 `collections are not supported`），请求不会发送。
 - `sleep()`、`setTimeout()`、`clearTimeout()`，以及请求前脚本顶层的 `await`。顶层 `await` 的错误是 `await is not supported in pre-request scripts`。

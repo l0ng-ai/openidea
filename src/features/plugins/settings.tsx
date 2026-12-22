@@ -18,7 +18,7 @@ import {
   type ChoiceOption,
 } from "@/ui";
 import { ColorInput } from "@/ui/ColorInput";
-import { registerSettingsPages, useSettingsForm } from "@/workbench/contributions";
+import { registerSettingsPages, useSettingsForm, useSettingsPageFocus } from "@/workbench/contributions";
 import { pluginsBackend } from "./backend";
 import { pluginIconName } from "./pluginIcon";
 import { localizeContributions, usePluginCatalogs } from "./pluginText";
@@ -126,8 +126,11 @@ interface SettingsPage {
   properties: SettingSchema[];
   actions?: SettingsAction[];
 }
+export type SettingsGroup = "plugins" | "languages" | "tools";
+
 export interface SettingsDecl {
   title: string;
+  group?: SettingsGroup | null;
   properties: SettingSchema[];
   pages?: SettingsPage[];
   /** Set when options have icons (`settingIcon/…` assets); changes with their SVGs. */
@@ -151,21 +154,59 @@ export function withPluginSetting(
   return next;
 }
 
-export const pluginSettingsPageId = (pluginId: string) => `plugins.${pluginId.replace(/\./g, "-")}`;
-const pluginSettingsSubPageId = (pluginId: string, page: string) =>
-  `${pluginSettingsPageId(pluginId)}.settings:${page}`;
+/**
+ * Placement for non-default `[contributes.settings].group` values.
+ * `order` sits after built-in pages in the same group (`Languages & Frameworks`: 388–406,
+ * `Tools`: 590–607) so `buildPageTree`'s `Math.min` never hoists the group above earlier sections.
+ */
+const GROUP_PLACEMENT: Record<Exclude<SettingsGroup, "plugins">, { group: string; order: number; prefix: string }> = {
+  languages: { group: "Languages & Frameworks", order: 410, prefix: "languages.plugin-" },
+  tools: { group: "Tools", order: 610, prefix: "tools.plugin-" },
+};
+
+function settingsGroupOf(raw: unknown): SettingsGroup {
+  return raw === "languages" || raw === "tools" ? raw : "plugins";
+}
+
+const projectedGroups = new Map<string, { group: SettingsGroup }>();
+
+function currentSettingsGroup(pluginId: string): SettingsGroup {
+  const projected = projectedGroups.get(pluginId);
+  if (projected) return projected.group;
+  const item = usePlugins.getState().ui.find((u) => u.point === "settings" && u.pluginId === pluginId);
+  return settingsGroupOf((item?.decl as { group?: unknown } | undefined)?.group);
+}
+
+export const pluginSettingsPageId = (pluginId: string, group?: SettingsGroup) => {
+  const slug = pluginId.replace(/\./g, "-");
+  const placement = group && group !== "plugins" ? GROUP_PLACEMENT[group] : undefined;
+  return placement ? `${placement.prefix}${slug}` : `plugins.${slug}`;
+};
+const pluginSettingsSubPageId = (pluginId: string, page: string, group?: SettingsGroup) =>
+  `${pluginSettingsPageId(pluginId, group)}.settings:${page}`;
 
 /**
  * `settings.open` / `settings.open-permissions`: Settings at the plugin's own node, one of its
- * declared sub-pages, or the Plugins page with its permissions in view.
+ * declared sub-pages (optionally `#<settingKey>` to scroll to and focus a specific field), or
+ * the Plugins page with its permissions in view.
  */
 export function openPluginSettings(pluginId: string, page: string | null, permissions: boolean): void {
   // Settings may open in its own window: the target travels as `page#focus`.
-  const target = permissions
-    ? `${SETTINGS_PAGE_ID}#${PERMISSIONS_FOCUS}${pluginId}`
-    : page
-      ? pluginSettingsSubPageId(pluginId, page)
-      : pluginSettingsPageId(pluginId);
+  let target: string;
+  if (permissions) {
+    target = `${SETTINGS_PAGE_ID}#${PERMISSIONS_FOCUS}${pluginId}`;
+  } else {
+    const group = currentSettingsGroup(pluginId);
+    if (page) {
+      const hash = page.indexOf("#");
+      const subPage = hash >= 0 ? page.slice(0, hash) : page;
+      const focus = hash >= 0 ? page.slice(hash + 1) : "";
+      const base = subPage ? pluginSettingsSubPageId(pluginId, subPage, group) : pluginSettingsPageId(pluginId, group);
+      target = focus ? `${base}#${focus}` : base;
+    } else {
+      target = pluginSettingsPageId(pluginId, group);
+    }
+  }
   void executeAction("file.settings", target);
 }
 
@@ -358,13 +399,13 @@ function ArrayControl({ s, value, set }: { s: SettingSchema; value: unknown[]; s
   );
 }
 
-function accepts(s: SettingSchema, value: unknown): boolean {
+export function acceptsSettingValue(s: SettingSchema, value: unknown): boolean {
   if (s.type === "array")
     return (
       Array.isArray(value) &&
       value.length <= 1000 &&
       !!s.items &&
-      value.every((v) => accepts(s.items!, v)) &&
+      value.every((v) => acceptsSettingValue(s.items!, v)) &&
       (s.presentation !== "checkbox-list" || new Set(value).size === value.length)
     );
   if (s.type === "object")
@@ -373,7 +414,7 @@ function accepts(s: SettingSchema, value: unknown): boolean {
       typeof value === "object" &&
       !Array.isArray(value) &&
       Object.keys(value).length === s.properties?.length &&
-      s.properties.every((p) => accepts(p, (value as Record<string, unknown>)[p.key]))
+      s.properties.every((p) => acceptsSettingValue(p, (value as Record<string, unknown>)[p.key]))
     );
   if (s.type === "boolean") return typeof value === "boolean";
   if (s.type === "number" || s.type === "integer")
@@ -402,7 +443,7 @@ function shownSettings(properties: SettingSchema[], values: Record<string, unkno
     const target = s.when ? byKey.get(s.when.key) : undefined;
     if (!s.when || !target || depth > properties.length) return true;
     const stored = values?.[target.key];
-    const value = accepts(target, stored) ? stored : target.default;
+    const value = acceptsSettingValue(target, stored) ? stored : target.default;
     const expected = s.when.in ?? [s.when.equals];
     return expected.some((v) => v === value) && shown(target, depth + 1);
   };
@@ -412,13 +453,23 @@ function shownSettings(properties: SettingSchema[], values: Record<string, unkno
 /** How long a host field waits after the last keystroke before it says the text is not a host. */
 const HOST_ERROR_DELAY_MS = 500;
 
-function SettingControl({ pluginId, s, iconOf }: { pluginId: string; s: SettingSchema; iconOf: IconOf }) {
+function SettingControl({
+  pluginId,
+  s,
+  iconOf,
+  highlighted = false,
+}: {
+  pluginId: string;
+  s: SettingSchema;
+  iconOf: IconOf;
+  highlighted?: boolean;
+}) {
   const [invalid, setInvalid] = useState(false);
   const [hostInvalid, setHostInvalid] = useState(false);
   const form = useSettingsForm();
   const all = form.useValue("plugins") as PluginSettings | undefined;
   const stored = all?.[pluginId]?.[s.key];
-  const value = accepts(s, stored) ? stored : s.default;
+  const value = acceptsSettingValue(s, stored) ? stored : s.default;
   // A `net:setting:<key>` grant takes its host from this setting: the value is
   // checked when it is staged, and its host is asked about when it is applied
   // (#3809). Only granted transports are asked about.
@@ -456,7 +507,7 @@ function SettingControl({ pluginId, s, iconOf }: { pluginId: string; s: SettingS
       value={draft ?? value}
       iconOf={iconOf}
       set={(v) => {
-        const valid = accepts(s, v);
+        const valid = acceptsSettingValue(s, v);
         setInvalid(!valid);
         // Keep the chosen value even when it equals the default: false and ""
         // are real plugin settings, not "remove the override".
@@ -503,7 +554,8 @@ function SettingControl({ pluginId, s, iconOf }: { pluginId: string; s: SettingS
   ) : null;
   return (
     <div
-      className={styles.field}
+      className={highlighted ? `${styles.field} ${styles.fieldFocused}` : styles.field}
+      data-setting-key={s.key}
       // Leaving the field shows a pending host error at once.
       onBlur={() => {
         if (hostError.current) showHostError();
@@ -632,10 +684,34 @@ function PageAction({ pluginId, action }: { pluginId: string; action: SettingsAc
 function settingsPage(pluginId: string, page: Pick<SettingsPage, "properties" | "actions">) {
   const conditional = page.properties.some((s) => s.when);
   return function PluginSettingsPage() {
+    const pageRef = useRef<HTMLDivElement>(null);
+    const { focus, consume } = useSettingsPageFocus();
+    const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
     const form = useSettingsForm();
     const all = form.useValue("plugins") as PluginSettings | undefined;
     const icons = useSettingIcons((s) => s[pluginId]);
     const shown = conditional ? shownSettings(page.properties, all?.[pluginId]) : null;
+
+    useEffect(() => {
+      if (!focus) return;
+      const fields = pageRef.current?.querySelectorAll<HTMLElement>("[data-setting-key]");
+      const target = fields ? Array.from(fields).find((el) => el.dataset.settingKey === focus) : undefined;
+      if (!target) return;
+      consume();
+      setHighlightedKey(focus);
+      target.scrollIntoView({ block: "center", inline: "nearest" });
+      const raf = requestAnimationFrame(() => {
+        target.querySelector<HTMLElement>("input, select, textarea, button")?.focus({ preventScroll: true });
+      });
+      const timer = window.setTimeout(() => {
+        setHighlightedKey((cur) => (cur === focus ? null : cur));
+      }, 2200);
+      return () => {
+        cancelAnimationFrame(raf);
+        window.clearTimeout(timer);
+      };
+    }, [focus, consume]);
+
     const groups = new Map<string, SettingSchema[]>();
     for (const s of page.properties) {
       if (shown && !shown.has(s.key)) continue; // hidden, not disabled, while its condition is false
@@ -645,7 +721,7 @@ function settingsPage(pluginId: string, page: Pick<SettingsPage, "properties" | 
     }
     const tables = page.properties.some((s) => s.type === "array" && s.presentation !== "checkbox-list");
     return (
-      <div className={`${styles.page} ${tables ? "" : styles.scalars}`}>
+      <div ref={pageRef} className={`${styles.page} ${tables ? "" : styles.scalars}`}>
         <p className={styles.description}>
           <T>Settings of the plugin; projects can override them.</T>
         </p>
@@ -658,6 +734,7 @@ function settingsPage(pluginId: string, page: Pick<SettingsPage, "properties" | 
                 pluginId={pluginId}
                 s={s}
                 iconOf={icons ? (i) => icons.get(`${s.key}/${i}`) : NO_ICONS}
+                highlighted={highlightedKey === s.key}
               />
             ))}
           </section>
@@ -719,20 +796,25 @@ function PluginSecrets({ pluginId }: { pluginId: string }) {
 }
 
 export function projectSettings(pluginId: string, decl: SettingsDecl): () => void {
-  const id = pluginSettingsPageId(pluginId);
+  const group = settingsGroupOf(decl.group);
+  const id = pluginSettingsPageId(pluginId, group);
+  const placement = group !== "plugins" ? GROUP_PLACEMENT[group] : undefined;
   const pages = decl.pages ?? [];
   const icons = decl.iconRevision ? loadSettingIcons(pluginId) : null;
+  const entry = { group };
+  projectedGroups.set(pluginId, entry);
   const unregister = registerSettingsPages([
     {
       id,
       title: decl.title,
+      ...(placement ? { group: placement.group, order: placement.order } : {}),
       projectScope: true,
       keywords: ["plugin", pluginId, ...keywords(decl)],
       component: pages.length ? undefined : settingsPage(pluginId, decl),
     },
     // In the manifest's order, not alphabetically by title.
     ...pages.map((p, i) => ({
-      id: pluginSettingsSubPageId(pluginId, p.id),
+      id: pluginSettingsSubPageId(pluginId, p.id, group),
       title: p.title,
       order: i,
       projectScope: true,
@@ -743,5 +825,6 @@ export function projectSettings(pluginId: string, decl: SettingsDecl): () => voi
   return () => {
     unregister();
     icons?.dispose();
+    if (projectedGroups.get(pluginId) === entry) projectedGroups.delete(pluginId);
   };
 }

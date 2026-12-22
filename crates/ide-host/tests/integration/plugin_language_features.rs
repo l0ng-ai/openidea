@@ -79,7 +79,7 @@ fn every_new_kind_requires_api4_at_install() {
 async fn editor_ops_merge_the_fixture_format_selection_and_execute_owned_commands() {
     let _providers = crate::common::editor_providers_guard();
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir(&root).unwrap();
     let host =
         Arc::new(Host::new(HostConfig { local_data_dir: tmp.path().join("local"), ..common::host_config(tmp.path()) }));
@@ -117,7 +117,7 @@ async fn editor_ops_merge_the_fixture_format_selection_and_execute_owned_command
     let links = ops::lsp::lsp_document_links(&host, "main", doc.id).await.unwrap();
     assert_eq!(links.len(), 2);
     assert_eq!(links[0].path.as_ref().unwrap().0, root.join("next.txt"));
-    let lenses = ops::lsp::lsp_code_lens(&host, "main", doc.id).await.unwrap();
+    let lenses = ops::lsp::lsp_code_lens(&host, "main", doc.id, true).await.unwrap();
     assert_eq!(lenses.len(), 1, "undeclared command was dropped");
     ops::lsp::lsp_execute_command(&host, "main", doc.id, lenses[0].command.clone().unwrap()).await.unwrap();
     assert_eq!(p.run_command(ID, "state", None, Invocation::default()).unwrap().as_deref(), Some("lens"));
@@ -248,6 +248,7 @@ fn formatting_uses_the_command_budget_while_editor_calls_can_expire() {
     assert_eq!(
         p.language_format(
             ID,
+            None,
             &doc,
             None,
             ide_plugin::language_features::FormatOptions { tab_size: 4, insert_spaces: true }
@@ -458,7 +459,7 @@ impl ide_host::plugins::PluginWorkspace for Nested {
 #[test]
 fn gutter_actions_see_the_editors_window_project() {
     let tmp = tempfile::tempdir().unwrap();
-    let outer = dunce::canonicalize(tmp.path()).unwrap().join("outer");
+    let outer = ide_core::canonicalize(tmp.path()).unwrap().join("outer");
     let inner = outer.join("inner");
     std::fs::create_dir_all(&inner).unwrap();
     let p = plugins(tmp.path());

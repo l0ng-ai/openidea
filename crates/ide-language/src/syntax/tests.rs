@@ -1157,6 +1157,35 @@ fn outline_more_languages() {
         Function add
         ",
     );
+    let gleam = concat!(
+        "import gleam/io\n",
+        "pub type Shape {\n  Circle(radius: Float)\n  Square\n}\n",
+        "pub type Point =\n  #(Int, Int)\n",
+        "pub opaque type Id {\n  Id(Int)\n}\n",
+        "const max = 10\n",
+        "@external(erlang, \"math\", \"pi\")\n",
+        "pub fn pi() -> Float\n",
+        "pub fn area(shape: Shape) -> Float {\n  case shape {\n    Circle(r) -> pi() *. r *. r\n    Square -> 1.0\n  }\n}\n",
+    );
+    check_outline(
+        "gleam",
+        gleam,
+        "
+        Enum Shape
+          EnumMember Circle
+            Field radius
+          EnumMember Square
+        TypeAlias Point
+        Enum Id
+          EnumMember Id
+        Constant max
+        Function pi
+        Function area
+        ",
+    );
+    let outline = syntax().outline(&lang("gleam"), gleam);
+    let area = outline.iter().find(|i| i.name == "area").expect("area");
+    assert_eq!(area.detail.as_deref(), Some("(shape: Shape)"));
     check_outline(
         "elixir",
         "defmodule Foo.Bar do\n  def go(a), do: a\n  defp priv(b) do\n    b\n  end\n  defmacro m(x), do: x\nend\n",
@@ -1556,6 +1585,38 @@ fn folding_go_imports_and_ruby_ends() {
 }
 
 #[test]
+fn folding_gleam_keyword_led_braces_imports_and_doc_comments() {
+    let src = concat!(
+        "import gleam/io\n",
+        "import gleam/list\n",
+        "\n",
+        "/// Says which.\n",
+        "/// Twice.\n",
+        "pub fn main() {\n",
+        "  case 1 {\n",
+        "    1 -> io.println(\"one\")\n",
+        "    _ -> io.println(\"other\")\n",
+        "  }\n",
+        "}\n",
+        "\n",
+        "pub type Shape {\n",
+        "  Circle(radius: Float)\n",
+        "  Square\n",
+        "}\n",
+    );
+    assert_eq!(
+        folds("gleam", src),
+        vec![
+            (0, 1, FoldKind::Imports),
+            (3, 4, FoldKind::Comment),
+            (5, 10, FoldKind::Region),
+            (6, 9, FoldKind::Region),
+            (12, 15, FoldKind::Region),
+        ]
+    );
+}
+
+#[test]
 fn go_compact_folds_keep_only_single_line_statements_inline() {
     let src = r#"package main
 
@@ -1830,6 +1891,31 @@ fn outline_visibility_rust() {
     assert_eq!(vis_of(&v, "impl T for S"), None);
     // Trait members and trait impl members follow the trait.
     assert!(v.iter().filter(|(n, _)| n == "req").all(|(_, vis)| vis.is_none()));
+}
+
+#[test]
+fn outline_visibility_gleam() {
+    let src = "pub type Shape {\n  Circle(radius: Float)\n  Square\n}\n\
+               type Hidden {\n  Hidden(label: Int)\n}\n\
+               pub opaque type Id {\n  Id(Int)\n}\n\
+               type Pair =\n  #(Int, Int)\n\
+               const max = 10\n\
+               pub const min = 0\n\
+               pub fn area(s: Shape) -> Float {\n  1.0\n}\n\
+               fn helper() {\n  Nil\n}\n";
+    let v = visibilities("gleam", src);
+    assert_eq!(vis_of(&v, "Shape"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "Hidden"), Some(Visibility::Private));
+    assert_eq!(vis_of(&v, "Id"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "Pair"), Some(Visibility::Private));
+    assert_eq!(vis_of(&v, "max"), Some(Visibility::Private));
+    assert_eq!(vis_of(&v, "min"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "area"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "helper"), Some(Visibility::Private));
+    // Constructors and labelled fields carry no visibility of their own.
+    for name in ["Circle", "Square", "radius", "label"] {
+        assert_eq!(vis_of(&v, name), None, "{name}");
+    }
 }
 
 #[test]
@@ -2727,4 +2813,95 @@ fn fsharp_large_file_stays_responsive() {
     println!("fsharp large file: {} bytes, outline + folding in {elapsed:?}", src.len());
     // Debug builds on a loaded CI machine; the point is that it is not quadratic.
     assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
+}
+
+const CFML_TAG_COMPONENT: &str = include_str!("../../../../fixtures/cfml/Tag.cfc");
+const CFML_SCRIPT_COMPONENT: &str = include_str!("../../../../fixtures/cfml/Script.cfc");
+const CFML_TEMPLATE: &str = include_str!("../../../../fixtures/cfml/index.cfm");
+
+#[test]
+fn cfml_outline_tag_component() {
+    check_outline(
+        "cfml",
+        CFML_TAG_COMPONENT,
+        "
+        Class Greeter
+          Property greeting
+          Constructor init
+          Method greet
+        ",
+    );
+}
+
+#[test]
+fn cfml_outline_script_component_comes_from_the_cfscript_grammar() {
+    check_outline(
+        "cfml",
+        CFML_SCRIPT_COMPONENT,
+        "
+        Class Users
+          Property datasource
+          Constructor init
+          Method findAll
+          Method log
+        ",
+    );
+}
+
+#[test]
+fn cfml_outline_cfscript_block_in_a_template() {
+    let outline = syntax().outline(&lang("cfml"), CFML_TEMPLATE);
+    assert_eq!(render(&outline), "Function render\n");
+    assert_eq!(outline[0].selection_range.start, Pos { line: 3, col: 13 });
+}
+
+#[test]
+fn cfml_outline_nests_a_cfscript_function_in_the_tag_component() {
+    let src = "<cfcomponent name=\"Box\">\n<cfscript>\nfunction open() {}\n</cfscript>\n</cfcomponent>\n";
+    check_outline(
+        "cfml",
+        src,
+        "
+        Class Box
+          Method open
+        ",
+    );
+}
+
+#[test]
+fn cfml_tags_include_script_declarations_in_document_coordinates() {
+    let found = syntax().tags(&lang("cfml"), CFML_SCRIPT_COMPONENT);
+    let find_all = found.iter().find(|t| t.name == "findAll").expect("findAll is indexed");
+    assert_eq!(find_all.container.as_deref(), Some("Users"));
+    assert_eq!(find_all.range.start.line, 8);
+    assert!(has_tag(&tags("cfml", CFML_TEMPLATE), "render", SymbolKind::Function, None));
+}
+
+#[test]
+fn cfml_folding_covers_tag_blocks_and_script_bodies() {
+    let region = FoldKind::Region;
+    assert_eq!(folds("cfml", CFML_TAG_COMPONENT), vec![(4, 8, region), (10, 17, region), (12, 16, region)]);
+    assert_eq!(
+        folds("cfml", CFML_SCRIPT_COMPONENT),
+        vec![(0, 15, region), (3, 6, region), (8, 10, region), (12, 14, region)]
+    );
+    assert_eq!(
+        folds("cfml", CFML_TEMPLATE),
+        vec![(2, 6, region), (3, 5, region), (8, 17, region), (9, 16, region), (10, 12, region), (13, 15, region)]
+    );
+}
+
+#[test]
+fn cfml_survives_unclosed_and_mismatched_tags() {
+    for src in [
+        "<cfcomponent>\n<cffunction name=\"a\">\n<cfif x>\n",
+        "<cffunction name=\"a\"></cfif></cffunction>\n",
+        "<cfscript>\nfunction broken( {\n",
+        "component {\nfunction f() {\n",
+        "<cfquery name=\"q\">SELECT",
+    ] {
+        let _ = syntax().outline(&lang("cfml"), src);
+        let _ = syntax().folding(&lang("cfml"), src);
+        let _ = syntax().tags(&lang("cfml"), src);
+    }
 }

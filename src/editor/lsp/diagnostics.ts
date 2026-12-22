@@ -454,7 +454,18 @@ const lintTheme = EditorView.theme({
 });
 
 export function diagnosticsExtension() {
-  return [linter(null, { tooltipFilter: () => [], autoPanel: false }), marksField, diagnosticsSync, lintTheme];
+  // The filter must return null: an empty list is truthy, so lint would still mount a
+  // zero-height tooltip section, whose neighbour then gets CodeMirror's light-theme
+  // `#bbb` separator (the stray light line at the top of hover popups).
+  return [
+    linter(null, {
+      tooltipFilter: (() => null) as unknown as (diagnostics: readonly LintDiagnostic[]) => LintDiagnostic[],
+      autoPanel: false,
+    }),
+    marksField,
+    diagnosticsSync,
+    lintTheme,
+  ];
 }
 
 export interface PlacedDiagnostic {

@@ -17,7 +17,7 @@ pub fn tools() -> Vec<Tool> {
 /// `path` with symbolic links resolved (macOS `/var` is `/private/var`), as given when it
 /// does not exist.
 fn canonical(path: &Path) -> PathBuf {
-    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// A path relative to the project root with `/`; empty for the root itself. Either may
@@ -493,7 +493,7 @@ mod tests {
     #[test]
     fn status_and_diff_do_not_run_repository_filters() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         let git = |args: &[&str]| {
             let out = std::process::Command::new("git").current_dir(&root).args(args).output().unwrap();
             assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -620,7 +620,7 @@ mod tests {
         ];
         for (case, configure) in cases {
             let dir = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(dir.path()).unwrap().join("repo");
+            let root = ide_core::canonicalize(dir.path()).unwrap().join("repo");
             let marker = root.with_file_name("marker");
             repository(&root, b"*.txt filter=marker\n");
             configure(&root, &leaves(&marker));
@@ -637,7 +637,7 @@ mod tests {
     fn status_and_diff_refuse_a_repository_filter_git_cannot_be_told_to_skip() {
         for name in [&b"x=y"[..], &[0xE9]] {
             let dir = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(dir.path()).unwrap().join("repo");
+            let root = ide_core::canonicalize(dir.path()).unwrap().join("repo");
             let marker = root.with_file_name("marker");
             repository(&root, &[b"*.txt filter=", name, b"\n"].concat());
             let section =
@@ -654,7 +654,7 @@ mod tests {
     #[test]
     fn status_and_diff_do_not_run_filters_of_a_submodule() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap().join("repo");
+        let root = ide_core::canonicalize(dir.path()).unwrap().join("repo");
         let (sub, marker) = (root.join("sub"), root.with_file_name("marker"));
         repository(&root, b"");
         repository(&sub, b"*.txt filter=marker\n");
@@ -673,7 +673,7 @@ mod tests {
     #[test]
     fn status_and_diff_do_not_run_hooks_of_the_repository_s_config() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap().join("repo");
+        let root = ide_core::canonicalize(dir.path()).unwrap().join("repo");
         let marker = root.with_file_name("marker");
         repository(&root, b"");
         git(&root, &["config", "hook.marker.event", "post-index-change"]);
@@ -715,7 +715,7 @@ mod tests {
     #[test]
     fn diff_does_not_run_a_diff_driver_of_a_submodule() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap().join("repo");
+        let root = ide_core::canonicalize(dir.path()).unwrap().join("repo");
         let (sub, marker) = (root.join("sub"), root.with_file_name("marker"));
         repository(&root, b"");
         repository(&sub, b"*.txt diff=marker\n");
@@ -740,7 +740,7 @@ mod tests {
     fn paths_through_a_symlinked_root_compare_canonically() {
         // As macOS `/var` → `/private/var`: the project opened through the link, git reporting real paths.
         let dir = tempfile::tempdir().unwrap();
-        let real = dunce::canonicalize(dir.path()).unwrap().join("real");
+        let real = ide_core::canonicalize(dir.path()).unwrap().join("real");
         std::fs::create_dir_all(real.join("sub/.git")).unwrap();
         std::fs::write(real.join("sub/f.txt"), "x").unwrap();
         let link = dir.path().join("link");

@@ -5,7 +5,10 @@
  * the backend (`web_css_variables`: the document's text plus the project index).
  */
 import type { Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
+import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
+import type { SyntaxNode } from "@lezer/common";
 import { whenSynced } from "@/editor/api";
 import { call, commands, isTauri, type CssVariable, type Hover } from "@/platform/ipc";
 import { basename } from "@/platform/project";
@@ -13,6 +16,27 @@ import { lspDoc } from "./lsp";
 import { offsetToPos } from "./positions";
 
 export const STYLESHEETS = new Set(["css", "scss", "less"]);
+
+function inVueStyle(state: EditorState, pos: number): boolean {
+  const tree = ensureSyntaxTree(state, pos, 10) ?? syntaxTree(state);
+  for (let node: SyntaxNode | null = tree.resolveInner(pos, -1); node; node = node.parent) {
+    // Only a top-level SFC block, not a style attribute or a <style> nested in the template.
+    if (node.name === "StyleSheet") return node.matchContext(["Document", "Element"]);
+  }
+  return false;
+}
+
+/** The custom-property prefix at the caret when project variable completion applies, or null. */
+export function cssVariablePrefixAt(ctx: CompletionContext): string | null {
+  const language = ctx.state.facet(lspDoc)?.language ?? "";
+  if (!STYLESHEETS.has(language) && language !== "vue") return null;
+  if (!isTauri()) return null;
+  const line = ctx.state.doc.lineAt(ctx.pos);
+  const prefix = cssVariablePrefix(line.text.slice(0, ctx.pos - line.from));
+  if (prefix === null) return null;
+  if (language === "vue" && !inVueStyle(ctx.state, ctx.pos)) return null;
+  return prefix;
+}
 
 /** The custom property name typed so far inside `var(` at the end of `before`, or null outside one. */
 export function cssVariablePrefix(before: string): string | null {
@@ -68,9 +92,8 @@ async function variablesOf(doc: number, view: EditorView | undefined): Promise<C
 
 export async function cssVariableSource(ctx: CompletionContext): Promise<CompletionResult | null> {
   const doc = ctx.state.facet(lspDoc);
-  if (!doc || doc.virtual || doc.readOnly || !STYLESHEETS.has(doc.language) || !isTauri()) return null;
-  const line = ctx.state.doc.lineAt(ctx.pos);
-  const prefix = cssVariablePrefix(line.text.slice(0, ctx.pos - line.from));
+  if (!doc || doc.virtual || doc.readOnly) return null;
+  const prefix = cssVariablePrefixAt(ctx);
   if (prefix === null) return null;
   const vars = await variablesOf(doc.doc, ctx.view);
   if (ctx.aborted || !vars.length) return null;

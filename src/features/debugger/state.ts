@@ -6,6 +6,7 @@ import { tx } from "@/platform/i18n";
 import { logError } from "@/platform/errorLog";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { executeAction, getAction } from "@/platform/actions";
+import { goSdkRecovery, goSettingsAction } from "@/platform/buildToolRecovery";
 import { create } from "zustand";
 import { AnsiStream, appendSpans, type Span } from "@/ui/ansi";
 import { setContext } from "@/platform/context";
@@ -59,7 +60,7 @@ import {
   loopbackUrls,
   withBrowserExecutable,
 } from "./browser";
-import { missingAdapter } from "./missingAdapter";
+import { delveRejectedGo, missingAdapter } from "./missingAdapter";
 import { startFailureMessage } from "./startFailure";
 import { evaluateWithImports, forgetImports } from "./classImports";
 import { JAVA_ADAPTER, JAVA_ANALYZER_ADAPTER, KOTLIN_ADAPTER } from "./java";
@@ -993,6 +994,13 @@ export function clearConsole(session: DebugSessionId) {
 
 // --- lifecycle ---------------------------------------------------------------
 
+/** Shows the Debug tool window as the run configuration's Modify options ask, else as Settings do. */
+function showDebugWindow(config: RunConfig | undefined, show: boolean | undefined) {
+  if (show === false) return;
+  if (config?.focusToolWindow) toolWindowService().show("debug", true);
+  else if (config?.openToolWindow ?? workflowSettings().run.showOnStart) toolWindowService().show("debug");
+}
+
 let preparationSeq = 0;
 const preparations = new Map<DebugSessionId, AbortController>();
 
@@ -1029,7 +1037,7 @@ export async function startPreparedSession(
   }));
   publishContext();
   try {
-    if (options.show !== false && workflowSettings().run.showOnStart) toolWindowService().show("debug");
+    showDebugWindow(config, options.show);
   } catch {
     /* no workbench (tests) */
   }
@@ -1086,7 +1094,7 @@ export async function startSession(
     !afterDetach && !options.preparation ? replaceFinished(launch.name, options.runConfig?.id, true) : undefined;
   if (replaced?.session != null) pendingReplacements.push(replaced);
   try {
-    if (options.show !== false && workflowSettings().run.showOnStart) toolWindowService().show("debug");
+    showDebugWindow(options.runConfig, options.show);
   } catch {
     // Workbench not ready (tests).
   }
@@ -1174,8 +1182,14 @@ export async function startSession(
       return null;
     }
     if (options.preparation?.signal.aborted || isCancelled(e)) return null;
+    const recovery = goSdkRecovery(e);
     if (options.preparation)
-      appendConsole(options.preparation.id, "stderr", (e instanceof Error ? e.message : String(e)) + "\n");
+      appendConsole(
+        options.preparation.id,
+        "stderr",
+        (recovery?.body ?? (e instanceof Error ? e.message : String(e))) + "\n",
+      );
+    const goSettings = delveRejectedGo(launch, e) ? [goSettingsAction()] : undefined;
     const missing = missingAdapter(launch.adapter, e);
     if (missing) {
       notifications().notify({
@@ -1195,6 +1209,7 @@ export async function startSession(
                 else void startSession(launch, options);
               }),
           },
+          ...(goSettings ?? []),
         ],
       });
       return null;
@@ -1203,7 +1218,8 @@ export async function startSession(
       group: "run",
       level: "error",
       title: `Cannot start debugger for ${launch.name}`,
-      body: startFailureMessage(e),
+      body: recovery?.body ?? startFailureMessage(e),
+      actions: recovery?.actions ?? goSettings,
       key: "debug.start",
     });
     return null;
