@@ -15,6 +15,7 @@ mod closing_labels;
 mod compose;
 mod convert;
 mod doc_selectors;
+mod dockerfile;
 mod external_project;
 mod file_ops;
 mod file_watch;

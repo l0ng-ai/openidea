@@ -487,6 +487,16 @@ impl ClientHandler {
         // A late answer for an older version of the text is shown, but isn't fresh (`check_files`).
         let obsolete =
             params.version.is_some_and(|v| mgr.docs.lock().values().any(|d| d.path == path && d.version > v));
+        let enc = self.encoding();
+        if self.server.name == crate::dockerfile::LEGACY_SERVER {
+            let doc_text = mgr.text_for_path(&path);
+            crate::dockerfile::sanitize_diagnostics(
+                &self.server.name,
+                doc_text.as_deref(),
+                enc,
+                &mut params.diagnostics,
+            );
+        }
         let Some(shown) = self.server.with_live_generation(self.generation, |_| {
             if obsolete {
                 self.server.set_obsolete_diagnostics(path.clone(), params.diagnostics)
@@ -496,7 +506,7 @@ impl ClientHandler {
         }) else {
             return;
         };
-        let Some(event) = mgr.diagnostics_event(&self.server, path, shown, self.encoding()) else {
+        let Some(event) = mgr.diagnostics_event(&self.server, path, shown, enc) else {
             return;
         };
         if self
