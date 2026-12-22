@@ -2184,6 +2184,7 @@
   "Cleanup Working Copy ({repo})": "清理工作副本 ({repo})",
   "Clear": "清除",
   "Clear All": "全部清除",
+  "Clear All in Console": "全部清除控制台输出",
   "Clear Buffer": "清除缓冲区",
   "Clear Caches": "清除缓存",
   "Clear Console": "清空控制台",

@@ -117,6 +117,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   DebugClass: "run.debugContext",
   Stop: "run.stop",
   Rerun: "run.rerun",
+  "ConsoleView.ClearAll": "console.clearAll",
   ChooseRunConfiguration: "run.chooseConfig",
   ToggleLineBreakpoint: "debug.toggleBreakpoint",
   "Debugger.RemoveAllBreakpoints": "debug.removeAllBreakpoints",
