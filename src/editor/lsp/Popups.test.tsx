@@ -1005,6 +1005,16 @@ describe("hover documentation", () => {
     expect(show).toHaveBeenCalledWith("documentation", true);
     expect(useDocWindow.getState().entries[0]?.markup.value).toBe("hovered");
   });
+
+  it("keeps the hover's theme classes when moving to the Documentation tool window", async () => {
+    useDocWindow.setState({ entries: [], index: 0, themeClasses: "" });
+    const el = document.body.appendChild(document.createElement("div"));
+    await act(async () => void mountHoverDoc(el, hoverDoc(text("hovered"), vi.fn(), "cm-theme-hover")));
+    render(<DocumentationWindow />);
+    fireEvent.click(screen.getByRole("button", { name: "Show in Documentation Tool Window" }));
+    expect(useDocWindow.getState().themeClasses).toBe("cm-theme-hover");
+    expect(document.querySelector<HTMLElement>('[data-lsp-doc="window"]')!).toHaveClass("cm-theme-hover");
+  });
 });
 
 describe("quick definition popup", () => {
