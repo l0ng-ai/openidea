@@ -9,7 +9,7 @@ import type { Location, Pos, Range, SymbolKind, SymbolMatch } from "@/bindings";
 import { call, commands } from "@/platform/ipc";
 import { structure, type Locals, type LocalSymbol, type NodeAt } from "@/editor/structure";
 import { comparePos, rangeContains, rangeToOffsets } from "./positions";
-import { isJvmLanguage, narrowByImports, packageOf } from "./jvmImports";
+import { isJvmLanguage, matchImports, narrowByImports, packageOf } from "./jvmImports";
 import { tx } from "@/platform/i18n";
 import { charAround } from "@/platform/codePoints";
 
@@ -236,7 +236,11 @@ async function resolveImported(
   targets: DeclarationTarget[],
 ): Promise<DeclarationTarget[]> {
   if (!isJvmLanguage(doc.language) || targets.length < 2 || targets.length > MAX_PACKAGE_READS) return targets;
-  const source = text.toString();
+  return narrowByImports(doc.language, text.toString(), name, targets, await qualifiedNames(name, targets));
+}
+
+/** Fully qualified names of JVM classes called `name`, from the package their files declare. */
+async function qualifiedNames(name: string, targets: readonly DeclarationTarget[]) {
   const packages = new Map<string, string | null>();
   await Promise.all(
     [...new Set(targets.map((t) => t.path))].map(async (path) => {
@@ -244,12 +248,22 @@ async function resolveImported(
       packages.set(path, content === null ? null : packageOf(content));
     }),
   );
-  return narrowByImports(doc.language, source, name, targets, (t) => {
+  return (t: DeclarationTarget) => {
     const pkg = packages.get(t.path);
     if (pkg === null || pkg === undefined) return null;
     const outer = t.container ? `${t.container}.` : "";
     return `${pkg ? `${pkg}.` : ""}${outer}${t.name ?? name}`;
-  });
+  };
+}
+
+/**
+ * The project's class that `name` means in a JVM source file by its imports and package, for a
+ * server that doesn't read the other JVM languages' sources. Empty when they name none.
+ */
+export async function importedClassDefinitions(path: string, text: Text, name: string): Promise<DeclarationTarget[]> {
+  const classes = (await projectIndexDefinitions(path, name, "type")).filter((t) => t.kind !== "constructor");
+  if (!classes.length || classes.length > MAX_PACKAGE_READS) return [];
+  return matchImports(text.toString(), name, classes, await qualifiedNames(name, classes));
 }
 
 const IDENT = /^[\p{L}_$][\p{L}\p{N}_$]*$/u;

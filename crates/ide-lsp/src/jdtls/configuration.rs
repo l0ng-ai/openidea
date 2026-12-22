@@ -414,7 +414,7 @@ impl LspManager {
             result.incomplete = result.incomplete.or(local.incomplete);
         }
         if key.is_none() || usages || placeholder {
-            let roots: Vec<PathBuf> = response.roots.iter().filter_map(|uri| super::project_path(uri)).collect();
+            let roots: Vec<PathBuf> = response.roots.iter().filter_map(|uri| crate::uri::uri_to_path(uri)).collect();
             let patterns = if placeholder {
                 vec![Pattern { name: key.clone().unwrap_or_default(), relaxed: true }]
             } else {
