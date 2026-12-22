@@ -2124,6 +2124,7 @@
   "Don't Merge": "Don't Merge",
   "Don't Show": "Don't Show",
   "Don't Show Again": "Don't Show Again",
+  "Don't Show Again for This Project": "Don't Show Again for This Project",
   "Don't copy/cut the current line when invoking Copy or Cut with no selection": "Don't copy/cut the current line when invoking Copy or Cut with no selection",
   "Don't select the copied line after invoking Copy with no selection": "Don't select the copied line after invoking Copy with no selection",
   "Don't show": "Don't show",
@@ -8381,5 +8382,6 @@
   "Choose a server…": "Choose a server…",
   "Choose a server to browse its files": "Choose a server to browse its files",
   "Automatic upload needs a default server": "Automatic upload needs a default server",
+  "This tool window could not be displayed": "This tool window could not be displayed",
   "Needs a default server; without one, nothing is uploaded automatically.": "Needs a default server; without one, nothing is uploaded automatically."
 }
