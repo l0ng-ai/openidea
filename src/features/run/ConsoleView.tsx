@@ -28,6 +28,7 @@ import {
   type ConsoleRuleMatch,
   type PluginConsoleLinkMatch,
 } from "@/ui/consoleRules";
+import { useClearableConsole } from "@/workbench/clearConsole";
 import { notifications, useConsoleLinks, useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
 import type { ConsoleLine, ConsoleModel } from "./console";
 import { findOutputLinks, type FileTarget, type OutputLink } from "./links";
@@ -38,7 +39,7 @@ import { useConsoleSelection } from "@/ui/useConsoleSelection";
 import { useConsoleVirtualizer } from "@/ui/useConsoleVirtualizer";
 import { useConsoleCaret } from "./useConsoleCaret";
 import { caretFromDom, rowElement, type CaretPosition, type CaretRows } from "@/ui/consoleCaret";
-import { hostBinding, formatBinding, hasPrimaryModifier, registerKeyClaim } from "@/platform/keymap";
+import { hostBinding, formatBinding, hasPrimaryModifier, registerKeyClaim, shortcutLabel } from "@/platform/keymap";
 import { WidestColumns } from "@/platform/consoleColumns";
 import { tx } from "@/platform/i18n";
 import { isImeKey } from "@/platform/ime";
@@ -487,6 +488,7 @@ export function ConsoleView({
   ...aria
 }: ConsoleViewProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  useClearableConsole(scrollRef, onClear);
   const innerRef = useRef<HTMLDivElement>(null);
   // Typed input goes through a hidden textarea at the input caret: an input method composes only
   // in an editable element (Chinese, Japanese, Korean input, dictation, dead keys).
@@ -957,6 +959,7 @@ export function ConsoleView({
       {
         label: "Clear All",
         icon: "trash",
+        shortcut: shortcutLabel("console.clearAll"),
         disabled: !onClear,
         run: () => {
           onClear?.();
