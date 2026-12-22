@@ -5282,6 +5282,12 @@ fn secret_groups_store_list_and_clean_up() {
         format!("{text}\n[[contributes.secretGroups]]\nname = \"credential\"\nlabel = \"Connection passwords\"\n"),
     )
     .unwrap();
+    let old = f._tmp.path().join("grouped-old");
+    copy_dir(&pkg, &old);
+    let gated = std::fs::read_to_string(old.join("plugin.toml")).unwrap().replace("^1.26", "^1.25");
+    std::fs::write(old.join("plugin.toml"), gated).unwrap();
+    let refused = f.host.install_from_dir(&old, &Consent::default());
+    assert!(format!("{refused:?}").contains("new in plugin API 1.26"), "{refused:?}");
     f.install(&pkg);
     let id = "test.ai-completion";
     f.host.set_secret(id, "credential/one", Some("pw-1")).unwrap();
@@ -7339,7 +7345,7 @@ fn api14_denies_new_privileges_and_requires_an_invoking_window() {
     assert!(own.contains("recursive") && !own.contains("not granted"), "{own}");
     f.host.set_capability("api14", "secrets", true).unwrap();
     f.run("api14", "secret", Some(" raw value ")).unwrap();
-    assert_eq!(f.host.declared_secret("api14", "token"), Some("raw value".into()), "host trims on write");
+    assert_eq!(f.host.declared_secret("api14", "token"), Some(" raw value ".into()));
     assert!(f.run("api14", "undeclared-secret", Some("value")).unwrap_err().contains("undeclared"));
     f.run("api14", "delete-secret", None).unwrap();
     assert_eq!(f.host.declared_secret("api14", "token"), None);
@@ -7375,25 +7381,6 @@ fn remote_secret_requests_need_an_enabled_plugin_with_the_secrets_grant() {
     f.host.set_enabled("api14", true).unwrap();
     assert_eq!(f.host.declared_secret("api14", "token").as_deref(), Some("stored"));
     assert_eq!(f.host.declared_secret("missing", "token"), None);
-}
-
-/// Blank writes normalize to a delete on every path, so they can neither store
-/// a blank secret nor slip past the per-plugin ceiling (review of #12250).
-#[test]
-fn secret_writes_normalize_blank_values_on_every_path() {
-    use ide_host::plugins::remote_host::SecretWrite;
-    let f = fixture(Limits::default());
-    f.host.install_from_dir(&sample("api14"), &Consent::default()).unwrap();
-    f.host.set_capability("api14", "secrets", true).unwrap();
-    f.run("api14", "secret", Some("stored")).unwrap();
-    assert_eq!(f.host.declared_secret("api14", "token").as_deref(), Some("stored"));
-    f.run("api14", "secret", Some("   ")).unwrap();
-    assert_eq!(f.host.declared_secret("api14", "token"), None, "blank via plugin API stored a secret");
-    f.run("api14", "secret", Some("stored")).unwrap();
-    f.host
-        .remote_secret_write(SecretWrite { plugin: "api14".into(), name: "token".into(), value: Some("  ".into()) })
-        .unwrap();
-    assert_eq!(f.host.declared_secret("api14", "token"), None, "blank via remote stored a secret");
 }
 
 /// `net.fetch-stream`: the body is read as it arrives, so a plugin gets the

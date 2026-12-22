@@ -4542,18 +4542,14 @@ impl HostApi for PluginApi {
         ) {
             return Err(HostError::NotFound(format!("undeclared secret {name:?}")));
         }
-        // Same normalization as the local host path: blank is a delete, not a stored secret.
-        let value = value.map(str::trim).filter(|v| !v.is_empty());
-        if value.is_some() {
-            let store = self.shared.secrets.read().clone();
-            if store.get(self.id(), name).is_none() && store.names(self.id()).len() >= super::MAX_SECRETS_PER_PLUGIN {
-                return Err(HostError::Failed(format!(
-                    "plugin stores at most {} secrets",
-                    super::MAX_SECRETS_PER_PLUGIN
-                )));
-            }
+        let store = self.shared.secrets.read().clone();
+        if value.is_some()
+            && store.get(self.id(), name).is_none()
+            && store.names(self.id()).len() >= super::MAX_SECRETS_PER_PLUGIN
+        {
+            return Err(HostError::Failed(format!("plugin stores at most {} secrets", super::MAX_SECRETS_PER_PLUGIN)));
         }
-        self.shared.secrets.read().set(self.id(), name, value).map_err(HostError::Failed)
+        store.set(self.id(), name, value).map_err(HostError::Failed)
     }
     fn begin_loopback(&self, client: &str, path: &str) -> Result<(u64, String), HostError> {
         self.begin_loopback_port(client, path, 0)

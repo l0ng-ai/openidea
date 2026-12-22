@@ -699,8 +699,7 @@ impl PluginHost {
         ) {
             return Err("undeclared secret".into());
         }
-        // Same normalization as the local host path: blank is a delete, not a stored secret.
-        let value = request.value.as_deref().map(str::trim).filter(|v| !v.is_empty());
+        let value = request.value.as_deref();
         if value.is_some_and(|v| v.len() > 64 << 10) {
             return Err("secret value too long".into());
         }

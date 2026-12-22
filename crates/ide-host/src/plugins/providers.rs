@@ -19,7 +19,7 @@
 //! description = "Create one at https://example.com/keys"
 //! ```
 //!
-//! And `[[contributes.secretGroups]]`: a namespace whose entries a plugin
+//! And `[[contributes.secretGroups]]` (API 1.26): a namespace whose entries a plugin
 //! creates at runtime with `host::secret_set("<group>/<id>", …)`, usable as
 //! `{{secret:<group>/<id>}}`. Settings › Plugins shows one row per group.
 //!
@@ -354,7 +354,8 @@ pub struct SecretGroupDecl {
     pub description: Option<String>,
 }
 
-pub(super) fn secret_group(_pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+pub(super) fn secret_group(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+    pkg.manifest.needs_api("contributes.secretGroups", 26)?;
     let d: SecretGroupDecl = decode(SECRET_GROUPS_POINT, decl)?;
     validate_item_id(&d.name, "secret group name")?;
     if d.label.trim().is_empty() || d.label.len() > 128 || d.description.as_ref().is_some_and(|x| x.len() > 1024) {
@@ -369,9 +370,7 @@ pub(super) fn secret_group(_pkg: &Package, decl: toml::Value) -> Result<UiDecl, 
 pub(super) fn secret_name_ok(declared: &[String], groups: &[String], name: &str) -> bool {
     declared.iter().any(|d| d == name)
         || name.split_once('/').is_some_and(|(group, entry)| {
-            !entry.is_empty()
-                && validate_item_id(entry, "secret group entry").is_ok()
-                && groups.iter().any(|g| g == group)
+            validate_item_id(entry, "secret group entry").is_ok() && groups.iter().any(|g| g == group)
         })
 }
 

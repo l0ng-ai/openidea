@@ -143,29 +143,24 @@ export function SecretGroupDetails({ plugin, items }: { plugin: PluginInfo; item
       .then(setState, () => setState([]));
   }, [plugin.id]);
   useEffect(refresh, [refresh]);
-  const t = usePluginT(plugin.id);
+  const pt = usePluginT(plugin.id);
 
   const remove = async (name: string) => {
     setBusy(name);
     setError(null);
-    const result = await pluginsBackend()
-      .setSecret(plugin.id, name, null)
-      .then(
-        () => true,
-        (e: unknown) => e,
-      );
-    setBusy(null);
-    if (result === true) {
+    try {
+      await pluginsBackend().setSecret(plugin.id, name, null);
       refresh();
-    } else {
-      setError(typeof result === "string" ? result : tx("Could not remove the entry."));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
     }
   };
 
-  if (!items.length) return null;
   return (
     <>
-      <ul className={styles.items} aria-label={tx("Secret groups")}>
+      <ul className={styles.items} aria-label={tx("Secret Groups")}>
         {items.map(({ decl }) => {
           const prefix = `${decl.name}/`;
           const entries = state
@@ -175,12 +170,12 @@ export function SecretGroupDetails({ plugin, items }: { plugin: PluginInfo; item
             <li key={decl.name} className={styles.secretGroup}>
               <details>
                 <summary className={styles.secretGroupSummary}>
-                  <span title={decl.description ?? undefined}>{t(decl.label)}</span>
-                  <Badge tone="neutral">
-                    {entries.length} {entries.length === 1 ? <T>entry</T> : <T>entries</T>}
+                  <span>{pt(decl.label)}</span>
+                  <Badge className={styles.secretStatus} tone="neutral">
+                    {entries.length}
                   </Badge>
                 </summary>
-                {decl.description && <p className={styles.description}>{t(decl.description)}</p>}
+                {decl.description && <p className={styles.description}>{pt(decl.description)}</p>}
                 {entries.length === 0 ? (
                   <div className={styles.muted}>
                     <T>Nothing saved yet.</T>

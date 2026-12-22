@@ -129,7 +129,7 @@ description = "Used only with the OpenAI backend."
 
 插件无法直接读取已保存的密钥。它可以在请求头里写占位符，API 1.23 起也可以在 UTF-8 请求体里写 `{{secret:api-key}}`（当 `Content-Type` 为 `application/x-www-form-urlencoded` 时会自动进行百分号编码，适用于 OAuth 刷新令牌和客户端密钥表单），由宿主在发出请求时填入。二进制请求体保持原样。宿主会阻止携带已展开密钥的跨源重定向，并用占位符替换响应头和响应体中直接回显的密钥。`host::secret_is_set` 可以判断用户是否已经填写。API 1.4 新增 `secret_set` 和 `secret_delete`（例如用来保存 OAuth token），它们同样不会返回密钥值。在远程项目中，密钥始终留在桌面端的钥匙串里。
 
-如果一个插件要为每个对象保存一个密钥——例如每个已保存连接一个密码——它声明一个组而不是固定列表：
+如果插件要为每个对象各保存一个密钥（例如每个已保存的连接一个密码），可以声明一个组，而不是固定的列表（API 1.26）：
 
 ```toml
 [[contributes.secretGroups]]
@@ -137,7 +137,7 @@ name = "credential"
 label = "Connection passwords"
 ```
 
-然后它在运行时创建的条目上调用 `host::secret_set("credential/<id>", value)`，请求中同样可以使用 `{{secret:credential/<id>}}` 占位符。“设置 › 插件”为每个组显示一行可折叠的条目及其已保存的条目，每个条目都可以单独删除；一个插件最多存储 256 个密钥（包括条目），卸载插件时会全部删除。
+插件在运行时用 `host::secret_set("credential/<id>", value)` 保存组内的条目，请求中同样使用 `{{secret:credential/<id>}}` 占位符。**设置 › 插件** 中每个组显示为一行，展开后列出已保存的条目，可以逐个移除。每个插件最多保存 256 个密钥（包括组内条目），卸载插件时全部删除。
 
 ## 受信任项目
 
