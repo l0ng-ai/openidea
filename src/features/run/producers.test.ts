@@ -641,6 +641,55 @@ describe("single-file producers (scratches)", () => {
     });
   });
 
+  it("Gleam: a test module runs its project's gleam test, the main module its gleam run", () => {
+    const pinned = { PATH: "/tools/gleam/1.14.0/bin:/tools/erlang/28/bin:/usr/bin" };
+    const gleam = (over: Partial<RunConfig> & { id: string }) =>
+      cfg({ kind: "gleam", command: "gleam", env: pinned, ...over });
+    const lasagna = gleam({
+      id: "gleam:test:lasagna",
+      name: "lasagna: gleam test",
+      args: ["test"],
+      cwd: "lasagna",
+      module: "lasagna",
+      isTest: true,
+    });
+    const app = [
+      gleam({ id: "gleam:run", name: "gleam run", args: ["run"], params: { source: "src/app.gleam" } }),
+      gleam({ id: "gleam:test", name: "gleam test", args: ["test"], isTest: true }),
+    ];
+    const main = "import gleeunit\n\npub fn main() {\n  gleeunit.main()\n}\n";
+    const plain = "pub fn cook(minutes: Int) -> Int {\n  minutes\n}\n";
+    const file = (rel: string, content: string, configs: RunConfig[], line?: number) =>
+      produceContext({ path: `${ROOT}/${rel}`, root: ROOT, configs, content, line }, OPTIMISTIC);
+
+    // Anywhere under `test/`, the whole project's tests, as listed (same id, same environment).
+    expect(file("lasagna/test/lasagna_test.gleam", plain, [lasagna])?.config).toEqual(lasagna);
+    expect(file("lasagna/test/support/helpers.gleam", plain, [lasagna])?.config).toEqual(lasagna);
+    // Test modules define `pub fn main` too.
+    expect(file("lasagna/test/lasagna_test.gleam", main, [lasagna], 2)?.config).toEqual(lasagna);
+    expect(file("lasagna/src/lasagna.gleam", plain, [lasagna])).toBeNull();
+    expect(file("test/app_test.gleam", main, app)?.config).toEqual(app[1]);
+
+    // The main module runs `gleam run`; other modules, and the main module without `main`, nothing.
+    expect(file("src/app.gleam", main, app, 2)?.config).toEqual(app[0]);
+    expect(file("src/app.gleam", plain, app)).toBeNull();
+    expect(file("src/other.gleam", main, app)).toBeNull();
+    expect(file("dev/app_dev.gleam", main, app)).toBeNull();
+
+    // Outside any Gleam project: nothing to run.
+    expect(file("tools/gen.gleam", main, [lasagna])).toBeNull();
+    expect(file("test/gen.gleam", main, [lasagna])).toBeNull();
+    expect(file("tools/gen.gleam", main, [])).toBeNull();
+
+    // A nested project's files run in the nearest project.
+    const nested = [
+      gleam({ id: "gleam:test:outer", args: ["test"], cwd: "outer", module: "outer", isTest: true }),
+      gleam({ id: "gleam:test:outer/inner", args: ["test"], cwd: "outer/inner", module: "outer/inner", isTest: true }),
+    ];
+    expect(file("outer/inner/test/inner_test.gleam", plain, nested)?.config).toEqual(nested[1]);
+    expect(file("outer/test/outer_test.gleam", plain, nested)?.config).toEqual(nested[0]);
+  });
+
   it("SwiftPM tests: XCTest methods, @Test functions and suites run swift test --filter in the package", () => {
     const input = (path: string, content: string, line?: number): ContextInput => ({
       path: `${ROOT}/${path}`,

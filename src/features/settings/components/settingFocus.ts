@@ -17,7 +17,10 @@ export function useSettingFocus(
 ): void {
   const { focus, consume } = useSettingsPageFocus();
   const targets = useRef({ focusTarget, scrollTarget });
-  targets.current = { focusTarget, scrollTarget };
+  // The latest callbacks, kept off the render path: the focus effect below reads them.
+  useEffect(() => {
+    targets.current = { focusTarget, scrollTarget };
+  });
   // Outlives the effect: consuming the focus runs it again, which must not end the highlight.
   const shown = useRef<{ root: HTMLElement; raf: number; timeout: number } | null>(null);
   const clear = () => {
