@@ -59,7 +59,7 @@ Diagnostics acknowledgements match the path, backend source and local opening to
 
 ## Backend: `pnpm perf:rust`
 
-`perf/rust.ts` runs `cargo bench` for `ide-text`, `ide-language`, `ide-index`, `ide-search`, `ide-host` and `ide-heap`, reads the Criterion results, and checks each bench's mean (in µs).
+`perf/rust.ts` runs `cargo bench` for `ide-text`, `ide-lsp`, `ide-language`, `ide-index`, `ide-search`, `ide-host`, `ide-heap` and `ide-vfs`, reads the Criterion results, and checks each bench's mean (in µs).
 
 ```sh
 pnpm perf:rust                               # run the benches, then check
@@ -76,10 +76,11 @@ The benches live in `crates/<crate>/benches/`:
 | `index_100k/…` | `ide-index`    | file, directory and symbol queries on a 100k-file index                                            |
 | `search_5k/…`  | `ide-search`   | literal, regex and dense-match search over 5k files                                                |
 | `plugins/…`    | `ide-host`     | loading 50 plugins, cold activation, syntax highlights of a 2k-line file                           |
+| `vfs/…`        | `ide-vfs`      | sorting 10k/100k numbered, 10k source-like and non-ASCII names; listing a 10k-entry directory      |
 
 Expected IDs and package ownership are declared independently of collected artifacts in `perf/lib/rust.ts`. A selected package must produce every expected ID, including observe-only measurements. `--package` scopes both collection and required budgets, also with `--no-run`; unknown packages fail before Cargo starts.
 
-Nine IDs are observe-only (required finite measurements, without an absolute budget): `syntax_2mb/outline_uncached`, `syntax_2mb/folding_uncached`, `index_100k/find_files/zzzz`, `index_100k/find_symbols/renderView`, `startup_20k/reopen_wait_idle`, `search_excluded_subtrees/5k_dependencies`, and `search_long_line/1mb`, `5mb`, `20mb`. New IDs need an explicit budget or observe-only classification.
+Sixteen IDs are observe-only (required finite measurements, without an absolute budget): `syntax_2mb/outline_uncached`, `syntax_2mb/folding_uncached`, `lsp/did_change_incremental_1mb`, `index_100k/find_files/zzzz`, `index_100k/find_symbols/renderView`, `index_100k/hydrate_snapshot`, `startup_20k/reopen_wait_idle`, `search_excluded_subtrees/5k_dependencies`, and `search_long_line/1mb`, `5mb`, `20mb`, `vfs/natural_sort/numbered_10k`, `numbered_100k`, `source_names_10k`, `unicode_10k`, `vfs/read_dir/numbered_10k`. New IDs need an explicit budget or observe-only classification.
 
 Normal runs write isolated `<Criterion root>/runs/run-*/criterion` artifacts, a `run.json` manifest and Cargo logs. `CRITERION_HOME` and `CARGO_TARGET_DIR` are passed consistently to Cargo. Both artifact files must fall within the recorded run window; future timestamps fail. `--no-run` inspects the newest recorded run covering the selected packages, retaining original artifact dates and any recorded failure; pre-manifest output is explicitly labelled legacy inspection, not current execution.
 

@@ -9,6 +9,7 @@ import {
   unbindTerminals,
   useTerminals,
 } from "./store";
+import type { IDecoration } from "@xterm/xterm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FIT_SETTLE_MS } from "./fit";
 import { findTerminalLinks, type TerminalLink } from "./links";
@@ -226,6 +227,15 @@ describe("terminal clear output", () => {
     session.term.resize(20, 4);
     return session;
   };
+  /** Disposed decorations xterm would still colour cells with. */
+  const staleDecorations = (session: TerminalSession) => {
+    const { _lineCache } = (
+      session.term as unknown as {
+        _core: { _decorationService: { _lineCache: { _decorationsByLine: Map<number, IDecoration[]> } } };
+      }
+    )._core._decorationService;
+    return [..._lineCache._decorationsByLine.values()].flat().filter((d) => d.isDisposed).length;
+  };
   const start = async (session: TerminalSession) => {
     let onmessage: ((chunk: string) => void) | null = null;
     ipc.commands.termSpawn.mockImplementationOnce(
@@ -304,6 +314,47 @@ describe("terminal clear output", () => {
       expect(lines).not.toContain("old-1");
       expect(lines).toContain("new-0");
       expect(lines).toContain("new-11");
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it.each(["\x1b[H\x1b[2J", "\x1b[H\x1b[2J\x1b[3J", "\x1b[H\x1b[J"])(
+    "drops the decorations of the rows a program erases with %j (#12283)",
+    async (erase) => {
+      const session = create();
+      const { term } = session;
+      try {
+        term.resize(20, 8);
+        await write(session, "link\r\n".repeat(6));
+        for (let y = 0; y < 6; y++) {
+          const marker = term.registerMarker(y - term.buffer.active.cursorY)!;
+          term.registerDecoration({ marker, x: 0, width: 4, foregroundColor: "#112233" });
+        }
+        await write(session, erase);
+        await write(session, "text\r\n".repeat(6));
+        expect(staleDecorations(session)).toBe(0);
+      } finally {
+        session.dispose();
+      }
+    },
+  );
+
+  it("drops decorations whose markers are disposed right after them, as the search addon does (#8547)", async () => {
+    const session = create();
+    const { term } = session;
+    try {
+      await write(session, "dede\r\ndede\r\n");
+      const found = [0, 0, 1, 1].map((y, i) => {
+        const marker = term.registerMarker(y - term.buffer.active.cursorY)!;
+        return { marker, decoration: term.registerDecoration({ marker, x: i % 2, backgroundColor: "#112233" })! };
+      });
+      // The second one of a row first: its line turns -1 between the others while its deletion is pending.
+      for (const i of [1, 0, 2, 3]) {
+        found[i]!.decoration.dispose();
+        found[i]!.marker.dispose();
+      }
+      expect(staleDecorations(session)).toBe(0);
     } finally {
       session.dispose();
     }

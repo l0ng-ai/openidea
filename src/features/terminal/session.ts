@@ -5,7 +5,7 @@
  */
 import { writeClipboardText } from "@/platform/clipboard";
 import { noteCopySource } from "@/platform/clipboardSource";
-import type { Terminal, IDisposable, ILink, ILinkHandler, IMarker } from "@xterm/xterm";
+import type { Terminal, IDecoration, IDisposable, ILink, ILinkHandler, IMarker } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { ImageAddon } from "@xterm/addon-image";
 import { SearchAddon, type ISearchOptions } from "@xterm/addon-search";
@@ -276,9 +276,42 @@ export async function resolveStartCwd(cwd: string, fallbackRoot: string | undefi
   return fallbackRoot;
 }
 
-/** The part of xterm's internal decoration list used to flush pending deletions. */
-interface SortedDecorations {
-  _flushCleanupDeleted?(): void;
+/** The parts of xterm's internal decoration service {@link removeDecorationsByReference} relies on. */
+interface DecorationService {
+  _decorations: { _array: IDecoration[]; delete(decoration: IDecoration): boolean; _flushCleanupDeleted(): void };
+  _lineCache: { _decorationsByLine: Map<number, IDecoration[]> };
+}
+
+/**
+ * Makes xterm find a disposed decoration by reference when its lookup by marker line misses. The list is
+ * sorted by that line, but a disposed marker's line turns -1: erasing the screen (`clear`) disposes the
+ * markers first, and the search addon disposes one while its decoration's deletion is still pending
+ * (#8547). The missed decoration kept colouring whatever was printed on its row next (#12283).
+ */
+function removeDecorationsByReference(term: Terminal) {
+  const service = (term as unknown as { _core?: { _decorationService?: Partial<DecorationService> } })._core
+    ?._decorationService;
+  const list = service?._decorations;
+  const byLine = service?._lineCache?._decorationsByLine;
+  if (!list?._flushCleanupDeleted || !list._array || !byLine) return;
+  const remove = list.delete.bind(list);
+  list.delete = (decoration) => {
+    let removed = remove(decoration);
+    // Flush each deletion while its marker still has its line.
+    list._flushCleanupDeleted();
+    const index = removed ? -1 : list._array.indexOf(decoration);
+    if (index >= 0) {
+      list._array.splice(index, 1);
+      removed = true;
+    }
+    // The row xterm filed it under can be out of date too, after lines were inserted or deleted.
+    for (const [line, row] of byLine) {
+      const at = row.indexOf(decoration);
+      if (at >= 0) row.splice(at, 1);
+      if (!row.length) byLine.delete(line);
+    }
+    return removed;
+  };
 }
 
 /**
@@ -439,19 +472,12 @@ export class TerminalSession {
     // Promote active search decorations to the top layer so xterm's DOM renderer
     // keeps activeMatchBackground above `.xterm-selection` when FindBar holds focus.
     const registerDecoration = this.term.registerDecoration.bind(this.term);
-    // xterm deletes decorations lazily from a list sorted by marker line, and the search addon disposes a
-    // decoration's marker right after the decoration: the pending entry's line turns -1, the list is no
-    // longer sorted, and the next deletion before the flush misses, so that match stays painted after
-    // the search is closed (#8547). Flush each deletion while its marker still has its line.
-    const decorations = (
-      this.term as unknown as { _core?: { _decorationService?: { _decorations?: SortedDecorations } } }
-    )._core?._decorationService?._decorations;
+    removeDecorationsByReference(this.term);
     this.term.registerDecoration = (options) => {
       const active = this.searchDecorations?.activeMatchBackground;
       const isActive = !!active && options.backgroundColor?.toLowerCase() === active.toLowerCase();
       const d = registerDecoration(isActive ? { ...options, layer: "top" } : options);
       if (d && isActive) d.onRender((el) => el.classList.add(ACTIVE_SEARCH_DECORATION_CLASS));
-      d?.onDispose(() => decorations?._flushCleanupDeleted?.());
       return d;
     };
     const runSearch =
