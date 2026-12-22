@@ -86,35 +86,33 @@ pub fn mtime_ms(meta: &fs::Metadata) -> f64 {
 
 /// Case-insensitive natural ordering: `file2 < file10`, `a < B`.
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
-    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    // The unread tails: every step borrows from the names, so sorting a folder does not allocate here.
+    let (mut x, mut y) = (a, b);
     loop {
-        match (x.peek().copied(), y.peek().copied()) {
+        match (x.chars().next(), y.chars().next()) {
             (None, None) => break,
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
             (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
-                let take = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| {
-                    let mut s = String::new();
-                    while let Some(c) = it.peek().copied().filter(char::is_ascii_digit) {
-                        s.push(c);
-                        it.next();
-                    }
-                    s
-                };
-                let (n, m) = (take(&mut x), take(&mut y));
+                let split = |s: &str| s.bytes().position(|b| !b.is_ascii_digit()).unwrap_or(s.len());
+                let ((n, rest_x), (m, rest_y)) = (x.split_at(split(x)), y.split_at(split(y)));
                 let (nt, mt) = (n.trim_start_matches('0'), m.trim_start_matches('0'));
                 let ord = nt.len().cmp(&mt.len()).then_with(|| nt.cmp(mt)).then_with(|| n.len().cmp(&m.len()));
                 if ord != Ordering::Equal {
                     return ord;
                 }
+                (x, y) = (rest_x, rest_y);
             }
             (Some(c), Some(d)) => {
-                let ord = c.to_lowercase().cmp(d.to_lowercase());
+                let ord = if c.is_ascii() && d.is_ascii() {
+                    c.to_ascii_lowercase().cmp(&d.to_ascii_lowercase())
+                } else {
+                    c.to_lowercase().cmp(d.to_lowercase())
+                };
                 if ord != Ordering::Equal {
                     return ord;
                 }
-                x.next();
-                y.next();
+                (x, y) = (&x[c.len_utf8()..], &y[d.len_utf8()..]);
             }
         }
     }
