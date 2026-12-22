@@ -58,15 +58,15 @@
 .count:empty {
   display: none;
 }
-/* Narrow (a side-docked preview): the whitespace / highlighting pickers stay in the gear menu. */
-@container diff-editor (max-width: 640px) {
-  .select {
-    display: none;
-  }
+.viewerModes {
+  display: inline-flex;
+  border-radius: var(--radius-control);
+  box-shadow: inset 0 0 0 1px var(--border-button);
 }
 @container diff-editor (max-width: 520px) {
   .toolbar > .sep,
-  .toolbar > .inlineOption {
+  .statusTools > .inlineOption,
+  .toolbar > .leftInlineOption {
     display: none;
   }
 }
@@ -310,9 +310,32 @@
   background: var(--bg-hover);
   color: var(--fg);
 }
-.select {
-  height: var(--h-control);
-  font-size: var(--fs-small);
+.host :global(.cm-diffBreadcrumbs) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow: auto;
+  padding-inline: var(--space-2);
+  color: var(--fg-muted);
+  background: var(--bg-editor);
+}
+.host :global(.cm-diffBreadcrumbs:empty) {
+  display: none;
+}
+.host :global(.cm-diffBreadcrumbs button) {
+  white-space: nowrap;
+  padding: var(--space-1);
+  font: inherit;
+  border-radius: var(--radius-small);
+}
+.host :global(.cm-diffBreadcrumbs button:hover) {
+  background: var(--bg-toolbar-hover);
+}
+.host :global(.cm-diffHideLineNumbers .cm-lineNumbers),
+.host :global(.cm-diffHideLineNumbers .cm-diffNumbers-original),
+.host :global(.cm-diffHideLineNumbers .cm-diffNumbers-modified) {
+  display: none;
 }
 .host :global(.cm-diffArrows) {
   display: flex;
@@ -563,15 +586,20 @@
   border: 0;
   padding: 0 var(--space-1);
   background: none;
-  color: var(--fg-secondary);
+  color: var(--link);
   font: inherit;
   font-size: var(--fs-small);
   border-radius: var(--radius-small);
+  cursor: pointer;
 }
-.filesCounter:hover,
+.filesCounter:hover:not(:disabled),
 .filesCounter[aria-expanded="true"] {
-  background: var(--bg-hover);
-  color: var(--fg-strong);
+  color: var(--link-hover);
+  text-decoration: underline;
+}
+.filesCounter:disabled {
+  color: var(--fg-muted);
+  cursor: default;
 }
 .filesCounter:focus-visible {
   outline: 2px solid var(--focus-ring);
