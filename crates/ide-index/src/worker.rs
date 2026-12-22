@@ -415,7 +415,8 @@ impl Shared {
             by_dir.entry(dir).or_default().push(i);
         }
         let by_dir: Vec<(&str, Vec<usize>)> = by_dir.into_iter().collect();
-        let entries: Option<Vec<Vec<Indexed>>> = INDEX_POOL.install(|| {
+        // Without their symbols, which move from the snapshot into the index below.
+        let entries: Option<Vec<Vec<(FileEntry, usize)>>> = INDEX_POOL.install(|| {
             by_dir
                 .par_iter()
                 .map(|(dir, files)| {
@@ -440,7 +441,7 @@ impl Shared {
                             {
                                 return None;
                             }
-                            Some(snapshot.entry(i, root))
+                            Some((snapshot.file_entry(i, root), i))
                         })
                         .collect::<Option<Vec<_>>>()
                 })
@@ -451,23 +452,16 @@ impl Shared {
             return Err("cancelled");
         }
         let Some(entries) = entries else { return Err("file changed") };
-        let entries: Vec<(FileEntry, Vec<StoredSymbol>)> = entries.into_iter().flatten().collect();
-        let dirs: Vec<(Box<str>, PathBuf, u32)> = (0..snapshot.dirs_len())
-            .filter_map(|i| {
-                let rel = snapshot.dir(i);
-                (!rel.is_empty() && snapshot.dir_count(i) > 0).then(|| {
-                    let key = format!("{rel}/");
-                    (key.into_boxed_str(), root.join(rel), snapshot.dir_count(i))
-                })
-            })
-            .collect();
+        let entries: Vec<(FileEntry, usize)> = entries.into_iter().flatten().collect();
+        let hydrated = snapshot.len();
         let insert_started = Instant::now();
         let mut d = self.data.write();
-        d.load_bulk(entries, dirs);
+        snapshot.load_into(&mut d, entries, root);
+        d.shrink();
         drop(d);
         tracing::info!(
             mode = "snapshot",
-            snapshot_hydrated = snapshot.len(),
+            snapshot_hydrated = hydrated,
             discovered = 0usize,
             symbol_extractions = 0usize,
             load_ms = loaded.as_millis() as u64,
@@ -497,6 +491,9 @@ impl Shared {
             }
         }
         r.truncate(MAX_RECENT);
+        drop(r);
+        // The decoded snapshot is gone; hand its memory back as after a full scan.
+        ide_core::memory::release_free_pages();
         Ok(())
     }
 
@@ -1504,9 +1501,6 @@ impl<'a> ScanStaleRoots<'a> {
         (hit, comparisons)
     }
 }
-
-/// A file validated on a warm start, with its stored symbols.
-type Indexed = (FileEntry, Vec<StoredSymbol>);
 
 /// `Some(prev_hash)` when `f` is missing or stale in `d` (`None` inner hash when
 /// the file must be parsed fresh); `None` when `d` is already current for `f`.

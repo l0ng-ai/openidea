@@ -1,12 +1,12 @@
 //! Persistence of file records in redb, so a restart only re-parses changed files.
 
-use crate::data::{FileEntry, FileRecord, IndexData, StoredSymbol};
+use crate::data::{FileEntry, FileRecord, IndexData, Span, SpanSymbol, StoredSymbol};
 use crate::filter::{PathFilter, mtime_of};
 use ide_core::{Range, SymbolKind, TypeFlavor};
 use parking_lot::RwLock;
 use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition, TableError};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
@@ -173,6 +173,32 @@ struct FlatSymbol {
     flavor: Option<TypeFlavor>,
     range: Range,
     definition: bool,
+}
+
+impl FlatSymbol {
+    /// The symbol as spans of the snapshot's `text`, which [`Snapshot::valid`] checked
+    /// for the name and the container.
+    fn spans(&self, text: &str) -> SpanSymbol {
+        // Sliced here so that a corrupt span fails the start rather than a later query.
+        let start = self.bases_start as usize;
+        let bases = &text[start..start + self.bases_len as usize];
+        SpanSymbol {
+            name: Span { start: self.name_start, len: self.name_len },
+            container: match self.container_start {
+                u32::MAX => Span::NONE,
+                start => Span { start, len: self.container_len },
+            },
+            bases: if bases.bytes().all(|b| b == 0) {
+                Span::NONE
+            } else {
+                Span { start: self.bases_start, len: self.bases_len }
+            },
+            kind: self.kind,
+            range: self.range,
+            definition: self.definition,
+            flavor: self.flavor,
+        }
+    }
 }
 
 /// A columnar copy of the index for fast start-up: a handful of contiguous
@@ -376,10 +402,47 @@ impl Snapshot {
         &self.rels[start..self.rel_ends[file] as usize]
     }
 
+    /// The numbers of a file's symbols in [`Self::symbols`].
+    fn symbol_range(&self, file: usize) -> std::ops::Range<usize> {
+        let start = if file == 0 { 0 } else { self.meta[file - 1].sym_end as usize };
+        start..self.meta[file].sym_end as usize
+    }
+
+    /// One file without its symbols.
+    pub(crate) fn file_entry(&self, file: usize, root: &Path) -> FileEntry {
+        let meta = self.meta[file];
+        let rel = self.rel(file);
+        let record = FileRecord {
+            mtime: meta.mtime,
+            size: meta.size,
+            hash: meta.hash,
+            symbols: Vec::new(),
+            ignored: meta.ignored,
+        };
+        FileEntry::new(root.join(rel), rel.to_owned(), record).0
+    }
+
+    /// Fills an empty index with the snapshot's folders and `files`, each with the number it
+    /// has here. The snapshot's text moves into the index; the rest of it is freed.
+    pub(crate) fn load_into(self, data: &mut IndexData, files: Vec<(FileEntry, usize)>, root: &Path) {
+        let dirs: Vec<(Box<str>, PathBuf, u32)> = (0..self.dirs_len())
+            .filter_map(|i| {
+                let rel = self.dir(i);
+                (!rel.is_empty() && self.dir_count(i) > 0).then(|| {
+                    let key = format!("{rel}/");
+                    (key.into_boxed_str(), root.join(rel), self.dir_count(i))
+                })
+            })
+            .collect();
+        let files = files.into_iter().map(|(entry, file)| (entry, self.symbol_range(file))).collect();
+        let Self { text, symbols, .. } = self;
+        data.load_bulk(files, text, move |i, text| symbols[i].spans(text), dirs);
+    }
+
     pub(crate) fn entry(&self, file: usize, root: &Path) -> (FileEntry, Vec<StoredSymbol>) {
         let meta = self.meta[file];
-        let sym_start = if file == 0 { 0 } else { self.meta[file - 1].sym_end as usize };
-        let symbols = (sym_start..meta.sym_end as usize)
+        let symbols = self
+            .symbol_range(file)
             .map(|i| {
                 let s = self.symbols[i];
                 let name_start = s.name_start as usize;
