@@ -1743,7 +1743,6 @@ export function wrapAtMargin(text: string, caret: number, limit: number): { text
 export interface CommitRunner {
   /** Commit was asked for without a message: reported at the field. */
   emptyError: boolean;
-  clearEmptyError: () => void;
   /** Whether the Commit buttons are enabled. */
   canCommit: boolean;
   run: (push: boolean, rebaseFixup?: boolean) => Promise<void>;
@@ -1758,6 +1757,14 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
   const git = useCommitTargetsGit();
   const merging = useVcs((s) => s.branch?.operation === "merge");
   const [emptyError, setEmptyError] = useState(false);
+  // The message also changes outside the field: history, Amend, a finished commit.
+  useEffect(
+    () =>
+      useCommit.subscribe((s, previous) => {
+        if (s.message !== previous.message) setEmptyError(false);
+      }),
+    [],
+  );
   const busy = useCommit((s) => !!s.operation);
   const loadingAmend = useCommit((s) => s.amend && s.amendPreview?.status === "loading");
   const scope = useStagedRepositoryScope();
@@ -1775,7 +1782,6 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
   };
   return {
     emptyError,
-    clearEmptyError: () => setEmptyError(false),
     canCommit:
       hasAvailableRepo &&
       hasRepository &&
@@ -1849,10 +1855,7 @@ export function CommitMessageField({
     message,
     field,
     fieldAnchor,
-    onApplied: (nextMessage) => {
-      useCommit.setState({ message: nextMessage });
-      runner.clearEmptyError();
-    },
+    onApplied: (nextMessage) => useCommit.setState({ message: nextMessage }),
   });
 
   return (
@@ -1956,7 +1959,6 @@ export function CommitMessageField({
               ? wrapAtMargin(text, view.state.selection.main.head, cfg.bodyLimit)
               : null;
           useCommit.setState({ message: wrapped?.text ?? text });
-          runner.clearEmptyError();
           if (wrapped)
             view.dispatch({
               changes: { from: 0, to: view.state.doc.length, insert: wrapped.text },

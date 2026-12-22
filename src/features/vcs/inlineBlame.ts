@@ -1,4 +1,4 @@
-import { StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
+import { RangeSet, StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
 import {
   Decoration,
   EditorView,
@@ -9,7 +9,8 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import type { BlameLine } from "@/bindings";
-import { HEAVY_LIMIT, onEditorEvent, type EditorDocContext } from "@/editor/api";
+import { HEAVY_LIMIT, onEditorEvent, shownAgain, type EditorDocContext } from "@/editor/api";
+import { CoalescedRefresh } from "@/editor/coalescedRefresh";
 import { foldChipWidth } from "@/editor/core/cm/folding";
 import { executeAction } from "@/platform/actions";
 import { tx, useI18n } from "@/platform/i18n";
@@ -157,6 +158,9 @@ class BlameWidget extends WidgetType {
   /** Last offset applied, so the observer does not rewrite the style on every keystroke. */
   private appliedWidth = -1;
   private observer: MutationObserver | undefined;
+  private el: HTMLElement | undefined;
+  /** The text drawn, whose age ("2 minutes ago") is the one at creation. */
+  private readonly text: string;
 
   constructor(
     readonly line: BlameLine,
@@ -168,14 +172,16 @@ class BlameWidget extends WidgetType {
     readonly path: string,
   ) {
     super();
+    this.text = formatInlineBlame(line);
   }
 
   eq(other: BlameWidget) {
     return (
       this.blank === other.blank &&
       this.clickable === other.clickable &&
-      formatInlineBlame(other.line) === formatInlineBlame(this.line) &&
-      other.line.commit === this.line.commit
+      other.text === this.text &&
+      other.line.commit === this.line.commit &&
+      other.line.originPath === this.line.originPath
     );
   }
 
@@ -211,6 +217,11 @@ class BlameWidget extends WidgetType {
     inner.style.left = this.blank ? "0" : width ? `calc(3ch + ${width}px)` : "";
   }
 
+  /** Steps past the line end again: its messages can change width without a DOM change (zoom). */
+  measure() {
+    if (this.el) this.stepPastLineEnd(this.el);
+  }
+
   toDOM() {
     // A zero-width anchor with the label in an absolutely positioned inner box, the way the
     // code-vision hint (codeLens.ts) and plugin line-end messages (decorations.module.css) are
@@ -229,6 +240,9 @@ class BlameWidget extends WidgetType {
       inner.append(part);
     }
     el.append(inner);
+    this.el = el;
+    // Scrolled out and back, the same widget is drawn anew.
+    this.appliedWidth = -1;
     // The element is only measurable once CodeMirror has inserted it: defer to the next task, not a
     // nested frame, so a widget that goes away first simply skips.
     setTimeout(() => {
@@ -361,16 +375,38 @@ const inlineBlameField = StateField.define<DecorationSet>({
 /** Created once: every `EditorView.baseTheme` call mounts new CSS rules into the document. */
 const INLINE_BLAME_THEME = EditorView.baseTheme(inlineBlameTheme);
 
+/** What a blame stands on, null for a file without one: another commit makes the blame wrong, not
+    merely old. */
+function blameBase(path: string): string | null {
+  const vcs = useVcs.getState();
+  const repo = repoOf(path);
+  const status = statusOf(path);
+  if (
+    !vcs.available ||
+    !vcs.statusLoaded ||
+    repo === null ||
+    status?.unstaged === "untracked" ||
+    status?.unstaged === "ignored"
+  )
+    return null;
+  // Systems other than Git have no head commit: there the file's own change coming or going
+  // (committed, updated, rolled back) is what gives it another blame, as for annotations.
+  const own = vcsKindOf(repo) === "git" ? null : `${status?.staged}/${status?.unstaged}`;
+  return JSON.stringify([repo, vcs.heads[repo]?.headCommit, own]);
+}
+
 export function inlineBlame(ctx: EditorDocContext): Extension {
   if (ctx.virtual || ctx.readOnly) return [];
   const plugin = ViewPlugin.fromClass(
     class {
-      private timer: ReturnType<typeof setTimeout> | undefined;
       private readonly cache = new BlameCache();
+      /** Hidden when it was to ask: a label drawn while detached cannot measure its neighbours. */
+      private skipped = false;
       private readonly messages = new Map<string, Promise<string>>();
       private readonly off: (() => void)[];
-      private generation = 0;
-      private destroyed = false;
+      private refresh = this.newRefresh();
+      /** The `blameBase` of the label, the cache and the requests: all go when it changes. */
+      private base = blameBase(ctx.path);
       /** The element the pointer last moved over; the hover belongs to the label alone. */
       hoverTarget: EventTarget | null = null;
       line: BlameLine | undefined;
@@ -386,10 +422,14 @@ export function inlineBlame(ctx: EditorDocContext): Extension {
         this.off = [
           () => view.dom.removeEventListener("mousemove", onMove),
           useVcs.subscribe((s, prev) => {
-            if (s.version !== prev.version) this.invalidate();
+            const base = blameBase(ctx.path);
+            if (base !== this.base) {
+              this.base = base;
+              this.invalidate();
+            } else if (s.version !== prev.version) this.reload();
           }),
           onEditorEvent((e) => {
-            if (e.type === "docSaved" && e.path === ctx.path) this.invalidate();
+            if (e.type === "docSaved" && e.path === ctx.path) this.reload();
           }),
           onWorkflowSettingsChange(
             (s) => s.vcs.git.inlineBlame,
@@ -404,29 +444,32 @@ export function inlineBlame(ctx: EditorDocContext): Extension {
             (s) => s.vcs.git.inlineBlameClickable,
             () => {
               this.clear();
-              clearTimeout(this.timer);
-              ++this.generation;
-              void this.refresh();
+              this.restart();
+              void this.run(0);
             },
           ),
           useI18n.subscribe(() => this.invalidate()),
         ];
-        this.schedule();
+        this.refresh.schedule();
       }
 
       private enabled() {
-        const vcs = useVcs.getState();
-        const status = statusOf(ctx.path);
         return (
           workflowSettings().vcs.git.inlineBlame &&
           isTauri() &&
-          vcs.available &&
-          vcs.statusLoaded &&
-          !!repoOf(ctx.path) &&
-          status?.unstaged !== "untracked" &&
-          status?.unstaged !== "ignored" &&
+          this.base !== null &&
           this.view.state.doc.length <= HEAVY_LIMIT
         );
+      }
+
+      private newRefresh() {
+        return new CoalescedRefresh((ticket) => void this.run(ticket), 300);
+      }
+
+      /** Drops the scheduled request and the answers still to come. */
+      private restart() {
+        this.refresh.close();
+        this.refresh = this.newRefresh();
       }
 
       private clear() {
@@ -436,40 +479,42 @@ export function inlineBlame(ctx: EditorDocContext): Extension {
       }
 
       private invalidate() {
-        this.cache.clear();
         this.clear();
-        this.schedule();
+        this.restart();
+        this.reload();
+      }
+
+      /** Asks again, showing the current label until an answer replaces it. */
+      private reload() {
+        this.cache.clear();
+        this.refresh.schedule();
       }
 
       update(update: ViewUpdate) {
         if (update.docChanged || update.selectionSet) {
           this.line = undefined;
+          this.restart();
           // A caret move in a document whose blame is already loaded needs no git
           // call, so show it without the debounce that protects that call (#3396).
-          if (!update.docChanged && this.cache.peek(update.state.doc) !== undefined) {
-            clearTimeout(this.timer);
-            ++this.generation;
-            void this.refresh();
-          } else {
-            this.schedule();
-          }
+          if (!update.docChanged && this.cache.peek(update.state.doc) !== undefined) void this.run(0);
+          else this.refresh.schedule();
+        } else if (this.skipped && shownAgain(update)) {
+          this.restart();
+          void this.run(0);
         }
       }
 
-      private schedule() {
-        clearTimeout(this.timer);
-        ++this.generation;
-        this.timer = setTimeout(() => void this.refresh(), 300);
-      }
-
-      private async refresh() {
-        if (this.destroyed || !this.enabled()) return;
+      private async run(ticket: number) {
+        if (!this.enabled()) return this.clear();
+        this.skipped = !this.view.dom.isConnected;
+        if (this.skipped) return;
         const { doc, selection } = this.view.state;
         const caret = doc.lineAt(selection.main.head);
         if (doc.lineAt(selection.main.from).number !== doc.lineAt(selection.main.to).number) return;
-        const generation = this.generation;
+        const { refresh } = this;
+        let line: BlameLine | undefined;
         try {
-          const line = await this.cache.line(
+          line = await this.cache.line(
             doc,
             caret.number,
             async () => {
@@ -485,25 +530,33 @@ export function inlineBlame(ctx: EditorDocContext): Extension {
             },
             () => call(commands.vcsBlame(ctx.path, doc.toString(), null)),
           );
-          if (this.destroyed || generation !== this.generation || doc !== this.view.state.doc || !this.enabled())
-            return;
-          this.line = line;
-          if (this.line) {
-            const widget = Decoration.widget({
-              widget: new BlameWidget(
-                this.line,
-                caret.text.trim().length === 0,
-                workflowSettings().vcs.git.inlineBlameClickable,
-                ctx.path,
-              ),
-              // After a plugin's line-end message (side 1): git hint | lens | blame.
-              side: 2,
-            }).range(caret.to);
-            this.view.dispatch({ effects: setInlineBlame.of(Decoration.set([widget])) });
-          }
         } catch {
           // Repository removed, unborn HEAD, inaccessible file, etc.: leave the line undecorated.
         }
+        if (!refresh.current(ticket)) return;
+        this.skipped = !this.view.dom.isConnected;
+        if (this.skipped) return;
+        refresh.show(ticket);
+        if (!line) return this.clear();
+        const widget = Decoration.widget({
+          widget: new BlameWidget(
+            line,
+            caret.text.trim().length === 0,
+            workflowSettings().vcs.git.inlineBlameClickable,
+            ctx.path,
+          ),
+          // After a plugin's line-end message (side 1): git hint | lens | blame.
+          side: 2,
+        }).range(caret.to);
+        const next = Decoration.set([widget]);
+        const shown = this.view.state.field(inlineBlameField);
+        // The same label drawn again would only close its tooltip.
+        if (this.line && RangeSet.eq([shown], [next])) {
+          (shown.iter().value!.spec.widget as BlameWidget).measure();
+          return;
+        }
+        this.line = line;
+        this.view.dispatch({ effects: setInlineBlame.of(next) });
       }
 
       message(line: BlameLine): Promise<string> {
@@ -530,9 +583,7 @@ export function inlineBlame(ctx: EditorDocContext): Extension {
       }
 
       destroy() {
-        this.destroyed = true;
-        clearTimeout(this.timer);
-        this.cache.clear();
+        this.refresh.close();
         this.off.forEach((off) => off());
       }
     },
