@@ -49,12 +49,13 @@ impl HttpCookie {
         if secure && !is_secure(url) {
             return None;
         }
-        let attribute = parsed.domain().map(str::to_ascii_lowercase).filter(|d| !d.is_empty() && *d != host);
-        let domain = match &attribute {
-            // A single label (`com`) would reach every site under it.
-            Some(domain) if domain.contains('.') && is_subdomain(&host, domain) => domain.clone(),
+        // A public suffix (`com`, `co.uk`, `github.io`) would reach unrelated sites: only the host of
+        // that very name may set such a cookie, and only for itself.
+        let (domain, host_only) = match parsed.domain().map(str::to_ascii_lowercase).filter(|d| !d.is_empty()) {
+            None => (host, true),
+            Some(domain) if domain == host => (host, is_public_suffix(&domain)),
+            Some(domain) if is_subdomain(&host, &domain) && !is_public_suffix(&domain) => (domain, false),
             Some(_) => return None,
-            None => host.clone(),
         };
         let expires_ms = match parsed.max_age() {
             Some(age) => Some(now_ms + age.whole_seconds() as f64 * 1000.0),
@@ -63,8 +64,8 @@ impl HttpCookie {
         Some(Self {
             name: parsed.name().to_owned(),
             value: parsed.value().to_owned(),
-            host_only: attribute.is_none() && parsed.domain().is_none_or(str::is_empty),
             domain,
+            host_only,
             path: parsed.path().filter(|p| p.starts_with('/')).map_or_else(|| default_path(url), str::to_owned),
             secure,
             http_only: parsed.http_only() == Some(true),
@@ -92,6 +93,11 @@ impl HttpCookie {
 /// `host` lies below `domain`; never true of an IP address.
 fn is_subdomain(host: &str, domain: &str) -> bool {
     ip(host).is_none() && host.strip_suffix(domain).is_some_and(|rest| rest.ends_with('.'))
+}
+
+/// Listed in the Public Suffix List, or a top-level name it does not know (`localhost`, `test`).
+fn is_public_suffix(domain: &str) -> bool {
+    psl::suffix(domain.as_bytes()).is_some_and(|suffix| suffix.as_bytes() == domain.as_bytes())
 }
 
 fn ip(host: &str) -> Option<IpAddr> {
@@ -291,11 +297,34 @@ mod tests {
             ("a=1; Domain=other.com", "https://example.com/"),
             ("a=1; Domain=api.example.com", "https://example.com/"),
             ("a=1; Domain=com", "https://example.com/"),
+            ("a=1; Domain=co.uk", "https://foo.example.co.uk/"),
+            ("a=1; Domain=github.io", "https://me.github.io/"),
+            ("a=1; Domain=test", "http://app.test/"),
             ("a=1; Domain=0.0.1", "http://127.0.0.1/"),
             ("a=\u{1}", "https://example.com/"),
             ("=1", "https://example.com/"),
         ] {
             assert_eq!(received(header, from), None, "{header}");
+        }
+    }
+
+    #[test]
+    fn domains_below_a_public_suffix_are_shared() {
+        for (domain, from, other) in [
+            ("example.co.uk", "https://foo.example.co.uk/", "https://bar.example.co.uk/"),
+            ("app.test", "http://api.app.test/", "http://app.test/"),
+        ] {
+            let cookie = received(&format!("a=1; Domain={domain}"), from).unwrap();
+            assert!(cookie.matches(&url(other), NOW), "{domain}");
+        }
+        // The suffix's own host keeps its cookie to itself.
+        for (domain, own, below) in [
+            ("github.io", "https://github.io/", "https://me.github.io/"),
+            ("localhost", "http://localhost/", "http://app.localhost/"),
+        ] {
+            let cookie = received(&format!("a=1; Domain={domain}"), own).unwrap();
+            assert!(cookie.host_only && cookie.matches(&url(own), NOW), "{domain}");
+            assert!(!cookie.matches(&url(below), NOW), "{domain}");
         }
     }
 
