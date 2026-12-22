@@ -994,6 +994,7 @@ function EditorSurface({
       data-editor-focus={shown && !isTextInput(tab.input) ? "" : undefined}
       tabIndex={-1}
       aria-hidden={shown ? undefined : true}
+      data-kept-hidden={shown ? undefined : ""}
     >
       <EditorTabIdProvider value={tab.id}>
         <EditorShownProvider value={shown}>{children}</EditorShownProvider>
