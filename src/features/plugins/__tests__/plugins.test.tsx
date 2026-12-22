@@ -44,7 +44,7 @@ import {
 import { iconResolver, selectedIconTheme, useIconThemes } from "../iconThemes";
 import { markerIcon, placeMarkers } from "../lineMarkerGutter";
 import { IconThemesDetails } from "../corePoints";
-import { SecretsDetails } from "../secrets";
+import { SecretGroupDetails, SecretsDetails } from "../secrets";
 import { handleRuntimeEvent, startRuntimeUi, statusMenuItems, usePluginStatusItems } from "../runtimeUi";
 import { clearContext, evaluateWhen, getContext, setContext } from "@/platform/context";
 import { SettingsPageFocusContext } from "@/workbench/contributions";
@@ -1579,6 +1579,30 @@ describe("secrets", () => {
     await waitFor(() => expect(screen.getByText("Not set")).toBeInTheDocument());
     expect(await backend.secrets("ai")).toEqual([]);
   });
+
+  it("lists a group's stored entries and removes one", async () => {
+    const user = userEvent.setup();
+    const decl = { name: "credential", label: "Connection passwords" };
+    await backend.setSecret("db", "credential/one", "a");
+    await backend.setSecret("db", "credential/two", "b");
+    await backend.setSecret("db", "token", "c");
+    render(
+      <SecretGroupDetails
+        plugin={plugin({ id: "db" })}
+        items={[{ pluginId: "db", point: "secretGroups", key: "credential", decl }]}
+      />,
+    );
+    await user.click(await screen.findByText("Connection passwords"));
+    expect(await screen.findByText("one")).toBeInTheDocument();
+    expect(screen.queryByText("token")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Remove one" }));
+    await waitFor(() => expect(screen.queryByText("one")).not.toBeInTheDocument());
+    expect(screen.getByText("two")).toBeInTheDocument();
+    vi.spyOn(backend, "setSecret").mockRejectedValueOnce(new Error("keychain locked"));
+    await user.click(screen.getByRole("button", { name: "Remove two" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("keychain locked");
+  });
+
   it("translates plugin headings, badges and permissions on locale changes, preserving plugin text", async () => {
     const review = plugin({
       id: "review",
