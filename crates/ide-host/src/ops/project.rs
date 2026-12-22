@@ -53,15 +53,27 @@ pub fn own_name(root: &Path) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
+fn primary_name(root: &Path, project_name: &str) -> String {
+    let custom = project_name.trim();
+    if custom.is_empty() {
+        root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    } else {
+        custom.to_owned()
+    }
+}
+
+/// The project title shown in window tabs and OS title bars, without running Unity/Unreal root
+/// directory scans or cloning the full settings tree.
+pub fn display_name(project: &Project) -> String {
+    let primary = project.settings.read_effective(|s| primary_name(&project.root, &s.general.project_name));
+    let workspace = ide_workspace::workspace::Workspace::load(&project.root).ok().flatten();
+    workspace.as_ref().map(|w| w.display_name(&project.root, &primary, own_name)).unwrap_or(primary)
+}
+
 pub fn info(project: &Project) -> ProjectInfo {
     // What plugins contribute stays out of what the window shows and writes back.
     let settings = project.settings.own();
-    let custom = settings.general.project_name.trim();
-    let primary = if custom.is_empty() {
-        project.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-    } else {
-        custom.to_owned()
-    };
+    let primary = primary_name(&project.root, &settings.general.project_name);
     let workspace = ide_workspace::workspace::Workspace::load(&project.root).ok().flatten();
     ProjectInfo {
         trusted: project.is_trusted(),

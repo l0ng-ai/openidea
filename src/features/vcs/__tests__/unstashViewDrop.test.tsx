@@ -132,6 +132,7 @@ it("clears only the dialog's repository after confirmation", async () => {
   await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
   expect(mocks.clears).toEqual([]);
 
+  await waitFor(() => expect(clear).toBeEnabled());
   fireEvent.click(clear);
   expect(await screen.findByText("No stashes")).toBeInTheDocument();
   expect(mocks.clears).toEqual(["/p/b"]);
