@@ -23,6 +23,7 @@ import {
 import { call, isCancelled, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { libraryClassEntry, normalizeFolder, validateProjectStructure } from "@/platform/languageSettings";
 import { relativePath, useProject } from "@/platform/project";
+import { listingLibraries, useProjectRoots } from "@/platform/projectRoots";
 import {
   isMaterializedJavaCandidate,
   requestLibrarySourceOrigin,
@@ -297,6 +298,7 @@ export function activate(): () => void {
   /** The project whose libraries are shown (and `settled`). */
   let shownFor: string | null = null;
   const clear = () => {
+    useProjectRoots.setState({ librariesListed: false });
     disposeRoot();
     disposeReadOnly();
     disposeRoot = disposeReadOnly = () => {};
@@ -361,12 +363,14 @@ export function activate(): () => void {
       const reported = new Set(collected.map((g) => g.kind));
       show(mergeLibraryGroups([...collected, ...settled.filter((g) => !reported.has(g.kind))]));
     };
+    const listed = listingLibraries();
     const current = (request = nextRequestId());
     call(commands.sdkProjectLibraries(current, channel))
       .then((groups) => {
         if (id !== seq) return;
         collected = settled = groups;
         show(groups);
+        listed();
         showOpenedLibrary(useEditorRegistry.getState().active?.ctx.path ?? null);
       })
       .catch((e: unknown) => {

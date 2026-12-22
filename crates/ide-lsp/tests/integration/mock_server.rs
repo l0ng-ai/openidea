@@ -364,6 +364,7 @@ fn harness_languages_in(
             framework_files: Vec::new(),
             formatter: None,
             scratch_template: None,
+            injections: false,
             rainbow_brackets: Default::default(),
             editing: Default::default(),
             tree_sitter: None,

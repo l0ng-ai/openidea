@@ -40,7 +40,7 @@ import {
   useDiffFontZoomSurface,
 } from "./diffFontZoom";
 import { loadDiffOptions, saveDiffOptions } from "./diffOptions";
-import { codeSoftWraps, softWrapActive } from "@/editor/core/cm/prefs";
+import { codeSoftWraps } from "@/editor/core/cm/prefs";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
 import { registerSoftWrapSurface } from "@/workbench/softWrap";
@@ -355,11 +355,9 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   // Find (⌘F / ⌘R / ⌘G): the editor's find bar over each pane, as in IDEA's merge dialog.
   const find = usePaneFind(`merge:${paneId}`, rootRef, (pane) => paneView(FIND_PANES[pane]!), 1);
   const { keys: findPaneKeys, reset: resetFind } = find;
-  // Shared with the diff viewer's "Use Soft Wraps"; unset follows the editor's soft-wrap setting.
-  const editorSoftWrap = useProject((s) => softWrapActive(s.settings?.editor?.softWrap, editorPrefs(s.settings), path));
+  // Shared with the diff viewer’s "Use Soft Wraps" setting.
   const softWrapIndent = useProject((s) => editorPrefs(s.settings).general.softWrapIndent);
-  const [savedSoftWrap, setSavedSoftWrap] = useState(() => loadDiffOptions().softWrap);
-  const softWrap = savedSoftWrap ?? editorSoftWrap;
+  const [softWrap, setSoftWrap] = useState(() => loadDiffOptions().softWrap);
   const wrapRef = useRef({ on: softWrap, indent: softWrapIndent });
   useEffect(() => {
     wrapRef.current = { on: softWrap, indent: softWrapIndent };
@@ -368,7 +366,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   const toggleSoftWrap = useCallback(() => {
     const next = !wrapRef.current.on;
     saveDiffOptions({ ...loadDiffOptions(), softWrap: next });
-    setSavedSoftWrap(next);
+    setSoftWrap(next);
   }, []);
   const autoApplyRef = useRef(autoApply);
   useEffect(() => {

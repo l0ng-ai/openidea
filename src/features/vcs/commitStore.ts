@@ -156,6 +156,7 @@ export function sameCommitDraft(a: CommitState, b: CommitState): boolean {
     a.amendPreview === b.amendPreview &&
     a.amendTarget === b.amendTarget &&
     a.checks === b.checks &&
+    a.dialogList === b.dialogList &&
     a.excludedStagedRepos === b.excludedStagedRepos &&
     a.groupByRepo === b.groupByRepo &&
     a.excludedHunks === b.excludedHunks &&
@@ -515,7 +516,7 @@ export async function setAmend(on: boolean, target: EarlierAmend | null = null) 
   const last = [...new Set(messages.map((m) => m.replace(/\s+$/, "")).filter((m) => m.trim()))].join("\n");
   const beforeMessage = useCommit.getState().message;
   if (last && beforeMessage.trim() !== last.trim()) {
-    if (!amendData) rememberMessage(beforeMessage);
+    if (beforeMessage !== amendData?.amend) rememberMessage(beforeMessage);
     amendData = { before: amendData?.before ?? beforeMessage, amend: last };
     useCommit.setState((s) => ({ message: last, focusTick: s.focusTick + 1 }));
   }

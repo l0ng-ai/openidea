@@ -33,6 +33,7 @@ use translate::{Translator, Update};
 
 use crate::SESSION_STATE_UPDATE;
 use crate::provider::ProviderSpec;
+use crate::security;
 
 /// How long the CLI gets to answer a control request.
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -1756,18 +1757,17 @@ impl Session {
         shim.notify(std::mem::take(&mut updates));
         let token = CancellationToken::new();
         proc.asks.lock().insert(request_id.to_owned(), token.clone());
+        let explicit = explicit_ask(req);
         let ask = |call: Value, options: Value| {
+            let mut params = json!({ "sessionId": session, "toolCall": call, "options": options });
+            if let Some(explicit) = &explicit {
+                params["_meta"] = json!({ security::EXPLICIT_ASK: explicit });
+            }
             let client = client.clone();
             let token = token.clone();
-            let session = session.clone();
             async move {
-                let r: Result<Value, RpcError> = client
-                    .request(
-                        "session/request_permission",
-                        json!({ "sessionId": session, "toolCall": call, "options": options }),
-                        Some(token),
-                    )
-                    .await;
+                let r: Result<Value, RpcError> =
+                    client.request("session/request_permission", params, Some(token)).await;
                 r.ok()
                     .filter(|v| v.pointer("/outcome/outcome").and_then(Value::as_str) == Some("selected"))
                     .and_then(|v| v.pointer("/outcome/optionId").and_then(Value::as_str).map(str::to_owned))
@@ -1783,7 +1783,7 @@ impl Session {
                 },
             )
         } else {
-            let options = permission_options(&name);
+            let options = permission_options(&name, explicit.is_some());
             let chosen = ask(call, options).await;
             permission_result(&name, &input, &tool_use, req.get("permission_suggestions"), chosen.as_deref())
         };
@@ -1794,8 +1794,16 @@ impl Session {
     }
 }
 
-/// The options of a permission request for tool `name`.
-fn permission_options(name: &str) -> Value {
+/// Set when a hook or an `ask` rule of the user's Claude Code settings wants this call
+/// confirmed, which holds in every permission mode; with the reason the hook gives.
+fn explicit_ask(req: &Value) -> Option<Value> {
+    let kind = req.get("decision_reason_type").and_then(Value::as_str)?;
+    matches!(kind, "hook" | "rule").then(|| json!({ "reason": req.get("decision_reason") }))
+}
+
+/// The options of a permission request for tool `name`. An `explicit` ask comes again for
+/// every call, whatever the session allows.
+fn permission_options(name: &str, explicit: bool) -> Value {
     if name == "ExitPlanMode" {
         return json!([
             { "optionId": "plan-accept-edits", "name": "Yes, and accept edits", "kind": "allow_always" },
@@ -1803,11 +1811,12 @@ fn permission_options(name: &str) -> Value {
             { "optionId": "reject", "name": "No, keep planning", "kind": "reject_once" },
         ]);
     }
-    json!([
-        { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
-        { "optionId": "allow-always", "name": "Allow for this session", "kind": "allow_always" },
-        { "optionId": "reject", "name": "Reject", "kind": "reject_once" },
-    ])
+    let mut options = vec![json!({ "optionId": "allow", "name": "Allow", "kind": "allow_once" })];
+    if !explicit {
+        options.push(json!({ "optionId": "allow-always", "name": "Allow for this session", "kind": "allow_always" }));
+    }
+    options.push(json!({ "optionId": "reject", "name": "Reject", "kind": "reject_once" }));
+    Value::Array(options)
 }
 
 /// The CLI's `PermissionResult` for the option the user chose (`None`: cancelled).

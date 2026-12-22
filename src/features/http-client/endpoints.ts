@@ -10,6 +10,7 @@ import { notifications, onEndpointsChanged, searchEndpoints, type EndpointEntry 
 import { aspnetEndpointsOf, aspnetHost } from "./aspnet/routeIndex";
 import { appendGeneratedRequests } from "./generatedRequests";
 import { headerCompletion } from "./headers";
+import { scriptCompletion } from "./scriptCompletion";
 import { applyHostVariable } from "./hostVariable";
 import { nodeEndpointsOf } from "./node/routeIndex";
 import { phpEndpointsOf } from "./php/routeIndex";
@@ -168,6 +169,7 @@ export function endpointEditorExtension(ctx: EditorDocContext): Extension {
     return EditorState.languageData.of(() => [
       { openideaCompletion: endpointCompletion },
       { openideaCompletion: headerCompletion },
+      { openideaCompletion: scriptCompletion },
     ]);
   if (ctx.virtual) return [];
   return [

@@ -70,7 +70,9 @@ import {
   type MarkerDeps,
 } from "./implementationGutter";
 import { importBindings } from "./inheritanceGraph";
-import { registerPendingEdits, setLibraryRoots } from "@/editor/api";
+import { markLibraryFile, registerPendingEdits, setLibraryRoots } from "@/editor/api";
+import { useProject } from "@/platform/project";
+import { useProjectRoots } from "@/platform/projectRoots";
 
 const ALL = enabledGroups({ showGutterIcons: true, gutterIconsDisabled: [] });
 
@@ -1867,6 +1869,25 @@ describe("Rust: trait and impl markers", () => {
     } finally {
       setInvokeRoute(null);
     }
+  });
+
+  it("forgets the markers of a library source once its module is linked to the project", () => {
+    watchChanges();
+    const path = "/linked/src/Service.java";
+    const doc = Text.of(["interface Service {}"]);
+    useProject.setState({ project: { root: "/p" } as never });
+    markLibraryFile(path);
+    const before = markersOf(path, doc);
+    expect(markersOf(path, doc)).toBe(before);
+    useProjectRoots.setState({
+      root: "/p",
+      librariesListed: true,
+      linkedModules: ["/linked"],
+      detected: [{ path: "linked", kind: "source", detectedFrom: "/linked/pom.xml" }],
+    });
+    expect(markersOf(path, doc)).not.toBe(before);
+    useProjectRoots.setState({ root: null, librariesListed: false, linkedModules: [], detected: [] });
+    useProject.setState({ project: null });
   });
 
   it("asks the ↑ lookups of candidates near the viewport only", () => {

@@ -83,7 +83,7 @@ describe("diff viewer providers", () => {
     h.reveal("left", 1);
     expect(h.focusedPane().side).toBe("left");
 
-    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Diff Options" }));
     expect(await screen.findByRole("menuitem", { name: "Show Review Threads" })).toBeTruthy();
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
 
