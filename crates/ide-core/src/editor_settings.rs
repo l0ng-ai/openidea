@@ -546,6 +546,15 @@ pub struct LanguageCodeStyle {
     /// SQL › Case › Identifiers (unquoted names): `upper` | `lower` | `keep`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub identifier_case: Option<String>,
+    /// SQL › Wrapping: preserve existing breaks and wrap INSERT lists at the margin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_existing_line_breaks: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrap_columns: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrap_values: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub align_columns: Option<bool>,
     /// Java: organize imports switches to a wildcard import once this many
     /// classes of one package are used (jdtls `starThreshold`; IDEA's default
     /// 5; unset keeps the language server's default).
@@ -784,5 +793,23 @@ mod sticky_lines_tests {
         assert!(!hidden.show_diagnostic_source_on_hover);
         let serialized = serde_json::to_value(&hidden).unwrap();
         assert_eq!(serialized["showDiagnosticSourceOnHover"], false);
+    }
+}
+
+#[cfg(test)]
+mod sql_wrapping_tests {
+    use super::LanguageCodeStyle;
+    use serde_json::json;
+
+    #[test]
+    fn sql_wrapping_round_trips_without_rewriting_old_styles() {
+        for style in [
+            json!({"keywordCase": "lower", "hardWrapAt": 90}),
+            json!({"keepExistingLineBreaks": true, "wrapColumns": true, "wrapValues": false,
+                   "alignColumns": false, "hardWrapAt": 80}),
+        ] {
+            let decoded: LanguageCodeStyle = serde_json::from_value(style.clone()).unwrap();
+            assert_eq!(serde_json::to_value(decoded).unwrap(), style);
+        }
     }
 }

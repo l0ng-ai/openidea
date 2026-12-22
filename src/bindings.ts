@@ -15336,6 +15336,11 @@ export type LanguageCodeStyle_Deserialize = {
 	keywordCase?: string | null,
 	/**  SQL › Case › Identifiers (unquoted names): `upper` | `lower` | `keep`. */
 	identifierCase?: string | null,
+	/**  SQL › Wrapping: preserve existing breaks and wrap INSERT lists at the margin. */
+	keepExistingLineBreaks?: boolean | null,
+	wrapColumns?: boolean | null,
+	wrapValues?: boolean | null,
+	alignColumns?: boolean | null,
 	/**
 	 *  Java: organize imports switches to a wildcard import once this many
 	 *  classes of one package are used (jdtls `starThreshold`; IDEA's default
@@ -15389,6 +15394,11 @@ export type LanguageCodeStyle_Serialize = {
 	keywordCase?: string | null,
 	/**  SQL › Case › Identifiers (unquoted names): `upper` | `lower` | `keep`. */
 	identifierCase?: string | null,
+	/**  SQL › Wrapping: preserve existing breaks and wrap INSERT lists at the margin. */
+	keepExistingLineBreaks?: boolean | null,
+	wrapColumns?: boolean | null,
+	wrapValues?: boolean | null,
+	alignColumns?: boolean | null,
 	/**
 	 *  Java: organize imports switches to a wildcard import once this many
 	 *  classes of one package are used (jdtls `starThreshold`; IDEA's default
