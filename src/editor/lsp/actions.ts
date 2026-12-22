@@ -18,7 +18,13 @@ import { maybeEditorService } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
 import { validateLanguages } from "@/platform/languageSettings";
 import type { ExternalFormatter, Settings } from "@/bindings";
-import { basicCompletion, smartTypeCompletion } from "./completion";
+import {
+  basicCompletion,
+  chooseLookupItemReplace,
+  LOOKUP_VISIBLE,
+  REPLACE_ACTION,
+  smartTypeCompletion,
+} from "./completion";
 import { SMART_TYPE_LANGUAGES } from "./smartCompletion";
 import { triggerSignatureHelp } from "./signature";
 import { quickDefinition, quickDocumentation } from "./hover";
@@ -435,6 +441,10 @@ export function registerLspActions(): () => void {
       (v) => smartTypeCompletion(v),
       (v) => editableDiffDoc(v) && SMART_TYPE_LANGUAGES.has(docOf(v)!.language),
     ),
+    editorAction(REPLACE_ACTION, "Choose Lookup Item Replace", "Code Completion", chooseLookupItemReplace, {
+      when: `editorTextFocus && ${LOOKUP_VISIBLE}`,
+      keywords: ["accept suggestion", "Tab"],
+    }),
     alsoInDiff(
       editorAction("code.parameterInfo", "Parameter Info", "Code", (v) => triggerSignatureHelp(v, true)),
       (v) => triggerSignatureHelp(v, true),
