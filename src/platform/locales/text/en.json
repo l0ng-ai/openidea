@@ -5194,6 +5194,7 @@
   "Read files in the open project": "Read files in the open project",
   "Read files under {path}, outside the project": "Read files under {path}, outside the project",
   "Read first {count} lines of {paths}": "Read first {count} lines of {paths}",
+  "Read memory, CPU and thread counts of programs you run or debug in trusted projects": "Read memory, CPU and thread counts of programs you run or debug in trusted projects",
   "Read repository HEAD": "Read repository HEAD",
   "Read stdout and stderr output from Run and Debug consoles in trusted projects": "Read stdout and stderr output from Run and Debug consoles in trusted projects",
   "Read table structures of connected database sources in trusted projects, without rows or passwords": "Read table structures of connected database sources in trusted projects, without rows or passwords",

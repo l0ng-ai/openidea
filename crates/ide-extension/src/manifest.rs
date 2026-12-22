@@ -189,6 +189,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "websocket-ready",
     "run-started",
     "run-output",
+    "run-metrics",
     "run-exited",
     "terminal-exited",
     "content-tab-action",
@@ -480,6 +481,9 @@ impl Manifest {
             if matches!(cap, Capability::Agents) {
                 self.needs_api(&format!("capability `{cap}`"), 18)?;
             }
+            if matches!(cap, Capability::RunMetrics) {
+                self.needs_api(&format!("capability `{cap}`"), 26)?;
+            }
             if matches!(cap, Capability::RunOutput | Capability::CodeSemantics) {
                 self.needs_api(&format!("capability `{cap}`"), 21)?;
             }
@@ -554,7 +558,7 @@ impl Manifest {
             {
                 self.needs_api(&format!("`{event}`"), 21)?;
             }
-            if matches!(event, ActivationEvent::Event(kind) if kind == "problems-changed-paths" || kind == "window-focused")
+            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "problems-changed-paths" | "window-focused" | "run-metrics"))
             {
                 self.needs_api(&format!("`{event}`"), 26)?;
             }
@@ -1415,6 +1419,22 @@ mod net_ask_api_tests {
                     assert!(parsed.unwrap_err().contains("new in plugin API 1.18"), "{kind} {engine}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn run_metrics_needs_api_1_26() {
+        for declaration in ["[capabilities]\noptional = ['run.metrics']", "activation = ['on-event:run-metrics']"] {
+            let manifest = |api| {
+                format!(
+                    "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nengines.openidea = '{api}'\n{declaration}\n"
+                )
+            };
+            assert!(
+                Manifest::parse(&manifest("^1.25")).unwrap_err().contains("new in plugin API 1.26"),
+                "{declaration}"
+            );
+            Manifest::parse(&manifest("^1.26")).unwrap();
         }
     }
 

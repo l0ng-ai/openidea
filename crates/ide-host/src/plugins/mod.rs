@@ -2895,6 +2895,7 @@ impl PluginHost {
                         e,
                         WorkbenchEvent::RunStarted(_)
                             | WorkbenchEvent::RunOutput(_)
+                            | WorkbenchEvent::RunMetrics(_)
                             | WorkbenchEvent::RunExited(_)
                             | WorkbenchEvent::TerminalExited(_)
                             | WorkbenchEvent::ContentTabAction(_)
@@ -3313,6 +3314,7 @@ impl PluginHost {
                     k,
                     EventKind::RunStarted
                         | EventKind::RunOutput
+                        | EventKind::RunMetrics
                         | EventKind::RunExited
                         | EventKind::TerminalExited
                         | EventKind::ContentTabAction
@@ -5234,6 +5236,50 @@ mod tests {
         host.flush_events_at(posted + delay);
         assert!(host.queues.lock().is_empty(), "the original file deadline must still apply");
         assert!(host.wait_events(Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn run_metrics_can_only_come_from_the_host() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host =
+            PluginHost::new(tmp.path().join("plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
+        let wasm =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/run-output/dist/plugin.wasm");
+        for id in ["first", "second"] {
+            let dir = tmp.path().join(id);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::copy(&wasm, dir.join("plugin.wasm")).unwrap();
+            std::fs::write(
+                dir.join("plugin.toml"),
+                format!(
+                    r#"id = "{id}"
+name = "{id}"
+version = "0.1.0"
+engines.openidea = "^1.26"
+wasm = "plugin.wasm"
+activation = ["on-event:run-metrics"]
+[capabilities]
+optional = ["run.metrics"]
+"#
+                ),
+            )
+            .unwrap();
+            host.install_from_dir(&dir, &Consent::all()).unwrap();
+        }
+        let event = WorkbenchEvent::RunMetrics(ide_plugin::RunMetricsEvent::Started {
+            id: "run-1".into(),
+            kind: "run".into(),
+            at_ms: 12,
+        });
+        host.post_window_events("main", vec![event.clone()], None);
+        assert!(host.queues.lock().is_empty());
+        host.post_events(Some("main"), vec![event.clone()]);
+        let queues = host.queues.lock();
+        for id in ["first", "second"] {
+            assert_eq!(queues[&(id.into(), Some("main".into()))].events, [event.clone()]);
+        }
+        let kinds = BTreeSet::from([EventKind::RunMetrics]);
+        assert!(!PluginHost::should_soft_cancel(Some(&kinds), &kinds));
     }
 
     #[test]

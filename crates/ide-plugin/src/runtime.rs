@@ -1495,6 +1495,10 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
             kind: "run-output".into(),
             data: serde_json::to_string(&value).unwrap(),
         }),
+        WorkbenchEvent::RunMetrics(value) => wit_events::Event::Other(wit_types::Extension {
+            kind: "run-metrics".into(),
+            data: serde_json::to_string(&value).unwrap(),
+        }),
         WorkbenchEvent::RunExited(value) => wit_events::Event::Other(wit_types::Extension {
             kind: "run-exited".into(),
             data: serde_json::to_string(&value).unwrap(),

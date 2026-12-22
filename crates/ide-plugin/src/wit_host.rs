@@ -2412,7 +2412,7 @@ impl events::Host for StoreData {
         {
             return Ok(Err(to_wit(e)));
         }
-        if matches!(kind, EventKind::ProblemsChangedPaths | EventKind::WindowFocused)
+        if matches!(kind, EventKind::ProblemsChangedPaths | EventKind::WindowFocused | EventKind::RunMetrics)
             && let Err(e) = self.host.require_api(kind.name(), 26)
         {
             return Ok(Err(to_wit(e)));

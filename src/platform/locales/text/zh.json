@@ -9292,6 +9292,7 @@
   "Read replies aloud when they finish": "回复完成后自动朗读",
   "Read repository HEAD": "读取仓库 HEAD",
   "Read repository URL": "读取仓库 URL",
+  "Read memory, CPU and thread counts of programs you run or debug in trusted projects": "在受信任的项目中读取你运行或调试的程序的内存占用、CPU 使用率和线程数",
   "Read stdout and stderr output from Run and Debug consoles in trusted projects": "在受信任的项目中读取运行和调试控制台的标准输出和标准错误",
   "Read table structures of connected database sources in trusted projects, without rows or passwords": "读取受信任项目中已连接数据源的表结构，不读取数据行或密码",
   "Read the clipboard's text and images when you run one of its commands": "在你运行它的命令时读取剪贴板中的文本和图片",
