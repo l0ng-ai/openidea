@@ -730,8 +730,32 @@ pub fn pick_jdk(jdks: &[Jdk], release: Option<u32>) -> Option<&Jdk> {
 /// Java version a Maven / Gradle module targets: the compiler plugin's `<release>`,
 /// `<maven.compiler.release|source|target>`, else `<java.version>` (which reaches the compiler
 /// through a parent such as spring-boot-starter-parent), Gradle toolchains
-/// (`JavaLanguageVersion.of(21)`) or `sourceCompatibility`.
+/// (`JavaLanguageVersion.of(21)`) or `sourceCompatibility`. A module that sets none inherits
+/// it from the build one folder up: the Maven parent it names, or the enclosing Gradle build.
 pub fn project_java_version(module_dir: &Path) -> Option<u32> {
+    own_java_version(module_dir).or_else(|| {
+        let parent = module_dir.parent()?;
+        inherits_build_of(module_dir, parent).then(|| project_java_version(parent)).flatten()
+    })
+}
+
+/// Whether `module` takes its build settings from the build in `parent`: its pom's `<parent>`
+/// is the pom there, or it is a Gradle subproject of the build there.
+fn inherits_build_of(module: &Path, parent: &Path) -> bool {
+    let read = |dir: &Path, name: &str| std::fs::read_to_string(dir.join(name)).ok();
+    if let (Some(pom), Some(parent_pom)) = (read(module, "pom.xml"), read(parent, "pom.xml")) {
+        let declared = pom
+            .split_once("<parent>")
+            .and_then(|(_, rest)| rest.split_once("</parent>"))
+            .and_then(|(block, _)| xml_value(block, "artifactId"));
+        return declared.is_some_and(|id| parent_pom.contains(&format!("<artifactId>{id}</artifactId>")));
+    }
+    let gradle = |dir: &Path, names: &[&str]| names.iter().any(|n| dir.join(n).is_file());
+    gradle(module, &["build.gradle.kts", "build.gradle"])
+        && gradle(parent, &["settings.gradle.kts", "settings.gradle", "build.gradle.kts", "build.gradle"])
+}
+
+fn own_java_version(module_dir: &Path) -> Option<u32> {
     let read = |name: &str| std::fs::read_to_string(module_dir.join(name)).ok();
     if let Some(pom) = read("pom.xml") {
         for tag in
@@ -1717,6 +1741,54 @@ echo 'openjdk version 1.8'
         assert_eq!(pick_jdk(&jdks, None).unwrap().major, 25);
         assert!(pick_jdk(&[], Some(21)).is_none());
         assert_eq!(java_executable(Path::new("/jdk21")), Path::new("/jdk21/bin").join(crate::exe("java")));
+    }
+
+    #[test]
+    fn project_java_version_inherits_from_the_parent_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("pom.xml"),
+            "<project><artifactId>shop-parent</artifactId><properties><maven.compiler.source>17</maven.compiler.source></properties></project>",
+        )
+        .unwrap();
+        let module = root.join("shop-web");
+        std::fs::create_dir(&module).unwrap();
+        std::fs::write(
+            module.join("pom.xml"),
+            "<project><parent><artifactId>shop-parent</artifactId></parent><artifactId>shop-web</artifactId></project>",
+        )
+        .unwrap();
+        assert_eq!(project_java_version(&module), Some(17));
+
+        // A parent from elsewhere (spring-boot-starter-parent) is not the pom one folder up.
+        std::fs::write(
+            module.join("pom.xml"),
+            "<project><parent><artifactId>spring-boot-starter-parent</artifactId></parent></project>",
+        )
+        .unwrap();
+        assert_eq!(project_java_version(&module), None);
+
+        // A module that sets its own version keeps it.
+        std::fs::write(
+            module.join("pom.xml"),
+            "<project><parent><artifactId>shop-parent</artifactId></parent><properties><java.version>21</java.version></properties></project>",
+        )
+        .unwrap();
+        assert_eq!(project_java_version(&module), Some(21));
+
+        // A Gradle subproject takes the toolchain of the build above it.
+        let gradle = tmp.path().join("gradle");
+        let app = gradle.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(gradle.join("settings.gradle.kts"), "include(\"app\")").unwrap();
+        std::fs::write(
+            gradle.join("build.gradle.kts"),
+            "java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }",
+        )
+        .unwrap();
+        std::fs::write(app.join("build.gradle.kts"), "plugins { java }").unwrap();
+        assert_eq!(project_java_version(&app), Some(21));
     }
 
     #[test]
