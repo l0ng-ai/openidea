@@ -438,6 +438,7 @@ const ICONS = {
   grid: "openidea/general/grid",
   eyedropper: "openidea/general/eyedropper",
   archive: "openidea/general/archive",
+  cookie: "openidea/general/cookie",
   minimize: "general/openInToolWindow",
   "main-menu": "openidea/general/mainMenu",
   "window-minimize": "openidea/general/windowMinimize",

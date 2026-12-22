@@ -4,6 +4,7 @@
 //! @host = example.com          # file variable
 //! ### Get user                 # separator; the rest of the line names the request
 //! # @name getUser              # explicit name
+//! # @no-cookie-jar             # do not save the cookies it receives
 //! GET https://{{host}}/users/1
 //! Accept: application/json
 //!
@@ -77,6 +78,8 @@ pub struct RawRequest {
     /// `< {% … %}` and `< path` above the request line, in file order.
     pub pre_scripts: Vec<Script>,
     pub handlers: Vec<Script>,
+    /// `# @no-cookie-jar` above the request line.
+    pub no_cookie_jar: bool,
 }
 
 /// `import path` as written. `line` is 0-based.
@@ -140,11 +143,20 @@ fn is_comment(line: &str) -> bool {
     t.starts_with('#') || t.starts_with("//")
 }
 
+/// A comment's text, without its `#` or `//`.
+fn comment_text(line: &str) -> Option<&str> {
+    let t = line.trim_start();
+    t.strip_prefix('#').or_else(|| t.strip_prefix("//")).map(str::trim_start)
+}
+
+/// `# @no-cookie-jar` / `// @no-cookie-jar`, a note after it allowed.
+fn is_no_cookie_jar(line: &str) -> bool {
+    comment_text(line).and_then(|t| t.split_whitespace().next()) == Some("@no-cookie-jar")
+}
+
 /// `# @name foo` / `// @name foo` / `# @name=foo`.
 fn name_tag(line: &str) -> Option<String> {
-    let t = line.trim_start();
-    let rest = t.strip_prefix('#').or_else(|| t.strip_prefix("//"))?.trim_start();
-    let rest = rest.strip_prefix("@name")?;
+    let rest = comment_text(line)?.strip_prefix("@name")?;
     let name = rest.trim_start_matches([' ', '\t', '=']).trim();
     (!name.is_empty() && (rest.starts_with([' ', '\t', '=']))).then(|| name.to_owned())
 }
@@ -320,6 +332,7 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
         // pre-request scripts. Lines inside `< {% … %}` are script text, not a
         // request line, `@var`, `# @name`, `import`, or `run`.
         let mut pre_scripts = Vec::new();
+        let mut no_cookie_jar = false;
         let mut request = None;
         let mut script_line = None;
         let first_entry = file.entries.len();
@@ -351,6 +364,8 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
             }
             if let Some(n) = name_tag(line) {
                 name = Some(n);
+            } else if is_no_cookie_jar(line) {
+                no_cookie_jar = true;
             } else if let Some(v) = file_variable(line) {
                 file.variables.push(v);
             } else if line.trim().is_empty() || is_comment(line) {
@@ -500,6 +515,7 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
             body,
             pre_scripts,
             handlers,
+            no_cookie_jar,
         }));
     }
     Ok(file)
