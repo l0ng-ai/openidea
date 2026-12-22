@@ -299,7 +299,7 @@ export function openDocLink(href: string) {
   if (target) {
     void openCodeLocation(target.path, { line: target.line, col: target.col });
   } else if (/^https?:\/\//i.test(href)) {
-    void openExternalUrl(href).catch(() => {});
+    void openExternalUrl(href, { allowHandlers: true }).catch(() => {});
   }
 }
 

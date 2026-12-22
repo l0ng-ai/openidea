@@ -2372,9 +2372,11 @@ In tests, `MockHost::set_conflicts` lists the files in conflict and
 ### URL handlers (API 1.26)
 
 `[[contributes.urlHandlers]]` lets an enabled plugin open matching
-`http:`/`https:` links clicked anywhere in the IDE (Agent chat, Markdown
-previews, editors, consoles) inside a plugin tab instead of launching the
-system browser:
+`http:`/`https:` content links clicked in the IDE (Agent chat, Markdown/RST
+previews, code editors, hover/Quick Docs, and Run/Debug/Logcat/Notebook
+output) inside a plugin tab instead of launching the system browser. Sign-in
+and OAuth links, terminal sign-in sessions, DevTools, deployment URLs, and
+IDE/plugin-initiated `host::open_url` calls always go straight to the browser:
 
 ```toml
 [[contributes.commands]]
@@ -2386,19 +2388,29 @@ hidden = true
 hosts = ["slack.com", "*.slack.com", "files.slack.com"]
 pathPrefixes = ["/archives/", "/client/", "/docs/", "/canvas/", "/files/"]
 command = "open-url"
+
+[capabilities.reasons]
+"url.handle:*.slack.com" = "Opens clicked Slack channels, threads, and Canvases inside OpenIDEA."
 ```
 
 `hosts` lists exact hostnames or single-level leading-subdomain wildcards
 (`"*.example.com"`; bare `"*"` and top-level wildcards such as `"*.com"` are
-rejected). `pathPrefixes` is optional and restricts matching to URL paths
-starting with one of the declared prefixes. When a matching link is clicked,
-the IDE runs `command` with the clicked URL as its string argument:
+rejected). Each declared host automatically derives a medium-risk
+`url.handle:<host>` permission shown during install consent, re-prompted when
+an update adds new hosts, and individually toggleable in **Settings › Plugins ›
+Permissions** (declining a host leaves the rest of the plugin working).
+`pathPrefixes` is optional and restricts matching to URL paths starting with
+one of the declared prefixes. When a matching content link is clicked and its
+host permission is granted, the IDE runs `command` with the clicked URL as its
+string argument:
 
 - Returning `Ok(None)` (or any string other than `"unhandled"`) claims the link.
-- Returning `Ok(Some("unhandled".into()))` — or failing — falls back silently to
-  the next matching handler or the system browser.
-- URLs opened by a plugin itself via `host::open_url` bypass URL handlers so
-  explicit "Open in Browser" actions never loop back into the plugin.
+- Returning `Ok(Some("unhandled".into()))`, failing, or exceeding the short
+  click timeout (2 seconds, cancelling the request) falls back cleanly to the
+  next matching handler or the system browser.
+- Right-clicking a link offers **Open in Browser** outside plugins, and URLs
+  opened via `host::open_url` go directly to the browser without invoking
+  handlers.
 
 ### Providers
 

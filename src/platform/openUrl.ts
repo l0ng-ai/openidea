@@ -3,19 +3,31 @@ import { isWebMode } from "./webBridge";
 
 const OPENABLE_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
 
+/** Maximum time URL handlers may take before OpenIDEA aborts them and opens the browser. */
+export const URL_HANDLER_TIMEOUT_MS = 2000;
+
 export interface UrlHandler {
   id: string;
   hosts: readonly string[];
   pathPrefixes?: readonly string[];
-  /** Optional guard evaluated before running `open` (for example a plugin's `when` clause). */
+  /** Optional guard evaluated before running `open` (for example capability grants and a plugin's `when` clause). */
   accepts?: (url: URL) => boolean;
-  /** Attempts to handle `url` inside the IDE; return `true` when handled, `false` to fall back. */
-  open: (url: string) => boolean | Promise<boolean>;
+  /**
+   * Attempts to handle `url` inside the IDE; return `true` when handled, `false` to fall back.
+   * `signal` aborts if the handler exceeds the click timeout so backend work can be cancelled.
+   */
+  open: (url: string, signal: AbortSignal) => boolean | Promise<boolean>;
 }
 
 export interface OpenExternalUrlOptions {
-  /** Skip registered in-IDE URL handlers (used when a plugin explicitly requests opening in the browser). */
-  bypassHandlers?: boolean;
+  /**
+   * Allow registered in-IDE URL handlers (such as enabled plugins) to claim this link.
+   * Defaults to `false` so sign-in, OAuth, DevTools, deployment, and system links go straight
+   * to the browser; only user-clicked content links opt in.
+   */
+  allowHandlers?: boolean;
+  /** Total time budget for matching URL handlers in milliseconds (defaults to `URL_HANDLER_TIMEOUT_MS`). */
+  handlerTimeoutMs?: number;
 }
 
 interface RegisteredUrlHandler {
@@ -101,26 +113,53 @@ export function isOpenable(url: string): boolean {
   }
 }
 
-async function runUrlHandlers(handlers: readonly UrlHandler[], url: string, index = 0): Promise<boolean> {
-  if (index >= handlers.length) return false;
+async function runSingleUrlHandler(handler: UrlHandler, url: string, timeoutMs: number): Promise<boolean> {
+  const ac = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    if (await handlers[index]!.open(url)) return true;
+    return await Promise.race<boolean>([
+      Promise.resolve().then(() => handler.open(url, ac.signal)),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => {
+          ac.abort();
+          resolve(false);
+        }, timeoutMs);
+      }),
+    ]);
   } catch {
-    // Fall through to the next handler or the system browser.
+    return false;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
-  return runUrlHandlers(handlers, url, index + 1);
+}
+
+async function runUrlHandlers(
+  handlers: readonly UrlHandler[],
+  url: string,
+  deadlineMs: number,
+  index = 0,
+): Promise<boolean> {
+  if (index >= handlers.length) return false;
+  const remaining = deadlineMs - Date.now();
+  if (remaining <= 0) return false;
+  if (await runSingleUrlHandler(handlers[index]!, url, remaining)) return true;
+  return runUrlHandlers(handlers, url, deadlineMs, index + 1);
 }
 
 /**
- * Opens a web or `mailto:` URL. Matching in-IDE URL handlers (such as enabled plugins) are given
- * first chance unless `bypassHandlers` is set; otherwise falls back to the system handler (browser).
- * Non-openable schemes are ignored.
+ * Opens a web or `mailto:` URL. By default it launches the system handler (browser) directly so
+ * sign-in, OAuth, DevTools, deployment, and system links cannot be intercepted. Pass
+ * `{ allowHandlers: true }` on user-clicked content links to give consented in-IDE URL handlers
+ * first chance with a short timeout fallback to the browser. Non-openable schemes are ignored.
  */
 export async function openExternalUrl(url: string, options?: OpenExternalUrlOptions): Promise<void> {
   if (!isOpenable(url)) return;
-  if (!options?.bypassHandlers) {
+  if (options?.allowHandlers) {
     const handlers = matchingUrlHandlers(url);
-    if (handlers.length > 0 && (await runUrlHandlers(handlers, url))) return;
+    const timeoutMs = Math.max(0, options.handlerTimeoutMs ?? URL_HANDLER_TIMEOUT_MS);
+    if (handlers.length > 0 && timeoutMs > 0 && (await runUrlHandlers(handlers, url, Date.now() + timeoutMs))) {
+      return;
+    }
   }
   if (!isTauri() || isWebMode()) {
     window.open(url, "_blank", "noopener");

@@ -98,7 +98,9 @@
 //! path = "templates/drawing.excalidraw"
 //! ```
 
-use ide_extension::{LOCALES_DIR, Package, UiDecl, decode, validate_item_id, validate_when};
+use ide_extension::{
+    Capability, LOCALES_DIR, Package, UiDecl, decode, valid_url_handler_host, validate_item_id, validate_when,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -2399,39 +2401,6 @@ struct UrlHandlerDecl {
     when: Option<String>,
 }
 
-fn valid_url_handler_host(raw: &str) -> Result<String, String> {
-    if raw.is_empty() || raw.len() > 253 {
-        return Err(format!("host pattern {raw:?} must be 1–253 bytes"));
-    }
-    if raw.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control()) {
-        return Err(format!("host pattern {raw:?} must not contain whitespace or control characters"));
-    }
-    let host = raw.to_ascii_lowercase();
-    let suffix = if let Some(rest) = host.strip_prefix("*.") {
-        if rest.is_empty() || !rest.contains('.') {
-            return Err(format!("wildcard host {raw:?} must specify a domain such as \"*.example.com\""));
-        }
-        rest
-    } else {
-        host.as_str()
-    };
-    if suffix.contains('*') {
-        return Err(format!(
-            "host pattern {raw:?}: '*' is only allowed as a leading subdomain wildcard (\"*.example.com\")"
-        ));
-    }
-    if suffix.split('.').any(|label| {
-        label.is_empty()
-            || label.len() > 63
-            || label.starts_with('-')
-            || label.ends_with('-')
-            || !label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    }) {
-        return Err(format!("host pattern {raw:?} is not a valid domain name"));
-    }
-    Ok(host)
-}
-
 fn valid_url_handler_path_prefix(raw: &str) -> Result<String, String> {
     if raw.is_empty() || raw.len() > 256 {
         return Err(format!("pathPrefix {raw:?} must be 1–256 bytes"));
@@ -2487,7 +2456,9 @@ pub(super) fn url_handler(pkg: &Package, decl: toml::Value) -> Result<UiDecl, St
     }
     let label = d.hosts.join(", ");
     let key = format!("{}:{}:{}", d.command, d.hosts.join(","), d.path_prefixes.join(","));
-    Ok(UiDecl::new(key, label, json(&d)?))
+    let mut out = UiDecl::new(key, label, json(&d)?);
+    out.capabilities = d.hosts.iter().cloned().map(Capability::UrlHandle).collect();
+    Ok(out)
 }
 
 const MAX_CATALOG_ENTRIES: usize = 20_000;
@@ -3603,6 +3574,14 @@ command = "open-url"
         assert_eq!(valid.json["hosts"], serde_json::json!(["slack.com", "*.slack.com", "files.slack.com"]));
         assert_eq!(valid.json["pathPrefixes"], serde_json::json!(["/archives/", "/docs/", "/canvas/"]));
         assert_eq!(valid.json["command"], "open-url");
+        assert_eq!(
+            valid.capabilities,
+            vec![
+                Capability::UrlHandle("slack.com".into()),
+                Capability::UrlHandle("*.slack.com".into()),
+                Capability::UrlHandle("files.slack.com".into()),
+            ]
+        );
 
         let with_when = format!("{base}when = \"plugin.acme.links.ready\"\n");
         assert_eq!(check(&with_when).unwrap().json["when"], "plugin.acme.links.ready");

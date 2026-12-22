@@ -64,7 +64,8 @@ pub fn is_code_injection_env(name: &str) -> bool {
 }
 
 pub use capability::{
-    Capability, CapabilityInfo, Risk, expand_ipc_name, host_matches, manifest_host, validate_ipc_name,
+    Capability, CapabilityInfo, Risk, expand_ipc_name, host_matches, manifest_host, valid_url_handler_host,
+    validate_ipc_name,
 };
 pub use index::ContributionIndex;
 pub use manifest::{

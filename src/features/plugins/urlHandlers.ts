@@ -1,14 +1,15 @@
 /**
- * `urlHandlers` (API 1.26): lets an enabled plugin open matching `http:`/`https:` URLs
- * inside the IDE (for example a Slack channel, thread, DM, or Canvas tab) instead of
- * launching the external browser. Returning `"unhandled"` (or throwing) falls back cleanly.
+ * `urlHandlers` (API 1.26): lets an enabled plugin with a granted `url.handle:<host>` capability
+ * open matching `http:`/`https:` content links inside the IDE (for example a Slack channel, thread,
+ * DM, or Canvas tab) instead of launching the external browser. Returning `"unhandled"`, timing
+ * out, or throwing falls back cleanly to the browser.
  */
 import { evaluateWhen, getContext } from "@/platform/context";
-import { registerUrlHandler } from "@/platform/openUrl";
+import { matchUrlHandlerHost, registerUrlHandler } from "@/platform/openUrl";
 import { pluginsBackend } from "./backend";
 import { editorContext } from "./editorContext";
 import type { UiItem } from "./projection";
-import { refreshPlugins } from "./store";
+import { refreshPlugins, usePlugins } from "./store";
 
 export interface UrlHandlerDecl {
   hosts: string[];
@@ -17,18 +18,40 @@ export interface UrlHandlerDecl {
   when?: string | null;
 }
 
+const CAP_PREFIX = "url.handle:";
+
+/** Whether `pluginId` is enabled and currently holds a granted `url.handle:<pattern>` covering `hostname`. */
+function isHostGranted(pluginId: string, hostname: string): boolean {
+  const plugin = usePlugins.getState().plugins.find((p) => p.id === pluginId);
+  if (!plugin?.enabled) return false;
+  const host = hostname.toLowerCase().replace(/\.+$/, "");
+  return plugin.capabilities.some(
+    (cap) =>
+      cap.granted && cap.id.startsWith(CAP_PREFIX) && matchUrlHandlerHost(cap.id.slice(CAP_PREFIX.length), host) > 0,
+  );
+}
+
 export function projectUrlHandler({ pluginId, key, decl }: UiItem<UrlHandlerDecl>): () => void {
   return registerUrlHandler({
     id: `${pluginId}:${key}`,
     hosts: decl.hosts,
     pathPrefixes: decl.pathPrefixes,
-    accepts: () => !decl.when || evaluateWhen(decl.when, getContext()),
-    open: async (url) => {
+    accepts: (url) => isHostGranted(pluginId, url.hostname) && (!decl.when || evaluateWhen(decl.when, getContext())),
+    open: async (url, signal) => {
       try {
-        const result = await pluginsBackend().runCommand(pluginId, decl.command, url, editorContext(), []);
-        return result?.trim().toLowerCase() !== "unhandled";
+        const result = await pluginsBackend().runCommand(
+          pluginId,
+          decl.command,
+          url,
+          editorContext(),
+          [],
+          undefined,
+          undefined,
+          signal,
+        );
+        return !signal.aborted && result?.trim().toLowerCase() !== "unhandled";
       } catch {
-        void refreshPlugins();
+        if (!signal.aborted) void refreshPlugins();
         return false;
       }
     },
