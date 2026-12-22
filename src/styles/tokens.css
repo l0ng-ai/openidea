@@ -1053,6 +1053,7 @@ html[data-os="windows"] {
   --border-popup: #55585f;
   --border-strong: #6f737a;
   --border-window: #6f737a;
+  --border-island: transparent;
   --control-off: #8b8e94;
 
   --fg-strong: #ffffff;
@@ -1429,6 +1430,7 @@ html[data-os="windows"] {
   --border-tab-selected-inactive: var(--palette-border);
   --border-button: var(--palette-border);
   --border-window: var(--palette-border);
+  --border-island: transparent;
   --border-popup: var(--palette-border);
   --border-tooltip: var(--palette-border);
   --border-strong: var(--palette-muted);
