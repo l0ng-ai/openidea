@@ -79,7 +79,7 @@ describe("the actions of a plugin settings page", () => {
     await waitFor(() =>
       expect(notes).toEqual([
         {
-          key: "plugins:local.code2api:code2api",
+          muteId: "plugins:local.code2api:code2api",
           group: "plugins",
           level: "info",
           title: "code2api",

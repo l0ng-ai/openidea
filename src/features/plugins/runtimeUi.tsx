@@ -1274,7 +1274,8 @@ export function handlePluginRequest(e: PluginEvent): boolean {
       const title = e.title || name;
       const icon = e.level === "info" && plugin?.icon ? pluginIconName(e.pluginId, plugin.icon) : undefined;
       notifications().notify({
-        key: `plugins:${e.pluginId}:${title}`,
+        // Not a key: a plugin's next notification with this title must not replace this one.
+        muteId: `plugins:${e.pluginId}:${title}`,
         group: "plugins",
         level: e.level,
         ...(icon ? { icon } : {}),

@@ -315,7 +315,7 @@ describe("plugin notification muting scope", () => {
           actions: [],
         }),
     );
-    expect(notify.mock.calls.map((c) => (c[0] as { key?: string }).key)).toEqual([
+    expect(notify.mock.calls.map((c) => (c[0] as { muteId?: string }).muteId)).toEqual([
       "plugins:alpha:Sync done",
       "plugins:beta:Sync done",
     ]);

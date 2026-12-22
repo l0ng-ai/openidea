@@ -994,7 +994,7 @@ describe("bridge events", () => {
     });
     expect(notes).toEqual([
       {
-        key: "plugins:p:Done",
+        muteId: "plugins:p:Done",
         group: "plugins",
         level: "info",
         title: "Done",
