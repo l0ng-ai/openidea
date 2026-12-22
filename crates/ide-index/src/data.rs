@@ -1042,6 +1042,11 @@ impl IndexData {
         doomed.into_iter().filter(|p| self.remove(p).is_some()).collect()
     }
 
+    #[cfg(feature = "bench-support")]
+    pub(crate) fn compact_symbols(&mut self) {
+        self.syms.compact(&mut self.hot.rows, &mut self.files);
+    }
+
     /// Reclaims the space of replaced/removed files once it dominates a table.
     fn compact_if_needed(&mut self) {
         if self.hot.dead_text > 1 << 16 && self.hot.dead_text * 2 > self.hot.text.len() {
