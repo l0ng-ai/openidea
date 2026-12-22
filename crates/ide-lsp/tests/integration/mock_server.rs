@@ -1213,6 +1213,54 @@ async fn documents_open_on_a_server_are_left_out_of_watched_file_changes() {
     h.mgr.shutdown_all().await;
 }
 
+/// While a VCS command rewrites the working tree, rust-analyzer hears of watched files only once
+/// it ends (#11730); other servers at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_analyzer_hears_of_watched_files_once_the_vcs_command_ends() {
+    for (server, held_back) in [("rust-analyzer", true), ("mock", false)] {
+        let h = harness(&[(server, incremental_caps())]);
+        h.open("a.mk", "a");
+        h.wait_status(server, ServerStatus::Ready).await;
+        let s = h.launcher.state(server);
+        watch_all(&s).await;
+        let held = h.mgr.hold_watched_files();
+        let lock = h.root.join("Cargo.lock");
+        h.mgr.watched_files_changed(&[], std::slice::from_ref(&lock), &[], &[]);
+        if held_back {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(s.notified("workspace/didChangeWatchedFiles").is_empty());
+            drop(held);
+        }
+        eventually(|| !s.notified("workspace/didChangeWatchedFiles").is_empty()).await;
+        assert_eq!(
+            s.notified("workspace/didChangeWatchedFiles")[0]["changes"],
+            json!([{ "uri": uri_of(&lock), "type": 2 }])
+        );
+        h.mgr.shutdown_all().await;
+    }
+
+    // A server restarted meanwhile doesn't hear of what its previous run was to be told.
+    let h = harness(&[("rust-analyzer", incremental_caps())]);
+    h.open("a.mk", "a");
+    h.wait_status("rust-analyzer", ServerStatus::Ready).await;
+    let s = h.launcher.state("rust-analyzer");
+    watch_all(&s).await;
+    let held = h.mgr.hold_watched_files();
+    let (stale, fresh) = (h.root.join("stale.mk"), h.root.join("fresh.mk"));
+    h.mgr.watched_files_changed(&[], std::slice::from_ref(&stale), &[], &[]);
+    let id = h.mgr.servers()[0].id;
+    h.mgr.restart(id).await.unwrap();
+    drop(held);
+    watch_all(&s).await;
+    h.mgr.watched_files_changed(&[], std::slice::from_ref(&fresh), &[], &[]);
+    eventually(|| !s.notified("workspace/didChangeWatchedFiles").is_empty()).await;
+    assert_eq!(
+        s.notified("workspace/didChangeWatchedFiles"),
+        [json!({ "changes": [{ "uri": uri_of(&fresh), "type": 2 }] })]
+    );
+    h.mgr.shutdown_all().await;
+}
+
 async fn watch_all(s: &MockState) {
     s.peer()
         .request::<_, Value>(
@@ -1698,6 +1746,23 @@ async fn initialize_and_incremental_sync() {
     assert_eq!(infos[0].name, "mock");
     assert_eq!(infos[0].root, h.root);
     assert_eq!(infos[0].status, ServerStatus::Ready);
+}
+
+/// java-analyzer imports right after `initialize`, so what the import depends on (the selected
+/// Maven profiles) is there already.
+#[tokio::test(flavor = "multi_thread")]
+async fn java_analyzer_initializes_with_its_settings() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.initialization_options = Some(toml::Value::try_from(json!({ "maven": { "useCli": false } })).unwrap());
+        cfg.settings = Some(json!({ "maven": { "profiles": ["test"] } }));
+    });
+    h.open("Main.java", "class Main {}");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let s = h.launcher.state("java-analyzer");
+    let expected = json!({ "maven": { "useCli": false, "profiles": ["test"] } });
+    assert_eq!(s.requested("initialize")[0]["initializationOptions"], expected);
+    eventually(|| !s.notified("workspace/didChangeConfiguration").is_empty()).await;
+    assert_eq!(s.notified("workspace/didChangeConfiguration"), vec![json!({ "settings": expected })]);
 }
 
 /// Pyright, told the client has workspace folders, asks for its configuration and loads the
@@ -3338,6 +3403,52 @@ async fn semantic_tokens_are_updated_with_deltas() {
     h.mgr.semantic_tokens(doc).await.unwrap();
     assert_eq!(s.requested(DELTA).len(), deltas);
     assert_eq!(s.requested(FULL).len(), 4);
+}
+
+/// A server that can't send a whole file's tokens (gopls refuses files over 100 KB) but answers
+/// ranges: the document is asked by range from then on, without a whole-file request each time.
+#[tokio::test(flavor = "multi_thread")]
+async fn semantic_tokens_fall_back_to_ranges_when_the_whole_file_fails() {
+    let mut caps = incremental_caps();
+    caps["semanticTokensProvider"]["range"] = json!(true);
+    let h = harness(&[("mock", caps)]);
+    let (doc, _) = h.open("a.mk", "let x = 1\nlet y = 2\nlet z = 3");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    const FULL: &str = "textDocument/semanticTokens/full";
+    const RANGE: &str = "textDocument/semanticTokens/range";
+
+    s.errors.lock().insert(FULL.into(), (0, "semantic tokens: range a.mk too large (258839 > 100000)".into()));
+    let answer = h.mgr.semantic_tokens(doc).await.unwrap().unwrap();
+    assert!(answer.by_range && answer.data.is_empty());
+    assert_eq!(answer.token_types, ["function", "variable"]);
+
+    // Range answers are relative to the start of the file, like whole-file ones.
+    s.respond(RANGE, json!({ "data": [1, 4, 1, 1, 1, 1, 4, 1, 0, 0] }));
+    let lines = Range::new(Pos::new(1, 0), Pos::new(2, 9));
+    let tokens = h.mgr.semantic_tokens_range(doc, lines, CancellationToken::new()).await.unwrap().unwrap();
+    assert_eq!(tokens.data, [1, 4, 1, 1, 1, 2, 4, 1, 0, 0]);
+    assert_eq!(
+        s.requested(RANGE)[0]["range"],
+        json!({"start":{"line":1,"character":0},"end":{"line":2,"character":9}})
+    );
+
+    // The whole file is not asked again for this server instance.
+    assert!(h.mgr.semantic_tokens(doc).await.unwrap().unwrap().by_range);
+    assert_eq!(s.requested(FULL).len(), 1);
+}
+
+/// Without range support a failed whole-file request stays an error: there is nothing to fall back to.
+#[tokio::test(flavor = "multi_thread")]
+async fn semantic_tokens_without_range_support_report_the_failure() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (doc, _) = h.open("a.mk", "let x = 1");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    s.errors.lock().insert("textDocument/semanticTokens/full".into(), (0, "too large".into()));
+    assert!(h.mgr.semantic_tokens(doc).await.is_err());
+    let lines = Range::new(Pos::new(0, 0), Pos::new(0, 9));
+    assert!(h.mgr.semantic_tokens_range(doc, lines, CancellationToken::new()).await.unwrap().is_none());
 }
 
 /// A server disabled in settings while its crash backoff is still sleeping stays gone: the

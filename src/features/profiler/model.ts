@@ -8,29 +8,40 @@ function programName(command: string): string {
 
 const isJava = (config: Pick<RunConfig, "command">) => programName(config.command) === "java";
 
+/**
+ * A Gradle build that runs programs: its `JavaExec` tasks record with JFR. Test runs are left
+ * out, as their `Test` tasks are not recorded.
+ */
+const isGradleRun = (config: Pick<RunConfig, "command" | "kind"> & { isTest?: boolean }) =>
+  (config.kind === "gradle" || /^gradlew?$/.test(programName(config.command))) && !config.isTest;
+
 /** Whether async-profiler's live-object mode applies: JVM programs, except on Windows where async-profiler doesn't run. */
 export function liveObjectProfilerSupports(config: Pick<RunConfig, "command">, windows = isWindows()): boolean {
   return !windows && isJava(config);
 }
 
-/** Whether allocations can be profiled: JVM programs (async-profiler or JFR), and Python (memray) except on Windows. */
+/**
+ * Whether allocations can be profiled: JVM programs (async-profiler or JFR), Gradle runs (JFR),
+ * and Python (memray) except on Windows.
+ */
 export function allocationProfilerSupports(
-  config: Pick<RunConfig, "command" | "args" | "kind">,
+  config: Pick<RunConfig, "command" | "args" | "kind"> & { isTest?: boolean },
   windows = isWindows(),
 ): boolean {
-  if (isJava(config)) return true;
+  if (isJava(config) || isGradleRun(config)) return true;
   return !windows && config.kind !== "native" && isPython(config);
 }
 
 /**
  * Whether a profiler is known for `config` (cheap; the backend decides for real):
- * Node.js programs and npm scripts, Python, JVM applications, .NET projects (dotnet-trace),
- * and on Linux native programs and `cargo run`.
+ * Node.js programs and npm scripts, Python, JVM applications, Gradle runs (JFR), .NET projects
+ * (dotnet-trace), and on Linux native programs and `cargo run`.
  */
 export function profilerSupports(
-  config: Pick<RunConfig, "command" | "args" | "kind" | "target">,
+  config: Pick<RunConfig, "command" | "args" | "kind" | "target"> & { isTest?: boolean },
   linux = isLinux(),
 ): boolean {
+  if (isGradleRun(config)) return true;
   // dotnet-trace runs on this machine only.
   if (config.kind === "dotnet") return !config.target;
   const program = programName(config.command);

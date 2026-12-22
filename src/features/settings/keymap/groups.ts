@@ -5,15 +5,17 @@
  * from the action's category (and the `plugin.` id prefix of plugin commands).
  */
 import type { Action } from "@/platform/actions";
+import { isQuickListActionId, QUICK_LIST_CATEGORY } from "../quickLists";
 
 export const MAIN_MENU = "Main Menu";
 export const EDITOR_ACTIONS = "Editor Actions";
 export const TOOL_WINDOWS = "Tool Windows";
+export const QUICK_LISTS = QUICK_LIST_CATEGORY;
 export const OTHER = "Other";
 export const PLUGINS = "Plugins";
 
 /** Top-level groups in display order. */
-export const ROOT_ORDER = [MAIN_MENU, EDITOR_ACTIONS, TOOL_WINDOWS, OTHER, PLUGINS] as const;
+export const ROOT_ORDER = [MAIN_MENU, EDITOR_ACTIONS, TOOL_WINDOWS, QUICK_LISTS, OTHER, PLUGINS] as const;
 
 /** Main menu submenus in menu-bar order. */
 export const MAIN_MENU_ORDER = [
@@ -61,6 +63,7 @@ const CATEGORY_PATHS: Record<string, string[]> = {
 
 /** Group path of an action, e.g. `["Main Menu", "Edit", "Find"]`. */
 export function groupPath(action: Pick<Action, "id" | "category">): string[] {
+  if (isQuickListActionId(action.id)) return [QUICK_LISTS];
   if (action.id.startsWith("plugin.")) return [PLUGINS, action.category || OTHER];
   const cat = action.category?.trim();
   if (!cat) return action.id.startsWith("editor.") ? [EDITOR_ACTIONS] : [OTHER];
@@ -85,6 +88,7 @@ export function groupIcon(path: readonly string[], expanded: boolean): string {
     if (path[0] === MAIN_MENU) return "list";
     if (path[0] === EDITOR_ACTIONS) return "edit";
     if (path[0] === TOOL_WINDOWS) return "layout";
+    if (path[0] === QUICK_LISTS) return "list";
     if (path[0] === PLUGINS) return "plugin";
   }
   return expanded ? "folder-open" : "folder";

@@ -3,6 +3,7 @@ import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import type { MenuItem } from "@/ui";
 import { branchMenu, inRepo } from "../branchMenu";
+import { gitLogContextActions } from "../gitPluginActions";
 import { canApplyCommits, commitKey, commitRepo, type RepoCommit } from "../multiRoot";
 import { undoCommitProblem } from "../rebasePlan";
 import { browseRepositoryAt } from "../RevisionBrowser";
@@ -154,5 +155,6 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
     single("vcs.log.goToParent", { disabled: !c.parents.length }),
     { kind: "separator" },
     { kind: "action", action: "vcs.log.openInBrowser", arg: c, disabled: many },
+    ...gitLogContextActions(commits),
   ];
 }

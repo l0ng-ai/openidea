@@ -100,7 +100,7 @@ pub fn file_name(category: &str) -> String {
 
 fn settings_category(top: &str) -> &'static str {
     match top {
-        "appearance" | "fileColors" => "appearance",
+        "appearance" | "fileColors" | "quickLists" => "appearance",
         "editor" | "inspections" | "spelling" | "actionsOnSave" => "editor",
         "keymap" | "keymapOverrides" | "customKeymaps" => "keymaps",
         _ => "other",

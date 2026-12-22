@@ -9,6 +9,7 @@ import clsx from "clsx";
 import { create } from "zustand";
 import { executeAction } from "@/platform/actions";
 import { call, commands, isTauri, type OutlineItem } from "@/platform/ipc";
+import { isMacHost } from "@/platform/keymap";
 import { projectFolder, useProject } from "@/platform/project";
 import { useProjectViewLead } from "@/workbench/contributions";
 import { HighlightedText, Icon, listNavigate, Popup, revealHorizontally, revealVertically, T } from "@/ui";
@@ -77,6 +78,36 @@ function isPrintableKey(e: KeyboardEvent): boolean {
   return e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey;
 }
 
+/** Delete, and ⌫ on macOS where that key is the one labelled delete. Speed search keeps ⌫ while it has text. */
+function isDeleteKey(e: KeyboardEvent): boolean {
+  return !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "Delete" || (e.key === "Backspace" && isMacHost()));
+}
+
+/** Runs the Project view's Delete… on the folders and files among `children` (symbols have no file to delete). */
+async function deleteChildren(children: readonly NavChild[]): Promise<void> {
+  const paths = children.filter((c) => c.kind !== "symbol").map((c) => c.path);
+  if (paths.length) await executeAction("project.deletePaths", paths);
+}
+
+/** Rows from the anchor to the active row, which ⇧↑ / ⇧↓ extend; none without an anchor. */
+function markedRows(anchor: number | null, active: number, count: number): ReadonlySet<number> {
+  if (anchor === null) return new Set();
+  const from = Math.max(0, Math.min(anchor, active));
+  const to = Math.min(count - 1, Math.max(anchor, active));
+  return new Set(Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => from + i));
+}
+
+/** The anchor after a navigation key: ⇧↑ / ⇧↓ keep or start one, any other move drops it. */
+function nextAnchor(e: KeyboardEvent, anchor: number | null, active: number): number | null {
+  return e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown") ? (anchor ?? active) : null;
+}
+
+/** What Delete acts on: the marked rows, else the active one. */
+function deleteTargets(matches: readonly NavChildMatch[], marked: ReadonlySet<number>, active: number): NavChild[] {
+  const rows = marked.size ? [...marked].sort((a, b) => a - b) : [active];
+  return rows.flatMap((i) => (matches[i] ? [matches[i].child] : []));
+}
+
 const FOLDER_CLICK_DELAY_MS = 500;
 
 function NavChildList({
@@ -89,6 +120,7 @@ function NavChildList({
   onRevealFolder,
   onKeyDown,
   query = "",
+  marked,
 }: {
   label: string;
   id: string;
@@ -100,13 +132,15 @@ function NavChildList({
   onChoose: (child: NavChild) => void;
   onRevealFolder: (path: string) => void;
   onKeyDown?: (e: KeyboardEvent) => void;
+  /** Rows selected for Delete with ⇧↑ / ⇧↓. */
+  marked?: ReadonlySet<number>;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const folderClick = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(folderClick.current), []);
   useLayoutEffect(() => {
     const scroller = ref.current;
-    const row = scroller?.querySelector<HTMLElement>('[aria-selected="true"]');
+    const row = scroller?.querySelector<HTMLElement>(`[id="${id}-${active}"]`);
     if (!scroller || !row) return;
     const reveal = () => revealVertically(scroller, row);
     reveal();
@@ -114,7 +148,7 @@ function NavChildList({
     const resize = new ResizeObserver(reveal);
     resize.observe(scroller);
     return () => resize.disconnect();
-  }, [active, items]);
+  }, [active, items, id]);
 
   return (
     <>
@@ -130,6 +164,7 @@ function NavChildList({
         className={styles.list}
         role="listbox"
         aria-label={label}
+        aria-multiselectable={marked ? true : undefined}
         aria-activedescendant={items?.[active] ? `${id}-${active}` : undefined}
         tabIndex={0}
         data-autofocus
@@ -148,8 +183,8 @@ function NavChildList({
             key={`${child.kind}:${child.path}:${child.label}`}
             id={`${id}-${i}`}
             role="option"
-            aria-selected={i === active}
-            className={clsx(styles.row, i === active && styles.rowActive)}
+            aria-selected={i === active || !!marked?.has(i)}
+            className={clsx(styles.row, (i === active || marked?.has(i)) && styles.rowActive)}
             onMouseEnter={() => onSelect(i)}
             onClick={(e) => {
               clearTimeout(folderClick.current);
@@ -193,7 +228,13 @@ function NavBar({ path, line, col, directory }: { path: string; line: number; co
   const [active, setActive] = useState(() =>
     Math.max(0, directory ? initial.length - 1 : initial.findIndex((s) => s.kind === "file")),
   );
-  const [list, setList] = useState<{ seg: number; items: NavChild[]; active: number; query: string } | null>(null);
+  const [list, setList] = useState<{
+    seg: number;
+    items: NavChild[];
+    active: number;
+    query: string;
+    anchor: number | null;
+  } | null>(null);
   const [childAnchor, setChildAnchor] = useState<HTMLButtonElement | null>(null);
   const listId = useId();
   const [anchor] = useState(anchorPoint);
@@ -205,7 +246,7 @@ function NavBar({ path, line, col, directory }: { path: string; line: number; co
   const listActive = list ? Math.min(list.active, Math.max(0, matches.length - 1)) : 0;
 
   const editQuery = (edit: (query: string) => string) => {
-    setList((current) => (current ? { ...current, query: edit(current.query), active: 0 } : current));
+    setList((current) => (current ? { ...current, query: edit(current.query), active: 0, anchor: null } : current));
   };
 
   const closeList = () => {
@@ -217,13 +258,24 @@ function NavBar({ path, line, col, directory }: { path: string; line: number; co
     const seg = segs[index];
     if (!seg) return;
     const id = ++request.current;
-    setList((current) => (current ? { ...current, query: "", active: 0 } : current));
+    setList((current) => (current ? { ...current, query: "", active: 0, anchor: null } : current));
     const items = await childrenOf(seg, outline).catch((): NavChild[] => []);
     if (id !== request.current) return;
     // Start on the child that leads to the next segment, like IDEA.
     const next = segs[index + 1];
     const at = next ? items.findIndex((c) => c.path === next.path && c.label === next.label) : -1;
-    setList({ seg: index, items, active: Math.max(0, at), query: "" });
+    setList({ seg: index, items, active: Math.max(0, at), query: "", anchor: null });
+  };
+
+  const marked = useMemo(
+    () => (list ? markedRows(list.anchor, listActive, matches.length) : new Set<number>()),
+    [list, listActive, matches.length],
+  );
+
+  const remove = async (children: readonly NavChild[]) => {
+    if (!list) return;
+    await deleteChildren(children);
+    void openList(list.seg);
   };
 
   const choose = (child: NavChild) => {
@@ -259,11 +311,14 @@ function NavBar({ path, line, col, directory }: { path: string; line: number; co
     else if (e.key === "ArrowRight") move(1);
     else if (list) {
       if (e.key === "Escape" && list.query) editQuery(() => "");
-      else if (e.key === "Backspace" && !e.ctrlKey && !e.metaKey && !e.altKey) editQuery((query) => query.slice(0, -1));
+      else if (isDeleteKey(e) && !list.query) {
+        void remove(deleteTargets(matches, marked, listActive));
+      } else if (e.key === "Backspace" && !e.ctrlKey && !e.metaKey && !e.altKey)
+        editQuery((query) => query.slice(0, -1));
       else if (isPrintableKey(e)) editQuery((query) => query + e.key);
       else {
         const next = listNavigate(e.key, { items: matches, active: listActive });
-        if (next !== null) setList({ ...list, active: next });
+        if (next !== null) setList({ ...list, active: next, anchor: nextAnchor(e, list.anchor, listActive) });
         else if (e.key === "Enter") {
           const child = matches[listActive];
           if (child) choose(child.child);
@@ -352,7 +407,8 @@ function NavBar({ path, line, col, directory }: { path: string; line: number; co
               items={matches}
               query={list.query}
               active={listActive}
-              onSelect={(i) => setList((current) => (current ? { ...current, active: i } : current))}
+              marked={marked}
+              onSelect={(i) => setList((current) => (current ? { ...current, active: i, anchor: null } : current))}
               onChoose={choose}
               onRevealFolder={(path) => revealNavFolder(path, close)}
             />
@@ -386,16 +442,23 @@ export function NavChildrenPopup({
   const outline = useOutline((s) => s[top.path]);
   const [loaded, setLoaded] = useState<{ top: NavSegment; items: NavChild[] } | null>(null);
   const [active, setActive] = useState(0);
+  const [reload, setReload] = useState(0);
+  const [rangeFrom, setRangeFrom] = useState<number | null>(null);
   const [queryState, setQueryState] = useState({ top, query: "" });
   const listId = useId();
   const items = loaded?.top === top ? loaded.items : null;
   const query = queryState.top === top ? queryState.query : "";
   const matches = useMemo(() => filterNavChildren(items ?? [], query), [items, query]);
   const activeIndex = Math.min(active, Math.max(0, matches.length - 1));
+  const marked = useMemo(
+    () => markedRows(rangeFrom, activeIndex, matches.length),
+    [rangeFrom, activeIndex, matches.length],
+  );
 
   const editQuery = (edit: (query: string) => string) => {
     setQueryState({ top, query: edit(query) });
     setActive(0);
+    setRangeFrom(null);
   };
 
   useEffect(() => {
@@ -410,7 +473,7 @@ export function NavChildrenPopup({
     return () => {
       alive = false;
     };
-  }, [top, outline]);
+  }, [top, outline, reload]);
   const choose = (child: NavChild) => {
     if (child.kind === "dir") {
       setQueryState({ top, query: "" });
@@ -428,12 +491,17 @@ export function NavChildrenPopup({
     if (e.nativeEvent.isComposing) return;
     let handled = true;
     if (e.key === "Escape" && query) editQuery(() => "");
-    else if (e.key === "Backspace" && !e.ctrlKey && !e.metaKey && !e.altKey) editQuery((value) => value.slice(0, -1));
+    else if (isDeleteKey(e) && !query) {
+      setRangeFrom(null);
+      void deleteChildren(deleteTargets(matches, marked, activeIndex)).then(() => setReload((n) => n + 1));
+    } else if (e.key === "Backspace" && !e.ctrlKey && !e.metaKey && !e.altKey) editQuery((value) => value.slice(0, -1));
     else if (isPrintableKey(e)) editQuery((value) => value + e.key);
     else {
-      const next = listNavigate(e.key, { items: matches, active: activeIndex, wrap: true });
-      if (next !== null) setActive(next);
-      else if (e.key === "Enter" || (e.key === "ArrowRight" && matches[activeIndex]?.child.kind === "dir")) {
+      const next = listNavigate(e.key, { items: matches, active: activeIndex, wrap: !e.shiftKey });
+      if (next !== null) {
+        setRangeFrom(nextAnchor(e, rangeFrom, activeIndex));
+        setActive(next);
+      } else if (e.key === "Enter" || (e.key === "ArrowRight" && matches[activeIndex]?.child.kind === "dir")) {
         const child = matches[activeIndex]?.child;
         if (child) choose(child);
       } else if (e.key === "ArrowLeft" && stack.length > 1) {
@@ -470,7 +538,11 @@ export function NavChildrenPopup({
         items={items ? matches : null}
         query={query}
         active={activeIndex}
-        onSelect={setActive}
+        marked={marked}
+        onSelect={(i) => {
+          setRangeFrom(null);
+          setActive(i);
+        }}
         onChoose={choose}
         onRevealFolder={(path) => revealNavFolder(path, onClose)}
         onKeyDown={onKeyDown}

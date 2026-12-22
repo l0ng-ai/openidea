@@ -10,8 +10,8 @@ use ide_agent::{
     AgentChangesView, AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult, AgentCommand, AgentContextUsage,
     AgentEntry, AgentEvent, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryOverrides,
     AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog, AgentPluginPreview, AgentPluginSettings, AgentProbe,
-    AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued, AgentRecoveryReport, AgentSkillMode,
-    AgentSkillPolicy, AgentSkillState, AgentStagedAttachment, AgentTask, AutoMemoryMode, AutomationRun,
+    AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued, AgentRecordedChange, AgentRecoveryReport,
+    AgentSkillMode, AgentSkillPolicy, AgentSkillState, AgentStagedAttachment, AgentTask, AutoMemoryMode, AutomationRun,
     AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus,
     CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
     InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult,
@@ -1448,6 +1448,20 @@ pub async fn agent_base_text(
 ) -> IdeResult<Option<String>> {
     host.require_trust(window)?;
     host.project(window)?.agents.base_text(&task, path.into_path_buf(), view.unwrap_or_default()).await
+}
+
+/// Content of `path` as it was when `task` started, independent of later commits.
+#[command(trust = trusted)]
+pub async fn agent_before_text(host: &Host, window: &str, task: String, path: IpcPath) -> IdeResult<Option<String>> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.before_text(&task, path.into_path_buf()).await
+}
+
+/// Files recorded as edited by `task` from its own history, independent of Git status or checkpoint expiry.
+#[command(trust = trusted)]
+pub async fn agent_recorded_changes(host: &Host, window: &str, task: String) -> IdeResult<Vec<AgentRecordedChange>> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.recorded_changes(&task).await
 }
 
 /// Rollback: the task's changed files among `paths` (all without) back as `view` compares them.
@@ -4149,10 +4163,12 @@ ide_command::domain!(
     agent_answer_question,
     agent_archive,
     agent_base_text,
+    agent_before_text,
     agent_cancel,
     agent_refresh_usage_limits,
     agent_context_usage,
     agent_changes,
+    agent_recorded_changes,
     agent_cli_install,
     agent_cli_remove_managed,
     agent_cli_update,

@@ -77,6 +77,19 @@ IDE 默认的插件市场是最新 OpenIDEA release 附带的 `plugins-index.jso
 
 这些文件格式和规则以登记仓库的 [README](https://github.com/l0ng-ai/openidea-plugins#readme) 为准，规则摘要见 [审核规则与安全](/zh/plugins/publishing/policy)。
 
+## 为项目推荐
+
+登记条目最多可以写八项，让插件出现在**为当前项目推荐**中。把 `suggest` 列表写在 `[[versions]]` 表之前：
+
+```toml
+suggest = ["pom.xml", "config/routes.rb", "*.pio"]
+```
+
+- 相对于项目的路径：匹配这个确切的文件或文件夹。
+- `*.<扩展名>`：匹配项目任意文件夹中带该扩展名的文件，不区分大小写。排除目录中的文件不计，并且只看最后一个扩展名：`blink.pio.txt` 不匹配 `*.pio`。不支持其他通配写法。
+
+不认识 `*.<扩展名>` 的旧版 IDE 会忽略它，路径匹配照常生效。
+
 ## 分类
 
 在 `plugin.toml` 中最多设置三个：

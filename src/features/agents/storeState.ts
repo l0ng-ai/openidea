@@ -9,6 +9,7 @@ import type {
   AgentLimit,
   AgentModelCatalog,
   AgentProvider,
+  AgentRecordedChange,
   AgentTask,
   ExternalSession,
 } from "@/bindings";
@@ -65,6 +66,8 @@ export interface AgentsState {
   pendingPrompts: Map<string, Extract<AgentEntry, { type: "user" }>>;
   entryLoads: Map<string, { error: string | null }>;
   changes: Map<string, AgentChange[]>;
+  /** Files recorded as edited by the task from its own history, independent of Git status. */
+  recordedChanges: Map<string, AgentRecordedChange[]>;
   /** The task's uncommitted changes and commits, when the Changes pane groups by commit. */
   groupedChanges: Map<string, AgentChanges>;
   /** What the task's last turn changed, when the Changes pane shows that. */
@@ -127,6 +130,7 @@ export const useAgents = create<AgentsState>(() => ({
   pendingPrompts: new Map(),
   entryLoads: new Map(),
   changes: new Map(),
+  recordedChanges: new Map(),
   groupedChanges: new Map(),
   turnChanges: new Map(),
   providers: [],

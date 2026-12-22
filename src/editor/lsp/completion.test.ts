@@ -1750,6 +1750,60 @@ describe("completionBackoff", () => {
   });
 });
 
+describe("incomplete completion lists", () => {
+  afterEach(() => {
+    setInvokeRoute(null);
+    clearBackoffs();
+  });
+
+  it("keeps filtering a list the server marked incomplete while typing on, then swaps in the server's newer answer", async () => {
+    const answers: { col: number; resolve: (list: unknown) => void }[] = [];
+    setInvokeRoute((cmd, args) => {
+      if (cmd === "cancel_request") return Promise.resolve(null);
+      if (cmd === "lsp_completion") {
+        const { col } = (args as { pos: { col: number } }).pos;
+        return new Promise((resolve) => answers.push({ col, resolve }));
+      }
+      return Promise.resolve(null);
+    });
+    const list = (...labels: string[]) => ({
+      isIncomplete: true,
+      items: labels.map((label) => item({ label, insertText: label, kind: "function" })),
+    });
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "",
+        extensions: [
+          lspDoc.of({ doc: 902, path: "/p/App.kt", language: "kotlin", uiMode: "Kotlin", readOnly: false }),
+          completionExtension(),
+        ],
+      }),
+      parent: document.body,
+    });
+    const type = (text: string) => {
+      const at = view.state.selection.main.head;
+      view.dispatch({ changes: { from: at, insert: text }, selection: { anchor: at + 1 }, userEvent: "input.type" });
+    };
+    const labels = () => currentCompletions(view.state).map((c) => c.label);
+    try {
+      type("m");
+      await vi.waitFor(() => expect(answers).toHaveLength(1));
+      // The server is slower than the typist: its answer for `m` arrives after `mut`.
+      type("u");
+      type("t");
+      answers[0]!.resolve(list("mutableListOf", "mutableMapOf", "maxOf"));
+      await vi.waitFor(() => expect(labels()).toEqual(["mutableListOf", "mutableMapOf"]));
+      // Meanwhile the server is asked again for `mut`; its answer replaces the list on screen.
+      await vi.waitFor(() => expect(answers.at(-1)?.col).toBe(3));
+      answers.at(-1)!.resolve(list("mutableListOf", "mutableSetOf"));
+      await vi.waitFor(() => expect(labels()).toEqual(["mutableListOf", "mutableSetOf"]));
+      expect(view.state.doc.toString()).toBe("mut");
+    } finally {
+      view.destroy();
+    }
+  });
+});
+
 describe("`(` completion trigger", () => {
   afterEach(() => {
     setInvokeRoute(null);

@@ -961,7 +961,10 @@ export function ConsoleView({
         },
       },
       ...(input
-        ? [{ kind: "separator" } as const, { label: "Send EOF", shortcut: "⌃D", run: () => input.onEof() }]
+        ? [
+            { kind: "separator" } as const,
+            { label: "Send EOF", shortcut: formatBinding("Ctrl+D"), run: () => input.onEof() },
+          ]
         : []),
     ]);
   };

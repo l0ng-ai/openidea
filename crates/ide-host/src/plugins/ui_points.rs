@@ -26,6 +26,7 @@
 //!
 //! [contributes.settings]
 //! schema = "settings.schema.json"  # {"properties": {"key": {"type": "boolean", "default": true, …}}}
+//! # group = "languages"            # API 1.26: "plugins" (default), "languages" (Languages & Frameworks), or "tools" (Tools)
 //!
 //! [[contributes.views]]
 //! id = "jobs"
@@ -84,6 +85,11 @@
 //! command = "laravel.modelView"    # a command the server leaves to the client
 //! run = "model-view"               # this plugin's command; needs `lsp:phoxite`
 //!
+//! [[contributes.mergeEditor]]
+//! command = "open-merge-editor"    # API 1.26: runs with the conflicted file once the user picks
+//!                                  # this plugin in Settings › Version Control › Confirmation
+//! when = "resourceExtname != .lock" # optional; false opens the built-in merge editor
+//!
 //! [[contributes.fileTemplates]]
 //! id = "drawing"
 //! name = "Excalidraw Drawing"
@@ -138,6 +144,8 @@ pub const MARKER_ICONS: &str = "markerIcons";
 pub const FILE_TEMPLATES: &str = "fileTemplates";
 pub const COMMIT_CHECKS: &str = "commitChecks";
 pub const SERVER_COMMANDS: &str = "serverCommands";
+/// A merge editor the user can choose instead of the built-in one (API 1.26).
+pub const MERGE_EDITOR: &str = "mergeEditor";
 
 const VIEW_ITEM_MENU: &str = "viewItem.context";
 /// The toolbar above the commit message (Commit tool window and dialog).
@@ -159,8 +167,9 @@ const RUN_CONSOLE_TOOLBAR_MENU: &str = "runConsole.toolbar";
 const CUSTOM_EDITOR_TOOLBAR_MENU: &str = "customEditor.toolbar";
 pub(super) const GIT_BRANCHES_POPUP_MENU: &str = "git.branches.popup";
 pub(super) const GIT_BRANCH_CONTEXT_MENU: &str = "git.branch.context";
+pub(super) const GIT_LOG_CONTEXT_MENU: &str = "git.log.context";
 const RENDERED_DOC_MENU: &str = "renderedDoc.context";
-const MENU_IDS: [&str; 22] = [
+const MENU_IDS: [&str; 23] = [
     "editor.context",
     "projectView.context",
     "editorTab.context",
@@ -182,6 +191,7 @@ const MENU_IDS: [&str; 22] = [
     CUSTOM_EDITOR_TOOLBAR_MENU,
     GIT_BRANCHES_POPUP_MENU,
     GIT_BRANCH_CONTEXT_MENU,
+    GIT_LOG_CONTEXT_MENU,
     RENDERED_DOC_MENU,
 ];
 const MAX_TITLE: usize = 256;
@@ -332,6 +342,9 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
         if d.submenu.is_some() {
             return Err(format!("contributes.menus: `submenu` is not supported by {:?}", d.menu));
         }
+    }
+    if d.menu == GIT_LOG_CONTEXT_MENU {
+        pkg.manifest.needs_api(&format!("contributes.menus: {GIT_LOG_CONTEXT_MENU}"), 26)?;
     }
     if [DATABASE_SOURCE_MENU, DATABASE_SCHEMA_MENU, DATABASE_COLUMN_MENU].contains(&d.menu.as_str()) {
         pkg.manifest.needs_api(&format!("contributes.menus: {}", d.menu), 21)?;
@@ -573,11 +586,17 @@ pub(super) fn status_item(pkg: &Package, decl: toml::Value) -> Result<UiDecl, St
     Ok(out)
 }
 
+/// The plugin API minor that adds `[contributes.settings].group`.
+const SETTINGS_GROUP_API: u64 = 26;
+const SETTINGS_GROUPS: [&str; 3] = ["plugins", "languages", "tools"];
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SettingsDecl {
     #[serde(default)]
     title: Option<String>,
+    #[serde(default)]
+    group: Option<String>,
     schema: Option<PathBuf>,
     #[serde(default)]
     pages: Vec<SettingsPage>,
@@ -1077,6 +1096,16 @@ fn setting_icons(pkg: &Package, settings: &[SettingSchema], out: &mut UiDecl) ->
 
 pub(super) fn settings(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     let d: SettingsDecl = decode(SETTINGS, decl)?;
+    let group = match d.group.as_deref() {
+        None => None,
+        Some(g) => {
+            pkg.manifest.needs_api("contributes.settings.group", SETTINGS_GROUP_API)?;
+            if !SETTINGS_GROUPS.contains(&g) {
+                return Err(format!("settings: unknown group {g:?} (one of {})", SETTINGS_GROUPS.join(", ")));
+            }
+            (g != "plugins").then(|| g.to_owned())
+        }
+    };
     if d.schema.is_some() == !d.pages.is_empty() {
         return Err("settings: use either `schema` or nonempty `pages`".into());
     }
@@ -1138,6 +1167,9 @@ pub(super) fn settings(pkg: &Package, decl: toml::Value) -> Result<UiDecl, Strin
             "title": title, "properties": properties, "pages": pages,
         }),
     );
+    if let Some(group) = group {
+        decl.json["group"] = Value::String(group);
+    }
     decl.files = files;
     setting_icons(pkg, &properties, &mut decl)?;
     if !decl.assets.is_empty() {
@@ -2310,6 +2342,35 @@ pub(super) fn server_command(pkg: &Package, decl: toml::Value) -> Result<UiDecl,
     Ok(UiDecl::new(format!("{}:{}", d.server, d.command), d.command.clone(), json(&d)?))
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct MergeEditorDecl {
+    /// The plugin's command (`[[contributes.commands]]`); it gets the conflicted file's
+    /// absolute path as its argument and as the invocation's selected path.
+    command: String,
+    /// Evaluated with the conflicted file as the resource; false opens the built-in editor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    when: Option<String>,
+}
+
+/// `[[contributes.mergeEditor]]` (API 1.26): a merge editor offered in Settings › Version
+/// Control. Only the user's choice there makes the IDE open it; one per plugin.
+pub(super) fn merge_editor(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+    let d: MergeEditorDecl = decode(MERGE_EDITOR, decl)?;
+    pkg.manifest.needs_api(&format!("contributes.{MERGE_EDITOR}"), 26)?;
+    if pkg.manifest.declarations(MERGE_EDITOR).len() > 1 {
+        return Err(format!("contributes.{MERGE_EDITOR}: a plugin declares one merge editor"));
+    }
+    if pkg.manifest.wasm.is_none() {
+        return Err(format!("contributes.{MERGE_EDITOR}: needs `wasm` (the command runs in the plugin's code)"));
+    }
+    declared_command(pkg, MERGE_EDITOR, &d.command)?;
+    if let Some(when) = &d.when {
+        validate_when(when).map_err(|e| format!("contributes.{MERGE_EDITOR}: {e}"))?;
+    }
+    Ok(UiDecl::new(d.command.clone(), d.command.clone(), json(&d)?))
+}
+
 const MAX_CATALOG_ENTRIES: usize = 20_000;
 
 pub fn locale_asset(tag: &str) -> String {
@@ -2473,6 +2534,22 @@ command='picker'"#;
                 assert_eq!(menu(&pkg, toml::from_str(&decl).unwrap()).is_ok(), valid);
                 assert!(menu(&pkg, toml::from_str(&format!("{decl}\nsubmenu='Nested'")).unwrap()).is_err());
             }
+        }
+    }
+
+    #[test]
+    fn git_log_context_menu_requires_api26_and_supports_submenu_and_when() {
+        for (api, valid) in [("^1.25", false), ("^1.26", true)] {
+            let source = format!(
+                "id='patcher'\nname='Patcher'\nversion='1.0.0'\nengines.openidea='{api}'\n[[contributes.commands]]\nid='export'\ntitle='Export Commit'"
+            );
+            let pkg = Package::new(ide_extension::Manifest::parse(&source).unwrap(), PathBuf::from("/unused"));
+            let plain = "menu='git.log.context'\ncommand='export'\nwhen='vcsKind == git'";
+            assert_eq!(menu(&pkg, toml::from_str(plain).unwrap()).is_ok(), valid);
+            let nested = format!("{plain}\nsubmenu='PatchExport'");
+            assert_eq!(menu(&pkg, toml::from_str(&nested).unwrap()).is_ok(), valid);
+            assert!(menu(&pkg, toml::from_str(&format!("{plain}\nsubmenu='   '")).unwrap()).is_err());
+            assert!(menu(&pkg, toml::from_str("menu='git.log.context'\ncommand='undeclared'").unwrap()).is_err());
         }
     }
 
@@ -2716,6 +2793,82 @@ command='picker'"#;
                 let decl = manifest.declarations(SETTINGS).into_iter().next().unwrap();
                 assert_eq!(settings(&Package::new(manifest, dir.path().to_path_buf()), decl).is_ok(), valid);
             }
+        }
+    }
+
+    #[test]
+    fn settings_group_validates_values_and_requires_api_1_26() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.json"), r#"{"properties":{"path":{"type":"string","default":""}}}"#)
+            .unwrap();
+        let check = |engine: &str, group_line: &str| {
+            let source = format!(
+                r#"
+id = "acme.perl"
+name = "Perl"
+version = "0.1.0"
+engines.openidea = "{engine}"
+
+[contributes.settings]
+title = "Perl"
+{group_line}
+schema = "settings.json"
+"#
+            );
+            let manifest = ide_extension::Manifest::parse(&source)?;
+            let decl = manifest.declarations(SETTINGS).into_iter().next().unwrap();
+            settings(&Package::new(manifest, dir.path().to_path_buf()), decl)
+        };
+
+        // Omitted group keeps the legacy shape on older and current API versions.
+        for engine in ["^1.0", "^1.25", "^1.26"] {
+            let out = check(engine, "").unwrap();
+            assert!(out.json.get("group").is_none(), "{engine}: {}", out.json);
+        }
+
+        // Valid groups on API 1.26: "languages" and "tools" project; "plugins" normalizes to default.
+        assert_eq!(check("^1.26", r#"group = "languages""#).unwrap().json["group"], "languages");
+        assert_eq!(check("^1.26", r#"group = "tools""#).unwrap().json["group"], "tools");
+        assert!(check("^1.26", r#"group = "plugins""#).unwrap().json.get("group").is_none());
+
+        // Multi-page settings carry `group` as well.
+        let multi = r#"
+id = "acme.perl"
+name = "Perl"
+version = "0.1.0"
+engines.openidea = "^1.26"
+
+[contributes.settings]
+title = "Perl"
+group = "languages"
+
+[[contributes.settings.pages]]
+id = "general"
+title = "General"
+schema = "settings.json"
+"#;
+        let manifest = ide_extension::Manifest::parse(multi).unwrap();
+        let decl = manifest.declarations(SETTINGS).into_iter().next().unwrap();
+        let out = settings(&Package::new(manifest, dir.path().to_path_buf()), decl).unwrap();
+        assert_eq!(out.json["group"], "languages");
+        assert_eq!(out.json["pages"].as_array().unwrap().len(), 1);
+
+        // Unknown group values are rejected with the allowed list.
+        for bad in [r#"group = "editor""#, r#"group = "unknown""#, r#"group = """#] {
+            let err = check("^1.26", bad).unwrap_err();
+            assert!(err.contains("unknown group"), "{bad}: {err}");
+            assert!(err.contains("plugins, languages, tools"), "{bad}: {err}");
+        }
+
+        // Any explicit `group` field requires API 1.26.
+        for (engine, group_line) in [
+            ("^1.0", r#"group = "languages""#),
+            ("^1.25", r#"group = "languages""#),
+            ("^1.25", r#"group = "tools""#),
+            ("^1.25", r#"group = "plugins""#),
+        ] {
+            let err = check(engine, group_line).unwrap_err();
+            assert!(err.contains("new in plugin API 1.26"), "{engine} {group_line}: {err}");
         }
     }
 
@@ -3270,6 +3423,34 @@ web = "web/view.html"
             (source.replace("height = 20", "height = 20\ninteractive = true"), "interactive"),
             (source.replace("web/index.html", "web/missing.html"), "no such file"),
             (source.replace(r#"id = "probe""#, r#"id = "Pro Be""#), "id"),
+        ] {
+            let err = check(&bad).unwrap_err();
+            assert!(err.contains(error), "{bad}\n→ {err}");
+        }
+    }
+
+    #[test]
+    fn merge_editor_validates_api_command_when_code_and_count() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/merge-editor");
+        let source = std::fs::read_to_string(root.join("plugin.toml")).unwrap().replace("\r\n", "\n");
+        let check = |source: &str| {
+            let manifest = ide_extension::Manifest::parse(source)?;
+            let decl = manifest.declarations(MERGE_EDITOR).into_iter().next().unwrap();
+            merge_editor(&Package::new(manifest, root.clone()), decl)
+        };
+        let valid = check(&source).unwrap();
+        assert_eq!(valid.key, "open");
+        assert_eq!(valid.json, serde_json::json!({ "command": "open" }));
+        let when = source.replace("command = \"open\"\n", "command = \"open\"\nwhen = \"resourceExtname != .lock\"\n");
+        assert_eq!(check(&when).unwrap().json["when"], "resourceExtname != .lock");
+        let second = "\n[[contributes.mergeEditor]]\ncommand = \"open\"\n";
+        for (bad, error) in [
+            (source.replace("command = \"open\"\n", "command = \"other\"\n"), "\"other\" is not declared"),
+            (source.replace("^1.26", "^1.25"), "1.26"),
+            (source.replace("command = \"open\"\n", "command = \"open\"\nwhen = \"a &&\"\n"), "when"),
+            (source.replace("command = \"open\"\n", "command = \"open\"\ntitle = \"Merge\"\n"), "title"),
+            (source.replace("wasm = \"dist/plugin.wasm\"\n", ""), "needs `wasm`"),
+            (format!("{source}{second}"), "one merge editor"),
         ] {
             let err = check(&bad).unwrap_err();
             assert!(err.contains(error), "{bad}\n→ {err}");

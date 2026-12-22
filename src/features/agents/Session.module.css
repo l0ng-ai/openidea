@@ -1345,6 +1345,32 @@
   background: var(--bg-feedback-warning);
   color: var(--fg-secondary);
 }
+/* An agent's notice: the permission row's shape with a severity's feedback colors. */
+.noticeInfo {
+  border-color: var(--border-feedback-info);
+  background: var(--bg-feedback-info);
+}
+.noticeInfo > svg {
+  color: var(--info);
+}
+.noticeWarning {
+  border-color: var(--border-feedback-warning);
+  background: var(--bg-feedback-warning);
+}
+.noticeWarning > svg {
+  color: var(--warning);
+}
+.noticeError {
+  border-color: var(--border-feedback-error);
+  background: var(--bg-feedback-error);
+}
+.noticeError > svg {
+  color: var(--danger);
+}
+.noticeDescription {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
 .permissionLine > svg,
 .error > svg,
 .notice > svg {
@@ -1958,6 +1984,37 @@
   color: var(--danger);
 }
 
+/* The turn's diff counts under a user message: a quiet link-shaped button. */
+.turnDiff {
+  align-self: flex-end;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 0.85em;
+  color: var(--fg-muted);
+}
+.turnDiff:hover {
+  color: var(--fg-secondary);
+  text-decoration: underline;
+}
+.turnDiff:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-small);
+}
+.turnDiff:disabled {
+  cursor: default;
+}
+.turnDiff:disabled:hover {
+  color: var(--fg-muted);
+  text-decoration: none;
+}
+
 /* Subagents: a card per subagent in its parent's conversation, and the way into its own. */
 .subagent {
   display: flex;
@@ -2472,6 +2529,10 @@
 .shimmer {
   color: var(--fg);
   animation: shimmer 1.8s ease-in-out infinite;
+}
+:global([data-kept-hidden]) .shimmer {
+  /* As the spinner in a pane that is not shown (Spinner.module.css). */
+  animation-play-state: paused;
 }
 @keyframes shimmer {
   0%,

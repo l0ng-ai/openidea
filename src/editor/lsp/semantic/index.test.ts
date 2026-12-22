@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorState, Prec, type Extension } from "@codemirror/state";
 import { Decoration, EditorView } from "@codemirror/view";
 import { syntaxHighlighting } from "@codemirror/language";
+import type { SemanticTokens } from "@/platform/ipc";
 import { openideaHighlightStyle } from "../../core/cm/highlight";
 import { setSyntaxHighlights, syntaxHighlightField } from "../../core/cm/syntaxHighlight";
 
@@ -11,11 +12,26 @@ const lspSemanticTokens = vi.fn(async () => ({
   data: { data: [0, 0, 13, 0, 0], tokenTypes: ["property"], tokenModifiers: [] },
 }));
 
+const lspSemanticTokensRange = vi.fn(async (_request: number, _doc: number, _range: unknown) => ({
+  status: "ok" as const,
+  data: {
+    data: [0, 0, 13, 0, 0],
+    tokenTypes: ["property"],
+    tokenModifiers: [],
+    byRange: false,
+  } as SemanticTokens | null,
+}));
+const cancelRequest = vi.fn(async () => ({ status: "ok" as const, data: null }));
+
 const { settles } = vi.hoisted(() => ({ settles: [] as Array<() => void> }));
 
 vi.mock("@/platform/ipc", async (orig) => {
   const actual = await orig<typeof import("@/platform/ipc")>();
-  return { ...actual, isTauri: () => true, commands: { ...actual.commands, lspSemanticTokens } };
+  return {
+    ...actual,
+    isTauri: () => true,
+    commands: { ...actual.commands, lspSemanticTokens, lspSemanticTokensRange, cancelRequest },
+  };
 });
 
 vi.mock("../availability", async (orig) => {
@@ -32,7 +48,7 @@ vi.mock("../availability", async (orig) => {
   };
 });
 
-const { semanticExtension } = await import("./index");
+const { semanticExtension, missingLines, mergeRangeTokens } = await import("./index");
 const { lspDoc } = await import("../lsp");
 const { IpcError } = await import("@/platform/ipc");
 
@@ -48,10 +64,10 @@ afterEach(() => {
 const syntaxMark = (cls: string, from = 0, to = 13): Extension =>
   Prec.high(EditorView.decorations.of(Decoration.set([Decoration.mark({ class: cls }).range(from, to)])));
 
-async function editor(extensions: Extension[]) {
+async function editor(extensions: Extension[], doc = "nasProperties") {
   const view = new EditorView({
     state: EditorState.create({
-      doc: "nasProperties",
+      doc,
       extensions: [
         lspDoc.of({ doc: 1, path: "/p/A.java", language: "java", uiMode: "Java", readOnly: false }),
         ...extensions,
@@ -75,6 +91,7 @@ describe("semantic decorations vs the syntax highlighter", () => {
   it("keeps semantic roles inside supplemental backend syntax marks", async () => {
     vi.useFakeTimers();
     const view = await editor([syntaxHighlightField, syntaxHighlighting(openideaHighlightStyle), semanticExtension()]);
+    expect(lspSemanticTokensRange).not.toHaveBeenCalled();
     view.dispatch({ effects: setSyntaxHighlights.of({ kinds: ["variable"], data: [0, 13, 0] }) });
     const sem = view.contentDOM.querySelector(".cm-sem-property")!;
     expect(sem).not.toBeNull();
@@ -117,5 +134,83 @@ describe("semantic tokens after a slow server load", () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(lspSemanticTokens).toHaveBeenCalledTimes(2);
     expect(view.contentDOM.querySelector(".cm-sem-property")).not.toBeNull();
+  });
+});
+
+describe("semantic tokens by range", () => {
+  const byRange = {
+    status: "ok" as const,
+    data: { data: [], tokenTypes: ["property"], tokenModifiers: [], byRange: true },
+  };
+
+  it("asks for the visible lines when the server can't send the whole file, and again after an edit", async () => {
+    vi.useFakeTimers();
+    lspSemanticTokens.mockResolvedValue(byRange);
+    const view = await editor([semanticExtension()], "nasProperties\nother");
+    expect(lspSemanticTokensRange).toHaveBeenCalledTimes(1);
+    expect(lspSemanticTokensRange.mock.calls[0]![2]).toEqual({
+      start: { line: 0, col: 0 },
+      end: { line: 1, col: 5 },
+    });
+    expect(view.contentDOM.querySelector(".cm-sem-property")?.textContent).toBe("nasProperties");
+
+    // Lines already answered are not asked again while nothing changed.
+    view.dispatch({ selection: { anchor: 3 } });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(lspSemanticTokensRange).toHaveBeenCalledTimes(1);
+
+    // An edit drops what was asked: the visible lines are asked again for the new text.
+    view.dispatch({ changes: { from: view.state.doc.length, insert: "\nmore" } });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(lspSemanticTokensRange).toHaveBeenCalledTimes(2);
+    expect(lspSemanticTokensRange.mock.calls[1]![2]).toEqual({
+      start: { line: 0, col: 0 },
+      end: { line: 2, col: 4 },
+    });
+    lspSemanticTokens.mockReset();
+  });
+
+  it("cancels the range request in flight when the text changes", async () => {
+    vi.useFakeTimers();
+    lspSemanticTokens.mockResolvedValue(byRange);
+    lspSemanticTokensRange.mockImplementationOnce(() => new Promise(() => {}));
+    const view = await editor([semanticExtension()]);
+    const request = lspSemanticTokensRange.mock.calls[0]![0];
+    view.dispatch({ changes: { from: 0, insert: "x" } });
+    expect(cancelRequest).toHaveBeenCalledWith(request);
+    lspSemanticTokens.mockReset();
+  });
+});
+
+describe("range bookkeeping", () => {
+  it("finds the lines not asked yet", () => {
+    expect(missingLines([], 0, 10)).toEqual([0, 10]);
+    expect(missingLines([[0, 4]], 0, 10)).toEqual([5, 10]);
+    expect(missingLines([[6, 20]], 0, 10)).toEqual([0, 5]);
+    expect(
+      missingLines(
+        [
+          [0, 3],
+          [8, 10],
+        ],
+        0,
+        10,
+      ),
+    ).toEqual([4, 7]);
+    expect(missingLines([[0, 10]], 2, 8)).toBeNull();
+  });
+
+  it("replaces the tokens of the answered lines and maps them onto the kept legend", () => {
+    const into = { data: [0, 0, 1, 0, 0, 5, 0, 1, 0, 1], tokenTypes: ["a"], tokenModifiers: ["m"], byRange: true };
+    mergeRangeTokens(
+      into,
+      { data: [5, 2, 3, 1, 2, 9, 0, 1, 0, 0], tokenTypes: ["a", "b"], tokenModifiers: ["m", "n"], byRange: false },
+      4,
+      6,
+    );
+    expect(into.tokenTypes).toEqual(["a", "b"]);
+    expect(into.tokenModifiers).toEqual(["m", "n"]);
+    // Line 9 is outside the answered lines, so its token is dropped.
+    expect(into.data).toEqual([0, 0, 1, 0, 0, 5, 2, 3, 1, 2]);
   });
 });

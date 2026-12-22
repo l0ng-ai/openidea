@@ -1,6 +1,6 @@
 import { choosePaths } from "@/platform/choosePath";
 import { tx } from "@/platform/i18n";
-import { call, commands } from "@/platform/ipc";
+import { call, commands, type Profile } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { notifications, toolWindowService } from "@/workbench/contributions";
 import { treeNotice } from "./model";
@@ -54,9 +54,15 @@ function showProfiler() {
 }
 
 // `.pstat` is what PyCharm saves; other names (`profile.out`) open through "All files".
-const SNAPSHOT_EXTENSIONS = ["cpuprofile", "pstats", "pstat", "prof"];
+const SNAPSHOT_EXTENSIONS = ["cpuprofile", "pstats", "pstat", "prof", "jfr"];
 
-/** A file the Profiler offers to open: a V8 `.cpuprofile` or a cProfile `.pstats` / `.pstat` / `.prof`. */
+/** A Java Flight Recorder recording, which opens in the Profiler instead of an editor tab. */
+export const isJfrPath = (path: string) => path.toLowerCase().endsWith(".jfr");
+
+/**
+ * A file the Profiler offers to open: a V8 `.cpuprofile`, a cProfile `.pstats` / `.pstat` / `.prof`,
+ * or a Java Flight Recorder `.jfr` recording.
+ */
 export const isSnapshotPath = (path: string) =>
   SNAPSHOT_EXTENSIONS.includes(path.split(".").pop()?.toLowerCase() ?? "");
 
@@ -74,15 +80,22 @@ async function snapshotPaths(arg: unknown): Promise<string[]> {
   });
 }
 
-/** Opens snapshot files (`node --cpu-prof`, Chrome DevTools, cProfile), each as its own snapshot. */
+/**
+ * Opens snapshot files (`node --cpu-prof`, Chrome DevTools, cProfile, JFR), each as its own snapshot.
+ * A JFR recording with CPU and allocation samples opens as two snapshots, CPU first.
+ */
 export async function openSnapshotFiles(arg: unknown): Promise<void> {
   const root = useProject.getState().project?.root ?? null;
   let opened = false;
   for (const path of await snapshotPaths(arg)) {
+    const name = path.split(/[/\\]/).pop() ?? path;
     try {
       // oxlint-disable-next-line no-await-in-loop -- one snapshot per file, in the order picked
-      const profile = await call(commands.profilerCollect({ kind: "snapshotFile", path, root }));
-      addSnapshot(path.split(/[/\\]/).pop() ?? path, profile, treeNotice(profile), path);
+      const profile = await call(commands.profilerCollect({ kind: "snapshotFile", path, root, mode: null }));
+      // oxlint-disable-next-line no-await-in-loop -- the second view of the same file
+      const allocations = await allocationsOf(profile, path, root);
+      if (allocations) addSnapshot(name, allocations, null, `${path}#allocations`);
+      addSnapshot(name, profile, treeNotice(profile), path);
       opened = true;
     } catch (e) {
       notifications().notify({
@@ -94,4 +107,10 @@ export async function openSnapshotFiles(arg: unknown): Promise<void> {
     }
   }
   if (opened) showProfiler();
+}
+
+/** The allocation samples of a JFR recording that opened with its CPU samples; null when it has none. */
+async function allocationsOf(profile: Profile, path: string, root: string | null): Promise<Profile | null> {
+  if (profile.profiler !== "JFR" || profile.mode !== "cpu") return null;
+  return call(commands.profilerCollect({ kind: "snapshotFile", path, root, mode: "allocations" })).catch(() => null);
 }

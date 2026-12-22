@@ -1,6 +1,8 @@
 import { expect, stubDesktop, test } from "./fixtures";
 
-test("System Settings: Project shows the recent projects limit and accepts typed values", async ({ workbench: page }) => {
+test("System Settings: Project shows the recent projects limit and accepts typed values", async ({
+  workbench: page,
+}) => {
   await stubDesktop(page);
   await page.keyboard.press("Meta+,");
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true });

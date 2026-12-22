@@ -147,11 +147,13 @@ interface call-budget {
     remaining: func() -> budget;
 }
 
-/// Long-running work with a progress indicator. While a task is open, the
+/// Long-running work with a progress indicator. With `begin`, the
 /// call that began it may run for the background budget (60 s) instead of 5 s,
 /// and each `report` or `is-cancelled` renews that budget: work that keeps
 /// saying it is alive is not cut off, while work that goes quiet is.
 interface tasks {
+    use types.{error};
+
     resource task {
         /// `done` of `total` units (`none`: indeterminate), with a short status.
         report: func(done: u32, total: option<u32>, message: option<string>);
@@ -161,4 +163,12 @@ interface tasks {
 
     /// Starts a task shown in the status bar; dropping it ends it.
     begin: func(title: string, cancellable: bool) -> task;
+
+    /// Starts a cancellable task in the calling window (API 1.26). Keep the
+    /// handle across calls and drop it to finish. No call budget is extended.
+    /// While open and not cancelled it prevents idle reclaim. Cancel sends
+    /// `other` kind `task-cancelled` with the id as a JSON string. Closing the
+    /// window or stopping the plugin ends it. At most four open per plugin,
+    /// each with a unique id of 1–128 bytes. No capability required.
+    begin-detached: func(id: string, title: string) -> result<task, error>;
 }

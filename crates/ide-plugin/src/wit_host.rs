@@ -5,8 +5,8 @@
 use crate::runtime::{CallerDeadline, MAX_TITLE, SettingsTarget, StoreData, clip};
 use crate::sandbox;
 use crate::types::{
-    EditorContext, EventKind, HostError, HttpRequest, NotificationLevel, PickItem, ProcessChunk, ProcessCommand,
-    Prompt, StatusItem, net_capability,
+    EditorContext, EventKind, HostError, HttpRequest, MAX_PICK_ITEMS, NotificationLevel, PickItem, ProcessChunk,
+    ProcessCommand, Prompt, StatusItem, net_capability,
 };
 use ide_core::ipc_path::to_ipc;
 use ide_extension::Capability;
@@ -117,6 +117,46 @@ pub(crate) mod hover_actions_bindings {
 pub(crate) mod completion_list_bindings {
     wasmtime::component::bindgen!({
         world: "plugin-completion-list",
+        path: "../../wit",
+        imports: { default: trappable },
+        with: {
+            "openidea:plugin/types": super::bindings::openidea::plugin::types,
+            "openidea:plugin/log": super::bindings::openidea::plugin::log,
+            "openidea:plugin/ui": super::bindings::openidea::plugin::ui,
+            "openidea:plugin/storage": super::bindings::openidea::plugin::storage,
+            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
+            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
+            "openidea:plugin/decorations": super::bindings::openidea::plugin::decorations,
+            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+            "openidea:plugin/vcs": super::bindings::openidea::plugin::vcs,
+            "openidea:plugin/build": super::bindings::openidea::plugin::build,
+            "openidea:plugin/commit": super::bindings::openidea::plugin::commit,
+            "openidea:plugin/events": super::bindings::openidea::plugin::events,
+            "openidea:plugin/tasks": super::bindings::openidea::plugin::tasks,
+            "openidea:plugin/diagnostics": super::bindings::openidea::plugin::diagnostics,
+            "openidea:plugin/net": super::bindings::openidea::plugin::net,
+            "openidea:plugin/secrets": super::bindings::openidea::plugin::secrets,
+            "openidea:plugin/run": super::bindings::openidea::plugin::run,
+            "openidea:plugin/process": super::bindings::openidea::plugin::process,
+            "openidea:plugin/output": super::bindings::openidea::plugin::output,
+            "openidea:plugin/auth": super::bindings::openidea::plugin::auth,
+            "openidea:plugin/command-runner": super::bindings::openidea::plugin::command_runner,
+            "openidea:plugin/language-servers": super::bindings::openidea::plugin::language_servers,
+            "openidea:plugin/ipc": super::bindings::openidea::plugin::ipc,
+            "openidea:plugin/fs": super::bindings::openidea::plugin::fs,
+            "openidea:plugin/views": super::bindings::openidea::plugin::views,
+            "openidea:plugin/settings": super::bindings::openidea::plugin::settings,
+            "openidea:plugin/database": super::bindings::openidea::plugin::database,
+            "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
+            "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+        },
+    });
+}
+
+/// The optional `inline-suggestions-provider` export (API 1.26), bound on its own when present.
+pub(crate) mod inline_suggestions_bindings {
+    wasmtime::component::bindgen!({
+        world: "plugin-inline-suggestions",
         path: "../../wit",
         imports: { default: trappable },
         with: {
@@ -389,8 +429,18 @@ pub struct EditorRes {
 /// The current call's invocation (read from [`StoreData`]).
 pub struct InvocationRes;
 
-pub struct TaskRes {
-    id: u64,
+pub enum TaskRes {
+    Call(u64),
+    Detached { id: u64, host: std::sync::Arc<dyn crate::HostApi>, last_report: Option<Instant> },
+}
+
+impl Drop for TaskRes {
+    fn drop(&mut self) {
+        // Dropping the store after a trap also releases outstanding handles.
+        if let Self::Detached { id, host, .. } = self {
+            host.task_end(*id);
+        }
+    }
 }
 
 const MAX_EDITS: usize = 10_000;
@@ -400,7 +450,7 @@ const MAX_REQUEST_BODY: usize = 8 << 20;
 const WEBSOCKET_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_FIND: u32 = 10_000;
 const MAX_STATUS_TEXT: usize = 128;
-const MAX_PICK_ITEMS: usize = 5000;
+
 const MAX_PICK_KEY: usize = 256;
 /// Filters of a `ui.pick-file` dialog, and extensions of each.
 const MAX_FILE_FILTERS: usize = 32;
@@ -593,6 +643,11 @@ impl StoreData {
         multiple: bool,
         anchor: Option<crate::PickAnchor>,
     ) -> Result<Option<Vec<String>>, wit::Error> {
+        let items = Self::pick_items(items)?;
+        self.ask(Prompt::QuickPick { title: clip(title, MAX_TITLE), items, multiple, anchor })
+    }
+
+    fn pick_items(items: Vec<ui::PickItem>) -> Result<Vec<PickItem>, wit::Error> {
         if items.len() > MAX_PICK_ITEMS {
             return Err(wit::Error::Invalid(format!("more than {MAX_PICK_ITEMS} items")));
         }
@@ -607,7 +662,31 @@ impl StoreData {
                 description: i.description.map(|d| clip(d, 1024)),
             })
             .collect();
-        self.ask(Prompt::QuickPick { title: clip(title, MAX_TITLE), items, multiple, anchor })
+        Ok(items)
+    }
+
+    fn picker_step(&mut self, reply: Option<Result<crate::PickerPage, String>>) -> Result<ui::PickStep, wit::Error> {
+        let Some(mut picker) = self.picker.take() else {
+            return Err(wit::Error::Invalid("no picker is waiting for a reply".into()));
+        };
+        self.lookup_cancel = None;
+        let start = Instant::now();
+        let step = picker.next(reply);
+        let waited = start.elapsed();
+        self.deadline += waited;
+        self.call_started += waited;
+        match step.map_err(to_wit)? {
+            crate::PickerStep::Finished(keys) => Ok(ui::PickStep::Finished(keys)),
+            crate::PickerStep::Search { text, cursor, cancel } => {
+                self.picker = Some(picker);
+                self.lookup_cancel = Some(cancel);
+                Ok(ui::PickStep::Search(ui::PickQuery { text, cursor }))
+            }
+        }
+    }
+
+    fn io_cancel(&self) -> ide_core::CancellationToken {
+        self.lookup_cancel.clone().unwrap_or_else(|| self.cancel.token())
     }
 
     /// A status item with its checked menu (`ui.set-status-item-menu`).
@@ -994,6 +1073,39 @@ impl ui::Host for StoreData {
             .filter(|n| !n.is_empty() && n != "." && n != "..")
             .map(|n| clip(n, MAX_TITLE));
         self.pick_path(Prompt::PickFile { title: clip(title, MAX_TITLE), save: dialog.save, name, filters })
+    }
+
+    fn pick_search(&mut self, title: String, initial: Vec<ui::PickItem>, multiple: bool) -> Fallible<ui::PickStep> {
+        Ok((|| {
+            self.host.require_api("ui.pick-search", 26).map_err(to_wit)?;
+            self.require_interactive()?;
+            if self.picker.is_some() {
+                return Err(wit::Error::Invalid("a search picker is already open".into()));
+            }
+            self.picker = Some(
+                self.host
+                    .open_picker(
+                        self.client(),
+                        clip(title, MAX_TITLE),
+                        Self::pick_items(initial)?,
+                        multiple,
+                        self.cancel.token(),
+                    )
+                    .map_err(to_wit)?,
+            );
+            self.picker_step(None)
+        })())
+    }
+
+    fn pick_reply(&mut self, page: Result<ui::PickPage, String>) -> Fallible<ui::PickStep> {
+        let reply = page.map_err(|message| clip(message, 1024)).and_then(|page| {
+            if page.next.as_ref().is_some_and(|cursor| cursor.len() > 4096) {
+                return Err("picker cursor exceeds 4096 bytes".into());
+            }
+            let items = Self::pick_items(page.items).map_err(|e| format!("{e:?}"))?;
+            Ok(crate::PickerPage { items, next: page.next })
+        });
+        Ok(self.picker_step(Some(reply)))
     }
 
     fn pick_many(&mut self, title: String, items: Vec<ui::PickItem>) -> Fallible<Option<Vec<String>>> {
@@ -1645,6 +1757,33 @@ impl invocation::HostInvocation for StoreData {
         }))
     }
 
+    fn git_action_commits(
+        &mut self,
+        _this: Resource<InvocationRes>,
+    ) -> wasmtime::Result<Vec<invocation::GitActionCommit>> {
+        if self.require(Capability::VcsRead).is_err()
+            || self.host.require_api("invocation.git-action-commits", 26).is_err()
+        {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .invocation
+            .git_action
+            .as_ref()
+            .map(|context| {
+                context
+                    .commits
+                    .iter()
+                    .map(|commit| invocation::GitActionCommit {
+                        repository: commit.repository.clone(),
+                        hash: commit.hash.clone(),
+                        subject: commit.subject.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
     fn drop(&mut self, rep: Resource<InvocationRes>) -> wasmtime::Result<()> {
         // Owned by the host for the duration of the call.
         let _ = rep;
@@ -1751,6 +1890,24 @@ impl vcs::Host for StoreData {
         let root = self.table.get(&project)?.root.clone();
         let token = self.cancel.token();
         Ok(self.host.vcs_fetch(&root, &token).map_err(to_wit))
+    }
+
+    fn mark_resolved(&mut self, project: Resource<ProjectRes>, path: String) -> Fallible<()> {
+        if let Err(e) = self.require(Capability::VcsWrite) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("vcs.mark-resolved", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let real = match self.resolve_in_project(&root, &path) {
+            Ok(real) => real,
+            Err(e) => {
+                let e = if e.ends_with("no such file") { wit::Error::NotFound(e) } else { wit::Error::Invalid(e) };
+                return Ok(Err(e));
+            }
+        };
+        Ok(self.host.vcs_mark_resolved(self.client(), &root, &real).map_err(to_wit))
     }
 
     fn remotes(&mut self, project: Resource<ProjectRes>) -> Fallible<Vec<(String, String)>> {
@@ -2298,7 +2455,20 @@ impl tasks::Host for StoreData {
         self.open_tasks.push(id);
         // The call may now run for the background budget.
         self.renew_background(self.call_started);
-        self.push(TaskRes { id })
+        self.push(TaskRes::Call(id))
+    }
+
+    fn begin_detached(&mut self, id: String, title: String) -> Fallible<Resource<TaskRes>> {
+        if let Err(e) = self.host.require_api("tasks.begin-detached", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        let Some(client) = self.client() else {
+            return Ok(Err(wit::Error::Invalid("a detached task needs a window".into())));
+        };
+        match self.host.task_begin_detached(client, id, clip(title, MAX_TITLE)) {
+            Ok(id) => self.push(TaskRes::Detached { id, host: self.host.clone(), last_report: None }).map(Ok),
+            Err(e) => Ok(Err(to_wit(e))),
+        }
     }
 }
 
@@ -2310,32 +2480,38 @@ impl tasks::HostTask for StoreData {
         total: Option<u32>,
         message: Option<String>,
     ) -> wasmtime::Result<()> {
-        let id = self.table.get(&this)?.id;
         let now = Instant::now();
-        // A task that is still reporting is still working: the call gets another
-        // background budget, so long work isn't cut off at the first deadline
-        // while a task that goes quiet still is.
-        self.renew_background(now);
-        // At most ~10 updates per second reach the UI.
-        if self.last_report.is_none_or(|t| now.duration_since(t).as_millis() >= 100) || total.is_some_and(|t| done >= t)
-        {
-            self.last_report = Some(now);
+        let (id, last_report) = match self.table.get_mut(&this)? {
+            TaskRes::Call(id) => {
+                let id = *id;
+                self.renew_background(now);
+                (id, &mut self.last_report)
+            }
+            TaskRes::Detached { id, last_report, .. } => (*id, last_report),
+        };
+        // Detached tasks keep their own throttle across calls.
+        if last_report.is_none_or(|t| now.duration_since(t).as_millis() >= 100) || total.is_some_and(|t| done >= t) {
+            *last_report = Some(now);
             self.host.task_report(id, done, total, message.map(|m| clip(m, 256)));
         }
         Ok(())
     }
 
     fn is_cancelled(&mut self, this: Resource<TaskRes>) -> wasmtime::Result<bool> {
-        let id = self.table.get(&this)?.id;
+        let id = match self.table.get(&this)? {
+            TaskRes::Detached { id, .. } => return Ok(self.host.task_cancelled(*id).unwrap_or(true)),
+            TaskRes::Call(id) => *id,
+        };
         // Asking whether to stop is the same sign of life as reporting is.
         self.renew_background(Instant::now());
-        Ok(self.cancel.token().is_cancelled() || self.host.task_cancelled(id))
+        Ok(self.cancel.token().is_cancelled() || self.host.task_cancelled(id).unwrap_or(false))
     }
 
     fn drop(&mut self, rep: Resource<TaskRes>) -> wasmtime::Result<()> {
-        let id = self.table.delete(rep)?.id;
-        self.open_tasks.retain(|t| *t != id);
-        self.host.task_end(id);
+        if let TaskRes::Call(id) = self.table.delete(rep)? {
+            self.open_tasks.retain(|t| *t != id);
+            self.host.task_end(id);
+        }
         Ok(())
     }
 }
@@ -2485,7 +2661,7 @@ impl net::Host for StoreData {
             Ok(request) => request,
             Err(e) => return Ok(Err(e)),
         };
-        let token = self.cancel.token();
+        let token = self.io_cancel();
         let outcome = self.host.fetch(request, &token);
         if outcome.is_err() {
             self.grant_io_error_grace();
@@ -2504,7 +2680,7 @@ impl net::Host for StoreData {
             Ok(request) => request,
             Err(e) => return Ok(Err(e)),
         };
-        let token = self.cancel.token();
+        let token = self.io_cancel();
         match self.host.fetch_stream(request, &token) {
             Ok(head) => self
                 .push(ResponseStreamRes {
@@ -2613,7 +2789,7 @@ impl net::HostResponseStream for StoreData {
         let id = self.table.get(&this)?.id;
         let timeout = Duration::from_millis(u64::from(timeout_ms)).min(self.io_timeout());
         let max = (max_bytes as usize).min(1 << 20);
-        let outcome = self.host.http_stream_read(id, max, timeout, &self.cancel.token());
+        let outcome = self.host.http_stream_read(id, max, timeout, &self.io_cancel());
         if outcome.is_err() {
             self.grant_io_error_grace();
         }

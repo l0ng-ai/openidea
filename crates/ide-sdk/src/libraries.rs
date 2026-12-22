@@ -186,7 +186,6 @@ fn library_project_roots(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, cancel: 
             "package.json",
             "pnpm-workspace.yaml",
             "Cargo.toml",
-            "go.mod",
             "go.work",
             "Gemfile",
             ".ruby-version",
@@ -205,6 +204,11 @@ fn library_project_roots(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, cancel: 
             || [".venv", "venv", ".pixi"].iter().any(|name| dir.join(name).is_dir())
             || dir == root
     });
+    // A workspace lists its members explicitly below. Standalone modules can live
+    // deeper than the other ecosystems' discovery limit.
+    if !root.join("go.work").is_file() {
+        roots.extend(ide_core::go::discover_modules(root, skip_dir, cancel));
+    }
     let mut scanned = std::collections::HashSet::new();
     let mut index = 0;
     while index < roots.len() && !cancel.is_cancelled() {
@@ -527,7 +531,7 @@ fn cargo_workspace(dir: &Path, cargo: &Path, cancel: &CancellationToken) -> Path
 }
 
 fn cargo_home_dir(root: &Path) -> Option<PathBuf> {
-    let home = ide_core::process::host_var_os("CARGO_HOME")
+    let home = ide_core::process::host_var_os_in(root, "CARGO_HOME")
         .map(PathBuf::from)
         .or_else(|| Some(crate::home_dir()?.join(".cargo")))?;
     Some(root.join(home))
@@ -1457,6 +1461,82 @@ fn cargo_workspace_targets(
     }
 }
 
+const LOCKFILE_PATH: &str = "CARGO_RESOLVER_LOCKFILE_PATH";
+
+/// Whether cargo may use a lock file other than `root`'s Cargo.lock: one named by
+/// `CARGO_RESOLVER_LOCKFILE_PATH` or a cargo configuration, or one an `include`d configuration
+/// could name.
+fn lock_path_configured(root: &Path) -> bool {
+    ide_core::process::host_var_os_in(root, LOCKFILE_PATH).is_some()
+        || root.ancestors().map(|dir| dir.join(".cargo")).chain(cargo_home_dir(root)).any(|dir| {
+            ["config", "config.toml"].iter().any(|name| {
+                let text = std::fs::read_to_string(dir.join(name)).ok();
+                text.and_then(|text| toml::from_str::<toml::Value>(&text).ok()).is_some_and(|config| {
+                    config.get("include").is_some()
+                        || config.get("resolver").and_then(|r| r.get("lockfile-path")).is_some()
+                })
+            })
+        })
+}
+
+/// `cargo metadata` arguments and environment that resolve against a copy of the workspace's
+/// Cargo.lock, as rust-analyzer does (`project-model/src/cargo_config_file.rs`): resolving rewrites
+/// a stale lock, and a VCS update that put a changed lock aside then fails on it (#11730). `None`
+/// for cargo before 1.82, which can't take a lock file path.
+/// `Err` when `cargo -V` timed out or was cancelled, or the copy couldn't be made: none of
+/// those says the graph can't be resolved, so none is cached as a failure.
+fn lock_copy(root: &Path, cargo: &Path, cancel: &CancellationToken) -> Result<Option<LockCopy>, QueryOutcome> {
+    let output = match query_in_cancellable_outcome(cargo, &["-V"], root, &[], QUERY_TIMEOUT, cancel) {
+        QueryOutcome::Ok(output) => output,
+        QueryOutcome::Failed => return Ok(None),
+        outcome => return Err(outcome),
+    };
+    let Some(version) = crate::locate::parse_tool_version(&output) else { return Ok(None) };
+    // Build metadata (`1.95.0+vendor-1`) says nothing about the release.
+    let version = version.split('+').next().unwrap_or_default();
+    let at_least = |minor| cargo_version_at_least(version, minor);
+    // A 1.82 or 1.95 nightly may predate or follow the change of that release's lock file path option.
+    let between = ["1.82.0-", "1.95.0-"].iter().any(|v| version.starts_with(v));
+    if !at_least(82) || between {
+        return Ok(None);
+    }
+    let source = root.join("Cargo.lock");
+    let copy = || {
+        // A folder of this user: the copy keeps the lock private, as a 0600 lock was.
+        let dir = tempfile::tempdir_in(ide_core::private_temp::dir("cargo-lock").ok()?).ok()?;
+        let lock = dir.path().join("Cargo.lock");
+        // Read and write, not copy: a read-only lock stays writable in the copy.
+        std::fs::write(&lock, std::fs::read(&source).ok()?).ok()?;
+        Some((lock.to_str()?.to_owned(), dir))
+    };
+    let Some((lock, dir)) = copy() else { return Err(QueryOutcome::TimedOut) };
+    let nightly = ("__CARGO_TEST_CHANNEL_OVERRIDE_DO_NOT_USE_THIS", "nightly".to_owned());
+    let (args, env) = if at_least(97) {
+        (Vec::new(), vec![(LOCKFILE_PATH, lock)])
+    } else if at_least(95) {
+        (vec!["-Zunstable-options".into(), "-Zlockfile-path".into()], vec![(LOCKFILE_PATH, lock), nightly])
+    } else {
+        (vec!["-Zunstable-options".into(), "--lockfile-path".into(), lock], vec![nightly])
+    };
+    Ok(Some(LockCopy { _dir: dir, args, env }))
+}
+
+struct LockCopy {
+    _dir: tempfile::TempDir,
+    args: Vec<String>,
+    env: Vec<(&'static str, String)>,
+}
+
+/// Whether cargo `version` (`1.82.0`, `1.82.0-nightly`) is at least 1.`minor`.0, a
+/// pre-release being below its release.
+fn cargo_version_at_least(version: &str, minor: u64) -> bool {
+    let (numbers, pre) = version.split_once('-').map_or((version, false), |(numbers, _)| (numbers, true));
+    let mut parts = numbers.split('.').map(|part| part.parse::<u64>().ok());
+    let (Some(Some(major)), Some(Some(at))) = (parts.next(), parts.next()) else { return false };
+    let patch = parts.next().flatten().unwrap_or(0);
+    (major, at, patch, !pre) >= (1, minor, 0, true)
+}
+
 /// `locked`: `cargo metadata --locked`, which fails instead of writing a Cargo.lock.
 fn rust_groups(
     root: &Path,
@@ -1498,6 +1578,7 @@ fn rust_groups(
             r.toolchain,
             cargo_home.as_ref().map(|h| h.display().to_string()).unwrap_or_default()
         );
+        let copied = std::cell::Cell::new(false);
         let graph = cached_optional(root, "cargo", r.toolchain.clone(), &cargo_files, || {
             let failure_stamp =
                 cache_failures.then(|| cargo_failure_stamp(root, &cargo, &files, cargo_home.as_deref()));
@@ -1508,15 +1589,41 @@ fn rust_groups(
             {
                 return None;
             }
-            let mut args = vec!["metadata", "--format-version", "1", "--offline"];
-            if locked {
-                args.push("--locked");
-            }
-            match query_in_cancellable_outcome(&cargo, &args, root, &[], GRAPH_TIMEOUT, cancel) {
+            let has_lock = root.join("Cargo.lock").is_file();
+            let query = |args: &[&str], env: &[(&str, &str)]| {
+                query_in_cancellable_outcome(&cargo, args, root, env, GRAPH_TIMEOUT, cancel)
+            };
+            const METADATA: [&str; 4] = ["metadata", "--format-version", "1", "--offline"];
+            let outcome = if !has_lock && !locked || lock_path_configured(root) {
+                // Cargo creates a missing lock, or uses the one it is configured with, as before.
+                let locked: &[&str] = if locked { &["--locked"] } else { &[] };
+                query(&[&METADATA[..], locked].concat(), &[])
+            } else {
+                // An up-to-date lock resolves as cargo is configured to; a stale one against a copy.
+                match query(&[&METADATA[..], &["--locked"]].concat(), &[]) {
+                    QueryOutcome::Failed if has_lock => match lock_copy(root, &cargo, cancel) {
+                        Ok(Some(copy)) => {
+                            copied.set(true);
+                            let args: Vec<&str> =
+                                METADATA.into_iter().chain(copy.args.iter().map(String::as_str)).collect();
+                            let env: Vec<(&str, &str)> =
+                                copy.env.iter().map(|(key, value)| (*key, value.as_str())).collect();
+                            query(&args, &env)
+                        }
+                        // No copy to resolve against: as before, cargo rewrites the stale lock.
+                        Ok(None) if !locked => query(&METADATA, &[]),
+                        Ok(None) => QueryOutcome::Failed,
+                        Err(outcome) => outcome,
+                    },
+                    outcome => outcome,
+                }
+            };
+            match outcome {
                 QueryOutcome::Ok(json) => {
                     FAILED_CARGO_CACHE.lock().unwrap_or_else(|e| e.into_inner()).remove(&workspace_canon);
                     let roots = outside_project(parse_cargo_metadata(&json)?, project);
-                    Some(group("Cargo dependencies", "cargo", named_roots(roots)).into_iter().collect())
+                    let groups: Vec<_> = group("Cargo dependencies", "cargo", named_roots(roots)).into_iter().collect();
+                    Some(groups)
                 }
                 QueryOutcome::Failed => {
                     if let Some(now) = failure_stamp {
@@ -1532,6 +1639,15 @@ fn rust_groups(
         });
         // An edited manifest that names crates not downloaded yet fails offline until the next
         // resolution writes Cargo.lock: the last graph stays meanwhile, as a failed sync keeps the model.
+        if copied.get()
+            && let Some(cached) =
+                CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&(root.to_path_buf(), "cargo"))
+        {
+            // Kept for a failure to fall back on, but resolved again next time: cargo used to
+            // rewrite the stale lock, and that is what made the next refresh see a member's
+            // changed manifest.
+            cached.stamp.clear();
+        }
         let graph = graph.or_else(|| last_found(root, "cargo", &r.toolchain));
         out.extend(graph.unwrap_or_else(|| {
             let roots = cargo_home.map(|home| cargo_lock_roots(root, &home)).unwrap_or_default();
@@ -2016,6 +2132,22 @@ mod go_cache_tests {
     use super::*;
 
     #[test]
+    fn go_libraries_follow_deep_modules_and_respect_exclusions_and_workspace_membership() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let api = root.join("services/team/notes/api");
+        let shared = root.join("shared");
+        for dir in [&shared, &api, &root.join("services/excluded/team/lib"), &root.join("vendor/example.com/lib")] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("go.mod"), "module example.com/test\n").unwrap();
+        }
+        let roots = || library_project_roots(root, &|dir| dir.ends_with("excluded"), &CancellationToken::new());
+        assert_eq!(roots(), [root.to_path_buf(), api.clone(), shared]);
+        std::fs::write(root.join("go.work"), "go 1.22\nuse ./services/team/notes/api\n").unwrap();
+        assert_eq!(roots(), [root.to_path_buf(), api]);
+    }
+
+    #[test]
     fn library_discovery_includes_declared_workspace_members_beyond_the_search_depth() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -2155,6 +2287,10 @@ mod go_cache_tests {
     #[test]
     fn cargo_metadata_writes_no_lock_file_for_a_crate_outside_the_workspace() {
         use std::os::unix::fs::PermissionsExt;
+        // Cargo would write a lock it is configured with, outside this test.
+        if lock_path_configured(&std::env::temp_dir()) {
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers=['app']\nexclude=['vendored']\n").unwrap();
@@ -2166,10 +2302,13 @@ mod go_cache_tests {
         let bin = root.join("tools");
         std::fs::create_dir(&bin).unwrap();
         let calls = root.join("metadata-calls");
+        let version = root.join("cargo-version");
+        std::fs::write(&version, "cargo 1.100.1 (3acc79c0c 2026-11-05)\n").unwrap();
         // Like cargo: an excluded crate is its own workspace.
         let cargo = format!(
-            "#!/bin/sh\nif [ \"$1\" = locate-project ]; then case \"$(pwd -P)\" in */vendored) echo \"$(pwd -P)/Cargo.toml\";; *) echo '{}';; esac; exit; fi\necho \"$(pwd -P) $*\" >> '{}'\nexit 1\n",
+            "#!/bin/sh\nif [ \"$1\" = locate-project ]; then case \"$(pwd -P)\" in */vendored) echo \"$(pwd -P)/Cargo.toml\";; *) echo '{}';; esac; exit; fi\nif [ \"$1\" = -V ]; then cat '{}'; exit; fi\necho \"$(pwd -P) $* $CARGO_RESOLVER_LOCKFILE_PATH\" >> '{}'\nexit 1\n",
             root.join("Cargo.toml").display(),
+            version.display(),
             calls.display()
         );
         for (name, script) in [("cargo", cargo.as_str()), ("rustc", "#!/bin/sh\nexit 1\n")] {
@@ -2186,13 +2325,113 @@ mod go_cache_tests {
 
         project_libraries(&root, &settings, &[]);
         // The project's own workspace resolves as before, writing its Cargo.lock if it has none.
-        assert_eq!(metadata(&root).as_deref(), Some("--format-version 1 --offline"));
-        assert_eq!(metadata(&root.join("vendored")).as_deref(), Some("--format-version 1 --offline --locked"));
+        assert_eq!(metadata(&root).as_deref(), Some("--format-version 1 --offline "));
+        assert_eq!(metadata(&root.join("vendored")).as_deref(), Some("--format-version 1 --offline --locked "));
 
-        // A crate with its own Cargo.lock keeps resolving with it.
+        // A crate with its own Cargo.lock resolves against a copy of it, by cargo version.
         std::fs::write(root.join("vendored/Cargo.lock"), "version = 4\n").unwrap();
-        project_libraries(&root, &settings, &[]);
-        assert_eq!(metadata(&root.join("vendored")).as_deref(), Some("--format-version 1 --offline"));
+        let edits = std::cell::Cell::new(0);
+        let resolve = |cargo: &str| {
+            std::fs::write(&version, cargo).unwrap();
+            // A new manifest each time: the graph is cached by it.
+            edits.set(edits.get() + 1);
+            let manifest = format!("[package]\nname='vendored'\nversion='0.1.0'\n{}\n", "#".repeat(edits.get()));
+            std::fs::write(root.join("vendored/Cargo.toml"), manifest).unwrap();
+            project_libraries(&root, &settings, &[]);
+            metadata(&root.join("vendored")).unwrap()
+        };
+        let copy = |args: &str| {
+            let (args, lock) = args.rsplit_once(' ').unwrap();
+            assert!(lock.ends_with("Cargo.lock") && !Path::new(lock).starts_with(&root), "{lock}");
+            args.to_owned()
+        };
+        assert_eq!(copy(&resolve("cargo 1.100.1 (3acc79c0c 2026-11-05)")), "--format-version 1 --offline");
+        assert_eq!(copy(&resolve("cargo 1.99.0-nightly (ab12cd34e 2026-08-04)")), "--format-version 1 --offline");
+        assert_eq!(
+            copy(&resolve("cargo 1.97.0-nightly (ab12cd34e 2026-05-01)")),
+            "--format-version 1 --offline -Zunstable-options -Zlockfile-path"
+        );
+        assert_eq!(
+            copy(&resolve("cargo 1.96.1 (0123abcde 2026-07-01)")),
+            "--format-version 1 --offline -Zunstable-options -Zlockfile-path"
+        );
+        let args = resolve("cargo 1.94.0 (0123abcde 2026-02-01)");
+        let lock = args.strip_prefix("--format-version 1 --offline -Zunstable-options --lockfile-path ").unwrap();
+        assert!(lock.trim_end().ends_with("Cargo.lock") && !Path::new(lock.trim_end()).starts_with(&root), "{args}");
+        assert_eq!(
+            copy(&resolve("cargo 1.95.0+vendor-1 (0123abcde 2026-04-01)")),
+            "--format-version 1 --offline -Zunstable-options -Zlockfile-path"
+        );
+        // Cargo without a lock file path, or one that doesn't say its version, resolves as before.
+        for cargo in [
+            "cargo 1.81.0 (2dbb1af80 2024-08-20)",
+            "cargo 1.82.0-nightly (2f738d617 2024-08-13)",
+            "cargo 1.95.0-nightly (f298b8c82 2026-02-24)",
+            "not cargo",
+        ] {
+            assert_eq!(resolve(cargo), "--format-version 1 --offline ", "{cargo}");
+        }
+        // A lock file cargo is configured with, or may be, resolves as on main; a comment naming one isn't one.
+        std::fs::create_dir(root.join("vendored/.cargo")).unwrap();
+        let config = root.join("vendored/.cargo/config.toml");
+        std::fs::write(&config, "# resolver.lockfile-path is unset\n").unwrap();
+        assert_eq!(copy(&resolve("cargo 1.100.1 (3acc79c0c 2026-11-05)")), "--format-version 1 --offline");
+        for text in ["[resolver]\nlockfile-path = \"locks/Cargo.lock\"\n", "include = [\"other.toml\"]\n"] {
+            std::fs::write(&config, text).unwrap();
+            assert_eq!(resolve("cargo 1.100.1 (3acc79c0c 2026-11-05)"), "--format-version 1 --offline ");
+        }
+        assert_eq!(std::fs::read_to_string(root.join("vendored/Cargo.lock")).unwrap(), "version = 4\n");
+    }
+
+    #[test]
+    fn listing_cargo_dependencies_leaves_a_stale_lock_file_as_it_is() {
+        // Cargo would write a lock it is configured with, outside this test.
+        if lock_path_configured(&std::env::temp_dir()) {
+            return;
+        }
+        // A real cargo: a VCS update that put a changed Cargo.lock aside fails if it is rewritten (#11730).
+        if std::process::Command::new("cargo").arg("-V").output().map_or(true, |o| !o.status.success()) {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let root = base.join("ws");
+        let krate = |dir: &Path, name: &str, version: &str, deps: &str| {
+            std::fs::create_dir_all(dir.join("src")).unwrap();
+            let manifest = format!(
+                "[package]\nname = \"{name}\"\nversion = \"{version}\"\nedition = \"2021\"\n\n[dependencies]\n{deps}"
+            );
+            std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+            std::fs::write(dir.join("src/lib.rs"), "").unwrap();
+        };
+        krate(&base.join("dep"), "dep", "0.2.0", "");
+        krate(&base.join("dep2"), "dep2", "0.3.0", "");
+        krate(&root.join("app"), "app", "0.1.0", "dep = { path = \"../../dep\" }\n");
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n").unwrap();
+        let status = std::process::Command::new("cargo")
+            .args(["metadata", "--format-version", "1", "--offline"])
+            .current_dir(&root)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        // The lock names an older version of `dep`: resolving rewrites it.
+        let lock = root.join("Cargo.lock");
+        let stale = std::fs::read_to_string(&lock).unwrap().replace("version = \"0.2.0\"", "version = \"0.1.0\"");
+        std::fs::write(&lock, &stale).unwrap();
+        let listed = || {
+            let groups = project_libraries(&root, &Settings::default(), &[]);
+            assert_eq!(std::fs::read_to_string(&lock).unwrap(), stale);
+            let cargo = groups.into_iter().find(|g| g.kind == "cargo").expect("Cargo dependencies");
+            cargo.roots.into_iter().map(|r| r.name).collect::<Vec<_>>()
+        };
+        assert_eq!(listed(), ["dep 0.2.0"]);
+        // A member's manifest changes while the lock is still stale.
+        krate(&root.join("app"), "app", "0.1.0", "dep2 = { path = \"../../dep2\" }\n");
+        assert_eq!(listed(), ["dep2 0.3.0"]);
+        // A crate that isn't downloaded fails offline: the last graph stays.
+        krate(&root.join("app"), "app", "0.1.0", "dep2 = { path = \"../../dep2\" }\nnot-downloaded-11730 = \"1\"\n");
+        assert_eq!(listed(), ["dep2 0.3.0"]);
     }
 
     #[cfg(unix)]

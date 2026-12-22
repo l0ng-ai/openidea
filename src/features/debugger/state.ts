@@ -993,6 +993,13 @@ export function clearConsole(session: DebugSessionId) {
 
 // --- lifecycle ---------------------------------------------------------------
 
+/** Shows the Debug tool window as the run configuration's Modify options ask, else as Settings do. */
+function showDebugWindow(config: RunConfig | undefined, show: boolean | undefined) {
+  if (show === false) return;
+  if (config?.focusToolWindow) toolWindowService().show("debug", true);
+  else if (config?.openToolWindow ?? workflowSettings().run.showOnStart) toolWindowService().show("debug");
+}
+
 let preparationSeq = 0;
 const preparations = new Map<DebugSessionId, AbortController>();
 
@@ -1029,7 +1036,7 @@ export async function startPreparedSession(
   }));
   publishContext();
   try {
-    if (options.show !== false && workflowSettings().run.showOnStart) toolWindowService().show("debug");
+    showDebugWindow(config, options.show);
   } catch {
     /* no workbench (tests) */
   }
@@ -1086,7 +1093,7 @@ export async function startSession(
     !afterDetach && !options.preparation ? replaceFinished(launch.name, options.runConfig?.id, true) : undefined;
   if (replaced?.session != null) pendingReplacements.push(replaced);
   try {
-    if (options.show !== false && workflowSettings().run.showOnStart) toolWindowService().show("debug");
+    showDebugWindow(options.runConfig, options.show);
   } catch {
     // Workbench not ready (tests).
   }

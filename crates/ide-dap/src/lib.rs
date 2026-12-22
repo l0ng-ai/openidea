@@ -96,6 +96,10 @@ pub struct Breakpoint {
     pub hit_condition: Option<String>,
     /// Logpoint message; when set the breakpoint logs instead of suspending.
     pub log_message: Option<String>,
+    /// Suspend only the thread that hit it (IDEA's "Suspend: Thread"), sent as the
+    /// `suspendPolicy: "thread"` extension java-analyzer honours; others suspend every thread.
+    #[serde(default)]
+    pub suspend_thread: bool,
     pub enabled: bool,
 }
 

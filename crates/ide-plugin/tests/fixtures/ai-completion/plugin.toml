@@ -6,7 +6,7 @@ authors = ["OpenIDEA contributors"]
 license = "Apache-2.0"
 change-notes = "0.1.1 — say why no suggestions appear (network access, missing model, Ollama not running) and choose the model with AI Completion: Set Model. 0.1.0 — first release: local (Ollama) and OpenAI backends; the key stays in the system keychain."
 categories = ["ai"]
-engines.openidea = "^1.0"
+engines.openidea = "^1.26"
 wasm = "dist/plugin.wasm"
 activation = ["on-command:*"]
 
