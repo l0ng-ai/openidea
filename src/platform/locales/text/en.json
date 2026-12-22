@@ -5366,5 +5366,7 @@
   "Next line / next suggestion": "Next line / next suggestion",
   "Previous line / previous suggestion": "Previous line / previous suggestion",
   "Set up Termux once: copy these commands, paste them into Termux, then press Open again.": "Set up Termux once: copy these commands, paste them into Termux, then press Open again.",
-  "Termux setup commands": "Termux setup commands"
+  "Termux setup commands": "Termux setup commands",
+  "Trusted Termux's SSH host key": "Trusted Termux's SSH host key",
+  "Cannot copy. The commands are selected: copy them from the text field.": "Cannot copy. The commands are selected: copy them from the text field."
 }

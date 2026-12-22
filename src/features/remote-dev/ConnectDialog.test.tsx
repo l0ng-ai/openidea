@@ -1,12 +1,25 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { emitLocalIdeEvent, type IdeEvent, type RemoteEntry, type Settings } from "@/platform/ipc";
+import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { useRemoteProgress } from "@/platform/remote";
 import { ConnectDialog, ConnectHost } from "./ConnectDialog";
 import { closeConnectDialog, openConnectDialog, useConnectDialog } from "./model";
 
-const { list, distros, globalSettings, openRemote, executeAction, readDir, pickFolder } = vi.hoisted(() => ({
+const {
+  list,
+  distros,
+  globalSettings,
+  openRemote,
+  executeAction,
+  readDir,
+  pickFolder,
+  termuxSetup,
+  trustHost,
+  notify,
+  copy,
+} = vi.hoisted(() => ({
   list: vi.fn(),
   distros: vi.fn(),
   globalSettings: vi.fn(),
@@ -14,6 +27,10 @@ const { list, distros, globalSettings, openRemote, executeAction, readDir, pickF
   executeAction: vi.fn(),
   readDir: vi.fn(),
   pickFolder: vi.fn(),
+  termuxSetup: vi.fn(),
+  trustHost: vi.fn(),
+  notify: vi.fn(),
+  copy: vi.fn(),
 }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -26,11 +43,18 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       wslDistros: distros,
       settingsGetGlobal: globalSettings,
       fsReadDir: readDir,
+      remoteTermuxSetup: termuxSetup,
+      sshTrustHost: trustHost,
     },
   };
 });
 vi.mock("@/workbench/projectWindow", () => ({ openRemoteProject: openRemote }));
 vi.mock("@/platform/dialog", () => ({ open: pickFolder }));
+vi.mock("@/workbench/contributions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/workbench/contributions")>()),
+  notifications: () => ({ notify }),
+}));
+vi.mock("@/ui", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/ui")>()), copyText: copy }));
 vi.mock("@/platform/actions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/platform/actions")>()),
   executeAction,
@@ -63,7 +87,11 @@ beforeEach(() => {
   openConnectDialog();
 });
 
-afterEach(() => closeConnectDialog());
+const { os } = usePlatform.getState();
+afterEach(() => {
+  closeConnectDialog();
+  usePlatform.setState({ os });
+});
 
 it("browses the selected SSH host, navigates folders and opens one without a current project", async () => {
   let finish!: (result: { status: "ok"; data: RemoteEntry[] }) => void;
@@ -213,4 +241,57 @@ it("in its own window, hands the connection to its project window and shows its 
   await waitFor(() => expect(close).toHaveBeenCalled());
   expect(connect).toHaveBeenLastCalledWith({ kind: "ssh", config: "first" }, "~");
   expect(openRemote).not.toHaveBeenCalled();
+});
+
+const failure = (kind: string, message: string, problem?: string) => ({
+  status: "error",
+  error: { kind, message, ...(problem && { data: { type: "sshConnection", problem } }) },
+});
+
+async function browseTermux() {
+  usePlatform.setState({ os: "android" });
+  globalSettings.mockResolvedValue({
+    ssh: { configs: [{ id: "termux", name: "Termux (this device)", host: "127.0.0.1", user: "termux" }] },
+  } as Settings);
+  termuxSetup.mockResolvedValue({ status: "ok", data: "(set -e)" });
+  render(<ConnectHost />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Browse" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+}
+
+it.each([
+  ["io", "cannot connect to SSH host 127.0.0.1:8022: Connection refused", "refused", true],
+  ["permissionDenied", "SSH authentication failed for termux@127.0.0.1:8022", "keyRejected", true],
+  ["unavailable", "no openidea-server 1.2.3 for linux-aarch64", undefined, true],
+  ["notFound", "/sdcard/missing: no such file", undefined, false],
+  ["permissionDenied", "SSH host key of 127.0.0.1:8022 has changed", undefined, false],
+])("offers the Termux setup only for failures it fixes (%s: %s)", async (kind, message, problem, offered) => {
+  list.mockResolvedValue(failure(kind, message, problem));
+  await browseTermux();
+  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  expect(Boolean(screen.queryByLabelText("Termux setup commands"))).toBe(offered);
+});
+
+it("trusts Termux's new host key once and says so", async () => {
+  trustHost.mockResolvedValue({ status: "ok", data: null });
+  list
+    .mockResolvedValueOnce(failure("protocol", "Unknown SSH host key for 127.0.0.1:8022 (SHA256:x)", "unknownHostKey"))
+    .mockResolvedValueOnce({ status: "ok", data: [entry("/home/projects")] });
+  await browseTermux();
+  await screen.findByRole("button", { name: "projects" });
+  expect(trustHost).toHaveBeenCalledExactlyOnceWith("termux");
+  expect(notify).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining("SHA256:x") }));
+  expect(termuxSetup).not.toHaveBeenCalled();
+});
+
+it("says when the setup commands could not be copied", async () => {
+  list.mockResolvedValue(failure("io", "Connection refused", "refused"));
+  copy.mockResolvedValue(false);
+  await browseTermux();
+  fireEvent.click(await screen.findByRole("button", { name: "Copy" }));
+  expect(await screen.findByText(/Cannot copy/)).toBeVisible();
+  copy.mockResolvedValue(true);
+  fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+  expect(await screen.findByRole("button", { name: "Copied" })).toBeVisible();
+  expect(screen.queryByText(/Cannot copy/)).toBeNull();
 });

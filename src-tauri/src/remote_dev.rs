@@ -54,17 +54,26 @@ pub enum RemoteTarget {
 #[tauri::command]
 #[specta::specta]
 pub fn remote_termux_setup(state: State<'_, AppState>, ssh: String) -> IdeResult<String> {
+    if cfg!(not(target_os = "android")) {
+        return Err(IdeError::unavailable("Termux runs on Android only"));
+    }
     let config = state.ssh.config(&ssh)?;
     let key = ide_ssh::ensure_key(&ide_ssh::expand(config.key_file.trim()), "openidea")?;
     Ok(termux_setup(&key, env!("CARGO_PKG_VERSION")))
 }
 
 /// Safe to run again: done steps are skipped. `set -e` in a subshell: a failed
-/// step stops the setup, not the user's Termux shell.
+/// step stops the setup, not the user's Termux shell. A `'` would end the quoted `KEY`; only the
+/// comment of a key the user made can have one, and sshd ignores comments.
 fn termux_setup(key: &str, version: &str) -> String {
     const SCRIPT: &str = r#"(set -e
 V=@VERSION@
 KEY='@KEY@'
+case "$(uname -m)" in
+  aarch64|arm64) A=aarch64 ;;
+  x86_64|amd64) A=x86_64 ;;
+  *) echo "OpenIDEA has no server for this device ($(uname -m)): it needs 64-bit Android and Termux." >&2; exit 1 ;;
+esac
 pkg install -y openssh curl
 mkdir -p ~/.ssh && chmod 700 ~/.ssh
 grep -qF "$KEY" ~/.ssh/authorized_keys 2>/dev/null || echo "from=\"127.0.0.1\" $KEY" >> ~/.ssh/authorized_keys
@@ -72,8 +81,11 @@ chmod 600 ~/.ssh/authorized_keys
 D=~/.openidea/server/$V/termux
 if [ ! -x "$D/openidea-server" ]; then
   mkdir -p "$D"
-  U=https://github.com/l0ng-ai/openidea/releases/download/v$V/openidea-server-linux-$(uname -m).gz
-  curl -fL -o "$D/server.gz" "$U"
+  U=https://github.com/l0ng-ai/openidea/releases/download/v$V/openidea-server-linux-$A.gz
+  curl -fL -o "$D/server.gz" "$U" || {
+    echo "Cannot download the server of OpenIDEA $V ($U). A development build has no release v$V: install a released OpenIDEA." >&2
+    exit 1
+  }
   echo "$(curl -fsSL "$U.sha256" | grep -oE '[0-9a-f]{64}' | head -n 1)  $D/server.gz" | sha256sum -c -
   gunzip -c "$D/server.gz" > "$D/openidea-server.part"
   chmod 755 "$D/openidea-server.part"
@@ -84,7 +96,14 @@ grep -q '# openidea-sshd' ~/.bashrc 2>/dev/null || echo 'pgrep -x sshd >/dev/nul
 pgrep -x sshd >/dev/null || sshd
 echo 'Termux is ready for OpenIDEA.')
 "#;
-    SCRIPT.replace("@VERSION@", version).replace("@KEY@", key)
+    SCRIPT.replace("@VERSION@", version).replace("@KEY@", &key.replace('\'', ""))
+}
+
+/// The server [`termux_setup`] installed for this `version`, among the `installed` ones.
+#[cfg(any(target_os = "android", test))]
+fn termux_server<'a>(installed: &'a [String], version: &str) -> Option<&'a str> {
+    let path = format!("/{SERVER_DIR}/{version}/termux/openidea-server");
+    installed.iter().map(String::as_str).find(|bin| bin.ends_with(&path))
 }
 
 /// Where the server is installed on the remote host (per version).
@@ -683,8 +702,10 @@ async fn ensure_server(state: &AppState, session: &ide_ssh::Session, progress: A
     // Android: the Termux setup installed this version's release server. Fetching it again here and
     // uploading 150 MB over SFTP only makes the first connection take minutes.
     #[cfg(target_os = "android")]
-    if let Some(bin) = installed.first() {
-        return Ok(bin.clone());
+    if let Some(bin) = termux_server(&installed, version)
+        && session.exec(&format!("test -x {}", q(bin)), None).await?.success()
+    {
+        return Ok(bin.to_owned());
     }
     let (local, build, release_hash) =
         match local_server(state, version, &os, &arch, &installed, progress.clone()).await? {
@@ -1842,6 +1863,61 @@ mod tests {
         assert!(script.contains("V=1.2.3\nKEY='ssh-ed25519 AAAA openidea'\n"), "{script}");
         assert!(script.contains(r#"echo "from=\"127.0.0.1\" $KEY""#), "{script}");
         assert!(!script.contains('@'), "{script}");
+    }
+
+    /// The script on fake Termux commands: `arch` is what `uname -m` says, `curl` always fails.
+    #[cfg(unix)]
+    fn run_termux_setup(arch: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        for (name, body) in
+            [("uname", format!("echo {arch}")), ("pkg", "echo installed".into()), ("curl", "exit 22".into())]
+        {
+            let file = home.path().join(name);
+            std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let out = std::process::Command::new("sh")
+            .args(["-c", &termux_setup("ssh-ed25519 AAAA openidea", "1.2.3")])
+            .env("HOME", home.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", home.path().display()))
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn termux_setup_refuses_32_bit_devices_before_installing() {
+        let out = run_termux_setup("armv8l");
+        assert!(out.contains("no server for this device (armv8l)") && !out.contains("installed"), "{out}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn termux_setup_names_the_release_it_could_not_download() {
+        let out = run_termux_setup("arm64");
+        assert!(out.contains("no release v1.2.3") && out.contains("openidea-server-linux-aarch64.gz"), "{out}");
+    }
+
+    #[test]
+    fn a_key_comment_cannot_end_the_quoted_key() {
+        assert!(
+            termux_setup("ssh-ed25519 AAAA joe's; rm -rf ~", "1.2.3")
+                .contains("KEY='ssh-ed25519 AAAA joes; rm -rf ~'\n")
+        );
+    }
+
+    #[test]
+    fn only_this_versions_termux_server_is_reused() {
+        let home = "/data/data/com.termux/files/home/.openidea/server";
+        let bins = |list: &[&str]| list.iter().map(|p| format!("{home}/{p}/openidea-server")).collect::<Vec<_>>();
+        assert_eq!(termux_server(&bins(&["1.2.3/0abc", "1.2.2/termux"]), "1.2.3"), None);
+        assert_eq!(
+            termux_server(&bins(&["1.2.3/0abc", "1.2.3/termux"]), "1.2.3"),
+            Some(format!("{home}/1.2.3/termux/openidea-server").as_str())
+        );
     }
 
     #[test]

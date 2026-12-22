@@ -11,7 +11,10 @@ use crate::target::{
     ForwardDirection, Hop, HostKeyPolicy, PortForward, SshFiles, SshTarget, expand, home, resolve_hops,
 };
 use ide_core::remote_settings::SshAuth;
-use ide_core::{IdeError, IdeResult, error::ErrorKind};
+use ide_core::{
+    IdeError, IdeResult,
+    error::{ErrorKind, SshProblem},
+};
 use parking_lot::Mutex;
 use russh::client::{self, Handle, Msg};
 use russh::keys::{self, HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate, known_hosts};
@@ -56,6 +59,7 @@ impl UnknownHostKey {
             ErrorKind::Protocol,
             format!("Unknown SSH host key for {}:{} ({})", self.host, self.port, self.fingerprint()),
         )
+        .with_ssh_problem(SshProblem::UnknownHostKey)
     }
 }
 
@@ -742,7 +746,11 @@ where
                 hop.host, hop.port
             ),
         )),
-        None => ConnectError::Other(io(format!("cannot connect to SSH host {}:{}: {e}", hop.host, hop.port))),
+        None => {
+            let error = io(format!("cannot connect to SSH host {}:{}: {e}", hop.host, hop.port));
+            let refused = matches!(&e, russh::Error::IO(e) if e.kind() == std::io::ErrorKind::ConnectionRefused);
+            ConnectError::Other(if refused { error.with_ssh_problem(SshProblem::Refused) } else { error })
+        }
     })
 }
 
@@ -811,8 +819,9 @@ async fn authenticate(
                 return Err(IdeError::invalid("SSH private key file is not set"));
             }
             let path = expand(key_file.trim());
-            let key = load_key(&path, secret)?;
-            if with_key(handle, user, key).await? { Ok(()) } else { Err(failed()) }
+            let rejected = |e: IdeError| e.with_ssh_problem(SshProblem::KeyRejected);
+            let key = load_key(&path, secret).map_err(rejected)?;
+            if with_key(handle, user, key).await? { Ok(()) } else { Err(rejected(failed())) }
         }
         SshAuth::OpenSsh => {
             if handle.authenticate_none(user).await.map(|r| r.success()).unwrap_or(false) {
@@ -861,13 +870,14 @@ fn load_key(path: &Path, passphrase: Option<&str>) -> IdeResult<keys::PrivateKey
     }
 }
 
-/// The public key (`authorized_keys` line) of the unencrypted private key at
-/// `path`, generating an Ed25519 key there (owner-only) when there is none.
+/// The public key (`authorized_keys` line) of the private key at `path`, generating an
+/// Ed25519 key there (owner-only) when there is none.
 pub fn ensure_key(path: &Path, comment: &str) -> IdeResult<String> {
+    // Windows share this process: the second one waits here and reads the first one's key.
+    static GENERATING: Mutex<()> = Mutex::new(());
+    let _guard = GENERATING.lock();
     let fail = |e: keys::ssh_key::Error| IdeError::internal(format!("SSH key {}: {e}", path.display()));
-    let key = if path.exists() {
-        load_key(path, None)?
-    } else {
+    if !path.exists() {
         let mut key = keys::PrivateKey::random(&mut rand::rng(), keys::Algorithm::Ed25519).map_err(fail)?;
         key.set_comment(comment);
         let pem = key.to_openssh(keys::ssh_key::LineEnding::LF).map_err(fail)?;
@@ -879,9 +889,12 @@ pub fn ensure_key(path: &Path, comment: &str) -> IdeResult<String> {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         std::io::Write::write_all(&mut options.open(path)?, pem.as_bytes())?;
-        key
-    };
-    key.public_key().to_openssh().map_err(fail)
+    }
+    // An OpenSSH key file has its public half in the clear, so a passphrase is not needed for it.
+    match keys::PrivateKey::read_openssh_file(path) {
+        Ok(key) => key.public_key().to_openssh().map_err(fail),
+        Err(_) => load_key(path, None)?.public_key().to_openssh().map_err(fail),
+    }
 }
 
 #[cfg(test)]
@@ -893,5 +906,53 @@ mod tests {
         let first = super::ensure_key(&path, "openidea").unwrap();
         assert!(first.starts_with("ssh-ed25519 ") && first.ends_with(" openidea"), "{first}");
         assert_eq!(super::ensure_key(&path, "other").unwrap(), first);
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&path).unwrap().permissions()) & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn ensure_key_gives_every_racing_window_the_same_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("ssh/id");
+        let keys: Vec<String> = std::thread::scope(|s| {
+            let windows: Vec<_> = (0..8).map(|_| s.spawn(|| super::ensure_key(&path, "openidea").unwrap())).collect();
+            windows.into_iter().map(|w| w.join().unwrap()).collect()
+        });
+        assert!(keys.iter().all(|k| *k == keys[0]), "{keys:?}");
+    }
+
+    #[test]
+    fn ensure_key_reads_a_passphrase_protected_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("id");
+        let key = super::keys::PrivateKey::random(&mut rand::rng(), super::keys::Algorithm::Ed25519).unwrap();
+        let locked = key.encrypt(&mut rand::rng(), "secret").unwrap();
+        std::fs::write(&path, locked.to_openssh(super::keys::ssh_key::LineEnding::LF).unwrap().as_bytes()).unwrap();
+        assert_eq!(super::ensure_key(&path, "openidea").unwrap(), key.public_key().to_openssh().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_says_so() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let tmp = tempfile::tempdir().unwrap();
+        let target = super::SshTarget {
+            host: "127.0.0.1".into(),
+            port: Some(port),
+            user: "u".into(),
+            auth: super::SshAuth::KeyPair,
+            ..Default::default()
+        };
+        let files = super::SshFiles { known_hosts: tmp.path().join("known_hosts"), config: None };
+        let Err(super::ConnectError::Other(e)) = super::Session::connect(&target, None, &files).await else {
+            panic!("connected to a closed port");
+        };
+        assert_eq!(
+            e.data,
+            Some(ide_core::error::ErrorData::SshConnection { problem: super::SshProblem::Refused }),
+            "{e:?}"
+        );
     }
 }

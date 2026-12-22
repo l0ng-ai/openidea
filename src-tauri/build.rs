@@ -20,11 +20,12 @@ fn main() {
         println!("cargo:rustc-link-arg=/STACK:8388608");
     }
     // Android-only folder picker (Kotlin, src-tauri/gen/android): tauri-plugin-dialog cannot pick folders there.
-    let folder_picker = tauri_build::InlinedPlugin::new()
-        .commands(&["pick_folder"])
-        .default_permission(tauri_build::DefaultPermissionRule::AllowAllCommands);
-    tauri_build::try_build(
-        tauri_build::Attributes::new().windows_attributes(windows).plugin("folder-picker", folder_picker),
-    )
-    .expect("tauri build");
+    let mut attributes = tauri_build::Attributes::new().windows_attributes(windows);
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        let folder_picker = tauri_build::InlinedPlugin::new()
+            .commands(&["pick_folder"])
+            .default_permission(tauri_build::DefaultPermissionRule::AllowAllCommands);
+        attributes = attributes.plugin("folder-picker", folder_picker);
+    }
+    tauri_build::try_build(attributes).expect("tauri build");
 }

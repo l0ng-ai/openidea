@@ -12260,5 +12260,7 @@
   "Next line / next suggestion": "下一行 / 下一个建议",
   "Previous line / previous suggestion": "上一行 / 上一个建议",
   "Set up Termux once: copy these commands, paste them into Termux, then press Open again.": "只需设置一次 Termux：复制这些命令，粘贴到 Termux 中，然后再次点击“打开”。",
-  "Termux setup commands": "Termux 设置命令"
+  "Termux setup commands": "Termux 设置命令",
+  "Trusted Termux's SSH host key": "已信任 Termux 的 SSH 主机密钥",
+  "Cannot copy. The commands are selected: copy them from the text field.": "无法复制。命令已选中：请直接从文本框中复制。"
 }

@@ -5,8 +5,6 @@
 //! domain logic lives here.
 // `commands::catalogue!` recurses once per command, so the limit grows with the command count.
 #![recursion_limit = "1024"]
-// Desktop-only window and menu code is compiled but unused on mobile.
-#![cfg_attr(mobile, allow(dead_code))]
 
 mod application_focus;
 #[cfg(target_os = "macos")]
@@ -24,6 +22,8 @@ mod linux_window_state;
 mod logging;
 #[cfg(target_os = "macos")]
 mod macos;
+// Desktop only: compiled but unused on mobile.
+#[cfg_attr(mobile, allow(dead_code))]
 mod menu;
 #[cfg(mobile)]
 mod mobile_compat;
@@ -41,6 +41,8 @@ mod state;
 mod theme_frame;
 #[cfg(target_os = "macos")]
 mod titlebar;
+// Desktop only: compiled but unused on mobile.
+#[cfg_attr(mobile, allow(dead_code))]
 mod updates;
 #[cfg(any(windows, test))]
 mod window_display;
@@ -61,7 +63,9 @@ use parking_lot::Mutex;
 use state::AppState;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tauri::{Emitter, Manager};
+#[cfg(desktop)]
+use tauri::Emitter;
+use tauri::Manager;
 use windows::WindowsState;
 
 pub use commands::declarations;
@@ -493,6 +497,7 @@ fn on_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
 }
 
 /// Runs menu item `id` as if it were chosen: in the focused window's frontend, or here without one.
+#[cfg(desktop)]
 pub(crate) fn dispatch_menu_action(app: &tauri::AppHandle, id: &str) {
     let Some(route) = menu::route(&menu::spec(menu::Os::current()), id) else { return };
     match windows::target_window(app) {

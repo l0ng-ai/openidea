@@ -758,6 +758,7 @@ pub fn auxiliary(label: &str) -> Option<(AuxKind, &str)> {
 }
 
 /// Where a menu item chosen while window `label` is focused runs.
+#[cfg(desktop)]
 #[derive(Debug, PartialEq, Eq)]
 pub enum MenuDestination<'a> {
     /// The window's own frontend.
@@ -769,10 +770,12 @@ pub enum MenuDestination<'a> {
 }
 
 /// Actions an auxiliary window always leaves to its project window.
+#[cfg(desktop)]
 const PARENT_ACTIONS: [&str; 4] = ["app.quit", "file.settings", "file.projectStructure", "file.newProjectsSettings"];
 
 /// Where menu item `action` runs while window `label` is focused. As in IDEA, the menu stays usable
 /// with Settings open: it runs in the project window, whose enablement (no focused editor) the menu shows.
+#[cfg(desktop)]
 pub fn menu_destination<'a>(label: &'a str, action: &str) -> MenuDestination<'a> {
     match auxiliary(label) {
         None => MenuDestination::Own,
@@ -1724,6 +1727,7 @@ fn launch_for(path: PathBuf, is_dir: bool) -> Launch {
 }
 
 /// Second instance launched: focus this one and open its path argument.
+#[cfg(desktop)]
 pub fn on_second_instance(app: &AppHandle, args: Vec<String>, cwd: String) {
     if app.state::<WindowsState>().cli.lock().push(args, cwd) {
         drain_cli(app);
@@ -2047,10 +2051,12 @@ fn default_aux_frame_color(app: &AppHandle, parent: &WebviewWindow, parent_label
 }
 
 /// Whether `parent_label` opens Settings in its own native window.
+#[cfg(desktop)]
 pub fn settings_in_separate_window(app: &AppHandle, parent_label: &str) -> bool {
     effective_appearance(app, parent_label).is_none_or(|a| a.settings_in_separate_window)
 }
 
+#[cfg(desktop)]
 fn menu_settings_launch<'a>(
     target_label: &'a str,
     has_pending_launch: bool,
@@ -2072,6 +2078,7 @@ fn menu_settings_launch<'a>(
 
 /// Opens Settings directly from a native menu click when separate-window mode is enabled,
 /// avoiding a round-trip through the parent window's JS thread.
+#[cfg(desktop)]
 pub fn open_settings_from_menu(app: &AppHandle, target: &WebviewWindow, action: &str, arg: Option<String>) -> bool {
     let parent_label = auxiliary_parent(target.label()).unwrap_or(target.label());
     let has_pending = app.state::<WindowsState>().pending(parent_label).is_some();

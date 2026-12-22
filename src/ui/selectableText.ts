@@ -128,17 +128,17 @@ export function textFieldMenuFor(target: EventTarget | null): MenuItem[] | null 
   ];
 }
 
-/** Writes `text` to the clipboard; falls back to copying the live selection. */
-export async function copyText(text: string): Promise<void> {
+/** Writes `text` to the clipboard; falls back to copying the live selection. False when neither worked. */
+export async function copyText(text: string): Promise<boolean> {
   try {
     if (isTauri() || typeof navigator.clipboard?.writeText === "function") {
       await writeClipboardText(text);
-      return;
+      return true;
     }
   } catch {
     // Clipboard API refused (permissions): the selection is still there.
   }
-  document.execCommand("copy");
+  return document.execCommand("copy");
 }
 
 /** Copy a DOM output selection locally, leaving editable children and other views alone. */

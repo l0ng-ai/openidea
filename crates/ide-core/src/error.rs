@@ -48,6 +48,21 @@ pub enum ErrorData {
     },
     /// A remote backend of another OpenIDEA build still serves the project and refused to retire.
     RemoteBackendBusy,
+    /// An SSH host could not be used; the UI picks its next step (trust the host, set Termux up) by it.
+    SshConnection {
+        problem: SshProblem,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SshProblem {
+    /// Nothing listens on the host's port.
+    Refused,
+    /// The host answered with a key that is not in `known_hosts`.
+    UnknownHostKey,
+    /// The configured private key is missing, unreadable or not accepted.
+    KeyRejected,
 }
 
 /// Git's reported result for each destination ref. A remote with several push URLs can
@@ -121,6 +136,10 @@ impl IdeError {
         if self.data.is_none() {
             self.data = Some(ErrorData::Tool { tool: tool.into(), missing: false });
         }
+        self
+    }
+    pub fn with_ssh_problem(mut self, problem: SshProblem) -> Self {
+        self.data = Some(ErrorData::SshConnection { problem });
         self
     }
     pub fn missing_tool(tool: impl Into<String>) -> Self {

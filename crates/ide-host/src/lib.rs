@@ -264,6 +264,8 @@ impl Host {
         let diagnostics: Arc<diagnostics_store::DiagnosticsStore> = Arc::default();
         let sink_for: SinkFactory = diagnostics_store::recording_sink_factory(diagnostics.clone(), sink_for);
         let global_settings = SettingsStore::load(&config_dir, None);
+        #[cfg(target_os = "android")]
+        seed_termux(&global_settings);
         let ssh = Arc::new(ide_ssh::SshManager::new(data_dir.join("ssh-passwords.json")));
         let migration = ssh.clone();
         runtime.spawn_blocking(move || migration.start_password_migration());
@@ -886,9 +888,34 @@ impl Host {
     }
 }
 
+/// Android: adds Termux on this device to the SSH configurations when there are no user settings
+/// yet. Once only, not a default: a configuration the user deleted stays deleted.
+#[cfg(any(target_os = "android", test))]
+fn seed_termux(global: &SettingsStore) {
+    if global.file(ide_workspace::SettingsScope::Global).is_none_or(|f| f.exists()) {
+        return;
+    }
+    let configs = serde_json::json!([ide_core::settings::SshConfiguration::termux()]);
+    if let Err(e) = global.set(ide_workspace::SettingsScope::Global, "ssh.configs", configs) {
+        tracing::warn!("cannot add the Termux SSH configuration: {}", e.message);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn termux_is_seeded_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::load(dir.path(), None);
+        seed_termux(&store);
+        assert_eq!(store.effective().ssh.configs, [ide_core::settings::SshConfiguration::termux()]);
+
+        store.set(ide_workspace::SettingsScope::Global, "ssh.configs", serde_json::json!([])).unwrap();
+        seed_termux(&store);
+        assert!(SettingsStore::load(dir.path(), None).effective().ssh.configs.is_empty());
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn detached_close_releases_the_project_before_a_reopen() {

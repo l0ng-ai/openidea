@@ -31,34 +31,31 @@ pub enum SshAuth {
 }
 
 /// Tools › SSH Configurations.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
-#[cfg_attr(not(target_os = "android"), derive(Default))]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SshSettings {
     pub configs: Vec<SshConfiguration>,
 }
 
-/// Android: the SSH configuration of Termux on this device.
+/// Android: the id of the SSH configuration of Termux on this device.
 pub const TERMUX_SSH: &str = "termux";
 
-/// Android: Termux on this device is configured out of the box. Remote
-/// Development shows its one-time setup (`remote_termux_setup`) until it connects.
-#[cfg(target_os = "android")]
-impl Default for SshSettings {
-    fn default() -> Self {
+impl SshConfiguration {
+    /// Android: Termux on this device, configured when the user settings are first created.
+    /// Remote Development shows its one-time setup (`remote_termux_setup`) until it connects.
+    pub fn termux() -> Self {
         Self {
-            configs: vec![SshConfiguration {
-                id: TERMUX_SSH.into(),
-                name: "Termux (this device)".into(),
-                host: "127.0.0.1".into(),
-                port: Some(8022),
-                // Termux's sshd logs in as Termux's own user, whatever the name.
-                user: "termux".into(),
-                auth: SshAuth::KeyPair,
-                // HOME is the app's data directory (MainActivity.kt).
-                key_file: "~/.ssh/openidea_termux".into(),
-                save_secret: false,
-            }],
+            id: TERMUX_SSH.into(),
+            name: "Termux (this device)".into(),
+            host: "127.0.0.1".into(),
+            port: Some(8022),
+            // A placeholder: an app is a single Android user, so Termux patches its sshd to log
+            // every name in as itself (`getpwuid(getuid())`, packages/openssh/auth.c.patch).
+            user: "termux".into(),
+            auth: SshAuth::KeyPair,
+            // HOME is the app's data directory (MainActivity.kt).
+            key_file: "~/.ssh/openidea_termux".into(),
+            save_secret: false,
         }
     }
 }

@@ -12,6 +12,7 @@ pub struct Queue {
 }
 
 impl Queue {
+    #[cfg(desktop)]
     pub fn push(&mut self, args: Vec<String>, cwd: String) -> bool {
         self.requests.push_back((args, cwd));
         self.start()

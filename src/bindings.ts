@@ -9304,7 +9304,9 @@ report?: PushReport | null } |
  */
 { type: "javaBuildProblems"; problems: string[] } | 
 /**  A remote backend of another OpenIDEA build still serves the project and refused to retire. */
-{ type: "remoteBackendBusy" };
+{ type: "remoteBackendBusy" } | 
+/**  An SSH host could not be used; the UI picks its next step (trust the host, set Termux up) by it. */
+{ type: "sshConnection"; problem: SshProblem };
 
 export type ErrorKind = "notFound" | "alreadyExists" | "permissionDenied" | "invalidInput" | 
 /**  The requested state is stale; the UI must use the current snapshot. */
@@ -16904,6 +16906,14 @@ export type SshConfiguration = {
 	/**  Keep the password / key passphrase in the saved passwords. */
 	saveSecret?: boolean,
 };
+
+export type SshProblem = 
+/**  Nothing listens on the host's port. */
+"refused" | 
+/**  The host answered with a key that is not in `known_hosts`. */
+"unknownHostKey" | 
+/**  The configured private key is missing, unreadable or not accepted. */
+"keyRejected";
 
 /**  Tools › SSH Configurations. */
 export type SshSettings = {

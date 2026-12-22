@@ -665,8 +665,10 @@ fn source_endpoints(official: Vec<String>, source: UpdateSource, version: &str) 
 /// Bounds connection establishment (TCP and TLS) for the updater. reqwest divides this
 /// across a host's resolved addresses, so a CDN hostname with four A records gets about
 /// 3.75s each — enough for a slow link, while still leaving the 60s check budget intact.
+#[cfg(desktop)]
 const UPDATER_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
+#[cfg(desktop)]
 fn configure_updater_client(
     builder: reqwest::ClientBuilder,
     proxy: &ide_core::proxy_settings::ProxySettings,
@@ -778,11 +780,13 @@ pub enum UpdateProgress {
 }
 
 /// Limits download events to one per whole percent (or per 256 KiB without a length).
+#[cfg(desktop)]
 #[derive(Default)]
 struct ProgressThrottle {
     last_step: Option<u64>,
 }
 
+#[cfg(desktop)]
 impl ProgressThrottle {
     const UNKNOWN_STEP: u64 = 256 * 1024;
 

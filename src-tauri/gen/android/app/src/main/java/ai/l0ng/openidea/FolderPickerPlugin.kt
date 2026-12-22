@@ -8,7 +8,6 @@ import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.Settings
-import android.webkit.WebView
 import android.widget.EditText
 import androidx.activity.result.ActivityResult
 import app.tauri.annotation.ActivityCallback
@@ -34,13 +33,16 @@ class PickFolderArgs {
 @TauriPlugin
 class FolderPickerPlugin(private val activity: Activity) : Plugin(activity) {
 
-  // The IDE reads and auto-saves projects anywhere on shared storage.
-  override fun load(webView: WebView) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
-      activity.startActivity(
-        Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${activity.packageName}"))
-      )
-    }
+  private var askedForAllFiles = false
+
+  // The IDE reads and auto-saves projects anywhere on shared storage. Asked once per run, by the
+  // first pick, so declining does not send the user back to the settings screen again.
+  private fun askForAllFiles() {
+    if (askedForAllFiles || Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()) return
+    askedForAllFiles = true
+    activity.startActivity(
+      Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${activity.packageName}"))
+    )
   }
 
   @Command
@@ -61,6 +63,7 @@ class FolderPickerPlugin(private val activity: Activity) : Plugin(activity) {
         .setNegativeButton("Cancel") { _, _ -> finish(invoke, null) }
         .setOnCancelListener { finish(invoke, null) }
         .show()
+      askForAllFiles() // Over the dialog: Back returns to it.
     }
   }
 
@@ -73,8 +76,16 @@ class FolderPickerPlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   private fun finish(invoke: Invoke, path: String?) {
-    if (path != null && !File(path).canRead()) {
-      return invoke.reject("OpenIDEA cannot read $path. Allow \"All files access\", or use a folder on shared storage.")
+    if (path != null) {
+      val folder = File(path)
+      // A folder that does not exist yet is fine where the caller could create it.
+      val nearest = generateSequence(folder) { it.parentFile }.firstOrNull { it.exists() }
+      if (nearest == null || !nearest.canRead()) {
+        return invoke.reject(
+          if (folder.exists()) "OpenIDEA cannot read $path. Allow \"All files access\", or use a folder on shared storage."
+          else "$path does not exist, and OpenIDEA cannot create it there."
+        )
+      }
     }
     invoke.resolve(JSObject().put("path", path))
   }

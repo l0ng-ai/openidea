@@ -6,7 +6,17 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { executeAction } from "@/platform/actions";
 import { open } from "@/platform/dialog";
 import { useTx } from "@/platform/i18n";
-import { call, commands, IpcError, isCancelled, onIdeEvent, type RemoteEntry, type RemoteTarget } from "@/platform/ipc";
+import {
+  call,
+  commands,
+  IpcError,
+  isCancelled,
+  isErrorKind,
+  onIdeEvent,
+  type RemoteEntry,
+  type RemoteTarget,
+} from "@/platform/ipc";
+import { notifications } from "@/workbench/contributions";
 import { ipcPath } from "@/platform/paths";
 import { usePlatform } from "@/platform/platformInfo";
 import { isRemoteWindow, localGlobalSettings, useRemoteProgress } from "@/platform/remote";
@@ -36,6 +46,11 @@ const SSH_SETTINGS_PAGE = "tools.sshConfigurations";
 const absolutePath = (path: string) => path.startsWith("/") || /^[A-Za-z]:\//.test(path);
 /** Android: Termux on this device (`TERMUX_SSH` of ide-core). */
 const TERMUX_SSH = "termux";
+const sshProblem = (e: unknown) =>
+  e instanceof IpcError && e.data?.type === "sshConnection" ? e.data.problem : undefined;
+/** What the Termux setup fixes: its sshd is not running, it does not know this app's key, or it has no server. */
+const needsTermuxSetup = (e: unknown) =>
+  sshProblem(e) === "refused" || sshProblem(e) === "keyRejected" || isErrorKind(e, "unavailable");
 
 /**
  * This machine's SSH configurations: the connection is made from here. A remote project's
@@ -118,17 +133,23 @@ export function ConnectDialog({
   const [setup, setSetup] = useState<string | null>(null);
   const termux = usePlatform((s) => s.os === "android") && kind === "ssh" && ssh === TERMUX_SSH;
 
-  /** Termux trusts its host key on first use (like `accept-new`); any other failure offers its setup. */
+  /** Termux is on this device, so its host key is trusted on first use (like `accept-new`), and the user is told. */
   const viaTermux = async <T,>(run: () => Promise<T>): Promise<T> => {
     if (!termux) return run();
     try {
       return await run().catch(async (e: unknown) => {
-        if (!(e instanceof IpcError && /^Unknown SSH host key/.test(e.message))) throw e;
+        if (!(e instanceof IpcError && sshProblem(e) === "unknownHostKey")) throw e;
         await call(commands.sshTrustHost(ssh));
+        notifications().notify({
+          level: "info",
+          title: tx("Trusted Termux's SSH host key"),
+          body: e.message,
+          group: "tools",
+        });
         return run();
       });
     } catch (e) {
-      if (!isCancelled(e)) setSetup(await call(commands.remoteTermuxSetup(ssh)));
+      if (needsTermuxSetup(e)) setSetup(await call(commands.remoteTermuxSetup(ssh)));
       throw e;
     }
   };
@@ -387,7 +408,7 @@ export function ConnectDialog({
             {error || scanned?.error}
           </div>
         )}
-        {setup && <TermuxSetup script={setup} />}
+        {setup && <TermuxSetup key={setup} script={setup} />}
       </form>
     </Frame>
   );
@@ -397,11 +418,11 @@ export function ConnectDialog({
 function TermuxSetup({ script }: { script: string }) {
   const tx = useTx();
   const text = useRef<HTMLTextAreaElement>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<boolean | null>(null);
   const copy = () => {
     // Selected first: without clipboard access (Android WebView) copyText copies the selection.
     text.current?.select();
-    void copyText(script).then(() => setCopied(true));
+    void copyText(script).then(setCopied);
   };
   return (
     <div className={styles.setup}>
@@ -420,6 +441,11 @@ function TermuxSetup({ script }: { script: string }) {
       <div className={styles.row}>
         <Button onClick={copy}>{copied ? tx("Copied") : tx("Copy")}</Button>
       </div>
+      {copied === false && (
+        <div className={styles.error} role="alert">
+          {tx("Cannot copy. The commands are selected: copy them from the text field.")}
+        </div>
+      )}
     </div>
   );
 }
