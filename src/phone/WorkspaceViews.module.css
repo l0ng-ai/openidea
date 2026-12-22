@@ -129,10 +129,10 @@
   transition:
     background-color var(--dur-fast) var(--ease),
     color var(--dur-fast) var(--ease),
-    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+    transform var(--dur-fast) var(--ease);
 }
 .chip:active {
-  transform: scale(0.95);
+  transform: scale(0.97);
 }
 
 .chip::after {

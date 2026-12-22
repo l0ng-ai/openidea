@@ -567,7 +567,7 @@
   height: 4px;
   margin-bottom: var(--space-0-5);
   border-radius: 999px;
-  background: var(--border-strong);
-  opacity: 0.7;
+  background: var(--fg-faint);
+  opacity: 0.6;
   pointer-events: none;
 }

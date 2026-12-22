@@ -14,12 +14,12 @@
   border-radius: 50%;
   background: var(--bg-elev);
   border: 1px solid var(--border);
+  box-shadow: var(--shadow-tooltip);
   color: var(--fg-muted);
   --icon-color: var(--fg-muted);
   opacity: 0;
   pointer-events: none;
   z-index: 2;
-  will-change: transform, opacity;
 }
 .armed {
   color: var(--accent);
@@ -27,11 +27,8 @@
   border-color: var(--accent);
 }
 .refreshing {
-  opacity: 1 !important;
-  transform: translateY(10px) !important;
   color: var(--accent);
 }
 .content {
   min-height: 100%;
-  will-change: transform;
 }

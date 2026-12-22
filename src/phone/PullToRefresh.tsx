@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
+import { reducedMotion } from "@/platform/motion";
 import { Icon, Spinner } from "@/ui";
 import { triggerHaptic } from "./haptics";
 import styles from "./PullToRefresh.module.css";
@@ -46,21 +47,24 @@ export function PullToRefresh({
     let currentPull = 0;
     let crossed = false;
 
-    const applyTransform = (px: number, animate: boolean) => {
+    const applyTransform = (px: number, animate: boolean, active = px > 0) => {
       const content = contentRef.current;
       const indicator = indicatorRef.current;
-      const transition = animate ? "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)" : "none";
+      const transition = animate ? "transform var(--dur-slow) cubic-bezier(0.22, 1, 0.36, 1)" : "none";
       if (content) {
+        content.style.willChange = active ? "transform" : "";
         content.style.transition = transition;
         content.style.transform = px > 0 ? `translateY(${px}px)` : "";
       }
       if (indicator) {
         const progress = Math.min(1, px / TRIGGER_PX);
+        indicator.style.willChange = active ? "transform, opacity" : "";
         indicator.style.transition = animate
-          ? "transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease"
+          ? "transform var(--dur-slow) cubic-bezier(0.22, 1, 0.36, 1), opacity var(--dur) var(--ease)"
           : "none";
         indicator.style.opacity = px > 2 ? String(Math.min(1, progress * 1.15)) : "0";
-        indicator.style.transform = `translateY(${Math.max(0, px - 28)}px) rotate(${Math.round(progress * 180)}deg)`;
+        const deg = reducedMotion() ? 0 : Math.round(progress * 180);
+        indicator.style.transform = `translateY(${Math.max(0, px - 28)}px) rotate(${deg}deg)`;
       }
     };
 
@@ -80,7 +84,7 @@ export function PullToRefresh({
         start = null;
         if (pulling) {
           pulling = false;
-          applyTransform(0, true);
+          applyTransform(0, true, false);
           setArmed(false);
         }
         return;
@@ -97,7 +101,7 @@ export function PullToRefresh({
       }
       if (event.cancelable) event.preventDefault();
       currentPull = pullDistance(dy);
-      applyTransform(currentPull, false);
+      applyTransform(currentPull, false, true);
       const nowCrossed = currentPull >= TRIGGER_PX;
       if (nowCrossed !== crossed) {
         crossed = nowCrossed;
@@ -116,19 +120,19 @@ export function PullToRefresh({
       crossed = false;
       setArmed(false);
       if (!shouldRefresh) {
-        applyTransform(0, true);
+        applyTransform(0, true, false);
         return;
       }
       triggerHaptic("confirm");
       refreshingRef.current = true;
       setRefreshing(true);
-      applyTransform(40, true);
+      applyTransform(40, true, true);
       void Promise.resolve(onRefreshRef.current?.())
         .catch(() => {})
         .finally(() => {
           refreshingRef.current = false;
           setRefreshing(false);
-          applyTransform(0, true);
+          applyTransform(0, true, false);
         });
     };
 

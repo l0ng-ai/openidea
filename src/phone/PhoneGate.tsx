@@ -1006,9 +1006,9 @@ export function PhoneGate({
               <span>
                 {isRelayed
                   ? highRtt
-                    ? `${t("Relay")} · ${rttMs} ms · ${current.hostName}`
+                    ? `${t("Relay")} · ${t`${rttMs} ms`} · ${current.hostName}`
                     : `${t("Relay")} · ${current.hostName}`
-                  : `${rttMs} ms · ${current.hostName}`}
+                  : `${t`${rttMs} ms`} · ${current.hostName}`}
               </span>
             </small>
           ) : (
