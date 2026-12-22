@@ -2,13 +2,15 @@
 //!
 //! [`parse`] splits a file into requests, [`env`] resolves `{{variables}}` from
 //! `http-client(.private).env.json`, [`exec`] sends a request (cancellable,
-//! timed) and [`history`] keeps the responses. [`client`] builds every HTTP client
+//! timed), [`cookies`] keeps cookies between requests and [`history`] keeps the
+//! responses. [`client`] builds every HTTP client
 //! of the backend, with the proxy of System Settings › HTTP Proxy.
 
 mod body;
 mod budget;
 mod charset;
 pub mod client;
+pub mod cookies;
 mod crypto;
 pub mod curl;
 pub mod env;
@@ -24,6 +26,7 @@ mod script;
 pub mod tunnel;
 
 pub use body::RequestBody;
+pub use cookies::{CookieJar, HttpCookie};
 pub use env::{EnvSearch, Environments, HttpEnvironmentSource};
 pub use exec::{HttpResponse, PreparedRequest};
 pub use history::{History, HistoryEntry, HttpExchange};
@@ -31,11 +34,13 @@ pub use import_run::{RunStep, resolve_run, resolve_run_cancellable};
 pub use parse::HttpRequestBlock;
 pub use script::{GlobalsDelta, HttpPreScriptResult, HttpScriptResult, HttpScriptTest};
 
+use cookies::RequestCookies;
 use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Where a request comes from and how to resolve it.
 pub struct RunInput<'a> {
@@ -80,6 +85,8 @@ pub struct PreparedRun {
     pub pre_globals: GlobalsDelta,
     /// Logs of the pre-request scripts. `None` when the request has none.
     pub pre_result: Option<HttpPreScriptResult>,
+    /// `# @no-cookie-jar`: received cookies are not saved.
+    pub no_cookie_jar: bool,
 }
 
 /// Prepares and sends request `index` of `text`. Preparation errors (bad
@@ -123,22 +130,35 @@ pub async fn run(
     })
     .await
     .map_err(|e| IdeError::internal(e.to_string()))??;
-    execute_prepared(prepared, input.file, globals, cancel).await
+    execute_prepared(prepared, input.file, globals, None, cancel).await
 }
 
 /// Sends an already prepared request (one the user approved as shown); `file` is the
 /// request file it came from, for the history. Runs response handlers against a copy of
-/// `globals` and returns what they changed.
+/// `globals` and returns what they changed. Cookies come from `jar` and are saved there
+/// before the exchange returns, so the next request of a `run` has them.
 pub async fn execute_prepared(
     prepared: PreparedRun,
     file: Option<&Path>,
     globals: &HashMap<String, String>,
+    jar: Option<Arc<CookieJar>>,
     cancel: &CancellationToken,
 ) -> IdeResult<(HttpExchange, GlobalsDelta)> {
     // A request that cannot be built is a preparation error: it stops a `run`, leaves no history
     // entry and applies nothing its pre-request script set.
     exec::check_sendable(&prepared.request)?;
-    let mut exchange = send(prepared.request, file, cancel).await?;
+    let blocking = |e: tokio::task::JoinError| IdeError::internal(e.to_string());
+    let mut cookies = match jar.clone() {
+        Some(jar) => tokio::task::spawn_blocking(move || jar.for_request()).await.map_err(blocking)?,
+        None => RequestCookies::default(),
+    };
+    let mut exchange = send(prepared.request, file, &mut cookies, cancel).await?;
+    if let Some(jar) = jar.filter(|_| !prepared.no_cookie_jar) {
+        let saved = tokio::task::spawn_blocking(move || jar.save(cookies)).await.map_err(blocking)?;
+        if let Err(e) = saved {
+            tracing::warn!("http cookies: {}", e.message);
+        }
+    }
     let mut after = globals.clone();
     prepared.pre_globals.apply(&mut after);
     exchange.script =
@@ -149,15 +169,18 @@ pub async fn execute_prepared(
 
 /// Sends without running handlers (prefer [`execute_prepared`] / [`run`]).
 pub async fn send(
-    request: PreparedRequest,
+    mut request: PreparedRequest,
     file: Option<&Path>,
+    cookies: &mut RequestCookies,
     cancel: &CancellationToken,
 ) -> IdeResult<HttpExchange> {
     let time_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64() * 1000.0)
         .unwrap_or_default();
-    let result = exec::execute(&request, cancel).await;
+    let sent_headers = exec::sent_headers(&request, cookies);
+    let result = exec::execute(&request, cookies, cancel).await;
+    request.headers = sent_headers;
     if let Err(e) = &result
         && e.kind == ide_core::error::ErrorKind::Cancelled
     {
@@ -308,7 +331,14 @@ fn prepare_unchecked(
         },
     )?;
     budget.check()?;
-    Ok(PreparedRun { request, handlers: raw.handlers.clone(), base_dir, pre_globals, pre_result })
+    Ok(PreparedRun {
+        request,
+        handlers: raw.handlers.clone(),
+        base_dir,
+        pre_globals,
+        pre_result,
+        no_cookie_jar: raw.no_cookie_jar,
+    })
 }
 
 struct ScriptSource {

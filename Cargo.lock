@@ -4864,6 +4864,7 @@ name = "ide-http"
 version = "0.1.62"
 dependencies = [
  "base64 0.22.1",
+ "cookie",
  "encoding_rs",
  "hmac",
  "http",
@@ -4885,6 +4886,7 @@ dependencies = [
  "specta",
  "tempfile",
  "tokio",
+ "tracing",
  "uuid",
 ]
 

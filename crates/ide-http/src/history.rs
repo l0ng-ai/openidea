@@ -118,7 +118,7 @@ impl History {
 }
 
 /// History holds resolved `Authorization` headers and bodies: keep it owner-only.
-fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;

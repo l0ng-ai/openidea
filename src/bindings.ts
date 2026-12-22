@@ -1364,6 +1364,11 @@ export const commands = {
 	 *  `include_processes` is true, the process breakdown of OpenIDEA and top host processes.
 	 */
 	hostMetrics: (includeProcesses: boolean) => typedError<HostMetrics_Serialize, IdeError>(__TAURI_INVOKE("host_metrics", { includeProcesses })),
+	/**  Deletes the cookie `name` of `domain` and `path` from the project's cookie jar. */
+	httpCookieDelete: (name: string, domain: string, path: string) => typedError<null, IdeError>(__TAURI_INVOKE("http_cookie_delete", { name, domain, path })),
+	/**  The project's cookie jar: cookies kept between requests, oldest first. */
+	httpCookies: () => typedError<HttpCookie[], IdeError>(__TAURI_INVOKE("http_cookies")),
+	httpCookiesClear: () => typedError<null, IdeError>(__TAURI_INVOKE("http_cookies_clear")),
 	/**
 	 *  Convert to cURL and Copy: request `index` of `text` (the editor buffer of `path`), with
 	 *  the variables of `env` substituted, as a cURL command.
@@ -13717,6 +13722,20 @@ export type HoverAction = {
 	tooltip: string | null,
 	command: string,
 	argument: string | null,
+};
+
+export type HttpCookie = {
+	name: string,
+	value: string,
+	/**  Lower case, without a leading dot. */
+	domain: string,
+	/**  Sent to `domain` only, not to its subdomains (no `Domain` attribute). */
+	hostOnly: boolean,
+	path: string,
+	secure: boolean,
+	httpOnly: boolean,
+	/**  Unix epoch, ms. `None` for a session cookie: kept until it is cleared. */
+	expiresMs: number | null,
 };
 
 /**  Payload delivered to `http-environment-changed` event subscribers. */
