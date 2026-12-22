@@ -448,7 +448,13 @@ impl Cli for Replay {
             token.cancelled().await;
             drop(cli_out);
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
+        Ok(cli::CliIo {
+            stdin: Box::pin(shim_in),
+            stdout: Box::pin(shim_out),
+            kill,
+            stop_with_commands: None,
+            pid: None,
+        })
     }
 }
 
@@ -1276,7 +1282,13 @@ impl Cli for Recorder {
                 }
             }
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill: real.kill, pid: real.pid })
+        Ok(cli::CliIo {
+            stdin: Box::pin(shim_in),
+            stdout: Box::pin(shim_out),
+            kill: real.kill,
+            stop_with_commands: None,
+            pid: real.pid,
+        })
     }
 }
 
@@ -1548,6 +1560,81 @@ async fn a_failed_turn_reports_its_failure() {
         };
         assert_eq!(message, format!("Claude Code authentication failed: {text}"));
     }
+}
+
+struct RollbackCli {
+    replay: Arc<Replay>,
+    events: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl Cli for RollbackCli {
+    fn launch(&self, launch: &Launch, stderr: OnStderr) -> std::io::Result<cli::CliIo> {
+        let mut io = self.replay.launch(launch, stderr)?;
+        self.events.lock().push("launch");
+        let (stop, mut requests) = tokio::sync::mpsc::channel::<oneshot::Sender<()>>(1);
+        let events = self.events.clone();
+        let kill = io.kill.clone();
+        tokio::spawn(async move {
+            if let Some(done) = requests.recv().await {
+                events.lock().push("stop with commands");
+                kill.cancel();
+                let _ = done.send(());
+            }
+        });
+        io.stop_with_commands = Some(stop);
+        Ok(io)
+    }
+}
+
+async fn check_command_stop_on_rollback(reject: bool) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let handshake: Vec<_> = ["initialize", "get_settings"].into_iter().flat_map(|request| [
+        Frame::Shim(json!({"type": "control_request", "request_id": format!("id-{request}"), "request": {"subtype": request}})),
+        Frame::Cli(json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": format!("id-{request}"), "response": {}
+        }})),
+    ]).collect();
+    let cli = Arc::new(RollbackCli { replay: replay_cli(vec![handshake.clone(), handshake]), events: events.clone() });
+    let config = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let h = Harness::connect(
+        cli,
+        config.path().into(),
+        config.path().join("pending"),
+        cwd.path().canonicalize().unwrap(),
+        vec![],
+    )
+    .await;
+    let id = h.new_session().await;
+    let path = history::transcript(config.path(), &h.cwd, &id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let entries = [
+        json!({"type":"user","uuid":"u1","message":{"content":"first"}}),
+        json!({"type":"user","uuid":"u2","parentUuid":"u1","message":{"content":"second"}}),
+    ];
+    std::fs::write(path, entries.map(|e| e.to_string()).join("\n")).unwrap();
+    assert_eq!(*events.lock(), ["launch"]);
+    events.lock().clear();
+    let turns = if reject { 3 } else { 1 };
+    let answer = h.request("_openidea/rollback", json!({"sessionId":id,"turns":turns})).await;
+    events.lock().push("answer");
+    if reject {
+        assert!(answer.unwrap_err().to_string().contains("the session has only 2 turns"));
+        assert_eq!(*events.lock(), ["answer"]);
+    } else {
+        answer.unwrap();
+        assert_eq!(*events.lock(), ["stop with commands", "launch", "answer"]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_stops_the_commands_before_it_answers() {
+    check_command_stop_on_rollback(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rejected_rollback_leaves_commands_running() {
+    check_command_stop_on_rollback(true).await;
 }
 
 /// Fork and undo against the real CLI, across connections, in a symlinked directory
@@ -2625,7 +2712,13 @@ impl Cli for AsRoot {
                 }
             });
         }
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
+        Ok(cli::CliIo {
+            stdin: Box::pin(shim_in),
+            stdout: Box::pin(shim_out),
+            kill,
+            stop_with_commands: None,
+            pid: None,
+        })
     }
 }
 
@@ -2660,7 +2753,13 @@ impl Cli for InitHandshakeFails {
                 }
             }
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
+        Ok(cli::CliIo {
+            stdin: Box::pin(shim_in),
+            stdout: Box::pin(shim_out),
+            kill,
+            stop_with_commands: None,
+            pid: None,
+        })
     }
 }
 
@@ -2702,7 +2801,13 @@ impl Cli for NonUtf8Stdout {
                 }
             }
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
+        Ok(cli::CliIo {
+            stdin: Box::pin(shim_in),
+            stdout: Box::pin(shim_out),
+            kill,
+            stop_with_commands: None,
+            pid: None,
+        })
     }
 }
 

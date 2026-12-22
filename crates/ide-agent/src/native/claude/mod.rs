@@ -345,6 +345,7 @@ struct Proc {
     /// Client permission requests in flight, by the CLI's request id.
     asks: Mutex<HashMap<String, CancellationToken>>,
     kill: CancellationToken,
+    stop_with_commands: Option<mpsc::Sender<oneshot::Sender<()>>>,
     pid: Option<u32>,
     shim_pid: Arc<AtomicU32>,
     next: AtomicU64,
@@ -857,6 +858,14 @@ impl Shim {
                 rt.block_on(proc.control(json!({ "subtype": "stop_task", "task_id": task }))).map_err(internal)?;
                 Ok(json!({}))
             }
+            "_openidea/stop_with_commands" => {
+                let session = self.session(&params)?;
+                rt.block_on(async {
+                    let _guard = session.starting.lock().await;
+                    session.stop_with_commands().await;
+                });
+                Ok(json!({}))
+            }
             "_openidea/rollback" => {
                 let session = self.session(&params)?;
                 let turns = params.get("turns").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -1073,6 +1082,7 @@ impl Session {
             pending: Mutex::new(HashMap::new()),
             asks: Mutex::new(HashMap::new()),
             kill: io.kill.clone(),
+            stop_with_commands: io.stop_with_commands,
             pid: io.pid,
             shim_pid: shim.pid.clone(),
             next: AtomicU64::new(1),
@@ -1351,6 +1361,21 @@ impl Session {
         }
     }
 
+    async fn stop_with_commands(&self) {
+        // Take the process out of the session first so its exit isn't reported as a crash.
+        let old = self.st.lock().proc.take();
+        if let Some(proc) = old {
+            if let Some(stop) = &proc.stop_with_commands {
+                let (done, answer) = oneshot::channel();
+                if stop.send(done).await.is_ok() {
+                    let _ = answer.await;
+                }
+            }
+            proc.kill.cancel();
+            proc.end();
+        }
+    }
+
     async fn rollback(self: &Arc<Self>, turns: usize) -> Result<(), String> {
         let shim = self.shim().ok_or("closed")?;
         let _guard = self.starting.lock().await;
@@ -1381,6 +1406,7 @@ impl Session {
         if turns == 0 && next == start {
             return Ok(());
         }
+        self.stop_with_commands().await;
         shim.save_pending(&self.id, Some(&next));
         {
             let mut st = self.st.lock();
