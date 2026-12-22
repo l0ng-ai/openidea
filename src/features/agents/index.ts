@@ -557,6 +557,14 @@ export function activate(): () => void {
         run: () => focusedSession()?.openTurns?.(),
       },
       {
+        id: "agents.showFinishedSubagents",
+        title: "Show Finished Subagents",
+        category: "Agents",
+        when: "agentSessionFocus",
+        enabled: ({ ctx }) => !!ctx.agentFinishedSubagentsAvailable,
+        run: () => focusedSession()?.showFinishedSubagents?.(),
+      },
+      {
         id: "agents.focusInput",
         title: "Focus Agent Input",
         description:

@@ -35,6 +35,7 @@ import { AgentFontZoomIndicator } from "./AgentFontZoomIndicator";
 import {
   entriesKey,
   findSubagent,
+  finishedSubagents,
   sessionKey,
   subagentStatusLabel,
   subagentTitle,
@@ -44,6 +45,7 @@ import {
 import { openTaskChanges, useChangesRefresh, useLocalHead, useTaskChanges } from "./session/ChangesTab";
 import { FoldedContent } from "./session/Folds";
 import { QuestionCard, type QuestionAnswer } from "./session/QuestionForm";
+import { FinishedSubagents } from "./session/FinishedSubagents";
 import { SessionComposer } from "./session/SessionComposer";
 import { SessionHeader } from "./session/SessionHeader";
 import { Stream } from "./session/Stream";
@@ -177,6 +179,44 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
     !!task,
   );
   const canFocusInput = shown && !!task && task.status !== "archived" && !view && !(phone && member);
+  const finished = useMemo(() => (phone ? [] : finishedSubagents(entries ?? null)), [entries, phone]);
+  const [expanded, setExpanded] = useState(false);
+  const lastOpened = useRef<string | null>(null);
+  const detachedRow = useRef<string | null>(null);
+  const [finishedRequest, requestFinished] = useState(0);
+  const previousRequest = useRef(0);
+  const previousView = useRef(view);
+  const canShowFinished = !view && finished.length > 0;
+
+  // Check every commit: row ref cleanup can update detachedRow without triggering a render.
+  useLayoutEffect(() => {
+    const returning = previousView.current && !view && lastOpened.current;
+    const entering = !previousView.current && view && lastOpened.current;
+    previousView.current = view;
+    const requested = previousRequest.current !== finishedRequest;
+    previousRequest.current = finishedRequest;
+    const root = sessionRoot.current;
+    const detached = detachedRow.current;
+    detachedRow.current = null;
+    if (!shown || !root) return;
+    if (entering) root.querySelector<HTMLButtonElement>("[data-subagent-back]")?.focus();
+    if (view) return;
+    const missing = detached && !finished.some((agent) => agent.id === detached);
+    if (requested || returning || missing) {
+      const rows = root.querySelectorAll<HTMLButtonElement>("[data-finished-subagent]");
+      const row = requested
+        ? rows[0]
+        : returning
+          ? Array.from(rows).find((el) => el.dataset.finishedSubagent === returning)
+          : null;
+      lastOpened.current = null;
+      (
+        row ??
+        root.querySelector<HTMLButtonElement>("[data-finished-subagents]") ??
+        root.querySelector<HTMLElement>("[data-agent-composer] .cm-content")
+      )?.focus();
+    }
+  });
   const session = useMemo<FocusedSession>(
     () => ({
       taskId: id,
@@ -184,10 +224,16 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
         setFinding(true);
         setFindFocus((n) => n + 1);
       },
+      showFinishedSubagents: canShowFinished
+        ? () => {
+            setExpanded(true);
+            requestFinished((n) => n + 1);
+          }
+        : undefined,
       openTurns: () => setTurnsRequest((n) => n + 1),
       focusInput: canFocusInput ? () => setInputFocus((n) => n + 1) : undefined,
     }),
-    [canFocusInput, id],
+    [canFocusInput, canShowFinished, id],
   );
   useLayoutEffect(() => {
     if (shown && sessionRoot.current?.contains(document.activeElement)) setFocusedSession(session);
@@ -291,6 +337,22 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
             ) : (
               <SessionComposer
                 task={task}
+                finishedList={
+                  finished.length > 0 && (
+                    <FinishedSubagents
+                      agents={finished}
+                      expanded={expanded}
+                      onFocusedRowDetach={(sub) => {
+                        detachedRow.current = sub;
+                      }}
+                      onToggle={() => setExpanded((value) => !value)}
+                      onOpen={(sub) => {
+                        lastOpened.current = sub;
+                        openSubagent(sub);
+                      }}
+                    />
+                  )
+                }
                 focusRequest={inputFocus}
                 focusRoot={sessionRoot}
                 entries={entries ?? null}
@@ -347,7 +409,7 @@ function SubagentBar({
   const card = cards.at(-1);
   return (
     <div className={styles.subagentBar}>
-      <IconButton icon="arrow-left" title="Back" onClick={() => onNavigate(path.slice(0, -1))} />
+      <IconButton data-subagent-back="" icon="arrow-left" title="Back" onClick={() => onNavigate(path.slice(0, -1))} />
       <nav className={styles.crumbs} aria-label={tx("Subagent")}>
         <button type="button" className={styles.crumb} onClick={() => onNavigate([])} title={task.title}>
           {task.title}

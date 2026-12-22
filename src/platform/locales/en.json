@@ -1,4 +1,5 @@
 {
+  "action.agents.showFinishedSubagents": "Show Finished Subagents",
   "debugger.php.errors": "Errors",
   "vcs.imageDiff.changedPixels": "{count, plural, one {# changed pixel} other {# changed pixels}}",
   "vcs.svn.updateInfo.view": "View",

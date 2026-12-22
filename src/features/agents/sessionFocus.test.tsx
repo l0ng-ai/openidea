@@ -6,9 +6,9 @@ import { getContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
 import { EditorShownProvider } from "@/workbench/contributions";
 import { HomeEditor } from "./HomeEditor";
-import { SESSION_KIND, sessionKey } from "./model";
+import { SESSION_KIND, sessionKey, type SubagentEntry } from "./model";
 import { SessionEditor } from "./SessionEditor";
-import { useForwardComposerFocus } from "./sessionFocus";
+import { focusedSession, useForwardComposerFocus } from "./sessionFocus";
 import { disconnect, useAgents } from "./store";
 
 const ok = <T,>(data: T) => Promise.resolve({ status: "ok" as const, data });
@@ -67,6 +67,50 @@ describe("Agent editor focus forwarding (#8319)", () => {
   afterEach(() => {
     disconnect();
     useProject.setState({ project: originalProject });
+  });
+
+  it("restores focus after a subagent conversation and after the last focused row disappears", () => {
+    const task = taskOf();
+    const entry: SubagentEntry = {
+      type: "subagent",
+      id: "parser",
+      title: "Reviewer",
+      description: "Review the parser",
+      status: "done",
+      endedMs: 2,
+      startedMs: 1,
+      activity: null,
+      prompt: null,
+      reply: null,
+      tools: 0,
+      error: null,
+      cancellable: false,
+    };
+    useAgents.setState({
+      loaded: true,
+      tasks: new Map([[task.id, task]]),
+      entries: new Map([
+        [task.id, [entry]],
+        [task.id + "/" + entry.id, []],
+      ]),
+    });
+    const { container } = render(
+      <EditorShownProvider value={true}>
+        <SessionEditor input={{ kind: SESSION_KIND, key: sessionKey(task.id), data: { task: task.id } }} />
+      </EditorShownProvider>,
+    );
+    const input = () => container.querySelector<HTMLElement>("[data-agent-composer] .cm-content")!;
+    act(() => input().focus());
+    act(() => focusedSession()?.showFinishedSubagents?.());
+    const row = () => container.querySelector<HTMLButtonElement>("[data-finished-subagent]")!;
+    expect(row()).toHaveFocus();
+    fireEvent.click(row());
+    const back = container.querySelector<HTMLButtonElement>("[data-subagent-back]")!;
+    expect(back).toHaveFocus();
+    fireEvent.click(back);
+    expect(row()).toHaveFocus();
+    act(() => useAgents.setState({ entries: new Map([[task.id, [{ ...entry, status: "running", endedMs: null }]]]) }));
+    expect(input()).toHaveFocus();
   });
 
   it("forwards [data-editor-focus] focus in a detached SessionEditor into the composer", () => {

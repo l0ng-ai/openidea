@@ -5,6 +5,7 @@ import { setContext } from "@/platform/context";
 export interface FocusedSession {
   taskId?: string;
   openFind(): void;
+  showFinishedSubagents?: () => void;
   openTurns?: () => void;
   focusInput?: () => void;
 }
@@ -26,6 +27,7 @@ export function inputSession(): FocusedSession | null {
 }
 
 function publish() {
+  setContext("agentFinishedSubagentsAvailable", !!focused?.showFinishedSubagents);
   setContext("agentSessionFocus", !!focused);
   setContext("agentInputAvailable", !!inputSession());
   focusListeners.forEach((fn) => fn());

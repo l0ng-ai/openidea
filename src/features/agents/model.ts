@@ -71,6 +71,13 @@ export const findSubagent = (entries: AgentEntry[] | undefined, id: string) =>
 
 export const subagentWorking = (s: AgentSubagentStatus) => s === "running" || s === "needsInput";
 
+export function finishedSubagents(entries: AgentEntry[] | null): SubagentEntry[] {
+  return (entries ?? [])
+    .filter((e): e is SubagentEntry => e.type === "subagent" && !subagentWorking(e.status))
+    .reverse()
+    .sort((a, b) => (b.endedMs ?? -1) - (a.endedMs ?? -1));
+}
+
 /** "Explore", else what it was started for. */
 export const subagentTitle = (e: SubagentEntry) => e.title ?? e.description ?? "Subagent";
 

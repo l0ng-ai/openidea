@@ -33,7 +33,16 @@ import {
 } from "@/ui";
 import { editorService, notifications, usePaneShown } from "@/workbench/contributions";
 import clsx from "clsx";
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { PhoneSession, isOpenRequest } from "../phoneTasks";
 import { Composer } from "../Composer";
 import { ComposerConfigPickers } from "../ConfigPickers";
@@ -295,11 +304,7 @@ function WaitingForNetworkBanner({ task }: { task: AgentTask }) {
   );
 }
 
-/**
- * Unified Activity bar attached flush above the composer: priority-ordered live state only
- * (1. pending approval, 2. plan + edits summary with inline drawers, 3. running subagents,
- * background tasks, schedules, and queued messages). Disappears completely when empty.
- */
+/** Task activity and subagent conversations above the composer. Hidden when empty. */
 function ActivityBar({
   task,
   entries,
@@ -309,6 +314,7 @@ function ActivityBar({
   schedules,
   onOpenChanges,
   onOpenSubagent,
+  finishedList,
   sendQueuedKey,
 }: {
   task: AgentTask;
@@ -319,6 +325,7 @@ function ActivityBar({
   schedules: readonly SessionSchedule[];
   onOpenChanges: () => void;
   onOpenSubagent: (id: string) => void;
+  finishedList?: ReactNode;
   /** The key that sends the oldest queued message from an empty composer, when it does. */
   sendQueuedKey?: string;
 }) {
@@ -364,6 +371,7 @@ function ActivityBar({
     !!pending ||
     hasSummaryRow ||
     workingSubagents ||
+    !!finishedList ||
     background.length > 0 ||
     schedules.length > 0 ||
     task.queue.length > 0 ||
@@ -619,6 +627,7 @@ function ActivityBar({
         </div>
       )}
       <WorkingSubagents entries={entries} onOpen={onOpenSubagent} />
+      {finishedList}
       {background.length > 0 && <BackgroundTasks key={task.id} task={task} running={background} />}
       {schedules.length > 0 && <SessionScheduleStrip schedules={schedules} />}
       {(task.queue.length > 0 || !!task.steering?.length) && <Queue task={task} sendKey={sendQueuedKey} />}
@@ -678,6 +687,7 @@ export function SessionComposer({
   commits,
   onOpenChanges,
   onOpenSubagent,
+  finishedList,
   onOpenUsageFacet,
 }: {
   task: AgentTask;
@@ -689,6 +699,7 @@ export function SessionComposer({
   commits: readonly AgentCommit[];
   onOpenChanges: () => void;
   onOpenSubagent: (id: string) => void;
+  finishedList?: ReactNode;
   onOpenUsageFacet?: (facet: ObservabilityFacet) => void;
 }) {
   const entryUsage = useMemo(() => summarizeEntriesUsage(entries), [entries]);
@@ -1003,6 +1014,7 @@ export function SessionComposer({
         schedules={taskSchedules}
         onOpenChanges={onOpenChanges}
         onOpenSubagent={onOpenSubagent}
+        finishedList={finishedList}
         sendQueuedKey={sendsQueued ? (whileRunning === "steer" ? primaryKey : alternateKey) : undefined}
       />
       {hasBanners && (

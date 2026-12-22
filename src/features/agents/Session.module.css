@@ -3083,6 +3083,46 @@
 .activityDrawer .planGoal {
   font-size: inherit;
 }
+.finishedRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  width: 100%;
+  min-width: 0;
+  min-height: var(--h-row);
+  padding: 0 var(--space-1);
+  border: 0;
+  border-radius: var(--radius-row);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--fs-small);
+  text-align: left;
+}
+.finishedRow:hover {
+  background: var(--bg-tree-hover);
+}
+.finishedDescription,
+.finishedType {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.finishedDescription {
+  flex: 1;
+}
+.finishedType {
+  max-width: 35%;
+}
+.finishedType,
+.finishedTime {
+  color: var(--fg-subtle);
+}
+.finishedTime {
+  flex: none;
+  white-space: nowrap;
+}
 .activityFileRow {
   display: flex;
   align-items: center;

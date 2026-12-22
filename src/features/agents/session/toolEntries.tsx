@@ -717,7 +717,7 @@ export const ToolEntry = memo(function ToolEntry({
   );
 });
 
-function SubagentStatusIcon({ status }: { status: SubagentEntry["status"] }) {
+export function SubagentStatusIcon({ status }: { status: SubagentEntry["status"] }) {
   switch (status) {
     case "running":
       return <Spinner size={11} />;
