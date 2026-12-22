@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_DEPLOYMENT_SERVER } from "@/platform/remoteSettings";
 import type { RemoteEntry } from "@/platform/ipc";
@@ -7,6 +8,9 @@ const mocks = vi.hoisted(() => ({
   menu: vi.fn(),
   execute: vi.fn(),
   groups: [] as { id: string; name: string; servers: string[] }[],
+  servers: null as unknown[] | null,
+  sshConfigs: [] as unknown[],
+  defaultServer: null as string | null,
 }));
 // The context menu host is not mounted here: read the items it was given.
 vi.mock("@/ui", async (importOriginal) => ({
@@ -21,11 +25,13 @@ vi.mock("@/platform/workflowSettings", () => ({
   useWorkflowSettings: (select: (s: unknown) => unknown) =>
     select({
       deployment: {
-        servers: [{ ...DEFAULT_DEPLOYMENT_SERVER, id: "staging", name: "Staging", rootPath: "/srv/www" }],
+        servers: mocks.servers ?? [
+          { ...DEFAULT_DEPLOYMENT_SERVER, id: "staging", name: "Staging", rootPath: "/srv/www" },
+        ],
         groups: mocks.groups,
-        defaultServer: null,
+        defaultServer: mocks.defaultServer,
       },
-      ssh: { configs: [] },
+      ssh: { configs: mocks.sshConfigs },
     }),
 }));
 vi.mock("./remoteHost", () => ({
@@ -47,6 +53,7 @@ const { RemoteHostView } = await import("./RemoteHostView");
 const { useProject } = await import("@/platform/project");
 const openProject = (open: boolean) => useProject.setState({ project: open ? ({ root: "/project" } as never) : null });
 const { EMPTY_TREE, useDeployment } = await import("./store");
+const { ensureRoot } = await import("./remoteHost");
 
 const entry = (path: string, isDir = false): RemoteEntry => ({
   name: path.slice(path.lastIndexOf("/") + 1),
@@ -68,6 +75,9 @@ const compareItem = (name: string) => menuAt(name).find((i) => i.id === "compare
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.groups = [];
+  mocks.servers = null;
+  mocks.sshConfigs = [];
+  mocks.defaultServer = null;
   openProject(true);
   useDeployment.setState({
     remoteServer: "staging",
@@ -178,5 +188,63 @@ describe("Remote Host › server groups in the selector", () => {
     expect(screen.getAllByText("Edge").length).toBeGreaterThan(0);
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "zzz" } });
     expect(screen.queryAllByRole("option")).toHaveLength(0);
+  });
+});
+
+describe("Remote Host › no default server", () => {
+  const selector = () => screen.getByRole("button", { name: "Deployment server" });
+
+  it("connects to nothing until a server is chosen, then remembers it", async () => {
+    useDeployment.setState({ remoteServer: null, trees: {} });
+    const { unmount } = render(<RemoteHostView />);
+    expect(selector()).toHaveTextContent("Choose a server…");
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Collapse All" })).toBeDisabled();
+    expect(ensureRoot).not.toHaveBeenCalled();
+
+    selector().focus();
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}{Enter}");
+    expect(useDeployment.getState().remoteServer).toBe("staging");
+    expect(ensureRoot).toHaveBeenCalledWith(expect.objectContaining({ id: "staging" }));
+    expect(selector()).toHaveTextContent("Staging");
+    expect(selector()).toHaveFocus();
+
+    unmount();
+    render(<RemoteHostView />);
+    expect(selector()).toHaveTextContent("Staging");
+  });
+
+  it("checks no row, also when servers are listed under groups", () => {
+    mocks.groups = [{ id: "g", name: "Web", servers: ["staging"] }];
+    useDeployment.setState({ remoteServer: null });
+    render(<RemoteHostView />);
+    expect(selector()).toHaveTextContent("Choose a server…");
+    fireEvent.click(selector());
+    // `aria-selected` is the list's cursor; the chosen row has a check icon.
+    expect(screen.getByRole("option", { name: "Staging" }).querySelector("svg")).toBeNull();
+  });
+
+  it("does not connect when only SSH hosts exist", () => {
+    mocks.servers = [];
+    mocks.sshConfigs = [{ id: "box", name: "Box", host: "box.example" }];
+    useDeployment.setState({ remoteServer: null });
+    render(<RemoteHostView />);
+    expect(selector()).toHaveTextContent("Choose a server…");
+    expect(ensureRoot).not.toHaveBeenCalled();
+  });
+
+  it("does not connect when the default server or the chosen one no longer exists", () => {
+    mocks.defaultServer = "gone";
+    useDeployment.setState({ remoteServer: "removed" });
+    render(<RemoteHostView />);
+    expect(selector()).toHaveTextContent("Choose a server…");
+    expect(ensureRoot).not.toHaveBeenCalled();
+  });
+
+  it("still connects to the default server on opening", () => {
+    mocks.defaultServer = "staging";
+    useDeployment.setState({ remoteServer: null });
+    render(<RemoteHostView />);
+    expect(ensureRoot).toHaveBeenCalledWith(expect.objectContaining({ id: "staging" }));
   });
 });
