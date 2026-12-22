@@ -741,6 +741,20 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
     screen.getByRole("button", { name: "Compare Next File" }),
   ];
 
+  it("keeps the combined comparison action out of Diff Options", async () => {
+    render(
+      <>
+        <DiffEditor input={chained(1)} onClose={vi.fn()} />
+        <ContextMenuHost />
+      </>,
+    );
+    const toolbar = screen.getByRole("toolbar", { name: "Diff" });
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Diff Options" }));
+    await screen.findByRole("menuitem", { name: "Appearance" });
+    expect(screen.queryByRole("menuitemcheckbox", { name: "Show All Files in One Diff View" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Show All Files in One Diff View" })).toBeNull();
+  });
+
   it("follows Next Difference in the toolbar and steps to the next file at once", async () => {
     render(<DiffEditor input={chained(1)} />);
     const toolbar = screen.getByRole("toolbar", { name: "Diff" });
