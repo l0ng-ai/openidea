@@ -3802,6 +3802,27 @@ async fn eslint_configuration_includes_workspace_folder() {
     assert_eq!(other, json!([{ "flag": true, "nested": { "deep": 1 } }]));
 }
 
+/// Pyright asks only for `python`: the interpreter is at the top of the options, the analysis
+/// settings are under `settings` (#11280).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_section_kept_in_both_places_is_answered_whole() {
+    let h = harness_configured("mock", "mk", &[("mock", incremental_caps())], |cfg| {
+        cfg.initialization_options = Some(
+            toml::Value::try_from(json!({
+                "python": { "pythonPath": "/env/python", "analysis": { "logLevel": "Trace" } },
+                "settings": { "python": { "analysis": { "extraPaths": ["/deps/lib"], "logLevel": "Error" } } },
+            }))
+            .unwrap(),
+        );
+    });
+    h.open("a.mk", "x");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let items = json!({ "items": [{ "section": "python" }, { "section": "python.analysis" }] });
+    let answer: Value = h.launcher.state("mock").peer().request("workspace/configuration", items, None).await.unwrap();
+    let analysis = json!({ "extraPaths": ["/deps/lib"], "logLevel": "Trace" });
+    assert_eq!(answer, json!([{ "pythonPath": "/env/python", "analysis": analysis }, analysis]));
+}
+
 /// The server's own section is answered with its own settings block, not with the whole
 /// configuration wrapped again: Intelephense asks `intelephense` and reads `files` and
 /// `environment` off the answer, and the Workspace Configuration editor saves the

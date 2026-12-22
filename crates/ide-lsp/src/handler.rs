@@ -705,11 +705,17 @@ impl ClientHandler {
                         .unwrap_or(&options)
                         .clone(),
                     // Servers that take settings under `initializationOptions.settings`
-                    // (jdtls) ask for the same sections later.
-                    Some(section) => [&options, options.get("settings").unwrap_or(&Value::Null)]
+                    // (jdtls) ask for the same sections later. A section can be in both places:
+                    // Pyright asks only for `python`, whose interpreter is at the top and whose
+                    // `analysis` is under `settings` (#11280).
+                    Some(section) => [options.get("settings").unwrap_or(&Value::Null), &options]
                         .into_iter()
-                        .find_map(|base| section.split('.').try_fold(base, |v, key| v.get(key)))
+                        .filter_map(|base| section.split('.').try_fold(base, |v, key| v.get(key)))
                         .cloned()
+                        .reduce(|mut under, top| {
+                            merge(&mut under, top);
+                            under
+                        })
                         .unwrap_or(Value::Null),
                     None if self.server.name == "eslint" => {
                         let mut settings = options.clone();
