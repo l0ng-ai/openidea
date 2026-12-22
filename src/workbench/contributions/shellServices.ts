@@ -38,6 +38,8 @@ export interface NotificationService {
     suppressGroupAction?: boolean;
     /** Replaces an earlier notification with the same key. */
     key?: string;
+    /** What "Don't Show Again" mutes, when that is neither the key nor the title. */
+    muteId?: string;
     /** Title, body and action labels come from outside the IDE (a plugin) and are shown as written. */
     verbatim?: boolean;
     /**
