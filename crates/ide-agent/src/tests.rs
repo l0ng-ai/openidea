@@ -10491,6 +10491,51 @@ async fn attention_finished_not_cancelled() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn attention_input_for_an_async_question() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let events = Arc::new(Mutex::new(Vec::<AgentEvent>::new()));
+    let sink = events.clone();
+    mgr.subscribe_as("", Arc::new(move |e| sink.lock().push(e)));
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("wait"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Running).await;
+    let handle = mgr.task(&task.id).unwrap();
+    handle.on_update(Some("s1"), &asynchronous_question());
+    assert_eq!(attention_reasons(&events.lock()), [AgentAttentionReason::Input]);
+    assert!(mgr.task_snapshot(&task.id).unwrap().unread);
+    // Delivered again, it is not asked again.
+    handle.on_update(Some("s1"), &asynchronous_question());
+    assert_eq!(attention_reasons(&events.lock()), [AgentAttentionReason::Input]);
+
+    // The turn that ends meanwhile still waits for the answer.
+    events.lock().clear();
+    handle.emit_turn_finished();
+    assert_eq!(attention_reasons(&events.lock()), [AgentAttentionReason::Input]);
+    mgr.answer_question(&task.id, "call-1", None).await.unwrap();
+    events.lock().clear();
+    handle.emit_turn_finished();
+    assert_eq!(attention_reasons(&events.lock()), [AgentAttentionReason::Finished]);
+
+    // History read back asks nothing.
+    events.lock().clear();
+    handle.replaying.store(true, Ordering::Release);
+    let mut replayed = asynchronous_question();
+    replayed["id"] = json!("call-2");
+    handle.on_update(Some("s1"), &replayed);
+    handle.replaying.store(false, Ordering::Release);
+    assert!(attention_reasons(&events.lock()).is_empty());
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn attention_failed() {
     let tmp = tempfile::tempdir().unwrap();
     let agent = Arc::new(FakeAgent {
