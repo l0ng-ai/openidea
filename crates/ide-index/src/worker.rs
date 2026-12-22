@@ -2225,6 +2225,87 @@ mod metric_tests {
         assert_eq!(index.data.read().symbol_count, 1);
     }
 
+    /// Everything queries read from the index, independent of the slot each file landed in.
+    fn contents(index: &Shared) -> (u32, u32, Vec<String>, Vec<String>) {
+        let d = index.data.read();
+        let mut files: Vec<String> = d
+            .files
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, e)| Some((slot, e.as_ref()?)))
+            .map(|(slot, e)| {
+                let row = d.hot.row(slot).expect("a live file has a row");
+                let named: std::collections::BTreeSet<&str> =
+                    d.slots_named(e.name()).iter().map(|&s| d.hot.rel(s)).collect();
+                let masks: Vec<u64> = d.syms.heads(row.sym_start, row.sym_len).iter().map(|h| h.mask).collect();
+                format!(
+                    "{:?} {} {:?} {} {named:?} {} {masks:?} {:?}",
+                    e.path,
+                    e.rel,
+                    (row.rel(d.hot.text()), row.name_start, row.dir_mask, row.ascii, row.ignored),
+                    row.sym_mask,
+                    e.hash.iter().map(|b| u64::from(*b)).sum::<u64>(),
+                    d.record(e),
+                )
+            })
+            .collect();
+        files.sort();
+        let mut dirs: Vec<String> = d
+            .dirs
+            .iter()
+            .map(|(rel, (path, count, row))| {
+                let row = &d.dirs_hot.rows[*row as usize];
+                assert_eq!(row.rel(d.dirs_hot.text()), &**rel);
+                format!("{rel} {path:?} {count} {} {}", row.name_start, row.rel_mask)
+            })
+            .collect();
+        dirs.sort();
+        (d.file_count, d.symbol_count, files, dirs)
+    }
+
+    #[test]
+    fn a_warm_start_holds_the_same_index_as_the_scan_that_wrote_the_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        for (rel, text) in [
+            (
+                "src/config.rs",
+                "pub struct Config;\nimpl Config {\n    fn load() {}\n    fn save() {}\n}\nfn main() {}\n",
+            ),
+            ("src/deep/config.rs", "pub trait Loader { fn load(&self); }\n"),
+            ("py/model.py", "class Child(Base, pkg.mod.Other):\n    def run(self):\n        pass\n"),
+            ("kt/Single.kt", "object Single {\n    fun café() {}\n}\nabstract class Shape\n"),
+            ("c/proto.c", "void f(void);\nvoid f(void) {}\n"),
+            ("docs/ünïcode notes.txt", "text"),
+            (".ignore", "gen/\n"),
+            ("gen/hidden.rs", "fn hidden() {}\n"),
+            ("empty.rs", ""),
+        ] {
+            std::fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(root.join(rel), text).unwrap();
+        }
+        let root = ide_core::canonicalize(root).unwrap();
+        let cache = dir.path().join("cache");
+        let open = || {
+            let mut index = shared(&root);
+            index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
+            index
+        };
+        let scanned = open();
+        scanned.scan(None, &[], None, SystemTime::now() + Duration::from_secs(2)).unwrap();
+        let expected = contents(&scanned);
+        drop(scanned);
+        let warm = open();
+        assert_eq!(warm.try_fast_start(), Ok(()));
+        let found = contents(&warm);
+        assert_eq!(found, expected);
+        // The fixture reaches every optional symbol column.
+        let all = found.2.join("\n");
+        for part in ["container: Some(", "bases: [\"", "flavor: Some(", "definition: false", "ignored: true"] {
+            assert!(all.contains(part), "{part} in {all}");
+        }
+    }
+
     #[test]
     fn warm_snapshot_hydrates_without_symbol_extraction() {
         let dir = tempfile::tempdir().unwrap();
