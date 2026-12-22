@@ -19162,6 +19162,11 @@ export type ProjectRoots = {
 	roots: SourceFolder[],
 	/**  Every auto-detected root, including ones the user overrode or unmarked. */
 	detected: SourceFolder[],
+	/**
+	 *  Folders of the Maven modules linked from outside the project (absolute), whose roots are in
+	 *  `detected` too. Only the `project_roots` command fills them in.
+	 */
+	linkedModules: IpcPath[],
 };
 
 export type ProjectStructureSettings = ProjectStructureSettings_Serialize | ProjectStructureSettings_Deserialize;
@@ -23926,7 +23931,10 @@ export type UnityTestSummary = {
 
 /**  A located engine, shown so a project without run configurations says why. */
 export type UnrealEngine = {
-	/**  `5.8` for a launcher install, or the registry key a source build registered under. */
+	/**
+	 *  `5.8` for a launcher install or an engine the project lies in, or the registry key a source
+	 *  build registered under.
+	 */
 	id: string,
 	/**  Absolute engine root. */
 	root: string,
