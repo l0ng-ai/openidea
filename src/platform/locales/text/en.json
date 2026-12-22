@@ -7893,6 +7893,7 @@
   "Scope options for {0}": "Scope options for {0}",
   "Enabled for this project (disabled globally)": "Enabled for this project (disabled globally)",
   "Disabled for this project (enabled globally)": "Disabled for this project (enabled globally)",
+  "This project needs Vue Language Server 3.0.x. Install it from the project's Settings › Languages & Frameworks › Language Servers.": "This project needs Vue Language Server 3.0.x. Install it from the project's Settings › Languages & Frameworks › Language Servers.",
   "This project": "This project",
   "Disabled for project": "Disabled for project",
   "Markdown preview could not be loaded.": "Markdown preview could not be loaded.",

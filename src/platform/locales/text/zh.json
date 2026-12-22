@@ -12460,6 +12460,7 @@
   "This patch only renames or copies the file": "此补丁只重命名或复制文件",
   "This plugin needs no special permissions.": "此插件不需要特殊权限。",
   "This plugin tab is no longer available": "此插件标签页不再可用",
+  "This project needs Vue Language Server 3.0.x. Install it from the project's Settings › Languages & Frameworks › Language Servers.": "此项目需要 Vue 语言服务器 3.0.x。请在该项目的“设置 › 语言和框架 › 语言服务器”中安装。",
   "This project": "此项目",
   "This project (.openidea/settings.toml)": "此项目（.openidea/settings.toml）",
   "This project does not have the OpenIDEA package for Unity. The package generates the C# project files and lets the IDE refresh, play, pause and step the Unity Editor.": "此项目没有安装 OpenIDEA 的 Unity 包。这个包会生成 C# 项目文件，并让 IDE 可以控制 Unity 编辑器刷新、播放、暂停和单步。",
