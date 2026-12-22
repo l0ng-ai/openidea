@@ -1838,7 +1838,12 @@ fn detect_one_unreal(root: &Path, out: &mut Vec<RunConfig>) {
     let engine =
         ide_workspace::unreal::engine::EngineInstall { id: found.id.clone(), root: PathBuf::from(&found.root) };
     let Some(project) = ide_workspace::unreal::project_file(root) else { return };
-    let editor = engine.editor().to_string_lossy().into_owned();
+    let editor = engine.editor();
+    // The editor's path is the Windows one: an engine found elsewhere has no such file.
+    if !cfg!(windows) && !editor.is_file() {
+        return;
+    }
+    let editor = editor.to_string_lossy().into_owned();
     out.extend(unreal_configs(&project, &editor));
 }
 
