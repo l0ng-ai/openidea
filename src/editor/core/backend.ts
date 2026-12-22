@@ -70,6 +70,8 @@ export interface DocBackend {
   folding(doc: DocId): Promise<FoldRange[]>;
   /** Tree-sitter highlighting, for languages without a CodeMirror mode. */
   highlights(doc: DocId): Promise<SyntaxHighlights>;
+  /** `[from, to]` offset pairs of a document's script parts (CFScript in a CFML page). */
+  scriptRanges(doc: DocId): Promise<number[]>;
   selectionRanges(doc: DocId, offset: number): Promise<Range[]>;
   languages(): Promise<LanguageInfo[]>;
   /**
@@ -122,6 +124,7 @@ export const ipcBackend: DocBackend = {
   outline: (doc) => call(commands.docOutline(doc)),
   folding: (doc) => call(commands.docFolding(doc)),
   highlights: (doc) => call(commands.docHighlights(doc)),
+  scriptRanges: (doc) => call(commands.docScriptRanges(doc)),
   selectionRanges: (doc, offset) => call(commands.docSelectionRanges(doc, offset)),
   languages: () => commands.languages(),
   languageOf: (path, firstLine) => call(commands.docLanguage(path, firstLine ?? null)),
@@ -755,6 +758,9 @@ export function createMemoryBackend(files: Record<string, string> = {}): MemoryB
         }
       });
       return out.sort((a, b) => a.start_line - b.start_line);
+    },
+    async scriptRanges() {
+      return [];
     },
     async selectionRanges() {
       return [];

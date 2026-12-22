@@ -1079,6 +1079,11 @@ export const commands = {
 	 */
 	docSaveAs: (doc: DocId, path: string) => typedError<DocumentInfo, IdeError>(__TAURI_INVOKE("doc_save_as", { doc, path })),
 	/**
+	 *  `[from, to]` UTF-16 offset pairs, flattened, of the parts of a document written in a script
+	 *  language inside another (CFScript in a CFML page); empty for every other document.
+	 */
+	docScriptRanges: (doc: DocId) => typedError<number[], IdeError>(__TAURI_INVOKE("doc_script_ranges", { doc })),
+	/**
 	 *  Extend Selection (⌥↑): syntax ranges around `offset`, innermost first.
 	 *  Large documents fall back to word / line / document ranges.
 	 */
