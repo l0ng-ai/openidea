@@ -439,6 +439,7 @@ const ALL: &[&str] = &[
     "agents",
     "agents.limits",
     "run.output",
+    "run.metrics",
     "code.semantics",
 ];
 

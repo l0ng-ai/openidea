@@ -351,6 +351,7 @@ pub enum EventKind {
     InputMethodChanged,
     RunStarted,
     RunOutput,
+    RunMetrics,
     RunExited,
     TerminalExited,
     ContentTabAction,
@@ -397,7 +398,7 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
@@ -406,6 +407,7 @@ impl EventKind {
         Self::InputMethodChanged,
         Self::RunStarted,
         Self::RunOutput,
+        Self::RunMetrics,
         Self::RunExited,
         Self::TerminalExited,
         Self::ContentTabAction,
@@ -443,6 +445,7 @@ impl EventKind {
             Self::InputMethodChanged => "input-method-changed",
             Self::RunStarted => "run-started",
             Self::RunOutput => "run-output",
+            Self::RunMetrics => "run-metrics",
             Self::RunExited => "run-exited",
             Self::TerminalExited => "terminal-exited",
             Self::ContentTabAction => "content-tab-action",
@@ -483,6 +486,7 @@ impl EventKind {
                 Some(ide_extension::Capability::InputEvents)
             }
             Self::RunOutput => Some(ide_extension::Capability::RunOutput),
+            Self::RunMetrics => Some(ide_extension::Capability::RunMetrics),
             Self::AgentLimitsChanged => Some(ide_extension::Capability::AgentsLimits),
             Self::Scheduled
             | Self::Timer
@@ -739,14 +743,39 @@ pub struct ProblemsChangedPathsEvent {
     pub full: bool,
 }
 
+/// Resource usage of one local Run or Debug program (API 1.28).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(tag = "event", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum RunMetricsEvent {
+    Started {
+        id: String,
+        kind: String,
+        at_ms: u64,
+    },
+    Sample {
+        id: String,
+        kind: String,
+        at_ms: u64,
+        resident_bytes: Option<u64>,
+        cpu_percent: Option<f32>,
+        threads: Option<u32>,
+    },
+    Ended {
+        id: String,
+        kind: String,
+        at_ms: u64,
+    },
+}
+
 /// A workbench event delivered to plugins.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", tag = "kind", content = "value")]
 pub enum WorkbenchEvent {
     DocumentChanged(DocumentChanged),
     WebsocketReady(WebsocketReady),
     RunStarted(crate::RunStarted),
     RunOutput(RunOutputEvent),
+    RunMetrics(RunMetricsEvent),
     RunExited(crate::RunExited),
     TerminalExited(crate::TerminalExited),
     ContentTabAction(crate::ContentTabAction),
@@ -804,6 +833,7 @@ impl WorkbenchEvent {
             Self::WebsocketReady(_) => EventKind::WebsocketReady,
             Self::RunStarted(_) => EventKind::RunStarted,
             Self::RunOutput(_) => EventKind::RunOutput,
+            Self::RunMetrics(_) => EventKind::RunMetrics,
             Self::RunExited(_) => EventKind::RunExited,
             Self::TerminalExited(_) => EventKind::TerminalExited,
             Self::ContentTabAction(_) => EventKind::ContentTabAction,
@@ -2033,6 +2063,28 @@ pub struct EditorTabPresentation {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn run_metrics_event_keeps_unavailable_fields_as_null() {
+        let sample = RunMetricsEvent::Sample {
+            id: "run-12".into(),
+            kind: "run".into(),
+            at_ms: 123,
+            resident_bytes: Some(456),
+            cpu_percent: None,
+            threads: Some(0),
+        };
+        assert_eq!(
+            serde_json::to_value(&sample).unwrap(),
+            serde_json::json!({
+                "event": "sample", "id": "run-12", "kind": "run", "atMs": 123,
+                "residentBytes": 456, "cpuPercent": null, "threads": 0
+            })
+        );
+        let kind = WorkbenchEvent::RunMetrics(sample).kind();
+        assert_eq!(kind.name(), "run-metrics");
+        assert_eq!(kind.capability(), Some(ide_extension::Capability::RunMetrics));
+    }
+
     #[test]
     fn the_restart_backoff_doubles_up_to_a_minute() {
         let limits = Limits { restart_backoff: Duration::from_millis(150), ..Limits::default() };

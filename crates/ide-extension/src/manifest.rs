@@ -189,6 +189,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "websocket-ready",
     "run-started",
     "run-output",
+    "run-metrics",
     "run-exited",
     "terminal-exited",
     "content-tab-action",
@@ -482,6 +483,9 @@ impl Manifest {
             if matches!(cap, Capability::Agents) {
                 self.needs_api(&format!("capability `{cap}`"), 18)?;
             }
+            if matches!(cap, Capability::RunMetrics) {
+                self.needs_api(&format!("capability `{cap}`"), 28)?;
+            }
             if matches!(cap, Capability::RunOutput | Capability::CodeSemantics) {
                 self.needs_api(&format!("capability `{cap}`"), 21)?;
             }
@@ -561,6 +565,9 @@ impl Manifest {
             if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "run-started" | "run-output" | "project-tree-expanded"))
             {
                 self.needs_api(&format!("`{event}`"), 21)?;
+            }
+            if matches!(event, ActivationEvent::Event(kind) if kind == "run-metrics") {
+                self.needs_api(&format!("`{event}`"), 28)?;
             }
             if matches!(event, ActivationEvent::Event(kind) if kind == "editor-context-changed") {
                 self.needs_api(&format!("`{event}`"), 27)?;
@@ -1482,6 +1489,22 @@ mod net_ask_api_tests {
                     assert!(parsed.unwrap_err().contains("new in plugin API 1.25"), "{event} {engine}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn run_metrics_needs_api_1_28() {
+        for declaration in ["[capabilities]\noptional = ['run.metrics']", "activation = ['on-event:run-metrics']"] {
+            let manifest = |api| {
+                format!(
+                    "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nengines.openidea = '{api}'\n{declaration}\n"
+                )
+            };
+            assert!(
+                Manifest::parse(&manifest("^1.27")).unwrap_err().contains("new in plugin API 1.28"),
+                "{declaration}"
+            );
+            Manifest::parse(&manifest("^1.28")).unwrap();
         }
     }
 

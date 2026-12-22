@@ -90,6 +90,8 @@ pub enum Capability {
     AgentsLimits,
     /// Read stdout and stderr lines from Run and Debug consoles in trusted projects (API 1.21).
     RunOutput,
+    /// Read resource usage of programs run or debugged in trusted projects (API 1.28).
+    RunMetrics,
     /// Query running IDE language servers for symbol types, definitions, references and outlines (API 1.21).
     CodeSemantics,
     /// Call an API another plugin exposes (API 1.27). Never declared directly: it comes from
@@ -119,6 +121,7 @@ impl Capability {
             | Self::VcsRead
             | Self::BuildRead
             | Self::CodeSemantics
+            | Self::RunMetrics
             | Self::AgentsLimits => Risk::Low,
             Self::EditorWrite
             | Self::DatabaseSources
@@ -216,6 +219,7 @@ impl Capability {
             Self::Agents => "Fork a recorded agent session into a new task in the open project".into(),
             Self::AgentsLimits => "Read usage limits reported by configured agents".into(),
             Self::RunOutput => "Read stdout and stderr output from Run and Debug consoles in trusted projects".into(),
+            Self::RunMetrics => "Read memory, CPU and thread counts of programs you run or debug in trusted projects".into(),
             Self::CodeSemantics => {
                 "Query language server symbol definitions, types, references and outlines in trusted projects".into()
             }
@@ -453,6 +457,7 @@ impl fmt::Display for Capability {
             Self::Agents => f.write_str("agents"),
             Self::AgentsLimits => f.write_str("agents.limits"),
             Self::RunOutput => f.write_str("run.output"),
+            Self::RunMetrics => f.write_str("run.metrics"),
             Self::CodeSemantics => f.write_str("code.semantics"),
             Self::PluginApi(api) => write!(f, "plugin:{api}"),
         }
@@ -575,6 +580,7 @@ impl FromStr for Capability {
             "agents" => Self::Agents,
             "agents.limits" => Self::AgentsLimits,
             "run.output" => Self::RunOutput,
+            "run.metrics" => Self::RunMetrics,
             "code.semantics" => Self::CodeSemantics,
             _ => return Err(format!("unknown capability {s:?}")),
         })
@@ -646,6 +652,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn run_metrics_parses_and_prints() {
+        let capability: Capability = "run.metrics".parse().unwrap();
+        assert_eq!(capability.to_string(), "run.metrics");
+        assert_eq!(capability.risk(), Risk::Low);
+    }
+
+    #[test]
     fn parses_and_prints() {
         for s in [
             "project.read",
@@ -653,6 +666,7 @@ mod tests {
             "project.write",
             "vcs.write",
             "build.read",
+            "run.metrics",
             "clipboard.read",
             "storage",
             "secrets",
