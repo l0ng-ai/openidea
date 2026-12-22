@@ -112,7 +112,7 @@ You can also click the run icon in the gutter next to a request line. The editor
 The **HTTP Client** tab in the Services tool window lists past exchanges on the left, newest first, with status, method, name and time. For the selected one it shows:
 
 - The status, HTTP version, total time (hover for the time to headers) and size.
-- **Response**: the body. JSON, XML and HTML are pretty-printed; switch with **Show Raw** / **Show Formatted**. Binary bodies show their type and size only. Bodies over 16 MiB are cut off.
+- **Response**: the body. JSON, XML and HTML are pretty-printed and coloured with the editor colour scheme (bodies over 200,000 characters stay plain); switch with **Show Raw** / **Show Formatted**. **Show Raw** is plain text. Binary bodies show their type and size only. Bodies over 16 MiB are cut off.
 - **Headers**: the response headers.
 - **Request**: the request as it was sent, after variable substitution. A binary file in the body shows as its `< ./file` line.
 - **Tests**: logs from a pre-request script, when it logged anything, and the response handler's tests and logs. The tab is there when the request had either.

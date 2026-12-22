@@ -18,6 +18,8 @@ import {
   T,
   useSelectionBoundary,
 } from "@/ui";
+import { codeHighlighter, languageForPath } from "@/editor/lsp/markdown";
+import { tokenSpans, type SourceToken } from "@/ui/tokenSpans";
 import { ConsoleFindBar } from "@/ui/ConsoleFindBar";
 import { DEFAULT_FIND_OPTIONS, findInLines, type ConsoleMatch, type FindOptions } from "@/ui/consoleFind";
 import { formatBinding, hasPrimaryModifier, hostBinding, registerKeyClaim, shortcutLabel } from "@/platform/keymap";
@@ -63,6 +65,19 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
   const r = ex.response;
   const kind = r?.body != null ? bodyKind(r.contentType, r.body) : "text";
   const body = useMemo(() => (r?.body == null ? null : raw ? r.body : prettyBody(kind, r.body)), [r, raw, kind]);
+  const [colored, setColored] = useState<{ body: string; tokens: SourceToken[] } | null>(null);
+  // Syntax colours for a formatted body; Show Raw and bodies past the cap stay plain.
+  useEffect(() => {
+    if (raw || kind === "text" || body == null || body.length > MAX_HIGHLIGHT) return;
+    let alive = true;
+    void codeHighlighter(body, languageForPath(`response.${kind}`), () => alive).then((colorize) => {
+      if (alive && colorize) setColored({ body, tokens: colorize(0, body.length) });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [raw, kind, body]);
+  const tokens = colored && colored.body === body && !raw ? colored.tokens : null;
   const [findOpen, setFindOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [findOptions, setFindOptions] = useState<FindOptions>(DEFAULT_FIND_OPTIONS);
@@ -230,7 +245,11 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
             </EmptyState>
           ) : (
             <pre className={styles.pre} aria-label={tx("Response body")}>
-              {found.matches.length ? highlighted(lines, found.matches, activeIndex) : body}
+              {found.matches.length
+                ? highlighted(body, lines, found.matches, activeIndex, tokens)
+                : tokens
+                  ? tokenSpans(body, 0, body.length, tokens)
+                  : body}
               {r.truncated && (
                 <span className={styles.truncated}>{`\n… truncated (${formatSize(r.size)} received)`}</span>
               )}
@@ -250,29 +269,39 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
   );
 }
 
-/** The body with its find matches marked, the current one distinctly. */
-function highlighted(lines: readonly { text: string }[], matches: readonly ConsoleMatch[], current: number): ReactNode {
+/** Bodies longer than this stay plain: parsing them would hold up the UI. */
+const MAX_HIGHLIGHT = 200_000;
+
+/** The body with its find matches marked, the current one distinctly, over its syntax colours. */
+function highlighted(
+  body: string,
+  lines: readonly { text: string }[],
+  matches: readonly ConsoleMatch[],
+  current: number,
+  tokens: readonly SourceToken[] | null,
+): ReactNode {
   const out: ReactNode[] = [];
-  let m = 0;
-  lines.forEach(({ text }, line) => {
-    if (line > 0) out.push("\n");
-    let at = 0;
-    for (; m < matches.length && matches[m]!.line === line; m++) {
-      const { start, end } = matches[m]!;
-      if (start > at) out.push(text.slice(at, start));
-      out.push(
-        <mark
-          key={m}
-          className={clsx(styles.match, m === current && styles.matchCurrent)}
-          data-find-current={m === current ? "" : undefined}
-        >
-          {text.slice(start, end)}
-        </mark>,
-      );
-      at = end;
-    }
-    if (at < text.length) out.push(text.slice(at));
+  let pos = 0;
+  let lineStart = 0;
+  let line = 0;
+  matches.forEach((m, i) => {
+    while (line < m.line) lineStart += lines[line++]!.text.length + 1;
+    const from = lineStart + m.start;
+    const to = lineStart + m.end;
+    out.push(...tokenSpans(body, pos, from, tokens, `g${i}:`));
+    out.push(
+      <mark
+        // oxlint-disable-next-line react/no-array-index-key -- matches have no id; position is the identity
+        key={`m${i}`}
+        className={clsx(styles.match, i === current && styles.matchCurrent)}
+        data-find-current={i === current ? "" : undefined}
+      >
+        {tokenSpans(body, from, to, tokens, `t${i}:`)}
+      </mark>,
+    );
+    pos = to;
   });
+  out.push(...tokenSpans(body, pos, body.length, tokens, "e:"));
   return <Fragment>{out}</Fragment>;
 }
 
