@@ -3067,16 +3067,16 @@ export const commands = {
 	 *  projects (and projects without their own value) get.
 	 */
 	settingsGetGlobal: () => __TAURI_INVOKE<Settings_Serialize>("settings_get_global"),
-	/**
-	 *  One settings layer alone (the project layer already restricted to what a project may set):
-	 *  what that layer's file holds, not the merged stack. The Permissions page shows a project's
-	 *  own blocked commands from it, without the user's and built-in ones mixed in.
-	 */
-	settingsGetLayer: (scope: SettingsScope) => __TAURI_INVOKE<Settings_Serialize>("settings_get_layer", { scope }),
 	/**  Import Settings…: replaces the global settings with the file's; every window re-reads them. */
 	settingsImport: (path: string) => typedError<SettingsImport_Serialize, IdeError>(__TAURI_INVOKE("settings_import", { path })),
 	/**  The settings folders of the JetBrains IDEs installed for this user, to import from. */
 	settingsListJetbrainsIdes: () => typedError<InstalledIdeSettings[], IdeError>(__TAURI_INVOKE("settings_list_jetbrains_ides")),
+	/**
+	 *  The blocked agent commands the project's own settings file adds, without the user's and the
+	 *  built-in ones it is merged with. Fails when the file can't be read, so that an unknown list
+	 *  is never edited as an empty one.
+	 */
+	settingsProjectBlockedCommands: () => typedError<string[], IdeError>(__TAURI_INVOKE("settings_project_blocked_commands")),
 	/**
 	 *  Import Settings… with a JetBrains `settings.zip` or an IDE's settings folder: reads it; the
 	 *  frontend maps and applies it.

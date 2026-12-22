@@ -7,9 +7,9 @@
 import { useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
-import { commands, isTauri } from "@/platform/ipc";
+import { call, commands, isTauri } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
-import { DEFAULT_WORKFLOW, validateAgentSecurity } from "@/platform/workflowSettings";
+import { validateAgentSecurity } from "@/platform/workflowSettings";
 import { FormGroup, GlobListEditor, Row, Section, Select } from "@/features/settings/components/Form";
 import { useSettingsDialog, stagedOnly } from "@/features/settings/model/staging";
 import { Button, Icon, T, type SelectOption } from "@/ui";
@@ -123,11 +123,11 @@ export function AgentPolicyPage() {
 }
 
 /**
- * This project's blocked commands: the project layer's own entries, not the merged one (a
+ * This project's blocked commands: the entries of its own file, not the merged list (a
  * project only ever adds to the user's rules, and its file can't hold the rest of the page).
  * The staged form value drives the list, so pending edits survive the keyed page host's
- * remounts and Reset lands here too; disk is only read once, and a failed read keeps the
- * editor unavailable instead of turning an unknown list into an editable empty one.
+ * remounts and Reset lands here too; a failed read keeps the editor unavailable instead of
+ * turning an unknown list into an editable empty one.
  */
 function ProjectBlockedCommands({ form }: { form: ReturnType<typeof useSettingsForm> }) {
   const canReadLayers = isTauri();
@@ -136,21 +136,17 @@ function ProjectBlockedCommands({ form }: { form: ReturnType<typeof useSettingsF
   // mistaken for a project edit.
   const staged = useSettingsDialog((s) => stagedOnly(s, "project", "agentSecurity.blockedCommands")) as
     | string[]
+    | null
     | undefined;
+  // Replaced when the dialog applies its edits: the file is read again.
+  const applied = useSettingsDialog((s) => s.base);
   const [disk, setDisk] = useState<string[] | null | "error">(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
-    // The project layer folds in the built-in defaults; subtracting only those leaves the
-    // project's own stored entries (duplicates the user also blocks stay project-owned —
-    // removing the user's block later must not uncover this project).
-    commands
-      .settingsGetLayer("project")
-      .then((project) => {
-        if (!live) return;
-        const builtin = new Set(DEFAULT_WORKFLOW.agentSecurity.blockedCommands);
-        const stored = validateAgentSecurity(project.agentSecurity).blockedCommands;
-        setDisk(stored.filter((p) => !builtin.has(p)));
+    call(commands.settingsProjectBlockedCommands())
+      .then((own) => {
+        if (live) setDisk(own);
       })
       .catch(() => {
         if (live) setDisk("error");
@@ -158,7 +154,7 @@ function ProjectBlockedCommands({ form }: { form: ReturnType<typeof useSettingsF
     return () => {
       live = false;
     };
-  }, [attempt]);
+  }, [attempt, applied]);
   if (!canReadLayers) return null;
   if (disk === "error") {
     return (
@@ -184,20 +180,12 @@ function ProjectBlockedCommands({ form }: { form: ReturnType<typeof useSettingsF
     );
   }
   // The staged value wins: pending edits and Reset flow through the form, disk only seeds it.
-  const blocked = staged == null ? disk : validateAgentSecurity({ blockedCommands: staged }).blockedCommands;
+  const blocked =
+    staged === undefined ? disk : validateAgentSecurity({ blockedCommands: staged ?? [] }).blockedCommands;
   if (blocked == null) return null;
   return (
     <FormGroup className={styles.alignedForm}>
       <Section title="Blocked Commands" stackFields>
-        <div className={styles.notice} role="note">
-          <Icon name="info" size={14} />
-          <span>
-            <T>
-              These add to your user-level blocked commands; a project cannot allow what you block. Allowed commands and
-              approval modes are user settings.
-            </T>
-          </span>
-        </div>
         <div className={styles.rulesGrid}>
           <section className={styles.ruleColumn} aria-label={tx("Blocked Commands")}>
             <h4 className={styles.ruleTitle}>
@@ -219,6 +207,12 @@ function ProjectBlockedCommands({ form }: { form: ReturnType<typeof useSettingsF
             />
           </section>
         </div>
+        <p className={clsx(styles.hint, styles.rulesFootnote)}>
+          <T>
+            These add to your user-level blocked commands; a project cannot allow what you block. Allowed commands and
+            approval modes are user settings.
+          </T>
+        </p>
       </Section>
     </FormGroup>
   );

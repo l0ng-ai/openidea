@@ -429,8 +429,8 @@ export function stagedValue(s: Bases & Pick<SettingsDialogState, "staged">, scop
 
 /**
  * The value staged for `key` in `scope` by this dialog, when an edit actually covers it;
- * `undefined` when nothing is staged, so callers never see the effective fallback
- * `stagedValue` would give them.
+ * `null` when the edit removes it, `undefined` when nothing is staged, so callers never see
+ * the effective fallback `stagedValue` would give them.
  */
 export function stagedOnly(s: Bases & Pick<SettingsDialogState, "staged">, scope: Scope, key: string): unknown {
   for (const c of mergedChanges(s)) {

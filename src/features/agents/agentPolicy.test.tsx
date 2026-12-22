@@ -1,7 +1,7 @@
 import { useMemo, type ReactNode } from "react";
 import { create } from "zustand";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { buildPageTree } from "@/features/settings/model/pages";
 import { stage, useSettingsDialog } from "@/features/settings/model/staging";
 import { validateSettings } from "@/features/settings/model/schema";
@@ -17,17 +17,7 @@ vi.mock("@/platform/ipc", async (original) => {
     isTauri: () => true,
     commands: {
       ...real.commands,
-      // Both layers come back with the built-in defaults merged in; only the project's own
-      // entry may differ, as `layer` fills defaults over the file.
-      settingsGetLayer: vi.fn(
-        (scope: "project" | "global") =>
-          Promise.resolve({
-            agentSecurity: {
-              blockedCommands:
-                scope === "project" ? ["rm -rf *", "shutdown*", "npm publish*"] : ["rm -rf *", "shutdown*"],
-            },
-          }) as never,
-      ),
+      settingsProjectBlockedCommands: vi.fn(async () => ({ status: "ok", data: ["shutdown*", "npm publish*"] })),
     },
   };
 });
@@ -206,8 +196,9 @@ describe("Permissions sub-page", () => {
     const region = within(policy)
       .getAllByRole("region", { name: "Blocked Commands" })
       .find((r) => within(r).queryByRole("button", { name: "Add" })) as HTMLElement;
-    // Only the project's own pattern shows; built-ins live at user level and stay hidden.
+    // The file's own patterns show, one it repeats from the built-in list included.
     expect(within(region).getByText("npm publish*")).toBeInTheDocument();
+    expect(within(region).getByText("shutdown*")).toBeInTheDocument();
     expect(within(region).queryByText("rm -rf *")).toBeNull();
 
     fireEvent.click(within(region).getByRole("button", { name: "Add" }));
@@ -215,14 +206,26 @@ describe("Permissions sub-page", () => {
     fireEvent.change(input, { target: { value: "rm -rf *" } });
     fireEvent.keyDown(input, { key: "Enter" });
 
-    // The staged write copies no built-ins into the project's settings file.
-    expect(useFormStore.getState().staged).toEqual([["agentSecurity.blockedCommands", ["npm publish*", "rm -rf *"]]]);
+    // The write keeps the file's patterns and copies none of the others into it.
+    expect(useFormStore.getState().staged).toEqual([
+      ["agentSecurity.blockedCommands", ["shutdown*", "npm publish*", "rm -rf *"]],
+    ]);
+
+    // Applied: the file is read again rather than showing the list from before the edit.
+    const ipc = await import("@/platform/ipc");
+    vi.mocked(ipc.commands.settingsProjectBlockedCommands).mockResolvedValueOnce({ status: "ok", data: ["curl*"] });
+    act(() => useSettingsDialog.setState({ base: validateSettings(undefined), staged: {} }));
+    expect(await within(region).findByText("curl*")).toBeInTheDocument();
+    expect(within(region).queryByText("npm publish*")).toBeNull();
+
+    // Reset removes the key: nothing of the project's own is left.
+    act(() => stage(POLICY_PAGE, "project", "agentSecurity.blockedCommands", null));
+    expect(within(region).queryByText("curl*")).toBeNull();
   });
 
   it("keeps editing off after a failed layer read and retries on demand", async () => {
     const ipc = await import("@/platform/ipc");
-    const getLayer = vi.mocked(ipc.commands.settingsGetLayer);
-    getLayer.mockRejectedValueOnce(new Error("layer read failed"));
+    vi.mocked(ipc.commands.settingsProjectBlockedCommands).mockRejectedValueOnce(new Error("read failed"));
     useFormStore.setState({ agentSecurity: undefined, approvals: "bypass", blocked: undefined, staged: [] });
     render(
       <ProjectFormWrapper>
