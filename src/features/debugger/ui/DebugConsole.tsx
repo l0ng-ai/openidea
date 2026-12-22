@@ -17,7 +17,7 @@ import { useConsoleSelection } from "@/ui/useConsoleSelection";
 import { useConsoleVirtualizer } from "@/ui/useConsoleVirtualizer";
 import { EmptyState, Icon, IconButton, showContextMenu, T, type MenuItem } from "@/ui";
 import { commandLineFolds, commandLinePlaceholder } from "@/ui/commandLineFold";
-import { formatBinding, hasPrimaryModifier, hostBinding, registerKeyClaim } from "@/platform/keymap";
+import { formatBinding, hasPrimaryModifier, hostBinding, registerKeyClaim, shortcutLabel } from "@/platform/keymap";
 import { tx } from "@/platform/i18n";
 import { setConsoleSoftWrap, useWorkflowSettings } from "@/platform/workflowSettings";
 import { useConsoleFont } from "@/platform/consoleFont";
@@ -33,6 +33,7 @@ import {
   type ConsoleRuleMatch,
   type PluginConsoleLinkMatch,
 } from "@/ui/consoleRules";
+import { useClearableConsole } from "@/workbench/clearConsole";
 import { useConsoleLinks, useConsoleRules } from "@/workbench/contributions";
 import { ConsoleFindBar } from "@/ui/ConsoleFindBar";
 import { AppendedFind, DEFAULT_FIND_OPTIONS, marksByRow, type FindOptions, type FindResult } from "@/ui/consoleFind";
@@ -189,6 +190,7 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
   const dropped = useDebug((s) => s.consoleDropped[session.id] ?? 0);
   const count = dropped.toLocaleString();
   const scroller = useRef<HTMLDivElement>(null);
+  useClearableConsole(scroller, () => clearConsole(session.id));
   const inner = useRef<HTMLDivElement>(null);
   // Scroll to End: follows new output; scrolling up turns it off, back to the end turns it on.
   const [follow, setFollow] = useState(true);
@@ -597,7 +599,12 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
       { label: "Copy All", run: () => void copyText(bufferText(), scroller.current?.ownerDocument) },
       { label: "Find…", icon: "search", shortcut: formatBinding(hostBinding("Meta+F")), run: openFind },
       { kind: "separator" },
-      { label: "Clear All", icon: "trash", run: () => clearConsole(session.id) },
+      {
+        label: "Clear All",
+        icon: "trash",
+        shortcut: shortcutLabel("console.clearAll"),
+        run: () => clearConsole(session.id),
+      },
     ]);
   };
 
