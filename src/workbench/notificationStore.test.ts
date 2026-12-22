@@ -1,6 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useProject } from "@/platform/project";
-import { canSuppress, clearNotifications, notify, suppressKey, useNotifications } from "./notificationStore";
+import {
+  canSuppress,
+  canSuppressInProject,
+  clearNotifications,
+  isMuted,
+  notify,
+  projectMutedNotifications,
+  restoreInProject,
+  suppressKey,
+  suppressKeyInProject,
+  useNotifications,
+} from "./notificationStore";
 
 const { showSystemNotification, settingsSet } = vi.hoisted(() => ({
   showSystemNotification: vi.fn(async (_title: string, _body: string) => ({ status: "ok", data: null })),
@@ -277,5 +288,73 @@ describe("muted notifications", () => {
         { id: "k1", title: "Plugin says hi", verbatim: true },
       ]),
     );
+  });
+
+  describe("in one project", () => {
+    const openProject = (root: string | null) =>
+      useProject.setState({ project: root === null ? null : ({ root, name: "p" } as never) });
+    const shown = (id: number) => useNotifications.getState().items.some((x) => x.id === id);
+
+    beforeEach(() => {
+      localStorage.clear();
+      setNotifications({ balloons: true, muted: [] });
+      openProject("/work/a");
+    });
+
+    afterEach(() => {
+      localStorage.clear();
+      openProject(null);
+    });
+
+    it("mutes the notification there only, without touching the settings files", () => {
+      const first = notify({ key: "k1", level: "info", title: "t" });
+      suppressKeyInProject({ key: "k1", title: "t" });
+      expect(settingsSet).not.toHaveBeenCalled();
+      // The balloon closes; the tool window keeps the entry.
+      expect(useNotifications.getState().items.find((x) => x.id === first)).toMatchObject({ balloon: false });
+
+      expect(shown(notify({ key: "k1", level: "info", title: "t" }))).toBe(false);
+      expect(shown(notify({ key: "k2", level: "info", title: "other" }))).toBe(true);
+      expect(shown(notify({ key: "k1", level: "info", title: "t", userInitiated: true }))).toBe(true);
+
+      openProject("/work/b");
+      expect(shown(notify({ key: "k1", level: "info", title: "t" }))).toBe(true);
+      openProject("/work/a");
+      expect(isMuted({ key: "k1" })).toBe(true);
+    });
+
+    it("lists what is muted and restores it", () => {
+      suppressKeyInProject({ key: "k2", title: "Plugin says hi", verbatim: true });
+      suppressKeyInProject({ title: "No key notice" });
+      expect(projectMutedNotifications("/work/a")).toEqual([
+        { id: "k2", title: "Plugin says hi", verbatim: true },
+        { id: "No key notice", title: "No key notice", verbatim: false },
+      ]);
+      expect(projectMutedNotifications("/work/b")).toEqual([]);
+
+      expect(restoreInProject("/work/a", new Set(["k2"])).map((m) => m.id)).toEqual(["No key notice"]);
+      expect(isMuted({ key: "k2" })).toBe(false);
+      restoreInProject("/work/a", new Set(["No key notice"]));
+      expect(localStorage.length).toBe(0);
+    });
+
+    it("ignores unreadable stored data", () => {
+      suppressKeyInProject({ key: "k1", title: "t" });
+      const key = localStorage.key(0)!;
+      for (const raw of ["{", "null", '{"id":"k1"}', '[null,1,{"title":"x"},{"id":2}]']) {
+        localStorage.setItem(key, raw);
+        expect(projectMutedNotifications("/work/a")).toEqual([]);
+      }
+    });
+
+    it("is offered with a project open, but not for app-wide updates", () => {
+      expect(canSuppressInProject({ level: "info", group: "system", key: "k1" })).toBe(true);
+      expect(canSuppressInProject({ level: "error", group: "system", key: "k1" })).toBe(false);
+      expect(canSuppressInProject({ level: "info", group: "updates", key: "app.update" })).toBe(false);
+      suppressKeyInProject({ key: "k1", title: "t" });
+      expect(canSuppressInProject({ level: "info", group: "system", key: "k1" })).toBe(false);
+      openProject(null);
+      expect(canSuppressInProject({ level: "info", group: "system", key: "k2" })).toBe(false);
+    });
   });
 });

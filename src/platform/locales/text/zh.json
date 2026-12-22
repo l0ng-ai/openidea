@@ -3848,6 +3848,7 @@
   "Don't Rollback": "不回滚",
   "Don't Show": "不显示",
   "Don't Show Again": "不再显示",
+  "Don't Show Again for This Project": "不再为此项目显示",
   "Don't ask again": "不再询问",
   "Don't copy/cut the current line when invoking Copy or Cut with no selection": "没有选区时执行复制或剪切操作，不复制/剪切当前行",
   "Don't select the copied line after invoking Copy with no selection": "没有选区时执行复制操作后，不选中复制的行",
