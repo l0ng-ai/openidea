@@ -214,20 +214,21 @@ Notes:
 
 Run configurations are detected from the build files in your project. The table shows what is detected for each ecosystem; see [Run configurations](/en/guide/run), [Testing](/en/guide/testing) and [Debugging](/en/guide/debugging) for how to use them.
 
-| Ecosystem               | Detected from                                                                 | Configurations                                                               |
-| ----------------------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| JavaScript / TypeScript | `package.json`, `deno.json`                                                   | package scripts (npm, pnpm, Yarn, Bun), Deno tasks                           |
-| Rust                    | `Cargo.toml`                                                                  | `cargo build`, `cargo run`, `cargo test`                                     |
-| Go                      | `go.mod`                                                                      | Go Build, Go Test                                                            |
-| Java / Kotlin           | `pom.xml`, Gradle build files                                                 | Maven goals, Gradle tasks, Application, JAR Application, Spring Boot, Tomcat |
-| Python                  | `pyproject.toml`, `setup.py`, `requirements.txt`, `manage.py`, a `.venv`, ... | `python -m <package>`, pytest, Django `runserver` and tests                  |
-| PHP                     | `composer.json`, `phpunit.xml`                                                | Composer scripts, PHPUnit or Pest, Laravel `artisan serve`, Symfony server   |
-| Ruby                    | `Gemfile`, `Rakefile`, `*.gemspec`, `config.ru`                               | Rails server, Rake tasks, RSpec, Minitest                                    |
-| C / C++                 | `CMakeLists.txt`                                                              | CMake targets                                                                |
-| C#                      | `.sln`, `.slnx`, `.csproj`                                                    | .NET Project, `dotnet test`                                                  |
-| Scala                   | `build.sbt`                                                                   | `sbt run`, `sbt test`; every project's tasks in the **sbt** tool window      |
-| GDScript                | `project.godot`                                                               | Godot                                                                        |
-| Any                     | `justfile`, `Makefile`                                                        | just recipes, Make targets                                                   |
+| Ecosystem               | Detected from                                                                 | Configurations                                                                                                              |
+| ----------------------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| JavaScript / TypeScript | `package.json`, `deno.json`                                                   | package scripts (npm, pnpm, Yarn, Bun), Deno tasks                                                                          |
+| Rust                    | `Cargo.toml`                                                                  | `cargo build`, `cargo run`, `cargo test`                                                                                    |
+| Go                      | `go.mod`                                                                      | Go Build, Go Test                                                                                                           |
+| Java / Kotlin           | `pom.xml`, Gradle build files                                                 | Maven goals, Gradle tasks, Application, JAR Application, Spring Boot, Tomcat                                                |
+| Python                  | `pyproject.toml`, `setup.py`, `requirements.txt`, `manage.py`, a `.venv`, ... | `python -m <package>`, pytest, Django `runserver` and tests                                                                 |
+| PHP                     | `composer.json`, `phpunit.xml`                                                | Composer scripts, PHPUnit or Pest, Laravel `artisan serve`, Symfony server                                                  |
+| Ruby                    | `Gemfile`, `Rakefile`, `*.gemspec`, `config.ru`                               | Rails server, Rake tasks, RSpec, Minitest                                                                                   |
+| C / C++                 | `CMakeLists.txt`                                                              | CMake targets                                                                                                               |
+| C#                      | `.sln`, `.slnx`, `.csproj`                                                    | .NET Project, `dotnet test`                                                                                                 |
+| Scala                   | `build.sbt`                                                                   | `sbt run`, `sbt test`; every project's tasks in the **sbt** tool window                                                     |
+| Gleam                   | `gleam.toml`                                                                  | `gleam test`, `gleam run` when the main module has `pub fn main`; on the Gleam, Erlang and rebar3 versions the project pins |
+| GDScript                | `project.godot`                                                               | Godot                                                                                                                       |
+| Any                     | `justfile`, `Makefile`                                                        | just recipes, Make targets                                                                                                  |
 
 Running, testing (with a test tree and **Rerun Failed Tests**) and debugging are tested end to end on sample projects for TypeScript, Python, Rust, Go, Java, Kotlin and PHP; debugging is also tested for C and C++. Code intelligence is tested with each of these languages' real servers (TypeScript, Python, Rust, Go, Java, Kotlin, PHP).
 
