@@ -2530,6 +2530,10 @@
   color: var(--fg);
   animation: shimmer 1.8s ease-in-out infinite;
 }
+:global([data-kept-hidden]) .shimmer {
+  /* As the spinner in a pane that is not shown (Spinner.module.css). */
+  animation-play-state: paused;
+}
 @keyframes shimmer {
   0%,
   100% {

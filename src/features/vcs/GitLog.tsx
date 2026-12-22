@@ -168,7 +168,12 @@ export function GitToolWindow() {
         <SvnUpdateInfo key={shown} id={shown} />
       ) : null}
       {keptLog && (
-        <div ref={logHost} className={clsx(styles.logHost, !logShown && styles.logHidden)} inert={!logShown}>
+        <div
+          ref={logHost}
+          className={clsx(styles.logHost, !logShown && styles.logHidden)}
+          inert={!logShown}
+          data-kept-hidden={logShown ? undefined : ""}
+        >
           {/* Each log tab has its own view (its filters and commits are swapped into the store). */}
           <LogScope id={keptLog}>
             <LogView key={keptLog} />
