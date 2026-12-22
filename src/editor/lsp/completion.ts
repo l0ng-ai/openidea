@@ -68,6 +68,7 @@ import { applySnippet } from "@/editor/core/cm/linkedSnippet";
 import { lspSnippetToCm, lspSnippetToPlainWithCaret, snippetVariables } from "./snippet";
 import { docOf, isUnavailable, lspDoc, lspRequest, reportLspError } from "./lsp";
 import { offsetToPos, posToOffset, textEditsToChanges } from "./positions";
+import { phpClassTail } from "./phpClassTail";
 import { isEmptyMarkup, renderCode, renderMarkup } from "./markdown";
 import { selectableText } from "@/ui/selectableText";
 import { wordMatch } from "@/ui/match";
@@ -426,6 +427,7 @@ export function applyLspCompletion(
   const insertText = reference ?? completionInsertText(item, req.languageId, state.doc, start, end);
   let insertedParens: ReturnType<typeof callParens> = null;
   let bareCall: number | null = null;
+  let staticAccess = false;
   if (item.isSnippet && reference === undefined) {
     if (extra.length) {
       const tr = state.update({ changes: extra, userEvent: "input.complete" });
@@ -449,13 +451,14 @@ export function applyLspCompletion(
       bareCall = head - 1;
     }
   } else {
-    const parens =
+    const tail =
       reference === undefined && editorPrefs().completion.insertParentheses
-        ? callParens(item, state.doc.lineAt(start), start, end)
+        ? completionTail(item, req.languageId, state.doc.lineAt(start), start, end)
         : null;
-    insertedParens = parens;
-    const changes = state.changes([...extra, { from: start, to: end, insert: insertText + (parens ? "()" : "") }]);
-    const caret = changes.mapPos(end, 1) - (parens === "inside" ? 1 : 0);
+    staticAccess = tail?.text === "::";
+    insertedParens = tail?.text === "()" ? (tail.inside ? "inside" : "after") : null;
+    const changes = state.changes([...extra, { from: start, to: end, insert: insertText + (tail?.text ?? "") }]);
+    const caret = changes.mapPos(end, 1) - (tail?.inside ? 1 : 0);
     view.dispatch({
       changes,
       selection: EditorSelection.cursor(caret),
@@ -474,6 +477,8 @@ export function applyLspCompletion(
   // `java.completion.onDidSelect`, are bookkeeping).
   if ((insertedParens === "inside" || callSnippet) && !hintsCommand) setTimeout(() => triggerSignatureHelp(view), 0);
   else if (bareCall !== null) void parameterInfoOrLeave(view, bareCall);
+  // `AuthService::` goes on with the class's static members.
+  if (staticAccess) setTimeout(() => startCompletion(view), 0);
   if (reference === undefined || !hintsCommand) runCommand(view, item);
 }
 
@@ -530,11 +535,11 @@ function applyAtCarets(
     if (reference !== undefined) return { text: reference, caret: reference.length };
     const insertText = completionInsertText(item, languageId, state.doc, site.from, site.to);
     if (item.isSnippet) return lspSnippetToPlainWithCaret(insertText, snippetVariables(path));
-    const parens = editorPrefs().completion.insertParentheses
-      ? callParens(item, state.doc.lineAt(site.from), site.from, site.to)
+    const tail = editorPrefs().completion.insertParentheses
+      ? completionTail(item, languageId, state.doc.lineAt(site.from), site.from, site.to)
       : null;
-    const text = insertText + (parens ? "()" : "");
-    return { text, caret: text.length - (parens === "inside" ? 1 : 0) };
+    const text = insertText + (tail?.text ?? "");
+    return { text, caret: text.length - (tail?.inside ? 1 : 0) };
   };
   const texts = sites.map(textAt);
   const changes = state.changes([
@@ -633,6 +638,19 @@ export function callParens(
   if (/^\s*\(\s*\)/.test(sig) || /^\s*fn\s*\(\s*\)|^\s*\(\)\s*(=>|->|:)/.test(sig)) return "after";
   // `function f(): void (+1 overload)`: another overload may take arguments.
   return params?.trim() === "" && !/\(\+\d+ overloads?\)/.test(sig) ? "after" : "inside";
+}
+
+/** What the picked item gets after its name: `()` for a call, `::` or `()` for a PHP class. */
+function completionTail(
+  item: CompletionItem,
+  languageId: string | undefined,
+  line: { from: number; text: string },
+  start: number,
+  end: number,
+): { text: "()" | "::"; inside: boolean } | null {
+  const parens = callParens(item, line, start, end);
+  if (parens) return { text: "()", inside: parens === "inside" };
+  return phpClassTail(item, languageId, line, start, end);
 }
 
 /**

@@ -309,6 +309,19 @@ describe("applying completions", () => {
   });
 
   it.each([
+    { doc: "$x = AuthSer|;", expected: "$x = AuthService::;", caret: 18 },
+    { doc: "$x = new AuthSer|;", expected: "$x = new AuthService();", caret: 21 },
+    { doc: "class A extends AuthSer|", expected: "class A extends AuthService", caret: 27 },
+  ])("completes a PHP class name in $doc", ({ doc, expected, caret }) => {
+    const { view, req } = setup(doc);
+    const php = { ...req, languageId: "php" };
+    const from = doc.indexOf("AuthSer");
+    apply(view, makeCompletion(item({ kind: "class", label: "AuthService", insertText: "AuthService" }), php), from);
+    expect(view.state.doc.toString()).toBe(expected);
+    expect(view.state.selection.main.head).toBe(caret);
+  });
+
+  it.each([
     { doc: "    @Over|\n", prefix: "Over", label: "Override", expected: "    @Override|\n" },
     { doc: '@Supp|("unused")', prefix: "Supp", label: "SuppressWarnings", expected: '@SuppressWarnings|("unused")' },
     { doc: "@java.lang.Over|", prefix: "Over", label: "Override", expected: "@java.lang.Override|" },
