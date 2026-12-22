@@ -4542,7 +4542,9 @@ impl HostApi for PluginApi {
         ) {
             return Err(HostError::NotFound(format!("undeclared secret {name:?}")));
         }
-        if value.is_some_and(|v| !v.trim().is_empty()) {
+        // Same normalization as the local host path: blank is a delete, not a stored secret.
+        let value = value.map(str::trim).filter(|v| !v.is_empty());
+        if value.is_some() {
             let store = self.shared.secrets.read().clone();
             if store.get(self.id(), name).is_none() && store.names(self.id()).len() >= super::MAX_SECRETS_PER_PLUGIN {
                 return Err(HostError::Failed(format!(

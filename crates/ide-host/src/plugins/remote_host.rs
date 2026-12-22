@@ -699,17 +699,19 @@ impl PluginHost {
         ) {
             return Err("undeclared secret".into());
         }
-        if request.value.as_ref().is_some_and(|v| v.len() > 64 << 10) {
+        // Same normalization as the local host path: blank is a delete, not a stored secret.
+        let value = request.value.as_deref().map(str::trim).filter(|v| !v.is_empty());
+        if value.is_some_and(|v| v.len() > 64 << 10) {
             return Err("secret value too long".into());
         }
         let store = self.shared.secrets.read().clone();
-        if request.value.is_some() && store.get(plugin.id(), &request.name).is_none() {
+        if value.is_some() && store.get(plugin.id(), &request.name).is_none() {
             let count = store.names(plugin.id()).len();
             if count >= super::MAX_SECRETS_PER_PLUGIN {
                 return Err(format!("plugin stores at most {} secrets", super::MAX_SECRETS_PER_PLUGIN));
             }
         }
-        store.set(plugin.id(), &request.name, request.value.as_deref())
+        store.set(plugin.id(), &request.name, value)
     }
     /// Serves a connected remote instance using this connection's actual window.
     pub fn remote_auth(&self, window: &str, request: AuthRequest) -> Result<serde_json::Value, ide_plugin::HostError> {
