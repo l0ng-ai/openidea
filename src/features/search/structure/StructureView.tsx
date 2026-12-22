@@ -177,6 +177,7 @@ function CustomStructureTree({ outline, onActivate }: { outline: EditorOutline; 
       defaultExpanded={outline.nodes.map((node) => node.id)}
       multiSelect={false}
       activateExpandable
+      autoFocus={!!onActivate}
       onSelectionChange={(_next, lead) => {
         if (lead && !onActivate && useStructureOptions.getState().autoscrollToSource) outline.navigate(lead.id);
       }}

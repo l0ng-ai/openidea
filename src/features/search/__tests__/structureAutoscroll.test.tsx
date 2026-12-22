@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { _emitEditorEvent, setShownLine } from "@/editor/api";
 import type { OutlineItem } from "@/platform/ipc";
 import { useTabs } from "@/editor/core/controller";
@@ -10,7 +10,8 @@ vi.mock("../structure/store", async (orig) => ({
   useLiveOutline: () => undefined,
 }));
 
-const { StructureHeaderActions, StructureView } = await import("../structure/StructureView");
+const { FileStructureOverlay, StructureHeaderActions, StructureView, useFileStructurePopup } =
+  await import("../structure/StructureView");
 const { useOutline, useStructureExpansion, useStructureOptions } = await import("../structure/store");
 const { useTracking } = await import("../common/tracking");
 
@@ -93,6 +94,39 @@ it("shows the outline of the selected custom editor and navigates its own tab", 
     setEditorOutline("one", null);
     setEditorOutline("two", null);
     useStructureOptions.setState(options);
+  }
+});
+
+it("opens File Structure on a custom editor's outline, ready for the keyboard", async () => {
+  const navigate = vi.fn();
+  const previous = useTabs.getState();
+  const input = { kind: "pluginEditor", key: "pluginEditor:paper", path: "/p/paper.pdf" };
+  const tab = { id: "one", input, preview: false, pinned: false };
+  useTabs.setState({
+    activePane: "left",
+    panes: { left: { id: "left", tabs: [tab], active: "one", mru: ["one"] } },
+  });
+  setEditorOutline("one", {
+    nodes: [
+      { id: "1", label: "First", children: [] },
+      { id: "2", label: "Second", children: [] },
+    ],
+    navigate,
+  });
+  useFileStructurePopup.setState({ open: true });
+  try {
+    render(<FileStructureOverlay />);
+    const tree = screen.getByRole("tree", { name: "Structure" });
+    await waitFor(() => expect(tree).toHaveFocus());
+    fireEvent.keyDown(tree, { key: "End" });
+    fireEvent.keyDown(tree, { key: "Enter" });
+    expect(navigate).toHaveBeenCalledExactlyOnceWith("2");
+    expect(useFileStructurePopup.getState().open).toBe(false);
+  } finally {
+    cleanup();
+    useFileStructurePopup.setState({ open: false });
+    useTabs.setState(previous);
+    setEditorOutline("one", null);
   }
 });
 
