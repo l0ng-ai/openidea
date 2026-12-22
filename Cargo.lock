@@ -5472,6 +5472,7 @@ name = "ide-vfs"
 version = "0.1.62"
 dependencies = [
  "chardetng",
+ "criterion",
  "dunce",
  "encoding_rs",
  "flate2",
