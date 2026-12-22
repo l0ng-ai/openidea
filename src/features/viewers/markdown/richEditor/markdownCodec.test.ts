@@ -62,6 +62,11 @@ describe("Markdown <-> TipTap JSON codec", () => {
     expect(tipTapDocToMarkdown(doc, false)).toBe(md);
   });
 
+  it("keeps a bold span with inline code followed by bold text round-tripping", () => {
+    const md = "**`saturation-1kb` is not about writes.** Two clients hit the same master.";
+    expect(tipTapDocToMarkdown(markdownToTipTapDoc(md), false)).toBe(md);
+  });
+
   it("keeps resized images editable beside ordinary images and inside links", () => {
     const tag = '<img src="./diagram.png" alt="Flow" title="Overview" width="240">';
     const md = `${tag}\n![Original](./diagram.png)\n\nSee [${tag}](guide.md).\n`;

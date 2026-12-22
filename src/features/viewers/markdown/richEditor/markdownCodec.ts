@@ -589,19 +589,60 @@ function applyInlineMarks(base: string, marks: readonly MarkSpec[] | undefined, 
   return out;
 }
 
+function emphasisSignature(marks: readonly MarkSpec[]): string {
+  const bold = marks.some((m) => m.type === "bold");
+  const italic = marks.some((m) => m.type === "italic");
+  const strike = marks.some((m) => m.type === "strike");
+  return `${bold ? "b" : ""}${italic ? "i" : ""}${strike ? "s" : ""}`;
+}
+
+function textMarks(node: JSONContent): MarkSpec[] {
+  return (node.marks as MarkSpec[] | undefined) ?? [];
+}
+
+function serializeTextRun(run: readonly JSONContent[]): string {
+  const marks = textMarks(run[0]!);
+  if (run.length === 1) {
+    const raw = run[0]!.text ?? "";
+    const hasCode = marks.some((m) => m.type === "code");
+    return applyInlineMarks(hasCode ? raw : escapeMarkdownText(raw), marks);
+  }
+  // Adjacent text nodes sharing the emphasis marks are wrapped once: separate
+  // wrappers would merge their delimiters into **** and break round-tripping (#12232).
+  let inner = "";
+  for (const node of run) {
+    const raw = node.text ?? "";
+    const nodeMarks = textMarks(node);
+    const linkMark = nodeMarks.find((m) => m.type === "link");
+    const segment = nodeMarks.some((m) => m.type === "code") ? formatInlineCode(raw) : escapeMarkdownText(raw);
+    inner += linkMark
+      ? `[${segment}](${formatDestination(String(linkMark.attrs?.href ?? ""))}${formatTitle(
+          typeof linkMark.attrs?.title === "string" ? linkMark.attrs.title : null,
+        )})`
+      : segment;
+  }
+  const emphasis: MarkSpec[] = (["bold", "italic", "strike"] as const)
+    .filter((type) => marks.some((m) => m.type === type))
+    .map((type) => ({ type }));
+  return applyInlineMarks(inner, emphasis);
+}
+
 function serializeInline(nodes: readonly JSONContent[] | undefined, inTableCell = false): string {
   if (!nodes?.length) return "";
   let out = "";
-  for (const node of nodes) {
-    switch (node.type) {
-      case "text": {
-        const raw = node.text ?? "";
-        const marks = (node.marks as MarkSpec[] | undefined) ?? [];
-        const hasCode = marks.some((m) => m.type === "code");
-        const content = hasCode ? raw : escapeMarkdownText(raw);
-        out += applyInlineMarks(content, marks);
-        break;
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i]!;
+    if (node.type === "text") {
+      const sig = emphasisSignature(textMarks(node));
+      let end = i + 1;
+      while (end < nodes.length && nodes[end]!.type === "text" && emphasisSignature(textMarks(nodes[end]!)) === sig) {
+        end++;
       }
+      out += serializeTextRun(nodes.slice(i, end));
+      i = end - 1;
+      continue;
+    }
+    switch (node.type) {
       case "hardBreak": {
         out += inTableCell ? "<br>" : "  \n";
         break;
