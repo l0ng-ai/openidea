@@ -4,11 +4,11 @@
  * results grids, and a table data editor. Connections, introspection and
  * statements run in Rust (`ide-db`).
  */
-import { lazyComponent, lazyWhen, type MenuItem } from "@/ui";
+import { fileIconName, lazyComponent, lazyWhen, type MenuItem } from "@/ui";
 import { activeEditor, lazyEditorExtension, registerEditorContribution } from "@/editor/api";
 import { onFileOperation } from "@/platform/fileOps";
 import { tx } from "@/platform/i18n";
-import { call, commands, emitLocalIdeEvent, onIdeEvent } from "@/platform/ipc";
+import { call, commands, emitLocalIdeEvent, isErrorKind, onIdeEvent } from "@/platform/ipc";
 import { registerActions, type ActionContext } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { databaseSearchIndex } from "./search";
@@ -20,12 +20,13 @@ import {
   type TableCommand,
   type TableCommandTarget,
 } from "./tableEditorFocus";
-import { useProject } from "@/platform/project";
+import { basename, useProject } from "@/platform/project";
 import { projectLocation, useRemote } from "@/platform/remote";
 import {
   editorService,
   registerEditorDropHandler,
   registerEditorKind,
+  registerFileEditorProvider,
   registerMenuGroup,
   registerOverlay,
   registerProjectViewRoot,
@@ -50,6 +51,7 @@ import { DB_CONSOLES_ROOT, SQL_LANGUAGE } from "./sqlLanguage";
 import { TABLE_KIND, tableTitle, type TableRef } from "./tableInput";
 import { DIAGRAM_KIND, diagramTitle } from "./erDiagram";
 import { isCsvPath } from "./csv";
+import { CSV_PREVIEW_KIND, csvPreviewInput } from "./csvPreview";
 import { registerCsvLiveSource, useCsvSourceHidden } from "./csvModes";
 import { databaseRequest, projectRequest } from "./requests";
 import { nodeSchema, nodeTarget, type DbNode } from "./nodes";
@@ -303,6 +305,26 @@ export function activate(): () => void {
       matches: isCsvPath,
       component: lazyComponent(() => import("./CsvEditor").then((m) => m.CsvEditor)),
       useSourceHidden: useCsvSourceHidden,
+    }),
+    registerEditorKind({
+      kind: CSV_PREVIEW_KIND,
+      component: lazyComponent(() => import("./CsvPreviewEditor").then((m) => m.CsvPreviewEditor)),
+      title: (input) => basename(input.path ?? input.key),
+      icon: (input) => fileIconName(basename(input.path ?? input.key)),
+      keepAlive: true,
+    }),
+    // Oversized non-binary CSV/TSV files open as a partial read-only table preview instead of Hex View.
+    registerFileEditorProvider({
+      id: "database.csvPreview",
+      order: 45,
+      resolve: async (path, ctx) => {
+        if (!isCsvPath(path)) return null;
+        const found = await ctx.probe().catch((e: unknown) => {
+          if (isErrorKind(e, "notFound")) return null;
+          throw e;
+        });
+        return found && !found.binary && found.tooLarge ? csvPreviewInput(path, found.size) : null;
+      },
     }),
     registerCsvLiveSource(),
     registerEditorKind({

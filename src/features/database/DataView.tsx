@@ -278,6 +278,7 @@ export interface DataViewProps extends Pick<
   | "loadFull"
   | "initialScrollLeft"
   | "onHorizontalScroll"
+  | "onReachEnd"
 > {
   columns: readonly GridColumn[];
   rowCount: number;
@@ -545,6 +546,7 @@ export function DataView(props: DataViewProps) {
             filtered={(col) => filter.has(col)}
             initialScrollLeft={props.initialScrollLeft}
             onHorizontalScroll={props.onHorizontalScroll}
+            onReachEnd={!order ? props.onReachEnd : undefined}
           />
           {filter.size > 0 && (
             <div className={styles.filterPill} role="status">
