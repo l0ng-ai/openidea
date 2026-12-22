@@ -183,7 +183,8 @@ test("stops on first failure, reports dropped and failed tables, and retries onl
       { name: "open_invoices", kind: "view" as const },
     ];
     window.__ipc.handlers.db_tables = () => allTables.filter((t) => !dropped.has(t.name));
-    window.__ipc.handlers.db_execute = ({ statements }: { statements: { text: string }[] }) => {
+    window.__ipc.handlers.db_execute = (args) => {
+      const statements = args.statements as { text: string }[];
       attempt++;
       if (attempt === 1) {
         dropped.add("orders");
