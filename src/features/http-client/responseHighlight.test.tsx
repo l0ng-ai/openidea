@@ -7,6 +7,7 @@ vi.mock("./store", async (importOriginal) => ({
   refreshHistory: vi.fn(async () => {}),
 }));
 
+const { bodyKind, prettyBody } = await import("./format");
 const { useHttpClient } = await import("./store");
 const { HttpClientView } = await import("./HttpClientView");
 
@@ -60,7 +61,7 @@ describe("HTTP response highlighting", () => {
   ])("colours %s and keeps the text intact", async (type, text) => {
     const body = show(exchange(type, text));
     await waitFor(() => expect(coloured(body)).toBeGreaterThan(0));
-    expect(body.textContent).toBe(text.startsWith("{") ? JSON.stringify(JSON.parse(text), null, 2) : body.textContent);
+    expect(body.textContent).toBe(prettyBody(bodyKind(type, text), text));
     expect(body.innerHTML).not.toContain("<g/>");
   });
 
