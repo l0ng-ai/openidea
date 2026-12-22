@@ -6,6 +6,7 @@
  */
 import { activeEditor } from "@/editor/api";
 import { executeAction, getAction } from "@/platform/actions";
+import { parseArgs } from "@/platform/commandLine";
 import { getContext } from "@/platform/context";
 import { call, commands, isTauri, type RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -202,6 +203,44 @@ export async function debugBinary(
 }
 
 /**
+ * The binary of a shell line's final run segment (`./run`, `.\\run.exe`): a plain word the
+ * debugger can launch, or null when the segment does more than start one (pipes, redirections).
+ */
+function runBinary(segment: string, windows: boolean): string | null {
+  const trimmed = segment.trim();
+  // A redirection, pipe or chain means the line does more than launch the binary.
+  if ((windows ? /[&|<>^]/ : /[&|;<>]/).test(trimmed)) return null;
+  const words = parseArgs(trimmed, windows);
+  return words.length ? words[0]! : null;
+}
+
+/**
+ * The debug plan of a configuration whose `command` the user edited (no longer the generated
+ * build-then-run line): the last `&&`-separated build step becomes the before-launch build, the
+ * final run segment's binary is what the debugger starts. Null when the run segment isn't a
+ * plain binary, so such configurations keep the regenerated default plan.
+ */
+function customDebugPlan(config: RunConfig, windows: boolean): NonNullable<Produced["debug"]> | null {
+  const steps = config.command.split(" && ").map((s) => s.trim());
+  if (steps.length < 2) return null;
+  const last = steps[steps.length - 1]!;
+  const run = runBinary(last, windows);
+  if (!run) return null;
+  const build = steps.slice(0, -1).join(" && ");
+  return {
+    build: {
+      ...config,
+      id: config.id.replace(/^context:file:/, "context:build:"),
+      name: `Build ${config.name}`,
+      command: build,
+      isTest: false,
+      debugAdapter: null,
+    },
+    config: { ...config, kind: "native", command: run, args: parseArgs(last, windows).slice(1), isTest: false },
+  };
+}
+
+/**
  * The debug plan of a compiled single-file configuration (kinds `rustc` / `cc` / `zig`)
  * picked from the Run widget: re-produced from the source file in its id.
  */
@@ -231,7 +270,14 @@ export async function compiledDebugPlan(config: RunConfig): Promise<Produced | n
     );
     return line >= 0 ? produceContext({ ...input, line }, env) : null;
   }
-  return produceFile(input, env);
+  const produced = produceFile(input, env);
+  // A user-edited command (the generated build-then-run line replaced) debugs what the user
+  // wrote instead of the regenerated default, so run and debug share one build (issue #12083).
+  if (produced && produced.debug && produced.config && config.command !== produced.config.command) {
+    const custom = customDebugPlan(config, !!env.windows);
+    if (custom) return { ...produced, debug: custom };
+  }
+  return produced;
 }
 
 /** Reads the file when the context has no text yet (`#!` lines, `package main`, `fn main`…). */
