@@ -1233,7 +1233,7 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     case "openUrl":
       if (isRemoteWindow()) void openRemoteUrl(e.pluginId, e.url);
-      else void openExternalUrl(e.url);
+      else void openExternalUrl(e.url, { bypassHandlers: true });
       return true;
     case "commitRequested":
       void answerCommit(e.requestId, e.request);
@@ -1306,7 +1306,9 @@ export function handlePluginRequest(e: PluginEvent): boolean {
 
 /** A remote window's plugin code runs on its server: what it opens here, the user confirms first. */
 async function openRemoteUrl(pluginId: string, url: string) {
-  if (isOpenable(url) && (await confirmRemoteOpen(pluginId, url))) await openExternalUrl(url);
+  if (isOpenable(url) && (await confirmRemoteOpen(pluginId, url))) {
+    await openExternalUrl(url, { bypassHandlers: true });
+  }
 }
 
 /** A remote window's plugin code runs on its server: what it copies here, the user confirms first. */

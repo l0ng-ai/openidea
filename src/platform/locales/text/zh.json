@@ -55,6 +55,7 @@
   "Last update: {time}": "上次更新：{time}",
   "Merge Editors": "合并编辑器",
   "Merge editor": "合并编辑器",
+  "URL Handlers": "URL 处理程序",
   "Monthly limit": "月限额",
   "No Python interpreter configured for the project": "未为项目配置 Python 解释器",
   "Not available": "不可用",

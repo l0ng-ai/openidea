@@ -5,7 +5,7 @@ const openUrl = vi.fn(async (_url: string) => {});
 vi.mock("./ipc", () => ({ isTauri: () => true }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl }));
 
-import { installLinkClicks, openExternalUrl } from "./openUrl";
+import { installLinkClicks, matchUrlHandlerHost, openExternalUrl, registerUrlHandler } from "./openUrl";
 
 describe("openExternalUrl", () => {
   beforeEach(() => openUrl.mockClear());
@@ -28,6 +28,68 @@ describe("openExternalUrl", () => {
   ])("refuses %j", async (url) => {
     await openExternalUrl(url);
     expect(openUrl).not.toHaveBeenCalled();
+  });
+
+  it("routes matching URLs to registered handlers before launching the browser, with specificity and fallback", async () => {
+    const wildcard = vi.fn(async () => true);
+    const exact = vi.fn(async () => true);
+    const offWildcard = registerUrlHandler({
+      id: "wildcard",
+      hosts: ["*.slack.com"],
+      pathPrefixes: ["/archives/", "/docs/"],
+      open: wildcard,
+    });
+    const offExact = registerUrlHandler({
+      id: "exact",
+      hosts: ["app.slack.com"],
+      pathPrefixes: ["/docs"],
+      open: exact,
+    });
+    try {
+      // Exact host beats wildcard host.
+      await openExternalUrl("https://app.slack.com/docs/E01/F01");
+      expect(exact).toHaveBeenCalledWith("https://app.slack.com/docs/E01/F01");
+      expect(wildcard).not.toHaveBeenCalled();
+      expect(openUrl).not.toHaveBeenCalled();
+
+      // Wildcard subdomain matches enterprise and workspace Slack hosts.
+      await openExternalUrl("https://acme.enterprise.slack.com/archives/C01/p1700000000000100");
+      expect(wildcard).toHaveBeenCalledWith("https://acme.enterprise.slack.com/archives/C01/p1700000000000100");
+      expect(openUrl).not.toHaveBeenCalled();
+
+      // Non-matching path prefix bypasses handler and opens system browser.
+      await openExternalUrl("https://app.slack.com/docs-other/123");
+      expect(openUrl).toHaveBeenCalledWith("https://app.slack.com/docs-other/123");
+      openUrl.mockClear();
+
+      // Explicit bypassHandlers skips handlers even when host/path match (prevents plugin loops).
+      await openExternalUrl("https://app.slack.com/docs/E01/F01", { bypassHandlers: true });
+      expect(openUrl).toHaveBeenCalledWith("https://app.slack.com/docs/E01/F01");
+      openUrl.mockClear();
+
+      // Returning false (or throwing) falls through to next matching handler and then browser.
+      exact.mockResolvedValueOnce(false);
+      await openExternalUrl("https://app.slack.com/docs/E01/F02");
+      expect(wildcard).toHaveBeenLastCalledWith("https://app.slack.com/docs/E01/F02");
+      expect(openUrl).not.toHaveBeenCalled();
+
+      exact.mockRejectedValueOnce(new Error("boom"));
+      wildcard.mockResolvedValueOnce(false);
+      await openExternalUrl("https://app.slack.com/docs/E01/F03");
+      expect(openUrl).toHaveBeenCalledWith("https://app.slack.com/docs/E01/F03");
+
+      // mailto: never routes to HTTP URL handlers.
+      openUrl.mockClear();
+      await openExternalUrl("mailto:team@slack.com");
+      expect(openUrl).toHaveBeenCalledWith("mailto:team@slack.com");
+
+      // Host matching rejects bare domain against leading wildcard.
+      expect(matchUrlHandlerHost("*.slack.com", "slack.com")).toBe(0);
+      expect(matchUrlHandlerHost("*.slack.com", "acme.slack.com")).toBeGreaterThan(0);
+    } finally {
+      offExact();
+      offWildcard();
+    }
   });
 });
 
