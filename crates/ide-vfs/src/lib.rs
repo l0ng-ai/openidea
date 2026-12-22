@@ -518,6 +518,163 @@ mod tests {
     }
 
     #[test]
+    fn natural_ordering_edge_cases() {
+        use Ordering::{Equal, Greater, Less};
+        let nines = "9".repeat(39);
+        let big = format!("v1{}", "0".repeat(39));
+        let next = format!("v1{}1", "0".repeat(38));
+        let cases: &[(&str, &str, Ordering)] = &[
+            // Equal values: more leading zeros sorts later, before the rest of the name is read.
+            ("a01", "a1", Greater),
+            ("a001", "a01", Greater),
+            ("a01b", "a1c", Greater),
+            ("0", "00", Less),
+            ("00", "1", Less),
+            // Digit runs compare by value, past what a u64 holds.
+            ("a9", "a10", Less),
+            ("a10", "a9z", Greater),
+            (&big, &nines, Greater),
+            (&big, &next, Less),
+            // Digits at the start and end, and against other characters.
+            ("2a", "10a", Less),
+            ("file", "file1", Less),
+            ("10", "a", Less),
+            ("1", "_", Less),
+            ("a1", "a_", Less),
+            // Case is ignored until the strings are otherwise the same.
+            ("A", "a", Less),
+            ("a", "B", Less),
+            ("File1", "file1", Less),
+            ("fileA2", "filea10", Less),
+            ("AB", "a", Greater),
+            // Each character is compared by its own lowercase form, which may be several characters.
+            ("İ", "i", Greater),
+            ("İa", "iz", Greater),
+            ("İ", "i\u{307}", Greater),
+            ("İ", "j", Less),
+            ("ß", "ss", Greater),
+            ("ß", "z", Greater),
+            ("ẞ", "ß", Greater),
+            ("Σ", "σ", Less),
+            ("Σ", "ς", Greater),
+            ("É", "é", Less),
+            ("É", "f", Greater),
+            // Only ASCII digits form numbers.
+            ("٢", "١٠", Greater),
+            ("１０", "２", Less),
+            ("9", "١", Less),
+            ("1١", "10", Less),
+            // Empty names and prefixes.
+            ("", "", Equal),
+            ("", "a", Less),
+            ("", "0", Less),
+            ("ab", "abc", Less),
+            ("a1", "a1a", Less),
+            ("A", "aa", Less),
+        ];
+        for &(a, b, expected) in cases {
+            assert_eq!(natural_cmp(a, b), expected, "{a:?} vs {b:?}");
+            assert_eq!(natural_cmp(b, a), expected.reverse(), "{b:?} vs {a:?}");
+        }
+    }
+
+    /// The comparator as first written, kept as the oracle for the order it defined.
+    fn natural_cmp_reference(a: &str, b: &str) -> Ordering {
+        let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+        loop {
+            match (x.peek().copied(), y.peek().copied()) {
+                (None, None) => break,
+                (None, Some(_)) => return Ordering::Less,
+                (Some(_), None) => return Ordering::Greater,
+                (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                    let take = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| {
+                        let mut s = String::new();
+                        while let Some(c) = it.peek().copied().filter(char::is_ascii_digit) {
+                            s.push(c);
+                            it.next();
+                        }
+                        s
+                    };
+                    let (n, m) = (take(&mut x), take(&mut y));
+                    let (nt, mt) = (n.trim_start_matches('0'), m.trim_start_matches('0'));
+                    let ord = nt.len().cmp(&mt.len()).then_with(|| nt.cmp(mt)).then_with(|| n.len().cmp(&m.len()));
+                    if ord != Ordering::Equal {
+                        return ord;
+                    }
+                }
+                (Some(c), Some(d)) => {
+                    let ord = c.to_lowercase().cmp(d.to_lowercase());
+                    if ord != Ordering::Equal {
+                        return ord;
+                    }
+                    x.next();
+                    y.next();
+                }
+            }
+        }
+        a.cmp(b)
+    }
+
+    #[test]
+    fn natural_ordering_matches_reference() {
+        const PARTS: &[&str] = &[
+            "0",
+            "00",
+            "1",
+            "9",
+            "10",
+            "1234567890123456789012345678901234567890",
+            "a",
+            "A",
+            "b",
+            "z",
+            "i",
+            "İ",
+            "\u{307}",
+            "s",
+            "ß",
+            "ẞ",
+            "σ",
+            "Σ",
+            "ς",
+            "é",
+            "É",
+            "中",
+            "١",
+            "１",
+            "😀",
+            "_",
+            ".",
+            "-",
+            " ",
+        ];
+        let mut state = 0x5EED_u64;
+        let mut next = move |n: usize| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % n
+        };
+        let mut names = Vec::new();
+        for _ in 0..2_000 {
+            let parts: Vec<&str> = (0..next(8)).map(|_| PARTS[next(PARTS.len())]).collect();
+            // A sibling that shares a prefix, so comparisons reach past the first few characters.
+            let mut sibling = parts.clone();
+            sibling.truncate(next(parts.len() + 1));
+            sibling.extend((0..next(3)).map(|_| PARTS[next(PARTS.len())]));
+            names.push(parts.concat());
+            names.push(sibling.concat());
+        }
+        for (i, a) in names.iter().enumerate() {
+            for b in [&names[i ^ 1], &names[next(names.len())], a] {
+                assert_eq!(natural_cmp(a, b), natural_cmp_reference(a, b), "{a:?} vs {b:?}");
+            }
+        }
+        let mut expected = names.clone();
+        expected.sort_by(|a, b| natural_cmp_reference(a, b));
+        names.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(names, expected);
+    }
+
+    #[test]
     fn decodes_text_like_the_editor() {
         let (gbk, _, _) = encoding_rs::GBK.encode("// 中文搜索验证 Chinese");
         assert_eq!(decode_text(&gbk, Some("gbk")).as_deref(), Some("// 中文搜索验证 Chinese"));
