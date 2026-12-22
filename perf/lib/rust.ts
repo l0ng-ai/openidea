@@ -38,6 +38,7 @@ export const RUST_BENCHMARKS: Readonly<Record<string, readonly string[]>> = {
     "index_100k/find_symbols/renderView",
     "index_100k/find_symbols/q",
     "index_100k/find_symbols_types/UsSe",
+    "index_100k/hydrate_snapshot",
     "startup_20k/reopen_wait_idle",
   ],
   "ide-search": [
@@ -60,6 +61,7 @@ const OBSERVE_ONLY: Readonly<Record<string, true>> = {
   "lsp/did_change_incremental_1mb": true,
   "index_100k/find_files/zzzz": true,
   "index_100k/find_symbols/renderView": true,
+  "index_100k/hydrate_snapshot": true,
   "startup_20k/reopen_wait_idle": true,
   "search_excluded_subtrees/5k_dependencies": true,
   "search_long_line/1mb": true,
