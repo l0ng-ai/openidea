@@ -143,7 +143,7 @@ import {
   DiffFontZoomIndicator,
   useDiffFontZoomSurface,
 } from "./diffFontZoom";
-import { changedChainNeighbour } from "./diffNavigation";
+import { navigableChainNeighbour } from "./diffNavigation";
 import { movedCodeHighlights } from "./movedCode";
 import {
   createDiffViewerContributions,
@@ -1541,7 +1541,7 @@ function TwoPaneDiff({
       try {
         // The chain contains the original requests, even when the viewer reverses the sides.
         const neighbour = skipUnchangedFiles
-          ? await changedChainNeighbour(input_, dir, opts.ignore)
+          ? await navigableChainNeighbour(input_, dir, opts.ignore)
           : chainNeighbour(input_, dir);
         if (navigation.current !== request || !neighbour) return;
         try {

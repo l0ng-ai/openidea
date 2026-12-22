@@ -6,7 +6,7 @@ import { IconButton, isPopupOpen } from "@/ui";
 import { editorService } from "@/workbench/contributions";
 import type { DiffEditorProps } from "./DiffEditor";
 import { chainNeighbour, openDiff, sideFile, type DiffData } from "./diffInput";
-import { changedChainNeighbour } from "./diffNavigation";
+import { navigableChainNeighbour } from "./diffNavigation";
 import { focusedDiffNavigator, setFocusedDiffNavigator, type DiffNavigator } from "./diffNavigator";
 import { loadDiffOptions } from "./diffOptions";
 import { ImageDiff } from "./ImageDiff";
@@ -34,7 +34,7 @@ export function ImageDiffHost({
       const id = {};
       request.current = id;
       const next = skipUnchangedFiles
-        ? await changedChainNeighbour(data, dir, loadDiffOptions().ignore)
+        ? await navigableChainNeighbour(data, dir, loadDiffOptions().ignore)
         : chainNeighbour(data, dir);
       if (!next || id !== request.current) return;
       if (onNeighbour) onNeighbour(next);

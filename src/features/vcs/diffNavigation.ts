@@ -5,6 +5,20 @@ import { chainNeighbour, loadSide, sideFile, type DiffData } from "./diffInput";
 import { gitlinkDiffSides } from "./gitDiffEntries";
 import { imageDiffKind } from "./imageDiffInput";
 
+/**
+ * Next file to open along the chain: the first neighbour with a textual change,
+ * falling back to the raw neighbour when none is changed — the diff view then
+ * shows its "contents are identical" state, like IDEA does for reverted files.
+ */
+export async function navigableChainNeighbour(
+  data: DiffData,
+  dir: 1 | -1,
+  ignore: IgnorePolicy,
+): Promise<DiffData | null> {
+  const changed = await changedChainNeighbour(data, dir, ignore);
+  return changed ?? chainNeighbour(data, dir);
+}
+
 /** Find the next image or textual change in the chain. */
 export async function changedChainNeighbour(
   data: DiffData,
