@@ -34,6 +34,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "db.nextPage": [],
   "db.lastPage": [],
   "db.addRow": [],
+  "db.duplicateRows": [],
   "db.deleteRows": [],
   "db.restoreRows": [],
   "db.revertSelected": ["Meta+Alt+Z"],

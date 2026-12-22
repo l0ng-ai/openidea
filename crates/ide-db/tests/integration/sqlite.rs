@@ -99,8 +99,8 @@ async fn completion_model_has_foreign_keys() -> IdeResult<()> {
     for stmt in [
         "CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id), status TEXT DEFAULT 'new')",
         // Implicit reference to the primary key; composite key.
-        "CREATE TABLE notes (user_id INTEGER REFERENCES users, a INT, b INT, \
-         FOREIGN KEY (a, b) REFERENCES pairs (x, y))",
+        "CREATE TABLE notes (user_id INTEGER REFERENCES users ON DELETE CASCADE, a INT, b INT, \
+         FOREIGN KEY (a, b) REFERENCES pairs (x, y) ON UPDATE SET NULL)",
         "CREATE TABLE pairs (x INT, y INT, PRIMARY KEY (x, y))",
     ] {
         db.execute("s1", stmt, 1, &c).await?;
@@ -128,6 +128,11 @@ async fn completion_model_has_foreign_keys() -> IdeResult<()> {
     let keys: Vec<_> =
         d.foreign_keys.iter().map(|k| (k.columns.join(","), k.ref_table.as_str(), k.ref_columns.join(","))).collect();
     assert_eq!(keys, vec![("a,b".into(), "pairs", "x,y".into()), ("user_id".into(), "users", "id".into())]);
+    // SQLite's keys have no name; their actions are read.
+    use ide_db::DbReferentialAction::{Cascade, NoAction, SetNull};
+    let actions: Vec<_> = d.foreign_keys.iter().map(|k| (k.name.as_deref(), k.on_delete, k.on_update)).collect();
+    assert_eq!(actions, vec![(None, Some(NoAction), Some(SetNull)), (None, Some(Cascade), Some(NoAction))]);
+    assert!(m.foreign_keys.iter().all(|k| k.name.is_none() && k.on_delete.is_none()));
     Ok(())
 }
 

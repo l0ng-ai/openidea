@@ -16,7 +16,6 @@ import { useVcs } from "../store";
 
 const runnerOf = (): CommitRunner & { run: (push: boolean) => Promise<void> } => ({
   emptyError: false,
-  clearEmptyError: vi.fn(),
   canCommit: true,
   run: vi.fn(async () => {}),
 });

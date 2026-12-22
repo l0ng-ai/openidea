@@ -3559,11 +3559,14 @@ mod maven_linkage_tests {
         let mut settings = Settings::default();
         settings.languages.java.jdk = home("project", 11);
         settings.languages.java.jdtls_jdk = home("server", 25);
+        // Tests running next to this one can rescan the installed JDKs.
+        let before = crate::java::installed_jdks();
         let jdks = jdbc_jdks(root, &settings, &root.join("data"));
+        let after = crate::java::installed_jdks();
         let name = |i: usize| jdks[i].home.file_name().unwrap().to_string_lossy().into_owned();
         // The project's 11 stays first in the list; the bridge's minimum of 17 passes over it.
         assert_eq!((name(0), name(1)), ("project".into(), "server".into()));
-        assert!(jdks.len() >= 2 + crate::java::installed_jdks().len());
+        assert!(before.iter().filter(|jdk| after.contains(jdk)).all(|jdk| jdks[2..].contains(jdk)));
         assert_eq!(crate::java::java_runtime(&jdks, 17), Some(&jdks[1]));
     }
 

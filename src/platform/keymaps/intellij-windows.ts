@@ -536,6 +536,7 @@ export const intellijWindows: Record<string, string[]> = {
   "db.nextPage": ["Ctrl+Alt+Down"],
   "db.lastPage": [],
   "db.addRow": ["Alt+Insert"],
+  "db.duplicateRows": ["Ctrl+D"],
   "db.deleteRows": ["Ctrl+Y", "Alt+Delete"],
   "db.restoreRows": [],
   // Revert Selected takes ⌥⌘Z while the selected rows have changes; Revert (everything) otherwise.

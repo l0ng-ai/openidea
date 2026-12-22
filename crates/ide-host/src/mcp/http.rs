@@ -220,6 +220,14 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
             if !headers.is_empty() {
                 detail.push_str(&format!("\nHeaders: {}", headers.join(", ")));
             }
+            let jar = call.project().http_cookies.clone();
+            let saved_cookies = {
+                let (jar, url) = (jar.clone(), prepared.request.url.clone());
+                call.host().blocking(move || Ok(jar.names_for(&url))).await?
+            };
+            if !saved_cookies.is_empty() {
+                detail.push_str(&format!("\nSaved cookies: {}", saved_cookies.join(", ")));
+            }
             if prepared.request.body.is_some() {
                 detail.push_str("\nBody: present");
             }
@@ -236,7 +244,8 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
             // Exactly the request the user approved: preparing it again would read the
             // environment files again, which may name another destination by now.
             let redact_url = prepared.request.url.clone();
-            let (exchange, delta) = ide_http::execute_prepared(prepared, Some(&path), &globals, &call.cancel).await?;
+            let (exchange, delta) =
+                ide_http::execute_prepared(prepared, Some(&path), &globals, Some(jar), &call.cancel).await?;
             delta.apply(&mut call.project().http_globals.lock());
             let history = call.project().http_history.clone();
             let saved = exchange.clone();
