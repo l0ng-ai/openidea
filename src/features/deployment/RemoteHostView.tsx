@@ -26,6 +26,7 @@ import {
 } from "@/ui";
 import {
   localPathForRemote,
+  remoteHostOptions,
   remoteHostTargets,
   remoteName,
   remoteParent,
@@ -77,13 +78,16 @@ function useCurrentTarget() {
     () => targets.find((t) => t.id === chosen) ?? resolveRemoteHostTarget(deployment, sshConfigs, null, p2pHosts),
     [targets, chosen, deployment, sshConfigs, p2pHosts],
   );
-  return { targets, target, sshConfigs, canUseP2p };
+  const rows = useMemo(() => remoteHostOptions(deployment, targets), [deployment, targets]);
+  return { targets, rows, target, sshConfigs, canUseP2p };
 }
 
 export function RemoteHostView() {
   const tx = useTx();
   const hasProject = useProject((s) => Boolean(s.project?.root));
-  const { targets, target, sshConfigs, canUseP2p } = useCurrentTarget();
+  const { targets, rows, target, sshConfigs, canUseP2p } = useCurrentTarget();
+  // A server listed under several groups has one row per group; the picked one keeps the checkmark.
+  const [pickedRow, setPickedRow] = useState<string | null>(null);
   const tree = useDeployment((s) => (target ? s.trees[target.id] : undefined)) ?? EMPTY_TREE;
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [pathDraft, setPathDraft] = useState<{ key: string; value: string } | null>(null);
@@ -276,16 +280,29 @@ export function RemoteHostView() {
         <Select
           className={styles.serverSelect}
           aria-label="Deployment server"
-          value={target.id}
-          options={targets.map((t) => ({
-            value: t.id,
-            verbatim: true,
-            label: t.label,
-            ...(t.kind === "p2p" && duplicateP2pLabels.has(t.label)
-              ? { detail: `${t.host.id.slice(0, 12)}…`, verbatimDetail: true }
-              : {}),
-          }))}
-          onChange={(id) => useDeployment.setState({ remoteServer: id })}
+          value={
+            rows.find((r) => r.value === pickedRow && r.targetId === target.id)?.value ??
+            rows.find((r) => r.targetId === target.id)?.value ??
+            null
+          }
+          searchable={rows.some((r) => r.section)}
+          options={rows.map((r) => {
+            const t = r.targetId ? targets.find((x) => x.id === r.targetId) : undefined;
+            return {
+              value: r.value,
+              label: r.label,
+              verbatim: r.verbatim ?? !r.section,
+              ...(r.section ? { section: true } : {}),
+              ...(r.tree ? { tree: r.tree } : {}),
+              ...(t?.kind === "p2p" && duplicateP2pLabels.has(t.label)
+                ? { detail: `${t.host.id.slice(0, 12)}…`, verbatimDetail: true }
+                : {}),
+            };
+          })}
+          onChange={(value) => {
+            setPickedRow(value);
+            useDeployment.setState({ remoteServer: rows.find((r) => r.value === value)?.targetId ?? value });
+          }}
         />
         <IconButton icon="refresh" size="small" title="Refresh" onClick={() => void refreshAll(target)} />
         <IconButton
