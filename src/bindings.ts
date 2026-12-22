@@ -9773,6 +9773,12 @@ export type DbCellValue = {
 	value: string | null,
 };
 
+export type DbCheckInfo = {
+	name: string,
+	/**  The condition as the catalog prints it (`(qty > 0)`), with or without its parentheses. */
+	expression: string,
+};
+
 /**  IDEA's data source colours (tree node and console tab tint), e.g. red for production. */
 export type DbColor = "red" | "orange" | "yellow" | "green" | "blue" | "violet";
 
@@ -10279,6 +10285,8 @@ export type DbTableDetails = {
 	indexes: DbIndexInfo[],
 	foreignKeys: DbForeignKey[],
 	triggers: DbTriggerInfo[],
+	/**  The check constraints; empty on the engines [`sql::checks`] doesn't cover. */
+	checks?: DbCheckInfo[],
 	/**  The role owning the table (PostgreSQL); `None` where the schema owns its tables. */
 	owner?: string | null,
 	/**  The table's tablespace, the database's default one when it names none (PostgreSQL). */
