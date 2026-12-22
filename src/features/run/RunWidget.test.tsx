@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { executeAction, executeActionFrom, getAction, isActionEnabled, registerAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
-import type { ProjectInfo, RunConfig } from "@/platform/ipc";
+import { commands, type ProjectInfo, type RunConfig } from "@/platform/ipc";
 import {
   registerMenuGroup,
   registerRunConfigType,
@@ -79,6 +79,30 @@ function openUnity() {
     },
   });
 }
+
+it("shows a local Go launch's Air status and resolved file on demand", async () => {
+  useProject.setState({ project: { root: "/app", name: "app", trusted: true, isGit: false, settings: {} } });
+  const go = { ...config("worker"), kind: "go", command: "go", args: ["run", "./cmd/worker"] };
+  useRun.setState({ configs: [go], selectedId: go.id, loaded: true });
+  const preview = vi.spyOn(commands, "runGoAirPreview").mockResolvedValue({
+    status: "ok",
+    data: { status: "active", configFile: "/app/worker.toml" },
+  });
+  try {
+    render(<RunWidget />);
+    const chooser = screen.getByRole("button", { name: "worker" });
+    expect(preview).not.toHaveBeenCalled();
+    fireEvent.focus(chooser);
+    await waitFor(() =>
+      expect(chooser).toHaveAttribute("data-tooltip", expect.stringContaining("Air is enabled. /app/worker.toml")),
+    );
+    expect(preview).toHaveBeenCalledOnce();
+    fireEvent.blur(chooser);
+    expect(chooser).not.toHaveAttribute("aria-description");
+  } finally {
+    preview.mockRestore();
+  }
+});
 
 it("keeps other configurations available in a Unity project", () => {
   openUnity();

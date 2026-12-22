@@ -894,6 +894,14 @@ html[data-os="linux"] .formSettings {
 .fieldControl > span {
   overflow-wrap: anywhere;
 }
+.airPreview {
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+.airPreview code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .fieldError {
   color: var(--danger);
   font-size: var(--fs-small);

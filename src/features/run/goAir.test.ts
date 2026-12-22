@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { registerAction } from "@/platform/actions";
+import { airPromptEnabled, airPromptKey } from "@/platform/goAirPrompt";
 import type { commands, OutputChunk, RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { provideNotificationService } from "@/workbench/contributions";
@@ -64,6 +65,7 @@ beforeEach(() => {
 afterEach(() => {
   resetRuns(false);
   useProject.setState({ project: null });
+  localStorage.clear();
 });
 
 it.each(["install", "cancel"])("asks once and retries Go with a fresh output channel after %s", async (button) => {
@@ -71,6 +73,8 @@ it.each(["install", "cancel"])("asks once and retries Go with a fresh output cha
   ask.mockResolvedValueOnce({ button, checked: false });
   const session = await startRun(config);
   expect(ask).toHaveBeenCalledOnce();
+  expect(ask.mock.calls[0]![0].checkbox).toBe("Don't ask again for this project");
+  expect(airPromptEnabled(airPromptKey("/p"))).toBe(true);
   if (button === "install") expect(install).toHaveBeenCalledExactlyOnceWith("air");
   else expect(install).not.toHaveBeenCalled();
   expect(runStart).toHaveBeenCalledTimes(2);
@@ -83,6 +87,55 @@ it.each(["install", "cancel"])("asks once and retries Go with a fresh output cha
   expect(retry![1]).not.toBe(first![1]);
   retry![1].onmessage({ kind: "stdout", text: "listening\n" });
   await vi.waitFor(() => expect(runtime(session!.id)!.console.text()).toContain("listening"));
+});
+
+it("remembers a missing-Air dismissal for the owning project and still detects a later installation", async () => {
+  const project = useProject.getState().project!;
+  const workspace = { version: 1, name: "services", projects: ["/p", "/other"] };
+  useProject.setState({ project: { ...project, workspace } });
+  const other = { ...config, params: { module: "/other/service" } };
+  ask.mockResolvedValueOnce({ button: "cancel", checked: true });
+  airError();
+  await startRun(other);
+  expect(airPromptEnabled(airPromptKey("/other"))).toBe(false);
+  expect(airPromptEnabled(airPromptKey("/p"))).toBe(true);
+  resetRuns(false);
+  useProject.setState({ project: { ...project, root: "/other" } });
+  airError();
+  expect((await startRun(config))?.status).toBe("running");
+  expect(runStart.mock.calls.at(-1)![0].params?.__airLaunch).toBe("skip");
+  expect(ask).toHaveBeenCalledOnce();
+  expect(install).not.toHaveBeenCalled();
+  resetRuns(false);
+  await startRun(config);
+  expect(runStart.mock.calls.at(-1)![0].params?.__airLaunch).toBe("prompt");
+  expect(ask).toHaveBeenCalledOnce();
+});
+
+it("keeps a network share's reminder separate from the other workspace members", async () => {
+  const project = useProject.getState().project!;
+  const root = "//server/share/worker";
+  const workspace = { version: 1, name: "services", projects: ["/p", root] };
+  useProject.setState({ project: { ...project, workspace } });
+  ask.mockResolvedValueOnce({ button: "cancel", checked: true });
+  airError();
+  await startRun({ ...config, params: { module: root + "/cmd" } });
+  expect(airPromptEnabled(airPromptKey(root))).toBe(false);
+  expect(airPromptEnabled(airPromptKey("/p"))).toBe(true);
+});
+
+it("discards a checked answer after the project closes and reopens", async () => {
+  airError();
+  ask.mockImplementationOnce(async () => {
+    const { project } = useProject.getState();
+    useProject.setState({ project: null });
+    useProject.setState({ project });
+    return { button: "install", checked: true };
+  });
+  await startRun(config);
+  expect(runStart).toHaveBeenCalledOnce();
+  expect(install).not.toHaveBeenCalled();
+  expect(airPromptEnabled(airPromptKey("/p"))).toBe(true);
 });
 
 it("runs without Air and offers to fix an invalid executable instead of installing", async () => {

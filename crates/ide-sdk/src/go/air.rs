@@ -1,16 +1,42 @@
 //! Air replaces the local application launch only. Saved configurations keep their Go command.
+mod target;
+
 use crate::apply::setting_path;
 use ide_core::settings::{GoAirMode, GoSettings};
 use ide_core::{IdeError, IdeResult, tool_path::find_command};
 use ide_run::{RunConfig, go, wrap};
 use std::path::{Path, PathBuf};
 
+#[derive(Debug, PartialEq, Eq, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum GoAirStatus {
+    Active,
+    Off,
+    Direct,
+    Missing,
+    Invalid,
+    Mismatch,
+}
+
+#[derive(Debug, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GoAirPreview {
+    pub status: GoAirStatus,
+    pub config_file: Option<String>,
+}
+
+impl GoAirPreview {
+    fn new(status: GoAirStatus, file: Option<&Path>) -> Self {
+        Self { status, config_file: file.map(ide_core::ipc_path::to_ipc) }
+    }
+}
+
 fn config_in(dir: &Path) -> Option<PathBuf> {
     [".air.toml", ".config/air.toml"].into_iter().map(|name| dir.join(name)).find(|file| file.is_file())
 }
 
 /// Split `go run [build flags] package|files... [program args]` at the first program argument.
-fn run_parts(args: &[String], flags: go::BuildFlags) -> Option<(&[String], &[String])> {
+fn run_parts<'a>(args: &'a [String], flags: &go::BuildFlags) -> Option<(&'a [String], &'a [String])> {
     if flags.dry_run || flags.overrides_launch {
         return None;
     }
@@ -49,44 +75,93 @@ fn in_dir(dir: &Path, cmd: String) -> String {
 
 /// Returns whether Air replaced the Go command after SDK, build flags and module environment were applied.
 pub fn prepare_air(root: &Path, config: &mut RunConfig, settings: &GoSettings) -> IdeResult<bool> {
-    if settings.air_mode == GoAirMode::Off
-        || config.kind != "go"
+    Ok(resolve_air(root, config, settings, false)?.status == GoAirStatus::Active)
+}
+
+/// Resolve the same inputs as Run, without creating output directories or launching anything.
+pub fn preview_air(root: &Path, mut config: RunConfig, settings: &GoSettings) -> IdeResult<GoAirPreview> {
+    resolve_air(root, &mut config, settings, true)
+}
+
+fn resolve_air(root: &Path, config: &mut RunConfig, settings: &GoSettings, preview: bool) -> IdeResult<GoAirPreview> {
+    use GoAirStatus::*;
+    let direct = || Ok(GoAirPreview::new(Direct, None));
+    if config.kind != "go"
         || config.is_test
+        || config.extras.target.as_ref().is_some_and(|s| !s.is_empty())
         || ide_run::is_plugin_owned(config)
         || wrap::program_name(&config.command) != "go"
     {
-        return Ok(false);
+        return direct();
     }
     // Only interactive launches ask about missing Air. Never keep the answer in a saved configuration.
     let launch = config.extras.params.remove("__airLaunch");
     // The application needs direct access to redirected input.
     if launch.as_deref() == Some("skip") || config.extras.stdin_file.is_some() {
-        return Ok(false);
+        return direct();
     }
     let p = &config.extras.params;
+    let mode = match p.get("airMode").map(String::as_str) {
+        Some("off") => GoAirMode::Off,
+        Some("always") => GoAirMode::Always,
+        _ => settings.air_mode,
+    };
+    if mode == GoAirMode::Off {
+        return Ok(GoAirPreview::new(Off, None));
+    }
     let module =
         if p.contains_key("goKind") { ide_run::scope::owner(root, config) } else { wrap::run_dir(root, config) };
-    if settings.air_mode == GoAirMode::Auto
+    if mode == GoAirMode::Auto
         && !module.join(".air.toml").is_file()
         && (module == root || !root.join(".air.toml").is_file())
     {
-        return Ok(false);
+        return direct();
     }
+    let env = ide_run::resolved_env(root, config)?;
+    let flags = go::build_flags(root, config, &env);
     let (build_args, program) = match (config.args.first().map(String::as_str), p.get("goKind").map(String::as_str)) {
         (Some("run"), None) => {
-            let Some((build, program)) = run_parts(&config.args[1..], go::build_flags(root, config)?) else {
-                return Ok(false);
+            let Some((build, program)) = run_parts(&config.args[1..], &flags) else {
+                return direct();
             };
             (Some(build), program.to_vec())
         }
         (Some("build"), Some("build")) if p.get("runAfterBuild").is_some_and(|v| v == "true") => {
-            if go::build_flags(root, config)?.dry_run {
-                return Ok(false);
+            if flags.dry_run || flags.overrides_launch {
+                return direct();
             }
             (None, go::program_args(config)?)
         }
-        _ => return Ok(false),
+        _ => return direct(),
     };
+
+    // An explicit selection belongs to this run only. Otherwise prefer the module and project.
+    let custom = p.get("airConfig").filter(|_| p.get("airMode").is_some_and(|s| s == "always"));
+    let (cwd, file) = if let Some(file) = custom.and_then(|value| setting_path(&module, value)) {
+        (module.as_path(), Some(file))
+    } else if let Some(file) = config_in(&module) {
+        (module.as_path(), Some(file))
+    } else if module != root
+        && let Some(file) = config_in(root)
+    {
+        (root, Some(file))
+    } else {
+        (module.as_path(), setting_path(&module, &settings.air_config))
+    };
+    let status = |state| GoAirPreview::new(state, file.as_deref());
+    // Air changes directory before running its build, even when air_wd came from an env file.
+    let air_wd =
+        env.get("air_wd").filter(|s| !s.is_empty()).map(|wd| ide_core::project_roots::resolve(cwd, Path::new(wd)));
+    let build_dir = air_wd.as_deref().unwrap_or(cwd);
+    if file.is_none() && build_dir != cwd {
+        return direct();
+    }
+    if let Some(file) = &file
+        && file.is_file()
+        && target::mismatches(file, build_dir, &module, config, &flags)
+    {
+        return Ok(status(Mismatch));
+    }
 
     let path = setting_path(&module, &settings.air_path);
     let tool = path.as_deref().unwrap_or(Path::new("air")).to_string_lossy();
@@ -98,8 +173,8 @@ pub fn prepare_air(root: &Path, config: &mut RunConfig, settings: &GoSettings) -
         find_command("air", &std::env::var_os("PATH")?, &module)
     });
     let Some(air) = air else {
-        if launch.as_deref() != Some("prompt") {
-            return Ok(false);
+        if preview || launch.as_deref() != Some("prompt") {
+            return Ok(status(if path.is_some() { Invalid } else { Missing }));
         }
         if path.is_some() {
             return Err(IdeError::unavailable(format!(
@@ -109,21 +184,19 @@ pub fn prepare_air(root: &Path, config: &mut RunConfig, settings: &GoSettings) -
         }
         return Err(IdeError::missing_tool("air"));
     };
-    // Air resolves relative build commands and watch paths from its working directory.
-    let (cwd, file) = if let Some(file) = config_in(&module) {
-        (module.as_path(), Some(file))
-    } else if module != root
-        && let Some(file) = config_in(root)
+    if let Some(file) = &file
+        && !file.is_file()
     {
-        (root, Some(file))
-    } else {
-        (module.as_path(), setting_path(&module, &settings.air_config))
-    };
-    let mut args = Vec::new();
-    if let Some(file) = file {
-        if !file.is_file() {
-            return Err(IdeError::invalid(format!("Air configuration file not found: {}", file.display())));
+        if preview {
+            return Ok(status(Invalid));
         }
+        return Err(IdeError::invalid(format!("Air configuration file not found: {}", file.display())));
+    }
+    if preview {
+        return Ok(status(Active));
+    }
+    let mut args = Vec::new();
+    if let Some(file) = &file {
         args.extend(["-c".into(), file.to_string_lossy().into_owned()]);
     } else {
         // Air's default builds ".". Keep the selected cmd package, files and SDK instead.
@@ -138,7 +211,7 @@ pub fn prepare_air(root: &Path, config: &mut RunConfig, settings: &GoSettings) -
             }
         } else {
             let Some(go::Plan { build: compile, run: Some(run) }) = go::plan(root, config)? else {
-                return Ok(false);
+                return direct();
             };
             for arg in &compile.args {
                 build.push(' ');
@@ -169,7 +242,7 @@ pub fn prepare_air(root: &Path, config: &mut RunConfig, settings: &GoSettings) -
     config.cwd = Some(cwd.to_path_buf().into());
     config.args = args;
     config.extras.params.remove("goKind");
-    Ok(true)
+    Ok(status(Active))
 }
 
 #[cfg(test)]
@@ -191,6 +264,77 @@ mod tests {
             air_path: std::env::current_exe().unwrap().to_string_lossy().into_owned(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn worker_never_starts_a_shared_api_build_and_can_select_its_own_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let shared = root.join(".air.toml");
+        std::fs::write(&shared, "[build]\ncmd = 'go build -o ./tmp/server ./cmd/api'").unwrap();
+        let mut worker = run(&["run", "./cmd/worker", "--name", "two words"]);
+        let settings = GoSettings { air_mode: GoAirMode::Auto, ..enabled() };
+        let preview = preview_air(root, worker.clone(), &settings).unwrap();
+        assert_eq!(preview.status, GoAirStatus::Mismatch);
+        assert_eq!(preview.config_file.unwrap(), ide_core::ipc_path::to_ipc(&shared));
+        let before = worker.clone();
+        assert!(!prepare_air(root, &mut worker, &settings).unwrap());
+        assert_eq!(worker, before);
+
+        let mut api = run(&["run", "./cmd/api"]);
+        assert_eq!(preview_air(root, api.clone(), &settings).unwrap().status, GoAirStatus::Active);
+        api.extras.params.insert("airMode".into(), "off".into());
+        assert_eq!(preview_air(root, api.clone(), &settings).unwrap().status, GoAirStatus::Off);
+        assert!(!prepare_air(root, &mut api, &settings).unwrap());
+
+        let off = GoSettings { air_mode: GoAirMode::Off, ..settings };
+        let path = root.join("worker.toml");
+        std::fs::write(&path, "[build]\ncmd = 'go build -o ./tmp/worker ./cmd/worker'").unwrap();
+        worker.extras.params.insert("airConfig".into(), "worker.toml".into());
+        assert_eq!(preview_air(root, worker.clone(), &off).unwrap().status, GoAirStatus::Off);
+        worker.extras.params.insert("airMode".into(), "always".into());
+        let preview = preview_air(root, worker.clone(), &off).unwrap();
+        assert_eq!(preview.status, GoAirStatus::Active);
+        assert_eq!(preview.config_file.unwrap(), ide_core::ipc_path::to_ipc(&path));
+        assert!(prepare_air(root, &mut worker, &off).unwrap());
+        assert_eq!(worker.args, ["-c", &path.to_string_lossy(), "--", "'--name'", "'two words'"]);
+    }
+
+    #[test]
+    fn air_working_directory_from_env_file_cannot_redirect_the_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join(".air.toml"), "[build]\ncmd = 'go build .'").unwrap();
+        std::fs::write(root.join(".env"), "air_wd=api\n").unwrap();
+        let mut app = run(&["run", "."]);
+        app.extras.env_files.push(".env".into());
+        let preview = preview_air(root, app.clone(), &enabled()).unwrap();
+        assert_eq!(preview.status, GoAirStatus::Mismatch);
+        assert!(!prepare_air(root, &mut app, &enabled()).unwrap());
+    }
+
+    #[test]
+    fn preview_has_no_build_side_effects_and_rechecks_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut config = run(&["build", "./cmd/worker"]);
+        config.extras.params = serde_json::from_value(json!({
+            "goKind": "build", "runAfterBuild": "true", "outputDir": "out", "target": "./cmd/worker"
+        }))
+        .unwrap();
+        let settings = GoSettings { air_mode: GoAirMode::Auto, ..enabled() };
+        assert_eq!(preview_air(root, config.clone(), &settings).unwrap().status, GoAirStatus::Direct);
+        config.extras.params.insert("airMode".into(), "always".into());
+        let preview = preview_air(root, config.clone(), &settings).unwrap();
+        assert_eq!(preview.status, GoAirStatus::Active);
+        assert!(preview.config_file.is_none());
+        assert!(!root.join("out").exists());
+        std::fs::write(root.join(".air.toml"), "[build]\ncmd = 'go build ./cmd/api'").unwrap();
+        assert!(!prepare_air(root, &mut config, &settings).unwrap());
+        config.extras.params.insert("airConfig".into(), "missing.toml".into());
+        assert_eq!(preview_air(root, config.clone(), &settings).unwrap().status, GoAirStatus::Invalid);
+        config.extras.target = Some("ssh".into());
+        assert_eq!(preview_air(root, config, &settings).unwrap().status, GoAirStatus::Direct);
     }
 
     #[test]
@@ -228,6 +372,8 @@ mod tests {
         build.extras.params = serde_json::from_value(json!({"goKind":"build", "runAfterBuild":"true"})).unwrap();
         let mut redirected_build = build.clone();
         redirected_build.args = vec!["build".into(), ".".into()];
+        let mut changed_dir = build.clone();
+        changed_dir.args = ["build", "-C", "./cmd/worker", "."].map(String::from).to_vec();
         let mut redirected_run = run(&["run", "."]);
         for c in [&mut redirected_build, &mut redirected_run] {
             c.extras.stdin_file = Some("input.txt".into());
@@ -239,6 +385,7 @@ mod tests {
             run(&["run", "-tags", "demo", "-n=true", "./cmd/api"]),
             run(&["run", "-debug-trace", "trace.out", "-n", "."]),
             build,
+            changed_dir,
             redirected_build,
             redirected_run,
         ] {
@@ -313,7 +460,8 @@ mod tests {
         let off = GoSettings { air_mode: GoAirMode::Off, ..missing.clone() };
         for dir in [module.as_path(), root] {
             let file = dir.join(".air.toml");
-            std::fs::write(&file, "").unwrap();
+            let target = if dir == root { "./service" } else { "." };
+            std::fs::write(&file, format!("[build]\ncmd = 'go build {target}'")).unwrap();
             let mut app = original.clone();
             prepare_air(root, &mut app, &auto).unwrap();
             assert_eq!(app.args, ["-c", &file.to_string_lossy()]);
@@ -349,7 +497,7 @@ mod tests {
         assert!(c.args[3].ends_with("'-tags' 'demo' './cmd/api'"));
         assert_eq!(&c.args[5..], &["--", "'-port'", "'two words'", "'$HOME'", &quote("it's")]);
         let files = run(&["run", "main.go", "util.go", "arg"]);
-        assert_eq!(run_parts(&files.args[1..], go::build_flags(tmp.path(), &files).unwrap()).unwrap().1, ["arg"]);
+        assert_eq!(run_parts(&files.args[1..], &go::BuildFlags::default()).unwrap().1, ["arg"]);
     }
 
     #[test]
@@ -372,7 +520,8 @@ mod tests {
             (&module, ".air.toml"),
         ] {
             let path = dir.join(name);
-            std::fs::write(&path, "").unwrap();
+            let target = if dir == root { "./service" } else { "." };
+            std::fs::write(&path, format!("[build]\ncmd = 'go build {target}'")).unwrap();
             let mut app = c.clone();
             prepare_air(root, &mut app, &settings).unwrap();
             assert_eq!(app.args, ["-c", &path.to_string_lossy(), "--", "'--debug'"]);
@@ -385,7 +534,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let path = root.join(".air.toml");
-        std::fs::write(&path, "").unwrap();
+        std::fs::write(&path, "[build]\ncmd = 'go build ./service'").unwrap();
         let settings = GoSettings { air_mode: GoAirMode::Auto, air_config: "missing.toml".into(), ..enabled() };
         let mut c = run(&["build", "."]);
         c.extras.params = serde_json::from_value(json!({
@@ -414,7 +563,7 @@ mod tests {
     fn missing_air_and_declining_installation_preserve_the_original_go_command() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        std::fs::write(root.join(".air.toml"), "").unwrap();
+        std::fs::write(root.join(".air.toml"), "[build]\ncmd = 'go build ./cmd/api'").unwrap();
         let original = run(&["run", "./cmd/api", "-port", "1234"]);
         let mut app = original.clone();
         let mut settings = GoSettings { air_path: "missing-air".into(), ..Default::default() };

@@ -1,7 +1,7 @@
 //! Typed Go configurations use the process service for both build and execution.
 use crate::RunConfig;
 use ide_core::{IdeError, IdeResult};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -56,14 +56,13 @@ fn build_dir(root: &Path, config: &RunConfig) -> PathBuf {
 }
 
 // `go env -w` persists defaults in GOENV, used only when the environment variable is empty.
-fn default_flags(root: &Path, config: &RunConfig) -> IdeResult<Option<String>> {
-    let env = crate::process::resolved_env(root, config)?;
+fn default_flags(root: &Path, config: &RunConfig, env: &BTreeMap<String, String>) -> Option<String> {
     let get = |key: &str| env.get(key).filter(|s| !s.is_empty()).map(String::as_str);
     if let Some(flags) = get("GOFLAGS") {
-        return Ok(Some(flags.to_owned()));
+        return Some(flags.to_owned());
     }
     let file = match get("GOENV") {
-        Some("off") => return Ok(None),
+        Some("off") => return None,
         Some(path) => build_dir(root, config).join(path),
         None => {
             let dir = if cfg!(windows) {
@@ -73,29 +72,29 @@ fn default_flags(root: &Path, config: &RunConfig) -> IdeResult<Option<String>> {
             } else {
                 get("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| get("HOME").map(|p| Path::new(p).join(".config")))
             };
-            let Some(dir) = dir else { return Ok(None) };
-            dir.join("go/env")
+            dir?.join("go/env")
         }
     };
     if !file.is_file() {
-        return Ok(None);
+        return None;
     }
-    Ok(std::fs::read_to_string(file)
+    std::fs::read_to_string(file)
         .ok()
-        .and_then(|text| text.lines().rev().find_map(|line| line.strip_prefix("GOFLAGS=")).map(str::to_owned)))
+        .and_then(|text| text.lines().rev().find_map(|line| line.strip_prefix("GOFLAGS=")).map(str::to_owned))
 }
 
 /// Go reads GOFLAGS first, then command-line flags up to the first package or source file.
-pub fn build_flags(root: &Path, config: &RunConfig) -> IdeResult<BuildFlags> {
+pub fn build_flags(root: &Path, config: &RunConfig, env: &BTreeMap<String, String>) -> BuildFlags {
     let mut flags = BuildFlags::default();
-    if let Some(defaults) = default_flags(root, config)? {
+    if let Some(defaults) = default_flags(root, config, env) {
         parse_flags(&crate::import::split_args(&defaults), &mut flags);
     }
     parse_flags(config.args.get(1..).unwrap_or_default(), &mut flags);
-    Ok(flags)
+    flags
 }
 
-fn parse_flags(args: &[String], flags: &mut BuildFlags) {
+/// Parse a Go command's flags without applying environment defaults or executing the command.
+pub fn parse_flags(args: &[String], flags: &mut BuildFlags) {
     let mut i = 0;
     while let Some(arg) = args.get(i).filter(|arg| arg.starts_with('-') && arg.as_str() != "-") {
         i += 1;
@@ -145,7 +144,7 @@ pub fn plan(root: &Path, config: &RunConfig) -> IdeResult<Option<Plan>> {
         *arg = ".".into();
     }
     // A dry run can succeed without writing a binary. Never launch a previous build.
-    if test || build_flags(root, &build)?.dry_run {
+    if test || build_flags(root, &build, &crate::resolved_env(root, &build)?).dry_run {
         return Ok(Some(Plan { build, run: None }));
     }
     let output = if get("outputDir").is_empty() {

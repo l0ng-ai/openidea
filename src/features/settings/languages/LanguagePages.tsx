@@ -4,6 +4,7 @@
  * use (applied by `ide-sdk` when language servers start and when run configurations load).
  */
 import { useProject } from "@/platform/project";
+import { airPromptEnabled, airPromptKey, setAirPromptEnabled } from "@/platform/goAirPrompt";
 import { useRunTargets } from "@/platform/pluginRunTargets";
 import { tx } from "@/platform/i18n";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
@@ -20,7 +21,7 @@ import { inContainer } from "@/platform/remoteSettings";
 import { IconButton, Input, type SelectOption, T } from "@/ui";
 import { JAVA_LANGUAGE_LEVELS, PHP_LANGUAGE_LEVELS } from "@/platform/languageSettings";
 import { FormGroup, GlobListEditor, Row, Section, Select, Toggle, type RowProps } from "../components/Form";
-import { usePageContext, useSetting } from "../components/context";
+import { usePageContext, useSetting, useSettingsFormFor } from "../components/context";
 import { PageLink } from "../pages/workflowControls";
 import { SdkField, tildify, useDetected, useJdtlsJdk } from "./components";
 import { isMavenThreadCount } from "./mavenThreads";
@@ -468,7 +469,29 @@ const AIR_MODE_OPTIONS: SelectOption<GoAirMode>[] = [
   { value: "off", label: "Always off" },
 ];
 
+function AirPromptOption({ root, workspace }: { root: string; workspace: boolean }) {
+  const { pageId, scope } = usePageContext();
+  const form = useSettingsFormFor(pageId, scope);
+  const key = airPromptKey(root);
+  const prompt = form.useExternal(key, airPromptEnabled(key), async (enabled) => {
+    setAirPromptEnabled(key, enabled);
+    return enabled;
+  });
+  // In workspaces, only list members whose reminders have been muted.
+  if (workspace && prompt.current) return null;
+  return (
+    <Toggle
+      label="Ask to install Air when missing"
+      checked={prompt.value}
+      onChange={prompt.set}
+      hint={workspace ? root : undefined}
+    />
+  );
+}
+
 export function GoPage() {
+  const { scope } = usePageContext();
+  const project = useProject((s) => s.project);
   const [airMode, setAirMode] = useSetting<GoAirMode>("languages.go.airMode");
   const [gofumpt, setGofumpt] = useSetting<boolean>("languages.go.gofumpt");
   const { list } = useDetected("go");
@@ -528,6 +551,11 @@ export function GoPage() {
             file
           />
         )}
+        {scope === "project" &&
+          project &&
+          [...new Set([project.root, ...(project.workspace?.projects ?? [])])].map((root) => (
+            <AirPromptOption key={root} root={root} workspace={!!project.workspace} />
+          ))}
       </Section>
       <Section title="Formatting" stackFields>
         <Toggle

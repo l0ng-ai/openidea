@@ -1,6 +1,6 @@
 //! Go build constraints shared by language services and command execution.
 mod air;
-pub use air::prepare_air;
+pub use air::{GoAirPreview, GoAirStatus, prepare_air, preview_air};
 
 use ide_core::settings::GoBuildTags;
 use serde_json::{Value, json};

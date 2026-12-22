@@ -146,7 +146,7 @@ async fn go_air_uses_the_member_root_for_a_nested_module() {
     std::fs::write(module.join("main.go"), "package main\nfunc main() {}\n").unwrap();
     ide_workspace::workspace::Workspace::save(&workspace, "Services", vec![member.clone()], true).unwrap();
     for dir in [&workspace, &member] {
-        std::fs::write(dir.join(".air.toml"), "").unwrap();
+        std::fs::write(dir.join(".air.toml"), "[build]\ncmd = 'go build ./api'").unwrap();
     }
     let host = host(&root.join("app"));
     host.trust.decide(&workspace, true, false).unwrap();
@@ -161,6 +161,16 @@ async fn go_air_uses_the_member_root_for_a_nested_module() {
     )
     .unwrap();
     let config = ops::run::configs(&host, "main").unwrap().into_iter().find(|c| c.id.ends_with(":go:run:api")).unwrap();
+    let preview = ops::run::run_go_air_preview(&host, "main", config.clone()).await.unwrap();
+    assert_eq!(preview.status, ide_sdk::go::GoAirStatus::Active);
+    assert_eq!(preview.config_file, Some(ide_core::ipc_path::to_ipc(&member.join(".air.toml"))));
+    let mut saved = config.clone();
+    saved.detected = false;
+    saved.extras.params.insert("airMode".into(), "off".into());
+    ops::run::save_configs(&host, "main", &[saved], &[]).unwrap();
+    let reloaded = ops::run::configs(&host, "main").unwrap().into_iter().find(|c| c.id == config.id).unwrap();
+    let off = ops::run::run_go_air_preview(&host, "main", reloaded).await.unwrap();
+    assert_eq!(off.status, ide_sdk::go::GoAirStatus::Off);
     let info = ops::run::run_start(&host, "main", config, ops::Channel::new(|_| {}), None).await.unwrap();
     let launch = host.processes.reattach(info.id, Arc::new(|_: ide_core::IdeEvent| {}), Box::new(|_| {})).unwrap();
     assert_eq!(launch.config.cwd.as_deref(), Some(member.as_path()));

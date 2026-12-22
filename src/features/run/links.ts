@@ -416,5 +416,6 @@ export function joinPath(base: string, path: string): string {
     if (seg === "..") out.pop();
     else out.push(seg);
   }
-  return (/^[A-Za-z]:$/.test(out[0] ?? "") ? "" : "/") + out.join("/");
+  const prefix = full.startsWith("//") ? "//" : /^[A-Za-z]:$/.test(out[0] ?? "") ? "" : "/";
+  return prefix + out.join("/");
 }

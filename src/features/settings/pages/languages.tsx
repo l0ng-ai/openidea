@@ -151,6 +151,7 @@ export const LANGUAGE_PAGES: PageSpec[] = [
       "gofumpt",
       "format",
       "Air hot reload",
+      "Ask to install Air when missing",
       ".air.toml",
       "live reload",
     ],

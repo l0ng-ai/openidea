@@ -51,6 +51,8 @@ import {
   type ConfigErrors,
 } from "./configs";
 import { gradleContainsModule } from "./gradleRun";
+import { canConfigureAir } from "./goTypes";
+import { GoAirPreview } from "./GoAirPreview";
 import { EnvDialog } from "./EnvDialog";
 import { PluginArgsInput } from "./PluginArgsInput";
 import { pluginOwnedConfig } from "./pluginArgsCompletion";
@@ -381,6 +383,7 @@ export function ConfigForm({
   });
   const [shown, setShown] = useState<ReadonlySet<OptionId>>(() => new Set());
   const [argsText, setArgsText] = useState<string | null>(null);
+  const commandParams = config.kind === "go" ? config.params : {};
   const setArgs = (text: string) => {
     setArgsText(text);
     const args = parseArgs(text);
@@ -390,7 +393,7 @@ export function ConfigForm({
       return;
     }
     const module = parseJavaArgs(args).mainClass === parseJavaArgs(config.args).mainClass ? config.module : undefined;
-    update({ args, params: {}, module });
+    update({ args, params: commandParams, module });
   };
   const [envText, setEnvText] = useState<string | null>(null);
   const [envFilesText, setEnvFilesText] = useState<string | null>(null);
@@ -654,7 +657,7 @@ export function ConfigForm({
                   invalid={!!errors.command}
                   aria-label="Command"
                   placeholder="e.g. ./gradlew or cargo"
-                  onChange={(e) => update({ command: e.target.value, params: {} })}
+                  onChange={(e) => update({ command: e.target.value, params: commandParams })}
                 />
               </Field>
               <Field label="Arguments">
@@ -676,6 +679,10 @@ export function ConfigForm({
                 )}
               </Field>
             </>
+          )}
+
+          {!effectiveTarget && canConfigureAir(config) && (
+            <GoAirFields config={config} onChange={onChange} template={template} />
           )}
 
           {!noProcess && (
@@ -879,6 +886,54 @@ export function ConfigForm({
         </div>
       )}
     </div>
+  );
+}
+
+function GoAirFields({ config, onChange, template }: Pick<ConfigFormProps, "config" | "onChange" | "template">) {
+  const root = useProject((s) => s.project?.root ?? null);
+  const mode = config.params?.airMode ?? "";
+  const file = config.params?.airConfig ?? "";
+  // Keep detected and hand-written go run commands intact when editing only Air.
+  const set = (key: "airMode" | "airConfig", value: string) => {
+    const params: Record<string, string> = { ...config.params };
+    if (value) params[key] = value;
+    else delete params[key];
+    if (params.airMode !== "always") delete params.airConfig;
+    onChange({ ...config, params });
+  };
+  return (
+    <>
+      <Field label="Air mode">
+        <Select
+          aria-label="Air mode"
+          value={mode}
+          options={[
+            { value: "", label: "Inherit project settings" },
+            { value: "always", label: "Always on" },
+            { value: "off", label: "Always off" },
+          ]}
+          onChange={(v) => set("airMode", v)}
+        />
+        {!template && <GoAirPreview config={config} />}
+      </Field>
+      {mode === "always" && (
+        <Field
+          label="Air configuration file"
+          hint="Overrides the project configuration for this run. Relative paths start at the Go module directory."
+        >
+          <div className={styles.inputWithButton}>
+            <Input
+              mono
+              aria-label="Air configuration file"
+              placeholder="Optional"
+              value={file}
+              onChange={(e) => set("airConfig", e.target.value)}
+            />
+            <BrowseButton title="Select Air Configuration File" from={root} onPick={(path) => set("airConfig", path)} />
+          </div>
+        </Field>
+      )}
+    </>
   );
 }
 

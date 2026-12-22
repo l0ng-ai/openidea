@@ -2,7 +2,6 @@ use super::{Channel, Emit};
 use crate::Host;
 use ide_command::command;
 use ide_core::remote_settings::RunTargetKind;
-use ide_core::settings::GoAirMode;
 use ide_core::{IdeError, IdeResult, RunId};
 use ide_run::{OutputChunk, RunAttach, RunClient, RunConfig, RunInfo, StartOptions};
 use std::path::{Path, PathBuf};
@@ -446,6 +445,41 @@ fn apply_settings(host: &Host, window: &str, configs: Vec<RunConfig>) -> IdeResu
         .collect()
 }
 
+fn apply_go_settings(
+    config: &mut RunConfig,
+    root: &Path,
+    fallback: Option<&Path>,
+    settings: &ide_core::settings::Settings,
+) {
+    ide_sdk::apply::apply_to_run_configs_in(std::slice::from_mut(config), root, fallback, settings);
+    ide_sdk::go::apply_to_run(config, &settings.languages.go.build_tags);
+}
+
+/// Resolve the editor's unsaved configuration in the same workspace member as Run.
+#[command(trust = trusted)]
+pub async fn run_go_air_preview(
+    host: &Arc<Host>,
+    window: &str,
+    mut config: RunConfig,
+) -> IdeResult<ide_sdk::go::GoAirPreview> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let host = host.clone();
+    super::blocking(move || {
+        if config.kind != "go" || ide_run::is_plugin_owned(&config) {
+            return Err(IdeError::invalid("Expected a Go run configuration"));
+        }
+        if config.extras.target.is_none() {
+            config.extras.target =
+                ide_sdk::apply::run_target(&config, &project.settings.effective()).map(str::to_owned);
+        }
+        let (root, settings, fallback) = settings_for(&host, &project, &mut config)?;
+        apply_go_settings(&mut config, &root, fallback.as_deref(), &settings);
+        ide_sdk::go::preview_air(&root, config, &settings.languages.go)
+    })
+    .await
+}
+
 #[command(trust = trusted)]
 pub async fn run_start(
     host: &Host,
@@ -688,13 +722,7 @@ async fn start_inner(
         ide_sdk::apply::apply_build_tool_env(&mut config, root, &settings);
     }
     if config.kind == "go" {
-        ide_sdk::apply::apply_to_run_configs_in(
-            std::slice::from_mut(&mut config),
-            root,
-            fallback.as_deref(),
-            &settings,
-        );
-        ide_sdk::go::apply_to_run(&mut config, &settings.languages.go.build_tags);
+        apply_go_settings(&mut config, root, fallback.as_deref(), &settings);
     }
     let run_dir = project.root.join(config.cwd.as_deref().unwrap_or(Path::new("")));
     // A single Java source file runs on the project's JDK: JDK 6/8 compile it with javac
@@ -799,10 +827,7 @@ async fn start_inner(
             .await?;
     }
     let mut own_session = false;
-    if config.kind == "go"
-        && (settings.languages.go.air_mode != GoAirMode::Off
-            || config.extras.params.get("scope").is_some_and(|s| s == "file"))
-    {
+    if config.kind == "go" {
         let root = root.clone();
         let go = settings.languages.go.clone();
         (config, own_session) = host
@@ -1747,6 +1772,7 @@ ide_command::domain!(
     run_configs,
     run_container_path,
     run_container_xdebug,
+    run_go_air_preview,
     run_list,
     run_resize,
     run_save_configs,

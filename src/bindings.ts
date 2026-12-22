@@ -2742,6 +2742,8 @@ export const commands = {
 	runDotnetResolve: (config: RunConfig_Deserialize, debug: boolean) => typedError<RunConfig_Serialize, IdeError>(__TAURI_INVOKE("run_dotnet_resolve", { config, debug })),
 	/**  Variables of the `.env` files a debug launch names, for the debugger to start with. */
 	runEnvFiles: (files: string[]) => typedError<{ [key in string]: string }, IdeError>(__TAURI_INVOKE("run_env_files", { files })),
+	/**  Resolve the editor's unsaved configuration in the same workspace member as Run. */
+	runGoAirPreview: (config: RunConfig_Deserialize) => typedError<GoAirPreview, IdeError>(__TAURI_INVOKE("run_go_air_preview", { config })),
 	/**  Writes one of the IDE's Gradle init scripts where the build runs; returns its path. */
 	runGradleInitScript: (name: string, text: string) => typedError<string, IdeError>(__TAURI_INVOKE("run_gradle_init_script", { name, text })),
 	/**  Writes the Gradle init script adding `jvm_args` to the JVMs the build forks; returns its path. */
@@ -13143,6 +13145,13 @@ export type GlobalJson = {
 };
 
 export type GoAirMode = "auto" | "always" | "off";
+
+export type GoAirPreview = {
+	status: GoAirStatus,
+	configFile: string | null,
+};
+
+export type GoAirStatus = "active" | "off" | "direct" | "missing" | "invalid" | "mismatch";
 
 export type GoBuildTags = {
 	/**  Empty values inherit the selected toolchain's defaults. */

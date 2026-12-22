@@ -876,6 +876,7 @@ run_container_xdebug                         trusted            project_host bin
 run_dotnet_discover_tests                    trusted            project_host bindings async
 run_dotnet_resolve                           trusted            project_host bindings async
 run_env_files                                trusted            project_host bindings async
+run_go_air_preview                           trusted            project_host bindings async
 run_gradle_init_script                       trusted            project_host bindings async
 run_gradle_jvm_args_script                   always             project_host bindings async
 run_import_configs                           trusted            project_host bindings async
