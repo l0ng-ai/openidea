@@ -8339,5 +8339,13 @@
   "Agent notice: warning": "Warning",
   "Open the changes of the last turn": "Open the changes of the last turn",
   "{n} file changed": "{n} file changed",
-  "{n} files changed": "{n} files changed"
+  "{n} files changed": "{n} files changed",
+  "Resources & Diagnostics": "Resources & Diagnostics",
+  "Show or hide the system resources indicator in the status bar": "Show or hide the system resources indicator in the status bar",
+  "Show Resources & Diagnostics": "Show Resources & Diagnostics",
+  "System Resources": "System Resources",
+  "System resources: {tooltip}": "System resources: {tooltip}",
+  "Memory {used} / {total}": "Memory {used} / {total}",
+  "Disk {used} / {total} ({free} free)": "Disk {used} / {total} ({free} free)",
+  "Disk {free} free": "Disk {free} free"
 }
