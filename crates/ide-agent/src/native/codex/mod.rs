@@ -114,6 +114,9 @@ pub(crate) async fn discover(
         let requirements = requirements_of(&peer).await;
         let mut models = list_models(&peer).await.map_err(|e| e.message)?;
         models.retain(|model| !model.hidden);
+        // What the user configured, as `config/read` reports it, so the options show it
+        // instead of catalog defaults. Old app-servers without the method, or a slow one,
+        // keep the defaults; the IDE's model service overrides the configured model.
         let configured = tokio::time::timeout(
             Duration::from_secs(3),
             peer.request::<Value, Value>("config/read", json!({ "cwd": &cwd }), None),
@@ -632,7 +635,7 @@ impl CodexShim {
         let previous = settings.mode;
         settings.fit_mode(&state.requirements);
         let fell_back = settings.mode != previous;
-        let fallback = settings.mode.id().to_owned();
+        let fallback = settings.mode.name();
         let options = translate::config_options_allowed(models, &settings, Some(&state.requirements));
         let t = state.threads.entry(id.clone()).or_default();
         t.parent = None;
@@ -644,7 +647,7 @@ impl CodexShim {
         }
         drop(state);
         if fell_back && !id.is_empty() {
-            self.say(&id, format!("Mode fell back to {fallback}: {} is not allowed on this machine", previous.id()));
+            self.say(&id, format!("Mode changed to {fallback}: {} is not allowed on this machine", previous.name()));
         }
         (id, options)
     }

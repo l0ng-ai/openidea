@@ -31,7 +31,7 @@ impl Mode {
     }
 
     /// The names IntelliJ IDEA gives Codex's modes.
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Mode::ReadOnly => "Read-only",
             Mode::Ask => "Ask",
@@ -352,15 +352,17 @@ impl Settings {
         self.effort = None;
     }
 
-    /// The first allowed mode of the preference order Auto > ReadOnly > Ask > FullAccess.
-    /// The current mode survives when it is allowed, and when the requirements allow no mode
-    /// at all (an empty picker would be worse than a rejected turn).
+    /// Replaces a mode the requirements forbid with the closest allowed one: the most permissive
+    /// of the stricter modes, else the strictest of the more permissive ones. A fallback never
+    /// hands approvals to the reviewer agent. The mode stays when nothing is allowed at all
+    /// (an empty picker would be worse than a rejected turn).
     pub fn fit_mode(&mut self, requirements: &Requirements) {
         if requirements.allows(self.mode) {
             return;
         }
-        let preference = [Mode::Auto, Mode::ReadOnly, Mode::Ask, Mode::FullAccess];
-        if let Some(mode) = preference.into_iter().find(|m| requirements.allows(*m)) {
+        let at = Mode::ALL.iter().position(|m| *m == self.mode).unwrap_or(0);
+        let closest = Mode::ALL[..at].iter().rev().chain(&Mode::ALL[at + 1..]);
+        if let Some(mode) = closest.copied().find(|m| *m != Mode::AutoReview && requirements.allows(*m)) {
             self.mode = mode;
         }
     }

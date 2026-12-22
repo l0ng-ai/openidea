@@ -362,6 +362,22 @@ fn enterprise_requirements_hide_forbidden_modes() {
 }
 
 #[test]
+fn a_forbidden_mode_falls_back_to_a_stricter_one_first() {
+    let fitted = |mode: Mode, sandbox: &[&str], approval: &[&str]| {
+        let r = Requirements::of(&json!({"requirements": {
+            "allowedSandboxModes": sandbox, "allowedApprovalPolicies": approval
+        }}));
+        let mut s = Settings { mode, ..Settings::of(&json!({}), &models()) };
+        s.fit_mode(&r);
+        s.mode
+    };
+    let workspace = ["workspace-write"];
+    assert_eq!(fitted(Mode::AutoReview, &workspace, &["untrusted"]), Mode::Ask);
+    assert_eq!(fitted(Mode::Auto, &["read-only", "danger-full-access"], &["on-request", "never"]), Mode::ReadOnly);
+    assert_eq!(fitted(Mode::ReadOnly, &workspace, &["on-request", "untrusted"]), Mode::Ask, "the strictest one left");
+}
+
+#[test]
 fn missing_or_null_requirements_leave_modes_unrestricted() {
     let models = models();
     let mut s = Settings::of(&json!({}), &models);
@@ -1407,7 +1423,7 @@ async fn a_forbidden_mode_falls_back_with_a_notice() {
     assert!(sent(&frames, "configRequirements/read").len() == 1);
     assert_eq!(
         client.text("s", "agent_message_chunk"),
-        "Mode fell back to auto: full-access is not allowed on this machine"
+        "Mode changed to Workspace access: Full access is not allowed on this machine"
     );
     acp.kill();
 }
