@@ -1,0 +1,20 @@
+id = "test.run-metrics"
+name = "Run metrics fixture"
+version = "0.1.0"
+engines.openidea = "^1.26"
+wasm = "dist/plugin.wasm"
+
+[capabilities]
+optional = ["run.metrics"]
+
+[[contributes.commands]]
+id = "subscribe"
+title = "Subscribe to run metrics"
+
+[[contributes.commands]]
+id = "unsubscribe"
+title = "Unsubscribe from run metrics"
+
+[[contributes.commands]]
+id = "drain"
+title = "Drain received run metrics"
