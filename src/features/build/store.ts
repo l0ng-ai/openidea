@@ -12,6 +12,7 @@
 import { create } from "zustand";
 import { Channel } from "@tauri-apps/api/core";
 import { executeAction } from "@/platform/actions";
+import { goSdkRecovery } from "@/platform/buildToolRecovery";
 import { getContext, setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import {
@@ -553,7 +554,8 @@ async function executeBuild(
     if (isCancelled(e)) {
       useBuildRun.setState({ status: "cancelled", files: [], message: null });
     } else {
-      const text = e instanceof Error ? e.message : String(e);
+      const recovery = goSdkRecovery(e);
+      const text = recovery?.body ?? (e instanceof Error ? e.message : String(e));
       useBuildRun.setState((s) => ({
         status: "failed",
         files: [],
@@ -566,6 +568,7 @@ async function executeBuild(
         level: "error",
         title: "Build failed",
         body: text,
+        actions: recovery?.actions,
         key: "build-finished",
       });
       showFailure();

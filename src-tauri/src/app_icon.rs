@@ -286,7 +286,7 @@ mod native {
 /// The launcher entry (`.desktop` file) of a package install, copied to the user's applications folder
 /// with `Icon=` changed. The copy shadows the installed entry for this user only, package updates leave
 /// it alone, and Wayland desktops, which take a window's icon from the entry, show the custom icon too.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 mod launcher {
     use std::ffi::OsString;
     use std::io;
