@@ -452,7 +452,9 @@ impl Shared {
             return Err("cancelled");
         }
         let Some(entries) = entries else { return Err("file changed") };
-        let entries: Vec<(FileEntry, usize)> = entries.into_iter().flatten().collect();
+        let mut entries: Vec<(FileEntry, usize)> = entries.into_iter().flatten().collect();
+        // The folders came out of a hash map; slots follow the snapshot's text instead.
+        entries.sort_unstable_by_key(|&(_, file)| file);
         let hydrated = snapshot.len();
         let insert_started = Instant::now();
         let mut d = self.data.write();
@@ -2292,6 +2294,11 @@ mod metric_tests {
         assert_eq!(warm.try_fast_start(), Ok(()));
         let found = contents(&warm);
         assert_eq!(found, expected);
+        // Slots follow the order of the snapshot's text, so a symbol scan reads it front to back.
+        let order = |index: &Shared| -> Vec<String> {
+            index.data.read().files.iter().flatten().map(|e| e.rel.to_string()).collect()
+        };
+        assert_eq!(order(&warm), order(&scanned));
         // The fixture reaches every optional symbol column.
         let all = found.2.join("\n");
         for part in ["container: Some(", "bases: [\"", "flavor: Some(", "definition: false", "ignored: true"] {
