@@ -606,6 +606,8 @@ export class EditorController implements SlotHost {
     if (prevScope) this.projectTransition = this.restoreSession(prevScope);
     if (this.manager.backend.onFsChanged)
       this.disposers.push(this.manager.backend.onFsChanged((e) => this.onFilesRemoved(e.removed)));
+    if (this.manager.backend.onExcludedDirsChanged)
+      this.disposers.push(this.manager.backend.onExcludedDirsChanged((e) => void this.onExcludedDirsChanged(e.dirs)));
     // Back / Forward and Last Edit Location keep the places in a renamed or moved file, as in IDEA.
     this.disposers.push(
       onFilesMoved((moves) => {
@@ -2736,6 +2738,21 @@ export class EditorController implements SlotHost {
       },
       { clearHistory: true },
     );
+  }
+
+  /** Only the folders are reported, a build changes thousands of files in them: look for the open files there. */
+  private async onExcludedDirsChanged(dirs: string[]) {
+    const { isMissing } = this.manager.backend;
+    if (!isMissing) return;
+    const open = new Set<string>();
+    for (const pane of Object.values(useTabs.getState().panes))
+      for (const { input } of pane.tabs) {
+        const { path } = input;
+        // Not the entries of an archive (`lib.jar!/A.class`), which are no files on disk.
+        if (path && !path.includes("!/") && dirs.some((dir) => path.startsWith(`${dir}/`))) open.add(path);
+      }
+    const missing = await Promise.all([...open].map(async (path) => ((await isMissing(path)) ? path : null)));
+    this.onFilesRemoved(missing.filter((path) => path !== null));
   }
 
   private onFilesRemoved(removed: string[]) {

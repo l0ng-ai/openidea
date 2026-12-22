@@ -88,6 +88,35 @@ impl HttpCookie {
             && (!self.secure || is_secure(url))
             && !self.expired(now_ms)
     }
+
+    /// Whether this cookie, read by a script a moment ago, belongs to `url`; it may have expired since.
+    pub(crate) fn belongs_to(&self, url: &Url) -> bool {
+        self.matches(url, f64::NEG_INFINITY)
+    }
+
+    /// As scripts see it. `expires` is in ms since the Unix epoch, `null` for a session cookie.
+    pub(crate) fn for_script(&self) -> serde_json::Value {
+        serde_json::json!({
+            "name": self.name,
+            "value": self.value,
+            "domain": self.domain,
+            "path": self.path,
+            "secure": self.secure,
+            "httpOnly": self.http_only,
+            "expires": self.expires_ms.map(f64::round),
+        })
+    }
+}
+
+/// The cookies a response from `url` sets, by the rules of the jar: one it may not set is left out.
+pub(crate) fn set_by_response(url: &str, headers: &[(String, String)]) -> Vec<HttpCookie> {
+    let Ok(url) = url.parse::<Url>() else { return Vec::new() };
+    let now = now_ms();
+    headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case(SET_COOKIE.as_str()))
+        .filter_map(|(_, value)| HttpCookie::received(value, &url, now))
+        .collect()
 }
 
 /// `host` lies below `domain`; never true of an IP address.
@@ -160,6 +189,14 @@ impl RequestCookies {
         }
     }
 
+    /// The cookies that go to `url`, longer paths first.
+    pub(crate) fn matching(&self, url: &Url) -> Vec<&HttpCookie> {
+        let now = now_ms();
+        let mut cookies: Vec<&HttpCookie> = self.cookies.iter().filter(|c| c.matches(url, now)).collect();
+        cookies.sort_by_key(|c| std::cmp::Reverse(c.path.len()));
+        cookies
+    }
+
     /// The `Cookie` value for `url`: `written` (the request's own header), then the jar's cookies
     /// it does not name, longer paths first. `None` when the jar adds nothing.
     pub(crate) fn header(&self, url: &Url, written: Option<&str>) -> Option<String> {
@@ -168,13 +205,11 @@ impl RequestCookies {
             .split(';')
             .map(|pair| pair.split('=').next().unwrap_or_default().trim())
             .collect();
-        let now = now_ms();
-        let mut jar: Vec<&HttpCookie> =
-            self.cookies.iter().filter(|c| c.matches(url, now) && !own.contains(&c.name.as_str())).collect();
+        let mut jar = self.matching(url);
+        jar.retain(|c| !own.contains(&c.name.as_str()));
         if jar.is_empty() {
             return None;
         }
-        jar.sort_by_key(|c| std::cmp::Reverse(c.path.len()));
         let written = written.map(|w| w.trim().trim_end_matches(';').to_owned()).filter(|w| !w.is_empty());
         let pairs = written.into_iter().chain(jar.into_iter().map(|c| format!("{}={}", c.name, c.value)));
         Some(pairs.collect::<Vec<_>>().join("; "))
