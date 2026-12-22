@@ -26,6 +26,7 @@
   const listeners = [];
   const themeListeners = [];
   const documentListeners = [];
+  const outlineNavigateListeners = [];
   const runConfigListeners = [];
   const tabListeners = [];
   const progressListeners = [];
@@ -172,6 +173,8 @@
       const p = pending.get(m.reply);
       pending.delete(m.reply);
       if (p) "error" in m ? p.reject(new Error(String(m.error))) : p.resolve(m.value);
+    } else if (typeof m.outlineNavigate === "string") {
+      for (const l of outlineNavigateListeners) safely(l, m.outlineNavigate);
     } else if (m.document) {
       for (const l of documentListeners) safely(l, m.document);
     } else if (runConfigFrame && m.runConfig && typeof m.runConfig === "object") {
@@ -205,6 +208,10 @@
     bytes: () => call("document.bytes"),
     size: () => call("document.size"),
     readRange: (offset, length) => call("document.readRange", { offset, length }),
+    setOutline: (nodes) => call("document.setOutline", { nodes }),
+    onOutlineNavigate: (fn) => {
+      if (typeof fn === "function") outlineNavigateListeners.push(fn);
+    },
     /** Called with `{ version, text }` when the document changes other than through this frame. */
     onChange: (fn) => {
       if (typeof fn === "function") documentListeners.push(fn);
@@ -279,10 +286,78 @@
     onChange: listen(runConfigListeners),
   });
 
+  // The native review stays outside the sandbox. File contents never cross the frame boundary.
+  let detachReview;
+  const review = async (element, revision, initialComparisonKey) => {
+    if (element !== null && !(element instanceof Element)) throw new TypeError("expected a review element or null");
+    detachReview?.();
+    detachReview = undefined;
+    if (element === null) return call("tab.review", { revision: null });
+    let frame = 0;
+    let last;
+    const report = (comparisonKey) => {
+      frame = 0;
+      const rect = element.getBoundingClientRect();
+      let left = Math.max(0, rect.left);
+      let top = Math.max(0, rect.top);
+      let right = Math.min(innerWidth, rect.right);
+      let bottom = Math.min(innerHeight, rect.bottom);
+      // Keep the host surface inside scrolling containers, clear of fixed page controls.
+      for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+        const style = getComputedStyle(parent);
+        if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+        const bounds = parent.getBoundingClientRect();
+        if (style.overflowX !== "visible") {
+          left = Math.max(left, bounds.left + parent.clientLeft);
+          right = Math.min(right, bounds.left + parent.clientLeft + parent.clientWidth);
+        }
+        if (style.overflowY !== "visible") {
+          top = Math.max(top, bounds.top + parent.clientTop);
+          bottom = Math.min(bottom, bounds.top + parent.clientTop + parent.clientHeight);
+        }
+      }
+      const hidden = !element.isConnected || getComputedStyle(element).visibility !== "visible";
+      const width = hidden ? 0 : Math.max(0, right - left);
+      const height = hidden ? 0 : Math.max(0, bottom - top);
+      const box = { revision, left: Math.min(left, innerWidth), top: Math.min(top, innerHeight), width, height };
+      const key = JSON.stringify(box);
+      if (key === last) return;
+      last = key;
+      return call("tab.review", { ...box, initialComparisonKey: comparisonKey });
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(() => report()?.catch(console.warn));
+    };
+    const resize = new ResizeObserver(schedule);
+    resize.observe(element);
+    const mutation = new MutationObserver(schedule);
+    mutation.observe(document.documentElement, { attributes: true, childList: true, subtree: true });
+    window.addEventListener("scroll", schedule, true);
+    window.addEventListener("resize", schedule);
+    const stop = () => {
+      resize.disconnect();
+      mutation.disconnect();
+      cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", schedule, true);
+      window.removeEventListener("resize", schedule);
+    };
+    detachReview = stop;
+    try {
+      return await report(initialComparisonKey);
+    } catch (error) {
+      if (detachReview === stop) {
+        stop();
+        detachReview = undefined;
+      }
+      throw error;
+    }
+  };
+
   /** The keyed web editor tab hosting this page (`[[contributes.webTabs]]`, API 1.23). */
   const tabApi = Object.freeze({
     /** `{ tabId, key, title, params, visible }` of this tab. */
     get: () => call("tab.get"),
+    ...(new URLSearchParams(location.search).get("review") === "1" ? { review } : {}),
     /** Called when `title`, `params`, or `visible` changes. */
     onChange: listen(tabListeners),
     /** Closes this tab. */

@@ -103,6 +103,7 @@ async fn breakpoints_stepping_and_variables_in_a_real_godot() {
                 condition: None,
                 hit_condition: None,
                 log_message: None,
+                suspend_thread: false,
                 enabled: true,
             }],
         )

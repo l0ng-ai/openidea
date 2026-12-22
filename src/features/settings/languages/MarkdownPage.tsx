@@ -1,4 +1,5 @@
-import { useId } from "react";
+import { useId, useRef } from "react";
+import { useSettingFocus } from "../components/settingFocus";
 import type {
   MarkdownDefaultViewMode,
   MarkdownPreviewLayout,
@@ -11,6 +12,7 @@ import { useSetting } from "../components/context";
 /** Languages & Frameworks › Markdown, after IDEA's: application-level, preview font size follows the editor font until set. */
 export function MarkdownPage() {
   const id = useId();
+  const fontRowRef = useRef<HTMLDivElement>(null);
   const [defaultViewMode, setDefaultViewMode] = useSetting<MarkdownDefaultViewMode>(
     "languages.markdown.defaultViewMode",
   );
@@ -21,6 +23,9 @@ export function MarkdownPage() {
   const [editorSize] = useSetting<number>("editor.fontSize");
   const [runCommands] = useSetting<boolean>("languages.markdown.runCommands");
   const [directory, setDirectory] = useSetting<"project" | "file" | null>("languages.markdown.commandDirectory");
+
+  useSettingFocus("previewFontSize", fontRowRef, () => document.getElementById(id));
+
   return (
     <>
       <Section title="Preview">
@@ -38,22 +43,24 @@ export function MarkdownPage() {
         <Row label="Preview layout">
           <Select value={layout} options={PREVIEW_LAYOUTS} onChange={setLayout} aria-label="Preview layout" />
         </Row>
-        <Row
-          label="Preview font size"
-          htmlFor={id}
-          hint="Also used by Markdown cells in Jupyter notebooks. Defaults to the editor font size, independent of the UI font size."
-        >
-          <NumberInput
-            id={id}
-            value={size ?? editorSize}
-            onChange={setSize}
-            min={8}
-            max={72}
-            integer
-            unit="px"
-            aria-label="Preview font size"
-          />
-        </Row>
+        <div ref={fontRowRef}>
+          <Row
+            label="Preview font size"
+            htmlFor={id}
+            hint="Also used by Markdown cells in Jupyter notebooks. Defaults to the editor font size, independent of the UI font size."
+          >
+            <NumberInput
+              id={id}
+              value={size ?? editorSize}
+              onChange={setSize}
+              min={8}
+              max={72}
+              integer
+              unit="px"
+              aria-label="Preview font size"
+            />
+          </Row>
+        </div>
         <Row
           label="Soft line breaks"
           hint="Choose whether a single newline inside a paragraph collapses into a space or renders as a line break."

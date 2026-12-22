@@ -69,6 +69,7 @@ import { registerGitBranchAction } from "@/workbench/gitActions";
 import { pluginsBackend } from "./backend";
 import { matchesPattern } from "./fileMatch";
 import { pluginIconName } from "./pluginIcon";
+import { resourceWhenContext } from "./resourceContext";
 import { projectMarkerIcon, type MarkerIconDecl } from "./markerIcons";
 import { usePlugins } from "./store";
 import { pluginActionId } from "./points";
@@ -151,6 +152,7 @@ interface MenuDecl {
     | "database.table.context"
     | "git.branches.popup"
     | "git.branch.context"
+    | "git.log.context"
     | "database.source.context"
     | "database.schema.context"
     | "database.column.context"
@@ -214,28 +216,6 @@ function flattenSingleGroups(items: MenuItem[]): MenuItem[] {
   return items.map((item) =>
     item.kind !== "action" && "submenu" in item && item.submenu?.length === 1 ? item.submenu[0]! : item,
   );
-}
-
-function resourceWhenContext(
-  paths: readonly string[],
-  dirs?: readonly boolean[],
-): Record<string, string | boolean | number> | undefined {
-  const path = paths[0];
-  if (!path) return undefined;
-  const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-  const resourceFilename = slash >= 0 ? path.slice(slash + 1) : path;
-  const resourceDir = slash > 0 ? path.slice(0, slash) : slash === 0 ? path.slice(0, 1) : "";
-  const resourceIsDir = Boolean(dirs?.[0]);
-  const dot = resourceIsDir ? -1 : resourceFilename.lastIndexOf(".");
-  const resourceExtname = dot > 0 ? resourceFilename.slice(dot) : "";
-  return {
-    resourcePath: path,
-    resourceFilename,
-    resourceExtname,
-    resourceDir,
-    resourceIsDir,
-    resourceSelectionCount: paths.length,
-  };
 }
 
 /** Plugin items of a context menu: their command's action with the menu's file as argument. */
@@ -515,12 +495,16 @@ export function pluginServiceActions(services: readonly ServiceContext[]): Servi
 }
 
 function projectMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () => void {
-  if (decl.menu === "git.branches.popup" || decl.menu === "git.branch.context") {
+  if (decl.menu === "git.branches.popup" || decl.menu === "git.branch.context" || decl.menu === "git.log.context") {
     const id = pluginActionId(pluginId, decl.command);
     return registerGitBranchAction(decl.menu, {
       id,
-      title: decl.commandTitle ?? getAction(id)?.title,
+      pluginId,
+      // For `git.log.context`, leave `title` unset unless localized via `commandTitle` so
+      // `gitLogContextActions` reads the live `action.title` if the command is retitled or reloaded.
+      title: decl.menu === "git.log.context" ? decl.commandTitle : (decl.commandTitle ?? getAction(id)?.title),
       when: decl.when ?? undefined,
+      submenu: decl.submenu ?? undefined,
     });
   }
   if (decl.menu === "tools") {

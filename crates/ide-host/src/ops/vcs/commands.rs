@@ -1470,6 +1470,31 @@ pub async fn vcs_add_to_ignore(
 }
 
 #[command(trust = trusted)]
+pub async fn vcs_ignored_additions(host: &Host, window: &str, path: PathBuf) -> IdeResult<Vec<IpcPath>> {
+    let project = host.project(window)?;
+    project.require_trust()?;
+    blocking(move || {
+        project.with_repo_of(&path, |r| Ok(r.ignored_additions(&path)?.into_iter().map(Into::into).collect()))
+    })
+    .await
+}
+
+#[command(trust = trusted)]
+pub async fn vcs_unstage_ignored_additions(
+    host: &Host,
+    window: &str,
+    path: PathBuf,
+    paths: Vec<PathBuf>,
+) -> IdeResult<()> {
+    let project = host.project(window)?;
+    project.require_trust()?;
+    blocking(move || {
+        project.with_disk_sync(|| project.with_repo_of(&path, |r| r.unstage_ignored_additions(&path, &paths)))
+    })
+    .await
+}
+
+#[command(trust = trusted)]
 pub async fn vcs_unstage(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<()> {
     host.require_trust(window)?;
     let project = host.project(window)?;
@@ -1573,6 +1598,8 @@ pub async fn vcs_commit(
     let project = host.project(window)?;
     let cancel = host.begin_project_request(window, request);
     let result = blocking(move || {
+        // Finishing a merge brings back the changes it put aside.
+        let _held = project.lsp.hold_watched_files();
         project.with_backend_recorded(repo.as_deref(), None, |r| {
             let encoding = |path: &Path| project.vcs_encoding(path, None);
             match r.as_git() {
@@ -1782,6 +1809,8 @@ pub async fn vcs_restore_head(
     let project = host.project(window)?;
     blocking(move || {
         let recorded = branch.is_some().then_some("Git rollback");
+        // Without a branch it still puts local changes aside around `reset --keep`.
+        let _held = project.lsp.hold_watched_files();
         project.with_repo_recorded(repo.as_deref(), recorded, |r| match checkout {
             Some(checkout) => {
                 let branch = branch.ok_or_else(|| ide_core::IdeError::invalid("The rebased branch is required"))?;
@@ -2324,7 +2353,23 @@ pub async fn vcs_revert_resolved(host: &Host, window: &str, paths: Vec<PathBuf>)
 pub async fn vcs_mark_resolved(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<()> {
     host.require_trust(window)?;
     let project = host.project(window)?;
-    blocking(move || per_backend(&project, &paths, Some("Mark resolved"), |b, paths| b.mark_resolved(paths))).await
+    blocking(move || mark_resolved(&project, &paths)).await
+}
+
+fn mark_resolved(project: &Project, paths: &[PathBuf]) -> IdeResult<()> {
+    per_backend(project, paths, Some("Mark resolved"), |b, paths| b.mark_resolved(paths))
+}
+
+/// [`vcs_mark_resolved`] for a plugin's merge editor (`vcs.mark-resolved`, API 1.26): one file,
+/// which must be in conflict, so the call can't stage other changes.
+pub(crate) fn mark_conflict_resolved(project: &Project, path: &Path) -> IdeResult<()> {
+    let paths = [path.to_path_buf()];
+    let status = project.with_backend_of(path, |b| b.status_paths(&paths))?;
+    let conflicted = |kind: Option<ChangeKind>| kind == Some(ChangeKind::Conflicted);
+    if !status.iter().any(|s| s.path.0 == path && (conflicted(s.staged) || conflicted(s.unstaged))) {
+        return Err(ide_core::IdeError::invalid(format!("{} is not in conflict", path.display())));
+    }
+    mark_resolved(project, &paths)
 }
 
 /// The conflicts of `path` the merge editor does not show (property and tree conflicts of
@@ -2700,6 +2745,8 @@ pub async fn vcs_operation(
             GitOperation::DropCommitChanges { .. } => Some("Git drop selected changes"),
             _ => None,
         };
+        // Continue, Skip, Abort and finishing a merge bring back the changes put aside.
+        let _held = project.lsp.hold_watched_files();
         with_shelf_batch(&project, shelf_batch, || {
             project.with_repo_recorded(repo.as_deref(), recorded, |r| {
                 let result = match op {
@@ -3383,6 +3430,8 @@ pub async fn vcs_apply_patch(
     host.require_trust(window)?;
     let project = host.project(window)?;
     blocking(move || {
+        // `git apply --check` and the apply itself read the same files.
+        let _held = project.lsp.hold_watched_files();
         project.with_repo_recorded(repo.as_deref(), None, |r| match paths {
             Some(paths) => r.apply_selected_patch(&patch, &paths),
             None => r.apply_patch(&patch),
@@ -3412,6 +3461,7 @@ fn apply_patch_groups<T>(
     root: impl Fn(&T) -> &Path,
     apply: impl Fn(&T, &Repo) -> IdeResult<ApplyOutcome>,
 ) -> IdeResult<ProjectPatchOutcome> {
+    let _held = project.lsp.hold_watched_files();
     project.with_disk_sync(|| {
         let mut outcome = ApplyOutcome::default();
         let mut conflicted_repositories = Vec::new();
@@ -3923,6 +3973,7 @@ ide_command::domain!(
     vcs_git_version,
     vcs_has_hook,
     vcs_ignore_blame_revision,
+    vcs_ignored_additions,
     vcs_init,
     vcs_linked_file_has_history,
     vcs_line_hunks,
@@ -3995,6 +4046,7 @@ ide_command::domain!(
     vcs_undo_commit,
     vcs_unshelve,
     vcs_unstage,
+    vcs_unstage_ignored_additions,
     vcs_restore_unstaged,
     vcs_rollback_submodules,
     vcs_worktree_include,

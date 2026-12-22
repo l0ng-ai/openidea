@@ -34,6 +34,7 @@ import {
   HIBERNATE_TAB_MINUTES_LIMITS,
   IDLE_LIMITS,
   PROJECT_COLOR_STRENGTH,
+  RECENT_PROJECTS_LIMIT,
   TREE_STICKY_MAX_ROWS,
   type Antialiasing,
   type BackgroundImageAnchor,
@@ -77,7 +78,12 @@ import {
 } from "@/workbench/theme";
 import { themePreview } from "@/workbench/quickSwitch";
 import { selectPage } from "../model/staging";
-import { effectiveBackgroundImage, effectiveGlass, type GlassSettingsValid } from "../model/behaviorSchema";
+import {
+  effectiveBackgroundImage,
+  effectiveGlass,
+  type GlassSettingsValid,
+  type MutedNotificationValid,
+} from "../model/behaviorSchema";
 
 const BUILTIN_THEME_LABELS = BUILTIN_THEMES.map((t) => t.label);
 
@@ -726,8 +732,8 @@ function AppIconRow() {
   const hint =
     error ??
     (wayland
-      ? "On Wayland the desktop shows the launcher's icon, which this setting does not change"
-      : "Shown in the Dock or taskbar while OpenIDEA is running");
+      ? "Also changes the launcher's icon, which Wayland desktops show for the window. AppImage and Flatpak installs keep the installed icon"
+      : "Shown in the Dock or taskbar instead of the installed icon, also while OpenIDEA is closed");
   return (
     <div className={styles.appIconGroup}>
       <Row label="App icon" hint={hint}>
@@ -1103,6 +1109,28 @@ function IdleSaveRow() {
   );
 }
 
+function RecentProjectsLimitRow() {
+  const [limit, setLimit] = useSetting<number>("general.recentProjectsLimit");
+  const matched = useLabelMatch("Keep recent projects");
+  return (
+    <div className={clsx(styles.fontRow, matched && styles.matched)} data-search-match={matched || undefined}>
+      <SearchLabel text="Keep recent projects" />
+      <span className={styles.idleDuration}>
+        <NumberInput
+          value={limit}
+          onChange={setLimit}
+          {...RECENT_PROJECTS_LIMIT}
+          integer
+          aria-label="Recent projects limit"
+        />
+        <span className={clsx(limit !== 0 && styles.disabled)}>
+          <T>0 = the default of 30</T>
+        </span>
+      </span>
+    </div>
+  );
+}
+
 function FileSynchronizationRow() {
   const labelId = useId();
   return (
@@ -1180,6 +1208,7 @@ const DISPLAY_OPTIONS: SelectOption<NotificationDisplay>[] = [
 
 function NotificationGroups() {
   const [groups, setGroups] = useSetting<Record<string, NotificationGroupValid>>("notifications.groups");
+  const [muted, setMuted] = useSetting<MutedNotificationValid[]>("notifications.muted");
   const query = useSearchQuery();
   const [selection, setSelection] = useState({ query: "", index: 0 });
   const matched = NOTIFICATION_GROUPS.findIndex((group) => labelMatches(group.title, query));
@@ -1195,40 +1224,61 @@ function NotificationGroups() {
   };
 
   return (
-    <div className={styles.notificationGroups}>
-      <List
-        className={styles.notificationList}
-        aria-label={tx("Notification groups")}
-        items={NOTIFICATION_GROUPS}
-        getKey={(group) => group.id}
-        activeIndex={index}
-        onActiveChange={(index) => setSelection({ query, index })}
-        renderItem={(group) => (
-          <span title={tx(group.title)} className={styles.notificationGroupLabel}>
-            <SearchLabel text={group.title} />
-          </span>
-        )}
-      />
-      <section className={styles.notificationDetails} aria-label={tx(title)}>
-        <h3 className={styles.notificationTitle}>
-          <SearchLabel text={title} />
-        </h3>
-        <Row label="Popup type" className={styles.notificationPopupRow}>
-          <Select<NotificationDisplay>
-            value={value.display}
-            options={DISPLAY_OPTIONS}
-            onChange={(display) => update({ display })}
-            aria-label={tx`${txPart(title)} popup type`}
-          />
-        </Row>
-        <Checkbox
-          checked={value.log}
-          onChange={(log) => update({ log })}
-          label={<SearchLabel text="Show in tool window" />}
-          aria-label={tx`Show ${txPart(title)} in tool window`}
+    <>
+      <div className={styles.notificationGroups}>
+        <List
+          className={styles.notificationList}
+          aria-label={tx("Notification groups")}
+          items={NOTIFICATION_GROUPS}
+          getKey={(group) => group.id}
+          activeIndex={index}
+          onActiveChange={(index) => setSelection({ query, index })}
+          renderItem={(group) => (
+            <span title={tx(group.title)} className={styles.notificationGroupLabel}>
+              <SearchLabel text={group.title} />
+            </span>
+          )}
         />
-      </section>
-    </div>
+        <section className={styles.notificationDetails} aria-label={tx(title)}>
+          <h3 className={styles.notificationTitle}>
+            <SearchLabel text={title} />
+          </h3>
+          <Row label="Popup type" className={styles.notificationPopupRow}>
+            <Select<NotificationDisplay>
+              value={value.display}
+              options={DISPLAY_OPTIONS}
+              onChange={(display) => update({ display })}
+              aria-label={tx`${txPart(title)} popup type`}
+            />
+          </Row>
+          <Checkbox
+            checked={value.log}
+            onChange={(log) => update({ log })}
+            label={<SearchLabel text="Show in tool window" />}
+            aria-label={tx`Show ${txPart(title)} in tool window`}
+          />
+        </section>
+      </div>
+      {muted.length > 0 && (
+        <section className={styles.mutedNotifications} aria-label={tx("Muted notifications")}>
+          <h4 className={styles.notificationTitle}>
+            <T>Muted notifications</T>
+          </h4>
+          <ul className={styles.mutedNotificationList}>
+            {muted.map((entry) => (
+              <li key={entry.id} className={styles.mutedNotificationRow}>
+                <span className={styles.mutedNotificationId} title={entry.id}>
+                  {entry.verbatim ? entry.title : tx(entry.title)}
+                </span>
+                <Button size="small" onClick={() => setMuted(muted.filter((x) => x.id !== entry.id))}>
+                  <T>Restore</T>
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </>
   );
 }
 
@@ -1473,6 +1523,12 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
         title: "Project",
         options: [
           { kind: "toggle", key: "general.reopenLastProject", label: "Reopen projects on startup" },
+          {
+            kind: "custom",
+            label: "Keep recent projects",
+            keywords: ["recent projects", "limit", "welcome"],
+            component: RecentProjectsLimitRow,
+          },
           {
             kind: "custom",
             label: "Open project in",

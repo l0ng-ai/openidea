@@ -56,6 +56,9 @@ pub fn prepare(
 ) -> ProfilePrepared {
     let dir = wrap::run_dir(root, config);
     let program = program_name(&config.command);
+    if config.kind == "gradle" || matches!(program.as_str(), "gradle" | "gradlew") {
+        return gradle(root, config, out, mode);
+    }
     if mode != ProfileMode::Cpu && program != "java" {
         let py = wrap::python_command(config).filter(|_| mode == ProfileMode::Allocations && config.kind != "native");
         return match py {
@@ -425,8 +428,48 @@ fn jfr(root: &Path, config: &RunConfig, out: &Path, mode: ProfileMode) -> Profil
         s("-XX:FlightRecorderOptions=stackdepth=512"),
     ];
     ide_run::java_agent::add_to_args(&mut launch.args, &options);
-    let spec = ProfileSpec::Jfr { file: file.into(), root: root.to_path_buf().into(), mode };
+    let spec = ProfileSpec::Jfr { dir: out.to_path_buf().into(), root: root.to_path_buf().into(), mode };
     ready("JFR", launch, spec)
+}
+
+/// Gradle builds: the JVMs of the `JavaExec` tasks the build runs (`run`, `bootRun`, Loom's
+/// `runClient`) record with Java Flight Recorder through an init script, each into
+/// `<task path>.jfr` beside the others; the profile merges them. Gradle's own JVMs (the daemon,
+/// the wrapper) and `Test` tasks are not recorded.
+fn gradle(root: &Path, config: &RunConfig, out: &Path, mode: ProfileMode) -> ProfilePrepared {
+    if mode == ProfileMode::LiveObjects {
+        return unsupported("Profiling live objects of a Gradle build is not supported.");
+    }
+    let dir = path(out);
+    // The recording option is split at commas.
+    if dir.contains(',') {
+        return unsupported(format!("Java Flight Recorder cannot write to a path with a comma: {dir}"));
+    }
+    let script = out.join("jfr.init.gradle");
+    if let Err(e) = std::fs::create_dir_all(out).and_then(|()| std::fs::write(&script, gradle_jfr_script(out))) {
+        return unsupported(format!("Cannot write the Gradle init script for Java Flight Recorder: {e}"));
+    }
+    let mut launch = config.clone();
+    launch.args.splice(0..0, [s("--init-script"), path(&script)]);
+    let spec = ProfileSpec::Jfr { dir: out.to_path_buf().into(), root: root.to_path_buf().into(), mode };
+    ready("JFR", launch, spec)
+}
+
+/// The init script adding the recording to every `JavaExec` task: the file is named by the
+/// task's path (`:app:run` → `app_run.jfr`), so tasks of one build don't write over each other.
+fn gradle_jfr_script(out: &Path) -> String {
+    use ide_run::gradle_jvm::{groovy_string, java_exec_script};
+    let recording = format!(
+        "-XX:StartFlightRecording=name={},settings=profile,dumponexit=true,filename={}",
+        crate::jfr_dump::RECORDING_NAME,
+        path(&out.join("")),
+    );
+    let action = format!(
+        "t.jvmArgs([{} + t.path.substring(1).replace(':', '_') + '.jfr', {}])",
+        groovy_string(&recording),
+        groovy_string("-XX:FlightRecorderOptions=stackdepth=512"),
+    );
+    java_exec_script("Java Flight Recorder for the profiled run.", &action)
 }
 
 fn async_profiler(
@@ -768,7 +811,11 @@ mod tests {
                     assert!(!launch.env.contains_key("JAVA_TOOL_OPTIONS"));
                     assert_eq!(
                         spec,
-                        ProfileSpec::Jfr { file: file.into(), root: dir.path().to_path_buf().into(), mode }
+                        ProfileSpec::Jfr {
+                            dir: dir.path().to_path_buf().into(),
+                            root: dir.path().to_path_buf().into(),
+                            mode
+                        }
                     );
                 }
                 other => panic!("{other:?}"),
@@ -780,6 +827,45 @@ mod tests {
         } else {
             assert!(matches!(live, ProfilePrepared::MissingTool { install: None, .. }), "{live:?}");
         }
+    }
+
+    #[test]
+    fn gradle_records_the_java_exec_tasks_with_jfr() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("profiles").join("1");
+        let c = cfg("gradle", "/p/gradlew", &[":runClient", "--offline"]);
+        for mode in [ProfileMode::Cpu, ProfileMode::Allocations] {
+            let ProfilePrepared::Ready { profiler, launch, spec } = prepare(dir.path(), &c, &out, mode, "auto") else {
+                panic!("not ready");
+            };
+            let script = out.join("jfr.init.gradle");
+            assert_eq!(profiler, "JFR");
+            assert_eq!(launch.args, v(&["--init-script", &script.to_string_lossy(), ":runClient", "--offline"]));
+            assert!(!launch.env.contains_key("JAVA_TOOL_OPTIONS"));
+            assert_eq!(spec, ProfileSpec::Jfr { dir: out.clone().into(), root: dir.path().to_path_buf().into(), mode });
+            let text = std::fs::read_to_string(&script).unwrap();
+            assert!(text.contains("each(p.tasks.withType(JavaExec))"), "{text}");
+            assert!(!text.contains("withType(Test)"), "{text}");
+            assert!(text.contains("t.path.substring(1).replace(':', '_') + '.jfr'"), "{text}");
+            assert!(text.contains("'-XX:FlightRecorderOptions=stackdepth=512'"), "{text}");
+        }
+        // A Gradle command of another kind of configuration (`gradle build` typed as a shell command).
+        let typed = cfg("shell", "gradle.bat", &["run"]);
+        assert!(matches!(prepare(dir.path(), &typed, &out, ProfileMode::Cpu, "auto"), ProfilePrepared::Ready { .. }));
+        let live = prepare(dir.path(), &c, &out, ProfileMode::LiveObjects, "auto");
+        assert!(matches!(live, ProfilePrepared::Unsupported { .. }), "{live:?}");
+        let comma = prepare(dir.path(), &c, &dir.path().join("a,b"), ProfileMode::Cpu, "auto");
+        assert!(matches!(comma, ProfilePrepared::Unsupported { ref reason } if reason.contains("comma")), "{comma:?}");
+    }
+
+    #[test]
+    fn gradle_jfr_script_names_each_recording_after_its_task() {
+        let out = Path::new(r"C:\Users\me\it's\profiles\1");
+        let text = gradle_jfr_script(out);
+        let file_prefix = r"filename=C:\\Users\\me\\it\'s\\profiles\\1\\' + t.path";
+        let file_prefix = if cfg!(windows) { file_prefix.to_owned() } else { file_prefix.replace(r"1\\'", r"1/'") };
+        assert!(text.contains(&file_prefix), "{text}");
+        assert!(text.contains("-XX:StartFlightRecording=name=openidea,settings=profile,dumponexit=true,"), "{text}");
     }
 
     #[test]

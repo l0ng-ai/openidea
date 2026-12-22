@@ -244,6 +244,13 @@ pub struct PickItem {
     pub description: Option<String>,
 }
 
+/// A page from a [searchable picker](crate::host::pick_search).
+pub struct PickPage {
+    pub items: Vec<PickItem>,
+    /// Opaque continuation for the same query. None ends pagination.
+    pub next: Option<String>,
+}
+
 impl PickItem {
     pub fn new(key: &str, label: &str) -> Self {
         Self { key: key.to_owned(), label: label.to_owned(), description: None }
@@ -1392,6 +1399,14 @@ pub struct GitActionBranch {
 pub struct GitActionContext {
     pub repositories: Vec<String>,
     pub branch: Option<GitActionBranch>,
+}
+
+/// A Git commit selected when a `git.log.context` command was invoked (API 1.26).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitActionCommit {
+    pub repository: String,
+    pub hash: String,
+    pub subject: String,
 }
 
 /// A native comparison of two full commit object IDs in a Git repository.

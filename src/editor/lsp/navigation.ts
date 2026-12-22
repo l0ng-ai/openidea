@@ -20,7 +20,7 @@ import {
   type Text,
 } from "@codemirror/state";
 import { findChangedRanges } from "@/editor/core/cm/find";
-import { foldedRanges, foldState } from "@codemirror/language";
+import { foldedRanges, foldState, syntaxTree } from "@codemirror/language";
 import { LINE_INSET } from "@/editor/core/cm/lineInset";
 import {
   closeHoverTooltips,
@@ -118,6 +118,7 @@ import { editorPrefs } from "@/platform/editorSettings";
 import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
 import { isAddCaretGesture, isRectangularSelectionGesture } from "@/editor/core/cm/multiCaret";
 import { dispatchMouseShortcut, shortcutLabel } from "@/platform/keymap";
+import { usePlatform } from "@/platform/platformInfo";
 import {
   isNavigationGesture,
   isNavigationHoverGesture,
@@ -715,7 +716,8 @@ async function withImportedDeclaration(
  * Vue's server answers a component tag with the file's `components: { X }` entry, that entry with
  * the import binding, and only the binding with the component's file. ⌘-click on the tag opens the
  * component, so same-file answers are followed (a few hops) to the first targets in another file;
- * without any, the server's answer stays.
+ * without any, an explicit local `.vue` import at the caret or a visited target opens its file,
+ * otherwise the server's answer stays.
  */
 async function throughLocalAliases(
   view: EditorView,
@@ -723,7 +725,7 @@ async function throughLocalAliases(
   offset: number,
   locs: DeclarationTarget[],
 ): Promise<DeclarationTarget[]> {
-  if (!locs.length || locs.some((l) => l.path !== doc.path)) return locs;
+  if (locs.some((l) => l.path !== doc.path)) return locs;
   const text = view.state.doc;
   const seen = new Set<number>([offset]);
   let current: readonly DeclarationTarget[] = locs;
@@ -741,7 +743,9 @@ async function throughLocalAliases(
     if (elsewhere.length) return dedupeLocations(elsewhere);
     current = next;
   }
-  return locs;
+  // Without a paths mapping the server can point back to the import binding itself.
+  const target = await localVueImport(view, doc.path, seen);
+  return target && view.state.doc === text ? [target] : locs;
 }
 
 /**
@@ -830,6 +834,40 @@ async function importedComponentTarget(path: string, text: string, binding: stri
 /** The module specifier `binding` is imported from in `text`, if it is. */
 function importSpecifier(text: string, binding: string): string | null {
   return new RegExp(`\\bimport\\s+${binding}\\s+from\\s*(['"])([^'"]+)\\1`).exec(text)?.[2] ?? null;
+}
+
+/** Only a default binding or its explicit local .vue path can name the component file. */
+function localVueSpecifier(view: EditorView, offsets: Set<number>): string | null {
+  const { state } = view;
+  const tree = syntaxTree(state);
+  for (const at of offsets) {
+    const node = tree.resolveInner(at, 1);
+    const decl = node.parent;
+    if (decl?.name !== "ImportDeclaration" || !decl.getChild("VariableDefinition")) continue;
+    if (node.name !== "VariableDefinition" && node.name !== "String") continue;
+    const source = decl.getChild("String");
+    if (!source) continue;
+    return state.sliceDoc(source.from + 1, source.to - 1);
+  }
+  return null;
+}
+
+async function localVueImport(view: EditorView, path: string, offsets: Set<number>): Promise<DeclarationTarget | null> {
+  const specifier = localVueSpecifier(view, offsets);
+  if (!specifier?.endsWith(".vue")) return null;
+  let file: string | null;
+  if (specifier.startsWith("@/")) {
+    const root = useProject.getState().project?.root;
+    if (!root) return null;
+    file = `${root}/src/${specifier.slice(2)}`;
+  } else if (specifier.startsWith("./") || specifier.startsWith("../")) {
+    file = await call(commands.fsResolveReference(path, specifier)).catch(() => null);
+  } else return null;
+  if (!file || file === path) return null;
+  const probe = await call(commands.fsProbe(file)).catch(() => null);
+  if (!probe || probe.tooLarge || probe.binary) return null;
+  const start = { line: 0, col: 0 };
+  return { path: file, range: { start, end: start } };
 }
 
 /** The project file a component import names relative to the importing `path`; `@/` is its `src`. */
@@ -1771,8 +1809,9 @@ const linkPlugin = ViewPlugin.fromClass(
         }
         if (e.button === 1) {
           if (middleDeclaration || (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey)) this.startMiddleClick(e);
-          // Do not preventDefault here: CodeMirror still needs the press to start a rectangle.
-          return false;
+          // A rectangle press goes on to CodeMirror, which cancels it once the selection starts. Any other
+          // press is cancelled here: otherwise WebView2 on Windows starts middle-click autoscroll (IDEA has none).
+          return !rectangle && usePlatform.getState().os === "windows";
         }
         if (rectangle || !isNavigationGesture(e)) return false;
         if (!navigateFromPointer(view, e)) return false;

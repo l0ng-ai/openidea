@@ -714,6 +714,54 @@ async fn pyrefly_python_end_to_end() {
     .await;
 }
 
+/// gopls refuses whole-file semantic tokens over 100 KB (`maxFullFileSize`): the document is
+/// answered by range instead, and a range of it has the tokens a small file gets in full.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires gopls"]
+async fn gopls_large_file_semantic_tokens_by_range() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::write(root.join("go.mod"), "module demo\n\ngo 1.21\n").unwrap();
+    let mut text = String::from("package main\n\ntype Point struct{ X, Y int }\n\n");
+    let mut n = 0;
+    while text.len() <= 110_000 {
+        text.push_str(&format!("func f{n}(p Point) int {{\n\treturn p.X + p.Y\n}}\n\n"));
+        n += 1;
+    }
+    let path = root.join("main.go");
+    std::fs::write(&path, &text).unwrap();
+    let go = LanguageRegistry::load(None).unwrap().get(&LanguageId::new("go")).unwrap();
+    let (mgr, events) = manager(&root, LanguageRegistry::from_configs(vec![go]));
+    let doc = DocId::next();
+    mgr.did_open(doc, &path, &LanguageId::new("go"), 1, &text);
+    retry("gopls ready", Duration::from_secs(60), || {
+        let s = last_status(&events, "gopls");
+        if let Some((ServerStatus::Crashed | ServerStatus::Missing | ServerStatus::Misconfigured, msg)) = &s {
+            panic!("gopls failed: {msg:?}");
+        }
+        async move { matches!(s, Some((ServerStatus::Ready | ServerStatus::Busy, _))).then_some(()) }
+    })
+    .await;
+
+    let whole = retry("semantic tokens", Duration::from_secs(60), || {
+        let mgr = mgr.clone();
+        async move { mgr.semantic_tokens(doc).await.ok().flatten() }
+    })
+    .await;
+    assert!(whole.by_range && whole.data.is_empty());
+
+    // Lines 4–6 of the middle function: `func fK(p Point) int { return p.X + p.Y }`.
+    let first = (n / 2 * 4 + 4) as u32;
+    let range = Range::new(Pos::new(first, 0), Pos::new(first + 2, 1));
+    let tokens = mgr.semantic_tokens_range(doc, range, Default::default()).await.unwrap().unwrap();
+    let types: Vec<&str> = tokens.data.chunks(5).map(|t| tokens.token_types[t[3] as usize].as_str()).collect();
+    assert!(tokens.data.chunks(5).all(|t| (first..=first + 2).contains(&t[0])), "{:?}", tokens.data);
+    for kind in ["function", "parameter", "type", "variable"] {
+        assert!(types.contains(&kind), "{kind} missing from {types:?}");
+    }
+    tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires rust-analyzer"]
 async fn rust_analyzer_end_to_end() {

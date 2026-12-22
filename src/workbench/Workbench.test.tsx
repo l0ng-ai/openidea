@@ -745,4 +745,36 @@ describe("Don't Show Again", () => {
       useProject.setState({ settings: null });
     }
   });
+
+  it("is not offered for a notification muted by Don't Show Again", async () => {
+    const { useProject } = await import("@/platform/project");
+    const base = {
+      id: 1,
+      time: 0,
+      read: false,
+      balloon: true,
+      sticky: false,
+      logged: true,
+      level: "info",
+      group: "distractionFree",
+      key: "distractionFree.hint",
+      title: "Distraction Free Mode",
+    } as const;
+    useProject.setState({
+      settings: { notifications: { muted: [{ id: "distractionFree.hint", title: "Distraction Free Mode" }] } },
+    } as never);
+    try {
+      expect(
+        canSuppress({
+          level: "info",
+          group: "distractionFree",
+          key: "distractionFree.hint",
+          title: "Distraction Free Mode",
+        }),
+      ).toBe(false);
+      expect(notificationActions(base)).toEqual([]);
+    } finally {
+      useProject.setState({ settings: null });
+    }
+  });
 });

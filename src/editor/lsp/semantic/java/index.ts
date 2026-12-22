@@ -105,6 +105,12 @@ const javaSemantics: LanguageSemantics = {
       if (s >= 0) classes.splice(s, 1);
     }
     if (type === "property") classes.push(javaFieldClass(modifiers.includes("static"), modifiers.includes("readonly")));
+    // IntelliJ colours an enum constant as a `static final` field (Class Fields › Constant), not a constant.
+    if (type === "enumMember") {
+      classes.splice(classes.indexOf("cm-sem-constant"), 1, "cm-sem-property");
+      if (!classes.includes("cm-sem-static")) classes.push("cm-sem-static");
+      classes.push(javaFieldClass(true, true));
+    }
     if (Object.hasOwn(TYPE_KIND_CLASS, type)) classes.push(TYPE_KIND_CLASS[type]!);
     else if (type === "class" && modifiers.includes("abstract")) classes.push("cm-sem-java-abstract-class");
     const reassigned = tree && reassignedAt(tree, doc, from);

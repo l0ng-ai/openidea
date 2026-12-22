@@ -212,7 +212,15 @@ impl AppState {
         Ok(opened)
     }
 
+    /// Applies Settings › General › Project › recent projects limit (0 = the default cap),
+    /// trimming the stored list when the cap went down.
+    pub fn sync_recent_limit(&self) -> IdeResult<()> {
+        let limit = self.host.global_settings.effective().general.recent_projects_limit;
+        self.recent.set_max(if limit == 0 { ide_workspace::recent::MAX_RECENT_PROJECTS } else { limit as usize })
+    }
+
     pub fn record_project(&self, project: &Project) -> IdeResult<()> {
+        self.sync_recent_limit()?;
         ide_host::ops::project::record_recent(&self.recent, project)?;
         crate::jump_list::refresh(&self.app, self.recent.list());
         Ok(())

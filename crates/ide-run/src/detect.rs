@@ -95,6 +95,7 @@ fn detect_with_cmake_settings(
     detect_projects_matching(root, ruby_project, detect_ruby, skip_dir, &mut out);
     detect_projects(root, &["rebar.config"], detect_rebar, skip_dir, &mut out);
     detect_projects(root, &["mix.exs"], detect_mix, skip_dir, &mut out);
+    detect_projects(root, &["gleam.toml"], detect_gleam, skip_dir, &mut out);
     // A project's own `build.sbt` belongs to the build above it.
     detect_projects_matching(
         root,
@@ -1112,26 +1113,19 @@ fn detect_go(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<RunCon
             if dir.join("go.mod").is_file() && seen.insert(dir.clone()) {
                 let canonical_root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
                 let rel = dir.strip_prefix(&canonical_root).unwrap_or(&dir).to_path_buf();
-                detect_go_module(&dir, (!rel.as_os_str().is_empty()).then_some(rel), out);
+                detect_go_module(&dir, (!rel.as_os_str().is_empty()).then_some(rel), skip_dir, out);
             }
         }
         return;
     }
-    for dir in ide_core::project_roots::discover_matching_skipping(
-        root,
-        ide_core::project_roots::SEARCH_DEPTH,
-        false,
-        &ide_core::CancellationToken::new(),
-        skip_dir,
-        |dir| dir.join("go.mod").is_file(),
-    ) {
+    for dir in ide_core::go::discover_modules(root, skip_dir, &ide_core::CancellationToken::new()) {
         let rel = relative(root, &dir);
-        detect_go_module(&dir, (!rel.as_os_str().is_empty()).then_some(rel), out);
+        detect_go_module(&dir, (!rel.as_os_str().is_empty()).then_some(rel), skip_dir, out);
     }
 }
 
 /// Configs for the module in `dir`; `rel` is its path from the project root when nested.
-fn detect_go_module(dir: &Path, rel: Option<PathBuf>, out: &mut Vec<RunConfig>) {
+fn detect_go_module(dir: &Path, rel: Option<PathBuf>, skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<RunConfig>) {
     let label = rel.as_ref().map(|r| r.to_string_lossy().replace('\\', "/"));
     let id = |base: &str| match &label {
         Some(l) => format!("{base}:{l}"),
@@ -1144,8 +1138,16 @@ fn detect_go_module(dir: &Path, rel: Option<PathBuf>, out: &mut Vec<RunConfig>) 
     if is_go_main_package(dir) {
         out.push(config(id("go:run"), name("go run ."), "go", "go", &["run", "."]).in_dir(rel.clone()).debug("delve"));
     }
-    for sub in ide_core::project_roots::children(&dir.join("cmd")) {
-        if is_go_main_package(&sub) {
+    // A nested module owns its own commands, even when it lives at cmd/<name>.
+    let commands = dir.join("cmd");
+    if commands.symlink_metadata().is_ok_and(|m| m.is_dir())
+        && !skip_dir(&commands)
+        && !commands.join("go.mod").is_file()
+    {
+        for sub in ide_core::project_roots::children(&commands) {
+            if skip_dir(&sub) || sub.join("go.mod").is_file() || !is_go_main_package(&sub) {
+                continue;
+            }
             let cmd = sub.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let target = format!("./cmd/{cmd}");
             out.push(
@@ -1857,7 +1859,7 @@ fn unreal_configs(project: &Path, editor: &str) -> Vec<RunConfig> {
     .collect()
 }
 
-// ---------------------------------------------------------------- rebar3 / mix
+// ---------------------------------------------------------------- rebar3 / mix / gleam
 
 /// rebar3 (Erlang): the shell with the applications started, the EUnit tests and, with
 /// `*_SUITE.erl` suites, Common Test. A `rebar3` script in the project wins over the PATH.
@@ -1889,6 +1891,23 @@ fn detect_mix(root: &Path, out: &mut Vec<RunConfig>) {
         out.push(config("mix:iex", "iex -S mix", "mix", "iex", &["-S", "mix"]));
     }
     out.push(config("mix:test", "mix test", "mix", "mix", &["test"]).test());
+}
+
+/// Gleam: `gleam run` when the main module (`src/<name>.gleam`) defines `pub fn main`, and
+/// `gleam test`.
+fn detect_gleam(root: &Path, out: &mut Vec<RunConfig>) {
+    static MAIN: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?m)^pub\s+fn\s+main\s*\(").unwrap());
+    let name = read_toml(&root.join("gleam.toml")).and_then(|t| t.get("name")?.as_str().map(str::to_owned));
+    if let Some(name) = name {
+        let source = format!("src/{name}.gleam");
+        if read(&root.join(&source)).is_some_and(|src| MAIN.is_match(&src)) {
+            let mut run = config("gleam:run", "gleam run", "gleam", "gleam", &["run"]);
+            run.extras.params.insert("source".into(), source);
+            out.push(run);
+        }
+    }
+    out.push(config("gleam:test", "gleam test", "gleam", "gleam", &["test"]).test());
 }
 
 /// sbt (Scala): `sbt run` and `sbt test` on the build's root project, with the build's

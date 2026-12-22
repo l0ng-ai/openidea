@@ -92,6 +92,17 @@ With ViewBinding, <kbd>⌘B</kbd> on a binding class (`ActivityMainBinding`) goe
 
 All source sets and qualified folders (`values-zh`, `layout-land`) are included. Framework resources (`@android:…`, `android.R`) are not resolved.
 
+## Layout and Compose Preview
+
+OpenIDEA includes a local preview engine powered by public `layoutlib`, available side-by-side or in preview-only mode inside the editor:
+
+- **XML layout preview** (`res/layout*/**.xml`): refreshes automatically on save with controls for device preset, orientation, density (DPI), day/night mode, locale, and theme (defaulting to `AndroidManifest.xml`).
+- **Jetpack Compose `@Preview`**: scans compiled bytecode for `@Preview` and Multipreview annotations (including `@PreviewLightDark`, `@file:JvmName`, and `@PreviewParameter`). Modules require `debugImplementation("androidx.compose.ui:ui-tooling")`. Auto-compile on save is off by default; after editing Kotlin code, click **Build & Refresh Preview**.
+- **Interactive Mode**: toggle Interactive Mode in the Compose preview toolbar to click, drag, and send keyboard events directly to the composable with live frames streamed over IPC (automatically idling once frames stabilize).
+- **Animation Preview**: toggle Animation Preview to inspect Compose animations (`animate*AsState`, `updateTransition`, `AnimatedVisibility`) with timeline scrubbing, play/pause, loop, speed controls, and state swapping.
+
+Preview requires **JDK 21 or newer** (an x64 JDK 21+ on Windows ARM64) and an on-demand engine download managed in **Settings › Languages & Frameworks › Android**. Preview runs locally in trusted projects only and is disabled in remote development sessions.
+
 ## Run and debug
 
 ### Choose a device

@@ -435,21 +435,34 @@ fn resolve_gradle_command(root: &Path, build_dir: &Path, s: &Settings, use_wrapp
     {
         return home.join("bin").join(name);
     }
-    let wrapper = build_dir.join(if cfg!(windows) { "gradlew.bat" } else { "gradlew" });
-    if use_wrapper && wrapper.is_file() {
-        // `gradlew` can't start without its jar, which `.gitignore`s with `*.jar` often leave
-        // out: run the distribution the wrapper already unpacked instead.
-        if build_dir.join("gradle/wrapper/gradle-wrapper.jar").is_file() {
-            return wrapper;
+    let wrapper_name = if cfg!(windows) { "gradlew.bat" } else { "gradlew" };
+    if use_wrapper {
+        // Walk from `build_dir` up to `root` so nested Gradle builds (e.g. `build-logic` or
+        // included builds without their own wrapper) reuse the enclosing project's wrapper
+        // instead of falling back to a bare `gradle(.bat)` that may not be on PATH.
+        let mut dir = Some(build_dir);
+        while let Some(cur) = dir {
+            let wrapper = cur.join(wrapper_name);
+            if wrapper.is_file() {
+                // `gradlew` can't start without its jar, which `.gitignore`s with `*.jar` often leave
+                // out: run the distribution the wrapper already unpacked instead.
+                if cur.join("gradle/wrapper/gradle-wrapper.jar").is_file() {
+                    return wrapper;
+                }
+                let home = setting_path(root, &g.user_home)
+                    .or_else(|| std::env::var_os("GRADLE_USER_HOME").map(PathBuf::from))
+                    .or_else(|| Some(crate::home_dir()?.join(".gradle")));
+                if let Some(gradle) = home.and_then(|home| unpacked_wrapper_distribution(cur, &home)) {
+                    return gradle;
+                }
+                // Nothing to run instead: the wrapper's failure explains what is missing.
+                return wrapper;
+            }
+            if cur == root || !cur.starts_with(root) {
+                break;
+            }
+            dir = cur.parent();
         }
-        let home = setting_path(root, &g.user_home)
-            .or_else(|| std::env::var_os("GRADLE_USER_HOME").map(PathBuf::from))
-            .or_else(|| Some(crate::home_dir()?.join(".gradle")));
-        if let Some(gradle) = home.and_then(|home| unpacked_wrapper_distribution(build_dir, &home)) {
-            return gradle;
-        }
-        // Nothing to run instead: the wrapper's failure explains what is missing.
-        return wrapper;
     }
     pinned::pinned_install(build_dir, Tool::Gradle)
         .map(|(home, _)| home.join("bin").join(name))
@@ -1656,8 +1669,7 @@ pub fn configure_server_with_trust(
     // folder, so an untrusted project keeps the `gleam` on `PATH`.
     if name == "gleam"
         && trusted
-        && let Some(dir) =
-            pinned::pinned_install(server_root, Tool::Gleam).and_then(|(dir, _)| pinned::gleam_dir_in_install(&dir))
+        && let Some(dir) = pinned::pinned_gleam_dir(server_root)
     {
         path_dirs.push(dir);
     }
@@ -2401,7 +2413,8 @@ pub fn apply_build_tool_env(c: &mut RunConfig, root: &Path, s: &Settings) {
 /// Points run configurations at the selected toolchains: Python configs use the
 /// project interpreter, npm scripts the chosen package manager and Node.js,
 /// cargo / go configs the selected toolchain, Maven / Gradle their runner JDK
-/// (and Maven the configured home and options).
+/// (and Maven the configured home and options), Gleam configs the pinned Gleam, Erlang
+/// and rebar3.
 pub fn apply_to_run_configs(configs: &mut [RunConfig], root: &Path, s: &Settings) {
     apply_to_run_configs_in(configs, root, None, s)
 }
@@ -2455,6 +2468,11 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
                     "node" => node_dir(root, s),
                     "go" if non_empty(&s.languages.go.goroot).is_none() => goroot(near, s).or_else(|| goroot(root, s)),
                     "go" => goroot(root, s),
+                    "gleam" => pinned::pinned_gleam_dir(near),
+                    "erlang" => pinned::pinned_install(near, Tool::Erlang)
+                        .and_then(|(dir, _)| pinned::erlang_dir_in_install(&dir)),
+                    "rebar3" => pinned::pinned_install(near, Tool::Rebar3)
+                        .and_then(|(dir, _)| pinned::rebar3_dir_in_install(&dir)),
                     _ => setting_path(root, &s.languages.ruby.interpreter).or_else(|| ruby_interpreter(near, s)),
                 }
             })
@@ -2598,6 +2616,8 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
                     path_dirs.push(bin);
                 }
             }
+            // `gleam` itself, and the `erl` and `rebar3` it starts.
+            "gleam" => path_dirs.extend(["gleam", "erlang", "rebar3"].into_iter().filter_map(|t| toolchain(t, &owner))),
             // JAR Application's default JRE is the project JDK; a chosen JRE is an absolute `java`.
             "jar-application" => {
                 if let Some(jdk) = &jdk

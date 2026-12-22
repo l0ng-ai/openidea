@@ -10,6 +10,7 @@ import { executeAction } from "@/platform/actions";
 import { logError } from "@/platform/errorLog";
 import { tx } from "@/platform/i18n";
 import { call, callDesktop, commands, isCancelled, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
+import { ipcPath, isAbsolutePath } from "@/platform/paths";
 import { openProject, useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 import { commandSession } from "@/platform/hostCommands";
@@ -85,8 +86,7 @@ export function validateClone(url: string, dir: string): string | null {
   if (/\s/.test(u)) return "The URL must not contain spaces";
   if (u.startsWith("-")) return "Invalid repository URL";
   if (!dir.trim()) return "Choose a directory";
-  if (!dir.trim().startsWith("/") && !/^[a-zA-Z]:[\\/]/.test(dir.trim()))
-    return "The directory must be an absolute path";
+  if (!isAbsolutePath(dir.trim())) return "The directory must be an absolute path";
   return null;
 }
 
@@ -212,8 +212,11 @@ async function openCloned(dir: string, remote = useRemote.getState().session?.ta
     });
   };
   try {
+    // A folder in a WSL distro's share is that distro's project: the remote host knows it by its Linux path.
+    const wsl = remote ? await commands.wslResolve(dir).catch(() => null) : null;
     // The phone has one window: the clone opens in it.
     if (import.meta.env.VITE_OPENIDEA_PHONE) await openProject(dir);
+    else if (wsl) await openRemoteProject(wsl.target, wsl.path);
     else if (remote) await openRemoteProject(remote, dir);
     else await executeAction("file.openProjectPath", { path: dir, onFailed: failed });
   } catch (e) {
@@ -424,7 +427,7 @@ export function CloneDialog({
     });
     const path = Array.isArray(picked) ? picked[0] : picked;
     if (!path) return;
-    setParent(path);
+    setParent(ipcPath(path));
     setCustomDir(null);
   };
 

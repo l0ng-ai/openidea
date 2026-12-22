@@ -1,6 +1,6 @@
 import { registerFontZoomSurface } from "@/workbench/contributions";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import {
@@ -10,7 +10,7 @@ import {
   editorContributions,
   type EditorDocContext,
 } from "@/editor/api";
-import { fontZoom, resetAllEditorsFontZoom, setFontZoom } from "@/editor/core/cm/prefs";
+import { fontZoom, observeEditorFontZoom, resetAllEditorsFontZoom, setFontZoom } from "@/editor/core/cm/prefs";
 import { fontExtension } from "@/editor/core/cm/setup";
 import type { EditorSlot } from "@/editor/core/model/slot";
 import { executeAction, registerActions } from "@/platform/actions";
@@ -328,11 +328,58 @@ describe("editor font size actions", () => {
     });
     expect(richRoot.style.getPropertyValue("--markdown-font-zoom")).toBe("2px");
 
+    const openedSettings = vi.fn();
+    disposers.push(
+      registerActions([{ id: "file.settings", title: "Settings", run: ({ arg }) => openedSettings(arg) }]),
+    );
+
+    const richIndicator = screen.getByRole("group", { name: "Markdown font size" });
+    expect(richIndicator.textContent).toContain("15 px");
+    fireEvent.click(screen.getByRole("button", { name: "Open Markdown Settings" }));
+    expect(openedSettings).toHaveBeenCalledWith("languages.markdown#previewFontSize");
+
     await act(() => executeAction("editor.resetFontSize"));
     expect(richRoot.style.getPropertyValue("--markdown-font-zoom")).toBe("0px");
+    expect(screen.queryByRole("group", { name: "Markdown font size" })).toBeNull();
 
     act(() => prose.blur());
     expect(useContextKeys.getState().markdownPreviewFocus).toBe(false);
+  });
+
+  it("shows the Markdown font zoom indicator in preview without duplicating the backing editor's popup", async () => {
+    const md = open(mdCtx);
+    const editorPopup = vi.fn();
+    const openedSettings = vi.fn();
+    disposers.push(
+      observeEditorFontZoom(md, editorPopup),
+      registerActions([{ id: "file.settings", title: "Settings", run: ({ arg }) => openedSettings(arg) }]),
+    );
+    activate(md);
+    act(() => useMarkdownModes.setState((s) => ({ byTab: { ...s.byTab, t: "split" } })));
+    render(
+      <MarkdownEditor path={mdCtx.path} tabId="t">
+        <div />
+      </MarkdownEditor>,
+    );
+    const preview = screen.getByRole("document", { name: "Markdown preview" });
+    act(() => preview.focus());
+
+    await act(() => executeAction("editor.increaseFontSize"));
+    expect(editorPopup).not.toHaveBeenCalled();
+    const indicator = screen.getByRole("group", { name: "Markdown font size" });
+    expect(indicator.textContent).toContain("14 px");
+
+    fireEvent.click(screen.getByRole("button", { name: "Open Markdown Settings" }));
+    expect(openedSettings).toHaveBeenCalledWith("languages.markdown#previewFontSize");
+    expect(screen.queryByRole("group", { name: "Markdown font size" })).toBeNull();
+
+    act(() => preview.focus());
+    await act(() => executeAction("editor.increaseFontSize"));
+    expect(screen.getByRole("group", { name: "Markdown font size" }).textContent).toContain("15 px");
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset Font Size" }));
+    expect(zoom(md)).toBe(0);
+    expect(screen.queryByRole("group", { name: "Markdown font size" })).toBeNull();
   });
 
   it("sizes embedded excalidraw.svg, graph SVGs and raster images so they scale with font zoom", async () => {

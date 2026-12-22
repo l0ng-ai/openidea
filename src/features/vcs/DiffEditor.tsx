@@ -137,7 +137,12 @@ import { setAllInOneDiff } from "./allInOneDiff";
 import { diffPlacementMenuItems } from "./diffPlacement";
 import { annotationsShown, blameSlot } from "./blame";
 import { diffBlamePane, toggleDiffBlame } from "./diffBlame";
-import { applyDiffFontZoom, currentDiffSurfaceFontZoom, useDiffFontZoomSurface } from "./diffFontZoom";
+import {
+  applyDiffFontZoom,
+  currentDiffSurfaceFontZoom,
+  DiffFontZoomIndicator,
+  useDiffFontZoomSurface,
+} from "./diffFontZoom";
 import { changedChainNeighbour } from "./diffNavigation";
 import { movedCodeHighlights } from "./movedCode";
 import {
@@ -676,7 +681,11 @@ function TwoPaneDiff({
   const reloadTicket = useRef(0);
   const hostRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
-  const { surfaceKey: fontZoomKey, fontZoom } = useDiffFontZoomSurface(rootRef, {
+  const {
+    surfaceKey: fontZoomKey,
+    fontZoom,
+    indicator: zoomIndicator,
+  } = useDiffFontZoomSurface(rootRef, {
     enabled: !binary,
   });
   useEmbeddedStagedSave(!!data.embedded, indexDoc, rootRef);
@@ -2624,6 +2633,7 @@ function TwoPaneDiff({
           {tx(navHint)}
         </div>
       )}
+      <DiffFontZoomIndicator indicator={zoomIndicator} />
     </div>
   );
 }

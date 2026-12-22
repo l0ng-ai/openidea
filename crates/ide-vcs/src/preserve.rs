@@ -19,6 +19,9 @@ const MARKER: &str = "openidea-saved-changes";
 /// folders above them that existed, NUL-separated.
 const DELETED: &str = "openidea-saved-deletions";
 const NOT_RESTORED: &str = "Local changes were not restored.";
+/// Where the changes that were not restored wait; the UI offers to show them.
+const SAVED_TO_SHELF: &str = "Your uncommitted changes were saved to the shelf.";
+const SAVED_TO_STASH: &str = "Your uncommitted changes were saved to the Git stash.";
 
 /// A failure to apply saved changes, which therefore stay where they were saved.
 fn not_restored(error: IdeError) -> IdeError {
@@ -348,6 +351,19 @@ fn restore_entry(r: &Repo, saved: Saved, allow_unstaged: bool) -> IdeResult<Vec<
 }
 
 fn restore_entry_files(r: &Repo, saved: &Saved, allow_unstaged: bool) -> IdeResult<Vec<String>> {
+    restore_saved_files(r, saved, allow_unstaged).map_err(|error| saved_to(saved, error))
+}
+
+/// A restore failure also says where the changes are, so they can be found and brought back.
+fn saved_to(saved: &Saved, error: IdeError) -> IdeError {
+    if !error.message.starts_with(NOT_RESTORED) {
+        return error;
+    }
+    let place = if matches!(saved, Saved::Stash(_)) { SAVED_TO_STASH } else { SAVED_TO_SHELF };
+    IdeError { message: error.message.replacen(NOT_RESTORED, &format!("{NOT_RESTORED} {place}"), 1), ..error }
+}
+
+fn restore_saved_files(r: &Repo, saved: &Saved, allow_unstaged: bool) -> IdeResult<Vec<String>> {
     match saved {
         Saved::Stash(stash) => apply_snapshot(r, &stash.id, allow_unstaged),
         Saved::Shelf { directory, entry, snapshot } => {
@@ -661,6 +677,15 @@ mod tests {
     }
 
     #[test]
+    fn a_restore_failure_says_where_the_changes_wait() {
+        let shelf = Saved::Shelf { directory: PathBuf::from("shelf"), entry: "e".into(), snapshot: "s".into() };
+        let error = saved_to(&shelf, not_restored(IdeError::invalid("would be overwritten")));
+        assert_eq!(error.message, format!("{NOT_RESTORED} {SAVED_TO_SHELF}\nwould be overwritten"));
+        let other = saved_to(&shelf, IdeError::invalid("index.lock exists"));
+        assert_eq!(other.message, "index.lock exists");
+    }
+
+    #[test]
     fn failed_marker_write_after_stash_restores_local_changes() {
         let (tmp, repo) = repo_with_local_change();
         let _scope = repo.execution_scope();
@@ -697,6 +722,7 @@ mod tests {
         assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
         assert!(error.message.contains("merge refused"), "{}", error.message);
         assert!(error.message.contains(NOT_RESTORED), "{}", error.message);
+        assert!(error.message.contains(SAVED_TO_STASH), "{}", error.message);
         // Nothing is lost: the saved changes wait for the next operation.
         assert!(repo.git_dir.join(MARKER).exists());
         assert_eq!(repo.stashes().unwrap().len(), 1);
