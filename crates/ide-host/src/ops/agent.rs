@@ -3977,9 +3977,13 @@ pub async fn agent_workspace_observability(
     let store_dir = project.agents.store_dir();
     let agents = project.agents.clone();
     let index_lock = project.observability_index_lock.clone();
+    let index_cache = project.observability_index.clone();
     let use_index = obs_settings.enabled;
 
-    let (catalog, catalog_fp) = cached_observability_catalog(host, window, &project, true).await;
+    // The catalog is cached with a short TTL and invalidated when MCP/skill/memory/plugin
+    // settings change, so frequent workspace polls during a streaming turn do not rebuild
+    // every schema and re-read IDE sources on each request.
+    let (catalog, catalog_fp) = cached_observability_catalog(host, window, &project, false).await;
 
     let mut effective_filter = filter;
     if effective_filter.dead_weight_min_sessions.is_none() {
@@ -3996,8 +4000,23 @@ pub async fn agent_workspace_observability(
         // so concurrent workspace requests cannot overwrite newer index rows with stale snapshots.
         let _index_guard = index_lock.lock();
         let headers = agents.task_observability_headers();
-        let mut records =
-            if use_index { ide_agent::load_index_records(&store_dir) } else { std::collections::BTreeMap::new() };
+        let stamp_of = |dir: &std::path::Path| {
+            std::fs::metadata(dir.join("observability-index.jsonl")).ok().map(|m| (m.len(), m.modified().ok()))
+        };
+        let mut records = if use_index {
+            let stamp = stamp_of(&store_dir);
+            let mut cache = index_cache.lock();
+            match cache.as_ref() {
+                Some(cached) if cached.stamp == stamp => cached.records.clone(),
+                _ => {
+                    let loaded = ide_agent::load_index_records(&store_dir);
+                    *cache = Some(crate::project::CachedObservabilityIndex { stamp, records: loaded.clone() });
+                    loaded
+                }
+            }
+        } else {
+            std::collections::BTreeMap::new()
+        };
 
         let mut active_ids = std::collections::HashSet::with_capacity(headers.len());
         let mut stale_ids = Vec::new();
@@ -4028,6 +4047,10 @@ pub async fn agent_workspace_observability(
         }
         // Acknowledge revisions ONLY after the compacted index write succeeds durably on disk.
         if use_index && (recomputed || pruned) && ide_agent::save_compacted_index(&store_dir, &records) {
+            *index_cache.lock() = Some(crate::project::CachedObservabilityIndex {
+                stamp: stamp_of(&store_dir),
+                records: records.clone(),
+            });
             agents.ack_observability_revs(&ack_revs);
         }
         let all: Vec<_> = records.into_values().collect();
