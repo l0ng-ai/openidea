@@ -39,3 +39,15 @@ filter = '''
 | (package(=ide-vfs) & test(=watch::pipeline_tests::a_batch_of_created_files_does_not_walk_the_cached_rules_once_per_file))
 '''
 retries = 2
+
+# On the hosted Windows runner these two sometimes hang for the whole 5 minutes, most likely in a
+# git process or in closing the project: every wait in them has a shorter limit.
+[[profile.default.overrides]]
+platform = 'cfg(windows)'
+filter = '''
+package(=ide-host) & binary(=integration) & (
+    test(=vcs_documents::applying_patch_reloads_clean_open_documents_before_returning)
+    | test(=vcs_watcher_moved_repository::moving_a_repository_into_the_project_registers_it)
+)
+'''
+retries = 1

@@ -333,7 +333,7 @@ Content-Type: application/json
         };
         let mut globals = HashMap::new();
         let result =
-            run_handlers(&[Script::Inline("crypto.sha256()".into())], Some(&response), &mut globals, None).unwrap();
+            run_handlers(&[Script::Inline("crypto.sha256()".into())], Some(&response), "", &mut globals, None).unwrap();
         let message = result.error.unwrap_or_default();
         assert!(message.contains("crypto"), "{message}");
     }

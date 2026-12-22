@@ -12,6 +12,7 @@ import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
 import { editorService, notifications, usePaneShown } from "@/workbench/contributions";
 import { Icon, IconButton, Popup, copyText, fileIconName, type IconName } from "@/ui";
+import { branchPrRefresh, concernsRepo } from "./branchPrRefresh";
 import { mentionOf, type FileRef } from "./composerModel";
 import { useAgentsHomeDir } from "./home";
 import {
@@ -277,13 +278,20 @@ export function SessionAssets({
           ? (effectiveRepoRemotes?.get(taskRepoRoot) ?? null)
           : null;
 
+  // Read through a ref: `rootPaths` is rebuilt on every `vcsChanged`, and as a dependency of
+  // the effect below it would restart it, and so read at once, on each event.
+  const knownRoots = useRef(rootPaths);
+  useEffect(() => {
+    knownRoots.current = rootPaths;
+  }, [rootPaths]);
+
   // Discover PRs opened from the session's current feature branch (`head:<branch>`).
   useEffect(() => {
     if (!isTauri() || !canQueryTaskRepo || !isFeatureBranch(activeBranch)) return;
     const repo = taskRepoRoot ?? null;
     let alive = true;
-    const loadBranchPrs = () => {
-      void call(
+    const loadBranchPrs = () =>
+      call(
         commands.ghPrList(repo, {
           state: "all",
           authorMe: false,
@@ -299,14 +307,20 @@ export function SessionAssets({
         .catch(() => {
           if (alive) setBranchPrs([]);
         });
-    };
-    loadBranchPrs();
-    const off = typeof onIdeEvent === "function" ? onIdeEvent("vcsChanged", loadBranchPrs) : () => {};
+    const refresh = branchPrRefresh(loadBranchPrs);
+    refresh.now();
+    const off =
+      typeof onIdeEvent === "function"
+        ? onIdeEvent("vcsChanged", (e) => {
+            if (concernsRepo(e.root, repo, knownRoots.current, windowRoot)) refresh.schedule();
+          })
+        : () => {};
     return () => {
       alive = false;
       off();
+      refresh.dispose();
     };
-  }, [canQueryTaskRepo, taskRepoRoot, activeBranch, busy]);
+  }, [canQueryTaskRepo, taskRepoRoot, activeBranch, busy, windowRoot]);
 
   const effectiveBranchPrs = canQueryTaskRepo && isFeatureBranch(activeBranch) ? branchPrs : NO_BRANCH_PRS;
 

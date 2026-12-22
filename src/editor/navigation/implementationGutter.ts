@@ -85,6 +85,7 @@ const MAX_CACHED_DOCS = 32;
 
 export interface DocMarkers {
   doc: Text;
+  library: boolean;
   cache: MarkerCache;
   outline: { items: OutlineItem[]; candidates: MarkerCandidate[] } | null;
   /** `changes` when the cache was started. */
@@ -183,7 +184,10 @@ export function watchChanges() {
 /** The cache for `doc` at `path`: kept while its text and other files are unchanged. */
 export function markersOf(path: string, doc: Text): DocMarkers {
   let entry = docMarkers.get(path);
-  if (!entry || entry.doc !== doc) entry = { doc, cache: emptyCache(), outline: null, changes };
+  // A library source keeps fewer candidates, until its module is linked to the project.
+  const library = isLibrarySource({ path, virtual: false });
+  if (!entry || entry.doc !== doc || entry.library !== library)
+    entry = { doc, library, cache: emptyCache(), outline: null, changes };
   else if (entry.changes !== changes) entry = { ...entry, cache: emptyCache(), changes };
   docMarkers.delete(path);
   docMarkers.set(path, entry);

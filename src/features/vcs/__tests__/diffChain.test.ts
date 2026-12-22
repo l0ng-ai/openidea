@@ -48,6 +48,7 @@ describe("the changes tree's diff chain", () => {
     const last = changeFileNodes(tree).find((n) => n.path === "/r/b.ts")!;
     const data = changeTreeDiffData(tree, last);
     expect(data.chain?.map((d) => d.path)).toEqual(["/r/a.ts", "/r/b.ts", "/r/new.ts"]);
+    expect(data.chain?.map((d) => d.title)).toEqual(["Commit: a.ts", "Commit: b.ts", "Commit: new.ts"]);
     expect(chainNeighbour(data, 1)).toMatchObject({ path: "/r/new.ts" });
     // Show Diff keeps to the file's group.
     expect(chainNeighbour(changeNodeDiffData(tree, last), 1)).toBeNull();
