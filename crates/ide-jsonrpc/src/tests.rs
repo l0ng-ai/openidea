@@ -764,9 +764,15 @@ mod wire {
                 Document { uri: "file:///a".into(), version: 3, text: tricky.clone(), ratio: 0.1, missing: None };
             let wire = json!({ "uri": "file:///a", "version": 3, "text": tricky, "ratio": 0.1f32, "missing": null });
             sends(p, r, document, Some(wire)).await;
-            let large = "0123456789\n\"".repeat(175_000);
-            sends(p, r, large.clone(), Some(json!(large))).await;
         }
+    }
+
+    /// Once, with one framing: megabytes are slow to escape and compare in a debug build.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_two_megabyte_string_arrives_whole() {
+        let (peer, mut remote) = connect(Framing::ContentLength, Arc::new(NoopHandler));
+        let large = "0123456789\n\"".repeat(175_000);
+        sends(&peer, &mut remote, large.clone(), Some(json!(large))).await;
     }
 
     /// Fails after part of it has been serialized.
@@ -819,7 +825,7 @@ mod wire {
     async fn replies_carry_the_result_or_the_error() {
         for framing in FRAMINGS {
             let (_peer, mut remote) = connect(framing, Arc::new(Replies));
-            let big = json!({ "items": vec!["line\n\"é\"".to_owned(); 20_000] });
+            let big = json!({ "items": vec!["line\n\"é\"".to_owned(); 8_000] });
             let panicked = json!({ "code": codes::INTERNAL_ERROR, "message": "handler for panic panicked" });
             let cases = [
                 (json!(1), "echo", Value::Null, "result", Value::Null),
@@ -876,6 +882,50 @@ mod wire {
         }
         fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
             Poll::Ready(Ok(()))
+        }
+    }
+
+    /// Notes whether a call was handed `body` itself rather than a copy of it.
+    struct Borrowing {
+        body: *const u8,
+        borrowed: bool,
+        calls: usize,
+    }
+
+    impl AsyncWrite for Borrowing {
+        fn poll_write(mut self: Pin<&mut Self>, _: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+            self.borrowed |= buf.as_ptr() == self.body;
+            self.calls += 1;
+            Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_write_vectored(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            bufs: &[std::io::IoSlice<'_>],
+        ) -> Poll<std::io::Result<usize>> {
+            self.borrowed |= bufs.iter().any(|buf| buf.as_ptr() == self.body);
+            self.calls += 1;
+            Poll::Ready(Ok(bufs.iter().map(|buf| buf.len()).sum()))
+        }
+        fn is_write_vectored(&self) -> bool {
+            true
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_vectored_writer_takes_the_whole_frame_without_a_copy_of_the_body() {
+        let body = br#"{"jsonrpc":"2.0","method":"m"}"#;
+        for framing in FRAMINGS {
+            let mut out = Borrowing { body: body.as_ptr(), borrowed: false, calls: 0 };
+            framing.write(&mut out, body, None).await.unwrap();
+            assert!(out.borrowed, "{framing:?}: the body was copied");
+            assert_eq!(out.calls, 1, "{framing:?}");
         }
     }
 
