@@ -8,6 +8,8 @@
 //! signed-in `claude`; uses Haiku).
 
 use super::*;
+use crate::conversation::Conversation;
+use crate::model::AgentSubagentStatus;
 use crate::{AgentEntry, AgentToolStatus, timeline::Timeline};
 use std::collections::VecDeque;
 use std::future::Future;
@@ -1037,6 +1039,45 @@ async fn replay_subagent() {
     assert_eq!(answer["content"][0]["text"], "sub");
     // Its own work is in its own session.
     assert!(!r.h.updates(&child, "tool_call").is_empty() || !r.h.updates(&child, "agent_message_chunk").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reloaded_session_knows_its_subagents() {
+    for status in ["completed", "async_launched"] {
+        let mut process = load_fixture("resume").pop().unwrap();
+        let at = process.iter().position(|f| matches!(f, Frame::Cli(m) if m["type"] == "result")).unwrap();
+        process.splice(
+            at..at,
+            [
+                Frame::Cli(json!({"type": "system", "subtype": "task_started", "task_type": "local_agent",
+                "task_id": "a1", "run_id": "second", "tool_use_id": "send", "is_backgrounded": true})),
+                Frame::Cli(json!({"type": "control_request", "request_id": "ask", "request": {
+                "subtype": "can_use_tool", "agent_id": "a1", "tool_use_id": "bash", "tool_name": "Bash",
+                "input": {"command": "sleep 1"}}})),
+                Frame::Shim(json!({"type": "control_response"})),
+            ],
+        );
+        let cli = replay_cli(vec![process]);
+        let (config, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let cwd_path = std::fs::canonicalize(cwd.path()).unwrap();
+        let dir = config.path().join("projects").join(history::escape(&cwd_path));
+        std::fs::create_dir_all(&dir).unwrap();
+        let launch = json!({"type": "assistant", "uuid": "u1", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "child", "name": "Agent", "input": {"prompt": "Reply one",
+                "run_in_background": status == "async_launched"}}]}});
+        let result = json!({"type": "user", "uuid": "u2", "parentUuid": "u1",
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "child", "content": "OK"}]},
+            "toolUseResult": {"agentId": "a1", "status": status}});
+        std::fs::write(dir.join("root.jsonl"), format!("{launch}\n{result}\n")).unwrap();
+        let h =
+            Harness::connect(cli.clone(), config.path().into(), config.path().join("p"), cwd_path, Vec::new()).await;
+        h.request("session/load", json!({"sessionId": "root", "cwd": h.cwd, "mcpServers": []})).await.unwrap();
+        h.prompt("root", "Continue").await.unwrap();
+        assert!(cli.errors.lock().is_empty());
+        let seen = h.seen.lock();
+        assert_eq!(seen.asked.len(), 1);
+        assert_eq!(seen.asked[0]["sessionId"], "child", "{status}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2130,6 +2171,172 @@ fn rate_limits_and_cost() {
     t.used = Some(10);
     let usage = t.on_result(&json!({"total_cost_usd": 0.5, "modelUsage": {"x": {"contextWindow": 1000}}}));
     assert_eq!(usage[0].update["cost"], json!({"amount": 0.5, "currency": "USD"}));
+}
+
+fn subagent_messages(name: &str) -> Vec<Value> {
+    let path = Path::new(FIXTURES).join(format!("{name}.jsonl"));
+    std::fs::read_to_string(path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+}
+
+fn apply_updates(c: &mut Conversation, updates: impl IntoIterator<Item = Update>) {
+    for u in updates {
+        c.apply(Some(&u.session), &u.update, 1.0);
+    }
+}
+
+fn cards(c: &Conversation) -> Vec<(AgentSubagentStatus, Option<&str>)> {
+    c.main
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            AgentEntry::Subagent { status, reply, .. } => Some((*status, reply.as_deref())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn play_subagents(name: &str, mut check: impl FnMut(&Value, &Conversation)) -> Conversation {
+    let mut t = Translator::new("s", PathBuf::from("/w"), true);
+    let mut c = Conversation::default();
+    for msg in subagent_messages(name) {
+        apply_updates(&mut c, t.on_message(&msg));
+        check(&msg, &c);
+    }
+    c
+}
+
+#[test]
+fn a_resumed_subagent_works_again_and_shows_its_new_answer() {
+    let mut starts = 0;
+    let c = play_subagents("resumed_twice", |msg, c| {
+        if msg["subtype"] == "task_started" && msg["task_type"] == "local_agent" {
+            starts += 1;
+            assert_eq!(cards(c)[0].0, AgentSubagentStatus::Running, "run {starts}");
+        }
+    });
+    assert_eq!(starts, 3);
+    assert_eq!(cards(&c), [(AgentSubagentStatus::Done, Some("three"))]);
+}
+
+#[test]
+fn subagents_resumed_together_finish_on_their_own() {
+    use AgentSubagentStatus::{Done, Running};
+
+    let mut b_finished = false;
+    let c = play_subagents("resumed_parallel", |msg, c| {
+        if msg["subtype"] == "task_notification" && msg["summary"] == "beta2" {
+            assert_eq!(cards(c), [(Running, Some("alpha1")), (Done, Some("beta2"))]);
+            b_finished = true;
+        }
+    });
+    assert!(b_finished);
+    assert_eq!(cards(&c), [(Done, Some("alpha2")), (Done, Some("beta2"))]);
+}
+
+#[test]
+fn a_subagent_that_resumes_itself_works_again() {
+    use AgentSubagentStatus::{Done, Running};
+
+    let mut states = Vec::new();
+    let c = play_subagents("resumed_itself", |msg, c| {
+        if msg["summary"] == "waiting" {
+            assert_eq!(cards(c), [(Done, Some("waiting"))]);
+            states.push(Done);
+        }
+        if msg["subtype"] == "task_started" && msg["task_type"] == "local_agent" {
+            states.push(cards(c)[0].0);
+        }
+    });
+    assert_eq!(states, [Running, Done, Running]);
+    assert_eq!(cards(&c), [(Done, Some("finished"))]);
+}
+
+#[test]
+fn a_report_of_another_run_leaves_the_current_one() {
+    let messages = subagent_messages("resumed_twice");
+    let mut starts = messages.iter().filter(|m| m["subtype"] == "task_started" && m["task_type"] == "local_agent");
+    let first = starts.next().unwrap();
+    let second = starts.next().unwrap();
+    for with_tool in [true, false] {
+        let mut t = Translator::new("s", PathBuf::from("/w"), true);
+        let mut c = Conversation::default();
+        for msg in &messages {
+            apply_updates(&mut c, t.on_message(msg));
+            if msg == second {
+                break;
+            }
+        }
+        let report = |mut fields: Value| {
+            fields["type"] = json!("system");
+            fields["subtype"] = json!("task_notification");
+            fields["task_id"] = second["task_id"].clone();
+            fields
+        };
+        for stale in [
+            json!({"status": "completed", "run_id": first["run_id"], "tool_use_id": second["tool_use_id"]}),
+            json!({"status": "completed", "tool_use_id": first["tool_use_id"]}),
+            json!({"status": "stopped"}),
+        ] {
+            apply_updates(&mut c, t.on_message(&report(stale.clone())));
+            assert_eq!(cards(&c)[0].0, AgentSubagentStatus::Running, "{stale}");
+        }
+        let mut report = report(json!({"status": "completed"}));
+        if with_tool {
+            report["tool_use_id"] = second["tool_use_id"].clone();
+        }
+        apply_updates(&mut c, t.on_message(&report));
+        assert_eq!(cards(&c)[0].0, AgentSubagentStatus::Done);
+    }
+}
+
+#[test]
+fn a_resumed_subagent_waits_for_permission() {
+    use AgentSubagentStatus::{Done, NeedsInput, Running};
+
+    let messages = subagent_messages("resumed_permission");
+    let start = messages.iter().position(|m| m["subtype"] == "task_started" && m["is_backgrounded"] == true).unwrap();
+    let ask = messages.iter().find(|m| m["type"] == "control_request").unwrap();
+    for early in [false, true] {
+        let mut t = Translator::new("s", PathBuf::from("/w"), true);
+        let mut c = Conversation::default();
+        for msg in &messages[..start] {
+            apply_updates(&mut c, t.on_message(msg));
+        }
+        let session = t.session_of_agent(ask["request"]["agent_id"].as_str());
+        if early {
+            apply_updates(&mut c, t.child_state(&session, true));
+            assert_eq!(cards(&c)[0].0, Done);
+        }
+        apply_updates(&mut c, t.on_message(&messages[start]));
+        if !early {
+            apply_updates(&mut c, t.child_state(&session, true));
+        }
+        assert_eq!(cards(&c)[0].0, NeedsInput);
+        apply_updates(&mut c, t.child_state(&session, true));
+        apply_updates(&mut c, t.child_state(&session, false));
+        assert_eq!(cards(&c)[0].0, NeedsInput);
+        apply_updates(&mut c, t.child_state(&session, false));
+        assert_eq!(cards(&c)[0].0, Running);
+    }
+}
+
+#[test]
+fn replay_without_task_starts_leaves_finished_subagents_closed() {
+    let mut t = Translator::new("s", PathBuf::from("/w"), true);
+    let mut c = Conversation::default();
+    let mut closed = false;
+    for msg in subagent_messages("resumed_twice") {
+        if !msg["parent_tool_use_id"].is_null() || msg["type"] == "system" {
+            continue;
+        }
+        apply_updates(&mut c, t.on_message(&msg));
+        closed |= msg["tool_use_result"]["status"] == "completed";
+        if closed {
+            assert_eq!(cards(&c), [(AgentSubagentStatus::Done, Some("one"))]);
+        }
+    }
+    assert!(closed);
+    assert!(t.stop_children().is_empty());
 }
 
 #[test]
