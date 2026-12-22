@@ -1398,9 +1398,11 @@ function notifyAttention(taskId: string, reason: "finished" | "input" | "failed"
   // The project window remains responsible for task notifications.
   if (auxiliaryWindow() || useActiveWorkspace.getState().current) return;
   if (viewing(taskId) || useAgents.getState().quietTasks.has(taskId)) return;
-  if (reason === "input") flashTaskbarForRequest();
   const { tasks, providers } = useAgents.getState();
   const task = tasks.get(taskId);
+  // A swarm member reports to its coordinator, whose own turn end is the news.
+  if (reason === "finished" && task?.swarm && task.swarm.member !== "coordinator") return;
+  if (reason === "input") flashTaskbarForRequest();
   const title = task?.title ?? "Agent";
   const icon =
     task?.swarm?.member === "coordinator" ? "swarm" : task ? agentIcon(task.provider, providers) : "toolwindow-agents";
