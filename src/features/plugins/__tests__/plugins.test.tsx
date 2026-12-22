@@ -993,7 +993,15 @@ describe("bridge events", () => {
       actions: [],
     });
     expect(notes).toEqual([
-      { group: "plugins", level: "info", title: "Done", body: "3 words", verbatim: true, actions: [] },
+      {
+        key: "plugins:p:Done",
+        group: "plugins",
+        level: "info",
+        title: "Done",
+        body: "3 words",
+        verbatim: true,
+        actions: [],
+      },
     ]);
     handlePluginEvent({ type: "copyToClipboard", pluginId: "p", text: "https://github.com/o/r" });
     expect(writeText).toHaveBeenCalledWith("https://github.com/o/r");
