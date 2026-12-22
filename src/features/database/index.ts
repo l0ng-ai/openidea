@@ -168,6 +168,7 @@ const TABLE_COMMANDS: Array<[TableCommand, string, string, string[]]> = [
   ["nextPage", "db.nextPage", "Next Page", ["pagination"]],
   ["lastPage", "db.lastPage", "Last Page", ["pagination"]],
   ["addRow", "db.addRow", "Add Row", ["insert row", "new row"]],
+  ["duplicateRows", "db.duplicateRows", "Duplicate Row", ["clone row", "copy row", "insert row"]],
   ["exportData", "db.exportData", "Export Data", ["export", "save as"]],
   ["deleteRows", "db.deleteRows", "Delete Rows", ["remove rows"]],
   ["restoreRows", "db.restoreRows", "Restore Rows", ["undelete rows"]],

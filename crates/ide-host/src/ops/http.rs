@@ -3,7 +3,7 @@
 use crate::Host;
 use ide_command::command;
 use ide_core::{IdeResult, IpcPath, Location, RequestId};
-use ide_http::{EnvSearch, HistoryEntry, HttpEnvironmentSource, HttpExchange, HttpRequestBlock};
+use ide_http::{EnvSearch, HistoryEntry, HttpCookie, HttpEnvironmentSource, HttpExchange, HttpRequestBlock};
 use std::path::{Path, PathBuf};
 
 use super::blocking;
@@ -129,7 +129,8 @@ pub async fn http_execute(
             )
         })
         .await?;
-        ide_http::execute_prepared(prepared, path.as_deref(), &globals, &cancel).await
+        let cookies = project.http_cookies.clone();
+        ide_http::execute_prepared(prepared, path.as_deref(), &globals, Some(cookies), &cancel).await
     }
     .await;
     host.end_request(request);
@@ -161,6 +162,32 @@ pub async fn http_history_get(host: &Host, window: &str, id: String) -> IdeResul
 pub async fn http_history_clear(host: &Host, window: &str) -> IdeResult<()> {
     let history = host.project(window)?.http_history.clone();
     blocking(move || history.clear()).await
+}
+
+/// The project's cookie jar: cookies kept between requests, oldest first.
+#[command(trust = trusted)]
+pub async fn http_cookies(host: &Host, window: &str) -> IdeResult<Vec<HttpCookie>> {
+    let cookies = host.project(window)?.http_cookies.clone();
+    blocking(move || Ok(cookies.list())).await
+}
+
+/// Deletes the cookie `name` of `domain` and `path` from the project's cookie jar.
+#[command(trust = trusted)]
+pub async fn http_cookie_delete(
+    host: &Host,
+    window: &str,
+    name: String,
+    domain: String,
+    path: String,
+) -> IdeResult<()> {
+    let cookies = host.project(window)?.http_cookies.clone();
+    blocking(move || cookies.remove(&name, &domain, &path)).await
+}
+
+#[command(trust = trusted)]
+pub async fn http_cookies_clear(host: &Host, window: &str) -> IdeResult<()> {
+    let cookies = host.project(window)?.http_cookies.clone();
+    blocking(move || cookies.clear()).await
 }
 
 /// Convert to cURL and Copy: request `index` of `text` (the editor buffer of `path`), with
@@ -605,7 +632,10 @@ pub fn http_from_curl(command: String) -> Option<String> {
 }
 
 ide_command::domain!(
-    http: http_curl,
+    http: http_cookie_delete,
+    http_cookies,
+    http_cookies_clear,
+    http_curl,
     http_environment_file,
     http_environment_sources,
     http_environments,

@@ -147,9 +147,11 @@ interface net {
 /// `net` requests. Requires `secrets`.
 interface secrets {
     use types.{error};
-    /// Stores a declared secret without ever exposing it back to plugin code (API 1.4).
+    /// Stores a secret declared in the manifest, or an entry of a declared
+    /// `secretGroups` group (`"<group>/<id>"`), without ever exposing it back
+    /// to plugin code (API 1.4).
     set: func(name: string, value: string) -> result<_, error>;
-    /// Deletes a declared secret (API 1.4).
+    /// Deletes a declared secret or group entry.
     delete: func(name: string) -> result<_, error>;
     is-set: func(name: string) -> bool;
 }
