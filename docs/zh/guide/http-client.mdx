@@ -257,6 +257,8 @@ GET https://example.test/items?timestamp={{ts}}&signature={{sig}}
 
 `< scripts/sign.js` 则运行该文件。多个脚本按顺序执行。`client.exit()` 只停止调用它的那个脚本，同一请求后面的脚本仍会运行。
 
+内联脚本按 JavaScript 高亮，补全会列出下面这些名称，并且只给出该类脚本支持的内容。
+
 脚本可以使用：
 
 - `request.variables.set`、`get`、`isEmpty`、`clear` 和 `clearAll`，只对这一次请求有效。
