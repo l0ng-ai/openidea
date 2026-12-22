@@ -834,6 +834,48 @@ pub mod bench_support {
             Self { data, recent }
         }
 
+        /// `files` files, each with `classes` classes of `methods` methods; the first class of a
+        /// file has a base.
+        pub fn with_classes(files: usize, classes: usize, methods: usize) -> Self {
+            let mut data = IndexData::default();
+            for i in 0..files {
+                let w = WORDS[i % WORDS.len()];
+                let rel = format!("{}/{w}{i}.java", DIRS[i % DIRS.len()]);
+                let mut symbols = Vec::new();
+                for c in 0..classes {
+                    let class = format!("{w}{}{c}", SUFFIX[(i + c) % SUFFIX.len()]);
+                    let symbol = |name: String, kind, container: Option<&str>| StoredSymbol {
+                        name,
+                        kind,
+                        container: container.map(str::to_owned),
+                        range: Range::default(),
+                        definition: true,
+                        bases: Vec::new(),
+                        flavor: None,
+                    };
+                    let mut head = symbol(class.clone(), SymbolKind::Class, None);
+                    if c == 0 {
+                        head.bases = vec![format!("Base{}", SUFFIX[i % SUFFIX.len()])];
+                    }
+                    symbols.push(head);
+                    for m in 0..methods {
+                        let name = format!("{}By{}{m}", WORDS[(i + m) % WORDS.len()], SUFFIX[m % SUFFIX.len()]);
+                        symbols.push(symbol(name, SymbolKind::Method, Some(&class)));
+                    }
+                }
+                let record = FileRecord { symbols, ..Default::default() };
+                let (entry, symbols) = FileEntry::new(PathBuf::from(ROOT).join(&rel), rel, record);
+                data.insert(entry, symbols);
+            }
+            data.shrink();
+            Self { data, recent: Vec::new() }
+        }
+
+        /// Heap bytes of each symbol column and of the symbol text arena.
+        pub fn symbol_column_bytes(&self) -> [(&'static str, usize); 8] {
+            self.data.syms.column_bytes()
+        }
+
         pub fn file_count(&self) -> u32 {
             self.data.file_count
         }

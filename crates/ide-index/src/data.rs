@@ -517,6 +517,24 @@ impl SymTable {
         self.flavor[i as usize]
     }
 
+    /// Heap bytes of each column and of the text arena, for memory measurements.
+    #[cfg(feature = "bench-support")]
+    pub(crate) fn column_bytes(&self) -> [(&'static str, usize); 8] {
+        fn bytes<T>(column: &Vec<T>) -> usize {
+            column.capacity() * size_of::<T>()
+        }
+        [
+            ("head", bytes(&self.head)),
+            ("container", bytes(&self.container)),
+            ("kind", bytes(&self.kind)),
+            ("range", bytes(&self.range)),
+            ("definition", bytes(&self.definition)),
+            ("bases", bytes(&self.bases)),
+            ("flavor", bytes(&self.flavor)),
+            ("text", self.text.capacity()),
+        ]
+    }
+
     fn intern(&mut self, s: &str) -> Span {
         let span = Span::of(&self.text, s);
         self.text.push_str(s);
@@ -1407,6 +1425,96 @@ mod tests {
         assert_eq!(d.record(d.get(Path::new("/r/c.rs")).unwrap()).symbols[0].name, "b".repeat(40));
         assert_eq!((d.file_count, d.symbol_count, d.skipped), (1, 1, 2));
         assert_consistent(&d);
+    }
+
+    /// Containers that repeat, interleave, are empty or are absent, and every optional column.
+    fn members() -> Vec<StoredSymbol> {
+        let member = |name: &str, container: &str| StoredSymbol { container: Some(container.into()), ..symbol(name) };
+        vec![
+            StoredSymbol {
+                kind: SymbolKind::Class,
+                bases: vec!["Base".into(), "pkg.Other".into()],
+                flavor: Some(TypeFlavor::Object),
+                ..symbol("Outer")
+            },
+            member("load", "Outer"),
+            StoredSymbol { kind: SymbolKind::Class, ..member("Inner", "Outer") },
+            member("run", "Inner"),
+            StoredSymbol { definition: false, ..member("save", "Outer") },
+            member("orphan", ""),
+            symbol("free"),
+            StoredSymbol { flavor: Some(TypeFlavor::Object), ..symbol("Lone") },
+            StoredSymbol { bases: vec!["Ünit".into()], ..member("café", "Ünit") },
+            member("thé", "Ünit"),
+        ]
+    }
+
+    /// The arena bytes of `files` when each file holds a container once.
+    fn shared_len(files: &[&[StoredSymbol]]) -> usize {
+        files
+            .iter()
+            .map(|symbols| {
+                let containers: std::collections::BTreeSet<&str> =
+                    symbols.iter().filter_map(|s| s.container.as_deref()).collect();
+                let own: usize = symbols.iter().map(|s| s.name.len() + s.bases.join("\0").len()).sum();
+                own + containers.iter().map(|c| c.len()).sum::<usize>()
+            })
+            .sum()
+    }
+
+    /// `d` after a warm start from the snapshot of it.
+    fn reloaded(d: &IndexData) -> IndexData {
+        let cache = tempfile::tempdir().unwrap();
+        let root = Path::new("/r");
+        let store = crate::store::Store::open(cache.path(), root, "fp").unwrap();
+        let filter = crate::filter::PathFilter::new(root, &Vec::new().into(), &[]);
+        assert_eq!(store.save_snapshot(d, &filter, std::time::SystemTime::now()), Ok(None));
+        let snapshot = store.load_snapshot().expect("snapshot");
+        let files = (0..snapshot.len()).map(|i| (snapshot.file_entry(i, root), i)).collect();
+        let mut loaded = IndexData::default();
+        snapshot.load_into(&mut loaded, files, root);
+        loaded
+    }
+
+    /// The loaded, compacted and inserted forms of one index, with the files each should hold.
+    fn each_stage(check: impl Fn(&str, &IndexData, &[(&str, &[StoredSymbol])])) {
+        let all = members();
+        let mut d = IndexData::default();
+        insert_symbols(&mut d, "a.rs", all.clone());
+        insert_symbols(&mut d, "b.rs", all.clone());
+        check("inserted", &d, &[("/r/a.rs", &all), ("/r/b.rs", &all)]);
+        let fewer = all[..5].to_vec();
+        insert_symbols(&mut d, "a.rs", fewer.clone());
+        d.shrink();
+        assert_eq!(d.syms.head.len(), 15, "compacted");
+        let files: [(&str, &[StoredSymbol]); 2] = [("/r/a.rs", &fewer), ("/r/b.rs", &all)];
+        check("compacted", &d, &files);
+        let loaded = reloaded(&d);
+        check("loaded", &loaded, &files);
+        let mut compacted = loaded;
+        insert_symbols(&mut compacted, "c.rs", all.clone());
+        compacted.remove(Path::new("/r/c.rs"));
+        compacted.shrink();
+        check("loaded and compacted", &compacted, &files);
+    }
+
+    #[test]
+    fn symbols_read_back_as_they_were_stored() {
+        each_stage(|stage, d, files| {
+            for (path, symbols) in files {
+                let read = d.record(d.get(Path::new(path)).unwrap()).symbols;
+                assert_eq!(format!("{read:?}"), format!("{symbols:?}"), "{stage} {path}");
+            }
+            assert_consistent(d);
+        });
+    }
+
+    #[test]
+    fn a_file_holds_each_container_once() {
+        each_stage(|stage, d, files| {
+            let symbols: Vec<&[StoredSymbol]> = files.iter().map(|(_, symbols)| *symbols).collect();
+            assert_eq!(d.syms.text.len(), shared_len(&symbols), "{stage}");
+        });
     }
 
     #[test]
