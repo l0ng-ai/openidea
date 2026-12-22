@@ -99,15 +99,14 @@ export function pruneGroups(
   );
 }
 
-/** The default server after `servers` changed: kept when still present, else the first one (or none). */
-/** The default target kept valid: an existing server or server group, else the first server. */
+/** The default target kept valid: an existing server or server group, else none (never another server). */
 export function fixDefaultServer(
   servers: readonly DeploymentServerValid[],
   defaultServer: string,
   groups: readonly { id: string }[] = [],
 ): string {
   if (servers.some((s) => s.id === defaultServer) || groups.some((g) => g.id === defaultServer)) return defaultServer;
-  return servers[0]?.id ?? "";
+  return "";
 }
 
 /** Parent of an absolute remote folder (`/` stays `/`). */

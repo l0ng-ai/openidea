@@ -30,7 +30,14 @@ export type CustomColorSchemes = Record<string, CustomColorScheme>;
 export const DOCSTRING_FORMATS = ["plain", "rest", "epytext", "google", "numpy"] as const;
 export type DocstringFormat = (typeof DOCSTRING_FORMATS)[number];
 
-export interface LanguageCodeStyle {
+export interface SqlWrapping {
+  keepExistingLineBreaks: boolean;
+  wrapColumns: boolean;
+  wrapValues: boolean;
+  alignColumns: boolean;
+}
+
+export interface LanguageCodeStyle extends Partial<SqlWrapping> {
   /** Java formatter; relative XML paths start at the project root. */
   formatter?: "default" | "intellij" | "custom";
   formatterPath?: string;
@@ -73,16 +80,25 @@ export interface SqlCaseStyle {
   identifiers: SqlWordCase;
 }
 
-/** SQL › Case of Code Style; unset, keywords become upper case and identifiers stay as written (IDEA's defaults). */
-export function sqlCaseStyle(prefs: EditorExtras): SqlCaseStyle {
-  return sqlCaseOf(prefs.codeStyle.languages.sql);
-}
-
-/** The SQL › Case of the SQL code style `own`, defaults filled in. */
-export function sqlCaseOf(own: LanguageCodeStyle | undefined): SqlCaseStyle {
+/** Older schemes keep compact INSERT lists and inherit the editor margin. */
+export function sqlStyleOf(own: LanguageCodeStyle | undefined, margin: number) {
   const pick = (v: unknown, def: SqlWordCase): SqlWordCase =>
     v === "upper" || v === "lower" || v === "keep" ? v : def;
-  return { keywords: pick(own?.keywordCase, "upper"), identifiers: pick(own?.identifierCase, "keep") };
+  const validMargin = (n: number | undefined): n is number =>
+    n !== undefined && Number.isInteger(n) && n >= 1 && n <= 999;
+  return {
+    keywords: pick(own?.keywordCase, "upper"),
+    identifiers: pick(own?.identifierCase, "keep"),
+    hardWrapAt: validMargin(own?.hardWrapAt)
+      ? own.hardWrapAt
+      : validMargin(margin)
+        ? margin
+        : EDITOR_EXTRA_DEFAULTS.codeStyle.hardWrapAt,
+    keepExistingLineBreaks: own?.keepExistingLineBreaks === true,
+    wrapColumns: own?.wrapColumns === true,
+    wrapValues: own?.wrapValues === true,
+    alignColumns: own?.alignColumns !== false,
+  };
 }
 
 /**

@@ -262,6 +262,42 @@ it("shows the incoming tab's path while a tab switch is still loading", async ()
   useProject.setState({ project: null, settings: null });
 });
 
+it.each([
+  ["pluginEditor", "paper.pdf"],
+  ["notebook", "analysis.ipynb"],
+  ["file-loading", "readme.md"],
+])("shows clickable file breadcrumbs for a %s tab without text editor status", async (kind, file) => {
+  const path = `/p/docs/${file}`;
+  useProject.setState({
+    project: { root: "/p", name: "project", settings: {}, trusted: true, isGit: false },
+    settings: {} as Settings,
+  });
+  useEditorStatus.setState({ status: null });
+  useTabs.setState({
+    activePane: "p1",
+    panes: {
+      p1: {
+        id: "p1",
+        tabs: [{ id: "t1", input: { kind, key: `${kind}:${path}`, path }, preview: false, pinned: false }],
+        active: "t1",
+        mru: ["t1"],
+      },
+    },
+  });
+  try {
+    render(<Breadcrumbs inStatusBar />);
+    const bar = screen.getByRole("navigation", { name: "Breadcrumbs" });
+    const buttons = [...bar.querySelectorAll("button")];
+    expect(buttons.map((button) => button.textContent)).toEqual(["project", "docs", file]);
+    expect(buttons.map((button) => button.getAttribute("aria-haspopup"))).toEqual(["listbox", "listbox", "listbox"]);
+    fireEvent.click(buttons[1]!);
+    expect(await screen.findByRole("listbox", { name: "docs" })).toBeInTheDocument();
+  } finally {
+    useTabs.setState({ panes: {}, activePane: "" });
+    useProject.setState({ project: null, settings: null });
+  }
+});
+
 it("follows the project view's folder until the editor takes over", async () => {
   useProject.setState({
     project: {
@@ -385,15 +421,17 @@ it("shows the file's code element icon once its JVM presentation resolves", asyn
   useProject.setState({ project: null, settings: null });
 });
 
-it("elides the middle of a deep path without a duplicate React key", () => {
+it("shows every folder of a deep path, also when names repeat", () => {
   useProject.setState({
     project: { root: "/p", name: "app", settings: {}, trusted: true, isGit: false },
     settings: { appearance: { navigationBar: "top" } } as unknown as Settings,
   });
-  useEditorStatus.setState({ status: { ...caret(0, 0), path: "/p/src/main/java/com/example/orders/Rule.java" } });
+  useEditorStatus.setState({ status: { ...caret(0, 0), path: "/p/src/main/java/com/example/main/Rule.java" } });
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   const view = render(<Breadcrumbs className="nav" />);
-  expect(screen.getByRole("navigation", { name: "Breadcrumbs" }).textContent).toBe("appsrc…exampleordersRule.java");
+  expect(screen.getByRole("navigation", { name: "Breadcrumbs" }).textContent).toBe(
+    "appsrcmainjavacomexamplemainRule.java",
+  );
   expect(error).not.toHaveBeenCalled();
   error.mockRestore();
   view.unmount();

@@ -233,8 +233,11 @@ pub(super) fn write_json(path: &Path, value: &impl Serialize) -> IdeResult<()> {
     fs::create_dir_all(parent)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     serde_json::to_writer(file.as_file_mut(), value).map_err(|e| IdeError::internal(e.to_string()))?;
-    file.persist(path).map_err(|e| IdeError::from(e.error))?;
-    Ok(())
+    ide_core::replace::persist(file, path).map_err(|e| {
+        let mut error = IdeError::from(e);
+        error.message = format!("Cannot save the build state {}: {}", path.display(), error.message);
+        error
+    })
 }
 
 /// Whether the generated source roots the model lists still exist: `mvn clean` removes them.

@@ -944,7 +944,7 @@ fn config() -> LaunchConfig {
 }
 
 fn bp(line: u32) -> Breakpoint {
-    Breakpoint { line, condition: None, hit_condition: None, log_message: None, enabled: true }
+    Breakpoint { line, condition: None, hit_condition: None, log_message: None, suspend_thread: false, enabled: true }
 }
 
 #[tokio::test(start_paused = true)]
@@ -1066,7 +1066,9 @@ async fn full_protocol_flow() {
     let path = PathBuf::from("/p/a.py");
     let disabled = Breakpoint { enabled: false, ..bp(2) };
     let cond = Breakpoint { condition: Some("x > 1".into()), ..bp(7) };
-    let states = h.manager.set_breakpoints(&h.owner.key, path.clone(), vec![bp(4), disabled, cond]).await.unwrap();
+    let thread = Breakpoint { suspend_thread: true, ..bp(9) };
+    let states =
+        h.manager.set_breakpoints(&h.owner.key, path.clone(), vec![bp(4), disabled, cond, thread]).await.unwrap();
     assert!(states.iter().all(|s| !s.verified), "no session yet");
 
     let id = h.start(config()).await.unwrap();
@@ -1093,8 +1095,11 @@ async fn full_protocol_flow() {
     assert_eq!(launch["arguments"]["cwd"], "/p");
     let sb = h.request("setBreakpoints");
     assert_eq!(sb["arguments"]["source"]["path"], "/p/a.py");
-    // 0-based → 1-based, disabled omitted, condition passed through.
-    assert_eq!(sb["arguments"]["breakpoints"], json!([{"line": 5}, {"line": 8, "condition": "x > 1"}]));
+    // 0-based → 1-based, disabled omitted, condition and thread-only suspension passed through.
+    assert_eq!(
+        sb["arguments"]["breakpoints"],
+        json!([{"line": 5}, {"line": 8, "condition": "x > 1"}, {"line": 10, "suspendPolicy": "thread"}])
+    );
     assert_eq!(h.request("setExceptionBreakpoints")["arguments"]["filters"], json!(["uncaught"]), "defaults");
 
     match h.wait_event(|e| matches!(e, DebugEvent::Stopped { .. })).await {
@@ -1255,6 +1260,7 @@ async fn run_in_terminal_spawns_debuggee() {
     assert!(response["body"]["processId"].as_u64().unwrap() > 0);
 }
 
+#[cfg(unix)]
 fn exits(h: &Harness) -> Vec<(i32, Option<i32>)> {
     h.events
         .lock()
@@ -1454,6 +1460,72 @@ async fn run_in_terminal_program_reads_typed_input() {
     assert!(!output.contains('\r'), "{output:?}");
     h.manager.stop(session).await.unwrap();
     assert!(h.manager.send_input(session, "x\n").is_err());
+}
+
+/// A JVM's lines reach the console as it writes them, not wrapped at a pseudo-terminal's width
+/// (#12072); standard error keeps its own stream and typed input is shown.
+#[tokio::test]
+async fn java_analyzer_program_runs_on_pipes() {
+    let long = "x".repeat(600);
+    #[cfg(unix)]
+    let program: Vec<String> =
+        vec!["sh".into(), "-c".into(), format!("echo {long}; echo oops >&2; read name; echo \"hello $name\"")];
+    #[cfg(windows)]
+    let program: Vec<String> = vec![
+        "powershell".into(),
+        "-NoProfile".into(),
+        "-Command".into(),
+        format!(
+            "[Console]::Out.WriteLine('{long}'); [Console]::Error.WriteLine('oops'); \
+             $name = [Console]::In.ReadLine(); [Console]::Out.WriteLine('hello ' + $name)"
+        ),
+    ];
+    let h = harness(Script { run_in_terminal: Some(program), ..Script::default() });
+    let session = h.start(LaunchConfig { adapter: crate::adapter::JAVA_ANALYZER.into(), ..config() }).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::ProgramInput)).await;
+    // The program may write a line in several pieces.
+    let stdout = || {
+        let events = h.events.lock();
+        events
+            .iter()
+            .filter_map(|e| match e {
+                IdeEvent::Debug { event: DebugEvent::Output { category, output }, .. } if category == "stdout" => {
+                    Some(output.as_str())
+                }
+                _ => None,
+            })
+            .collect::<String>()
+    };
+    // The fake adapter prints to stdout too, at any time.
+    let wait_stdout = async |text: &str| {
+        for _ in 0..500 {
+            if stdout().contains(text) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{text:?} not printed; got {:?}", h.events.lock());
+    };
+    wait_stdout(&format!("{long}\n")).await;
+    h.wait_event(
+        |e| matches!(e, DebugEvent::Output { category, output } if category == "stderr" && output == "oops\n"),
+    )
+    .await;
+    h.manager.send_input(session, "Bob\n").unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Output { category, output } if category == "input" && output == "Bob\n"))
+        .await;
+    wait_stdout("hello Bob\n").await;
+    h.manager.stop(session).await.unwrap();
+}
+
+#[test]
+fn java_stream_encoding_is_the_one_the_jvm_uses() {
+    use crate::session::java_stream_encoding;
+    let v = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let argv = v(&["java", "-Dstdout.encoding=UTF-8", "-Dstdout.encoding=GBK", "-Dsun.stderr.encoding=Big5", "a.Main"]);
+    assert_eq!(java_stream_encoding(&argv, "stdout"), Some("GBK"));
+    assert_eq!(java_stream_encoding(&argv, "stderr"), Some("Big5"));
+    assert_eq!(java_stream_encoding(&v(&["java", "a.Main"]), "stdout"), None);
 }
 
 #[cfg(unix)]
@@ -2779,6 +2851,7 @@ fn godot_registry(port: u16, command: &str, args: &[&str]) -> Arc<LanguageRegist
         framework_files: Vec::new(),
         formatter: None,
         scratch_template: None,
+        injections: false,
         rainbow_brackets: Default::default(),
         editing: Default::default(),
         tree_sitter: None,
@@ -2878,7 +2951,14 @@ async fn godot_gets_resolved_paths() {
         godot_registry(1, "godot", &[]),
         Arc::new(FakeLauncher { log: log.clone(), script: Script::default() }),
     );
-    let bp = Breakpoint { line: 0, condition: None, hit_condition: None, log_message: None, enabled: true };
+    let bp = Breakpoint {
+        line: 0,
+        condition: None,
+        hit_condition: None,
+        log_message: None,
+        suspend_thread: false,
+        enabled: true,
+    };
     manager.set_breakpoints("main", link.join("player.gd"), vec![bp]).await.unwrap();
     let id = manager.start(godot_launch(&link), owner).await.unwrap();
     let sent = log.lock().iter().find(|m| m["command"] == "setBreakpoints").cloned().unwrap();

@@ -72,9 +72,9 @@ import {
   publishPreviewSelection,
   publishPreviewTop,
   type LiveMarkdown,
-  stepMarkdownPreviewFontZoom,
   useLiveMarkdown,
 } from "./live";
+import { MarkdownFontZoomIndicator, useMarkdownFontZoomIndicator } from "./MarkdownFontZoomIndicator";
 import { previewElementForLine, previewLineAtClick, pulsePreviewLine } from "./previewNavigation";
 import { stabilizePreviewTarget } from "./previewReveal";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
@@ -150,7 +150,7 @@ async function anchorLine(path: string, anchor: string): Promise<number | undefi
 }
 
 function openExternal(url: string) {
-  void openExternalUrl(url).catch(() => {});
+  void openExternalUrl(url, { allowHandlers: true }).catch(() => {});
 }
 
 /** Wrapper that gives each preview image its own ⌘/Ctrl+wheel pan/zoom, like a Mermaid diagram. */
@@ -716,6 +716,9 @@ function MarkdownPreview({
   const highlightSelection = useEditorPrefs().codeEditing.highlightSelection;
   const breaks = useMarkdownSoftLineBreaks() === "break";
   const ref = useRef<HTMLDivElement>(null);
+  const { stepZoom, indicator: zoomIndicator } = useMarkdownFontZoomIndicator(path, ref, fontSize, fontZoom, () =>
+    ref.current?.focus(),
+  );
   const imageLoader = useRef<ReturnType<typeof createPreviewImageLoader> | null>(null);
   const approvedRemoteImagesRef = useRef(new Set<string>());
   useEffect(() => {
@@ -1632,7 +1635,7 @@ function MarkdownPreview({
       if ((e.target as Element | null)?.closest?.('[data-zoomed="true"]')) return;
       e.preventDefault();
       e.stopPropagation();
-      if (zoom) stepMarkdownPreviewFontZoom(path, root, zoom);
+      if (zoom) stepZoom(zoom);
     };
     const onPreviewWheel = (e: WheelEvent) => {
       if (
@@ -1671,7 +1674,7 @@ function MarkdownPreview({
     };
     root.addEventListener("wheel", onPreviewWheel, { passive: false });
     root.addEventListener("wheel", onWheel, { capture: true, passive: false });
-    const release = registerFontZoomSurface(root, (delta) => stepMarkdownPreviewFontZoom(path, root, delta));
+    const release = registerFontZoomSurface(root, stepZoom);
     return () => {
       root.removeEventListener("wheel", onWheel, { capture: true });
       root.removeEventListener("wheel", onPreviewWheel);
@@ -1679,7 +1682,7 @@ function MarkdownPreview({
       const focused = document.activeElement;
       if (!focused || focused === document.body || root.contains(focused)) setContext("markdownPreviewFocus", false);
     };
-  }, [path]);
+  }, [path, stepZoom]);
 
   // Preview only: the line on screen when shown, then as the user scrolls;
   // cleared when the editor is back or the preview goes away.
@@ -1875,6 +1878,7 @@ function MarkdownPreview({
           </div>
         )}
         <Scrollbar target={ref} contentHeight={contentHeight} />
+        <MarkdownFontZoomIndicator indicator={zoomIndicator} />
       </div>
     </div>
   );

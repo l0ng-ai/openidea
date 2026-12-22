@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { useKeymap } from "@/platform/keymap";
 import { useFindOptions, useFindSessions } from "@/editor/core/view/FindBar";
@@ -35,6 +35,28 @@ describe("Find in the three-pane diff", () => {
 
     fireEvent.keyDown(screen.getByRole("textbox", { name: "Find" }), { key: "Escape" });
     await waitFor(() => expect(bar.isConnected).toBe(false));
+  });
+
+  it("searches each pane for its own text", async () => {
+    useKeymap.setState({ overrides: KEYMAP });
+    const model = compareThreeTexts(["foo\nbar\n", "foo\nbaz\n", "foo\nqux\n"]);
+    const { container } = render(<ThreePaneDiff path="/p/a.ts" labels={["A", "B", "C"]} model={model} />);
+    await waitFor(() => expect(container.querySelectorAll(".cm-editor")).toHaveLength(3));
+    const bar = (pane: number) => container.querySelector<HTMLElement>(`[data-pane="${pane}"] [role="search"]`);
+    const search = async (pane: number, text: string) => {
+      const view = EditorView.findFromDOM(container.querySelectorAll<HTMLElement>(".cm-editor")[pane]!)!;
+      view.contentDOM.dispatchEvent(new FocusEvent("focus"));
+      fireEvent.keyDown(view.contentDOM, { code: "KeyF", key: "f", metaKey: true });
+      await waitFor(() => expect(bar(pane)).not.toBeNull());
+      fireEvent.change(within(bar(pane)!).getByRole("textbox", { name: "Find" }), { target: { value: text } });
+      await waitFor(() => expect(view.dom.querySelectorAll(".cm-openidea-findMatch")).toHaveLength(1));
+      return view;
+    };
+    const left = await search(0, "bar");
+    await search(2, "qux");
+    expect(within(bar(0)!).getByRole("textbox", { name: "Find" })).toHaveValue("bar");
+    expect(left.dom.querySelectorAll(".cm-openidea-findMatch")).toHaveLength(1);
+    expect(bar(1)).toBeNull();
   });
 
   it("offers no replace in a read-only pane", async () => {

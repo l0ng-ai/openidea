@@ -148,3 +148,30 @@ test("Push Members Down keeps an abstract declaration when asked", async ({ work
   ]);
   await expect.poll(() => ipcCalls(page, "apply_workspace_edit")).toHaveLength(1);
 });
+
+test("Cancel while checking for conflicts changes nothing, even when the answer comes later", async ({
+  workbench: page,
+}) => {
+  await openFromTree(page, "README.md");
+  await openDialog(page, "pullUp");
+  const dialog = page.getByRole("dialog", { name: "Pull Members Up" });
+  await stubServer(page, []);
+  await page.evaluate(() => {
+    const answerNow = window.__ipc.handlers.lsp_hierarchy_refactor!;
+    window.__ipc.handlers.lsp_hierarchy_refactor = (args) =>
+      new Promise((resolve) => {
+        (window as unknown as { answerRefactor: () => void }).answerRefactor = () => resolve(answerNow(args));
+      });
+    window.__ipc.handlers.cancel_request = () => null;
+  });
+  await dialog.getByRole("button", { name: "Refactor", exact: true }).click();
+  await expect(dialog.getByText("Checking for conflicts…")).toBeVisible();
+  await expect.poll(() => ipcCalls(page, "lsp_hierarchy_refactor")).toHaveLength(1);
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await page.evaluate(() => (window as unknown as { answerRefactor: () => void }).answerRefactor());
+  // Nothing to wait for when nothing happens: give a wrongly applied edit time to show up.
+  await page.waitForTimeout(500);
+  expect(await ipcCalls(page, "apply_workspace_edit")).toHaveLength(0);
+  expect(await ipcCalls(page, "cancel_request")).not.toHaveLength(0);
+});

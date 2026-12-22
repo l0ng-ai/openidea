@@ -210,6 +210,7 @@ pnpm theme:import-intellij path/to/MyTheme.theme.json path/to/MyTheme.icls --out
 | `--bg-input`, `--bg-field`                         | `TextField.background`                                                     |
 | `--border`                                         | `Borders.color`                                                            |
 | `--border-strong`, `--border-window`               | `Component.borderColor`, `Borders.ContrastBorderColor`                     |
+| `--border-island`                                  | `Island.borderColor`                                                       |
 | `--fg`, `--fg-emphasis`                            | `Label.foreground`                                                         |
 | `--fg-secondary`, `--fg-muted`                     | `Label.infoForeground`, `Component.infoForeground`                         |
 | `--fg-subtle`, `--fg-faint`                        | `Label.disabledForeground`                                                 |
@@ -364,13 +365,14 @@ VS Code 主题（扩展中的 `themes/*.json`）包含 `type`（`dark` / `light`
 
 ### 线条（UI 主题）
 
-| Token             | Islands 深色 | Islands 浅色 |
-| ----------------- | ------------ | ------------ |
-| `--border`        | `#26282c`    | `#e9eaee`    |
-| `--border-popup`  | `#33353b`    | `#d1d3d9`    |
-| `--border-strong` | `#40434a`    | `#d1d3d9`    |
-| `--border-window` | `#40434a`    | `#d1d3d9`    |
-| `--control-off`   | `#5f6269`    | `#c3c5cb`    |
+| Token             | Islands 深色  | Islands 浅色  |
+| ----------------- | ------------- | ------------- |
+| `--border`        | `#26282c`     | `#e9eaee`     |
+| `--border-popup`  | `#33353b`     | `#d1d3d9`     |
+| `--border-strong` | `#40434a`     | `#d1d3d9`     |
+| `--border-window` | `#40434a`     | `#d1d3d9`     |
+| `--border-island` | `transparent` | `transparent` |
+| `--control-off`   | `#5f6269`     | `#c3c5cb`     |
 
 ### 文字（UI 主题）
 

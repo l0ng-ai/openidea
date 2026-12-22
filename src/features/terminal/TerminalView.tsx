@@ -60,6 +60,7 @@ import {
 } from "./store";
 import { TERMINAL_TAB_MIME, cliEditorPayload, moveEditorToTerminal } from "./cli";
 import { openTerminalFind, TerminalFindBar, useTerminalFind } from "./FindBar";
+import { TerminalFontZoomIndicator } from "./TerminalFontZoomIndicator";
 import styles from "./Terminal.module.css";
 
 const TAB_PREFIX = "openidea-terminal";
@@ -89,17 +90,20 @@ function TerminalPane({ sessionKey, active, autofocus }: { sessionKey: string; a
   }, [sessionKey, active]);
 
   return (
-    <div
-      ref={ref}
-      className={clsx(styles.pane, (status === "exited" || status === "error") && styles.exited)}
-      tabIndex={-1}
-      data-autofocus={autofocus ? "" : undefined}
-      onFocus={(e) => {
-        // The tool window focuses the pane; hand focus on to xterm's textarea.
-        if (e.target === e.currentTarget) getSession(sessionKey)?.focus();
-      }}
-      onContextMenu={(e) => paneMenu(e, sessionKey)}
-    />
+    <>
+      <div
+        ref={ref}
+        className={clsx(styles.pane, (status === "exited" || status === "error") && styles.exited)}
+        tabIndex={-1}
+        data-autofocus={autofocus ? "" : undefined}
+        onFocus={(e) => {
+          // The tool window focuses the pane; hand focus on to xterm's textarea.
+          if (e.target === e.currentTarget) getSession(sessionKey)?.focus();
+        }}
+        onContextMenu={(e) => paneMenu(e, sessionKey)}
+      />
+      {active && <TerminalFontZoomIndicator session={getSession(sessionKey)} />}
+    </>
   );
 }
 

@@ -1034,6 +1034,25 @@ describe("build feature", () => {
     expect(JSON.parse(localStorage.getItem("openidea.build.treeFilters")!)).toEqual({ showWarnings: true });
   });
 
+  it("links a Go SDK mismatch to the Go settings page", async () => {
+    const message = "go.mod requires Go 1.25.1, but the selected SDK is Go 1.24.0";
+    const run = startBuild("build");
+    await act(async () => {});
+    await act(async () => {
+      fake.reject(new IpcError({ kind: "invalidInput", message, data: { type: "tool", tool: "go", missing: false } }));
+      await run;
+    });
+    const settings = vi.fn();
+    const off = registerActions([{ id: "file.settings", title: "Settings", run: ({ arg }) => void settings(arg) }]);
+    try {
+      expect(notes.at(-1)).toMatchObject({ body: message, actions: [{ label: "Go Settings…" }] });
+      notes.at(-1)?.actions?.[0]?.run();
+      expect(settings).toHaveBeenCalledExactlyOnceWith("languages.go");
+    } finally {
+      off();
+    }
+  });
+
   it("builds the module of the given file and can be stopped", async () => {
     const run = startBuild("build", "/p/core/src/A.java");
     await act(async () => {});

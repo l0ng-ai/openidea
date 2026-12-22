@@ -33,7 +33,7 @@ export function activateDiffViewer(): () => void {
     keepAlive: true,
     component: lazyComponent(() => import("./diff-editor-tab").then((m) => m.DiffEditorTab)),
     title: (input) => diffTitle(input.data as DiffData),
-    icon: () => "diff",
+    icon: () => "diff-side-by-side",
     navigationInput: diffInputAtCaret,
     isBusy: (input) => diffReviewSession((input.data as DiffData).context)?.hasDrafts() ?? false,
     confirmBusyClose: confirmDiscardComments,

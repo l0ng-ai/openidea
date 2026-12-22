@@ -150,6 +150,7 @@ export function whensOverlap(a: string | undefined, b: string | undefined): bool
 export interface Conflict {
   actionId: string;
   title: string;
+  verbatim?: boolean;
   category?: string;
   binding: string;
   /** `same`: identical binding; `prefix`: one is the first stroke of the other's chord. */
@@ -174,7 +175,7 @@ export function findConflicts(
   draft: KeymapDraft,
   binding: string,
   actionId: string,
-  actions: readonly Pick<Action, "id" | "title" | "category" | "when" | "keyWhen" | "sharedKeyWhen">[],
+  actions: readonly Pick<Action, "id" | "title" | "verbatim" | "category" | "when" | "keyWhen" | "sharedKeyWhen">[],
 ): Conflict[] {
   const b = normalizeBinding(binding);
   // A parent only dispatches in the contexts of children that still follow it.
@@ -197,9 +198,9 @@ export function findConflicts(
       if (!kind || !scopes.some((when) => whensOverlap(when, effectiveKeyWhen(other, draft, ob)))) continue;
       // Remove a shared assignment once, without pinning overrides on its children.
       const shared = parent && resolveBindings(draft, parent).includes(ob) && actions.find((a) => a.id === parent);
-      const { id, title, category } = shared || other;
+      const { id, title, verbatim, category } = shared || other;
       if (!out.some((c) => c.actionId === id && c.binding === ob))
-        out.push({ actionId: id, title, category, binding: ob, kind });
+        out.push({ actionId: id, title, verbatim, category, binding: ob, kind });
     }
   }
   return out.sort((x, y) => (x.kind === y.kind ? x.title.localeCompare(y.title) : x.kind === "same" ? -1 : 1));

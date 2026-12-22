@@ -25,7 +25,16 @@ import {
   type CompletionSource,
 } from "@codemirror/autocomplete";
 import { syntaxTree } from "@codemirror/language";
-import { EditorSelection, EditorState, Prec, StateEffect, StateField, Transaction, type Text } from "@codemirror/state";
+import {
+  ChangeSet,
+  EditorSelection,
+  EditorState,
+  Prec,
+  StateEffect,
+  StateField,
+  Transaction,
+  type Text,
+} from "@codemirror/state";
 import type { SyntaxNode } from "@lezer/common";
 import {
   EditorView,
@@ -46,6 +55,8 @@ import {
   type Markup,
   type RequestId,
 } from "@/platform/ipc";
+import { getContext, setContext } from "@/platform/context";
+import { bindingsFor } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import {
   completionSymbolKind,
@@ -342,6 +353,25 @@ function insideLabeledStatement(doc: Text, pos: number): boolean {
   return false;
 }
 
+/** Documents of recent states, oldest first, each with the changes that lead to the next one. */
+const HISTORY = 64;
+export const recentChanges = StateField.define<readonly { doc: Text; changes: ChangeSet }[]>({
+  create: () => [],
+  update(value, tr) {
+    if (!tr.docChanged) return value;
+    return [...value.slice(1 - HISTORY), { doc: tr.startState.doc, changes: tr.changes }];
+  },
+});
+
+/** The changes from `doc` (an earlier document of this editor) to the current one, or null when unknown. */
+export function changesSince(state: EditorState, doc: Text): ChangeSet | null {
+  if (doc === state.doc) return ChangeSet.empty(doc.length);
+  const history = state.field(recentChanges, false) ?? [];
+  const from = history.findIndex((h) => h.doc === doc);
+  if (from < 0) return null;
+  return history.slice(from + 1).reduce((all, h) => all.compose(h.changes), history[from]!.changes);
+}
+
 /** ↵ (`insert`) or ⇥ (`replace`: also overwrites the rest of the identifier). */
 export function applyLspCompletion(
   view: EditorView,
@@ -355,11 +385,16 @@ export function applyLspCompletion(
   const item = completion.resolved ?? resolvedItems.get(completion.lsp) ?? completion.lsp;
   const state = view.state;
   const delta = to - req.pos;
+  // Edits since the request, wherever they are (an import added above, text typed at the caret);
+  // without the history, everything typed since is taken to be at the caret.
+  const since = changesSince(state, req.text);
   const mapOld = (offset: number, assoc = 1) =>
-    Math.max(
-      0,
-      Math.min(state.doc.length, offset < req.pos || (offset === req.pos && assoc < 0) ? offset : offset + delta),
-    );
+    since
+      ? since.mapPos(Math.min(offset, req.text.length), assoc)
+      : Math.max(
+          0,
+          Math.min(state.doc.length, offset < req.pos || (offset === req.pos && assoc < 0) ? offset : offset + delta),
+        );
 
   let start = from;
   let end = to;
@@ -950,10 +985,18 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
   ctx.addEventListener("abort", () => {
     if (inflight === id) cancelInflight();
   });
+  // The server answers from the document as synced when the request goes out, which may
+  // already hold edits made since this source was asked (an import added above the caret).
+  let sent = { text: ctx.state.doc, pos: ctx.pos };
   let list;
   try {
     list = await lspRequest(
-      () => commands.lspCompletion(id, doc.doc, offsetToPos(ctx.state.doc, ctx.pos), trigger),
+      () => {
+        const now = ctx.view?.state;
+        const since = now ? changesSince(now, ctx.state.doc) : null;
+        if (now && since) sent = { text: now.doc, pos: since.mapPos(ctx.pos, 1) };
+        return commands.lspCompletion(id, doc.doc, offsetToPos(sent.text, sent.pos), trigger);
+      },
       () => inflight === id,
     );
     completionBackoff.clear(doc.doc);
@@ -971,7 +1014,8 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
   // Tailwind's replace range covers the whole class (`items-c`) while our word is
   // only the `c` after the hyphen; CodeMirror matches a one-character pattern only
   // at the start of a label, so filtering on `c` drops `items-center`.
-  const completionFrom = serverTokenStart(list.items, ctx.state.doc, ctx.pos, wordFrom) ?? wordFrom;
+  const completionFrom =
+    (sent.text === ctx.state.doc ? serverTokenStart(list.items, ctx.state.doc, ctx.pos, wordFrom) : null) ?? wordFrom;
   const typed = ctx.state.sliceDoc(completionFrom, ctx.pos);
   let lower: ReadonlySet<CompletionItem> = new Set();
   if (smart) {
@@ -1005,8 +1049,8 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
     path: doc.path,
     language: doc.uiMode,
     languageId: doc.language,
-    pos: ctx.pos,
-    text: ctx.state.doc,
+    pos: sent.pos,
+    text: sent.text,
   };
   const prefs = editorPrefs().completion;
   let items = withoutDuplicates(
@@ -1509,6 +1553,27 @@ export function moveLookup(view: EditorView, forward: boolean): boolean {
   return moveCompletionSelection(forward)(view);
 }
 
+/** Inserts the selected item over the rest of the identifier at the caret. */
+export function chooseLookupItemReplace(view: EditorView): boolean {
+  replaceMode = true;
+  try {
+    return acceptCompletion(view);
+  } finally {
+    replaceMode = false;
+  }
+}
+
+export const REPLACE_ACTION = "editor.chooseLookupItemReplace";
+/** Context key: the focused editor shows a completion lookup. */
+export const LOOKUP_VISIBLE = "lookupVisible";
+
+/** The dispatcher leaves Tab to the lookup, which may decline it (see the Tab binding below). */
+export const lookupTabClaim = (e: KeyboardEvent, stroke: string): boolean =>
+  stroke === "Tab" &&
+  getContext()[LOOKUP_VISIBLE] === true &&
+  e.target instanceof Element &&
+  !!e.target.closest(".cm-editor");
+
 /** IDEA inserts a sole candidate right away on explicit invocation (Code Completion › Automatically insert single suggestions). */
 const AUTO_INSERT_DELAY = 80; // past CodeMirror's interactionDelay
 
@@ -1520,6 +1585,7 @@ const lookupTracker = ViewPlugin.fromClass(
       const status = completionStatus(u.state);
       const prev = this.prev;
       this.prev = status;
+      if ((status === "active") !== (prev === "active")) setContext(LOOKUP_VISIBLE, status === "active");
       if (status === prev && status !== "active") return;
       const view = this.view;
       if (status === null) {
@@ -1554,6 +1620,9 @@ const lookupTracker = ViewPlugin.fromClass(
           }, AUTO_INSERT_DELAY);
         }
       }
+    }
+    destroy() {
+      if (this.prev === "active") setContext(LOOKUP_VISIBLE, false);
     }
   },
 );
@@ -1736,6 +1805,7 @@ export function completionExtension() {
     }),
     completionPopup,
     lookupTracker,
+    recentChanges,
     serverInsertAt,
     caretAfterServerInsert,
     applyServerInsertMirror,
@@ -1747,13 +1817,8 @@ export function completionExtension() {
         {
           key: "Tab",
           run: (view) => {
-            if (completionStatus(view.state) !== "active") return false;
-            replaceMode = true;
-            try {
-              if (acceptCompletion(view)) return true;
-            } finally {
-              replaceMode = false;
-            }
+            if (completionStatus(view.state) !== "active" || !bindingsFor(REPLACE_ACTION).includes("Tab")) return false;
+            if (chooseLookupItemReplace(view)) return true;
             // A lookup that typing opened, refused only by CodeMirror's interactionDelay: close it so Tab
             // does what it does without one (expand a template, move to a field) instead of inserting
             // a tab. A lookup the user requested or navigated keeps Tab.

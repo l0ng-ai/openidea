@@ -132,6 +132,16 @@ textarea,
   cursor: text;
 }
 
+/* WebKit before Safari 16.2 adds 2px above and below a control with automatic height unless a rule
+   sets its margin. CodeMirror leaves that out of a block widget's height, so a diff's line numbers and
+   word highlights drifted from the text below each row of unchanged lines. */
+button,
+textarea,
+select,
+input:where(:not([type="checkbox"], [type="radio"], [type="range"])) {
+  margin: 0;
+}
+
 button {
   font: inherit;
   color: inherit;

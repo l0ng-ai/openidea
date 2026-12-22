@@ -15,7 +15,7 @@ import { t, tx, VerbatimTextContext } from "@/platform/i18n";
 import { call, commands, isErrorKind, type FileEntry } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
-import { Checkbox, Dialog, Given, Icon, IconButton, Input, List, T } from "@/ui";
+import { Button, Checkbox, Dialog, Given, Icon, IconButton, Input, List, T } from "@/ui";
 import { fuzzyMatch } from "@/ui/match";
 import { listNavigate } from "@/ui/List";
 import { confirm } from "./messages";
@@ -81,6 +81,15 @@ export interface PickItemsOptions {
    * an aborted fetch is retried with the next keystroke.
    */
   fetch?: (query: string, signal: AbortSignal) => Promise<PickItemsOptions["items"]>;
+  /** Keep loaded items searchable across queries and append pages by stable key. */
+  search?: (
+    text: string,
+    cursor: string | null,
+    signal: AbortSignal,
+  ) => Promise<{
+    items: PickItemsOptions["items"];
+    next: string | null;
+  }>;
   /** An error line above the list, e.g. the server's rejection of the answer being corrected. */
   error?: string;
 }
@@ -94,11 +103,6 @@ const FILTER_FROM = 15;
 
 /** How long a fetched pick waits after a keystroke before asking again; typing a word is one fetch. */
 const FILTER_DEBOUNCE_MS = 150;
-
-/**
- * How long a quick-pick waits after a keystroke before asking the plugin again. Short enough to
- * feel immediate, long enough that typing a word is one provider call rather than one per letter.
- */
 
 const SCHEME_HOST = /^[a-z][a-z0-9+.-]*:\/\/[^/]*/i;
 
@@ -346,39 +350,78 @@ function ChooseDialog({ options, done }: { options: ChooseItemOptions; done: (v:
   );
 }
 
+function mergePickItems(previous: PickItemsOptions["items"], page: PickItemsOptions["items"]) {
+  const byKey = new Map(previous.map((item) => [item.key, item]));
+  for (const item of page) byKey.set(item.key, item);
+  return [...byKey.values()];
+}
+
+function usePickerSearch({ items, search, fetch }: PickItemsOptions, query: string) {
+  const [loaded, setLoaded] = useState<PickItemsOptions["items"]>(() => (search ? mergePickItems([], items) : []));
+  const [matches, setMatches] = useState<ReadonlySet<string>>(new Set());
+  const [next, setNext] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState<{ cursor: string | null; delay: number } | null>(
+    fetch ? { cursor: null, delay: FILTER_DEBOUNCE_MS } : null,
+  );
+  const narrow = (text: string) => {
+    // A dynamic enum replaces the list. A paginated search keeps local choices selectable.
+    if (fetch) setLoaded([]);
+    setMatches(new Set());
+    setNext(null);
+    setError(null);
+    setPending(fetch || text.trim() ? { cursor: null, delay: FILTER_DEBOUNCE_MS } : null);
+  };
+  useEffect(() => {
+    if (!pending) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(async () => {
+      try {
+        if (fetch) {
+          const result = await fetch(query, signal);
+          if (!signal.aborted) setLoaded(result);
+          return;
+        }
+        if (!search) return;
+        const page = await search(query.trim(), pending.cursor, signal);
+        if (signal.aborted) return;
+        setLoaded((prev) => mergePickItems(prev, page.items));
+        // A server may match fields that aren't part of the visible label.
+        setMatches((prev) => new Set([...prev, ...page.items.map((i) => i.key)]));
+        setNext(page.next);
+      } catch (e) {
+        if (!signal.aborted) setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        if (!signal.aborted) setPending(null);
+      }
+    }, pending.delay);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [fetch, search, query, pending]);
+  const load = () => {
+    setError(null);
+    setPending({ cursor: next, delay: 0 });
+  };
+  const all = search || fetch ? loaded : items;
+  return { all, matches, narrow, next, error, load, loading: pending !== null };
+}
+
 function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: string[] | null) => void }) {
   const [active, setActive] = useState(0);
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
   const [query, setQuery] = useState("");
-  const [fetched, setFetched] = useState<PickItemsOptions["items"]>([]);
-  const [loading, setLoading] = useState(!!options.fetch);
-  const [fetchError, setFetchError] = useState<string | null>(null);
+  const remote = usePickerSearch(options, query);
+  const loading = !!options.fetch && remote.loading;
   // A long list gets the field without asking; a short one keeps the arrows-only behaviour every
   // existing caller has, so nothing changes for a dialog with five choices. A fetched list always
   // filters: its entries only exist in answer to the query.
-  const filtering = options.fetch
-    ? true
-    : (options.filter ?? options.items.length >= (options.filterFrom ?? FILTER_FROM));
-  useEffect(() => {
-    const fetch = options.fetch;
-    if (!fetch) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    const debounce = setTimeout(async () => {
-      try {
-        const items = await fetch(query, signal);
-        if (!signal.aborted) setFetched(items);
-      } catch (e) {
-        if (!signal.aborted) setFetchError(e instanceof Error ? e.message : String(e));
-      } finally {
-        if (!signal.aborted) setLoading(false);
-      }
-    }, FILTER_DEBOUNCE_MS);
-    return () => {
-      clearTimeout(debounce);
-      controller.abort();
-    };
-  }, [options.fetch, query]);
+  const filtering =
+    options.fetch || options.search
+      ? true
+      : (options.filter ?? options.items.length >= (options.filterFrom ?? FILTER_FROM));
   const toggle = (key: string) =>
     setChecked((prev) => {
       const next = new Set(prev);
@@ -386,31 +429,26 @@ function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: st
       return next;
     });
   // A filtered pick keeps every item reachable by typing, so a checked item that the current
-  // query hides is still returned; `picked` therefore reads `options.items`, not `items`.
+  // query hides is still returned from the full set of loaded items.
+  const { all } = remote;
   const items = useMemo(() => {
-    if (options.fetch) return fetched;
-    if (!filtering || !query.trim()) return options.items;
+    if (options.fetch || !filtering || !query.trim()) return all;
     const q = query.trim();
     const needles = queryForms(q);
-    return options.items.filter((i) => {
+    return all.filter((i) => {
+      if (remote.matches.has(i.key)) return true;
       if (needles.some((n) => fuzzyMatch(i.label, n))) return true;
       const description = i.description;
       return !!description && needles.some((n) => fuzzyMatch(description, n));
     });
-  }, [filtering, options.fetch, options.items, fetched, query]);
+  }, [filtering, options.fetch, all, remote.matches, query]);
   // The selection returns to the first match as the query narrows, so Enter acts on what is shown.
   // Reset from the change that causes it rather than from an effect, which would render twice.
   const narrow = (value: string) => {
-    // Enter during the debounce must never submit the previous query's result.
-    if (options.fetch && value !== query) {
-      setFetched([]);
-      setLoading(true);
-      setFetchError(null);
-    }
+    if ((options.fetch || options.search) && value !== query) remote.narrow(value);
     setQuery(value);
     setActive(0);
   };
-  const all = options.fetch ? fetched : options.items;
   const picked = options.multiple ? all.filter((i) => checked.has(i.key)).map((i) => i.key) : [];
   const activeKey = items[active]?.key;
   const confirm = () => {
@@ -426,8 +464,12 @@ function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: st
       if (next !== null) setActive(next);
       return;
     }
-    if (e.key === "Enter") {
+    if (e.key === "Enter" && (!options.search || !e.nativeEvent.isComposing)) {
       e.preventDefault();
+      if (options.search && options.multiple && !e.ctrlKey && !e.metaKey) {
+        if (activeKey !== undefined) toggle(activeKey);
+        return;
+      }
       confirm();
       return;
     }
@@ -484,11 +526,11 @@ function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: st
           aria-label={options.title}
           empty={
             <div className={styles.hint}>
-              {fetchError ? (
+              {options.fetch && remote.error ? (
                 <div role="alert" className={styles.error}>
-                  <Given>{fetchError}</Given>
+                  <Given>{remote.error}</Given>
                 </div>
-              ) : loading ? (
+              ) : options.search && (remote.loading || remote.error !== null) ? null : loading ? (
                 <T>Loading…</T>
               ) : filtering && query.trim() ? (
                 <T>Nothing matches the filter</T>
@@ -508,6 +550,27 @@ function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: st
             </div>
           )}
         />
+        {options.search && (
+          <div className={styles.searchStatus} role="status">
+            {options.multiple && <span>{tx("{length} selected").replace("{length}", String(picked.length))}</span>}
+            {remote.loading ? (
+              <span>{tx("Loading…")}</span>
+            ) : remote.error !== null ? (
+              <>
+                <span className={styles.error} title={remote.error}>
+                  <Given>{remote.error}</Given>
+                </span>
+                <Button size="small" onClick={remote.load}>
+                  {tx("Retry")}
+                </Button>
+              </>
+            ) : remote.next !== null ? (
+              <Button size="small" onClick={remote.load}>
+                {tx("Load more")}
+              </Button>
+            ) : null}
+          </div>
+        )}
       </div>
     </Dialog>
   );

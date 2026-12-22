@@ -2814,3 +2814,134 @@ fn fsharp_large_file_stays_responsive() {
     // Debug builds on a loaded CI machine; the point is that it is not quadratic.
     assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
 }
+
+const CFML_TAG_COMPONENT: &str = include_str!("../../../../fixtures/cfml/Tag.cfc");
+const CFML_SCRIPT_COMPONENT: &str = include_str!("../../../../fixtures/cfml/Script.cfc");
+const CFML_TEMPLATE: &str = include_str!("../../../../fixtures/cfml/index.cfm");
+
+#[test]
+fn cfml_outline_tag_component() {
+    check_outline(
+        "cfml",
+        CFML_TAG_COMPONENT,
+        "
+        Class Greeter
+          Property greeting
+          Constructor init
+          Method greet
+        ",
+    );
+}
+
+#[test]
+fn cfml_outline_script_component_comes_from_the_cfscript_grammar() {
+    check_outline(
+        "cfml",
+        CFML_SCRIPT_COMPONENT,
+        "
+        Class Users
+          Property datasource
+          Constructor init
+          Method findAll
+          Method log
+        ",
+    );
+}
+
+#[test]
+fn cfml_outline_cfscript_block_in_a_template() {
+    let outline = syntax().outline(&lang("cfml"), CFML_TEMPLATE);
+    assert_eq!(render(&outline), "Function render\n");
+    assert_eq!(outline[0].selection_range.start, Pos { line: 3, col: 13 });
+}
+
+#[test]
+fn cfml_outline_nests_a_cfscript_function_in_the_tag_component() {
+    let src = "<cfcomponent name=\"Box\">\n<cfscript>\nfunction open() {}\n</cfscript>\n</cfcomponent>\n";
+    check_outline(
+        "cfml",
+        src,
+        "
+        Class Box
+          Method open
+        ",
+    );
+}
+
+#[test]
+fn cfml_tags_include_script_declarations_in_document_coordinates() {
+    let found = syntax().tags(&lang("cfml"), CFML_SCRIPT_COMPONENT);
+    let find_all = found.iter().find(|t| t.name == "findAll").expect("findAll is indexed");
+    assert_eq!(find_all.container.as_deref(), Some("Users"));
+    assert_eq!(find_all.range.start.line, 8);
+    assert!(has_tag(&tags("cfml", CFML_TEMPLATE), "render", SymbolKind::Function, None));
+}
+
+#[test]
+fn cfml_folding_covers_tag_blocks_and_script_bodies() {
+    let region = FoldKind::Region;
+    assert_eq!(folds("cfml", CFML_TAG_COMPONENT), vec![(4, 8, region), (10, 17, region), (12, 16, region)]);
+    assert_eq!(
+        folds("cfml", CFML_SCRIPT_COMPONENT),
+        vec![(0, 15, region), (3, 6, region), (8, 10, region), (12, 14, region)]
+    );
+    assert_eq!(
+        folds("cfml", CFML_TEMPLATE),
+        vec![(2, 6, region), (3, 5, region), (8, 17, region), (9, 16, region), (10, 12, region), (13, 15, region)]
+    );
+}
+
+#[test]
+fn cfml_survives_unclosed_and_mismatched_tags() {
+    for src in [
+        "<cfcomponent>\n<cffunction name=\"a\">\n<cfif x>\n",
+        "<cffunction name=\"a\"></cfif></cffunction>\n",
+        "<cfscript>\nfunction broken( {\n",
+        "component {\nfunction f() {\n",
+        "<cfquery name=\"q\">SELECT",
+    ] {
+        let _ = syntax().outline(&lang("cfml"), src);
+        let _ = syntax().folding(&lang("cfml"), src);
+        let _ = syntax().tags(&lang("cfml"), src);
+    }
+}
+
+fn script_ranges(id: &str, src: &str) -> Vec<(String, String)> {
+    let units: Vec<u16> = src.encode_utf16().collect();
+    syntax()
+        .script_ranges(&lang(id), src)
+        .chunks(2)
+        .map(|pair| {
+            let range = pair[0] as usize..pair[1] as usize;
+            (String::from_utf16(&units[range.clone()]).unwrap().trim().to_owned(), format!("{range:?}"))
+        })
+        .collect()
+}
+
+#[test]
+fn cfml_script_ranges_cover_cfscript_blocks_and_script_components() {
+    let page = "<cfset a = 1>\n<cfscript>\n  b = 2;\n</cfscript>\n<p>é 😀</p>\n<cfscript>c = 3;</cfscript>\n";
+    let found: Vec<String> = script_ranges("cfml", page).into_iter().map(|(text, _)| text).collect();
+    assert_eq!(found, ["b = 2;", "c = 3;"]);
+
+    let component = "component {\n  function f() {}\n}\n";
+    let found = script_ranges("cfml", component);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].0.starts_with("component {"), "{found:?}");
+}
+
+#[test]
+fn script_ranges_are_empty_outside_cfml_and_for_tag_only_pages() {
+    assert!(script_ranges("cfml", "<cfset a = 1>\n<cfoutput>#a#</cfoutput>\n").is_empty());
+    assert!(script_ranges("cfscript", "function f() {}\n").is_empty());
+    assert!(script_ranges("html", "<script>var a = 1;</script>\n").is_empty());
+}
+
+#[test]
+fn cfml_script_ranges_are_utf16_offsets_after_multibyte_text() {
+    let page = "<p>😀</p><cfscript>x = 1;</cfscript>";
+    let units: Vec<u16> = page.encode_utf16().collect();
+    let ranges = syntax().script_ranges(&lang("cfml"), page);
+    assert_eq!(ranges.len(), 2);
+    assert_eq!(String::from_utf16(&units[ranges[0] as usize..ranges[1] as usize]).unwrap(), "x = 1;");
+}

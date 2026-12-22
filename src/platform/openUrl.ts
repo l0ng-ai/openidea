@@ -3,6 +3,106 @@ import { isWebMode } from "./webBridge";
 
 const OPENABLE_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
 
+/** Maximum time URL handlers may take before OpenIDEA aborts them and opens the browser. */
+export const URL_HANDLER_TIMEOUT_MS = 2000;
+
+export interface UrlHandler {
+  id: string;
+  hosts: readonly string[];
+  pathPrefixes?: readonly string[];
+  /** Optional guard evaluated before running `open` (for example capability grants and a plugin's `when` clause). */
+  accepts?: (url: URL) => boolean;
+  /**
+   * Attempts to handle `url` inside the IDE; return `true` when handled, `false` to fall back.
+   * `signal` aborts if the handler exceeds the click timeout so backend work can be cancelled.
+   */
+  open: (url: string, signal: AbortSignal) => boolean | Promise<boolean>;
+}
+
+export interface OpenExternalUrlOptions {
+  /**
+   * Allow registered in-IDE URL handlers (such as enabled plugins) to claim this link.
+   * Defaults to `false` so sign-in, OAuth, DevTools, deployment, and system links go straight
+   * to the browser; only user-clicked content links opt in.
+   */
+  allowHandlers?: boolean;
+  /** Total time budget for matching URL handlers in milliseconds (defaults to `URL_HANDLER_TIMEOUT_MS`). */
+  handlerTimeoutMs?: number;
+}
+
+interface RegisteredUrlHandler {
+  handler: UrlHandler;
+  order: number;
+}
+
+const urlHandlers = new Set<RegisteredUrlHandler>();
+let nextHandlerOrder = 0;
+
+/** Registers an in-IDE URL handler consulted before launching the system browser. */
+export function registerUrlHandler(handler: UrlHandler): () => void {
+  const entry: RegisteredUrlHandler = { handler, order: nextHandlerOrder++ };
+  urlHandlers.add(entry);
+  return () => {
+    urlHandlers.delete(entry);
+  };
+}
+
+/** Matches a normalized host pattern (`"slack.com"` or `"*.slack.com"`) against a URL hostname. */
+export function matchUrlHandlerHost(pattern: string, hostname: string): number {
+  const host = hostname.toLowerCase();
+  const pat = pattern.toLowerCase();
+  if (!pat || !host) return 0;
+  if (pat === host) return 2000 + pat.length;
+  if (pat.startsWith("*.")) {
+    const suffix = pat.slice(1);
+    if (suffix.length > 1 && host.endsWith(suffix) && host.length > suffix.length) {
+      return 1000 + suffix.length;
+    }
+  }
+  return 0;
+}
+
+function matchUrlHandlerPath(prefixes: readonly string[] | undefined, pathname: string): number {
+  if (!prefixes || prefixes.length === 0) return 1;
+  let best = 0;
+  for (const prefix of prefixes) {
+    if (prefix === "/") {
+      best = Math.max(best, 1);
+    } else if (prefix.endsWith("/")) {
+      if (pathname.startsWith(prefix)) best = Math.max(best, 100 + prefix.length);
+    } else if (pathname === prefix || pathname.startsWith(`${prefix}/`)) {
+      best = Math.max(best, 100 + prefix.length);
+    }
+  }
+  return best;
+}
+
+function matchingUrlHandlers(rawUrl: string): UrlHandler[] {
+  if (urlHandlers.size === 0) return [];
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return [];
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return [];
+
+  const matched: { handler: UrlHandler; hostScore: number; pathScore: number; order: number }[] = [];
+  for (const { handler, order } of urlHandlers) {
+    let hostScore = 0;
+    for (const pattern of handler.hosts) {
+      hostScore = Math.max(hostScore, matchUrlHandlerHost(pattern, parsed.hostname));
+    }
+    if (hostScore === 0) continue;
+    const pathScore = matchUrlHandlerPath(handler.pathPrefixes, parsed.pathname);
+    if (pathScore === 0) continue;
+    if (handler.accepts && !handler.accepts(parsed)) continue;
+    matched.push({ handler, hostScore, pathScore, order });
+  }
+  matched.sort((a, b) => b.hostScore - a.hostScore || b.pathScore - a.pathScore || a.order - b.order);
+  return matched.map((m) => m.handler);
+}
+
 /** Plugins and rendered content reach this with arbitrary strings: never hand `file:` or app-launching schemes to the OS. */
 export function isOpenable(url: string): boolean {
   if (url !== url.trim()) return false;
@@ -13,9 +113,54 @@ export function isOpenable(url: string): boolean {
   }
 }
 
-/** Opens a web or `mailto:` URL with the system handler (the default browser); other schemes are ignored. */
-export async function openExternalUrl(url: string): Promise<void> {
+async function runSingleUrlHandler(handler: UrlHandler, url: string, timeoutMs: number): Promise<boolean> {
+  const ac = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race<boolean>([
+      Promise.resolve().then(() => handler.open(url, ac.signal)),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => {
+          ac.abort();
+          resolve(false);
+        }, timeoutMs);
+      }),
+    ]);
+  } catch {
+    return false;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function runUrlHandlers(
+  handlers: readonly UrlHandler[],
+  url: string,
+  deadlineMs: number,
+  index = 0,
+): Promise<boolean> {
+  if (index >= handlers.length) return false;
+  const remaining = deadlineMs - Date.now();
+  if (remaining <= 0) return false;
+  if (await runSingleUrlHandler(handlers[index]!, url, remaining)) return true;
+  return runUrlHandlers(handlers, url, deadlineMs, index + 1);
+}
+
+/**
+ * Opens a web or `mailto:` URL. By default it launches the system handler (browser) directly so
+ * sign-in, OAuth, DevTools, deployment, and system links cannot be intercepted. Pass
+ * `{ allowHandlers: true }` on user-clicked content links to give consented in-IDE URL handlers
+ * first chance with a short timeout fallback to the browser. Non-openable schemes are ignored.
+ */
+export async function openExternalUrl(url: string, options?: OpenExternalUrlOptions): Promise<void> {
   if (!isOpenable(url)) return;
+  if (options?.allowHandlers) {
+    const handlers = matchingUrlHandlers(url);
+    const timeoutMs = Math.max(0, options.handlerTimeoutMs ?? URL_HANDLER_TIMEOUT_MS);
+    if (handlers.length > 0 && timeoutMs > 0 && (await runUrlHandlers(handlers, url, Date.now() + timeoutMs))) {
+      return;
+    }
+  }
   if (!isTauri() || isWebMode()) {
     window.open(url, "_blank", "noopener");
     return;

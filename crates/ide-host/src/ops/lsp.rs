@@ -3247,9 +3247,43 @@ pub async fn lsp_semantic_tokens(host: &Host, window: &str, doc: DocId) -> IdeRe
     Ok(Some(crate::plugins::merge_semantic_tokens(server, tokens)))
 }
 
+/// The semantic tokens of `range`, for a document whose `lsp_semantic_tokens` answer came back
+/// `by_range` (a file too large for the server's whole-file answer); cancellable while scrolling.
 #[command(trust = trusted_file)]
-pub async fn lsp_code_lens(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<CodeLens>> {
-    let server = host.project(window)?.lsp.code_lens(doc).await;
+pub async fn lsp_semantic_tokens_range(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    range: Range,
+) -> IdeResult<Option<SemanticTokens>> {
+    let lsp = host.project(window)?.lsp.clone();
+    let cancel = host.begin_request(request);
+    let result = tokio::select! {
+        r = lsp.semantic_tokens_range(doc, range, cancel.clone()) => r,
+        _ = cancel.cancelled() => Err(IdeError::cancelled()),
+    };
+    host.end_request(request);
+    let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::SemanticTokens) else {
+        return result;
+    };
+    let server = result?;
+    let lines = range.start.line..=range.end.line;
+    let tokens: Vec<_> = plugin_call(move || plugins.provide_semantic_tokens(&d))
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| lines.contains(&t.range.start.line))
+        .collect();
+    if tokens.is_empty() {
+        return Ok(server);
+    }
+    Ok(Some(crate::plugins::merge_semantic_tokens(server, tokens)))
+}
+
+#[command(trust = trusted_file)]
+pub async fn lsp_code_lens(host: &Host, window: &str, doc: DocId, implementations: bool) -> IdeResult<Vec<CodeLens>> {
+    let server = host.project(window)?.lsp.code_lens(doc, implementations).await;
     let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::CodeLenses) else {
         return server;
     };
@@ -4974,6 +5008,7 @@ ide_command::domain!(
     lsp_restore_revision,
     lsp_stop,
     lsp_semantic_tokens,
+    lsp_semantic_tokens_range,
     lsp_servers,
     lsp_document_servers,
     lsp_signature_help,

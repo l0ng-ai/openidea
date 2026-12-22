@@ -15,6 +15,19 @@ pub const MIN_PREVIEW_JAVA: u32 = 21;
 pub const PREVIEW_JVM_ARGS: &[&str] = &[
     "-Dfile.encoding=UTF-8",
     "-Dstdout.encoding=UTF-8",
+    // The resident worker keeps layoutlib, the Compose runtime and merged resources in memory;
+    // cap heap, metaspace, and JIT tier (C1-only avoids ~100 MiB of C2 CodeCache and speeds up
+    // cold starts), and aggressively return idle heap pages back to the OS between renders.
+    "-Xms32m",
+    "-Xmx1024m",
+    "-XX:MaxMetaspaceSize=256m",
+    "-XX:TieredStopAtLevel=1",
+    "-XX:+UseG1GC",
+    "-XX:MinHeapFreeRatio=5",
+    "-XX:MaxHeapFreeRatio=15",
+    "-XX:SoftRefLRUPolicyMSPerMB=0",
+    "-XX:G1PeriodicGCInterval=5000",
+    "-XX:-G1PeriodicGCInvokesConcurrent",
     "--enable-native-access=ALL-UNNAMED",
     "--add-opens=java.base/java.lang=ALL-UNNAMED",
     "--add-opens=java.base/java.lang.reflect=ALL-UNNAMED",

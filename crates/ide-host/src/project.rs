@@ -145,6 +145,8 @@ pub struct Project {
     pub db: Arc<ide_db::DbManager>,
     /// HTTP Client responses (IDEA's `.idea/httpRequests`), in the app data dir.
     pub http_history: Arc<ide_http::History>,
+    /// HTTP Client cookies kept between requests, in the app data dir: they hold session credentials.
+    pub http_cookies: Arc<ide_http::CookieJar>,
     /// Session variables from `client.global.set` in `.http` response handlers.
     pub http_globals: Arc<Mutex<std::collections::HashMap<String, String>>>,
     /// Coding agent tasks (Agents tool window).
@@ -266,7 +268,12 @@ fn java_analyzer_libraries(
 }
 
 /// Selects the same managed Vue executable for Volar and the vtsls companion plugin.
-fn configure_vue_release(settings: &mut ide_core::settings::Settings, project_root: &Path, app_data: &Path) {
+fn configure_vue_release(
+    cfg: &mut ide_language::LanguageServerConfig,
+    settings: &mut ide_core::settings::Settings,
+    project_root: &Path,
+    app_data: &Path,
+) {
     let name = ide_tools::vue::SERVER;
     if settings.tool_path(name).is_some()
         || settings.language_servers.get(name).is_some_and(|entry| !entry.command.trim().is_empty())
@@ -275,6 +282,9 @@ fn configure_vue_release(settings: &mut ide_core::settings::Settings, project_ro
     }
     let release = ide_tools::vue::release(Some(project_root), &settings.tool_downloads.vue_language_server_version);
     if release != "latest" {
+        if cfg.name == name {
+            cfg.install_hint = Some(ide_tools::vue::install_hint(release));
+        }
         let path = ide_tools::vue::managed_command(app_data, release);
         settings
             .tools
@@ -402,7 +412,7 @@ impl Host {
                 let root = member.as_deref().unwrap_or(window_root);
                 let build_cache = caches.join(project_key(window_root)).join("build");
                 if matches!(cfg.name.as_str(), "vue-language-server" | "vtsls" | "typescript-language-server") {
-                    configure_vue_release(&mut effective, root, &data_dir);
+                    configure_vue_release(cfg, &mut effective, root, &data_dir);
                 }
                 ide_sdk::apply::server_launch_overrides(cfg, &effective);
                 ide_sdk::apply::configure_server_with_trust(cfg, root, server_root, &effective, workspace_trust);
@@ -438,6 +448,8 @@ impl Host {
                     // Before anything reads the install the command resolves to.
                     let managed = ide_tools::tools_dir(&data_dir).join("jdtls").join("bin").join("jdtls");
                     ide_sdk::jdtls::skip_plain_launcher_wrappers(cfg, &managed);
+                }
+                if matches!(cfg.name.as_str(), "jdtls" | "java-analyzer") {
                     // A workspace member keeps its build model under its own key (Build Project).
                     let cache = match &member {
                         Some(member) if member != window_root => build_cache.join(crate::project::project_key(member)),
@@ -445,6 +457,7 @@ impl Host {
                     };
                     let profiles = ide_build::maven_profiles(&cache);
                     ide_sdk::maven_profiles::configure_jdtls(cfg, root, &effective, &profiles, &cache);
+                    ide_sdk::maven_profiles::configure_java_analyzer(cfg, &effective, &profiles);
                     ide_sdk::maven_profiles::configure_offline(cfg, ide_build::maven_offline(&cache));
                 }
                 ide_sdk::java::cap_java_home(cfg, &ide_sdk::java::installed_jdks());
@@ -1017,6 +1030,12 @@ impl Host {
                     {
                         crate::ops::project::project_settings_file_changed(&host, &root);
                     }
+                    if trusted.load(Ordering::Acquire) {
+                        // An ignored folder that appears is reported as created too.
+                        let changed = changed.iter().filter(|p| !batch.ignored.contains(p)).cloned().collect();
+                        let (runtime, remote, root) = (&runtime, remote.clone(), root.clone());
+                        upload_external(runtime, remote, &settings, root, host.clone(), changed, sink.clone());
+                    }
                     if trusted.load(Ordering::Acquire) && !batch.removed.is_empty() {
                         delete_deployed(
                             &runtime,
@@ -1418,6 +1437,7 @@ impl Host {
             starter_session: Mutex::default(),
             db,
             http_history,
+            http_cookies: self.http_cookie_jar(&project_key),
             http_globals: Arc::default(),
             agents,
             statuslines: Mutex::default(),
@@ -1581,6 +1601,10 @@ impl Host {
         let http_history = Arc::new(ide_http::History::new(self.data_dir.join("http-history").join(project_key)));
         let agents = self.automations.take_or_build_project_agents(self, root, project_key, settings, sink);
         (db, http_history, agents)
+    }
+
+    fn http_cookie_jar(&self, project_key: &str) -> Arc<ide_http::CookieJar> {
+        Arc::new(ide_http::CookieJar::new(self.data_dir.join("http-cookies").join(format!("{project_key}.json"))))
     }
 
     pub(crate) fn create_agent_manager(
@@ -1965,6 +1989,7 @@ impl Host {
             starter_session: Mutex::default(),
             db,
             http_history,
+            http_cookies: self.http_cookie_jar(&project_key),
             http_globals: Arc::default(),
             agents,
             statuslines: Mutex::default(),
@@ -2832,7 +2857,8 @@ impl Project {
     /// Runs a VCS operation that rewrites the working tree (checkout, merge,
     /// rebase, pull, reset, stash, rollback): Local History gets a label and a
     /// snapshot of every locally changed file before, and a label after.
-    /// Clean buffers follow the resulting files before returning; `None` omits the history labels.
+    /// Clean buffers follow the resulting files before returning, and rust-analyzer hears of them
+    /// once it ends; `None` omits the history labels and doesn't hold it back.
     pub fn with_repo_recorded<T>(
         &self,
         at: Option<&Path>,
@@ -2840,6 +2866,18 @@ impl Project {
         f: impl FnOnce(&Repo) -> IdeResult<T>,
     ) -> IdeResult<T> {
         self.recorded(operation, || self.with_repo_at(at, Backend::status), || self.with_repo_at(at, f))
+    }
+
+    /// [`Self::with_repo_recorded`] for an operation that rewrites nothing but `paths`: only those
+    /// are looked at and kept, however many files a merge in progress has changed.
+    pub fn with_repo_paths_recorded<T>(
+        &self,
+        at: Option<&Path>,
+        paths: &[PathBuf],
+        operation: Option<&str>,
+        f: impl FnOnce(&Repo) -> IdeResult<T>,
+    ) -> IdeResult<T> {
+        self.recorded(operation, || self.with_repo_at(at, |r| r.status_paths(paths)), || self.with_repo_at(at, f))
     }
 
     /// Runs `run` with the Local History labels and snapshots of [`Self::with_repo_recorded`]:
@@ -2851,6 +2889,7 @@ impl Project {
         run: impl FnOnce() -> IdeResult<T>,
     ) -> IdeResult<T> {
         let Some(name) = operation else { return self.with_disk_sync(run) };
+        let _held = self.lsp.hold_watched_files();
         self.history_label(&format!("Before {name}"));
         if let Ok(changed) = changed() {
             for file in changed.iter().take(HISTORY_BATCH_LIMIT) {
@@ -3103,6 +3142,11 @@ impl Project {
         let outside = members.keys().filter(|r| !r.starts_with(&self.root) && path.starts_with(r));
         let member = outside.max_by_key(|r| r.components().count());
         member.cloned().unwrap_or_else(|| self.root.clone())
+    }
+
+    /// Folders of the Maven modules the project links from outside its own folder.
+    pub fn linked_modules(&self) -> Vec<PathBuf> {
+        linked_maven_modules(&self.root, &self.settings.effective(), &self.build_cache_dir(), self.is_trusted())
     }
 
     /// Project Structure content roots besides the project folder (existing directories).
@@ -3382,16 +3426,15 @@ fn nested_member_globs(root: &Path, members: &BTreeMap<PathBuf, Vec<String>>) ->
     out
 }
 
-/// The member roots of an explicit workspace container (empty for a plain
-/// project): how the editor and the language servers resolve a file's own
+/// The member roots of a workspace container, or the projects attached to `root`
+/// (empty for a plain project): how the editor and the language servers resolve a file's own
 /// project in a project window group. Also the roots the plugin surface may
 /// reach into — see `plugins::api`.
 pub(crate) fn workspace_member_roots(root: &Path) -> Vec<PathBuf> {
     ide_workspace::workspace::Workspace::load(root)
         .ok()
         .flatten()
-        .filter(|w| w.is_container(root))
-        .map(|w| w.projects)
+        .map(|w| w.projects.into_iter().filter(|p| p != root).collect())
         .unwrap_or_default()
 }
 
@@ -3948,6 +3991,21 @@ fn overlay_reported_roots(
     out
 }
 
+/// The folders [`external_maven_roots`] detects roots in, canonical: one that holds the project
+/// itself is not a module beside it.
+fn linked_maven_modules(
+    root: &Path,
+    settings: &ide_core::settings::Settings,
+    build_cache: &Path,
+    trusted: bool,
+) -> Vec<PathBuf> {
+    ide_build::maven_external_roots(root, build_cache, &settings.languages.java.maven, trusted)
+        .into_iter()
+        .map(|dir| ide_core::canonicalize(&dir).unwrap_or(dir))
+        .filter(|dir| !dir.starts_with(root) && !root.starts_with(dir))
+        .collect()
+}
+
 /// Roots detected in the Maven modules outside `root` that the project links (linked POMs and,
 /// when trusted, `../` reactor modules), as IDEA gives such modules source folders of their own.
 /// Paths are absolute in `normalize` form (`Users/me/svc/src/main/java`), the form the UI
@@ -3959,11 +4017,7 @@ fn external_maven_roots(
     trusted: bool,
 ) -> Vec<SourceFolder> {
     let mut out: Vec<SourceFolder> = Vec::new();
-    for dir in ide_build::maven_external_roots(root, build_cache, &settings.languages.java.maven, trusted) {
-        let dir = ide_core::canonicalize(&dir).unwrap_or(dir);
-        if dir.starts_with(root) || root.starts_with(&dir) {
-            continue;
-        }
+    for dir in linked_maven_modules(root, settings, build_cache, trusted) {
         let base = dir.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_owned();
         for folder in ide_workspace::roots::detect(&dir) {
             let abs = if folder.path.is_empty() { base.clone() } else { format!("{base}/{}", folder.path) };
@@ -4401,6 +4455,7 @@ impl DocumentObserver for DeployObserver {
         if !self.trusted.load(Ordering::Acquire) {
             return;
         }
+        self.remote.note_saved(path);
         let (remote, settings, root, sink, path) =
             (self.remote.clone(), self.settings.clone(), self.root.clone(), self.sink.clone(), path.to_path_buf());
         self.runtime.spawn(async move {
@@ -4423,6 +4478,45 @@ impl DocumentObserver for UnityObserver {
             self.editor.refresh_soon();
         }
     }
+}
+
+/// Automatic upload set to Always: files other programs changed below the project.
+fn upload_external(
+    runtime: &tokio::runtime::Handle,
+    remote: Arc<ide_remote::RemoteService>,
+    settings: &SettingsStore,
+    root: PathBuf,
+    host: std::sync::Weak<Host>,
+    mut changed: Vec<PathBuf>,
+    sink: SharedSink,
+) {
+    let settings = settings.effective();
+    if changed.is_empty() || !ide_remote::RemoteService::uploads_external(&settings) {
+        return;
+    }
+    runtime.spawn(async move {
+        let expanded = tokio::task::spawn_blocking(move || {
+            // A folder moved into the project can arrive without events for its files.
+            let dirs: Vec<PathBuf> = changed.extract_if(.., |path| path.is_dir()).collect();
+            if !dirs.is_empty()
+                && let Some(project) = host.upgrade().and_then(|host| host.open_elsewhere(&root))
+            {
+                let excludes = project.exclude_globs();
+                let files = Mutex::new(Vec::new());
+                for dir in &dirs {
+                    ide_vfs::walk_files_below(&root, dir, &excludes, |path| files.lock().push(path.to_path_buf()));
+                }
+                changed.append(&mut files.into_inner());
+            }
+            (root, changed)
+        })
+        .await;
+        let Ok((root, changed)) = expanded else { return };
+        if let Some(result) = remote.on_external(&settings, &root, &changed).await {
+            let first = changed.first().cloned().unwrap_or_default();
+            notify_transfer(&sink, "Upload", &first, result);
+        }
+    });
 }
 
 fn delete_deployed(
@@ -4467,8 +4561,11 @@ mod vue_release_tests {
         std::fs::write(root.join("package.json"), r#"{"dependencies":{"vue":"^2.7.16"}}"#).unwrap();
         let app_data = root.join("data");
         let mut settings = ide_core::settings::Settings::default();
-        configure_vue_release(&mut settings, root, &app_data);
         let name = ide_tools::vue::SERVER;
+        let mut cfg: ide_language::LanguageServerConfig =
+            serde_json::from_value(serde_json::json!({ "name": name, "command": name })).unwrap();
+        configure_vue_release(&mut cfg, &mut settings, root, &app_data);
+        assert_eq!(cfg.install_hint, Some(ide_tools::vue::install_hint("3.0.x")));
         assert_eq!(
             ide_sdk::apply::tool_command(root, &settings, name),
             Some(ide_tools::vue::managed_command(&app_data, "3.0.x")),
@@ -4476,15 +4573,27 @@ mod vue_release_tests {
 
         let mut settings = ide_core::settings::Settings::default();
         settings.tool_downloads.vue_language_server_version = "3.1.2".into();
-        configure_vue_release(&mut settings, root, &app_data);
+        configure_vue_release(&mut cfg, &mut settings, root, &app_data);
+        assert_eq!(cfg.install_hint, Some(ide_tools::vue::install_hint("3.1.2")));
         assert_eq!(
             ide_sdk::apply::tool_command(root, &settings, name),
             Some(ide_tools::vue::managed_command(&app_data, "3.1.2")),
         );
 
         settings.tools.get_mut(name).unwrap().path = "custom-vue".into();
-        configure_vue_release(&mut settings, root, &app_data);
+        cfg.install_hint = None;
+        configure_vue_release(&mut cfg, &mut settings, root, &app_data);
+        assert_eq!(cfg.install_hint, None);
         assert_eq!(ide_sdk::apply::tool_command(root, &settings, name), Some(root.join("custom-vue")));
+
+        let mut settings = ide_core::settings::Settings::default();
+        cfg.name = "vtsls".into();
+        configure_vue_release(&mut cfg, &mut settings, root, &app_data);
+        assert_eq!(cfg.install_hint, None);
+        assert_eq!(
+            ide_sdk::apply::tool_command(root, &settings, name),
+            Some(ide_tools::vue::managed_command(&app_data, "3.0.x"))
+        );
     }
 }
 

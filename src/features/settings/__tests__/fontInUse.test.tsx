@@ -130,4 +130,35 @@ describe("font sections that follow another font show the font in use", () => {
     fireEvent.click(within(dialog).getByRole("checkbox", { name: "Use default code font" }));
     expect(fields(dialog, code)).toEqual({ font: "Cascadia Code", fallback: "Sarasa Mono SC", size: "17" });
   });
+
+  it("scrolls to and focuses the Chat font size control when opened as agents.chat#font", async () => {
+    const scrollIntoView = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      // Custom chat font enabled: focuses the editable Chat font size input.
+      current = setAt(current, "agents.chatUseUiFont", false) as Settings;
+      current = setAt(current, "agents.chatFontSize", 16) as Settings;
+      useProject.setState({ settings: current });
+      const dialog = await openPage("agents.chat#font");
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "center", inline: "nearest" });
+      await vi.waitFor(() => {
+        expect(within(dialog).getByLabelText("Chat font size", { selector: "input" })).toHaveFocus();
+      });
+
+      // Following interface font: focuses the enabled Use interface font checkbox instead of the disabled size input.
+      act(() => closeSettings());
+      cleanup();
+      scrollIntoView.mockClear();
+      current = setAt(current, "agents.chatUseUiFont", true) as Settings;
+      useProject.setState({ settings: current });
+      const dialogUi = await openPage("agents.chat#font");
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "center", inline: "nearest" });
+      await vi.waitFor(() => {
+        expect(within(dialogUi).getByRole("checkbox", { name: "Use interface font" })).toHaveFocus();
+      });
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
 });

@@ -44,9 +44,9 @@ import {
 import { iconResolver, selectedIconTheme, useIconThemes } from "../iconThemes";
 import { markerIcon, placeMarkers } from "../lineMarkerGutter";
 import { IconThemesDetails } from "../corePoints";
-import { SecretsDetails } from "../secrets";
+import { SecretGroupDetails, SecretsDetails } from "../secrets";
 import { handleRuntimeEvent, startRuntimeUi, statusMenuItems, usePluginStatusItems } from "../runtimeUi";
-import { evaluateWhen, getContext } from "@/platform/context";
+import { clearContext, evaluateWhen, getContext, setContext } from "@/platform/context";
 import { SettingsPageFocusContext } from "@/workbench/contributions";
 import { useTasks } from "@/workbench/tasks";
 import { defineBuiltinUiPoints } from "../points";
@@ -834,6 +834,39 @@ describe("bridge events", () => {
     }
   });
 
+  it("hides a declared status item while its `when` clause is false", () => {
+    usePlugins.setState({
+      plugins: [plugin({ id: "acme", name: "Acme" })],
+      ui: [
+        {
+          pluginId: "acme",
+          point: "statusBar",
+          key: "tool",
+          decl: {
+            id: "tool",
+            text: "Acme Tool",
+            align: "right",
+            priority: 90,
+            when: "workspaceContains:pom.xml",
+          },
+        },
+      ],
+    });
+    const stopProjection = syncProjection();
+    const stopRuntime = startRuntimeUi();
+    try {
+      expect(useContributions.getState().statusItems.has("plugin.acme/tool")).toBe(false);
+      act(() => setContext("workspaceContains:pom.xml", true));
+      expect(useContributions.getState().statusItems.has("plugin.acme/tool")).toBe(true);
+      act(() => setContext("workspaceContains:pom.xml", false));
+      expect(useContributions.getState().statusItems.has("plugin.acme/tool")).toBe(false);
+    } finally {
+      clearContext("workspaceContains:pom.xml");
+      stopRuntime();
+      stopProjection();
+    }
+  });
+
   it("executes host command requests through actions and returns plugin command results", async () => {
     const answerCommand = vi.fn().mockResolvedValue(undefined);
     const runCommand = vi.fn().mockResolvedValue("plugin result");
@@ -960,7 +993,15 @@ describe("bridge events", () => {
       actions: [],
     });
     expect(notes).toEqual([
-      { group: "plugins", level: "info", title: "Done", body: "3 words", verbatim: true, actions: [] },
+      {
+        muteId: "plugins:p:Done",
+        group: "plugins",
+        level: "info",
+        title: "Done",
+        body: "3 words",
+        verbatim: true,
+        actions: [],
+      },
     ]);
     handlePluginEvent({ type: "copyToClipboard", pluginId: "p", text: "https://github.com/o/r" });
     expect(writeText).toHaveBeenCalledWith("https://github.com/o/r");
@@ -1546,6 +1587,30 @@ describe("secrets", () => {
     await waitFor(() => expect(screen.getByText("Not set")).toBeInTheDocument());
     expect(await backend.secrets("ai")).toEqual([]);
   });
+
+  it("lists a group's stored entries and removes one", async () => {
+    const user = userEvent.setup();
+    const decl = { name: "credential", label: "Connection passwords" };
+    await backend.setSecret("db", "credential/one", "a");
+    await backend.setSecret("db", "credential/two", "b");
+    await backend.setSecret("db", "token", "c");
+    render(
+      <SecretGroupDetails
+        plugin={plugin({ id: "db" })}
+        items={[{ pluginId: "db", point: "secretGroups", key: "credential", decl }]}
+      />,
+    );
+    await user.click(await screen.findByText("Connection passwords"));
+    expect(await screen.findByText("one")).toBeInTheDocument();
+    expect(screen.queryByText("token")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Remove one" }));
+    await waitFor(() => expect(screen.queryByText("one")).not.toBeInTheDocument());
+    expect(screen.getByText("two")).toBeInTheDocument();
+    vi.spyOn(backend, "setSecret").mockRejectedValueOnce(new Error("keychain locked"));
+    await user.click(screen.getByRole("button", { name: "Remove two" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("keychain locked");
+  });
+
   it("translates plugin headings, badges and permissions on locale changes, preserving plugin text", async () => {
     const review = plugin({
       id: "review",

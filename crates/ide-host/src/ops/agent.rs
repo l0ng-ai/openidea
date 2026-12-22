@@ -12,13 +12,14 @@ use ide_agent::{
     AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog, AgentPluginPreview, AgentPluginSettings, AgentProbe,
     AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued, AgentRecordedChange, AgentRecoveryReport,
     AgentSkillMode, AgentSkillPolicy, AgentSkillState, AgentStagedAttachment, AgentTask, AutoMemoryMode, AutomationRun,
-    AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus,
-    CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
-    InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult,
-    McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentBatch, NewAgentBatchTarget,
-    NewAgentTask, ObservabilityCatalog, ObservabilityScope, OtelExportResult, PromoteAgentMemoryInput,
-    RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput, SessionObservabilityReport, SessionSchedule,
-    SessionScope, SkillsPolicy, WorkspaceObservabilityFilter, WorkspaceObservabilityReport,
+    AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace, ClaudeAuthStatus,
+    CopilotAuthStatus, CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession,
+    InstallAgentPluginRequest, InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource,
+    McpImportSelection, McpProbeResult, McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport,
+    NewAgentBatch, NewAgentBatchTarget, NewAgentTask, ObservabilityCatalog, ObservabilityScope, OtelExportResult,
+    PromoteAgentMemoryInput, RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput,
+    SessionObservabilityReport, SessionSchedule, SessionScope, SkillsPolicy, WorkspaceObservabilityFilter,
+    WorkspaceObservabilityReport,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
@@ -294,6 +295,23 @@ pub async fn agent_copilot_auth_status(host: &Host, window: &str) -> IdeResult<C
             Ok(ide_agent::copilot_auth_status_with(Some(&custom_dir), None, &cwd).await)
         }
     }
+}
+
+/// The account Claude Code agent `id` is signed in to; `None` when unknown.
+#[command(trust = outside_restricted)]
+pub async fn agent_claude_auth_status(host: &Host, window: &str, id: String) -> IdeResult<Option<ClaudeAuthStatus>> {
+    host.require_trust_if_project(window)?;
+    if let Ok(project) = host.project(window) {
+        let agents = project.agents.clone();
+        return host.blocking(move || Ok(agents.claude_auth_status(&id))).await;
+    }
+    let custom_dir = host.config_dir.join("agents");
+    let secrets = host.agent_secrets.clone();
+    let cwd = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
+    host.blocking(move || {
+        Ok(ide_agent::claude_auth_status_without_project(Some(&custom_dir), Some(secrets.as_ref()), &cwd, &id))
+    })
+    .await
 }
 
 const REMOTE_SESSION_ENV_VARS: [&str; 5] =
@@ -4184,6 +4202,7 @@ ide_command::domain!(
     agent_automation_set_enabled,
     agent_automation_snapshot,
     agent_checkout_branch,
+    agent_claude_auth_status,
     agent_cli_update_check,
     agent_commands,
     agent_copilot_auth_status,

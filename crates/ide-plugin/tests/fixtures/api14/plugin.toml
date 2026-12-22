@@ -17,6 +17,10 @@ label = "Token"
 schema = "settings.json"
 
 [[contributes.commands]]
+id = "connect-on-activate"
+title = "connect-on-activate"
+
+[[contributes.commands]]
 id = "ipc"
 title = "ipc"
 

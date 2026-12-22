@@ -33,6 +33,7 @@ use translate::{Translator, Update};
 
 use crate::SESSION_STATE_UPDATE;
 use crate::provider::ProviderSpec;
+use crate::security;
 
 /// How long the CLI gets to answer a control request.
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -345,6 +346,7 @@ struct Proc {
     /// Client permission requests in flight, by the CLI's request id.
     asks: Mutex<HashMap<String, CancellationToken>>,
     kill: CancellationToken,
+    stop_with_commands: Option<mpsc::Sender<oneshot::Sender<()>>>,
     pid: Option<u32>,
     shim_pid: Arc<AtomicU32>,
     next: AtomicU64,
@@ -857,6 +859,14 @@ impl Shim {
                 rt.block_on(proc.control(json!({ "subtype": "stop_task", "task_id": task }))).map_err(internal)?;
                 Ok(json!({}))
             }
+            "_openidea/stop_with_commands" => {
+                let session = self.session(&params)?;
+                rt.block_on(async {
+                    let _guard = session.starting.lock().await;
+                    session.stop_with_commands().await;
+                });
+                Ok(json!({}))
+            }
             "_openidea/rollback" => {
                 let session = self.session(&params)?;
                 let turns = params.get("turns").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -1073,6 +1083,7 @@ impl Session {
             pending: Mutex::new(HashMap::new()),
             asks: Mutex::new(HashMap::new()),
             kill: io.kill.clone(),
+            stop_with_commands: io.stop_with_commands,
             pid: io.pid,
             shim_pid: shim.pid.clone(),
             next: AtomicU64::new(1),
@@ -1133,7 +1144,10 @@ impl Session {
             }
         });
         // Stop ends the turn only: the client stops background tasks one by one.
-        let init = match proc.control(json!({ "subtype": "initialize", "perTaskStopAffordance": true })).await {
+        // Prompt suggestions stay off when the user's own Claude Code settings turn them off.
+        let hello =
+            json!({ "subtype": "initialize", "perTaskStopAffordance": true, "promptSuggestions": !self.ephemeral });
+        let init = match proc.control(hello).await {
             Ok(init) => init,
             Err(_) if !no_bypass && refused_root(&proc.output).await => {
                 tracing::info!("claude session {}: Claude Code runs as root; starting it without bypass mode", self.id);
@@ -1236,6 +1250,13 @@ impl Session {
                         let msg = json!({ "type": "assistant", "message": e.get("message"), "parent_tool_use_id": Value::Null });
                         updates.extend(st.tr.on_message(&msg));
                     }
+                    Some("system") if e.get("subtype").and_then(Value::as_str) == Some("compact_boundary") => {
+                        let n = |k: &str| e.pointer(&format!("/compactMetadata/{k}"));
+                        let msg = json!({ "type": "system", "subtype": "compact_boundary", "uuid": e.get("uuid"),
+                            "compact_metadata": { "pre_tokens": n("preTokens"), "post_tokens": n("postTokens"),
+                                "duration_ms": n("durationMs") } });
+                        updates.extend(st.tr.on_message(&msg));
+                    }
                     _ => {}
                 }
             }
@@ -1267,6 +1288,7 @@ impl Session {
             if st.cancel_at.take().is_some_and(|t| t.elapsed() < EARLY_CANCEL) {
                 return Ok(TurnEnd::Stop("cancelled"));
             }
+            st.tr.new_turn();
             let (tx, rx) = oneshot::channel();
             st.turn = Some(Turn {
                 uuids: vec![uuid],
@@ -1340,6 +1362,21 @@ impl Session {
         }
     }
 
+    async fn stop_with_commands(&self) {
+        // Take the process out of the session first so its exit isn't reported as a crash.
+        let old = self.st.lock().proc.take();
+        if let Some(proc) = old {
+            if let Some(stop) = &proc.stop_with_commands {
+                let (done, answer) = oneshot::channel();
+                if stop.send(done).await.is_ok() {
+                    let _ = answer.await;
+                }
+            }
+            proc.kill.cancel();
+            proc.end();
+        }
+    }
+
     async fn rollback(self: &Arc<Self>, turns: usize) -> Result<(), String> {
         let shim = self.shim().ok_or("closed")?;
         let _guard = self.starting.lock().await;
@@ -1370,6 +1407,7 @@ impl Session {
         if turns == 0 && next == start {
             return Ok(());
         }
+        self.stop_with_commands().await;
         shim.save_pending(&self.id, Some(&next));
         {
             let mut st = self.st.lock();
@@ -1386,7 +1424,12 @@ impl Session {
         if proc.kill.is_cancelled() || !current {
             return;
         }
-        let updates = self.st.lock().tr.stop_children();
+        let updates = {
+            let mut st = self.st.lock();
+            let mut updates = st.tr.stop_children();
+            updates.extend(st.tr.stop_compaction());
+            updates
+        };
         let Some(shim) = self.shim() else { return };
         shim.notify(updates);
         self.fail_turn(&exit_message(&proc.output.lock()));
@@ -1459,6 +1502,8 @@ impl Session {
                         st.sends_now = capabilities.iter().any(|c| c == "interrupt_send_now_v1");
                     }
                     Some("status") => {
+                        let cancelled = st.turn.as_ref().is_some_and(|t| t.cancelled);
+                        updates.extend(st.tr.on_compact_status(&msg, cancelled));
                         if let Some(mode) = msg.get("permissionMode").and_then(Value::as_str)
                             && mode != st.settings.mode
                         {
@@ -1497,6 +1542,18 @@ impl Session {
                     if let Some(mut report) = st.tr.on_rate_limit(&info) {
                         report.update["plan"] = json!(st.subscription);
                         updates.push(report);
+                    }
+                }
+                // Generated after the turn; it is about the conversation as it was then.
+                "prompt_suggestion" => {
+                    if st.turn.is_none()
+                        && let Some(text) = msg.get("suggestion").and_then(Value::as_str)
+                    {
+                        updates.push(Update {
+                            session: self.id.clone(),
+                            update: json!({ "sessionUpdate": "prompt_suggestions_update",
+                                "suggestions": [{ "prompt": [{ "type": "text", "text": text }] }] }),
+                        });
                     }
                 }
                 "command_lifecycle" => {
@@ -1611,9 +1668,13 @@ impl Session {
             };
             let n = |k: &str| usage.get(k).and_then(Value::as_u64);
             let (Some(used), Some(size)) = (n("totalTokens"), n("maxTokens").filter(|m| *m > 0)) else { return };
-            let update = me.st.lock().tr.on_context_usage(used, size);
+            let updates = {
+                let mut st = me.st.lock();
+                let usage = st.tr.on_context_usage(used, size);
+                std::iter::once(usage).chain(st.tr.on_compacted_usage(used)).collect()
+            };
             if let Some(shim) = me.shim() {
-                shim.notify(vec![update]);
+                shim.notify(updates);
             }
         });
     }
@@ -1696,18 +1757,17 @@ impl Session {
         shim.notify(std::mem::take(&mut updates));
         let token = CancellationToken::new();
         proc.asks.lock().insert(request_id.to_owned(), token.clone());
+        let explicit = explicit_ask(req);
         let ask = |call: Value, options: Value| {
+            let mut params = json!({ "sessionId": session, "toolCall": call, "options": options });
+            if let Some(explicit) = &explicit {
+                params["_meta"] = json!({ security::EXPLICIT_ASK: explicit });
+            }
             let client = client.clone();
             let token = token.clone();
-            let session = session.clone();
             async move {
-                let r: Result<Value, RpcError> = client
-                    .request(
-                        "session/request_permission",
-                        json!({ "sessionId": session, "toolCall": call, "options": options }),
-                        Some(token),
-                    )
-                    .await;
+                let r: Result<Value, RpcError> =
+                    client.request("session/request_permission", params, Some(token)).await;
                 r.ok()
                     .filter(|v| v.pointer("/outcome/outcome").and_then(Value::as_str) == Some("selected"))
                     .and_then(|v| v.pointer("/outcome/optionId").and_then(Value::as_str).map(str::to_owned))
@@ -1723,7 +1783,7 @@ impl Session {
                 },
             )
         } else {
-            let options = permission_options(&name);
+            let options = permission_options(&name, explicit.is_some());
             let chosen = ask(call, options).await;
             permission_result(&name, &input, &tool_use, req.get("permission_suggestions"), chosen.as_deref())
         };
@@ -1734,8 +1794,16 @@ impl Session {
     }
 }
 
-/// The options of a permission request for tool `name`.
-fn permission_options(name: &str) -> Value {
+/// Set when a hook or an `ask` rule of the user's Claude Code settings wants this call
+/// confirmed, which holds in every permission mode; with the reason the hook gives.
+fn explicit_ask(req: &Value) -> Option<Value> {
+    let kind = req.get("decision_reason_type").and_then(Value::as_str)?;
+    matches!(kind, "hook" | "rule").then(|| json!({ "reason": req.get("decision_reason") }))
+}
+
+/// The options of a permission request for tool `name`. An `explicit` ask comes again for
+/// every call, whatever the session allows.
+fn permission_options(name: &str, explicit: bool) -> Value {
     if name == "ExitPlanMode" {
         return json!([
             { "optionId": "plan-accept-edits", "name": "Yes, and accept edits", "kind": "allow_always" },
@@ -1743,11 +1811,12 @@ fn permission_options(name: &str) -> Value {
             { "optionId": "reject", "name": "No, keep planning", "kind": "reject_once" },
         ]);
     }
-    json!([
-        { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
-        { "optionId": "allow-always", "name": "Allow for this session", "kind": "allow_always" },
-        { "optionId": "reject", "name": "Reject", "kind": "reject_once" },
-    ])
+    let mut options = vec![json!({ "optionId": "allow", "name": "Allow", "kind": "allow_once" })];
+    if !explicit {
+        options.push(json!({ "optionId": "allow-always", "name": "Allow for this session", "kind": "allow_always" }));
+    }
+    options.push(json!({ "optionId": "reject", "name": "Reject", "kind": "reject_once" }));
+    Value::Array(options)
 }
 
 /// The CLI's `PermissionResult` for the option the user chose (`None`: cancelled).

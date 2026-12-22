@@ -458,6 +458,8 @@ const CARET_FLUSH_MS = 120;
 const CARET_SETTLE_MS = 600;
 /** How often the focused window's OS input state is sampled while a plugin watches it. */
 const INPUT_METHOD_POLL_MS = 250;
+/** Most changed files one `problems-changed-paths` event carries; more becomes `full`. */
+const MAX_PROBLEMS_PATHS = 256;
 
 let wanted = new Set<EventKind>();
 let queue: WorkbenchEvent[] = [];
@@ -465,6 +467,7 @@ let postTimer: ReturnType<typeof setTimeout> | null = null;
 let postDue = 0;
 let settleTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingCaret: { editor: TextEditorHandle; project: ProjectInfo | null; doc: number; path: string } | null = null;
+let pendingProblems: { paths: string[]; seen: Set<string>; full: boolean } | null = null;
 let inputMethodTimer: ReturnType<typeof setInterval> | null = null;
 let inputMethodRead = false;
 let inputMethodAnnounce = false;
@@ -490,6 +493,7 @@ function isCurrentCaret(caret: NonNullable<typeof pendingCaret>): boolean {
 function flush() {
   postTimer = null;
   if (pendingCaret && !isCurrentCaret(pendingCaret)) invalidateCaret();
+  pendingProblems = null;
   const batch = queue;
   queue = [];
   if (!batch.length) return;
@@ -678,11 +682,29 @@ function trackWorkbenchEvents(): () => void {
   // that draw them (Inspection Lens) re-read the snapshot when this fires. Typo and
   // other UI-side inspections publish through localDiagnostics instead, without an
   // `IdeEvent::diagnostics`, so wire both sources to the same notification.
-  const problemsChanged = () => {
-    if (wanted.has("problems-changed")) post({ kind: "problemsChanged" });
+  const problemsChanged = (path?: string) => {
+    const wantsLegacy = wanted.has("problems-changed");
+    const wantsPaths = wanted.has("problems-changed-paths");
+    if (!wantsLegacy && !wantsPaths) return;
+    if (wantsLegacy) post({ kind: "problemsChanged" });
+    if (!wantsPaths) return;
+    if (!pendingProblems) pendingProblems = { paths: [], seen: new Set(), full: false };
+    if (path === undefined || path === "") pendingProblems.full = true;
+    else if (!pendingProblems.full && !pendingProblems.seen.has(path)) {
+      if (pendingProblems.paths.length >= MAX_PROBLEMS_PATHS) pendingProblems.full = true;
+      else {
+        pendingProblems.seen.add(path);
+        pendingProblems.paths.push(path);
+      }
+    }
+    const value = pendingProblems.full ? { paths: [], full: true } : { paths: [...pendingProblems.paths], full: false };
+    const event: WorkbenchEvent = { kind: "problemsChangedPaths", value };
+    const queued = queue.findIndex((queued) => queued.kind === "problemsChangedPaths");
+    if (queued >= 0) queue[queued] = event;
+    else post(event);
   };
-  const offProblems = onIdeEvent("diagnostics", problemsChanged);
-  const offLocalProblems = onLocalDiagnostics(problemsChanged);
+  const offProblems = onIdeEvent("diagnostics", (e) => problemsChanged(e.path));
+  const offLocalProblems = onLocalDiagnostics((path) => problemsChanged(path));
   const offHttpEnv = onHttpEnvironmentChanged((path, environment) => {
     if (!wanted.has("http-environment-changed")) return;
     post({ kind: "httpEnvironmentChanged", value: { path, environment } });
@@ -702,6 +724,7 @@ function trackWorkbenchEvents(): () => void {
     if (postTimer) clearTimeout(postTimer);
     postTimer = null;
     invalidateCaret();
+    pendingProblems = null;
     queue = [];
   };
 }
@@ -709,7 +732,7 @@ function trackWorkbenchEvents(): () => void {
 const openPrompts = new Map<string, AbortController>();
 
 /** The user's answer in the shape `plugin_answer_prompt` takes: `null` when dismissed. */
-async function askUser(prompt: Prompt, signal: AbortSignal): Promise<string[] | null> {
+async function askUser(promptId: string, prompt: Prompt, signal: AbortSignal): Promise<string[] | null> {
   switch (prompt.kind) {
     case "pickFile":
     case "pickDirectory": {
@@ -738,6 +761,29 @@ async function askUser(prompt: Prompt, signal: AbortSignal): Promise<string[] | 
           });
         return null;
       }
+    }
+    case "searchPick": {
+      let sequence = 0;
+      const backend = pluginsBackend();
+      return pickItems({
+        title: prompt.title,
+        items: prompt.items,
+        multiple: prompt.multiple,
+        verbatim: true,
+        signal,
+        search: async (text, cursor, signal) => {
+          const request = ++sequence;
+          const cancel = () => void backend.pickerAction(promptId, { kind: "cancel", request }).catch(() => {});
+          signal.addEventListener("abort", cancel, { once: true });
+          try {
+            const page = await backend.pickerAction(promptId, { kind: "search", request, text, cursor });
+            if (!page) throw new Error(tx("Search failed"));
+            return page;
+          } finally {
+            signal.removeEventListener("abort", cancel);
+          }
+        },
+      });
     }
     case "quickPick": {
       // A plugin asks for a pick precisely so the user can choose from what it searched; the
@@ -797,12 +843,15 @@ async function answerPrompt(promptId: string, prompt: Prompt, pluginId: string) 
   const answer =
     prompt.kind === "netPermission"
       ? await askNetPermission(pluginId, prompt.host, prompt.sessionOnly, controller.signal)
-      : await askUser(prompt, controller.signal);
+      : await askUser(promptId, prompt, controller.signal);
   openPrompts.delete(promptId);
   if (controller.signal.aborted) return;
-  await pluginsBackend()
-    .answerPrompt(promptId, answer)
-    .catch(() => {});
+  const backend = pluginsBackend();
+  if (prompt.kind === "searchPick") {
+    await backend.pickerAction(promptId, { kind: "finish", keys: answer }).catch(() => {});
+  } else {
+    await backend.answerPrompt(promptId, answer).catch(() => {});
+  }
 }
 
 /** Answers a plugin's request to this window's Commit view (`commit` API). */
@@ -1222,12 +1271,15 @@ export function handlePluginRequest(e: PluginEvent): boolean {
     case "notification": {
       const plugin = usePlugins.getState().plugins.find((p) => p.id === e.pluginId);
       const name = plugin?.name ?? e.pluginId;
+      const title = e.title || name;
       const icon = e.level === "info" && plugin?.icon ? pluginIconName(e.pluginId, plugin.icon) : undefined;
       notifications().notify({
+        // Not a key: a plugin's next notification with this title must not replace this one.
+        muteId: `plugins:${e.pluginId}:${title}`,
         group: "plugins",
         level: e.level,
         ...(icon ? { icon } : {}),
-        title: e.title || name,
+        title,
         body: e.body || undefined,
         verbatim: true,
         actions: e.actions.map((a) => ({
@@ -1254,7 +1306,9 @@ export function handlePluginRequest(e: PluginEvent): boolean {
 
 /** A remote window's plugin code runs on its server: what it opens here, the user confirms first. */
 async function openRemoteUrl(pluginId: string, url: string) {
-  if (isOpenable(url) && (await confirmRemoteOpen(pluginId, url))) await openExternalUrl(url);
+  if (isOpenable(url) && (await confirmRemoteOpen(pluginId, url))) {
+    await openExternalUrl(url);
+  }
 }
 
 /** A remote window's plugin code runs on its server: what it copies here, the user confirms first. */

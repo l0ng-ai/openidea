@@ -292,9 +292,9 @@ export function debugConsoleUrl(e: { metaKey: boolean; ctrlKey: boolean; shiftKe
   return true;
 }
 
-export async function openUrl(url: string): Promise<void> {
+export async function openUrl(url: string, allowHandlers = false): Promise<void> {
   try {
-    await openExternalUrl(url);
+    await openExternalUrl(url, allowHandlers ? { allowHandlers: true } : undefined);
   } catch (e) {
     notifications().notify({ group: "run", level: "error", title: "Cannot open link", body: String(e) });
   }

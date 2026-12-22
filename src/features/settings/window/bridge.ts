@@ -50,6 +50,7 @@ export type ActionInfo = Pick<
   | "keyWhen"
   | "sharedKeyWhen"
   | "keywords"
+  | "verbatim"
   | "hidden"
   | "keymap"
 >;
@@ -65,6 +66,7 @@ export interface ForwardedNotification {
   body?: string;
   group: string;
   key?: string;
+  muteId?: string;
   icon?: string;
   verbatim?: boolean;
   suppressGroupAction?: boolean;
@@ -87,7 +89,7 @@ export function settingsWindowParent(label = currentLabel()): string | null {
 
 export function describeActions(actions: Iterable<Action> = allActions()): ActionInfo[] {
   return [...actions].map(
-    ({ id, title, category, description, icon, when, keyWhen, sharedKeyWhen, keywords, hidden, keymap }) => ({
+    ({ id, title, category, description, icon, when, keyWhen, sharedKeyWhen, keywords, verbatim, hidden, keymap }) => ({
       id,
       title,
       category,
@@ -97,6 +99,7 @@ export function describeActions(actions: Iterable<Action> = allActions()): Actio
       keyWhen,
       sharedKeyWhen,
       keywords,
+      verbatim,
       hidden,
       keymap,
     }),
@@ -269,6 +272,7 @@ export function installNotificationForwarder(parent: string): () => void {
         body: n.body,
         group: n.group,
         key: n.key,
+        muteId: n.muteId,
         icon: n.icon,
         verbatim: n.verbatim,
         suppressGroupAction: n.suppressGroupAction,

@@ -9,7 +9,6 @@ import com.android.ide.common.rendering.api.ResourceReference;
 import com.android.ide.common.rendering.api.ResourceValue;
 import com.android.layoutlib.bridge.Bridge;
 import com.android.resources.ResourceType;
-import java.io.IOException;
 import java.io.StringReader;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -17,15 +16,11 @@ import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Enumeration;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
 import org.kxml2.io.KXmlParser;
 import org.xmlpull.v1.XmlPullParser;
 
@@ -70,17 +65,14 @@ public final class PreviewLayoutlibCallback extends LayoutlibCallback {
     }
 
     private void indexAllRClasses() {
-        Set<String> rInnerClassNames = new LinkedHashSet<>();
-        for (Path entry : projectClassLoader.getAcceptedEntries()) {
-            if (Files.isDirectory(entry)) {
-                scanDirectoryForRClasses(entry, entry, rInnerClassNames);
-            } else if (Files.isRegularFile(entry) && entry.getFileName().toString().endsWith(".jar")) {
-                scanJarForRClasses(entry, rInnerClassNames);
-            }
+        if (projectClassLoader.isRClassesIndexed()) {
+            return;
         }
+        List<String> rInnerClassNames = projectClassLoader.getRInnerClassNames();
         int registered = 0;
         int assigned = 0;
-        // First pass: register or assign IDs for all non-styleable R$* classes (including attr).
+        // Register or assign IDs for all pre-discovered non-styleable R$* classes (including attr)
+        // without re-opening classpath JARs on every render.
         for (String className : rInnerClassNames) {
             int dollar = className.lastIndexOf('$');
             if (dollar < 0) {
@@ -116,41 +108,9 @@ public final class PreviewLayoutlibCallback extends LayoutlibCallback {
             } catch (Throwable ignored) {
             }
         }
+        projectClassLoader.markRClassesIndexed();
         System.err.println("[preview] Indexed " + registered + " R.* resource IDs (" + assigned
                 + " dynamically assigned) from " + rInnerClassNames.size() + " R$* classes");
-    }
-
-    private static void scanDirectoryForRClasses(Path root, Path current, Set<String> out) {
-        try (var stream = Files.walk(current)) {
-            stream.filter(Files::isRegularFile).forEach(p -> {
-                String rel = root.relativize(p).toString().replace('\\', '/');
-                maybeCollectRClass(rel, out);
-            });
-        } catch (IOException ignored) {
-        }
-    }
-
-    private static void scanJarForRClasses(Path jar, Set<String> out) {
-        try (ZipFile zip = new ZipFile(jar.toFile())) {
-            Enumeration<? extends ZipEntry> entries = zip.entries();
-            while (entries.hasMoreElements()) {
-                maybeCollectRClass(entries.nextElement().getName(), out);
-            }
-        } catch (IOException ignored) {
-        }
-    }
-
-    private static void maybeCollectRClass(String entryName, Set<String> out) {
-        if (!entryName.endsWith(".class")) {
-            return;
-        }
-        int slash = entryName.lastIndexOf('/');
-        String simple = slash >= 0 ? entryName.substring(slash + 1) : entryName;
-        if (!simple.startsWith("R$")) {
-            return;
-        }
-        String className = entryName.substring(0, entryName.length() - ".class".length()).replace('/', '.');
-        out.add(className);
     }
 
     @Override

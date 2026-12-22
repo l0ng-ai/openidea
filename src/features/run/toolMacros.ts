@@ -22,14 +22,16 @@ const within = (path: string, root: string) => path === root || path.startsWith(
 const relative = (path: string, root: string) => path.slice(root.length).replace(/^\//, "");
 const join = (root: string, path: string) => (path ? root.replace(/\/$/, "") + "/" + path : root);
 
-async function fileEncoding(file: string, root: string) {
-  const openEncoding = maybeEditorService()?.openEncoding?.(file);
-  if (openEncoding) return openEncoding.toUpperCase();
-  const { data } = await call(commands.fsReadRange(file, 0, 3));
-  const bytes = atob(data);
-  if (bytes.startsWith("\xff\xfe")) return "UTF-16LE";
-  if (bytes.startsWith("\xfe\xff")) return "UTF-16BE";
-  if (bytes.startsWith("\xef\xbb\xbf")) return "UTF-8";
+async function fileEncoding(file: string, root: string, isDir: boolean) {
+  if (!isDir) {
+    const openEncoding = maybeEditorService()?.openEncoding?.(file);
+    if (openEncoding) return openEncoding.toUpperCase();
+    const { data } = await call(commands.fsReadRange(file, 0, 3));
+    const bytes = atob(data);
+    if (bytes.startsWith("\xff\xfe")) return "UTF-16LE";
+    if (bytes.startsWith("\xfe\xff")) return "UTF-16BE";
+    if (bytes.startsWith("\xef\xbb\xbf")) return "UTF-8";
+  }
   const prefs = editorPrefs().encodings;
   const mapped = Object.keys(prefs.mappings)
     .filter((path) => within(file, join(root, path)))
@@ -41,7 +43,7 @@ async function fileEncoding(file: string, root: string) {
   ).toUpperCase();
 }
 
-async function moduleFile(file: string, root: string, detected: string[]) {
+async function moduleFile(startDir: string, root: string, detected: string[]) {
   const markers = [
     "pom.xml",
     "build.gradle.kts",
@@ -53,8 +55,8 @@ async function moduleFile(file: string, root: string, detected: string[]) {
     "pyproject.toml",
   ];
   const paths: string[] = [];
-  if (within(file, root)) {
-    for (let dir = parent(file); within(dir, root); dir = parent(dir)) {
+  if (within(startDir, root)) {
+    for (let dir = startDir; within(dir, root); dir = parent(dir)) {
       const match = detected.find((p) => parent(p) === dir);
       if (match) {
         if (!paths.length) return match;
@@ -86,7 +88,7 @@ export async function resolveToolMacros(ctx: MacroContext, fields: string[], tit
   for (const name of names) if (!known.has(name)) unavailable(name);
   for (const key of keys) if (key === "UnixSeparators" || key === "FileDirPathFromParent") unavailable(key);
   const file = ctx.filePath ?? "";
-  const dir = file ? parent(file) : "";
+  const dir = file && !ctx.fileIsDir ? parent(file) : file;
   const project = useProject.getState().project;
   const root = projectFolder(project, file)?.root ?? ctx.projectRoot;
   const os = hostOs();
@@ -110,10 +112,15 @@ export async function resolveToolMacros(ctx: MacroContext, fields: string[], tit
     if (uses("USER_HOME")) values.USER_HOME = await paths.homeDir();
     if (uses("TempDir")) values.TempDir = await paths.tempDir();
   }
-  if (uses("FileEncoding")) values.FileEncoding = await fileEncoding(file, ctx.projectRoot);
+  if (uses("FileEncoding")) values.FileEncoding = await fileEncoding(file, ctx.projectRoot, !!ctx.fileIsDir);
   if (uses("FileFQPackage", "FilePackage", "FileClass")) {
     const ed = activeEditor();
-    const source = ed?.ctx.path === file ? ed.view.state.doc.toString() : await call(commands.fsReadText(file));
+    // A folder has no source text: empty package, no class.
+    const source = ctx.fileIsDir
+      ? ""
+      : ed?.ctx.path === file
+        ? ed.view.state.doc.toString()
+        : await call(commands.fsReadText(file));
     const code = source.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, " ");
     const pkg = /^\s*package\s+([\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*)/mu.exec(code)?.[1] ?? "";
     values.FileFQPackage = pkg;
@@ -152,7 +159,7 @@ export async function resolveToolMacros(ctx: MacroContext, fields: string[], tit
   ) {
     const roots = currentRoots();
     const marker = await moduleFile(
-      file || join(root, "_"),
+      dir || root,
       root,
       roots.flatMap((r) => (r.detectedFrom ? [join(ctx.projectRoot, r.detectedFrom)] : [])),
     );
@@ -172,7 +179,7 @@ export async function resolveToolMacros(ctx: MacroContext, fields: string[], tit
     const sources = roots
       .filter((r) => r.kind === "source" || r.kind === "test")
       .map((r) => join(ctx.projectRoot, r.path));
-    const conventional = /^(.*\/src\/(?:main|test)\/(?:java|scala|kotlin|groovy))\//.exec(file)?.[1];
+    const conventional = /^(.*\/src\/(?:main|test)\/(?:java|scala|kotlin|groovy))\//.exec(file + "/")?.[1];
     if (conventional && !sources.includes(conventional)) sources.push(conventional);
     const entry = sources.filter((s) => within(file, s)).sort((a, b) => b.length - a.length)[0];
     const all = sources.join(sep);

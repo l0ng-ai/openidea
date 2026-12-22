@@ -66,6 +66,13 @@
   font-size: var(--fs-ui);
 }
 
+.suspendRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+}
+
 .bpActions {
   display: flex;
   flex-direction: column;

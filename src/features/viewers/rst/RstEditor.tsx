@@ -101,7 +101,7 @@ function RstPreview({ path, sourcePath }: { path: string; sourcePath: string }) 
     e.preventDefault();
     const target = resolveLink(path, a.getAttribute("href") ?? "");
     if (!target) return;
-    if (target.kind === "external") void openExternalUrl(target.url);
+    if (target.kind === "external") void openExternalUrl(target.url, { allowHandlers: true });
     else if (target.kind === "anchor") scrollTo(target.id);
     else if (target.path === path && target.anchor) scrollTo(target.anchor);
     else

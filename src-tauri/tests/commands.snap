@@ -20,6 +20,7 @@ agent_before_text                            trusted            project_host bin
 agent_cancel                                 always             project_host bindings sync
 agent_changes                                trusted            project_host bindings async
 agent_checkout_branch                        trusted            project_host bindings async
+agent_claude_auth_status                     outside_restricted project_host bindings async
 agent_cli_install                            trusted            project_host bindings async
 agent_cli_remove_managed                     trusted            project_host bindings async
 agent_cli_update                             trusted            project_host bindings async
@@ -155,9 +156,17 @@ android_preview_clear_cache                  trusted            project_host bin
 android_preview_download_jdk                 trusted            project_host bindings async
 android_preview_image_vectors                always             project_host bindings async
 android_preview_install_engine               trusted            project_host bindings async
+android_preview_key                          trusted            project_host bindings async
 android_preview_list_previews                trusted            project_host bindings async
 android_preview_render                       trusted            project_host bindings async
+android_preview_session_info                 trusted            project_host bindings async
+android_preview_session_start                trusted            project_host bindings async
+android_preview_session_stop                 trusted            project_host bindings async
+android_preview_set_clock_time               trusted            project_host bindings async
 android_preview_status                       always             project_host bindings async
+android_preview_stream_frames                trusted            project_host bindings async
+android_preview_touch                        trusted            project_host bindings async
+android_preview_update_animation_states      trusted            project_host bindings async
 android_run_targets                          trusted            desktop      bindings async
 android_sdk_status                           always             project_host bindings async
 android_stop_emulator                        trusted            desktop      bindings async
@@ -379,6 +388,7 @@ doc_reload_from_disk                         always             project_host bin
 doc_remember_encoding                        always             project_host bindings async
 doc_save                                     always             project_host bindings async
 doc_save_as                                  always             project_host bindings async
+doc_script_ranges                            always             project_host bindings async
 doc_selection_ranges                         always             project_host bindings async
 doc_set_bom                                  always             project_host bindings async
 doc_set_encoding                             always             project_host bindings async
@@ -479,6 +489,9 @@ history_put_label                            always             project_host bin
 history_restore                              always             project_host bindings async
 host_end_process                             trusted            project_host bindings async
 host_metrics                                 always             project_host bindings async
+http_cookie_delete                           trusted            project_host bindings async
+http_cookies                                 trusted            project_host bindings async
+http_cookies_clear                           trusted            project_host bindings async
 http_curl                                    trusted            project_host bindings async
 http_environment_file                        trusted            project_host bindings async
 http_environment_sources                     trusted            project_host bindings async
@@ -596,6 +609,7 @@ lsp_restart                                  outside_project    project_host bin
 lsp_restart_named                            trusted            project_host bindings async
 lsp_restore_revision                         trusted            project_host bindings sync
 lsp_semantic_tokens                          trusted_file       project_host bindings async
+lsp_semantic_tokens_range                    trusted_file       project_host bindings async
 lsp_servers                                  always             project_host bindings sync
 lsp_signature_help                           trusted_file       project_host bindings async
 lsp_signature_info                           trusted_file       project_host bindings async
@@ -735,6 +749,7 @@ plugin_navigation_invalidate                 trusted            project_host bin
 plugin_navigation_markers                    trusted            project_host bindings async
 plugin_net_setting_host                      always             desktop      bindings async
 plugin_parse_test_results                    trusted            project_host bindings async
+plugin_picker_action                         trusted            project_host bindings async
 plugin_post_events                           trusted            project_host bindings async
 plugin_prepare_debug_run                     trusted            project_host bindings async
 plugin_preview_install                       always             desktop      bindings async
@@ -939,6 +954,7 @@ settings_get                                 always             project_host bin
 settings_get_global                          always             project_host bindings async
 settings_import                              always             desktop      bindings async
 settings_list_jetbrains_ides                 always             desktop      bindings async
+settings_project_blocked_commands            always             project_host bindings async
 settings_read_jetbrains                      always             desktop      bindings async
 settings_removed_theme                       always             project_host bindings sync
 settings_set                                 always             project_host bindings async
@@ -1219,7 +1235,7 @@ window_flash_taskbar                         always             desktop      bin
 window_group_cancel_close                    always             desktop      bindings sync
 window_group_close                           always             desktop      bindings sync
 window_group_close_tabs                      always             desktop      bindings async
-window_group_current                         always             desktop      bindings sync
+window_group_current                         always             desktop      bindings async
 window_group_detach                          always             desktop      bindings async
 window_group_hibernate                       always             desktop      bindings sync
 window_group_join                            always             desktop      bindings async

@@ -3,7 +3,7 @@
 use crate::Host;
 use ide_command::command;
 use ide_core::{IdeResult, IpcPath, Location, RequestId};
-use ide_http::{EnvSearch, HistoryEntry, HttpEnvironmentSource, HttpExchange, HttpRequestBlock};
+use ide_http::{EnvSearch, HistoryEntry, HttpCookie, HttpEnvironmentSource, HttpExchange, HttpRequestBlock};
 use std::path::{Path, PathBuf};
 
 use super::blocking;
@@ -109,6 +109,8 @@ pub async fn http_execute(
     let overrides_prepare = overrides;
     let globals_prepare = globals.clone();
     let cancel_prepare = cancel.clone();
+    let cookies = project.http_cookies.clone();
+    let cookies_prepare = cookies.clone();
     // Scripts run on the blocking pool. The globals lock is not held across the send.
     let result = async {
         let prepared = blocking(move || {
@@ -123,13 +125,14 @@ pub async fn http_execute(
                     env_file: env_path_prepare.as_deref(),
                     env_mount: ctx.mount_root.as_deref(),
                     env_dir: env_dir_prepare.as_deref(),
+                    cookies: Some(&cookies_prepare),
                 },
                 &globals_prepare,
                 &cancel_prepare,
             )
         })
         .await?;
-        ide_http::execute_prepared(prepared, path.as_deref(), &globals, &cancel).await
+        ide_http::execute_prepared(prepared, path.as_deref(), &globals, Some(cookies), &cancel).await
     }
     .await;
     host.end_request(request);
@@ -163,6 +166,32 @@ pub async fn http_history_clear(host: &Host, window: &str) -> IdeResult<()> {
     blocking(move || history.clear()).await
 }
 
+/// The project's cookie jar: cookies kept between requests, oldest first.
+#[command(trust = trusted)]
+pub async fn http_cookies(host: &Host, window: &str) -> IdeResult<Vec<HttpCookie>> {
+    let cookies = host.project(window)?.http_cookies.clone();
+    blocking(move || Ok(cookies.list())).await
+}
+
+/// Deletes the cookie `name` of `domain` and `path` from the project's cookie jar.
+#[command(trust = trusted)]
+pub async fn http_cookie_delete(
+    host: &Host,
+    window: &str,
+    name: String,
+    domain: String,
+    path: String,
+) -> IdeResult<()> {
+    let cookies = host.project(window)?.http_cookies.clone();
+    blocking(move || cookies.remove(&name, &domain, &path)).await
+}
+
+#[command(trust = trusted)]
+pub async fn http_cookies_clear(host: &Host, window: &str) -> IdeResult<()> {
+    let cookies = host.project(window)?.http_cookies.clone();
+    blocking(move || cookies.clear()).await
+}
+
 /// Convert to cURL and Copy: request `index` of `text` (the editor buffer of `path`), with
 /// the variables of `env` substituted, as a cURL command.
 #[command(trust = trusted)]
@@ -176,7 +205,9 @@ pub async fn http_curl(
     #[default] env_dir: Option<IpcPath>,
 ) -> IdeResult<String> {
     let ctx = env_context(host, window, path.as_deref());
-    let globals = host.project(window).map(|p| p.http_globals.lock().clone()).unwrap_or_default();
+    let project = host.project(window).ok();
+    let globals = project.as_ref().map(|p| p.http_globals.lock().clone()).unwrap_or_default();
+    let cookies = project.map(|p| p.http_cookies.clone());
     blocking(move || {
         ide_http::curl(
             &ide_http::RunInput {
@@ -189,6 +220,7 @@ pub async fn http_curl(
                 env_file: None,
                 env_mount: ctx.mount_root.as_deref(),
                 env_dir: env_dir.as_deref(),
+                cookies: cookies.as_ref(),
             },
             &globals,
         )
@@ -605,7 +637,10 @@ pub fn http_from_curl(command: String) -> Option<String> {
 }
 
 ide_command::domain!(
-    http: http_curl,
+    http: http_cookie_delete,
+    http_cookies,
+    http_cookies_clear,
+    http_curl,
     http_environment_file,
     http_environment_sources,
     http_environments,

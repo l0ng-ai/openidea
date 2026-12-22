@@ -67,6 +67,7 @@ import {
 import { JsonValueEditor, JsonValueWindow, type JsonEditorApi } from "./JsonValueEditor";
 import styles from "./Database.module.css";
 import { tx, txPart } from "@/platform/i18n";
+import { formatBinding } from "@/platform/keymap";
 
 export type DataPanel = "record" | "value" | "aggregates";
 
@@ -277,6 +278,7 @@ export interface DataViewProps extends Pick<
   | "loadFull"
   | "initialScrollLeft"
   | "onHorizontalScroll"
+  | "onReachEnd"
 > {
   columns: readonly GridColumn[];
   rowCount: number;
@@ -544,6 +546,7 @@ export function DataView(props: DataViewProps) {
             filtered={(col) => filter.has(col)}
             initialScrollLeft={props.initialScrollLeft}
             onHorizontalScroll={props.onHorizontalScroll}
+            onReachEnd={!order ? props.onReachEnd : undefined}
           />
           {filter.size > 0 && (
             <div className={styles.filterPill} role="status">
@@ -666,7 +669,7 @@ function GridSearchBar(props: {
             id: "case",
             icon: "case",
             title: "Match Case",
-            shortcut: "⌥C",
+            shortcut: formatBinding("Alt+C"),
             pressed: search.options.caseSensitive,
             onToggle: () => toggle("caseSensitive"),
           },
@@ -674,7 +677,7 @@ function GridSearchBar(props: {
             id: "word",
             icon: "word",
             title: "Words",
-            shortcut: "⌥W",
+            shortcut: formatBinding("Alt+W"),
             pressed: search.options.wholeWord,
             onToggle: () => toggle("wholeWord"),
           },
@@ -682,7 +685,7 @@ function GridSearchBar(props: {
             id: "regex",
             icon: "regex",
             title: "Regex",
-            shortcut: "⌥X",
+            shortcut: formatBinding("Alt+X"),
             pressed: search.options.regex,
             onToggle: () => toggle("regex"),
           },
@@ -694,7 +697,7 @@ function GridSearchBar(props: {
       <IconButton
         icon="arrow-up"
         title="Previous Occurrence"
-        shortcut="⇧↵"
+        shortcut={formatBinding("Shift+Enter")}
         size="small"
         disabled={count === 0}
         onClick={onPrevious}

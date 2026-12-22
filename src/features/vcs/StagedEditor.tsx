@@ -194,7 +194,11 @@ function StagedEditor({ input }: { input: EditorInput }) {
           {tx("Loading…")}
         </div>
       )}
-      {find.pane !== null && <div className={diffStyles.findRow}>{find.panel()}</div>}
+      {find.isOpen() && (
+        <div className={diffStyles.findRow}>
+          <div>{find.panel()}</div>
+        </div>
+      )}
       <div className={styles.editor} ref={host} />
     </div>
   );

@@ -50,6 +50,16 @@ export function isUntaggedImage(i: DockerImage): boolean {
   return (!i.repository || i.repository === "<none>") && (!i.tag || i.tag === "<none>");
 }
 
+/**
+ * What a delete sends for an image row: its `repository:tag`, so that only this tag goes
+ * (the image goes with its last tag), as IDEA and `docker rmi app:1.0` do; the id when it
+ * has no tag. Deleting by id refuses an image with several tags, and forced removes them all.
+ */
+export function imageRemovalRef(i: DockerImage): string {
+  const tagged = !!i.repository && i.repository !== "<none>" && !!i.tag && i.tag !== "<none>";
+  return tagged ? `${i.repository}:${i.tag}` : i.id;
+}
+
 export function imageRef(i: DockerImage): string {
   if (!i.repository || i.repository === "<none>") return shortId(i.id);
   return !i.tag || i.tag === "<none>" ? i.repository : `${i.repository}:${i.tag}`;

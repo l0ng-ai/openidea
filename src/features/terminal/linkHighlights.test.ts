@@ -2,6 +2,7 @@
 import { Terminal, type IDecoration, type IDecorationOptions } from "@xterm/xterm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLinkHighlights, xtermLinksAt } from "./linkHighlights";
+import type { TerminalLink } from "./links";
 import { buildLinkColor } from "./theme";
 
 const mock = vi.hoisted(() => ({ highlightHyperlinks: true }));
@@ -185,6 +186,23 @@ describe("terminal link highlights", () => {
       { line: 0, x: 19, width: 1, fg: "#112233" },
       { line: 1, x: 0, width: 20, fg: "#112233" },
       { line: 2, x: 0, width: 17, fg: "#112233" },
+    ]);
+  });
+
+  it("highlights only URLs on a long wrapped line and keeps file:// hover locations", async () => {
+    const term = createTerm(80, 4);
+    const links = installLinkHighlights(term, () => "#112233");
+    await write(term, `${"a".repeat(1200)} https://a.dev/x src/main.rs:10:5 file:///tmp/a.ts:2:3`);
+    links.update();
+    expect(live()).toEqual([{ line: 15, x: 1, width: 15, fg: "#112233" }]);
+    const activated: TerminalLink[] = [];
+    const found = xtermLinksAt(term, 16, (l) => activated.push(l))!;
+    expect(found.map((l) => l.text)).toEqual(["https://a.dev/x", "src/main.rs:10:5", "file:///tmp/a.ts:2:3"]);
+    found[1]!.activate(new MouseEvent("click"), found[1]!.text);
+    found[2]!.activate(new MouseEvent("click"), found[2]!.text);
+    expect(activated).toEqual([
+      expect.objectContaining({ kind: "file", path: "src/main.rs", line: 10, col: 5 }),
+      expect.objectContaining({ kind: "file", path: "/tmp/a.ts", line: 2, col: 3 }),
     ]);
   });
 
