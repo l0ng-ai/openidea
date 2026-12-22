@@ -46,7 +46,7 @@ import { markerIcon, placeMarkers } from "../lineMarkerGutter";
 import { IconThemesDetails } from "../corePoints";
 import { SecretsDetails } from "../secrets";
 import { handleRuntimeEvent, startRuntimeUi, statusMenuItems, usePluginStatusItems } from "../runtimeUi";
-import { evaluateWhen, getContext } from "@/platform/context";
+import { clearContext, evaluateWhen, getContext, setContext } from "@/platform/context";
 import { SettingsPageFocusContext } from "@/workbench/contributions";
 import { useTasks } from "@/workbench/tasks";
 import { defineBuiltinUiPoints } from "../points";
@@ -829,6 +829,39 @@ describe("bridge events", () => {
       expect(withText.querySelector("svg circle")).not.toBeNull();
     } finally {
       handleRuntimeEvent({ type: "statusItemChanged", pluginId: "acme", id: "tool", item: null });
+      stopRuntime();
+      stopProjection();
+    }
+  });
+
+  it("hides a declared status item while its `when` clause is false", () => {
+    usePlugins.setState({
+      plugins: [plugin({ id: "acme", name: "Acme" })],
+      ui: [
+        {
+          pluginId: "acme",
+          point: "statusBar",
+          key: "tool",
+          decl: {
+            id: "tool",
+            text: "Acme Tool",
+            align: "right",
+            priority: 90,
+            when: "workspaceContains:pom.xml",
+          },
+        },
+      ],
+    });
+    const stopProjection = syncProjection();
+    const stopRuntime = startRuntimeUi();
+    try {
+      expect(useContributions.getState().statusItems.has("plugin.acme/tool")).toBe(false);
+      act(() => setContext("workspaceContains:pom.xml", true));
+      expect(useContributions.getState().statusItems.has("plugin.acme/tool")).toBe(true);
+      act(() => setContext("workspaceContains:pom.xml", false));
+      expect(useContributions.getState().statusItems.has("plugin.acme/tool")).toBe(false);
+    } finally {
+      clearContext("workspaceContains:pom.xml");
       stopRuntime();
       stopProjection();
     }

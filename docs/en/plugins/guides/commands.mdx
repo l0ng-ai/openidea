@@ -279,9 +279,12 @@ tooltip = "Current branch" # up to 1 KiB
 command = "refresh"        # one of the plugin's commands, run on click
 align = "right"            # left or right (default right)
 priority = 100             # 0–1000
+when = "workspaceContains:pom.xml" # API 1.26: while false the item is hidden
 ```
 
-A declared item shows before the code runs. From code:
+A declared item shows before the code runs. `when` is re-evaluated as files and context
+keys change; a hidden item's click target is gone with it, and an item the code sets with
+`set_status_item` is unaffected. From code:
 
 - `host::set_status_item(id, &StatusItem { text, tooltip, command })` shows or updates an
   item in every window (at most 8 per plugin; kept while the plugin is idle);
