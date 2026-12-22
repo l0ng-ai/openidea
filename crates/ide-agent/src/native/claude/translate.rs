@@ -26,6 +26,7 @@ struct ToolUse {
     emitted: bool,
 }
 
+#[derive(Default)]
 struct Child {
     /// The session that launched it.
     parent: String,
@@ -35,6 +36,25 @@ struct Child {
     /// in its tool result.
     background: Option<bool>,
     done: bool,
+    run: Option<ChildRun>,
+    /// Permission requests can overlap. Each decrements the count when answered or cancelled,
+    /// even after finish_child closes the run.
+    requests: usize,
+}
+
+struct ChildRun {
+    run_id: Option<String>,
+    tool_use_id: Option<String>,
+}
+
+impl Child {
+    fn state_update(&self, session: &str) -> Update {
+        let state = if self.requests > 0 { "requires_action" } else { "running" };
+        Update {
+            session: self.parent.clone(),
+            update: json!({ "sessionUpdate": "subagent_update", "sessionId": session, "state": { "state": state } }),
+        }
+    }
 }
 
 /// The compaction reported last, for what still comes about it.
@@ -281,10 +301,7 @@ impl Translator {
             if !fresh {
                 return Vec::new();
             }
-            self.children.insert(
-                id.clone(),
-                Child { parent: session.to_owned(), last_text: String::new(), background: None, done: false },
-            );
+            self.children.insert(id.clone(), Child { parent: session.to_owned(), ..Child::default() });
             let s = |k: &str| input.get(k).and_then(Value::as_str);
             let mut announce = json!({
                 "sessionUpdate": "subagent_update", "sessionId": id,
@@ -369,6 +386,13 @@ impl Translator {
             (tool.name.clone(), tool.input.clone(), tool.session.clone(), tool.emitted);
         let failed = block.get("is_error").and_then(Value::as_bool) == Some(true);
         if tools::is_agent(&name) && self.children.contains_key(&id) {
+            // Transcripts omit task_started, so replay needs the agent id from the Agent result.
+            if let Some(agent) = structured
+                .filter(|s| matches!(s["status"].as_str(), Some("completed" | "async_launched")))
+                .and_then(|s| s["agentId"].as_str())
+            {
+                self.agent_ids.insert(agent.to_owned(), id.clone());
+            }
             // A background launch reports its result later, in a task notification.
             let launched = structured.and_then(|s| s.get("status")).and_then(Value::as_str) == Some("async_launched")
                 || structured.and_then(|s| s.get("isAsync")).and_then(Value::as_bool) == Some(true);
@@ -436,15 +460,39 @@ impl Translator {
         out
     }
 
+    /// A run resumed by SendMessage carries that call's tool_use_id and keeps the child's task_id.
+    fn task_child(&self, tool_use: &str, task: Option<&str>) -> Option<String> {
+        self.children.get_key_value(tool_use).map(|(id, _)| id).or_else(|| self.agent_ids.get(task?)).cloned()
+    }
+
     fn on_system(&mut self, msg: &Value) -> Vec<Update> {
         let tool_use = str_of(msg, "tool_use_id");
+        let task = msg["task_id"].as_str();
+        let run_id = msg["run_id"].as_str();
         match msg.get("subtype").and_then(Value::as_str) {
             Some("task_started") => {
-                if let Some(task) = msg.get("task_id").and_then(Value::as_str)
-                    && let Some(child) = self.children.get_mut(&tool_use)
+                if let Some(id) = self.task_child(&tool_use, task)
+                    && let Some(child) = self.children.get_mut(&id)
                 {
-                    child.background = msg.get("is_backgrounded").and_then(Value::as_bool);
-                    self.agent_ids.insert(task.to_owned(), tool_use);
+                    if run_id.is_some() && run_id == child.run.as_ref().and_then(|r| r.run_id.as_deref()) {
+                        return Vec::new();
+                    }
+                    let resumed = child.done || child.run.is_some();
+                    child.run = Some(ChildRun {
+                        run_id: run_id.map(str::to_owned),
+                        tool_use_id: msg["tool_use_id"].as_str().map(str::to_owned),
+                    });
+                    if let Some(task) = task {
+                        self.agent_ids.insert(task.to_owned(), id.clone());
+                    }
+                    if resumed {
+                        child.done = false;
+                        child.last_text.clear();
+                        // The Agent result has already arrived, so only a notification can finish this run.
+                        child.background = Some(true);
+                        return vec![child.state_update(&id)];
+                    }
+                    child.background = msg["is_backgrounded"].as_bool();
                 } else if let Some(t) = self.tools.get(&tool_use).filter(|t| t.emitted) {
                     let update =
                         json!({ "sessionUpdate": "tool_call_update", "toolCallId": tool_use, "status": "in_progress" });
@@ -469,15 +517,33 @@ impl Translator {
                     }),
                 }]
             }
-            Some("task_notification") if self.children.get(&tool_use).is_some_and(|c| c.background != Some(false)) => {
-                let stop = match msg.get("status").and_then(Value::as_str) {
+            Some("task_notification") => {
+                let Some(id) = self.task_child(&tool_use, task) else { return Vec::new() };
+                let child = &self.children[&id];
+                let status = msg["status"].as_str();
+                // Self-resumes reuse the tool_use_id, which still distinguishes SendMessage runs without run_id.
+                // A stopped report with neither id can belong to the previous process.
+                let current_tool = child.run.as_ref().map_or(Some(id.as_str()), |r| r.tool_use_id.as_deref());
+                let current = if let Some((current, reported)) =
+                    child.run.as_ref().and_then(|r| r.run_id.as_deref()).zip(run_id)
+                {
+                    current == reported
+                } else if let Some((current, reported)) = current_tool.zip(msg["tool_use_id"].as_str()) {
+                    current == reported
+                } else {
+                    status != Some("stopped")
+                };
+                if !current || child.background == Some(false) {
+                    return Vec::new();
+                }
+                let stop = match status {
                     Some("failed") => "error",
                     Some("killed" | "stopped" | "cancelled") => "cancelled",
                     _ => "end_turn",
                 };
                 let summary = msg.get("summary").and_then(Value::as_str).map(str::to_owned);
-                let last = self.children.get(&tool_use).map(|c| c.last_text.clone()).filter(|t| !t.is_empty());
-                self.finish_child(&tool_use, stop, last.or(summary))
+                let last = (!child.last_text.is_empty()).then(|| child.last_text.clone());
+                self.finish_child(&id, stop, last.or(summary))
             }
             // Compaction replaced the conversation with its summary: the context now holds
             // `post_tokens`. Without it the stale count must not come back with the result;
@@ -594,13 +660,14 @@ impl Translator {
     }
 
     /// Marks subagent `session` waiting for (or no longer waiting for) the user.
-    pub fn child_state(&self, session: &str, waiting: bool) -> Option<Update> {
-        let child = self.children.get(session).filter(|c| !c.done)?;
-        let state = if waiting { "requires_action" } else { "running" };
-        Some(Update {
-            session: child.parent.clone(),
-            update: json!({ "sessionUpdate": "subagent_update", "sessionId": session, "state": { "state": state } }),
-        })
+    pub fn child_state(&mut self, session: &str, waiting: bool) -> Option<Update> {
+        let child = self.children.get_mut(session)?;
+        if waiting {
+            child.requests += 1;
+        } else {
+            child.requests = child.requests.saturating_sub(1);
+        }
+        (!child.done).then(|| child.state_update(session))
     }
 
     /// Subagents still working when their agent is gone.
