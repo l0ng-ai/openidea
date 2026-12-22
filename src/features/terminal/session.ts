@@ -205,25 +205,30 @@ const CURSOR: Record<TerminalSettingsValid["cursorShape"], "block" | "underline"
 
 const RESTART_HINT = "\x1b[2mPress Enter to restart\x1b[0m";
 
-export async function openExternal(url: string) {
+export async function openExternal(url: string, allowHandlers = false) {
   try {
-    await openExternalUrl(url);
+    await openExternalUrl(url, allowHandlers ? { allowHandlers: true } : undefined);
   } catch (e) {
     notifications().notify({ level: "error", title: "Cannot open link", body: String(e) });
   }
 }
 
 /**
- * OSC 8 hyperlinks (`claude` / `gh` login links…): open in the system browser.
+ * OSC 8 hyperlinks (`claude` / `gh` login links…): open in the system browser by default so
+ * sign-in links never reach plugin URL handlers.
  * xterm's default confirms with `window.confirm` and then calls `window.open`,
  * which does nothing in the app's webview.
  */
-export const LINK_HANDLER: ILinkHandler = {
-  activate: (event, uri) => {
-    event.preventDefault();
-    if (/^https?:\/\//i.test(uri)) void openExternal(uri);
-  },
-};
+export function createLinkHandler(allowHandlers = false): ILinkHandler {
+  return {
+    activate: (event, uri) => {
+      event.preventDefault();
+      if (/^https?:\/\//i.test(uri)) void openExternal(uri, allowHandlers);
+    },
+  };
+}
+
+export const LINK_HANDLER: ILinkHandler = createLinkHandler(false);
 
 export async function openFileLink(link: Extract<TerminalLink, { kind: "file" }>, cwd: string) {
   const selection = link.line ? { line: link.line - 1, col: Math.max(0, (link.col ?? 1) - 1) } : undefined;

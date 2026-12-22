@@ -114,7 +114,7 @@ const Line = memo(
           JSON.stringify({ text, line: line.text, argument: link.argument ?? null }),
         );
       } else if (link.kind !== "url") void openTarget(link.target, cwd, true, module, container);
-      else if (!debugConsoleUrl(e, link.url)) void openUrl(link.url);
+      else if (!debugConsoleUrl(e, link.url)) void openUrl(link.url, true);
     };
     // A blank line is an empty row: its height comes from CSS, never from a character in the text.
     if (segments.length === 0) return null;

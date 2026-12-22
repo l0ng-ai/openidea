@@ -29,7 +29,6 @@ import { commitWindowFocused, currentChangeTree } from "./actions";
 import { selectedChangeNodes, stagingPatchEntries } from "./changes";
 import { stagingAreaOn } from "./staging";
 import { useCommit } from "./commitStore";
-import { openCommit } from "./commitUi";
 import {
   goToChild,
   goToParent,
@@ -738,10 +737,7 @@ export function registerHistoryActions(): () => void {
       category: "Git",
       icon: "commit",
       when: VCS,
-      run: ({ arg }) => {
-        commitChangelist(listArg(arg) ?? useChangelists.getState().state.active);
-        openCommit();
-      },
+      run: ({ arg }) => commitChangelist(listArg(arg) ?? useChangelists.getState().state.active),
     },
 
     // --- shelf ---

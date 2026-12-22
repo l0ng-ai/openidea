@@ -65,7 +65,7 @@ interface MarkdownRichEditorProps {
 }
 
 function openExternalUrl(url: string) {
-  void openPlatformExternalUrl(url).catch(() => {});
+  void openPlatformExternalUrl(url, { allowHandlers: true }).catch(() => {});
 }
 
 function allowedRootsFor(filePath: string): string[] {

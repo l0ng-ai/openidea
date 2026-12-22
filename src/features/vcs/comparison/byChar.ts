@@ -4,7 +4,7 @@
  * contributors): only punctuation is matched, everything else stays changed.
  */
 import { ChangeBuilder, type DiffIterable, unchanged, diffSequences } from "./iterables";
-import { isPunctuation } from "./text";
+import { isPunctuation, isWhiteSpaceCodePoint } from "./text";
 
 export function comparePunctuation(text1: string, text2: string): DiffIterable {
   const chars = (text: string) => {
@@ -26,5 +26,34 @@ export function comparePunctuation(text1: string, text2: string): DiffIterable {
   for (const r of unchanged(changes))
     for (let i = 0; i < r.end1 - r.start1; i++)
       builder.markEqual(chars1.offsets[r.start1 + i]!, chars2.offsets[r.start2 + i]!);
+  return builder.finish();
+}
+
+/** Matches non-whitespace Unicode code points, with offsets in the original UTF-16 text. */
+export function compareNonWhitespaceCharacters(text1: string, text2: string): DiffIterable {
+  const chars = (text: string) => {
+    const codes: number[] = [];
+    const offsets: number[] = [];
+    for (let i = 0; i < text.length;) {
+      const code = text.codePointAt(i)!;
+      if (!isWhiteSpaceCodePoint(code)) {
+        codes.push(code);
+        offsets.push(i);
+      }
+      i += code > 0xffff ? 2 : 1;
+    }
+    return { codes, offsets };
+  };
+  const a = chars(text1);
+  const b = chars(text2);
+  const builder = new ChangeBuilder(text1.length, text2.length);
+  for (const r of unchanged(diffSequences(a.codes, b.codes))) {
+    for (let i = 0; i < r.end1 - r.start1; i++) {
+      const fromA = a.offsets[r.start1 + i]!;
+      const fromB = b.offsets[r.start2 + i]!;
+      const length = a.codes[r.start1 + i]! > 0xffff ? 2 : 1;
+      builder.markEqualCount(fromA, fromB, length);
+    }
+  }
   return builder.finish();
 }
