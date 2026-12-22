@@ -4905,6 +4905,7 @@
   "Read-only: the query joins several tables.": "Read-only: the query joins several tables.",
   "Read-only: the result combines several queries (UNION / INTERSECT / EXCEPT).": "Read-only: the result combines several queries (UNION / INTERSECT / EXCEPT).",
   "Read-only: the result has no primary key of {tableLabel}.": "Read-only: the result has no primary key of {tableLabel}.",
+  "Read-only: the result has several columns with the same name.": "Read-only: the result has several columns with the same name.",
   "Read-only: the result is aggregated (DISTINCT, GROUP BY or an aggregate function).": "Read-only: the result is aggregated (DISTINCT, GROUP BY or an aggregate function).",
   "Read-only: the result is not a plain select from a single table.": "Read-only: the result is not a plain select from a single table.",
   "Read-only: the table has no primary key to identify rows.": "Read-only: the table has no primary key to identify rows.",

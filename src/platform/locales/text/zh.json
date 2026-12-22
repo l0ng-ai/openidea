@@ -9029,6 +9029,7 @@
   "Read-only: the query joins several tables.": "只读：查询联接了多个表。",
   "Read-only: the result combines several queries (UNION / INTERSECT / EXCEPT).": "只读：结果组合了多个查询（UNION / INTERSECT / EXCEPT）。",
   "Read-only: the result has no primary key of {tableLabel}.": "只读：结果中没有 {tableLabel} 的主键。",
+  "Read-only: the result has several columns with the same name.": "只读：结果中有多个同名的列。",
   "Read-only: the result is aggregated (DISTINCT, GROUP BY or an aggregate function).": "只读：结果已聚合（DISTINCT、GROUP BY 或聚合函数）。",
   "Read-only: the result is not a plain select from a single table.": "只读：结果不是对单个表的普通 SELECT 查询。",
   "Read-only: the table has no primary key to identify rows.": "只读：该表没有可用于标识行的主键。",
