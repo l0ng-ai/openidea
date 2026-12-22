@@ -176,10 +176,8 @@ struct FlatSymbol {
 }
 
 impl FlatSymbol {
-    /// The symbol as spans of the snapshot's `text`, which [`Snapshot::valid`] checked
-    /// for the name and the container.
+    /// The symbol as spans of the snapshot's `text`, which [`Snapshot::valid`] checked.
     fn spans(&self, text: &str) -> SpanSymbol {
-        // Sliced here so that a corrupt span fails the start rather than a later query.
         let start = self.bases_start as usize;
         let bases = &text[start..start + self.bases_len as usize];
         SpanSymbol {
@@ -343,6 +341,9 @@ impl Snapshot {
                         && container_end <= self.text.len()
                         && self.text.is_char_boundary(s.container_start as usize)
                         && self.text.is_char_boundary(container_end)))
+                && (s.bases_start as usize)
+                    .checked_add(s.bases_len as usize)
+                    .is_some_and(|end| self.text.get(s.bases_start as usize..end).is_some())
         }) {
             return false;
         }
@@ -1078,5 +1079,46 @@ mod tests {
         let split =
             Snapshot { rels: "é".into(), rel_ends: vec![1], meta: vec![FileMeta::default()], ..Default::default() };
         assert!(!split.valid());
+    }
+
+    #[test]
+    fn load_snapshot_rejects_corrupt_symbol_spans() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), Path::new("/p"), "fp").unwrap();
+        // "é" is two bytes: a span may start or end at 0 or 2 only.
+        let load = |name: (u32, u32), container: (u32, u32), bases: (u32, u32)| {
+            let snapshot = Snapshot {
+                rels: "a.rs".into(),
+                rel_ends: vec![4],
+                meta: vec![FileMeta { sym_end: 1, ..Default::default() }],
+                symbols: vec![FlatSymbol {
+                    name_start: name.0,
+                    name_len: name.1,
+                    container_start: container.0,
+                    container_len: container.1,
+                    bases_start: bases.0,
+                    bases_len: bases.1,
+                    kind: ide_core::SymbolKind::Class,
+                    flavor: None,
+                    range: Range::default(),
+                    definition: true,
+                }],
+                text: "é".into(),
+                dir_ends: vec![0],
+                dir_mtimes: vec![0],
+                dir_counts: vec![0],
+                stamp: store.stamp.clone(),
+                ..Default::default()
+            };
+            std::fs::write(&store.snapshot, postcard::to_allocvec(&snapshot).unwrap()).unwrap();
+            store.load_snapshot()
+        };
+        let good = (0, 2);
+        assert!(load(good, good, good).is_some(), "the intact snapshot loads");
+        for (what, bad) in [("past the text", (0, 3)), ("starts inside", (1, 1)), ("ends inside", (0, 1))] {
+            assert!(load(bad, good, good).is_none(), "name {what}");
+            assert!(load(good, bad, good).is_none(), "container {what}");
+            assert!(load(good, good, bad).is_none(), "bases {what}");
+        }
     }
 }
