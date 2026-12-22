@@ -43,7 +43,7 @@ async fn connects_to_a_pqc_only_server_with_a_composite_user_key() {
 
     let session = Session::connect(&target, None, &files).await.unwrap();
     let output = session.exec("pqc", None).await.unwrap();
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "pqc\n");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "sh -c 'pqc'\n");
 }
 
 #[tokio::test]
