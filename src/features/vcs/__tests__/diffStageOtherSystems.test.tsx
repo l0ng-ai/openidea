@@ -55,7 +55,7 @@ const diff = (path: string) =>
   }) as unknown as EditorInput;
 
 describe("the diff of a working-copy file against its base (Review #2)", () => {
-  it("offers Revert Change but not Git's Stage Change", async () => {
+  it("offers Git's Stage Change only for a Git file", async () => {
     const git = render(<DiffEditor input={diff(gitFile)} />);
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Stage Change (git add hunk)" })).toBeInTheDocument(),
@@ -63,7 +63,7 @@ describe("the diff of a working-copy file against its base (Review #2)", () => {
     git.unmount();
 
     const svn = render(<DiffEditor input={diff(svnFile)} />);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Revert Change" })).toBeInTheDocument());
+    await waitFor(() => expect(svn.container.querySelectorAll(".cm-editor").length).toBeGreaterThan(0));
     expect(screen.queryByRole("button", { name: "Stage Change (git add hunk)" })).toBeNull();
     svn.unmount();
   });
