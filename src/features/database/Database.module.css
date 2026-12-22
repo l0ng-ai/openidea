@@ -1052,6 +1052,17 @@
 }
 .dialogLead {
   line-height: 1.5;
+  max-height: 120px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.dropFailure {
+  font-size: var(--fs-small);
+  color: var(--danger);
+  line-height: 1.4;
+  max-height: 120px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
 }
 .formLabelLeft {
   color: var(--fg-secondary);

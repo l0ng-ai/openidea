@@ -3072,6 +3072,12 @@ export const commands = {
 	/**  The settings folders of the JetBrains IDEs installed for this user, to import from. */
 	settingsListJetbrainsIdes: () => typedError<InstalledIdeSettings[], IdeError>(__TAURI_INVOKE("settings_list_jetbrains_ides")),
 	/**
+	 *  The blocked agent commands the project's own settings file adds, without the user's and the
+	 *  built-in ones it is merged with. Fails when the file can't be read, so that an unknown list
+	 *  is never edited as an empty one.
+	 */
+	settingsProjectBlockedCommands: () => typedError<string[], IdeError>(__TAURI_INVOKE("settings_project_blocked_commands")),
+	/**
 	 *  Import Settings… with a JetBrains `settings.zip` or an IDE's settings folder: reads it; the
 	 *  frontend maps and applies it.
 	 */
@@ -3680,6 +3686,12 @@ export const commands = {
 	author?: string | null,
 	authorDate?: string | null,
 } | null, IdeError>(__TAURI_INVOKE("vcs_review_apply_commit", { repo, request })),
+	/**  Page through a pinned first-parent range, oldest first. */
+	vcsReviewCommits: (repo: string, range: ReviewRange, offset: number, request: RequestId) => typedError<ReviewPage, IdeError>(__TAURI_INVOKE("vcs_review_commits", { repo, range, offset, request })),
+	/**  Line counts and review fingerprints for up to 100 files from a summary. */
+	vcsReviewDetails: (repo: string, endpoints: ReviewEndpoints, paths: ChangedFile[], request: RequestId) => typedError<ReviewFileDetail[], IdeError>(__TAURI_INVOKE("vcs_review_details", { repo, endpoints, paths, request })),
+	/**  Resolve the review base and count changes, optionally returning their paths. */
+	vcsReviewSummary: (repo: string, target: BranchReviewTarget, detail: ReviewDetail, request: RequestId) => typedError<ReviewSummary, IdeError>(__TAURI_INVOKE("vcs_review_summary", { repo, target, detail, request })),
 	vcsRevisionChildren: (repo: string | null, revision: string, directory: string) => typedError<string[], IdeError>(__TAURI_INVOKE("vcs_revision_children", { repo, revision, directory })),
 	vcsRevisionFiles: (repo: string | null, revision: string) => typedError<string[], IdeError>(__TAURI_INVOKE("vcs_revision_files", { repo, revision })),
 	/**
@@ -7893,6 +7905,12 @@ export type BranchRebasePlan = {
 	target: string,
 	onto: string,
 };
+
+/**
+ *  A range compares the first parent of its oldest commit to the newest
+ *  commit, or to the working tree when it includes Uncommitted.
+ */
+export type BranchReviewTarget = { kind: "all"; base: string | null } | { kind: "uncommitted" } | { kind: "range"; oldest: string; newest: string | null };
 
 export type BranchUpdate = BranchUpdate_Serialize | BranchUpdate_Deserialize;
 
@@ -15655,6 +15673,10 @@ export type LibraryGroup = {
 	/**  `python` | `jdk` | `nodeModules` | `nodeCore` | `rust` | `cargo` | `go` | `goModules` | `maven` | `gradle` | `classpath` | `zig` | `zigPackages`. */
 	kind: string,
 	roots: LibraryRoot[],
+	/**  Grey text after the name (a JDK's full version, `17.0.9+9`). */
+	detail?: string | null,
+	/**  Untranslated grey text after `detail` (a JDK's home). */
+	note?: string | null,
 };
 
 export type LibraryRoot = {
@@ -20102,10 +20124,33 @@ export type ReviewComment = {
 	date: string,
 };
 
+export type ReviewCommit = {
+	id: string,
+	parents: string[],
+	subject: string,
+};
+
+export type ReviewDetail = "count" | "files";
+
+/**  A missing left side is the empty tree. A missing right side is the worktree. */
+export type ReviewEndpoints = {
+	from: string | null,
+	to: string | null,
+};
+
 export type ReviewFile = {
 	name: string,
 	comparisonKey: string,
 	status: ReviewStatus,
+};
+
+export type ReviewFileDetail = {
+	path: string,
+	added: number | null,
+	removed: number | null,
+	/**  Missing for files that could not be fully read within the preview limits. */
+	viewed: string | null,
+	snapshot: string | null,
 };
 
 export type ReviewModel = {
@@ -20114,6 +20159,22 @@ export type ReviewModel = {
 	toolbar: ViewButton[],
 	status: string | null,
 };
+
+export type ReviewPage = {
+	total: number,
+	commits: ReviewCommit[],
+};
+
+/**
+ *  A first-parent walk. For parent N of a merge, exclude the preceding parents
+ *  as well as everything already excluded by the enclosing walk.
+ */
+export type ReviewRange = {
+	tip: string,
+	exclude: string[],
+};
+
+export type ReviewReason = "unborn" | "detached" | "onBase" | "missingBase" | "noCommonAncestor";
 
 export type ReviewReply = { kind: "mounted"; value: string } | { kind: "fallback" } | { kind: "model"; value: ReviewModel } | { kind: "message"; value: string } | { kind: "diff"; value: FileDiff } | { kind: "opened"; value: {
 	diff: FileDiff,
@@ -20136,6 +20197,17 @@ export type ReviewRow = {
 export type ReviewSide = "left" | "right";
 
 export type ReviewStatus = "added" | "modified" | "deleted" | "renamed" | "copied" | "untracked" | "conflicted" | "typeChanged";
+
+export type ReviewSummary = {
+	head: string | null,
+	branch: string | null,
+	base: string | null,
+	mergeBase: string | null,
+	reason: ReviewReason | null,
+	endpoints: ReviewEndpoints,
+	total: number,
+	files: ChangedFile[] | null,
+};
 
 export type ReviewTarget = {
 	rowKey: string,

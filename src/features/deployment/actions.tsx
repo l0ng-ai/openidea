@@ -73,6 +73,16 @@ function notifyNoServers() {
   });
 }
 
+function notifyNoDefault() {
+  notifications().notify({
+    level: "warning",
+    title: "Automatic upload needs a default server",
+    group: GROUP,
+    key: "deployment.noDefault",
+    actions: [{ label: "Configure…", run: () => void executeAction("deployment.configure") }],
+  });
+}
+
 function notifyNoTargets() {
   notifications().notify({
     level: "info",
@@ -519,8 +529,10 @@ export async function runSync(steps: SyncStep[], mode: SyncRunMode = "all") {
 async function openInBrowser(paths: string[]) {
   const path = paths[0];
   if (!path) return notifyNoTargets();
+  const server = await defaultServer("Open in Browser (Deployed)", [path]);
+  if (!server) return;
   try {
-    const info = await call(commands.deployInfo(path, null));
+    const info = await call(commands.deployInfo(path, server.id));
     if (!info?.webUrl) {
       notifications().notify({
         level: "info",
@@ -779,7 +791,12 @@ export function registerDeploymentActions(): () => void {
       when,
       keywords: ["deploy", "sftp", "auto upload", "on save", "toggle"],
       toggled: autoUploadOn,
-      run: () => setAutoUpload(autoUploadOn() ? "never" : "always"),
+      run: () => {
+        if (autoUploadOn()) return setAutoUpload("never");
+        const settings = deployment();
+        if (!resolveServer(settings, null) && !defaultGroup(settings)) return notifyNoDefault();
+        return setAutoUpload("always");
+      },
     },
     {
       id: "deployment.browseRemoteHost",

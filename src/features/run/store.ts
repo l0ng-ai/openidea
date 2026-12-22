@@ -635,11 +635,21 @@ export function persistTemporary() {
     .catch(() => {});
 }
 
-/** IDEA's `isConfigurationFromContext` for an Application: the same main class of the same module. */
+/**
+ * IDEA's `isConfigurationFromContext` for an Application: the same main class of the same module.
+ * Test runs share the runner's main class, so for them the tests it selects (its arguments) must
+ * match too, as IDEA's JUnit configurations compare the class and method.
+ */
 function sameApplication(a: RunConfig, b: RunConfig): boolean {
   if (!isJvmApplication(a) || !isJvmApplication(b)) return false;
-  const main = parseJavaArgs(a.args).mainClass;
-  return main !== null && main === parseJavaArgs(b.args).mainClass && (a.module ?? a.cwd) === (b.module ?? b.cwd);
+  const [x, y] = [parseJavaArgs(a.args), parseJavaArgs(b.args)];
+  if (x.mainClass === null || x.mainClass !== y.mainClass || (a.module ?? a.cwd) !== (b.module ?? b.cwd)) return false;
+  if (!a.isTest && !b.isTest) return true;
+  return (
+    a.isTest === b.isTest &&
+    x.programArgs.length === y.programArgs.length &&
+    x.programArgs.every((arg, i) => arg === y.programArgs[i])
+  );
 }
 
 /** Split Maven's attached and separate profile options from the other arguments. */

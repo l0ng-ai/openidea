@@ -210,6 +210,9 @@ export function librariesRoot(groups: readonly LibraryGroup[]): ProjectViewRootC
     readOnly: true,
     children: sortedGroups(groups).map((g) => ({
       label: SDK_KINDS.has(g.kind) ? `< ${g.name} >` : g.name,
+      // A JDK's full version and home, as `17.0.9+9 · C:\…\jdk-17.0.9+9` (the whole text on hover).
+      ...(g.detail ? { detail: g.detail } : {}),
+      ...(g.detail && g.note ? { note: g.note } : {}),
       icon: GROUP_ICONS[g.kind] ?? "library",
       children: g.roots.map((r) => ({
         label: r.name,
