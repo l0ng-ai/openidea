@@ -1349,12 +1349,13 @@ fn task_file(s: &TaskState) -> TaskFile {
     }
 }
 
-/// Unloads the least recently read conversations beyond `keep` (never `protect`'s) of tasks
-/// that are idle; returns how many were unloaded.
-fn evict_idle_histories(tasks: Vec<Arc<Task>>, keep: usize, protect: Option<&str>) -> usize {
+/// Unloads the least recently read conversations beyond `keep` of tasks
+/// that are idle; returns how many were unloaded. One read again after it was picked stays: it is
+/// no longer among the least recently read.
+fn evict_idle_histories(tasks: Vec<Arc<Task>>, keep: usize) -> usize {
     let mut loaded: Vec<(u64, Arc<Task>)> = tasks
         .into_iter()
-        .filter(|t| protect.is_none_or(|p| p != t.id) && t.state.lock().history.is_loaded())
+        .filter(|t| t.state.lock().history.is_loaded())
         .map(|t| (t.history_access.load(Ordering::Relaxed), t))
         .collect();
     if loaded.len() <= keep {
@@ -1362,7 +1363,8 @@ fn evict_idle_histories(tasks: Vec<Arc<Task>>, keep: usize, protect: Option<&str
     }
     loaded.sort_by_key(|(access, _)| *access);
     let to_evict = loaded.len() - keep;
-    let evicted = loaded.into_iter().take(to_evict).filter(|(_, task)| task.unload_history_if_idle()).count();
+    let evicted =
+        loaded.into_iter().take(to_evict).filter(|(access, task)| task.unload_history_if_idle(Some(*access))).count();
     if evicted > 0 {
         ide_core::memory::release_free_pages_soon();
     }
@@ -2630,9 +2632,8 @@ impl AgentManager {
         if !was_loaded {
             // Unloading writes the task files: not on the reader's thread.
             let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
-            let protect = task.id.clone();
             drop(self.shared.runtime.spawn_blocking(move || {
-                evict_idle_histories(tasks, MAX_LOADED_IDLE_HISTORIES, Some(&protect));
+                evict_idle_histories(tasks, MAX_LOADED_IDLE_HISTORIES);
             }));
         }
         Ok(result)
@@ -2640,7 +2641,7 @@ impl AgentManager {
 
     /// Writes out and drops the conversations of idle tasks; returns how many were dropped.
     pub fn compact(&self) -> usize {
-        evict_idle_histories(self.tasks.read().values().cloned().collect(), 0, None)
+        evict_idle_histories(self.tasks.read().values().cloned().collect(), 0)
     }
 
     /// Session ids the tasks already hold (native drivers reuse the CLI's own id).
@@ -5834,7 +5835,6 @@ impl AgentManager {
         let cwd = task.state.lock().task.cwd.0.clone();
         let task_for_read = task.clone();
         let tasks_for_evict: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
-        let protect = task.id.clone();
         let (was_loaded, out) = recorded_checkout(&self.shared, cwd.clone(), move |wc, git_on| {
             let base_root = match wc {
                 Some(wc) => wc.root().to_path_buf(),
@@ -6076,7 +6076,7 @@ impl AgentManager {
         .await?;
         if !was_loaded {
             drop(self.shared.runtime.spawn_blocking(move || {
-                evict_idle_histories(tasks_for_evict, MAX_LOADED_IDLE_HISTORIES, Some(&protect));
+                evict_idle_histories(tasks_for_evict, MAX_LOADED_IDLE_HISTORIES);
             }));
         }
         Ok(out)
@@ -6089,7 +6089,6 @@ impl AgentManager {
         let cwd = task.state.lock().task.cwd.0.clone();
         let task_for_read = task.clone();
         let tasks_for_evict: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
-        let protect = task.id.clone();
         let (loaded_now, text) = recorded_checkout(&self.shared, cwd.clone(), move |wc, git_on| {
             let nested = wc.is_none() && git_on && worktree::spans_repos(&cwd);
             let (loaded_now, before, baseline_unknown, saved, base_commit, first_turn_head, first_turn_heads) = {
@@ -6138,7 +6137,7 @@ impl AgentManager {
         .await?;
         if loaded_now {
             drop(self.shared.runtime.spawn_blocking(move || {
-                evict_idle_histories(tasks_for_evict, MAX_LOADED_IDLE_HISTORIES, Some(&protect));
+                evict_idle_histories(tasks_for_evict, MAX_LOADED_IDLE_HISTORIES);
             }));
         }
         Ok(text)
@@ -7975,8 +7974,9 @@ impl Task {
 
     /// Writes the task file and drops the conversation from memory when the task is idle; it is
     /// read again on its next use. Written here, under the state lock: some changes (`apply_local`)
-    /// wait for the turn's next `persist` and aren't in the file yet.
-    fn unload_history_if_idle(&self) -> bool {
+    /// wait for the turn's next `persist` and aren't in the file yet. `last_access` keeps a
+    /// history that was read since the caller saw that access.
+    fn unload_history_if_idle(&self, last_access: Option<u64>) -> bool {
         let mut file = self.file.lock();
         if file.deleted {
             return false;
@@ -7987,6 +7987,7 @@ impl Task {
         }
         let mut s = self.state.lock();
         if !s.history.is_loaded()
+            || last_access.is_some_and(|access| access != self.history_access.load(Ordering::Relaxed))
             || s.history.unreadable
             || s.ephemeral
             || s.busy
@@ -9178,7 +9179,7 @@ impl Task {
                 task.clear_shown_background();
                 let task = task.clone();
                 let _ = tokio::task::spawn_blocking(move || {
-                    if task.unload_history_if_idle() {
+                    if task.unload_history_if_idle(None) {
                         ide_core::memory::release_free_pages_soon();
                     }
                 })

@@ -3802,6 +3802,27 @@ async fn eslint_configuration_includes_workspace_folder() {
     assert_eq!(other, json!([{ "flag": true, "nested": { "deep": 1 } }]));
 }
 
+/// Pyright asks only for `python`: the interpreter is at the top of the options, the analysis
+/// settings are under `settings` (#11280).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_section_kept_in_both_places_is_answered_whole() {
+    let h = harness_configured("mock", "mk", &[("mock", incremental_caps())], |cfg| {
+        cfg.initialization_options = Some(
+            toml::Value::try_from(json!({
+                "python": { "pythonPath": "/env/python", "analysis": { "logLevel": "Trace" } },
+                "settings": { "python": { "analysis": { "extraPaths": ["/deps/lib"], "logLevel": "Error" } } },
+            }))
+            .unwrap(),
+        );
+    });
+    h.open("a.mk", "x");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let items = json!({ "items": [{ "section": "python" }, { "section": "python.analysis" }] });
+    let answer: Value = h.launcher.state("mock").peer().request("workspace/configuration", items, None).await.unwrap();
+    let analysis = json!({ "extraPaths": ["/deps/lib"], "logLevel": "Trace" });
+    assert_eq!(answer, json!([{ "pythonPath": "/env/python", "analysis": analysis }, analysis]));
+}
+
 /// The server's own section is answered with its own settings block, not with the whole
 /// configuration wrapped again: Intelephense asks `intelephense` and reads `files` and
 /// `environment` off the answer, and the Workspace Configuration editor saves the
@@ -5550,6 +5571,51 @@ async fn java_implementations_come_from_sources_first() {
     assert!(partial.lock().is_empty());
     assert_eq!(lines(&found), vec![3, 1]);
     assert_eq!(s.requested("textDocument/implementation").len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn java_library_class_markers_take_one_request() {
+    const MARKERS: &str = "openidea.java.implementationMarkers";
+    let library = "jdt://contents/lib.jar/zoo/Repo.class?=p/lib.jar%3Czoo%28Repo.class";
+    let text = "package zoo;\ninterface Repo {\n    void save();\n}\n";
+    let own = "jdt://contents/lib.jar/zoo/RepoImpl.class?=p/lib.jar%3Czoo%28RepoImpl.class";
+    for commands in [json!([MARKERS]), json!([])] {
+        let supported = commands != json!([]);
+        let caps = json!({
+            "textDocumentSync": 1,
+            "implementationProvider": true,
+            "executeCommandProvider": { "commands": commands },
+        });
+        let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
+        h.open("App.java", "class App {}\n");
+        h.wait_status("jdtls", ServerStatus::Ready).await;
+        let s = h.launcher.state("jdtls");
+        *s.responder.lock() = Some(Arc::new(move |_, method, params| match method {
+            "java/classFileContents" => Some(json!(text)),
+            "workspace/executeCommand" if params["command"] == MARKERS => {
+                let zero = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } });
+                Some(json!([[{ "uri": own, "range": zero }], []]))
+            }
+            _ => None,
+        }));
+        h.mgr.virtual_document(library).await.unwrap();
+        let doc = DocId::next();
+        h.mgr.did_open_virtual(doc, library, &h.lang, 1, text);
+        let at = [Pos::new(1, 10), Pos::new(2, 9)];
+        let found = h.mgr.goto_each(GotoKind::Implementation, doc, &at, Default::default()).await;
+        if supported {
+            let found = found.unwrap();
+            assert_eq!(found[0].iter().map(|l| l.uri.as_deref()).collect::<Vec<_>>(), [Some(own)]);
+            assert!(found[1].is_empty());
+            let asked: Vec<_> =
+                s.requested("workspace/executeCommand").into_iter().filter(|r| r["command"] == MARKERS).collect();
+            assert_eq!(asked.len(), 1);
+            assert_eq!(asked[0]["arguments"], json!([library, [[1, 10], [2, 9]]]));
+        } else {
+            assert_eq!(found.unwrap_err().kind, ide_core::error::ErrorKind::Unavailable);
+        }
+        assert!(s.requested("textDocument/implementation").is_empty(), "no search through the JDK");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
