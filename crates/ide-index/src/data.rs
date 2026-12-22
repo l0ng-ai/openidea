@@ -80,7 +80,7 @@ fn arena_limit() -> usize {
 }
 
 /// A substring of an interned text arena.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Span {
     pub start: u32,
     pub len: u32,
@@ -446,7 +446,8 @@ pub(crate) struct SymHead {
 }
 
 /// Index-wide symbol storage: one row per symbol in parallel arrays, with names and
-/// containers interned in a single arena. Each file points at a contiguous range.
+/// containers interned in a single arena, where the symbols of a file share the text of each
+/// container. Each file points at a contiguous range.
 #[derive(Default)]
 pub(crate) struct SymTable {
     head: Vec<SymHead>,
@@ -546,12 +547,13 @@ impl SymTable {
     fn push(&mut self, symbols: &[StoredSymbol]) -> (u32, u64) {
         let start = self.head.len() as u32;
         let mut agg_mask = 0u64;
+        let mut containers: HashMap<&str, Span> = HashMap::new();
         for s in symbols {
             let mask = char_mask(&s.name);
             agg_mask |= mask;
             let name = self.intern(&s.name);
             let container = match &s.container {
-                Some(c) => self.intern(c),
+                Some(c) => *containers.entry(c).or_insert_with(|| self.intern(c)),
                 None => Span::NONE,
             };
             let bases = if s.bases.is_empty() { Span::NONE } else { self.intern(&s.bases.join("\0")) };
@@ -611,6 +613,8 @@ impl SymTable {
         let mut bases = Vec::with_capacity(head.capacity());
         let mut flavor = Vec::with_capacity(head.capacity());
         let mut live = 0u32;
+        // The containers of the file being copied: old span to new.
+        let mut containers: HashMap<Span, Span> = HashMap::new();
         for (slot, row) in rows.iter_mut().enumerate() {
             if !row.live {
                 row.sym_start = 0;
@@ -621,6 +625,7 @@ impl SymTable {
             if let Some(e) = files.get_mut(slot).and_then(Option::as_mut) {
                 e.sym_start = live;
             }
+            containers.clear();
             for i in start..end {
                 let name_span = self.head[i as usize].name;
                 let name = name_span.get(&self.text);
@@ -630,9 +635,12 @@ impl SymTable {
                 if container_span.start == u32::MAX {
                     container.push(Span::NONE);
                 } else {
-                    let c = container_span.get(&self.text);
-                    container.push(Span::of(&text, c));
-                    text.push_str(c);
+                    container.push(*containers.entry(container_span).or_insert_with(|| {
+                        let c = container_span.get(&self.text);
+                        let span = Span::of(&text, c);
+                        text.push_str(c);
+                        span
+                    }));
                 }
                 kind.push(self.kind[i as usize]);
                 range.push(self.range[i as usize]);
@@ -1094,7 +1102,7 @@ fn fits(arena: &str, extra: usize) -> bool {
     arena.len().saturating_add(extra) < arena_limit()
 }
 
-/// The bytes [`SymTable::push`] interns for `s`.
+/// The most bytes [`SymTable::push`] interns for `s`: its container may already be there.
 fn symbol_text_len(s: &StoredSymbol) -> usize {
     let bases = s.bases.iter().map(String::len).sum::<usize>() + s.bases.len().saturating_sub(1);
     s.name.len() + s.container.as_ref().map_or(0, String::len) + bases

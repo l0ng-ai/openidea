@@ -6,6 +6,8 @@ use ide_core::{Range, SymbolKind, TypeFlavor};
 use parking_lot::RwLock;
 use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition, TableError};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -698,7 +700,10 @@ impl Store {
         snap.rel_ends.reserve_exact(data.file_count as usize);
         snap.meta.reserve_exact(data.file_count as usize);
         snap.symbols.reserve_exact(data.symbol_count as usize);
+        // Where each container of the file being written is in `snap.text`.
+        let mut containers: HashMap<&str, u32> = HashMap::new();
         for e in data.files.iter().flatten().filter(|e| e.path.starts_with(root)) {
+            containers.clear();
             // Siblings share a directory: allocate only when it is not already known.
             let dir = e.dir().trim_end_matches('/');
             if !dirs.contains(dir) {
@@ -711,8 +716,14 @@ impl Store {
                 snap.text.push_str(s.name);
                 let (container_start, container_len) = match s.container {
                     Some(c) => {
-                        let start = fit(snap.text.len())?;
-                        snap.text.push_str(c);
+                        let start = match containers.entry(c) {
+                            Entry::Occupied(written) => *written.get(),
+                            Entry::Vacant(slot) => {
+                                let start = *slot.insert(fit(snap.text.len())?);
+                                snap.text.push_str(c);
+                                start
+                            }
+                        };
                         (start, fit(c.len())?)
                     }
                     None => (u32::MAX, 0),
