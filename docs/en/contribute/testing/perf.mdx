@@ -59,7 +59,7 @@ Diagnostics acknowledgements match the path, backend source and local opening to
 
 ## Backend: `pnpm perf:rust`
 
-`perf/rust.ts` runs `cargo bench` for `ide-text`, `ide-language`, `ide-index`, `ide-search`, `ide-host`, `ide-heap` and `ide-jsonrpc`, reads the Criterion results, and checks each bench's mean (in µs).
+`perf/rust.ts` runs `cargo bench` for `ide-text`, `ide-lsp`, `ide-language`, `ide-index`, `ide-search`, `ide-host`, `ide-heap` and `ide-jsonrpc`, reads the Criterion results, and checks each bench's mean (in µs).
 
 ```sh
 pnpm perf:rust                               # run the benches, then check

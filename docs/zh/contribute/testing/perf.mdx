@@ -59,7 +59,7 @@ UI 构建和每次尝试都有独立于渲染器动画帧的五分钟墙钟期�
 
 ## 后端：`pnpm perf:rust`
 
-`perf/rust.ts` 对 `ide-text`、`ide-language`、`ide-index`、`ide-search`、`ide-host`、`ide-heap` 和 `ide-jsonrpc` 运行 `cargo bench`，读取 Criterion 结果，检查每个基准的平均值（µs）。
+`perf/rust.ts` 对 `ide-text`、`ide-lsp`、`ide-language`、`ide-index`、`ide-search`、`ide-host`、`ide-heap` 和 `ide-jsonrpc` 运行 `cargo bench`，读取 Criterion 结果，检查每个基准的平均值（µs）。
 
 ```sh
 pnpm perf:rust                               # 跑基准并检查
