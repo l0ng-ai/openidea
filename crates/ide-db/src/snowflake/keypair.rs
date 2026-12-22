@@ -4,7 +4,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use ide_core::{IdeError, IdeResult, error::ErrorKind};
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use rsa::pkcs1::DecodeRsaPrivateKey;
 use rsa::pkcs1v15::SigningKey;
 use rsa::pkcs8::{EncodePublicKey, EncryptedPrivateKeyInfoRef, PrivateKeyInfoRef, SecretDocument};
@@ -19,7 +19,7 @@ const MIN_BITS: usize = 2048;
 const CONVERT: &str = "openssl pkcs8 -topk8 -v2 aes-256-cbc -in <key file> -out rsa_key.p8";
 
 pub(crate) struct KeyPair {
-    key: RsaPrivateKey,
+    key: PrivateKey,
 }
 
 fn invalid(message: impl Into<String>) -> IdeError {
@@ -92,8 +92,9 @@ pub(crate) fn parse(pem: &str, passphrase: Option<&str>) -> IdeResult<KeyPair> {
                 if error.message.starts_with("incorrect passphrase") { passphrase_error(&error.message) } else { error }
             })?
         }
-        "RSA PRIVATE KEY" => RsaPrivateKey::from_pkcs1_der(document.as_bytes())
-            .map_err(|_| invalid("the private key file is damaged"))?,
+        "RSA PRIVATE KEY" => {
+            PrivateKey::from_pkcs1_der(document.as_bytes()).map_err(|_| invalid("the private key file is damaged"))?
+        }
         "PUBLIC KEY" | "RSA PUBLIC KEY" => {
             return Err(invalid("this file holds the public key; select the private key file"));
         }
@@ -111,12 +112,12 @@ fn not_rsa() -> IdeError {
     invalid("the private key is not an RSA key; Snowflake key-pair authentication needs an RSA key")
 }
 
-fn from_pkcs8(der: &[u8], malformed: &str) -> IdeResult<RsaPrivateKey> {
+fn from_pkcs8(der: &[u8], malformed: &str) -> IdeResult<PrivateKey> {
     let info = PrivateKeyInfoRef::try_from(der).map_err(|_| invalid(malformed))?;
     if info.algorithm.oid != rsa::pkcs1::ALGORITHM_OID {
         return Err(not_rsa());
     }
-    RsaPrivateKey::try_from(info).map_err(|_| invalid(malformed))
+    PrivateKey::try_from(info).map_err(|_| invalid(malformed))
 }
 
 impl KeyPair {
