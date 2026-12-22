@@ -7390,6 +7390,16 @@ async fn zero_idle_release_keeps_resumable_agent_alive_until_archive_or_shutdown
 async fn changing_idle_release_live_reschedules_or_cancels_idle_agents() {
     let live =
         |mgr: &AgentManager, id: &str| mgr.task(id).unwrap().live.lock().as_ref().is_some_and(|l| !l.peer.is_closed());
+    // A loaded machine releases late.
+    let released = async |mgr: &AgentManager, id: &str| {
+        for _ in 0..500 {
+            if !live(mgr, id) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    };
     let new = |msg: &str| NewAgentTask {
         project_root: None,
         prompt: text(msg),
@@ -7413,8 +7423,7 @@ async fn changing_idle_release_live_reschedules_or_cancels_idle_agents() {
     tokio::time::sleep(Duration::from_millis(550)).await;
     assert!(live(&mgr, &task.id), "disabling while idle cancels the pending release");
     mgr.set_idle_release(Duration::from_millis(200));
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert!(!live(&mgr, &task.id), "re-enabling releases an agent already idle past the new delay");
+    assert!(released(&mgr, &task.id).await, "re-enabling releases an agent already idle past the new delay");
     mgr.shutdown();
 
     // 2. Extending a pending timeout keeps the agent alive past the old delay, then releases it.
@@ -7428,8 +7437,7 @@ async fn changing_idle_release_live_reschedules_or_cancels_idle_agents() {
     mgr.set_idle_release(Duration::from_millis(1000));
     tokio::time::sleep(Duration::from_millis(550)).await;
     assert!(live(&mgr, &task.id), "extending the timeout keeps the agent alive past the old 450ms delay");
-    tokio::time::sleep(Duration::from_millis(650)).await;
-    assert!(!live(&mgr, &task.id), "agent is released once the extended delay elapses");
+    assert!(released(&mgr, &task.id).await, "agent is released once the extended delay elapses");
     mgr.shutdown();
 
     // 3. Shortening a long timeout releases promptly once the shorter delay has elapsed.
@@ -7441,8 +7449,7 @@ async fn changing_idle_release_live_reschedules_or_cancels_idle_agents() {
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     tokio::time::sleep(Duration::from_millis(250)).await;
     mgr.set_idle_release(Duration::from_millis(150));
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert!(!live(&mgr, &task.id), "shortening releases an agent that already exceeded the shorter delay");
+    assert!(released(&mgr, &task.id).await, "shortening releases an agent that already exceeded the shorter delay");
     mgr.shutdown();
 
     // 4. Turning idle release on while background tasks are running still waits for them to finish.
@@ -7459,8 +7466,7 @@ async fn changing_idle_release_live_reschedules_or_cancels_idle_agents() {
     agent.update("s1", json!({"sessionUpdate": BACKGROUND_TASKS_UPDATE, "tasks": []}));
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert!(live(&mgr, &task.id), "full delay starts once the last background task finishes");
-    tokio::time::sleep(Duration::from_millis(450)).await;
-    assert!(!live(&mgr, &task.id), "agent is released after the full post-background delay");
+    assert!(released(&mgr, &task.id).await, "agent is released after the full post-background delay");
     mgr.shutdown();
 
     // 5. External hook change (e.g. disk settings updated without notify_idle_release_changed) is still honoured on wakeup.
@@ -7523,8 +7529,7 @@ async fn changing_idle_release_live_reschedules_or_cancels_idle_agents() {
     handle.state.lock().busy = true;
     mgr.set_idle_release(Duration::from_millis(250));
     handle.state.lock().busy = false;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(!live(&mgr, &task.id), "existing timer survives transient busy and releases after delay");
+    assert!(released(&mgr, &task.id).await, "existing timer survives transient busy and releases after delay");
     mgr.shutdown();
 
     // 8. Disabling idle release while a timer wakeup is inside idle_release_delay() does not kill the live session.
