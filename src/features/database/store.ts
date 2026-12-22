@@ -75,12 +75,12 @@ import {
   splitTarget,
   targetOf,
 } from "./model";
-import { nodeTarget, tableFolder, type DbNode } from "./nodes";
+import { nodeTarget, objectOf, tableFolder, type DbNode } from "./nodes";
 import { MANAGED_CONSOLE_PATH, SQL_LANGUAGE } from "./sqlLanguage";
 import { TABLE_KIND, type TableRef } from "./tableInput";
 import type { DiagramData } from "./erDiagram";
 import type { ExportData, ExportFormat } from "./export";
-import type { DbObjectRef } from "./objects";
+import { canDrop, type DbObjectRef } from "./objects";
 import type { SqlCatalog } from "./sql/complete";
 import { nameMatcher, sqlDriverOf } from "./sql/dialect";
 import { formatted } from "./sql/format";
@@ -275,8 +275,8 @@ export type DialogState =
   | { kind: "renameDatabase"; id: string; database: string }
   /** New or rename a user data source folder; `sources` joins them when creating. */
   | { kind: "sourceFolder"; folder: DbSourceFolder | null; sources?: string[] }
-  /** Confirm Drop / Truncate, with a preview of the statement. */
-  | { kind: "drop"; id: string; object: DbObjectRef }
+  /** Confirm Drop / Truncate, with a preview of the statement(s). */
+  | { kind: "drop"; id: string; objects: DbObjectRef[] }
   | { kind: "truncate"; id: string; schema: string; table: string }
   /** New › Database of data source `id`; New › Schema in target `id`. */
   | { kind: "createDatabase"; id: string }
@@ -1224,6 +1224,35 @@ export function databaseDropTarget(nodes: readonly DbNode[]) {
     names.add(node.name);
   }
   return { kind: "dropDatabase" as const, id, databases: [...names] };
+}
+
+/** Drop never narrows a table/view selection to a subset, mixes object kinds, crosses schemas or data sources, or writes to read-only sources. */
+export function tableDropTarget(nodes: readonly DbNode[]) {
+  const first = nodes[0];
+  if (first?.kind !== "table" || first.catalog !== undefined) return null;
+  const source = sourceById(first.id);
+  if (!source || source.readOnly) return null;
+  const driver = source.driver ?? "sqlite";
+  const kind = first.table.kind;
+  const objects: DbObjectRef[] = [];
+  const seen = new Set<string>();
+  for (const node of nodes) {
+    if (
+      node.kind !== "table" ||
+      node.catalog !== undefined ||
+      node.id !== first.id ||
+      node.schema !== first.schema ||
+      node.table.kind !== kind ||
+      !node.table.name
+    )
+      return null;
+    const object: DbObjectRef = { kind, schema: node.schema, name: node.table.name };
+    if (!canDrop(driver, object)) return null;
+    if (seen.has(node.table.name)) continue;
+    seen.add(node.table.name);
+    objects.push(object);
+  }
+  return objects.length ? { kind: "drop" as const, id: first.id, objects } : null;
 }
 
 /** The target New › Schema creates a schema in: a database node, or a data source that shows schemas directly. */
@@ -2209,6 +2238,129 @@ export async function runSql(id: string, texts: string[], schema?: string, path?
     if (!isCancelled(e))
       notifications().notify({ level: "error", title: `Cannot execute on ${targetLabel(id)}`, body: message(e) });
     return false;
+  }
+}
+
+export interface DropObjectsResult {
+  dropped: string[];
+  failed?: { name: string; error: string };
+}
+
+function sameObject(a: DbObjectRef, b: DbObjectRef): boolean {
+  return (
+    a.kind === b.kind &&
+    a.schema === b.schema &&
+    a.name === b.name &&
+    (a.column ?? "") === (b.column ?? "") &&
+    (a.table ?? "") === (b.table ?? "") &&
+    (a.arguments ?? "") === (b.arguments ?? "")
+  );
+}
+
+/** Removes dropped objects (and children of dropped tables/views) from the tree's selection snapshot. */
+function pruneDroppedSelection(id: string, dropped: readonly DbObjectRef[]) {
+  if (!dropped.length) return;
+  useDatabase.setState((s) => {
+    const isDropped = (node: DbNode) => {
+      if (nodeTarget(node) !== id) return false;
+      const ref = objectOf(node);
+      if (ref && dropped.some((o) => sameObject(ref, o))) return true;
+      if ("schema" in node && "table" in node && typeof node.table === "string") {
+        const { schema, table } = node;
+        if (
+          dropped.some(
+            (o) =>
+              (o.kind === "table" || o.kind === "view" || o.kind === "materializedView") &&
+              o.schema === schema &&
+              o.name === table,
+          )
+        )
+          return true;
+      }
+      return false;
+    };
+    const selectedNodes = s.selectedNodes.filter((node) => !isDropped(node));
+    const selectedNode = s.selectedNode && !isDropped(s.selectedNode) ? s.selectedNode : (selectedNodes[0] ?? null);
+    if (selectedNodes.length === s.selectedNodes.length && selectedNode === s.selectedNode) return s;
+    return {
+      selectedNode,
+      selectedSource: selectedNode ? nodeTarget(selectedNode) : null,
+      selectedNodes,
+    };
+  });
+}
+
+/**
+ * Drops `plan` in order on `id`, stopping at the first failure.
+ * Reports which objects were dropped and which one failed so the dialog can offer the rest.
+ */
+export async function dropObjects(
+  id: string,
+  plan: readonly { name: string; sql: string; object?: DbObjectRef }[],
+): Promise<DropObjectsResult> {
+  if (!plan.length) return { dropped: [] };
+  const statements = plan.map(({ sql }) => {
+    const text = sql.trim().replace(/;$/, "");
+    return { from: 0, to: text.length, text };
+  });
+  const manualPg = sourceById(id)?.driver === "postgres" && useDatabase.getState().manualCommit.has(id);
+  const hadPendingTx = useDatabase.getState().pendingTx.has(id);
+  try {
+    const outcomes = await run(id, statements, nextRequestId(), undefined, 0);
+    const dropped: string[] = [];
+    const droppedRefs: DbObjectRef[] = [];
+    let failed: { item: (typeof plan)[number]; statementText: string; error: string } | null = null;
+    for (let i = 0; i < outcomes.length && i < plan.length; i++) {
+      const outcome = outcomes[i]!;
+      const item = plan[i]!;
+      if (outcome.error) {
+        failed = { item, statementText: outcome.statement.text, error: outcome.error };
+        break;
+      }
+      dropped.push(item.name);
+      if (item.object) droppedRefs.push(item.object);
+    }
+    if (failed) {
+      const { item, statementText, error } = failed;
+      // On PostgreSQL in manual-commit mode, a failed statement aborts the entire transaction (25P02),
+      // so earlier statements in this batch were not committed and cannot be reported as dropped.
+      if (manualPg) {
+        if (!hadPendingTx) await finishTransaction(id, false);
+        const name = item.name;
+        notifications().notify({
+          level: "error",
+          title: plan.length === 1 ? `[${targetLabel(id)}] ${statementText}` : tx`Failed to drop ${name}`,
+          body: error,
+        });
+        return { dropped: [], failed: { name: item.name, error } };
+      }
+      pruneDroppedSelection(id, droppedRefs);
+      if (plan.length === 1) {
+        notifications().notify({
+          level: "error",
+          title: `[${targetLabel(id)}] ${statementText}`,
+          body: error,
+        });
+      } else {
+        const count = dropped.length;
+        const total = plan.length;
+        const name = item.name;
+        const names = dropped.join(", ");
+        notifications().notify({
+          level: "error",
+          title: count ? tx`Dropped ${count} of ${total}; failed on ${name}` : tx`Failed to drop ${name}`,
+          body: count ? `${tx`Dropped: ${names}`}\n${error}` : error,
+        });
+      }
+      return { dropped, failed: { name: item.name, error } };
+    }
+    pruneDroppedSelection(id, droppedRefs);
+    return { dropped };
+  } catch (e) {
+    const error = message(e);
+    if (!isCancelled(e))
+      notifications().notify({ level: "error", title: `Cannot execute on ${targetLabel(id)}`, body: error });
+    return { dropped: [], failed: isCancelled(e) ? undefined : { name: plan[0]!.name, error } };
   }
 }
 

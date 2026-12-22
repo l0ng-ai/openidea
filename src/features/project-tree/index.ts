@@ -1,6 +1,7 @@
 /** Project view: the "project" tool window, its file operations and actions. */
 import type { ProjectInfo } from "@/bindings";
 import { onEditorEvent, openEditorPaths } from "@/editor/api";
+import { useContextKeys } from "@/platform/context";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { userScopes } from "@/platform/scopes";
@@ -30,6 +31,7 @@ import {
   registerUndoHandler,
   setProjectViewLead,
   useLocalChanges,
+  useProjectViewLead,
   useProjectViewRoots,
 } from "@/workbench/contributions";
 import { registerPluginPaneActions, registerProjectActions } from "./actions";
@@ -60,6 +62,7 @@ import {
   reloadArchiveDirs,
   reloadLoadedDirs,
   reloadUnavailableRoots,
+  selectionIsPassive,
   setChangedFiles,
   setOpenFiles,
   setScopeFiles,
@@ -342,7 +345,12 @@ export function activate(): () => void {
   const publishLead = () => setProjectViewLead(leadSelection());
   publishLead();
   const unsubLead = useProjectTree.subscribe((s, prev) => {
-    if (s.selected !== prev.selected || s.lead !== prev.lead) publishLead();
+    if (s.selected !== prev.selected || s.lead !== prev.lead || s.selectedSegments !== prev.selectedSegments) {
+      if (!selectionIsPassive || useProjectViewLead.getState().lead !== null) publishLead();
+    }
+  });
+  const unsubFocus = useContextKeys.subscribe((ctx, prev) => {
+    if (ctx.projectViewFocus && !prev.projectViewFocus) publishLead();
   });
 
   const onWindowFocus = () => {
@@ -373,6 +381,7 @@ export function activate(): () => void {
     unsubScopeFs,
     () => {
       unsubLead();
+      unsubFocus();
       setProjectViewLead(null);
     },
     unsubProject,
