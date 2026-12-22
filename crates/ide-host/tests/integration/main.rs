@@ -22,6 +22,7 @@ mod csharpier;
 mod data_dirs;
 mod db_consoles;
 mod debug_jvm_memory_ipc;
+mod deployment_external;
 mod directory_sync;
 mod distribution;
 #[cfg(unix)]

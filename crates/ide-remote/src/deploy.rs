@@ -1,6 +1,7 @@
 //! Upload, download, delete and synchronise project files with a deployment
 //! server through a shared filesystem interface.
 
+use crate::local_writes::LocalWrites;
 use crate::mapping::{Excludes, Mappings, posix};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_ssh::RemoteFs;
@@ -144,6 +145,8 @@ pub struct Deployment<'a> {
     pub map: &'a Mappings,
     pub exclude: &'a Excludes,
     pub preserve_time: bool,
+    /// Told of the local files a download writes.
+    pub writes: Option<&'a LocalWrites>,
     pub cancel: CancellationToken,
 }
 
@@ -450,10 +453,17 @@ impl Deployment<'_> {
     }
 
     async fn download_one(&self, remote: &str, local: &Path) -> IdeResult<()> {
-        match self.fs {
+        if let Some(writes) = self.writes {
+            writes.begin(local);
+        }
+        let result = match self.fs {
             RemoteFs::Sftp(_) | RemoteFs::Custom(_) => self.fs.download_cancellable(remote, local, &self.cancel).await,
             _ => self.fs.download(remote, local).await,
+        };
+        if let Some(writes) = self.writes {
+            writes.finish(local);
         }
+        result
     }
 
     /// Uploads what changed locally under `local` (new, newer or resized files): sync before a run.

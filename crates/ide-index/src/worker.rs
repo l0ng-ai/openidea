@@ -2223,6 +2223,7 @@ mod metric_tests {
 
     /// Everything queries read from the index, independent of the slot each file landed in.
     fn contents(index: &Shared) -> (u32, u32, Vec<String>, Vec<String>) {
+        // Paths by component: on Windows a path joined from the snapshot keeps its `/`.
         let d = index.data.read();
         let mut files: Vec<String> = d
             .files
@@ -2236,7 +2237,7 @@ mod metric_tests {
                 let masks: Vec<u64> = d.syms.heads(row.sym_start, row.sym_len).iter().map(|h| h.mask).collect();
                 format!(
                     "{:?} {} {:?} {} {named:?} {} {masks:?} {:?}",
-                    e.path,
+                    e.path.components(),
                     e.rel,
                     (row.rel(d.hot.text()), row.name_start, row.dir_mask, row.ascii, row.ignored),
                     row.sym_mask,
@@ -2252,7 +2253,7 @@ mod metric_tests {
             .map(|(rel, (path, count, row))| {
                 let row = &d.dirs_hot.rows[*row as usize];
                 assert_eq!(row.rel(d.dirs_hot.text()), &**rel);
-                format!("{rel} {path:?} {count} {} {}", row.name_start, row.rel_mask)
+                format!("{rel} {:?} {count} {} {}", path.components(), row.name_start, row.rel_mask)
             })
             .collect();
         dirs.sort();
