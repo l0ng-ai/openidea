@@ -15661,6 +15661,10 @@ export type LibraryGroup = {
 	/**  `python` | `jdk` | `nodeModules` | `nodeCore` | `rust` | `cargo` | `go` | `goModules` | `maven` | `gradle` | `classpath` | `zig` | `zigPackages`. */
 	kind: string,
 	roots: LibraryRoot[],
+	/**  Grey text after the name (a JDK's full version, `17.0.9+9`). */
+	detail?: string | null,
+	/**  Untranslated grey text after `detail` (a JDK's home). */
+	note?: string | null,
 };
 
 export type LibraryRoot = {
