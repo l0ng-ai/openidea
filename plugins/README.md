@@ -506,6 +506,7 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `agents.limits`          | low    | API 1.24: `host::agent_usage_limits` and `agent-limits-changed` events, read the latest usage-limit windows reported by configured agents                                                                                              |
 | `code.semantics`         | low    | API 1.21: `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`, `lsp_references`, `lsp_hover_info`, `lsp_document_symbols`; trusted projects only                                                                   |
 | `run.output`             | medium | API 1.21: `run-output` events with the stdout and stderr of runs and debug sessions; trusted projects only                                                                                                                             |
+| `run.metrics`            | low    | Resident memory, CPU use and thread count for Run and Debug programs in trusted projects (API 1.28)                                                                                                                                    |
 
 `process:` capabilities are also derived from what the contributions start: a
 language's `language-servers` and `debugger` commands and a run detector's
@@ -572,6 +573,9 @@ without sending the whole file through the plugin.
 Plugins can implement [MCP tool visibility](../docs/en/plugins/guides/mcp.mdx) with
 `McpToolVisibility` and register `mcp, mcp_visibility`. The host refreshes the cached
 list on settings changes. Call `host::mcp_tools_changed()` for other runtime changes.
+
+With the `run.metrics` grant, a plugin can [follow resource use](#run-metrics)
+in the Run and Debug tool windows.
 
 ### API 1.27
 
@@ -1940,6 +1944,54 @@ output category (`stdout`, `stderr`, `console`, …). Each chunk is
 cut to 16 KiB. Runs started before any plugin subscribed are not followed, and a
 run whose plugin never subscribes costs nothing.
 
+### Run metrics
+
+Request `run.metrics` and subscribe with
+`host::subscribe(EventKind::RunMetrics)?` or
+`activation = ["on-event:run-metrics"]`. The host samples programs started in
+a trusted project while at least one plugin subscribes. The program can
+belong to the IDE or another plugin. No process access is required.
+
+Decode the `data` of each `Event::Other` with kind `"run-metrics"` as a
+`RunMetricsEvent`. For example, a sample can look like this.
+
+```json
+{
+  "event": "sample",
+  "id": "run-7",
+  "kind": "run",
+  "atMs": 1766331000000,
+  "residentBytes": 6291456,
+  "cpuPercent": null,
+  "threads": 5
+}
+```
+
+Group events by their opaque `id`. Concurrent runs have different ids and a
+restart gets a new one. Each event carries `kind` (`run` or `debug`) and
+`atMs` (milliseconds since the Unix epoch). Even a late subscriber gets
+`started` before its first `sample`. Only samples include the three counters.
+The host sends `ended` when the program exits or stops. Revoking the grant
+stops delivery immediately.
+
+The host samples at most once per second and follows up to 32 series.
+`residentBytes` is resident memory in bytes. `cpuPercent` measures CPU time
+between readings as a percentage of one core, so it can exceed 100.
+`threads` counts OS threads. An unavailable reading is `null`, including
+CPU use before the host has two readings. Zero is a measured value.
+
+The program must run on the project host, which is the server in a remote
+project. The host skips runs on a separate Docker, WSL or SSH target.
+Debug sessions need a local process id from the debugger. For a direct
+launch the host follows the program itself. For Cargo, `go run`, npm,
+pnpm, Yarn, `dotnet run` and a JVM forked by Maven, it waits until it can
+identify one program in the launcher's process tree. Gradle daemons launch
+outside that tree. The host does not read Cargo's `build.target-dir` from
+`.cargo/config.toml`. Set `CARGO_TARGET_DIR` in the run configuration or use
+`--target-dir` for a custom output directory.
+
+See the [sample plugin](../crates/ide-plugin/tests/fixtures/run-metrics).
+
 ### Forking agent sessions (API 1.18)
 
 `host::fork_agent_session(agent, session_id, cwd)` (`agents.fork-session`) continues a
@@ -2283,6 +2335,7 @@ For semantic transitions in the focused editor, see [editor syntax context in AP
 | `project-closed`         | `events`       | API 1.18: a project was closed or detached; JSON root path string (`Event::ProjectClosed`)                                                                 |
 | `watched-files-changed`  | `events`       | API 1.18: paths watched with `host::watch_paths` changed; JSON like `files-changed` with absolute paths (`Event::WatchedFilesChanged`)                     |
 | `project-tree-expanded`  | `events`       | API 1.21: Project view folders expanded, as a JSON array of absolute paths (`Event::Other`); once with the folders already open when the plugin subscribes |
+| `run-metrics`            | `run.metrics`  | API 1.28, `Event::Other` with [run metrics](#run-metrics) for one local program                                                                            |
 | `scheduled`              | —              | the `on-schedule` period elapsed                                                                                                                           |
 
 Vim `input-mode-changed` and OS `input-method-changed` flush the frontend queue
