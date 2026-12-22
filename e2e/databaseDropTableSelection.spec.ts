@@ -129,7 +129,7 @@ for (const theme of ["light", "dark"] as const) {
   });
 }
 
-test("drops multiple views via Delete key and disables Drop on mixed, cross-source, and read-only selections", async ({
+test("drops multiple views via Delete key and disables Drop on cross-source and read-only selections", async ({
   workbench: page,
 }) => {
   const tree = await openTablesTree(page, { extraSource: true });
@@ -151,14 +151,7 @@ test("drops multiple views via Delete key and disables Drop on mixed, cross-sour
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toHaveCount(0);
 
-  // Mixed table + view disables Drop.
   const orders = tree.getByText("orders", { exact: true });
-  await orders.click();
-  await v1.click({ modifiers: ["Meta"] });
-  await orders.click({ button: "right" });
-  await expect(page.getByRole("menuitem", { name: /Drop…/ })).toBeDisabled();
-  await page.keyboard.press("Escape");
-
   // Cross-source tables disable Drop.
   const otherLog = tree.getByText("logs", { exact: true });
   await orders.click();
@@ -244,6 +237,26 @@ test("stops on first failure, reports dropped and failed tables, and retries onl
     ["drop table public.customers cascade", "drop table public.invoices cascade"],
   ]);
 });
+
+for (const theme of ["light", "dark"] as const) {
+  test(`drops tables and views together, views first (${theme})`, async ({ workbench: page }) => {
+    const tree = await openTablesTree(page, { theme });
+    const orders = tree.getByText("orders", { exact: true });
+    await orders.click();
+    await tree.getByText("active_orders", { exact: true }).click({ modifiers: ["Meta"] });
+    await orders.click({ button: "right" });
+    const item = page.getByRole("menuitem", { name: /Drop 2 Objects…/ });
+    await expect(item).toBeEnabled();
+    if (EVIDENCE) await page.screenshot({ path: `${EVIDENCE}/mixed-menu-${theme}.png`, animations: "disabled" });
+    await item.click();
+    const dialog = page.getByRole("dialog", { name: "Confirm Drop" });
+    await expect(dialog.getByLabel("Preview SQL")).toHaveText("drop view app.active_orders;\ndrop table app.orders;");
+    if (EVIDENCE) await page.screenshot({ path: `${EVIDENCE}/mixed-dialog-${theme}.png`, animations: "disabled" });
+    await dialog.getByRole("button", { name: "OK" }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(await executedSql(page)).toEqual([["drop view app.active_orders", "drop table app.orders"]]);
+  });
+}
 
 test("disables Drop on a read-only data source", async ({ workbench: page }) => {
   const tree = await openTablesTree(page, { readOnly: true });
