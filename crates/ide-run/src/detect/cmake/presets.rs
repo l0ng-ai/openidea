@@ -60,9 +60,14 @@ pub fn profiles(root: &Path, settings: &CMakeSettings, toolchains: &[Toolchain])
     let recorded = enabled.iter().find_map(|profile| cmake_from_cache(root, profile));
     let fallback = recorded.clone().or_else(|| cmake_new_enough(root));
     for profile in &mut enabled {
-        // A name that no longer exists resolves to no toolchain at all, rather than to the
-        // default one: applying another toolchain's paths would be a build nobody asked for.
-        // The launch says so (`cmake_toolchain` in `ide-host`).
+        // A preset file is shared, and names the toolchain of whoever wrote it: on a machine
+        // without one of that name the preset uses the default toolchain.
+        if profile.preset.is_some() && toolchain::missing(toolchains, &profile.toolchain) {
+            profile.toolchain.clear();
+        }
+        // A saved profile's name that no longer exists resolves to no toolchain at all, rather
+        // than to the default one: applying another toolchain's paths would be a build nobody
+        // asked for. The launch says so (`cmake_toolchain` in `ide-host`).
         if let Some(toolchain) = toolchain::find(toolchains, &profile.toolchain)
             .filter(|_| !toolchain::missing(toolchains, &profile.toolchain))
         {
@@ -750,9 +755,9 @@ mod tests {
         let one = used.iter().find(|p| p.name == "one").unwrap();
         assert!(one.cmake_args.iter().any(|a| a.starts_with("-DCMAKE_C_COMPILER=")), "{:?}", one.cmake_args);
         assert!(used[0].cmake_args.is_empty(), "the default System toolchain adds nothing");
-        // A preset naming a toolchain that is gone gets no toolchain at all, rather than the
-        // first one's: `one` names MinGW, and with only a Docker toolchain left it must not
-        // become a container build, nor take that toolchain's paths.
+        // `one` names MinGW, which this machine does not have: a shared preset still builds, with
+        // the default toolchain. A saved profile's name that is gone is kept, for the launch to report.
+        settings.profiles.as_mut().unwrap()[0].toolchain = "gone".into();
         let renamed = profiles(
             root.path(),
             &settings,
@@ -765,10 +770,9 @@ mod tests {
         )
         .unwrap();
         let one = renamed.iter().find(|p| p.name == "one").unwrap();
-        assert!(one.cmake_args.is_empty(), "{:?}", one.cmake_args);
-        // Not a container profile: nothing here pretends the Docker toolchain is its own. The
-        // launch reports the missing name (`cmake_toolchain` in `ide-host`) instead of building.
-        assert!(!one.container);
+        assert!(one.toolchain.is_empty() && one.container);
+        let mine = renamed.iter().find(|p| p.name == "Mine").unwrap();
+        assert!(mine.toolchain == "gone" && !mine.container && mine.cmake_args.is_empty(), "{mine:?}");
         // The preset that names none still gets the default toolchain, here the Docker one.
         assert!(renamed.iter().find(|p| p.name == "two").unwrap().container);
         settings.ignore_presets = true;

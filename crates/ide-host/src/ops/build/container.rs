@@ -60,7 +60,7 @@ impl<'a> Containers<'a> {
     }
 
     /// Rewrites `config` into a local `docker run` of the command it holds, stopped by
-    /// removing the container: killing `docker run` alone would leave it running.
+    /// stopping the container: killing `docker run` alone would leave it running.
     pub fn config(&mut self, config: &mut RunConfig, name: &str) -> IdeResult<()> {
         if config.command.is_empty() {
             return Ok(());
@@ -69,11 +69,18 @@ impl<'a> Containers<'a> {
         let Some(exec) = self.exec(name)? else { return Ok(()) };
         let cwd = ide_core::project_roots::resolve(root, config.cwd.as_deref().unwrap_or(Path::new("")));
         let container = unique_name();
-        let launched = exec.command(&config.command, &config.args, &cwd, &container, &config.env);
+        // The files' variables are the program's, so they go into the container with its own.
+        let mut env = crate::ops::run::container::env_files(root, config)?;
+        env.extend(config.env.clone());
+        let tty = config.extras.emulate_terminal;
+        let launched = exec.run(&config.command, &config.args, &cwd, &container, &env, tty);
         config.command = launched.program;
         config.args = launched.args;
         config.env = launched.env;
-        config.extras.stop_command = Some(exec.remove_command(&container));
+        config.extras.env_files.clear();
+        // The docker CLI needs `HOME` (contexts, credentials); the container gets only `env`.
+        config.extras.include_system_env = true;
+        config.extras.stop_command = Some(exec.stop_command(&container));
         Ok(())
     }
 }
@@ -111,14 +118,19 @@ fn exec_for(toolchain: &Toolchain, root: Option<&Path>, data_dir: &Path) -> IdeR
     let cli = ide_docker::docker_executable().ok_or_else(|| {
         IdeError::unavailable("docker executable not found; install Docker and make sure it is on PATH")
     })?;
-    Ok(ContainerExec::new(
-        cli.to_string_lossy(),
+    Ok(container_of(toolchain, root, &cli.to_string_lossy(), ide_docker::run_env(&endpoint)))
+}
+
+/// `toolchain`'s container for the docker executable `cli`, whose environment is `env`.
+fn container_of(toolchain: &Toolchain, root: Option<&Path>, cli: &str, env: BTreeMap<String, String>) -> ContainerExec {
+    ContainerExec::new(
+        cli,
         root,
         toolchain.image.trim(),
         &ide_run::import::split_args(toolchain.run_options.trim()),
         root.and_then(|r| owner(r, toolchain)),
-        ide_docker::run_env(&endpoint),
-    ))
+        env,
+    )
 }
 
 /// The toolchain's Docker connection (Services tool window); none = the CLI's own daemon.
@@ -188,16 +200,25 @@ mod tests {
         Ok(step)
     }
 
-    fn container_of(args: &[String]) -> String {
+    /// The default toolchain is [`docker`], run by a docker executable this machine may not have.
+    fn docker_containers(settings: &Settings) -> Containers<'_> {
+        let mut containers = containers(settings);
+        let exec = container_of(&docker(), Some(containers.root), "/usr/bin/docker", BTreeMap::new());
+        containers.resolved.insert(String::new(), Some(exec));
+        containers
+    }
+
+    fn name_of(args: &[String]) -> String {
         args[args.iter().position(|a| a == "--name").expect("a named container") + 1].clone()
     }
 
     #[test]
     fn a_docker_toolchain_runs_the_command_in_its_container() {
         let settings = settings(vec![docker()]);
-        let step = wrapped(&settings, "").unwrap();
-        let container = container_of(&step.args);
-        assert!(step.program.ends_with("docker"), "{}", step.program);
+        let mut step = step();
+        docker_containers(&settings).step(&mut step, "").unwrap();
+        let container = name_of(&step.args);
+        assert_eq!(step.program, "/usr/bin/docker");
         assert_eq!(
             step.args,
             [
@@ -284,13 +305,16 @@ mod tests {
             allow_parallel: false,
             extras: Default::default(),
         };
-        containers(&settings).config(&mut config, "").unwrap();
-        let container = container_of(&config.args);
-        assert!(config.command.ends_with("docker"), "{}", config.command);
+        config.extras.include_system_env = false;
+        docker_containers(&settings).config(&mut config, "").unwrap();
+        let container = name_of(&config.args);
+        assert_eq!(config.command, "/usr/bin/docker");
+        assert!(config.extras.include_system_env, "the docker CLI reads its own configuration from HOME");
         assert_eq!(
             config.args,
             [
                 "run",
+                "--interactive",
                 "--rm",
                 "--init",
                 "--volume",
@@ -310,6 +334,27 @@ mod tests {
             ]
             .map(String::from)
         );
-        assert_eq!(config.extras.stop_command, Some(format!("/usr/bin/docker rm --force {container}")));
+        assert_eq!(config.extras.stop_command, Some(format!("/usr/bin/docker stop {container}")));
+    }
+
+    #[test]
+    fn a_configuration_s_env_files_reach_the_container() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join(".env"), "FROM_FILE=1\nBOTH=file\n").unwrap();
+        let settings = settings(vec![docker()]);
+        let mut config: RunConfig = serde_json::from_value(serde_json::json!({
+            "id": "app", "name": "app", "kind": "cmake-application", "command": "/w/app/build/app", "args": [],
+            "cwd": null, "env": {"BOTH": "config"}, "detected": false, "isTest": false, "debugAdapter": null,
+            "allowParallel": false, "envFiles": [".env"], "emulateTerminal": true,
+        }))
+        .unwrap();
+        let mut containers = docker_containers(&settings);
+        containers.root = root.path();
+        containers.config(&mut config, "").unwrap();
+        let passed = |name: &str| config.args.windows(2).any(|w| w[0] == "--env" && w[1] == name);
+        assert!(passed("FROM_FILE") && passed("BOTH"), "{:?}", config.args);
+        assert_eq!(config.env["BOTH"], "config", "the configuration's own value wins");
+        assert!(config.extras.env_files.is_empty());
+        assert!(config.args.contains(&"--tty".to_owned()));
     }
 }

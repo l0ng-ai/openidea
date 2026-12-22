@@ -58,10 +58,27 @@ impl ContainerExec {
         ContainerExec { cli: cli.into(), run_args, image: image.into(), env }
     }
 
-    /// `<cli> rm --force <container>` as a shell line, for a stop command that runs on this
-    /// machine: killing `docker run` leaves the container running.
-    pub fn remove_command(&self, container: &str) -> String {
-        format!("{} rm --force {container}", shell_word(&self.cli))
+    /// `<cli> stop <container>` as a shell line, for a stop command that runs on this machine:
+    /// killing `docker run` leaves the container running, and `stop` lets the program shut down.
+    pub fn stop_command(&self, container: &str) -> String {
+        format!("{} stop {container}", shell_word(&self.cli))
+    }
+
+    /// [`command`](Self::command) for a program the user runs: it reads the console's input, and
+    /// gets a terminal when the console emulates one (`tty`).
+    pub fn run(
+        &self,
+        program: &str,
+        args: &[String],
+        cwd: &Path,
+        name: &str,
+        env: &BTreeMap<String, String>,
+        tty: bool,
+    ) -> Launched {
+        let mut launched = self.command(program, args, cwd, name, env);
+        let flags = std::iter::once("--interactive").chain(tty.then_some("--tty"));
+        launched.args.splice(1..1, flags.map(String::from));
+        launched
     }
 
     /// `program args` in `cwd` of a new container named `name`, with `env` in the container.
@@ -221,6 +238,14 @@ mod tests {
         assert!(probe.args.contains(&"--entrypoint".to_owned()));
         assert_eq!(probe.args.last().unwrap(), "--version");
         assert_eq!(probe.env.get("DOCKER_HOST").map(String::as_str), Some("tcp://127.0.0.1:2375"));
+    }
+
+    #[test]
+    fn a_program_the_user_runs_reads_the_console() {
+        let run = |tty| exec().run("/w/app/build/app", &[], Path::new("/w/app"), "n1", &BTreeMap::new(), tty).args;
+        assert_eq!(run(false)[..4], ["run", "--interactive", "--rm", "--init"]);
+        assert_eq!(run(true)[..5], ["run", "--interactive", "--tty", "--rm", "--init"]);
+        assert_eq!(exec().stop_command("n1"), "/usr/bin/docker stop n1");
     }
 
     #[test]
