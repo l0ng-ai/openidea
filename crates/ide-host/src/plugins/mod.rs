@@ -1365,6 +1365,8 @@ impl PluginHost {
             plugin.meta.lock().status = PluginStatus::Disabled;
             self.clear_project_structure(id);
         }
+        // It may stay enabled for other projects only.
+        self.retain_script_libraries(id, |root| want && self.enabled_for_project(plugin, Some(root)));
         // Plugins that need this one stop or start with it.
         self.reconcile();
         if want {
@@ -3852,6 +3854,7 @@ impl PluginHost {
         self.shared.dev_roots.write().remove(id);
         self.stop(&plugin);
         self.clear_project_structure(id);
+        self.retain_script_libraries(id, |_| false);
     }
 
     /// The Project Structure a plugin contributed (`project-structure.set`) leaves the open
@@ -3859,6 +3862,14 @@ impl PluginHost {
     fn clear_project_structure(&self, id: &str) {
         if let Some(workspace) = self.shared.workspace() {
             workspace.clear_project_structure(id);
+        }
+    }
+
+    /// Script libraries (`project-structure.set-script-libraries`) stay only in the open projects
+    /// `keep` accepts. Reclaiming an idle plugin leaves them all.
+    fn retain_script_libraries(&self, id: &str, keep: impl Fn(&Path) -> bool) {
+        if let Some(workspace) = self.shared.workspace() {
+            workspace.retain_script_libraries(id, &keep);
         }
     }
 

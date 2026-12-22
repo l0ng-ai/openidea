@@ -374,7 +374,7 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `vcs.read`               | low    | `Project::vcs_status`, `vcs_remotes`, `vcs_log`, `vcs_blame`, `vcs_diff` (new reads require trust), `host::pending_commit`, before-commit checks                                                                                       |
 | `vcs.write`              | medium | `Project::vcs_fetch`, `vcs_mark_resolved` (trusted projects only), `host::set_commit_message`                                                                                                                                          |
 | `build.read`             | low    | API 1.10 (`build_dependencies`), API 1.21 (`sdks`, `artifacts`), API 1.23 (`maven_projects`, `maven_dependencies`): Maven / Gradle dependency graph, installed SDKs/toolchains, and Project Structure artifacts; trusted projects only |
-| `project.structure`      | high   | API 1.24 (`Project::set_structure`): contribute source, test and excluded folders, libraries, module JDKs and module dependencies, merged under the user's Project Structure and kept out of the settings file; trusted projects only  |
+| `project.structure`      | high   | API 1.24 (`Project::set_structure`), API 1.26 (`Project::set_script_libraries`): contribute folders, libraries, module JDKs and dependencies, and `.d.ts` / `.js` libraries, under the user's own; trusted projects only               |
 | `build.run`              | high   | API 1.23 (`reload_maven`, `run_maven`): reload Maven projects and run, debug, or save Maven goal configurations through the IDE's Maven runner; trusted projects only                                                                  |
 | `storage`                | low    | `host::storage` (64 MiB per plugin, counting UTF-8 bytes of keys and values)                                                                                                                                                           |
 | `events`                 | low    | file opened/saved, editor focused, repository changed events                                                                                                                                                                           |
@@ -495,6 +495,9 @@ for servers that reject binary frames; `send` still sends binary frames.
 `host::appearance()` (`ui.appearance`) returns `Appearance::Light` or
 `Appearance::Dark`: the active theme's appearance, the same value HTML views get
 in `data-theme`. No capability; a plugin declaring an older API gets `Light`.
+
+[`Project::set_script_libraries`](#script-libraries-api-126) gives JavaScript and
+TypeScript code declarations from outside the project.
 
 Before starting a blocking operation, `host::call_budget()` gives a snapshot
 of the time left in the current call. `answer_ms` already accounts for time
@@ -1305,6 +1308,7 @@ then run `openidea-plugin check`.
 | `Project::build_dependencies(module)`                                                                          | `build.dependencies`                         | API 1.10: the Maven / Gradle dependency graph the IDE resolved, flat, each module a root; nothing is resolved for the call. Requires `build.read` and trust.                                                                                                                                                                                                                                                                                |
 | `Project::sdks(kind)`                                                                                          | `build.sdks`                                 | API 1.21: installed interpreters, JDKs, and toolchains visible to the IDE (optional `kind` filter, `active = true` for the project selection). Requires `build.read` and trust.                                                                                                                                                                                                                                                             |
 | `Project::set_structure(structure)`                                                                            | `project-structure.set`                      | API 1.24: replaces the Project Structure the plugin contributes (roots, excluded folders, libraries, module JDKs) and applies it without a reopen; never written to the settings file. Requires `project.structure` and trust.                                                                                                                                                                                                              |
+| `Project::set_script_libraries(libraries)`                                                                     | `project-structure.set-script-libraries`     | API 1.26: replaces the `.d.ts` / `.js` files, `lib` and global scope the plugin gives JavaScript and TypeScript code without a `tsconfig.json` / `jsconfig.json`; see [Script libraries](#script-libraries-api-126). Requires `project.structure` and trust.                                                                                                                                                                                |
 | `Project::artifacts()`                                                                                         | `build.artifacts`                            | API 1.21: deployable Maven/Gradle WAR artifacts from the build model and Project Structure › Artifacts entries (`id`, `origin`, `tool`). Requires `build.read` and trust.                                                                                                                                                                                                                                                                   |
 | `Project::vcs_diff(path, against)`                                                                             | `vcs.diff`                                   | API 1.4: disk working tree against HEAD/revision, optionally one file. None outside Git; fails above 4 MiB. Requires `vcs.read` and trust.                                                                                                                                                                                                                                                                                                  |
 | `TextEditor::apply_edits(version, edits)`                                                                      | `editor.text-editor.apply-edits`             | One undoable change, only if the document is still at `version` — else `Error::Stale` and nothing changes. `transform_selections` retries once.                                                                                                                                                                                                                                                                                             |
@@ -1574,6 +1578,7 @@ for (i, node) in graph.iter().enumerate() {
 | `Project::build_dependencies(module)` | `build.dependencies(project, module)`       | A flat `list<dependency-node>`, modules first                                                                              |
 | `Project::sdks(kind)`                 | `build.sdks(project, kind)`                 | API 1.21: `list<sdk-info>` installed SDKs/toolchains, optional `kind` filter                                               |
 | `Project::set_structure(structure)`   | `project-structure.set(project, structure)` | API 1.24: replaces the plugin's Project Structure contribution; empty clears it                                            |
+| `Project::set_script_libraries(libs)` | `project-structure.set-script-libraries`    | API 1.26: replaces the script libraries for JavaScript and TypeScript code; empty clears them                              |
 | `Project::artifacts()`                | `build.artifacts(project)`                  | API 1.21: `list<artifact-info>` build-model WAR modules and Project Structure › Artifacts entries (`id`, `origin`, `tool`) |
 
 - WIT records can't nest, so the graph is a flat list. Each module is a root
@@ -2224,6 +2229,45 @@ with the check's id and the draft. Problems (`message`, `location?`) stop the
 commit and show beside the message with the check's title, until the user
 changes it or chooses Commit Anyway. A check that fails, times out or lacks
 `vcs.read` is reported as a problem too.
+
+### Script libraries (API 1.26)
+
+Scripts that run inside a host application use globals no file of the project
+declares. `Project::set_script_libraries` (`project-structure.set-script-libraries`)
+adds them to code insight without writing a `jsconfig.json`:
+
+```rust
+let types = format!("{}/host.d.ts", host::fs::plugin_dir()?);
+host::fs::write_file(&types, include_str!("../types/host.d.ts"))?;
+project.set_script_libraries(&ScriptLibraries {
+    files: vec![types],
+    lib: vec!["ES2020".into()], // no DOM
+    shared_globals: true,
+})?;
+```
+
+- `files`: absolute `.d.ts` / `.js` files, at most 1,000 and 4 MiB of `.js`. Only
+  files the plugin may read: its plugin or install directory, an `fs.read` grant,
+  or this project with `project.read`.
+- `lib`: names as in `compilerOptions.lib`; empty keeps the default, with the DOM.
+- `shared_globals`: files without `import` / `export` see each other's globals.
+
+They apply to folders without a `tsconfig.json` / `jsconfig.json`, where the
+IDE registers the sources with tsserver itself; others are left alone. Folders
+too large for that (over 10,000 source files or 16 MiB of JavaScript) get none.
+Several plugins' libraries are merged: all files, all `lib` names, and one
+global scope if any plugin asks for it.
+
+A call replaces the plugin's libraries and updates the running server; an edited
+file is read again without a call. An empty `ScriptLibraries` clears them. They
+are kept in memory while the project is open, also after the idle plugin is
+unloaded, and go when the plugin is disabled (for that project too), reloaded or
+uninstalled. Set them when a project opens. In a remote project the plugin runs
+on the server, and the paths are the server's.
+
+It needs `project.structure` and a trusted project. The sample is
+`crates/ide-plugin/tests/fixtures/script-libraries`; `MockHost::script_libraries`
+returns what a test set.
 
 ### Merge editors (API 1.26)
 
