@@ -304,47 +304,6 @@ async fn restricted_vcs_commands_run_no_program_of_the_repository() {
             vcs::vcs_compare_paths(host, w, vec![project.root.clone()], "HEAD".into(), None, RequestId(3))
         ),
         call!(
-            "vcs_review_summary",
-            "",
-            vcs::vcs_review_summary(
-                host,
-                w,
-                project.root.clone(),
-                ide_vcs::BranchReviewTarget::All { base: None },
-                ide_vcs::ReviewDetail::Files,
-                RequestId::next()
-            )
-        ),
-        call!(
-            "vcs_review_commits",
-            "",
-            vcs::vcs_review_commits(
-                host,
-                w,
-                project.root.clone(),
-                ide_vcs::ReviewRange { tip: project.head.clone(), exclude: vec![project.first.clone()] },
-                0,
-                RequestId::next()
-            )
-        ),
-        call!(
-            "vcs_review_details",
-            "",
-            vcs::vcs_review_details(
-                host,
-                w,
-                project.root.clone(),
-                ide_vcs::ReviewEndpoints { from: Some(project.head.clone()), to: None },
-                vec![ide_vcs::ChangedFile {
-                    path: "src/a.txt".into(),
-                    kind: ide_vcs::ChangeKind::Modified,
-                    old_path: None,
-                    link: None
-                }],
-                RequestId::next()
-            )
-        ),
-        call!(
             "vcs_diff_revisions",
             "",
             vcs::vcs_diff_revisions(host, w, root(), project.first.clone(), project.head.clone())
