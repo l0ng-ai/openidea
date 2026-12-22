@@ -797,10 +797,9 @@ async fn start_inner(
     }
     if config.kind == "go" {
         let root = project.root.clone();
-        let dir = run_dir.clone();
         config = host
             .blocking(move || {
-                ide_sdk::go::match_run_compiler(&root, &dir, &mut config);
+                ide_sdk::go::check_run_sdk(&root, &config)?;
                 if config.extras.params.get("scope").is_some_and(|s| s == "file") {
                     ide_run::go::prepare_test_file(&root, &mut config)?;
                 }

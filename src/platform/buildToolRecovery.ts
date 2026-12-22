@@ -1,5 +1,6 @@
 import { executeAction } from "./actions";
-import { tx } from "./i18n";
+import { tx, txTemplate } from "./i18n";
+import { IpcError } from "./ipc";
 import { downloadJdkActions } from "./jdk";
 
 /**
@@ -13,6 +14,17 @@ export function gradleJvmTooOld(message: string): boolean {
 /** Opens Settings › Gradle, where the Gradle JVM is chosen. */
 export function chooseGradleJvmAction(): { label: string; run: () => void } {
   return { label: tx("Choose Gradle JVM"), run: () => void executeAction("file.settings", "build.gradle") };
+}
+
+export function goSettingsAction() {
+  return { label: tx("Go Settings…"), run: () => void executeAction("file.settings", "languages.go") };
+}
+
+export function goSdkRecovery(error: unknown) {
+  if (!(error instanceof IpcError) || error.kind !== "invalidInput") return;
+  const data = error.data;
+  if (data?.type === "tool" && data.tool === "go" && !data.missing)
+    return { body: txTemplate(error.message), actions: [goSettingsAction()] };
 }
 
 /** Recovery shared by build sync, run configurations and language-server import errors. */

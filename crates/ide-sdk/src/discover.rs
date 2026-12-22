@@ -1234,9 +1234,16 @@ fn go_version(goroot: &Path) -> Option<String> {
         .map(|v| v.trim_start_matches("go").to_owned())
 }
 
-/// Installed SDK locations, without running any of the candidate compilers.
-pub(crate) fn go_installations() -> Vec<(PathBuf, &'static str)> {
-    let mut roots = Vec::new();
+fn go() -> Vec<Sdk> {
+    let mut roots: Vec<(PathBuf, &'static str)> = Vec::new();
+    let path_go = which("go");
+    let default_gopath =
+        path_go.as_ref().and_then(|go| query(go, &["env", "GOPATH"], VERSION_TIMEOUT)).map(PathBuf::from);
+    if let Some(go) = path_go.as_ref().filter(|p| !version_managers::is_shim(p))
+        && let Some(root) = query(go, &["env", "GOROOT"], VERSION_TIMEOUT)
+    {
+        roots.push((PathBuf::from(root), "path"));
+    }
     for p in ["/usr/local/go", "/opt/homebrew/opt/go/libexec", "/usr/local/opt/go/libexec", "/usr/lib/go"] {
         roots.push((PathBuf::from(p), "system"));
     }
@@ -1252,19 +1259,6 @@ pub(crate) fn go_installations() -> Vec<(PathBuf, &'static str)> {
     }
     for (d, manager) in version_managers::installs(Tool::Go) {
         roots.extend(pinned::goroot_in_install(&d).map(|r| (r, manager)));
-    }
-    roots
-}
-
-fn go() -> Vec<Sdk> {
-    let mut roots = go_installations();
-    let path_go = which("go");
-    let default_gopath =
-        path_go.as_ref().and_then(|go| query(go, &["env", "GOPATH"], VERSION_TIMEOUT)).map(PathBuf::from);
-    if let Some(go) = path_go.as_ref().filter(|p| !version_managers::is_shim(p))
-        && let Some(root) = query(go, &["env", "GOROOT"], VERSION_TIMEOUT)
-    {
-        roots.insert(0, (PathBuf::from(root), "path"));
     }
     let mut seen = HashSet::new();
     roots.retain(|(r, _)| {

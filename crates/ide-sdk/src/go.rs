@@ -1,7 +1,6 @@
 //! Go build constraints shared by language services and command execution.
 mod toolchain;
-pub use toolchain::{match_debug_compiler, match_run_compiler};
-pub(crate) use toolchain::{project_compiler, server_compiler, use_workspace};
+pub use toolchain::check_run_sdk;
 
 use ide_core::settings::GoBuildTags;
 use serde_json::{Value, json};
@@ -167,7 +166,7 @@ pub fn prepare_debug_compiler(
     }
     if !env.contains_key("GOROOT") {
         let mut command = std::process::Command::new(&executable);
-        command.args(["env", "GOROOT"]).envs(env.iter());
+        command.args(["env", "GOROOT"]).envs(env.iter()).env("GOTOOLCHAIN", "local");
         let goroot = crate::exec::query_command(command, std::time::Duration::from_secs(10))
             .ok_or_else(|| ide_core::IdeError::unavailable("Cannot query the selected Go SDK"))?;
         env.insert("GOROOT".into(), goroot);
@@ -177,6 +176,15 @@ pub fn prepare_debug_compiler(
     let path = std::env::join_paths(paths).map_err(|error| ide_core::IdeError::invalid(error.to_string()))?;
     env.insert("PATH".into(), path.to_string_lossy().into_owned());
     Ok(())
+}
+
+fn debug_compiler(
+    dir: &std::path::Path,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Option<std::path::PathBuf> {
+    let path =
+        env.get("PATH").map(std::ffi::OsString::from).unwrap_or_else(|| ide_core::tool_path::search_path_in(dir));
+    ide_core::tool_path::find_command("go", &path, dir)
 }
 
 fn resolve_debug_target(
@@ -207,9 +215,7 @@ fn resolve_debug_target(
         extra["__goSourceArgs"] = json!(true);
         return Ok(());
     }
-    let path = env.get("PATH").map(std::ffi::OsString::from).unwrap_or_else(crate::exec::search_path);
-    let go = ide_core::process::find_executable("go", &path)
-        .ok_or_else(|| ide_core::IdeError::unavailable("Go executable not found"))?;
+    let go = debug_compiler(dir, env).ok_or_else(|| ide_core::IdeError::unavailable("Go executable not found"))?;
     let mut command = std::process::Command::new(go);
     command.args(["list", "-find", "-f", "{{.Dir}}"]).current_dir(dir).envs(env.iter());
     let mut args = flags.iter();
@@ -266,6 +272,13 @@ pub fn apply_to_debug(
                 env.entry(key.clone()).or_insert_with(|| value.into());
             }
         }
+    }
+    if matches!(extra["mode"].as_str(), Some("debug" | "test"))
+        && extra.get("debugServer").is_none()
+        && let Some(dir) = extra["__goBuildDir"].as_str().map(std::path::Path::new)
+        && let Some(go) = debug_compiler(dir, env)
+    {
+        toolchain::check_sdk(dir, &go, env)?;
     }
     if extra.get("__goToolArgs").is_some() {
         let mut args: Vec<String> = extra

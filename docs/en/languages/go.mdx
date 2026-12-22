@@ -17,13 +17,13 @@ If gopls is missing, OpenIDEA shows a **gopls is not installed** notification wi
 
 **Settings › Languages & Frameworks › Go** has three settings:
 
-- **GOROOT** selects the Go SDK for gopls, builds, runs, tests and local debugging. **Default** respects mise and asdf pins and otherwise starts with `go` on `PATH`.
+- **GOROOT** selects the Go SDK for gopls, builds, runs, tests and local debugging. **Default** respects mise and asdf pins and otherwise uses `go` on `PATH`.
 - **Project GOPATH**: empty uses `go env GOPATH`.
 - **Format with gofumpt**: gopls formats with [gofumpt](https://github.com/mvdan/gofumpt), a stricter gofmt, when you reformat code (gopls `gofumpt` setting). Off by default.
 
 The GOROOT list shows the SDKs the IDE finds: the `go` on `PATH`, `/usr/local/go`, Homebrew and `/usr/lib/go` installs, SDKs in `~/sdk` (installed with `golang.org/dl`), toolchains Go downloaded itself (`~/go/pkg/mod/golang.org/toolchain@…`), and mise and asdf installs.
 
-With **Default**, OpenIDEA reads the `go` and `toolchain` directives in the active `go.work` or, outside a workspace, the nearest `go.mod`. Local debugging also checks the supported Go versions of recognized Delve releases. If the current SDK is incompatible, the IDE looks for a compatible local install for that launch. Explicit SDK and toolchain settings take precedence. If no match is found, Go and Delve handle version selection and errors as usual.
+Before a run, build, test or local debug session, OpenIDEA checks the selected SDK against the `go` and `toolchain` directives in the active `go.work` or, outside a workspace, the nearest `go.mod`. If the SDK is too old, the launch stops and shows the selected and required versions. If Delve rejects the Go version, the IDE shows Delve’s own error. Choose **Go Settings…** to select a compatible SDK, then try again.
 
 ### Build tags
 

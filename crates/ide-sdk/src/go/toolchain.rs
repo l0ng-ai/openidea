@@ -1,20 +1,42 @@
-//! Automatic Go selection is local to a launch. Never probe every installed SDK with "go version":
-//! that command itself can switch toolchains or download one.
-use crate::{exe, pinned};
-use ide_core::{CancellationToken, process::host_var_os_in, version_managers::Tool};
+//! Validate the SDK already selected for this launch. Leave unknown version formats to Go.
+use ide_core::{IdeError, IdeResult, tool_path};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 type Env = BTreeMap<String, String>;
-// Stable Go 1.x releases, compared numerically (including the patch required by go.mod).
-type Version = (u32, u32);
+type Version = (u32, u32, u32);
 
-fn version(text: &str) -> Option<Version> {
-    let mut fields = text.trim().trim_start_matches("go").strip_prefix("1.")?.split('.');
+fn version(value: &str) -> Option<Version> {
+    let mut fields = value.split('.');
+    let major = fields.next()?.parse().ok()?;
     let minor = fields.next()?.parse().ok()?;
     let patch = fields.next().unwrap_or("0").parse().ok()?;
-    fields.next().is_none().then_some((minor, patch))
+    fields.next().is_none().then_some((major, minor, patch))
+}
+
+fn requirement(text: &str) -> Option<(Version, &str, &str)> {
+    text.lines()
+        .filter_map(|line| {
+            let mut words = line.split("//").next()?.split_whitespace();
+            let directive = words.next()?;
+            let value = match directive {
+                "go" => words.next()?,
+                "toolchain" => words.next()?.strip_prefix("go")?,
+                _ => return None,
+            };
+            words.next().is_none().then_some((version(value)?, directive, value))
+        })
+        .max_by_key(|(v, _, _)| *v)
+}
+
+fn manifest(dir: &Path, work: Option<&str>) -> Option<PathBuf> {
+    let nearest = |name: &str| dir.ancestors().map(|d| d.join(name)).find(|p| p.is_file());
+    match work {
+        Some("off") => nearest("go.mod"),
+        None | Some("" | "auto") => nearest("go.work").or_else(|| nearest("go.mod")),
+        Some(path) if Path::new(path).is_absolute() => Some(path.into()),
+        _ => None,
+    }
 }
 
 fn read(file: &Path) -> Option<String> {
@@ -25,388 +47,212 @@ fn read(file: &Path) -> Option<String> {
     std::fs::read_to_string(file).ok()
 }
 
-fn sdk_version(root: &Path) -> Option<Version> {
-    version(read(&root.join("VERSION"))?.lines().next()?)
-}
-
-#[derive(Debug, Default, PartialEq)]
-struct Requirements {
-    minimum: Version,
-    toolchain: Option<Version>,
-}
-
-fn requirements(text: &str) -> Option<Requirements> {
-    let mut req = Requirements::default();
-    for line in text.lines() {
-        let mut words = line.split("//").next()?.split_whitespace();
-        match words.next() {
-            Some("go") => req.minimum = version(words.next()?)?,
-            // Leave "default", custom distributions and prereleases to Go.
-            Some("toolchain") => req.toolchain = Some(version(words.next()?.strip_prefix("go")?)?),
-            _ => continue,
-        }
-        if words.next().is_some() {
-            return None;
-        }
+fn sdk_version(dir: &Path, go: &Path, env: &Env) -> Option<String> {
+    let real = ide_core::canonicalize(go).ok()?;
+    if let Some(root) = real.parent()?.parent()
+        && let Some(text) = read(&root.join("VERSION"))
+        && let Some(v) = text.lines().next()?.strip_prefix("go")
+    {
+        return Some(v.to_owned());
     }
-    Some(req)
+    // A version-manager shim may have no adjacent VERSION file. Probe it in the
+    // launch directory without letting Go download or switch to another toolchain.
+    let mut cmd = std::process::Command::new(go);
+    cmd.arg("version").current_dir(dir).envs(env).env("GOTOOLCHAIN", "local");
+    let output = crate::exec::query_command(cmd, std::time::Duration::from_secs(2))?;
+    Some(output.strip_prefix("go version go")?.split_whitespace().next()?.to_owned())
 }
 
-fn project(dir: &Path, work: Option<&str>) -> Option<Requirements> {
-    let nearest = |name: &str| dir.ancestors().map(|d| d.join(name)).find(|p| p.is_file());
-    let file = match work {
-        Some("off") => None,
-        None | Some("" | "auto") => nearest("go.work"),
-        Some(path) if Path::new(path).is_absolute() => Some(PathBuf::from(path)),
-        Some(_) => return None,
+pub(super) fn check_sdk(dir: &Path, go: &Path, env: &Env) -> IdeResult<()> {
+    let setting = |key: &str| {
+        env.get(key).cloned().or_else(|| ide_core::process::host_var_os_in(dir, key).and_then(|v| v.into_string().ok()))
     };
-    match file.or_else(|| nearest("go.mod")) {
-        Some(file) => requirements(&read(&file)?),
-        None => Some(Requirements::default()),
+    if setting("GO111MODULE").as_deref() == Some("off") {
+        return Ok(());
     }
-}
-
-// pkg/goversion/compat.go in the corresponding Delve releases. 1.25.0 still used
-// 1.24's limits. Unknown versions must keep Delve's own compatibility check.
-fn delve_range(output: &str) -> Option<(u32, u32)> {
-    let release = output.lines().find_map(|l| l.trim().strip_prefix("Version:"))?;
-    match version(release)? {
-        (22, _) => Some((19, 22)),
-        (23, _) => Some((21, 23)),
-        (24, _) | (25, 0) => Some((21, 24)),
-        (25, _) => Some((22, 25)),
-        (26, _) => Some((24, 26)),
-        (27, _) => Some((25, 27)),
-        _ => None,
+    let work = setting("GOWORK");
+    let Some(file) = manifest(dir, work.as_deref()) else { return Ok(()) };
+    let Some(text) = read(&file) else { return Ok(()) };
+    let Some((minimum, directive, required)) = requirement(&text) else { return Ok(()) };
+    let Some(current) = sdk_version(dir, go, env) else { return Ok(()) };
+    if version(&current).is_some_and(|v| v < minimum) {
+        return Err(IdeError::invalid(format!(
+            "The selected Go SDK is Go {current}. The {directive} directive in {} requires Go {required} or newer. Choose a compatible SDK in Settings › Languages & Frameworks › Go.",
+            file.display()
+        )).with_tool("go"));
     }
+    Ok(())
 }
 
-fn choose(
-    current: Option<Version>,
-    project: Requirements,
-    (min, max): (u32, u32),
-    candidates: impl IntoIterator<Item = (Version, PathBuf)>,
-) -> Option<PathBuf> {
-    let preferred = project.toolchain.filter(|v| *v >= project.minimum);
-    let minimum = project.minimum.max((min, 0)).max(preferred.unwrap_or_default());
-    if current.is_some_and(|v| v >= minimum && v.0 <= max) {
-        return None;
+/// Check the effective build directory and environment before any Go command runs.
+pub fn check_run_sdk(root: &Path, config: &ide_run::RunConfig) -> IdeResult<()> {
+    let name = Path::new(&config.command).file_name().and_then(|name| name.to_str());
+    if !matches!(name, Some("go" | "go.exe")) {
+        return Ok(());
     }
-    candidates
-        .into_iter()
-        // Prefer the named toolchain, allowing a later patch on the same Go release.
-        .filter(|(v, _)| *v >= minimum && v.0 <= max && preferred.is_none_or(|p| v.0 == p.0))
-        .min_by_key(|(v, _)| {
-            (preferred != Some(*v), v.0.abs_diff(current.map_or(minimum.0, |v| v.0)), std::cmp::Reverse(v.1))
-        })
-        .map(|(_, root)| root)
-}
-
-fn host_tools() -> PathBuf {
-    let os = match std::env::consts::OS {
-        "macos" => "darwin",
-        os => os,
-    };
-    let arch = match std::env::consts::ARCH {
-        "x86_64" => "amd64",
-        "aarch64" => "arm64",
-        "x86" => "386",
-        arch => arch,
-    };
-    format!("pkg/tool/{os}_{arch}").into()
-}
-
-fn local_sdks(search: &std::ffi::OsStr) -> impl Iterator<Item = (Version, PathBuf)> + '_ {
-    let on_path = std::env::split_paths(search).filter(|bin| bin.is_absolute()).filter_map(|bin| {
-        let go = ide_core::canonicalize(bin.join(exe("go"))).ok()?;
-        Some(go.parent()?.parent()?.to_path_buf())
-    });
-    let others = std::iter::once_with(crate::discover::go_installations).flatten().map(|(root, _)| root);
-    let compiler = host_tools().join(exe("compile"));
-    on_path.chain(others).filter_map(move |root| {
-        // A module cache may also hold a toolchain downloaded for a different host.
-        let bin = std::env::join_paths([root.join("bin")]).ok()?;
-        if !root.is_absolute()
-            || !root.join(&compiler).is_file()
-            || ide_core::tool_path::find_command("go", &bin, &root).is_none()
+    let params = &config.extras.params;
+    let dir = if params.contains_key("goKind") {
+        let mut dir = root.join(params.get("module").map(String::as_str).unwrap_or("."));
+        if params.get("scope").is_some_and(|s| s == "directory")
+            && let Some(target) = params.get("target")
         {
-            return None;
+            dir.push(target);
         }
-        Some((sdk_version(&root)?, root))
-    })
-}
-
-fn explicit<'a>(env: &'a Env, key: &str) -> Option<&'a String> {
-    env.get(key).or_else(|| {
-        if !cfg!(windows) {
-            return None;
+        dir
+    } else {
+        if !matches!(config.args.first().map(String::as_str), Some("run" | "build" | "test" | "install")) {
+            return Ok(());
         }
-        env.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v)
-    })
-}
-
-fn setting(dir: &Path, env: &Env, key: &str) -> Option<String> {
-    explicit(env, key)
-        .cloned()
-        .or_else(|| host_var_os_in(dir, key).map(|s| s.to_string_lossy().into_owned()))
-        .filter(|v| !v.is_empty())
-}
-
-/// `go env -w` settings survive even when the shell exports no Go variables.
-fn saved_environment(dir: &Path, env: &Env) -> Option<String> {
-    let file = match setting(dir, env, "GOENV") {
-        Some(s) if s == "off" => return None,
-        Some(s) => dir.join(s),
-        None => dirs::config_dir()?.join("go/env"),
+        ide_run::wrap::run_dir(root, config)
     };
-    read(&file)
-}
-
-fn automatic(dir: &Path, env: &Env, range: (u32, u32)) -> Option<PathBuf> {
-    if explicit(env, "PATH").is_some() || setting(dir, env, "GOROOT").is_some() {
-        return None;
-    }
-    let req = project(dir, setting(dir, env, "GOWORK").as_deref())?;
-    if range.0 == 0 && req == Requirements::default() {
-        return None;
-    }
-    let path = ide_core::tool_path::search_path_in(dir);
-    let current = match ide_core::tool_path::find_command("go", &path, dir) {
-        Some(go) => {
-            // Unknown wrappers and version manager shims retain control.
-            let real = ide_core::canonicalize(go).ok()?;
-            Some(sdk_version(real.parent()?.parent()?)?)
+    let search = ide_run::wrap::search_path_in(config, &dir);
+    let Some(go) = tool_path::find_command(&config.command, &search, &dir) else { return Ok(()) };
+    let mut env = ide_run::resolved_env(root, config)?;
+    if !config.extras.include_system_env {
+        for key in ["GOWORK", "GO111MODULE"] {
+            env.entry(key.into()).or_default();
         }
-        None => None,
-    };
-    let root = choose(current, req, range, local_sdks(&path))?;
-    let saved = saved_environment(dir, env).unwrap_or_default();
-    let value = |prefix: &str| saved.lines().find_map(|line| line.strip_prefix(prefix)).filter(|s| !s.is_empty());
-    let policy = setting(dir, env, "GOTOOLCHAIN");
-    if value("GOROOT=").is_some()
-        || policy.as_deref().or_else(|| value("GOTOOLCHAIN=")).is_some_and(|p| p != "auto")
-        || pinned::pinned_version(dir, Tool::Go).is_some()
-    {
-        return None;
     }
-    tracing::debug!(cwd = %dir.display(), goroot = %root.display(), "Selected local Go SDK");
-    Some(root)
-}
-
-/// A workspace member may be outside the opened folder, or have a nearer go.work.
-/// Only opt it into the project's workspace if the module is explicitly listed.
-pub(crate) fn use_workspace(root: &Path, dir: &Path, env: &mut Env) {
-    let file = root.join("go.work");
-    if !file.is_file()
-        || setting(dir, env, "GOWORK").is_some()
-        || dir.ancestors().find(|d| d.join("go.work").is_file()) == Some(root)
-    {
-        return;
-    }
-    let Some(module) = dir.ancestors().find(|d| d.join("go.mod").is_file()) else { return };
-    let Some(text) = read(&file) else { return };
-    let Ok(module) = ide_core::canonicalize(module) else { return };
-    if ide_core::go::work_modules(&text).iter().any(|m| ide_core::canonicalize(root.join(m)).is_ok_and(|p| p == module))
-        && let Ok(file) = ide_core::canonicalize(file)
-    {
-        env.insert("GOWORK".into(), file.to_string_lossy().into_owned());
-    }
-}
-
-pub(crate) fn project_compiler(dir: &Path, env: &Env) -> Option<PathBuf> {
-    automatic(dir, env, (0, u32::MAX))
-}
-
-fn use_sdk(dir: &Path, env: &mut Env, root: &Path) {
-    let path = ide_core::tool_path::search_path_in(dir);
-    let dirs = std::iter::once(root.join("bin")).chain(std::env::split_paths(&path));
-    if let Ok(path) = std::env::join_paths(dirs) {
-        env.insert("GOROOT".into(), root.to_string_lossy().into_owned());
-        env.insert("PATH".into(), path.to_string_lossy().into_owned());
-    }
-}
-
-/// Apply at launch, not when listing or saving configurations.
-pub fn match_run_compiler(root: &Path, dir: &Path, config: &mut ide_run::RunConfig) {
-    // Env files are resolved by ide-run after this step. Don't shadow their settings.
-    if !config.extras.include_system_env || !config.extras.env_files.is_empty() {
-        return;
-    }
-    use_workspace(root, dir, &mut config.env);
-    if matches!(config.command.as_str(), "go" | "go.exe")
-        && let Some(root) = project_compiler(dir, &config.env)
-    {
-        use_sdk(dir, &mut config.env, &root);
-        config.command = root.join("bin").join(exe("go")).to_string_lossy().into_owned();
-    }
-}
-
-pub(crate) fn server_compiler(dir: &Path, env: &Env) -> Option<PathBuf> {
-    // gopls/internal/util/goversion.OldestSupported concerns the go command that
-    // gopls invokes, not the language version of the module or the gopls build.
-    automatic(dir, env, (21, u32::MAX))
-}
-
-/// Only Delve's local debug/test modes compile a program. A custom compiler,
-/// an attach request or a prebuilt executable must never be redirected.
-pub fn match_debug_compiler(root: &Path, env: &mut Env, extra: Option<&str>, dlv: &Path, cancel: &CancellationToken) {
-    let Some(extra) = extra.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok()) else { return };
-    let Some(dir) = extra["__goBuildDir"].as_str().map(Path::new) else { return };
-    if !matches!(extra["mode"].as_str(), Some("debug" | "test")) || extra.get("debugServer").is_some() {
-        return;
-    }
-    use_workspace(root, dir, env);
-    if !matches!(extra["__goExecutable"].as_str(), Some("go" | "go.exe"))
-        || env.contains_key("GOROOT")
-        || env.contains_key("PATH")
-    {
-        return;
-    }
-    let range = crate::exec::query_in_cancellable(dlv, &["version"], dir, &[], Duration::from_secs(2), cancel)
-        .as_deref()
-        .and_then(delve_range);
-    if !cancel.is_cancelled()
-        && let Some(root) = automatic(dir, env, range.unwrap_or((0, u32::MAX)))
-    {
-        use_sdk(dir, env, &root);
-    }
+    check_sdk(&dir, &go, &env)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use std::fs;
 
-    #[test]
-    fn default_go_matches_delve_without_lowering_the_module_requirement() {
-        let range = delve_range("Delve Debugger\nVersion: 1.27.0\nBuild: $Id$").unwrap();
-        let choices = || ["1.27.1", "1.25.5", "1.25.11", "1.26.10", "1.28.0"].map(|s| (version(s).unwrap(), s.into()));
-        let pick = |go, text| choose(version(go), requirements(text).unwrap(), range, choices());
-        assert_eq!(pick("1.24.13", "go 1.22"), Some("1.25.11".into()));
-        assert_eq!(pick("1.25.0", "go 1.22"), None);
-        assert_eq!(pick("1.24.13", "go 1.25.12"), Some("1.26.10".into()));
-        assert_eq!(pick("1.28.0", "go 1.26"), Some("1.27.1".into()));
-        assert_eq!(pick("1.28.0", "go 1.28"), None);
-        assert_eq!(pick("1.24.13", "go 1.22\ntoolchain go1.24.13"), None);
-        assert_eq!(pick("1.24.13", "go 1.22\ntoolchain go1.25.5"), Some("1.25.5".into()));
-        assert_eq!(pick("1.24.13", "go 1.22\ntoolchain go1.25.7"), Some("1.25.11".into()));
-        assert_eq!(pick("1.24.13", "go 1.22\ntoolchain go1.26.10"), Some("1.26.10".into()));
-        assert_eq!(delve_range("Version: 1.25.0"), Some((21, 24)));
-        assert_eq!(delve_range("Version: 1.25.1"), Some((22, 25)));
-        assert_eq!(delve_range("Version: 1.28.0"), None);
-        assert_eq!(delve_range("Version: 1.27.0-dev"), None);
-        assert_eq!(requirements("go 1.23\ntoolchain default"), None);
-        assert_eq!(requirements("go 1.25rc1"), None);
+    fn sdk(root: &Path, release: &str) -> PathBuf {
+        let dir = root.join(release);
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join(crate::exe("go"));
+        fs::write(&exe, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::write(dir.join("VERSION"), format!("go{release}\ntime 2026-01-01\n")).unwrap();
+        exe
     }
 
     #[test]
-    fn workspace_controls_module_toolchain_unless_disabled() {
+    fn a_newer_sdk_on_path_does_not_replace_the_selected_one() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let dir = root.join("services/team/backend/cmd/api");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(root.join("go.work"), "go 1.26.1 // workspace\n").unwrap();
-        std::fs::write(root.join("services/team/backend/go.mod"), "module example.com/api\ngo 1.22\n").unwrap();
-        assert_eq!(project(&dir, None).unwrap().minimum, (26, 1));
-        assert_eq!(project(&dir, Some("off")).unwrap().minimum, (22, 0));
-        assert_eq!(project(&dir, Some(root.join("go.work").to_str().unwrap())).unwrap().minimum, (26, 1));
+        let old = sdk(root, "1.24.9");
+        let new = sdk(root, "1.25.11");
+        let path = std::env::join_paths([old.parent().unwrap(), new.parent().unwrap()]).unwrap();
+        let module = root.join("services/api");
+        fs::create_dir_all(&module).unwrap();
+        fs::write(module.join("go.mod"), "module demo\ngo 1.24.10 // patch\ntoolchain default\n").unwrap();
+        let mut config: ide_run::RunConfig = serde_json::from_value(json!({
+            "id":"go:run","name":"go","kind":"go","command":"go","args":["build","."],
+            "env":{"PATH":path.to_str().unwrap(),"GOWORK":"off"},"detected":true,"isTest":false,
+            "params":{"goKind":"build","module":"services","scope":"directory","target":"api"}
+        }))
+        .unwrap();
+        let err = check_run_sdk(root, &config).unwrap_err();
+        assert!(
+            err.message.contains("1.24.9") && err.message.contains("1.24.10") && err.message.contains("go.mod"),
+            "{err}"
+        );
+        assert!(matches!(err.data, Some(ide_core::error::ErrorData::Tool {tool, missing: false}) if tool == "go"));
+        assert_eq!(config.command, "go");
+        config.command = new.to_string_lossy().into_owned();
+        check_run_sdk(root, &config).unwrap();
+
+        config.extras.params.clear();
+        config.cwd = Some(module.into());
+        config.env.remove("GOWORK");
+        config.extras.env_files = vec!["run.env".into()];
+        fs::write(root.join("run.env"), "GOWORK=auto\n").unwrap();
+        fs::write(root.join("go.work"), "go 1.26\nuse ./services/api\n").unwrap();
+        let err = check_run_sdk(root, &config).unwrap_err();
+        assert!(err.message.contains("1.25.11") && err.message.contains("1.26"), "{err}");
+        fs::write(root.join("run.env"), "GOWORK=off\n").unwrap();
+        check_run_sdk(root, &config).unwrap();
     }
 
     #[test]
-    fn only_declared_external_modules_inherit_the_workspace() {
+    fn gopath_mode_ignores_module_and_workspace_requirements() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = ide_core::canonicalize(tmp.path()).unwrap();
-        let root = base.join("work");
-        for name in ["work", "api", "other"] {
-            std::fs::create_dir_all(base.join(name)).unwrap();
-            std::fs::write(base.join(name).join("go.mod"), "module example.com/app\ngo 1.22\n").unwrap();
+        let root = tmp.path();
+        let go = sdk(root, "1.24.13");
+        fs::write(root.join("go.mod"), "module demo\ngo 1.25\n").unwrap();
+        fs::write(root.join("go.work"), "go 1.26\nuse .\n").unwrap();
+        for work in ["off", "auto"] {
+            let env = Env::from([("GO111MODULE".into(), "off".into()), ("GOWORK".into(), work.into())]);
+            check_sdk(root, &go, &env).unwrap();
         }
-        let file = root.join("go.work");
-        std::fs::write(&file, "go 1.25.2\nuse ../api\n").unwrap();
-        ide_core::project_env::set(&base, vec![("GOWORK".into(), None)]);
-        let mut env = Env::new();
-        use_workspace(&root, &base.join("other"), &mut env);
-        assert!(env.is_empty());
-        use_workspace(&root, &base.join("api/cmd/server"), &mut env);
-        assert_eq!(env["GOWORK"], file.to_string_lossy());
-        env.insert("GOWORK".into(), "off".into());
-        use_workspace(&root, &base.join("api"), &mut env);
-        assert_eq!(env["GOWORK"], "off");
-        ide_core::project_env::remove(&base);
+    }
+
+    #[test]
+    fn workspace_and_toolchain_directives_follow_gowork() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("mod/sub");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(root.join("mod/go.mod"), "module demo\ngo 1.25\n").unwrap();
+        fs::write(root.join("go.work"), "go 1.25\ntoolchain go1.25.2\nuse ./mod\n").unwrap();
+        let go = sdk(root, "1.25.0");
+        let check = |work: &str| check_sdk(&dir, &go, &Env::from([("GOWORK".into(), work.into())]));
+        let err = check("auto").unwrap_err();
+        assert!(
+            err.message.contains("toolchain") && err.message.contains("go.work") && err.message.contains("1.25.2"),
+            "{err}"
+        );
+        check("off").unwrap();
+        let external = root.join("other.work");
+        fs::write(&external, "go 1.26\nuse ./mod\n").unwrap();
+        let err = check(external.to_str().unwrap()).unwrap_err();
+        assert!(err.message.contains("other.work") && err.message.contains("1.26"), "{err}");
+    }
+
+    #[test]
+    fn delve_checks_the_compiler_before_resolving_targets_but_skips_prebuilt_binaries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let go = sdk(root, "1.24.13");
+        fs::write(root.join("go.mod"), "module demo\ngo 1.25.2\n").unwrap();
+        let mut env = Env::from([
+            ("PATH".into(), go.parent().unwrap().to_string_lossy().into_owned()),
+            ("GOWORK".into(), "off".into()),
+        ]);
+        for mode in ["debug", "test", "exec"] {
+            let mut extra = Some(json!({"mode": mode, "__goBuildDir": root}).to_string());
+            let result =
+                crate::go::apply_to_debug(&mut env, &mut None, &mut Vec::new(), &mut extra, &Default::default());
+            if mode == "exec" {
+                result.unwrap();
+            } else {
+                let err = result.unwrap_err();
+                assert!(err.message.contains("1.24.13") && err.message.contains("1.25.2"), "{err}");
+            }
+        }
     }
 
     #[cfg(unix)]
     #[test]
-    fn launches_match_installed_compilers_and_leave_overrides_alone() {
-        use serde_json::json;
-        use std::fs;
+    fn shim_reports_its_own_version_without_switching_toolchains() {
         use std::os::unix::fs::PermissionsExt;
-
         let tmp = tempfile::tempdir().unwrap();
-        let dir = ide_core::canonicalize(tmp.path()).unwrap();
-        let sdk = |v: &str| {
-            let root = dir.join(v);
-            fs::create_dir_all(root.join("bin")).unwrap();
-            fs::write(root.join("VERSION"), format!("go{v}\ntime 2025-01-01\n")).unwrap();
-            fs::create_dir_all(root.join(host_tools())).unwrap();
-            fs::write(root.join(host_tools()).join("compile"), "").unwrap();
-            fs::write(root.join("bin/go"), "#!/bin/sh\nexit 1\n").unwrap();
-            fs::set_permissions(root.join("bin/go"), fs::Permissions::from_mode(0o755)).unwrap();
-            root
-        };
-        let current = sdk("1.24.13");
-        let selected = sdk("1.25.999");
-        let path = std::env::join_paths([current.join("bin"), selected.join("bin")]).unwrap();
-        ide_core::project_env::set(
-            &dir,
-            vec![
-                ("PATH".into(), Some(path)),
-                ("GOROOT".into(), None),
-                ("GOTOOLCHAIN".into(), Some("auto".into())),
-                ("GOENV".into(), Some("off".into())),
-                ("GOWORK".into(), Some("off".into())),
-            ],
-        );
-        fs::write(dir.join("go.mod"), "module example.com/app\ngo 1.22\n").unwrap();
-        let dlv = dir.join("dlv");
-        fs::write(&dlv, "#!/bin/sh\necho 'Version: 1.27.0'\n").unwrap();
-        fs::set_permissions(&dlv, fs::Permissions::from_mode(0o755)).unwrap();
-        let extra = json!({"__goBuildDir":dir, "__goExecutable":"go", "mode":"debug"}).to_string();
-        let mut env = Env::new();
-        match_debug_compiler(&dir, &mut env, Some(&extra), &dlv, &CancellationToken::new());
-        assert_eq!(env["GOROOT"], selected.to_string_lossy());
-        assert_eq!(std::env::split_paths(&env["PATH"]).next(), Some(selected.join("bin")));
-        assert_eq!(server_compiler(&dir, &Env::new()), None);
-
-        fs::write(dir.join("go.mod"), "module example.com/app\ngo 1.25.2\n").unwrap();
-        let run = || {
-            serde_json::from_value::<ide_run::RunConfig>(json!({
-                "id":"go:run", "name":"go", "kind":"go", "command":"go", "args":["run","."],
-                "env":{}, "detected":true, "isTest":false
-            }))
-            .unwrap()
-        };
-        let mut config = run();
-        match_run_compiler(&dir, &dir, &mut config);
-        assert_eq!(config.command, selected.join("bin/go").to_string_lossy());
-        assert_eq!(server_compiler(&dir, &Env::new()), Some(selected));
-        for (key, value) in [("GOROOT", "/explicit"), ("PATH", "/tools"), ("GOTOOLCHAIN", "local")] {
-            let mut config = run();
-            config.env.insert(key.into(), value.into());
-            match_run_compiler(&dir, &dir, &mut config);
-            match_debug_compiler(&dir, &mut config.env, Some(&extra), &dlv, &CancellationToken::new());
-            assert_eq!(config.command, "go");
-            assert_eq!(config.env, Env::from([(key.into(), value.into())]));
-            assert_eq!(server_compiler(&dir, &config.env), None);
-        }
-        let mut config = run();
-        config.extras.env_files.push(".env".into());
-        match_run_compiler(&dir, &dir, &mut config);
-        assert_eq!(config.command, "go");
-        assert!(config.env.is_empty());
-        let goenv = dir.join("env");
-        fs::write(&goenv, "GOROOT=/explicit\n").unwrap();
-        let env = Env::from([("GOENV".into(), goenv.to_string_lossy().into_owned())]);
-        assert_eq!(server_compiler(&dir, &env), None);
-        ide_core::project_env::remove(&dir);
+        let root = tmp.path();
+        fs::write(root.join("go.mod"), "module demo\ngo 1.26\n").unwrap();
+        fs::create_dir(root.join("shims")).unwrap();
+        let go = root.join("shims/go");
+        fs::write(
+            &go,
+            r#"#!/bin/sh
+[ "$GOTOOLCHAIN" = local ] && [ "$1" = version ] && echo 'go version go1.25.11 darwin/arm64'
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&go, fs::Permissions::from_mode(0o755)).unwrap();
+        let env = Env::from([("GOWORK".into(), "off".into()), ("GOTOOLCHAIN".into(), "auto".into())]);
+        let err = check_sdk(root, &go, &env).unwrap_err();
+        assert!(err.message.contains("1.25.11"), "{err}");
+        assert_eq!(env["GOTOOLCHAIN"], "auto");
     }
 }
