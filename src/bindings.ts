@@ -9865,6 +9865,11 @@ export type DbForeignKey = {
 	refSchema: string,
 	refTable: string,
 	refColumns: string[],
+	/**  The constraint's name. Only table details read it, and SQLite's keys have none. */
+	name?: string | null,
+	/**  Only table details read the actions; `None` there means the engine doesn't report one. */
+	onDelete?: DbReferentialAction | null,
+	onUpdate?: DbReferentialAction | null,
 };
 
 export type DbHistoryEntry = {
@@ -10086,6 +10091,9 @@ export type DbQueryResult = {
 	/**  Cells of `rows` cut short by [`QueryResult::cap_cells`], in row order. */
 	truncated: DbTruncatedCell[],
 };
+
+/**  What a foreign key does to the referencing rows when the referenced row is deleted or updated. */
+export type DbReferentialAction = "noAction" | "restrict" | "cascade" | "setNull" | "setDefault";
 
 export type DbResultColumn = {
 	name: string,

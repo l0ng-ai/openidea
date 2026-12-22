@@ -15187,5 +15187,21 @@
   "Choose a server…": "选择服务器…",
   "Choose a server to browse its files": "选择服务器以浏览其文件",
   "Automatic upload needs a default server": "自动上传需要默认服务器",
-  "Needs a default server; without one, nothing is uploaded automatically.": "需要默认服务器；没有默认服务器时不会自动上传任何文件。"
+  "Needs a default server; without one, nothing is uploaded automatically.": "需要默认服务器；没有默认服务器时不会自动上传任何文件。",
+  "Add Foreign Key": "添加外键",
+  "Drop Foreign Key": "删除外键",
+  "Keep Foreign Key": "保留外键",
+  "Foreign key columns": "外键列",
+  "Referenced table": "引用表",
+  "Referenced columns": "引用列",
+  "Referenced column of {column}": "{column} 的引用列",
+  "Select a table": "选择表",
+  "On delete": "删除时",
+  "On update": "更新时",
+  "No action": "无操作",
+  "Restrict": "限制",
+  "Set null": "设为 NULL",
+  "Set default": "设为默认值",
+  "This foreign key has no name, so it cannot be dropped here.": "此外键没有名称，无法在此删除。",
+  "SQLite cannot add or drop a foreign key of an existing table.": "SQLite 无法为现有表添加或删除外键。"
 }

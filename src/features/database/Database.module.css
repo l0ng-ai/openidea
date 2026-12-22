@@ -1169,6 +1169,17 @@
   cursor: default;
   white-space: nowrap;
 }
+/* The type or detail shortens, not the name (up to the row's width beside its icon). */
+.modifyItem .nodeLabel {
+  flex: none;
+  max-width: calc(100% - 16px - var(--space-1-5));
+}
+.modifyItem .treeType {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .modifyItem:hover {
   background: var(--bg-hover);
 }
@@ -1182,6 +1193,8 @@
 .modifyProps {
   display: grid;
   grid-template-columns: minmax(0, 27%) minmax(0, 1fr);
+  /* The scrolling column list would otherwise collapse onto its neighbours in a short panel. */
+  grid-auto-rows: max-content;
   align-content: start;
   align-items: center;
   gap: var(--space-2) var(--space-3);
@@ -2042,6 +2055,9 @@
 .csvTabs {
   flex: none;
   border-top: 1px solid var(--border);
+}
+.modifyProps .modifyHeading {
+  grid-column: 1 / -1;
 }
 .modifyKeyColumns {
   display: flex;
