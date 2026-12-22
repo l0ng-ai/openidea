@@ -34,7 +34,19 @@ export function loadMarkdown(): Promise<Parser> {
 
 /** Loads the parser once the app is idle, so the first hover does not wait for it. */
 export function prefetchMarkdown() {
-  const load = () => void loadMarkdown().catch(() => {});
+  const load = () => {
+    if (document.hidden) {
+      document.addEventListener(
+        "visibilitychange",
+        () => {
+          if (!document.hidden) prefetchMarkdown();
+        },
+        { once: true },
+      );
+      return;
+    }
+    void loadMarkdown().catch(() => {});
+  };
   if (typeof requestIdleCallback === "function") requestIdleCallback(load, { timeout: 5000 });
   else setTimeout(load, 2000);
 }

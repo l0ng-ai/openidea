@@ -1,4 +1,5 @@
 import type { AgentCapabilities, AgentEntry, AgentTask } from "@/bindings";
+import { usePaneShown } from "@/ui/paneShown";
 import { useEffect, useMemo, useState } from "react";
 import { commandPreview, splitLeadingCd } from "../shellCommand";
 import { shellSummary } from "../shellSummary";
@@ -8,13 +9,15 @@ export function providerName(id: string) {
   return useAgents.getState().providers.find((p) => p.id === id)?.name ?? id;
 }
 
-/** `Date.now()`, updated every `interval` ms. */
+/** `Date.now()`, updated every `interval` ms while the pane is shown. */
 export function useNow(interval: number): number {
+  const shown = usePaneShown();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
+    if (!shown) return;
     const t = setInterval(() => setNow(Date.now()), interval);
     return () => clearInterval(t);
-  }, [interval]);
+  }, [interval, shown]);
   return now;
 }
 

@@ -210,6 +210,29 @@ describe("Scrollbar", () => {
     expect(thumb.style.transform).toBe("translateX(150px)");
   });
 
+  it("moves the thumb on a plain scroll without remeasuring the scroller", async () => {
+    const { getByTestId, container } = render(<Harness onScroll={() => {}} />);
+    const scroller = getByTestId("scroller");
+    let top = 0;
+    const scrollHeight = vi.fn(() => 1000);
+    Object.defineProperties(scroller, {
+      clientHeight: { configurable: true, value: 100 },
+      scrollHeight: { configurable: true, get: scrollHeight },
+      offsetTop: { configurable: true, value: 0 },
+      scrollTop: { configurable: true, get: () => top, set: (v: number) => void (top = v) },
+    });
+    act(() => scroller.dispatchEvent(new Event("scroll")));
+    const thumb = container.querySelector<HTMLElement>("[aria-hidden]")!.firstElementChild as HTMLElement;
+    expect(thumb.style.transform).toBe("translateY(0px)");
+    scrollHeight.mockClear();
+
+    top = 450;
+    act(() => scroller.dispatchEvent(new Event("scroll")));
+    expect(scrollHeight).not.toHaveBeenCalled();
+    // clientHeight 100, scrollHeight 1000: thumb 32px, range 68, offset 450/900 → 34px.
+    expect(thumb.style.transform).toBe("translateY(34px)");
+  });
+
   it.each([
     [318, 318, false],
     // WebKit after a splitter drag: one commit row, scrollHeight a pixel over the viewport.

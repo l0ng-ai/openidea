@@ -85,7 +85,7 @@ export function Scrollbar({
     const el = target.current;
     if (!el) return;
     const scrollOffset = () => (horizontal ? el.scrollLeft : el.scrollTop);
-    let lastOffset = scrollOffset();
+    let lastOffset: number | null = null;
     let frame = 0;
     const sync = () => {
       geometry.current = layout(el, track.current, thumb.current, horizontal);
@@ -93,13 +93,19 @@ export function Scrollbar({
     const flush = () => {
       frame = 0;
       const offset = scrollOffset();
-      const moved = offset !== lastOffset;
+      const moved = offset !== (lastOffset ?? 0);
       lastOffset = offset;
-      // The size is already tracked by layout and resize observers. During a drag
-      // only the thumb's position changes, and the native scroll event may repeat it.
-      if (drag.current && geometry.current && thumb.current) {
-        if (moved) positionThumb(thumb.current, geometry.current, offset, horizontal);
-      } else sync();
+      const g = geometry.current;
+      // The size is already tracked by layout and resize observers. On a scroll only the
+      // thumb's position changes: writing the track styles again would force a synchronous
+      // layout of every scroller on each scroll event. A geometry read is needed only when
+      // nothing was measured yet (finds first overflow). The first offset is read here, not
+      // in the mount effect, so mounting a scroller does not force the page to lay out.
+      if (g && thumb.current) {
+        if (moved || drag.current) positionThumb(thumb.current, g, offset, horizontal);
+      } else {
+        sync();
+      }
       if (horizontal && moved && geometry.current) {
         track.current?.setAttribute("data-active", "");
         scheduleHide();
@@ -127,7 +133,6 @@ export function Scrollbar({
     };
     if (horizontal) el.addEventListener("pointermove", onPointerMove, { passive: true });
     const observer = new ResizeObserver(() => {
-      lastOffset = scrollOffset();
       sync();
     });
     // The scroller's size does not change when its content grows (a Markdown preview reflowing),
