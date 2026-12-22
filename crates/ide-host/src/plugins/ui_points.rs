@@ -23,6 +23,7 @@
 //! icon = "icons/branch.svg"        # API 1.21: built-in name or package SVG (`iconDark` for dark themes); optional if `text` is given
 //! text = "…"                       # optional when `icon` is given (API 1.21); code replaces it with `set-status-item("branch", …)`
 //! command = "show"
+//! when = "workspaceContains:pom.xml" # API 1.26: optional; while false the item is hidden
 //!
 //! [contributes.settings]
 //! schema = "settings.schema.json"  # {"properties": {"key": {"type": "boolean", "default": true, …}}}
@@ -526,6 +527,8 @@ struct StatusDecl {
     align: String,
     #[serde(default)]
     priority: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    when: Option<String>,
 }
 
 fn right() -> String {
@@ -557,6 +560,10 @@ pub(super) fn status_item(pkg: &Package, decl: toml::Value) -> Result<UiDecl, St
     }
     if let Some(c) = &d.command {
         declared_command(pkg, STATUS_BAR, c)?;
+    }
+    if let Some(when) = &d.when {
+        pkg.manifest.needs_api("contributes.statusBar.when", 26)?;
+        validate_when(when).map_err(|e| format!("contributes.statusBar: {e}"))?;
     }
     let mut files = Vec::new();
     let mut assets = Vec::new();
@@ -3795,6 +3802,17 @@ title = \"Prepare\"\n"
         let builtin_out = check(builtin).unwrap();
         assert_eq!(builtin_out.label, "s");
         assert!(builtin_out.assets.is_empty());
+
+        // API 1.26: `when` hides the declared item while the clause is false.
+        let gated = "id = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\nengines.openidea = \"^1.26\"\n\n[[contributes.statusBar]]\nid = \"s\"\nicon = \"terminal\"\nwhen = \"workspaceContains:pom.xml\"\n";
+        let gated_out = check(gated).unwrap();
+        assert_eq!(gated_out.json["when"], "workspaceContains:pom.xml");
+        assert!(check(&gated.replace("^1.26", "^1.25")).unwrap_err().contains("new in plugin API 1.26"));
+        assert!(
+            check(&gated.replace("workspaceContains:pom.xml", "workspaceContains:../x"))
+                .unwrap_err()
+                .contains("workspaceContains")
+        );
 
         for (bad, error) in [
             (svg_only.replace("^1.21", "^1.20"), "1.21"),
