@@ -1,14 +1,17 @@
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { executeAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { DEFAULT_EXTERNAL_TOOL } from "@/platform/workflowSettings";
-import { clearProjectViewLead, setProjectViewLead } from "@/workbench/contributions";
-import { externalToolConfig, externalToolMenuItems } from "./externalTools";
+import { clearProjectViewLead, menuGroupItems, setProjectViewLead } from "@/workbench/contributions";
+import { externalToolConfig, externalToolMenuItems, registerExternalTools } from "./externalTools";
 
 const editor = vi.hoisted(() => ({ current: null as unknown }));
+const startRun = vi.hoisted(() => vi.fn());
 vi.mock("@/editor/api", () => ({ activeEditor: () => editor.current }));
+vi.mock("./store", async (orig) => ({ ...(await orig<typeof import("./store")>()), startRun }));
 
 // Editor on A.java, caret on line 2 with "two" selected.
 function openA() {
@@ -201,6 +204,44 @@ describe("external tool arguments", () => {
 });
 
 describe("external tools in context menus", () => {
+  let dispose: (() => void) | undefined;
+
+  afterEach(() => {
+    dispose?.();
+    dispose = undefined;
+    startRun.mockReset();
+    clearProjectViewLead();
+    setContext("editorFocus", false);
+    setContext("projectOpen", false);
+    editor.current = null;
+    useProject.setState({ project: null, settings: null });
+  });
+
+  function menuActionItem(menu: "editor" | "projectView", ctx: { paths: string[]; dirs?: boolean[] }) {
+    const group = menuGroupItems(menu, ctx).find((i) => "submenu" in i && i.label === "External Tools");
+    if (!group || !("submenu" in group) || !group.submenu?.[0]) throw new Error("External Tools submenu missing");
+    const item = group.submenu[0];
+    if (item.kind !== "action") throw new Error("Expected action menu item");
+    return item;
+  }
+
+  function registerEchoTool(editorFocus: boolean, lead: { path: string; dir: boolean } | null = null) {
+    const echo = {
+      ...tool,
+      arguments: "$FilePath$ $FileDir$ L$LineNumber$ C$ColumnNumber$ S$SelectedText$",
+      workingDirectory: "$FileDir$",
+    };
+    useProject.setState({
+      project: { root: "/p", name: "demo" } as never,
+      settings: { externalTools: [echo] } as never,
+    });
+    setContext("projectOpen", true);
+    setContext("editorFocus", editorFocus);
+    setProjectViewLead(lead);
+    openA();
+    dispose = registerExternalTools();
+  }
+
   it("lists enabled tools in one submenu per group", () => {
     const tool = (id: string, group: string, enabled = true) => ({
       ...DEFAULT_EXTERNAL_TOOL,
@@ -223,5 +264,54 @@ describe("external tools in context menus", () => {
       },
     ]);
     expect(externalToolMenuItems([tool("off", "", false)])).toEqual([]);
+  });
+
+  it.each([
+    {
+      name: "uses the right-clicked folder even while the editor has focus (#12187)",
+      editorFocus: true,
+      lead: null,
+      menu: "projectView" as const,
+      ctx: { paths: ["/p/sub"], dirs: [true] },
+      expected: { args: ["/p/sub", "/p/sub", "L", "C", "S"], cwd: "/p/sub" },
+    },
+    {
+      name: "lets an explicit folder menu target override an active Project view lead (#12187)",
+      editorFocus: false,
+      lead: { path: "/p/other", dir: true },
+      menu: "projectView" as const,
+      ctx: { paths: ["/p/sub"], dirs: [true] },
+      expected: { args: ["/p/sub", "/p/sub", "L", "C", "S"], cwd: "/p/sub" },
+    },
+    {
+      name: "uses a right-clicked file from the Project view menu (#12187)",
+      editorFocus: true,
+      lead: null,
+      menu: "projectView" as const,
+      ctx: { paths: ["/p/src/B.ts"], dirs: [false] },
+      expected: { args: ["/p/src/B.ts", "/p/src", "L", "C", "S"], cwd: "/p/src" },
+    },
+    {
+      name: "preserves editor caret macros when invoked from the active editor menu (#12187)",
+      editorFocus: true,
+      lead: null,
+      menu: "editor" as const,
+      ctx: { paths: ["/p/src/A.java"] },
+      expected: { args: ["/p/src/A.java", "/p/src", "L2", "C4", "Stwo"], cwd: "/p/src" },
+    },
+    {
+      name: "ignores a virtual URI menu target without leaking a stale Project view lead (#12187)",
+      editorFocus: false,
+      lead: { path: "/p/other", dir: true },
+      menu: "projectView" as const,
+      ctx: { paths: ["jar:file:///x.jar!/pkg"], dirs: [true] },
+      expected: { args: ["/p/src/A.java", "/p/src", "L2", "C4", "Stwo"], cwd: "/p/src" },
+    },
+  ])("$name", async ({ editorFocus, lead, menu, ctx, expected }) => {
+    registerEchoTool(editorFocus, lead);
+    const item = menuActionItem(menu, ctx);
+    await executeAction(item.action, item.arg);
+    expect(startRun).toHaveBeenCalledOnce();
+    expect(startRun.mock.calls[0]?.[0]).toMatchObject(expected);
   });
 });
