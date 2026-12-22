@@ -157,6 +157,7 @@ const ICONS = {
   "file-razor": "openidea/fileTypes/razor",
   "file-freemarker": "openidea/fileTypes/freemarker",
   "file-t4": "openidea/fileTypes/t4",
+  "file-cfml": "openidea/fileTypes/cfml",
   "file-astro": "fileTypes/astro",
   "file-yaml": "fileTypes/yaml",
   "file-toml": "fileTypes/toml",
@@ -1452,6 +1453,7 @@ const EXT_ICONS = table({
   "file-razor": "cshtml razor",
   "file-freemarker": "ftl ftlh ftlx",
   "file-t4": "tt ttinclude",
+  "file-cfml": "cfc cfm cfs",
   "file-astro": "astro",
   "file-json":
     "json jsonc json5 jsonl ndjson geojson topojson webmanifest har avsc code-workspace code-snippets map uproject uplugin xcstrings asmdef asmref",

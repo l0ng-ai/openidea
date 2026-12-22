@@ -131,10 +131,10 @@ fn builds_warning_and_error_diagnostics_and_deduplicates_them() {
         UnityConsoleEntry {
             seq: 2,
             level: UnityConsoleLevel::Error,
-            message: "Assets/Scripts/Player.cs(12,5): error CS1002: ; expected".to_owned(),
+            message: "Assets/Scripts/Player.cs(12,5): import failed".to_owned(),
             stack_trace: None,
             timestamp: None,
-            location: parse_stack_location(root, "Assets/Scripts/Player.cs(12,5): error CS1002: ; expected"),
+            location: parse_stack_location(root, "Assets/Scripts/Player.cs(12,5): import failed"),
         },
         // Repeated warning and error entries produce one diagnostic each.
         UnityConsoleEntry {
@@ -184,13 +184,39 @@ fn builds_warning_and_error_diagnostics_and_deduplicates_them() {
     assert_eq!(items[0].server.as_deref(), Some(CONSOLE_DIAGNOSTICS_SOURCE));
     assert_eq!(items[1].severity, Severity::Error);
     assert_eq!(items[1].range, Range::new(Pos::new(11, 4), Pos::new(11, 5)));
-    assert_eq!(items[1].message, "Assets/Scripts/Player.cs(12,5): error CS1002: ; expected");
+    assert_eq!(items[1].message, "Assets/Scripts/Player.cs(12,5): import failed");
 
     let package = root.join("Packages/com.game.runtime/Runtime/Player.cs");
     let items = &files[&package];
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].severity, Severity::Error);
     assert_eq!(items[0].range, Range::new(Pos::new(3, 0), Pos::new(3, 1)));
+}
+
+#[test]
+fn compiler_messages_are_left_to_the_compiler_diagnostics() {
+    let temp = temp_root();
+    let root = temp.path();
+    let entry = |level, message: &str| UnityConsoleEntry {
+        seq: 0,
+        level,
+        message: message.to_owned(),
+        stack_trace: None,
+        timestamp: None,
+        location: parse_stack_location(root, message),
+    };
+    let files = console_diagnostics(
+        root,
+        &[
+            entry(UnityConsoleLevel::Error, "Assets/Scripts/Player.cs(12,5): error CS1002: ; expected"),
+            entry(UnityConsoleLevel::Warning, "Assets\\Scripts\\Player.cs(8, 3): warning CS0168: unused"),
+            entry(UnityConsoleLevel::Warning, "\nPackages/com.game.runtime/A.cs(1,1): warning UNT0010: component"),
+            // Printed by the game, not by the compiler.
+            entry(UnityConsoleLevel::Error, "Assets/Scripts/Player.cs(9,1): error loading the save: missing"),
+        ],
+    );
+    let items: Vec<_> = files.values().flatten().map(|item| item.message.as_str()).collect();
+    assert_eq!(items, ["Assets/Scripts/Player.cs(9,1): error loading the save: missing"]);
 }
 
 fn poll(root: &Path, response: Value) -> ConsolePoll {
@@ -277,6 +303,39 @@ fn tracker_deduplicates_repeated_polls_and_clears_diagnostics_on_a_clean_poll() 
     assert_eq!(update.entries.len(), 1);
     assert_eq!(update.entries[0].message, "Clean again");
     assert!(update.diagnostics.is_empty());
+}
+
+#[test]
+fn tracker_clears_when_the_editor_console_is_empty_though_the_capture_buffer_is_not() {
+    let temp = temp_root();
+    let root = temp.path();
+    let player = root.join("Assets/Scripts/Player.cs");
+    let warning = json!({
+        "seq": 1,
+        "level": "warn",
+        "message": "Player health is low",
+        "stackTrace": "Player.Update () (at Assets/Scripts/Player.cs:3)",
+    });
+    let mut tracker = ConsoleTracker::default();
+    let mut apply = |entries: Value, shown: Value| {
+        let response = json!({
+            "entries": entries,
+            "cursor": 1,
+            "session": "s1",
+            "counts": {"error": 0, "warn": 1, "log": 0},
+            "groundTruth": shown,
+        });
+        tracker.apply(root, poll(root, response)).diagnostics
+    };
+    let shown = json!({"consoleErrors": 0, "consoleWarnings": 1, "consoleLogs": 0});
+    assert_eq!(apply(json!([warning]), shown.clone())[&player].len(), 1);
+    assert_eq!(apply(json!([]), shown)[&player].len(), 1, "still in the Console");
+    // Counts that were not reported clear nothing.
+    assert_eq!(apply(json!([]), json!({"consoleLogs": 0}))[&player].len(), 1);
+
+    let cleared = json!({"consoleErrors": 0, "consoleWarnings": 0, "consoleLogs": 2});
+    assert!(apply(json!([]), cleared.clone()).is_empty());
+    assert!(apply(json!([warning]), cleared).is_empty(), "the buffer returns a cleared entry again");
 }
 
 #[test]

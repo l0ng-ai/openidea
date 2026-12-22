@@ -456,3 +456,24 @@ async fn automatic_upload_to_a_default_group_reaches_each_of_its_servers() {
     assert!(deleted.errors.is_empty(), "{deleted:?}");
     assert!(!staging.join("app/src/a.txt").exists() && !live.join("app/src/a.txt").exists());
 }
+
+/// No default, one that was deleted and an empty group: a save or a delete transfers nothing and reports nothing.
+#[tokio::test]
+async fn automatic_upload_does_nothing_without_a_default_server() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("project");
+    let target = tmp.path().join("mounted");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    let file = root.join("a.txt");
+    std::fs::write(&file, "v1").unwrap();
+    let mut settings = settings(&target);
+    settings.deployment.groups.push(DeploymentGroup { id: "empty".into(), name: "Empty".into(), servers: vec![] });
+    let service = service(tmp.path());
+    for default in ["", "gone", "empty"] {
+        settings.deployment.default_server = default.into();
+        assert!(service.on_saved(&settings, &root, &file).await.is_none(), "{default:?}");
+        assert!(service.on_deleted(&settings, &root, std::slice::from_ref(&file)).await.is_none(), "{default:?}");
+    }
+    assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+}

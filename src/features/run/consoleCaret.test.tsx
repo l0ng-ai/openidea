@@ -38,10 +38,10 @@ beforeEach(() => {
   window.getSelection()?.removeAllRanges();
 });
 
-function setup(text: string, options: { follow?: boolean; input?: ConsoleInput } = {}) {
+function setup(text: string, options: { follow?: boolean; input?: ConsoleInput; open?: boolean } = {}) {
   const model = new ConsoleModel();
   model.append({ kind: "stdout", text });
-  model.flush();
+  if (!options.open) model.flush();
   const follows: boolean[] = [];
   function Console() {
     const [follow, setFollow] = useState(options.follow ?? false);
@@ -219,8 +219,9 @@ describe("the Run console's caret", () => {
   it("goes to the start / end of the output with Ctrl+Home / Ctrl+End, following it at the end", () => {
     const { click, press, caret, follows } = setup(OUTPUT);
     click(1, 2);
+    // Output that ends with a line break ends on an empty line.
     press("End", { ctrlKey: true });
-    expect(caret().focus).toEqual({ row: 4, offset: 4 });
+    expect(caret().focus).toEqual({ row: 5, offset: 0 });
     expect(follows.at(-1)).toBe(true);
     press("Home", { ctrlKey: true });
     expect(caret().focus).toEqual({ row: 0, offset: 0 });
@@ -231,8 +232,25 @@ describe("the Run console's caret", () => {
     const { press, caret, follows } = setup(OUTPUT, { follow: true });
     // No caret yet in followed output: it starts at the end.
     press("ArrowUp");
-    expect(caret().focus).toEqual({ row: 3, offset: 4 });
+    expect(caret().focus).toEqual({ row: 4, offset: 0 });
     expect(follows).toEqual([false]);
+  });
+
+  it("ends on the line still being written when the output has no last line break", () => {
+    const { log, click, press, caret } = setup("first\nprompt> ", { open: true });
+    expect(log.querySelectorAll("[data-index]")).toHaveLength(2);
+    click(0, 1);
+    press("End", { ctrlKey: true });
+    expect(caret().focus).toEqual({ row: 1, offset: 8 });
+  });
+
+  it("copies the last line break with a selection that ends on the empty line", async () => {
+    const { log, click, press, caret } = setup("first\nsecond\n");
+    click(1, 0);
+    press("End", { ctrlKey: true, shiftKey: true });
+    expect(caret()).toEqual({ anchor: { row: 1, offset: 0 }, focus: { row: 2, offset: 0 } });
+    fireEvent.keyDown(log, { key: "c", code: "KeyC", ctrlKey: true });
+    await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledWith("second\n"));
   });
 
   it("moves through lines keeping the column, and a page with PageUp / PageDown", () => {
@@ -252,7 +270,7 @@ describe("the Run console's caret", () => {
     press("PageUp");
     expect(caret().focus).toEqual({ row: 0, offset: 9 });
     press("PageDown");
-    expect(caret().focus).toEqual({ row: 4, offset: 4 });
+    expect(caret().focus).toEqual({ row: 5, offset: 0 });
   });
 
   it("extends the selection with Shift and copies the selected output", async () => {

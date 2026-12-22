@@ -432,6 +432,36 @@ The message fields and limits are in the
 the built fixtures `web-pty`, `web-log` and `web-content` under
 `crates/ide-plugin/tests/fixtures/` exercise them.
 
+## Caret effects
+
+With API 1.26, declare `[[contributes.caretEffects]]` with an `id`, a package `web`
+page and an optional `when`. The first eligible effect gets a separate transparent,
+non-interactive frame in each text editor. Effects are off in Restricted Mode.
+
+Use `openidea.caret.render(fn)` to draw the visible carets in frame-local CSS
+pixels. The callback receives scroll offsets, viewport size, focus and composition
+state. While `dragging` is true, the rectangles follow the moving ends of the
+selection. Track `primary` as a rectangular selection changes height. Return
+`true` after painting all carets. Stop drawing for an empty array, including
+during input method composition and when a non-empty selection settles.
+To animate a commit, keep the positions from before composition until it ends.
+
+The primary rectangle can include `fromX` and `fromY`. Use this starting point
+once per snapshot. It marks the entry edge on a click between splits or the
+visible selection anchor on a line-number drag. For quick line selections, the
+final position can arrive just after release with `dragging` set to `false`.
+When a click collapses a selection to a single caret in the same editor, the
+starting point is the previous primary selection's moving end if it is visible.
+See [Caret effects](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#caret-effects) for an example and the snapshot fields.
+
+Read `openidea.caret.settings` for your plugin's booleans, numbers, integers,
+string enums and colour controls. This read-only map starts empty. The host
+replaces it before calling `openidea.onThemeChange` on load and when the user
+applies settings. Read it again in the listener to repaint. Missing or invalid
+values use the declared defaults. Free text, collections and secrets are excluded.
+An `ink` setting with `"presentation": "color"` also supplies
+`openidea.theme.vars["--openidea-plugin-color-ink"]`.
+
 ## Progress bar skins
 
 With API 1.23, `[[contributes.progressBar]]` lets a package web page draw the progress indicator in the status-bar background task widget. Omit `surfaces` or set `surfaces = ["status-bar"]`. The first eligible skin wins. The task list, project opening, startup, and Settings keep their native indicators.

@@ -3,12 +3,14 @@
 //! declared command.
 
 use openidea_plugin::{
-    ActionableDecoration, CardAction, DecorationColors, Error, Invocation, MarkdownDecoration, Plugin, Position, Range,
-    StyledDecoration, host, register_plugin,
+    ActionableDecoration, CardAction, DecorationColors, Error, Event, EventKind, Invocation, MarkdownDecoration,
+    Plugin, Position, Range, StyledDecoration, host, register_plugin,
 };
 
 #[derive(Default)]
-struct Decorations;
+struct Decorations {
+    seen: Vec<String>,
+}
 
 impl Plugin for Decorations {
     fn run_command(&mut self, id: &str, _ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Error> {
@@ -118,7 +120,28 @@ impl Plugin for Decorations {
                 host::clear_decorations("example")?;
                 Ok(None)
             }
+            "subscribe-problems-paths" => host::subscribe(EventKind::ProblemsChangedPaths).map(|()| None),
+            "subscribe-problems" => host::subscribe(EventKind::ProblemsChanged).map(|()| None),
+            "drain-problems" => Ok(Some(std::mem::take(&mut self.seen).join("\n"))),
+            "read-problems" => {
+                let path = arg.filter(|p| !p.is_empty());
+                Ok(Some(format!("{:?}", host::problems(path)?)))
+            }
             other => Err(Error::NotFound(format!("command {other}"))),
+        }
+    }
+
+    fn handle_events(&mut self, events: &[Event], _inv: &Invocation) {
+        for event in events {
+            match event {
+                Event::ProblemsChangedPaths(change) => {
+                    self.seen.push(format!("paths:{}:{}", change.full, change.paths.join(",")));
+                }
+                Event::Other { kind, data } if kind == "problems-changed" => {
+                    self.seen.push(format!("legacy:{data}"));
+                }
+                _ => {}
+            }
         }
     }
 }

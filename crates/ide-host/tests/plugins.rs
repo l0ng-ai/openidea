@@ -4745,6 +4745,26 @@ path = "templates/new.draw"
 }
 
 #[test]
+fn a_caret_effect_is_served_only_while_enabled() {
+    let f = fixture(Limits::default());
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/caret-effect");
+    let info = f.install(&package);
+    assert_eq!(info.status, PluginStatus::Static, "{:?}", info.error);
+    assert!(info.capabilities.is_empty());
+    let items = f.host.ui_items("caretEffects");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].key, "probe");
+    let page = f.host.web_page("caret-effect", "probe").unwrap();
+    let path = page.path.strip_prefix("caret-effect/").unwrap();
+    let file = f.host.web_file("caret-effect", path).unwrap();
+    assert!(file.mime.starts_with("text/html"));
+    assert!(std::str::from_utf8(&file.bytes).unwrap().contains("openidea.caret"));
+    f.host.set_enabled("caret-effect", false).unwrap();
+    assert!(f.host.ui_items("caretEffects").is_empty());
+    assert!(f.host.web_page("caret-effect", "probe").is_err());
+}
+
+#[test]
 fn a_progress_skin_is_projected_and_served_without_a_capability() {
     let f = fixture(Limits::default());
     let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/progress-bar");
@@ -8708,7 +8728,7 @@ fn actionable_decoration_requires_api_1_21() {
     copy_dir(&sample("decorations"), &pkg);
     let manifest = pkg.join("plugin.toml");
     let text = std::fs::read_to_string(&manifest).unwrap();
-    let text = text.replace("engines.openidea = \"^1.21\"", "engines.openidea = \"^1.17\"");
+    let text = text.replace("engines.openidea = \"^1.26\"", "engines.openidea = \"^1.17\"");
     std::fs::write(&manifest, text).unwrap();
     f.install(&pkg);
     let err = f.run("decorations", "actionable", Some("src/notes.txt")).unwrap_err();

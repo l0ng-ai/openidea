@@ -196,7 +196,8 @@ async fn git_log_context_enforces_vcs_read_and_api21_branch_plugins_still_work()
         let dir = tmp.path().join(name);
         std::fs::create_dir_all(dir.join("dist")).unwrap();
         std::fs::copy(fixture().join("dist/plugin.wasm"), dir.join("dist/plugin.wasm")).unwrap();
-        let manifest = std::fs::read_to_string(fixture().join("plugin.toml")).unwrap();
+        // A Windows checkout may have CRLF.
+        let manifest = std::fs::read_to_string(fixture().join("plugin.toml")).unwrap().replace("\r\n", "\n");
         std::fs::write(dir.join("plugin.toml"), manifest_edit(&manifest)).unwrap();
         dir
     };

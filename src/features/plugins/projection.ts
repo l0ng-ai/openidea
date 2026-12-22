@@ -23,15 +23,15 @@ export interface UiItem<T = Record<string, unknown>> {
 
 export interface ProjectionContext {
   plugin: PluginInfo;
-  /** Position within this plugin's declarations of this point. */
+  /** Position within this plugin's declarations, or across plugins for global ordering. */
   index: number;
 }
 
 export interface UiPointDefinition<T = Record<string, unknown>> {
   /** Makes one item take effect; returns its disposer. */
   project?: (item: UiItem<T>, ctx: ProjectionContext) => (() => void) | void;
-  /** Re-project when its position in the declaration snapshot changes. */
-  orderSensitive?: boolean;
+  /** Re-project when this point's order changes within a plugin (true) or across plugins ("global"). */
+  orderSensitive?: boolean | "global";
   /** Optional section in Settings › Plugins › details for this point's items. */
   Details?: ComponentType<{ plugin: PluginInfo; items: UiItem<T>[] }>;
   /** Section title for the details page (defaults to the point id). */
@@ -86,10 +86,11 @@ export function syncUiContributions(items: readonly UiContribution[], plugins: r
   const next = new Map<string, { item: UiContribution; sig: string; index: number }>();
   const indices = new Map<string, number>();
   for (const item of items) {
-    const scope = `${item.pluginId}\u0000${item.point}`;
+    const def = points.get(item.point);
+    const scope = def?.orderSensitive === "global" ? item.point : `${item.pluginId}\u0000${item.point}`;
     const index = indices.get(scope) ?? 0;
     indices.set(scope, index + 1);
-    if (!points.get(item.point)?.project) {
+    if (!def?.project) {
       if (!points.has(item.point) && !warned.has(item.point)) {
         warned.add(item.point);
         console.warn(`plugin UI point "${item.point}" has no client projection`);
@@ -99,7 +100,7 @@ export function syncUiContributions(items: readonly UiContribution[], plugins: r
     if (!byId.has(item.pluginId)) continue;
     next.set(itemKey(item), {
       item,
-      sig: JSON.stringify(points.get(item.point)?.orderSensitive ? [item.decl, index] : item.decl),
+      sig: JSON.stringify(def.orderSensitive ? [item.decl, index] : item.decl),
       index,
     });
   }

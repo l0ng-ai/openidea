@@ -146,6 +146,7 @@ work), but 0.1 code no longer runs: rebuild it against the 1.0 SDK.
 | `customEditors`     | `id`, `title`, `patterns` (file names), `priority` (`default`, `option`), `layout?`, `web?`, `frames?`, `binary?` (API 1.16)                                                                                                                                                                                                                                                                                                                             | without `web` |
 | `editorPanels`      | `id`, `web`, `width` (pixels, 40–400), `when?`, `frames?` (API 1.16) — needs `editor.read` (API 1.9; _Editor panels_)                                                                                                                                                                                                                                                                                                                                    | no            |
 | `overlays`          | `id`, `web`, `width`, `height` (pixels, 40–800), `anchor?`, `when?`, `interactive?` — floats over the workbench, never takes the focus (API 1.18; _Overlays_)                                                                                                                                                                                                                                                                                            | no            |
+| `caretEffects`      | `id`, `web`, `when?` — draw carets in a transparent, sandboxed page per text editor (API 1.26, [Caret effects](#caret-effects))                                                                                                                                                                                                                                                                                                                          | no            |
 | `progressBar`       | `id`, `web`, `width` (40–400 px), `height` (4–32 px), `when?`, `surfaces?` — skins the status-bar task progress indicator (API 1.23; [Progress bar skins](#progress-bar-skins))                                                                                                                                                                                                                                                                          | no            |
 | `runAnything`       | `prefix`, `title?` — Run Anything lines starting with `prefix`, answered by the `run-anything-provider` export (API 1.18; _Run Anything entries_)                                                                                                                                                                                                                                                                                                        | no            |
 | `dialogs`           | `id`, `title`, `web`, `width` (320–1600), `height` (200–1200) — a modal, resizable dialog opened by `views::reveal(id)` (API 1.18; _Dialogs_)                                                                                                                                                                                                                                                                                                            | no            |
@@ -455,6 +456,22 @@ are always available. Calling a gated function without its capability returns
 
 API 1.26.0 is in development on `main`. Use `engines.openidea = "^1.26"` and the
 matching SDK. Plugins for 1.25 and earlier keep working.
+
+**Incremental problems.** With `events`, subscribe to `problems-changed-paths` (or declare
+`on-event:problems-changed-paths`) to receive `Event::ProblemsChangedPaths` with JSON
+`{paths, full}`. `paths` are up to 256 deduplicated absolute files whose problems changed
+in the invoking window's project; read only those with `host::problems(Some(path))` instead
+of re-reading the whole snapshot. `full` is true when the host cannot name the files — a
+burst above the bound, a path outside the project, a change without an invoking window, or
+an older frontend that only sends `problems-changed` — and the plugin should call
+`problems(None)`. The payload-less `problems-changed` remains available: the host advertises
+both kinds for a path subscriber, turns a legacy event into a `full` paths event, and turns
+a paths payload into a legacy event for legacy subscribers. Queued problems notifications
+coalesce (one bounded paths union plus at most one legacy event), and path subscribers are
+not dropped by the event queue cap.
+
+[`[[contributes.caretEffects]]`](#caret-effects) lets a package web page draw
+the visible carets in each text editor using `openidea.caret.render`.
 
 Use `host::begin_detached_task("build", "Build")?` (`tasks.begin-detached`)
 in a window command to show progress across calls. Store the `Task` in the
@@ -1977,25 +1994,27 @@ log/blame return empty lists and diff returns `None`.
 
 ### Events
 
-| Kind                    | Capability     | Delivered                                                                                                                                                  |
-| ----------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `document-changed`      | `events`       | API 1.6: a committed local edit as versioned UTF-16 replacements; `subscribe-paths` only, also needs `project.read` and `editor.read`                      |
-| `websocket-ready`       | `events`       | API 1.6: a bounded host-owned WebSocket has frames or a final close state to drain                                                                         |
-| `file-opened`           | `events`       | a file opens in an editor                                                                                                                                  |
-| `file-closed`           | `events`       | API 1.4, `Event::Other`: JSON path string                                                                                                                  |
-| `settings-changed`      | `events`       | API 1.4, `Event::Other`: JSON array of this plugin's changed setting keys (effective values)                                                               |
-| `extensions-changed`    | —              | API 1.5, `Event::Other`: JSON array of this plugin's extension points whose contributions changed                                                          |
-| `input-mode-changed`    | `events.input` | API 1.4, `Event::Other`: JSON `{path, mode, sub}` on focused Vim mode changes; `ctx.editor()` includes the document and current selections                 |
-| `input-method-changed`  | `events.input` | API 1.25, `Event::Other`: JSON `{language, hkl, imeOpen}` when the OS keyboard layout or IME state changes on Windows, and once when subscribing           |
-| `files-changed`         | `events`       | debounced created, modified and removed paths in open projects (API 1.3)                                                                                   |
-| `file-saved`            | `events`       | after the file is written                                                                                                                                  |
-| `editor-focused`        | `events`       | the focused editor changes (path, or none)                                                                                                                 |
-| `vcs-changed`           | `events`       | a repository's state changed (commit, checkout, fetch…; its root)                                                                                          |
-| `action-performed`      | `events.input` | an IDE action ran: id, title, source (keyboard, menu, toolbar…), shortcut                                                                                  |
-| `project-closed`        | `events`       | API 1.18: a project was closed or detached; JSON root path string (`Event::ProjectClosed`)                                                                 |
-| `watched-files-changed` | `events`       | API 1.18: paths watched with `host::watch_paths` changed; JSON like `files-changed` with absolute paths (`Event::WatchedFilesChanged`)                     |
-| `project-tree-expanded` | `events`       | API 1.21: Project view folders expanded, as a JSON array of absolute paths (`Event::Other`); once with the folders already open when the plugin subscribes |
-| `scheduled`             | —              | the `on-schedule` period elapsed                                                                                                                           |
+| Kind                     | Capability     | Delivered                                                                                                                                                  |
+| ------------------------ | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `document-changed`       | `events`       | API 1.6: a committed local edit as versioned UTF-16 replacements; `subscribe-paths` only, also needs `project.read` and `editor.read`                      |
+| `websocket-ready`        | `events`       | API 1.6: a bounded host-owned WebSocket has frames or a final close state to drain                                                                         |
+| `file-opened`            | `events`       | a file opens in an editor                                                                                                                                  |
+| `file-closed`            | `events`       | API 1.4, `Event::Other`: JSON path string                                                                                                                  |
+| `settings-changed`       | `events`       | API 1.4, `Event::Other`: JSON array of this plugin's changed setting keys (effective values)                                                               |
+| `extensions-changed`     | —              | API 1.5, `Event::Other`: JSON array of this plugin's extension points whose contributions changed                                                          |
+| `input-mode-changed`     | `events.input` | API 1.4, `Event::Other`: JSON `{path, mode, sub}` on focused Vim mode changes; `ctx.editor()` includes the document and current selections                 |
+| `input-method-changed`   | `events.input` | API 1.25, `Event::Other`: JSON `{language, hkl, imeOpen}` when the OS keyboard layout or IME state changes on Windows, and once when subscribing           |
+| `problems-changed`       | `events`       | problems changed; re-read all problems with `host::problems(None)`                                                                                         |
+| `problems-changed-paths` | `events`       | API 1.26, `Event::ProblemsChangedPaths`: JSON `{paths, full}`; up to 256 deduplicated in-project paths, or `full: true` to re-read all problems            |
+| `files-changed`          | `events`       | debounced created, modified and removed paths in open projects (API 1.3)                                                                                   |
+| `file-saved`             | `events`       | after the file is written                                                                                                                                  |
+| `editor-focused`         | `events`       | the focused editor changes (path, or none)                                                                                                                 |
+| `vcs-changed`            | `events`       | a repository's state changed (commit, checkout, fetch…; its root)                                                                                          |
+| `action-performed`       | `events.input` | an IDE action ran: id, title, source (keyboard, menu, toolbar…), shortcut                                                                                  |
+| `project-closed`         | `events`       | API 1.18: a project was closed or detached; JSON root path string (`Event::ProjectClosed`)                                                                 |
+| `watched-files-changed`  | `events`       | API 1.18: paths watched with `host::watch_paths` changed; JSON like `files-changed` with absolute paths (`Event::WatchedFilesChanged`)                     |
+| `project-tree-expanded`  | `events`       | API 1.21: Project view folders expanded, as a JSON array of absolute paths (`Event::Other`); once with the folders already open when the plugin subscribes |
+| `scheduled`              | —              | the `on-schedule` period elapsed                                                                                                                           |
 
 Vim `input-mode-changed` and OS `input-method-changed` flush the frontend queue
 and wake the event pump. Their subscribers bypass the idle delay. A subsequent
@@ -2021,6 +2040,19 @@ The Rust SDK exposes `Event::FilesChanged(FilesChanged)` and
 Subscribe with `host::subscribe(EventKind::FilesChanged)` or
 `activation = ["on-event:files-changed"]`. Plugins using this event must declare
 `engines.openidea = "^1.3"`.
+
+API 1.26 adds `problems-changed-paths` (`Event::ProblemsChangedPaths`, activation
+`on-event:problems-changed-paths`). Its JSON is `{paths, full}`: `paths` names up to 256
+deduplicated files inside the invoking window's project whose problems changed, so a plugin
+can call `host::problems(Some(path))` for just those files; `full: true` means the host
+cannot name them (a burst above 256, an unresolvable or outside path, a post without a
+window, or a legacy frontend event) and the plugin should read everything with
+`problems(None)`. The host advertises `problems-changed` alongside it so older frontends
+keep sending the payload-less event; a path subscriber receives a legacy-only event as
+`{paths: [], full: true}`, and a legacy subscriber receives `problems-changed` when a paths
+payload arrives. Repeated notifications coalesce in the queue to one bounded paths union and
+at most one legacy event, and are exempt from the queue overflow cap. Requires `events` and
+`engines.openidea = "^1.26"`.
 
 Kinds are names (`subscribe` takes a string), so later IDEs add kinds without
 a new API: an IDE refuses a kind it doesn't know with `invalid`, and a kind
@@ -3715,6 +3747,105 @@ The placement lasts while the overlay is shown; the next time `when` holds it
 starts again from the declaration. To fit a picture, the page measures it and
 places the overlay at that size. `crates/ide-plugin/tests/fixtures/overlay` is a
 minimal card that moves itself around the window.
+
+#### Caret effects
+
+API 1.26 adds a transparent page over each text editor's scrolling area. Give
+each effect a unique ID within the plugin. The first declaration whose `when`
+holds in the current declaration order wins. Each split has a separate page,
+even when two splits show the same document. The host skips effects in
+Restricted Mode. No capability or WebAssembly component is required.
+
+```toml
+engines.openidea = "^1.26"
+
+[[contributes.caretEffects]]
+id = "highlight"
+web = "web/caret.html"
+```
+
+Keep the page background transparent and draw in CSS pixels, with the origin
+at the top left of the frame. For example, given an empty `<div id="layer">`:
+
+```js
+const layer = document.getElementById("layer");
+const stop = openidea.caret.render(({ carets }) => {
+  layer.replaceChildren(...carets.map(({ x, y, width, height }) => {
+    const mark = document.createElement("div");
+    Object.assign(mark.style, {
+      position: "absolute", left: x + "px", top: y + "px",
+      width: width + "px", height: height + "px", background: "var(--openidea-accent)",
+    });
+    return mark;
+  }));
+  return carets.length > 0;
+});
+```
+
+`render(fn)` sets the frame's renderer, replays the latest snapshot if available
+and returns a function that unregisters it. While waiting for a reply, the host
+coalesces position changes. Draw from the latest snapshot, which contains the
+following fields.
+
+- `width`, `height`, `scrollLeft`, `scrollTop` in CSS pixels. The caret rectangles
+  already include scrolling. Reset any animation on scroll or resize.
+- `focused` and `composing` describe focus and input method composition.
+  While composing, stop drawing. An effect can keep the last caret positions
+  and animate to the committed positions when composition ends.
+- `dragging` is true during a pointer drag. The editor keeps drawing the
+  selection. Each caret follows the moving end of its range. During a
+  rectangular drag, follow `primary` even when the number of rows changes.
+- `carets` is an array of visible rectangles in document
+  order with `x`, `y`, `width`, `height` and `primary`. An empty array means stop
+  drawing, including on blur, during input method composition and when a
+  non-empty selection settles. After a line-number drag, the last moving end
+  can remain available with `dragging` set to `false`, even if the gesture
+  finished before the first paint. To release that position when the animation
+  ends between updates, call `openidea.caret.render(fn)` again and return
+  `false` from `fn` on replay. The host also clears it after two seconds.
+- The primary rectangle may include `fromX` and `fromY` in frame-local CSS
+  pixels. For a line-number drag, they mark the visible selection anchor.
+  When a click collapses a selection to a single caret in the same editor,
+  they mark the previous primary selection's moving end if it is visible.
+  For a click from another split, they mark where the path enters this
+  frame. The path can start at the visible end of a selection in the
+  outgoing split. Only the entry point is shared with the destination.
+  Use the starting point once per snapshot, even if the renderer is replayed.
+
+Return `true` synchronously after painting all carets. The IDE keeps the native
+layer until the page acknowledges a drawable snapshot and restores it on
+failure, navigation, a stalled update or unload. A page can continue animating
+with `requestAnimationFrame`. Respect `prefers-reduced-motion` and the IDE's
+`--openidea-reduce-motion` theme variable.
+
+Use [plugin settings](#settings) to configure an effect. `openidea.caret.settings`
+is a read-only map of the owning plugin's declared booleans, numbers, integers,
+string enums and colour controls. Values keep their JSON types. A missing or
+invalid value uses its declared default. A control hidden by `when` keeps its
+value, so check the controlling setting when drawing. Free text, collections,
+secrets and other plugins' settings are excluded.
+
+The map starts empty. The host replaces it before `openidea.onThemeChange`
+runs, both on initial load and when the user applies settings. Read the map
+again in the listener to update the drawing. The following example uses a
+`glow` checkbox and a `blur` slider ranging from 0 to 10.
+
+```js
+openidea.onThemeChange(() => {
+  const { glow = true, blur = 3 } = openidea.caret.settings;
+  const layer = document.getElementById("layer");
+  layer.style.filter = glow ? `drop-shadow(0 0 ${blur}px var(--openidea-accent))` : "none";
+});
+```
+
+If a setting disables drawing, return `false` from the renderer to restore the
+native caret. A string setting with `"presentation": "color"` and a key such
+as `ink` also sets `--openidea-plugin-color-ink` in CSS and in
+`openidea.theme.vars`. CSS keys allow letters, digits, underscores and hyphens.
+
+The frame is sandboxed and ignores pointer and keyboard input. File paths,
+document text, offsets and the editor DOM stay in the host.
+See [the example page](../crates/ide-plugin/tests/fixtures/caret-effect/web/index.html).
 
 #### Progress bar skins
 

@@ -603,7 +603,7 @@ fn revision_entry(
     entry_at(repo, indexed, rev)
 }
 
-fn entry_at(
+pub(crate) fn entry_at(
     repo: &gix::Repository,
     rel: &str,
     rev: &str,
@@ -630,6 +630,70 @@ fn entry_at(
         return Ok(None);
     }
     Ok(Some((entry.mode(), entry.oid().to_owned())))
+}
+
+/// A local regular file, with its Git mode. Never hydrate a partial clone or
+/// expand an LFS pointer while deriving the identity of a change.
+#[derive(PartialEq)]
+pub(crate) struct ComparisonFile {
+    pub mode: String,
+    pub bytes: Vec<u8>,
+}
+
+const MAX_COMPARISON_BYTES: usize = 10 << 20;
+
+pub(crate) fn comparison_blob(repo: &gix::Repository, rel: &str, rev: &str) -> Option<ComparisonFile> {
+    let (mode, id) = entry_at(repo, rel, rev).ok()??;
+    if !mode.is_blob() || repo.try_find_header(id).ok()??.size() > MAX_COMPARISON_BYTES as u64 {
+        return None;
+    }
+    Some(ComparisonFile { mode: format!("{:o}", mode.value()), bytes: repo.find_object(id).ok()?.detach().data })
+}
+
+pub(crate) fn comparison_path(root: &Path, rel: &str) -> std::io::Result<PathBuf> {
+    let mut path = root.to_path_buf();
+    for component in Path::new(rel).components() {
+        let Component::Normal(name) = component else { return Err(std::io::ErrorKind::InvalidInput.into()) };
+        path.push(name);
+        if path.symlink_metadata()?.is_symlink() {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+    }
+    Ok(path)
+}
+
+pub(crate) fn regular_comparison_path(root: &Path, rel: &str) -> Option<PathBuf> {
+    let path = comparison_path(root, rel).ok()?;
+    let real = ide_core::canonicalize(&path).ok()?;
+    let root = ide_core::canonicalize(root).ok()?;
+    (real.is_file() && !ide_core::real_path::names_git_dir(real.strip_prefix(root).ok()?)).then_some(real)
+}
+
+pub(crate) fn comparison_mode(repo: &gix::Repository, root: &Path, rel: &str) -> Option<String> {
+    if cfg!(unix) && repo.config_snapshot().boolean("core.fileMode").unwrap_or(true) {
+        return worktree_mode(root, rel).ok()?;
+    }
+    // Without executable bits Git preserves the staged mode of tracked files.
+    let mode = mode_at(repo, rel, ":").ok()?;
+    Some(if mode.as_deref() == Some("100755") { "100755" } else { "100644" }.to_owned())
+}
+
+pub(crate) fn comparison_file(repo: &gix::Repository, root: &Path, rel: &str) -> Option<ComparisonFile> {
+    let bytes = comparison_bytes(root, rel)?;
+    let mode = comparison_mode(repo, root, rel)?;
+    Some(ComparisonFile { mode, bytes })
+}
+
+pub(crate) fn comparison_bytes(root: &Path, rel: &str) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let real = regular_comparison_path(root, rel)?;
+    let file = std::fs::File::open(real).ok()?;
+    if file.metadata().ok()?.len() > MAX_COMPARISON_BYTES as u64 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_COMPARISON_BYTES as u64 + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() <= MAX_COMPARISON_BYTES).then_some(bytes)
 }
 
 /// Blob content of `rel` at `rev`. `rev` is a revision (`HEAD`, a branch, an id) or
