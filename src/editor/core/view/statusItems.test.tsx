@@ -192,6 +192,31 @@ it("shows the member and its directories in workspace breadcrumbs", async () => 
   useProject.setState({ project: null });
 });
 
+it("elides the middle of deep navigation paths unless full paths are enabled", () => {
+  const project = {
+    root: "/workspace",
+    name: "Workspace",
+    settings: {},
+    trusted: true,
+    isGit: false,
+    workspace: { version: 1, name: "Workspace", projects: ["/workspace"] },
+  };
+  useProject.setState({ project, settings: { appearance: {} } as unknown as Settings });
+  useEditorStatus.setState({ status: { ...caret(0, 0), path: "/workspace/a/b/c/d/e/Foo.ts" } });
+  const view = render(<Breadcrumbs inStatusBar />);
+  const crumbs = () => screen.getByRole("navigation", { name: "Breadcrumbs" }).textContent;
+  expect(crumbs()).toBe("workspacea…deFoo.ts");
+
+  act(() =>
+    useProject.setState({
+      settings: { appearance: { fullPathInNavigationBar: true } } as unknown as Settings,
+    }),
+  );
+  expect(crumbs()).toBe("workspaceabcdeFoo.ts");
+  view.unmount();
+  useProject.setState({ project: null, settings: null });
+});
+
 it("keeps the top bar on the project node when no editor is active", async () => {
   useProject.setState({
     project: {

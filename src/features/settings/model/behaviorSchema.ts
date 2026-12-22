@@ -148,6 +148,8 @@ export interface AppearanceExtras {
   /** View › Appearance › Navigation Bar: the file path breadcrumbs, shown above
    * the editor, in the status bar, or not at all. */
   navigationBar: NavigationBarPosition;
+  /** Show every folder in the Navigation Bar instead of eliding the middle of long paths. */
+  fullPathInNavigationBar: boolean;
   backgroundImage: BackgroundImageValid;
   /** `null` follows the selected theme (`effectiveGlass`). */
   glass: GlassSettingsValid | null;
@@ -285,6 +287,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   showProjectTabs: true,
   showProjectWindowRail: false,
   navigationBar: "statusBar",
+  fullPathInNavigationBar: false,
   backgroundImage: { path: "", opacity: 15, fill: "scale", anchor: "center", scope: "surfaces" },
   glass: null,
   presentationAssistant: {
@@ -396,6 +399,7 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
       if (!("navigationBar" in a) && typeof legacy === "boolean") return legacy ? "statusBar" : "hidden";
       return oneOf(a.navigationBar, NAV_BAR_POSITIONS, d.navigationBar);
     })(),
+    fullPathInNavigationBar: b("fullPathInNavigationBar"),
     backgroundImage: validateBackgroundImage(a.backgroundImage),
     glass: validateGlass(a.glass),
     presentationAssistant: validatePresentationAssistant(a.presentationAssistant),

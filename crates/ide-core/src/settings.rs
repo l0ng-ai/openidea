@@ -1597,6 +1597,8 @@ pub struct AppearanceSettings {
     /// View › Appearance › Navigation Bar: the file path breadcrumbs, shown in
     /// the status bar by default, above the editor, or not at all.
     pub navigation_bar: NavigationBarPosition,
+    /// Show every folder in the Navigation Bar instead of eliding the middle of long paths.
+    pub full_path_in_navigation_bar: bool,
     /// Status bar widgets shown (`true`) or hidden (`false`) by the user
     /// (status bar context menu); widgets not listed use their default.
     pub status_bar_widgets: BTreeMap<String, bool>,
@@ -1769,6 +1771,7 @@ impl Default for AppearanceSettings {
             show_project_tabs: true,
             show_project_window_rail: false,
             navigation_bar: NavigationBarPosition::StatusBar,
+            full_path_in_navigation_bar: false,
             status_bar_widgets: BTreeMap::new(),
             main_toolbar: None,
             background_image: BackgroundImageSettings::default(),
@@ -3376,6 +3379,19 @@ mod tests {
             assert_eq!(restored.appearance.show_project_tabs, enabled);
             assert_eq!(restored.appearance.show_project_window_rail, enabled);
         }
+    }
+
+    #[test]
+    fn full_path_in_navigation_bar_defaults_off_and_round_trips() {
+        let old: Settings = serde_json::from_str(r#"{"appearance":{}}"#).unwrap();
+        assert!(!old.appearance.full_path_in_navigation_bar);
+        assert!(!Settings::default().appearance.full_path_in_navigation_bar);
+        let mut settings = Settings::default();
+        settings.appearance.full_path_in_navigation_bar = true;
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["appearance"]["fullPathInNavigationBar"], true);
+        let restored: Settings = serde_json::from_value(json).unwrap();
+        assert!(restored.appearance.full_path_in_navigation_bar);
     }
 
     #[test]

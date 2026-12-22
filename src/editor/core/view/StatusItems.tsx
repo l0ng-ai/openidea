@@ -108,6 +108,7 @@ function pathCrumbs(
   path: string,
   dir = false,
   fileIcon?: string,
+  fullPath = false,
 ): Crumb[] {
   // A new-file buffer has no folder yet: only its name.
   if (isUntitledUri(path)) {
@@ -147,9 +148,9 @@ function pathCrumbs(
     segments.push({ label, icon: "folder", title: target, nav: { kind: "dir", path: target, label } });
   }
   if (project && target !== project.root && target.startsWith(project.root + "/")) {
-    // Every directory from the root to the file, eliding the middle of deep paths.
+    // Every directory from the root to the file, eliding the middle of deep paths unless asked otherwise.
     const dirs = relativePath(project.root, target).split("/");
-    const shown = dirs.length > 4 ? [...dirs.slice(0, 1), "…", ...dirs.slice(-2)] : dirs;
+    const shown = !fullPath && dirs.length > 4 ? [...dirs.slice(0, 1), "…", ...dirs.slice(-2)] : dirs;
     let consumed = 0;
     for (const label of shown) {
       if (label === "…") {
@@ -360,6 +361,7 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
   // file's code element (class, interface, …) once it resolves, the plain file icon before.
   const filePresentation = useFilePresentation(path && !isDir ? path : "");
   const position = useProject((s) => s.settings?.appearance?.navigationBar);
+  const fullPath = useProject((s) => s.settings?.appearance?.fullPathInNavigationBar);
   // The status bar is the default (where the bar lived before the three-state
   // choice), so the footer instance shows unless the user moved the bar to the
   // top or hid it; the workbench top instance only renders for an explicit
@@ -369,7 +371,7 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
   if (!shown || distractionFree) return null;
   const segments: Crumb[] = [];
   if (path) {
-    segments.push(...pathCrumbs(project, path, isDir, filePresentation.icon));
+    segments.push(...pathCrumbs(project, path, isDir, filePresentation.icon, fullPath));
     const file = basename(path);
     const stem = file.includes(".") ? file.slice(0, file.lastIndexOf(".")) || file : file;
     if (!isDir)
