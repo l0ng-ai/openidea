@@ -5473,7 +5473,9 @@ impl LspManager {
         Ok(Some(data))
     }
 
-    pub async fn code_lens(&self, doc: DocId) -> IdeResult<Vec<CodeLens>> {
+    /// The document's code lenses, resolved. Without `implementations`, java-analyzer's implementation
+    /// counts are left out; its reference counts always are, as Code Vision counts usages itself.
+    pub async fn code_lens(&self, doc: DocId, implementations: bool) -> IdeResult<Vec<CodeLens>> {
         let (snap, targets) = self.doc_targets(doc, "code lens", |c| c.has("codeLensProvider")).await?;
         let requests = targets.iter().map(|t| {
             let params = json!({ "textDocument": snap.ident() });
@@ -5481,7 +5483,15 @@ impl LspManager {
                 let lenses = self
                     .call_retrying::<_, Option<Vec<lsp::CodeLens>>>(t, "textDocument/codeLens", params, DEFAULT_TIMEOUT)
                     .await?;
-                let lenses = lenses.unwrap_or_default();
+                let mut lenses = lenses.unwrap_or_default();
+                // Counting them on resolve searches the whole project for every declaration.
+                if t.server.name == "java-analyzer" {
+                    lenses.retain(|l| {
+                        let counts = l.data.as_ref().and_then(|d| d.get("implementations")).and_then(Value::as_bool);
+                        l.command.is_some()
+                            || counts.is_none_or(|of_implementations| of_implementations && implementations)
+                    });
+                }
                 if !t.caps().has_sub("codeLensProvider", "resolveProvider") {
                     return Ok::<_, IdeError>((t, lenses));
                 }
@@ -6914,7 +6924,7 @@ mod send_check {
         let doc = DocId(1);
         assert_send(m.completion(doc, Pos::default(), None, CancellationToken::new()));
         assert_send(m.hover(doc, Pos::default(), CancellationToken::new()));
-        assert_send(m.code_lens(doc));
+        assert_send(m.code_lens(doc, true));
         assert_send(m.workspace_symbols("", CancellationToken::new()));
         assert_send(m.call_hierarchy(doc, Pos::default(), HierarchyDirection::Incoming, CancellationToken::new()));
         assert_send(m.restart(ide_core::ServerId(1)));
