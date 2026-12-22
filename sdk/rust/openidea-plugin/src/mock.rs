@@ -225,6 +225,8 @@ struct State {
     styled_decorations: BTreeMap<(String, String), Vec<StyledDecoration>>,
     actionable_decorations: BTreeMap<(String, String), Vec<ActionableDecoration>>,
     inline_labels: BTreeMap<(String, String), Vec<InlineLabel>>,
+    font_decorations: BTreeMap<(String, String), Vec<FontDecoration>>,
+    font_labels: BTreeMap<(String, String), Vec<FontInlineLabel>>,
     file_decorations: BTreeMap<(String, String), FileDecoration>,
     file_notes: BTreeMap<(String, String), (String, Option<String>)>,
     file_icons: BTreeMap<(String, String), (String, Option<String>)>,
@@ -527,6 +529,14 @@ impl MockHost {
     }
     pub fn actionable_decorations(&self) -> BTreeMap<(String, String), Vec<ActionableDecoration>> {
         self.state.borrow().actionable_decorations.clone()
+    }
+    /// Font decoration snapshots (API 1.26) keyed by (set id, absolute path).
+    pub fn font_decorations(&self) -> BTreeMap<(String, String), Vec<FontDecoration>> {
+        self.state.borrow().font_decorations.clone()
+    }
+    /// Font inline label snapshots (API 1.26) keyed by (set id, absolute path).
+    pub fn font_labels(&self) -> BTreeMap<(String, String), Vec<FontInlineLabel>> {
+        self.state.borrow().font_labels.clone()
     }
     /// Tree decoration snapshots keyed by (set id, absolute path).
     pub fn file_decorations(&self) -> BTreeMap<(String, String), FileDecoration> {
@@ -2505,18 +2515,24 @@ pub mod current {
             s.styled_decorations.clone(),
             s.actionable_decorations.clone(),
             s.inline_labels.clone(),
+            s.font_decorations.clone(),
+            s.font_labels.clone(),
         );
         s.decorations.remove(&key);
         s.markdown_decorations.remove(&key);
         s.styled_decorations.remove(&key);
         s.actionable_decorations.remove(&key);
         s.inline_labels.remove(&key);
+        s.font_decorations.remove(&key);
+        s.font_labels.remove(&key);
         insert(s, key);
         let names = (s.decorations.keys())
             .chain(s.markdown_decorations.keys())
             .chain(s.styled_decorations.keys())
             .chain(s.actionable_decorations.keys())
             .chain(s.inline_labels.keys())
+            .chain(s.font_decorations.keys())
+            .chain(s.font_labels.keys())
             .map(|(set, _)| set)
             .collect::<BTreeSet<_>>()
             .len();
@@ -2524,10 +2540,19 @@ pub mod current {
             + per_file(&s.markdown_decorations, path)
             + per_file(&s.styled_decorations, path)
             + per_file(&s.actionable_decorations, path)
-            + per_file(&s.inline_labels, path);
+            + per_file(&s.inline_labels, path)
+            + per_file(&s.font_decorations, path)
+            + per_file(&s.font_labels, path);
         if set.is_empty() || set.len() > 128 || names > 50 || count > 10_000 {
-            (s.decorations, s.markdown_decorations, s.styled_decorations, s.actionable_decorations, s.inline_labels) =
-                saved;
+            (
+                s.decorations,
+                s.markdown_decorations,
+                s.styled_decorations,
+                s.actionable_decorations,
+                s.inline_labels,
+                s.font_decorations,
+                s.font_labels,
+            ) = saved;
             return Err(Error::Invalid("decoration limit".into()));
         }
         Ok(())
@@ -2632,6 +2657,69 @@ pub mod current {
             })
         })
     }
+    fn font(font: &mut Option<DecorationFont>) -> Result<(), Error> {
+        if let Some(f) = font {
+            if let Some(size) = f.size_percent
+                && !(50..=200).contains(&size)
+            {
+                return Err(Error::Invalid("decoration font size must be 50-200 percent".into()));
+            }
+            if f.family.is_none() && f.size_percent.is_none() && f.weight.is_none() && f.style.is_none() {
+                *font = None;
+            }
+        }
+        Ok(())
+    }
+    pub fn set_font_decorations(path: &str, set: &str, items: &[FontDecoration]) -> Result<(), Error> {
+        with(|s| {
+            require(s, "project.read")?;
+            let path = decoration_path(s, path)?;
+            let mut kept = Vec::new();
+            for item in items {
+                let mut item = item.clone();
+                if let Some(c) = &mut item.colors {
+                    c.foreground = c.foreground.as_deref().map(color).transpose()?;
+                    c.background = c.background.as_deref().map(color).transpose()?;
+                }
+                item.colors = item.colors.filter(|c| c.foreground.is_some() || c.background.is_some());
+                check_card_actions(&item.actions)?;
+                font(&mut item.font)?;
+                if style(&item.style) || (item.style.is_empty() && (item.colors.is_some() || item.font.is_some())) {
+                    kept.push(item);
+                }
+            }
+            replace_decorations(s, set, &path, |s, key| {
+                s.font_decorations.insert(key, kept);
+            })
+        })
+    }
+    pub fn set_font_labels(path: &str, set: &str, items: &[FontInlineLabel]) -> Result<(), Error> {
+        with(|s| {
+            require(s, "project.read")?;
+            let path = decoration_path(s, path)?;
+            let mut kept = Vec::new();
+            for item in items {
+                let mut item = item.clone();
+                let n = item.text.chars().count();
+                if !(1..=8).contains(&n)
+                    || item.text.trim().is_empty()
+                    || item.text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                {
+                    return Err(Error::Invalid("a label is 1-8 characters on one line".into()));
+                }
+                if let Some(c) = &mut item.colors {
+                    c.foreground = c.foreground.as_deref().map(color).transpose()?;
+                    c.background = c.background.as_deref().map(color).transpose()?;
+                }
+                item.colors = item.colors.filter(|c| c.foreground.is_some() || c.background.is_some());
+                font(&mut item.font)?;
+                kept.push(item);
+            }
+            replace_decorations(s, set, &path, |s, key| {
+                s.font_labels.insert(key, kept);
+            })
+        })
+    }
     fn check_card_actions(actions: &[CardAction]) -> Result<(), Error> {
         if actions.len() > 4 {
             return Err(Error::Invalid("at most 4 actions per decoration".into()));
@@ -2657,6 +2745,8 @@ pub mod current {
             s.styled_decorations.retain(|(id, _), _| id != set);
             s.actionable_decorations.retain(|(id, _), _| id != set);
             s.inline_labels.retain(|(id, _), _| id != set);
+            s.font_decorations.retain(|(id, _), _| id != set);
+            s.font_labels.retain(|(id, _), _| id != set);
             Ok(())
         })
     }

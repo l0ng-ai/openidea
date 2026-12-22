@@ -473,6 +473,16 @@ not dropped by the event queue cap.
 [`[[contributes.caretEffects]]`](#caret-effects) lets a package web page draw
 the visible carets in each text editor using `openidea.caret.render`.
 
+**Typography overrides.** `host::set_font_decorations` (`decorations.set-fonts`,
+`project.read`) and `host::set_font_labels` (`decorations.set-label-fonts`, `project.read`)
+publish the same editor decorations and inline labels with a `font` override:
+`family` (`editor`, `monospace`, `ui`), `size_percent` (50–200, percentages of the editor
+font size), `weight` (`normal`, `medium`, `semibold`, `bold`) and `style` (`normal`,
+`italic`). Unset dimensions keep the decoration's normal styling; an empty override is
+dropped, and a size outside 50–200 rejects the whole call. An item may leave `style` empty
+when it carries colors or a font. Set ids, limits and `clear_decorations` are shared with
+the other editor decoration functions. See _Decorations_.
+
 Use `host::begin_detached_task("build", "Build")?` (`tasks.begin-detached`)
 in a window command to show progress across calls. Store the `Task` in the
 plugin, call `report` from a timer or event handler, and drop the handle when
@@ -1298,6 +1308,8 @@ then run `openidea-plugin check`.
 | `host::set_styled_decorations`                                                                                 | `decorations.set-styled`                     | API 1.17: those items with their own `#rrggbb` / `#rrggbbaa` `colors`; `style` may be empty when colors are set; shares set ids and limits with `set_decorations`. Requires `project.read`.                                                                                                                                                                                                                                                 |
 | `host::set_actionable_decorations`                                                                             | `decorations.set-actionable`                 | API 1.21: those items with up to 4 hover-card `actions` per item; each runs one of the plugin's declared commands as if from Find Action and closes the card. Shares set ids and limits with `set_decorations`. Requires `project.read`.                                                                                                                                                                                                    |
 | `host::set_inline_labels`                                                                                      | `decorations.set-labels`                     | API 1.25: short labels (1–8 characters) drawn at a position over the text without moving it, such as jump labels; optional `colors`. Shares set ids and limits with `set_decorations`. Requires `project.read`.                                                                                                                                                                                                                             |
+| `host::set_font_decorations`                                                                                   | `decorations.set-fonts`                      | API 1.26: editor decorations with a `font` override (`family`, `size_percent` 50–200, `weight`, `style`); unset dimensions keep normal styling, empty overrides are dropped, and an out-of-range size fails the call. Shares set ids and limits with `set_decorations`. Requires `project.read`.                                                                                                                                            |
+| `host::set_font_labels`                                                                                        | `decorations.set-label-fonts`                | API 1.26: inline labels with a `font` override for the label text; the characters under it are unchanged. Shares set ids and limits with `set_decorations`. Requires `project.read`.                                                                                                                                                                                                                                                        |
 | `host::set_file_decoration`, `clear_file_decorations`                                                          | `decorations.{set-file,clear-file}`          | API 1.4: project-tree badges/styles. Requires `project.read`.                                                                                                                                                                                                                                                                                                                                                                               |
 | `host::set_file_note`                                                                                          | `decorations.set-file-note`                  | API 1.7: a note after the name in the project tree (one line, at most 200 characters). Requires `project.read`.                                                                                                                                                                                                                                                                                                                             |
 | `host::set_file_icon`, `set_file_icons`                                                                        | `decorations.{set-file-icon,set-file-icons}` | API 1.8: assign one of the plugin's declared `[[contributes.fileIcons]]` icons to a file or plain folder by path (individually or up to 10,000 entries per set). Requires `project.read`.                                                                                                                                                                                                                                                   |
@@ -1982,6 +1994,21 @@ is one line of 1–8 characters; `colors` work as for `set_styled_decorations`, 
 them the label takes the accent. Set ids, limits and `clear_decorations` are shared with the
 other editor decorations. A plugin cannot read single keystrokes, so the example
 (`crates/ide-plugin/tests/fixtures/easymotion`) asks for the label with `host::input`.
+
+API 1.26 adds `set_font_decorations` and `set_font_labels`: the same editor items and
+inline labels plus a `font` (`DecorationFont { family, size_percent, weight, style }`).
+`family` is `editor` (the editor font), `monospace` or `ui`; `size_percent` is 50–200;
+`weight` is `normal`, `medium`, `semibold` or `bold`; `style` is `normal` or `italic`.
+Unset dimensions keep the decoration's normal styling, an empty override is dropped, and a
+size outside 50–200 rejects the call and stores nothing. An editor item may leave `style`
+empty when it has colors or a font. For marks and `after` labels the override applies to the
+annotation text; for inline labels it applies to the `::before` label only. The
+`after` label still receives only the foreground color, while typography applies to both
+the mark and the label. Set ids, limits and `clear_decorations` are shared with the other
+editor decorations.
+
+The example fixture (`crates/ide-plugin/tests/fixtures/decorations`) shows partial overrides
+and a label with typography.
 
 The new Git reads run on the project machine, require a trusted open project and
 `vcs.read`, and disable repository-configured helpers, textconv and external diff

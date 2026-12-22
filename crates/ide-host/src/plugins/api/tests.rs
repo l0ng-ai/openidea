@@ -1400,6 +1400,7 @@ mod workbench_tests {
             colors: None,
             actions: vec![],
             label: None,
+            font: None,
         };
         api.decorations(Some(&path), "set", vec![item("highlight"), item("unknown")]).unwrap();
         assert_eq!(api.shared.decoration_sets()["test"][0].items.len(), 1);
