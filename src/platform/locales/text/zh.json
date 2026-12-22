@@ -5644,6 +5644,7 @@
   "Install Bun 1.0 or later: https://bun.sh": "请安装 Bun 1.0 或更高版本: https://bun.sh",
   "Install CLI": "安装 CLI",
   "Install CodeLLDB and Debug": "安装 CodeLLDB 并调试",
+  "Install Clif in Settings › Languages & Frameworks › Language Servers": "在设置 › 语言和框架 › 语言服务器中安装 Clif",
   "Install Composer: https://getcomposer.org/download/": "请安装 Composer: https://getcomposer.org/download/",
   "Install Docker Desktop, OrbStack, Colima or the Docker Engine and make sure": "请安装 Docker Desktop、OrbStack、Colima 或 Docker Engine，并确保",
   "Install Elixir: https://elixir-lang.org/install.html": "请安装 Elixir: https://elixir-lang.org/install.html",

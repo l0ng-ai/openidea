@@ -3040,6 +3040,7 @@
   "Install Arduino IDE 2 (includes Arduino Language Server, Arduino CLI and clangd) and the board's core. Configure the server command and arguments in Settings > Languages & Frameworks > Language Servers, or set languages.arduino.cli, languages.arduino.clangd, languages.arduino.languageServer and languages.arduino.cliConfig in settings.toml. Set the board FQBN in sketch.yaml or languages.arduino.fqbn in settings.toml.": "Install Arduino IDE 2 (includes Arduino Language Server, Arduino CLI and clangd) and the board's core. Configure the server command and arguments in Settings > Languages & Frameworks > Language Servers, or set languages.arduino.cli, languages.arduino.clangd, languages.arduino.languageServer and languages.arduino.cliConfig in settings.toml. Set the board FQBN in sketch.yaml or languages.arduino.fqbn in settings.toml.",
   "Install Bun 1.0 or later: https://bun.sh": "Install Bun 1.0 or later: https://bun.sh",
   "Install CLI": "Install CLI",
+  "Install Clif in Settings › Languages & Frameworks › Language Servers": "Install Clif in Settings › Languages & Frameworks › Language Servers",
   "Install Composer: https://getcomposer.org/download/": "Install Composer: https://getcomposer.org/download/",
   "Install Elixir: https://elixir-lang.org/install.html": "Install Elixir: https://elixir-lang.org/install.html",
   "Install Flutter or add it to PATH, then restart the daemon": "Install Flutter or add it to PATH, then restart the daemon",
