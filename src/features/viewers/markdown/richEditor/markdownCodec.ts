@@ -19,6 +19,13 @@ import { escapeHtml, sizedImageTokenizer, sizedImageWidth } from "../render";
 
 export type TableAlign = "left" | "center" | "right" | null;
 
+export interface MarkdownBlockLineRange {
+  line: number;
+  endLine: number;
+  /** 0-based source lines of each `<li>` in DOM order for list blocks. */
+  itemLines?: number[];
+}
+
 interface MarkSpec {
   type: "bold" | "italic" | "strike" | "code" | "link";
   attrs?: Record<string, unknown>;
@@ -36,16 +43,23 @@ const INLINE_BR_RE = /^<br\s*\/?>$/i;
 
 const lexer = new Marked({ gfm: true, breaks: false, tokenizer: sizedImageTokenizer }).use(mathExtension());
 
+const countLines = (s: string) => {
+  let n = 0;
+  for (let i = s.indexOf("\n"); i >= 0; i = s.indexOf("\n", i + 1)) n++;
+  return n;
+};
+
 /** Extracts leading YAML front matter if present, returning it verbatim alongside the body. */
-function splitFrontMatter(source: string): { frontMatter: string | null; body: string } {
+function splitFrontMatter(source: string): { frontMatter: string | null; body: string; bodyStartLine: number } {
   const match = FRONT_MATTER_RE.exec(source);
-  if (!match) return { frontMatter: null, body: source };
+  if (!match) return { frontMatter: null, body: source, bodyStartLine: 0 };
   const raw = match[1]!;
   // Validate that at least one YAML key-value line exists inside the block so a leading `---` HR isn't misread.
   const lines = raw.split(/\r?\n/).slice(1, -1);
   const hasField = lines.some((l) => /^[^\s#:-][^:]*?:/.test(l));
-  if (!hasField) return { frontMatter: null, body: source };
-  return { frontMatter: raw, body: source.slice(match[0].length) };
+  if (!hasField) return { frontMatter: null, body: source, bodyStartLine: 0 };
+  const bodyStartLine = countLines(match[0]) + (match[0].endsWith("\n") ? 0 : 1);
+  return { frontMatter: raw, body: source.slice(match[0].length), bodyStartLine };
 }
 
 function makeTextNode(text: string, marks: readonly MarkSpec[]): JSONContent | null {
@@ -243,12 +257,37 @@ function convertListItemBlocks(item: Tokens.ListItem): JSONContent[] {
   return blocks.length ? blocks : [{ type: "paragraph" }];
 }
 
-function convertListToken(list: Tokens.List): JSONContent[] {
+function collectTokenListItemLines(tokens: readonly Token[], baseText: string, baseLine: number, out: number[]): void {
+  let cursor = 0;
+  for (const token of tokens) {
+    const index = baseText.indexOf(token.raw, cursor);
+    if (index < 0) break;
+    const tokenLine = baseLine + countLines(baseText.slice(0, index));
+    if (token.type === "list") {
+      let line = tokenLine;
+      for (const item of (token as Tokens.List).items) {
+        out.push(line);
+        collectTokenListItemLines(item.tokens, item.text, line, out);
+        line += countLines(item.raw);
+      }
+    } else if (token.type === "blockquote") {
+      const bq = token as Tokens.Blockquote;
+      collectTokenListItemLines(bq.tokens, bq.text, tokenLine, out);
+    }
+    cursor = index + token.raw.length;
+  }
+}
+
+function convertListToken(list: Tokens.List, startLine?: number, ranges?: MarkdownBlockLineRange[]): JSONContent[] {
   const out: JSONContent[] = [];
   let runKind: "task" | "ordered" | "bullet" | null = null;
   let runItems: JSONContent[] = [];
   let orderedStart = typeof list.start === "number" ? list.start : 1;
   let consumedOrdered = 0;
+  let itemLine = startLine ?? 0;
+  let runStartLine = itemLine;
+  let runEndLine = itemLine;
+  let runItemLines: number[] = [];
 
   const flushRun = () => {
     if (!runKind || !runItems.length) return;
@@ -265,6 +304,10 @@ function convertListToken(list: Tokens.List): JSONContent[] {
     } else {
       out.push({ type: "bulletList", content: runItems });
     }
+    if (ranges) {
+      ranges.push({ line: runStartLine, endLine: runEndLine, itemLines: runItemLines });
+      runItemLines = [];
+    }
     runKind = null;
     runItems = [];
   };
@@ -272,6 +315,7 @@ function convertListToken(list: Tokens.List): JSONContent[] {
   for (const item of list.items) {
     const kind: "task" | "ordered" | "bullet" = item.task ? "task" : list.ordered ? "ordered" : "bullet";
     if (runKind !== null && runKind !== kind) flushRun();
+    if (runKind === null) runStartLine = itemLine;
     runKind = kind;
     const content = convertListItemBlocks(item);
     if (kind === "task") {
@@ -283,6 +327,12 @@ function convertListToken(list: Tokens.List): JSONContent[] {
     } else {
       if (kind === "ordered") consumedOrdered++;
       runItems.push({ type: "listItem", content });
+    }
+    if (ranges) {
+      runItemLines.push(itemLine);
+      collectTokenListItemLines(item.tokens, item.text, itemLine, runItemLines);
+      runEndLine = itemLine + countLines(item.raw.trimEnd()) + 1;
+      itemLine += countLines(item.raw);
     }
   }
   flushRun();
@@ -374,29 +424,49 @@ function convertBlockToken(token: Token): JSONContent[] {
   }
 }
 
-/** Parses CommonMark + GFM, optionally recording the source of each single-node block for drafts. */
-export function markdownToTipTapDoc(source: string, sourceBlocks?: string[]): JSONContent {
+/** Parses CommonMark + GFM, optionally recording source blocks for drafts and 0-based line ranges. */
+export function markdownToTipTapDoc(
+  source: string,
+  sourceBlocks?: string[],
+  blockLines?: MarkdownBlockLineRange[],
+): JSONContent {
   const normalized = source.replace(/\r\n/g, "\n");
-  const { frontMatter, body } = splitFrontMatter(normalized);
+  const { frontMatter, body, bodyStartLine } = splitFrontMatter(normalized);
   const content: JSONContent[] = [];
 
   if (frontMatter) {
     sourceBlocks?.push(frontMatter);
+    blockLines?.push({ line: 0, endLine: bodyStartLine });
     content.push({
       type: "markdownRawBlock",
       attrs: { raw: frontMatter, kind: "frontmatter" },
     });
   }
 
+  let line = bodyStartLine;
   const tokens = lexer.lexer(body);
   for (const token of tokens) {
-    const nodes = convertBlockToken(token);
+    const start = line;
+    line += countLines(token.raw);
+    const listRanges = blockLines && token.type === "list" ? [] : undefined;
+    const nodes =
+      token.type === "list" ? convertListToken(token as Tokens.List, start, listRanges) : convertBlockToken(token);
+    if (!nodes.length) continue;
     // A mixed task/bullet list may produce several nodes sharing a single token.
     if (sourceBlocks && nodes.length === 1) sourceBlocks[content.length] = token.raw.replace(/\n+$/, "");
+    if (blockLines) {
+      if (listRanges) {
+        blockLines.push(...listRanges);
+      } else {
+        const endLine = start + countLines(token.raw.trimEnd()) + 1;
+        for (let i = 0; i < nodes.length; i++) blockLines.push({ line: start, endLine });
+      }
+    }
     content.push(...nodes);
   }
 
   if (!content.length) {
+    blockLines?.push({ line: 0, endLine: 1 });
     content.push({ type: "paragraph" });
   }
   return { type: "doc", content };
@@ -567,27 +637,51 @@ function serializeCodeBlock(node: JSONContent): string {
   return `${fence}${lang}\n${text}\n${fence}`;
 }
 
-function serializeListItem(item: JSONContent, marker: string): string {
+function isListNodeType(type: string | undefined): boolean {
+  return type === "bulletList" || type === "orderedList" || type === "taskList";
+}
+
+function serializeListItem(item: JSONContent, marker: string, startLine = 0, itemLines?: number[]): string {
+  itemLines?.push(startLine);
   const indent = " ".repeat(marker.length);
   const blocks = item.content ?? [{ type: "paragraph" }];
   const rendered: string[] = [];
+  let line = startLine;
 
   for (let i = 0; i < blocks.length; i++) {
     const child = blocks[i]!;
-    const blockMd = serializeBlock(child);
+    const isNestedList = isListNodeType(child.type);
+    const childStart = i === 0 ? line : line + (isNestedList ? 1 : 2);
+    const blockMd = serializeBlock(child, childStart, itemLines);
+    line = childStart + countLines(blockMd);
     if (i === 0) {
       const lines = blockMd.split("\n");
-      rendered.push(
-        lines.map((line, idx) => (idx === 0 ? `${marker}${line}` : line ? `${indent}${line}` : "")).join("\n"),
-      );
+      rendered.push(lines.map((l, idx) => (idx === 0 ? `${marker}${l}` : l ? `${indent}${l}` : "")).join("\n"));
     } else {
       const lines = blockMd.split("\n");
-      const indented = lines.map((line) => (line ? `${indent}${line}` : "")).join("\n");
-      const isNestedList = child.type === "bulletList" || child.type === "orderedList" || child.type === "taskList";
+      const indented = lines.map((l) => (l ? `${indent}${l}` : "")).join("\n");
       rendered.push(isNestedList ? `\n${indented}` : `\n\n${indented}`);
     }
   }
   return rendered.join("");
+}
+
+function serializeList(
+  items: readonly JSONContent[],
+  markerFor: (item: JSONContent, index: number) => string,
+  startLine: number,
+  itemLines?: number[],
+): string {
+  const parts: string[] = [];
+  let line = startLine;
+  for (let i = 0; i < items.length; i++) {
+    if (i > 0) line += 1;
+    const item = items[i]!;
+    const part = serializeListItem(item, markerFor(item, i), line, itemLines);
+    parts.push(part);
+    line += countLines(part);
+  }
+  return parts.join("\n");
 }
 
 function delimiterForAlign(align: TableAlign): string {
@@ -632,7 +726,7 @@ function serializeTable(node: JSONContent): string {
   return out.join("\n");
 }
 
-function serializeBlock(node: JSONContent): string {
+function serializeBlock(node: JSONContent, startLine = 0, itemLines?: number[]): string {
   switch (node.type) {
     case "paragraph":
       return escapeParagraphBlockStarts(serializeInline(node.content));
@@ -642,24 +736,34 @@ function serializeBlock(node: JSONContent): string {
       return `${"#".repeat(level)} ${text}`.trimEnd();
     }
     case "blockquote": {
-      const inner = (node.content ?? []).map(serializeBlock).join("\n\n");
-      return inner
+      const children = node.content ?? [];
+      const parts: string[] = [];
+      let line = startLine;
+      for (let i = 0; i < children.length; i++) {
+        if (i > 0) line += 2;
+        const part = serializeBlock(children[i]!, line, itemLines);
+        parts.push(part);
+        line += countLines(part);
+      }
+      return parts
+        .join("\n\n")
         .split("\n")
-        .map((line) => (line ? `> ${line}` : ">"))
+        .map((l) => (l ? `> ${l}` : ">"))
         .join("\n");
     }
-    case "bulletList": {
-      return (node.content ?? []).map((item) => serializeListItem(item, "- ")).join("\n");
-    }
+    case "bulletList":
+      return serializeList(node.content ?? [], () => "- ", startLine, itemLines);
     case "orderedList": {
       const start = typeof node.attrs?.start === "number" ? node.attrs.start : 1;
-      return (node.content ?? []).map((item, idx) => serializeListItem(item, `${start + idx}. `)).join("\n");
+      return serializeList(node.content ?? [], (_item, idx) => `${start + idx}. `, startLine, itemLines);
     }
-    case "taskList": {
-      return (node.content ?? [])
-        .map((item) => serializeListItem(item, item.attrs?.checked ? "- [x] " : "- [ ] "))
-        .join("\n");
-    }
+    case "taskList":
+      return serializeList(
+        node.content ?? [],
+        (item) => (item.attrs?.checked ? "- [x] " : "- [ ] "),
+        startLine,
+        itemLines,
+      );
     case "codeBlock":
       return serializeCodeBlock(node);
     case "horizontalRule":
@@ -678,8 +782,8 @@ function serializeBlock(node: JSONContent): string {
 }
 
 /** Keep literal commands intact when escaping them would not change how they parse. */
-function serializeDraftBlock(block: JSONContent): string {
-  const markdown = serializeBlock(block);
+function serializeDraftBlock(block: JSONContent, itemLines?: number[]): string {
+  const markdown = serializeBlock(block, 0, itemLines);
   const only = block.type === "paragraph" && block.content?.length === 1 ? block.content[0] : undefined;
   if (!only?.text || only.marks?.length || only.text === markdown) return markdown;
   const parsed = markdownToTipTapDoc(only.text).content;
@@ -704,21 +808,50 @@ export function draftSpacing(source: string, blocks: string[], doc: JSONContent)
   return { types, gaps, end };
 }
 
-/** Serializes a TipTap document, reusing unchanged source blocks in a draft. */
+/** Serializes a TipTap document, reusing unchanged source blocks in a draft and optionally recording line ranges. */
 export function tipTapDocToMarkdown(
   doc: JSONContent,
   trailingNewline = true,
   originalBlock?: (index: number) => string | undefined,
   spacing?: ReturnType<typeof draftSpacing>,
+  blockLines?: MarkdownBlockLineRange[],
 ): string {
   const blocks = doc.content ?? [];
   if (blocks.length === 1 && blocks[0]?.type === "paragraph" && !blocks[0].content?.length) {
+    blockLines?.push({ line: 0, endLine: 1 });
     return "";
   }
-  const rendered = blocks.map(
-    originalBlock ? (block, i) => originalBlock(i) ?? serializeDraftBlock(block) : serializeBlock,
-  );
-  if (spacing && blocks.length === spacing.types.length && blocks.every((b, i) => b.type === spacing.types[i])) {
+  const blockItemLines: Array<number[] | undefined> = [];
+  const rendered = blocks.map((block, i) => {
+    const original = originalBlock?.(i);
+    if (original !== undefined) {
+      blockItemLines.push(undefined);
+      return original;
+    }
+    const items = blockLines && isListNodeType(block.type) ? [] : undefined;
+    blockItemLines.push(items);
+    return originalBlock ? serializeDraftBlock(block, items) : serializeBlock(block, 0, items);
+  });
+  const useSpacing =
+    spacing && blocks.length === spacing.types.length && blocks.every((b, i) => b.type === spacing.types[i]);
+  if (blockLines) {
+    let line = 0;
+    for (let i = 0; i < rendered.length; i++) {
+      if (useSpacing) line += countLines(spacing.gaps[i]!);
+      else if (i > 0) line += 2;
+      const start = line;
+      const text = rendered[i]!;
+      const endLine = start + countLines(text.trimEnd()) + 1;
+      const relItems = blockItemLines[i];
+      blockLines.push(
+        relItems?.length
+          ? { line: start, endLine, itemLines: relItems.map((n) => start + n) }
+          : { line: start, endLine },
+      );
+      line += countLines(text);
+    }
+  }
+  if (useSpacing) {
     return rendered.map((block, i) => spacing.gaps[i]! + block).join("") + spacing.end;
   }
   const body = rendered.join("\n\n");

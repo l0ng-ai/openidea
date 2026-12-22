@@ -307,3 +307,123 @@ test("matches Preview Only typography and block styling in Live Preview", async 
   expect(liveMetrics.strong.fontWeight).toBe("700");
   expect(liveMetrics.link.textDecorationLine).toBe("none");
 });
+
+test("retains the reading position when switching between Preview Only and Live Preview", async ({
+  workbench: page,
+}) => {
+  const sample = [
+    "# Long Markdown Document",
+    "",
+    ...Array.from({ length: 10 }, (_, i) => [
+      `## Intro Section ${i + 1}`,
+      "",
+      `Introductory paragraph ${i + 1} with enough content to push later sections well below the initial viewport.`,
+      "",
+      "```ts",
+      `export const intro_${i + 1} = ${i + 1};`,
+      "```",
+      "",
+    ]).flat(),
+    "## Target Section",
+    "",
+    "This heading should remain at the same position when switching from Preview Only to Live Preview.",
+    "",
+    ...Array.from({ length: 14 }, (_, i) => [
+      `Middle paragraph ${i + 1} separating the two anchor sections across multiple screens of rendered Markdown.`,
+      "",
+    ]).flat(),
+    "## Later Section",
+    "",
+    "This heading should remain at the same position when switching from Live Preview back to Preview Only.",
+    "",
+    ...Array.from({ length: 20 }, (_, i) => [
+      `Trailing paragraph ${i + 1} providing scroll room beneath the final anchor heading.`,
+      "",
+    ]).flat(),
+  ].join("\n");
+
+  await openSample(page, sample);
+
+  const previewBtn = page.getByRole("button", { name: "Preview Only", exact: true });
+  const liveBtn = page.getByRole("button", { name: "Live Preview", exact: true });
+
+  await previewBtn.click();
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  await expect(preview.getByRole("heading", { name: "Target Section" })).toBeVisible();
+  await expect(preview).toHaveAttribute("aria-busy", "false");
+
+  const previewScrollTop = await preview.evaluate((el) => {
+    const heading = [...el.querySelectorAll("h2")].find((h) => h.textContent === "Target Section")!;
+    el.scrollTop += heading.getBoundingClientRect().top - el.getBoundingClientRect().top - 20;
+    return el.scrollTop;
+  });
+  const previewTargetTop = await preview.evaluate((el) => {
+    const heading = [...el.querySelectorAll("h2")].find((h) => h.textContent === "Target Section")!;
+    return heading.getBoundingClientRect().top - el.getBoundingClientRect().top;
+  });
+  expect(Math.abs(previewTargetTop - 20)).toBeLessThan(2);
+
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const liveModule = "/src/features/viewers/markdown/live.ts";
+        const { useLiveMarkdown } = await import(/* @vite-ignore */ liveModule);
+        return useLiveMarkdown.getState()["/dev/acme-api/README.md"]?.previewAnchor?.line;
+      }),
+    )
+    .toBeGreaterThan(0);
+
+  // Preview Only -> Live Preview retains `## Target Section` at ~20px from top despite 10 taller code blocks above it.
+  await liveBtn.click();
+  const rich = page.locator("[data-markdown-rich-editor]");
+  const richScroller = rich.locator('[class*="scroll"]').first();
+  await expect(rich.getByRole("heading", { name: "Target Section" })).toBeVisible();
+  await expect
+    .poll(() =>
+      richScroller.evaluate((el) => {
+        const heading = [...el.querySelectorAll("h2")].find((h) => h.textContent === "Target Section")!;
+        return Math.abs(heading.getBoundingClientRect().top - el.getBoundingClientRect().top - 20);
+      }),
+    )
+    .toBeLessThan(4);
+  const richScrollTop = await richScroller.evaluate((el) => el.scrollTop);
+  expect(Math.abs(richScrollTop - previewScrollTop)).toBeGreaterThan(50);
+
+  // Scroll in Live Preview down to `## Later Section` (~20px from top) after real pointer interaction.
+  const laterLine = sample.split("\n").indexOf("## Later Section");
+  const box = (await richScroller.boundingBox())!;
+  await page.mouse.click(box.x + 10, box.y + 10);
+  await richScroller.evaluate((el) => {
+    const heading = [...el.querySelectorAll("h2")].find((h) => h.textContent === "Later Section")!;
+    el.scrollTop += heading.getBoundingClientRect().top - el.getBoundingClientRect().top - 20;
+  });
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const liveModule = "/src/features/viewers/markdown/live.ts";
+        const { useLiveMarkdown } = await import(/* @vite-ignore */ liveModule);
+        return useLiveMarkdown.getState()["/dev/acme-api/README.md"]?.previewAnchor?.line ?? -1;
+      }),
+    )
+    .toBeGreaterThanOrEqual(laterLine - 2);
+  await expect
+    .poll(() =>
+      richScroller.evaluate((el) => {
+        const heading = [...el.querySelectorAll("h2")].find((h) => h.textContent === "Later Section")!;
+        return Math.abs(heading.getBoundingClientRect().top - el.getBoundingClientRect().top - 20);
+      }),
+    )
+    .toBeLessThan(2);
+
+  // Live Preview -> Preview Only retains `## Later Section` at ~20px from top.
+  await previewBtn.click();
+  await expect(preview.getByRole("heading", { name: "Later Section" })).toBeVisible();
+  await expect
+    .poll(() =>
+      preview.evaluate((el) => {
+        const heading = [...el.querySelectorAll("h2")].find((h) => h.textContent === "Later Section")!;
+        return Math.abs(heading.getBoundingClientRect().top - el.getBoundingClientRect().top - 20);
+      }),
+    )
+    .toBeLessThan(4);
+});

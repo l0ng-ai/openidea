@@ -6,6 +6,7 @@
  */
 import { activeEditor } from "@/editor/api";
 import { executeAction, getAction } from "@/platform/actions";
+import { parseArgs } from "@/platform/commandLine";
 import { getContext } from "@/platform/context";
 import { call, commands, isTauri, type RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -202,6 +203,39 @@ export async function debugBinary(
 }
 
 /**
+ * The debug plan of a configuration whose `command` the user edited: the steps before the last
+ * `&&` build, the last one names the binary the debugger starts and its arguments. Null when that
+ * step isn't just the built binary (`echo done`, `./run | tee log`, `DEBUG=1 ./run`) or runs in
+ * another folder (`cd build && …`): the shell would start something the debugger can't.
+ */
+function editedDebugPlan(config: RunConfig, windows: boolean): NonNullable<Produced["debug"]> | null {
+  const steps = config.command.split("&&").map((step) => step.trim());
+  const last = steps.pop()!;
+  if (!steps.length || steps.some((step) => !step || /^(cd|chdir|pushd)\b/i.test(step))) return null;
+  // Shell syntax, which the debugger would pass on literally.
+  if ((windows ? /[&|<>^%]/ : /[&|;<>$`*?~()\n]/).test(last)) return null;
+  const [word, ...args] = parseArgs(last, windows);
+  if (!word || /^\w+=/.test(word)) return null;
+  const build = steps.join(" && ");
+  // cmd also starts `run.exe` and `.\run` from the working directory; the debugger needs the path.
+  const file = windows && !/\.\w+$/.test(word) ? `${word}.exe` : word;
+  const inPath = /[\\/]/.test(word);
+  if (!inPath && !(windows && parseArgs(build, windows).some((w) => w === word || w === file))) return null;
+  const binary = inPath ? file : `.\\${file}`;
+  return {
+    build: {
+      ...config,
+      id: config.id.replace(/^context:file:/, "context:build:"),
+      name: `Build ${config.name}`,
+      command: build,
+      isTest: false,
+      debugAdapter: null,
+    },
+    config: { ...config, kind: "native", command: binary, args, isTest: false },
+  };
+}
+
+/**
  * The debug plan of a compiled single-file configuration (kinds `rustc` / `cc` / `zig`)
  * picked from the Run widget: re-produced from the source file in its id.
  */
@@ -231,7 +265,12 @@ export async function compiledDebugPlan(config: RunConfig): Promise<Produced | n
     );
     return line >= 0 ? produceContext({ ...input, line }, env) : null;
   }
-  return produceFile(input, env);
+  const produced = produceFile(input, env);
+  if (produced?.debug && config.command !== produced.config?.command) {
+    const debug = editedDebugPlan(config, !!env.windows);
+    if (debug) return { ...produced, debug };
+  }
+  return produced;
 }
 
 /** Reads the file when the context has no text yet (`#!` lines, `package main`, `fn main`…). */
