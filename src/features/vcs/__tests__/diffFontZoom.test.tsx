@@ -359,4 +359,58 @@ describe("diff review font zoom", () => {
     unmount();
     expect(useDiffFontZoom.getState().bySurface).toEqual({});
   });
+
+  it("shows the Diff font zoom indicator in DiffEditor, jumps to editor.font#fontSize, and resets", async () => {
+    const openedSettings = vi.fn();
+    disposers.push(registerAction({ id: "file.settings", title: "Settings", run: ({ arg }) => openedSettings(arg) }));
+
+    const { container } = render(
+      <EditorTabIdProvider value="diff-indicator-tab">
+        <DiffEditor input={makeDiffInput("ind", "split")} />
+      </EditorTabIdProvider>,
+    );
+
+    await waitFor(() => expect(container.querySelectorAll(".cm-editor")).toHaveLength(2));
+    const content = container.querySelector<HTMLElement>(".cm-content")!;
+    content.focus();
+
+    expect(screen.queryByRole("group", { name: "Diff font size" })).toBeNull();
+
+    await act(() => executeAction("editor.increaseFontSize"));
+    const indicator = screen.getByRole("group", { name: "Diff font size" });
+    expect(indicator.textContent).toContain("14 px");
+
+    fireEvent.click(screen.getByRole("button", { name: "Open Editor Settings" }));
+    expect(openedSettings).toHaveBeenCalledWith("editor.font#fontSize");
+    expect(screen.queryByRole("group", { name: "Diff font size" })).toBeNull();
+
+    content.focus();
+    await act(() => executeAction("editor.increaseFontSize"));
+    expect(screen.getByRole("group", { name: "Diff font size" }).textContent).toContain("15 px");
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset Font Size" }));
+    expect(cmZooms(container)).toEqual([0, 0]);
+    expect(screen.queryByRole("group", { name: "Diff font size" })).toBeNull();
+  });
+
+  it("shows a single Diff font zoom indicator in CombinedDiffView without duplicating per-file editors", async () => {
+    const items = [
+      { key: "a", data: makeDiffInput("a", "split").data as never },
+      { key: "b", data: makeDiffInput("b", "split").data as never },
+    ];
+    const { container } = render(
+      <EditorTabIdProvider value="combined-indicator-tab">
+        <CombinedDiffView items={items} tabKey="combined-indicator-tab" />
+      </EditorTabIdProvider>,
+    );
+
+    await waitFor(() => expect(container.querySelectorAll(".cm-editor").length).toBeGreaterThanOrEqual(2));
+    const content = container.querySelector<HTMLElement>(".cm-content")!;
+    content.focus();
+
+    await act(() => executeAction("editor.increaseFontSize"));
+    const indicators = screen.getAllByRole("group", { name: "Diff font size" });
+    expect(indicators).toHaveLength(1);
+    expect(indicators[0]!.textContent).toContain("14 px");
+  });
 });

@@ -1,6 +1,6 @@
 import { expect, openFromTree, stubDesktop, test } from "./fixtures";
 
-test("shows Agents section with expandable child process breakdown in Memory & Diagnostics", async ({
+test("shows Agents section with expandable child process breakdown in Resources & Diagnostics", async ({
   workbench: page,
 }) => {
   await openFromTree(page, "README.md");
@@ -153,7 +153,7 @@ test("shows Agents section with expandable child process breakdown in Memory & D
     await executeAction("perf.showMemory");
   });
 
-  const dialog = page.getByRole("dialog", { name: "Memory and diagnostics" });
+  const dialog = page.getByRole("dialog", { name: "Resources & Diagnostics" });
   await expect(dialog).toBeVisible();
 
   const agents = dialog.getByRole("group", { name: "Agents" });

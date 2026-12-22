@@ -399,13 +399,13 @@ function ArrayControl({ s, value, set }: { s: SettingSchema; value: unknown[]; s
   );
 }
 
-function accepts(s: SettingSchema, value: unknown): boolean {
+export function acceptsSettingValue(s: SettingSchema, value: unknown): boolean {
   if (s.type === "array")
     return (
       Array.isArray(value) &&
       value.length <= 1000 &&
       !!s.items &&
-      value.every((v) => accepts(s.items!, v)) &&
+      value.every((v) => acceptsSettingValue(s.items!, v)) &&
       (s.presentation !== "checkbox-list" || new Set(value).size === value.length)
     );
   if (s.type === "object")
@@ -414,7 +414,7 @@ function accepts(s: SettingSchema, value: unknown): boolean {
       typeof value === "object" &&
       !Array.isArray(value) &&
       Object.keys(value).length === s.properties?.length &&
-      s.properties.every((p) => accepts(p, (value as Record<string, unknown>)[p.key]))
+      s.properties.every((p) => acceptsSettingValue(p, (value as Record<string, unknown>)[p.key]))
     );
   if (s.type === "boolean") return typeof value === "boolean";
   if (s.type === "number" || s.type === "integer")
@@ -443,7 +443,7 @@ function shownSettings(properties: SettingSchema[], values: Record<string, unkno
     const target = s.when ? byKey.get(s.when.key) : undefined;
     if (!s.when || !target || depth > properties.length) return true;
     const stored = values?.[target.key];
-    const value = accepts(target, stored) ? stored : target.default;
+    const value = acceptsSettingValue(target, stored) ? stored : target.default;
     const expected = s.when.in ?? [s.when.equals];
     return expected.some((v) => v === value) && shown(target, depth + 1);
   };
@@ -469,7 +469,7 @@ function SettingControl({
   const form = useSettingsForm();
   const all = form.useValue("plugins") as PluginSettings | undefined;
   const stored = all?.[pluginId]?.[s.key];
-  const value = accepts(s, stored) ? stored : s.default;
+  const value = acceptsSettingValue(s, stored) ? stored : s.default;
   // A `net:setting:<key>` grant takes its host from this setting: the value is
   // checked when it is staged, and its host is asked about when it is applied
   // (#3809). Only granted transports are asked about.
@@ -507,7 +507,7 @@ function SettingControl({
       value={draft ?? value}
       iconOf={iconOf}
       set={(v) => {
-        const valid = accepts(s, v);
+        const valid = acceptsSettingValue(s, v);
         setInvalid(!valid);
         // Keep the chosen value even when it equals the default: false and ""
         // are real plugin settings, not "remove the override".

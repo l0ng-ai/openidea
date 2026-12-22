@@ -315,13 +315,21 @@ describe("optimizePrompt", () => {
     expect(backend.remove).toHaveBeenCalledWith("new", false, false);
   });
 
-  it("stops and removes a task that asks for permission", async () => {
-    createdTask("needsInput");
-    await optimizePrompt("t1");
-    expect(backend.cancel).toHaveBeenCalledWith("new", null);
-    expect(backend.remove).toHaveBeenCalledWith("new", false, false);
-    expect(backend.notify).toHaveBeenCalledWith(
-      expect.objectContaining({ level: "error", body: "The agent asked for permission to continue" }),
-    );
+  it("stops and removes a task left asking for input", async () => {
+    vi.useFakeTimers();
+    try {
+      createdTask("needsInput");
+      const pending = optimizePrompt("t1");
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(180_000);
+      await pending;
+      expect(backend.cancel).toHaveBeenCalledWith("new", null);
+      expect(backend.remove).toHaveBeenCalledWith("new", false, false);
+      expect(backend.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ level: "error", body: "The agent asked for permission to continue" }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

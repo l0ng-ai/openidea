@@ -212,6 +212,38 @@
 .notificationPopupRow label {
   white-space: normal;
 }
+.mutedNotifications {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+.mutedNotificationList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mutedNotificationRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.mutedNotificationId {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mutedNotificationScope {
+  flex-shrink: 0;
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+}
 @container settings-content (max-width: 440px) {
   .notificationGroups {
     grid-template-columns: minmax(0, 1fr);

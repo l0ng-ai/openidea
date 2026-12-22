@@ -6,7 +6,7 @@ import { ALLOWED_URI } from "./allowedUri";
 import { mathExtension } from "./markdownMath";
 import { renderMath } from "./renderMarkdownMath";
 
-// Servers escape literal brackets in hover signatures (`\[`), see `isPaddedBracketMath`.
+// Servers escape literal brackets and parens into hover prose (`\[`, `\(`), see `isPaddedMath`.
 const marked = new Marked({ gfm: true, breaks: false }).use(mathExtension({ strictBrackets: true }));
 
 export function markdownToSafeHtml(markdown: string, passive = true): string {

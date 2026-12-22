@@ -5,7 +5,7 @@ import { ContextMenuHost, hideContextMenu } from "@/ui";
 import type { View, ViewEvent } from "@/bindings";
 import { getContext, setContext } from "@/platform/context";
 import { usePlugins } from "../store";
-import { executeAction, executeActionFrom, registerAction } from "@/platform/actions";
+import { executeAction, executeActionFrom, getAction, registerAction } from "@/platform/actions";
 import { bindingsFor, effectiveBindings, registerExtensionBindings, useKeymap } from "@/platform/keymap";
 import { gitBranchActions } from "@/workbench/gitActions";
 import {
@@ -253,24 +253,68 @@ describe("plugin menus", () => {
     syncUiContributions(
       [
         { pluginId: "p", point: "commands", key: "compare", decl: { id: "compare", title: "Compare Revisions" } },
+        { pluginId: "p", point: "commands", key: "export", decl: { id: "export", title: "Export Commit" } },
         {
           pluginId: "p",
           point: "menus",
           key: "git.branch.context/compare",
           decl: { menu: "git.branch.context", command: "compare", when: "workspaceOpen" },
         },
+        {
+          pluginId: "p",
+          point: "menus",
+          key: "git.log.context/export",
+          decl: { menu: "git.log.context", command: "export", submenu: "PatchExport", when: "vcsKind == git" },
+        },
       ],
       [plugin],
     );
     expect(gitBranchActions("git.branch.context")).toMatchObject([
-      { id: "plugin.p.compare", title: "Compare Revisions", when: "workspaceOpen" },
+      { id: "plugin.p.compare", pluginId: "p", title: "Compare Revisions", when: "workspaceOpen" },
     ]);
+    expect(gitBranchActions("git.log.context")).toMatchObject([
+      {
+        id: "plugin.p.export",
+        pluginId: "p",
+        submenu: "PatchExport",
+        when: "vcsKind == git",
+      },
+    ]);
+    // Updating the command's title without changing the menu declaration leaves no stale cached label.
+    syncUiContributions(
+      [
+        { pluginId: "p", point: "commands", key: "compare", decl: { id: "compare", title: "Compare Revisions" } },
+        { pluginId: "p", point: "commands", key: "export", decl: { id: "export", title: "Export Selected Commits" } },
+        {
+          pluginId: "p",
+          point: "menus",
+          key: "git.branch.context/compare",
+          decl: { menu: "git.branch.context", command: "compare", when: "workspaceOpen" },
+        },
+        {
+          pluginId: "p",
+          point: "menus",
+          key: "git.log.context/export",
+          decl: { menu: "git.log.context", command: "export", submenu: "PatchExport", when: "vcsKind == git" },
+        },
+      ],
+      [plugin],
+    );
+    expect(gitBranchActions("git.log.context")[0]?.title).toBeUndefined();
+    expect(getAction("plugin.p.export")?.title).toBe("Export Selected Commits");
     const gitAction = {
       repositories: ["/repo/a", "/repo/b"],
       branch: { name: "origin/release", fullRef: "refs/remotes/origin/release", remote: true },
     };
     await executeAction("plugin.p.compare", { gitAction });
     expect(runGitCommand).toHaveBeenCalledWith("p", "compare", gitAction, null);
+    const logAction = {
+      repositories: ["/repo/a"],
+      branch: null,
+      commits: [{ repository: "/repo/a", hash: "a".repeat(40), subject: "feat: commit" }],
+    };
+    await executeAction("plugin.p.export", { gitAction: logAction });
+    expect(runGitCommand).toHaveBeenCalledWith("p", "export", logAction, null);
     expect(runCommand).not.toHaveBeenCalled();
     await executeAction("plugin.p.compare");
     expect(runCommand).toHaveBeenCalledWith("p", "compare", null, null, []);

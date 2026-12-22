@@ -2994,6 +2994,48 @@ fn jdk_library_lists_modules_under_full_name() {
 }
 
 #[test]
+fn jdk_library_is_named_like_idea_with_its_version_and_home() {
+    use crate::libraries::jdk_suggested_name as name;
+    let release =
+        |implementor: &str, version: &str| format!("IMPLEMENTOR=\"{implementor}\"\nJAVA_VERSION=\"{version}\"\n");
+    assert_eq!(name(&release("Eclipse Adoptium", "17.0.9")).as_deref(), Some("temurin-17"));
+    assert_eq!(name(&release("Amazon.com Inc.", "1.8.0_392")).as_deref(), Some("corretto-1.8"));
+    assert_eq!(name(&release("Azul Systems, Inc.", "21.0.2")).as_deref(), Some("azul-21"));
+    assert_eq!(name(&release("Oracle Corporation", "22")).as_deref(), Some("openjdk-22"));
+    assert_eq!(
+        name(&format!("{}BUILD_TYPE=\"commercial\"\n", release("Oracle Corporation", "21.0.1"))).as_deref(),
+        Some("oracle-21")
+    );
+    assert_eq!(
+        name(&format!(
+            "{}IMPLEMENTOR_VERSION=\"IBM Semeru Runtime Open Edition\"\n",
+            release("IBM Corporation", "17.0.8")
+        ))
+        .as_deref(),
+        Some("semeru-17")
+    );
+    assert_eq!(name(&release("Acme", "17.0.9")), None);
+    assert_eq!(name("IMPLEMENTOR=\"Eclipse Adoptium\"\n"), None);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("jdk-17.0.9+9");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("release"),
+        "IMPLEMENTOR=\"Eclipse Adoptium\"\nJAVA_VERSION=\"17.0.9\"\nJAVA_RUNTIME_VERSION=\"17.0.9+9\"\n",
+    )
+    .unwrap();
+    let g = crate::libraries::jdk_library(&crate::java::Jdk { major: 17, home: home.clone() }).unwrap();
+    assert_eq!((g.name.as_str(), g.detail.as_deref()), ("temurin-17", Some("17.0.9+9")));
+    assert_eq!(g.note, Some(home.display().to_string()));
+
+    // An unknown vendor keeps the folder name.
+    std::fs::write(home.join("release"), "IMPLEMENTOR=\"Acme\"\nJAVA_VERSION=\"17.0.9\"\n").unwrap();
+    let g = crate::libraries::jdk_library(&crate::java::Jdk { major: 17, home }).unwrap();
+    assert_eq!((g.name.as_str(), g.detail.as_deref()), ("jdk-17.0.9+9", Some("17.0.9")));
+}
+
+#[test]
 fn build_dependencies_resolve_to_local_jars() {
     use crate::libraries::{BuildDependency, dependency_libraries};
     let tmp = tempfile::tempdir().unwrap();
@@ -4845,4 +4887,65 @@ fn missing_imports_install_with_uv_add_in_a_uv_project_and_with_pip_elsewhere() 
     script(&uv, "#!/bin/sh\necho 'No solution found when resolving dependencies' >&2\nexit 1\n".to_owned());
     let err = add(&python, "nope-not-a-package", Some(uv)).unwrap_err();
     assert!(err.to_string().contains("No solution found"), "{err}");
+}
+
+#[test]
+fn gleam_runs_use_the_pinned_gleam_erlang_and_rebar3() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = |path: std::path::PathBuf| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    };
+    let tools = tmp.path().join("tools");
+    let (gleam, erlang, erlang_26, rebar3) =
+        (tools.join("gleam"), tools.join("erlang-27"), tools.join("erlang-26"), tools.join("rebar3"));
+    file(gleam.join(exe("gleam")));
+    file(erlang.join("bin").join(exe("erl")));
+    file(erlang_26.join("bin").join(exe("erl")));
+    file(rebar3.join("rebar3"));
+    let workspace = tmp.path().join("exercism");
+    let pins = format!(
+        "[tools]\n\"aqua:gleam-lang/gleam\" = 'path:{}'\nerlang = 'path:{}'\n\"github:erlang/rebar3\" = 'path:{}'\n",
+        gleam.display(),
+        erlang.display(),
+        rebar3.display()
+    );
+    std::fs::create_dir_all(workspace.join("lasagna")).unwrap();
+    std::fs::create_dir_all(workspace.join("accumulate")).unwrap();
+    std::fs::write(workspace.join("mise.toml"), pins).unwrap();
+    std::fs::write(
+        workspace.join("accumulate/mise.toml"),
+        format!("[tools]\nerlang = 'path:{}'\n", erlang_26.display()),
+    )
+    .unwrap();
+    let nested = |name: &str| {
+        let mut c = run("gleam", "gleam", &["test"]);
+        c.cwd = Some(Path::new(name).into());
+        c.extras.module = Some(name.into());
+        c
+    };
+    let mut own = run("gleam", "gleam", &["run"]);
+    own.env.insert("PATH".into(), "/usr/bin".into());
+    let s = Settings::default();
+    let mut configs = vec![
+        nested("lasagna"),
+        nested("accumulate"),
+        own,
+        run("rebar3", "rebar3", &["eunit"]),
+        run("mix", "mix", &["test"]),
+    ];
+    apply_to_run_configs(&mut configs, &workspace, &s);
+    let leading =
+        |c: &RunConfig| -> Vec<std::path::PathBuf> { std::env::split_paths(&c.env["PATH"]).take(3).collect() };
+    assert_eq!(leading(&configs[0]), [gleam.clone(), erlang.join("bin"), rebar3.clone()]);
+    assert_eq!(configs[0].command, "gleam");
+    assert_eq!(leading(&configs[1]), [gleam, erlang_26.join("bin"), rebar3], "the exercise's own pin wins");
+    assert_eq!(configs[2].env["PATH"], "/usr/bin", "the configuration's own PATH");
+    assert!(!configs[3].env.contains_key("PATH") && !configs[4].env.contains_key("PATH"));
+
+    let saved = without_derived(&configs[0], &workspace, &s);
+    assert!(!saved.env.contains_key("PATH"));
+    let mut reloaded = [saved];
+    apply_to_run_configs(&mut reloaded, &workspace, &s);
+    assert_eq!(reloaded[0].env["PATH"], configs[0].env["PATH"]);
 }

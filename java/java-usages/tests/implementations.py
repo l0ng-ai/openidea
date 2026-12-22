@@ -40,13 +40,24 @@ public class ExternalImpl implements ExternalRepo {
     }
 }
 ''')
+(libs / 'ExternalBase.java').write_text('''package zoo;
+
+public abstract class ExternalBase implements ExternalRepo {
+    public abstract void other();
+}
+''')
 lib_classes = work / 'libclasses'
 lib_classes.mkdir()
 subprocess.run(['javac', '--release', '8', '-d', str(lib_classes)] + [str(p) for p in libs.glob('*.java')], check=True)
 subprocess.run(['jar', 'cf', str(project / 'lib/external-api.jar'), '-C', str(lib_classes), '.'], check=True)
+# Another dependency that implements the first one's interface.
+(work / 'other-src/more').mkdir(parents=True)
+(work / 'other-src/more/OtherImpl.java').write_text('package more;\n\npublic class OtherImpl implements zoo.ExternalRepo {\n    public String find(String id, int limit) {\n        return id;\n    }\n}\n')
+subprocess.run(['javac', '--release', '8', '-cp', str(lib_classes), '-d', str(work / 'other-classes'), str(work / 'other-src/more/OtherImpl.java')], check=True)
+subprocess.run(['jar', 'cf', str(project / 'lib/other.jar'), '-C', str(work / 'other-classes'), '.'], check=True)
 (project / '.project').write_text('<projectDescription><name>zoo</name><buildSpec><buildCommand><name>org.eclipse.jdt.core.javabuilder</name></buildCommand></buildSpec><natures><nature>org.eclipse.jdt.core.javanature</nature></natures></projectDescription>')
 # `kotlin`: the project's compiled Kotlin classes, as the Kotlin bridge attaches them.
-(project / '.classpath').write_text('<classpath><classpathentry kind="src" path="src"/><classpathentry kind="lib" path="lib/external-api.jar"/><classpathentry kind="lib" path="kotlin"><attributes><attribute name="ai.openidea.kotlin" value="true"/></attributes></classpathentry><classpathentry kind="con" path="org.eclipse.jdt.launching.JRE_CONTAINER"/><classpathentry kind="output" path="bin"/></classpath>')
+(project / '.classpath').write_text('<classpath><classpathentry kind="src" path="src"/><classpathentry kind="lib" path="lib/external-api.jar"/><classpathentry kind="lib" path="lib/other.jar"/><classpathentry kind="lib" path="kotlin"><attributes><attribute name="ai.openidea.kotlin" value="true"/></attributes></classpathentry><classpathentry kind="con" path="org.eclipse.jdt.launching.JRE_CONTAINER"/><classpathentry kind="output" path="bin"/></classpath>')
 sources = {
     'Repo.java': '''package zoo;
 
@@ -137,6 +148,14 @@ public class Anon {
 public class UseExternal {
     void use(ExternalRepo repo) {
         repo.find("x", 1);
+    }
+}
+''',
+    'OwnRepo.java': '''package zoo;
+
+public class OwnRepo implements ExternalRepo {
+    public String find(String id, int limit) {
+        return id;
     }
 }
 ''',
@@ -295,8 +314,28 @@ try:
     targets = [loc['uri'] for loc in std]
     resolved = implementation_locations(class_uri, method_line, method_col, targets)
     print('dependency implementation:', resolved)
-    expected = [(pathlib.Path(urllib.parse.unquote(urllib.parse.urlparse(targets[0]).path)).name, 7)]
-    assert resolved == expected, (resolved, expected)
+    # Each at its method's line, in the order the standard request listed them.
+    assert sorted(resolved) == [('ExternalImpl.java', 7), ('OtherImpl.java', 9), ('OwnRepo.java', 3)], resolved
+
+    # The gutter of a library class: every position in one request.
+    def markers(class_uri, needles):
+        lines = class_contents(class_uri).splitlines()
+        positions = []
+        for needle in needles:
+            at = next(i for i, l in enumerate(lines) if needle in l)
+            positions.append([at, lines[at].index(needle)])
+        started = time.monotonic()
+        found = command('openidea.java.implementationMarkers', class_uri, positions)
+        print(f'markers of {needles}: {time.monotonic() - started:.2f}s')
+        return [sorted(pathlib.Path(urllib.parse.unquote(urllib.parse.urlparse(loc['uri']).path)).name for loc in locs) for locs in found]
+
+    actual = markers(class_uri, ['ExternalRepo', 'find('])
+    expected = [['ExternalBase.java', 'ExternalImpl.java', 'OtherImpl.java', 'OwnRepo.java'], ['ExternalImpl.java', 'OtherImpl.java', 'OwnRepo.java']]
+    assert actual == expected, (actual, expected)
+    # A JDK type: the workspace's own classes, not the JDK's.
+    runnable = definition('Use.java', 'Runnable task')[0]['uri']
+    actual = markers(runnable, ['Runnable {', 'run()'])
+    assert actual == [['Task.java'], ['Task.java']], actual
     print('ok')
 finally:
     proc.kill()

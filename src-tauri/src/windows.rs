@@ -310,16 +310,22 @@ pub(crate) fn wake_dormant_window(app: &AppHandle, path: &Path, hidden: bool) ->
     reopen_saved_window_with(app, path, hidden)
 }
 
+/// The window that has the project saved at `path` open.
+pub(crate) fn saved_project_window(app: &AppHandle, path: &Path) -> Option<WebviewWindow> {
+    let Some(remote) = saved_remote(path) else { return find_project_window(app, path) };
+    let label = app.try_state::<AppState>()?.remote_dev.window_of(&remote.target, &remote.path)?;
+    app.get_webview_window(&label)
+}
+
 fn reopen_saved_window_with(app: &AppHandle, path: &Path, hidden: bool) -> IdeResult<Option<WebviewWindow>> {
     let Some(launch) = saved_project_launch(path) else {
         return Ok(None);
     };
+    if let Some(w) = saved_project_window(app, path) {
+        return Ok(Some(w));
+    }
     let placement = if hidden { TabPlacement::RestoreHidden } else { TabPlacement::Restore };
     if let Some(remote) = launch.remote.clone() {
-        let open = app.try_state::<AppState>().and_then(|s| s.remote_dev.window_of(&remote.target, &remote.path));
-        if let Some(w) = open.and_then(|label| app.get_webview_window(&label)) {
-            return Ok(Some(w));
-        }
         let title = remote
             .path
             .trim_end_matches('/')
@@ -328,9 +334,6 @@ fn reopen_saved_window_with(app: &AppHandle, path: &Path, hidden: bool) -> IdeRe
             .filter(|n| !n.is_empty() && *n != "~")
             .map(str::to_owned);
         return Ok(Some(create_window_for(app, title, launch, placement)?));
-    }
-    if let Some(w) = find_project_window(app, path) {
-        return Ok(Some(w));
     }
     if hidden {
         let title = path.file_name().map(|n| n.to_string_lossy().into_owned());

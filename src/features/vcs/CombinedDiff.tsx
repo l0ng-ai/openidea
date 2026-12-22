@@ -41,7 +41,7 @@ import {
 import { editorService, usePaneShown, type EditorInput } from "@/workbench/contributions";
 import { combinedDiffDocumentOwner, setAllInOneDiff, type CombinedDiffData } from "./allInOneDiff";
 import { ResolvedDiffEditor, plainEscape, type DiffSidesCache, type DiffViewState } from "./DiffEditor";
-import { DiffFontZoomProvider, useDiffFontZoomSurface } from "./diffFontZoom";
+import { DiffFontZoomIndicator, DiffFontZoomProvider, useDiffFontZoomSurface } from "./diffFontZoom";
 import { diffInput, hasGitlink, openDiff, withChain, type DiffData } from "./diffInput";
 import { loadDiffOptions, saveDiffOptions } from "./diffOptions";
 import { useGitDiffEntries, type DiffEntriesCache } from "./gitDiffEntries";
@@ -296,7 +296,7 @@ export function CombinedDiffView({
     if (document.activeElement === host) forward();
     return () => host.removeEventListener("focus", forward);
   }, [shown, onClose]);
-  const { surfaceKey, fontZoom } = useDiffFontZoomSurface(rootRef);
+  const { surfaceKey, fontZoom, indicator: zoomIndicator } = useDiffFontZoomSurface(rootRef);
   const [heights] = useState(() => new Map<string, number>());
   const prevZoomRef = useRef(fontZoom);
   useEffect(() => {
@@ -557,6 +557,7 @@ export function CombinedDiffView({
         ) : (
           scroller
         )}
+        <DiffFontZoomIndicator indicator={zoomIndicator} />
       </div>
     </DiffFontZoomProvider>
   );

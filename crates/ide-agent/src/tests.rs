@@ -922,9 +922,14 @@ impl Handler for FakeAgent {
                     return Ok(json!({"stopReason": "end_turn"}));
                 }
                 if text == "wait" {
-                    // Works until cancelled or the client closes the connection.
+                    // Works until cancelled or the client closes the connection. Not for ever: a test
+                    // that fails first never cancels, and dropping its runtime waits for this thread.
                     let peer = self.latest();
-                    while !peer.is_closed() && !self.calls.lock().iter().any(|c| c == "session/cancel") {
+                    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+                    while !peer.is_closed()
+                        && !self.calls.lock().iter().any(|c| c == "session/cancel")
+                        && std::time::Instant::now() < deadline
+                    {
                         std::thread::sleep(Duration::from_millis(5));
                     }
                     return Ok(json!({"stopReason": "cancelled"}));
@@ -1199,7 +1204,11 @@ async fn compact_and_lru_evict_idle_saved_task_histories_and_reload_on_demand() 
     assert!(loaded_count <= MAX_LOADED_IDLE_HISTORIES + 1, "loaded_count={loaded_count}");
 
     // Unloaded history reloads seamlessly with identical entries.
+    let picked_at = oldest.history_access.load(Ordering::Relaxed);
     assert_eq!(restored.entries(&ids[0], None).unwrap(), expected_first);
+    // An eviction that picked it before this read leaves it loaded.
+    assert!(!oldest.unload_history_if_idle(Some(picked_at)));
+    assert!(oldest.state.lock().history.is_loaded());
 
     // Busy tasks are never unloaded by compact().
     restored.task(&ids[0]).unwrap().state.lock().busy = true;
@@ -1260,6 +1269,27 @@ async fn an_archived_task_keeps_no_command_list_and_completes_the_known_one() {
     let restored = manager(other.path(), Arc::new(FakeAgent::default()));
     assert!(snapshot(&restored).commands.is_empty());
     restored.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_memory_notice_without_the_capability_lands_as_plain_agent_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    // The no-capability fallback: jcode without `session.notices` sends a plain chunk.
+    *agent.startup_notice.lock() = Some("[Jcode memory injected: 3 memories, 2100 chars]".into());
+    let task = mgr
+        .create(NewAgentTask { prompt: text("hello"), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+    let entries = mgr.entries(&task.id, None).unwrap();
+    assert!(
+        entries.contains(&AgentEntry::Agent { text: "[Jcode memory injected: 3 memories, 2100 chars]".into() }),
+        "{entries:?}"
+    );
+    assert!(!entries.iter().any(|e| matches!(e, AgentEntry::Notice { .. })));
+    mgr.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3397,6 +3427,8 @@ async fn steering_task(tmp: &Path, agent: &Arc<FakeAgent>, prompt: &str) -> (Age
         .await
         .unwrap();
     wait_for(&mgr, &task.id, AgentStatus::Running).await;
+    // The task runs before its agent has started; until the turn reaches the agent, a message is queued.
+    until(|| !agent.prompts.lock().is_empty()).await;
     (mgr, task.id)
 }
 
@@ -3437,7 +3469,8 @@ async fn a_steered_message_waits_until_the_agent_takes_it() {
     assert_eq!(saved.pointer("/task/steering/0/id").and_then(Value::as_str), Some(held[0].id.as_str()));
 
     agent.latest().notify("_openidea/steer_taken", json!({ "sessionId": "s1", "id": held[0].id })).unwrap();
-    until(|| waiting(&mgr, &id).is_empty()).await;
+    until(|| !steered_entries(&mgr, &id).is_empty()).await;
+    assert!(waiting(&mgr, &id).is_empty());
     assert_eq!(steered_entries(&mgr, &id), ["also this"]);
     assert!(queued_texts(&mgr, &id).is_empty());
     mgr.cancel(&id, None).unwrap();
@@ -3488,7 +3521,8 @@ async fn send_now_on_a_waiting_message_asks_the_agent_to_take_it_at_once() {
     assert_eq!(waiting(&mgr, &id), held);
     assert!(mgr.unqueue(&id, &held[0].id).is_err(), "a waiting message can't be taken back");
     agent.latest().notify("_openidea/steer_taken", json!({ "sessionId": "s1", "id": held[0].id })).unwrap();
-    until(|| waiting(&mgr, &id).is_empty()).await;
+    until(|| !steered_entries(&mgr, &id).is_empty()).await;
+    assert!(waiting(&mgr, &id).is_empty());
     assert_eq!(steered_entries(&mgr, &id), ["also this"]);
     mgr.cancel(&id, None).unwrap();
     wait_for(&mgr, &id, AgentStatus::Ready).await;
@@ -7369,6 +7403,16 @@ async fn zero_idle_release_keeps_resumable_agent_alive_until_archive_or_shutdown
 async fn changing_idle_release_live_reschedules_or_cancels_idle_agents() {
     let live =
         |mgr: &AgentManager, id: &str| mgr.task(id).unwrap().live.lock().as_ref().is_some_and(|l| !l.peer.is_closed());
+    // A loaded machine releases late.
+    let released = async |mgr: &AgentManager, id: &str| {
+        for _ in 0..500 {
+            if !live(mgr, id) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    };
     let new = |msg: &str| NewAgentTask {
         project_root: None,
         prompt: text(msg),
@@ -7392,8 +7436,7 @@ async fn changing_idle_release_live_reschedules_or_cancels_idle_agents() {
     tokio::time::sleep(Duration::from_millis(550)).await;
     assert!(live(&mgr, &task.id), "disabling while idle cancels the pending release");
     mgr.set_idle_release(Duration::from_millis(200));
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert!(!live(&mgr, &task.id), "re-enabling releases an agent already idle past the new delay");
+    assert!(released(&mgr, &task.id).await, "re-enabling releases an agent already idle past the new delay");
     mgr.shutdown();
 
     // 2. Extending a pending timeout keeps the agent alive past the old delay, then releases it.
@@ -7407,8 +7450,7 @@ async fn changing_idle_release_live_reschedules_or_cancels_idle_agents() {
     mgr.set_idle_release(Duration::from_millis(1000));
     tokio::time::sleep(Duration::from_millis(550)).await;
     assert!(live(&mgr, &task.id), "extending the timeout keeps the agent alive past the old 450ms delay");
-    tokio::time::sleep(Duration::from_millis(650)).await;
-    assert!(!live(&mgr, &task.id), "agent is released once the extended delay elapses");
+    assert!(released(&mgr, &task.id).await, "agent is released once the extended delay elapses");
     mgr.shutdown();
 
     // 3. Shortening a long timeout releases promptly once the shorter delay has elapsed.
@@ -7420,8 +7462,7 @@ async fn changing_idle_release_live_reschedules_or_cancels_idle_agents() {
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     tokio::time::sleep(Duration::from_millis(250)).await;
     mgr.set_idle_release(Duration::from_millis(150));
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert!(!live(&mgr, &task.id), "shortening releases an agent that already exceeded the shorter delay");
+    assert!(released(&mgr, &task.id).await, "shortening releases an agent that already exceeded the shorter delay");
     mgr.shutdown();
 
     // 4. Turning idle release on while background tasks are running still waits for them to finish.
@@ -7438,8 +7479,7 @@ async fn changing_idle_release_live_reschedules_or_cancels_idle_agents() {
     agent.update("s1", json!({"sessionUpdate": BACKGROUND_TASKS_UPDATE, "tasks": []}));
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert!(live(&mgr, &task.id), "full delay starts once the last background task finishes");
-    tokio::time::sleep(Duration::from_millis(450)).await;
-    assert!(!live(&mgr, &task.id), "agent is released after the full post-background delay");
+    assert!(released(&mgr, &task.id).await, "agent is released after the full post-background delay");
     mgr.shutdown();
 
     // 5. External hook change (e.g. disk settings updated without notify_idle_release_changed) is still honoured on wakeup.
@@ -7502,8 +7542,7 @@ async fn changing_idle_release_live_reschedules_or_cancels_idle_agents() {
     handle.state.lock().busy = true;
     mgr.set_idle_release(Duration::from_millis(250));
     handle.state.lock().busy = false;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(!live(&mgr, &task.id), "existing timer survives transient busy and releases after delay");
+    assert!(released(&mgr, &task.id).await, "existing timer survives transient busy and releases after delay");
     mgr.shutdown();
 
     // 8. Disabling idle release while a timer wakeup is inside idle_release_delay() does not kill the live session.
@@ -8179,6 +8218,7 @@ fn a_running_tools_output_is_sent_as_appends() {
         ended_ms: None,
         command: None,
         raw_command: None,
+        compaction: None,
         description: None,
         attribution: None,
     };
@@ -8738,6 +8778,76 @@ async fn a_task_lists_what_it_changed_in_a_nested_repository() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_turn_records_the_summary_of_what_it_changed() {
+    for isolation in [Isolation::Local, Isolation::Worktree] {
+        let repo = Checkout::new(Eol::Lf);
+        repo.write("a.txt", "base\n");
+        repo.commit("init");
+        let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+        let task = mgr
+            .create(NewAgentTask { prompt: text("Hello"), provider: "claude".into(), isolation, ..Default::default() })
+            .await
+            .unwrap();
+        let cwd = task.cwd.0.clone();
+        let summary_of = |mgr: &AgentManager, id: &str| {
+            mgr.entries(id, None)
+                .unwrap()
+                .iter()
+                .rev()
+                .find_map(|e| match e {
+                    AgentEntry::User { turn_summary, .. } => Some(*turn_summary),
+                    _ => None,
+                })
+                .flatten()
+        };
+        assert_eq!(summary_of(&mgr, &task.id), None);
+
+        one_turn(&mgr, &task.id, None, || {
+            std::fs::write(cwd.join("a.txt"), "base\nturn 1\n").unwrap();
+            std::fs::write(cwd.join("one.txt"), "one\n").unwrap();
+            std::fs::write(cwd.join("gone.txt"), "base\n").unwrap();
+        })
+        .await;
+        assert_eq!(
+            summary_of(&mgr, &task.id),
+            Some(AgentTurnSummary { files: 3, added: 3, removed: 0 }),
+            "{isolation:?}"
+        );
+
+        // A turn that touches nothing leaves the message without a summary.
+        one_turn(&mgr, &task.id, Some("more"), || {}).await;
+        assert_eq!(
+            mgr.entries(&task.id, None)
+                .unwrap()
+                .iter()
+                .rev()
+                .find_map(|e| match e {
+                    AgentEntry::User { turn_summary, steered: false, .. } => Some(*turn_summary),
+                    _ => None,
+                })
+                .flatten(),
+            None,
+            "{isolation:?}: the no-change turn has no summary"
+        );
+
+        // It survives a restart, on the turn's own message.
+        mgr.shutdown();
+        let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+        let users: Vec<_> = mgr
+            .entries(&task.id, None)
+            .unwrap()
+            .iter()
+            .map(|e| match e {
+                AgentEntry::User { turn_summary, .. } => *turn_summary,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(users.iter().filter(|s| s.is_some()).count(), 1, "{isolation:?}: {users:?}");
+        mgr.delete(&task.id, true, false).await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_last_turn_of_a_task_spans_nested_repositories() {
     use ide_vcs::ChangeKind::{Added, Modified};
     let tmp = tempfile::tempdir().unwrap();
@@ -8969,6 +9079,96 @@ async fn the_last_turn_lists_and_rolls_back_only_its_own_changes() {
             assert!(!repo.dir.join("store").join(format!("{}.turn", task.id)).exists(), "{case}");
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_file_that_existed_before_the_turn_is_modified_not_added() {
+    use ide_vcs::ChangeKind::Modified;
+    let repo = Checkout::new(Eol::Lf);
+    let big: String = "x\n".repeat(1024 * 1024 / 2 + 1);
+    repo.write("big.txt", &big);
+    repo.write("small.txt", "base\n");
+    repo.commit("init");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("Hello"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    one_turn(&mgr, &task.id, None, || {
+        std::fs::write(task.cwd.0.join("big.txt"), big.replace("x\n", "y\n")).unwrap();
+        std::fs::write(task.cwd.0.join("small.txt"), "base\nturn 1\n").unwrap();
+    })
+    .await;
+    let mut changes = turn_changed(&mgr, &task.id).await;
+    changes.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(changes, [("big.txt".into(), Modified, 0, 0), ("small.txt".into(), Modified, 1, 0),]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_grows_large_during_the_turn_is_listed_without_being_read() {
+    use ide_vcs::ChangeKind::Modified;
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("grow.txt", "base\n");
+    repo.commit("init");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("Hello"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    one_turn(&mgr, &task.id, None, || {
+        std::fs::write(task.cwd.0.join("grow.txt"), "y\n".repeat(1024 * 1024)).unwrap();
+    })
+    .await;
+    assert_eq!(turn_changed(&mgr, &task.id).await, [("grow.txt".into(), Modified, 0, 0)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_spread_over_many_files_stops_counting_lines_at_the_budget() {
+    use ide_vcs::ChangeKind::Modified;
+    // Eight files of 400 KiB: each file's two sides stay under the 1 MiB a single diff may
+    // spend, so only a budget over the whole turn keeps the summary from diffing all of them.
+    const FILE: usize = 400 * 1024;
+    let repo = Checkout::new(Eol::Lf);
+    for n in 0..8 {
+        repo.write(&format!("f{n}.txt"), &format!("{}\n", "base".repeat(FILE / 4)));
+    }
+    repo.commit("init");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("Hello"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    one_turn(&mgr, &task.id, None, || {
+        for n in 0..8 {
+            let path = task.cwd.0.join(format!("f{n}.txt"));
+            let mut text = std::fs::read_to_string(&path).unwrap();
+            text.push_str("turn\n");
+            std::fs::write(path, text).unwrap();
+        }
+    })
+    .await;
+    let changes = turn_changed(&mgr, &task.id).await;
+    assert_eq!(changes.len(), 8, "every rewritten file is still listed");
+    for (rel, kind, _, _) in &changes {
+        assert_eq!(*kind, Modified, "{rel} stays a modification");
+    }
+    let counted = changes.iter().filter(|(_, _, added, _)| *added > 0).count();
+    assert!(counted < 8, "the budget stops the line counts partway: {changes:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1,0 +1,9 @@
+id = "caret-effect"
+name = "Caret Effect Probe"
+version = "0.1.0"
+description = "Draws the visible carets of each text editor using the openidea.caret bridge."
+engines.openidea = "^1.26"
+
+[[contributes.caretEffects]]
+id = "probe"
+web = "web/index.html"

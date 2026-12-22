@@ -46,6 +46,7 @@ pub mod swarm;
 mod swarm_mcp;
 mod timeline;
 mod tool_diff;
+mod turn_stats;
 mod worktree;
 
 pub use automation::*;
@@ -1349,12 +1350,13 @@ fn task_file(s: &TaskState) -> TaskFile {
     }
 }
 
-/// Unloads the least recently read conversations beyond `keep` (never `protect`'s) of tasks
-/// that are idle; returns how many were unloaded.
-fn evict_idle_histories(tasks: Vec<Arc<Task>>, keep: usize, protect: Option<&str>) -> usize {
+/// Unloads the least recently read conversations beyond `keep` of tasks
+/// that are idle; returns how many were unloaded. One read again after it was picked stays: it is
+/// no longer among the least recently read.
+fn evict_idle_histories(tasks: Vec<Arc<Task>>, keep: usize) -> usize {
     let mut loaded: Vec<(u64, Arc<Task>)> = tasks
         .into_iter()
-        .filter(|t| protect.is_none_or(|p| p != t.id) && t.state.lock().history.is_loaded())
+        .filter(|t| t.state.lock().history.is_loaded())
         .map(|t| (t.history_access.load(Ordering::Relaxed), t))
         .collect();
     if loaded.len() <= keep {
@@ -1362,7 +1364,8 @@ fn evict_idle_histories(tasks: Vec<Arc<Task>>, keep: usize, protect: Option<&str
     }
     loaded.sort_by_key(|(access, _)| *access);
     let to_evict = loaded.len() - keep;
-    let evicted = loaded.into_iter().take(to_evict).filter(|(_, task)| task.unload_history_if_idle()).count();
+    let evicted =
+        loaded.into_iter().take(to_evict).filter(|(access, task)| task.unload_history_if_idle(Some(*access))).count();
     if evicted > 0 {
         ide_core::memory::release_free_pages_soon();
     }
@@ -1489,6 +1492,9 @@ struct TaskState {
     steers_unconfirmed: HashSet<String>,
     /// The waiting message the user asked to send now when the agent couldn't take it at once.
     steer_sent_now: Option<String>,
+    /// Turn stats (tokens per second, cache hit ratio, context usage) per session, from
+    /// the `usage_update`s of the running turn.
+    turn_stats: HashMap<String, turn_stats::TurnStats>,
 }
 
 impl TaskState {
@@ -2627,9 +2633,8 @@ impl AgentManager {
         if !was_loaded {
             // Unloading writes the task files: not on the reader's thread.
             let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
-            let protect = task.id.clone();
             drop(self.shared.runtime.spawn_blocking(move || {
-                evict_idle_histories(tasks, MAX_LOADED_IDLE_HISTORIES, Some(&protect));
+                evict_idle_histories(tasks, MAX_LOADED_IDLE_HISTORIES);
             }));
         }
         Ok(result)
@@ -2637,7 +2642,7 @@ impl AgentManager {
 
     /// Writes out and drops the conversations of idle tasks; returns how many were dropped.
     pub fn compact(&self) -> usize {
-        evict_idle_histories(self.tasks.read().values().cloned().collect(), 0, None)
+        evict_idle_histories(self.tasks.read().values().cloned().collect(), 0)
     }
 
     /// Session ids the tasks already hold (native drivers reuse the CLI's own id).
@@ -5831,7 +5836,6 @@ impl AgentManager {
         let cwd = task.state.lock().task.cwd.0.clone();
         let task_for_read = task.clone();
         let tasks_for_evict: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
-        let protect = task.id.clone();
         let (was_loaded, out) = recorded_checkout(&self.shared, cwd.clone(), move |wc, git_on| {
             let base_root = match wc {
                 Some(wc) => wc.root().to_path_buf(),
@@ -6073,7 +6077,7 @@ impl AgentManager {
         .await?;
         if !was_loaded {
             drop(self.shared.runtime.spawn_blocking(move || {
-                evict_idle_histories(tasks_for_evict, MAX_LOADED_IDLE_HISTORIES, Some(&protect));
+                evict_idle_histories(tasks_for_evict, MAX_LOADED_IDLE_HISTORIES);
             }));
         }
         Ok(out)
@@ -6086,7 +6090,6 @@ impl AgentManager {
         let cwd = task.state.lock().task.cwd.0.clone();
         let task_for_read = task.clone();
         let tasks_for_evict: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
-        let protect = task.id.clone();
         let (loaded_now, text) = recorded_checkout(&self.shared, cwd.clone(), move |wc, git_on| {
             let nested = wc.is_none() && git_on && worktree::spans_repos(&cwd);
             let (loaded_now, before, baseline_unknown, saved, base_commit, first_turn_head, first_turn_heads) = {
@@ -6135,7 +6138,7 @@ impl AgentManager {
         .await?;
         if loaded_now {
             drop(self.shared.runtime.spawn_blocking(move || {
-                evict_idle_histories(tasks_for_evict, MAX_LOADED_IDLE_HISTORIES, Some(&protect));
+                evict_idle_histories(tasks_for_evict, MAX_LOADED_IDLE_HISTORIES);
             }));
         }
         Ok(text)
@@ -6945,6 +6948,7 @@ impl Task {
                 steers_requeued: Vec::new(),
                 steers_unconfirmed: HashSet::new(),
                 steer_sent_now: None,
+                turn_stats: HashMap::new(),
             }),
             live: Mutex::new(None),
             connecting_peer: Mutex::new(None),
@@ -7445,6 +7449,7 @@ impl Task {
         let (cwd, turn, dir) = self.last_turn();
         let Some(turn) = turn else { return };
         let start = turn.clone();
+        let summary_dir = dir.clone();
         let (before, handed) = {
             let s = self.state.lock();
             (s.before.clone(), s.saved.clone())
@@ -7478,6 +7483,30 @@ impl Task {
         let Ok((base_root, in_worktree, all, kept)) = read.await else { return };
         // The files this turn's tool calls reported: they attribute exactly when present.
         let reported = self.reported_turn_files(&cwd, &base_root);
+        let summary = if all.is_empty() {
+            None
+        } else {
+            vcs(&self.shared, {
+                let cwd = self.state.lock().task.cwd.0.clone();
+                let start = turn.clone();
+                let changed = all.clone();
+                let dir = summary_dir.clone();
+                move || worktree::turn_changes(&cwd, &start, &dir, &changed)
+            })
+            .await
+            .map_err(|e| {
+                tracing::warn!("summarizing what turn of agent task {} changed: {e}", self.id);
+                e
+            })
+            .ok()
+            .and_then(|changes| {
+                (!changes.is_empty()).then(|| AgentTurnSummary {
+                    files: changes.len() as u32,
+                    added: changes.iter().map(|c| c.added).sum(),
+                    removed: changes.iter().map(|c| c.removed).sum(),
+                })
+            })
+        };
         {
             let mut s = self.state.lock();
             if self.shared.shut_down_since(epoch) {
@@ -7513,6 +7542,25 @@ impl Task {
             }
             if let Some(last) = s.history.turns.last_mut() {
                 *last = Some(Arc::new(worktree::TurnStart { changed: Some(all), ..(*turn).clone() }));
+            }
+            // The turn's message owns its summary: it started the turn, so it ends it.
+            let changed = s
+                .history
+                .conversation
+                .main
+                .entries
+                .iter()
+                .rposition(|e| matches!(e, AgentEntry::User { steered: false, turn_summary: None, .. }))
+                .map(|i| {
+                    if let AgentEntry::User { turn_summary, .. } = &mut s.history.conversation.main.entries[i] {
+                        *turn_summary = summary;
+                    }
+                    (None, i)
+                });
+            if let Some((session, index)) = changed {
+                drop(s);
+                self.mark_dirty([(session, index)]);
+                return;
             }
         }
         self.persist_soon_for_epoch(epoch);
@@ -7927,8 +7975,9 @@ impl Task {
 
     /// Writes the task file and drops the conversation from memory when the task is idle; it is
     /// read again on its next use. Written here, under the state lock: some changes (`apply_local`)
-    /// wait for the turn's next `persist` and aren't in the file yet.
-    fn unload_history_if_idle(&self) -> bool {
+    /// wait for the turn's next `persist` and aren't in the file yet. `last_access` keeps a
+    /// history that was read since the caller saw that access.
+    fn unload_history_if_idle(&self, last_access: Option<u64>) -> bool {
         let mut file = self.file.lock();
         if file.deleted {
             return false;
@@ -7939,6 +7988,7 @@ impl Task {
         }
         let mut s = self.state.lock();
         if !s.history.is_loaded()
+            || last_access.is_some_and(|access| access != self.history_access.load(Ordering::Relaxed))
             || s.history.unreadable
             || s.ephemeral
             || s.busy
@@ -7999,6 +8049,7 @@ impl Task {
                         retry_attempt: None,
                         turn_tokens: None,
                         turn_diffs: Vec::new(),
+                        turn_summary: None,
                     });
                 }
                 if in_flight {
@@ -9129,7 +9180,7 @@ impl Task {
                 task.clear_shown_background();
                 let task = task.clone();
                 let _ = tokio::task::spawn_blocking(move || {
-                    if task.unload_history_if_idle() {
+                    if task.unload_history_if_idle(None) {
                         ide_core::memory::release_free_pages_soon();
                     }
                 })
@@ -9407,6 +9458,7 @@ impl Task {
             retry_attempt: None,
             turn_tokens: None,
             turn_diffs: Vec::new(),
+            turn_summary: None,
         });
     }
 
@@ -9450,6 +9502,7 @@ impl Task {
                 retry_attempt,
                 turn_tokens: None,
                 turn_diffs: Vec::new(),
+                turn_summary: None,
             });
             s.change_status(if starting { AgentStatus::Starting } else { AgentStatus::Running }, None);
             i
@@ -9469,6 +9522,8 @@ impl Task {
         self.prompt_sent.store(false, Ordering::Release);
         {
             let mut s = self.state.lock();
+            // A new turn measures afresh: the previous turn's samples are not its speed.
+            s.turn_stats.values_mut().for_each(turn_stats::TurnStats::reset);
             s.task.resets_ms = None;
             s.idle_since = None;
         }
@@ -10878,6 +10933,9 @@ impl Task {
         }
         // A subagent's title, settings and usage are its own, not the task's.
         if is_child {
+            if kind == "usage_update" {
+                self.turn_stats_of(session, update);
+            }
             if !SESSION_STATE.contains(&kind) && (!self.replaying.load(Ordering::Acquire) || self.adopts_replay()) {
                 self.apply(session, kind, update, epoch);
             }
@@ -10993,6 +11051,7 @@ impl Task {
                             u
                         })
                         .or(s.task.usage.take());
+                    s.task.stats.turn = s.turn_stats.entry(String::new()).or_default().sample(update, now_ms());
                     true
                 }
                 "prompt_suggestions_update" => {
@@ -11060,6 +11119,24 @@ impl Task {
         self.apply(session, kind, update, epoch);
     }
 
+    /// A subagent's own `usage_update`: its turn stats live on its card, keyed by session.
+    fn turn_stats_of(self: &Arc<Self>, session: Option<&str>, update: &Value) {
+        if self.replaying.load(Ordering::Acquire) {
+            return;
+        }
+        let stats = {
+            let mut s = self.state.lock();
+            s.turn_stats.entry(session.unwrap_or_default().to_owned()).or_default().sample(update, now_ms())
+        };
+        if let Some(stats) = stats {
+            self.shared.emit(AgentEvent::TurnStats {
+                task: self.id.clone(),
+                session: session.map(str::to_owned),
+                stats: Box::new(stats),
+            });
+        }
+    }
+
     fn adopts_replay(&self) -> bool {
         self.adopting_replay.load(Ordering::Acquire)
     }
@@ -11092,6 +11169,7 @@ impl Task {
                     retry_attempt: None,
                     turn_tokens: None,
                     turn_diffs: Vec::new(),
+                    turn_summary: None,
                 })
             }
         };
@@ -13893,6 +13971,7 @@ fn tool_event(
         raw_command,
         description,
         attribution,
+        compaction,
     } = entry
     else {
         return None;
@@ -13916,6 +13995,7 @@ fn tool_event(
             stripped.result_bytes = None;
             Box::new(stripped)
         }),
+        compaction: compaction.clone(),
     };
     let text = output.as_deref().unwrap_or_default();
     let key = (subagent, i);

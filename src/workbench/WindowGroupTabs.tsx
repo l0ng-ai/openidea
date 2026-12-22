@@ -34,6 +34,14 @@ function resolveTabRemote(root: string | null, remoteHost: string | null | undef
 
 const PROJECT_TAB_DRAG = "application/x-openidea-project-tab";
 
+function directChildWithAttr(parent: Element, attr: string, value?: string): Element | null {
+  for (const child of parent.children) {
+    const actual = child.getAttribute(attr);
+    if (actual !== null && (value === undefined || actual === value)) return child;
+  }
+  return null;
+}
+
 /**
  * Resolves an insertion slot (`0..count`) into a tab index to move `fromIndex`
  * onto, or `null` when dropping there would leave the order unchanged.
@@ -69,6 +77,7 @@ export function WindowGroupTabs() {
     latestTabs.current = tabs;
   });
   const grouped = tabs.length > 1;
+  const visible = !hidden && grouped;
 
   useEffect(() => () => cancelDrag.current?.(), [grouped]);
 
@@ -118,29 +127,63 @@ export function WindowGroupTabs() {
     if (!element) return;
     const frame = element.parentElement;
     if (!frame) return;
+    let host: Element | null = null;
+    let observedLeft: Element | null = null;
+    let observedRight: Element | null = null;
+    let writtenLeft = "";
+    let writtenRight = "";
+    const stripeFor = (side: "left" | "right") =>
+      (host ? directChildWithAttr(host, "data-stripe-side", side) : null) ??
+      directChildWithAttr(frame, "data-stripe-side", side);
     const update = () => {
-      for (const side of ["left", "right"]) {
-        const stripe = frame.querySelector(`[data-stripe-side="${side}"]`);
-        element.style.setProperty(
-          `--window-tabs-${side}`,
-          stripe ? `${stripe.getBoundingClientRect().width}px` : "var(--island-gap)",
-        );
+      for (const side of ["left", "right"] as const) {
+        const stripe = side === "left" ? observedLeft : observedRight;
+        const next = stripe ? `${stripe.getBoundingClientRect().width}px` : "var(--island-gap)";
+        if (side === "left") {
+          if (next === writtenLeft) continue;
+          writtenLeft = next;
+        } else {
+          if (next === writtenRight) continue;
+          writtenRight = next;
+        }
+        element.style.setProperty(`--window-tabs-${side}`, next);
       }
     };
     const resize = new ResizeObserver(update);
-    const observe = () => {
-      resize.disconnect();
-      frame.querySelectorAll("[data-stripe-side]").forEach((stripe) => resize.observe(stripe));
+    const syncStripes = () => {
+      const nextLeft = stripeFor("left");
+      const nextRight = stripeFor("right");
+      if (nextLeft !== observedLeft) {
+        if (observedLeft) resize.unobserve(observedLeft);
+        if (nextLeft) resize.observe(nextLeft);
+        observedLeft = nextLeft;
+      }
+      if (nextRight !== observedRight) {
+        if (observedRight) resize.unobserve(observedRight);
+        if (nextRight) resize.observe(nextRight);
+        observedRight = nextRight;
+      }
       update();
     };
-    const children = new MutationObserver(observe);
-    children.observe(frame, { childList: true, subtree: true });
-    observe();
+    const hostObserver = new MutationObserver(syncStripes);
+    const syncHost = () => {
+      const nextHost = directChildWithAttr(frame, "data-toolwindow-frame");
+      if (nextHost !== host) {
+        hostObserver.disconnect();
+        host = nextHost;
+        if (host) hostObserver.observe(host, { childList: true });
+      }
+      syncStripes();
+    };
+    const frameObserver = new MutationObserver(syncHost);
+    frameObserver.observe(frame, { childList: true });
+    syncHost();
     return () => {
       resize.disconnect();
-      children.disconnect();
+      hostObserver.disconnect();
+      frameObserver.disconnect();
     };
-  }, [grouped]);
+  }, [visible]);
 
   if (hidden || tabs.length < 2) return null;
   return (

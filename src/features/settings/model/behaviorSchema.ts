@@ -212,6 +212,24 @@ export interface NotificationsValid {
   /** Mode `longRunning`: the run time a command must reach, in seconds. */
   terminalThresholdSeconds: number;
   groups: Record<string, NotificationGroupValid>;
+  muted: MutedNotificationValid[];
+}
+
+/** A notification muted with Don't Show Again: matched by `id`, listed by `title`. */
+export interface MutedNotificationValid {
+  id: string;
+  title: string;
+  verbatim: boolean;
+}
+
+function validateMuted(raw: unknown): MutedNotificationValid[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((entry): MutedNotificationValid[] => {
+    if (!entry || typeof entry !== "object") return [];
+    const { id, title, verbatim } = entry as Record<string, unknown>;
+    if (typeof id !== "string" || !id.trim()) return [];
+    return [{ id, title: typeof title === "string" && title.trim() ? title : id, verbatim: verbatim === true }];
+  });
 }
 
 export const IDLE_LIMITS = { min: 1, max: 3600 } as const;
@@ -306,6 +324,7 @@ export const DEFAULT_NOTIFICATIONS: NotificationsValid = {
   terminalCompletion: "longRunning",
   terminalThresholdSeconds: 10,
   groups: {},
+  muted: [],
 };
 
 type Obj = Record<string, unknown>;
@@ -486,5 +505,6 @@ export function validateNotifications(raw: unknown): NotificationsValid {
       max: 86_400,
     }),
     groups,
+    muted: validateMuted(n.muted),
   };
 }

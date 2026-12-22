@@ -21,6 +21,8 @@ pub use ide_host::menu::*;
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
+#[cfg(any(target_os = "macos", test))]
+use std::path::{Path, PathBuf};
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, MenuItemKind, NativeIcon, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Runtime};
 
@@ -295,6 +297,22 @@ fn render_items(entries: &[Entry], config: &MenuConfig, recent: &[RecentItem]) -
         }
     }
     out
+}
+
+/// The recent projects the Dock menu offers: those with no window of their own, local and remote.
+/// AppKit lists the open windows above them, and choosing one of those only focuses its window.
+/// `open` holds the project path of every open project window.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn dock_recent(
+    recent: &[ide_workspace::RecentProject],
+    remote: &[RemoteRecent],
+    open: &[PathBuf],
+    home: Option<&Path>,
+) -> Vec<RecentItem> {
+    let closed = |path: &Path| !open.iter().any(|w| crate::windows::same_saved_project(w, path));
+    let recent: Vec<_> = recent.iter().filter(|p| closed(&p.path)).cloned().collect();
+    let remote: Vec<_> = remote.iter().filter(|r| closed(Path::new(&r.location))).cloned().collect();
+    recent_items(&recent, &remote, home)
 }
 
 /// The macOS Dock icon's menu: New Window, then the projects of File › Open Recent. AppKit adds the
@@ -897,6 +915,45 @@ mod tests {
 
         let many: Vec<_> = (0..40).map(|i| project(&format!("/p/{i}"), f64::from(i))).collect();
         assert_eq!(dock_rows(&config, &recent_items(&many, &[], None)).len(), MAX_RECENT + 2);
+    }
+
+    #[test]
+    fn dock_menu_leaves_out_the_recent_projects_that_are_open() {
+        let project = |path: &str, at: f64| ide_workspace::RecentProject {
+            path: path.into(),
+            name: path.rsplit('/').next().unwrap().into(),
+            opened_at_ms: at,
+            branch: None,
+            missing: false,
+        };
+        let recent = [project("/srv/a", 30.0), project("/srv/b", 20.0), project("/srv/c", 10.0)];
+        let remote = [RemoteRecent {
+            location: "ssh://devbox/srv/app".into(),
+            name: "app".into(),
+            detail: "me@devbox:/srv/app".into(),
+            opened_at_ms: 40.0,
+        }];
+        let config = MenuConfig::default();
+        let open = |paths: &[&str]| paths.iter().map(PathBuf::from).collect::<Vec<_>>();
+
+        // The windows AppKit lists above these items are left out; the closed project stays.
+        assert_eq!(
+            dock_rows(&config, &dock_recent(&recent, &[], &open(&["/srv/a", "/srv/b"]), None)),
+            ["New Window (window.new)", "-", "c (recent:/srv/c)"]
+        );
+        // A remote project is left out by its location, and with it its host's section.
+        assert_eq!(
+            dock_rows(&config, &dock_recent(&recent[2..], &remote, &open(&["ssh://devbox/srv/app/"]), None)),
+            ["New Window (window.new)", "-", "c (recent:/srv/c)"]
+        );
+        // Every recent project open: no recent part and no separator.
+        let all = open(&["/srv/a", "/srv/b", "/srv/c", "ssh://devbox/srv/app"]);
+        assert_eq!(dock_rows(&config, &dock_recent(&recent, &remote, &all, None)), ["New Window (window.new)"]);
+        // Closing their windows brings them back.
+        assert_eq!(
+            dock_rows(&config, &dock_recent(&recent, &[], &[], None)),
+            ["New Window (window.new)", "-", "a (recent:/srv/a)", "b (recent:/srv/b)", "c (recent:/srv/c)"]
+        );
     }
 
     #[test]
