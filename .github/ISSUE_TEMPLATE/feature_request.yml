@@ -1,48 +1,79 @@
-name: Feature request
-description: Suggest a new feature or an improvement
-labels: [enhancement]
+name: "💡 Feature Request / 功能建议"
+description: "Suggest a new feature or an improvement / 提议新功能、交互改进或现有功能增强"
+title: "[Feature] "
+labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
       value: |
-        One request per issue, please.
+        好的建议最好说明使用场景和期望效果，请避免只写「支持 X」。一个 issue 只提一项建议。
+        Describe the use case and desired outcome; avoid requests that only say "support X". One request per issue.
+
+        OpenIDEA 版本、运行环境、操作系统和系统架构可在应用内通过「关于 OpenIDEA → 复制信息」一键复制（macOS：OpenIDEA 菜单；Windows/Linux：帮助菜单）。
+        You can copy the version, runtime, OS, and architecture in the app via "About OpenIDEA → Copy Info" (macOS: OpenIDEA menu; Windows/Linux: Help menu).
   - type: checkboxes
     id: checks
     attributes:
-      label: Before you start
+      label: 开始之前 / Before you start
       options:
-        - label: I searched [existing issues](https://github.com/l0ng-ai/openidea/issues?q=is%3Aissue) and this hasn't been requested yet.
+        - label: 我已搜索[现有 issue](https://github.com/l0ng-ai/openidea/issues?q=is%3Aissue)，确认尚未有人提议。 / I searched [existing issues](https://github.com/l0ng-ai/openidea/issues?q=is%3Aissue) and this hasn't been requested yet.
           required: true
+  - type: textarea
+    id: support-info
+    attributes:
+      label: 支持信息 / Support information
+      description: 粘贴「关于 OpenIDEA → 复制信息」的结果；通用功能可省略。 / Paste the support information copied from the app; optional for general features.
+      render: text
+      placeholder: |
+        OpenIDEA 版本 / Version: 0.1.33
+        Build: ...
+        运行环境 / Runtime: Desktop
+        操作系统 / OS: macOS 26.4
+        系统架构 / Architecture: aarch64
   - type: textarea
     id: problem
     attributes:
-      label: Problem
-      description: What are you trying to do, and what gets in the way today?
+      label: 当前痛点 / Current pain point
+      description: 现在做这件事有什么不方便？ / What are you trying to do, and what gets in the way today?
+      placeholder: "例如：每次查询后都要手动整理结果。 / Example: I must manually reorganize the results after every query."
     validations:
       required: true
   - type: textarea
     id: proposal
     attributes:
-      label: Proposed solution
-      description: How you'd like it to work. Mockups or examples from other tools are welcome.
+      label: 期望方案 / Proposed solution
+      description: 希望怎么支持？欢迎提供草图或其他工具中的示例。 / How you'd like it to work. Mockups or examples from other tools are welcome.
     validations:
       required: true
   - type: textarea
     id: acceptance
     attributes:
-      label: Acceptance criteria
-      description: How we'll know it's done. One observable behavior per line.
+      label: 验收标准 / Acceptance criteria
+      description: 怎样才算完成？每条写一个可观察的行为。 / How we'll know it's done. One observable behavior per line.
       placeholder: |
-        - [ ] Right-clicking a test class shows "Run with Coverage"
-        - [ ] Coverage results open in the Coverage tool window
+        - [ ] 右键测试类显示「使用覆盖率运行」 / Right-clicking a test class shows "Run with Coverage"
+        - [ ] 覆盖率结果在覆盖率工具窗口打开 / Coverage results open in the Coverage tool window
     validations:
       required: true
   - type: textarea
     id: alternatives
     attributes:
-      label: Alternatives and workarounds
-      description: Other approaches you considered, or what you do now instead.
+      label: 替代方案与变通做法 / Alternatives and workarounds
+      description: 你考虑过的其他方案，或目前的替代做法。 / Other approaches you considered, or what you do now instead.
+  - type: dropdown
+    id: priority
+    attributes:
+      label: 优先级（是否紧急） / Priority (urgency)
+      description: 紧急 = 希望下个版本优先做；维护者可调整。 / Urgent means you hope for the next release; maintainers may adjust it.
+      options:
+        - "🔴 P0 紧急 · 下个版本必须做 / Urgent · Must do next release"
+        - "🟠 P1 重要 · 尽快处理 / Important · Do soon"
+        - "🟡 P2 普通 · 按排期处理 / Normal · Schedule as appropriate"
+        - "🟢 P3 低优 · 有空再做 / Low · Do when possible"
+    validations:
+      required: true
   - type: textarea
     id: extra
     attributes:
-      label: Additional context
+      label: 补充信息 / Additional context
+      description: 参考截图、其他示例或特殊环境。 / Reference screenshots, examples, or special environments.

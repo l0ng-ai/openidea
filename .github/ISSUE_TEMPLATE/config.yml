@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Download the latest release
+  - name: Download the latest release / 下载最新版本
     url: https://github.com/l0ng-ai/openidea/releases/latest
-    about: Many problems are already fixed. Please check the latest version before reporting.
-  - name: Report a security vulnerability
+    about: Many problems are already fixed. Please check the latest version before reporting. / 许多问题已在最新版本修复，反馈前请先检查最新版本。
+  - name: Report a security vulnerability / 报告安全漏洞
     url: https://github.com/l0ng-ai/openidea/security/advisories/new
-    about: Please report security problems privately, not in a public issue.
+    about: Please report security problems privately, not in a public issue. / 请私下报告安全问题，不要提交公开 issue。
