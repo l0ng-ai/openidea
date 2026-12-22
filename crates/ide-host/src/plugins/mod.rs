@@ -55,6 +55,7 @@ mod linked_watch;
 mod market;
 mod mcp;
 pub mod navigation;
+mod net_requests;
 mod network_inbox;
 mod points;
 mod problems_changed;
@@ -121,6 +122,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const STATE_FILE: &str = "state.json";
+
+/// Ceiling on one plugin's stored secrets, declared or group entries.
+pub const MAX_SECRETS_PER_PLUGIN: usize = 256;
 const LINKS_FILE: &str = "links.json";
 /// Project plugins live here, relative to a project root.
 pub const DEV_PLUGINS_DIR: &str = ".openidea/plugins";
@@ -670,6 +674,7 @@ impl PluginHost {
             pins,
         };
         host.refresh_pins(&host.ledger.lock());
+        host.shared.net_requests.set_wake(host.event_wake());
         Ok(host)
     }
 
@@ -1888,7 +1893,7 @@ impl PluginHost {
             ));
         }
         let secrets: Vec<String> = if self.owns_secrets {
-            plugin
+            let mut names: Vec<String> = plugin
                 .manifest()
                 .contributes
                 .get(providers::SECRETS_POINT)
@@ -1896,7 +1901,13 @@ impl PluginHost {
                 .into_iter()
                 .flatten()
                 .filter_map(|s| s.get("name")?.as_str().map(str::to_owned))
-                .collect()
+                .collect();
+            for name in self.shared.secrets.read().names(id) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            names
         } else {
             Vec::new()
         };
@@ -2511,29 +2522,49 @@ impl PluginHost {
     }
 
     /// Stores (or, with `None`, deletes) a secret the plugin declares under
-    /// `[[contributes.secrets]]`.
+    /// `[[contributes.secrets]]`, or an entry of a declared
+    /// `[[contributes.secretGroups]]` (`"<group>/<id>"`).
     pub fn set_secret(&self, id: &str, name: &str, value: Option<&str>) -> IdeResult<()> {
         let plugin = self.get(id)?;
-        if !self.ui.items(providers::SECRETS_POINT, Some(plugin.id())).iter().any(|s| s.key == name) {
+        if !providers::secret_name_ok(
+            &providers::ui_keys(&self.ui, providers::SECRETS_POINT, plugin.id()),
+            &providers::ui_keys(&self.ui, providers::SECRET_GROUPS_POINT, plugin.id()),
+            name,
+        ) {
             return Err(IdeError::not_found(format!("plugin {id:?} declares no secret {name:?}")));
         }
         let value = value.map(str::trim).filter(|v| !v.is_empty());
-        self.shared.secrets.read().set(plugin.id(), name, value).map_err(IdeError::internal)
+        let store = self.shared.secrets.read().clone();
+        if value.is_some() && store.get(plugin.id(), name).is_none() {
+            let count = store.names(plugin.id()).len();
+            if count >= MAX_SECRETS_PER_PLUGIN {
+                return Err(IdeError::invalid(format!(
+                    "plugin {id:?} stores at most {MAX_SECRETS_PER_PLUGIN} secrets"
+                )));
+            }
+        }
+        store.set(plugin.id(), name, value).map_err(IdeError::internal)
     }
 
-    /// The declared secrets of a plugin and whether each is set.
+    /// The declared secrets of a plugin and whether each is set, plus the
+    /// entries of its secret groups it has stored (always set).
     pub fn secrets(&self, id: &str) -> IdeResult<Vec<(String, bool)>> {
         let plugin = self.get(id)?;
         let store = self.shared.secrets.read().clone();
-        Ok(self
-            .ui
-            .items(providers::SECRETS_POINT, Some(plugin.id()))
-            .into_iter()
-            .map(|s| {
-                let set = store.get(plugin.id(), &s.key).is_some();
-                (s.key, set)
+        let declared: Vec<String> = providers::ui_keys(&self.ui, providers::SECRETS_POINT, plugin.id());
+        let mut out: Vec<(String, bool)> = declared
+            .iter()
+            .map(|key| {
+                let set = store.get(plugin.id(), key).is_some();
+                (key.clone(), set)
             })
-            .collect())
+            .collect();
+        for name in store.names(plugin.id()) {
+            if !declared.contains(&name) {
+                out.push((name, true));
+            }
+        }
+        Ok(out)
     }
 
     /// What plugins see of the open projects (documents, edits, trust).

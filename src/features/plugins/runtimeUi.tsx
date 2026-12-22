@@ -1271,12 +1271,15 @@ export function handlePluginRequest(e: PluginEvent): boolean {
     case "notification": {
       const plugin = usePlugins.getState().plugins.find((p) => p.id === e.pluginId);
       const name = plugin?.name ?? e.pluginId;
+      const title = e.title || name;
       const icon = e.level === "info" && plugin?.icon ? pluginIconName(e.pluginId, plugin.icon) : undefined;
       notifications().notify({
+        // Not a key: a plugin's next notification with this title must not replace this one.
+        muteId: `plugins:${e.pluginId}:${title}`,
         group: "plugins",
         level: e.level,
         ...(icon ? { icon } : {}),
-        title: e.title || name,
+        title,
         body: e.body || undefined,
         verbatim: true,
         actions: e.actions.map((a) => ({

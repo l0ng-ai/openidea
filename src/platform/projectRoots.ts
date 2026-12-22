@@ -6,16 +6,20 @@
  */
 import { useMemo } from "react";
 import { create } from "zustand";
+import type { ProjectInfo, ProjectRoots } from "@/bindings";
 import { call, commands, isTauri, onIdeEvent } from "./ipc";
 import {
   effectiveRoots,
   isTestPath,
+  normalizeFolder,
   rootFor,
   useProjectStructure,
   validateProjectStructure,
   type ProjectStructureValid,
   type RootFolder,
 } from "./languageSettings";
+import { isJavaAnalyzerCachePath } from "./libraryOrigin";
+import { isArchiveEntryPath, isSameOrInside } from "./paths";
 import { basename, projectFolder, useProject } from "./project";
 
 /** A project attached to the open one: it keeps its own Project Structure. */
@@ -32,9 +36,51 @@ interface RootsState {
   root: string | null;
   detected: RootFolder[];
   attached: AttachedProject[];
+  /** Folders of the Maven modules linked from outside the project. */
+  linkedModules: readonly string[];
+  /** External Libraries has listed the project's libraries: one can lie in a linked module's folder. */
+  librariesListed: boolean;
 }
 
-export const useProjectRoots = create<RootsState>(() => ({ root: null, detected: [], attached: [] }));
+export const useProjectRoots = create<RootsState>(() => ({
+  root: null,
+  detected: [],
+  attached: [],
+  linkedModules: [],
+  librariesListed: false,
+}));
+
+let known: { detected: unknown; structure: unknown; roots: RootFolder[] } | null = null;
+
+/** Whether `path` lies in a source folder Maven gives a module, and in no folder excluded there. */
+function inMavenSources(path: string): boolean {
+  const { detected } = useProjectRoots.getState();
+  const structure = useProject.getState().settings?.projectStructure;
+  // Asked for each result of a search.
+  if (known?.detected !== detected || known.structure !== structure)
+    known = { detected, structure, roots: currentRoots() };
+  const { roots } = known;
+  const rel = normalizeFolder(path);
+  return (
+    !/(^|\/)node_modules\//.test(rel) &&
+    !!rootFor(roots, rel)?.detectedFrom?.endsWith("/pom.xml") &&
+    !roots.some((r) => r.kind === "excluded" && isSameOrInside(rel, r.path))
+  );
+}
+
+/**
+ * Whether the absolute `path` lies in the sources of a Maven module linked from outside the project
+ * folder; not before the libraries are listed too, as until then a library there can't be told from the
+ * module's own files. Only its source folders count: what a build or a package manager puts beside them
+ * is no code of the project, and may appear after the folders were detected.
+ */
+export function inLinkedModule(path: string): boolean {
+  const s = useProjectRoots.getState();
+  if (!s.librariesListed || !s.linkedModules.length || s.root !== (useProject.getState().project?.root ?? null))
+    return false;
+  if (isArchiveEntryPath(path) || isJavaAnalyzerCachePath(path)) return false;
+  return s.linkedModules.some((r) => isSameOrInside(path, r)) && inMavenSources(path);
+}
 
 const rootFolders = (folders: readonly { path: string; kind: RootFolder["kind"]; detectedFrom?: string | null }[]) =>
   folders.map((r) => ({ path: r.path, kind: r.kind, detectedFrom: r.detectedFrom ?? null }));
@@ -45,8 +91,11 @@ let generation = 0;
 export async function loadProjectRoots(): Promise<void> {
   const root = useProject.getState().project?.root ?? null;
   const gen = ++generation;
+  // The host being connected to may answer: its modules are none of the open project's.
+  const other = answersForOther();
+  if (other) askAgain = true;
   if (!root || !isTauri()) {
-    useProjectRoots.setState({ root, detected: [], attached: [] });
+    useProjectRoots.setState({ root, detected: [], attached: [], linkedModules: [] });
     return;
   }
   try {
@@ -64,21 +113,65 @@ export async function loadProjectRoots(): Promise<void> {
         detected: rootFolders(m.detected),
         ...(m.name ? { name: m.name } : {}),
       })),
+      // A remote server of an earlier version doesn't send them.
+      linkedModules: other ? [] : ((roots as Partial<ProjectRoots>).linkedModules ?? []),
     });
   } catch {
-    if (gen === generation) useProjectRoots.setState({ root, detected: [], attached: [] });
+    if (gen === generation) useProjectRoots.setState({ root, detected: [], attached: [], linkedModules: [] });
   }
 }
 
 let users = 0;
 let dispose: (() => void) | null = null;
 
+/** While another project is opened: the one that was open before. */
+let before: ProjectInfo | null = null;
+/** The roots were read while another project was being opened. */
+let askAgain = false;
+/** Counts the projects that replaced one with the same path (another host's). */
+let replaced = 0;
+
+/** An update of the open project (its trust, its Unity metadata) keeps its settings. */
+const sameProject = (a: ProjectInfo | null, b: ProjectInfo | null) =>
+  a?.root === b?.root && a?.settings === b?.settings;
+
+/**
+ * While another project is opened, a host being connected to can answer for that one already, even
+ * under the same path, and the one before stays if the connection is cancelled.
+ */
+const answersForOther = () => before !== null && sameProject(useProject.getState().project, before);
+
+/** Call before asking for the project's libraries, and what it returns once they are all registered. */
+export function listingLibraries(): () => void {
+  const root = useProject.getState().project?.root ?? null;
+  const at = replaced;
+  const other = answersForOther();
+  // They are registered batch by batch, in place of those listed before.
+  useProjectRoots.setState({ librariesListed: false });
+  return () => {
+    if (!other && at === replaced && root === (useProject.getState().project?.root ?? null) && !answersForOther())
+      useProjectRoots.setState({ librariesListed: true });
+  };
+}
+
 /** Keeps the roots in sync with the open project (reference-counted; returns a disposer). */
 export function initProjectRoots(): () => void {
   if (users++ === 0) {
     void loadProjectRoots();
     const unsubProject = useProject.subscribe((s, prev) => {
-      if (s.project?.root !== prev.project?.root) void loadProjectRoots();
+      if (s.opening !== prev.opening) {
+        before = s.opening ? prev.project : null;
+        if (askAgain && !s.opening) {
+          askAgain = false;
+          void loadProjectRoots();
+        }
+      }
+      if (s.project?.root === prev.project?.root) {
+        if (!s.opening || sameProject(s.project, prev.project)) return;
+        replaced++;
+      }
+      useProjectRoots.setState({ linkedModules: [], librariesListed: false });
+      void loadProjectRoots();
     });
     const unsubEvent = onIdeEvent("projectRootsChanged", () => void loadProjectRoots());
     dispose = () => {

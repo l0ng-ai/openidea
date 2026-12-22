@@ -362,6 +362,8 @@ export function MenuList({
   const pointerHover = useRef(false);
   // Row the pointer last entered: pointerenter and mouseenter both report it.
   const hovered = useRef(-1);
+  /** Set by a key until the pointer moves: where it rests and the row under it. */
+  const keyboard = useRef<{ at: MenuPointer | null; row: number } | null>(null);
   // Key of the row active when typing began: clearing the query returns to it.
   const activeBeforeSearch = useRef<string | null>(null);
   // Width when typing began: the menu keeps it while filtering, so rows don't jump as matches go.
@@ -498,7 +500,37 @@ export function MenuList({
     hoverTimer.current = setTimeout(() => applyHover(i, true), 300);
   };
 
+  /** After a key, whether the pointer still rests where it was: rows scrolling under it are not hovered. */
+  const resting = (point: MenuPointer) => {
+    const rest = keyboard.current;
+    if (!rest) return false;
+    rest.at ??= point;
+    // Mouse events report whole pixels where pointer events don't.
+    if (Math.abs(rest.at.x - point.x) < 1 && Math.abs(rest.at.y - point.y) < 1) return true;
+    keyboard.current = null;
+    return false;
+  };
+
+  const hover = (i: number, point: MenuPointer) => {
+    const item = visible[i];
+    if (phone || !selectable(item) || hovered.current === i) return;
+    if (resting(point)) {
+      keyboard.current!.row = i;
+      return;
+    }
+    hovered.current = i;
+    recordPointer(point);
+    if (openSub !== null && openSub !== i && aiming()) deferHover(i);
+    else applyHover(i);
+  };
+
   const pointerMove = (point: MenuPointer) => {
+    const rest = keyboard.current;
+    if (resting(point)) return;
+    if (rest && rest.row >= 0) {
+      hover(rest.row, point);
+      return;
+    }
     if (!recordPointer(point) || pendingAim.current === null) return;
     const i = pendingAim.current;
     if (aiming()) deferHover(i);
@@ -528,27 +560,22 @@ export function MenuList({
     return () => document.removeEventListener("pointermove", onMove);
   }, [submenuOpen, document]);
 
-  const hover = (i: number, point: MenuPointer) => {
-    const item = visible[i];
-    if (phone || !selectable(item) || hovered.current === i) return;
-    hovered.current = i;
-    recordPointer(point);
-    if (openSub !== null && openSub !== i && aiming()) deferHover(i);
-    else applyHover(i);
-  };
-
   const leave = (i: number) => {
     // A compatibility mouseleave can follow pointerenter on the next row.
     if (hovered.current === i) hovered.current = -1;
+    if (keyboard.current?.row === i) keyboard.current.row = -1;
   };
 
   const onKeyDown = (e: ReactKeyboardEvent) => {
     cancelHover();
+    const at = pointer.current;
     pointer.current = previousPointer.current = null;
     // Keys pressed in a submenu reach this level through the portal: they are that level's.
     if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) {
       return;
     }
+    keyboard.current ??= { at, row: hovered.current };
+    hovered.current = -1;
     const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
     const digit = plain && /^[1-9]$/.test(e.key);
     const mnemonic = digit ? numbersOf.indexOf(Number(e.key)) : -1;

@@ -2781,7 +2781,7 @@
   "Not found on PATH": "PATH üzerinde bulunamadı",
   "Reports newer crate versions that Cargo.toml requirements do not already allow.": "Cargo.toml gereksinimlerinin henüz izin vermediği daha yeni crate sürümlerini bildirir.",
   "Run `auggie login` in a terminal.": "Bir terminalde `auggie login` komutunu çalıştırın.",
-  "Run `claude` in a terminal and sign in.": "Bir terminalde `claude` komutunu çalıştırın ve oturum açın.",
+  "Run `claude auth login` in a terminal.": "Bir terminalde `claude auth login` komutunu çalıştırın.",
   "Run `codex login` in a terminal.": "Bir terminalde `codex login` komutunu çalıştırın.",
   "Run `cursor-agent login` in a terminal.": "Bir terminalde `cursor-agent login` komutunu çalıştırın.",
   "Run `gemini` in a terminal and sign in.": "Bir terminalde `gemini` komutunu çalıştırın ve oturum açın.",

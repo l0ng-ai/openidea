@@ -1364,6 +1364,11 @@ export const commands = {
 	 *  `include_processes` is true, the process breakdown of OpenIDEA and top host processes.
 	 */
 	hostMetrics: (includeProcesses: boolean) => typedError<HostMetrics_Serialize, IdeError>(__TAURI_INVOKE("host_metrics", { includeProcesses })),
+	/**  Deletes the cookie `name` of `domain` and `path` from the project's cookie jar. */
+	httpCookieDelete: (name: string, domain: string, path: string) => typedError<null, IdeError>(__TAURI_INVOKE("http_cookie_delete", { name, domain, path })),
+	/**  The project's cookie jar: cookies kept between requests, oldest first. */
+	httpCookies: () => typedError<HttpCookie[], IdeError>(__TAURI_INVOKE("http_cookies")),
+	httpCookiesClear: () => typedError<null, IdeError>(__TAURI_INVOKE("http_cookies_clear")),
 	/**
 	 *  Convert to cURL and Copy: request `index` of `text` (the editor buffer of `path`), with
 	 *  the variables of `env` substituted, as a cURL command.
@@ -4695,7 +4700,9 @@ cancellable: boolean } |
  *  The shell command the request asks to run, from its structured input; `None` for
  *  any other request, whatever its title says.
  */
-command?: string | null; options: AgentPermissionOption[]; 
+command?: string | null; 
+/**  Why the user's own agent settings ask about this one, as their hook words it. */
+reason?: string | null; options: AgentPermissionOption[]; 
 /**
  *  Set when the request asks `AskUserQuestion`'s questions; answered with a JSON object
  *  of question to answer instead of an option.
@@ -9865,6 +9872,11 @@ export type DbForeignKey = {
 	refSchema: string,
 	refTable: string,
 	refColumns: string[],
+	/**  The constraint's name. Only table details read it, and SQLite's keys have none. */
+	name?: string | null,
+	/**  Only table details read the actions; `None` there means the engine doesn't report one. */
+	onDelete?: DbReferentialAction | null,
+	onUpdate?: DbReferentialAction | null,
 };
 
 export type DbHistoryEntry = {
@@ -10086,6 +10098,9 @@ export type DbQueryResult = {
 	/**  Cells of `rows` cut short by [`QueryResult::cap_cells`], in row order. */
 	truncated: DbTruncatedCell[],
 };
+
+/**  What a foreign key does to the referencing rows when the referenced row is deleted or updated. */
+export type DbReferentialAction = "noAction" | "restrict" | "cascade" | "setNull" | "setDefault";
 
 export type DbResultColumn = {
 	name: string,
@@ -13760,6 +13775,20 @@ export type HoverAction = {
 	tooltip: string | null,
 	command: string,
 	argument: string | null,
+};
+
+export type HttpCookie = {
+	name: string,
+	value: string,
+	/**  Lower case, without a leading dot. */
+	domain: string,
+	/**  Sent to `domain` only, not to its subdomains (no `Domain` attribute). */
+	hostOnly: boolean,
+	path: string,
+	secure: boolean,
+	httpOnly: boolean,
+	/**  Unix epoch, ms. `None` for a session cookie: kept until it is cleared. */
+	expiresMs: number | null,
 };
 
 /**  Payload delivered to `http-environment-changed` event subscribers. */
@@ -19128,6 +19157,11 @@ export type ProjectRoots = {
 	roots: SourceFolder[],
 	/**  Every auto-detected root, including ones the user overrode or unmarked. */
 	detected: SourceFolder[],
+	/**
+	 *  Folders of the Maven modules linked from outside the project (absolute), whose roots are in
+	 *  `detected` too. Only the `project_roots` command fills them in.
+	 */
+	linkedModules: IpcPath[],
 };
 
 export type ProjectStructureSettings = ProjectStructureSettings_Serialize | ProjectStructureSettings_Deserialize;
@@ -23401,6 +23435,14 @@ export type Toolchain = {
 	 *  variables it sets reach CMake, the build, and the programs it runs. Empty = none.
 	 */
 	environmentFile?: string,
+	/**  The image a Docker toolchain's CMake, compilers and make are in (`ubuntu:24.04`). */
+	image?: string,
+	/**  A Docker connection (Services tool window) by id; empty = the CLI's daemon. */
+	dockerConnection?: string,
+	/**  Extra `docker run` options (`--network host`, `-e CCACHE_DIR=/ccache`). */
+	runOptions?: string,
+	/**  Run as the image's user rather than the project folder's owner (Linux only). */
+	imageUser?: boolean,
 };
 
 export type ToolchainKind = 
@@ -23415,7 +23457,13 @@ export type ToolchainKind =
  *  A Visual Studio installation: configure, build and run get the environment its
  *  `vcvarsall.bat` sets up (Windows only).
  */
-"visualStudio";
+"visualStudio" | 
+/**
+ *  A container of a Docker image: its CMake configures and builds the project folder,
+ *  mounted at the path it has here, so the recorded build directory and
+ *  `compile_commands.json` are the ones this machine reads.
+ */
+"docker";
 
 /**  Something the user must know to read the trace correctly. */
 export type TraceBanner = { kind: "truncated"; dropped: number } | 
@@ -23878,7 +23926,10 @@ export type UnityTestSummary = {
 
 /**  A located engine, shown so a project without run configurations says why. */
 export type UnrealEngine = {
-	/**  `5.8` for a launcher install, or the registry key a source build registered under. */
+	/**
+	 *  `5.8` for a launcher install or an engine the project lies in, or the registry key a source
+	 *  build registered under.
+	 */
 	id: string,
 	/**  Absolute engine root. */
 	root: string,

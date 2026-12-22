@@ -7,6 +7,7 @@ import type { ActionContext } from "@/platform/actions";
 import { workflowSettings, type GitSettingsValid } from "@/platform/workflowSettings";
 import { call, commands } from "@/platform/ipc";
 import { isSameOrInside } from "@/platform/paths";
+import { projectSession } from "@/platform/projectSession";
 import { toolWindowService } from "@/workbench/contributions";
 import { useCommit, type CommitTab } from "./commitStore";
 import type { FileStatus } from "@/bindings";
@@ -37,12 +38,14 @@ export function showLocalChanges(tab: CommitTab = "changes", focus = true) {
 }
 
 /** Commit… (⌘K): focuses the commit message of the Commit window, or opens the Commit dialog. */
-export function openCommit(preferredList: string | null = null) {
+export async function openCommit(preferredList: string | null = null) {
   if (!isModalCommit()) {
     useCommit.setState((s) => ({ messageFocus: true, focusTick: s.focusTick + 1 }));
     return showLocalChanges("changes");
   }
-  void import("./CommitDialog").then((m) => m.showCommitDialog(preferredList));
+  const session = projectSession();
+  const { showCommitDialog } = await import("./CommitDialog");
+  if (session === projectSession()) showCommitDialog(preferredList);
 }
 
 /**

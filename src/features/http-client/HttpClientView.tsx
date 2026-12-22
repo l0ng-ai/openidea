@@ -23,6 +23,7 @@ import { tokenSpans, type SourceToken } from "@/ui/tokenSpans";
 import { ConsoleFindBar } from "@/ui/ConsoleFindBar";
 import { DEFAULT_FIND_OPTIONS, findInLines, type ConsoleMatch, type FindOptions } from "@/ui/consoleFind";
 import { formatBinding, hasPrimaryModifier, hostBinding, registerKeyClaim, shortcutLabel } from "@/platform/keymap";
+import { CookiesDialog } from "./CookiesDialog";
 import { bodyKind, formatMs, formatSize, prettyBody } from "./format";
 import { cancelRunning, clearHistory, refreshHistory, selectEntry, useHttpClient } from "./store";
 import styles from "./HttpClient.module.css";
@@ -457,11 +458,14 @@ export function HttpClientView() {
 
 export function HttpClientHeaderActions() {
   const running = useHttpClient((s) => !!s.running);
+  const [cookiesOpen, setCookiesOpen] = useState(false);
   return (
     <>
       <IconButton icon="stop" title="Stop Request" disabled={!running} onClick={cancelRunning} />
       <IconButton icon="refresh" title="Reload History" onClick={() => void refreshHistory()} />
+      <IconButton icon="cookie" title="Cookies" onClick={() => setCookiesOpen(true)} />
       <IconButton icon="trash" title="Clear History" onClick={() => void clearHistory()} />
+      {cookiesOpen && <CookiesDialog onClose={() => setCookiesOpen(false)} />}
     </>
   );
 }

@@ -142,8 +142,11 @@ impl Conversation {
                 }
                 let parent = self.parent_of(id).cloned().flatten();
                 let Some(timeline) = self.timeline_mut(&parent) else { return out };
-                let (index, stopped) = timeline.subagent(id, update, now);
+                let (index, stopped, resumed) = timeline.subagent(id, update, now);
                 out.push((parent, index));
+                if resumed && let Some(child) = self.timeline_mut(&Some(id.to_owned())) {
+                    child.seal();
+                }
                 if stopped && let Some(child) = self.timeline_mut(&Some(id.to_owned())) {
                     let id = Some(id.to_owned());
                     out.extend(child.end_turn(None, &HashSet::new()).into_iter().map(|i| (id.clone(), i)));
@@ -420,6 +423,63 @@ mod tests {
             }
         );
         assert_eq!(c.label("child").as_deref(), Some("Explore"));
+    }
+
+    fn child_state(state: &str) -> Value {
+        json!({"sessionUpdate": "subagent_update", "sessionId": "child", "state": {"state": state}})
+    }
+
+    #[test]
+    fn a_resumed_subagent_starts_a_new_message() {
+        let mut c = Conversation::default();
+        for text in ["one", "two"] {
+            c.apply(Some("root"), &child_state("running"), 1.0);
+            c.apply(
+                Some("child"),
+                &json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": text}}),
+                2.0,
+            );
+            c.apply(Some("root"), &child_state("idle"), 3.0);
+        }
+        assert_eq!(
+            c.timeline(&Some("child".into())).unwrap().entries,
+            [AgentEntry::Agent { text: "one".into() }, AgentEntry::Agent { text: "two".into() }]
+        );
+    }
+
+    #[test]
+    fn a_second_session_message_replaces_the_reply_on_the_card() {
+        let mut c = Conversation::default();
+        for text in ["one", "two"] {
+            c.apply(Some("root"), &child_state("running"), 1.0);
+            c.apply(Some("root"), &child_state("idle"), 2.0);
+            let reply = json!({"sessionUpdate": "session_message", "messageId": "child:reply",
+                "senderSessionId": "child", "recipientSessionId": "root", "content": [{"type": "text", "text": text}]});
+            c.apply(Some("root"), &reply, 2.0);
+            let AgentEntry::Subagent { reply, .. } = card(&c, &None, 0) else { panic!() };
+            assert_eq!(reply.as_deref(), Some(text));
+        }
+    }
+
+    #[test]
+    fn a_resumed_subagent_keeps_its_start_time_and_settles_on_restart() {
+        for restart in [false, true] {
+            let mut c = Conversation::default();
+            c.apply(Some("root"), &child_state("running"), 10.0);
+            c.apply(Some("root"), &child_state("idle"), 20.0);
+            c.apply(Some("root"), &child_state("running"), 30.0);
+            assert!(matches!(card(&c, &None, 0), AgentEntry::Subagent { ended_ms: None, .. }));
+            let expected = if restart {
+                c.settle(40.0);
+                AgentSubagentStatus::Cancelled
+            } else {
+                c.apply(Some("root"), &child_state("idle"), 40.0);
+                AgentSubagentStatus::Done
+            };
+            let AgentEntry::Subagent { status, started_ms, ended_ms, .. } = card(&c, &None, 0) else { panic!() };
+            assert_eq!((status, started_ms, ended_ms), (expected, 10.0, Some(40.0)));
+        }
     }
 
     #[test]

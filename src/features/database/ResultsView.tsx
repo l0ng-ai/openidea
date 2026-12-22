@@ -41,6 +41,7 @@ import {
   buildRowEdits,
   emptyEdits,
   hasEdits,
+  duplicateRows,
   revertRows,
   rowsHaveEdits,
   splitTarget,
@@ -435,7 +436,19 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
       return { ...e, deletes, inserts: e.inserts.filter((_, i) => !insertsGone.has(i)) };
     });
 
-  const addRow = () => setEdits((e) => ({ ...e, inserts: [...e.inserts, new Map()] }));
+  // Duplicate Row selects the first copy, scrolling to it: the copies go to the end of the page.
+  const [revealCell, setRevealCell] = useState<{ row: number; col: number } | null>(null);
+  const duplicateSelected = (rows: number[]) => {
+    const copy = resultNames.flatMap((name, index) => (sources[index] && !pk?.includes(name) ? [{ name, index }] : []));
+    if (!rows.length) return;
+    setRevealCell({ row: loaded + edits.inserts.length, col: copy[0]?.index ?? 0 });
+    setEdits((e) => duplicateRows(e, rows, copy, value));
+  };
+  // The new row goes to the end of the page: it is selected and scrolled to.
+  const addRow = () => {
+    setRevealCell({ row: loaded + edits.inserts.length, col: 0 });
+    setEdits((e) => ({ ...e, inserts: [...e.inserts, new Map()] }));
+  };
   const restoreRows = (rows: number[]) =>
     setEdits((e) => ({ ...e, deletes: new Set([...e.deletes].filter((d) => !rows.includes(d))) }));
 
@@ -559,6 +572,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
           nextPage: { enabled: () => pager.canNext, run: () => pager.go(pager.page + 1) },
           lastPage: { enabled: () => pager.canLast, run: () => void pager.goLast() },
           addRow: { enabled: () => editable && !busy, run: addRow },
+          duplicateRows: { enabled: (rows) => rowsEditable && rows.length > 0, run: duplicateSelected },
           exportData: {
             enabled: () => true,
             run: () => {
@@ -587,6 +601,8 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
 
   if (!r) return null;
   const tableLabel = target ? `${target.schema ? `${target.schema}.` : ""}${target.table}` : "";
+  // Edits name their columns, so a name that is there twice can't be edited.
+  const duplicateNames = resultNames.some((name, i) => resultNames.slice(0, i).some((other) => eq(name, other)));
   const tablePkCount = detailsValue?.columns.filter((c) => c.primaryKey).length ?? 0;
   let notice: string | null = null;
   if (!editable) {
@@ -595,6 +611,8 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     else if (readOnlySource) notice = tx("Read-only data source.");
     else if (editability.kind === "readonly") notice = readonlyNotice(editability.reason);
     else if (!target) notice = tx("Read-only: the table schema could not be identified in the result database.");
+    else if (detailsValue && tablePkCount > 0 && duplicateNames)
+      notice = tx("Read-only: the result has several columns with the same name.");
     else if (details?.status === "error" || (detailsValue && tablePkCount > 0))
       // The result exists but doesn't carry every key column (or the keys are unknown).
       notice = tx`Read-only: the result has no primary key of ${tableLabel}.`;
@@ -707,9 +725,11 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
               onEdit={onEdit}
               onResetCell={onResetCell}
               revealColumn={revealColumn}
+              revealCell={revealCell}
               rowMenu={(rows) =>
                 editable && !busy
                   ? [
+                      { kind: "action", action: "db.duplicateRows", arg: { rows, editor: handleRef.current } },
                       {
                         kind: "action",
                         action: "db.deleteRows",

@@ -1,7 +1,8 @@
 //! Toolchains (Settings › Build, Execution, Deployment › Toolchains) applied to CMake profiles,
 //! as CLion does: the toolchain's compilers and build tool become cache variables of the
 //! configure step, its `cmake` runs configure, build and CTest, a MinGW `bin` goes first on
-//! `PATH`, and its debugger is the one C/C++ launches prefer.
+//! `PATH`, and its debugger is the one C/C++ launches prefer. A Docker toolchain's paths are
+//! the container's, so they are used as given and none is derived from this machine.
 
 use ide_core::settings::{CMakeProfile, Toolchain, ToolchainKind};
 use std::path::{Path, PathBuf};
@@ -10,6 +11,13 @@ use std::path::{Path, PathBuf};
 /// which keeps everything from `PATH`.
 pub fn find<'a>(toolchains: &'a [Toolchain], name: &str) -> Option<&'a Toolchain> {
     toolchains.iter().find(|t| !name.is_empty() && t.name == name).or_else(|| toolchains.first())
+}
+
+/// Whether `name` names a toolchain that no longer exists. Resolving such a name to the default
+/// toolchain would build with another one, or on this machine, without a word: a profile whose
+/// Docker toolchain was renamed or removed must say so instead.
+pub fn missing(toolchains: &[Toolchain], name: &str) -> bool {
+    !name.is_empty() && !toolchains.iter().any(|t| t.name == name)
 }
 
 fn exe(name: &str) -> String {
@@ -52,6 +60,18 @@ fn tool_name(tool: &str) -> String {
     name.strip_suffix(".exe").unwrap_or(&name).to_owned()
 }
 
+/// The generator a build tool of a container needs, when the profile leaves the choice to the
+/// IDE: CMake would take the image's default, which may not be that tool.
+fn generator_of(tool: &str) -> Option<&'static str> {
+    if is_ninja(tool) {
+        Some("Ninja")
+    } else if drives("Unix Makefiles", tool) {
+        Some("Unix Makefiles")
+    } else {
+        None
+    }
+}
+
 /// Whether the chosen generator is known to use this tool.
 fn drives(generator: &str, tool: &str) -> bool {
     match generator.trim() {
@@ -66,9 +86,12 @@ fn drives(generator: &str, tool: &str) -> bool {
 
 /// Folds `toolchain` into `profile`: cache variables the profile does not already set (by its
 /// CMake options or its preset), the generator a MinGW build tool needs, `PATH`, and the
-/// programs to run.
+/// programs to run. A Docker toolchain names paths inside its image: they are used as typed,
+/// and nothing is derived from this machine's directories.
 pub fn apply(profile: &mut CMakeProfile, toolchain: &Toolchain) {
+    let in_container = toolchain.kind == ToolchainKind::Docker;
     let tools = tools(toolchain);
+    profile.container = in_container;
     let explicit_generator = profile.cmake_args.iter().enumerate().rev().find_map(|(index, arg)| {
         arg.strip_prefix("-G").map(|value| {
             if value.is_empty() { profile.cmake_args.get(index + 1).map_or("", String::as_str) } else { value }
@@ -90,6 +113,17 @@ pub fn apply(profile: &mut CMakeProfile, toolchain: &Toolchain) {
             (false, false) => "NMake Makefiles",
         }
         .into();
+    }
+    // A container's generator follows its build tool the same way; an image without one keeps
+    // CMake's own choice.
+    if in_container
+        && profile.preset.is_none()
+        && profile.generator.trim().is_empty()
+        && explicit_generator.is_none()
+        && let Some(tool) = tools.build_tool.as_deref()
+        && let Some(generator) = generator_of(tool)
+    {
+        profile.generator = generator.into();
     }
     let generator = explicit_generator.unwrap_or(&profile.generator);
     let preset = profile.preset.as_ref();
@@ -123,7 +157,8 @@ pub fn apply(profile: &mut CMakeProfile, toolchain: &Toolchain) {
         profile.env.insert("PATH".into(), joined);
     }
     profile.cmake_program = tools.cmake;
-    profile.debugger = tools.debugger;
+    // A host debugger cannot read the container's binaries, and nothing debugs in it yet.
+    profile.debugger = if in_container { None } else { tools.debugger };
 }
 
 /// The executables a toolchain check looks up on `PATH` for each field the toolchain leaves
@@ -181,9 +216,16 @@ pub fn detect_mingw() -> Vec<PathBuf> {
     found
 }
 
-/// `ctest` next to the toolchain's `cmake`.
+/// `ctest` next to the toolchain's `cmake`, named as the toolchain's own machine names it
+/// (see [`container_ctest_next_to`] for a container).
 pub fn ctest_next_to(cmake: &Path) -> PathBuf {
     cmake.with_file_name(exe("ctest"))
+}
+
+/// `ctest` next to a container toolchain's `cmake`: the image names it, whatever this machine's
+/// executable suffix is.
+pub fn container_ctest_next_to(cmake: &Path) -> PathBuf {
+    cmake.with_file_name("ctest")
 }
 
 #[cfg(test)]
@@ -201,6 +243,12 @@ mod tests {
         assert_eq!(find(&list, "").unwrap().name, "A");
         assert_eq!(find(&list, "gone").unwrap().name, "A");
         assert!(find(&[], "A").is_none());
+        // The fallback above is for a profile that names no toolchain; a name that is gone is
+        // told apart, so the launch can say so instead of building with the first toolchain.
+        assert!(missing(&list, "gone"));
+        assert!(!missing(&list, "MinGW"));
+        assert!(!missing(&list, ""), "no name means the default toolchain");
+        assert!(missing(&[], "A"));
     }
 
     #[test]
@@ -226,6 +274,35 @@ mod tests {
         assert_eq!(std::env::split_paths(&profile.env["PATH"]).next(), Some(bin.clone()));
         assert_eq!(profile.debugger, Some(bin.join(exe("gdb"))));
         assert!(profile.cmake_program.is_none());
+    }
+
+    fn docker() -> Toolchain {
+        Toolchain {
+            name: "Ubuntu".into(),
+            kind: ToolchainKind::Docker,
+            image: "ubuntu:24.04".into(),
+            cmake: "cmake".into(),
+            build_tool: "ninja".into(),
+            c_compiler: "gcc".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_docker_toolchain_names_its_image_tools_and_derives_nothing_from_this_machine() {
+        let mut profile = CMakeProfile { env: [("PATH".into(), "/usr/bin".into())].into(), ..Default::default() };
+        apply(&mut profile, &docker());
+        // Bare names: the container resolves them, this machine's paths mean nothing there.
+        assert_eq!(profile.cmake_args, ["-DCMAKE_C_COMPILER=gcc", "-DCMAKE_MAKE_PROGRAM=ninja"]);
+        // CMake's default in the image is not the tool's: it is named, as for MinGW.
+        assert_eq!(profile.generator, "Ninja");
+        // The configurations of this profile run in its container, named as its image names them.
+        assert!(profile.container);
+        assert_eq!(container_ctest_next_to(Path::new("/usr/bin/cmake")), Path::new("/usr/bin/ctest"));
+        assert_eq!(profile.cmake_program.as_deref(), Some(Path::new("cmake")));
+        // The host's PATH is left to the host; the image's own finds its tools.
+        assert_eq!(profile.env["PATH"], "/usr/bin");
+        assert!(profile.debugger.is_none(), "a host debugger cannot read the container's binaries");
     }
 
     #[test]

@@ -387,7 +387,7 @@ fn write_array(path: &Path, key: &str, configs: &[&RunConfig], suppressed: Optio
     }
     let tmp = path.with_extension("toml.tmp");
     fs::write(&tmp, text)?;
-    fs::rename(&tmp, path).inspect_err(|_| {
+    ide_core::replace::rename_over(&tmp, path).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })?;
     Ok(())

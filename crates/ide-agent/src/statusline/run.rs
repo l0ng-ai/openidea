@@ -271,6 +271,9 @@ mod tests {
     use tempfile::tempdir;
     use tokio::time::{sleep, timeout};
 
+    /// Starting two nested PowerShells took over 5 s on a busy Windows runner.
+    const TREE_TIMEOUT: Duration = Duration::from_secs(60);
+
     #[test]
     fn only_complete_sgr_and_printable_text_survive() {
         let bytes = b"\x1b[38:2::0:1:2m<b>x</b>\x1b[0m\x1bPdata\x1b\\\x1b(B!\r\nignored";
@@ -344,42 +347,54 @@ mod tests {
         .unwrap_or_else(|_| panic!("processes still running: {pids:?}"));
     }
 
+    /// Runs `sleeping_tree`, calls `stop` once both of its processes are up, and returns the outcome.
+    async fn stop_running_tree(cwd: &Path, cancel: CancellationToken, stop: impl AsyncFnOnce()) -> Outcome {
+        let mut request = sleeping_tree(cwd);
+        request.timeout = TREE_TIMEOUT;
+        let running = run(request, cancel);
+        tokio::pin!(running);
+        tokio::select! {
+            outcome = &mut running => panic!("finished before both processes were up: {outcome:?}"),
+            () = async {
+                while !cwd.join("ready").exists() {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            } => {}
+        }
+        stop().await;
+        timeout(Duration::from_secs(2), running).await.expect("runner did not stop")
+    }
+
     #[tokio::test]
     async fn timeout_stops_the_process_tree() {
         let dir = tempdir().unwrap();
-        let mut request = sleeping_tree(dir.path());
-        #[cfg(unix)]
-        {
-            request.timeout = Duration::from_millis(300);
-        }
-        #[cfg(windows)]
-        {
-            request.timeout = Duration::from_secs(3);
-        }
-        let deadline = request.timeout;
-        let start = tokio::time::Instant::now();
-        assert_eq!(execute(request).await, Outcome::Failed(Category::Timeout));
-        assert!(start.elapsed() >= deadline);
+        // Skip to the deadline instead of guessing how long the processes take to start.
+        let outcome = stop_running_tree(dir.path(), CancellationToken::new(), async || {
+            tokio::time::pause();
+            tokio::time::advance(TREE_TIMEOUT).await;
+            tokio::time::resume();
+        })
+        .await;
+        assert_eq!(outcome, Outcome::Failed(Category::Timeout));
         assert_tree_stopped(dir.path()).await;
+    }
+
+    #[tokio::test]
+    async fn timeout_waits_for_the_deadline() {
+        let dir = tempdir().unwrap();
+        let mut request = spec(dir.path(), "sleep 30");
+        request.timeout = Duration::from_millis(300);
+        let start = Instant::now();
+        assert_eq!(execute(request).await, Outcome::Failed(Category::Timeout));
+        assert!(start.elapsed() >= Duration::from_millis(300));
     }
 
     #[tokio::test]
     async fn cancellation_stops_the_running_process_tree() {
         let dir = tempdir().unwrap();
         let token = CancellationToken::new();
-        let request = sleeping_tree(dir.path());
-        let running = run(request, token.clone());
-        tokio::pin!(running);
-        tokio::select! {
-            outcome = &mut running => panic!("finished before cancellation: {outcome:?}"),
-            () = async {
-                while !dir.path().join("ready").exists() {
-                    sleep(Duration::from_millis(10)).await;
-                }
-            } => token.cancel(),
-            () = sleep(DEFAULT_TIMEOUT) => panic!("command did not start"),
-        }
-        assert_eq!(timeout(Duration::from_secs(2), running).await.unwrap(), Outcome::Cancelled);
+        let outcome = stop_running_tree(dir.path(), token.clone(), async || token.cancel()).await;
+        assert_eq!(outcome, Outcome::Cancelled);
         assert_tree_stopped(dir.path()).await;
     }
 

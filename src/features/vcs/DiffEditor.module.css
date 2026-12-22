@@ -187,18 +187,20 @@
 .findRow > div {
   flex: 1;
   min-width: 0;
+}
+.findRow > div > div {
   border-bottom: none;
 }
-.findRowSplit > div {
+/* Each bar sits over the side it searches; the other half stays empty without one. */
+.findRowSplit > [data-side="a"] {
   flex: 0 0 var(--diff-b-start, 50%);
   border-right: 1px solid var(--border);
 }
-.findRowRight {
-  justify-content: flex-end;
+.findRowSplit > [data-side="b"] {
+  flex: 0 0 calc(100% - var(--diff-b-start, 50%));
+  margin-left: auto;
 }
-.findRowRight > div {
-  flex-basis: calc(100% - var(--diff-b-start, 50%));
-  border-right: none;
+.findRowSplit > [data-side="b"]:only-child {
   border-left: 1px solid var(--border);
 }
 .message {
