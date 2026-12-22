@@ -13,6 +13,7 @@ import {
   registerExternalFileOpenHandler,
   registerProjectViewRoot,
   setFileDecorations,
+  ToolWindowShownProvider,
   type EditorService,
 } from "@/workbench/contributions";
 import { projectViewPaneId, registerProjectViewPane, selectInProjectView } from "@/workbench/projectViewPanes";
@@ -1088,6 +1089,54 @@ describe("ProjectView", () => {
       expect(row("README.md")).toHaveAttribute("aria-selected", "true");
     } finally {
       listing.resolve();
+      act(() => {
+        setViewOption("autoscrollFromSource", false);
+        useEditorRegistry.setState({ active: null });
+      });
+    }
+  });
+
+  it("follows the latest editor on show unless disabled or opened for an explicit target", async () => {
+    const pane = (shown: boolean) => (
+      <ToolWindowShownProvider value={shown}>
+        <ProjectView />
+      </ToolWindowShownProvider>
+    );
+    const { rerender } = render(pane(true));
+    const lead = () => useProjectTree.getState().lead;
+    const readme = ROOT + "/README.md";
+    const app = ROOT + "/src/App.kt";
+    const util = ROOT + "/src/Util.kt";
+    try {
+      await screen.findByText("README.md");
+      act(() => {
+        setViewOption("autoscrollFromSource", true);
+        useEditorRegistry.setState({ active: { ctx: { path: readme } } } as never);
+      });
+      await waitFor(() => expect(lead()).toBe(readme));
+      rerender(pane(false));
+      act(() => useEditorRegistry.setState({ active: { ctx: { path: app } } } as never));
+      expect(useProjectTree.getState().expanded.has(ROOT + "/src")).toBe(false);
+      rerender(pane(true));
+      await waitFor(() => expect(lead()).toBe(app));
+
+      act(() => setSelection(new Set([readme]), readme));
+      rerender(pane(false));
+      rerender(pane(true));
+      expect(lead()).toBe(app);
+
+      rerender(pane(false));
+      act(() => {
+        revealPath(util, true, { explain: true });
+        rerender(pane(true));
+      });
+      expect(lead()).toBe(util);
+
+      act(() => setViewOption("autoscrollFromSource", false));
+      rerender(pane(false));
+      rerender(pane(true));
+      expect(lead()).toBe(util);
+    } finally {
       act(() => {
         setViewOption("autoscrollFromSource", false);
         useEditorRegistry.setState({ active: null });
