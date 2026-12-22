@@ -1226,6 +1226,16 @@ pub struct CopilotAuthStatus {
     pub gh_accounts: Vec<GhAuthAccount>,
 }
 
+/// The account Claude Code is signed in to. Not `Debug`, so account details stay out of logs.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeAuthStatus {
+    pub signed_in: bool,
+    /// Absent when signed in with an API key or a cloud provider.
+    pub email: Option<String>,
+    pub organization: Option<String>,
+}
+
 /// Output and completion of an interactive sign-in PTY started by the IDE.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
