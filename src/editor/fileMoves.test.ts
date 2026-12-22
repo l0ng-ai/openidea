@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { trackFileMove } from "@/platform/fileOps";
 import { emitLocalIdeEvent, onIdeEvent } from "@/platform/ipc";
 import { provideEditorService, type EditorService } from "@/workbench/contributions";
@@ -191,4 +191,31 @@ it("still forgets the places of a deleted file", async () => {
   emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: ["/p/B.java"] });
 
   expect(getNavigationHistory().entries.map((e) => e.path)).toEqual(["/p/A.java", "/p/C.java"]);
+});
+
+it("closes the clean tab of a deleted ignored file (#11980)", async () => {
+  const { controller } = setup({ "/p/A.java": "a\n", "/p/notes/a.log": "log\n" });
+  await controller.openFile("/p/A.java");
+  await controller.openFile("/p/notes/a.log");
+
+  emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: [], ignoredRemoved: ["/p/notes/a.log"] });
+
+  await vi.waitFor(() => expect(tabPaths()).toEqual(["/p/A.java"]));
+});
+
+it("keeps a dirty ignored file's tab when the file is deleted (#11980)", async () => {
+  const { controller } = setup({ "/p/A.java": "a\n", "/p/notes/a.log": "log\n" });
+  await controller.openFile("/p/A.java");
+  await controller.openFile("/p/notes/a.log");
+  const state = useTabs.getState();
+  const slot = (await controller.ensureSlot(state.panes[state.activePane]!.active!))!;
+  const end = slot.currentState().doc.length;
+  slot.dispatchLocal({ changes: { from: end, to: end, insert: "dirty\n" }, userEvent: "input.type" });
+  await vi.waitFor(() => expect(controller.manager.get("/p/notes/a.log")?.getMeta().dirty).toBe(true));
+
+  emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: [], ignoredRemoved: ["/p/notes/a.log"] });
+
+  expect(tabPaths()).toEqual(["/p/A.java", "/p/notes/a.log"]);
+  // A protected tab keeps its place in the history too.
+  expect(getNavigationHistory().entries.map((e) => e.path)).toEqual(["/p/A.java", "/p/notes/a.log"]);
 });

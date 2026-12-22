@@ -605,7 +605,9 @@ export class EditorController implements SlotHost {
     );
     if (prevScope) this.projectTransition = this.restoreSession(prevScope);
     if (this.manager.backend.onFsChanged)
-      this.disposers.push(this.manager.backend.onFsChanged((e) => this.onFilesRemoved(e.removed)));
+      this.disposers.push(
+        this.manager.backend.onFsChanged((e) => this.onFilesRemoved([...e.removed, ...(e.ignoredRemoved ?? [])])),
+      );
     // Back / Forward and Last Edit Location keep the places in a renamed or moved file, as in IDEA.
     this.disposers.push(
       onFilesMoved((moves) => {

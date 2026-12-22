@@ -79,8 +79,11 @@ export interface DocBackend {
   languageOf?(path: string, firstLine?: string): Promise<DocumentLanguage>;
   onPatched(handler: (e: DocPatchedEvent) => void): () => void;
   onDirty(handler: (e: DocDirtyEvent) => void): () => void;
-  /** Files changed on disk (used to refresh nothing but closed-file state). */
-  onFsChanged?(handler: (e: { removed: string[] }) => void): () => void;
+  /**
+   * Files changed on disk (used to refresh nothing but closed-file state). `removed` is
+   * worktree-only; `ignoredRemoved` carries deleted git-ignored files (#11980).
+   */
+  onFsChanged?(handler: (e: { removed: string[]; ignoredRemoved?: string[] }) => void): () => void;
   /** A file changed on disk (or was deleted) while its buffer had unsaved changes, which the buffer kept. */
   onDiskConflict?(handler: (e: { doc: DocId; path: string; deleted: boolean }) => void): () => void;
   /** Load Changes from Disk: drops the buffer's unsaved changes and reads its file again. */

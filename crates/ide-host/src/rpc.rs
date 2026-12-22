@@ -993,6 +993,7 @@ mod tests {
                 modified: vec![],
                 removed: vec![],
                 ignore_rules: vec![],
+                ignored_removed: vec![],
             },
             IdeEvent::VcsChanged { root: "/srv/app".into() },
             IdeEvent::VcsLogFilterChanged { root: "/srv/app".into(), branches: Some(vec!["main".into()]), paths: None },
