@@ -2701,6 +2701,7 @@
   "For the strings and imports the TypeScript server adds.": "For the strings and imports the TypeScript server adds.",
   "For web requests: the XDEBUG_SESSION cookie or query parameter; point xdebug.client_host at this machine when PHP runs in a container": "For web requests: the XDEBUG_SESSION cookie or query parameter; point xdebug.client_host at this machine when PHP runs in a container",
   "Force Push replaces these commits.": "Force Push replaces these commits.",
+  "Force push to protected branch '{branch}' is prohibited": "Force push to protected branch '{branch}' is prohibited",
   "Force pushed to {to}": "Force pushed to {to}",
   "Force pushing to \"{target}\" is prohibited.": "Force pushing to \"{target}\" is prohibited.",
   "Foreign Keys": "Foreign Keys",
