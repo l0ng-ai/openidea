@@ -117,6 +117,7 @@ import {
   installBuildTomcatSync,
   listenForApplicationDeactivation,
   showApplicationUpdate,
+  updateClasses,
   updatableSessions,
 } from "./applicationUpdate";
 import { hotReload, hotReloadSession, hotRestart, syncFlutterRunApps } from "./flutterHotReload";
@@ -837,6 +838,14 @@ export function activate(): () => void {
         icon: "refresh",
         when: "run.updatableRunning",
         run: () => showApplicationUpdate(),
+      },
+      {
+        id: "run.updateClasses",
+        title: "Update classes and resources",
+        category: "Run",
+        hidden: true,
+        run: ({ arg }) =>
+          updateClasses(arg && typeof arg === "object" && "configId" in arg ? String(arg.configId) : ""),
       },
       {
         id: "run.run",
