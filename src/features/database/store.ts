@@ -1149,10 +1149,10 @@ export function watchIdleConnections(everyMs = 5000): () => void {
       void disconnect(t).then(() => log("info", `${targetLabel(t)}: disconnected after being idle`));
     }
   };
-  // Only run the timer while a connection exists and the window is visible: most windows have
-  // no database connection at all, and a hidden window cannot time one out usefully.
+  // Only run the timer while a connection exists: most windows have none. It goes on in a hidden
+  // window, where a connection is most likely to be idle.
   const sync = () => {
-    const run = useDatabase.getState().connected.size > 0 && !document.hidden;
+    const run = useDatabase.getState().connected.size > 0;
     if (run && timer === undefined) timer = setInterval(tick, everyMs);
     if (!run && timer !== undefined) {
       clearInterval(timer);
@@ -1160,11 +1160,9 @@ export function watchIdleConnections(everyMs = 5000): () => void {
     }
   };
   const unsubscribe = useDatabase.subscribe(sync);
-  document.addEventListener("visibilitychange", sync);
   sync();
   return () => {
     unsubscribe();
-    document.removeEventListener("visibilitychange", sync);
     if (timer !== undefined) clearInterval(timer);
   };
 }

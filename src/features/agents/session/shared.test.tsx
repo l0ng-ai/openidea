@@ -32,7 +32,10 @@ describe("useNow", () => {
         <Clock />
       </PaneShownProvider>,
     );
-    expect(getByTestId("now").textContent).toBe("10000");
+    act(() => {
+      vi.advanceTimersByTime(0);
+    });
+    expect(getByTestId("now").textContent).toBe("15000");
     act(() => {
       vi.advanceTimersByTime(1_000);
     });

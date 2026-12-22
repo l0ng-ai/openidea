@@ -15,8 +15,13 @@ export function useNow(interval: number): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!shown) return;
+    // Shown again after a while: don't keep the old time for another interval.
+    const catchUp = setTimeout(() => setNow((last) => (Date.now() - last >= interval ? Date.now() : last)));
     const t = setInterval(() => setNow(Date.now()), interval);
-    return () => clearInterval(t);
+    return () => {
+      clearTimeout(catchUp);
+      clearInterval(t);
+    };
   }, [interval, shown]);
   return now;
 }

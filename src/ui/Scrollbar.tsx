@@ -96,12 +96,11 @@ export function Scrollbar({
       const moved = offset !== (lastOffset ?? 0);
       lastOffset = offset;
       const g = geometry.current;
-      // The size is already tracked by layout and resize observers. On a scroll only the
-      // thumb's position changes: writing the track styles again would force a synchronous
-      // layout of every scroller on each scroll event. A geometry read is needed only when
-      // nothing was measured yet (finds first overflow). The first offset is read here, not
-      // in the mount effect, so mounting a scroller does not force the page to lay out.
-      if (g && thumb.current) {
+      // On a scroll only the thumb's position changes: writing the track styles again would
+      // invalidate the layout on each scroll event. The observers miss content that grows without
+      // resizing a child of the scroller, so compare the size; reading the offset already laid out.
+      // The first offset is read here, not in the mount effect, so mounting does not force a layout.
+      if (g && thumb.current && (drag.current || sameSize(el, g, horizontal))) {
         if (moved || drag.current) positionThumb(thumb.current, g, offset, horizontal);
       } else {
         sync();
@@ -218,6 +217,12 @@ export function Scrollbar({
 }
 
 type Geometry = { range: number; max: number; page: number };
+
+function sameSize(el: HTMLElement, { max, page }: Geometry, horizontal: boolean) {
+  return horizontal
+    ? el.clientWidth === page && el.scrollWidth - page === max
+    : el.clientHeight === page && el.scrollHeight - page === max;
+}
 
 /** Positions the track over `el` and the thumb at its scroll offset; null when nothing scrolls. */
 function layout(
