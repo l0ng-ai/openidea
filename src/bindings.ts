@@ -4705,7 +4705,9 @@ cancellable: boolean } |
  *  The shell command the request asks to run, from its structured input; `None` for
  *  any other request, whatever its title says.
  */
-command?: string | null; options: AgentPermissionOption[]; 
+command?: string | null; 
+/**  Why the user's own agent settings ask about this one, as their hook words it. */
+reason?: string | null; options: AgentPermissionOption[]; 
 /**
  *  Set when the request asks `AskUserQuestion`'s questions; answered with a JSON object
  *  of question to answer instead of an option.
@@ -19150,6 +19152,11 @@ export type ProjectRoots = {
 	roots: SourceFolder[],
 	/**  Every auto-detected root, including ones the user overrode or unmarked. */
 	detected: SourceFolder[],
+	/**
+	 *  Folders of the Maven modules linked from outside the project (absolute), whose roots are in
+	 *  `detected` too. Only the `project_roots` command fills them in.
+	 */
+	linkedModules: IpcPath[],
 };
 
 export type ProjectStructureSettings = ProjectStructureSettings_Serialize | ProjectStructureSettings_Deserialize;
@@ -23914,7 +23921,10 @@ export type UnityTestSummary = {
 
 /**  A located engine, shown so a project without run configurations says why. */
 export type UnrealEngine = {
-	/**  `5.8` for a launcher install, or the registry key a source build registered under. */
+	/**
+	 *  `5.8` for a launcher install or an engine the project lies in, or the registry key a source
+	 *  build registered under.
+	 */
 	id: string,
 	/**  Absolute engine root. */
 	root: string,

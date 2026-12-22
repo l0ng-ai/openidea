@@ -44,6 +44,8 @@ import {
   type CompletionResult,
   type CompletionSource,
 } from "@codemirror/autocomplete";
+import { getContext } from "@/platform/context";
+import { useKeymap } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import type { Settings } from "@/platform/ipc";
 import { setInvokeRoute } from "@/platform/tauriCore";
@@ -1505,6 +1507,28 @@ describe("explicit completion", () => {
       }
     },
   );
+
+  it("inserts with Tab only while Choose Lookup Item Replace has that shortcut", async () => {
+    const view = editor(["println", "print"]);
+    const { overrides } = useKeymap.getState();
+    const tab = () => runScopeHandlers(view, new KeyboardEvent("keydown", { key: "Tab" }), "editor");
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state)).toHaveLength(2));
+      expect(getContext().lookupVisible).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      useKeymap.setState({ overrides: { ...overrides, "editor.chooseLookupItemReplace": [] } });
+      expect(tab()).toBe(false);
+      expect(view.state.doc.toString()).toBe("pri");
+      useKeymap.setState({ overrides });
+      expect(tab()).toBe(true);
+      expect(view.state.doc.toString()).toMatch(/^print/);
+      expect(getContext().lookupVisible).toBe(false);
+    } finally {
+      useKeymap.setState({ overrides });
+      view.destroy();
+    }
+  });
 
   it("keeps Tab for an explicit lookup that is still inside the interaction delay", async () => {
     const view = editor(["println", "print"]);

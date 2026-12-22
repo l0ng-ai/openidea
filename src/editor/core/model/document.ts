@@ -29,12 +29,16 @@ import {
   _emitEditorEvent,
   _saveParticipants,
   isLibraryPath,
+  isLibrarySource,
+  isModuleFile,
   mirroredChange,
+  onLibraryRootsChanged,
   remoteChange,
   useEditorRegistry,
   type EditorDocContext,
 } from "@/editor/api";
 import { onPhoneReconnect, usePhoneRecovery } from "@/phone/session";
+import { inLinkedModule, useProjectRoots } from "@/platform/projectRoots";
 import { isUntitledUri, isVirtualUri } from "@/platform/virtualDocs";
 import { DocSync, type Scheduler, frameScheduler } from "../sync/DocSync";
 import type { DocBackend, DocDirtyEvent, LanguageInfo } from "../backend";
@@ -378,6 +382,14 @@ export class DocModel {
   private highlightRetries = 0;
   private saving: Promise<void> = Promise.resolve();
   private backendDirty: DocDirtyEvent | null = null;
+  /** The file itself is read-only, whether or not it is a library source. */
+  private fileReadOnly: boolean;
+  /** It was a linked module's file when last judged: only a change of that makes it read-only or editable. */
+  private moduleFile: boolean;
+  /** It became a library source, but stays editable until its unsaved edits are saved. */
+  private lockWhenSaved = false;
+  /** `isLibrarySource` when the editors' contributions were last configured for it. */
+  private librarySource: boolean;
   private meta: DocMeta;
 
   constructor(
@@ -399,6 +411,9 @@ export class DocModel {
     const uiMode = this.ownUiMode ?? this.info?.uiMode ?? null;
     this.desc = this.large ? null : findLanguageDescription(uiMode, info.path);
     this.language = loadedSupport(this.desc);
+    this.fileReadOnly = info.readOnly;
+    this.moduleFile = !this.virtual && isModuleFile(info.path);
+    this.librarySource = isLibrarySource({ path: info.path, virtual: this.virtual });
     this.meta = {
       doc: info.id,
       path: info.path,
@@ -513,7 +528,38 @@ export class DocModel {
   /** The file was made read-only or writable outside the IDE. */
   onBackendReadOnly(readOnly: boolean) {
     // Library sources stay read-only, as when they open.
-    this.setReadOnly(readOnly || (!this.virtual && isLibraryPath(this.path)));
+    this.setReadOnly(readOnly || (!this.virtual && isLibraryPath(this.path)), readOnly);
+  }
+
+  /** Follows the file into or out of a linked module's own; any other document stays as the user has it. */
+  syncReadOnly() {
+    if (this.closed || this.virtual) return;
+    const moduleFile = isModuleFile(this.path);
+    if (moduleFile === this.moduleFile) return;
+    this.moduleFile = moduleFile;
+    const library = isLibraryPath(this.path);
+    const readOnly = this.fileReadOnly || library;
+    const { banner, dirty } = this.meta;
+    // Unsaved edits could not be saved from a read-only document.
+    this.lockWhenSaved = readOnly && !this.meta.readOnly && (dirty || !this.sync.idle);
+    if (this.lockWhenSaved) return;
+    if (readOnly !== this.meta.readOnly) this.setReadOnly(readOnly, this.fileReadOnly);
+    else if (readOnly && (banner === null || banner === "readOnly")) {
+      const next = library ? null : "readOnly";
+      if (next !== banner) this.setMeta({ banner: next });
+    }
+  }
+
+  /** The library roots or the modules linked to the project changed: a file in such a module follows. */
+  libraryChanged() {
+    if (this.closed || this.virtual || !inLinkedModule(this.path)) return;
+    const wasReadOnly = this.meta.readOnly;
+    this.syncReadOnly();
+    const source = isLibrarySource({ path: this.path, virtual: false });
+    const reconfigure = source !== this.librarySource;
+    this.librarySource = source;
+    // Setting it read-only or editable has configured them.
+    if (reconfigure && wasReadOnly === this.meta.readOnly) for (const slot of this.slots) slot.syncContributions(true);
   }
 
   private applyBackendClean() {
@@ -526,6 +572,7 @@ export class DocModel {
     if (!this.meta.dirty || !this.sync.idle || this.sync.serverVersion !== version) return;
     this.modified.clear();
     this.setMeta({ dirty: false });
+    if (this.lockWhenSaved) this.onBackendReadOnly(this.fileReadOnly);
   }
 
   ctx(): EditorDocContext {
@@ -792,7 +839,9 @@ export class DocModel {
     }
   }
 
-  setReadOnly(readOnly: boolean) {
+  setReadOnly(readOnly: boolean, file = readOnly) {
+    this.fileReadOnly = file;
+    this.lockWhenSaved = false;
     if (readOnly === this.meta.readOnly) return;
     const banner = this.meta.banner;
     this.setMeta({
@@ -1161,7 +1210,7 @@ export interface ManagerHost {
 }
 
 /** An event that arrived while a document was opening, applied to its model once registered. */
-type OpeningEvent = { doc: DocId; version: number; apply: (model: DocModel) => void };
+type OpeningEvent = { doc: DocId; version: number | null; apply: (model: DocModel) => void };
 
 export class DocumentManager {
   readonly workspaceHistory = new WorkspaceHistory(
@@ -1179,7 +1228,8 @@ export class DocumentManager {
   private readonly creating = new Map<DocId, Promise<DocModel>>();
   /**
    * One list per first open of a path, from its `doc_open` request until its model is registered:
-   * the versioned events of that time, which another window's edits send before the model exists.
+   * the events of that time (another window's edits, a read-only change) that come before the model exists.
+   * Those about the text have its version.
    */
   private readonly openingEvents = new Set<OpeningEvent[]>();
   /** Language id → the indentation picker's last choice for that language's files. */
@@ -1218,9 +1268,10 @@ export class DocumentManager {
           m.setMeta({ encoding: e.encoding, hasBom: e.hasBom, lineEnding: e.lineEnding }),
         ),
       ) ?? (() => {}),
-      this.backend.onReadOnly?.((e) => this.modelsOf(e.doc).forEach((m) => m.onBackendReadOnly(e.readOnly))) ??
-        (() => {}),
+      this.backend.onReadOnly?.((e) => this.deliver(e.doc, null, (m) => m.onBackendReadOnly(e.readOnly))) ?? (() => {}),
       this.backend.onDirty((e) => this.deliver(e.doc, e.version, (m) => m.onBackendDirty(e))),
+      useProjectRoots.subscribe(() => this.libraryChanged()),
+      onLibraryRootsChanged(() => this.libraryChanged()),
     );
     let prev = useEditorRegistry.getState().contributions;
     this.disposers.push(
@@ -1269,7 +1320,8 @@ export class DocumentManager {
         if (model.closed || !info) continue;
         this.byId.set(info.id, model);
         model.resume(info);
-        for (const e of events) if (e.doc === info.id && e.version >= info.version) e.apply(model);
+        for (const e of events)
+          if (e.doc === info.id && (e.version === null || e.version >= info.version)) e.apply(model);
       }
     } finally {
       this.openingEvents.delete(events);
@@ -1308,7 +1360,11 @@ export class DocumentManager {
     return model ? [model] : [];
   }
 
-  private deliver(doc: DocId, version: number, apply: (model: DocModel) => void) {
+  private libraryChanged() {
+    for (const model of this.byId.values()) model.libraryChanged();
+  }
+
+  private deliver(doc: DocId, version: number | null, apply: (model: DocModel) => void) {
     this.modelsOf(doc).forEach(apply);
     for (const events of this.openingEvents) events.push({ doc, version, apply });
   }
@@ -1356,6 +1412,8 @@ export class DocumentManager {
       // A reopened file reuses this model; the ranges it touched before say nothing about the
       // text the new tab starts from, and only poison save-time whitespace trimming.
       if (!existing.getMeta().dirty) existing.modified.clear();
+      // Kept without a tab for its unsaved edits: a navigation can open it as a library source now.
+      if (!existing.inUse()) existing.syncReadOnly();
       return Promise.resolve(existing);
     }
     let p = this.opening.get(path);
@@ -1420,7 +1478,10 @@ export class DocumentManager {
           checkOpening(model);
           this.remember(model, path);
           // In arrival order; what the opened text already has (an older dirty state too) is skipped.
-          for (const e of events) if (e.doc === model.doc && e.version >= info.version) e.apply(model);
+          for (const e of events)
+            if (e.doc === model.doc && (e.version === null || e.version >= info.version)) e.apply(model);
+          // The linked modules can have arrived meanwhile.
+          model.libraryChanged();
           _emitEditorEvent({ type: "docOpened", doc: model.doc, path: model.path, language: info.language });
           return model;
         })();

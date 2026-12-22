@@ -40,7 +40,7 @@ import { maybeEditorService, type EditorInput, type MenuGroupContext } from "@/w
 import { notifyEach } from "@/platform/listeners";
 import { isSameOrInside } from "@/platform/paths";
 import { useProject } from "@/platform/project";
-import { rootOfPath } from "@/platform/projectRoots";
+import { inLinkedModule, rootOfPath } from "@/platform/projectRoots";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { cornerInset } from "@/editor/core/cm/cornerInset";
 export { iconAreaSource, mapLineStart, type IconAreaSource } from "@/editor/core/cm/iconArea";
@@ -1049,20 +1049,31 @@ export function packageLibraryRoots(): string[] {
   return [...libraryRoots.values()].flatMap((entry) => entry.packages);
 }
 
-export function isLibraryPath(path: string): boolean {
-  if (navigatedLibraryFiles.has(path)) return true;
+function inLibraryRoot(path: string): boolean {
   for (const { roots } of libraryRoots.values())
     for (const r of roots)
       if (path === r || (path.startsWith(r) && (r.endsWith("/") || path.charCodeAt(r.length) === 47))) return true;
   return false;
 }
 
-/** Whether `path` lies outside every folder of the open project (or workspace). */
+/** Whether `path` is a source file of a Maven module linked from outside the project folder, not of a library there. */
+export function isModuleFile(path: string): boolean {
+  if (!inLinkedModule(path) || libraryRootPaths().some((r) => isSameOrInside(path, r))) return false;
+  // Opened as a library source before its module was linked, or by a session saved then.
+  if (navigatedLibraryFiles.delete(path)) libraryNavigationOrigins.delete(path);
+  return true;
+}
+
+export function isLibraryPath(path: string): boolean {
+  return (navigatedLibraryFiles.has(path) && !isModuleFile(path)) || inLibraryRoot(path);
+}
+
+/** Whether `path` lies outside every folder of the open project (or workspace) and of the modules linked to it. */
 function outsideProject(path: string): boolean {
   const project = useProject.getState().project;
   if (!project) return false;
   const folders = project.workspace ? project.workspace.projects : [project.root];
-  return !folders.some((root) => isSameOrInside(path, root));
+  return !folders.some((root) => isSameOrInside(path, root)) && !isModuleFile(path);
 }
 
 /** Files outside the project that code navigation opened: library sources, shown read-only. */
@@ -1079,7 +1090,7 @@ const currentRoot = () => useProject.getState().project?.root ?? null;
  * other library files, the one it began in (Select In then picks that file's .NET project).
  */
 export function libraryNavigationOrigin(path: string): string | null {
-  return (originsRoot === currentRoot() && libraryNavigationOrigins.get(path)) || null;
+  return (originsRoot === currentRoot() && !isModuleFile(path) && libraryNavigationOrigins.get(path)) || null;
 }
 
 /** Marks `path` as a library source again, for a tab restored from a saved session. */
@@ -1108,7 +1119,9 @@ export async function openCodeLocation(
     const origin =
       from &&
       !isVirtualUri(from) &&
-      (libraryNavigationOrigins.get(from) ?? (navigatedLibraryFiles.has(from) ? null : from));
+      (isModuleFile(from)
+        ? from
+        : (libraryNavigationOrigins.get(from) ?? (navigatedLibraryFiles.has(from) ? null : from)));
     if (origin && origin !== path) libraryNavigationOrigins.set(path, origin);
     navigatedLibraryFiles.add(path);
   }

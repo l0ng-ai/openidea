@@ -27,6 +27,7 @@
     "--border-popup": "#2a333f",
     "--border-strong": "#36414f",
     "--border-window": "#36414f",
+    "--border-island": "transparent",
     "--control-off": "#515f72",
 
     // Text

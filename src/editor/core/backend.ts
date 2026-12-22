@@ -83,6 +83,10 @@ export interface DocBackend {
   onDirty(handler: (e: DocDirtyEvent) => void): () => void;
   /** Files changed on disk (used to refresh nothing but closed-file state). */
   onFsChanged?(handler: (e: { removed: string[] }) => void): () => void;
+  /** Entries came or went in excluded or git-ignored folders; their files stay out of `onFsChanged`. */
+  onExcludedDirsChanged?(handler: (e: { dirs: string[] }) => void): () => void;
+  /** Whether nothing is at `path` on disk; `false` when that can't be told. */
+  isMissing?(path: string): Promise<boolean>;
   /** A file changed on disk (or was deleted) while its buffer had unsaved changes, which the buffer kept. */
   onDiskConflict?(handler: (e: { doc: DocId; path: string; deleted: boolean }) => void): () => void;
   /** Load Changes from Disk: drops the buffer's unsaved changes and reads its file again. */
@@ -131,6 +135,12 @@ export const ipcBackend: DocBackend = {
   onPatched: (h) => onIdeEvent("docPatched", (e) => h(e)),
   onDirty: (h) => onIdeEvent("docDirty", (e) => h(e)),
   onFsChanged: (h) => onIdeEvent("fsChanged", (e) => h(e)),
+  onExcludedDirsChanged: (h) => onIdeEvent("excludedDirsChanged", (e) => h(e)),
+  isMissing: (path) =>
+    call(commands.fsEntryKind(path)).then(
+      () => false,
+      (e: unknown) => e instanceof IpcError && e.kind === "notFound",
+    ),
   onDiskConflict: (h) => onIdeEvent("docDiskConflict", (e) => h(e)),
   reloadDiscarding: async (doc) => void (await call(commands.docReloadFromDisk(doc))),
   onApplicationDeactivated: (h) => {

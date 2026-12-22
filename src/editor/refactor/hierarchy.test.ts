@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { HierarchyMembers, HierarchyRefactored, WorkspaceEdit } from "@/bindings";
+import { deferred } from "@/test/deferred";
 
 type Result = { status: "ok"; data: unknown } | { status: "error"; error: { kind: string; message: string } };
 const ok = (data: unknown): Result => ({ status: "ok", data });
@@ -12,6 +13,7 @@ let refactored: Result = ok(null);
 const lspHierarchyMembers = vi.fn(async () => members);
 const lspHierarchyRefactor = vi.fn(async () => refactored);
 const applyWorkspaceEdit = vi.fn(async () => ok(null));
+const cancelRequest = vi.fn(async () => undefined);
 vi.mock("@/platform/ipc", async (orig) => {
   const actual = await orig<typeof import("@/platform/ipc")>();
   return {
@@ -22,7 +24,7 @@ vi.mock("@/platform/ipc", async (orig) => {
       lspHierarchyMembers,
       lspHierarchyRefactor,
       applyWorkspaceEdit,
-      cancelRequest: vi.fn(async () => undefined),
+      cancelRequest,
     },
   };
 });
@@ -227,16 +229,98 @@ describe("Pull Members Up / Push Members Down", () => {
     refactored = done([]);
     await startHierarchyRefactoring(editor(), "pullUp");
     const request = useHierarchyDialog.getState().request!;
-    expect((await refactorHierarchy(request, "animal", [{ id: "bark", makeAbstract: false }], true)).status).toBe(
-      "done",
-    );
+    const run = new AbortController();
+    const choices = [{ id: "bark", makeAbstract: false }];
+    expect((await refactorHierarchy(request, "animal", choices, true, run.signal)).status).toBe("done");
     const popup = useLspPopup.getState().popup;
     expect(popup?.kind).toBe("preview");
     if (popup?.kind !== "preview") return;
     expect(popup.title).toBe("Pull Members Up from 'Dog'");
     expect(popup.summary.files).toBe(2);
     expect(applyWorkspaceEdit).not.toHaveBeenCalled();
+    // The dialog closes once the preview is open, which aborts its signal.
+    run.abort();
     popup.onConfirm();
     await vi.waitFor(() => expect(applyWorkspaceEdit).toHaveBeenCalledWith(EDIT));
+  });
+
+  describe("after the dialog is cancelled", () => {
+    async function start(preview = false) {
+      members = ok(INFO);
+      await startHierarchyRefactoring(editor(), "pullUp");
+      const request = useHierarchyDialog.getState().request!;
+      const run = new AbortController();
+      const refactor = () =>
+        refactorHierarchy(request, "animal", [{ id: "bark", makeAbstract: false }], preview, run.signal);
+      return { run, refactor };
+    }
+
+    /** Sends the request and cancels the dialog before the server answers with `answer`. */
+    async function cancelAtServer(answer: Result, preview = false) {
+      const reply = deferred<Result>();
+      lspHierarchyRefactor.mockImplementationOnce(() => reply.promise);
+      const { run, refactor } = await start(preview);
+      const outcome = refactor();
+      await vi.waitFor(() => expect(lspHierarchyRefactor).toHaveBeenCalled());
+      run.abort();
+      reply.resolve(answer);
+      return outcome;
+    }
+
+    it("cancels the server's request and ignores its late edit", async () => {
+      expect(await cancelAtServer(done([]))).toEqual({ status: "stay" });
+      expect(applyWorkspaceEdit).not.toHaveBeenCalled();
+      const [id] = lspHierarchyRefactor.mock.calls[0] as unknown as [number];
+      expect(cancelRequest).toHaveBeenCalledWith(id);
+    });
+
+    it("opens no preview for a late edit", async () => {
+      await cancelAtServer(done([]), true);
+      expect(useLspPopup.getState().popup).toBeNull();
+    });
+
+    it("asks nothing about late conflicts", async () => {
+      await cancelAtServer(done([{ severity: "error", message: "Not accessible" }]));
+      expect(ask).not.toHaveBeenCalled();
+    });
+
+    it("applies nothing when cancelled while the problems are shown", async () => {
+      refactored = done([{ severity: "error", message: "Not accessible" }]);
+      const reply = deferred<{ button: string }>();
+      ask.mockImplementationOnce(() => reply.promise);
+      const { run, refactor } = await start();
+      const outcome = refactor();
+      await vi.waitFor(() => expect(ask).toHaveBeenCalled());
+      run.abort();
+      reply.resolve({ button: "continue" });
+      expect(await outcome).toEqual({ status: "stay" });
+      expect(applyWorkspaceEdit).not.toHaveBeenCalled();
+    });
+
+    it("sends no request when cancelled beforehand", async () => {
+      refactored = done([]);
+      const { run, refactor } = await start();
+      run.abort();
+      expect(await refactor()).toEqual({ status: "stay" });
+      expect(lspHierarchyRefactor).not.toHaveBeenCalled();
+    });
+
+    it("reports no error from a cancelled request", async () => {
+      expect(await cancelAtServer(refused("The class changed"))).toEqual({ status: "stay" });
+    });
+
+    it("lets an edit that is already being applied finish", async () => {
+      refactored = done([]);
+      const reply = deferred<Result>();
+      applyWorkspaceEdit.mockImplementationOnce(() => reply.promise as Promise<ReturnType<typeof ok>>);
+      const { run, refactor } = await start();
+      const outcome = refactor();
+      await vi.waitFor(() => expect(applyWorkspaceEdit).toHaveBeenCalled());
+      run.abort();
+      reply.resolve(ok(null));
+      expect(await outcome).toEqual({ status: "done" });
+      expect(applyWorkspaceEdit).toHaveBeenCalledOnce();
+      expect(cancelRequest).not.toHaveBeenCalled();
+    });
   });
 });
