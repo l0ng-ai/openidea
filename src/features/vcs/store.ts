@@ -74,8 +74,6 @@ export interface VcsState {
   stashesLoaded: boolean;
   /** Bumped after each refresh; gutters re-query hunks when it changes. */
   version: number;
-  /** Roots covered by this version, even when rewriting a modified file left its status unchanged. */
-  refreshedRoots: string[];
   /** Git metadata changed, or the user requested fresh Log refs. */
   refsVersion: number;
   /** Per-repository ref version: advances only for repositories whose refs changed (or on manual refresh). */
@@ -113,7 +111,6 @@ const initial: VcsState = {
   stashes: [],
   stashesLoaded: false,
   version: 0,
-  refreshedRoots: [],
   refsVersion: 0,
   repoRefsVersion: {},
   serverRefsKeys: {},
@@ -737,7 +734,6 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
         useVcs.setState((st) => ({
           loading: false,
           version: st.version + 1,
-          refreshedRoots: scopedList ? [...new Set([...scopedList, ...changedRefRepos])] : st.roots,
           refsVersion: bumpRefsVersion ? st.refsVersion + 1 : st.refsVersion,
         }));
       }
@@ -783,14 +779,7 @@ export function refreshPathsNow(paths: readonly string[]): Promise<void> {
       const merged = current.statusLoaded ? mergeScoped(current.status, paths, fresh) : null;
       if (!merged) return false;
       applyStatus(merged, current.branch);
-      const refreshedRoots = new Set<string>();
-      for (const path of paths) {
-        const owner = repoOf(path);
-        if (owner) refreshedRoots.add(owner);
-        for (const root of current.roots)
-          if (root === path || root.startsWith(stripSlash(path) + "/")) refreshedRoots.add(root);
-      }
-      useVcs.setState((st) => ({ version: st.version + 1, refreshedRoots: [...refreshedRoots] }));
+      useVcs.setState((st) => ({ version: st.version + 1 }));
       return true;
     } catch {
       return false;

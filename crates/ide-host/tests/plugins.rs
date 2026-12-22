@@ -4745,6 +4745,26 @@ path = "templates/new.draw"
 }
 
 #[test]
+fn a_caret_effect_is_served_only_while_enabled() {
+    let f = fixture(Limits::default());
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/caret-effect");
+    let info = f.install(&package);
+    assert_eq!(info.status, PluginStatus::Static, "{:?}", info.error);
+    assert!(info.capabilities.is_empty());
+    let items = f.host.ui_items("caretEffects");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].key, "probe");
+    let page = f.host.web_page("caret-effect", "probe").unwrap();
+    let path = page.path.strip_prefix("caret-effect/").unwrap();
+    let file = f.host.web_file("caret-effect", path).unwrap();
+    assert!(file.mime.starts_with("text/html"));
+    assert!(std::str::from_utf8(&file.bytes).unwrap().contains("openidea.caret"));
+    f.host.set_enabled("caret-effect", false).unwrap();
+    assert!(f.host.ui_items("caretEffects").is_empty());
+    assert!(f.host.web_page("caret-effect", "probe").is_err());
+}
+
+#[test]
 fn a_progress_skin_is_projected_and_served_without_a_capability() {
     let f = fixture(Limits::default());
     let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/progress-bar");
@@ -8714,6 +8734,111 @@ fn actionable_decoration_requires_api_1_21() {
     let err = f.run("decorations", "actionable", Some("src/notes.txt")).unwrap_err();
     assert!(err.contains("set engines.openidea"), "{err}");
     assert!(err.contains("1.21"), "{err}");
+    let info = f.host.info_of("decorations").unwrap();
+    assert_eq!((info.status, info.stats.crashes), (PluginStatus::Active, 0), "the instance lives on");
+}
+
+/// API 1.26: font decorations carry typography overrides; unset dimensions stay
+/// unset, an empty override is dropped, and a style may be empty when font is set.
+#[test]
+fn font_decorations_carry_typography_and_partial_overrides() {
+    let f = fixture(Limits::default());
+    f.install(&sample("decorations"));
+    f.take_events();
+    f.run("decorations", "fonts", Some("src/notes.txt")).unwrap();
+    let sets = f.host.decoration_sets();
+    let set = &sets["decorations"][0];
+    assert_eq!((set.set_id.as_str(), set.tree), ("example", false));
+    assert_eq!(set.items.len(), 3);
+    let full = ide_plugin::DecorationFont {
+        family: Some(ide_plugin::DecorationFontFamily::Editor),
+        size_percent: Some(150),
+        weight: Some(ide_plugin::DecorationFontWeight::Bold),
+        style: Some(ide_plugin::DecorationFontStyle::Italic),
+    };
+    assert_eq!(set.items[0].font, Some(full.clone()));
+    assert_eq!(set.items[1].style, "", "an empty style is allowed when the item carries a font");
+    assert_eq!(
+        set.items[1].font,
+        Some(ide_plugin::DecorationFont {
+            weight: Some(ide_plugin::DecorationFontWeight::Semibold),
+            ..Default::default()
+        })
+    );
+    assert_eq!(set.items[2].font, None, "an empty font override is dropped");
+    let carried = f
+        .take_events()
+        .into_iter()
+        .find_map(|(_, e)| match e {
+            PluginEvent::DecorationsChanged { plugin_id, sets } if plugin_id == "decorations" => Some(sets),
+            _ => None,
+        })
+        .expect("DecorationsChanged emitted");
+    assert_eq!(carried[0].items[0].font, Some(full));
+    f.run("decorations", "clear", None).unwrap();
+    assert!(f.host.decoration_sets()["decorations"].is_empty());
+}
+
+/// API 1.26: inline labels carry typography overrides and their colors normalize as usual.
+#[test]
+fn label_fonts_carry_typography_and_colors() {
+    let f = fixture(Limits::default());
+    f.install(&sample("decorations"));
+    f.run("decorations", "label-fonts", Some("src/notes.txt")).unwrap();
+    let sets = f.host.decoration_sets();
+    let set = &sets["decorations"][0];
+    assert_eq!(set.items.len(), 2);
+    assert_eq!(set.items[0].label.as_deref(), Some("a"));
+    assert_eq!(set.items[0].range.start, ide_core::Pos { line: 0, col: 0 });
+    assert_eq!(set.items[0].range.start, set.items[0].range.end);
+    assert_eq!(
+        set.items[0].colors,
+        Some(ide_plugin::DecorationColors { foreground: Some("#101010".into()), background: Some("#fafafa".into()) })
+    );
+    assert_eq!(
+        set.items[0].font,
+        Some(ide_plugin::DecorationFont {
+            family: Some(ide_plugin::DecorationFontFamily::Ui),
+            size_percent: Some(80),
+            weight: Some(ide_plugin::DecorationFontWeight::Medium),
+            style: Some(ide_plugin::DecorationFontStyle::Normal),
+        })
+    );
+    assert_eq!(set.items[1].label.as_deref(), Some("s"));
+    assert_eq!(set.items[1].range.start, ide_core::Pos { line: 0, col: 4 });
+    assert_eq!(set.items[1].colors, None);
+    assert_eq!(
+        set.items[1].font,
+        Some(ide_plugin::DecorationFont { style: Some(ide_plugin::DecorationFontStyle::Italic), ..Default::default() })
+    );
+}
+
+/// API 1.26: a font size outside 50-200% fails the whole call and stores nothing.
+#[test]
+fn font_decoration_size_bounds_are_enforced() {
+    let f = fixture(Limits::default());
+    f.install(&sample("decorations"));
+    for mode in ["small", "large"] {
+        let err = f.run("decorations", "fonts-bad", Some(&format!("{mode} src/notes.txt"))).unwrap_err();
+        assert!(err.contains("50-200"), "{mode}: {err}");
+        assert!(f.host.decoration_sets().get("decorations").is_none_or(|s| s.is_empty()), "{mode}: nothing is stored");
+    }
+}
+
+/// API 1.26: a pre-1.26 `engines.openidea` is refused by `require_api` for font calls, not trapped.
+#[test]
+fn font_decorations_require_api_1_26() {
+    let f = fixture(Limits::default());
+    let pkg = f._tmp.path().join("decorations-125");
+    copy_dir(&sample("decorations"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let text = text.replace("engines.openidea = \"^1.26\"", "engines.openidea = \"^1.25\"");
+    std::fs::write(&manifest, text).unwrap();
+    f.install(&pkg);
+    let err = f.run("decorations", "fonts", Some("src/notes.txt")).unwrap_err();
+    assert!(err.contains("set engines.openidea"), "{err}");
+    assert!(err.contains("1.26"), "{err}");
     let info = f.host.info_of("decorations").unwrap();
     assert_eq!((info.status, info.stats.crashes), (PluginStatus::Active, 0), "the instance lives on");
 }

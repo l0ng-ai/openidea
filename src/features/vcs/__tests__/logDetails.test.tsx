@@ -50,7 +50,7 @@ describe("commit detail jobs", () => {
       const unsigned = commit("unsigned-expiration");
       api.batch.mockImplementation(async (_repo: string, ids: string[]) => ({
         status: "ok",
-        data: ids.map((id) => ({ signature: id === signed.id ? "E" : "N" })),
+        data: ids.map((id) => ({ containingBranches: [], signature: id === signed.id ? "E" : "N" })),
       }));
       await Promise.all([loadLogDetails(signed), loadLogDetails(unsigned)]);
       now.mockReturnValue(59_999);
@@ -85,6 +85,14 @@ describe("commit detail jobs", () => {
     await loadLogDetails(commit("retry-cancelled"));
     expect(api.batch).toHaveBeenCalledTimes(2);
   });
+  it("reports details without their branches as failed and asks again next time", async () => {
+    api.batch.mockResolvedValueOnce({ status: "ok", data: [{ message: "m", signature: "N" }] });
+    const { result, unmount } = renderHook(() => useCommitDetails(commit("malformed")));
+    await vi.waitFor(() => expect(result.current).toEqual({ details: null, error: true }));
+    unmount();
+    await expect(loadLogDetails(commit("malformed"))).resolves.toMatchObject({ containingBranches: [] });
+    expect(api.batch).toHaveBeenCalledTimes(2);
+  });
   it("batches rows and reuses results across log generations", async () => {
     const [a, b] = await Promise.all([loadLogDetails(commit("batch-a")), loadLogDetails(commit("batch-b"))]);
     expect([a.message, b.message]).toEqual(["batch-a", "batch-b"]);
@@ -111,7 +119,7 @@ describe("commit detail jobs", () => {
     expect(api.cancel).not.toHaveBeenCalled();
     b.abort();
     expect(api.cancel).toHaveBeenCalledWith(api.batch.mock.calls[0]![2]);
-    finish({ status: "ok", data: [{ message: "shared" }] });
+    finish({ status: "ok", data: [{ message: "shared", containingBranches: [] }] });
     await Promise.all([first, second]);
   });
 });

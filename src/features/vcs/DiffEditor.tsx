@@ -485,12 +485,11 @@ export interface DiffEditorProps {
   viewState?: DiffViewState;
   /** Immutable revision sides cached by a host so blocks scrolled back into view render synchronously. */
   sidesCache?: DiffSidesCache;
-  /** A fitted block takes its pending navigation once its panes are ready, even after a remount. */
-  combined?: {
-    take(): { move: "first" | "last" | 1 | -1; focus: boolean } | undefined;
-    file(dir: 1 | -1): void;
-    scroll(view: EditorView, pos: number): void;
-  };
+  /**
+   * The all-in-one diff's block it opened at: shows its first difference once loaded, then calls
+   * this, so the block comes back where it was left when scrolled away and back.
+   */
+  onFirstChangeShown?: () => void;
 }
 
 /** IntelliJ's files counter: the shown file's place in its chain. */
@@ -536,20 +535,11 @@ export function ResolvedDiffEditor({
   ) : (
     props.toolbarActions
   );
-  const combined = image ? undefined : props.combined;
   const text = data.middle ? (
-    <StagingDiff
-      key={input.key}
-      {...props}
-      combined={combined}
-      input={input}
-      toolbarActions={toolbarActions}
-      metadataLoading={loading}
-    />
+    <StagingDiff key={input.key} {...props} input={input} toolbarActions={toolbarActions} metadataLoading={loading} />
   ) : (
     <TwoPaneDiff
       {...props}
-      combined={combined}
       input={input}
       toolbarActions={toolbarActions}
       metadataLoading={loading}
@@ -585,7 +575,7 @@ function TwoPaneDiff({
   fit = false,
   viewState,
   sidesCache,
-  combined,
+  onFirstChangeShown,
   gitModes,
   metadataLoading,
 }: DiffEditorProps & { gitModes?: [string | null, string | null]; metadataLoading: boolean }) {
@@ -1483,9 +1473,12 @@ function TwoPaneDiff({
     [],
   );
 
-  // A standalone diff opens at its first difference unless given a line or an explicit edge.
+  // Reveal the requested line (or the first / last difference) once per request. Without either,
+  // a diff opens at its first difference, as IDEA's does; of the all-in-one diff's blocks, only the
+  // one it opened at.
   const revealed = useRef<string | null>(null);
-  const reveal = data.reveal ?? (data.line == null && !fit && !viewState ? "first" : undefined);
+  const reveal =
+    data.reveal ?? (data.line == null && (onFirstChangeShown || (!fit && !viewState)) ? "first" : undefined);
   const revealKey =
     data.line == null && !reveal ? null : `${input.key}:${data.line}:${data.col}:${data.lineSide}:${reveal}`;
   useEffect(() => {
@@ -1506,6 +1499,22 @@ function TwoPaneDiff({
     if (at === undefined) return;
     if (data.line != null) revealPos(v, at);
     else v.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
+    if (!data.reveal && data.line == null) onFirstChangeShown?.();
+    // A block of the all-in-one diff is scrolled by its host: the lines below the ones drawn have
+    // estimated heights, so the first scroll falls short. Scroll again until the change is drawn in view.
+    if (fit && data.line == null) {
+      const view = v;
+      const settle = (tries: number) =>
+        requestAnimationFrame(() => {
+          if (!view.dom.isConnected || tries === 0) return;
+          const at_ = Math.min(at!, view.state.doc.length);
+          const c = view.coordsAtPos(at_);
+          if (c && c.top >= 0 && c.bottom <= window.innerHeight) return;
+          view.dispatch({ effects: EditorView.scrollIntoView(at_, { y: "center" }) });
+          settle(tries - 1);
+        });
+      settle(5);
+    }
     // Keep keyboard navigation in the revealed pane after moving to another file.
     if (data.reveal || v === viewsRef.current?.a) v.focus();
     updateChunkInfo();
@@ -1558,18 +1567,15 @@ function TwoPaneDiff({
   const step = useCallback(
     (dir: 1 | -1) => {
       const views = viewsRef.current;
-      if (!views || (combined && (binary || error))) return combined?.file(dir);
+      if (!views) return;
       // Navigate in the focused pane of a side-by-side diff.
       const v = focusedSide.current === "a" && views.a ? views.a : views.b;
       const onA = v !== views.b;
       const chunks = getChunks(v.state)?.chunks ?? [];
       const head = v.state.selection.main.head;
       const start = (c: Chunk) => (onA ? c.fromA : c.fromB);
-      // CodeMirror wraps from anywhere inside the first chunk, including its end position.
-      const before = (c: Chunk) => (combined ? (onA ? c.toA : c.toB) : start(c)) < head;
-      const more = dir === 1 ? chunks.some((c) => start(c) > head) : chunks.some(before);
+      const more = dir === 1 ? chunks.some((c) => start(c) > head) : chunks.some((c) => start(c) < head);
       if (!more) {
-        if (combined) return combined.file(dir);
         const neighbour = chainNeighbour(input_, dir);
         if (!neighbour) return;
         if (pendingFile.current === dir) {
@@ -1593,7 +1599,6 @@ function TwoPaneDiff({
           // CodeMirror draws the caret only in a focused editor, so a difference reached from
           // the toolbar, a menu or F7 pressed after those would move an invisible caret.
           v.focus();
-          if (combined) return combined.scroll(v, selection.main.head);
           const scroll = (follow?: () => void) =>
             smoothScrollIntoView(v, selection.main.head, {
               scroller: views.merge && !views.panes ? views.merge.dom : v.scrollDOM,
@@ -1615,24 +1620,8 @@ function TwoPaneDiff({
       }
       updateChunkInfo();
     },
-    [updateChunkInfo, input_, openNeighbour, combined, binary, error],
+    [updateChunkInfo, input_, openNeighbour],
   );
-
-  useEffect(() => {
-    if (!combined || !shown || (!ready && !error)) return;
-    const request = combined.take();
-    if (!request) return;
-    if (!request.focus && (data.line != null || data.reveal)) return;
-    if (typeof request.move === "number") return step(request.move);
-    const view = viewsRef.current?.b;
-    if (!view || binary || error) return;
-    const chunks = getChunks(view.state)?.chunks;
-    const at = chunks?.at(request.move === "first" ? 0 : -1)?.fromB;
-    if (at == null) return;
-    view.dispatch({ selection: { anchor: at }, userEvent: "select.byChunk" });
-    if (request.focus) view.focus();
-    combined.scroll(view, at);
-  }, [combined, shown, ready, binary, error, step, data.line, data.reveal]);
 
   // A file-backed side is the source; for a diff of revisions (Git Log, Compare) the
   // working copy of the path is, while it exists. Probed once per diff.
@@ -1905,7 +1894,6 @@ function TwoPaneDiff({
     return true;
   };
   const file = (dir: 1 | -1) => {
-    if (combined) return combined.file(dir);
     void openNeighbour(dir);
   };
   // IntelliJ's files counter between Compare Previous File and Compare Next File ("2/5 files"):

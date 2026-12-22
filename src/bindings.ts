@@ -3686,12 +3686,6 @@ export const commands = {
 	author?: string | null,
 	authorDate?: string | null,
 } | null, IdeError>(__TAURI_INVOKE("vcs_review_apply_commit", { repo, request })),
-	/**  Page through a pinned first-parent range, oldest first. */
-	vcsReviewCommits: (repo: string, range: ReviewRange, offset: number, request: RequestId) => typedError<ReviewPage, IdeError>(__TAURI_INVOKE("vcs_review_commits", { repo, range, offset, request })),
-	/**  Line counts and review fingerprints for up to 100 files from a summary. */
-	vcsReviewDetails: (repo: string, endpoints: ReviewEndpoints, paths: ChangedFile[], request: RequestId) => typedError<ReviewFileDetail[], IdeError>(__TAURI_INVOKE("vcs_review_details", { repo, endpoints, paths, request })),
-	/**  Resolve the review base and count changes, optionally returning their paths. */
-	vcsReviewSummary: (repo: string, target: BranchReviewTarget, detail: ReviewDetail, request: RequestId) => typedError<ReviewSummary, IdeError>(__TAURI_INVOKE("vcs_review_summary", { repo, target, detail, request })),
 	vcsRevisionChildren: (repo: string | null, revision: string, directory: string) => typedError<string[], IdeError>(__TAURI_INVOKE("vcs_revision_children", { repo, revision, directory })),
 	vcsRevisionFiles: (repo: string | null, revision: string) => typedError<string[], IdeError>(__TAURI_INVOKE("vcs_revision_files", { repo, revision })),
 	/**
@@ -7917,12 +7911,6 @@ export type BranchRebasePlan = {
 	onto: string,
 };
 
-/**
- *  A range compares the first parent of its oldest commit to the newest
- *  commit, or to the working tree when it includes Uncommitted.
- */
-export type BranchReviewTarget = { kind: "all"; base: string | null } | { kind: "uncommitted" } | { kind: "range"; oldest: string; newest: string | null };
-
 export type BranchUpdate = BranchUpdate_Serialize | BranchUpdate_Deserialize;
 
 /**  What Update Selected did to one local branch. */
@@ -10568,6 +10556,57 @@ export type DecorationColors = {
 	background: string | null,
 };
 
+/**
+ *  Typography override of an editor decoration (API 1.26). Unset dimensions
+ *  keep the decoration's normal styling.
+ */
+export type DecorationFont = DecorationFont_Serialize | DecorationFont_Deserialize;
+
+/**  Font family of a decoration (API 1.26). */
+export type DecorationFontFamily = 
+/**  The editor's configured font family. */
+"editor" | 
+/**  The monospace font family. */
+"monospace" | 
+/**  The UI font family. */
+"ui";
+
+/**  Font style of a decoration (API 1.26). */
+export type DecorationFontStyle = "normal" | "italic";
+
+/**  Font weight of a decoration (API 1.26). */
+export type DecorationFontWeight = "normal" | "medium" | "semibold" | "bold";
+
+/**
+ *  Typography override of an editor decoration (API 1.26). Unset dimensions
+ *  keep the decoration's normal styling.
+ */
+export type DecorationFont_Deserialize = {
+	/**  Font family; `None` keeps the editor font. */
+	family?: DecorationFontFamily | null,
+	/**  Font size as a percentage of the editor font size, 50-200. */
+	sizePercent?: number | null,
+	/**  Font weight. */
+	weight?: DecorationFontWeight | null,
+	/**  Font style. */
+	style?: DecorationFontStyle | null,
+};
+
+/**
+ *  Typography override of an editor decoration (API 1.26). Unset dimensions
+ *  keep the decoration's normal styling.
+ */
+export type DecorationFont_Serialize = {
+	/**  Font family; `None` keeps the editor font. */
+	family?: DecorationFontFamily | null,
+	/**  Font size as a percentage of the editor font size, 50-200. */
+	sizePercent?: number | null,
+	/**  Font weight. */
+	weight?: DecorationFontWeight | null,
+	/**  Font style. */
+	style?: DecorationFontStyle | null,
+};
+
 /**  A plugin-owned editor or project-tree decoration set for one file. */
 export type DecorationSet = DecorationSet_Serialize | DecorationSet_Deserialize;
 
@@ -10614,6 +10653,8 @@ export type Decoration_Deserialize = {
 	 *  (an empty range) instead of marking it.
 	 */
 	label?: string | null,
+	/**  Typography override for the decoration (API 1.26 `set-fonts` / `set-label-fonts`). */
+	font?: DecorationFont_Deserialize | null,
 };
 
 /**  An editor decoration. */
@@ -10639,6 +10680,8 @@ export type Decoration_Serialize = {
 	 *  (an empty range) instead of marking it.
 	 */
 	label?: string | null,
+	/**  Typography override for the decoration (API 1.26 `set-fonts` / `set-label-fonts`). */
+	font?: DecorationFont_Serialize | null,
 };
 
 export type DefaultPushTarget = {
@@ -20156,33 +20199,10 @@ export type ReviewComment = {
 	date: string,
 };
 
-export type ReviewCommit = {
-	id: string,
-	parents: string[],
-	subject: string,
-};
-
-export type ReviewDetail = "count" | "files";
-
-/**  A missing left side is the empty tree. A missing right side is the worktree. */
-export type ReviewEndpoints = {
-	from: string | null,
-	to: string | null,
-};
-
 export type ReviewFile = {
 	name: string,
 	comparisonKey: string,
 	status: ReviewStatus,
-};
-
-export type ReviewFileDetail = {
-	path: string,
-	added: number | null,
-	removed: number | null,
-	/**  Missing for files that could not be fully read within the preview limits. */
-	viewed: string | null,
-	snapshot: string | null,
 };
 
 export type ReviewModel = {
@@ -20191,22 +20211,6 @@ export type ReviewModel = {
 	toolbar: ViewButton[],
 	status: string | null,
 };
-
-export type ReviewPage = {
-	total: number,
-	commits: ReviewCommit[],
-};
-
-/**
- *  A first-parent walk. For parent N of a merge, exclude the preceding parents
- *  as well as everything already excluded by the enclosing walk.
- */
-export type ReviewRange = {
-	tip: string,
-	exclude: string[],
-};
-
-export type ReviewReason = "unborn" | "detached" | "onBase" | "missingBase" | "noCommonAncestor";
 
 export type ReviewReply = { kind: "mounted"; value: string } | { kind: "fallback" } | { kind: "model"; value: ReviewModel } | { kind: "message"; value: string } | { kind: "diff"; value: FileDiff } | { kind: "opened"; value: {
 	diff: FileDiff,
@@ -20229,17 +20233,6 @@ export type ReviewRow = {
 export type ReviewSide = "left" | "right";
 
 export type ReviewStatus = "added" | "modified" | "deleted" | "renamed" | "copied" | "untracked" | "conflicted" | "typeChanged";
-
-export type ReviewSummary = {
-	head: string | null,
-	branch: string | null,
-	base: string | null,
-	mergeBase: string | null,
-	reason: ReviewReason | null,
-	endpoints: ReviewEndpoints,
-	total: number,
-	files: ChangedFile[] | null,
-};
 
 export type ReviewTarget = {
 	rowKey: string,

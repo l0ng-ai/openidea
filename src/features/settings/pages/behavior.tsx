@@ -12,13 +12,14 @@ import { useFormFactor } from "@/platform/formFactor";
 import { shortcutLabel } from "@/platform/keymap";
 import { usePlatform, webkitGtkAtLeast } from "@/platform/platformInfo";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
 import type { LocalDataInfo } from "@/bindings";
 import { notifications } from "@/workbench/contributions";
 import { ZOOM_LIMITS } from "@/platform/zoom";
 import { customSchemes } from "@/platform/colorScheme";
 import { formatTimestamp } from "@/platform/dateFormat";
 import { Button, Checkbox, IconButton, Input, List, Popup, type SelectOption, T } from "@/ui";
-import { NOTIFICATION_GROUPS } from "@/workbench/notificationStore";
+import { NOTIFICATION_GROUPS, projectMutedNotifications, restoreInProject } from "@/workbench/notificationStore";
 import {
   ColorSwatches,
   FormGroup,
@@ -29,7 +30,7 @@ import {
   SettingToggle,
   Toggle,
 } from "../components/Form";
-import { useLabelMatch, useSearchQuery, useSetting } from "../components/context";
+import { useLabelMatch, usePageContext, useSearchQuery, useSetting, useSettingsFormFor } from "../components/context";
 import {
   HIBERNATE_TAB_MINUTES_LIMITS,
   IDLE_LIMITS,
@@ -1206,9 +1207,34 @@ const DISPLAY_OPTIONS: SelectOption<NotificationDisplay>[] = [
   { value: "none", label: "No popup" },
 ];
 
+/** Notifications muted in the open project: kept outside the settings files, restored on Apply like the rest. */
+function useProjectMuted() {
+  const { pageId, scope } = usePageContext();
+  const root = useProject((s) => s.project?.root);
+  const saved = projectMutedNotifications(root);
+  return useSettingsFormFor(pageId, scope).useExternal("mutedInProject", saved, async (kept) => {
+    if (!root) return kept;
+    const ids = new Set(kept.map((m) => m.id));
+    return restoreInProject(root, new Set(saved.filter((m) => !ids.has(m.id)).map((m) => m.id)));
+  });
+}
+
 function NotificationGroups() {
   const [groups, setGroups] = useSetting<Record<string, NotificationGroupValid>>("notifications.groups");
   const [muted, setMuted] = useSetting<MutedNotificationValid[]>("notifications.muted");
+  const projectMuted = useProjectMuted();
+  const mutedRows = [
+    ...muted.map((entry) => ({
+      entry,
+      scope: "Global",
+      restore: () => setMuted(muted.filter((x) => x.id !== entry.id)),
+    })),
+    ...projectMuted.value.map((entry) => ({
+      entry,
+      scope: "This project",
+      restore: () => projectMuted.set(projectMuted.value.filter((x) => x.id !== entry.id)),
+    })),
+  ];
   const query = useSearchQuery();
   const [selection, setSelection] = useState({ query: "", index: 0 });
   const matched = NOTIFICATION_GROUPS.findIndex((group) => labelMatches(group.title, query));
@@ -1259,18 +1285,19 @@ function NotificationGroups() {
           />
         </section>
       </div>
-      {muted.length > 0 && (
+      {mutedRows.length > 0 && (
         <section className={styles.mutedNotifications} aria-label={tx("Muted notifications")}>
           <h4 className={styles.notificationTitle}>
             <T>Muted notifications</T>
           </h4>
           <ul className={styles.mutedNotificationList}>
-            {muted.map((entry) => (
-              <li key={entry.id} className={styles.mutedNotificationRow}>
+            {mutedRows.map(({ entry, scope, restore }) => (
+              <li key={`${scope}:${entry.id}`} className={styles.mutedNotificationRow}>
                 <span className={styles.mutedNotificationId} title={entry.id}>
                   {entry.verbatim ? entry.title : tx(entry.title)}
                 </span>
-                <Button size="small" onClick={() => setMuted(muted.filter((x) => x.id !== entry.id))}>
+                <span className={styles.mutedNotificationScope}>{tx(scope)}</span>
+                <Button size="small" onClick={restore}>
                   <T>Restore</T>
                 </Button>
               </li>

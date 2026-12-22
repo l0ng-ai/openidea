@@ -1080,6 +1080,60 @@ pub struct InlineLabel {
     pub text: String,
     pub colors: Option<DecorationColors>,
 }
+/// Font family of a decoration (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecorationFontFamily {
+    /// The editor's configured font family.
+    Editor,
+    /// The monospace font family.
+    Monospace,
+    /// The UI font family.
+    Ui,
+}
+/// Font weight of a decoration (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecorationFontWeight {
+    Normal,
+    Medium,
+    Semibold,
+    Bold,
+}
+/// Font style of a decoration (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecorationFontStyle {
+    Normal,
+    Italic,
+}
+/// Typography override of an editor decoration (API 1.26). Unset dimensions keep
+/// the decoration's normal styling.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DecorationFont {
+    pub family: Option<DecorationFontFamily>,
+    /// Percentage of the editor font size, 50-200.
+    pub size_percent: Option<u16>,
+    pub weight: Option<DecorationFontWeight>,
+    pub style: Option<DecorationFontStyle>,
+}
+/// An editor annotation with typography overrides (API 1.26).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontDecoration {
+    pub range: Range,
+    pub style: String,
+    pub hover: Option<String>,
+    pub after: Option<String>,
+    pub markdown_hover: Option<String>,
+    pub colors: Option<DecorationColors>,
+    pub actions: Vec<CardAction>,
+    pub font: Option<DecorationFont>,
+}
+/// An inline label with typography overrides (API 1.26).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontInlineLabel {
+    pub position: Position,
+    pub text: String,
+    pub colors: Option<DecorationColors>,
+    pub font: Option<DecorationFont>,
+}
 /// A hover-card action button (API 1.21): runs one of this plugin's declared commands
 /// as if the user ran it from Find Action, then closes the card. No new capability.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1236,6 +1290,20 @@ pub struct ProjectStructure {
     pub excluded: Vec<String>,
     pub libraries: Vec<StructureLibrary>,
     pub modules: Vec<StructureModule>,
+}
+
+/// Script libraries a plugin contributes with [`crate::Project::set_script_libraries`]
+/// (API 1.26): what JavaScript and TypeScript code without a `tsconfig.json` /
+/// `jsconfig.json` knows beyond its own files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScriptLibraries {
+    /// Absolute paths of `.d.ts` / `.js` files the plugin may read, at most 1,000.
+    pub files: Vec<String>,
+    /// TypeScript's own libraries as in `compilerOptions.lib` (`ES2020`, `DOM`). Empty keeps
+    /// the default, which includes the DOM.
+    pub lib: Vec<String>,
+    /// Files without `import` / `export` share one global scope.
+    pub shared_globals: bool,
 }
 
 /// A library of a [`ProjectStructure`]: jars or class folders with their sources.
