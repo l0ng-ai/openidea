@@ -369,9 +369,18 @@ fn prepare_plan(mut plan: compile::BuildPlan, root: &Path, settings: &Settings) 
             extras: Default::default(),
         };
         config.extras.module = Some(ide_core::ipc_path::to_ipc(&step.cwd));
+        // go_steps sets a default workspace for out-of-tree members. Keep explicit overrides.
+        if kind == "go"
+            && config.env.contains_key("GOWORK")
+            && (settings.languages.go.modules.env.get("GOWORK").is_some_and(|v| !v.trim().is_empty())
+                || ide_core::process::host_var_os_in(&step.cwd, "GOWORK").is_some())
+        {
+            config.env.remove("GOWORK");
+        }
         ide_sdk::apply::apply_to_run_configs(std::slice::from_mut(&mut config), root, settings);
         if kind == "go" {
             config.extras.params.insert("useTags".into(), "true".into());
+            ide_sdk::go::check_run_sdk(root, &config)?;
             ide_sdk::go::apply_to_run(&mut config, &settings.languages.go.build_tags);
         }
         step.program = config.command;
@@ -3085,6 +3094,38 @@ mod build_tool_settings_tests {
         assert_eq!(built.system, compile::BuildSystem::Go);
         assert!(built.success, "{:?}", built.messages);
         assert_eq!(*steps.lock().unwrap(), [root.join("services/team/notes/api"), root.join("shared")]);
+    }
+
+    #[test]
+    fn go_build_reports_the_configured_sdk_and_the_required_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let go = root.join("sdk/bin").join(format!("go{}", std::env::consts::EXE_SUFFIX));
+        std::fs::create_dir_all(go.parent().unwrap()).unwrap();
+        std::fs::write(&go, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&go, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(root.join("sdk/VERSION"), "go1.24.13").unwrap();
+        std::fs::write(root.join("go.mod"), "module demo\ngo 1.25.2\n").unwrap();
+        let mut settings = Settings::default();
+        settings.languages.go.goroot = "sdk".into();
+        settings.languages.go.modules.env.insert("GOWORK".into(), "off".into());
+        settings.languages.go.modules.env.insert("GOTOOLCHAIN".into(), "local".into());
+        let plan = compile::plan(
+            root,
+            &Default::default(),
+            BuildKind::Build,
+            None,
+            None,
+            None,
+            &ide_core::CancellationToken::new(),
+        )
+        .unwrap();
+        let err = prepare_plan(plan, root, &settings).unwrap_err();
+        assert!(err.message.contains("1.24.13") && err.message.contains("1.25.2"), "{err}");
     }
 
     #[test]

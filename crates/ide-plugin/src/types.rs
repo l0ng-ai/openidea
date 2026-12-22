@@ -290,6 +290,10 @@ pub enum EventKind {
     VcsChanged,
     /// Problems of the window's files changed (a language server or a report).
     ProblemsChanged,
+    /// Problems of specific files changed (API 1.26): JSON `{paths, full}`.
+    /// `paths` are bounded, deduplicated workspace paths; `full` asks for a full
+    /// `problems` refresh when the change cannot be described by paths.
+    ProblemsChangedPaths,
     /// A project was closed (or its window closed): the project root path.
     ProjectClosed,
     /// Paths outside the project watched with `events.watch-paths` changed (API 1.18).
@@ -314,7 +318,7 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 31] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
@@ -336,6 +340,7 @@ impl EventKind {
         Self::ActionPerformed,
         Self::VcsChanged,
         Self::ProblemsChanged,
+        Self::ProblemsChangedPaths,
         Self::ProjectClosed,
         Self::WatchedFilesChanged,
         Self::ProjectTreeExpanded,
@@ -370,6 +375,7 @@ impl EventKind {
             Self::ActionPerformed => "action-performed",
             Self::VcsChanged => "vcs-changed",
             Self::ProblemsChanged => "problems-changed",
+            Self::ProblemsChangedPaths => "problems-changed-paths",
             Self::ProjectClosed => "project-closed",
             Self::WatchedFilesChanged => "watched-files-changed",
             Self::ProjectTreeExpanded => "project-tree-expanded",
@@ -596,6 +602,21 @@ pub struct RunOutputEvent {
     pub text: String,
 }
 
+/// Paths whose problems changed, delivered to `problems-changed-paths`
+/// subscribers (API 1.26).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProblemsChangedPathsEvent {
+    /// Deduplicated workspace paths whose problems changed.
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// The host could not name the changed files (for example a local
+    /// diagnostics update or a burst above the path bound): re-read all
+    /// problems with `problems(None)`.
+    #[serde(default)]
+    pub full: bool,
+}
+
 /// A workbench event delivered to plugins.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", tag = "kind", content = "value")]
@@ -624,6 +645,9 @@ pub enum WorkbenchEvent {
     VcsChanged(String),
     /// Problems of the window's files changed; plugins re-read `problems`.
     ProblemsChanged,
+    /// Problems of specific files changed (API 1.26); plugins re-read those
+    /// paths with `problems(Some(path))` or everything on `full`.
+    ProblemsChangedPaths(ProblemsChangedPathsEvent),
     /// A project closed (API 1.18); payload is the canonical absolute root path.
     ProjectClosed(String),
     /// Changes to paths outside the project watched with `events.watch-paths` (API 1.18);
@@ -671,6 +695,7 @@ impl WorkbenchEvent {
             Self::ActionPerformed(_) => EventKind::ActionPerformed,
             Self::VcsChanged(_) => EventKind::VcsChanged,
             Self::ProblemsChanged => EventKind::ProblemsChanged,
+            Self::ProblemsChangedPaths(_) => EventKind::ProblemsChangedPaths,
             Self::ProjectClosed(_) => EventKind::ProjectClosed,
             Self::WatchedFilesChanged(_) => EventKind::WatchedFilesChanged,
             Self::ProjectTreeExpanded(_) => EventKind::ProjectTreeExpanded,
@@ -1618,6 +1643,16 @@ pub struct StructureContribution {
     pub excluded: Vec<String>,
     pub libraries: Vec<StructureLibrary>,
     pub modules: Vec<StructureModule>,
+}
+
+/// Script libraries a plugin contributes (`project-structure.set-script-libraries`, API 1.26).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScriptLibraries {
+    /// Real paths the plugin may read.
+    pub files: Vec<PathBuf>,
+    /// `compilerOptions.lib` names.
+    pub lib: Vec<String>,
+    pub shared_globals: bool,
 }
 
 /// A library of a [`StructureContribution`].

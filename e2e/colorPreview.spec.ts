@@ -77,6 +77,13 @@ test("a Vue style block below a long template doesn't shift the code, idle or sc
   workbench: page,
 }) => {
   await stubDesktop(page);
+  // Stop the clock the parse budget reads until the editor shows: a slow runner can't run out of it.
+  // Not page.clock, which would also replace the idle callbacks the background parse below runs in.
+  const realNow = await page.evaluateHandle(() => Date.now);
+  await page.evaluate(() => {
+    const opened = Date.now();
+    Date.now = () => opened;
+  });
   await page.evaluate(async () => {
     const backendPath = "/src/editor/core/backend.ts";
     const contributionsPath = "/src/workbench/contributions.ts";
@@ -110,6 +117,9 @@ test("a Vue style block below a long template doesn't shift the code, idle or sc
   const swatches = page.locator(".cm-gutter.cm-openidea-gutter-colors span[title]");
   const content = page.locator(".cm-content");
   await expect(content).toContainText("Line 0");
+  await page.evaluate((now) => {
+    Date.now = now;
+  }, realNow);
   await expect(swatches).toHaveCount(0);
   const left = (await content.boundingBox())!.x;
   // The background parse reaching the style block doesn't widen the gutter either (#9019).

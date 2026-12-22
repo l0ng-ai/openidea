@@ -10,6 +10,7 @@ activation = ["on-command:*"]
 
 [capabilities]
 required = ["project.read"]
+optional = ["events"]
 
 [[contributes.commands]]
 id = "publish"
@@ -34,6 +35,22 @@ title = "Decorations: Continue"
 [[contributes.commands]]
 id = "clear"
 title = "Decorations: Clear"
+
+[[contributes.commands]]
+id = "subscribe-problems-paths"
+title = "Decorations: Subscribe to Problems Paths"
+
+[[contributes.commands]]
+id = "subscribe-problems"
+title = "Decorations: Subscribe to Problems"
+
+[[contributes.commands]]
+id = "drain-problems"
+title = "Decorations: Drain Problems Events"
+
+[[contributes.commands]]
+id = "read-problems"
+title = "Decorations: Read Problems"
 
 [[contributes.commands]]
 id = "fonts"

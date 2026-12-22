@@ -72,7 +72,7 @@ describe("the Git feature's actions for a Subversion working copy", () => {
 
   it("goes by any Git repository for what spans the project", () => {
     withActions(() => {
-      for (const id of ["vcs.stash", "vcs.unstash", "vcs.newWorktree", "vcs.worktrees"]) {
+      for (const id of ["vcs.stash", "vcs.unstash", "vcs.newWorktree", "vcs.worktrees", "vcs.reviewChanges"]) {
         const action = getAction(id)!;
         expect(isActionVisible(action, SVN), id).toBe(false);
         // A Subversion root selected in a project that also has a Git repository.

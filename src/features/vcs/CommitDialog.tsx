@@ -162,7 +162,7 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
                   <div className={styles.changes}>
                     <ChangelistChooser />
                     <div className={styles.tree}>
-                      <ChangesTree mode="dialog" />
+                      <ChangesTree mode="dialog" runner={runner} />
                     </div>
                     {legend.length > 0 && (
                       <div className={styles.legend} role="status" aria-label={tx("Included changes")}>

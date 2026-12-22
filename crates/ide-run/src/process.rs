@@ -273,18 +273,24 @@ const SHELL_CHARS: &[char] = &[
     '\n',
 ];
 
-fn needs_quoting(s: &str) -> bool {
-    s.is_empty() || s.contains(char::is_whitespace) || s.contains(SHELL_CHARS)
+fn needs_quoting(s: &str, windows: bool) -> bool {
+    s.is_empty()
+        || s.contains(char::is_whitespace)
+        || s.chars().any(|c| SHELL_CHARS.contains(&c) && !(windows && c == '\\'))
 }
 
-fn quote(s: &str) -> String {
-    if !needs_quoting(s) {
+fn quote_for(s: &str, windows: bool) -> String {
+    if !needs_quoting(s, windows) {
         s.to_owned()
-    } else if cfg!(windows) {
+    } else if windows {
         format!("\"{}\"", s.replace('"', "\\\""))
     } else {
         format!("'{}'", s.replace('\'', "'\\''"))
     }
+}
+
+fn quote(s: &str) -> String {
+    quote_for(s, cfg!(windows))
 }
 
 pub(crate) fn invocation(config: &RunConfig, cwd: &Path) -> Invocation {
@@ -2040,6 +2046,16 @@ mod tests {
             allow_parallel: false,
             extras: Default::default(),
         }
+    }
+
+    #[test]
+    fn quote_leaves_plain_windows_paths_unquoted() {
+        let win_python = r"C:\project\.venv\Scripts\python.exe";
+        assert_eq!(quote_for(win_python, true), win_python);
+        assert_eq!(quote_for(win_python, false), format!("'{win_python}'"));
+        assert_eq!(quote_for(r"C:\Program Files\Python\python.exe", true), r#""C:\Program Files\Python\python.exe""#);
+        assert_eq!(quote_for("a|b", true), r#""a|b""#);
+        assert_eq!(quote_for("", true), r#""""#);
     }
 
     #[test]

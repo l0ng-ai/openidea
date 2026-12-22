@@ -1,0 +1,41 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; background: transparent; overflow: hidden; }
+  .caret {
+    position: absolute;
+    background: var(--openidea-accent);
+    box-shadow: 0 0 3px var(--openidea-accent);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .moving { transition: transform 70ms ease-out; }
+  }
+</style>
+</head>
+<body>
+<div id="surface"></div>
+<script>
+  const surface = document.getElementById("surface");
+  let previous;
+  openidea.caret.render(({ carets, width, height, scrollLeft, scrollTop }) => {
+    const layout = [width, height, scrollLeft, scrollTop, carets.length].join("/");
+    const animate = previous === layout && openidea.theme?.vars["--openidea-reduce-motion"] !== "1";
+    previous = layout;
+    if (carets.length !== surface.childElementCount) {
+      surface.replaceChildren(...carets.map(() => document.createElement("div")));
+    }
+    carets.forEach(({ x, y, width, height, primary }, i) => {
+      const node = surface.children[i];
+      node.className = animate ? "caret moving" : "caret";
+      node.style.width = width + "px";
+      node.style.height = height + "px";
+      node.style.transform = `translate(${x}px, ${y}px)`;
+      node.style.opacity = primary ? "1" : "0.8";
+    });
+    return carets.length > 0;
+  });
+</script>
+</body>
+</html>

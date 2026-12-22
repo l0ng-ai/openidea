@@ -266,7 +266,12 @@ fn java_analyzer_libraries(
 }
 
 /// Selects the same managed Vue executable for Volar and the vtsls companion plugin.
-fn configure_vue_release(settings: &mut ide_core::settings::Settings, project_root: &Path, app_data: &Path) {
+fn configure_vue_release(
+    cfg: &mut ide_language::LanguageServerConfig,
+    settings: &mut ide_core::settings::Settings,
+    project_root: &Path,
+    app_data: &Path,
+) {
     let name = ide_tools::vue::SERVER;
     if settings.tool_path(name).is_some()
         || settings.language_servers.get(name).is_some_and(|entry| !entry.command.trim().is_empty())
@@ -275,6 +280,9 @@ fn configure_vue_release(settings: &mut ide_core::settings::Settings, project_ro
     }
     let release = ide_tools::vue::release(Some(project_root), &settings.tool_downloads.vue_language_server_version);
     if release != "latest" {
+        if cfg.name == name {
+            cfg.install_hint = Some(ide_tools::vue::install_hint(release));
+        }
         let path = ide_tools::vue::managed_command(app_data, release);
         settings
             .tools
@@ -402,7 +410,7 @@ impl Host {
                 let root = member.as_deref().unwrap_or(window_root);
                 let build_cache = caches.join(project_key(window_root)).join("build");
                 if matches!(cfg.name.as_str(), "vue-language-server" | "vtsls" | "typescript-language-server") {
-                    configure_vue_release(&mut effective, root, &data_dir);
+                    configure_vue_release(cfg, &mut effective, root, &data_dir);
                 }
                 ide_sdk::apply::server_launch_overrides(cfg, &effective);
                 ide_sdk::apply::configure_server_with_trust(cfg, root, server_root, &effective, workspace_trust);
@@ -438,6 +446,8 @@ impl Host {
                     // Before anything reads the install the command resolves to.
                     let managed = ide_tools::tools_dir(&data_dir).join("jdtls").join("bin").join("jdtls");
                     ide_sdk::jdtls::skip_plain_launcher_wrappers(cfg, &managed);
+                }
+                if matches!(cfg.name.as_str(), "jdtls" | "java-analyzer") {
                     // A workspace member keeps its build model under its own key (Build Project).
                     let cache = match &member {
                         Some(member) if member != window_root => build_cache.join(crate::project::project_key(member)),
@@ -445,6 +455,7 @@ impl Host {
                     };
                     let profiles = ide_build::maven_profiles(&cache);
                     ide_sdk::maven_profiles::configure_jdtls(cfg, root, &effective, &profiles, &cache);
+                    ide_sdk::maven_profiles::configure_java_analyzer(cfg, &effective, &profiles);
                     ide_sdk::maven_profiles::configure_offline(cfg, ide_build::maven_offline(&cache));
                 }
                 ide_sdk::java::cap_java_home(cfg, &ide_sdk::java::installed_jdks());
@@ -4469,8 +4480,11 @@ mod vue_release_tests {
         std::fs::write(root.join("package.json"), r#"{"dependencies":{"vue":"^2.7.16"}}"#).unwrap();
         let app_data = root.join("data");
         let mut settings = ide_core::settings::Settings::default();
-        configure_vue_release(&mut settings, root, &app_data);
         let name = ide_tools::vue::SERVER;
+        let mut cfg: ide_language::LanguageServerConfig =
+            serde_json::from_value(serde_json::json!({ "name": name, "command": name })).unwrap();
+        configure_vue_release(&mut cfg, &mut settings, root, &app_data);
+        assert_eq!(cfg.install_hint, Some(ide_tools::vue::install_hint("3.0.x")));
         assert_eq!(
             ide_sdk::apply::tool_command(root, &settings, name),
             Some(ide_tools::vue::managed_command(&app_data, "3.0.x")),
@@ -4478,15 +4492,27 @@ mod vue_release_tests {
 
         let mut settings = ide_core::settings::Settings::default();
         settings.tool_downloads.vue_language_server_version = "3.1.2".into();
-        configure_vue_release(&mut settings, root, &app_data);
+        configure_vue_release(&mut cfg, &mut settings, root, &app_data);
+        assert_eq!(cfg.install_hint, Some(ide_tools::vue::install_hint("3.1.2")));
         assert_eq!(
             ide_sdk::apply::tool_command(root, &settings, name),
             Some(ide_tools::vue::managed_command(&app_data, "3.1.2")),
         );
 
         settings.tools.get_mut(name).unwrap().path = "custom-vue".into();
-        configure_vue_release(&mut settings, root, &app_data);
+        cfg.install_hint = None;
+        configure_vue_release(&mut cfg, &mut settings, root, &app_data);
+        assert_eq!(cfg.install_hint, None);
         assert_eq!(ide_sdk::apply::tool_command(root, &settings, name), Some(root.join("custom-vue")));
+
+        let mut settings = ide_core::settings::Settings::default();
+        cfg.name = "vtsls".into();
+        configure_vue_release(&mut cfg, &mut settings, root, &app_data);
+        assert_eq!(cfg.install_hint, None);
+        assert_eq!(
+            ide_sdk::apply::tool_command(root, &settings, name),
+            Some(ide_tools::vue::managed_command(&app_data, "3.0.x"))
+        );
     }
 }
 

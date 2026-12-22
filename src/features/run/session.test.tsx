@@ -602,6 +602,25 @@ describe("plugin test selection launches", () => {
 });
 
 describe("Go SDK recovery", () => {
+  it("offers settings when the project needs a newer SDK before the process starts", async () => {
+    const notify = vi.fn();
+    provideNotificationService({ notify });
+    const message = "go.mod requires Go 1.25.1, but the selected SDK is Go 1.24.0";
+    vi.stubGlobal("__TAURI_INTERNALS__", { transformCallback: () => 1 });
+    const start = vi.spyOn(commands, "runStart").mockResolvedValue({
+      status: "error",
+      error: { kind: "invalidInput", message, data: { type: "tool", tool: "go", missing: false } },
+    });
+    try {
+      const session = await startRun(config("go", { kind: "go", command: "go", args: ["run", "."] }));
+      expect(session?.status).toBe("failed");
+      expect(notify.mock.calls[0]![0]).toMatchObject({ body: message, actions: [{ label: "Go Settings…" }] });
+    } finally {
+      start.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([
     ["mise ERROR No version is set for shim: go", "go", 1, true],
     ["No version is set for shim: go", "shell", 1, false],

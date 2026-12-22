@@ -544,6 +544,17 @@ fn resolve_gradle_preview_model(
     Ok((Some(extracted), false))
 }
 
+/// Fails a Compose preview that has no Gradle model and so no classpath (a project not synced yet,
+/// a render racing a sync): the worker would report the missing model as a missing `ui-tooling`.
+fn require_preview_model(model: Option<&PreviewGradleModel>, ctx: &ResolvedLayoutContext) -> IdeResult<()> {
+    if model.is_none() && ctx.classpath.is_empty() {
+        return Err(IdeError::unavailable(
+            "The Gradle build model for this file is not ready yet. Refresh the preview to try again.",
+        ));
+    }
+    Ok(())
+}
+
 /// If a subproject (e.g. a KMP feature module) omitted `ui-tooling` on its own runtime classpath,
 /// borrow the standard `ui-tooling*.jar` already resolved by a sibling module in the same Gradle build.
 fn apply_sibling_ui_tooling_fallback(project: &Project, file_path: &Path, ctx: &mut ResolvedLayoutContext) {
@@ -1117,6 +1128,7 @@ pub async fn android_preview_render(
                     apply_sibling_ui_tooling_fallback(&project, &req.file_path, &mut ctx);
                     apply_overlay_dir(&mut ctx, overlay_dir.as_deref());
                 }
+                require_preview_model(gradle_model.as_ref(), &ctx)?;
 
                 if ctx.has_ui_tooling == Some(false) {
                     return Err(IdeError::unavailable(
@@ -1334,6 +1346,7 @@ pub async fn android_preview_session_start(
             apply_sibling_ui_tooling_fallback(&project, &req.file_path, &mut ctx);
             apply_overlay_dir(&mut ctx, overlay_dir.as_deref());
         }
+        require_preview_model(gradle_model.as_ref(), &ctx)?;
         if ctx.has_ui_tooling == Some(false) {
             return Err(IdeError::unavailable(
                 "MISSING_UI_TOOLING: Add `debugImplementation(\"androidx.compose.ui:ui-tooling\")` to this module to render Jetpack Compose previews.",

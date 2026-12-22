@@ -42,6 +42,17 @@ merge editor's Apply does; it fails with `Error::Invalid` for a file outside
 the project or not in conflict. `MockHost::set_conflicts` and
 `MockHost::resolved_conflicts` cover it in tests.
 
+## Incremental problems (API 1.26)
+
+With `events`, subscribe to `EventKind::ProblemsChangedPaths` (or declare
+`on-event:problems-changed-paths`) to receive `Event::ProblemsChangedPaths(ProblemsChangedPaths { paths, full })`.
+`paths` lists up to 256 deduplicated absolute files whose problems changed, so
+call `host::problems(Some(path))` only for those files. When `full` is true,
+call `host::problems(None)`; this also covers bursts above the bound, paths
+outside the project, posts without a window, and legacy frontend events. The
+payload-less `EventKind::ProblemsChanged` remains available; the host turns
+either kind into the other for subscribers that want only one. Requires
+
 ## Typography overrides (API 1.26)
 
 `host::set_font_decorations(path, set, &[FontDecoration])` and

@@ -636,6 +636,33 @@ async fn generated_maven_sources_reach_a_java_server_that_does_not_import_them()
 // ------------------------------------------------------------------ tests
 
 #[tokio::test(flavor = "multi_thread")]
+async fn java_analyzer_counts_nothing_code_vision_counts_itself() {
+    let caps = json!({ "textDocumentSync": 2, "codeLensProvider": { "resolveProvider": true } });
+    let h = harness_for("java", "java", &[("java-analyzer", caps)], &[]);
+    let (doc, _) = h.open("A.java", "interface A {}\n");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let s = h.launcher.state("java-analyzer");
+    let range = json!({ "start": { "line": 0, "character": 10 }, "end": { "line": 0, "character": 11 } });
+    s.respond(
+        "textDocument/codeLens",
+        json!([
+            { "range": range, "data": { "implementations": false, "uri": "file:///A.java" } },
+            { "range": range, "data": { "implementations": true, "uri": "file:///A.java" } },
+        ]),
+    );
+    s.respond(
+        "codeLens/resolve",
+        json!({ "range": range, "command": { "title": "2 implementation(s)", "command": "" } }),
+    );
+    assert!(h.mgr.code_lens(doc, false).await.unwrap().is_empty());
+    assert!(s.requested("codeLens/resolve").is_empty());
+    let lenses = h.mgr.code_lens(doc, true).await.unwrap();
+    assert_eq!(lenses.len(), 1);
+    assert_eq!(s.requested("codeLens/resolve").len(), 1);
+    assert_eq!(s.requested("codeLens/resolve")[0]["data"]["implementations"], true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn servers_start_once_the_project_environment_has_loaded() {
     let h = harness(&[("mock", incremental_caps())]);
     // The project's direnv environment (a Nix devshell) is still being read.
@@ -1746,6 +1773,23 @@ async fn initialize_and_incremental_sync() {
     assert_eq!(infos[0].name, "mock");
     assert_eq!(infos[0].root, h.root);
     assert_eq!(infos[0].status, ServerStatus::Ready);
+}
+
+/// java-analyzer imports right after `initialize`, so what the import depends on (the selected
+/// Maven profiles) is there already.
+#[tokio::test(flavor = "multi_thread")]
+async fn java_analyzer_initializes_with_its_settings() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.initialization_options = Some(toml::Value::try_from(json!({ "maven": { "useCli": false } })).unwrap());
+        cfg.settings = Some(json!({ "maven": { "profiles": ["test"] } }));
+    });
+    h.open("Main.java", "class Main {}");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let s = h.launcher.state("java-analyzer");
+    let expected = json!({ "maven": { "useCli": false, "profiles": ["test"] } });
+    assert_eq!(s.requested("initialize")[0]["initializationOptions"], expected);
+    eventually(|| !s.notified("workspace/didChangeConfiguration").is_empty()).await;
+    assert_eq!(s.notified("workspace/didChangeConfiguration"), vec![json!({ "settings": expected })]);
 }
 
 /// Pyright, told the client has workspace folders, asks for its configuration and loads the
@@ -3327,7 +3371,7 @@ async fn withdrawn_editor_decoration_requests_are_asked_again() {
                 "textDocument/inlayHint" => {
                     mgr.inlay_hints(doc, Range::new(Pos::new(0, 0), Pos::new(0, 9))).await.map(|v| v.len() == 1)
                 }
-                _ => mgr.code_lens(doc).await.map(|v| v.len() == 1),
+                _ => mgr.code_lens(doc, true).await.map(|v| v.len() == 1),
             }
         });
         eventually(|| !s.requested(method).is_empty()).await;
@@ -5891,7 +5935,7 @@ async fn navigation_rename_format_and_decorations() {
         "codeLens/resolve",
         json!({ "range": r(0,0,0,2), "command": { "title": "1 reference", "command": "mock.refs" } }),
     );
-    let lenses = h.mgr.code_lens(doc).await.unwrap();
+    let lenses = h.mgr.code_lens(doc, true).await.unwrap();
     assert_eq!(lenses.len(), 2);
     assert_eq!(lenses[0].command.as_ref().unwrap().title, "1 reference");
     assert_eq!(s.requested("codeLens/resolve").len(), 1);
@@ -9651,6 +9695,70 @@ async fn external_projects_carry_plugin_files_and_module_aliases() {
     eventually(|| project_requests(&s).len() >= 2).await;
     assert!(project_requests(&s)[1].to_string().contains("Cart.vue"));
     assert_eq!(s.requested("workspace/executeCommand").len(), 3, "geterr only after the first registration");
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn external_projects_take_and_drop_script_libraries() {
+    let mut caps = incremental_caps();
+    caps["executeCommandProvider"] = json!({ "commands": ["typescript.tsserverRequest"] });
+    let h = harness_configured("javascript", "js", &[("vtsls", caps)], |cfg| cfg.tsserver_project = true);
+    let s = h.launcher.state("vtsls");
+    s.respond("workspace/executeCommand", json!({ "success": true, "body": true }));
+    let outside = tempfile::tempdir().unwrap();
+    let (types, helper) = (outside.path().join("types.d.ts"), outside.path().join("helper.js"));
+    std::fs::write(&types, "declare const App: string;").unwrap();
+    std::fs::write(&helper, "function help() {}").unwrap();
+    h.open("main.js", "App");
+    h.wait_status("vtsls", ServerStatus::Ready).await;
+    let registered = |n: usize| {
+        let args = project_requests(&s)[n]["arguments"][1].clone();
+        let files: Vec<PathBuf> =
+            args["rootFiles"].as_array().unwrap().iter().map(|f| f["fileName"].as_str().unwrap().into()).collect();
+        (files, args["options"].clone())
+    };
+    let (sources, plain) = registered(0);
+    assert_eq!((plain["moduleDetection"].as_str(), plain.get("lib")), (Some("force"), None));
+
+    // Two contributors are merged; setting the same again asks for nothing.
+    let first = ide_lsp::ScriptLibraries {
+        files: vec![types.clone(), outside.path().join("missing.d.ts")],
+        lib: vec!["lib.es2020.d.ts".into()],
+        shared_globals: false,
+    };
+    h.mgr.set_script_libraries("a", first.clone());
+    eventually(|| project_requests(&s).len() >= 2).await;
+    let (files, options) = registered(1);
+    assert_eq!(files.len(), sources.len() + 1);
+    assert!(files.contains(&types));
+    assert_eq!((&options["lib"], &options["moduleDetection"]), (&json!(["lib.es2020.d.ts"]), &json!("force")));
+    // The open files are checked again: once for the first registration, once for the change.
+    let checks = || s.requested("workspace/executeCommand").iter().filter(|r| r["arguments"][0] == "geterr").count();
+    eventually(|| checks() == 2).await;
+    h.mgr.set_script_libraries("a", first);
+    let second = ide_lsp::ScriptLibraries { files: vec![helper.clone()], shared_globals: true, ..Default::default() };
+    h.mgr.set_script_libraries("b", second);
+    eventually(|| project_requests(&s).len() >= 3).await;
+    let (files, options) = registered(2);
+    assert!(files.contains(&types) && files.contains(&helper));
+    assert_eq!((&options["lib"], &options["moduleDetection"]), (&json!(["lib.es2020.d.ts"]), &json!("legacy")));
+
+    // Options alone count as a change too.
+    let options_only = ide_lsp::ScriptLibraries { shared_globals: true, ..Default::default() };
+    h.mgr.set_script_libraries("a", options_only);
+    eventually(|| project_requests(&s).len() >= 4).await;
+    assert_eq!(registered(3).1.get("lib"), None);
+
+    h.mgr.set_script_libraries("a", Default::default());
+    h.mgr.set_script_libraries("b", Default::default());
+    eventually(|| project_requests(&s).len() >= 5).await;
+    assert_eq!(registered(4), (sources, plain));
+
+    // A tree with its own configuration takes none.
+    std::fs::write(h.root.join("jsconfig.json"), "{}").unwrap();
+    h.mgr.set_script_libraries("b", ide_lsp::ScriptLibraries { files: vec![helper], ..Default::default() });
+    eventually(|| project_requests(&s).len() >= 6).await;
+    assert_eq!(project_requests(&s)[5]["arguments"][0], "closeExternalProject");
     h.mgr.shutdown_all().await;
 }
 

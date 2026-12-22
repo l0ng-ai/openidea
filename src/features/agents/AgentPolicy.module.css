@@ -41,6 +41,16 @@
   color: var(--warning);
 }
 
+/* The message keeps the row; a retry sits at its end. */
+.notice > span {
+  flex: 1;
+}
+
+.notice > button {
+  flex: none;
+  margin-left: var(--space-2);
+}
+
 .rulesGrid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

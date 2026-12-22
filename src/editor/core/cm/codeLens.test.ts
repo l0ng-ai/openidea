@@ -192,4 +192,51 @@ describe("inline lens against a folded chip", () => {
     v.destroy();
     vi.useRealTimers();
   });
+
+  it("steps past both a folded chip and kept closing text after it", async () => {
+    vi.useFakeTimers();
+    const chip = new Compartment();
+    class FakeTail extends WidgetType {
+      toDOM() {
+        const el = document.createElement("span");
+        el.textContent = "}) {";
+        el.getBoundingClientRect = () => ({ width: 30 }) as DOMRect;
+        return el;
+      }
+      override eq(other: WidgetType) {
+        return other instanceof FakeTail;
+      }
+    }
+    const chipDeco = () =>
+      EditorView.decorations.of(
+        Decoration.set([
+          Decoration.widget({ widget: new FakeChip(), side: 3 }).range(8),
+          Decoration.widget({ widget: new FakeTail(), side: 4 }).range(8),
+        ]),
+      );
+    const v = new EditorView({
+      state: EditorState.create({
+        doc,
+        extensions: [codeLensExtension, codeLenses.of(lenses), codeLensPositions.of({ usages: "right" }), chip.of([])],
+      }),
+      parent: document.body,
+    });
+    try {
+      const inline = v.dom.querySelector<HTMLElement>(".cm-openidea-lensInline")!;
+      const inner = inline.firstElementChild as HTMLElement;
+      await vi.advanceTimersByTimeAsync(10);
+      expect(inner.style.left).toBe("");
+
+      v.dispatch({ effects: chip.reconfigure(chipDeco()) });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(inner.style.left).toBe("calc(var(--openidea-hint-offset) + 48px)");
+
+      v.dispatch({ effects: chip.reconfigure([]) });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(inner.style.left).toBe("");
+    } finally {
+      v.destroy();
+      vi.useRealTimers();
+    }
+  });
 });

@@ -205,6 +205,18 @@ pub trait PluginWorkspace: Send + Sync {
     }
     /// Removes the Project Structure `plugin` contributes from every open project.
     fn clear_project_structure(&self, _plugin: &str) {}
+    /// Replaces the script libraries `plugin` contributes to the project at `root` and applies
+    /// them (API 1.26).
+    fn set_script_libraries(
+        &self,
+        _plugin: &str,
+        _root: &Path,
+        _libraries: ide_lsp::ScriptLibraries,
+    ) -> Result<(), HostError> {
+        Err(HostError::NotFound("no project is open".into()))
+    }
+    /// Removes the script libraries `plugin` contributes from the open projects whose root `keep` refuses.
+    fn retain_script_libraries(&self, _plugin: &str, _keep: &dyn Fn(&Path) -> bool) {}
     /// Current index of the project rooted at `root`; never reads disk or calls LSP.
     fn symbols(
         &self,
@@ -4089,6 +4101,15 @@ impl HostApi for PluginApi {
                 .collect())
         })?;
         workspace.set_project_structure(self.id(), root, structure)
+    }
+
+    fn set_script_libraries(&self, root: &Path, libraries: ide_plugin::ScriptLibraries) -> Result<(), HostError> {
+        let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
+        if !workspace.trusted(root) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        let libraries = super::project_structure::checked_script_libraries(libraries)?;
+        workspace.set_script_libraries(self.id(), root, libraries)
     }
 
     fn build_maven_projects(&self, root: &Path) -> Result<Vec<ide_plugin::MavenProjectInfo>, HostError> {

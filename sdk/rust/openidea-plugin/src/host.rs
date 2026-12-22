@@ -1472,6 +1472,14 @@ mod imp {
         };
         wit::project_structure::set(project, &structure).map_err(error)
     }
+    pub fn set_script_libraries(project: &ProjectRes, libraries: &ScriptLibraries) -> Result<(), Error> {
+        let libraries = wit::project_structure::ScriptLibraries {
+            files: libraries.files.clone(),
+            lib: libraries.lib.clone(),
+            shared_globals: libraries.shared_globals,
+        };
+        wit::project_structure::set_script_libraries(project, &libraries).map_err(error)
+    }
     pub fn build_artifacts(project: &ProjectRes) -> Result<Vec<ArtifactInfo>, Error> {
         use wit::build::{ArtifactKind as K, ArtifactOrigin as O};
         wit::build::artifacts(project)
@@ -2191,6 +2199,21 @@ impl Project {
     /// [`Error::Invalid`]. Requires `project.structure` and a trusted project.
     pub fn set_structure(&self, structure: &ProjectStructure) -> Result<(), Error> {
         imp::set_project_structure(&self.inner, structure)
+    }
+
+    /// Replaces the script libraries this plugin gives this project's JavaScript and TypeScript
+    /// code (API 1.26) and applies them to the running language server: `.d.ts` / `.js` files,
+    /// the `lib` they are checked with, and whether files share one global scope. Trees with
+    /// their own `tsconfig.json` / `jsconfig.json` are left alone. Several plugins' libraries are
+    /// merged, and a later edit of a file is picked up without another call.
+    ///
+    /// They stay while the project is open, also when the idle plugin is unloaded; an empty
+    /// [`ScriptLibraries`] clears them, and disabling or uninstalling the plugin does too. Set
+    /// them again when a project opens. The files must be ones the plugin may read (its plugin
+    /// or install directory, an `fs.read` grant, or this project with `project.read`). Requires
+    /// `project.structure` and a trusted project.
+    pub fn set_script_libraries(&self, libraries: &ScriptLibraries) -> Result<(), Error> {
+        imp::set_script_libraries(&self.inner, libraries)
     }
 
     /// Project Structure › Artifacts definitions of this project (API 1.21).

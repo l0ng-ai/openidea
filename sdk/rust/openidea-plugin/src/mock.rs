@@ -214,6 +214,7 @@ struct State {
     maven_reloads: u32,
     maven_runs: Vec<MavenRunRequest>,
     project_structure: Option<ProjectStructure>,
+    script_libraries: Option<ScriptLibraries>,
     sdks: Vec<SdkInfo>,
     artifacts: Vec<ArtifactInfo>,
     blame: BTreeMap<String, Vec<BlameLine>>,
@@ -501,6 +502,11 @@ impl MockHost {
     /// first call or after an empty one.
     pub fn project_structure(&self) -> Option<ProjectStructure> {
         self.state.borrow().project_structure.clone()
+    }
+    /// The script libraries last set with [`crate::Project::set_script_libraries`]; `None` before
+    /// the first call or after an empty one.
+    pub fn script_libraries(&self) -> Option<ScriptLibraries> {
+        self.state.borrow().script_libraries.clone()
     }
     /// Simulates Restricted Mode for new VCS read APIs.
     pub fn set_restricted(&self, restricted: bool) {
@@ -3993,6 +3999,23 @@ pub mod current {
             Ok(())
         })
     }
+    /// Checks the names only: the host also refuses files that are missing or not readable.
+    pub fn set_script_libraries(_project: &ProjectRes, libraries: &ScriptLibraries) -> Result<(), Error> {
+        with(|s| {
+            require(s, "project.structure")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            for file in &libraries.files {
+                check_absolute(file)?;
+                if !(file.ends_with(".d.ts") || file.ends_with(".js")) {
+                    return Err(Error::Invalid(format!("{file}: not a .d.ts or .js file")));
+                }
+            }
+            s.script_libraries = (*libraries != ScriptLibraries::default()).then(|| libraries.clone());
+            Ok(())
+        })
+    }
     pub fn build_artifacts(_project: &ProjectRes) -> Result<Vec<ArtifactInfo>, Error> {
         with(|s| {
             require(s, "build.read")?;
@@ -5636,6 +5659,28 @@ mod project_ui_tests {
         assert_eq!(mock.project_structure(), Some(structure));
         proj.set_structure(&Default::default()).unwrap();
         assert_eq!(mock.project_structure(), None);
+    }
+
+    #[test]
+    fn script_libraries_are_recorded_and_need_their_capability() {
+        let libraries = crate::ScriptLibraries {
+            files: vec!["/types/host.d.ts".into()],
+            lib: vec!["ES2020".into()],
+            shared_globals: true,
+        };
+        let mock = MockHost::install().with_capabilities(&["project.read"]);
+        let proj = mock.invocation().project().unwrap();
+        assert!(matches!(proj.set_script_libraries(&libraries), Err(Error::Denied(c)) if c == "project.structure"));
+        let mock = MockHost::install().with_capabilities(&["project.structure"]);
+        let proj = mock.invocation().project().unwrap();
+        for file in ["types/host.d.ts", "/types/host.css"] {
+            let bad = crate::ScriptLibraries { files: vec![file.into()], ..Default::default() };
+            assert!(matches!(proj.set_script_libraries(&bad), Err(Error::Invalid(_))), "{file}");
+        }
+        proj.set_script_libraries(&libraries).unwrap();
+        assert_eq!(mock.script_libraries(), Some(libraries));
+        proj.set_script_libraries(&Default::default()).unwrap();
+        assert_eq!(mock.script_libraries(), None);
     }
 
     #[test]

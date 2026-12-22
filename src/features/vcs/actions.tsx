@@ -486,6 +486,14 @@ export function registerVcsActions(): () => void {
       run: showOperations,
     },
     {
+      id: "vcs.reviewChanges",
+      title: "Review Changes",
+      category: "Git",
+      icon: "diff",
+      when: VCS,
+      run: () => editorService().openInput({ kind: "git-review-changes", key: "git-review-changes" }, { focus: true }),
+    },
+    {
       id: "vcs.commit",
       title: "Commit…",
       category: "Git",

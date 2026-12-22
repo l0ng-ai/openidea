@@ -981,6 +981,7 @@ describe("Hibernate Tab action", () => {
       level: "error",
       title: "Cannot hibernate tab",
       body: "Project has an open terminal session",
+      userInitiated: true,
     });
   });
 });

@@ -31,6 +31,9 @@ pub struct ConsolePoll {
     pub reset: bool,
     pub dropped: bool,
     pub counts: Option<ConsoleCounts>,
+    /// What the Editor's Console window shows now. `counts` describe the pipeline's own capture
+    /// buffer, which keeps entries after the Console is cleared or the domain reloads.
+    pub shown: Option<ConsoleCounts>,
 }
 
 /// New entries to show in the output view and the complete current Problems diagnostics.
@@ -57,7 +60,8 @@ pub fn parse_console_poll(root: &Path, value: &Value) -> ConsolePoll {
     let reset = field(value, &["reset"]).and_then(Value::as_bool).unwrap_or(false);
     let dropped = field(value, &["dropped"]).and_then(Value::as_bool).unwrap_or(false);
     let counts = field(value, &["counts"]).and_then(parse_counts);
-    ConsolePoll { entries, cursor, session, reset, dropped, counts }
+    let shown = field(value, &["groundTruth", "ground_truth"]).and_then(parse_shown_counts);
+    ConsolePoll { entries, cursor, session, reset, dropped, counts, shown }
 }
 
 fn parse_entry(root: &Path, value: &Value) -> Option<UnityConsoleEntry> {
@@ -111,6 +115,15 @@ fn parse_counts(value: &Value) -> Option<ConsoleCounts> {
         errors: field_u32(value, &["error", "errors"]).unwrap_or(0),
         warnings: field_u32(value, &["warn", "warnings"]).unwrap_or(0),
         logs: field_u32(value, &["log", "logs"]).unwrap_or(0),
+    })
+}
+
+/// `None` unless both severities that become diagnostics are reported.
+fn parse_shown_counts(value: &Value) -> Option<ConsoleCounts> {
+    Some(ConsoleCounts {
+        errors: field_u32(value, &["consoleErrors", "console_errors"])?,
+        warnings: field_u32(value, &["consoleWarnings", "console_warnings"])?,
+        logs: field_u32(value, &["consoleLogs", "console_logs"]).unwrap_or(0),
     })
 }
 
@@ -176,8 +189,11 @@ impl ConsoleTracker {
             self.clear_retained();
         }
         let has_warning_or_error = poll.entries.iter().any(|entry| entry.level != UnityConsoleLevel::Log);
-        let clean =
-            !has_warning_or_error && poll.counts.is_some_and(|counts| counts.errors == 0 && counts.warnings == 0);
+        let empty = |counts: ConsoleCounts| counts.errors == 0 && counts.warnings == 0;
+        let clean = match poll.shown {
+            Some(shown) => empty(shown),
+            None => !has_warning_or_error && poll.counts.is_some_and(empty),
+        };
         if clean {
             self.clear_retained();
         } else {
@@ -238,7 +254,8 @@ pub fn console_diagnostics(root: &Path, entries: &[UnityConsoleEntry]) -> BTreeM
     let mut files: BTreeMap<PathBuf, Vec<Diagnostic>> = BTreeMap::new();
     let mut seen_entries = BTreeSet::new();
     for entry in entries {
-        if entry.level == UnityConsoleLevel::Log {
+        // Roslyn and Unity's compiler diagnostics already report what the C# compiler printed.
+        if entry.level == UnityConsoleLevel::Log || is_compiler_message(&entry.message) {
             continue;
         }
         let Some(location) = entry_location(root, entry) else { continue };
@@ -382,6 +399,16 @@ fn parse_plain_path(rest: &str) -> Option<&str> {
         rest.find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | ',' | '\'' | '"' | ':')).unwrap_or(rest.len());
     let path = rest[..end].trim_end_matches(['.', ',', ';']);
     (path.len() > "Assets/".len() && path.contains('.')).then_some(path)
+}
+
+/// `Assets/Scripts/Player.cs(12,5): warning CS0168: …`, as the C# compiler prints it.
+fn is_compiler_message(message: &str) -> bool {
+    let Some(line) = message.lines().map(str::trim).find(|line| !line.is_empty()) else { return false };
+    let Some((_, rest)) = line.split_once("): ") else { return false };
+    let Some(rest) = rest.strip_prefix("error ").or_else(|| rest.strip_prefix("warning ")) else { return false };
+    let Some((code, _)) = rest.split_once(':') else { return false };
+    let digits = code.trim_start_matches(|c: char| c.is_ascii_uppercase());
+    digits.len() < code.len() && take_digits(digits).is_some_and(|(_, after)| after.is_empty())
 }
 
 fn take_digits(text: &str) -> Option<(&str, &str)> {

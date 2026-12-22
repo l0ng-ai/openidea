@@ -1202,7 +1202,8 @@ async fn a_remote_command_reads_the_clipboard_of_the_desktop_window() {
 }
 
 /// API 1.24 `project-structure.set` from a plugin of a remote project: the server's project
-/// takes the contribution live, and it stays out of the server's settings file.
+/// takes the contribution live, and it stays out of the server's settings file. The same for
+/// API 1.26 `set-script-libraries`, whose files are the server's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn remote_projects_take_a_plugins_project_structure() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1257,6 +1258,16 @@ async fn remote_projects_take_a_plugins_project_structure() {
     };
     until("the contributed Project Structure on the server", 20, contributed).await;
     assert!(!project.join(".openidea/settings.toml").exists());
+
+    let info = desktop.install_from_dir(&fixture("script-libraries"), &Consent::all()).unwrap();
+    assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
+    assert_eq!(sync(&peer, &desktop, &[]).await.missing, ["test.script-libraries"]);
+    assert!(sync(&peer, &desktop, &["test.script-libraries"]).await.failed.is_empty());
+    let set = json!({ "pluginId": "test.script-libraries", "commandId": "set", "arg": null, "editor": null });
+    invoke(&peer, "plugin_run_command", set).await.unwrap();
+    let libraries = host.project("main").unwrap().lsp.script_libraries();
+    assert!(libraries.files[0].starts_with(std::fs::canonicalize(&base).unwrap()), "{libraries:?}");
+    assert!(libraries.shared_globals);
     plugins.host().shutdown();
 }
 
