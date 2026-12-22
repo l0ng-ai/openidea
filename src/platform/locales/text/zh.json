@@ -15213,5 +15213,10 @@
   "Set default": "设为默认值",
   "This foreign key has no name, so it cannot be dropped here.": "此外键没有名称，无法在此删除。",
   "SQLite cannot add or drop a foreign key of an existing table.": "SQLite 无法为现有表添加或删除外键。",
-  "This table has no primary or unique key to reference.": "此表没有可引用的主键或唯一键。"
+  "This table has no primary or unique key to reference.": "此表没有可引用的主键或唯一键。",
+  "Open in Hex View": "在十六进制视图中打开",
+  "Load More": "加载更多",
+  "Showing {loadedText} of {totalText} ({percentText}) — read-only preview.": "已显示 {loadedText} / {totalText}（{percentText}）— 只读预览。",
+  "Showing all {totalText} — read-only preview.": "已显示全部 {totalText} — 只读预览。",
+  "No complete rows in the first {loadedText}. Click Load More or open in Hex View.": "前 {loadedText} 中没有完整的行。请点击「加载更多」或在十六进制视图中打开。"
 }

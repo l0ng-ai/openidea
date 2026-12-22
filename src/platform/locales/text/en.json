@@ -8412,5 +8412,10 @@
   "Set default": "Set default",
   "This foreign key has no name, so it cannot be dropped here.": "This foreign key has no name, so it cannot be dropped here.",
   "SQLite cannot add or drop a foreign key of an existing table.": "SQLite cannot add or drop a foreign key of an existing table.",
-  "This table has no primary or unique key to reference.": "This table has no primary or unique key to reference."
+  "This table has no primary or unique key to reference.": "This table has no primary or unique key to reference.",
+  "Open in Hex View": "Open in Hex View",
+  "Load More": "Load More",
+  "Showing {loadedText} of {totalText} ({percentText}) — read-only preview.": "Showing {loadedText} of {totalText} ({percentText}) — read-only preview.",
+  "Showing all {totalText} — read-only preview.": "Showing all {totalText} — read-only preview.",
+  "No complete rows in the first {loadedText}. Click Load More or open in Hex View.": "No complete rows in the first {loadedText}. Click Load More or open in Hex View."
 }
