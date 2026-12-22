@@ -8382,5 +8382,6 @@
   "Choose a server…": "Choose a server…",
   "Choose a server to browse its files": "Choose a server to browse its files",
   "Automatic upload needs a default server": "Automatic upload needs a default server",
+  "This tool window could not be displayed": "This tool window could not be displayed",
   "Needs a default server; without one, nothing is uploaded automatically.": "Needs a default server; without one, nothing is uploaded automatically."
 }
