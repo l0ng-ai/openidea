@@ -169,9 +169,9 @@ export function SecretGroupDetails({ plugin, items }: { plugin: PluginInfo; item
           return (
             <li key={decl.name} className={styles.secretGroup}>
               <details>
-                <summary className={styles.secretGroupSummary}>
+                <summary>
                   <span>{pt(decl.label)}</span>
-                  <Badge className={styles.secretStatus} tone="neutral">
+                  <Badge className={styles.secretGroupCount} tone="neutral">
                     {entries.length}
                   </Badge>
                 </summary>
