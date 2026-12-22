@@ -351,23 +351,23 @@ function insideLabeledStatement(doc: Text, pos: number): boolean {
   return false;
 }
 
-/** Documents of recent states, each with the changes that lead from it to the current one. */
+/** Documents of recent states, oldest first, each with the changes that lead to the next one. */
 const HISTORY = 64;
 export const recentChanges = StateField.define<readonly { doc: Text; changes: ChangeSet }[]>({
   create: () => [],
   update(value, tr) {
     if (!tr.docChanged) return value;
-    const next = value.map((h) => ({ doc: h.doc, changes: h.changes.compose(tr.changes) }));
-    next.push({ doc: tr.startState.doc, changes: tr.changes });
-    return next.length > HISTORY ? next.slice(next.length - HISTORY) : next;
+    return [...value.slice(1 - HISTORY), { doc: tr.startState.doc, changes: tr.changes }];
   },
 });
 
 /** The changes from `doc` (an earlier document of this editor) to the current one, or null when unknown. */
 export function changesSince(state: EditorState, doc: Text): ChangeSet | null {
   if (doc === state.doc) return ChangeSet.empty(doc.length);
-  const history = state.field(recentChanges, false);
-  return history?.find((h) => h.doc === doc)?.changes ?? null;
+  const history = state.field(recentChanges, false) ?? [];
+  const from = history.findIndex((h) => h.doc === doc);
+  if (from < 0) return null;
+  return history.slice(from + 1).reduce((all, h) => all.compose(h.changes), history[from]!.changes);
 }
 
 /** ↵ (`insert`) or ⇥ (`replace`: also overwrites the rest of the identifier). */
