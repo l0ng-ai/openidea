@@ -2,6 +2,7 @@
  * Local host resource metrics helpers, pressure thresholds, tooltip formatting
  * and shared sparkline SVG path geometry.
  */
+import { tx } from "@/platform/i18n";
 import type { HostMetrics } from "@/platform/ipc";
 import { formatPercent, formatSize } from "./format";
 import { indicatorTooltip, type MemorySummary } from "./memory";
@@ -119,15 +120,18 @@ export function localResourceTooltip(summary: MemorySummary, host: HostMetrics |
   if (!host) return parts[0]!;
   if (host.cpuPercent != null) parts.push(`CPU ${formatPercent(host.cpuPercent)}`);
   if (host.memoryUsedBytes != null && host.memoryTotalBytes != null) {
-    parts.push(`Memory ${formatSize(host.memoryUsedBytes)} / ${formatSize(host.memoryTotalBytes)}`);
+    const used = formatSize(host.memoryUsedBytes);
+    const total = formatSize(host.memoryTotalBytes);
+    parts.push(tx`Memory ${used} / ${total}`);
   }
   const diskUsed = diskUsedBytes(host);
+  const free = formatSize(host.diskAvailableBytes);
   if (diskUsed != null && host.diskTotalBytes != null) {
-    parts.push(
-      `Disk ${formatSize(diskUsed)} / ${formatSize(host.diskTotalBytes)} (${formatSize(host.diskAvailableBytes)} free)`,
-    );
+    const used = formatSize(diskUsed);
+    const total = formatSize(host.diskTotalBytes);
+    parts.push(tx`Disk ${used} / ${total} (${free} free)`);
   } else if (host.diskAvailableBytes != null) {
-    parts.push(`Disk ${formatSize(host.diskAvailableBytes)} free`);
+    parts.push(tx`Disk ${free} free`);
   }
   return parts.join(" · ");
 }

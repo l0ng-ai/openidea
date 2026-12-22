@@ -8274,5 +8274,8 @@
   "Install package {pkg}": "Install package {pkg}",
   "Installing package {pkg}": "Installing package {pkg}",
   "Package {pkg} installed": "Package {pkg} installed",
-  "Cannot install package {pkg}": "Cannot install package {pkg}"
+  "Cannot install package {pkg}": "Cannot install package {pkg}",
+  "Memory {used} / {total}": "Memory {used} / {total}",
+  "Disk {used} / {total} ({free} free)": "Disk {used} / {total} ({free} free)",
+  "Disk {free} free": "Disk {free} free"
 }
