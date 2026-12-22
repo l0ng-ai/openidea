@@ -186,6 +186,23 @@ export function rowsHaveEdits(e: PendingEdits, rows: readonly number[], loaded: 
   return rows.some((r) => (r >= loaded ? r - loaded < e.inserts.length : e.deletes.has(r) || !!e.updates.get(r)?.size));
 }
 
+/**
+ * `e` with a new row after the inserted ones for each of `rows` (Duplicate Row), in row order: the row's values as
+ * shown (`valueAt`, pending edits included) for the columns in `copy`. The others — the primary key — stay absent,
+ * so the database fills them in (auto-increment, default) and a duplicate never collides with its original.
+ */
+export function duplicateRows(
+  e: PendingEdits,
+  rows: readonly number[],
+  copy: ReadonlyArray<{ name: string; index: number }>,
+  valueAt: (row: number, col: number) => Cell,
+): PendingEdits {
+  const added = [...rows]
+    .sort((a, b) => a - b)
+    .map((row) => new Map(copy.map((c) => [c.name, valueAt(row, c.index)] as const)));
+  return { ...e, inserts: [...e.inserts, ...added] };
+}
+
 /** `e` without the pending changes of `rows` (Revert Selected): their edits and deletes, and the inserted rows among them. */
 export function revertRows(e: PendingEdits, rows: readonly number[], loaded: number): PendingEdits {
   const picked = new Set(rows);
