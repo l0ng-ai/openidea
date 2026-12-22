@@ -6,7 +6,7 @@
  */
 import { registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
-import { call, commands, isErrorKind, type FileProbe } from "@/platform/ipc";
+import { call, commands, isErrorKind } from "@/platform/ipc";
 import { activeEditor, useEditorRegistry } from "@/editor/api";
 import { openWithSystemApp } from "@/platform/fileManager";
 import { onFileTypesChange } from "@/platform/fileTypes";
@@ -14,6 +14,7 @@ import { basename, useProject } from "@/platform/project";
 import { fileIconName, lazyComponent } from "@/ui";
 import {
   defaultTextEditorWrapperFor,
+  editorService,
   provideMarkdownDraftEditor,
   registerEditorKind,
   registerExternalFileOpenHandler,
@@ -210,16 +211,6 @@ function markdownActions(): Action[] {
 }
 
 export function activate(): () => void {
-  const probes = new Map<string, Promise<FileProbe>>();
-  /** Shares an in-flight `fs_probe` per path between the media and hex providers. */
-  const probe = (path: string) => {
-    let pending = probes.get(path);
-    if (!pending) {
-      pending = call(commands.fsProbe(path)).finally(() => probes.delete(path));
-      probes.set(path, pending);
-    }
-    return pending;
-  };
   const disposers = [
     // Open tabs gain or lose the Markdown preview when File Types change.
     onFileTypesChange(() =>
@@ -266,17 +257,17 @@ export function activate(): () => void {
       id: "viewers.media",
       order: 20,
       matches: isMediaPath,
-      resolve: async (path) => {
-        const { size } = await probe(path);
+      resolve: async (path, ctx) => {
+        const { size } = await ctx.probe();
         return size <= MAX_MEDIA_SIZE ? mediaInput(path, size) : null;
       },
     }),
     registerFileEditorProvider({
       id: "viewers.hex",
       order: 50,
-      resolve: async (path) => {
+      resolve: async (path, ctx) => {
         // A file that doesn't exist yet (one a template is about to create) isn't binary.
-        const found = await probe(path).catch((e: unknown) => {
+        const found = await ctx.probe().catch((e: unknown) => {
           if (isErrorKind(e, "notFound")) return null;
           throw e;
         });
@@ -327,7 +318,31 @@ export function activate(): () => void {
       items: (_menu, { paths: [path] }) =>
         path === activeEditor()?.ctx.path && canExtractImages() ? [{ kind: "action", action: EXTRACT_IMAGES }] : [],
     }),
-    registerActions([...imageActions(), ...markdownActions(), ...markdownPreviewFontActions()]),
+    registerActions([
+      ...imageActions(),
+      ...markdownActions(),
+      ...markdownPreviewFontActions(),
+      {
+        id: "viewers.openInHex",
+        title: "Open in Hex View",
+        category: "View",
+        hidden: true,
+        run: async ({ arg }) => {
+          const target =
+            typeof arg === "string"
+              ? { path: arg }
+              : typeof arg === "object" && arg !== null && typeof (arg as { path?: unknown }).path === "string"
+                ? (arg as { path: string; size?: number; binary?: boolean })
+                : null;
+          if (!target) return;
+          const probe =
+            typeof target.size === "number" && typeof target.binary === "boolean"
+              ? { size: target.size, binary: target.binary, tooLarge: true }
+              : await call(commands.fsProbe(target.path));
+          await editorService().openInput(binaryInput(target.path, probe));
+        },
+      },
+    ]),
   ];
   return () => disposers.reverse().forEach((d) => d());
 }

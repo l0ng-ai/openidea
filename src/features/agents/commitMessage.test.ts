@@ -14,6 +14,7 @@ import { useAgents, type Draft } from "./store";
 const backend = vi.hoisted(() => ({
   create: vi.fn(),
   entries: vi.fn(),
+  respond: vi.fn(),
   cancel: vi.fn(),
   remove: vi.fn(),
   log: vi.fn(),
@@ -28,6 +29,7 @@ vi.mock("@/platform/ipc", async (original) => ({
   commands: {
     agentCreate: backend.create,
     agentEntries: backend.entries,
+    agentRespond: backend.respond,
     agentCancel: backend.cancel,
     agentDelete: backend.remove,
     vcsLog: backend.log,
@@ -372,6 +374,7 @@ describe("generateCommitMessage", () => {
     backend.setMessage.mockReturnValue(true);
     backend.revision.mockReturnValue(changes.revision);
     backend.log.mockImplementation(() => ok([{ summary: "feat: earlier" }]));
+    backend.respond.mockImplementation(() => ok(null));
     backend.cancel.mockImplementation(() => ok(null));
     backend.remove.mockImplementation(() => ok(null));
     useAgents.setState({
@@ -423,12 +426,118 @@ describe("generateCommitMessage", () => {
     expect(notified()).toEqual([expect.objectContaining({ level: "warning", title: "No coding agent available" })]);
   });
 
-  it("stops and removes a task that asks for permission", async () => {
-    createdTask("needsInput");
+  it("stops and removes a task left asking for input", async () => {
+    vi.useFakeTimers();
+    try {
+      createdTask("needsInput");
+      const pending = generateCommitMessage();
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(180_000);
+      await pending;
+      expect(backend.setMessage).not.toHaveBeenCalled();
+      expect(backend.cancel).toHaveBeenCalledWith("new", null);
+      expect(backend.remove).toHaveBeenCalledWith("new", false, false);
+      expect(notified()).toEqual([
+        expect.objectContaining({
+          level: "error",
+          title: "Couldn't generate the commit message",
+          body: "The agent asked for permission to continue",
+        }),
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  function createdTaskAfterPermission(entry: AgentEntry, reply = "Fix the thing") {
+    backend.create.mockImplementation((request: { provider: string }) => {
+      setTimeout(() => {
+        useAgents.setState((s) => ({
+          tasks: new Map(s.tasks).set("new", task("new", request.provider, { status: "needsInput" })),
+        }));
+      }, 0);
+      setTimeout(() => {
+        useAgents.setState((s) => ({
+          tasks: new Map(s.tasks).set("new", task("new", request.provider, { status: "ready" })),
+        }));
+      }, 20);
+      return ok(task("new", request.provider, { status: "starting" }));
+    });
+    backend.entries.mockImplementation(() => ok([entry, { type: "agent", text: reply }]));
+  }
+
+  it("denies a permission request and finishes the message anyway", async () => {
+    createdTaskAfterPermission({
+      type: "permission",
+      id: 7,
+      title: "Run command?",
+      options: [
+        { id: "allow", name: "Allow", kind: "allow_once" },
+        { id: "decline", name: "Decline", kind: "reject_once" },
+      ],
+      chosen: null,
+    });
     await generateCommitMessage();
+    expect(backend.respond).toHaveBeenCalledWith("new", 7, "decline");
+    expect(backend.setMessage).toHaveBeenCalledWith(3, "Fix the thing");
+    expect(notified()).toEqual([]);
+  });
+
+  it("cancels a request that has no reject option", async () => {
+    createdTaskAfterPermission({
+      type: "permission",
+      id: 7,
+      title: "Run command?",
+      options: [{ id: "allow", name: "Allow", kind: "allow_once" }],
+      chosen: null,
+    });
+    await generateCommitMessage();
+    expect(backend.respond).toHaveBeenCalledWith("new", 7, null);
+    expect(backend.setMessage).toHaveBeenCalledWith(3, "Fix the thing");
+    expect(notified()).toEqual([]);
+  });
+
+  it("denies a second request that arrives while the first is being answered", async () => {
+    const request = (id: number): AgentEntry => ({
+      type: "permission",
+      id,
+      title: "Run command?",
+      options: [{ id: "decline", name: "Decline", kind: "reject_once" }],
+      chosen: null,
+    });
+    createdTaskAfterPermission(request(7));
+    const answer: AgentEntry = { type: "agent", text: "Fix the thing" };
+    backend.entries.mockImplementationOnce(() => ok([request(7)]));
+    backend.entries.mockImplementation(() => ok([request(7), request(8), answer]));
+    backend.respond.mockImplementationOnce(() => {
+      setTimeout(() => useAgents.setState((s) => ({ tasks: new Map(s.tasks) })), 0);
+      return ok(null);
+    });
+    await generateCommitMessage();
+    expect(backend.respond.mock.calls).toEqual([
+      ["new", 7, "decline"],
+      ["new", 8, "decline"],
+    ]);
+    expect(backend.setMessage).toHaveBeenCalledWith(3, "Fix the thing");
+  });
+
+  it("fails at once when the request is a question, not a permission", async () => {
+    createdTask("needsInput");
+    backend.entries.mockImplementation(() =>
+      ok([
+        {
+          type: "permission",
+          id: 7,
+          title: "Which?",
+          options: [{ id: "decline", name: "Decline", kind: "reject_once" }],
+          questions: [{ header: "Q", question: "Which?", options: [] }],
+          chosen: null,
+        },
+      ]),
+    );
+    await generateCommitMessage();
+    expect(backend.respond).not.toHaveBeenCalled();
     expect(backend.setMessage).not.toHaveBeenCalled();
-    expect(backend.cancel).toHaveBeenCalledWith("new", null);
-    expect(backend.remove).toHaveBeenCalledWith("new", false, false);
     expect(notified()).toEqual([
       expect.objectContaining({
         level: "error",

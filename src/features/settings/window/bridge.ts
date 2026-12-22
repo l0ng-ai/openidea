@@ -66,6 +66,7 @@ export interface ForwardedNotification {
   body?: string;
   group: string;
   key?: string;
+  muteId?: string;
   icon?: string;
   verbatim?: boolean;
   suppressGroupAction?: boolean;
@@ -271,6 +272,7 @@ export function installNotificationForwarder(parent: string): () => void {
         body: n.body,
         group: n.group,
         key: n.key,
+        muteId: n.muteId,
         icon: n.icon,
         verbatim: n.verbatim,
         suppressGroupAction: n.suppressGroupAction,

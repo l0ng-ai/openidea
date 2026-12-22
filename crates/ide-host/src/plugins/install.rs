@@ -113,7 +113,7 @@ pub(super) fn remember_uninstall(root: &Path, pending: &PendingUninstall, dir: &
     let mut out = tempfile::NamedTempFile::new_in(file.parent().unwrap())?;
     out.write_all(&serde_json::to_vec(pending)?)?;
     out.as_file().sync_all()?;
-    out.persist(file).map(|_| ()).map_err(|e| e.error)
+    ide_core::replace::persist(out, &file)
 }
 
 pub(super) fn pending_uninstalls(root: &Path) -> Vec<PendingUninstall> {

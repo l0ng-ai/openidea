@@ -19,7 +19,15 @@ import { workflowSettings } from "@/platform/workflowSettings";
 import { maybeCommitService, notifications, type NotificationService } from "@/workbench/contributions";
 import { REGISTRY_PAGE, isBusy } from "./model";
 import { modeIcon, modeOption } from "./composerModel";
-import { cancelTask, deleteTask, draftConfig, runQuietly, useAgents, type Draft } from "./store";
+import {
+  cancelTask,
+  deleteTask,
+  denyPendingPermissions,
+  draftConfig,
+  runQuietly,
+  useAgents,
+  type Draft,
+} from "./store";
 
 const PATCH_BUDGET = 48_000;
 const FILE_BUDGET = 8_000;
@@ -218,8 +226,17 @@ function preferredModel(
 /** Resolves when the task's turn ends; rejects when it can't produce an answer. */
 function turnEnd(task: string): Promise<void> {
   return new Promise((resolve, reject) => {
+    const denied = new Set<number>();
     const off = useAgents.subscribe(check);
-    const timer = setTimeout(() => settle(tx("The agent did not answer in time")), TIMEOUT_MS);
+    const timer = setTimeout(
+      () =>
+        settle(
+          useAgents.getState().tasks.get(task)?.status === "needsInput"
+            ? tx("The agent asked for permission to continue")
+            : tx("The agent did not answer in time"),
+        ),
+      TIMEOUT_MS,
+    );
     function settle(error?: string) {
       off();
       clearTimeout(timer);
@@ -237,7 +254,11 @@ function turnEnd(task: string): Promise<void> {
         case "limited":
           return settle(tx("The agent's usage limit was reached"));
         case "needsInput":
-          return settle(tx("The agent asked for permission to continue"));
+          // Nobody sees this task: refuse what it asks for and let it answer without.
+          void denyPendingPermissions(task, denied).then((asksPerson) => {
+            if (asksPerson) settle(tx("The agent asked for permission to continue"));
+          });
+          return;
         case "archived":
           return settle(tx("The agent task was archived"));
       }

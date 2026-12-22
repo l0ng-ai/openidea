@@ -1262,6 +1262,43 @@ schema = "settings.json"
         assert!(err.contains("new in plugin API 1.26"), "{err}");
     }
 
+    #[test]
+    fn check_validates_git_log_context_menu_and_api_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("patcher");
+        std::fs::create_dir(&src).unwrap();
+        let write_manifest = |engine: &str, extra: &str| {
+            std::fs::write(
+                src.join("plugin.toml"),
+                format!(
+                    r#"
+id = "acme.patcher"
+name = "PatchExport"
+version = "0.1.0"
+engines.openidea = "{engine}"
+
+[[contributes.commands]]
+id = "export"
+title = "Export Commit"
+
+[[contributes.menus]]
+menu = "git.log.context"
+command = "export"
+{extra}
+"#
+                ),
+            )
+            .unwrap();
+        };
+
+        write_manifest("^1.26", "submenu = \"PatchExport\"\nwhen = \"vcsKind == git\"");
+        check(&src).unwrap();
+
+        write_manifest("^1.25", "");
+        let err = check(&src).unwrap_err();
+        assert!(err.contains("new in plugin API 1.26"), "{err}");
+    }
+
     /// `cargo test` of a new Rust plugin (its own tests against the mock host) with this SDK.
     #[test]
     fn the_command_template_builds_against_the_sdk() {

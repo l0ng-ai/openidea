@@ -97,6 +97,7 @@ import {
 } from "./views/editorLayout";
 import { editorPanelUpdates, projectEditorPanel, type EditorPanelDecl } from "./views/editorPanel";
 import { projectOverlay, type OverlayDecl } from "./views/overlay";
+import { defineCaretEffectUiPoint } from "./views/caretEffect";
 import { defineProgressBarUiPoint } from "./views/progressBar";
 import { projectDialog, type DialogDecl } from "./views/dialog";
 import { projectRunConfigType, type RunConfigTypeDecl } from "./views/runConfigForm";
@@ -152,6 +153,7 @@ interface MenuDecl {
     | "database.table.context"
     | "git.branches.popup"
     | "git.branch.context"
+    | "git.log.context"
     | "database.source.context"
     | "database.schema.context"
     | "database.column.context"
@@ -494,12 +496,16 @@ export function pluginServiceActions(services: readonly ServiceContext[]): Servi
 }
 
 function projectMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () => void {
-  if (decl.menu === "git.branches.popup" || decl.menu === "git.branch.context") {
+  if (decl.menu === "git.branches.popup" || decl.menu === "git.branch.context" || decl.menu === "git.log.context") {
     const id = pluginActionId(pluginId, decl.command);
     return registerGitBranchAction(decl.menu, {
       id,
-      title: decl.commandTitle ?? getAction(id)?.title,
+      pluginId,
+      // For `git.log.context`, leave `title` unset unless localized via `commandTitle` so
+      // `gitLogContextActions` reads the live `action.title` if the command is retitled or reloaded.
+      title: decl.menu === "git.log.context" ? decl.commandTitle : (decl.commandTitle ?? getAction(id)?.title),
       when: decl.when ?? undefined,
+      submenu: decl.submenu ?? undefined,
     });
   }
   if (decl.menu === "tools") {
@@ -620,9 +626,30 @@ interface StatusDecl {
   command?: string | null;
   align: "left" | "right";
   priority: number;
+  /** API 1.26: while false the item is not shown. */
+  when?: string | null;
 }
 
 function projectStatusBar(pluginId: string, decl: StatusDecl, plugin: PluginInfo | undefined): () => void {
+  if (!decl.when) return declareDeclaredStatusBar(pluginId, decl, plugin);
+  let dispose = () => {};
+  let visible = false;
+  const refresh = () => {
+    const next = evaluateWhen(decl.when ?? undefined);
+    if (next === visible) return;
+    dispose();
+    visible = next;
+    dispose = next ? declareDeclaredStatusBar(pluginId, decl, plugin) : () => {};
+  };
+  const unsubscribe = useContextKeys.subscribe(refresh);
+  refresh();
+  return () => {
+    unsubscribe();
+    dispose();
+  };
+}
+
+function declareDeclaredStatusBar(pluginId: string, decl: StatusDecl, plugin: PluginInfo | undefined): () => void {
   let disposed = false;
   const initialIcon = decl.icon
     ? decl.icon.endsWith(".svg")
@@ -899,6 +926,7 @@ export function defineViewUiPoints(): () => void {
       project: ({ pluginId, decl }) => projectOverlay(pluginId, decl),
     }),
     defineProgressBarUiPoint(),
+    defineCaretEffectUiPoint(),
     defineUiPoint<DialogDecl>("dialogs", {
       title: "Dialogs",
       project: ({ pluginId, decl }) => projectDialog(pluginId, decl),

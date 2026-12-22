@@ -37,7 +37,7 @@ import {
   importsOnPasteExtension,
   mergePastedImports,
   pastedDiagnostics,
-  pastedImport,
+  pastedImports,
   withCommandEdit,
 } from "./importsOnPaste";
 import { lspDoc } from "./lsp";
@@ -94,6 +94,10 @@ async function publish(items = [diagnostic()], source = "jdtls") {
   mocks.listener?.({ source, items });
 }
 const settle = () => vi.advanceTimersByTimeAsync(250);
+const offered = () => {
+  const popup = useLspPopup.getState().popup;
+  return popup?.kind === "importsOnPaste" ? popup.imports.map((i) => [i.title, i.choice]) : null;
+};
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -163,11 +167,13 @@ describe("paste import selection", () => {
     "Import lombok.extern.slf4j.Slf4j",
     "导入 lombok.extern.slf4j.Slf4j",
   ])("recognizes the import quick fix %s", (title) => {
-    expect(pastedImport([action({ title }), action({ title: "Create class ArrayList" })])?.title).toBe(title);
+    expect(pastedImports([action({ title }), action({ title: "Create class ArrayList" })]).map((a) => a.title)).toEqual(
+      [title],
+    );
   });
 
-  it("skips ambiguous, disabled, source and unrelated import actions", () => {
-    expect(pastedImport([action(), action({ title: "Import 'ArrayList' (other)" })])).toBeNull();
+  it("keeps every candidate and skips disabled, source and unrelated import actions", () => {
+    expect(pastedImports([action(), action({ title: "Import 'ArrayList' (other)" })])).toHaveLength(2);
     for (const over of [
       { disabledReason: "unavailable" },
       { disabledReason: "" },
@@ -179,8 +185,7 @@ describe("paste import selection", () => {
       { title: "UnityEngine.SceneManagement.SceneManager" },
       { title: "Remove unnecessary usings" },
     ])
-      expect(pastedImport([action(over)])).toBeNull();
-    expect(pastedImport([action({ isPreferred: true }), action({ title: "Import 'ArrayList' (other)" })])).toBeNull();
+      expect(pastedImports([action(over)])).toEqual([]);
   });
 
   it("merges independent insertions once, preserving preconditions and versions", () => {
@@ -317,9 +322,26 @@ describe("imports on paste", () => {
     paste(view, Array.from({ length: 40 }, () => "ArrayList").join("\n"));
     await publish(Array.from({ length: 40 }, (_value, line) => diagnostic({ range: range(line) })));
     await settle();
-    expect(mocks.query).toHaveBeenCalledTimes(40);
-    const popup = useLspPopup.getState().popup;
-    expect(popup?.kind === "importsOnPaste" && popup.imports).toEqual([action().title]);
+    expect(mocks.query).toHaveBeenCalledOnce();
+    expect(offered()).toEqual([[action().title, null]]);
+  });
+
+  it("finishes when many names together take longer than the deadline", async () => {
+    const view = editor();
+    const names = Array.from({ length: 12 }, (_value, i) => `Type${String(i).padStart(2, "0")}`);
+    paste(view, names.join("\n"));
+    for (const name of names)
+      mocks.query.mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        const title = `Import '${name}' (demo)`;
+        const files = [{ kind: "edit" as const, path, edits: [edit(`import demo.${name};\n`)] }];
+        return ok({ actions: [action({ title, edit: { files } })] });
+      });
+    await publish(
+      names.map((name, line) => diagnostic({ range: range(line, 0, 6), message: `${name} cannot be resolved` })),
+    );
+    await vi.advanceTimersByTimeAsync(13_000);
+    expect(offered()).toHaveLength(12);
   });
 
   it.each(["input.pastePlain", "input.paste.image", "input.type"])("ignores %s", async (event) => {
@@ -346,17 +368,41 @@ describe("imports on paste", () => {
     expect(mocks.query).not.toHaveBeenCalled();
   });
 
-  it("resolves lazy fixes and skips ambiguous fixes", async () => {
+  it("resolves lazy fixes and offers the candidates of an ambiguous name", async () => {
     const view = editor();
+    const list = (pkg: string) =>
+      action({
+        title: `Import 'List' (${pkg})`,
+        edit: { files: [{ kind: "edit", path, edits: [edit(`import ${pkg}.List;\n`)] }] },
+      });
+    const queries = () =>
+      mocks.query
+        .mockResolvedValueOnce(ok({ actions: [action({ edit: null, data: "lazy" })] }))
+        .mockResolvedValueOnce(ok({ actions: [list("java.awt"), list("java.util")] }));
+    queries();
     paste(view, "ArrayList List");
-    mocks.query
-      .mockResolvedValueOnce(ok({ actions: [action({ edit: null, data: "lazy" })] }))
-      .mockResolvedValueOnce(ok({ actions: [action(), action({ title: "Import other.List" })] }));
     await publish([diagnostic(), diagnostic({ range: range(0, 10, 14) })]);
     await settle();
     expect(mocks.resolve).toHaveBeenCalledOnce();
+    expect(offered()).toEqual([
+      [action().title, null],
+      ["Import 'List' (java.awt)", 0],
+      ["Import 'List' (java.util)", 0],
+    ]);
     const popup = useLspPopup.getState().popup;
-    expect(popup?.kind === "importsOnPaste" && popup.imports).toEqual([action().title]);
+    if (popup?.kind === "importsOnPaste") popup.onApply([0, 2]);
+    await settle();
+    expect(mocks.apply).toHaveBeenCalledWith(mergePastedImports(path, [action(), list("java.util")]));
+
+    // Without a dialog there is nobody to choose.
+    mode("always");
+    mocks.apply.mockClear();
+    queries();
+    paste(view, "\nArrayList List");
+    await publish([diagnostic({ range: range(1) }), diagnostic({ range: range(1, 10, 14) })]);
+    await settle();
+    expect(mocks.apply).toHaveBeenCalledWith(mergePastedImports(path, [action()]));
+    expect(useLspPopup.getState().popup).toBeNull();
   });
 
   it("ignores lazy resolution after another paste and skips fixes with no inspectable edit", async () => {
@@ -430,7 +476,7 @@ describe("imports on paste", () => {
     paste(view, "\nArrayList");
     mocks.query.mockImplementationOnce(() => new Promise(() => {}));
     await publish([diagnostic({ range: range(1) })]);
-    await vi.advanceTimersByTimeAsync(8100);
+    await vi.advanceTimersByTimeAsync(8300);
     expect(mocks.cancel).toHaveBeenCalledWith(mocks.query.mock.calls[0]![0]);
     expect(mocks.apply).not.toHaveBeenCalled();
   });

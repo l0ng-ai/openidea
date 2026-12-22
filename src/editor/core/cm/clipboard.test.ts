@@ -477,6 +477,31 @@ describe("line-wise paste", () => {
     expect(view.state.selection.main.head).toBe(1);
   });
 
+  it.each([
+    { name: "one line", doc: "one\ntwo\nthree", carets: [1], heads: [4], twice: "one\none\ntwo\nthree" },
+    { name: "two lines", doc: "one\ntwo\nthree", carets: [1, 5], heads: [4, 8], twice: null },
+  ])("keeps the line breaks when $name is pasted over the lines Copy selected", ({ doc, carets, heads, twice }) => {
+    for (const run of [paste, (view: EditorView, text: string) => dispatchPaste(view, text)]) {
+      const view = make(doc, carets, [EditorState.allowMultipleSelections.of(true)]);
+      const text = copy(view);
+      expect(view.state.selection.main.empty).toBe(false);
+      run(view, text);
+      expect(view.state.doc.toString()).toBe(doc);
+      expect(view.state.selection.ranges.map((range) => range.head)).toEqual(heads);
+      if (twice === null) continue;
+      run(view, text);
+      expect(view.state.doc.toString()).toBe(twice);
+    }
+  });
+
+  it("adds no line break when a copied line replaces part of a line", () => {
+    const view = make("one\ntwo", [1]);
+    const text = copy(view);
+    view.dispatch({ selection: { anchor: 5, head: 7 } });
+    dispatchPaste(view, text);
+    expect(view.state.doc.toString()).toBe("one\ntone");
+  });
+
   it("pastes a linewise copy at the caret with its line break", () => {
     const view = make("one\ntarget", [1], [], { linePasteMode: "caret" });
     const text = copy(view);

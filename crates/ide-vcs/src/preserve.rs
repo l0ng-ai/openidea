@@ -106,7 +106,7 @@ fn write_marker(r: &Repo, saved: &Saved) -> IdeResult<()> {
     let saved = serde_json::to_vec(saved).map_err(|e| IdeError::internal(e.to_string()))?;
     let mut temporary = tempfile::NamedTempFile::new_in(&r.git_dir)?;
     temporary.write_all(&saved)?;
-    temporary.persist(r.git_dir.join(MARKER)).map_err(|error| error.error)?;
+    ide_core::replace::persist(temporary, &r.git_dir.join(MARKER))?;
     Ok(())
 }
 

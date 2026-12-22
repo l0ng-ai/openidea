@@ -11,7 +11,11 @@ use ide_host::catalogue::Mode;
 const OFF_MAIN_THREAD: &[&str] = &[
     "project_workspace_members",
     "project_workspace_member_set",
+    "window_group_current",
     "fs_create_file",
+    "http_cookie_delete",
+    "http_cookies",
+    "http_cookies_clear",
     "http_history",
     "http_history_clear",
     "http_history_get",

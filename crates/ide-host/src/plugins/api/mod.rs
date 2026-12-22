@@ -205,6 +205,18 @@ pub trait PluginWorkspace: Send + Sync {
     }
     /// Removes the Project Structure `plugin` contributes from every open project.
     fn clear_project_structure(&self, _plugin: &str) {}
+    /// Replaces the script libraries `plugin` contributes to the project at `root` and applies
+    /// them (API 1.26).
+    fn set_script_libraries(
+        &self,
+        _plugin: &str,
+        _root: &Path,
+        _libraries: ide_lsp::ScriptLibraries,
+    ) -> Result<(), HostError> {
+        Err(HostError::NotFound("no project is open".into()))
+    }
+    /// Removes the script libraries `plugin` contributes from the open projects whose root `keep` refuses.
+    fn retain_script_libraries(&self, _plugin: &str, _keep: &dyn Fn(&Path) -> bool) {}
     /// Current index of the project rooted at `root`; never reads disk or calls LSP.
     fn symbols(
         &self,
@@ -973,6 +985,55 @@ fn pipe_ready(_pipe: &impl Read) -> std::io::Result<bool> {
     Ok(true)
 }
 
+/// Where a plugin's process call spent its time. A slow one is logged when it ends, however it
+/// ends: starting a process can wait for other work in the IDE or for the system.
+struct ProcessStages<'a> {
+    plugin: &'a str,
+    program: &'a str,
+    last: Instant,
+    approve: Duration,
+    prepare: Duration,
+    spawn: Duration,
+    run: Duration,
+}
+
+impl<'a> ProcessStages<'a> {
+    const SLOW_START: Duration = Duration::from_secs(1);
+    const SLOW_RUN: Duration = Duration::from_secs(5);
+
+    fn new(plugin: &'a str, program: &'a str) -> Self {
+        let none = Duration::ZERO;
+        Self { plugin, program, last: Instant::now(), approve: none, prepare: none, spawn: none, run: none }
+    }
+
+    fn lap(&mut self) -> Duration {
+        std::mem::replace(&mut self.last, Instant::now()).elapsed()
+    }
+
+    fn slow(&self, rest: Duration) -> bool {
+        self.approve + self.prepare + self.spawn >= Self::SLOW_START || self.run + rest >= Self::SLOW_RUN
+    }
+}
+
+impl Drop for ProcessStages<'_> {
+    fn drop(&mut self) {
+        // The stage that was under way: reading the output, or the one that failed.
+        let rest = self.last.elapsed();
+        if self.slow(rest) {
+            tracing::info!(
+                plugin = %self.plugin,
+                program = %self.program,
+                approve_ms = self.approve.as_millis() as u64,
+                prepare_ms = self.prepare.as_millis() as u64,
+                spawn_ms = self.spawn.as_millis() as u64,
+                run_ms = self.run.as_millis() as u64,
+                rest_ms = rest.as_millis() as u64,
+                "slow plugin process"
+            );
+        }
+    }
+}
+
 fn drain_captured_pipes(
     stdout: &CapturedPipe,
     stderr: &CapturedPipe,
@@ -1730,8 +1791,7 @@ fn replace_entry(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut tmp =
         tempfile::Builder::new().prefix(".entry-").suffix(".tmp").tempfile_in(path.parent().expect("has parent"))?;
     tmp.write_all(bytes)?;
-    tmp.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    ide_core::replace::persist(tmp, path)
 }
 
 /// A key's file name: its hash, since keys may hold any character.
@@ -4091,6 +4151,15 @@ impl HostApi for PluginApi {
         workspace.set_project_structure(self.id(), root, structure)
     }
 
+    fn set_script_libraries(&self, root: &Path, libraries: ide_plugin::ScriptLibraries) -> Result<(), HostError> {
+        let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
+        if !workspace.trusted(root) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        let libraries = super::project_structure::checked_script_libraries(libraries)?;
+        workspace.set_script_libraries(self.id(), root, libraries)
+    }
+
     fn build_maven_projects(&self, root: &Path) -> Result<Vec<ide_plugin::MavenProjectInfo>, HostError> {
         self.require_api("`build.maven-projects`", 23)?;
         let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
@@ -4465,10 +4534,21 @@ impl HostApi for PluginApi {
     }
 
     fn secret_set(&self, name: &str, value: Option<&str>) -> Result<(), HostError> {
-        if !self.shared.ui.items(super::providers::SECRETS_POINT, Some(self.id())).iter().any(|s| s.key == name) {
+        if !super::providers::secret_name_ok(
+            &super::providers::ui_keys(&self.shared.ui, super::providers::SECRETS_POINT, self.id()),
+            &super::providers::ui_keys(&self.shared.ui, super::providers::SECRET_GROUPS_POINT, self.id()),
+            name,
+        ) {
             return Err(HostError::NotFound(format!("undeclared secret {name:?}")));
         }
-        self.shared.secrets.read().set(self.id(), name, value).map_err(HostError::Failed)
+        let store = self.shared.secrets.read().clone();
+        if value.is_some()
+            && store.get(self.id(), name).is_none()
+            && store.names(self.id()).len() >= super::MAX_SECRETS_PER_PLUGIN
+        {
+            return Err(HostError::Failed(format!("plugin stores at most {} secrets", super::MAX_SECRETS_PER_PLUGIN)));
+        }
+        store.set(self.id(), name, value).map_err(HostError::Failed)
     }
     fn begin_loopback(&self, client: &str, path: &str) -> Result<(u64, String), HostError> {
         self.begin_loopback_port(client, path, 0)
@@ -4549,13 +4629,16 @@ impl HostApi for PluginApi {
             .and_then(|o| o.max_output_bytes)
             .map(|b| (b as usize).clamp(1 << 10, MAX_ALLOWED_OUTPUT))
             .unwrap_or(MAX_OUTPUT);
+        let mut stages = ProcessStages::new(self.id(), &cmd.program);
         self.require_process_trust(cmd.approval_root.as_deref())?;
         let binary = self.approved_program_in_project(&cmd.program, cwd.or(cmd.approval_root.as_deref()))?;
+        stages.approve = stages.lap();
         let cwd = self.spawn_dir(cwd);
         let mut command = StdCommand::new(&binary);
         ide_core::process::prepare(&mut command);
         append_process_env(&mut command, &cmd.env)?;
         ide_core::process::own_group(&mut command);
+        stages.prepare = stages.lap();
         let mut child = command
             .args(&cmd.args)
             .current_dir(&cwd)
@@ -4564,6 +4647,7 @@ impl HostApi for PluginApi {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| HostError::Failed(format!("{}: {e}", binary.display())))?;
+        stages.spawn = stages.lap();
         if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
             std::thread::spawn(move || {
                 use std::io::Write;
@@ -4596,6 +4680,7 @@ impl HostApi for PluginApi {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
+        stages.run = stages.lap();
         if let Err(err) = drain_captured_pipes(&stdout_cap, &stderr_cap, cancel, deadline) {
             stop_readers(&stop, &stdout_cap, &stderr_cap, stdout_thread, stderr_thread);
             return Err(err);
@@ -5478,6 +5563,15 @@ impl PluginApi {
         items
             .iter_mut()
             .for_each(|d| d.colors = d.colors.take().filter(|c| c.foreground.is_some() || c.background.is_some()));
+        // Typography (API 1.26): a size outside 50-200% is rejected; an empty override is dropped.
+        for item in &items {
+            if let Some(size) = item.font.as_ref().and_then(|f| f.size_percent)
+                && !(50..=200).contains(&size)
+            {
+                return Err(HostError::Invalid("decoration font size must be 50-200 percent".into()));
+            }
+        }
+        items.iter_mut().for_each(|d| d.font = d.font.take().filter(|f| !f.is_empty()));
         // Hover-card actions (API 1.21): bounded, and each command must be one the plugin declares.
         for item in &items {
             if item.actions.len() > 4 {
@@ -5514,9 +5608,11 @@ impl PluginApi {
         }) {
             return Err(HostError::Invalid("a label is 1-8 characters on one line".into()));
         }
-        // An item with its own colors (API 1.17) may leave the style empty, and so may a label.
+        // An item with its own colors (API 1.17) may leave the style empty, and so may a
+        // label or a typography override (API 1.26).
         items.retain(|d| {
-            decoration_style(&d.style) || (d.style.is_empty() && (d.colors.is_some() || d.label.is_some()))
+            decoration_style(&d.style)
+                || (d.style.is_empty() && (d.colors.is_some() || d.label.is_some() || d.font.is_some()))
         });
         if items.iter().any(|d| d.range.start > d.range.end) {
             return Err(HostError::Invalid("reversed decoration range".into()));

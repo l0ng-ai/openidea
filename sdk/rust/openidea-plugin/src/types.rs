@@ -466,6 +466,8 @@ pub enum EventKind {
     VcsChanged,
     /// Problems of the window's files changed (a language server or a report): JSON object (`Event::Other`).
     ProblemsChanged,
+    /// Problems of specific files changed (API 1.26): JSON `{paths, full}` (`Event::ProblemsChangedPaths`).
+    ProblemsChangedPaths,
     Scheduled,
     /// A project was closed (or its window closed): the project root path (`Event::ProjectClosed`).
     ProjectClosed,
@@ -512,6 +514,7 @@ impl EventKind {
             Self::ActionPerformed => "action-performed",
             Self::VcsChanged => "vcs-changed",
             Self::ProblemsChanged => "problems-changed",
+            Self::ProblemsChangedPaths => "problems-changed-paths",
             Self::ProjectClosed => "project-closed",
             Self::WatchedFilesChanged => "watched-files-changed",
             Self::ProjectTreeExpanded => "project-tree-expanded",
@@ -532,6 +535,18 @@ pub struct RunOutputEvent {
     pub config_id: Option<String>,
     pub stream: String,
     pub text: String,
+}
+
+/// Paths whose problems changed, delivered by `problems-changed-paths` events (API 1.26).
+/// Read `paths` with [`crate::host::problems`]`(Some(path))`, or everything with
+/// `problems(None)` when `full` is true.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProblemsChangedPaths {
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub full: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -675,6 +690,9 @@ pub enum Event {
     /// Paths watched with [`crate::host::watch_paths`] changed (API 1.18): absolute
     /// paths, and `project` is the project the watch belongs to.
     WatchedFilesChanged(FilesChanged),
+    /// Problems of specific files changed (API 1.26). Re-read `paths` with
+    /// [`crate::host::problems`]`(Some(path))`, or all problems when `full` is true.
+    ProblemsChangedPaths(ProblemsChangedPaths),
     /// A kind this SDK doesn't know: its name and JSON data.
     Other {
         kind: String,
@@ -876,6 +894,7 @@ mod tests {
     #[test]
     fn names_the_ide_uses() {
         assert_eq!(EventKind::ActionPerformed.name(), "action-performed");
+        assert_eq!(EventKind::ProblemsChangedPaths.name(), "problems-changed-paths");
         assert_eq!(ActionSource::parse("context-menu"), ActionSource::ContextMenu);
         assert_eq!(ActionSource::parse("pen"), ActionSource::Other, "a source of a newer IDE");
         let d = Diagnostic::new(Range::default(), Severity::Hint, "m").code("c");
@@ -896,6 +915,14 @@ mod tests {
         assert!(matches!(change, Event::DocumentChanged(DocumentChanged { project: Some(ref p), .. }) if p == "/p"));
         let ready = Event::from_other("websocket-ready".into(), r#"{"pluginId":"collab","connection":42}"#.into());
         assert_eq!(ready, Event::WebSocketReady(WebSocketReady { plugin_id: "collab".into(), connection: 42 }));
+        let problems =
+            Event::from_other("problems-changed-paths".into(), r#"{"paths":["/p/a.rs"],"full":false}"#.into());
+        assert_eq!(
+            problems,
+            Event::ProblemsChangedPaths(ProblemsChangedPaths { paths: vec!["/p/a.rs".into()], full: false })
+        );
+        let malformed = Event::from_other("problems-changed-paths".into(), "{".into());
+        assert!(matches!(malformed, Event::Other { ref kind, .. } if kind == "problems-changed-paths"));
 
         let document = Document { version: 7, text: "a😀b".into() };
         let change = DocumentChanged {
@@ -963,6 +990,11 @@ impl Event {
             && let Ok(id) = serde_json::from_str(&data)
         {
             return Self::Timer(id);
+        }
+        if kind == "problems-changed-paths"
+            && let Ok(change) = serde_json::from_str(&data)
+        {
+            return Self::ProblemsChangedPaths(change);
         }
         Self::Other { kind, data }
     }
@@ -1047,6 +1079,60 @@ pub struct InlineLabel {
     pub position: Position,
     pub text: String,
     pub colors: Option<DecorationColors>,
+}
+/// Font family of a decoration (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecorationFontFamily {
+    /// The editor's configured font family.
+    Editor,
+    /// The monospace font family.
+    Monospace,
+    /// The UI font family.
+    Ui,
+}
+/// Font weight of a decoration (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecorationFontWeight {
+    Normal,
+    Medium,
+    Semibold,
+    Bold,
+}
+/// Font style of a decoration (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecorationFontStyle {
+    Normal,
+    Italic,
+}
+/// Typography override of an editor decoration (API 1.26). Unset dimensions keep
+/// the decoration's normal styling.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DecorationFont {
+    pub family: Option<DecorationFontFamily>,
+    /// Percentage of the editor font size, 50-200.
+    pub size_percent: Option<u16>,
+    pub weight: Option<DecorationFontWeight>,
+    pub style: Option<DecorationFontStyle>,
+}
+/// An editor annotation with typography overrides (API 1.26).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontDecoration {
+    pub range: Range,
+    pub style: String,
+    pub hover: Option<String>,
+    pub after: Option<String>,
+    pub markdown_hover: Option<String>,
+    pub colors: Option<DecorationColors>,
+    pub actions: Vec<CardAction>,
+    pub font: Option<DecorationFont>,
+}
+/// An inline label with typography overrides (API 1.26).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontInlineLabel {
+    pub position: Position,
+    pub text: String,
+    pub colors: Option<DecorationColors>,
+    pub font: Option<DecorationFont>,
 }
 /// A hover-card action button (API 1.21): runs one of this plugin's declared commands
 /// as if the user ran it from Find Action, then closes the card. No new capability.
@@ -1204,6 +1290,20 @@ pub struct ProjectStructure {
     pub excluded: Vec<String>,
     pub libraries: Vec<StructureLibrary>,
     pub modules: Vec<StructureModule>,
+}
+
+/// Script libraries a plugin contributes with [`crate::Project::set_script_libraries`]
+/// (API 1.26): what JavaScript and TypeScript code without a `tsconfig.json` /
+/// `jsconfig.json` knows beyond its own files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScriptLibraries {
+    /// Absolute paths of `.d.ts` / `.js` files the plugin may read, at most 1,000.
+    pub files: Vec<String>,
+    /// TypeScript's own libraries as in `compilerOptions.lib` (`ES2020`, `DOM`). Empty keeps
+    /// the default, which includes the DOM.
+    pub lib: Vec<String>,
+    /// Files without `import` / `export` share one global scope.
+    pub shared_globals: bool,
 }
 
 /// A library of a [`ProjectStructure`]: jars or class folders with their sources.
@@ -1399,6 +1499,14 @@ pub struct GitActionBranch {
 pub struct GitActionContext {
     pub repositories: Vec<String>,
     pub branch: Option<GitActionBranch>,
+}
+
+/// A Git commit selected when a `git.log.context` command was invoked (API 1.26).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitActionCommit {
+    pub repository: String,
+    pub hash: String,
+    pub subject: String,
 }
 
 /// A native comparison of two full commit object IDs in a Git repository.

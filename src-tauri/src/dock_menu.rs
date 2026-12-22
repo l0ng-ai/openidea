@@ -66,8 +66,28 @@ fn current_items(app: &AppHandle) -> Option<Vec<RenderedItem>> {
     let state = app.try_state::<AppState>()?;
     let menu_state = app.try_state::<MenuState>()?;
     let home = dirs::home_dir();
-    let recent = menu::recent_items(&state.recent.list(), &menu_state.remote_recent.lock(), home.as_deref());
+    let recent =
+        menu::dock_recent(&state.recent.list(), &menu_state.remote_recent.lock(), &open_projects(app), home.as_deref());
     Some(menu::dock_items(&menu_state.config.lock(), &recent))
+}
+
+/// The project path of every open project window: the project it has open, or the one it is still
+/// opening. Settings windows, Welcome windows and LightEdit windows hold no project.
+fn open_projects(app: &AppHandle) -> Vec<PathBuf> {
+    let windows_state = app.state::<windows::WindowsState>();
+    app.webview_windows()
+        .into_keys()
+        .filter(|label| windows::auxiliary_parent(label).is_none())
+        .filter_map(|label| {
+            windows::window_project_path(app, &label).or_else(|| {
+                let launch = windows_state.pending(&label)?;
+                match launch.remote {
+                    Some(remote) => Some(crate::remote_dev::remote_location(&remote.target, &remote.path).into()),
+                    None => launch.project.map(Into::into),
+                }
+            })
+        })
+        .collect()
 }
 
 fn build(mtm: MainThreadMarker, items: &[RenderedItem], target: &AnyObject) -> Retained<NSMenu> {

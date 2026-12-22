@@ -143,6 +143,16 @@ describe("terminal links", () => {
     expect(trimUrl("https://a.dev/x)")).toBe("https://a.dev/x");
   });
 
+  it("finds a file location after a long build token without stalling", () => {
+    const prefix = "a".repeat(14_000) + " ";
+    findTerminalLinks("src/main.rs:10:5"); // Warm up the matcher.
+    const t0 = performance.now();
+    const links = findTerminalLinks(prefix + "src/main.rs:10:5");
+    // Scanning the entire line took over 300 ms; skipping the first token takes under 1 ms.
+    expect(performance.now() - t0).toBeLessThan(50);
+    expect(links).toMatchObject([{ kind: "file", start: prefix.length, path: "src/main.rs", line: 10, col: 5 }]);
+  });
+
   it("resolves paths against the cwd", () => {
     expect(resolvePath("src/a.ts", "/p")).toBe("/p/src/a.ts");
     expect(resolvePath("../b.ts", "/p/web")).toBe("/p/b.ts");

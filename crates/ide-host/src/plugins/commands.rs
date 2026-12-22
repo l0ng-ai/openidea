@@ -93,7 +93,7 @@ pub async fn plugin_run_command(
     result
 }
 
-/// Runs a declared Git menu command with the menu's repository and branch snapshot.
+/// Runs a declared Git menu command with the menu's repository, branch, or commit snapshot.
 #[command(trust = trusted)]
 pub async fn plugin_run_git_command(
     host: &Host,

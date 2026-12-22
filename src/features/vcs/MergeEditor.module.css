@@ -1,4 +1,5 @@
 .root {
+  position: relative;
   --merge-band-width: 30px;
   container: merge-editor / inline-size;
   flex: 1;
