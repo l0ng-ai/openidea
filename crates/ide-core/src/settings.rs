@@ -132,6 +132,9 @@ pub struct AgentSettings {
     /// Covers characters the chat font lacks.
     pub chat_font_fallback: String,
     pub chat_font_size: u32,
+    /// Agents tool window task list follows the interface font (Appearance › Use custom font).
+    pub tool_window_use_ui_font: bool,
+    pub tool_window_font_size: u32,
     /// Code in chat follows the built-in code font.
     pub code_use_default_font: bool,
     /// Code family when it does not follow the built-in code font.
@@ -243,6 +246,8 @@ impl Default for AgentSettings {
             chat_font_family: "Inter".into(),
             chat_font_fallback: String::new(),
             chat_font_size: 13,
+            tool_window_use_ui_font: true,
+            tool_window_font_size: 13,
             code_use_default_font: true,
             code_font_family: "JetBrains Mono".into(),
             code_font_fallback: String::new(),

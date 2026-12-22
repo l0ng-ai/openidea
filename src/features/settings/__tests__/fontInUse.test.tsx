@@ -161,4 +161,39 @@ describe("font sections that follow another font show the font in use", () => {
       Element.prototype.scrollIntoView = originalScrollIntoView;
     }
   });
+
+  it("scrolls to and focuses the Tool Window font size control when opened as agents.chat#toolWindowFont", async () => {
+    const scrollIntoView = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      // Custom tool window font size enabled: focuses the editable Tool window font size input.
+      current = setAt(current, "agents.toolWindowUseUiFont", false) as Settings;
+      current = setAt(current, "agents.toolWindowFontSize", 16) as Settings;
+      useProject.setState({ settings: current });
+      const dialog = await openPage("agents.chat#toolWindowFont");
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "center", inline: "nearest" });
+      const sizeInput = within(dialog).getByLabelText("Tool window font size", { selector: "input" });
+      expect(sizeInput).toHaveValue("16");
+      await vi.waitFor(() => {
+        expect(sizeInput).toHaveFocus();
+      });
+
+      // Following interface font: focuses the enabled Follow interface font checkbox and shows the UI font size.
+      act(() => closeSettings());
+      cleanup();
+      scrollIntoView.mockClear();
+      current = setAt(current, "agents.toolWindowUseUiFont", true) as Settings;
+      useProject.setState({ settings: current });
+      const dialogUi = await openPage("agents.chat#toolWindowFont");
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "center", inline: "nearest" });
+      expect(within(dialogUi).getByLabelText("Tool window font size", { selector: "input" })).toBeDisabled();
+      expect(within(dialogUi).getByLabelText("Tool window font size", { selector: "input" })).toHaveValue("15");
+      await vi.waitFor(() => {
+        expect(within(dialogUi).getByRole("checkbox", { name: "Follow interface font" })).toHaveFocus();
+      });
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
 });

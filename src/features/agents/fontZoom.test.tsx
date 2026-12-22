@@ -10,9 +10,12 @@ import { executeAction } from "@/platform/actions";
 import { useContextKeys } from "@/platform/context";
 import { useProject } from "@/platform/project";
 import { EditorShownProvider, EditorTabIdProvider } from "@/workbench/contributions";
+import { AgentsView } from "./AgentsView";
 import { HomeEditor } from "./HomeEditor";
 import { SessionEditor } from "./SessionEditor";
 import {
+  AGENT_TOOL_WINDOW_ZOOM_KEY,
+  agentToolWindowFontActions,
   clearAgentTabFontZoom,
   clearAgentTaskFontZoom,
   resetAllAgentFontZoom,
@@ -21,6 +24,7 @@ import {
 } from "./fontZoom";
 import { SESSION_KIND, sessionKey } from "./model";
 import { disconnect, useAgents } from "./store";
+import agentStyles from "./Agents.module.css";
 import styles from "./Session.module.css";
 
 let activeSlot: Partial<EditorSlot> | null = null;
@@ -704,5 +708,88 @@ describe("Agent chat font size zoom", () => {
     expect(useAgentFontZoom.getState().bySurface).toEqual({
       "tab:tab-b": -2,
     });
+  });
+
+  it("zooms the Agents tool window independently with keyboard/wheel actions, shows its indicator, and links to agents.chat#toolWindowFont", async () => {
+    const { registerActions } = await import("@/platform/actions");
+    const { installKeyboardDispatcher, useKeymap } = await import("@/platform/keymap");
+    const unregisterToolWindowActions = registerActions(agentToolWindowFontActions());
+    const uninstallKeys = installKeyboardDispatcher(window);
+    useKeymap.setState({ preset: "intellij-macos", overrides: {} });
+    act(() =>
+      useProject.setState((s) => ({
+        ...s,
+        settings: {
+          appearance: { useCustomFont: true, uiFontSize: 13 },
+          editor: { general: { wheelZoom: true } },
+          agents: { toolWindowUseUiFont: false, toolWindowFontSize: 15 },
+        } as never,
+      })),
+    );
+    try {
+      const { container } = render(
+        <div>
+          <AgentsView />
+          <EditorTabIdProvider value="tab-chat">
+            <SessionEditor input={{ kind: SESSION_KIND, key: sessionKey("t1"), data: { task: "t1" } }} />
+          </EditorTabIdProvider>
+        </div>,
+      );
+      const tasksEl = container.querySelector<HTMLElement>(`.${agentStyles.tasks}`)!;
+      const tree = within(tasksEl).getByRole("tree", { name: "Agent tasks" });
+      const session = container.querySelector<HTMLElement>(`.${styles.session}`)!;
+
+      // Configured tool window font size applies immediately without affecting chat tabs.
+      expect(tasksEl.style.getPropertyValue("--fs-ui")).toBe("15px");
+      expect(tasksEl.style.getPropertyValue("--fs-small")).toBe("14px");
+      expect(tasksEl.style.getPropertyValue("--fs-tiny")).toBe("13px");
+      expect(session.style.getPropertyValue("--agent-font-zoom")).toBe("0px");
+
+      // Focus the Agents task tree -> agentTaskListFocus becomes true, and ⌘= / ⌘- zoom only it.
+      act(() => tree.focus());
+      expect(useContextKeys.getState().agentTaskListFocus).toBe(true);
+
+      await act(async () => {
+        fireEvent.keyDown(tree, { key: "=", code: "Equal", metaKey: true });
+      });
+      await act(() => executeAction("agents.toolWindow.increaseFontSize"));
+      expect(useAgentFontZoom.getState().bySurface[AGENT_TOOL_WINDOW_ZOOM_KEY]).toBe(2);
+      expect(tasksEl.style.getPropertyValue("--fs-ui")).toBe("17px");
+      expect(tasksEl.style.getPropertyValue("--fs-small")).toBe("16px");
+      expect(session.style.getPropertyValue("--agent-font-zoom")).toBe("0px");
+
+      const indicator = within(tasksEl).getByRole("group", { name: "Agents tool window font size" });
+      expect(within(indicator).getByRole("status")).toHaveTextContent("Font size: 17 px");
+
+      // Gear button opens Settings › Agents › General scrolled directly to Tool Window Font (`agents.chat#toolWindowFont`).
+      const settingsOpened: unknown[] = [];
+      const unregisterSettings = registerActions([
+        { id: "file.settings", title: "Settings", run: ({ arg }) => void settingsOpened.push(arg) },
+      ]);
+      try {
+        fireEvent.click(within(indicator).getByRole("button", { name: "Open Agent Settings" }));
+        await waitFor(() => expect(settingsOpened).toEqual(["agents.chat#toolWindowFont"]));
+        expect(within(tasksEl).queryByRole("group", { name: "Agents tool window font size" })).toBeNull();
+      } finally {
+        unregisterSettings();
+      }
+
+      // ⌘- decreases font size and Reset Font Size restores the configured 15px base.
+      await act(async () => {
+        fireEvent.keyDown(tree, { key: "-", code: "Minus", metaKey: true });
+      });
+      expect(tasksEl.style.getPropertyValue("--fs-ui")).toBe("16px");
+      const resetBtn = within(within(tasksEl).getByRole("group", { name: "Agents tool window font size" })).getByRole(
+        "button",
+        { name: "Reset Font Size" },
+      );
+      fireEvent.click(resetBtn);
+      expect(useAgentFontZoom.getState().bySurface[AGENT_TOOL_WINDOW_ZOOM_KEY]).toBeUndefined();
+      expect(tasksEl.style.getPropertyValue("--fs-ui")).toBe("15px");
+      expect(within(tasksEl).queryByRole("group", { name: "Agents tool window font size" })).toBeNull();
+    } finally {
+      uninstallKeys();
+      unregisterToolWindowActions();
+    }
   });
 });

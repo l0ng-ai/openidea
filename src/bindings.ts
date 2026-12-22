@@ -6020,6 +6020,9 @@ export type AgentSettings_Deserialize = {
 	/**  Covers characters the chat font lacks. */
 	chatFontFallback?: string,
 	chatFontSize?: number,
+	/**  Agents tool window task list follows the interface font (Appearance › Use custom font). */
+	toolWindowUseUiFont?: boolean,
+	toolWindowFontSize?: number,
 	/**  Code in chat follows the built-in code font. */
 	codeUseDefaultFont?: boolean,
 	/**  Code family when it does not follow the built-in code font. */
@@ -6134,6 +6137,9 @@ export type AgentSettings_Serialize = {
 	/**  Covers characters the chat font lacks. */
 	chatFontFallback: string,
 	chatFontSize: number,
+	/**  Agents tool window task list follows the interface font (Appearance › Use custom font). */
+	toolWindowUseUiFont: boolean,
+	toolWindowFontSize: number,
 	/**  Code in chat follows the built-in code font. */
 	codeUseDefaultFont: boolean,
 	/**  Code family when it does not follow the built-in code font. */

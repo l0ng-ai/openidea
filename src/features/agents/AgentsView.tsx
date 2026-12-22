@@ -29,6 +29,9 @@ import {
   tooltipAttrs,
   type TreeHandle,
 } from "@/ui";
+import { useRowHeight } from "@/ui/density";
+import { AgentFontZoomIndicator } from "./AgentFontZoomIndicator";
+import { useAgentToolWindowFontZoom } from "./fontZoom";
 import {
   GROUP_DRAG,
   REGISTRY_PAGE,
@@ -402,6 +405,16 @@ function AgentsDesktopView() {
   /** Every task the current drag carries, in list order; set when it starts. */
   const draggedIdsRef = useRef<string[]>([]);
   const [tasksEl, setTasksEl] = useState<HTMLDivElement | null>(null);
+  const {
+    effectiveSize: toolWindowFontSize,
+    hasCustomSize: hasCustomToolWindowFont,
+    zoomStyle: toolWindowZoomStyle,
+    indicator: toolWindowZoomIndicator,
+  } = useAgentToolWindowFontZoom(tasksEl);
+  const defaultRowHeight = useRowHeight();
+  const taskRowHeight = hasCustomToolWindowFont
+    ? Math.max(18, Math.round(defaultRowHeight + (toolWindowFontSize - 13) * 1.4))
+    : undefined;
   useEffect(() => {
     if (!tasksEl) return;
     // A focused element that React removes gets no blur: a row's button, or the list behind a docked session.
@@ -670,7 +683,7 @@ function AgentsDesktopView() {
   const taskList = (
     <div
       ref={setTasksEl}
-      style={{ "--task-age-width": ageColumnWidth } as CSSProperties}
+      style={{ "--task-age-width": ageColumnWidth, ...toolWindowZoomStyle } as CSSProperties}
       className={styles.tasks}
       onPointerDownCapture={() => {
         suppressClickRef.current = false;
@@ -757,6 +770,7 @@ function AgentsDesktopView() {
       <Tree<Node>
         aria-label="Agent tasks"
         handleRef={treeRef}
+        rowHeight={taskRowHeight}
         roots={roots}
         getKey={nodeKey}
         getLabel={(n) =>
@@ -1042,6 +1056,11 @@ function AgentsDesktopView() {
             </div>
           )
         }
+      />
+      <AgentFontZoomIndicator
+        indicator={toolWindowZoomIndicator}
+        label="Agents tool window font size"
+        settingsPage="agents.chat#toolWindowFont"
       />
     </div>
   );

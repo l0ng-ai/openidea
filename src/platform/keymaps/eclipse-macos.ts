@@ -188,5 +188,8 @@ export const eclipseMacos: Record<string, string[]> = {
   // Increase / Decrease Font Size already take these keys, and zoom the focused Markdown preview.
   "markdown.preview.increaseFontSize": [],
   "markdown.preview.decreaseFontSize": [],
+  "agents.toolWindow.increaseFontSize": [],
+  "agents.toolWindow.decreaseFontSize": [],
+  "agents.toolWindow.resetFontSize": [],
   "editor.increaseFontSize": ["Meta+="],
 };

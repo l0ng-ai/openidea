@@ -106,7 +106,7 @@
   flex: none;
   display: inline-flex;
   align-items: center;
-  height: 16px;
+  min-height: 16px;
   padding: 0 var(--space-1);
   border-radius: var(--radius-small);
   background: var(--bg-elev);
@@ -295,6 +295,7 @@
   flex-direction: column;
 }
 .tasks {
+  position: relative;
   flex: 1;
   min-height: 0;
   min-width: 0;

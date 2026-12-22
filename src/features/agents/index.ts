@@ -83,7 +83,7 @@ import {
 } from "./optimizePrompt";
 import { focusedSession, inputSession } from "./sessionFocus";
 import { cycleFocusedEffort } from "./effortFocus";
-import { clearAgentTabFontZoom } from "./fontZoom";
+import { agentToolWindowFontActions, clearAgentTabFontZoom } from "./fontZoom";
 import {
   activeAgentTasks,
   agentIcon,
@@ -615,6 +615,7 @@ export function activate(): () => void {
         keywords: ["observability", "analytics", "telemetry", "otel", "mcp", "skills", "memory", "plugins"],
         run: () => openWorkspaceObservability(),
       },
+      ...agentToolWindowFontActions(),
       {
         id: "agents.newTask",
         title: "New Agent Task",

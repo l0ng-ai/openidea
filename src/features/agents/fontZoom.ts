@@ -1,15 +1,23 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { create } from "zustand";
+import type { Action } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
 import { monoFontFamily, uiFontFamily } from "@/platform/fonts";
 import { useProject } from "@/platform/project";
-import { registerFontZoomSurface, useEditorTabId, usePaneShown } from "@/workbench/contributions";
+import {
+  registerFontZoomSurface,
+  stepFocusedSurfaceFontZoom,
+  useEditorTabId,
+  usePaneShown,
+} from "@/workbench/contributions";
 import { wheelZoomStep } from "@/platform/wheelZoom";
 import { useAgentSettings } from "@/platform/agentSettings";
 
 const MIN_FONT_ZOOM = -6;
 const MAX_FONT_ZOOM = 36;
 const DEFAULT_UI_FONT_SIZE = 13;
+
+export const AGENT_TOOL_WINDOW_ZOOM_KEY = "toolWindow:agents";
 
 export const useAgentFontZoom = create<{ bySurface: Record<string, number> }>(() => ({ bySurface: {} }));
 
@@ -208,4 +216,123 @@ export function useAgentFontZoomSurface(
     : null;
 
   return { fontZoom, zoomStyle, customChat, indicator };
+}
+
+/**
+ * Wires font zoom (`agents.toolWindow.increaseFontSize` / `decreaseFontSize` / `resetFontSize`,
+ * `editor.increaseFontSize` / `decreaseFontSize` / `resetFontSize`, and `⌘/Ctrl+wheel` when
+ * `editor.general.wheelZoom` is on) plus Settings › Agents › General › Tool Window Font to the
+ * Agents tool window task list.
+ */
+export function useAgentToolWindowFontZoom(el: HTMLElement | null): {
+  fontZoom: number;
+  effectiveSize: number;
+  hasCustomSize: boolean;
+  zoomStyle: CSSProperties;
+  indicator: AgentFontZoomIndicatorState | null;
+} {
+  const fontZoom = useAgentFontZoom((s) => s.bySurface[AGENT_TOOL_WINDOW_ZOOM_KEY] ?? 0);
+  const uiBaseSize = useProject((s) => uiFontSizeOf(s.settings));
+  const agents = useAgentSettings();
+  const baseSize = agents.toolWindowUseUiFont ? uiBaseSize : agents.toolWindowFontSize;
+  const effectiveSize = Math.max(4, baseSize + fontZoom);
+  const hasCustomSize = !agents.toolWindowUseUiFont || fontZoom !== 0;
+
+  const [indicatorShown, setIndicatorShown] = useState(false);
+  const indicatorKey = useRef({});
+  const lastFocused = useRef<HTMLElement | null>(null);
+  const dismissIndicator = useCallback(() => {
+    setIndicatorShown(false);
+    forgetAgentFontZoomIndicator(indicatorKey.current);
+  }, []);
+
+  const stepSurface = useCallback(
+    (delta: number) => {
+      const before = useAgentFontZoom.getState().bySurface[AGENT_TOOL_WINDOW_ZOOM_KEY] ?? 0;
+      stepAgentSurfaceFontZoom(AGENT_TOOL_WINDOW_ZOOM_KEY, delta);
+      const after = useAgentFontZoom.getState().bySurface[AGENT_TOOL_WINDOW_ZOOM_KEY] ?? 0;
+      if (delta === 0) {
+        dismissIndicator();
+        return;
+      }
+      if (after === before) return;
+      const focused = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
+      if (focused && focused !== document.body && el?.contains(focused)) lastFocused.current = focused;
+      showAgentFontZoomIndicator(indicatorKey.current, dismissIndicator);
+      setIndicatorShown(true);
+    },
+    [dismissIndicator, el],
+  );
+
+  useEffect(() => {
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!editorPrefs().general.wheelZoom) return;
+      const zoom = wheelZoomStep(e);
+      if (zoom === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (zoom) stepSurface(zoom);
+    };
+    el.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    const release = registerFontZoomSurface(el, stepSurface, { isolated: true });
+    return () => {
+      el.removeEventListener("wheel", onWheel, { capture: true });
+      release();
+    };
+  }, [el, stepSurface]);
+
+  useEffect(() => {
+    return () => dismissIndicator();
+  }, [el, dismissIndicator]);
+
+  const restoreFocus = useCallback(() => {
+    const focused = lastFocused.current;
+    if (focused && focused.isConnected && el?.contains(focused)) focused.focus({ preventScroll: true });
+  }, [el]);
+
+  const zoomStyle: CSSProperties = hasCustomSize
+    ? ({
+        "--fs-ui": `${effectiveSize}px`,
+        "--fs-small": `${Math.max(9, effectiveSize - 1)}px`,
+        "--fs-tiny": `${Math.max(8, effectiveSize - 2)}px`,
+        fontSize: `${effectiveSize}px`,
+      } as CSSProperties)
+    : {};
+
+  const indicator = indicatorShown
+    ? {
+        size: effectiveSize,
+        offset: fontZoom,
+        reset: () => {
+          stepSurface(0);
+          restoreFocus();
+        },
+        escape: restoreFocus,
+        dismiss: dismissIndicator,
+      }
+    : null;
+
+  return { fontZoom, effectiveSize, hasCustomSize, zoomStyle, indicator };
+}
+
+/**
+ * Increase / Decrease / Reset Agents Tool Window Font Size: the focused Agents task list takes
+ * the zoom keys (⌘/Ctrl+= and ⌘/Ctrl+-) without clashing with editor folding or Project/Run trees.
+ */
+export function agentToolWindowFontActions(): Action[] {
+  const action = (id: string, title: string, delta: number): Action => ({
+    id,
+    title,
+    category: "Agents",
+    keywords: ["zoom", "font size", "agent", "tool window"],
+    when: "agentTaskListFocus",
+    keyWhen: "agentTaskListFocus",
+    run: () => void stepFocusedSurfaceFontZoom(delta),
+  });
+  return [
+    action("agents.toolWindow.increaseFontSize", "Increase Agents Tool Window Font Size", 1),
+    action("agents.toolWindow.decreaseFontSize", "Decrease Agents Tool Window Font Size", -1),
+    action("agents.toolWindow.resetFontSize", "Reset Agents Tool Window Font Size", 0),
+  ];
 }

@@ -728,6 +728,8 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       chatFontFamily: str(agents.chatFontFamily, d.agents.chatFontFamily),
       chatFontFallback: str(agents.chatFontFallback, d.agents.chatFontFallback),
       chatFontSize: num(agents.chatFontSize, d.agents.chatFontSize, LIMITS.fontSize, true),
+      toolWindowUseUiFont: bool(agents.toolWindowUseUiFont, d.agents.toolWindowUseUiFont),
+      toolWindowFontSize: num(agents.toolWindowFontSize, d.agents.toolWindowFontSize, LIMITS.fontSize, true),
       codeUseDefaultFont: bool(agents.codeUseDefaultFont, d.agents.codeUseDefaultFont),
       codeFontFamily: str(agents.codeFontFamily, d.agents.codeFontFamily),
       codeFontFallback: str(agents.codeFontFallback, d.agents.codeFontFallback),

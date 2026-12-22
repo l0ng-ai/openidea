@@ -26,6 +26,8 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   chatFontFamily: "Inter",
   chatFontFallback: "",
   chatFontSize: 13,
+  toolWindowUseUiFont: true,
+  toolWindowFontSize: 13,
   codeUseDefaultFont: true,
   codeFontFamily: "JetBrains Mono",
   codeFontFallback: "",

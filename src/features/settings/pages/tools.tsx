@@ -488,6 +488,53 @@ function ChatTextFont() {
   );
 }
 
+function ToolWindowFont() {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [useUi, setUseUi] = useSetting<boolean>("agents.toolWindowUseUiFont");
+  const [size, setSize] = useSetting<number>("agents.toolWindowFontSize");
+  const [customUi] = useSetting<boolean>("appearance.useCustomFont");
+  const [uiSize] = useSetting<number>("appearance.uiFontSize");
+  const effectiveUiSize = customUi ? uiSize : DEFAULT_SETTINGS.appearance.uiFontSize;
+  const matched = useLabelMatch("Follow interface font");
+
+  useSettingFocus(
+    "toolWindowFont",
+    rootRef,
+    (root) =>
+      useUi
+        ? root.querySelector<HTMLElement>('input[type="checkbox"]')
+        : root.querySelector<HTMLElement>('input[aria-label="Tool window font size"]'),
+    (root) => root.closest("section") ?? root,
+  );
+
+  return (
+    <div ref={rootRef}>
+      <div className={clsx(styles.inlineRow, matched && styles.matched)}>
+        <Checkbox checked={useUi} onChange={setUseUi} label={<SearchLabel text="Follow interface font" />} />
+        <span className={styles.note}>
+          <T>configured in</T>{" "}
+          <PageLink page="appearance">
+            <T>Appearance</T>
+          </PageLink>
+        </span>
+      </div>
+      <div className={terminalStyles.metrics}>
+        <Row label="Size" disabled={useUi}>
+          <NumberInput
+            value={useUi ? effectiveUiSize : size}
+            onChange={setSize}
+            {...L.agentToolWindowFontSize}
+            step={1}
+            unit="px"
+            disabled={useUi}
+            aria-label="Tool window font size"
+          />
+        </Row>
+      </div>
+    </div>
+  );
+}
+
 function ChatCodeFont() {
   const [useDefault, setUseDefault] = useSetting<boolean>("agents.codeUseDefaultFont");
   const [family, setFamily] = useSetting<string>("agents.codeFontFamily");
@@ -1230,6 +1277,17 @@ export const TOOLS_PAGES: PageSpec[] = [
             label: "Use interface font",
             keywords: ["Chat text", "Font", "Fallback font", "Size"],
             component: ChatTextFont,
+          },
+        ],
+      },
+      {
+        title: "Tool Window Font",
+        options: [
+          {
+            kind: "custom",
+            label: "Follow interface font",
+            keywords: ["Tool window", "Task list", "Sidebar", "Font", "Size"],
+            component: ToolWindowFont,
           },
         ],
       },

@@ -37,6 +37,8 @@ describe("agent chat settings", () => {
       chatFontFamily: "Inter",
       chatFontFallback: "",
       chatFontSize: 13,
+      toolWindowUseUiFont: true,
+      toolWindowFontSize: 13,
       codeUseDefaultFont: true,
       codeFontFamily: "JetBrains Mono",
       codeFontFallback: "",
@@ -83,10 +85,24 @@ describe("agent chat settings", () => {
     });
     expect(validateSettings({ agents: { fitWindowWidth: "yes" } }).agents.fitWindowWidth).toBe(false);
     const fonts = validateSettings({
-      agents: { chatUseUiFont: false, chatFontFamily: "Maple Mono NF CN", chatFontSize: 16, codeFontSize: 999 },
+      agents: {
+        chatUseUiFont: false,
+        chatFontFamily: "Maple Mono NF CN",
+        chatFontSize: 16,
+        toolWindowUseUiFont: false,
+        toolWindowFontSize: 17,
+        codeFontSize: 999,
+      },
     }).agents;
-    expect(fonts).toMatchObject({ chatUseUiFont: false, chatFontFamily: "Maple Mono NF CN", chatFontSize: 16 });
+    expect(fonts).toMatchObject({
+      chatUseUiFont: false,
+      chatFontFamily: "Maple Mono NF CN",
+      chatFontSize: 16,
+      toolWindowUseUiFont: false,
+      toolWindowFontSize: 17,
+    });
     expect(fonts.codeFontSize).toBe(72);
+    expect(validateSettings({ agents: { toolWindowFontSize: 2 } }).agents.toolWindowFontSize).toBe(6);
   });
 
   it("keeps the Claude status line enabled and falls back to the default for invalid values", () => {
