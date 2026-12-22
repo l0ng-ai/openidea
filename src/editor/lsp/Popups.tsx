@@ -1143,7 +1143,14 @@ function ReformatDialog({ popup }: { popup: Extract<LspPopup, { kind: "reformat"
 }
 
 function ImportsOnPasteDialog({ popup }: { popup: Extract<LspPopup, { kind: "importsOnPaste" }> }) {
-  const [selected, setSelected] = useState(() => popup.imports.map((_item, i) => i));
+  const [selected, setSelected] = useState(() => popup.imports.flatMap((item, i) => (item.choice === null ? [i] : [])));
+  const toggle = (i: number, checked: boolean) => {
+    const { choice } = popup.imports[i]!;
+    setSelected((current) => {
+      const others = current.filter((n) => n !== i && (choice === null || popup.imports[n]!.choice !== choice));
+      return checked ? [...others, i] : current.filter((n) => n !== i);
+    });
+  };
   return (
     <Dialog
       open
@@ -1165,14 +1172,12 @@ function ImportsOnPasteDialog({ popup }: { popup: Extract<LspPopup, { kind: "imp
           <T>Select imports to add to the pasted code:</T>
         </div>
         <div className={styles.pasteImportList}>
-          {popup.imports.map((label, i) => (
+          {popup.imports.map(({ title }, i) => (
             <Checkbox
-              key={label}
-              label={label}
+              key={title}
+              label={title}
               checked={selected.includes(i)}
-              onChange={(checked) =>
-                setSelected((current) => (checked ? [...current, i] : current.filter((n) => n !== i)))
-              }
+              onChange={(checked) => toggle(i, checked)}
             />
           ))}
         </div>
