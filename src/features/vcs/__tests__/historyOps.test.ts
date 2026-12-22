@@ -70,6 +70,7 @@ describe("Git Log commit actions", () => {
       "vcs.log.maximizeCommitMessage",
       "vcs.log.copyCommitMessage",
       "vcs.log.createPatch",
+      "deployment.deployCommit",
       "vcs.log.cherryPick",
       "-",
       "vcs.log.checkoutRevision",
@@ -103,6 +104,7 @@ describe("Git Log commit actions", () => {
     );
     expect(icons).toMatchObject({
       "vcs.log.createPatch": "patch",
+      "deployment.deployCommit": "export",
       "vcs.log.cherryPick": "cherry-pick",
       "vcs.log.resetToHere": "revert",
       "vcs.log.revert": null,
@@ -200,6 +202,7 @@ describe("Git Log commit actions", () => {
       "vcs.log.maximizeCommitMessage",
       "vcs.log.copyCommitMessage",
       "vcs.log.createPatch",
+      "deployment.deployCommit",
       "vcs.log.cherryPick",
       "-",
       "Show Repository at Revision",

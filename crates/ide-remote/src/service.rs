@@ -219,6 +219,20 @@ impl RemoteService {
         self.with_deployment(settings, root, &server, cancel, async |d| d.upload(paths, progress).await).await
     }
 
+    /// Uploads files with explicit contents (a commit's changed files) to `server_id`.
+    pub async fn upload_data(
+        &self,
+        settings: &Settings,
+        root: &Path,
+        server_id: Option<&str>,
+        files: &[(PathBuf, Vec<u8>)],
+        cancel: CancellationToken,
+        progress: Progress<'_>,
+    ) -> IdeResult<TransferReport> {
+        let server = server(settings, server_id)?;
+        self.with_deployment(settings, root, &server, cancel, async |d| d.upload_data(files, progress).await).await
+    }
+
     pub async fn download(
         &self,
         settings: &Settings,

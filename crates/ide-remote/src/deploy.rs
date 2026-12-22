@@ -147,6 +147,18 @@ pub struct Deployment<'a> {
     pub cancel: CancellationToken,
 }
 
+/// Whether `local` and the local filesystem destination `remote` are the same file.
+async fn same_local_file(local: &Path, remote: &str) -> bool {
+    let remote = Path::new(remote);
+    if local == remote {
+        return true;
+    }
+    match (tokio::fs::canonicalize(local).await, tokio::fs::canonicalize(remote).await) {
+        (Ok(local), Ok(remote)) => local == remote,
+        _ => false,
+    }
+}
+
 impl Deployment<'_> {
     fn rel(&self, local: &Path) -> String {
         posix(local.strip_prefix(self.map.project_root()).unwrap_or(local))
@@ -267,6 +279,38 @@ impl Deployment<'_> {
             };
             progress(&rel, i, files.len());
             match self.upload_one(local, &remote).await {
+                Ok(()) => report.files += 1,
+                Err(e) if Self::cancelled(&e) => break,
+                Err(e) => report.fail(rel, e),
+            }
+        }
+        report
+    }
+
+    /// Uploads files with the given contents (a commit's changed files) instead of reading them
+    /// from disk: mappings and exclusions apply as for [`Self::upload`].
+    pub async fn upload_data(
+        &self,
+        files: &[(PathBuf, Vec<u8>)],
+        progress: &mut (dyn FnMut(&str, usize, usize) + Send),
+    ) -> TransferReport {
+        let mut report = TransferReport::default();
+        for (i, (local, data)) in files.iter().enumerate() {
+            if self.cancel.is_cancelled() {
+                break;
+            }
+            let rel = self.rel(local);
+            let Some(remote) = mapped_path(self.map, self.exclude, local).ok() else {
+                report.skipped += 1;
+                continue;
+            };
+            progress(&rel, i, files.len());
+            if matches!(self.fs, RemoteFs::Local) && same_local_file(local, &remote).await {
+                let error = IdeError::invalid(format!("Source and destination are the same file: {}", local.display()));
+                report.fail(rel, error);
+                continue;
+            }
+            match self.fs.write(&remote, data, None).await {
                 Ok(()) => report.files += 1,
                 Err(e) if Self::cancelled(&e) => break,
                 Err(e) => report.fail(rel, e),

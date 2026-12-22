@@ -147,6 +147,43 @@ async function coveringServers(paths: string[]): Promise<DeploymentServerValid[]
   return servers;
 }
 
+/** The commit a Git Log action targets: its id, and the repository it belongs to when known. */
+function commitTarget(arg: unknown): { commit: string; repo: string | null } | null {
+  if (!arg || typeof arg !== "object") return null;
+  const value = arg as { id?: unknown; commit?: unknown; repo?: unknown };
+  const commit = typeof value.id === "string" ? value.id : typeof value.commit === "string" ? value.commit : "";
+  if (!commit) return null;
+  return { commit, repo: typeof value.repo === "string" && value.repo ? value.repo : null };
+}
+
+/** Servers and groups a commit can be deployed to; every configured target is offered. */
+async function pickCommitTargets(): Promise<DeploymentServerValid[] | null> {
+  const { servers, groups } = deployment();
+  const choices = new Map<string, DeploymentServerValid[]>();
+  for (const server of servers) if (!choices.has(serverLabel(server))) choices.set(serverLabel(server), [server]);
+  for (const group of groups) {
+    const members = group.servers.flatMap((id) => servers.find((s) => s.id === id) ?? []);
+    if (!members.length) continue;
+    const name = group.name.trim() || group.id;
+    const label = tx`${name} (group)`;
+    if (!choices.has(label)) choices.set(label, members);
+  }
+  const picked = await chooseItem({ title: "Deploy Commit to", items: [...choices.keys()] });
+  return picked === null ? null : (choices.get(picked) ?? null);
+}
+
+async function deployCommitTo(commit: string, repo: string | null, server: DeploymentServerValid) {
+  const request = nextRequestId();
+  try {
+    const report = await withSsh(deploymentSecretKey(server), () =>
+      call(commands.deployCommit(repo, commit, server.id, request)),
+    );
+    showReport(report, "upload", server);
+  } catch (e) {
+    showFailure("Cannot upload to {server}", server, e);
+  }
+}
+
 /** Keep the chooser visible even when only one server covers the selection. */
 async function pickServer(title: string, paths: string[]): Promise<DeploymentServerValid | null> {
   const servers = await coveringServers(paths);
@@ -686,6 +723,24 @@ export function registerDeploymentActions(): () => void {
         // oxlint-disable-next-line no-await-in-loop -- chosen servers upload in turn so each reports independently; a failure must not stop the rest.
         for (const server of (await pickUploadTargets(paths)) ?? []) await transfer("upload", server, paths);
       }),
+    },
+    {
+      id: "deployment.deployCommit",
+      title: "Deploy Commit to…",
+      description: "Deploy the files changed in a commit to a deployment server",
+      category: CATEGORY,
+      hidden: true,
+      when,
+      keywords: ["deploy", "sftp", "upload", "remote", "commit"],
+      run: async ({ arg }) => {
+        const target = commitTarget(arg);
+        if (!target) return;
+        if (!deployment().servers.length) return notifyNoServers();
+        for (const server of (await pickCommitTargets()) ?? []) {
+          // oxlint-disable-next-line no-await-in-loop -- chosen servers deploy in turn so each reports independently; a failure must not stop the rest.
+          await deployCommitTo(target.commit, target.repo, server);
+        }
+      },
     },
     {
       id: "deployment.downloadRemoteInto",

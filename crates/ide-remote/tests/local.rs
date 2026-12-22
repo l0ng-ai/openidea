@@ -244,6 +244,45 @@ async fn missing_non_directory_and_unwritable_targets_are_clear() {
 }
 
 #[tokio::test]
+async fn upload_data_writes_the_given_contents_and_applies_mappings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("project");
+    let target = tmp.path().join("mounted");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("private")).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    std::fs::write(root.join("src/a.txt"), "working tree").unwrap();
+    std::fs::write(root.join("private/key"), "unchanged").unwrap();
+    let files = vec![(root.join("src/a.txt"), b"at commit".to_vec()), (root.join("private/key"), b"excluded".to_vec())];
+    let report = service(tmp.path())
+        .upload_data(&settings(&target), &root, None, &files, CancellationToken::new(), &mut |_, _, _| {})
+        .await
+        .unwrap();
+    assert_eq!((report.files, report.skipped), (1, 1), "{report:?}");
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert_eq!(std::fs::read_to_string(target.join("app/src/a.txt")).unwrap(), "at commit");
+    assert!(!target.join("app/private").exists());
+
+    // A local target that resolves to the source itself must not overwrite the project.
+    let mut own_settings = settings(&root);
+    own_settings.deployment.servers[0].mappings[0].deployment.clear();
+    let own = service(tmp.path())
+        .upload_data(
+            &own_settings,
+            &root,
+            None,
+            &[(root.join("src/a.txt"), b"at commit".to_vec())],
+            CancellationToken::new(),
+            &mut |_, _, _| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!((own.files, own.errors.len()), (0, 1), "{own:?}");
+    assert!(own.errors[0].message.contains("same file"), "{own:?}");
+    assert_eq!(std::fs::read_to_string(root.join("src/a.txt")).unwrap(), "working tree");
+}
+
+#[tokio::test]
 async fn coverage_matches_transfers_without_connecting() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("project");
