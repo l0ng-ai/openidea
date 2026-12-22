@@ -4,8 +4,9 @@ name: Mobile
 # - A `mobile-v<x.y.z>` tag, on a commit whose workspace version is x.y.z: a signed
 #   Android APK attached to a draft release of the same name, and an iOS build uploaded
 #   to TestFlight as <x.y.z>.<build number>.
-# - A manual run builds and signs both and uploads nothing; the APK and the .ipa are
-#   kept as workflow artifacts.
+# - A manual run builds and signs the selected platform(s) (`all`, `ios`, `android`) and
+#   keeps the APK / .ipa as workflow artifacts; set `upload_testflight: true` to upload
+#   the iOS build directly to TestFlight without tagging a release.
 # - A pull request that touches the phone app builds both unsigned: forks get no secrets.
 #
 # Android installs one build over another only when its versionCode is higher, and Tauri
@@ -23,6 +24,19 @@ on:
       - "vite.phone.config.ts"
       - ".github/workflows/mobile.yml"
   workflow_dispatch:
+    inputs:
+      platform:
+        description: "Platform(s) to build"
+        type: choice
+        default: all
+        options:
+          - all
+          - ios
+          - android
+      upload_testflight:
+        description: "Upload the signed iOS build to TestFlight"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -38,6 +52,7 @@ env:
   # Signed builds on tags and manual runs; pull requests build unsigned.
   SIGNED: ${{ github.event_name != 'pull_request' }}
   RELEASE: ${{ startsWith(github.ref, 'refs/tags/mobile-v') }}
+  UPLOAD_TESTFLIGHT: ${{ startsWith(github.ref, 'refs/tags/mobile-v') || (github.event_name == 'workflow_dispatch' && inputs.upload_testflight) }}
 
 jobs:
   # The version is the one in the tagged commit, so the repository always says what was
@@ -66,6 +81,7 @@ jobs:
 
   android:
     needs: version
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'android' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -185,6 +201,7 @@ jobs:
 
   ios:
     needs: version
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'ios' }}
     # Select Xcode 27 or later before April 2027 for App Store Connect (see mobile/README.md).
     runs-on: macos-26
     timeout-minutes: 90
@@ -225,7 +242,7 @@ jobs:
         run: |
           set -euo pipefail
           pnpm install --frozen-lockfile
-          if [ "$RELEASE" = true ]; then
+          if [ "$UPLOAD_TESTFLIGHT" = true ]; then
             mobile/scripts/testflight.sh
           elif [ "$SIGNED" = true ]; then
             mobile/scripts/testflight.sh --no-upload
@@ -234,7 +251,7 @@ jobs:
           fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: env.SIGNED == 'true' && env.RELEASE != 'true'
+        if: env.SIGNED == 'true' && env.UPLOAD_TESTFLIGHT != 'true'
         with:
           name: openidea-ios-${{ needs.version.outputs.version }}
           path: mobile/build/testflight/*.ipa

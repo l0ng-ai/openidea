@@ -50,7 +50,7 @@ The relay is configurable: Settings › Tools › Mobile Pairing lists the relay
 
 ## Releasing
 
-`.github/workflows/mobile.yml` builds both platforms at the workspace version. Push a `mobile-v<version>` tag on a commit with that version: the iOS build goes to TestFlight and a signed arm64 APK goes to a draft `mobile-v<version>` release. A manual run of the workflow builds and signs both without uploading. Pull requests that touch the phone app build both unsigned.
+`.github/workflows/mobile.yml` builds both platforms at the workspace version. Push a `mobile-v<version>` tag on a commit with that version: the iOS build goes to TestFlight and a signed arm64 APK goes to a draft `mobile-v<version>` release. A manual run (`workflow_dispatch`) accepts `platform` (`all`, `ios`, `android`) and `upload_testflight` (default `false`); with `upload_testflight=false` it signs and keeps the APK / `.ipa` as workflow artifacts, and with `platform=ios` + `upload_testflight=true` it builds and uploads only TestFlight without tagging a release. Pull requests that touch the phone app build both unsigned.
 
 Android installs an APK over an older one only when its version is higher, so each Android release needs a new version; TestFlight builds only need a higher build number, which defaults to the time.
 
