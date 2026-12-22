@@ -663,12 +663,17 @@ mod wire {
     }
 
     impl Remote {
-        /// The next message, with its framing checked: the header states the body's exact length,
-        /// and a line holds one whole message.
+        /// The next message, parsed.
         async fn next(&mut self) -> Value {
+            serde_json::from_slice(&self.next_body().await).unwrap()
+        }
+
+        /// The next message's bytes, with its framing checked: the header states the body's exact
+        /// length, and a line holds one whole message.
+        async fn next_body(&mut self) -> Vec<u8> {
             let mut line = Vec::new();
             self.reader.read_until(b'\n', &mut line).await.unwrap();
-            let body = match self.framing {
+            match self.framing {
                 Framing::ContentLength => {
                     let header = std::str::from_utf8(&line).unwrap();
                     let len: usize = header
@@ -689,8 +694,7 @@ mod wire {
                     assert!(!line.contains(&b'\r'));
                     line
                 }
-            };
-            serde_json::from_slice(&body).unwrap()
+            }
         }
 
         async fn send(&mut self, message: Value) {
@@ -843,6 +847,36 @@ mod wire {
         }
     }
 
+    #[derive(Clone, Serialize)]
+    struct Position {
+        line: u32,
+        character: u32,
+    }
+
+    /// Parsing to `Value` would hide a repeated key and the order of the keys.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bodies_go_out_byte_for_byte() {
+        let (peer, mut remote) = connect(Framing::ContentLength, Arc::new(Replies));
+        let text = |body: Vec<u8>| String::from_utf8(body).unwrap();
+
+        peer.notify("note", ()).unwrap();
+        assert_eq!(text(remote.next_body().await), r#"{"jsonrpc":"2.0","method":"note"}"#);
+
+        let request = tokio::spawn({
+            let peer = peer.clone();
+            async move { peer.request::<_, Value>("ask", Position { line: 1, character: 2 }, None).await }
+        });
+        assert_eq!(
+            text(remote.next_body().await),
+            r#"{"jsonrpc":"2.0","id":1,"method":"ask","params":{"line":1,"character":2}}"#
+        );
+        remote.send(json!({ "jsonrpc": "2.0", "id": 1, "result": null })).await;
+        assert_eq!(request.await.unwrap().unwrap(), Value::Null);
+
+        remote.send(json!({ "jsonrpc": "2.0", "id": 7, "method": "echo", "params": [1] })).await;
+        assert_eq!(text(remote.next_body().await), r#"{"jsonrpc":"2.0","id":7,"result":[1]}"#);
+    }
+
     /// Takes a few bytes per call, so every frame needs many partial writes.
     #[derive(Default)]
     struct Trickle {
@@ -861,9 +895,14 @@ mod wire {
         }
         fn poll_write_vectored(
             mut self: Pin<&mut Self>,
-            _: &mut Context<'_>,
+            cx: &mut Context<'_>,
             bufs: &[std::io::IoSlice<'_>],
         ) -> Poll<std::io::Result<usize>> {
+            // Like tokio's default, a writer without vectored writes takes one slice per call.
+            if !self.vectored {
+                let first = bufs.iter().find(|buf| !buf.is_empty()).map_or(&[][..], |buf| &**buf);
+                return self.poll_write(cx, first);
+            }
             let mut left = 7;
             for buf in bufs {
                 let n = buf.len().min(left);
@@ -945,6 +984,60 @@ mod wire {
                     assert_eq!(out.written, wanted, "{framing:?} vectored={vectored} {timeout:?}");
                     assert_eq!((out.calls, out.flushes), (wanted.len().div_ceil(7), 1));
                 }
+            }
+        }
+    }
+
+    /// Accepts no bytes. Every other poll is pending, so a write loop that keeps retrying still
+    /// lets the test's timeout fire.
+    #[derive(Default)]
+    struct Full {
+        vectored: bool,
+        pending: bool,
+    }
+
+    impl Full {
+        fn refuse(&mut self, cx: &mut Context<'_>) -> Poll<std::io::Result<usize>> {
+            self.pending = !self.pending;
+            if self.pending {
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            Poll::Ready(Ok(0))
+        }
+    }
+
+    impl AsyncWrite for Full {
+        fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, _: &[u8]) -> Poll<std::io::Result<usize>> {
+            self.refuse(cx)
+        }
+        fn poll_write_vectored(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            _: &[std::io::IoSlice<'_>],
+        ) -> Poll<std::io::Result<usize>> {
+            self.refuse(cx)
+        }
+        fn is_write_vectored(&self) -> bool {
+            self.vectored
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_writer_that_takes_nothing_ends_with_write_zero() {
+        for framing in FRAMINGS {
+            for vectored in [false, true] {
+                let mut out = Full { vectored, ..Default::default() };
+                let write = framing.write(&mut out, b"{}", None);
+                let result = tokio::time::timeout(Duration::from_secs(1), write).await;
+                let kind = result.map(|written| written.map_err(|e| e.kind()));
+                assert_eq!(kind, Ok(Err(std::io::ErrorKind::WriteZero)), "{framing:?} vectored={vectored}");
             }
         }
     }
