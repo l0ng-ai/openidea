@@ -1742,8 +1742,7 @@ fn replace_entry(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut tmp =
         tempfile::Builder::new().prefix(".entry-").suffix(".tmp").tempfile_in(path.parent().expect("has parent"))?;
     tmp.write_all(bytes)?;
-    tmp.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    ide_core::replace::persist(tmp, path)
 }
 
 /// A key's file name: its hash, since keys may hold any character.
