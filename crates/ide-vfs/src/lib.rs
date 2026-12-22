@@ -518,9 +518,10 @@ mod tests {
     #[test]
     fn natural_ordering_edge_cases() {
         use Ordering::{Equal, Greater, Less};
-        let nines = "9".repeat(39);
+        let nines = format!("v{}", "9".repeat(39));
         let big = format!("v1{}", "0".repeat(39));
         let next = format!("v1{}1", "0".repeat(38));
+        let (big_b, next_a) = (format!("{big}b"), format!("{next}a"));
         let cases: &[(&str, &str, Ordering)] = &[
             // Equal values: more leading zeros sorts later, before the rest of the name is read.
             ("a01", "a1", Greater),
@@ -533,6 +534,7 @@ mod tests {
             ("a10", "a9z", Greater),
             (&big, &nines, Greater),
             (&big, &next, Less),
+            (&big_b, &next_a, Less),
             // Digits at the start and end, and against other characters.
             ("2a", "10a", Less),
             ("file", "file1", Less),
