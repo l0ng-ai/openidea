@@ -592,6 +592,35 @@ async fn sessions_without_a_title_get_one_generated() {
     assert_eq!(request["request"]["persist"], true);
 }
 
+/// The summary Claude Code writes after a compaction is a `user` entry the user never typed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_loaded_session_hides_its_compaction_summary() {
+    let (config, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let cwd_path = std::fs::canonicalize(cwd.path()).unwrap();
+    let id = "11111111-1111-4111-8111-111111111111";
+    let dir = config.path().join("projects").join(history::escape(&cwd_path));
+    std::fs::create_dir_all(&dir).unwrap();
+    let lines = [
+        json!({"type": "system", "subtype": "compact_boundary", "uuid": "b1", "parentUuid": null, "content": "Conversation compacted"}),
+        json!({"type": "user", "uuid": "s1", "parentUuid": "b1", "isCompactSummary": true, "isVisibleInTranscriptOnly": true,
+            "message": {"role": "user", "content": "This session is being continued from a previous conversation."}}),
+        json!({"type": "user", "uuid": "u1", "parentUuid": "s1", "message": {"role": "user", "content": "after"}}),
+    ];
+    std::fs::write(dir.join(format!("{id}.jsonl")), lines.map(|l| l.to_string()).join("\n")).unwrap();
+    let h = Harness::connect(
+        replay_cli(load_fixture("simple")),
+        config.path().into(),
+        config.path().join("pending"),
+        cwd_path.clone(),
+        Vec::new(),
+    )
+    .await;
+    let load = json!({ "sessionId": id, "cwd": cwd_path, "mcpServers": [] });
+    let _: Result<Value, _> = h.client.request("session/load", load, None).await;
+    let shown: Vec<Value> = h.updates(id, "user_message_chunk").iter().map(|u| u["content"]["text"].clone()).collect();
+    assert_eq!(shown, [json!("after")]);
+}
+
 /// A compaction that doesn't report what the context holds now (no `post_tokens`): the
 /// driver asks Claude Code, and the meter shows that instead of the count from before.
 #[tokio::test(flavor = "multi_thread")]
