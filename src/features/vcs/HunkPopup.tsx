@@ -1,20 +1,24 @@
 /** Inline change popup shown when clicking a gutter change marker. */
 import { writeClipboardText } from "@/platform/clipboard";
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import clsx from "clsx";
 import type { EditorState } from "@codemirror/state";
 import type { VirtualElement } from "@floating-ui/react-dom";
-import type { EditorView } from "@codemirror/view";
+import { Decoration, type EditorView } from "@codemirror/view";
 import { executeAction } from "@/platform/actions";
 import { shortcutLabel } from "@/platform/keymap";
 import { previewColors, tokenSpans, type CodeToken } from "@/editor/lineTokens";
 import { IconButton, Popup, selectableText } from "@/ui";
 import type { PopupAnchor } from "@/ui/Popup";
+import { compareWords, type Range as WordChange } from "./comparison";
+import { DiffTooBigError } from "./comparison/lcs";
 import {
   editableHunk,
   editorHunks,
   equivalentStagingHunk,
   gotoChange,
+  highlightPopupWords,
   hunkAtPos,
   rollbackHunks,
   setHunkPopupHooks,
@@ -68,8 +72,10 @@ export function hunkPopupAnchorLine(state: EditorState, hunk: EditorHunk, at?: n
  * change (`at` unset) hangs it under that change's first line.
  */
 export function hunkPopupAnchor(view: EditorView, hunk: EditorHunk, at?: number): VirtualElement {
+  const { node } = view.domAtPos(hunkPopupAnchorLine(view.state, hunk, at).from);
+  const row = (node instanceof Element ? node : node.parentElement)?.closest(".cm-line");
   return {
-    contextElement: view.scrollDOM,
+    contextElement: row ?? view.contentDOM,
     getBoundingClientRect: () => {
       const line = hunkPopupAnchorLine(view.state, hunk, at);
       const start = view.coordsAtPos(line.from);
@@ -122,25 +128,68 @@ export function installHunkPopup(): () => void {
 }
 
 const KIND_TITLE = { added: "Added lines", modified: "Modified lines", deleted: "Deleted lines" } as const;
+const MAX_PREVIEW_LENGTH = 100_000;
+const NO_WORDS: readonly WordChange[] = [];
+const insertedWord = Decoration.mark({ class: styles.inserted });
+const modifiedWord = Decoration.mark({ class: styles.modified });
+
+function changedWords(view: EditorView, hunk: EditorHunk, original: string): readonly WordChange[] {
+  if (hunk.kind !== "modified" || original.length > MAX_PREVIEW_LENGTH || hunk.to - hunk.from > MAX_PREVIEW_LENGTH)
+    return NO_WORDS;
+  try {
+    return compareWords(original, view.state.doc.sliceString(hunk.from, hunk.to), "default");
+  } catch (error) {
+    if (error instanceof DiffTooBigError) return NO_WORDS;
+    throw error;
+  }
+}
+
+function originalSpans(text: string, tokens: CodeToken[] | null, words: readonly WordChange[]) {
+  if (!words.length) return tokenSpans(text, 0, text.length, tokens);
+  const parts: ReactNode[] = [];
+  let pos = 0;
+  let token = 0;
+  const spans = (to: number) => {
+    const first = token;
+    while (tokens && token < tokens.length && tokens[token]!.to <= to) token++;
+    const result = tokenSpans(text, pos, to, tokens?.slice(first, token + 1) ?? null);
+    pos = to;
+    return result;
+  };
+  for (const { start1, end1, start2, end2 } of words) {
+    if (start1 === end1) continue;
+    if (pos < start1) parts.push(spans(start1));
+    parts.push(
+      <mark key={start1} className={start2 === end2 ? styles.deleted : styles.modified}>
+        {spans(end1)}
+      </mark>,
+    );
+  }
+  if (pos < text.length) parts.push(spans(text.length));
+  return parts;
+}
 
 function OriginalText({
   view,
   path,
   text,
+  words,
   label = "Original text",
 }: {
   view: EditorView;
   path: string;
   text: string;
+  words: readonly WordChange[];
   label?: string;
 }) {
   const [tokens, setTokens] = useState<CodeToken[] | null>(null);
+  const preview = useRef<HTMLPreElement>(null);
   const [font] = useState(() => {
     const { fontFamily, fontSize, fontWeight, lineHeight, fontVariantLigatures } = getComputedStyle(view.contentDOM);
     return { fontFamily, fontSize, fontWeight, lineHeight, fontVariantLigatures, tabSize: view.state.tabSize };
   });
   useEffect(() => {
-    if (text.length > 100_000) return;
+    if (text.length > MAX_PREVIEW_LENGTH) return;
     let alive = true;
     void previewColors(text, path).then((colorize) => {
       if (alive && colorize) setTokens(colorize(0, text.length));
@@ -149,15 +198,24 @@ function OriginalText({
       alive = false;
     };
   }, [text, path]);
+  useLayoutEffect(() => {
+    const el = preview.current;
+    if (!el || el.scrollWidth <= el.clientWidth) return;
+    const first = el.querySelector("mark");
+    if (!first) return;
+    const left = first.getBoundingClientRect().left - el.getBoundingClientRect().left;
+    if (left + first.offsetWidth > el.clientWidth) el.scrollLeft = Math.max(0, left - el.clientWidth / 3);
+  }, [words]);
   return (
     <pre
+      ref={preview}
       role="region"
       aria-label={tx(label)}
       tabIndex={0}
-      className={`${styles.preview} ${selectableText}`}
+      className={clsx(styles.preview, selectableText, words.length > 0 && view.lineWrapping && styles.wrap)}
       style={font}
     >
-      {tokenSpans(text, 0, text.length, tokens)}
+      {originalSpans(text, tokens, words)}
     </pre>
   );
 }
@@ -170,6 +228,15 @@ function HunkPopupView({ state }: { state: PopupState }) {
   const stage = hunk.staging;
   const title = stage ? stagingTitle(stage) : tx(KIND_TITLE[hunk.kind]);
   const original = stage?.unstaged ? stage.indexText : hunk.oldText;
+  const [words] = useState(() => changedWords(view, hunk, original));
+  useLayoutEffect(() => {
+    const marks = words.flatMap(({ start1, end1, start2, end2 }) => {
+      if (start2 === end2) return [];
+      const mark = start1 === end1 ? insertedWord : modifiedWord;
+      return mark.range(hunk.from + start2, hunk.from + end2);
+    });
+    return highlightPopupWords(view, Decoration.set(marks));
+  }, [view, hunk.from, words]);
   const canStageEdit = !!stage && editableHunk(view, hunk);
   const canRollback = !view.state.readOnly && (!stage || (stage.unstaged && canStageEdit));
 
@@ -276,18 +343,24 @@ function HunkPopupView({ state }: { state: PopupState }) {
               {stage.staged && hunk.oldText && (
                 <>
                   <div className={styles.versionLabel}>{tx("HEAD")}</div>
-                  <OriginalText view={view} path={path} text={hunk.oldText} label="HEAD" />
+                  <OriginalText
+                    view={view}
+                    path={path}
+                    text={hunk.oldText}
+                    words={stage.unstaged ? NO_WORDS : words}
+                    label="HEAD"
+                  />
                 </>
               )}
               {stage.unstaged && stage.indexText && (
                 <>
                   <div className={styles.versionLabel}>{tx("Staged (index)")}</div>
-                  <OriginalText view={view} path={path} text={stage.indexText} label="Staged (index)" />
+                  <OriginalText view={view} path={path} text={stage.indexText} words={words} label="Staged (index)" />
                 </>
               )}
             </div>
           )
-        : hunk.oldText && <OriginalText view={view} path={path} text={hunk.oldText} />}
+        : hunk.oldText && <OriginalText view={view} path={path} text={hunk.oldText} words={words} />}
     </Popup>
   );
 }

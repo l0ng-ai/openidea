@@ -5,7 +5,15 @@
  * the inline hunk popup (`HunkPopup.tsx`).
  */
 import { RangeSet, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
-import { EditorView, GutterMarker, ViewPlugin, type PluginValue, type ViewUpdate } from "@codemirror/view";
+import {
+  Decoration,
+  EditorView,
+  GutterMarker,
+  ViewPlugin,
+  type DecorationSet,
+  type PluginValue,
+  type ViewUpdate,
+} from "@codemirror/view";
 import { foldState, foldedRanges } from "@codemirror/language";
 import type { HunkKind, LineHunk } from "@/bindings";
 import { call, commands, isTauri } from "@/platform/ipc";
@@ -333,6 +341,25 @@ function visibleMarkers(state: EditorState): RangeSet<GutterMarker> {
 
 // ---------------------------------------------------------------------------
 
+const setPopupWords = StateEffect.define<DecorationSet>();
+const popupWords = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    if (tr.docChanged) return Decoration.none;
+    for (const effect of tr.effects) if (effect.is(setPopupWords)) return effect.value;
+    return value;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
+export function highlightPopupWords(view: EditorView, words: DecorationSet) {
+  if (!words.size) return;
+  view.dispatch({ effects: setPopupWords.of(words) });
+  return () => {
+    if (view.state.field(popupWords, false) === words) view.dispatch({ effects: setPopupWords.of(Decoration.none) });
+  };
+}
+
 /** Popup opener, injected by `HunkPopup.tsx` (avoids a React import here). */
 export interface HunkPopupHooks {
   /** `at` is the offset of the clicked line, when a click on the lane opened the popup. */
@@ -442,6 +469,7 @@ class HunkFetcher implements PluginValue {
 
   destroy() {
     this.destroyed = true;
+    popupHooks?.docChanged(this.view);
     clearTimeout(this.timer);
     this.unsub();
     this.offStaging();
@@ -531,6 +559,7 @@ export function changeMarkers(ctx: EditorDocContext): Extension {
   const path = ctx.path;
   return [
     hunkField,
+    popupWords,
     linkedHistoryField,
     gutterLaneMarkers.compute([hunkField, foldState, changeMarkerDisplay], laneMarkers),
     scrollbarMarks.compute([hunkField, changeMarkerDisplay], scrollMarks),
