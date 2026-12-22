@@ -14,6 +14,7 @@ export type TableCommand =
   | "nextPage"
   | "lastPage"
   | "addRow"
+  | "duplicateRows"
   | "exportData"
   | "deleteRows"
   | "restoreRows"

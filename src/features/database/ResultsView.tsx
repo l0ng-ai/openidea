@@ -41,6 +41,7 @@ import {
   buildRowEdits,
   emptyEdits,
   hasEdits,
+  duplicateRows,
   revertRows,
   rowsHaveEdits,
   splitTarget,
@@ -436,6 +437,14 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     });
 
   const addRow = () => setEdits((e) => ({ ...e, inserts: [...e.inserts, new Map()] }));
+  // Duplicate Row selects the first copy, scrolling to it: the copies go to the end of the page.
+  const [revealCell, setRevealCell] = useState<{ row: number; col: number } | null>(null);
+  const duplicateSelected = (rows: number[]) => {
+    const copy = resultNames.flatMap((name, index) => (sources[index] && !pk?.includes(name) ? [{ name, index }] : []));
+    if (!rows.length) return;
+    setRevealCell({ row: loaded + edits.inserts.length, col: copy[0]?.index ?? 0 });
+    setEdits((e) => duplicateRows(e, rows, copy, value));
+  };
   const restoreRows = (rows: number[]) =>
     setEdits((e) => ({ ...e, deletes: new Set([...e.deletes].filter((d) => !rows.includes(d))) }));
 
@@ -559,6 +568,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
           nextPage: { enabled: () => pager.canNext, run: () => pager.go(pager.page + 1) },
           lastPage: { enabled: () => pager.canLast, run: () => void pager.goLast() },
           addRow: { enabled: () => editable && !busy, run: addRow },
+          duplicateRows: { enabled: (rows) => rowsEditable && rows.length > 0, run: duplicateSelected },
           exportData: {
             enabled: () => true,
             run: () => {
@@ -707,9 +717,11 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
               onEdit={onEdit}
               onResetCell={onResetCell}
               revealColumn={revealColumn}
+              revealCell={revealCell}
               rowMenu={(rows) =>
                 editable && !busy
                   ? [
+                      { kind: "action", action: "db.duplicateRows", arg: { rows, editor: handleRef.current } },
                       {
                         kind: "action",
                         action: "db.deleteRows",
