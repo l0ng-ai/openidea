@@ -21,7 +21,15 @@ import { SqlFilterInput } from "./SqlFilterInput";
 import { FilterHistoryMenu } from "./FilterHistoryMenu";
 import { clearHistory, historyEntries, recordHistory, removeHistory, type FilterHistoryKind } from "./filterHistory";
 import { ColumnsPopup } from "./ColumnsPopup";
-import { DataView, ExtractorSelect, PanelToggle, copyFormatOf, exportMenu, type DataPanel } from "./DataView";
+import {
+  TableColoringMenu,
+  DataView,
+  ExtractorSelect,
+  PanelToggle,
+  copyFormatOf,
+  exportMenu,
+  type DataPanel,
+} from "./DataView";
 import { tableTarget, type ExportData, type ExportFormat } from "./export";
 import {
   buildRowEdits,
@@ -30,6 +38,7 @@ import {
   formatOrderBy,
   hasEdits,
   parseOrderBy,
+  duplicateRows,
   revertRows,
   rowsHaveEdits,
   type Cell,
@@ -278,6 +287,15 @@ export function TableEditor({ input }: { input: EditorInput }) {
       return { ...e, deletes, inserts: e.inserts.filter((_, i) => !insertsGone.has(i)) };
     });
 
+  // Duplicate Row selects the first copy, scrolling to it: the copies go to the end of the page.
+  const [revealCell, setRevealCell] = useState<{ row: number; col: number } | null>(null);
+  const duplicateSelected = (rows: number[]) => {
+    const copy = names.flatMap((name, index) => (pk.includes(name) ? [] : [{ name, index }]));
+    if (!rows.length) return;
+    setRevealCell({ row: loaded + edits.inserts.length, col: copy[0]?.index ?? 0 });
+    setEdits((e) => duplicateRows(e, rows, copy, value));
+  };
+
   const submit = async () => {
     if (!page || !editable) return;
     try {
@@ -385,6 +403,23 @@ export function TableEditor({ input }: { input: EditorInput }) {
 
   // The rows being loaded drop the edits: none can be added meanwhile.
   const rowsEditable = editable && !loading;
+  // As in IDEA, rows already marked for deletion cannot be deleted again.
+  const canDeleteRows = useCallback(
+    (rows: number[]) => rowsEditable && rows.length > 0 && !rows.every((r) => edits.deletes.has(r)),
+    [rowsEditable, edits.deletes],
+  );
+  // The grid's selected rows, read by the Delete Rows button. Only whether they can be deleted is state, so moving the
+  // selection re-renders the editor only when the button turns on or off. The grid reports the rows again when this
+  // callback changes, which is when the rule does.
+  const selectedRows = useRef<number[]>([]);
+  const [canDeleteSelected, setCanDeleteSelected] = useState(false);
+  const onSelectedRowsChange = useCallback(
+    (rows: number[]) => {
+      selectedRows.current = rows;
+      setCanDeleteSelected(canDeleteRows(rows));
+    },
+    [canDeleteRows],
+  );
   const dirty = hasEdits(edits);
   // Submit / Revert actions (⌘↩ / ⌥⌘Z) reach the latest state through the handle.
   const viewRef = useRef<HTMLDivElement>(null);
@@ -419,7 +454,11 @@ export function TableEditor({ input }: { input: EditorInput }) {
     input?.focus();
     input?.select();
   };
-  const addRow = () => setEdits((e) => ({ ...e, inserts: [...e.inserts, new Map()] }));
+  // The new row goes to the end of the page: it is selected and scrolled to.
+  const addRow = () => {
+    setRevealCell({ row: loaded + edits.inserts.length, col: 0 });
+    setEdits((e) => ({ ...e, inserts: [...e.inserts, new Map()] }));
+  };
   const showDdl = async () => {
     setDdlBusy(true);
     try {
@@ -445,6 +484,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
     previousPage: { enabled: () => canPrevious, run: previousPage },
     nextPage: { enabled: () => canNext, run: nextPage },
     addRow: { enabled: () => rowsEditable, run: addRow },
+    duplicateRows: { enabled: (rows) => rowsEditable && rows.length > 0, run: duplicateSelected },
     relatedRows: { enabled: (rows) => !!relatedPopup(rows), run: showRelated },
     exportData: {
       enabled: () => !!page,
@@ -453,7 +493,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
         if (r) showExport({ x: r.left, y: r.bottom });
       },
     },
-    deleteRows: { enabled: (rows) => rowsEditable && rows.length > 0, run: deleteRows },
+    deleteRows: { enabled: canDeleteRows, run: deleteRows },
     restoreRows: { enabled: (rows) => editable && rows.some((r) => edits.deletes.has(r)), run: restoreRows },
     revertRows: {
       enabled: (rows) => editable && rowsHaveEdits(edits, rows, loaded),
@@ -514,6 +554,14 @@ export function TableEditor({ input }: { input: EditorInput }) {
               disabled={loading}
               onClick={addRow}
             />
+            {/* After Add Row, as in IDEA's data editor toolbar. */}
+            <IconButton
+              icon="minus"
+              title="Delete Rows"
+              shortcut={shortcutLabel("db.deleteRows")}
+              disabled={!canDeleteSelected}
+              onClick={() => deleteRows(selectedRows.current)}
+            />
             <IconButton
               icon="revert"
               title="Revert"
@@ -548,6 +596,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
           onClick={() => openDialog({ kind: "import", id: ref.id, schema: ref.schema, table: ref.table })}
         />
         <PanelToggle panel={panel} onChange={setPanel} />
+        <TableColoringMenu />
       </Toolbar>
       <div className={styles.filterBar}>
         <label className={styles.filterField} ref={whereField}>
@@ -691,9 +740,11 @@ export function TableEditor({ input }: { input: EditorInput }) {
             rowCount={rowCount}
             fixedRows={loaded}
             revealColumn={revealColumn}
+            revealCell={revealCell}
             value={value}
             panel={panel}
             onPanelChange={setPanel}
+            onSelectedRowsChange={onSelectedRowsChange}
             copyFormat={copyFormatOf(extractor)}
             extractor={{
               value: extractor,
@@ -752,7 +803,8 @@ export function TableEditor({ input }: { input: EditorInput }) {
               ...relatedMenu(rows),
               ...(editable
                 ? ([
-                    { kind: "action", action: "db.deleteRows", icon: "trash", arg: { rows, editor: handle } },
+                    { kind: "action", action: "db.duplicateRows", arg: { rows, editor: handle } },
+                    { kind: "action", action: "db.deleteRows", icon: "minus", arg: { rows, editor: handle } },
                     { kind: "action", action: "db.restoreRows", arg: { rows, editor: handle } },
                     { kind: "action", action: "db.revertSelected", icon: "revert", arg: { rows, editor: handle } },
                   ] as MenuItem[])

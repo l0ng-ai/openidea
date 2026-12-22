@@ -306,7 +306,7 @@ describe("restored terminal editor tab", () => {
   });
 
   it("hands focus to xterm when the editor wrapper is already focused on mount", () => {
-    const session = { attach: vi.fn(), detach: vi.fn(), focus: vi.fn() };
+    const session = { attach: vi.fn(), detach: vi.fn(), focus: vi.fn(), onFontZoom: vi.fn(() => () => {}) };
     runtime.cliSession.mockReturnValue(session);
     useClis.setState({ sessions: { "cli:r3-live": { status: "running" } as never } });
     const wrapper = document.createElement("div");

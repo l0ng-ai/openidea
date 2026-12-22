@@ -157,7 +157,9 @@ impl Normalizer {
                 let tool = format!("compaction:{id}");
                 let first = !s.compactions.contains_key(id);
                 let summary = s.compactions.entry(id.to_owned()).or_default();
-                let mut out = json!({ "sessionUpdate": "tool_call_update", "toolCallId": tool });
+                let stopped = str_of(update, "status") == Some("cancelled");
+                let mut out = json!({ "sessionUpdate": "tool_call_update", "toolCallId": tool,
+                    "_meta": { "openidea": { "compaction": { "stopped": stopped } } } });
                 if kind == "compaction_summary_chunk" {
                     if let Some(text) = update.pointer("/content/text").and_then(Value::as_str) {
                         summary.push_str(text);

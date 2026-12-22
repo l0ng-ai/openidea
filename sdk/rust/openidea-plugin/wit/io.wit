@@ -1,4 +1,4 @@
-package openidea:plugin@1.25.0;
+package openidea:plugin@1.26.0;
 
 /// Problems in files, shown in the editor and the Problems view.
 interface diagnostics {
@@ -102,7 +102,10 @@ interface net {
     resource websocket {
         /// Stable connection identifier used by `websocket-ready` events.
         id: func() -> u64;
+        /// Sends a binary frame.
         send: func(bytes: list<u8>) -> result<_, error>;
+        /// Sends a text frame (API 1.26), for servers that only accept text.
+        send-text: func(text: string) -> result<_, error>;
         drain: func(limit: u32) -> result<websocket-batch, error>;
         close: func() -> result<_, error>;
     }
@@ -138,7 +141,7 @@ interface net {
     /// wait for the headers; the body has no overall limit.
     fetch-stream: func(req: request) -> result<response-stream, error>;
 
-    /// A request started with `start` (API 1.25). It runs on the host while
+    /// A request started with `start` (API 1.26). It runs on the host while
     /// the plugin serves other calls. Dropping this resource cancels it if it
     /// is still in flight, as does stopping the plugin.
     resource pending-response {
@@ -154,7 +157,7 @@ interface net {
 
     /// As `fetch`, with the same grants (and `net:ask` question), secrets,
     /// redirects and response limit, but returns as soon as the request is
-    /// checked, without waiting for the response (API 1.25): the plugin keeps
+    /// checked, without waiting for the response (API 1.26): the plugin keeps
     /// serving commands, views and events while it is in flight, and takes
     /// the outcome with `poll`. A request the grants or secrets refuse fails
     /// here, before anything connects. `timeout-ms` bounds the whole request
@@ -171,9 +174,11 @@ interface net {
 /// `net` requests. Requires `secrets`.
 interface secrets {
     use types.{error};
-    /// Stores a declared secret without ever exposing it back to plugin code (API 1.4).
+    /// Stores a secret declared in the manifest, or an entry of a declared
+    /// `secretGroups` group (`"<group>/<id>"`), without ever exposing it back
+    /// to plugin code (API 1.4).
     set: func(name: string, value: string) -> result<_, error>;
-    /// Deletes a declared secret (API 1.4).
+    /// Deletes a declared secret or group entry.
     delete: func(name: string) -> result<_, error>;
     is-set: func(name: string) -> bool;
 }

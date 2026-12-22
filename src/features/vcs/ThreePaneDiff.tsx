@@ -12,7 +12,12 @@ import {
 import { tx } from "@/platform/i18n";
 import { Icon, fileIconName } from "@/ui";
 import { documentTooltips, firstLineOf, languageFor, viewerBase } from "./cm";
-import { applyDiffFontZoom, currentDiffSurfaceFontZoom, useDiffFontZoomSurface } from "./diffFontZoom";
+import {
+  applyDiffFontZoom,
+  currentDiffSurfaceFontZoom,
+  DiffFontZoomIndicator,
+  useDiffFontZoomSurface,
+} from "./diffFontZoom";
 import { diffDocument, exposeHunkButtons, HunkButtons, type HunkButton } from "./diffControls";
 import { ideaDiffConfig } from "./diffOptions";
 import { syncMergeScroll } from "./mergeScroll";
@@ -164,7 +169,11 @@ export function ThreePaneDiff({
   const [findId] = useState(() => `three-pane:${++findIds}`);
   const find = usePaneFind(findId, rootRef, (pane) => views.current?.editors[pane as PaneIndex] ?? null);
   const findKeys = find.keys;
-  const { surfaceKey: fontZoomKey, fontZoom } = useDiffFontZoomSurface(rootRef, {
+  const {
+    surfaceKey: fontZoomKey,
+    fontZoom,
+    indicator: zoomIndicator,
+  } = useDiffFontZoomSurface(rootRef, {
     enabled: !model?.binary,
   });
   const latest = useRef({ model, controls, onEditors, onLocalText });
@@ -269,9 +278,13 @@ export function ThreePaneDiff({
           );
         })}
       </div>
-      {find.pane !== null && (
-        <div className={styles.findRow} data-pane={find.pane}>
-          {find.panel()}
+      {find.anyOpen && (
+        <div className={styles.findRow}>
+          {[0, 1, 2].map((pane) => (
+            <div key={pane} data-pane={pane}>
+              {find.panel(pane)}
+            </div>
+          ))}
         </div>
       )}
       {model?.binary ? (
@@ -279,6 +292,7 @@ export function ThreePaneDiff({
       ) : (
         <div className={styles.panes} ref={host} />
       )}
+      <DiffFontZoomIndicator indicator={zoomIndicator} />
     </div>
   );
 }

@@ -1,4 +1,4 @@
-//! Background requests with `net.start` (API 1.25): `start` returns at once and the
+//! Background requests with `net.start` (API 1.26): `start` returns at once and the
 //! instance keeps answering commands; the completion timer collects the outcome.
 use openidea_plugin::host::{self, PendingResponse};
 use openidea_plugin::{Error, Event, HttpRequest, HttpResponse, Invocation, Plugin, register_plugin};

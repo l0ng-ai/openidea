@@ -14,7 +14,7 @@ fn host(base: &std::path::Path) -> Arc<Host> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn edits_loose_files_without_project_services() {
     let tmp = tempfile::tempdir().unwrap();
-    let tmp_root = dunce::canonicalize(tmp.path()).unwrap();
+    let tmp_root = ide_core::canonicalize(tmp.path()).unwrap();
     let (a_dir, b_dir) = (tmp_root.join("a"), tmp_root.join("b"));
     std::fs::create_dir_all(a_dir.join(".git")).unwrap();
     std::fs::create_dir_all(&b_dir).unwrap();
@@ -54,7 +54,7 @@ async fn edits_loose_files_without_project_services() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_the_last_window_leaving_a_project_carries_its_drafts_into_light_edit() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let root = base.join("project");
     std::fs::create_dir(&root).unwrap();
     let host = host(&base.join("app"));
@@ -83,7 +83,7 @@ async fn only_the_last_window_leaving_a_project_carries_its_drafts_into_light_ed
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_light_edit_open_failure_keeps_the_source_draft() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let source = base.join("project");
     std::fs::create_dir(&source).unwrap();
     let app = base.join("app");
@@ -132,7 +132,7 @@ async fn large_markdown_has_structure_after_embedded_images() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn light_windows_ignore_project_scoped_settings() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = dunce::canonicalize(tmp.path()).unwrap().join("loose");
+    let dir = ide_core::canonicalize(tmp.path()).unwrap().join("loose");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("notes.txt"), "x\n").unwrap();
     let host = host(&tmp.path().join("app"));
@@ -173,17 +173,6 @@ async fn light_windows_stay_restricted_when_folder_trust_changes() {
     let again = host.open_light("main", &other.join("two.js")).unwrap();
     assert!(Arc::ptr_eq(&light, &again));
     assert!(!again.is_trusted());
-    host.set_project_trust(&root, true, true).await.unwrap();
-    assert!(!light.is_trusted());
-    assert!(!trusted_folder.is_trusted());
-    for class in [TrustClass::OutsideRestricted, TrustClass::Trusted] {
-        assert!(host.authorize("main", class).is_err(), "{class:?}");
-    }
-    // What takes nothing from the folder, such as a plugin's editor panel, works without a project.
-    for class in [TrustClass::OutsideProject, TrustClass::Always] {
-        assert!(host.authorize("main", class).is_ok(), "{class:?}");
-    }
-
     let doc = ops::doc::doc_open(&host, "main", other.join("two.js")).await.unwrap();
     let error = ops::lsp::lsp_format(
         &host,
@@ -196,6 +185,17 @@ async fn light_windows_stay_restricted_when_folder_trust_changes() {
     .unwrap_err();
     assert_eq!(error.kind, ide_core::error::ErrorKind::Unavailable);
     assert!(error.message.contains("Restricted Mode"));
+
+    host.set_project_trust(&root, true, true).await.unwrap();
+    assert!(!light.is_trusted());
+    assert!(!trusted_folder.is_trusted());
+    for class in [TrustClass::OutsideRestricted, TrustClass::TrustedFile, TrustClass::Trusted] {
+        assert!(host.authorize("main", class).is_err(), "{class:?}");
+    }
+    // What takes nothing from the folder, such as a plugin's editor panel, works without a project.
+    for class in [TrustClass::OutsideProject, TrustClass::Always] {
+        assert!(host.authorize("main", class).is_ok(), "{class:?}");
+    }
 
     host.set_project_trust(&root, false, false).await.unwrap();
     assert!(!light.is_trusted());
@@ -257,7 +257,7 @@ async fn light_notebooks_open_without_interpreter_detection_or_execution() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn untitled_buffers_reach_the_disk_through_save_as() {
     let tmp = tempfile::tempdir().unwrap();
-    let tmp_root = dunce::canonicalize(tmp.path()).unwrap();
+    let tmp_root = ide_core::canonicalize(tmp.path()).unwrap();
     let dir = tmp_root.join("notes");
     let host = host(&tmp_root.join("app"));
 
@@ -296,7 +296,7 @@ fn untitled_edit(insert: &str) -> ChangeSet {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn untitled_buffers_follow_the_window_into_a_project() {
     let tmp = tempfile::tempdir().unwrap();
-    let tmp_root = dunce::canonicalize(tmp.path()).unwrap();
+    let tmp_root = ide_core::canonicalize(tmp.path()).unwrap();
     let host = host(&tmp_root.join("app"));
 
     // A LightEdit window with an edited untitled buffer (and a clean one).

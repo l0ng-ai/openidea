@@ -5,6 +5,7 @@
  */
 import type { DbColumnInfo, DbDriver, DbForeignKey, DbIndexInfo, DbTableKind } from "@/platform/ipc";
 import {
+  addForeignKeySql,
   alterTableSql,
   createIndexSql,
   createTableSql,
@@ -160,10 +161,9 @@ export function differenceKeys(diffs: readonly TableDiff[]): Set<string> {
   return keys;
 }
 
-function addForeignKeySql(driver: DbDriver, schema: string, table: string, k: DbForeignKey): string {
-  const cols = (names: string[]) => names.map((c) => ident(driver, c)).join(", ");
-  return `alter table ${qualifiedName(driver, schema, table)} add foreign key (${cols(k.columns)}) references ${qualifiedName(driver, k.refSchema && k.refSchema !== k.schema ? k.refSchema : schema, k.refTable)} (${cols(k.refColumns)});`;
-}
+/** An unnamed key without actions: the comparison matches keys by their columns alone. */
+const addKeySql = (driver: DbDriver, schema: string, table: string, k: DbForeignKey) =>
+  addForeignKeySql(driver, schema, table, { ...k, name: null, onDelete: null, onUpdate: null });
 
 /**
  * The statements making the selected differences of the target (`schema` on `driver`)
@@ -197,7 +197,7 @@ export function migrationSql(
       const isKey = (i: DbIndexInfo) =>
         i.unique && i.columns.length === key.length && i.columns.every((c) => key.includes(norm(c)));
       for (const i of t.source.indexes) if (!isKey(i)) last.push(createIndexSql(driver, schema, t.name, i));
-      for (const k of t.source.foreignKeys) last.push(addForeignKeySql(driver, schema, t.name, k));
+      for (const k of t.source.foreignKeys) last.push(addKeySql(driver, schema, t.name, k));
       continue;
     }
     if (t.state === "removed") {
@@ -237,7 +237,7 @@ export function migrationSql(
       if (pick(i) && (i.state === "added" || i.state === "changed"))
         last.push(createIndexSql(driver, schema, t.name, i.source!));
     for (const k of t.foreignKeys)
-      if (pick(k) && k.state === "added") last.push(addForeignKeySql(driver, schema, t.name, k.source!));
+      if (pick(k) && k.state === "added") last.push(addKeySql(driver, schema, t.name, k.source!));
   }
   const all = [...first, ...tables, ...last];
   return all.length ? `${all.join("\n")}\n` : "";

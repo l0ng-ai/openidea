@@ -4,7 +4,9 @@ import {
   call,
   commands,
   isCancelled,
+  isErrorKind,
   nextRequestId,
+  type HttpEnvironmentSource,
   type HttpHistoryEntry,
   type HttpExchange,
   type HttpRequestBlock,
@@ -27,6 +29,10 @@ export const SERVICE_VIEW = "httpClient";
 const HISTORY_LIMIT = 100;
 const EXCHANGE_LIMIT = 4;
 const ENV_KEY = "openidea.httpClient.environments";
+const ENV_SOURCE_KEY = "openidea.httpClient.environmentSources";
+
+/** Whether `path` is an HTTP Client public or private environment file. */
+export const isEnvironmentFile = (path: string) => /(?:^|\/)http-client(?:\.private)?\.env\.json$/.test(path);
 
 /** Warn when a response handler errored or a `client.test` failed; the HTTP response still shows. */
 function notifyScriptResult(script: HttpScriptResult | null | undefined) {
@@ -46,10 +52,17 @@ function notifyScriptResult(script: HttpScriptResult | null | undefined) {
   });
 }
 
-function readEnvChoices(): Record<string, string> {
+function readStoredMap(key: string): Record<string, string> {
   try {
-    const raw = localStorage.getItem(ENV_KEY);
-    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    const raw = localStorage.getItem(key);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === "string" && v) out[k] = v;
+    }
+    return out;
   } catch {
     return {};
   }
@@ -67,8 +80,12 @@ interface Running {
 interface HttpClientState {
   /** Selected environment per request file (absent: none). */
   envByFile: Record<string, string>;
-  /** Environments available per request file. */
+  /** Explicitly selected environment source directory per request file (absent: default). */
+  envSourceByFile: Record<string, string>;
+  /** Environments available per request file (from its active source). */
   environments: Record<string, string[]>;
+  /** Environment sources discovered per request file, ordered nearest first. */
+  environmentSources: Record<string, HttpEnvironmentSource[]>;
   /** History entries, newest first (this session's runs included). */
   history: HttpHistoryEntry[];
   /** Loaded exchanges, most recently viewed first. */
@@ -78,13 +95,28 @@ interface HttpClientState {
 }
 
 export const useHttpClient = create<HttpClientState>(() => ({
-  envByFile: readEnvChoices(),
+  envByFile: readStoredMap(ENV_KEY),
+  envSourceByFile: readStoredMap(ENV_SOURCE_KEY),
   environments: {},
+  environmentSources: {},
   history: [],
   exchanges: [],
   selected: null,
   running: null,
 }));
+
+/** The active source among `sources`: the explicit choice if still present, else the nearest one. */
+export function activeEnvironmentSource(
+  sources: readonly HttpEnvironmentSource[] | undefined,
+  chosenSource?: string | null,
+): HttpEnvironmentSource | null {
+  if (!sources?.length) return null;
+  if (chosenSource) {
+    const matched = sources.find((src) => src.dir === chosenSource);
+    if (matched) return matched;
+  }
+  return sources[0]!;
+}
 
 export function setEnvironment(path: string, env: string | null) {
   let changed = false;
@@ -105,33 +137,140 @@ export function setEnvironment(path: string, env: string | null) {
   if (changed) notifyHttpEnvironmentChanged(path, env ?? null);
 }
 
-let projectGeneration = 0;
-
-export async function loadEnvironments(path: string): Promise<string[]> {
-  const generation = projectGeneration;
-  try {
-    const names = await call(commands.httpEnvironments(path));
-    if (generation !== projectGeneration) return [];
-    useHttpClient.setState((s) => ({ environments: { ...s.environments, [path]: names } }));
-    return names;
-  } catch (e) {
-    if (generation !== projectGeneration) return [];
+export function setEnvironmentSource(path: string, dir: string | null) {
+  const prevEffectiveEnv = effectiveEnvironment(path);
+  let sourceError: string | null = null;
+  useHttpClient.setState((s) => {
+    const prev = s.envSourceByFile[path] ?? null;
+    if (prev === (dir ?? null)) return s;
+    const envSourceByFile = { ...s.envSourceByFile };
+    if (dir) envSourceByFile[path] = dir;
+    else delete envSourceByFile[path];
+    try {
+      localStorage.setItem(ENV_SOURCE_KEY, JSON.stringify(envSourceByFile));
+    } catch {
+      // Per-viewer convenience only.
+    }
+    const sources = s.environmentSources[path];
+    if (!sources) return { envSourceByFile };
+    const active = activeEnvironmentSource(sources, dir);
+    sourceError = active?.error ?? null;
+    return {
+      envSourceByFile,
+      environments: { ...s.environments, [path]: active?.environments ?? [] },
+    };
+  });
+  if (sourceError) {
     notifications().notify({
       level: "warning",
       title: "HTTP Client environments",
-      body: e instanceof Error ? e.message : String(e),
+      body: sourceError,
       key: "http-env",
     });
-    return [];
+  }
+  const nextEffectiveEnv = effectiveEnvironment(path);
+  if (nextEffectiveEnv !== prevEffectiveEnv) notifyHttpEnvironmentChanged(path, nextEffectiveEnv);
+}
+
+let projectGeneration = 0;
+const loadSeqByPath = new Map<string, number>();
+const inFlightLoads = new Map<string, Promise<string[]>>();
+
+/** Falls back to `httpEnvironments` when talking to an older remote server without `httpEnvironmentSources`. */
+async function fetchEnvironmentSources(path: string): Promise<HttpEnvironmentSource[] | null> {
+  try {
+    return await call(commands.httpEnvironmentSources(path));
+  } catch (e) {
+    if (
+      isErrorKind(e, "notFound") ||
+      ((isErrorKind(e, "protocol") || isErrorKind(e, "unavailable")) &&
+        e instanceof Error &&
+        (e.message.includes("is not available remotely") ||
+          e.message.includes("command http_environment_sources is not available")))
+    ) {
+      return null;
+    }
+    throw e;
   }
 }
 
-/** The environment a run of `path` uses: the selected one if it still exists. */
-export function effectiveEnvironment(path: string | null, selection?: string | null): string | null {
+export function loadEnvironments(path: string): Promise<string[]> {
+  const generation = projectGeneration;
+  const seq = (loadSeqByPath.get(path) ?? 0) + 1;
+  loadSeqByPath.set(path, seq);
+  const isCurrent = () => generation === projectGeneration && loadSeqByPath.get(path) === seq;
+  const awaitLatest = (): Promise<string[]> =>
+    generation === projectGeneration ? (inFlightLoads.get(path) ?? Promise.resolve([])) : Promise.resolve([]);
+
+  const run = (async (): Promise<string[]> => {
+    try {
+      const sources = await fetchEnvironmentSources(path);
+      if (!isCurrent()) return await awaitLatest();
+      if (sources === null) {
+        const names = await call(commands.httpEnvironments(path, null));
+        if (!isCurrent()) return await awaitLatest();
+        useHttpClient.setState((s) => ({ environments: { ...s.environments, [path]: names } }));
+        return names;
+      }
+      const active = activeEnvironmentSource(sources, useHttpClient.getState().envSourceByFile[path]);
+      const names = active?.environments ?? [];
+      useHttpClient.setState((s) => ({
+        environmentSources: { ...s.environmentSources, [path]: sources },
+        environments: { ...s.environments, [path]: names },
+      }));
+      if (active?.error) {
+        notifications().notify({
+          level: "warning",
+          title: "HTTP Client environments",
+          body: active.error,
+          key: "http-env",
+        });
+      }
+      return names;
+    } catch (e) {
+      if (!isCurrent()) return await awaitLatest();
+      notifications().notify({
+        level: "warning",
+        title: "HTTP Client environments",
+        body: e instanceof Error ? e.message : String(e),
+        key: "http-env",
+      });
+      return [];
+    } finally {
+      if (isCurrent()) inFlightLoads.delete(path);
+    }
+  })();
+
+  inFlightLoads.set(path, run);
+  return run;
+}
+
+/** The explicit environment source directory for `path` if multiple sources exist and it is among them, else null. */
+export function effectiveEnvironmentSource(path: string | null, selection?: string | null): string | null {
+  if (!path) return null;
+  const s = useHttpClient.getState();
+  const chosen = selection === undefined ? s.envSourceByFile[path] : selection;
+  if (!chosen) return null;
+  const sources = s.environmentSources[path];
+  if (sources === undefined) return s.environments[path] !== undefined ? null : chosen;
+  if (sources.length > 1 && sources.some((src) => src.dir === chosen)) return chosen;
+  return null;
+}
+
+/** The environment a run of `path` uses: the selected one if it still exists in the active source. */
+export function effectiveEnvironment(
+  path: string | null,
+  selection?: string | null,
+  sourceSelection?: string | null,
+): string | null {
   if (!path) return null;
   const s = useHttpClient.getState();
   const chosen = selection === undefined ? s.envByFile[path] : selection;
-  const available = s.environments[path];
+  const sources = s.environmentSources[path];
+  const available = sources
+    ? (activeEnvironmentSource(sources, sourceSelection === undefined ? s.envSourceByFile[path] : sourceSelection)
+        ?.environments ?? [])
+    : s.environments[path];
   if (chosen && (!available || available.includes(chosen))) return chosen;
   return null;
 }
@@ -217,6 +356,7 @@ async function sendRequest(
   env: string | null,
   envPath: string | null,
   overrides: [string, string][],
+  envDir: string | null,
   running: { path: string | null; index: number },
   pending?: { method: string; url: string },
 ): Promise<boolean> {
@@ -227,7 +367,7 @@ async function sendRequest(
   showServiceView(SERVICE_VIEW, false);
   try {
     const generation = projectGeneration;
-    const ex = await call(commands.httpExecute(request, path, text, index, env, envPath, overrides));
+    const ex = await call(commands.httpExecute(request, path, text, index, env, envPath, overrides, envDir));
     if (generation !== projectGeneration) return false;
     rememberSent(ex);
     // A transport error is recorded on the exchange and does not stop a `run`.
@@ -238,13 +378,26 @@ async function sendRequest(
   }
 }
 
+export async function ensureEnvironmentsLoaded(path: string | null): Promise<void> {
+  if (!path) return;
+  const pending = inFlightLoads.get(path);
+  if (pending) {
+    await pending;
+    return;
+  }
+  const s = useHttpClient.getState();
+  if (!s.environmentSources[path] && !s.environments[path]) await loadEnvironments(path);
+}
+
 async function environmentFor(
   path: string | null,
   batchEnvironment: string | null | undefined,
-): Promise<string | null> {
-  if (batchEnvironment === undefined && path && !useHttpClient.getState().environments[path])
-    await loadEnvironments(path);
-  return batchEnvironment === undefined ? effectiveEnvironment(path) : batchEnvironment;
+  batchSource: string | null | undefined,
+): Promise<{ env: string | null; envDir: string | null }> {
+  if (batchEnvironment === undefined || batchSource === undefined) await ensureEnvironmentsLoaded(path);
+  const envDir = batchSource === undefined ? effectiveEnvironmentSource(path) : batchSource;
+  const env = batchEnvironment === undefined ? effectiveEnvironment(path, undefined, envDir) : batchEnvironment;
+  return { env, envDir };
 }
 
 /** Expands a `run` and sends each step. `running` stays on the caller's file and line. */
@@ -253,6 +406,7 @@ async function runDirective(
   text: string,
   index: number,
   batchEnvironment: string | null | undefined,
+  batchSource: string | null | undefined,
   mine: { stopped: boolean },
 ): Promise<boolean> {
   const request = nextRequestId();
@@ -265,7 +419,7 @@ async function runDirective(
     return false;
   }
   if (mine.stopped) return false;
-  const env = await environmentFor(path, batchEnvironment);
+  const { env, envDir } = await environmentFor(path, batchEnvironment, batchSource);
   for (const step of steps) {
     if (mine.stopped) return false;
     // oxlint-disable-next-line no-await-in-loop -- the pending line needs this step's method before it is sent
@@ -280,6 +434,7 @@ async function runDirective(
       env,
       path,
       step.overrides,
+      envDir,
       { path, index },
       block ? { method: block.method, url: block.url } : undefined,
     );
@@ -295,29 +450,33 @@ async function runSelection(
   text: string,
   index?: number,
   batchEnvironment?: string | null,
+  batchSource?: string | null,
 ): Promise<boolean> {
   const mine = startLaunch(path, index ?? 0);
-  const selection = path ? (useHttpClient.getState().envByFile[path] ?? null) : null;
+  const state = useHttpClient.getState();
+  const selection = path ? (state.envByFile[path] ?? null) : null;
+  const sourceSelection = path ? (state.envSourceByFile[path] ?? null) : null;
   try {
     const blocks = await parseRequests(text);
     if (mine.stopped || !blocks.length) return false;
     if (index === undefined) {
-      if (path && !useHttpClient.getState().environments[path]) await loadEnvironments(path);
+      await ensureEnvironmentsLoaded(path);
       if (mine.stopped) return false;
-      batchEnvironment = effectiveEnvironment(path, selection);
+      batchSource = effectiveEnvironmentSource(path, sourceSelection);
+      batchEnvironment = effectiveEnvironment(path, selection, batchSource);
     }
     for (const block of blocks) {
       if (index !== undefined && index !== block.index) continue;
       if (mine.stopped) return false;
       if (block.kind === "run") {
         // oxlint-disable-next-line no-await-in-loop -- entries run sequentially
-        if (!(await runDirective(path, text, block.index, batchEnvironment, mine))) return false;
+        if (!(await runDirective(path, text, block.index, batchEnvironment, batchSource, mine))) return false;
       } else {
         // oxlint-disable-next-line no-await-in-loop -- load only for an individual request
-        const env = await environmentFor(path, batchEnvironment);
+        const { env, envDir } = await environmentFor(path, batchEnvironment, batchSource);
         if (mine.stopped) return false;
         // oxlint-disable-next-line no-await-in-loop -- preserve request order
-        if (!(await sendRequest(path, text, block.index, env, null, [], { path, index: block.index }, block)))
+        if (!(await sendRequest(path, text, block.index, env, null, [], envDir, { path, index: block.index }, block)))
           return false;
       }
     }
@@ -343,9 +502,12 @@ export function runRequest(
 export async function copyAsCurl(path: string | null, text: string, index: number): Promise<void> {
   const generation = projectGeneration;
   try {
-    if (path && !useHttpClient.getState().environments[path]) await loadEnvironments(path);
+    await ensureEnvironmentsLoaded(path);
     if (generation !== projectGeneration) return;
-    const curl = await call(commands.httpCurl(path, text, index, effectiveEnvironment(path)));
+    const envDir = effectiveEnvironmentSource(path);
+    const curl = await call(
+      commands.httpCurl(path, text, index, effectiveEnvironment(path, undefined, envDir), envDir),
+    );
     if (generation !== projectGeneration) return;
     await writeClipboardText(curl);
     if (generation !== projectGeneration) return;
@@ -368,11 +530,16 @@ export function requestFromCurl(command: string): Promise<string | null> {
 
 /** Add Environment to Public / Private File: opens the env file that applies to `path`, created if missing. */
 export async function openEnvironmentFile(path: string, isPrivate: boolean): Promise<void> {
+  const generation = projectGeneration;
   try {
-    const file = await call(commands.httpEnvironmentFile(path, isPrivate));
+    await ensureEnvironmentsLoaded(path);
+    if (generation !== projectGeneration) return;
+    const file = await call(commands.httpEnvironmentFile(path, isPrivate, effectiveEnvironmentSource(path)));
+    if (generation !== projectGeneration) return;
     await editorService().openFile(file, { focus: true });
     void loadEnvironments(path);
   } catch (e) {
+    if (generation !== projectGeneration) return;
     notifications().notify({
       level: "error",
       title: "Cannot create the environment file",
@@ -400,6 +567,15 @@ export function cancelRunning() {
 /** The window switched projects: history, responses and environments belong to the previous one. */
 export function resetHttpClient() {
   projectGeneration++;
+  loadSeqByPath.clear();
+  inFlightLoads.clear();
   cancelRunning();
-  useHttpClient.setState({ environments: {}, history: [], exchanges: [], selected: null, running: null });
+  useHttpClient.setState({
+    environments: {},
+    environmentSources: {},
+    history: [],
+    exchanges: [],
+    selected: null,
+    running: null,
+  });
 }

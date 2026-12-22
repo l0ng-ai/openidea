@@ -320,9 +320,10 @@ function AgentsDesktopView() {
     const target = row?.querySelector<HTMLButtonElement>("button:not(:disabled)") ?? row;
     target?.focus();
   }, [externalShown]);
-  // Sessions started elsewhere (a terminal, another editor) list on demand (#312).
+  // Sessions started elsewhere (a terminal, another editor) list on demand (#312), always of this
+  // project: the popup has no scope switch, unlike Import Sessions.
   useEffect(() => {
-    if (historyOpen) void refreshExternalSessions();
+    if (historyOpen) void refreshExternalSessions("project");
   }, [historyOpen]);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(["g:archived"]));
   const [selected, setSelected] = useState<Set<string>>(() => {

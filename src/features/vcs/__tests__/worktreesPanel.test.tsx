@@ -298,3 +298,37 @@ it.each(["toolbar", "double click"])("preserves the local project open via %s", 
     dispose();
   }
 });
+
+it("removes the selected worktree with the Delete key only while the tree has focus", async () => {
+  const { useKeymap } = await import("@/platform/keymap");
+  const { usePlatform } = await import("@/platform/platformInfo");
+  const keymap = useKeymap.getState();
+  const platform = usePlatform.getState();
+  usePlatform.setState({ os: "windows" });
+  useKeymap.setState({ preset: "intellij-windows", overrides: {} });
+  try {
+    useProject.setState({ project: { root: "/work/app" } as never });
+    useVcs.setState({ root: "/work/app", roots: ["/work/app"] });
+    remove.mockResolvedValue(ok(null));
+    render(<WorktreesPanel />);
+    fireEvent.mouseDown(await screen.findByText("feature"));
+    fireEvent.keyDown(screen.getByRole("button", { name: "Remove Worktree" }), { key: "Delete", code: "Delete" });
+    const tree = screen.getByRole("tree", { name: "Worktrees" });
+    fireEvent.keyDown(tree, { key: "Backspace", code: "Backspace" });
+    expect(confirm).not.toHaveBeenCalled();
+    await act(async () => fireEvent.keyDown(tree, { key: "Delete", code: "Delete" }));
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: "Remove Worktree" }));
+    expect(remove).toHaveBeenCalledExactlyOnceWith("/work/app", "/work/app-feature", false);
+  } finally {
+    useKeymap.setState(keymap, true);
+    usePlatform.setState(platform, true);
+  }
+});
+
+it("keeps the Delete key from removing the main worktree", async () => {
+  useProject.setState({ project: { root: "/work" } as never });
+  render(<WorktreesPanel />);
+  fireEvent.mouseDown(await screen.findByText("main"));
+  fireEvent.keyDown(screen.getByRole("tree", { name: "Worktrees" }), { key: "Delete", code: "Delete" });
+  expect(confirm).not.toHaveBeenCalled();
+});

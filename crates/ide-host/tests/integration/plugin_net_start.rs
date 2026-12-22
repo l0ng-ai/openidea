@@ -1,4 +1,4 @@
-//! `net.start` (API 1.25): a request that runs while the plugin's instance serves
+//! `net.start` (API 1.26): a request that runs while the plugin's instance serves
 //! other calls, checked like `fetch` before anything connects, polled once,
 //! bounded per plugin and cancelled with its handle or the plugin.
 use ide_host::plugins::{Consent, PluginHost};
@@ -183,11 +183,11 @@ fn a_plugin_built_for_an_older_api_cannot_start_requests() {
     std::fs::create_dir_all(pkg.join("dist")).unwrap();
     std::fs::copy(fixture().join("dist/plugin.wasm"), pkg.join("dist/plugin.wasm")).unwrap();
     let manifest = std::fs::read_to_string(fixture().join("plugin.toml")).unwrap();
-    let manifest = manifest.replace("id = \"net-start\"", "id = \"net-start-old\"").replace("^1.25", "^1.24");
+    let manifest = manifest.replace("id = \"net-start\"", "id = \"net-start-old\"").replace("^1.26", "^1.25");
     std::fs::write(pkg.join("plugin.toml"), manifest).unwrap();
     s.host.install_from_dir(&pkg, &Consent::default()).unwrap();
     s.host.set_capability("net-start-old", "net:127.0.0.1", true).unwrap();
     let inv = Invocation { client: Some("main".into()), ..Default::default() };
     let err = s.host.run_command("net-start-old", "start", Some("http://127.0.0.1:1/"), inv).unwrap_err();
-    assert!(err.message.contains("net.start") && err.message.contains("1.25"), "{err:?}");
+    assert!(err.message.contains("net.start") && err.message.contains("1.26"), "{err:?}");
 }

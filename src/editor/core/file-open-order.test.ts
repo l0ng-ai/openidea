@@ -139,6 +139,7 @@ describe("file open order", () => {
   });
 
   it("discards an earlier preview without replacing the newer preview", async () => {
+    useProject.setState({ settings: { editor: { tabs: { previewTab: true } } } });
     const { started, response } = delayProvider();
     const controller = setup();
     const first = controller.openFile("/p/a.ts", { preview: true, focus: false });
@@ -203,6 +204,7 @@ describe("file open order", () => {
   });
 
   it("keeps an earlier regular file without removing the newer preview", async () => {
+    useProject.setState({ settings: { editor: { tabs: { previewTab: true } } } });
     const { started, response } = delayProvider();
     const controller = setup();
     const first = controller.openFile("/p/a.ts", { focus: false });
@@ -244,6 +246,7 @@ describe("file open order", () => {
   });
 
   it("promotes an admitted preview when the same file is opened explicitly", async () => {
+    useProject.setState({ settings: { editor: { tabs: { previewTab: true } } } });
     const controller = setup();
     await controller.openFile("/p/a.ts", { preview: true, focus: false });
     const tabId = tabFor("/p/a.ts")!.id;
@@ -372,6 +375,7 @@ describe("file open order", () => {
         return { kind: "image", key: "image:/p/a.ts", path };
       },
     });
+    useProject.setState({ settings: { editor: { tabs: { previewTab: true } } } });
     const controller = setup();
     const first = controller.openFile("/p/a.ts", { preview: true, focus: false });
     await started.promise;

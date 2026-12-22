@@ -68,7 +68,8 @@ import {
   useAutomations,
 } from "./automationsModel";
 import { openWorkspaceObservability, openSessionUsage, type TurnUsageTarget } from "./observabilityModel";
-import { sendPaths, sendSelection, trackEditorCopies } from "./references";
+import { trackEditorCopies } from "./references";
+import { sendToAgent } from "./terminalAgent";
 import { copyAgentReferenceActions, registerCopyAgentReference } from "./copyReference";
 import { diagnoseTestFailure, isTestFailure } from "./testFailure";
 import {
@@ -337,6 +338,7 @@ export function activate(): () => void {
       trailing: (input) => createElement(TaskStatusMark, { task: (input.data as { task: string }).task }),
       // Tabs of tasks deleted meanwhile are closed when the tasks load (`connect`).
       restorable: true,
+      listedInRecent: true,
       canNavigate: (input, open) => {
         if (open) return true;
         const task = (input.data as { task?: string } | undefined)?.task;
@@ -752,16 +754,14 @@ export function activate(): () => void {
         id: "agents.sendToAgent",
         title: "Send to Agent",
         description:
-          "Adds the editor selection (or the file) as an @ reference to the agent message typed last; a string[] `arg` sends those paths.",
+          "Adds the editor selection (or the file) as an @ reference to the agent message typed last, or types it into an agent running in a terminal; a string[] `arg` sends those paths.",
         category: "Agents",
         icon: "toolwindow-agents",
         when: "projectOpen",
         keywords: ["agent", "chat", "context", "reference", "selection"],
         enabled: agentsHere,
-        run: ({ arg }) => {
-          if (Array.isArray(arg)) sendPaths(arg.filter((p): p is string => typeof p === "string"));
-          else sendSelection();
-        },
+        run: ({ arg }) =>
+          sendToAgent(Array.isArray(arg) ? arg.filter((p): p is string => typeof p === "string") : undefined),
       },
       {
         id: "agents.diagnoseTestFailure",

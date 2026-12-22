@@ -12,6 +12,7 @@
 use ide_core::{Range, SymbolKind, TypeFlavor};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range as IndexRange;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -131,6 +132,18 @@ pub(crate) struct StoredSymbol {
     pub bases: Vec<String>,
     /// Kotlin `object`, `annotation class` or `abstract class`; `None` for every other symbol.
     #[serde(default)]
+    pub flavor: Option<TypeFlavor>,
+}
+
+/// A symbol whose strings already lie in the arena [`IndexData::load_bulk`] takes over.
+pub(crate) struct SpanSymbol {
+    pub name: Span,
+    pub container: Span,
+    /// Base names joined with `'\0'`; [`Span::NONE`] when the symbol has none.
+    pub bases: Span,
+    pub kind: SymbolKind,
+    pub range: Range,
+    pub definition: bool,
     pub flavor: Option<TypeFlavor>,
 }
 
@@ -535,6 +548,19 @@ impl SymTable {
         (start, agg_mask)
     }
 
+    /// Appends a symbol whose strings are already in the arena; returns its mask.
+    fn push_spans(&mut self, s: SpanSymbol) -> u64 {
+        let mask = char_mask(s.name.get(&self.text));
+        self.head.push(SymHead { mask, name: s.name });
+        self.container.push(s.container);
+        self.kind.push(s.kind);
+        self.range.push(s.range);
+        self.definition.push(s.definition);
+        self.bases.push(s.bases);
+        self.flavor.push(s.flavor);
+        mask
+    }
+
     /// Whether `symbols` would flatten to exactly the range at `start`.
     fn same(&self, start: u32, len: u32, symbols: &[StoredSymbol]) -> bool {
         len as usize == symbols.len()
@@ -705,9 +731,15 @@ impl IndexData {
 
     /// Hydrates a validated warm-start snapshot in one pass, without per-file
     /// duplicate checks, ancestor walks or compaction checks.
+    ///
+    /// `text` becomes the symbol arena as it is, so no name is copied or allocated:
+    /// each entry comes with the numbers of its symbols, and `symbol` gives the spans
+    /// of one of them in `text`.
     pub(crate) fn load_bulk(
         &mut self,
-        entries: Vec<(FileEntry, Vec<StoredSymbol>)>,
+        entries: Vec<(FileEntry, IndexRange<usize>)>,
+        text: String,
+        symbol: impl Fn(usize, &str) -> SpanSymbol,
         dirs: Vec<(Box<str>, PathBuf, u32)>,
     ) {
         self.files = Vec::with_capacity(entries.len());
@@ -715,15 +747,20 @@ impl IndexData {
         self.by_name = HashMap::new();
         self.hot = HotFiles::default();
         self.dirs_hot = HotDirs::default();
-        self.syms = SymTable::default();
+        self.syms = SymTable { text, ..Default::default() };
         self.dirs = HashMap::with_capacity(dirs.len());
         let symbols: usize = entries.iter().map(|(_, symbols)| symbols.len()).sum();
         self.reserve(entries.len(), symbols, dirs.len());
+        self.hot.text.reserve(entries.iter().map(|(entry, _)| entry.rel.len()).sum());
         self.symbol_count = 0;
         for (slot, (mut entry, symbols)) in entries.into_iter().enumerate() {
-            let (sym_start, sym_mask) = self.syms.push(&symbols);
-            entry.sym_start = sym_start;
+            let sym_start = self.syms.head.len() as u32;
             entry.sym_len = symbols.len() as u32;
+            let sym_mask = symbols.fold(0, |mask, i| {
+                let symbol = symbol(i, &self.syms.text);
+                mask | self.syms.push_spans(symbol)
+            });
+            entry.sym_start = sym_start;
             self.symbol_count += entry.sym_len;
             let rel = self.hot.append(&entry.rel);
             self.hot.set(
@@ -1145,8 +1182,27 @@ mod tests {
         assert_consistent(&incremental);
 
         let mut bulk = IndexData::default();
-        bulk.load_bulk(vec![entry("a/b.rs", 2), entry("c.rs", 1)], vec![("a/".into(), PathBuf::from("/r/a"), 1)]);
+        let span = |start, len| Span { start, len };
+        let names = [span(0, 2), span(2, 2), span(4, 2)];
+        bulk.load_bulk(
+            vec![(entry("a/b.rs", 0).0, 0..2), (entry("c.rs", 0).0, 2..3)],
+            "s0s1s0".to_owned(),
+            |i, _| SpanSymbol {
+                name: names[i],
+                container: Span::NONE,
+                bases: Span::NONE,
+                kind: SymbolKind::Function,
+                range: Range::default(),
+                definition: true,
+                flavor: None,
+            },
+            vec![("a/".into(), PathBuf::from("/r/a"), 1)],
+        );
         assert_consistent(&bulk);
+        let record = |d: &IndexData| -> Vec<String> {
+            ["/r/a/b.rs", "/r/c.rs"].iter().map(|p| format!("{:?}", d.record(d.get(Path::new(p)).unwrap()))).collect()
+        };
+        assert_eq!(record(&bulk), record(&incremental));
         assert_eq!((bulk.file_count, bulk.symbol_count), (2, 3));
         assert_eq!(bulk.hot.text(), incremental.hot.text());
         assert_eq!(bulk.files.len(), incremental.files.len());

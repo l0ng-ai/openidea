@@ -33,6 +33,7 @@ const local = {
   customKeymaps: {
     "my-map": { name: "Mine", parent: "vscode-macos", overrides: { "editor.paste": ["Meta+K"] } },
   },
+  quickLists: [{ id: "local-ql", name: "Local Tools", description: "", actions: ["file.save"] }],
   appearance: { theme: "dark" },
   editor: { fontSize: 19, tabSize: 8 },
   terminal: { fontSize: 18, shellPath: "/local" },
@@ -42,6 +43,7 @@ const remote = {
   keymap: "intellij-linux",
   keymapOverrides: {},
   customKeymaps: {},
+  quickLists: [{ id: "remote-ql", name: "Remote Tools", description: "", actions: [] }],
   appearance: { theme: "light" },
   editor: { fontSize: 13, tabSize: 2 },
   terminal: { fontSize: 13, shellPath: "/remote" },
@@ -161,6 +163,7 @@ describe("remote client settings", () => {
     "agents.newTaskApprovals",
     "agents.networkRetryWindow",
     "agents.resumeInterrupted",
+    "agents.showClaudeStatusLine",
     "agents.idleReleaseMinutes",
     "agents.defaults",
     "agents.mcpServers",
@@ -224,7 +227,11 @@ describe("remote client settings", () => {
           : local,
     );
     await connectRemote({ kind: "ssh", config: "test" }, "/remote");
-    expect(useProject.getState().settings).toMatchObject({ keymap: "my-map", editor: { tabSize: 2, fontSize: 19 } });
+    expect(useProject.getState().settings).toMatchObject({
+      keymap: "my-map",
+      quickLists: local.quickLists,
+      editor: { tabSize: 2, fontSize: 19 },
+    });
   });
   it("does not disconnect a newer connect when an older one finishes", async () => {
     disableRemote();

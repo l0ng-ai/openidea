@@ -24,7 +24,7 @@ fn fixture() -> PathBuf {
 #[tokio::test(flavor = "multi_thread")]
 async fn run_output_and_console_links_enforce_grants_and_deliver_events() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir(&root).unwrap();
 
     let host =

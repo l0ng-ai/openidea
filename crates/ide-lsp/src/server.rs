@@ -230,6 +230,7 @@ pub struct Server {
     java_ready: std::sync::atomic::AtomicBool,
     /// kotlin-lsp's project import as the current instance last reported it.
     pub(crate) import_state: watch::Sender<Option<crate::kotlin_lsp::ImportState>>,
+    pub(crate) import_cause: Mutex<crate::kotlin_lsp::ImportCause>,
     /// Test-only: delay this generation's notifications until the gate opens.
     notify_hold: Mutex<Option<(u64, Arc<NotificationHold>)>>,
     /// Cancels the previous Java diagnostics refresh when a newer one starts.
@@ -336,6 +337,7 @@ impl Server {
             external_loading: std::sync::atomic::AtomicU64::new(0),
             java_ready: std::sync::atomic::AtomicBool::new(false),
             import_state: watch::channel(None).0,
+            import_cause: Mutex::default(),
             notify_hold: Mutex::new(None),
             java_diagnostics_refresh: Mutex::new(CancellationToken::new()),
         }

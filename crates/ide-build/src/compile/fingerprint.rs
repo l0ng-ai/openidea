@@ -60,7 +60,7 @@ fn scan(
         Err(e) => return Err(e.into()),
     };
     if meta.is_dir() {
-        let canonical = dunce::canonicalize(path)?;
+        let canonical = ide_core::canonicalize(path)?;
         if !ancestors.insert(canonical.clone()) {
             return Err(IdeError::internal("cyclic launch input directory"));
         }
@@ -123,7 +123,7 @@ fn collect(
         let program = process::program_path(&step.program, &step.env, &step.cwd);
         inputs.push(program.clone());
         // Maven installed via a symlink still reads conf from its distribution.
-        if let Ok(program) = dunce::canonicalize(program)
+        if let Ok(program) = ide_core::canonicalize(program)
             && let Some(home) = program.parent().and_then(Path::parent)
         {
             for conf in ["conf", "libexec/conf"] {
@@ -133,7 +133,7 @@ fn collect(
         if !environment.contains_key("JAVA_HOME") {
             let java = process::program_path(if cfg!(windows) { "java.exe" } else { "java" }, &step.env, &step.cwd);
             inputs.push(java.clone());
-            if let Ok(java) = dunce::canonicalize(java)
+            if let Ok(java) = ide_core::canonicalize(java)
                 && let Some(home) = java.parent().and_then(Path::parent)
             {
                 inputs.push(home.join("release"));
@@ -285,6 +285,11 @@ impl LaunchFingerprint {
     /// The fingerprint of `parameters` and the files under `inputs` (see [`scan_all`]).
     pub(crate) fn new(parameters: String, files: BTreeMap<PathBuf, Option<Stamp>>) -> Self {
         LaunchFingerprint { version: 2, parameters, files }
+    }
+
+    /// Whether an input path present in the previous fingerprint disappeared from the current one.
+    pub fn has_removed_input(&self, current: &Self) -> bool {
+        self.files.keys().any(|path| !current.files.contains_key(path))
     }
 
     /// Folders (relative to the project) of the Maven projects whose POM is an input.

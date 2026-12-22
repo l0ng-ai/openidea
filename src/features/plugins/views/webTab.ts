@@ -75,6 +75,8 @@ export interface WebTabDecl {
   frames?: string[];
   keepAlive?: boolean;
   restorable?: boolean;
+  review?: boolean;
+  reviewGeneration?: string;
 }
 
 export interface RegisteredWebTabDecl {

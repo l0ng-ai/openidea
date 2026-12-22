@@ -20,6 +20,7 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => ({
     label: "settings-main",
     listen: () => Promise.resolve(() => {}),
+    onCloseRequested: () => Promise.resolve(() => {}),
     close: () => Promise.resolve(),
     setTitle: () => Promise.resolve(),
   }),

@@ -39,10 +39,18 @@ import {
   selectionMatchesInNode,
   usePreviewHighlights,
 } from "../highlight";
-import { forwardDraftFocus, stepMarkdownPreviewFontZoom, useLiveMarkdown } from "../live";
+import { forwardDraftFocus, publishPreviewTop, type LiveMarkdown, useLiveMarkdown } from "../live";
+import { MarkdownFontZoomIndicator, useMarkdownFontZoomIndicator } from "../MarkdownFontZoomIndicator";
 import { headingLine, resolveLink } from "../render";
-import { draftSpacing, markdownToTipTapDoc, minimalTextDiff, tipTapDocToMarkdown } from "./markdownCodec";
+import {
+  draftSpacing,
+  markdownToTipTapDoc,
+  minimalTextDiff,
+  tipTapDocToMarkdown,
+  type MarkdownBlockLineRange,
+} from "./markdownCodec";
 import { RichEditorHostContext } from "./NodeViews";
+import { anchorOfRichScroll, offsetForRichAnchor } from "./richScroll";
 import { RichToolbar } from "./RichToolbar";
 import { createMarkdownTipTapExtensions } from "./schema";
 import styles from "./MarkdownRichEditor.module.css";
@@ -117,6 +125,16 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
   const fontZoom = useLiveMarkdown((s) => s[path]?.fontZoom ?? 0);
   const fontSize = useMarkdownPreviewFontSize();
   const zoomScale = Number((Math.max(4, fontSize + fontZoom) / fontSize).toFixed(4));
+  const { stepZoom, indicator: zoomIndicator } = useMarkdownFontZoomIndicator(
+    path,
+    scrollRef,
+    fontSize,
+    fontZoom,
+    () => {
+      const editable = proseHostRef.current?.querySelector<HTMLElement>("[contenteditable='true']");
+      (editable ?? scrollRef.current)?.focus();
+    },
+  );
 
   const findBackingEditor = useCallback(() => {
     if (draftView) return { view: draftView, readOnly: false };
@@ -139,14 +157,21 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
   const extensions = useMemo(() => createMarkdownTipTapExtensions(), []);
   const [initial] = useState(() => {
     const blocks: string[] | undefined = draftView ? [] : undefined;
-    const doc = markdownToTipTapDoc(currentSource, blocks);
+    const blockLines: MarkdownBlockLineRange[] = [];
+    const doc = markdownToTipTapDoc(currentSource, blocks, blockLines);
     return {
       doc,
       blocks,
+      blockLines,
       spacing: blocks && draftSpacing(currentSource, blocks, doc),
       originals: draftView ? new WeakMap<ProseMirrorNode, string>() : undefined,
     };
   });
+  const blockLinesRef = useRef<MarkdownBlockLineRange[]>(initial.blockLines);
+  const scrolledTo = useRef<number | null>(null);
+  const restoreRetry = useRef<number | null>(null);
+  const restoreAnchor = useRef<LiveMarkdown["previewAnchor"]>(undefined);
+  const dirtyAnchorRef = useRef(false);
 
   const syncToBackingEditor = useCallback(
     (nextMarkdown: string) => {
@@ -238,12 +263,16 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
       onUpdate({ editor: ed }) {
         if (suppressEmitRef.current) return;
         const { originals } = initial;
+        const nextBlockLines: MarkdownBlockLineRange[] = [];
         const nextMd = tipTapDocToMarkdown(
           ed.getJSON(),
           trailingNewlineRef.current,
           originals ? (i) => originals.get(ed.state.doc.child(i)) : undefined,
           initial.spacing,
+          nextBlockLines,
         );
+        blockLinesRef.current = nextBlockLines;
+        dirtyAnchorRef.current = true;
         syncToBackingEditorRef.current(nextMd);
       },
     },
@@ -270,13 +299,111 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
     if (latest === lastSyncedRef.current) return;
     lastSyncedRef.current = latest;
     trailingNewlineRef.current = latest.length === 0 || latest.endsWith("\n");
+    const nextBlockLines: MarkdownBlockLineRange[] = [];
+    const nextDoc = markdownToTipTapDoc(latest, undefined, nextBlockLines);
+    blockLinesRef.current = nextBlockLines;
     suppressEmitRef.current = true;
     try {
-      editor.commands.setContent(markdownToTipTapDoc(latest), { emitUpdate: false });
+      editor.commands.setContent(nextDoc, { emitUpdate: false });
     } finally {
       suppressEmitRef.current = false;
     }
   }, [editor, liveText, findBackingEditor]);
+
+  const publishCurrentScroll = useCallback(() => {
+    const root = scrollRef.current;
+    if (!root || !editor || editor.isDestroyed || !shown) return;
+    const { top, anchor } = anchorOfRichScroll(root, editor, blockLinesRef.current);
+    dirtyAnchorRef.current = false;
+    publishPreviewTop(path, top, anchor);
+  }, [editor, path, shown]);
+
+  // Share the scroll position with Preview Only across mode switches and remounts.
+  useEffect(() => {
+    const root = scrollRef.current;
+    if (!root || !editor) return;
+    const interrupt = () => {
+      if (restoreAnchor.current) restoreRetry.current = null;
+      restoreAnchor.current = undefined;
+    };
+    const onScroll = () => {
+      if (!shown || restoreAnchor.current) return;
+      // A clamped restore keeps the saved offset until it is applied in full.
+      if (restoreRetry.current !== null && Math.abs(root.scrollTop - (scrolledTo.current ?? -1)) < 1) return;
+      scrolledTo.current = null;
+      restoreRetry.current = null;
+      publishCurrentScroll();
+    };
+    const surface = root.parentElement?.parentElement ?? root.parentElement ?? root;
+    const events = ["wheel", "pointerdown", "touchstart", "keydown"] as const;
+    for (const event of events) surface.addEventListener(event, interrupt, { capture: true, passive: true });
+    root.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      for (const event of events) surface.removeEventListener(event, interrupt, true);
+      root.removeEventListener("scroll", onScroll);
+    };
+  }, [editor, path, shown, publishCurrentScroll]);
+
+  useLayoutEffect(
+    () => () => {
+      if (dirtyAnchorRef.current && !restoreAnchor.current && scrollRef.current?.isConnected) {
+        publishCurrentScroll();
+      }
+    },
+    [publishCurrentScroll],
+  );
+
+  // Restore the saved reading position on mount (e.g. Preview Only -> Live Preview or tab remount).
+  useLayoutEffect(() => {
+    const root = scrollRef.current;
+    restoreAnchor.current = undefined;
+    restoreRetry.current = null;
+    scrolledTo.current = null;
+    if (!root || !editor || !shown) return;
+    const state = useLiveMarkdown.getState()[path];
+    const saved = state?.previewTop ?? 0;
+    const anchor = saved > 0 ? state?.previewAnchor : undefined;
+    restoreAnchor.current = anchor;
+    if (saved <= 0) return;
+    const target = anchor ? (offsetForRichAnchor(root, editor, blockLinesRef.current, anchor) ?? saved) : saved;
+    root.scrollTop = target;
+    scrolledTo.current = root.scrollTop;
+    restoreRetry.current = root.scrollTop < target ? target : null;
+  }, [editor, path, shown]);
+
+  // Keep the restored block anchored while NodeViews, images, and diagrams finish laying out.
+  useLayoutEffect(() => {
+    const root = scrollRef.current;
+    const content = proseHostRef.current;
+    if (!root || !content || !editor || !shown) return;
+    if (!restoreAnchor.current && restoreRetry.current === null) return;
+    const restore = () => {
+      if (!root.isConnected || editor.isDestroyed) return;
+      const anchor = restoreAnchor.current;
+      if (anchor) {
+        const target = offsetForRichAnchor(root, editor, blockLinesRef.current, anchor);
+        if (target === null) return;
+        root.scrollTop = target;
+        scrolledTo.current = root.scrollTop;
+        restoreRetry.current = root.scrollTop < target ? target : null;
+        return;
+      }
+      const saved = restoreRetry.current;
+      if (saved === null) return;
+      if (scrolledTo.current === null) {
+        restoreRetry.current = null;
+        return;
+      }
+      root.scrollTop = saved;
+      scrolledTo.current = root.scrollTop;
+      if (root.scrollTop >= saved) restoreRetry.current = null;
+    };
+    restore();
+    if (!window.ResizeObserver) return;
+    const observer = new ResizeObserver(restore);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [editor, path, shown, fontZoom, fontSize]);
 
   const handleLinkClick = useCallback(
     (e: MouseEvent<HTMLDivElement>) => {
@@ -370,17 +497,17 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
       if ((e.target as Element | null)?.closest?.('[data-zoomed="true"]')) return;
       e.preventDefault();
       e.stopPropagation();
-      if (zoom) stepMarkdownPreviewFontZoom(path, root, zoom);
+      if (zoom) stepZoom(zoom);
     };
     root.addEventListener("wheel", onWheel, { capture: true, passive: false });
-    const release = registerFontZoomSurface(root, (delta) => stepMarkdownPreviewFontZoom(path, root, delta));
+    const release = registerFontZoomSurface(root, stepZoom);
     return () => {
       root.removeEventListener("wheel", onWheel, { capture: true });
       release();
       const focused = document.activeElement;
       if (!focused || focused === document.body || root.contains(focused)) setContext("markdownPreviewFocus", false);
     };
-  }, [path]);
+  }, [path, stepZoom]);
 
   const hostContext = useMemo(() => ({ filePath, readOnly }), [filePath, readOnly]);
   const surfaceStyle = {
@@ -408,6 +535,7 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
             </div>
           </div>
           <Scrollbar target={scrollRef} />
+          <MarkdownFontZoomIndicator indicator={zoomIndicator} />
         </div>
       </div>
     </RichEditorHostContext.Provider>

@@ -149,6 +149,21 @@ impl From<Vec<PathBuf>> for IndexRoots {
     }
 }
 
+/// The work that takes the index from `previous`'s scope to `next`'s.
+pub(crate) fn scope_jobs(previous: &filter::PathFilter, next: &filter::PathFilter) -> Vec<Job> {
+    let Some((paths, narrowed)) = previous.reopened(next) else { return vec![Job::Rescan] };
+    let mut jobs = Vec::new();
+    if narrowed {
+        jobs.push(Job::PruneExcluded);
+    }
+    // Only the folders that left the excludes can bring files back: walk those alone, as
+    // removed paths are (walked when there, dropped from the index when gone meanwhile).
+    if !paths.is_empty() {
+        jobs.push(Job::Removed(paths));
+    }
+    jobs
+}
+
 impl ProjectIndex {
     /// Opens (or creates) the persistent index at `cache_dir` and starts a
     /// background full scan that skips files whose content hash is unchanged.
@@ -162,7 +177,7 @@ impl ProjectIndex {
         syntax: Arc<Syntax>,
         sink: SharedSink,
     ) -> IdeResult<Arc<Self>> {
-        let root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+        let root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_owned());
         if !root.is_dir() {
             return Err(ide_core::IdeError::not_found(format!("{} is not a directory", root.display())));
         }
@@ -180,7 +195,7 @@ impl ProjectIndex {
         syntax: Arc<Syntax>,
         sink: SharedSink,
     ) -> IdeResult<Arc<Self>> {
-        let root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+        let root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_owned());
         let filter = filter::PathFilter::new(&root, &Vec::new().into(), &[]);
         let shared = Arc::new(Shared::new(filter, languages, syntax, sink, None));
         Self::start(shared, root, false)
@@ -200,8 +215,9 @@ impl ProjectIndex {
 
     /// Changes what is indexed besides the root (content roots) and the exclude
     /// globs, rescanning in the background (unchanged files are not re-read).
-    /// When exclusions only tighten without changing roots, already-indexed
-    /// paths are pruned in place instead of re-walking the whole project.
+    /// When the walked roots stay and exclusions only tighten, or drop excludes
+    /// naming one path, already-indexed paths are pruned and those paths walked
+    /// in place of re-walking the whole project.
     /// Returns whether anything changed.
     pub fn set_scope(&self, content_roots: impl Into<IndexRoots>, excludes: Vec<String>) -> bool {
         let content_roots = content_roots.into();
@@ -209,9 +225,13 @@ impl ProjectIndex {
         if current.same_config(&content_roots, &excludes) {
             return false;
         }
-        let prune_only = current.strictly_narrowed(&content_roots, &excludes);
-        self.shared.set_filter(filter::PathFilter::new(&self.root, &content_roots, &excludes));
-        self.shared.enqueue(if prune_only { Job::PruneExcluded } else { Job::Rescan });
+        let next = std::sync::Arc::new(filter::PathFilter::new(&self.root, &content_roots, &excludes));
+        // Compared with the filter this one actually replaces: another scope change may have
+        // landed since `current` was read, and the jobs must answer for this step.
+        let previous = self.shared.replace_filter(next.clone());
+        for job in scope_jobs(&previous, &next) {
+            self.shared.enqueue(job);
+        }
         true
     }
 
@@ -540,7 +560,7 @@ impl ProjectIndex {
     /// Symbols named exactly one of `names` whose file is inside `root`, at most `limit` per name.
     pub fn symbols_named_any(&self, names: &[String], root: &Path, limit: usize) -> Vec<SymbolMatch> {
         // The index uses filesystem spelling, while a saved session may use a path alias.
-        let canonical = dunce::canonicalize(root).ok();
+        let canonical = ide_core::canonicalize(root).ok();
         matching::symbols_named_any(&self.shared.data.read(), names, canonical.as_deref().unwrap_or(root), limit)
     }
 
@@ -606,7 +626,7 @@ impl ProjectIndex {
         let mut affected = Vec::new();
         for dir in dirs {
             let path = if dir.is_absolute() { dir.clone() } else { self.root.join(dir) };
-            let path = dunce::canonicalize(&path).unwrap_or(path);
+            let path = ide_core::canonicalize(&path).unwrap_or(path);
             for root in filter.roots() {
                 if path.starts_with(root) {
                     affected.push(path.clone());
@@ -697,7 +717,7 @@ impl ProjectIndex {
         if let Some(p) = self.normalize(path) {
             return Some(p);
         }
-        let p = dunce::canonicalize(path).ok().filter(|p| p.is_file())?;
+        let p = ide_core::canonicalize(path).ok().filter(|p| p.is_file())?;
         (!p.starts_with(&self.root)).then_some(p)
     }
 
@@ -710,15 +730,36 @@ impl ProjectIndex {
             path
         } else {
             // Watchers / the UI may report non-canonical spellings (`/tmp` vs `/private/tmp`).
-            match dunce::canonicalize(&path) {
+            match ide_core::canonicalize(&path) {
                 Ok(p) => p,
                 Err(_) => {
-                    let parent = dunce::canonicalize(path.parent()?).ok()?;
+                    let parent = ide_core::canonicalize(path.parent()?).ok()?;
                     parent.join(path.file_name()?)
                 }
             }
         };
         (filter.contains(&path) && filter.rel(&path).is_some()).then_some(path)
+    }
+}
+
+/// Files outside the project index, such as the entries of library archives, matched and scored
+/// like the index's own files.
+pub struct FileList {
+    data: data::IndexData,
+}
+
+impl FileList {
+    /// `files` as (path, the path matched and shown); their order breaks ties between equal matches.
+    pub fn new(files: impl IntoIterator<Item = (PathBuf, String)>) -> Self {
+        let mut data = data::IndexData::default();
+        for (path, rel) in files {
+            data.insert(data::FileEntry::new(path, rel, data::FileRecord::default()).0, Vec::new());
+        }
+        Self { data }
+    }
+
+    pub fn find_files(&self, query: &str, limit: usize) -> Vec<FileMatch> {
+        matching::find_files(&self.data, &matching::Recents::new(&[]), query, None, limit)
     }
 }
 
@@ -745,6 +786,7 @@ pub mod bench_support {
         recent: Vec<PathBuf>,
     }
 
+    const ROOT: &str = "/bench";
     const DIRS: &[&str] = &["src", "lib", "app", "core", "ui", "server", "client", "util", "test", "model"];
     const WORDS: &[&str] = &[
         "order", "user", "account", "payment", "invoice", "session", "cache", "event", "report", "search", "index",
@@ -785,7 +827,7 @@ pub mod bench_support {
                     })
                     .collect();
                 let record = FileRecord { symbols, ..Default::default() };
-                let (entry, symbols) = FileEntry::new(PathBuf::from("/bench").join(&rel), rel, record);
+                let (entry, symbols) = FileEntry::new(PathBuf::from(ROOT).join(&rel), rel, record);
                 data.insert(entry, symbols);
             }
             let recent = data.paths().take(MAX_RECENT).map(Path::to_path_buf).collect();
@@ -811,5 +853,27 @@ pub mod bench_support {
         pub fn find_symbols(&self, query: &str, filter: SymbolFilter, limit: usize) -> Vec<SymbolMatch> {
             matching::find_symbols(&self.data, &matching::Recents::new(&self.recent), query, filter, limit)
         }
+
+        /// Writes the warm-start snapshot of this index into `cache`.
+        pub fn save_snapshot(&self, cache: &Path) {
+            let root = Path::new(ROOT);
+            let filter = filter::PathFilter::new(root, &Vec::new().into(), &[]);
+            let store = store::Store::open(cache, root, "bench").expect("cache folder");
+            let written = store.save_snapshot(&self.data, &filter, std::time::SystemTime::now());
+            assert_eq!(written, Ok(None));
+        }
+    }
+
+    /// The warm start of the snapshot [`SyntheticIndex::save_snapshot`] wrote into `cache`,
+    /// without checking its files against the disk: decodes it and builds the index.
+    pub fn hydrate_snapshot(cache: &Path) -> SyntheticIndex {
+        let root = Path::new(ROOT);
+        let store = store::Store::open(cache, root, "bench").expect("cache folder");
+        let snapshot = store.load_snapshot().expect("a snapshot");
+        let files = (0..snapshot.len()).map(|i| (snapshot.file_entry(i, root), i)).collect();
+        let mut data = IndexData::default();
+        snapshot.load_into(&mut data, files, root);
+        data.shrink();
+        SyntheticIndex { data, recent: Vec::new() }
     }
 }

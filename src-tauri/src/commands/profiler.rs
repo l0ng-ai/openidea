@@ -176,6 +176,42 @@ pub async fn profiler_gc_before_stop(window: Window, state: State<'_, AppState>,
     gc_process_tree(pid).await
 }
 
+/// Asks the JVMs of `run` that record into the JFR `spec`'s directory to write their recordings
+/// now. Stop on Windows ends the process tree at once, before a JVM writes it on exit; elsewhere
+/// Stop lets the JVM exit and this does nothing. Returns whether the recording was written.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn profiler_jfr_dump_before_stop(
+    window: Window,
+    state: State<'_, AppState>,
+    run: RunId,
+    spec: ProfileSpec,
+) -> IdeResult<bool> {
+    state.project(window.label())?;
+    let ProfileSpec::Jfr { dir, .. } = spec else { return Ok(false) };
+    let remote = state.host.remote.runs.contains(run);
+    if local_pid(remote, &state.host.processes.list(), run).is_none() || !cfg!(windows) {
+        return Ok(false);
+    }
+    blocking(move || {
+        // Every process, not only the run's tree: a Gradle build's daemon forks its tasks' JVMs.
+        // They are told apart by the profile's directory on their command line.
+        let processes: Vec<ide_profiler::RunProcess> = ide_dap::attach::list_processes()?
+            .into_iter()
+            .map(|p| ide_profiler::RunProcess { pid: p.pid, exe: p.exe.into(), command_line: p.args })
+            .collect();
+        Ok(match ide_profiler::dump_jfr_before_stop(&processes, &dir) {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::info!("JFR recording of run {} not dumped before Stop: {e}", run.0);
+                false
+            }
+        })
+    })
+    .await
+}
+
 /// The pid of a live local run. A remote run's pid belongs to another machine; handed to the
 /// local `jcmd` it would attach to whatever local JVM happens to have that number.
 fn local_pid(remote: bool, local: &[RunInfo], run: RunId) -> Option<u32> {
@@ -230,5 +266,6 @@ ide_command::desktop_domain!(
     dotnet_gcdump,
     profiler_collect,
     profiler_gc_before_stop,
+    profiler_jfr_dump_before_stop,
     profiler_prepare
 );

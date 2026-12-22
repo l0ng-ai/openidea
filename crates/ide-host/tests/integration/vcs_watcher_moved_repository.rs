@@ -24,7 +24,7 @@ async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn moving_a_repository_into_the_project_registers_it() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     git_init(&root);
     // Prepared outside the project, as a restored or moved folder would be.
@@ -48,7 +48,7 @@ async fn moving_a_repository_into_the_project_registers_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn symlinking_and_removing_a_repository_updates_project_roots() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("workspace");
     let external = base.join("external");
     std::fs::create_dir_all(&root).unwrap();

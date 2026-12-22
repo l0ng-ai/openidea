@@ -5,7 +5,7 @@ members = ["crates/*", "src-tauri", "mobile"]
 exclude = ["sdk", "plugins", "vendor"]
 
 [workspace.package]
-version = "0.1.61"
+version = "0.1.62"
 edition = "2024"
 rust-version = "1.96"
 license = "Apache-2.0"
@@ -167,6 +167,13 @@ opt-level = 3
 panic = "unwind"
 # Keep the symbol table: crash reports and logged backtraces name functions.
 strip = "debuginfo"
+
+# Fast optimized builds for local release tests and benchmarks (`--profile release-fast`):
+# keeps -O3 optimization while disabling LTO and parallelizing codegen across 16 units.
+[profile.release-fast]
+inherits = "release"
+lto = false
+codegen-units = 16
 
 # tauri-plugin-mcp-bridge 0.13.2 (debug-only E2E bridge) pins `tauri ~2.12`; this copy only widens
 # that requirement to 2.13. Drop it once a release supporting tauri 2.13 is published.

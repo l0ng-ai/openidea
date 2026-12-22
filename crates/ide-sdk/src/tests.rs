@@ -384,7 +384,7 @@ fn java_analyzer_gets_the_project_jdk_and_maven_local_repository() {
     s.languages.java.jdk = jdk.to_string_lossy().into_owned();
     s.languages.java.maven.local_repository = repo.to_string_lossy().into_owned();
     let options = configured(&s).unwrap();
-    assert_eq!(options["jdkHome"], dunce::canonicalize(&jdk).unwrap().to_string_lossy().as_ref());
+    assert_eq!(options["jdkHome"], ide_core::canonicalize(&jdk).unwrap().to_string_lossy().as_ref());
     assert_eq!(options["maven"]["localRepository"], repo.to_string_lossy().as_ref());
     // A `jdkHome` in the server's own settings wins.
     s.language_servers.insert(
@@ -638,7 +638,7 @@ fn jdtls_m2e_reads_the_global_settings_of_the_maven_home() {
     let conf = home.join("conf").join("settings.xml");
     std::fs::create_dir_all(conf.parent().unwrap()).unwrap();
     std::fs::write(&conf, "<settings><mirrors/></settings>").unwrap();
-    let expected = dunce::canonicalize(&conf).unwrap();
+    let expected = ide_core::canonicalize(&conf).unwrap();
     assert_eq!(configured(&s).map(std::path::PathBuf::from), Some(expected));
 }
 
@@ -911,7 +911,7 @@ fn project_jdk_and_maven_settings() {
 #[test]
 fn a_plugin_maven_goal_runs_on_the_maven_runner_jre() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     for name in ["project-jdk", "runner-jdk"] {
         fake_jdk(&root.join(name));
     }
@@ -940,7 +940,7 @@ fn a_plugin_maven_goal_runs_on_the_maven_runner_jre() {
 #[test]
 fn maven_runner_jre_overrides_the_project_jdk() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     for name in ["project-jdk", "runner-jdk", "next-jdk"] {
         fake_jdk(&root.join(name));
     }
@@ -1004,7 +1004,7 @@ fn maven_runner_jre_overrides_the_project_jdk() {
 #[test]
 fn settings_win_over_a_generated_configurations_java_home() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     for name in ["old-jdk", "new-jdk", "user-jdk", "runner-jdk"] {
         fake_jdk(&root.join(name));
     }
@@ -1079,7 +1079,7 @@ fn settings_win_over_a_generated_configurations_java_home() {
 #[test]
 fn maven_daemon_uses_the_runner_jre_version() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     for major in [8, 21] {
         let home = root.join(format!("jdk{major}"));
         fake_jdk(&home);
@@ -1624,7 +1624,7 @@ fn jdtls_jdk_setting() {
     fake_jdk(&home);
     for path in [&bundle, &home, &home.join("bin"), &home.join("bin/java")] {
         s.languages.java.jdtls_jdk = path.to_string_lossy().into_owned();
-        assert_eq!(jdtls_jdk(tmp.path(), &s).unwrap().unwrap().home, dunce::canonicalize(&home).unwrap());
+        assert_eq!(jdtls_jdk(tmp.path(), &s).unwrap().unwrap().home, ide_core::canonicalize(&home).unwrap());
     }
     std::fs::write(home.join("bin/java"), "#!/bin/sh\nexit 126\n").unwrap();
     let error = jdtls_jdk(tmp.path(), &s).unwrap_err();
@@ -2100,7 +2100,7 @@ fn a_named_conda_environment_is_found_where_conda_put_it() {
 fn pipenv_creates_the_projects_environment_and_never_replaces_one() {
     use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap();
-    let tmp = dunce::canonicalize(tmp.path()).unwrap();
+    let tmp = ide_core::canonicalize(tmp.path()).unwrap();
     let project = tmp.join("shop");
     let home = tmp.join("workon/custom-shop");
     std::fs::create_dir_all(&project).unwrap();
@@ -2560,7 +2560,7 @@ fn typescript_7_runs_its_own_language_server_from_a_linked_install() {
     s.languages.typescript.version = "workspace".into();
     let mut cfg = server("vtsls");
     configure_server(&mut cfg, &workspace, &workspace, &s);
-    assert_eq!(Path::new(&cfg.command), dunce::canonicalize(&native).unwrap());
+    assert_eq!(Path::new(&cfg.command), ide_core::canonicalize(&native).unwrap());
     assert_eq!(cfg.args, ["--lsp", "--stdio"]);
 }
 
@@ -2994,6 +2994,48 @@ fn jdk_library_lists_modules_under_full_name() {
 }
 
 #[test]
+fn jdk_library_is_named_like_idea_with_its_version_and_home() {
+    use crate::libraries::jdk_suggested_name as name;
+    let release =
+        |implementor: &str, version: &str| format!("IMPLEMENTOR=\"{implementor}\"\nJAVA_VERSION=\"{version}\"\n");
+    assert_eq!(name(&release("Eclipse Adoptium", "17.0.9")).as_deref(), Some("temurin-17"));
+    assert_eq!(name(&release("Amazon.com Inc.", "1.8.0_392")).as_deref(), Some("corretto-1.8"));
+    assert_eq!(name(&release("Azul Systems, Inc.", "21.0.2")).as_deref(), Some("azul-21"));
+    assert_eq!(name(&release("Oracle Corporation", "22")).as_deref(), Some("openjdk-22"));
+    assert_eq!(
+        name(&format!("{}BUILD_TYPE=\"commercial\"\n", release("Oracle Corporation", "21.0.1"))).as_deref(),
+        Some("oracle-21")
+    );
+    assert_eq!(
+        name(&format!(
+            "{}IMPLEMENTOR_VERSION=\"IBM Semeru Runtime Open Edition\"\n",
+            release("IBM Corporation", "17.0.8")
+        ))
+        .as_deref(),
+        Some("semeru-17")
+    );
+    assert_eq!(name(&release("Acme", "17.0.9")), None);
+    assert_eq!(name("IMPLEMENTOR=\"Eclipse Adoptium\"\n"), None);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("jdk-17.0.9+9");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("release"),
+        "IMPLEMENTOR=\"Eclipse Adoptium\"\nJAVA_VERSION=\"17.0.9\"\nJAVA_RUNTIME_VERSION=\"17.0.9+9\"\n",
+    )
+    .unwrap();
+    let g = crate::libraries::jdk_library(&crate::java::Jdk { major: 17, home: home.clone() }).unwrap();
+    assert_eq!((g.name.as_str(), g.detail.as_deref()), ("temurin-17", Some("17.0.9+9")));
+    assert_eq!(g.note, Some(home.display().to_string()));
+
+    // An unknown vendor keeps the folder name.
+    std::fs::write(home.join("release"), "IMPLEMENTOR=\"Acme\"\nJAVA_VERSION=\"17.0.9\"\n").unwrap();
+    let g = crate::libraries::jdk_library(&crate::java::Jdk { major: 17, home }).unwrap();
+    assert_eq!((g.name.as_str(), g.detail.as_deref()), ("jdk-17.0.9+9", Some("17.0.9")));
+}
+
+#[test]
 fn build_dependencies_resolve_to_local_jars() {
     use crate::libraries::{BuildDependency, dependency_libraries};
     let tmp = tempfile::tempdir().unwrap();
@@ -3154,7 +3196,7 @@ fn npm_shim(dir: &Path, name: &str) -> std::path::PathBuf {
 fn angular_language_server_probes_its_own_package_then_the_project() {
     let tmp = tempfile::tempdir().unwrap();
     let tools = tmp.path().join("tools/node_modules");
-    let project = tmp.path().join("app");
+    let project = tmp.path().canonicalize().unwrap().join("app");
     let ngserver = npm_shim(&tools.join(".bin"), "ngserver");
     for (p, content) in [
         (tools.join("@angular/language-server/package.json"), "{}"),
@@ -3249,7 +3291,7 @@ fn angular_language_server_probes_its_own_package_then_the_project() {
     let mut s = Settings::default();
     s.languages.node.interpreter = tools.join(".bin/node").to_string_lossy().into_owned();
     let cfg = configured("ngserver", &s);
-    assert_eq!(dunce::canonicalize(&cfg.command).unwrap(), dunce::canonicalize(&ngserver).unwrap());
+    assert_eq!(ide_core::canonicalize(&cfg.command).unwrap(), ide_core::canonicalize(&ngserver).unwrap());
     assert!(cfg.args.contains(&probes));
 
     // Without its package the server can't start; not installed, it asks to be.
@@ -3264,7 +3306,7 @@ fn angular_language_server_probes_its_own_package_then_the_project() {
 #[test]
 fn angular_language_server_is_found_behind_version_manager_shims() {
     let tmp = tempfile::tempdir().unwrap();
-    let project = tmp.path().join("app");
+    let project = tmp.path().canonicalize().unwrap().join("app");
     std::fs::create_dir_all(&project).unwrap();
     let install = |node_modules: &Path| {
         let package = node_modules.join("@angular/language-server");
@@ -3287,7 +3329,7 @@ fn angular_language_server_is_found_behind_version_manager_shims() {
     let shim = npm_shim(&pnpm.join("bin"), "ngserver");
     let script = "exec node \"$basedir/../global/v11/abc/node_modules/@angular/language-server/bin/ngserver\" \"$@\"\n";
     std::fs::write(&shim, format!("#!/bin/sh\n{script}")).unwrap();
-    assert_eq!(probes(&shim, &Settings::default(), &[]), with_project(&dunce::canonicalize(&package).unwrap()));
+    assert_eq!(probes(&shim, &Settings::default(), &[]), with_project(&ide_core::canonicalize(&package).unwrap()));
 
     // Volta: the package's image, next to the shim's directory. Joined as the lookup
     // joins it: the probe locations compare as text, and Windows keeps a `/` as given.
@@ -3580,7 +3622,7 @@ fn nvm_windows_discovers_inactive_versions_in_the_configured_root() {
 #[test]
 fn nvm_windows_finds_other_versions_from_the_active_symlink() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("nvm");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("nvm");
     let link = tmp.path().join("nodejs");
     for version in ["v16.20.2", "v22.20.0"] {
         std::fs::create_dir_all(root.join(version)).unwrap();
@@ -4179,7 +4221,7 @@ fn a_member_without_python_falls_back_to_the_primary_project_interpreter() {
 #[test]
 fn project_structure_module_jdk_language_level_and_external_libraries() {
     let temp = tempfile::tempdir().unwrap();
-    let root_buf = dunce::canonicalize(temp.path()).unwrap();
+    let root_buf = ide_core::canonicalize(temp.path()).unwrap();
     let root = root_buf.as_path();
     let jdk17 = root.join("jdk17");
     let jdk21 = root.join("jdk21");
@@ -4754,4 +4796,156 @@ fn vtsls_uses_the_selected_typescript_instead_of_its_bundled_one() {
         assert_eq!(opts["vtsls"]["autoUseWorkspaceTsdk"], true, "{version}");
     }
     assert!(options("bundled").pointer("/vtsls/autoUseWorkspaceTsdk").is_none());
+}
+
+#[test]
+fn gleam_lsp_runs_on_the_pinned_gleam_of_a_trusted_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gleam = tmp.path().join("gleam-1.10.0");
+    std::fs::create_dir_all(&gleam).unwrap();
+    std::fs::write(gleam.join(exe("gleam")), "").unwrap();
+    let project = tmp.path().join("exercise");
+    std::fs::create_dir_all(&project).unwrap();
+    let pin = format!("[tools]\n\"aqua:gleam-lang/gleam\" = 'path:{}'\n", gleam.display());
+    std::fs::write(project.join("mise.toml"), pin).unwrap();
+    let first_on_path = |cfg: &LanguageServerConfig| cfg.env.get("PATH").and_then(|p| std::env::split_paths(p).next());
+
+    let mut cfg = server("gleam");
+    configure_server(&mut cfg, &project, &project, &Settings::default());
+    assert_eq!(first_on_path(&cfg), Some(gleam.clone()));
+
+    let mut untrusted = server("gleam");
+    crate::apply::configure_server_with_trust(
+        &mut untrusted,
+        &project,
+        &project,
+        &Settings::default(),
+        crate::apply::WorkspaceTrust::Untrusted,
+    );
+    assert_ne!(first_on_path(&untrusted), Some(gleam));
+}
+
+#[test]
+#[cfg(unix)]
+fn missing_imports_install_with_uv_add_in_a_uv_project_and_with_pip_elsewhere() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let script = |path: &Path, body: String| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let log = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+    let cancel = Default::default();
+    let uv_log = tmp.path().join("uv.log");
+    let uv = tmp.path().join("tools/uv");
+    script(&uv, format!("#!/bin/sh\necho \"$PWD $@\" >> '{}'\n", uv_log.display()));
+
+    // A uv project with its `.venv`; the file is in a subfolder.
+    let project = tmp.path().canonicalize().unwrap().join("app");
+    let pip_log = tmp.path().join("pip.log");
+    let python = project.join(".venv/bin/python");
+    script(&python, format!("#!/bin/sh\necho \"$@\" >> '{}'\n", pip_log.display()));
+    std::fs::write(project.join(".venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+    std::fs::write(project.join("pyproject.toml"), "[project]\nname = \"app\"\n").unwrap();
+    std::fs::create_dir_all(project.join("pkg")).unwrap();
+    let add = |python: &Path, package: &str, uv: Option<std::path::PathBuf>| {
+        crate::python::add_package_with(python, package, &project.join("pkg"), &project, uv, &cancel, &|_| {})
+    };
+    // Without `uv.lock` or `[tool.uv]` it is not a uv project: uv only as pip's stand-in.
+    assert_eq!(crate::python::uv_project(&python, &project.join("pkg"), &project), None);
+    std::fs::write(project.join("uv.lock"), "").unwrap();
+    assert_eq!(crate::python::uv_project(&python, &project.join("pkg"), &project), Some(project.clone()));
+    add(&python, "requests", Some(uv.clone())).unwrap();
+    assert_eq!(log(&uv_log).trim(), format!("{} add requests", project.display()));
+    assert!(log(&pip_log).is_empty());
+
+    // Not a package name: nothing runs.
+    for bad in ["", "-r", "a b", "x;rm", "../x"] {
+        assert!(add(&python, bad, Some(uv.clone())).is_err(), "{bad}");
+    }
+
+    // An interpreter outside the project's `.venv` is installed into with pip, not `uv add`.
+    let other = tmp.path().join("other/bin/python");
+    let other_log = tmp.path().join("other.log");
+    script(&other, format!("#!/bin/sh\necho \"$@\" >> '{}'\n", other_log.display()));
+    std::fs::write(tmp.path().join("other/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+    assert_eq!(crate::python::uv_project(&other, &project.join("pkg"), &project), None);
+    add(&other, "PyYAML", Some(uv.clone())).unwrap();
+    assert!(log(&other_log).contains("-m pip install PyYAML"), "{}", log(&other_log));
+    assert_eq!(log(&uv_log).lines().count(), 1);
+
+    // `[tool.uv]` marks a uv project too; without uv installed it falls back to the installer.
+    std::fs::remove_file(project.join("uv.lock")).unwrap();
+    std::fs::write(project.join("pyproject.toml"), "[project]\nname = \"app\"\n\n[tool.uv]\ndev-dependencies = []\n")
+        .unwrap();
+    assert_eq!(crate::python::uv_project(&python, &project.join("pkg"), &project), Some(project.clone()));
+    add(&python, "Pillow", None).unwrap();
+    assert!(log(&pip_log).contains("-m pip install Pillow"), "{}", log(&pip_log));
+
+    // A failing `uv add` is an error carrying its output.
+    script(&uv, "#!/bin/sh\necho 'No solution found when resolving dependencies' >&2\nexit 1\n".to_owned());
+    let err = add(&python, "nope-not-a-package", Some(uv)).unwrap_err();
+    assert!(err.to_string().contains("No solution found"), "{err}");
+}
+
+#[test]
+fn gleam_runs_use_the_pinned_gleam_erlang_and_rebar3() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = |path: std::path::PathBuf| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    };
+    let tools = tmp.path().join("tools");
+    let (gleam, erlang, erlang_26, rebar3) =
+        (tools.join("gleam"), tools.join("erlang-27"), tools.join("erlang-26"), tools.join("rebar3"));
+    file(gleam.join(exe("gleam")));
+    file(erlang.join("bin").join(exe("erl")));
+    file(erlang_26.join("bin").join(exe("erl")));
+    file(rebar3.join("rebar3"));
+    let workspace = tmp.path().join("exercism");
+    let pins = format!(
+        "[tools]\n\"aqua:gleam-lang/gleam\" = 'path:{}'\nerlang = 'path:{}'\n\"github:erlang/rebar3\" = 'path:{}'\n",
+        gleam.display(),
+        erlang.display(),
+        rebar3.display()
+    );
+    std::fs::create_dir_all(workspace.join("lasagna")).unwrap();
+    std::fs::create_dir_all(workspace.join("accumulate")).unwrap();
+    std::fs::write(workspace.join("mise.toml"), pins).unwrap();
+    std::fs::write(
+        workspace.join("accumulate/mise.toml"),
+        format!("[tools]\nerlang = 'path:{}'\n", erlang_26.display()),
+    )
+    .unwrap();
+    let nested = |name: &str| {
+        let mut c = run("gleam", "gleam", &["test"]);
+        c.cwd = Some(Path::new(name).into());
+        c.extras.module = Some(name.into());
+        c
+    };
+    let mut own = run("gleam", "gleam", &["run"]);
+    own.env.insert("PATH".into(), "/usr/bin".into());
+    let s = Settings::default();
+    let mut configs = vec![
+        nested("lasagna"),
+        nested("accumulate"),
+        own,
+        run("rebar3", "rebar3", &["eunit"]),
+        run("mix", "mix", &["test"]),
+    ];
+    apply_to_run_configs(&mut configs, &workspace, &s);
+    let leading =
+        |c: &RunConfig| -> Vec<std::path::PathBuf> { std::env::split_paths(&c.env["PATH"]).take(3).collect() };
+    assert_eq!(leading(&configs[0]), [gleam.clone(), erlang.join("bin"), rebar3.clone()]);
+    assert_eq!(configs[0].command, "gleam");
+    assert_eq!(leading(&configs[1]), [gleam, erlang_26.join("bin"), rebar3], "the exercise's own pin wins");
+    assert_eq!(configs[2].env["PATH"], "/usr/bin", "the configuration's own PATH");
+    assert!(!configs[3].env.contains_key("PATH") && !configs[4].env.contains_key("PATH"));
+
+    let saved = without_derived(&configs[0], &workspace, &s);
+    assert!(!saved.env.contains_key("PATH"));
+    let mut reloaded = [saved];
+    apply_to_run_configs(&mut reloaded, &workspace, &s);
+    assert_eq!(reloaded[0].env["PATH"], configs[0].env["PATH"]);
 }

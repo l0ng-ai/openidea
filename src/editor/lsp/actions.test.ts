@@ -23,6 +23,8 @@ const { formatDocument, showIntentions, runKindAction, refactorThis, requestInli
 vi.mock("./format", async (original) => ({
   ...(await original<typeof import("./format")>()),
   formatDocument,
+  // Reformat Code's scope is covered in format tests; here only its target matters.
+  reformatCode: (view: unknown) => formatDocument(view, { explicit: true }),
 }));
 vi.mock("./intentions", async (original) => ({
   ...(await original<typeof import("./intentions")>()),

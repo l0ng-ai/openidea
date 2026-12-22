@@ -72,3 +72,19 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
+.preview.wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.preview mark {
+  color: inherit;
+}
+.modified {
+  background-color: color-mix(in srgb, var(--diff-modified) 85%, transparent);
+}
+.inserted {
+  background-color: color-mix(in srgb, var(--diff-inserted) 85%, transparent);
+}
+.deleted {
+  background-color: var(--diff-deleted);
+}

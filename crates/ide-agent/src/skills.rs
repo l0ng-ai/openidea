@@ -249,7 +249,7 @@ pub fn discover_skills_with_indexed_files(
     let mut seen_workspaces: HashSet<PathBuf> = HashSet::new();
     let mut all_workspaces: Vec<PathBuf> = Vec::new();
     for ws in workspaces {
-        let canon = dunce::canonicalize(ws).unwrap_or_else(|_| ws.clone());
+        let canon = ide_core::canonicalize(ws).unwrap_or_else(|_| ws.clone());
         if seen_workspaces.insert(canon) {
             all_workspaces.push(ws.clone());
         }
@@ -260,7 +260,7 @@ pub fn discover_skills_with_indexed_files(
     // Nested monorepo packages (up to two levels below each workspace root, e.g. `apps/web`).
     for ws in &all_workspaces {
         for sub in monorepo_subdirs(ws, 2) {
-            let sub_canon = dunce::canonicalize(&sub).unwrap_or_else(|_| sub.clone());
+            let sub_canon = ide_core::canonicalize(&sub).unwrap_or_else(|_| sub.clone());
             if seen_workspaces.insert(sub_canon) {
                 roots.extend(WORKSPACE_ROOTS.iter().map(|(rel, source)| (sub.join(rel), *source)));
             }
@@ -268,7 +268,7 @@ pub fn discover_skills_with_indexed_files(
     }
     // Deeply nested packages (arbitrary depth) surfaced by the project file index.
     for sub in indexed_package_roots(&all_workspaces, indexed_skill_files) {
-        let sub_canon = dunce::canonicalize(&sub).unwrap_or_else(|_| sub.clone());
+        let sub_canon = ide_core::canonicalize(&sub).unwrap_or_else(|_| sub.clone());
         if seen_workspaces.insert(sub_canon) {
             roots.extend(WORKSPACE_ROOTS.iter().map(|(rel, source)| (sub.join(rel), *source)));
         }
@@ -277,7 +277,7 @@ pub fn discover_skills_with_indexed_files(
         roots.extend(HOME_ROOTS.iter().map(|(rel, source)| (home.join(rel), *source)));
     }
     let mut push_skill = |skill: AgentSkill| {
-        let path = dunce::canonicalize(&skill.path.0).unwrap_or_else(|_| skill.path.0.clone());
+        let path = ide_core::canonicalize(&skill.path.0).unwrap_or_else(|_| skill.path.0.clone());
         if !seen_paths.insert(path.clone()) {
             if let Some(existing) = out.iter_mut().find(|s| s.path.0 == path)
                 && existing.source != skill.source
@@ -377,7 +377,7 @@ fn indexed_package_roots(workspaces: &[PathBuf], indexed_skill_files: &[PathBuf]
         return Vec::new();
     }
     let workspace_pairs: Vec<(&Path, Option<PathBuf>)> =
-        workspaces.iter().map(|ws| (ws.as_path(), dunce::canonicalize(ws).ok())).collect();
+        workspaces.iter().map(|ws| (ws.as_path(), ide_core::canonicalize(ws).ok())).collect();
     let mut candidates: Vec<(usize, PathBuf)> = Vec::new();
     for file in indexed_skill_files {
         let Some(pkg_root) = package_root_of_skill_file(file) else { continue };
@@ -428,7 +428,7 @@ fn relative_within_workspaces(pkg_root: &Path, workspaces: &[(&Path, Option<Path
     if let Some(rel) = pick_shortest(&mut direct) {
         return Some(rel);
     }
-    let canon_pkg = dunce::canonicalize(pkg_root).ok()?;
+    let canon_pkg = ide_core::canonicalize(pkg_root).ok()?;
     let mut canonical = workspaces.iter().filter_map(|(_, canon_ws)| canon_pkg.strip_prefix(canon_ws.as_ref()?).ok());
     pick_shortest(&mut canonical)
 }
@@ -636,7 +636,7 @@ pub fn stage(
     home: Option<&Path>,
 ) -> std::io::Result<Delivery> {
     let mut out = Delivery::default();
-    let cwd = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let cwd = ide_core::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     // Only the native drivers take the farm, each its own tree; `provider` is their key
     // (`claude`, `copilot`, `codex`), anything else (an ACP agent) gets the `/` menu filter.
     let (claude_tree, copilot_tree, codex_tree) = match provider {
@@ -726,8 +726,8 @@ pub fn stage(
 /// Codex `[[skills.config]]` matches `path` against the canonical `SKILL.md` document path.
 fn codex_skill_md_path(skill_dir: &Path) -> String {
     let md = skill_dir.join("SKILL.md");
-    let md = dunce::canonicalize(&md)
-        .or_else(|_| dunce::canonicalize(skill_dir).map(|dir| dir.join("SKILL.md")))
+    let md = ide_core::canonicalize(&md)
+        .or_else(|_| ide_core::canonicalize(skill_dir).map(|dir| dir.join("SKILL.md")))
         .unwrap_or(md);
     // Skill roots are joined as `.agents/skills`; rebuilding from components gives Windows
     // one separator when the path could not be canonicalized.
@@ -736,7 +736,7 @@ fn codex_skill_md_path(skill_dir: &Path) -> String {
 
 fn direct_link_matches(root: &Path, name: &str, target: &Path) -> bool {
     let candidate = root.join(name);
-    candidate == target || dunce::canonicalize(&candidate).ok().as_deref() == Some(target)
+    candidate == target || ide_core::canonicalize(&candidate).ok().as_deref() == Some(target)
 }
 
 /// Claude Code sees this skill without the farm when `<dir>/.claude/skills/<name>` in `cwd`
@@ -745,7 +745,7 @@ fn direct_link_matches(root: &Path, name: &str, target: &Path) -> bool {
 /// they still get staged flat into the farm.
 fn native_claude(skill: &AgentSkill, cwd: &Path, home: Option<&Path>) -> bool {
     let target = skill.path.0.as_path();
-    let home_canon = home.map(|h| dunce::canonicalize(h).unwrap_or_else(|_| h.to_path_buf()));
+    let home_canon = home.map(|h| ide_core::canonicalize(h).unwrap_or_else(|_| h.to_path_buf()));
     for ancestor in cwd.ancestors() {
         if home_canon.as_deref().is_some_and(|h| h == ancestor) {
             break;
@@ -778,7 +778,7 @@ fn native_codex(skill: &AgentSkill, cwd: &Path, home: Option<&Path>) -> bool {
         }
     }
     if let Some(h) = home {
-        let h = dunce::canonicalize(h).unwrap_or_else(|_| h.to_path_buf());
+        let h = ide_core::canonicalize(h).unwrap_or_else(|_| h.to_path_buf());
         if is_under(target, &h.join(".codex/skills"))
             || is_under(target, &h.join(".agents/skills"))
             || direct_link_matches(&h.join(".codex/skills"), &skill.name, target)
@@ -1157,7 +1157,7 @@ mod tests {
     fn hub_staging_hands_each_cli_its_own_tree() {
         let tmp = tempfile::tempdir().unwrap();
         // Discovery reports canonical paths (macOS's temp folder is a symlink).
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let home = root.join("home");
         let repo = root.join("app");
         std::fs::create_dir_all(&repo).unwrap();
@@ -1319,7 +1319,7 @@ mod tests {
     #[test]
     fn hub_discovers_copilot_two_level_plugins_categories_monorepos_and_frontmatter_flags() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let home = root.join("home");
         let ws_a = root.join("ws-a");
         let ws_b = root.join("ws-b");
@@ -1394,7 +1394,7 @@ mod tests {
     #[test]
     fn plugin_skills_yield_to_workspace_and_user_and_stage_to_all_clis() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let ws = root.join("ws");
         let home = root.join("home");
         let plugin_pkg = root.join("plugins/acme.tools/1.0.0");
@@ -1457,7 +1457,7 @@ mod tests {
     #[test]
     fn parses_context_fork_and_paths_frontmatter_and_preserves_file_on_stage() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let ws = root.join("ws");
         let raw_md = "---\n\
             name: verify-ux\n\
@@ -1493,7 +1493,7 @@ mod tests {
     #[test]
     fn indexed_skill_files_discover_deep_monorepo_skills_and_respect_filters_and_precedence() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let ws = root.join("ws");
 
         let deep_grafana =

@@ -5,6 +5,7 @@ use ide_core::{IdeError, IdeResult, IpcBytes, RequestId};
 use ide_vfs::FileEntry;
 use ide_workspace::DeletionUndo;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[command(trust = always)]
 pub async fn fs_entry_kind(host: &Host, path: PathBuf) -> IdeResult<ide_vfs::EntryKind> {
@@ -57,13 +58,13 @@ pub async fn fs_canonicalize(host: &Host, window: &str, path: PathBuf) -> IdeRes
             return Err(IdeError::invalid(format!("{}: outside the project", path.display())));
         };
         let raw_roots: Vec<PathBuf> = std::iter::once(project.root.clone()).chain(project.content_roots()).collect();
-        let canonical_roots: Vec<PathBuf> = raw_roots.iter().filter_map(|r| dunce::canonicalize(r).ok()).collect();
+        let canonical_roots: Vec<PathBuf> = raw_roots.iter().filter_map(|r| ide_core::canonicalize(r).ok()).collect();
         let mut allowed_lexical: Vec<PathBuf> = raw_roots.iter().filter_map(|r| reject_parent_traversal(r)).collect();
         allowed_lexical.extend(canonical_roots.iter().cloned());
         if !inside_any_root(&clean, &allowed_lexical) {
             return Err(IdeError::invalid(format!("{}: outside the project", path.display())));
         }
-        let real = dunce::canonicalize(&clean)
+        let real = ide_core::canonicalize(&clean)
             .map_err(|_| IdeError::not_found(format!("{}: no such file", path.display())))?;
         if !inside_any_root(&real, &canonical_roots) {
             return Err(IdeError::invalid(format!("{}: outside the project", path.display())));
@@ -209,32 +210,74 @@ pub async fn fs_synchronize_directories(
 /// Files of a deleted folder snapshotted in Local History.
 const DELETE_SNAPSHOT_LIMIT: usize = 2000;
 
+/// Exclusion root and repo-anchored exclude globs for `path`, shared by [`fs_read_dir`]
+/// and recursive walkers so both apply the exact same exclusion rules.
+fn dir_excludes_for(p: &Project, path: &Path) -> (PathBuf, Vec<String>) {
+    // An attached project's folders follow its own exclusions.
+    let root = p.root_of(path);
+    let globs = p.exclude_globs_in(&root);
+    // `read_dir` matches relative to the enclosing repository: re-anchor
+    // root patterns (`/build`) when the project is a repo subfolder. The
+    // watcher already found the project folder's repository; on a network
+    // share each `.git` probe up the tree is a round trip.
+    let repo = if root == p.root && p.watcher.root() == p.root {
+        p.watcher.repo_root().map(Path::to_path_buf)
+    } else {
+        root.ancestors().find(|d| d.join(".git").exists()).map(Path::to_path_buf)
+    };
+    let excludes =
+        match repo.as_deref().and_then(|r| root.strip_prefix(r).ok()).filter(|rel| !rel.as_os_str().is_empty()) {
+            Some(rel) => {
+                let rel = rel.to_string_lossy().replace('\\', "/");
+                globs.into_iter().map(|g| if g.starts_with('/') { format!("/{rel}{g}") } else { g }).collect()
+            }
+            None => globs,
+        };
+    (root, excludes)
+}
+
+/// Precompiled ignore/exclude filter sharing [`fs_read_dir`]'s exact rules so recursive
+/// directory walks evaluate `.gitignore`/`.ignore`, `files.exclude`, `files.ignoredNames`,
+/// and `projectStructure.excluded` identically without recompiling matchers per folder.
+pub(crate) struct DirFilter {
+    exclude_base: PathBuf,
+    excludes: ide_vfs::ExcludeMatcher,
+    gitignore: Arc<ide_vfs::GitignoreStack>,
+}
+
+impl DirFilter {
+    pub(crate) fn for_dir(p: &Project, dir: &Path) -> Self {
+        let (root, excludes) = dir_excludes_for(p, dir);
+        let (gitignore, exclude_base) = if root != p.root {
+            let rules = Arc::new(ide_vfs::GitignoreStack::cached(&root));
+            let base = rules.repo_root().unwrap_or(&root).to_path_buf();
+            (rules, base)
+        } else if dir.starts_with(p.watcher.root()) {
+            let rules = p.watcher.ignore_rules();
+            let base = rules.repo_root().unwrap_or(p.watcher.root()).to_path_buf();
+            (rules, base)
+        } else {
+            let rules = Arc::new(ide_vfs::GitignoreStack::cached(dir));
+            let base = rules.repo_root().unwrap_or(dir).to_path_buf();
+            (rules, base)
+        };
+        Self { exclude_base, excludes: ide_vfs::ExcludeMatcher::new(&excludes), gitignore }
+    }
+
+    /// True when [`fs_read_dir`] would mark `path` as `ignored` or `excluded`.
+    pub(crate) fn is_ignored_or_excluded(&self, path: &Path, is_dir: bool) -> bool {
+        let rel = path.strip_prefix(&self.exclude_base).unwrap_or(path);
+        self.excludes.is_excluded(rel) || self.gitignore.is_ignored(path, is_dir)
+    }
+}
+
 #[command(trust = always)]
 pub async fn fs_read_dir(host: &Host, window: &str, path: PathBuf) -> IdeResult<Vec<FileEntry>> {
     // Runs on the blocking pool: on a network share (`\\wsl.localhost`) every stat is slow.
     let project = host.project(window);
     host.blocking(move || {
         let Ok(p) = project else { return ide_vfs::read_dir(&path, &[]) };
-        // An attached project's folders follow its own exclusions.
-        let root = p.root_of(&path);
-        let globs = p.exclude_globs_in(&root);
-        // `read_dir` matches relative to the enclosing repository: re-anchor
-        // root patterns (`/build`) when the project is a repo subfolder. The
-        // watcher already found the project folder's repository; on a network
-        // share each `.git` probe up the tree is a round trip.
-        let repo = if root == p.root && p.watcher.root() == p.root {
-            p.watcher.repo_root().map(Path::to_path_buf)
-        } else {
-            root.ancestors().find(|d| d.join(".git").exists()).map(Path::to_path_buf)
-        };
-        let excludes =
-            match repo.as_deref().and_then(|r| root.strip_prefix(r).ok()).filter(|rel| !rel.as_os_str().is_empty()) {
-                Some(rel) => {
-                    let rel = rel.to_string_lossy().replace('\\', "/");
-                    globs.into_iter().map(|g| if g.starts_with('/') { format!("/{rel}{g}") } else { g }).collect()
-                }
-                None => globs,
-            };
+        let (root, excludes) = dir_excludes_for(&p, &path);
         if root != p.root {
             // An external member is outside the primary watcher but still has its own exclusion root.
             return ide_vfs::read_dir_in(&path, &root, &excludes);
@@ -612,13 +655,13 @@ pub fn system_open_target(host: &Host, window: &str, path: PathBuf) -> IdeResult
     host.require_trust(window)?;
     let project = host.project(window)?;
     let real =
-        dunce::canonicalize(&path).map_err(|_| IdeError::not_found(format!("{}: no such file", path.display())))?;
+        ide_core::canonicalize(&path).map_err(|_| IdeError::not_found(format!("{}: no such file", path.display())))?;
     if !real.is_file() {
         return Err(IdeError::invalid(format!("{}: not a file", path.display())));
     }
     let roots: Vec<PathBuf> = std::iter::once(project.root.clone())
         .chain(project.content_roots())
-        .filter_map(|root| dunce::canonicalize(root).ok())
+        .filter_map(|root| ide_core::canonicalize(root).ok())
         .collect();
     if !inside_any_root(&real, &roots) {
         return Err(IdeError::invalid(format!("{}: outside the project", path.display())));
@@ -652,7 +695,7 @@ mod tests {
     #[tokio::test]
     async fn directory_sync_works_without_a_project_only_when_there_is_none() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let (root, left, right) = (base.join("project"), base.join("left"), base.join("right"));
         for dir in [&root, &left, &right] {
             std::fs::create_dir_all(dir).unwrap();
@@ -676,7 +719,7 @@ mod tests {
     #[tokio::test]
     async fn fs_canonicalize_enforces_window_project_roots() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let root = base.join("project");
         let outside = base.join("outside");
         std::fs::create_dir_all(&root).unwrap();
@@ -692,7 +735,7 @@ mod tests {
 
         // Valid path inside the window's project root succeeds with its canonical path.
         let resolved = fs_canonicalize(&host, "main", inside.clone()).await.unwrap();
-        assert_eq!(resolved.0, dunce::canonicalize(&inside).unwrap());
+        assert_eq!(resolved.0, ide_core::canonicalize(&inside).unwrap());
 
         // Path outside the project (existing or nonexistent) is rejected with InvalidInput before touching disk.
         let outside_existing = fs_canonicalize(&host, "main", secret.clone()).await.unwrap_err();

@@ -26,17 +26,18 @@ import {
 } from "react";
 import clsx from "clsx";
 import { observeElementOffset, observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
-import { Icon, type IconName } from "./icons";
+import type { IconName } from "./icons";
 import { Spinner } from "./Feedback";
 import { Scrollbar, hideNativeHorizontalScrollbar, hideNativeScrollbar, scrollNow } from "./Scrollbar";
 import { IconButton } from "./Button";
 import { fuzzyMatch } from "./match";
 import { acquirePopup } from "./popupState";
+import { SpeedSearchQuery } from "./SpeedSearchQuery";
 import styles from "./Tree.module.css";
 import { T } from "./T";
 import { setContext } from "@/platform/context";
 import { hasShortcutOverride, isMacHost, registerKeyClaim } from "@/platform/keymap";
-import { tx, useGivenTx } from "@/platform/i18n";
+import { useGivenTx } from "@/platform/i18n";
 import { useTreeReorder, type TreeReorder } from "./treeReorder";
 import { startPointerDrag, type DragData } from "./pointerDrag";
 import { useTreeDirectoryContext } from "./treeDirectoryContext";
@@ -159,8 +160,6 @@ export interface TreeProps<T> {
   jumpToSourceAction?: string;
   /** Nodes Next / Previous Occurrence stops at (`TreeHandle.selectOccurrence`); default: leaves. */
   isOccurrence?: (node: T) => boolean;
-  /** Rows with a visible alternative to long press on phones. */
-  showPhoneMenu?: (node: T) => boolean;
   onContextMenu?: (node: T | null, selection: Set<string>, e: MouseEvent) => void;
 
   speedSearch?: boolean;
@@ -763,7 +762,7 @@ export function Tree<T>(props: TreeProps<T>) {
     return -1;
   };
 
-  const { touch, formFactor } = useFormFactor();
+  const { touch } = useFormFactor();
   const activate = (row: Row<T>, e: KeyboardEvent | MouseEvent) => {
     if (row.loading) return;
     const activates = typeof activateExpandable === "function" ? activateExpandable(row.node) : activateExpandable;
@@ -1181,7 +1180,6 @@ export function Tree<T>(props: TreeProps<T>) {
               matches,
               sticky: false,
             };
-            const menu = formFactor === "phone" && onContextMenu && props.showPhoneMenu?.(row.node);
             const tint = rowTint?.(row.node);
             return (
               <div
@@ -1190,7 +1188,7 @@ export function Tree<T>(props: TreeProps<T>) {
                 data-row={v.index}
                 data-tree-key={row.key}
                 role="treeitem"
-                aria-label={props.getAriaLabel?.(row.node) ?? (menu ? getLabel(row.node) : undefined)}
+                aria-label={props.getAriaLabel?.(row.node)}
                 aria-level={row.depth + 1}
                 aria-posinset={positions[v.index]![0]}
                 aria-setsize={positions[v.index]![1]}
@@ -1249,24 +1247,6 @@ export function Tree<T>(props: TreeProps<T>) {
                   }}
                 />
                 <TreeRowContent node={row.node} state={state} display={props} />
-                {menu && (
-                  <IconButton
-                    className={styles.rowMenu}
-                    title={tx`Actions for ${getLabel(row.node)}`}
-                    aria-haspopup="menu"
-                    icon="more-horizontal"
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onMouseDown={(e) => e.stopPropagation()}
-                    onDoubleClick={(e) => e.stopPropagation()}
-                    onKeyDown={(e) => e.stopPropagation()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      scrollRef.current?.focus({ preventScroll: true });
-                      if (!isSelected) selectIndex(v.index, "single", "contextMenu");
-                      onContextMenu(row.node, isSelected ? new Set(selected) : new Set([row.key]), e);
-                    }}
-                  />
-                )}
               </div>
             );
           })}
@@ -1277,15 +1257,8 @@ export function Tree<T>(props: TreeProps<T>) {
       {searching &&
         (speedSearchField ? (
           // Typing stays in the tree: a press here must not take its focus, which would end the search.
-          <div
-            className={clsx(styles.speedSearch, styles.speedField, noMatch && styles.noMatch)}
-            onMouseDown={(e) => e.preventDefault()}
-          >
-            <Icon name="search" size={14} />
-            <span className={styles.speedQuery} role="status" aria-live="polite">
-              {query}
-            </span>
-            <span className={styles.caret} aria-hidden="true" />
+          <div className={clsx(styles.speedSearch, styles.speedField)} onMouseDown={(e) => e.preventDefault()}>
+            <SpeedSearchQuery caret noMatch={noMatch} query={query} iconSize={14} queryClassName={styles.fieldQuery} />
             <IconButton
               icon="filter"
               size="small"
@@ -1296,14 +1269,14 @@ export function Tree<T>(props: TreeProps<T>) {
             />
           </div>
         ) : (
-          <div
-            className={clsx(styles.speedSearch, speedSearchAbove && styles.speedAbove, noMatch && styles.noMatch)}
-            role="status"
-            aria-live="polite"
-          >
-            <Icon name="search" size={speedSearchAbove ? 16 : 12} />
-            <span className={styles.speedQuery}>{query}</span>
-            {speedSearchAbove && <span className={styles.caret} aria-hidden="true" />}
+          <div className={clsx(styles.speedSearch, speedSearchAbove && styles.speedAbove)}>
+            <SpeedSearchQuery
+              caret={speedSearchAbove}
+              noMatch={noMatch}
+              query={query}
+              iconSize={speedSearchAbove ? 16 : 12}
+              caretClassName={styles.aboveCaret}
+            />
           </div>
         ))}
     </div>

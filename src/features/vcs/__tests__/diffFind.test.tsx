@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { EditorView } from "@codemirror/view";
 import { Text } from "@codemirror/state";
@@ -88,7 +88,7 @@ const press = async (index: number, code: string, shift = false) => {
 
 afterEach(() => {
   useKeymap.setState({ overrides: {} });
-  useFindOptions.setState({ search: "", replace: "" });
+  useFindOptions.setState({ search: "", replace: "", caseSensitive: false });
   useFindSessions.setState({}, true);
 });
 
@@ -240,6 +240,47 @@ describe("Find in the diff viewer", () => {
     await waitFor(() => expect(v.state.selection.main.from).toBe(0));
     await press(1, "KeyG");
     expect(v.state.selection.main.from).toBe(8);
+  });
+});
+
+describe("Find on both sides", () => {
+  const field = (side: string) =>
+    document.querySelector<HTMLInputElement>(
+      `[data-side="${side}"] [role="search"] input, [data-side="${side}"] textarea`,
+    );
+  const matches = (v: EditorView) => v.dom.querySelectorAll(".cm-openidea-findMatch").length;
+
+  it("keeps a query, options and highlights per side", async () => {
+    useKeymap.setState({ overrides: KEYMAP });
+    render(<DiffEditor input={revisions} />);
+    const left = await press(0, "KeyF");
+    await waitFor(() => expect(field("a")).not.toBeNull());
+    fireEvent.change(field("a")!, { target: { value: "bar" } });
+    const right = await press(1, "KeyF");
+    await waitFor(() => expect(field("b")).not.toBeNull());
+    fireEvent.change(field("b")!, { target: { value: "foo" } });
+    await waitFor(() => expect(matches(right)).toBe(2));
+    expect(field("a")).toHaveValue("bar");
+    expect(matches(left)).toBe(1);
+
+    // Options and the next match belong to the side whose bar has the focus.
+    const bars = screen.getAllByRole("search");
+    fireEvent.click(within(bars[1]!).getByRole("button", { name: "Match Case" }));
+    expect(within(bars[0]!).getByRole("button", { name: "Match Case" })).toHaveAttribute("aria-pressed", "false");
+    act(() => field("a")!.focus());
+    const before = right.state.selection.main.from;
+    fireEvent.keyDown(field("a")!, { code: "KeyG", key: "g", metaKey: true });
+    expect(right.state.selection.main.from).toBe(before);
+
+    // Closing one leaves the other.
+    fireEvent.keyDown(field("a")!, { key: "Escape" });
+    await waitFor(() => expect(field("a")).toBeNull());
+    expect(matches(left)).toBe(0);
+    expect(field("b")).toHaveValue("foo");
+    expect(matches(right)).toBe(2);
+    right.focus();
+    fireEvent.keyDown(right.contentDOM, { key: "Escape", code: "Escape", keyCode: 27 });
+    await waitFor(() => expect(screen.queryByRole("search")).toBeNull());
   });
 });
 

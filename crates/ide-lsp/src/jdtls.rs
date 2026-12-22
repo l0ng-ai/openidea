@@ -20,6 +20,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(crate) const SERVER: &str = "jdtls";
+pub(crate) const STATIC_METHODS: &str = "openidea.java.staticMethods";
+
+// Avoid an extra server round trip for ordinary expressions and qualified names.
+pub(crate) fn type_receiver(before: &str) -> bool {
+    let identifier = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let Some(left) = before.trim_end_matches(identifier).strip_suffix('.') else { return false };
+    let prefix = left.trim_end_matches(identifier);
+    !prefix.trim_end().ends_with('.') && left[prefix.len()..].starts_with(char::is_uppercase)
+}
+
 const GENERATED_SOURCES: &str = "openidea.java.generatedSources";
 const METHOD_REFERENCE_DEFINITION: &str = "openidea.java.methodReferenceDefinition";
 
@@ -273,15 +283,6 @@ fn cache_owned_maven_settings(root: &Path) -> bool {
     root.join("pom.xml").is_file() && matches!(root.join(".settings").try_exists(), Ok(false))
 }
 
-pub(crate) fn project_path(uri: &str) -> Option<PathBuf> {
-    // jdtls commands use Java's `file:/p` as well as LSP's `file:///p`.
-    let normalized = match uri.strip_prefix("file:") {
-        Some(rest) if !rest.starts_with("//") => format!("file://{rest}"),
-        _ => uri.to_owned(),
-    };
-    crate::uri::uri_to_path(&normalized)
-}
-
 /// Result of `java/buildWorkspace` (jdtls `BuildWorkspaceStatus`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -421,7 +422,7 @@ pub fn compile_errors(
 fn launch_path(path: &Path) -> PathBuf {
     // Resolve existing ancestors too: diagnostics may name a file that was just deleted.
     let resolved = path.ancestors().find_map(|ancestor| {
-        dunce::canonicalize(ancestor).ok().map(|root| root.join(path.strip_prefix(ancestor).unwrap()))
+        ide_core::canonicalize(ancestor).ok().map(|root| root.join(path.strip_prefix(ancestor).unwrap()))
     });
     let mut path = resolved.as_deref().unwrap_or(path).to_string_lossy().replace('\\', "/");
     if path.as_bytes().get(1) == Some(&b':') {
@@ -448,7 +449,7 @@ impl LaunchScope {
             let mut has_output = false;
             let mut projects = std::collections::HashMap::<PathBuf, Option<PathBuf>>::new();
             for entry in cp.class_paths.iter().chain(&cp.module_paths) {
-                let path = project_path(entry).unwrap_or_else(|| PathBuf::from(entry));
+                let path = crate::uri::uri_to_path(entry).unwrap_or_else(|| PathBuf::from(entry));
                 if path
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("jar") || ext.eq_ignore_ascii_case("zip"))
@@ -562,7 +563,7 @@ pub fn parse_classpaths(v: &Value) -> JavaClasspath {
         project_root: v
             .get("projectRoot")
             .and_then(Value::as_str)
-            .map(|r| project_path(r).unwrap_or_else(|| PathBuf::from(r)).into()),
+            .map(|r| crate::uri::uri_to_path(r).unwrap_or_else(|| PathBuf::from(r)).into()),
         class_paths: strings("classpaths"),
         module_paths: strings("modulepaths"),
     }
@@ -702,7 +703,7 @@ impl LspManager {
         let projects = command("java.project.getAll", json!([])).await?;
         let mut changed = false;
         for uri in projects.as_array().into_iter().flatten().filter_map(Value::as_str) {
-            let Some(root) = project_path(uri) else { continue };
+            let Some(root) = crate::uri::uri_to_path(uri) else { continue };
             // An existing .settings is owned by the project, even if it currently
             // contains preferences for another Eclipse plugin.
             if !cache_owned_maven_settings(&root) {
@@ -2148,8 +2149,8 @@ mod tests {
         let lsp_uri = crate::uri::path_to_uri_string(root);
         let java_uri = lsp_uri.replacen("file://", "file:", 1);
         for uri in [lsp_uri, java_uri] {
-            assert_eq!(project_path(&uri).as_deref(), Some(root));
-            assert!(cache_owned_maven_settings(&project_path(&uri).unwrap()));
+            assert_eq!(crate::uri::uri_to_path(&uri).as_deref(), Some(root));
+            assert!(cache_owned_maven_settings(&crate::uri::uri_to_path(&uri).unwrap()));
         }
         std::fs::create_dir(root.join(".settings")).unwrap();
         assert!(!cache_owned_maven_settings(root), "even unrelated Eclipse settings belong to the project");
@@ -2327,7 +2328,7 @@ mod tests {
             ..Default::default()
         };
         let scope = LaunchScope::new(&alias, false, Some(&cp));
-        assert!(scope.includes(&dunce::canonicalize(&module).unwrap().join("src/main/java/Deleted.java")));
+        assert!(scope.includes(&ide_core::canonicalize(&module).unwrap().join("src/main/java/Deleted.java")));
         assert!(scope.includes(&dependency.join("src/main/java/Service.java")));
         assert!(!scope.includes(&dependency.join("src/test/java/ServiceTest.java")));
     }

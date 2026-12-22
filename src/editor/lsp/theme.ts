@@ -324,6 +324,9 @@ export const lspTheme = EditorView.theme({
   // shrink and scroll inside the popup instead of running past its border.
   ".cm-tooltip.cm-tooltip-hover": { ...tooltipSurface, display: "flex", flexDirection: "column" },
   ".cm-tooltip-hover > .cm-tooltip-section": { minHeight: 0, flexShrink: 1 },
+  // CodeMirror's light base theme hardcodes a `#bbb` top border here; stacked sections
+  // separate with the popup border, like every other divider in the app.
+  ".cm-tooltip-hover > .cm-tooltip-section:not(:first-child)": { borderTop: "1px solid var(--border-popup)" },
   ".cm-lsp-hover": {
     maxWidth: "min(580px, var(--cm-diagnostic-hover-width, 580px))",
     maxHeight: "380px",
@@ -720,6 +723,15 @@ export const lspTheme = EditorView.theme({
   ".cm-sem-property": semanticStyle("property", "property"),
   ".cm-sem-parameter": semanticStyle("param", "variable"),
   ".cm-sem-parameter.cm-sem-unused": { color: "var(--fg-unused, var(--fg-faint))" },
+  // Scala's declaration roles: unset, each keeps the colour of the role it refines.
+  ".cm-sem-scala-class": inheritedStyle("scala-class", "type"),
+  ".cm-sem-scala-trait": inheritedStyle("scala-trait", "type"),
+  ".cm-sem-scala-object": inheritedStyle("scala-object", "type"),
+  ".cm-sem-scala-enum": inheritedStyle("scala-enum", "type"),
+  ".cm-sem-scala-enum-entry": inheritedStyle("scala-enum-entry", "constant"),
+  ".cm-sem-scala-type-alias": inheritedStyle("scala-type-alias", "type"),
+  ".cm-sem-scala-type-parameter": inheritedStyle("scala-type-parameter", "java-type-parameter"),
+  ".cm-sem-scala-implicit-parameter": inheritedStyle("scala-implicit-parameter", "param"),
   ".cm-sem-self": semanticStyle("self", "keyword"),
   ".cm-sem-keyword": semanticStyle("keyword", "keyword"),
   // Before the builtin rule: library globals (`print`, `string`) keep the predefined colour.
@@ -750,6 +762,10 @@ export const lspTheme = EditorView.theme({
   // RustRover's trait methods (`into`, `to_string`): italic in the function colour.
   ".cm-sem-rust-trait-method": { fontStyle: "italic" },
   ".cm-sem-static": { fontStyle: "var(--syn-static-italic, italic)" },
+  '&:where([data-language="Java"]) .cm-sem-function:where(.cm-sem-static:not(.cm-sem-declaration))': {
+    ...inheritedStyle("java-static-method-call", "function-call"),
+    fontStyle: "var(--syn-java-static-method-call-italic, var(--syn-static-italic, italic))",
+  },
   ".cm-sem-php-class-constant": {
     ...inheritedStyle("php-class-constant", "constant"),
     fontStyle: "var(--syn-php-class-constant-italic, var(--syn-constant-italic, italic))",

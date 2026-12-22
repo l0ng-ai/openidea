@@ -95,7 +95,7 @@ fn linked_worktrees_from_common(
     nested_repo: Option<&Path>,
     out: &mut Vec<SourceFolder>,
 ) {
-    let canon_common = dunce::canonicalize(common_dir).unwrap_or_else(|_| common_dir.to_path_buf());
+    let canon_common = ide_core::canonicalize(common_dir).unwrap_or_else(|_| common_dir.to_path_buf());
     let Ok(entries) = std::fs::read_dir(canon_common.join("worktrees")) else { return };
     for entry in entries.flatten() {
         let wt_meta = entry.path();
@@ -110,7 +110,7 @@ fn linked_worktrees_from_common(
         let target = Path::new(raw);
         let wt_gitfile = if target.is_absolute() { target.to_path_buf() } else { wt_meta.join(target) };
         let Some(wt_dir) = wt_gitfile.parent() else { continue };
-        let Ok(canon_wt) = dunce::canonicalize(wt_dir) else { continue };
+        let Ok(canon_wt) = ide_core::canonicalize(wt_dir) else { continue };
         if !canon_wt.is_dir() || canon_wt == canon_root || !canon_wt.starts_with(canon_root) {
             continue;
         }
@@ -138,12 +138,12 @@ fn is_nested_linked_worktree(canon_root: &Path, dir: &Path, rel: &str) -> bool {
         return false;
     }
     let Some(common) = common_git_dir(dir) else { return false };
-    let canon_common = dunce::canonicalize(&common).unwrap_or(common);
+    let canon_common = ide_core::canonicalize(&common).unwrap_or(common);
     let Some(main_repo) = canon_common.parent() else { return false };
     if !main_repo.starts_with(canon_root) {
         return false;
     }
-    let canon_dir = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let canon_dir = ide_core::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     canon_dir.starts_with(main_repo) || rel.contains('/')
 }
 
@@ -200,6 +200,8 @@ pub fn affects_roots(rel: &Path) -> bool {
             name,
             "Assets" | "Packages" | "ProjectSettings" | "ProjectVersion.txt" | "pyvenv.cfg" | "conda-meta"
         )
+        || crate::unreal::is_project_file(Path::new(name))
+        || crate::unreal::is_plugin_file(Path::new(name))
         // A Gradle source set (`src/integrationTest`) created or removed as a whole. Its name has
         // no extension, unlike the source files saved directly in `src` (`src/lib.rs`, `src/index.ts`).
         || (names.next() == Some("src") && !name.contains('.'))
@@ -208,7 +210,7 @@ pub fn affects_roots(rel: &Path) -> bool {
 /// Detects roots below `root`; paths in the result are unique and sorted.
 pub fn detect(root: &Path) -> Vec<SourceFolder> {
     let mut out: Vec<SourceFolder> = Vec::new();
-    let canon_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canon_root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     // Linked worktrees of the repository holding `root` that are placed below `root`
     // are copies of the same repository and excluded from indexing and search.
     if let Some(enclosing) = canon_root.ancestors().find(|a| a.join(".git").exists())
@@ -236,7 +238,7 @@ pub fn detect(root: &Path) -> Vec<SourceFolder> {
             }
             let dot_git = dir.join(".git");
             if dot_git.is_dir() {
-                let canon_repo = dunce::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+                let canon_repo = ide_core::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
                 linked_worktrees_from_common(&canon_root, &dot_git, Some(&canon_repo), &mut out);
             }
         }
@@ -289,6 +291,28 @@ pub fn detect(root: &Path) -> Vec<SourceFolder> {
             }
             // Assets and PackageCache may contain arbitrary build files; they aren't nested modules.
             continue;
+        }
+        // Excluded before the index and the watchers start, even if the engine creates them later.
+        let unreal = files.iter().find_map(|name| {
+            let file = Path::new(name);
+            if crate::unreal::is_project_file(file) {
+                Some((name, crate::unreal::EXCLUDED_DIRS))
+            } else if crate::unreal::is_plugin_file(file) {
+                Some((name, crate::unreal::PLUGIN_EXCLUDED_DIRS))
+            } else {
+                None
+            }
+        });
+        if let Some((marker, generated)) = unreal {
+            for name in generated {
+                out.push(SourceFolder {
+                    path: join(&rel, name),
+                    kind: RootKind::Excluded,
+                    detected_from: Some(join(&rel, marker)),
+                });
+            }
+            // `Content` holds assets, thousands of folders in a large project, and no modules.
+            dirs.retain(|name| name != "Content" && name != "Saved");
         }
         dirs.sort();
         let before = out.len();
@@ -526,6 +550,34 @@ mod tests {
             assert!(effective.excluded_globs().contains(&format!("/{name}")));
         }
         for path in ["Assets", "Packages", "ProjectSettings", crate::unity::VERSION_FILE] {
+            assert!(affects_roots(Path::new(path)));
+        }
+    }
+
+    #[test]
+    fn unreal_build_output_is_excluded_and_logs_stay_searchable() {
+        let dir = tree(&[
+            "game/Arts.uproject",
+            "game/Source/Arts/Arts.cpp",
+            "game/Content/Python/Cargo.toml",
+            "game/Plugins/Tools/Brush/Brush.uplugin",
+            "game/Plugins/Tools/Brush/Intermediate/Build/package.json",
+            "game/Tools/cli/Cargo.toml",
+            "game/Tools/cli/src/main.rs",
+            "Binaries/tool.cs",
+        ]);
+        let roots = super::super::ProjectRoots::compute(detect(dir.path()), &Default::default());
+        let globs = roots.excluded_globs();
+        for path in crate::unreal::EXCLUDED_DIRS {
+            assert!(globs.contains(&format!("/game/{path}")), "{path}: {globs:?}");
+        }
+        for path in ["Binaries", "Intermediate"] {
+            assert!(globs.contains(&format!("/game/Plugins/Tools/Brush/{path}")), "{path}: {globs:?}");
+        }
+        assert!(!globs.contains(&"/Binaries".to_owned()) && !globs.contains(&"/game/Saved".to_owned()));
+        assert!(roots.roots.iter().any(|r| r.path == "game/Tools/cli/src" && r.kind == RootKind::Source));
+        assert!(!roots.roots.iter().any(|r| r.path.starts_with("game/Content")));
+        for path in ["game/Arts.uproject", "game/Plugins/Tools/Brush/Brush.uplugin"] {
             assert!(affects_roots(Path::new(path)));
         }
     }
@@ -921,7 +973,7 @@ mod tests {
     #[test]
     fn linked_worktrees_of_the_project_repo_below_root_are_excluded_without_affecting_other_repos() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let workspace = base.join("workspace");
         let app = workspace.join("app");
         init_cargo_repo(&app);

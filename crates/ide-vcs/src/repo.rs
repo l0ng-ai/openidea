@@ -489,7 +489,7 @@ impl Repo {
             return Some(rel.to_path_buf());
         }
         // Different spelling of the same location (symlinks, /var vs /private/var).
-        let canon_root = dunce::canonicalize(&self.root).ok()?;
+        let canon_root = ide_core::canonicalize(&self.root).ok()?;
         if let Ok(rel) = path.strip_prefix(&canon_root) {
             return Some(rel.to_path_buf());
         }
@@ -497,7 +497,7 @@ impl Repo {
         let mut existing = path.to_path_buf();
         let mut tail: Vec<std::ffi::OsString> = Vec::new();
         loop {
-            if let Ok(canon) = dunce::canonicalize(&existing) {
+            if let Ok(canon) = ide_core::canonicalize(&existing) {
                 let mut rel = canon.strip_prefix(&canon_root).ok()?.to_path_buf();
                 for t in tail.iter().rev() {
                     rel.push(t);

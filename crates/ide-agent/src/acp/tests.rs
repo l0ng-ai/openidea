@@ -15,6 +15,35 @@ const SUBAGENT: &str = include_str!("../../tests/fixtures/acp-v2/subagent.jsonl"
 const CANCEL: &str = include_str!("../../tests/fixtures/acp-v2/cancel.jsonl");
 const RESUME: &str = include_str!("../../tests/fixtures/acp-v2/resume.jsonl");
 const INITIALIZE_V1: &str = include_str!("../../tests/fixtures/acp-v2/initialize-v1.jsonl");
+const NOTICE: &str = include_str!("../../tests/fixtures/acp-v2/notice.jsonl");
+
+#[test]
+fn turn_stats_computes_tokens_per_second_from_sample_deltas() {
+    use crate::turn_stats::TurnStats;
+    let mut stats = TurnStats::default();
+    let mut sample = |at_ms, output| {
+        stats.sample(
+            &json!({"sessionUpdate": "usage_update", "used": 100 + output, "size": 1000,
+                "_meta": {"com.jcode/tokenUsage": {"input": 50, "output": output}}}),
+            at_ms,
+        )
+    };
+    // First sample: no interval to measure yet.
+    assert_eq!(sample(1000.0, 0).unwrap().tokens_per_s, None);
+    // 30 tokens in 1.5 seconds.
+    assert_eq!(sample(2500.0, 30).unwrap().tokens_per_s, Some(20.0));
+    assert_eq!(sample(3500.0, 80).unwrap().tokens_per_s, Some(50.0));
+    // The average spans the whole turn.
+    assert_eq!(stats.stats().unwrap().average_tps, Some(80.0 / 2.5));
+    // A zero-width interval says nothing.
+    let zero = json!({"sessionUpdate": "usage_update", "used": 190, "size": 1000,
+        "_meta": {"com.jcode/tokenUsage": {"input": 50, "output": 90}}});
+    stats.sample(&zero, 3500.0);
+    assert_eq!(stats.stats().unwrap().tokens_per_s, None);
+    // A new turn measures afresh.
+    stats.reset();
+    assert_eq!(stats.stats(), None);
+}
 
 #[test]
 fn auth_required_matches_authentication_words_and_sign_in_phrases() {
@@ -185,7 +214,11 @@ fn the_negotiating_request_carries_both_versions() {
     // What we sent in the capture is what claude-agent-acp negotiated v2 and v1 from.
     let sent = frames(TURN, "out")[0]["params"]["clientCapabilities"].clone();
     let mut expected = sent;
-    expected["_meta"] = p["clientCapabilities"]["_meta"].clone();
+    expected["_meta"] = json!({
+        "parameterizedModelPicker": true,
+        "subagents": {},
+        "jetbrains": { "air": { "capabilities": ["modelList", "knownModels", "providerModels"] } },
+    });
     expected["elicitation"] = p["clientCapabilities"]["elicitation"].clone();
     expected["session"] = p["clientCapabilities"]["session"].clone();
     assert_eq!(expected, p["clientCapabilities"]);
@@ -452,6 +485,38 @@ fn a_captured_v2_turn_folds_into_the_timeline() {
     assert_eq!(e[3], AgentEntry::Agent { text: "done".into() });
 }
 
+/// jcode's memory notices arrive as `notice` updates and fold one muted entry each.
+#[test]
+fn notice_updates_fold_into_their_own_entries() {
+    let mut n = Normalizer::default();
+    let mut t = Timeline::default();
+    for (session, update) in updates(NOTICE) {
+        for u in n.normalize(&session, &update) {
+            t.apply(&u);
+        }
+    }
+    let e = &t.entries;
+    assert_eq!(
+        e[0],
+        AgentEntry::Notice {
+            title: "Memory injected".into(),
+            description: "3 relevant memories injected into context (2100 chars, 50ms old)".into(),
+            severity: "info".into(),
+            meta: None,
+        }
+    );
+    assert_eq!(
+        e[1],
+        AgentEntry::Notice {
+            title: "Memory activity".into(),
+            description: "Stored 1 memory from this turn".into(),
+            severity: "info".into(),
+            meta: None,
+        }
+    );
+    assert_eq!(e[2], AgentEntry::Agent { text: "It is in lexer.rs".into() });
+}
+
 #[test]
 fn a_captured_subagent_gets_its_card_and_timeline() {
     let mut n = Normalizer::default();
@@ -620,6 +685,25 @@ fn a_compaction_shows_as_a_tool_call() {
         }
     }
     assert_eq!(tool(&t.entries[0]), ("Compact conversation", AgentToolStatus::Completed, Some("Fixed the lexer")));
+    assert!(matches!(&t.entries[0], AgentEntry::Tool { compaction: Some(c), started_ms: Some(_), .. } if !c.stopped));
+}
+
+#[test]
+fn a_cancelled_compaction_is_stopped_and_a_failed_one_says_why() {
+    let (mut n, mut t) = (Normalizer::default(), Timeline::default());
+    for u in [
+        json!({ "sessionUpdate": "compaction_update", "compactionId": "c1", "status": "in_progress" }),
+        json!({ "sessionUpdate": "compaction_update", "compactionId": "c1", "status": "cancelled" }),
+        json!({ "sessionUpdate": "compaction_update", "compactionId": "c2", "status": "failed", "error": "No quota" }),
+    ] {
+        for v in n.normalize("s", &u) {
+            t.apply(&v);
+        }
+    }
+    let stopped = |e: &AgentEntry| matches!(e, AgentEntry::Tool { compaction: Some(c), .. } if c.stopped);
+    assert_eq!(tool(&t.entries[0]), ("Compact conversation", AgentToolStatus::Failed, None));
+    assert_eq!(tool(&t.entries[1]), ("Compact conversation", AgentToolStatus::Failed, Some("No quota")));
+    assert_eq!((stopped(&t.entries[0]), stopped(&t.entries[1])), (true, false));
 }
 
 #[test]
@@ -656,6 +740,75 @@ impl Handler for Recorder {
     fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
         self.seen.lock().push((method.to_owned(), params));
         Ok(json!({ "outcome": { "outcome": "selected", "optionId": "allow-once" } }))
+    }
+}
+
+#[test]
+fn air_subagent_updates_reach_the_task_in_both_generations() {
+    for generation in [1, 2] {
+        let recorder = Arc::new(Recorder::default());
+        let dialect = Dialect::wrap(recorder.clone());
+        dialect.generation.store(generation, Ordering::Release);
+        let translate = |update: Value| {
+            dialect.on_notification("session/update", json!({ "sessionId": "parent", "update": update }));
+            let mut seen = recorder.seen.lock();
+            assert_eq!(seen.len(), 1);
+            let (method, params) = seen.pop().unwrap();
+            assert_eq!(method, "session/update");
+            assert_eq!(params["sessionId"], "parent");
+            params["update"].clone()
+        };
+        let spawn = translate(json!({
+            "sessionUpdate": "subagent_spawned", "subagentSessionId": "child.2",
+            "name": "Explore", "task": "Find tests", "capabilities": { "cancel": true },
+            "_meta": { "cursor": { "toolCallId": "t" } }
+        }));
+        assert_eq!(
+            spawn,
+            json!({
+                "sessionUpdate": "subagent_update", "sessionId": "child.2",
+                "title": "Explore", "description": "Find tests", "capabilities": { "cancel": true },
+                "state": { "state": "running" },
+                "_meta": { "cursor": { "toolCallId": "t" }, "openidea": { "announce": true } }
+            })
+        );
+        for (state, reason) in
+            [("completed", "end_turn"), ("failed", "error"), ("cancelled", "cancelled"), ("disconnected", "cancelled")]
+        {
+            let done = translate(json!({
+                "sessionUpdate": "subagent_state_update", "subagentSessionId": "child.2", "state": state,
+                "_meta": { "cursor": { "toolCallId": "t" } }
+            }));
+            assert_eq!(
+                done,
+                json!({
+                    "sessionUpdate": "subagent_update", "sessionId": "child.2",
+                    "state": { "state": "idle", "stopReason": reason },
+                    "_meta": { "cursor": { "toolCallId": "t" } }
+                })
+            );
+        }
+        let native =
+            json!({ "sessionUpdate": "subagent_update", "sessionId": "child", "state": { "state": "running" } });
+        assert_eq!(translate(native.clone()), native);
+    }
+}
+
+#[test]
+fn invalid_air_subagent_updates_are_ignored() {
+    for generation in [1, 2] {
+        let recorder = Arc::new(Recorder::default());
+        let dialect = Dialect::wrap(recorder.clone());
+        dialect.generation.store(generation, Ordering::Release);
+        for update in [
+            json!({ "sessionUpdate": "subagent_spawned", "subagentSessionId": "" }),
+            json!({ "sessionUpdate": "subagent_spawned", "subagentSessionId": "parent" }),
+            json!({ "sessionUpdate": "subagent_state_update", "subagentSessionId": "", "state": "completed" }),
+            json!({ "sessionUpdate": "subagent_state_update", "subagentSessionId": "child", "state": "unknown" }),
+        ] {
+            dialect.on_notification("session/update", json!({ "sessionId": "parent", "update": update }));
+        }
+        assert!(recorder.seen.lock().is_empty());
     }
 }
 
@@ -1045,4 +1198,92 @@ async fn junie_discovery_advertises_jetbrains_air_capabilities_and_flattens_grou
     assert_eq!(model.current.as_deref(), Some("junie-lite"));
     let values: Vec<(&str, &str)> = model.values.iter().map(|v| (v.value.as_str(), v.name.as_str())).collect();
     assert_eq!(values, [("junie-lite", "Lite"), ("junie-pro", "Pro")]);
+}
+
+#[test]
+fn turn_stats_cache_hit_ratio_needs_cache_counters() {
+    use crate::turn_stats::TurnStats;
+    let mut stats = TurnStats::default();
+    let cached = json!({"sessionUpdate": "usage_update", "used": 400, "size": 1000,
+        "_meta": {"com.jcode/tokenUsage": {"input": 100, "output": 50,
+            "cache_read_input": 250, "cache_creation_input": 150}}});
+    assert_eq!(stats.sample(&cached, 1000.0).unwrap().cache_hit, Some(0.5));
+    // A sample with no cache counters at all: nothing to say.
+    let plain = json!({"sessionUpdate": "usage_update", "used": 400, "size": 1000,
+        "_meta": {"com.jcode/tokenUsage": {"input": 400, "output": 50}}});
+    assert_eq!(stats.sample(&plain, 2000.0).unwrap().cache_hit, None);
+    // The latest sample with cache counters decides.
+    assert_eq!(stats.sample(&cached, 3000.0).unwrap().cache_hit, Some(0.5));
+}
+
+#[test]
+fn turn_stats_context_usage_comes_from_the_standard_fields() {
+    use crate::turn_stats::TurnStats;
+    let mut stats = TurnStats::default();
+    let s = stats
+        .sample(&json!({"sessionUpdate": "usage_update", "used": 250, "size": 1000, "cost": null}), 1000.0)
+        .unwrap();
+    assert_eq!(s.context_used, 250);
+    assert_eq!(s.context_size, 1000);
+    assert_eq!(s.sample, crate::model::AgentSample { used: 250, size: 1000, ..Default::default() });
+    // Without `size`, or a zero one, the update is not a usage sample at all.
+    assert_eq!(stats.sample(&json!({"sessionUpdate": "usage_update", "used": 250}), 2000.0), None);
+    assert_eq!(stats.sample(&json!({"sessionUpdate": "usage_update", "used": 250, "size": 0}), 3000.0), None);
+    // The latest sample still stands.
+    assert_eq!(stats.stats().unwrap().context_used, 250);
+}
+
+#[test]
+fn turn_stats_of_sessions_are_independent() {
+    use crate::turn_stats::TurnStats;
+    use std::collections::HashMap;
+    let mut sessions: HashMap<&str, TurnStats> = HashMap::new();
+    let root = json!({"sessionUpdate": "usage_update", "used": 100, "size": 1000,
+        "_meta": {"com.jcode/tokenUsage": {"output": 40}}});
+    let child = json!({"sessionUpdate": "usage_update", "used": 900, "size": 2000,
+        "_meta": {"com.jcode/tokenUsage": {"output": 10, "cache_read_input": 90, "cache_creation_input": 10}}});
+    sessions.entry("root").or_default().sample(&root, 1000.0);
+    sessions.entry("child").or_default().sample(&child, 1000.0);
+    sessions.entry("root").or_default().sample(&root, 3000.0);
+    let root = sessions["root"].stats().unwrap();
+    let child = sessions["child"].stats().unwrap();
+    assert_eq!(root.context_size, 1000);
+    assert_eq!(root.cache_hit, None);
+    assert_eq!(child.context_size, 2000);
+    assert_eq!(child.cache_hit, Some(0.9));
+}
+
+#[test]
+fn updates_without_meta_yield_no_counters_and_no_error() {
+    use crate::turn_stats::TurnStats;
+    let mut stats = TurnStats::default();
+    // An older agent sends the standard fields only: context usage works, nothing else does.
+    let s = stats
+        .sample(&json!({"sessionUpdate": "usage_update", "used": 500, "size": 1000, "_meta": null}), 1000.0)
+        .unwrap();
+    assert_eq!((s.context_used, s.context_size), (500, 1000));
+    assert_eq!(s.cache_hit, None);
+    assert_eq!(s.tokens_per_s, None);
+    assert_eq!(s.average_tps, None);
+    // A `_meta` that is not the tokenUsage object changes nothing.
+    let s = stats
+        .sample(
+            &json!({"sessionUpdate": "usage_update", "used": 500, "size": 1000,
+            "_meta": {"com.jcode/other": {"x": 1}}}),
+            2000.0,
+        )
+        .unwrap();
+    assert_eq!(s.sample.output, None);
+    assert_eq!(s.tokens_per_s, None);
+    // Nulls inside the counters read as absent, not as zero.
+    let s = stats
+        .sample(
+            &json!({"sessionUpdate": "usage_update", "used": 500, "size": 1000,
+            "_meta": {"com.jcode/tokenUsage": {"input": null, "output": 7, "cache_read_input": null}}}),
+            3000.0,
+        )
+        .unwrap();
+    assert_eq!(s.sample.input, None);
+    assert_eq!(s.sample.output, Some(7));
+    assert_eq!(s.cache_hit, None);
 }

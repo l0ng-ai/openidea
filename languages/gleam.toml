@@ -1,0 +1,13 @@
+id = "gleam"
+name = "Gleam"
+extensions = ["gleam"]
+line-comment = "//"
+indent = { tab-size = 2, insert-spaces = true }
+tree-sitter = "gleam"
+
+[[language-servers]]
+name = "gleam"
+command = "gleam"
+args = ["lsp"]
+root-markers = ["gleam.toml"]
+install-hint = "Install Gleam (https://gleam.run/getting-started/installing/)"

@@ -43,15 +43,15 @@ export function pastedDiagnostics(
   });
 }
 
-export function pastedImport(actions: readonly CodeAction[]): CodeAction | null {
-  const imports = actions.filter(
+/** The import fixes among `actions`: several when more than one class or module has the name. */
+export function pastedImports(actions: readonly CodeAction[]): CodeAction[] {
+  return actions.filter(
     (a) =>
       a.disabledReason == null &&
       (!a.kind || a.kind === "quickfix" || a.kind.startsWith("quickfix.")) &&
       (IMPORT_FIX.test(a.title) || CSHARP_USING_FIX.test(a.title) || LOCALIZED_IMPORT_FIX.test(a.title)) &&
       !/^import (?:all|missing)\b/i.test(a.title),
   );
-  return imports.length === 1 ? imports[0]! : null;
 }
 
 interface LspTextEdit {
@@ -118,6 +118,12 @@ export function withCommandEdit(action: CodeAction, path: string): CodeAction {
     }
   }
   return files.length ? { ...action, edit: { files } } : action;
+}
+
+interface PastedImport {
+  action: CodeAction;
+  /** The unresolved name this is one of several candidates for; `null`: its only import. */
+  choice: number | null;
 }
 
 /** Merge edits computed against one snapshot, keeping their content/version guards. */
@@ -279,13 +285,19 @@ const importsOnPastePlugin = ViewPlugin.fromClass(
       const diagnostics = pastedDiagnostics(p.doc, p.ranges, [...p.diagnostics.values()].flat());
       if (!diagnostics.length) return;
       p.running = true;
-      const imports: CodeAction[] = [];
+      const imports: PastedImport[] = [];
       const seen = new Set<string>();
+      let choices = 0;
       try {
         for (const d of diagnostics) {
-          const key = JSON.stringify([d.range, d.message, d.code, d.source]);
+          // A name used again needs the same import: one query answers for all its uses.
+          const { from, to } = rangeToOffsets(p.doc, d.range);
+          const key = JSON.stringify([p.doc.sliceString(from, to), d.message, d.code, d.source]);
           if (seen.has(key)) continue;
           seen.add(key);
+          // Many names take longer than one wait; only a stalled query expires.
+          clearTimeout(p.deadline);
+          p.deadline = setTimeout(() => this.cancel(), WAIT_MS);
           const id = nextRequestId();
           const cancel = () => void commands.cancelRequest(id).catch(() => {});
           p.abort.signal.addEventListener("abort", cancel, { once: true });
@@ -304,35 +316,46 @@ const importsOnPastePlugin = ViewPlugin.fromClass(
             p.abort.signal.removeEventListener("abort", cancel);
           }
           if (!this.current(p)) return;
-          let fix = pastedImport(actionsForDiagnostic(actions, d));
-          if (!fix) continue;
-          fix = withCommandEdit(fix, doc.path);
-          if (!fix.edit)
-            // oxlint-disable-next-line no-await-in-loop -- resolves only the chosen fix before merging, all under the same abort signal
-            fix = await abortable(
-              lspRequest(
-                () => commands.lspResolveCodeAction(doc.doc, fix!),
-                () => this.current(p),
-              ),
-              p.abort.signal,
-            );
-          if (!this.current(p)) return;
-          fix = withCommandEdit(fix, doc.path);
-          if (!pastedImport([fix]) || !mergePastedImports(doc.path, [fix])) continue;
-          if (imports.some((a) => JSON.stringify(a.edit) === JSON.stringify(fix.edit))) continue;
-          if (mergePastedImports(doc.path, [...imports, fix])) imports.push(fix);
+          const found = pastedImports(actionsForDiagnostic(actions, d));
+          // Several candidates are the user's to choose from.
+          if (found.length > 1 && editorPrefs().autoImport.importsOnPaste === "always") continue;
+          const choice = found.length > 1 ? choices++ : null;
+          for (const candidate of found) {
+            let fix = withCommandEdit(candidate, doc.path);
+            if (!fix.edit) {
+              const lazy = fix;
+              // oxlint-disable-next-line no-await-in-loop -- resolves the candidates before merging, all under the same abort signal
+              fix = await abortable(
+                lspRequest(
+                  () => commands.lspResolveCodeAction(doc.doc, lazy),
+                  () => this.current(p),
+                ),
+                p.abort.signal,
+              );
+            }
+            if (!this.current(p)) return;
+            fix = withCommandEdit(fix, doc.path);
+            if (!pastedImports([fix]).length || !mergePastedImports(doc.path, [fix])) continue;
+            if (imports.some((a) => JSON.stringify(a.action.edit) === JSON.stringify(fix.edit))) continue;
+            const certain = imports.filter((a) => a.choice === null).map((a) => a.action);
+            if (mergePastedImports(doc.path, [...certain, fix])) imports.push({ action: fix, choice });
+          }
         }
         if (!this.current(p) || !imports.length) return;
         clearTimeout(p.deadline);
-        if (editorPrefs().autoImport.importsOnPaste === "always") await this.apply(p, imports);
+        if (editorPrefs().autoImport.importsOnPaste === "always")
+          await this.apply(
+            p,
+            imports.map((a) => a.action),
+          );
         else if (!useLspPopup.getState().popup) {
           p.popup = {
             kind: "importsOnPaste",
-            imports: imports.map((a) => a.title),
+            imports: imports.map((a) => ({ title: a.action.title, choice: a.choice })),
             onApply: (selected) =>
               void this.apply(
                 p,
-                imports.filter((_a, i) => selected.includes(i)),
+                imports.filter((_a, i) => selected.includes(i)).map((a) => a.action),
               ),
             onClose: () => {
               if (this.pending === p) this.cancel();

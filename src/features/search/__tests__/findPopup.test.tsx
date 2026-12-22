@@ -392,6 +392,38 @@ describe("Find in Files popup", () => {
     expect(screen.getByRole("button", { name: "Open in Find Window" })).toBeEnabled();
   });
 
+  it.each(["Match Case", "Words", "Regex"])("clicking %s keeps focus in the search field", async (name) => {
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(false, { query: "order" }));
+    await settle();
+    field().focus();
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    screen.getByRole("button", { name }).dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+  });
+
+  it("clicking the file mask checkbox returns focus to the search field", async () => {
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(false, { query: "order" }));
+    await settle();
+    const checkbox = screen.getByRole("checkbox", { name: "File mask:" });
+    checkbox.focus();
+    fireEvent.click(checkbox, { detail: 1 });
+    expect(checkbox).toBeChecked();
+    expect(field()).toHaveFocus();
+  });
+
+  it("toggling the file mask with Space keeps focus on the checkbox", async () => {
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(false, { query: "order" }));
+    await settle();
+    const checkbox = screen.getByRole("checkbox", { name: "File mask:" });
+    checkbox.focus();
+    fireEvent.click(checkbox, { detail: 0 });
+    expect(checkbox).toBeChecked();
+    expect(checkbox).toHaveFocus();
+  });
+
   it("clicking a scope tab keeps focus in the search field", async () => {
     render(<FindInFilesOverlay />);
     act(() => showFindPopup(false, { query: "order" }));
@@ -401,6 +433,49 @@ describe("Find in Files popup", () => {
     expect(down.defaultPrevented).toBe(true);
     fireEvent.click(screen.getByRole("tab", { name: "Module" }));
     expect(useFindPopup.getState().scopeTab).toBe("module");
+  });
+
+  it.each([
+    ["file mask checkbox", () => screen.getByRole("checkbox", { name: "File mask:" })],
+    ["file mask input", () => screen.getByLabelText("File mask")],
+    ["search field", field],
+  ] as const)("clicking a result with focus on the %s lets ↓ select the next result", async (_, control) => {
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(false, { query: "order" }));
+    await settle();
+    const rows = within(screen.getByRole("listbox", { name: "Matches" })).getAllByRole("option");
+    control().focus();
+    expect(control()).toHaveFocus();
+    fireEvent.mouseDown(rows[1]!);
+    fireEvent.click(rows[1]!, { detail: 1 });
+    expect(selectedRows()[0]).toBe(rows[1]);
+    expect.soft(field()).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    expect(rows[2]).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("clicking empty space in the results returns focus to the search field", async () => {
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(false, { query: "order" }));
+    await settle();
+    screen.getByLabelText("File mask").focus();
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    screen.getByRole("listbox", { name: "Matches" }).dispatchEvent(down);
+    expect.soft(down.defaultPrevented).toBe(true);
+    expect(field()).toHaveFocus();
+  });
+
+  it("clicking a result returns focus to the replacement field if it was last focused", async () => {
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(true, { query: "order" }));
+    await settle();
+    const replace = screen.getByLabelText("Replace with");
+    replace.focus();
+    screen.getByRole("checkbox", { name: "File mask:" }).focus();
+    const row = within(screen.getByRole("listbox", { name: "Matches" })).getAllByRole("option")[1]!;
+    fireEvent.mouseDown(row);
+    fireEvent.click(row, { detail: 1 });
+    expect(replace).toHaveFocus();
   });
 
   it("closing remembers the search text", async () => {

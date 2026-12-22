@@ -49,6 +49,7 @@ pub struct PickAtCall {
 /// A task the plugin began.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MockTask {
+    pub detached_id: Option<String>,
     pub title: String,
     /// `(done, total, message)` reports, in order.
     pub reports: Vec<(u32, Option<u32>, Option<String>)>,
@@ -68,6 +69,7 @@ struct WebSocketState {
     project: String,
     request: crate::host::WebSocketRequest,
     sent: Vec<Vec<u8>>,
+    sent_text: Vec<String>,
     incoming: VecDeque<Vec<u8>>,
     closed: bool,
 }
@@ -78,7 +80,10 @@ pub struct MockWebSocket {
     pub id: u64,
     pub project: String,
     pub request: crate::host::WebSocketRequest,
+    /// Binary frames, from `WebSocket::send`.
     pub sent: Vec<Vec<u8>>,
+    /// Text frames, from `WebSocket::send_text`.
+    pub sent_text: Vec<String>,
     pub closed: bool,
 }
 
@@ -151,6 +156,7 @@ struct State {
     editor: Option<Editor>,
     selected_paths: Vec<String>,
     git_action_context: Option<GitActionContext>,
+    git_action_commits: Vec<GitActionCommit>,
     notifications: Vec<Notification>,
     action_notifications: Vec<ActionNotification>,
     project_notifications: Vec<(String, ActionNotification)>,
@@ -182,6 +188,7 @@ struct State {
     watched_paths: Vec<String>,
     /// Pending [`crate::host::schedule`] timers: id → delay in milliseconds.
     timers: BTreeMap<String, u32>,
+    call_budget: Option<CallBudget>,
     tasks: Vec<MockTask>,
     vcs: Option<RepositoryStatus>,
     repositories: Vec<RepositoryInfo>,
@@ -189,12 +196,17 @@ struct State {
     commit: Option<CommitDraft>,
     fetches: u32,
     fetch_error: Option<Error>,
+    /// Conflicted files, by project-relative path, until `vcs_mark_resolved`.
+    conflicts: BTreeSet<String>,
+    /// Paths `vcs_mark_resolved` marked resolved, in call order.
+    resolved: Vec<String>,
     clipboard: Option<String>,
     clipboard_image: Option<Vec<u8>>,
     unattended: bool,
     opened_urls: Vec<String>,
     opened_projects: Vec<(String, bool)>,
     answers: VecDeque<Option<Vec<String>>>,
+    pick_queries: VecDeque<(String, Option<String>)>,
     revealed_views: Vec<String>,
     view_badges: BTreeMap<String, String>,
     opened_settings: Vec<Option<String>>,
@@ -217,6 +229,7 @@ struct State {
     maven_reloads: u32,
     maven_runs: Vec<MavenRunRequest>,
     project_structure: Option<ProjectStructure>,
+    script_libraries: Option<ScriptLibraries>,
     sdks: Vec<SdkInfo>,
     artifacts: Vec<ArtifactInfo>,
     blame: BTreeMap<String, Vec<BlameLine>>,
@@ -227,6 +240,8 @@ struct State {
     styled_decorations: BTreeMap<(String, String), Vec<StyledDecoration>>,
     actionable_decorations: BTreeMap<(String, String), Vec<ActionableDecoration>>,
     inline_labels: BTreeMap<(String, String), Vec<InlineLabel>>,
+    font_decorations: BTreeMap<(String, String), Vec<FontDecoration>>,
+    font_labels: BTreeMap<(String, String), Vec<FontInlineLabel>>,
     file_decorations: BTreeMap<(String, String), FileDecoration>,
     file_notes: BTreeMap<(String, String), (String, Option<String>)>,
     file_icons: BTreeMap<(String, String), (String, Option<String>)>,
@@ -310,6 +325,7 @@ struct State {
     locations: Vec<(String, u32, u32)>,
     settings: BTreeMap<String, String>,
     locale: Option<String>,
+    appearance: Appearance,
     http_environments: BTreeMap<String, String>,
 }
 
@@ -392,6 +408,7 @@ impl MockHost {
                 project: socket.project.clone(),
                 request: socket.request.clone(),
                 sent: socket.sent.clone(),
+                sent_text: socket.sent_text.clone(),
                 closed: socket.closed,
             })
             .collect()
@@ -501,6 +518,11 @@ impl MockHost {
     pub fn project_structure(&self) -> Option<ProjectStructure> {
         self.state.borrow().project_structure.clone()
     }
+    /// The script libraries last set with [`crate::Project::set_script_libraries`]; `None` before
+    /// the first call or after an empty one.
+    pub fn script_libraries(&self) -> Option<ScriptLibraries> {
+        self.state.borrow().script_libraries.clone()
+    }
     /// Simulates Restricted Mode for new VCS read APIs.
     pub fn set_restricted(&self, restricted: bool) {
         self.state.borrow_mut().restricted = restricted;
@@ -522,6 +544,14 @@ impl MockHost {
     }
     pub fn actionable_decorations(&self) -> BTreeMap<(String, String), Vec<ActionableDecoration>> {
         self.state.borrow().actionable_decorations.clone()
+    }
+    /// Font decoration snapshots (API 1.26) keyed by (set id, absolute path).
+    pub fn font_decorations(&self) -> BTreeMap<(String, String), Vec<FontDecoration>> {
+        self.state.borrow().font_decorations.clone()
+    }
+    /// Font inline label snapshots (API 1.26) keyed by (set id, absolute path).
+    pub fn font_labels(&self) -> BTreeMap<(String, String), Vec<FontInlineLabel>> {
+        self.state.borrow().font_labels.clone()
     }
     /// Tree decoration snapshots keyed by (set id, absolute path).
     pub fn file_decorations(&self) -> BTreeMap<(String, String), FileDecoration> {
@@ -670,6 +700,24 @@ impl MockHost {
         self
     }
 
+    /// Populates the `git.log.context` commit selection returned by the mock invocation.
+    /// Also fills `git_action_context` with the commits' deduplicated repositories if unset.
+    pub fn with_git_action_commits(self, commits: Vec<GitActionCommit>) -> Self {
+        let mut state = self.state.borrow_mut();
+        if state.git_action_context.is_none() && !commits.is_empty() {
+            let mut repositories = Vec::new();
+            for commit in &commits {
+                if !repositories.contains(&commit.repository) {
+                    repositories.push(commit.repository.clone());
+                }
+            }
+            state.git_action_context = Some(GitActionContext { repositories, branch: None });
+        }
+        state.git_action_commits = commits;
+        drop(state);
+        self
+    }
+
     /// Revision comparisons requested through the mock host, in order.
     pub fn revision_comparisons(&self) -> Vec<RevisionComparison> {
         self.state.borrow().revision_comparisons.clone()
@@ -802,6 +850,11 @@ impl MockHost {
         self.state.borrow().subscriptions.clone()
     }
 
+    /// Sets a fixed snapshot for `host::call_budget`. The mock does not run a clock.
+    pub fn set_call_budget(&self, answer_ms: Option<u32>, interrupt_ms: u32) {
+        self.state.borrow_mut().call_budget = Some(CallBudget { answer_ms, interrupt_ms });
+    }
+
     pub fn tasks(&self) -> Vec<MockTask> {
         self.state.borrow().tasks.clone()
     }
@@ -809,7 +862,9 @@ impl MockHost {
     /// The user cancels every open task.
     pub fn cancel_tasks(&self) {
         for t in &mut self.state.borrow_mut().tasks {
-            t.cancelled = true;
+            if !t.ended {
+                t.cancelled = true;
+            }
         }
     }
 
@@ -858,6 +913,11 @@ impl MockHost {
     pub fn answer_next_prompt(&self, answer: Option<&[&str]>) {
         let answer = answer.map(|a| a.iter().map(|&s| s.to_owned()).collect());
         self.state.borrow_mut().answers.push_back(answer);
+    }
+
+    /// Script a lookup before the next search picker's final answer.
+    pub fn queue_pick_query(&self, text: &str, cursor: Option<&str>) {
+        self.state.borrow_mut().pick_queries.push_back((text.to_owned(), cursor.map(str::to_owned)));
     }
 
     /// Views brought forward with [`crate::host::reveal_view`], in order.
@@ -933,6 +993,16 @@ impl MockHost {
         self.state.borrow().fetches
     }
 
+    /// Files in conflict (project-relative paths): what `Project::vcs_mark_resolved` accepts.
+    pub fn set_conflicts(&self, paths: &[&str]) {
+        self.state.borrow_mut().conflicts = paths.iter().map(|p| (*p).to_owned()).collect();
+    }
+
+    /// Project-relative paths `Project::vcs_mark_resolved` marked resolved, in call order.
+    pub fn resolved_conflicts(&self) -> Vec<String> {
+        self.state.borrow().resolved.clone()
+    }
+
     /// Diagnostics the plugin published, per path.
     pub fn diagnostics(&self) -> BTreeMap<String, Vec<Diagnostic>> {
         self.state.borrow().diagnostics.clone()
@@ -987,6 +1057,18 @@ impl MockHost {
     ) -> Option<crate::providers::CompletionList> {
         let document = self.provider_document()?;
         Some(provider.completion_list(&document, at, trigger))
+    }
+
+    /// Asks a provider for ghost text at `at` in the mock editor's document, as the host
+    /// does: [`Providers::inline_completions`](crate::providers::Providers::inline_completions),
+    /// keeping the first 8. `None` without an editor.
+    pub fn inline_completions(
+        &self,
+        provider: &mut impl crate::providers::Providers,
+        at: crate::Position,
+    ) -> Option<Vec<crate::providers::InlineSuggestion>> {
+        let document = self.provider_document()?;
+        Some(provider.inline_completions(&document, at).into_iter().take(8).collect())
     }
 
     /// Runs a diagnostics provider against the current mock editor snapshot.
@@ -1251,6 +1333,11 @@ impl MockHost {
     /// The UI language [`crate::host::locale`] reports (`en` by default).
     pub fn set_locale(&self, tag: &str) {
         self.state.borrow_mut().locale = Some(tag.into());
+    }
+
+    /// The appearance [`crate::host::appearance`] reports ([`Appearance::Light`] by default).
+    pub fn set_appearance(&self, appearance: Appearance) {
+        self.state.borrow_mut().appearance = appearance;
     }
 
     /// Registers the result of a stable action or plugin command.
@@ -1695,6 +1782,10 @@ pub mod current {
         with(|s| s.locale.clone().unwrap_or_else(|| "en".into()))
     }
 
+    pub fn appearance() -> Appearance {
+        with(|s| s.appearance)
+    }
+
     pub fn http_environment(path: Option<&str>) -> Option<String> {
         with(|s| {
             if let Some(p) = path
@@ -1772,6 +1863,21 @@ pub mod current {
             Some(keys) if keys.len() > 1 => Err(Error::Invalid("more than one item chosen".into())),
             keys => Ok(keys.and_then(|keys| keys.into_iter().next())),
         }
+    }
+
+    pub fn pick_search(
+        title: &str,
+        initial: &[PickItem],
+        multiple: bool,
+        mut search: impl FnMut(&str, Option<&str>) -> Result<crate::PickPage, Error>,
+    ) -> Result<Option<Vec<String>>, Error> {
+        let mut items = initial.to_vec();
+        while let Some((text, cursor)) = with(|s| s.pick_queries.pop_front()) {
+            if let Ok(page) = search(&text, cursor.as_deref()) {
+                items.extend(page.items);
+            }
+        }
+        if multiple { pick_many(title, &items) } else { Ok(pick(title, &items)?.map(|key| vec![key])) }
     }
 
     pub fn pick_many(_title: &str, items: &[PickItem]) -> Result<Option<Vec<String>>, Error> {
@@ -2180,6 +2286,10 @@ pub mod current {
         with(|s| require(s, "vcs.read").ok().and_then(|()| s.git_action_context.clone()))
     }
 
+    pub fn invocation_git_action_commits(_: InvocationRef<'_>) -> Vec<GitActionCommit> {
+        with(|s| require(s, "vcs.read").ok().map(|()| s.git_action_commits.clone()).unwrap_or_default())
+    }
+
     pub fn editor_path(_: &EditorRes) -> String {
         editor(|_, e| e.path.clone())
     }
@@ -2435,18 +2545,24 @@ pub mod current {
             s.styled_decorations.clone(),
             s.actionable_decorations.clone(),
             s.inline_labels.clone(),
+            s.font_decorations.clone(),
+            s.font_labels.clone(),
         );
         s.decorations.remove(&key);
         s.markdown_decorations.remove(&key);
         s.styled_decorations.remove(&key);
         s.actionable_decorations.remove(&key);
         s.inline_labels.remove(&key);
+        s.font_decorations.remove(&key);
+        s.font_labels.remove(&key);
         insert(s, key);
         let names = (s.decorations.keys())
             .chain(s.markdown_decorations.keys())
             .chain(s.styled_decorations.keys())
             .chain(s.actionable_decorations.keys())
             .chain(s.inline_labels.keys())
+            .chain(s.font_decorations.keys())
+            .chain(s.font_labels.keys())
             .map(|(set, _)| set)
             .collect::<BTreeSet<_>>()
             .len();
@@ -2454,10 +2570,19 @@ pub mod current {
             + per_file(&s.markdown_decorations, path)
             + per_file(&s.styled_decorations, path)
             + per_file(&s.actionable_decorations, path)
-            + per_file(&s.inline_labels, path);
+            + per_file(&s.inline_labels, path)
+            + per_file(&s.font_decorations, path)
+            + per_file(&s.font_labels, path);
         if set.is_empty() || set.len() > 128 || names > 50 || count > 10_000 {
-            (s.decorations, s.markdown_decorations, s.styled_decorations, s.actionable_decorations, s.inline_labels) =
-                saved;
+            (
+                s.decorations,
+                s.markdown_decorations,
+                s.styled_decorations,
+                s.actionable_decorations,
+                s.inline_labels,
+                s.font_decorations,
+                s.font_labels,
+            ) = saved;
             return Err(Error::Invalid("decoration limit".into()));
         }
         Ok(())
@@ -2562,6 +2687,69 @@ pub mod current {
             })
         })
     }
+    fn font(font: &mut Option<DecorationFont>) -> Result<(), Error> {
+        if let Some(f) = font {
+            if let Some(size) = f.size_percent
+                && !(50..=200).contains(&size)
+            {
+                return Err(Error::Invalid("decoration font size must be 50-200 percent".into()));
+            }
+            if f.family.is_none() && f.size_percent.is_none() && f.weight.is_none() && f.style.is_none() {
+                *font = None;
+            }
+        }
+        Ok(())
+    }
+    pub fn set_font_decorations(path: &str, set: &str, items: &[FontDecoration]) -> Result<(), Error> {
+        with(|s| {
+            require(s, "project.read")?;
+            let path = decoration_path(s, path)?;
+            let mut kept = Vec::new();
+            for item in items {
+                let mut item = item.clone();
+                if let Some(c) = &mut item.colors {
+                    c.foreground = c.foreground.as_deref().map(color).transpose()?;
+                    c.background = c.background.as_deref().map(color).transpose()?;
+                }
+                item.colors = item.colors.filter(|c| c.foreground.is_some() || c.background.is_some());
+                check_card_actions(&item.actions)?;
+                font(&mut item.font)?;
+                if style(&item.style) || (item.style.is_empty() && (item.colors.is_some() || item.font.is_some())) {
+                    kept.push(item);
+                }
+            }
+            replace_decorations(s, set, &path, |s, key| {
+                s.font_decorations.insert(key, kept);
+            })
+        })
+    }
+    pub fn set_font_labels(path: &str, set: &str, items: &[FontInlineLabel]) -> Result<(), Error> {
+        with(|s| {
+            require(s, "project.read")?;
+            let path = decoration_path(s, path)?;
+            let mut kept = Vec::new();
+            for item in items {
+                let mut item = item.clone();
+                let n = item.text.chars().count();
+                if !(1..=8).contains(&n)
+                    || item.text.trim().is_empty()
+                    || item.text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                {
+                    return Err(Error::Invalid("a label is 1-8 characters on one line".into()));
+                }
+                if let Some(c) = &mut item.colors {
+                    c.foreground = c.foreground.as_deref().map(color).transpose()?;
+                    c.background = c.background.as_deref().map(color).transpose()?;
+                }
+                item.colors = item.colors.filter(|c| c.foreground.is_some() || c.background.is_some());
+                font(&mut item.font)?;
+                kept.push(item);
+            }
+            replace_decorations(s, set, &path, |s, key| {
+                s.font_labels.insert(key, kept);
+            })
+        })
+    }
     fn check_card_actions(actions: &[CardAction]) -> Result<(), Error> {
         if actions.len() > 4 {
             return Err(Error::Invalid("at most 4 actions per decoration".into()));
@@ -2587,6 +2775,8 @@ pub mod current {
             s.styled_decorations.retain(|(id, _), _| id != set);
             s.actionable_decorations.retain(|(id, _), _| id != set);
             s.inline_labels.retain(|(id, _), _| id != set);
+            s.font_decorations.retain(|(id, _), _| id != set);
+            s.font_labels.retain(|(id, _), _| id != set);
             Ok(())
         })
     }
@@ -2766,6 +2956,21 @@ pub mod current {
                 return Err(e);
             }
             s.fetches += 1;
+            Ok(())
+        })
+    }
+
+    pub fn vcs_mark_resolved(p: &ProjectRes, path: &str) -> Result<(), Error> {
+        with(|s| {
+            require(s, "vcs.write")?;
+            if s.restricted {
+                return Err(Error::Failed("project is in Restricted Mode".into()));
+            }
+            let rel = rel_in_root(p, path)?.to_owned();
+            if !s.conflicts.remove(&rel) {
+                return Err(Error::Invalid(format!("{path} is not in conflict")));
+            }
+            s.resolved.push(rel);
             Ok(())
         })
     }
@@ -3343,6 +3548,7 @@ pub mod current {
                     project: project.root.clone(),
                     request,
                     sent: Vec::new(),
+                    sent_text: Vec::new(),
                     incoming: VecDeque::new(),
                     closed: false,
                 },
@@ -3362,6 +3568,18 @@ pub mod current {
                 .filter(|socket| !socket.closed)
                 .ok_or_else(|| Error::NotFound("WebSocket connection".into()))?;
             socket.sent.push(bytes.to_vec());
+            Ok(())
+        })
+    }
+
+    pub fn websocket_send_text(connection: &WebSocketRes, text: &str) -> Result<(), Error> {
+        with(|s| {
+            let socket = s
+                .websockets
+                .get_mut(connection)
+                .filter(|socket| !socket.closed)
+                .ok_or_else(|| Error::NotFound("WebSocket connection".into()))?;
+            socket.sent_text.push(text.into());
             Ok(())
         })
     }
@@ -3873,6 +4091,23 @@ pub mod current {
                 return Err(Error::Denied("project is not trusted".into()));
             }
             s.project_structure = (*structure != ProjectStructure::default()).then(|| structure.clone());
+            Ok(())
+        })
+    }
+    /// Checks the names only: the host also refuses files that are missing or not readable.
+    pub fn set_script_libraries(_project: &ProjectRes, libraries: &ScriptLibraries) -> Result<(), Error> {
+        with(|s| {
+            require(s, "project.structure")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            for file in &libraries.files {
+                check_absolute(file)?;
+                if !(file.ends_with(".d.ts") || file.ends_with(".js")) {
+                    return Err(Error::Invalid(format!("{file}: not a .d.ts or .js file")));
+                }
+            }
+            s.script_libraries = (*libraries != ScriptLibraries::default()).then(|| libraries.clone());
             Ok(())
         })
     }
@@ -4738,10 +4973,25 @@ pub mod current {
         })
     }
 
+    pub fn call_budget() -> CallBudget {
+        with(|s| s.call_budget.unwrap_or(CallBudget { answer_ms: None, interrupt_ms: 5000 }))
+    }
+
     pub fn begin_task(title: &str, _cancellable: bool) -> TaskRes {
         with(|s| {
             s.tasks.push(MockTask { title: title.into(), ..MockTask::default() });
             MockTaskRes { index: s.tasks.len() - 1 }
+        })
+    }
+
+    pub fn begin_detached_task(id: &str, title: &str) -> Result<TaskRes, Error> {
+        with(|s| {
+            let open = s.tasks.iter().filter(|t| !t.ended).filter_map(|t| t.detached_id.as_deref());
+            if !(1..=128).contains(&id.len()) || open.clone().any(|key| key == id) || open.count() >= 4 {
+                return Err(Error::Invalid("invalid or unavailable detached task id".into()));
+            }
+            s.tasks.push(MockTask { detached_id: Some(id.into()), title: title.into(), ..MockTask::default() });
+            Ok(MockTaskRes { index: s.tasks.len() - 1 })
         })
     }
 
@@ -4773,6 +5023,18 @@ fn glob_match(glob: &str, path: &str) -> bool {
 mod tests {
     use super::*;
     use crate::host::{self, WebSocket, WebSocketRequest};
+
+    #[test]
+    fn call_budget_is_a_fixed_snapshot_without_capabilities() {
+        let mock = MockHost::install().with_capabilities(&[]);
+        assert_eq!(host::call_budget(), CallBudget { answer_ms: None, interrupt_ms: 5000 });
+        mock.set_call_budget(Some(0), 450);
+        for _ in 0..2 {
+            assert_eq!(host::call_budget(), CallBudget { answer_ms: Some(0), interrupt_ms: 450 });
+        }
+        mock.set_call_budget(None, 0);
+        assert_eq!(host::call_budget(), CallBudget { answer_ms: None, interrupt_ms: 0 });
+    }
 
     #[test]
     fn install_grants_every_capability_the_mock_checks_by_name() {
@@ -4808,12 +5070,14 @@ mod tests {
         )
         .unwrap();
         socket.send(b"outbound").unwrap();
+        socket.send_text("outbound text").unwrap();
         mock.push_websocket_message(socket.id(), b"inbound").unwrap();
         assert_eq!(socket.drain(8).unwrap().messages, [b"inbound"]);
 
         let recorded = &mock.websockets()[0];
         assert_eq!(recorded.request.headers[0].1, "Bearer member-secret");
         assert_eq!(recorded.sent, [b"outbound"]);
+        assert_eq!(recorded.sent_text, ["outbound text"]);
 
         mock.close_websocket(socket.id()).unwrap();
         assert!(socket.drain(8).unwrap().closed);
@@ -4928,6 +5192,14 @@ mod tests {
         assert_eq!(host::pick("Pick", &items).unwrap().as_deref(), Some("b"));
         mock.answer_next_prompt(Some(&["a", "b"]));
         assert_eq!(host::pick_many("Pick", &items).unwrap(), Some(vec!["a".to_owned(), "b".to_owned()]));
+        mock.queue_pick_query("other", None);
+        mock.answer_next_prompt(Some(&["a", "other"]));
+        let picked = host::pick_search("Find", &items, true, |text, cursor| {
+            assert!(cursor.is_none());
+            Ok(crate::PickPage { items: vec![PickItem::new(text, text)], next: None })
+        })
+        .unwrap();
+        assert_eq!(picked.unwrap(), ["a", "other"]);
         mock.answer_next_prompt(Some(&["zzz"]));
         assert!(matches!(host::pick_many("Pick", &items), Err(Error::Invalid(_))));
         mock.answer_next_prompt(Some(&["x.txt"]));
@@ -4945,6 +5217,9 @@ mod tests {
         assert_eq!(host::locale(), "en");
         mock.set_locale("zh-CN");
         assert_eq!(host::locale(), "zh-CN");
+        assert_eq!(host::appearance(), Appearance::Light);
+        mock.set_appearance(Appearance::Dark);
+        assert_eq!(host::appearance(), Appearance::Dark);
         {
             let task = host::begin_task("Work", true);
             task.report(1, Some(2), None);
@@ -4952,6 +5227,20 @@ mod tests {
             assert!(task.is_cancelled());
         }
         assert!(mock.tasks()[0].ended);
+    }
+
+    #[test]
+    fn detached_tasks_hold_their_ids_until_dropped() {
+        let mock = MockHost::install().with_capabilities(&[]);
+        let task = host::begin_detached_task("build", "Build").unwrap();
+        task.report(1, Some(2), None);
+        mock.cancel_tasks();
+        assert!(task.is_cancelled());
+        assert_eq!(mock.tasks()[0].reports, [(1, Some(2), None)]);
+        assert!(matches!(host::begin_detached_task("build", "Again"), Err(Error::Invalid(_))));
+        drop(task);
+        assert!(mock.tasks()[0].ended);
+        assert!(host::begin_detached_task("build", "Again").is_ok());
     }
 
     #[test]
@@ -5465,6 +5754,28 @@ mod project_ui_tests {
         assert_eq!(mock.project_structure(), Some(structure));
         proj.set_structure(&Default::default()).unwrap();
         assert_eq!(mock.project_structure(), None);
+    }
+
+    #[test]
+    fn script_libraries_are_recorded_and_need_their_capability() {
+        let libraries = crate::ScriptLibraries {
+            files: vec!["/types/host.d.ts".into()],
+            lib: vec!["ES2020".into()],
+            shared_globals: true,
+        };
+        let mock = MockHost::install().with_capabilities(&["project.read"]);
+        let proj = mock.invocation().project().unwrap();
+        assert!(matches!(proj.set_script_libraries(&libraries), Err(Error::Denied(c)) if c == "project.structure"));
+        let mock = MockHost::install().with_capabilities(&["project.structure"]);
+        let proj = mock.invocation().project().unwrap();
+        for file in ["types/host.d.ts", "/types/host.css"] {
+            let bad = crate::ScriptLibraries { files: vec![file.into()], ..Default::default() };
+            assert!(matches!(proj.set_script_libraries(&bad), Err(Error::Invalid(_))), "{file}");
+        }
+        proj.set_script_libraries(&libraries).unwrap();
+        assert_eq!(mock.script_libraries(), Some(libraries));
+        proj.set_script_libraries(&Default::default()).unwrap();
+        assert_eq!(mock.script_libraries(), None);
     }
 
     #[test]

@@ -46,17 +46,22 @@ openidea .                              # 把当前文件夹作为项目打开
 openidea src/main.rs README.md          # 打开文件
 openidea --line 12 --column 5 src/main.rs
 openidea src/main.rs:12:5               # 同上，写成 path:line:column
+openidea --new-window notes.md          # 在独立窗口中打开文件
 openidea diff before.txt after.txt      # 比较两个文件
 openidea                                # 把 OpenIDEA 窗口切到前台
 ```
 
-- 文件夹作为项目打开。文件在包含它的项目窗口中打开；没有已打开的项目包含它时单独打开。
+- 文件夹作为项目打开。文件在包含它的项目窗口中打开；没有已打开的项目包含它时，在当前活动的项目窗口中打开；没有打开任何项目时单独打开。
 - 行号和列号从 1 开始。`--line` 和 `--column` 作用于紧随其后的路径。
 - 只有当不存在完全同名的文件时，`path:line` 和 `path:line:column` 才会被解析为位置。
 - 相对路径相对于当前目录解析。
 - 文件名以 `-` 开头，或者文件名就是 `diff` 时，在它前面加 `--`。
 
 ## 选项
+
+<ParamField path="--new-window">
+  在独立窗口中打开文件，即使当前有活动的项目窗口。已打开的文件夹仍使用原来的窗口。
+</ParamField>
 
 <ParamField path="--line <n>">把光标放在下一个文件的第 `n` 行。</ParamField>
 

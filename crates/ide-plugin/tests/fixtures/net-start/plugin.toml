@@ -1,7 +1,7 @@
 id = "net-start"
 name = "Non-blocking HTTP requests"
 version = "0.1.0"
-engines.openidea = "^1.25"
+engines.openidea = "^1.26"
 wasm = "dist/plugin.wasm"
 activation = ["on-command:*"]
 

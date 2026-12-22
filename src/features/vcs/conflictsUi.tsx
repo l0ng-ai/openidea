@@ -15,7 +15,7 @@ import {
   showContextMenu,
   T,
 } from "@/ui";
-import { editorService, notifications } from "@/workbench/contributions";
+import { editorService, notifications, useMergeEditors } from "@/workbench/contributions";
 import { blockAt, parseConflicts, resolutionText, type Resolution } from "./conflicts";
 import { confirmDialog, openDialog } from "./dialogs";
 import { mergeConflictSession, type MergeConflictSession } from "./mergeCompletion";
@@ -24,9 +24,19 @@ import { baseName, dirName, effectiveKind, relTo, stashLabel, stripSlash } from 
 import { controlLabel, controlOperation, inProgress, operationTitle } from "./operations";
 import { runOp, saveAll } from "./ops";
 import { executeAction } from "@/platform/actions";
-import { conflictedFiles, currentRepoRoot, refreshNow, repoOf, useVcs, vcsKindOf, type VcsState } from "./store";
+import {
+  conflictedFiles,
+  currentRepoRoot,
+  markConflictsResolved,
+  refreshNow,
+  repoOf,
+  useVcs,
+  vcsKindOf,
+  type VcsState,
+} from "./store";
 import styles from "./ConflictsDialog.module.css";
 import { tx } from "@/platform/i18n";
+import { workflowSettings } from "@/platform/workflowSettings";
 
 export interface UnstashConflictContext {
   repo: string;
@@ -159,8 +169,26 @@ export async function revertResolved(paths: string[]) {
   });
 }
 
+/**
+ * Opens conflicted `path` in the merge editor chosen in Settings (`vcs.mergeEditor`): a plugin's
+ * while it is enabled and takes the file, otherwise the built-in one.
+ */
 export function openMergeEditor(path: string) {
-  void editorService().openInput(mergeInput(stripSlash(path)), { focus: true });
+  const file = stripSlash(path);
+  const chosen = workflowSettings().vcs.mergeEditor;
+  const contributed = chosen ? useMergeEditors.getState().editors.get(chosen) : undefined;
+  if (contributed?.accepts(file)) {
+    void contributed.open(file);
+    return;
+  }
+  void editorService().openInput(mergeInput(file), { focus: true });
+}
+
+/** A plugin's merge editor marked `path` resolved: what the built-in editor's Apply does next. */
+export async function mergeResolved(path: string) {
+  if (!repoOf(path)) return;
+  await refreshNow();
+  showRemainingConflicts(path);
 }
 
 /** Accept Yours / Accept Theirs for whole conflicted files. */
@@ -182,6 +210,7 @@ export async function acceptConflictSide(files: readonly string[], side: Conflic
     async () => {
       await saveAll();
       await call(commands.vcsAcceptConflictSide(paths, side));
+      markConflictsResolved(paths);
       return true;
     },
     { success: count === 1 ? tx`${baseName(path)} resolved` : tx`${count} files resolved` },
@@ -253,6 +282,15 @@ function ConflictsDialog({
   const operationRoot = mergeRoot ?? (repositories ? repo : null);
   const head = useVcs((s) => (operationRoot ? s.heads[operationRoot]?.head : s.branch?.head) ?? null);
   const [selection, setSelection] = useState<{ lead: string; anchor: string; keys: ReadonlySet<string> | null }>();
+  const [accepting, setAccepting] = useState(false);
+  const accept = async (side: ConflictSide) => {
+    setAccepting(true);
+    await acceptConflictSide(
+      conflicts.map((f) => f.path),
+      side,
+    );
+    setAccepting(false);
+  };
   const unresolved = new Set(files.map((f) => stripSlash(f.path)));
   const resolvedPaths = stash
     ? []
@@ -420,31 +458,15 @@ function ConflictsDialog({
               <Button onClick={() => void executeAction("vcs.revertResolved", restore)}>Revert Resolved</Button>
             ) : (
               <>
-                <Button
-                  disabled={!canAccept}
-                  onClick={() =>
-                    void acceptConflictSide(
-                      conflicts.map((f) => f.path),
-                      "ours",
-                    )
-                  }
-                >
+                <Button disabled={!canAccept || accepting} onClick={() => void accept("ours")}>
                   Accept Yours
                 </Button>
-                <Button
-                  disabled={!canAccept}
-                  onClick={() =>
-                    void acceptConflictSide(
-                      conflicts.map((f) => f.path),
-                      "theirs",
-                    )
-                  }
-                >
+                <Button disabled={!canAccept || accepting} onClick={() => void accept("theirs")}>
                   Accept Theirs
                 </Button>
                 <Button
                   variant={canConclude ? "secondary" : "primary"}
-                  disabled={!mergeable}
+                  disabled={!mergeable || accepting}
                   onClick={() => merge && edit(merge.path)}
                 >
                   Merge…

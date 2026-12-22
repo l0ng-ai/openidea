@@ -78,6 +78,7 @@ import {
   showApplicationUpdate,
   updateOnDeactivation,
   updatableSessions,
+  updateClasses,
   useApplicationUpdates,
 } from "./applicationUpdate";
 const outputs = { classFiles: ["/out/A.class"], outputDirs: ["/out"] };
@@ -159,6 +160,19 @@ describe("Tomcat application updates", () => {
     });
     expect(mocks.update).not.toHaveBeenCalled();
     expect(mocks.build).not.toHaveBeenCalled();
+  });
+  it("updates the deployment for the debugger's reload without redeploying a refused change", async () => {
+    mocks.sync.mockResolvedValue(outputs);
+    mocks.state.sessions = [{ ...session, status: "running" }];
+    await updateClasses("tomcat:other");
+    expect(mocks.sync).not.toHaveBeenCalled();
+    await updateClasses("tomcat:one");
+    expect(mocks.sync).toHaveBeenCalledWith(session.config, false);
+    expect(mocks.action).toHaveBeenCalledWith("debug.reloadChangedClasses", {
+      configId: "tomcat:one",
+      built: true,
+      ...outputs,
+    });
   });
   it("requests a reload without overwriting synced classes with an older WAR", async () => {
     mocks.sync.mockResolvedValue(outputs);

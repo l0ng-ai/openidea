@@ -321,7 +321,7 @@ mod tests {
             return;
         };
         let tmp = tempfile::tempdir().unwrap();
-        let parent = dunce::canonicalize(tmp.path()).unwrap();
+        let parent = ide_core::canonicalize(tmp.path()).unwrap();
         let project = parent.join("app");
         std::fs::create_dir(&project).unwrap();
         let read = || status_with(&project, Some(&dotnet));

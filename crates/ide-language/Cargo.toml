@@ -62,6 +62,8 @@ tree-sitter-graphql = "0.3.0"
 tree-sitter-prisma-io = "1.6.0"
 tree-sitter-gdscript = "6.1.0"
 tree-sitter-odin = "1.3.0"
+tree-sitter-gleam = "1.0.0"
+tree-sitter-cfml = "0.26.47"
 
 [build-dependencies]
 blake3.workspace = true

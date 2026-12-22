@@ -2,6 +2,7 @@
 
 mod bundler_aliases;
 mod cache;
+mod cfml;
 mod configuration;
 mod external;
 mod folding;
@@ -19,6 +20,7 @@ mod python_imports;
 mod python_mentions;
 mod rearrange;
 mod rst;
+mod scala;
 mod selection;
 mod sfc;
 mod unity_yaml;
@@ -91,7 +93,7 @@ impl Grammar {
         self.highlights
             .get_or_init(|| {
                 let h = self.spec.highlights.as_ref()?;
-                highlight::HighlightQuery::new(&self.language, h.query, h.first_wins)
+                highlight::HighlightQuery::new(&self.language, self.spec.name, h.query, h.first_wins)
                     .inspect_err(|e| tracing::error!("highlights query for {} is invalid: {e}", self.spec.name))
                     .ok()
             })
@@ -178,7 +180,9 @@ impl Syntax {
         }
         self.analyze(lang, text, |g, tree, text| {
             let query = g.outline_query()?;
-            Some(outline::outline(g, query, tree, text))
+            Some(outline::outline_nested(g, query, tree, text, &|region_lang, region_text| {
+                self.outline(region_lang, region_text)
+            }))
         })
         .or_else(|| self.builtin_outline(lang, text))
         .unwrap_or_default()
@@ -240,9 +244,14 @@ impl Syntax {
 
     fn folding_with_scripts(&self, g: &Grammar, tree: &Tree, text: &str, lang: &LanguageId) -> Vec<FoldRange> {
         let mut folds = folding::folding(g.spec, g.kinds(), tree, text, self.comment_tokens(lang));
-        if g.spec.name == "html" {
+        let regions = match g.spec.name {
+            "html" => sfc::script_regions(tree, text),
+            "cfml" => cfml::script_regions(tree, text),
+            _ => Vec::new(),
+        };
+        if !regions.is_empty() {
             let lines = lines::LineIndex::new(text);
-            for region in sfc::script_regions(tree, text) {
+            for region in regions {
                 let base_line = lines.line_of(region.base) as u32;
                 folds.extend(self.folding(&region.language, &region.text).into_iter().map(|mut fold| {
                     fold.start_line += base_line;
@@ -272,10 +281,29 @@ impl Syntax {
         let mut tags = self
             .analyze(lang, text, |g, tree, text| {
                 let query = g.outline_query()?;
-                Some(outline::tags(g, query, tree, text))
+                let mut tags = outline::tags(g, query, tree, text);
+                if g.spec.name == "cfml" {
+                    tags.extend(self.script_tags(tree, text));
+                }
+                Some(tags)
             })
             .unwrap_or_default();
         tags.extend(self.web_definitions(lang, text));
+        tags
+    }
+
+    /// Tags of the `<cfscript>` blocks and script-style components of a CFML document, in
+    /// document coordinates.
+    fn script_tags(&self, tree: &Tree, text: &str) -> Vec<SymbolTag> {
+        let lines = lines::LineIndex::new(text);
+        let mut tags = Vec::new();
+        for region in cfml::script_regions(tree, text) {
+            let base = lines.pos(region.base);
+            tags.extend(self.tags(&region.language, &region.text).into_iter().map(|mut tag| {
+                tag.range = shift_range(tag.range, base);
+                tag
+            }));
+        }
         tags
     }
 
@@ -339,10 +367,11 @@ impl Syntax {
         sfc::script_regions(tree, text)
     }
 
-    /// Highlighting from the grammar's own query, or the built-in parser for
-    /// languages without a grammar; `None` without either.
+    /// Highlighting from the grammar's own query, a plugin's syntax provider, or the
+    /// built-in parser for languages without a grammar; `None` without any of them.
     pub fn highlights(&self, lang: &LanguageId, text: &str) -> Option<SyntaxHighlights> {
         self.analyze(lang, text, |g, tree, text| Some(highlight::highlights(g.highlight_query()?, tree, text)))
+            .or_else(|| external::highlights(lang, text))
             .or_else(|| self.builtin_highlights(lang, text))
             .map(SyntaxHighlights::new)
     }

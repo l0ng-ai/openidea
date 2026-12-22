@@ -1,4 +1,4 @@
-//! Requests a plugin started with `net.start` (API 1.25): they run on the plugin
+//! Requests a plugin started with `net.start` (API 1.26): they run on the plugin
 //! network runtime while the plugin's instance serves other calls, keep their
 //! outcome until the plugin polls it, and are cancelled when their handle is
 //! dropped or the plugin stops.

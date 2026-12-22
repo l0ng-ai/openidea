@@ -26,13 +26,16 @@ import {
 } from "@/editor/api";
 import {
   clearProjectViewLead,
+  clearTextEditorWrapperOverrides,
+  defaultTextEditorWrapperFor,
   getFileDecoration,
+  moveTextEditorWrapperOverrides,
   notifications,
   openFileExternally,
   opensExternally,
+  pruneClosedOptionWrapperOverrides,
   registerEditorKind,
   resolveFileEditor,
-  textEditorWrapperFor,
   uriOpenerFor,
   useContributions,
   useEditorDocuments,
@@ -576,6 +579,7 @@ export class EditorController implements SlotHost {
           this.restoredTabs.clear();
           this.restoredViews.clear();
           this.closedViews.clear();
+          clearTextEditorWrapperOverrides();
           this.projectTransition = Promise.all([
             this.releaseDocuments(documents.values()).catch((e) => this.documentError(e)),
             ...Array.from(restoredDrafts, (id) => this.ensureSlot(id)),
@@ -602,6 +606,8 @@ export class EditorController implements SlotHost {
     if (prevScope) this.projectTransition = this.restoreSession(prevScope);
     if (this.manager.backend.onFsChanged)
       this.disposers.push(this.manager.backend.onFsChanged((e) => this.onFilesRemoved(e.removed)));
+    if (this.manager.backend.onExcludedDirsChanged)
+      this.disposers.push(this.manager.backend.onExcludedDirsChanged((e) => void this.onExcludedDirsChanged(e.dirs)));
     // Back / Forward and Last Edit Location keep the places in a renamed or moved file, as in IDEA.
     this.disposers.push(
       onFilesMoved((moves) => {
@@ -609,6 +615,7 @@ export class EditorController implements SlotHost {
         this.nav.movePaths(moved);
         this.vimNav.movePaths(moved);
         this.edits.movePaths(moved);
+        moveTextEditorWrapperOverrides(moved);
       }),
     );
     if (this.manager.backend.onDiskConflict)
@@ -668,6 +675,7 @@ export class EditorController implements SlotHost {
     this.slots.clear();
     this.lastTextTabId = null;
     clearBreadcrumbOverrides();
+    clearTextEditorWrapperOverrides();
     this.selectionRequests.clear();
     this.manager.stop();
     useTabs.setState(initialTabsState(), true);
@@ -692,8 +700,24 @@ export class EditorController implements SlotHost {
 
   private onTabsChanged(prev: TabsState, next: TabsState) {
     const live = new Set<string>();
-    for (const p of Object.values(next.panes)) for (const t of p.tabs) live.add(t.id);
+    const nextFilePaths = new Set<string>();
+    for (const p of Object.values(next.panes)) {
+      for (const t of p.tabs) {
+        live.add(t.id);
+        if (t.input.kind === "file" && t.input.path) nextFilePaths.add(ipcPath(t.input.path));
+      }
+    }
+    const closedFilePaths = new Set<string>();
+    for (const p of Object.values(prev.panes)) {
+      for (const t of p.tabs) {
+        if (t.input.kind === "file" && t.input.path) {
+          const key = ipcPath(t.input.path);
+          if (!nextFilePaths.has(key)) closedFilePaths.add(key);
+        }
+      }
+    }
     pruneBreadcrumbOverrides(live);
+    pruneClosedOptionWrapperOverrides(closedFilePaths);
     for (const id of this.selectionRequests.keys()) if (!live.has(id)) this.selectionRequests.delete(id);
 
     for (const [id, slot] of this.slots) {
@@ -772,7 +796,7 @@ export class EditorController implements SlotHost {
         if (
           tab.input.kind === "image" &&
           path &&
-          textEditorWrapperFor(wrappers, path) &&
+          defaultTextEditorWrapperFor(wrappers, path) &&
           !pane.tabs.some((other) => other.id !== tab.id && other.input.key === fileKey(path))
         ) {
           paneChanged = true;
@@ -2714,6 +2738,21 @@ export class EditorController implements SlotHost {
       },
       { clearHistory: true },
     );
+  }
+
+  /** Only the folders are reported, a build changes thousands of files in them: look for the open files there. */
+  private async onExcludedDirsChanged(dirs: string[]) {
+    const { isMissing } = this.manager.backend;
+    if (!isMissing) return;
+    const open = new Set<string>();
+    for (const pane of Object.values(useTabs.getState().panes))
+      for (const { input } of pane.tabs) {
+        const { path } = input;
+        // Not the entries of an archive (`lib.jar!/A.class`), which are no files on disk.
+        if (path && !path.includes("!/") && dirs.some((dir) => path.startsWith(`${dir}/`))) open.add(path);
+      }
+    const missing = await Promise.all([...open].map(async (path) => ((await isMissing(path)) ? path : null)));
+    this.onFilesRemoved(missing.filter((path) => path !== null));
   }
 
   private onFilesRemoved(removed: string[]) {

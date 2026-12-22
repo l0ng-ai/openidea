@@ -394,6 +394,9 @@ impl LspManager {
 
     /// The HTML server for the Razor document at `path`, started if it isn't running.
     fn razor_html_server(&self, path: &Path) -> Option<Arc<Server>> {
+        if !self.may_serve(path) {
+            return None;
+        }
         let html = LanguageId::new("html");
         let cfg = self.language_servers(&html).into_iter().find(|c| c.name == HTML_SERVER)?;
         let server = self.server_for(&cfg, &html, path);

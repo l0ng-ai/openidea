@@ -13,7 +13,7 @@ pub fn project_spelling<'a>(path: &'a Path, inside: impl Fn(&Path) -> bool) -> C
     if inside(path) {
         return path.into();
     }
-    match dunce::canonicalize(path) {
+    match ide_core::canonicalize(path) {
         Ok(canonical) if inside(&canonical) => canonical.into(),
         _ => path.into(),
     }

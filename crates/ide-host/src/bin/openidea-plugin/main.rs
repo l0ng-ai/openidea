@@ -150,7 +150,7 @@ fn dir_arg(args: &[String]) -> Result<PathBuf, String> {
 }
 
 fn canonical(dir: &Path) -> Result<PathBuf, String> {
-    dunce::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))
+    ide_core::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
 // ---------------------------------------------------------------- new
@@ -242,12 +242,12 @@ fn title_case(s: &str) -> String {
 fn sdk_dependency(explicit: Option<&str>, plugin_dir: &Path) -> Result<String, String> {
     let sdk = match explicit {
         Some(p) => PathBuf::from(p),
-        None => match dunce::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")) {
+        None => match ide_core::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")) {
             Ok(tree) if plugin_dir.starts_with(&tree) => tree.join("sdk/rust/openidea-plugin"),
             _ => return Ok(format!("{{ git = \"{REPOSITORY}\", tag = \"v{}\" }}", env!("CARGO_PKG_VERSION"))),
         },
     };
-    let sdk = dunce::canonicalize(&sdk).map_err(|_| {
+    let sdk = ide_core::canonicalize(&sdk).map_err(|_| {
         format!("the plugin SDK was not found at {}; pass --sdk <path to sdk/rust/openidea-plugin>", sdk.display())
     })?;
     if !sdk.join("Cargo.toml").is_file() {
@@ -467,7 +467,7 @@ fn link(dir: &Path, add: bool) -> Result<(), String> {
         links.paths.push(dir.clone());
         dir
     } else {
-        let dir = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let dir = ide_core::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         let before = links.paths.len();
         links.paths.retain(|p| p != &dir);
         if links.paths.len() == before {
@@ -826,12 +826,12 @@ mod tests {
 
     #[test]
     fn new_plugins_depend_on_the_sdk_by_path_only_in_its_source_tree() {
-        let tree = dunce::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).unwrap();
+        let tree = ide_core::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).unwrap();
         assert_eq!(
             sdk_dependency(None, &tree.join("plugins/my/new")).unwrap(),
             "{ path = \"../../../sdk/rust/openidea-plugin\" }"
         );
-        let outside = dunce::canonicalize(std::env::temp_dir()).unwrap().join("my-plugin");
+        let outside = ide_core::canonicalize(std::env::temp_dir()).unwrap().join("my-plugin");
         assert_eq!(
             sdk_dependency(None, &outside).unwrap(),
             format!("{{ git = \"https://github.com/l0ng-ai/openidea\", tag = \"v{}\" }}", env!("CARGO_PKG_VERSION"))
@@ -1217,13 +1217,95 @@ command = "acme-tool"
         assert!(err.contains(".md or .markdown"), "{err}");
     }
 
+    #[test]
+    fn check_validates_settings_group_and_api_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("perl");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(src.join("settings.json"), r#"{"properties":{"perlPath":{"type":"string","default":""}}}"#)
+            .unwrap();
+        let write_manifest = |engine: &str, group: &str| {
+            std::fs::write(
+                src.join("plugin.toml"),
+                format!(
+                    r#"
+id = "acme.perl"
+name = "Perl"
+version = "0.1.0"
+engines.openidea = "{engine}"
+
+[contributes.settings]
+title = "Perl"
+group = "{group}"
+schema = "settings.json"
+"#
+                ),
+            )
+            .unwrap();
+        };
+
+        write_manifest("^1.26", "languages");
+        check(&src).unwrap();
+
+        write_manifest("^1.26", "tools");
+        check(&src).unwrap();
+
+        write_manifest("^1.26", "plugins");
+        check(&src).unwrap();
+
+        write_manifest("^1.26", "invalid-group");
+        let err = check(&src).unwrap_err();
+        assert!(err.contains("unknown group"), "{err}");
+
+        write_manifest("^1.25", "languages");
+        let err = check(&src).unwrap_err();
+        assert!(err.contains("new in plugin API 1.26"), "{err}");
+    }
+
+    #[test]
+    fn check_validates_git_log_context_menu_and_api_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("patcher");
+        std::fs::create_dir(&src).unwrap();
+        let write_manifest = |engine: &str, extra: &str| {
+            std::fs::write(
+                src.join("plugin.toml"),
+                format!(
+                    r#"
+id = "acme.patcher"
+name = "PatchExport"
+version = "0.1.0"
+engines.openidea = "{engine}"
+
+[[contributes.commands]]
+id = "export"
+title = "Export Commit"
+
+[[contributes.menus]]
+menu = "git.log.context"
+command = "export"
+{extra}
+"#
+                ),
+            )
+            .unwrap();
+        };
+
+        write_manifest("^1.26", "submenu = \"PatchExport\"\nwhen = \"vcsKind == git\"");
+        check(&src).unwrap();
+
+        write_manifest("^1.25", "");
+        let err = check(&src).unwrap_err();
+        assert!(err.contains("new in plugin API 1.26"), "{err}");
+    }
+
     /// `cargo test` of a new Rust plugin (its own tests against the mock host) with this SDK.
     #[test]
     fn the_command_template_builds_against_the_sdk() {
         let dir = std::env::temp_dir().join(format!("openidea-plugin-template-build-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let dir = dunce::canonicalize(&dir).unwrap();
+        let dir = ide_core::canonicalize(&dir).unwrap();
         let plugin = dir.join("plugin");
         let sdk = concat!(env!("CARGO_MANIFEST_DIR"), "/../../sdk/rust/openidea-plugin");
         let sdk = sdk_dependency(Some(sdk), &plugin).unwrap();

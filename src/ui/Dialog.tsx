@@ -27,7 +27,7 @@ import {
 import { PopupAncestry } from "./Popup";
 import { tx, useGivenTx } from "@/platform/i18n";
 import { selectableText } from "./selectableText";
-import logo from "@/assets/openidea-logo.svg";
+import { useAppIcon } from "@/platform/appIcon";
 import styles from "./Dialog.module.css";
 import { isImeKey } from "@/platform/ime";
 import { lockDragCursor, type DragCursor } from "./dragCursor";
@@ -201,7 +201,7 @@ function SheetHeader({
           data-dialog-default=""
           onClick={() => done.onClick && dismiss(done.onClick)}
         >
-          <Icon name="check" size={18} />
+          <Icon name="check" size={16} />
         </button>
       ) : (
         <span aria-hidden="true" />
@@ -372,6 +372,7 @@ function DialogInner({
   icon,
   ...aria
 }: DialogProps) {
+  const logo = useAppIcon();
   const ref = useRef<HTMLDivElement>(null);
   const platform = useDialogPlatform(platformOverride);
   const message = variant === "message" && !!icon && icon !== "app";
@@ -791,6 +792,7 @@ function DialogInner({
         overlayTitleBar && styles.belowTitleBar,
         sheet && styles.sheetBackdrop,
         sheet && phoneBottomSheet && styles.bottomBackdrop,
+        !sheet && (message || !!icon) && styles.alertBackdrop,
       )}
       data-dialog-backdrop=""
       onPointerDown={(e) => {
@@ -833,7 +835,9 @@ function DialogInner({
                 width: size ? size.w : initialWidth,
                 height: size?.h,
                 maxHeight: !size && maxHeight ? `min(${maxHeight}px, 100%)` : undefined,
-                translate: offset.x || offset.y ? `${offset.x}px ${offset.y}px` : undefined,
+                // A fractional transform blurs the whole dialog. Apply the offset during layout instead.
+                left: offset.x || undefined,
+                top: offset.y || undefined,
               }
         }
       >

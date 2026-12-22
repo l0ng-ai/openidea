@@ -81,6 +81,8 @@ pub struct Settings {
     pub scopes: Vec<NamedScope>,
     /// Appearance & Behavior › File Colors.
     pub file_colors: FileColorSettings,
+    /// Appearance & Behavior › Quick Lists: user-defined popup menus of actions.
+    pub quick_lists: Vec<QuickList>,
     /// Database › Query Execution, Languages & Frameworks › SQL Resolution Scopes.
     pub database: DatabaseSettings,
     /// Settings › Settings Sync (global only, never synced itself).
@@ -106,6 +108,8 @@ pub struct AgentSettings {
     pub show_usage_limits: bool,
     /// What the session has cost so far, as the agent reports it.
     pub show_cost: bool,
+    /// Run the statusLine command from Claude Code settings and show its output.
+    pub show_claude_status_line: bool,
     /// Streaming text is revealed at a steady pace rather than chunk by chunk.
     pub smooth_text: bool,
     /// Conversations and the composer expand to the full width of the pane instead of staying in a centred column.
@@ -227,6 +231,7 @@ impl Default for AgentSettings {
             show_work_time: true,
             show_usage_limits: true,
             show_cost: false,
+            show_claude_status_line: false,
             smooth_text: true,
             fit_window_width: false,
             optimize_prompt_button: true,
@@ -605,7 +610,7 @@ impl Default for AgentAutomationSettings {
 
 /// A hand-edited value these settings don't know reads as the default, rather than
 /// failing the whole settings file.
-fn or_default<'de, D, T>(d: D) -> Result<T, D::Error>
+pub(crate) fn or_default<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned + Default,
@@ -759,6 +764,19 @@ pub enum ResumeInterruptedPolicy {
     Off,
 }
 
+/// Which built-in IDE tools the MCP server exposes before per-tool `disabled_tools` overrides.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum McpToolProfile {
+    /// Expose all built-in IDE tools (default).
+    #[default]
+    All,
+    /// Expose IDE-exclusive tools (code insight, diagnostics, refactoring, editors, run/debug,
+    /// database, dev containers, HTTP client, automations, plugins) and omit tools that duplicate
+    /// an agent's built-in file, text-search, shell, and Git CLI tools.
+    IdeOnly,
+}
+
 /// Which folders without an open window the MCP server still serves tools for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -817,6 +835,15 @@ pub struct McpServerSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = Vec<String>)]
     pub disabled_tools: Vec<String>,
+    /// Preset controlling whether built-in IDE tools that overlap with CLI agent tools are exposed.
+    /// Read from the IDE's own settings only, never a project's.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = McpToolProfile)]
+    pub tool_profile: McpToolProfile,
+    /// Omit tool groups whose backing features are absent from the project (Database with no data
+    /// sources, Dev Containers without a `devcontainer.json`, HTTP Client without `.http`/`.rest`
+    /// files, and Plugin views with no declared views). Read from the IDE's own settings only.
+    pub contextual_tools: bool,
 }
 
 /// The default of [`McpServerSettings::port`].
@@ -840,6 +867,8 @@ impl Default for McpServerSettings {
             background_idle_minutes: 30,
             background_project_limit: 8,
             disabled_tools: Vec::new(),
+            tool_profile: McpToolProfile::All,
+            contextual_tools: false,
         }
     }
 }
@@ -1039,6 +1068,11 @@ pub struct CMakeProfile {
     #[serde(skip)]
     #[specta(skip)]
     pub debugger: Option<std::path::PathBuf>,
+    /// Set from the toolchain when profiles are put to use (never saved): a Docker toolchain
+    /// runs the profile's commands in a container, where this machine's paths mean nothing.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub container: bool,
 }
 
 impl Default for CMakeProfile {
@@ -1056,8 +1090,50 @@ impl Default for CMakeProfile {
             preset: None,
             cmake_program: None,
             debugger: None,
+            container: false,
         }
     }
+}
+
+/// Splits a profile's build options into the cache variables (`-DNAME=VALUE`) a configure
+/// takes and the options `cmake --build` takes (`-j 8`, `--clean-first`, `--target x`).
+///
+/// `cmake --build` rejects `-D` (it prints its option help and fails), while CLion's Build
+/// options accept cache variables for the configure step in the same field, so a profile
+/// written for CLion keeps working. Options after `--` belong to the native build tool and
+/// are always kept.
+pub fn split_build_args(args: &[String]) -> (Vec<String>, Vec<String>) {
+    let at = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let (own, native) = args.split_at(at);
+    let mut defines = Vec::new();
+    let mut build = Vec::new();
+    for arg in own {
+        if arg.starts_with("-D") && arg.len() > 2 {
+            defines.push(arg.clone());
+        } else {
+            build.push(arg.clone());
+        }
+    }
+    build.extend_from_slice(native);
+    (defines, build)
+}
+
+/// Whether a configured build directory already holds the values `defines` (`-DNAME=VALUE`, as
+/// `split_build_args` returns them) ask for. A configure that is skipped keeps the values it
+/// wrote, so the caller runs one when this is false.
+pub fn cache_holds(cache: &str, defines: &[String]) -> bool {
+    defines.iter().all(|define| {
+        let Some(entry) = define.strip_prefix("-D").filter(|d| !d.is_empty()) else { return true };
+        let (name, want) = entry.split_once('=').unwrap_or((entry, ""));
+        let name = name.split_once(':').map_or(name, |(name, _)| name);
+        cache.lines().any(|line| {
+            let Some((key, value)) = line.trim_end_matches('\r').split_once('=') else { return false };
+            let key = key.split_once(':').map_or(key, |(name, _)| name);
+            // CMake quotes a value holding a `;`, which the `-D` on the command line does not.
+            let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
+            key == name && value == want
+        })
+    })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1074,6 +1150,11 @@ pub enum ToolchainKind {
     /// `vcvarsall.bat` sets up (Windows only).
     #[serde(rename = "visualStudio")]
     VisualStudio,
+    /// A container of a Docker image: its CMake configures and builds the project folder,
+    /// mounted at the path it has here, so the recorded build directory and
+    /// `compile_commands.json` are the ones this machine reads.
+    #[serde(rename = "docker")]
+    Docker,
 }
 
 /// Build, Execution, Deployment › Toolchains (IDE-wide, as in CLion). Empty fields are
@@ -1096,6 +1177,14 @@ pub struct Toolchain {
     /// A script (`.sh`, or `.bat` / `.cmd` on Windows) run before the toolchain's tools; the
     /// variables it sets reach CMake, the build, and the programs it runs. Empty = none.
     pub environment_file: String,
+    /// The image a Docker toolchain's CMake, compilers and make are in (`ubuntu:24.04`).
+    pub image: String,
+    /// A Docker connection (Services tool window) by id; empty = the CLI's daemon.
+    pub docker_connection: String,
+    /// Extra `docker run` options (`--network host`, `-e CCACHE_DIR=/ccache`).
+    pub run_options: String,
+    /// Run as the image's user rather than the project folder's owner (Linux only).
+    pub image_user: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1216,6 +1305,7 @@ impl Default for Settings {
             scopes: Vec::new(),
             json_schemas: Vec::new(),
             file_colors: FileColorSettings::default(),
+            quick_lists: Vec::new(),
             database: DatabaseSettings::default(),
             settings_sync: SettingsSyncSettings::default(),
             mobile: MobileSettings::default(),
@@ -1237,6 +1327,17 @@ fn default_keymap() -> &'static str {
 pub struct NamedScope {
     pub name: String,
     pub pattern: String,
+}
+
+/// A user-defined Quick List (Appearance & Behavior › Quick Lists).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct QuickList {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    /// Action ids in display order, or `"-"` for a separator.
+    pub actions: Vec<String>,
 }
 
 /// A schema for the JSON and YAML files matching `files`; wins over a built-in SchemaStore mapping.
@@ -1303,6 +1404,8 @@ pub struct GeneralSettings {
     pub close_tabs_with_window: bool,
     /// Where Open… puts a project while one is open: `ask` | `new` | `same` | `attach`.
     pub open_project_in: String,
+    /// macOS: Next / Previous Window skip windows on other desktops (Spaces).
+    pub cycle_windows_on_current_desktop: bool,
     /// What closing a remote development window does with its backend: `ask` | `keep` | `stop`.
     pub close_remote_window: String,
     /// Initial folder of the Open / Clone dialogs; empty = the OS default.
@@ -1319,6 +1422,8 @@ pub struct GeneralSettings {
     pub power_save_mode: bool,
     /// File › Rename Project… (project layer): the name shown for the project; empty = its folder name.
     pub project_name: String,
+    /// Keep at most this many recent projects (grouped ones stay); 0 uses the default of 30.
+    pub recent_projects_limit: u32,
     /// Where updates come from: `auto` (the CNB mirror for the Chinese UI, else GitHub) | `github` | `cnb`.
     pub update_source: String,
     /// `stable` | `nightly`; defaults to the running build's channel.
@@ -1338,6 +1443,7 @@ impl Default for GeneralSettings {
             close_without_welcome: false,
             close_tabs_with_window: false,
             open_project_in: "ask".into(),
+            cycle_windows_on_current_desktop: false,
             close_remote_window: "ask".into(),
             default_project_directory: String::new(),
             save_on_idle: false,
@@ -1347,6 +1453,7 @@ impl Default for GeneralSettings {
             date_format: DateFormatSettings::default(),
             power_save_mode: false,
             project_name: String::new(),
+            recent_projects_limit: 0,
             update_source: "auto".into(),
             update_channel: crate::updates::UpdateChannel::of_version(env!("CARGO_PKG_VERSION")).as_str().into(),
             auto_check_updates: true,
@@ -1393,6 +1500,9 @@ pub struct NotificationSettings {
     pub terminal_threshold_seconds: u32,
     /// Group id → display; groups not listed use their default.
     pub groups: BTreeMap<String, NotificationGroupSettings>,
+    /// Notifications muted via "Don't Show Again" (Settings › Notifications).
+    #[serde(default)]
+    pub muted: Vec<MutedNotification>,
 }
 
 fn default_true() -> bool {
@@ -1417,8 +1527,19 @@ impl Default for NotificationSettings {
             terminal_completion: default_terminal_completion(),
             terminal_threshold_seconds: default_terminal_threshold_seconds(),
             groups: BTreeMap::new(),
+            muted: Vec::new(),
         }
     }
+}
+
+/// A notification muted with "Don't Show Again": matched by `id` (its key, else its title), listed
+/// by `title` (a catalog key unless `verbatim`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MutedNotification {
+    pub id: String,
+    pub title: String,
+    pub verbatim: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -2913,6 +3034,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn quick_lists_default_empty_and_round_trip() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.quick_lists.is_empty());
+        let parsed: Settings = serde_json::from_str(
+            r#"{"quickLists":[{"id":"ql-1","name":"My Tools","description":"Common actions","actions":["editor.formatDocument","-","vcs.commit"]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.quick_lists,
+            vec![QuickList {
+                id: "ql-1".into(),
+                name: "My Tools".into(),
+                description: "Common actions".into(),
+                actions: vec!["editor.formatDocument".into(), "-".into(), "vcs.commit".into()],
+            }]
+        );
+        let round: Settings = serde_json::from_value(serde_json::to_value(&parsed).unwrap()).unwrap();
+        assert_eq!(round.quick_lists, parsed.quick_lists);
+    }
+
+    #[test]
     fn the_xcode_setting_becomes_a_developer_dir() {
         let dir = |xcode: &str| SwiftSettings { xcode: xcode.into() }.developer_dir();
         assert_eq!(dir(""), None);
@@ -3050,6 +3192,35 @@ mod tests {
     }
 
     #[test]
+    fn table_color_mapping_has_ideas_defaults_in_older_settings_and_round_trips() {
+        let old: Settings = serde_json::from_str(r#"{"database":{"inEditorResults":true}}"#).unwrap();
+        let old = serde_json::to_value(&old).unwrap();
+        assert_eq!(old["database"]["tableColorMapping"], "off");
+        assert_eq!(old["database"]["tableColorMappingScope"], "table");
+        assert_eq!(old["database"]["colorBooleanColumns"], true);
+
+        let set: Settings = serde_json::from_str(
+            r#"{"database":{"tableColorMapping":"diverging","tableColorMappingScope":"column","colorBooleanColumns":false}}"#,
+        )
+        .unwrap();
+        let set = serde_json::to_value(&set).unwrap();
+        assert_eq!(set["database"]["tableColorMapping"], "diverging");
+        assert_eq!(set["database"]["tableColorMappingScope"], "column");
+        assert_eq!(set["database"]["colorBooleanColumns"], false);
+
+        // A value this version does not know (a typo, a newer version's mode) reads as the default
+        // and leaves the rest of the file readable.
+        let unknown: Settings = serde_json::from_str(
+            r#"{"database":{"tableColorMapping":"rainbow","tableColorMappingScope":"row","alternateRowColors":true}}"#,
+        )
+        .unwrap();
+        let unknown = serde_json::to_value(&unknown).unwrap();
+        assert_eq!(unknown["database"]["tableColorMapping"], "off");
+        assert_eq!(unknown["database"]["tableColorMappingScope"], "table");
+        assert_eq!(unknown["database"]["alternateRowColors"], true);
+    }
+
+    #[test]
     fn database_output_destination_defaults_and_round_trips() {
         let old: Settings = serde_json::from_str(r#"{"database":{"inEditorResults":true}}"#).unwrap();
         assert_eq!(old.database.output_destination, DatabaseOutputDestination::DatabaseOutput);
@@ -3120,6 +3291,67 @@ mod tests {
         assert_eq!(value["cmake"]["profiles"][0]["cmakeArgs"], serde_json::json!(profile.cmake_args));
         assert_eq!(value["cmake"]["profiles"][0]["buildArgs"], serde_json::json!(profile.build_args));
         assert_eq!(serde_json::from_value::<Settings>(value).unwrap(), settings);
+    }
+
+    #[test]
+    fn data_written_before_docker_toolchains_still_loads_and_the_new_fields_round_trip() {
+        // A toolchain and a profile as the previous version saved them.
+        let old: Settings = serde_json::from_str(
+            r#"{"toolchains":[{"name":"MinGW","kind":"mingw","path":"C:/msys64/mingw64","buildTool":"mingw32-make"}],
+                "cmake":{"profiles":[{"name":"Debug","buildType":"Debug","toolchain":"MinGW","buildArgs":["-j","8"]}]}}"#,
+        )
+        .unwrap();
+        let toolchain = &old.toolchains[0];
+        assert_eq!(toolchain.kind, ToolchainKind::MinGw);
+        assert!(toolchain.image.is_empty() && toolchain.docker_connection.is_empty());
+        assert!(toolchain.run_options.is_empty() && !toolchain.image_user);
+        let profile = &old.cmake.profiles.as_ref().unwrap()[0];
+        assert!(!profile.container, "resolved state is never read from a file");
+        let docker = Toolchain {
+            name: "Ubuntu".into(),
+            kind: ToolchainKind::Docker,
+            image: "ubuntu:24.04".into(),
+            docker_connection: "remote".into(),
+            run_options: "--network host".into(),
+            image_user: true,
+            ..Default::default()
+        };
+        let saved = serde_json::to_value(&docker).unwrap();
+        assert_eq!(saved["kind"], serde_json::json!("docker"));
+        assert_eq!(serde_json::from_value::<Toolchain>(saved).unwrap(), docker);
+    }
+
+    #[test]
+    fn cache_variables_written_into_build_options_move_to_the_configure() {
+        let args = |values: &[&str]| values.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+        let (defines, build) = split_build_args(&args(&["-j", "8", "--clean-first"]));
+        assert!(defines.is_empty());
+        assert_eq!(build, ["-j", "8", "--clean-first"]);
+        // `cmake --build` fails on `-D`; a CLion profile puts cache variables in this field.
+        let (defines, build) =
+            split_build_args(&args(&["-DCMAKE_TOOLCHAIN_FILE=/w/t.cmake", "-j", "8", "-DDEBUG=0", "--", "VERBOSE=1"]));
+        assert_eq!(defines, ["-DCMAKE_TOOLCHAIN_FILE=/w/t.cmake", "-DDEBUG=0"]);
+        assert_eq!(build, ["-j", "8", "--", "VERBOSE=1"], "what follows -- is the native tool's, kept as written");
+        // After `--` nothing is CMake's, so a stray `-D` stays with the native build tool.
+        let (defines, build) = split_build_args(&args(&["--", "-DSOMETHING=else"]));
+        assert!(defines.is_empty());
+        assert_eq!(build, ["--", "-DSOMETHING=else"]);
+    }
+
+    #[test]
+    fn a_configure_is_skipped_only_when_the_cache_already_holds_the_defines() {
+        let args = |values: &[&str]| values.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+        let cache = "# a comment\nCMAKE_BUILD_TYPE:STRING=Debug\nDEBUG:BOOL=0\nQUOTED:STRING=\"a;b\"\n";
+        assert!(cache_holds(cache, &[]), "no defines needs no configure");
+        assert!(cache_holds(cache, &args(&["-DDEBUG=0"])), "the value it holds");
+        assert!(cache_holds(cache, &args(&["-DDEBUG:BOOL=0"])), "a typed name names the same entry");
+        assert!(cache_holds(cache, &args(&["-DQUOTED=a;b"])), "quotes are the cache's, not the value's");
+        // What makes a configure necessary: a new value, one the cache never had, a name that only
+        // shares a prefix, and an empty `-D`.
+        assert!(!cache_holds(cache, &args(&["-DDEBUG=1"])));
+        assert!(!cache_holds(cache, &args(&["-DUNSET=1"])));
+        assert!(!cache_holds(cache, &args(&["-DDEBU=0"])));
+        assert!(!cache_holds(cache, &args(&["-DDEBUG=0", "-DUNSET=1"])), "every define counts");
     }
 
     #[test]
@@ -3340,6 +3572,19 @@ mod tests {
         // Explicit `null` reads back as unset.
         let cleared: Settings = serde_json::from_str(r#"{"vcs":{"commit":{"doubleClickOpensDiff":null}}}"#).unwrap();
         assert_eq!(cleared.vcs.commit.double_click_opens_diff, None);
+    }
+
+    #[test]
+    fn claude_status_line_default_and_round_trip() {
+        let mut settings: Settings = serde_json::from_str(r#"{"agents":{"showCost":true}}"#).unwrap();
+        assert!(!settings.agents.show_claude_status_line);
+        assert!(!Settings::default().agents.show_claude_status_line);
+
+        settings.agents.show_claude_status_line = true;
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["agents"]["showClaudeStatusLine"], true);
+        let restored: Settings = serde_json::from_value(json).unwrap();
+        assert!(restored.agents.show_claude_status_line);
     }
 
     #[test]
@@ -3592,6 +3837,15 @@ mod tests {
             settings.mcp_server.background_project_limit = 32;
             let json = serde_json::to_string(&settings).unwrap();
             assert!(json.contains(r#""backgroundProjects":""#), "{json}");
+            let restored: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(restored.mcp_server, settings.mcp_server);
+        }
+        for profile in [McpToolProfile::All, McpToolProfile::IdeOnly] {
+            let mut settings = Settings::default();
+            settings.mcp_server.tool_profile = profile;
+            settings.mcp_server.contextual_tools = true;
+            let json = serde_json::to_string(&settings).unwrap();
+            assert!(json.contains(r#""contextualTools":true"#), "{json}");
             let restored: Settings = serde_json::from_str(&json).unwrap();
             assert_eq!(restored.mcp_server, settings.mcp_server);
         }

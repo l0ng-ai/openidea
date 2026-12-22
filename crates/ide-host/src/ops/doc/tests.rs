@@ -23,7 +23,7 @@ impl Fixture {
 
     fn with_background_sync() -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         // Keep watcher delivery out of these tests: the op must recover it itself.
         let excluded = root.join("node_modules");

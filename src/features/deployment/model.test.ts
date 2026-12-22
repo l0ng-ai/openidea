@@ -8,6 +8,7 @@ import {
   localPathForRemote,
   p2pTargetId,
   pathsFromArg,
+  remoteHostOptions,
   remoteHostTargets,
   remoteName,
   remoteParent,
@@ -133,7 +134,8 @@ describe("servers and reports", () => {
   it("resolves the default server", () => {
     expect(resolveServer({ ...DEFAULT_DEPLOYMENT, servers: [a, b], defaultServer: "b" }, null)?.id).toBe("b");
     expect(resolveServer({ ...DEFAULT_DEPLOYMENT, servers: [a, b], defaultServer: "" }, null)).toBeNull();
-    expect(resolveServer({ ...DEFAULT_DEPLOYMENT, servers: [a], defaultServer: "" }, null)?.id).toBe("a");
+    expect(resolveServer({ ...DEFAULT_DEPLOYMENT, servers: [a], defaultServer: "" }, null)).toBeNull();
+    expect(resolveServer({ ...DEFAULT_DEPLOYMENT, servers: [a], defaultServer: "gone" }, null)).toBeNull();
     expect(resolveServer({ ...DEFAULT_DEPLOYMENT, servers: [a, b], defaultServer: "b" }, "a")?.id).toBe("a");
   });
 
@@ -142,7 +144,9 @@ describe("servers and reports", () => {
       transferMenuEntries({ ...DEFAULT_DEPLOYMENT, servers, defaultServer }).map((e) => e.label ?? e.action);
     const named = ["Upload to Staging", "Download from Staging", "Sync with Deployed to Staging…"];
     const choosers = ["deployment.uploadTo", "deployment.downloadFrom", "deployment.syncWith"];
-    expect(actions([a], "")).toEqual(named);
+    expect(actions([a], "a")).toEqual(named);
+    expect(actions([a], "")).toEqual(choosers);
+    expect(actions([a, b], "gone")).toEqual(choosers);
     expect(actions([a, b], "a")).toEqual([...named, ...choosers]);
     expect(actions([a, b], "")).toEqual(choosers);
     // A default server group uploads to its servers; the rest choose one server.
@@ -157,6 +161,11 @@ describe("servers and reports", () => {
       a,
     ]);
     expect(defaultGroup({ ...DEFAULT_DEPLOYMENT, servers: [a, b], groups, defaultServer: "a" })).toBeNull();
+    // A default group without existing servers is no default.
+    const empty = [{ id: "g", name: "All stages", servers: ["gone"] }];
+    const settings = { ...DEFAULT_DEPLOYMENT, servers: [a, b], groups: empty, defaultServer: "g" };
+    expect(defaultGroup(settings)).toBeNull();
+    expect(transferMenuEntries(settings).map((e) => e.action)).toEqual(choosers);
   });
 
   it("offers both file comparisons when a default server is available", () => {
@@ -255,7 +264,7 @@ describe("remote paths", () => {
       ["ssh", sshTargetId("box"), "SSH: Prod Box"],
     ]);
     expect(resolveRemoteHostTarget(deployment, sshConfigs, null)?.id).toBe("staging");
-    expect(resolveRemoteHostTarget(DEFAULT_DEPLOYMENT, sshConfigs, null)?.id).toBe(sshTargetId("box"));
+    expect(resolveRemoteHostTarget(DEFAULT_DEPLOYMENT, sshConfigs, null)).toBeNull();
     const sshTarget = resolveRemoteHostTarget(deployment, sshConfigs, sshTargetId("box"))!;
     expect(targetConnection(sshTarget)).toEqual({ kind: "sftp", ssh: "box" });
     expect(targetSecretKey(sshTarget)).toBe("box");
@@ -275,7 +284,7 @@ describe("remote paths", () => {
       ["p2p", p2pTargetId("abc123def4567890"), "P2P: devbox"],
       ["p2p", p2pTargetId("fff9990001112222"), "P2P: home-nat"],
     ]);
-    expect(resolveRemoteHostTarget(DEFAULT_DEPLOYMENT, [], null, p2pHosts)?.id).toBe(p2pTargetId("abc123def4567890"));
+    expect(resolveRemoteHostTarget(DEFAULT_DEPLOYMENT, [], null, p2pHosts)).toBeNull();
     const linked = resolveRemoteHostTarget(DEFAULT_DEPLOYMENT, sshConfigs, p2pTargetId("abc123def4567890"), p2pHosts)!;
     expect(targetConnection(linked)).toEqual({ kind: "iroh", host: "abc123def4567890" });
     expect(targetSecretKey(linked)).toBe("");
@@ -289,5 +298,58 @@ describe("remote paths", () => {
       p2pHosts,
     )!;
     expect(targetSshConfig(standalone, sshConfigs)).toBeNull();
+  });
+
+  describe("remoteHostOptions", () => {
+    const server = (id: string) => ({ ...DEFAULT_DEPLOYMENT_SERVER, id, name: id });
+    const group = (id: string, name: string, servers: string[]) => ({ id, name, servers });
+    const ssh = [{ ...DEFAULT_SSH_CONFIG, id: "box", name: "Box", host: "box.example" }];
+    const build = (deployment: typeof DEFAULT_DEPLOYMENT) =>
+      remoteHostOptions(deployment, remoteHostTargets(deployment, ssh));
+
+    it("is the flat target list when no group has a server", () => {
+      const deployment = {
+        ...DEFAULT_DEPLOYMENT,
+        servers: [server("a")],
+        groups: [group("g", "Empty", []), group("h", "Gone", ["missing"])],
+      };
+      expect(build(deployment).map((r) => [r.value, r.section])).toEqual([
+        ["a", undefined],
+        [sshTargetId("box"), undefined],
+      ]);
+    });
+
+    it("lists groups as headings, a server under each of its groups, then ungrouped servers and SSH", () => {
+      const deployment = {
+        ...DEFAULT_DEPLOYMENT,
+        servers: [server("a"), server("b"), server("c")],
+        groups: [group("g1", "Web", ["a", "b"]), group("g2", "Edge", ["b", "gone"])],
+      };
+      const rows = build(deployment);
+      expect(rows.map((r) => [r.section ? "#" : (r.tree?.depth ?? 0), r.label, r.targetId])).toEqual([
+        ["#", "Web", undefined],
+        [1, "a", "a"],
+        [1, "b", "b"],
+        ["#", "Edge", undefined],
+        [1, "b", "b"],
+        ["#", "Other servers", undefined],
+        [0, "c", "c"],
+        ["#", "SSH and P2P", undefined],
+        [0, "SSH: Box", sshTargetId("box")],
+      ]);
+      expect(new Set(rows.map((r) => r.value)).size).toBe(rows.length);
+    });
+
+    it("keeps targets in server order, and opens the default server or the default group's first server", () => {
+      const deployment = {
+        ...DEFAULT_DEPLOYMENT,
+        servers: [server("a"), server("b")],
+        groups: [group("g", "Only b", ["b"])],
+      };
+      expect(remoteHostTargets(deployment, ssh)[0]!.id).toBe("a");
+      const opened = (defaultServer: string) =>
+        resolveRemoteHostTarget({ ...deployment, defaultServer }, ssh, null)?.id ?? null;
+      expect(["a", "g", "", "gone"].map(opened)).toEqual(["a", "b", null, null]);
+    });
   });
 });
