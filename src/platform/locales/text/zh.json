@@ -12306,7 +12306,7 @@
   "The selected directory is not a valid home for JDK: {path}": "所选目录不是有效的 JDK 主目录：{path}",
   "The selected file is the one open in the editor": "所选文件就是编辑器中打开的文件",
   "The selected files must belong to Git repositories": "选中的文件必须属于 Git 仓库",
-  "The selected Go SDK is Go {current}. The {directive} directive in {path} requires Go {required} or newer. Choose a compatible SDK in Settings › Languages & Frameworks › Go.": "当前选择的 Go SDK 版本为 {current}。{path} 中的 {directive} 指令要求 Go {required} 或更高版本。请在“设置 › 语言和框架 › Go”中选择兼容的 SDK。",
+  "The selected Go SDK is Go {current}. The go directive in {path} requires Go {required} or newer. Choose a compatible SDK in Settings › Languages & Frameworks › Go.": "当前选择的 Go SDK 版本为 {current}。{path} 中的 go 指令要求 Go {required} 或更高版本。请在“设置 › 语言和框架 › Go”中选择兼容的 SDK。",
   "The selected plugin formatter is unavailable": "所选插件格式化工具不可用",
   "The selected repositories have no common directory": "所选仓库没有公共目录",
   "The selected repository is no longer part of the project": "所选仓库已不属于此项目",

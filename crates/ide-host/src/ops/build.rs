@@ -3113,6 +3113,7 @@ mod build_tool_settings_tests {
         let mut settings = Settings::default();
         settings.languages.go.goroot = "sdk".into();
         settings.languages.go.modules.env.insert("GOWORK".into(), "off".into());
+        settings.languages.go.modules.env.insert("GOTOOLCHAIN".into(), "local".into());
         let plan = compile::plan(
             root,
             &Default::default(),

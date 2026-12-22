@@ -1,4 +1,5 @@
-//! Validate the SDK already selected for this launch. Leave unknown version formats to Go.
+//! Validate the SDK already selected for this launch, when Go may not switch to a newer one itself.
+//! Leave unknown version formats to Go.
 use ide_core::{IdeError, IdeResult, tool_path};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -14,19 +15,32 @@ fn version(value: &str) -> Option<Version> {
     fields.next().is_none().then_some((major, minor, patch))
 }
 
-fn requirement(text: &str) -> Option<(Version, &str, &str)> {
-    text.lines()
-        .filter_map(|line| {
-            let mut words = line.split("//").next()?.split_whitespace();
-            let directive = words.next()?;
-            let value = match directive {
-                "go" => words.next()?,
-                "toolchain" => words.next()?.strip_prefix("go")?,
-                _ => return None,
-            };
-            words.next().is_none().then_some((version(value)?, directive, value))
-        })
-        .max_by_key(|(v, _, _)| *v)
+/// The `go` directive. The `toolchain` one only suggests what Go should switch to: an SDK that
+/// may not switch ignores it.
+fn requirement(text: &str) -> Option<(Version, &str)> {
+    text.lines().find_map(|line| {
+        let mut words = line.split("//").next()?.split_whitespace();
+        if words.next()? != "go" {
+            return None;
+        }
+        let value = words.next()?;
+        words.next().is_none().then_some((version(value)?, value))
+    })
+}
+
+/// Whether Go stops at the selected SDK instead of running the version the module needs, which it
+/// downloads by default (`GOTOOLCHAIN=auto`). `None` when Go doesn't tell.
+fn stays_local(dir: &Path, go: &Path, env: &Env, setting: Option<String>) -> Option<bool> {
+    let value = match setting.filter(|v| !v.trim().is_empty()) {
+        Some(value) => value,
+        // The local SDK answers this itself, from `go env -w` and its own go.env.
+        None => {
+            let mut cmd = std::process::Command::new(go);
+            cmd.args(["env", "GOTOOLCHAIN"]).current_dir(dir).envs(env);
+            crate::exec::query_command(cmd, std::time::Duration::from_secs(2))?
+        }
+    };
+    Some(value.trim() == "local")
 }
 
 fn manifest(dir: &Path, work: Option<&str>) -> Option<PathBuf> {
@@ -73,11 +87,12 @@ pub(super) fn check_sdk(dir: &Path, go: &Path, env: &Env) -> IdeResult<()> {
     let work = setting("GOWORK");
     let Some(file) = manifest(dir, work.as_deref()) else { return Ok(()) };
     let Some(text) = read(&file) else { return Ok(()) };
-    let Some((minimum, directive, required)) = requirement(&text) else { return Ok(()) };
+    let Some((minimum, required)) = requirement(&text) else { return Ok(()) };
     let Some(current) = sdk_version(dir, go, env) else { return Ok(()) };
-    if version(&current).is_some_and(|v| v < minimum) {
+    if version(&current).is_some_and(|v| v < minimum) && stays_local(dir, go, env, setting("GOTOOLCHAIN")) == Some(true)
+    {
         return Err(IdeError::invalid(format!(
-            "The selected Go SDK is Go {current}. The {directive} directive in {} requires Go {required} or newer. Choose a compatible SDK in Settings › Languages & Frameworks › Go.",
+            "The selected Go SDK is Go {current}. The go directive in {} requires Go {required} or newer. Choose a compatible SDK in Settings › Languages & Frameworks › Go.",
             file.display()
         )).with_tool("go"));
     }
@@ -149,7 +164,7 @@ mod tests {
         fs::write(module.join("go.mod"), "module demo\ngo 1.24.10 // patch\ntoolchain default\n").unwrap();
         let mut config: ide_run::RunConfig = serde_json::from_value(json!({
             "id":"go:run","name":"go","kind":"go","command":"go","args":["build","."],
-            "env":{"PATH":path.to_str().unwrap(),"GOWORK":"off"},"detected":true,"isTest":false,
+            "env":{"PATH":path.to_str().unwrap(),"GOWORK":"off","GOTOOLCHAIN":"local"},"detected":true,"isTest":false,
             "params":{"goKind":"build","module":"services","scope":"directory","target":"api"}
         }))
         .unwrap();
@@ -189,20 +204,19 @@ mod tests {
     }
 
     #[test]
-    fn workspace_and_toolchain_directives_follow_gowork() {
+    fn the_go_directive_follows_gowork() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let dir = root.join("mod/sub");
         fs::create_dir_all(&dir).unwrap();
         fs::write(root.join("mod/go.mod"), "module demo\ngo 1.25\n").unwrap();
-        fs::write(root.join("go.work"), "go 1.25\ntoolchain go1.25.2\nuse ./mod\n").unwrap();
+        fs::write(root.join("go.work"), "go 1.25.2\nuse ./mod\n").unwrap();
         let go = sdk(root, "1.25.0");
-        let check = |work: &str| check_sdk(&dir, &go, &Env::from([("GOWORK".into(), work.into())]));
+        let check = |work: &str| {
+            check_sdk(&dir, &go, &Env::from([("GOWORK".into(), work.into()), ("GOTOOLCHAIN".into(), "local".into())]))
+        };
         let err = check("auto").unwrap_err();
-        assert!(
-            err.message.contains("toolchain") && err.message.contains("go.work") && err.message.contains("1.25.2"),
-            "{err}"
-        );
+        assert!(err.message.contains("go.work") && err.message.contains("1.25.2"), "{err}");
         check("off").unwrap();
         let external = root.join("other.work");
         fs::write(&external, "go 1.26\nuse ./mod\n").unwrap();
@@ -219,6 +233,7 @@ mod tests {
         let mut env = Env::from([
             ("PATH".into(), go.parent().unwrap().to_string_lossy().into_owned()),
             ("GOWORK".into(), "off".into()),
+            ("GOTOOLCHAIN".into(), "local".into()),
         ]);
         for mode in ["debug", "test", "exec"] {
             let mut extra = Some(json!({"mode": mode, "__goBuildDir": root}).to_string());
@@ -233,6 +248,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_sdk_that_may_switch_versions_is_left_to_go() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let go = sdk(root, "1.24.13");
+        let check = |toolchain: &str| {
+            check_sdk(
+                root,
+                &go,
+                &Env::from([("GOWORK".into(), "off".into()), ("GOTOOLCHAIN".into(), toolchain.into())]),
+            )
+        };
+        fs::write(root.join("go.mod"), "module demo\ngo 1.25.2\n").unwrap();
+        for toolchain in ["auto", "path", "go1.25.2", "go1.24.13+auto"] {
+            check(toolchain).unwrap();
+        }
+        check("local").unwrap_err();
+        // Only a suggestion, which an SDK that may not switch ignores.
+        fs::write(root.join("go.mod"), "module demo\ngo 1.24\ntoolchain go1.25.2\n").unwrap();
+        check("local").unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn shim_reports_its_own_version_without_switching_toolchains() {
@@ -245,14 +282,24 @@ mod tests {
         fs::write(
             &go,
             r#"#!/bin/sh
+[ "$1 $2" = "env GOTOOLCHAIN" ] && cat "$GO_MODE"
 [ "$GOTOOLCHAIN" = local ] && [ "$1" = version ] && echo 'go version go1.25.11 darwin/arm64'
+true
 "#,
         )
         .unwrap();
         fs::set_permissions(&go, fs::Permissions::from_mode(0o755)).unwrap();
-        let env = Env::from([("GOWORK".into(), "off".into()), ("GOTOOLCHAIN".into(), "auto".into())]);
+        // Set with `go env -w` or in the SDK's go.env: only Go knows.
+        let mode = root.join("mode");
+        let env = Env::from([
+            ("GOWORK".into(), "off".into()),
+            ("GOTOOLCHAIN".into(), String::new()),
+            ("GO_MODE".into(), mode.to_string_lossy().into_owned()),
+        ]);
+        fs::write(&mode, "auto\n").unwrap();
+        check_sdk(root, &go, &env).unwrap();
+        fs::write(&mode, "local\n").unwrap();
         let err = check_sdk(root, &go, &env).unwrap_err();
         assert!(err.message.contains("1.25.11"), "{err}");
-        assert_eq!(env["GOTOOLCHAIN"], "auto");
     }
 }

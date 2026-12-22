@@ -23,7 +23,7 @@ If gopls is missing, OpenIDEA shows a **gopls is not installed** notification wi
 
 The GOROOT list shows the SDKs the IDE finds: the `go` on `PATH`, `/usr/local/go`, Homebrew and `/usr/lib/go` installs, SDKs in `~/sdk` (installed with `golang.org/dl`), toolchains Go downloaded itself (`~/go/pkg/mod/golang.org/toolchain@…`), and mise and asdf installs.
 
-Before a run, build, test or local debug session, OpenIDEA checks the selected SDK against the `go` and `toolchain` directives in the active `go.work` or, outside a workspace, the nearest `go.mod`. If the SDK is too old, the launch stops and shows the selected and required versions. If Delve rejects the Go version, the IDE shows Delve’s own error. Choose **Go Settings…** to select a compatible SDK, then try again.
+In a run, build, test or local debug session, Go downloads and uses the version a module needs when the selected SDK is older. With `GOTOOLCHAIN=local` it can't, so OpenIDEA checks the SDK against the `go` directive in the active `go.work` or, outside a workspace, the nearest `go.mod`. If the SDK is too old, the launch stops and shows the selected and required versions. If Delve rejects the Go version, the IDE shows Delve’s own error. Choose **Go Settings…** to select a compatible SDK, then try again.
 
 ### Build tags
 

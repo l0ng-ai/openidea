@@ -23,7 +23,7 @@ gopls 负责 `.go`、`go.mod` 和 `go.work` 文件。工作区从最近的 `go.w
 
 GOROOT 列表会显示 IDE 找到的 SDK：`PATH` 上的 `go`、`/usr/local/go`、Homebrew 和 `/usr/lib/go` 的安装、`~/sdk` 下的 SDK（通过 `golang.org/dl` 安装）、Go 自己下载的工具链（`~/go/pkg/mod/golang.org/toolchain@…`），以及 mise 和 asdf 的安装。
 
-运行、构建、测试或本地调试前，OpenIDEA 会根据当前生效的 `go.work` 中的 `go` 和 `toolchain` 指令检查所选 SDK。未启用工作区时，检查最近的 `go.mod`。如果 SDK 版本过低，IDE 会停止启动并显示当前版本和要求的版本。如果 Delve 不支持当前 Go 版本，IDE 会显示 Delve 的原始报错。点击 **Go 设置…** 选择兼容的 SDK 后再试。
+运行、构建、测试或本地调试时，如果所选 SDK 低于模块要求的版本，Go 会自动下载并使用所需版本。设置了 `GOTOOLCHAIN=local` 时不会自动切换，因此 OpenIDEA 会先根据当前生效的 `go.work` 中的 `go` 指令检查所选 SDK；未启用工作区时，检查最近的 `go.mod`。如果 SDK 版本过低，IDE 会停止启动并显示当前版本和要求的版本。如果 Delve 不支持当前 Go 版本，IDE 会显示 Delve 的原始报错。点击 **Go 设置…** 选择兼容的 SDK 后再试。
 
 ### 构建标签
 

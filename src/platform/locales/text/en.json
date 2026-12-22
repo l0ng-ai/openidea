@@ -6605,7 +6605,7 @@
   "The selected directory is not a valid Tomcat home": "The selected directory is not a valid Tomcat home",
   "The selected directory is not a valid home for JDK: {path}": "The selected directory is not a valid home for JDK: {path}",
   "The selected files must belong to Git repositories": "The selected files must belong to Git repositories",
-  "The selected Go SDK is Go {current}. The {directive} directive in {path} requires Go {required} or newer. Choose a compatible SDK in Settings › Languages & Frameworks › Go.": "The selected Go SDK is Go {current}. The {directive} directive in {path} requires Go {required} or newer. Choose a compatible SDK in Settings › Languages & Frameworks › Go.",
+  "The selected Go SDK is Go {current}. The go directive in {path} requires Go {required} or newer. Choose a compatible SDK in Settings › Languages & Frameworks › Go.": "The selected Go SDK is Go {current}. The go directive in {path} requires Go {required} or newer. Choose a compatible SDK in Settings › Languages & Frameworks › Go.",
   "The selected plugin formatter is unavailable": "The selected plugin formatter is unavailable",
   "The selected repositories have no common directory": "The selected repositories have no common directory",
   "The selected repository is no longer part of the project": "The selected repository is no longer part of the project",
