@@ -693,6 +693,23 @@ describe("AndroidPreviewPane state machine and rendering", () => {
     expect(mocks.renderCalls).toHaveLength(0);
   });
 
+  it.each([
+    ["the build model", "MISSING_UI_TOOLING: Add `debugImplementation(…)` to this module", true],
+    ["one render's classpath", "MISSING_UI_TOOLING: androidx.compose.ui:ui-tooling is required to render", false],
+  ])("takes ui-tooling as missing from %s: %s → %s", async (_from, message, missing) => {
+    mocks.status = baseStatus({ hasComposePreview: true, hasUiTooling: true });
+    mocks.renderQueue.push(() => Promise.reject(new Error(message)));
+    render(<AndroidPreviewPane path={composePath} tabId="compose-3" active kind="compose" />);
+
+    await waitFor(() => expect(mocks.renderCalls).toHaveLength(1));
+    if (missing) {
+      expect(await screen.findByText("Jetpack Compose ui-tooling dependency is missing")).toBeInTheDocument();
+    } else {
+      expect(await screen.findByText(new RegExp("is required to render"))).toBeInTheDocument();
+      expect(screen.queryByText("Jetpack Compose ui-tooling dependency is missing")).toBeNull();
+    }
+  });
+
   it("toggles Interactive Mode, streams live frames over IPC channel, forwards touch events, and stops on exit", async () => {
     mocks.sessionStartCalls.length = 0;
     mocks.streamFramesCalls.length = 0;

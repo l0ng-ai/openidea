@@ -691,12 +691,9 @@ export function AndroidPreviewPane({
         if (!isCancelled(e)) {
           consumedTriggerSeqRef.current = renderTrigger.seq;
         }
-        // Only the host's model verdict ("MISSING_UI_TOOLING: Add `debugImplementation(...)`")
-        // is authoritative. The preview JVM also throws a transient "... is required to
-        // render Compose previews" when a render races a cancelled session or a not-yet
-        // resolved Gradle model; latching on that locks the pane into the missing-dependency
-        // state until the file is reopened.
-        if (msg && msg.includes("MISSING_UI_TOOLING: Add")) {
+        // The host's verdict from the Gradle model. The preview JVM's "MISSING_UI_TOOLING: … is
+        // required" only says its classpath lacked the library, which a retry can fix.
+        if (msg?.includes("MISSING_UI_TOOLING: Add")) {
           setComposeHasUiTooling(false);
         }
         setSettledRender({ key: renderKey, error: msg });
