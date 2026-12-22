@@ -4,7 +4,17 @@
  * computed by the backend against the unsaved buffer. Clicking a marker opens
  * the inline hunk popup (`HunkPopup.tsx`).
  */
-import { RangeSet, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
+import {
+  EditorSelection,
+  RangeSet,
+  StateEffect,
+  StateField,
+  type EditorState,
+  type Extension,
+  type Line,
+  type Range,
+  type Text,
+} from "@codemirror/state";
 import {
   Decoration,
   EditorView,
@@ -352,9 +362,19 @@ const popupWords = StateField.define<DecorationSet>({
   provide: (field) => EditorView.decorations.from(field),
 });
 
-export function highlightPopupWords(view: EditorView, words: DecorationSet) {
-  if (!words.size) return;
-  view.dispatch({ effects: setPopupWords.of(words) });
+export function highlightPopupWords(view: EditorView, marks: readonly Range<Decoration>[], line: Line) {
+  if (!marks.length) return;
+  const words = Decoration.set(marks);
+  const effects: StateEffect<unknown>[] = [setPopupWords.of(words)];
+  if (!view.lineWrapping && view.scrollDOM.scrollWidth > view.scrollDOM.clientWidth) {
+    const word = marks.find(({ from, to }) => from < line.to && to > line.from);
+    if (word) {
+      const range = EditorSelection.range(Math.max(word.from, line.from), Math.min(word.to, line.to));
+      const xMargin = Math.min(view.defaultCharacterWidth * 8, view.scrollDOM.clientWidth / 4);
+      effects.push(EditorView.scrollIntoView(range, { xMargin, yMargin: 0 }));
+    }
+  }
+  view.dispatch({ effects });
   return () => {
     if (view.state.field(popupWords, false) === words) view.dispatch({ effects: setPopupWords.of(Decoration.none) });
   };

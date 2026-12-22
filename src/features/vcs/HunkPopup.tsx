@@ -3,14 +3,13 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import clsx from "clsx";
-import type { EditorState } from "@codemirror/state";
+import type { EditorState, Line } from "@codemirror/state";
 import type { VirtualElement } from "@floating-ui/react-dom";
 import { Decoration, type EditorView } from "@codemirror/view";
 import { executeAction } from "@/platform/actions";
 import { shortcutLabel } from "@/platform/keymap";
 import { previewColors, tokenSpans, type CodeToken } from "@/editor/lineTokens";
 import { IconButton, Popup, selectableText } from "@/ui";
-import type { PopupAnchor } from "@/ui/Popup";
 import { compareWords, type Range as WordChange } from "./comparison";
 import { DiffTooBigError } from "./comparison/lcs";
 import {
@@ -28,11 +27,15 @@ import {
 import styles from "./HunkPopup.module.css";
 import { tx } from "@/platform/i18n";
 
+interface HunkAnchor extends VirtualElement {
+  line: Line;
+}
+
 interface PopupState {
   view: EditorView;
   hunk: EditorHunk;
   path: string;
-  anchor: PopupAnchor;
+  anchor: HunkAnchor;
   width: number;
   id: number;
 }
@@ -71,20 +74,23 @@ export function hunkPopupAnchorLine(state: EditorState, hunk: EditorHunk, at?: n
  * long change block does not push it to the block's last line. Stepping to another
  * change (`at` unset) hangs it under that change's first line.
  */
-export function hunkPopupAnchor(view: EditorView, hunk: EditorHunk, at?: number): VirtualElement {
-  const { node } = view.domAtPos(hunkPopupAnchorLine(view.state, hunk, at).from);
+export function hunkPopupAnchor(view: EditorView, hunk: EditorHunk, at?: number): HunkAnchor {
+  const line = hunkPopupAnchorLine(view.state, hunk, at);
+  const { node } = view.domAtPos(line.from);
   const row = (node instanceof Element ? node : node.parentElement)?.closest(".cm-line");
   return {
+    line,
     contextElement: row ?? view.contentDOM,
     getBoundingClientRect: () => {
-      const line = hunkPopupAnchorLine(view.state, hunk, at);
-      const start = view.coordsAtPos(line.from);
+      const pos = Math.min(line.from, view.state.doc.length);
+      const start = view.coordsAtPos(pos);
       const visible = view.scrollDOM.getBoundingClientRect();
       const gutter = view.dom.querySelector(".cm-openidea-lane")?.getBoundingClientRect();
       const x = Math.max(start?.left ?? visible.left, gutter?.right ?? visible.left);
-      const top = view.documentTop + view.lineBlockAt(line.from).top;
+      const block = view.lineBlockAt(pos);
+      const top = view.documentTop + block.top;
       // A change that only deletes lines has no line of its own: the popup sits above the marker.
-      const bottom = hunk.to > hunk.from ? view.documentTop + view.lineBlockAt(line.from).bottom : top;
+      const bottom = hunk.to > hunk.from ? view.documentTop + block.bottom : top;
       const clampY = (y: number) => Math.min(visible.bottom, Math.max(visible.top, y));
       // Flipping above the anchor leaves the current lines in the editor visible.
       return new DOMRect(x, clampY(top), 0, Math.max(0, clampY(bottom) - clampY(top)));
@@ -235,8 +241,8 @@ function HunkPopupView({ state }: { state: PopupState }) {
       const mark = start1 === end1 ? insertedWord : modifiedWord;
       return mark.range(hunk.from + start2, hunk.from + end2);
     });
-    return highlightPopupWords(view, Decoration.set(marks));
-  }, [view, hunk.from, words]);
+    return highlightPopupWords(view, marks, state.anchor.line);
+  }, [view, hunk.from, words, state.anchor.line]);
   const canStageEdit = !!stage && editableHunk(view, hunk);
   const canRollback = !view.state.readOnly && (!stage || (stage.unstaged && canStageEdit));
 
