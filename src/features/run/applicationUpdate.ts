@@ -171,6 +171,13 @@ export async function updateApplication(
   }
 }
 
+/** The debugger's Reload Changed Classes for a running deployment. Like a plain reload, it never
+ * restarts the webapp for a change the JVM refuses. */
+export async function updateClasses(configId: string): Promise<void> {
+  const session = updatableSessions().find((s) => s.config.id === configId);
+  if (session) await updateApplication(session, "classes", { automatic: true });
+}
+
 /**
  * Asks how to update the application. From a toolbar button the chooser opens under it; from the
  * action (shortcut, Find Action) it opens in the middle of the window.

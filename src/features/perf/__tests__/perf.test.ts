@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
-import type { ProcessMemory } from "@/platform/ipc";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import type { AppMetrics, HostMetrics, ProcessMemory } from "@/platform/ipc";
 import { provideEditorService, type EditorService } from "@/workbench/contributions";
 import { formatBytes, formatCount, formatMs, formatSize, formatUptime } from "../format";
 import {
@@ -12,10 +13,20 @@ import {
   toggleProcessSort,
   writeProcessSort,
 } from "../memory";
+import {
+  diskUsedBytes,
+  diskUsedPercent,
+  hasHostResourceData,
+  localResourceTooltip,
+  MAX_LOCAL_RESOURCE_SAMPLES,
+  memoryPercent,
+  sparklineGeometry,
+  summarizeLocalPressure,
+} from "../resources";
 import { RollingWindow, percentile } from "../stats";
 import { isEditorTypingEntry, keystrokeLatencies, supportsEntryType } from "../events";
 import { startPolling } from "../poll";
-import { clearCaches } from "../store";
+import { clearCaches, refreshMetrics, usePerf } from "../store";
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -362,5 +373,115 @@ describe("clearCaches", () => {
     } finally {
       provideEditorService(undefined);
     }
+  });
+});
+
+const sampleHost: HostMetrics = {
+  cpuPercent: 28,
+  cpuCores: 12,
+  loadAverage: [1.8, 1.5, 1.2],
+  memoryUsedBytes: 9.2 * GB,
+  memoryTotalBytes: 16 * GB,
+  netRxBytesPerSec: 12 * 1024,
+  netTxBytesPerSec: 4 * 1024,
+  diskReadBytesPerSec: 0,
+  diskWriteBytesPerSec: 0,
+  diskAvailableBytes: 220 * GB,
+  diskTotalBytes: 512 * GB,
+  uptimeMs: 3_600_000,
+  processes: [],
+  externalProcesses: [],
+};
+
+const sampleAppMetrics: AppMetrics = {
+  rssBytes: 60 * MB,
+  heapBytes: 40 * MB,
+  totalMemoryBytes: 16 * GB,
+  uptimeMs: 3_600_000,
+  startup: { processToMainMs: 40, processToSetupMs: 120, setupMs: 3.2, firstIpcMs: 640 },
+  projects: 1,
+  openDocuments: 2,
+  indexFiles: 100,
+  indexSymbols: 500,
+  indexing: false,
+  languageServers: 1,
+  syntax: { documents: 2, trees: 2, treeTextBytes: 1 * MB, hits: 5, incrementalParses: 2, fullParses: 1 },
+  memory: [{ category: "app", label: "Backend", detail: null, pid: 10, processes: 1, bytes: 60 * MB, cpuPercent: 2 }],
+};
+
+describe("local host resources", () => {
+  afterEach(() => {
+    usePerf.setState({ metrics: null, host: null, history: [], error: null, popupOpen: false, overlayOpen: false });
+    clearMocks();
+  });
+
+  it("computes host percentages, pressure thresholds, sparklines and combined tooltip", () => {
+    expect(hasHostResourceData(null)).toBe(false);
+    expect(hasHostResourceData(sampleHost)).toBe(true);
+    expect(memoryPercent(sampleHost)).toBeCloseTo(57.5);
+    expect(diskUsedBytes(sampleHost)).toBe(292 * GB);
+    expect(diskUsedPercent(sampleHost)).toBeCloseTo((292 / 512) * 100);
+
+    const calm = summarizeLocalPressure(sampleHost);
+    expect(calm).toEqual({
+      level: "normal",
+      cpuLevel: "normal",
+      memoryLevel: "normal",
+      diskLevel: "normal",
+      diskSaturated: false,
+    });
+
+    const lowDisk = summarizeLocalPressure({ ...sampleHost, diskAvailableBytes: 800 * MB, diskTotalBytes: 512 * GB });
+    expect(lowDisk.diskLevel).toBe("danger");
+    expect(lowDisk.diskSaturated).toBe(true);
+    expect(lowDisk.level).toBe("danger");
+
+    const highCpu = summarizeLocalPressure({ ...sampleHost, cpuPercent: 90 });
+    expect(highCpu.cpuLevel).toBe("warn");
+    expect(highCpu.diskSaturated).toBe(false);
+
+    const summary = summarizeMemory(sampleAppMetrics);
+    expect(localResourceTooltip(summary, null)).toBe("OpenIDEA 60 MB");
+    const fullTip = localResourceTooltip(summary, sampleHost);
+    expect(fullTip).toContain("OpenIDEA 60 MB");
+    expect(fullTip).toContain("CPU 28%");
+    expect(fullTip).toContain("Memory 9.2 GB / 16 GB");
+    expect(fullTip).toContain("Disk 292 GB / 512 GB (220 GB free)");
+
+    expect(sparklineGeometry([null, null], 100, 24)).toBeNull();
+    expect(sparklineGeometry([50], 100, 23, { fixedMax: 100 })?.line).toBe("M0,11.5 L100,11.5");
+  });
+
+  it("samples local host_metrics(false) alongside app_metrics, bounds history, and degrades when host_metrics fails", async () => {
+    const calls: Array<[string, unknown]> = [];
+    let tick = 0;
+    mockIPC((cmd, args) => {
+      calls.push([cmd, args]);
+      if (cmd === "app_metrics") return sampleAppMetrics;
+      if (cmd === "host_metrics") return { ...sampleHost, cpuPercent: 10 + tick++ };
+      return null;
+    });
+
+    await Array.from({ length: MAX_LOCAL_RESOURCE_SAMPLES + 5 }).reduce<Promise<unknown>>(
+      (chain) => chain.then(() => refreshMetrics()),
+      Promise.resolve(),
+    );
+    expect(calls).toContainEqual(["host_metrics", { includeProcesses: false }]);
+    const state = usePerf.getState();
+    expect(state.metrics?.rssBytes).toBe(60 * MB);
+    expect(state.host?.cpuCores).toBe(12);
+    expect(state.history).toHaveLength(MAX_LOCAL_RESOURCE_SAMPLES);
+    expect(state.history[0]?.cpuPercent).toBe(15);
+    expect(state.history.at(-1)?.cpuPercent).toBe(10 + MAX_LOCAL_RESOURCE_SAMPLES + 4);
+
+    // If host_metrics rejects, app_metrics still updates without setting an error banner.
+    mockIPC((cmd) => {
+      if (cmd === "app_metrics") return { ...sampleAppMetrics, openDocuments: 9 };
+      if (cmd === "host_metrics") throw new Error("unavailable");
+      return null;
+    });
+    await refreshMetrics();
+    expect(usePerf.getState().metrics?.openDocuments).toBe(9);
+    expect(usePerf.getState().error).toBeNull();
   });
 });
