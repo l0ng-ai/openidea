@@ -35,10 +35,10 @@ afterEach(() => {
 });
 
 describe("Rust workload contract", () => {
-  it("owns 44 unique IDs and exactly ten observe-only metrics", () => {
+  it("owns 50 unique IDs and exactly sixteen observe-only metrics", () => {
     const ids = Object.values(RUST_BENCHMARKS).flat();
-    expect(ids).toHaveLength(44);
-    expect(new Set(ids).size).toBe(44);
+    expect(ids).toHaveLength(50);
+    expect(new Set(ids).size).toBe(50);
     const budgets = JSON.parse(readFileSync(resolve(import.meta.dirname, "../budgets.json"), "utf8")).rust;
     const selected = rustBudgets(selectRustPackages(), budgets);
     expect(Object.keys(selected)).toHaveLength(34);
@@ -53,6 +53,12 @@ describe("Rust workload contract", () => {
       "search_long_line/1mb",
       "search_long_line/5mb",
       "search_long_line/20mb",
+      "jsonrpc/prepare_notify/small",
+      "jsonrpc/prepare_notify/text_1mb",
+      "jsonrpc/prepare_notify/text_5mb",
+      "jsonrpc/prepare_notify/items_10k",
+      "jsonrpc/roundtrip/notify_text_1mb",
+      "jsonrpc/roundtrip/echo_items_10k",
     ]);
     expect(Object.keys(rustBudgets(["ide-text"], budgets))).toHaveLength(9);
     const missing = { ...budgets };
@@ -99,7 +105,7 @@ describe("Rust workload contract", () => {
   it("accepts a complete full workload and converts nanoseconds to microseconds", () => {
     const root = fixture();
     complete(root, selectRustPackages());
-    expect(Object.keys(collectRustMetrics(root, selectRustPackages()))).toHaveLength(44);
+    expect(Object.keys(collectRustMetrics(root, selectRustPackages()))).toHaveLength(50);
     expect(collectRustMetrics(root, ["ide-text"])["text/open_1mb"]).toBe(1);
   });
 
@@ -121,6 +127,7 @@ describe("Rust workload contract", () => {
     ["ide-index", "startup_20k/reopen_wait_idle"],
     ["ide-search", "search_excluded_subtrees/5k_dependencies"],
     ["ide-search", "search_long_line/20mb"],
+    ["ide-jsonrpc", "jsonrpc/roundtrip/echo_items_10k"],
   ])("requires observe-only metric %s / %s", (p, id) => {
     const root = fixture();
     complete(root, [p]);

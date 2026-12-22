@@ -4928,6 +4928,7 @@ dependencies = [
 name = "ide-jsonrpc"
 version = "0.1.62"
 dependencies = [
+ "criterion",
  "encoding_rs",
  "ide-core",
  "parking_lot 0.12.5",

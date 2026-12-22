@@ -52,6 +52,14 @@ export const RUST_BENCHMARKS: Readonly<Record<string, readonly string[]>> = {
   ],
   "ide-host": ["plugins/load_50", "plugins/cold_activation", "plugins/syntax_highlights_2k_lines"],
   "ide-heap": ["heap/index_1m_objects", "heap/dominators_1m_random"],
+  "ide-jsonrpc": [
+    "jsonrpc/prepare_notify/small",
+    "jsonrpc/prepare_notify/text_1mb",
+    "jsonrpc/prepare_notify/text_5mb",
+    "jsonrpc/prepare_notify/items_10k",
+    "jsonrpc/roundtrip/notify_text_1mb",
+    "jsonrpc/roundtrip/echo_items_10k",
+  ],
 };
 
 const OBSERVE_ONLY: Readonly<Record<string, true>> = {
@@ -65,6 +73,12 @@ const OBSERVE_ONLY: Readonly<Record<string, true>> = {
   "search_long_line/1mb": true,
   "search_long_line/5mb": true,
   "search_long_line/20mb": true,
+  "jsonrpc/prepare_notify/small": true,
+  "jsonrpc/prepare_notify/text_1mb": true,
+  "jsonrpc/prepare_notify/text_5mb": true,
+  "jsonrpc/prepare_notify/items_10k": true,
+  "jsonrpc/roundtrip/notify_text_1mb": true,
+  "jsonrpc/roundtrip/echo_items_10k": true,
 };
 
 export function selectRustPackages(packages: readonly string[] = Object.keys(RUST_BENCHMARKS)): string[] {
