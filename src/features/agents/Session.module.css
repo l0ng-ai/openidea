@@ -1353,6 +1353,10 @@
 .noticeInfo > svg {
   color: var(--info);
 }
+.noticeWarning {
+  border-color: var(--border-feedback-warning);
+  background: var(--bg-feedback-warning);
+}
 .noticeWarning > svg {
   color: var(--warning);
 }
@@ -1999,7 +2003,7 @@
   text-decoration: underline;
 }
 .turnDiff:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
   border-radius: var(--radius-small);
 }

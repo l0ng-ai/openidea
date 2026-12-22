@@ -310,7 +310,7 @@ function EntryView({
   }
 }
 
-/** An agent's informational notice: a muted row, its severity only in the icon and border. */
+/** An agent's notice: the permission row's shape, its severity in the icon and feedback colours. */
 function NoticeEntry({ entry }: { entry: Extract<AgentEntry, { type: "notice" }> }) {
   const tx = useTx();
   const level = entry.severity === "warning" || entry.severity === "error" ? entry.severity : "info";
