@@ -911,6 +911,28 @@ export function applyStatus(
 }
 
 /**
+ * Takes `paths` out of the conflicted files once their conflicts are resolved. The refresh that
+ * follows reads the whole repository, which can take a while, and corrects their kind.
+ */
+export function markConflictsResolved(paths: readonly string[]) {
+  const s = useVcs.getState();
+  const done = new Set(paths.map(stripSlash));
+  const resolved = conflictedFiles(s.status).filter((f) => done.has(stripSlash(f.path)));
+  if (!resolved.length) return;
+  // Git keeps what is needed to reopen a conflict only during an operation such as a merge.
+  const reopenable = resolved.filter((f) => s.operations[repoOf(f.path, s.roots) ?? ""]);
+  if (reopenable.length)
+    useVcs.setState({
+      resolvedConflicts: new Set([...s.resolvedConflicts, ...reopenable.map((f) => stripSlash(f.path))]),
+    });
+  const rows = new Set(resolved);
+  applyStatus(
+    s.status.map((f) => (rows.has(f) ? { ...f, staged: "modified" as const, unstaged: null } : f)),
+    s.branch,
+  );
+}
+
+/**
  * The lines of development of working copies of other systems (Subversion), as last read: they
  * are on the server, so lists refreshed with the status (the log's filters, the branch popup's
  * repositories) reuse them instead of asking the server, and its login, again. Read anew when

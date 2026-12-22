@@ -931,7 +931,8 @@ export class TerminalSession {
 
   /** xterm's data event, with one IME commit's repeated emissions collapsed. */
   private fromTerminal(data: string) {
-    if (this.ime.accept(data)) this.input(data);
+    const text = this.ime.remaining(data);
+    if (text && this.ime.accept(text)) this.input(text);
   }
 
   private writePtyOutput(chunk: string) {

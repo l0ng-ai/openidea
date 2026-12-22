@@ -545,13 +545,19 @@ async fn send(
 /// Sensitive headers (Authorization, cookies, proxy credentials) are not
 /// re-sent across hosts. The followed hops are reported in the response.
 /// Every hop sends the `cookies` that match it and adds the ones it receives.
+/// The server's certificate goes unchecked without `verify_certificate`.
 /// Cancelled when `cancel` fires.
 pub async fn execute(
     req: &PreparedRequest,
     cookies: &mut RequestCookies,
+    verify_certificate: bool,
     cancel: &CancellationToken,
 ) -> IdeResult<HttpResponse> {
-    let client = crate::client::shared_without_redirects()?;
+    let client = if verify_certificate {
+        crate::client::shared_without_redirects()?
+    } else {
+        crate::client::shared_unverified()?
+    };
     let method = reqwest::Method::from_bytes(req.method.as_bytes())
         .map_err(|_| IdeError::invalid(format!("invalid method {}", req.method)))?;
     let original = req.url.parse::<reqwest::Url>().map_err(|e| IdeError::invalid(format!("invalid request: {e}")))?;
@@ -899,7 +905,7 @@ mod tests {
             headers: vec![("Content-Type".into(), "application/json".into())],
             body: Some("{}".into()),
         };
-        let r = execute(&req, &mut RequestCookies::default(), &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), true, &CancellationToken::new()).await.unwrap();
         assert_eq!(r.status, 201);
         assert_eq!(r.status_text, "Created");
         assert_eq!(r.body.as_deref(), Some("{\"ok\":true}"));
@@ -930,7 +936,7 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             c.cancel();
         });
-        let err = execute(&req, &mut RequestCookies::default(), &cancel).await.unwrap_err();
+        let err = execute(&req, &mut RequestCookies::default(), true, &cancel).await.unwrap_err();
         assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
     }
 
@@ -947,7 +953,7 @@ mod tests {
                 headers: vec![("Content-Type".into(), "application/json".into())],
                 body: Some("{\"a\":1}".into()),
             };
-            let r = execute(&req, &mut RequestCookies::default(), &CancellationToken::new()).await.unwrap();
+            let r = execute(&req, &mut RequestCookies::default(), true, &CancellationToken::new()).await.unwrap();
             let seen = server.await.unwrap();
             let (head, body) = &seen[1];
             assert_eq!(head.lines().next().unwrap(), "POST /landing HTTP/1.1", "{status_line}");
@@ -978,7 +984,7 @@ mod tests {
             headers: vec![],
             body: Some("{\"a\":1}".into()),
         };
-        let r = execute(&req, &mut RequestCookies::default(), &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), true, &CancellationToken::new()).await.unwrap();
         let seen = server.await.unwrap();
         assert_eq!(seen[1].0.lines().next().unwrap(), "GET /after HTTP/1.1");
         assert_eq!(seen[1].1, "");
@@ -1001,7 +1007,7 @@ mod tests {
             headers: vec![("Authorization".into(), "Bearer secret".into())],
             body: None,
         };
-        execute(&req, &mut RequestCookies::default(), &CancellationToken::new()).await.unwrap();
+        execute(&req, &mut RequestCookies::default(), true, &CancellationToken::new()).await.unwrap();
         let seen = server.await.unwrap();
         assert!(seen[1].0.to_ascii_lowercase().contains("authorization: bearer secret"), "{}", seen[1].0);
     }
@@ -1022,7 +1028,7 @@ mod tests {
             headers: vec![("Authorization".into(), "Bearer secret".into())],
             body: Some("{\"a\":1}".into()),
         };
-        let r = execute(&req, &mut RequestCookies::default(), &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), true, &CancellationToken::new()).await.unwrap();
         let seen_a = server_a.await.unwrap();
         let seen_b = server_b.await.unwrap();
         assert!(seen_a[0].0.to_ascii_lowercase().contains("authorization: bearer secret"), "{}", seen_a[0].0);
@@ -1046,7 +1052,7 @@ mod tests {
             headers: vec![("Authorization".into(), "Bearer secret".into())],
             body: None,
         };
-        let r = execute(&req, &mut RequestCookies::default(), &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), true, &CancellationToken::new()).await.unwrap();
         let seen_a = server_a.await.unwrap();
         let seen_b = server_b.await.unwrap();
         assert!(seen_a[0].0.to_ascii_lowercase().contains("authorization: bearer secret"), "{}", seen_a[0].0);
@@ -1074,7 +1080,7 @@ mod tests {
             headers: vec![],
             body: None,
         };
-        let r = execute(&req, &mut RequestCookies::default(), &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), true, &CancellationToken::new()).await.unwrap();
         let seen = server.await.unwrap();
         assert_eq!(r.status, 301);
         assert_eq!(r.status_text, "Moved Permanently");
@@ -1097,7 +1103,7 @@ mod tests {
             headers: vec![],
             body: None,
         };
-        let r = execute(&req, &mut RequestCookies::default(), &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), true, &CancellationToken::new()).await.unwrap();
         let seen = server.await.unwrap();
         assert_eq!(r.status, 200);
         assert_eq!(r.body.as_deref(), Some("end"));
