@@ -3,8 +3,11 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Action } from "@/platform/actions";
 import { keymapReference, KeymapReferenceOverlay, showKeymapReference } from "../KeymapReference";
-import { windowTitle, worktreeBranch } from "../title";
+import { installWindowTitle, isLinkedWorktree, windowTitle } from "../title";
 import type { Worktree } from "@/bindings";
+import { useVcs, type RepoHead } from "@/features/vcs/store";
+import { commands } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
 import { aboutRows } from "../AboutDialog";
 import { ask, MessagesHost as PromptOverlay } from "@/workbench/messages";
 import { usePlatform } from "@/platform/platformInfo";
@@ -25,37 +28,62 @@ describe("window title", () => {
     );
     expect(windowTitle("openidea", null, false, null, "fix-lexer")).toBe("openidea (fix-lexer)");
   });
-  it("takes the branch Git reports for a linked worktree root only", () => {
-    const root = "/repo/openidea-worktrees/fix-lexer";
-    const tree = (path: string, branch: string | null, main: boolean): Worktree => ({
+  it("keeps the host of a remote worktree window", () => {
+    expect(windowTitle("openidea", null, false, "me@server", "fix")).toBe("openidea [me@server] (fix)");
+  });
+  it("tells a linked worktree from the main checkout", () => {
+    const tree = (path: string, main: boolean): Worktree => ({
       path,
       head: "abc123",
-      branch,
+      branch: "b",
       main,
       locked: false,
       prunable: false,
     });
     const worktrees = [
-      tree("/repo/openidea", "main", true),
-      tree("/repo/openidea-worktrees/fix-lexer", "agent/fix-lexer", false),
+      tree("/repo/openidea", true),
+      tree("/data/worktrees/fix-lexer/", false),
+      tree("C:\\w\\Fix", false),
     ];
-    expect(worktreeBranch(root, worktrees)).toBe("agent/fix-lexer");
-    expect(worktreeBranch("/repo/openidea", worktrees)).toBeNull();
+    expect(isLinkedWorktree("/data/worktrees/fix-lexer", worktrees)).toBe(true);
+    expect(isLinkedWorktree("c:/w/fix", worktrees)).toBe(true);
+    expect(isLinkedWorktree("/repo/openidea", worktrees)).toBe(false);
+    expect(isLinkedWorktree("/elsewhere", worktrees)).toBe(false);
   });
-  it("returns null for a detached HEAD, an unknown root and a trailing-slash path", () => {
-    const root = "/repo/openidea-worktrees/fix-lexer";
-    const tree = (path: string, branch: string | null, main: boolean): Worktree => ({
-      path,
-      head: "abc123",
-      branch,
-      main,
-      locked: false,
-      prunable: false,
+});
+
+describe("window title of a linked worktree", () => {
+  it("follows the branch in the VCS store and asks Git once", async () => {
+    const root = "/data/worktrees/fix-lexer";
+    const project = useProject.getState().project;
+    const worktrees = vi.spyOn(commands, "vcsWorktrees").mockResolvedValue({
+      status: "ok",
+      data: [{ path: root, head: "a", branch: "agent/fix", main: false, locked: false, prunable: false }],
     });
-    const worktrees = [tree("/repo/openidea-worktrees/fix-lexer/", null, false)];
-    expect(worktreeBranch(root, worktrees)).toBeNull();
-    expect(worktreeBranch("/elsewhere", worktrees)).toBeNull();
-    expect(worktreeBranch(null, worktrees)).toBeNull();
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      invoke: async () => null,
+      metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
+    });
+    const branch = (head: string | null) =>
+      useVcs.setState((s) => ({ version: s.version + 1, heads: { [root]: { head } as RepoHead } }));
+    useProject.setState({ project: { root, name: "openidea" } as never });
+    const off = installWindowTitle();
+    try {
+      expect(document.title).toBe("openidea");
+      branch("agent/fix");
+      await vi.waitFor(() => expect(document.title).toBe("openidea (agent/fix)"));
+      branch("agent/renamed");
+      expect(document.title).toBe("openidea (agent/renamed)");
+      branch(null);
+      expect(document.title).toBe("openidea");
+      expect(worktrees).toHaveBeenCalledTimes(1);
+    } finally {
+      off();
+      worktrees.mockRestore();
+      vi.unstubAllGlobals();
+      useVcs.setState({ heads: {} });
+      useProject.setState({ project });
+    }
   });
 });
 

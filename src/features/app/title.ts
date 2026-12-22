@@ -21,18 +21,16 @@ export function windowTitle(
 ): string {
   const name = file ? (fullPath ? file : basename(file)) : null;
   if (!project) return name ?? t("app.title.default");
-  const where = host ? `${project} [${host}]` : branch ? `${project} (${branch})` : project;
+  const where = `${project}${host ? ` [${host}]` : ""}${branch ? ` (${branch})` : ""}`;
   return name ? `${where} – ${name}` : where;
 }
 
 export function installWindowTitle(): () => void {
   let last: string | null = null;
   let setNative: ((title: string) => void) | null = null;
-  let worktrees: readonly Worktree[] = [];
-  let lastRoot: string | null | undefined;
-  let lastVcsVersion = -1;
-  let loadToken = 0;
-  let disposed = false;
+  /** The project root Git was asked about, and whether it is a linked worktree. */
+  let asked: string | null = null;
+  let linked = false;
   if (isTauri()) {
     void import("@tauri-apps/api/window").then(({ getCurrentWindow }) => {
       const w = getCurrentWindow();
@@ -40,41 +38,36 @@ export function installWindowTitle(): () => void {
       if (last !== null) setNative(last);
     });
   }
-  const loadWorktrees = (root: string | null | undefined) => {
-    const token = ++loadToken;
-    if (!root || !isTauri() || typeof commands.vcsWorktrees !== "function") {
-      worktrees = [];
-      return;
+  /** The branch of `root` when it is a linked worktree; Git is asked once per root. */
+  const branchOf = (root: string | null): string | null => {
+    const branch = root === null ? null : (useVcs.getState().heads[root]?.head ?? null);
+    if (root === null || branch === null) return null;
+    if (asked !== root) {
+      asked = root;
+      linked = false;
+      if (isTauri())
+        void call(commands.vcsWorktrees(root)).then(
+          (worktrees) => {
+            if (asked !== root) return;
+            linked = isLinkedWorktree(root, worktrees);
+            if (linked) update();
+          },
+          () => {},
+        );
     }
-    void call(commands.vcsWorktrees(root)).then(
-      (trees) => {
-        if (token !== loadToken) return;
-        worktrees = Array.isArray(trees) ? trees : [];
-        if (!disposed) update();
-      },
-      () => {
-        if (token === loadToken) worktrees = [];
-      },
-    );
+    return linked ? branch : null;
   };
   const update = () => {
     const { project, settings } = useProject.getState();
     const fullPath = settings?.appearance?.fullPathInTitle === true;
     const host = useRemote.getState().session?.host ?? null;
     const active = useEditorRegistry.getState().active;
-    const root = project?.root ?? null;
-    const vcsVersion = useVcs.getState().version;
-    if (root !== lastRoot || vcsVersion !== lastVcsVersion) {
-      lastRoot = root;
-      lastVcsVersion = vcsVersion;
-      loadWorktrees(root);
-    }
     const title = windowTitle(
       project?.displayName || project?.name,
       active?.tabPath ?? active?.ctx.path,
       fullPath,
       host,
-      worktreeBranch(root, worktrees),
+      branchOf(project?.root ?? null),
     );
     if (title === last) return;
     last = title;
@@ -90,21 +83,17 @@ export function installWindowTitle(): () => void {
     useVcs.subscribe(update),
   ];
   return () => {
-    disposed = true;
+    asked = null;
     unsubs.forEach((u) => u());
   };
 }
 
-/** Git's worktree list says which checkout `root` is; a linked one is not the main tree. */
 const pathKey = (path: string) => {
   const norm = path.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
   return /^[A-Za-z]:\//.test(norm) || norm.startsWith("//") ? norm.toLowerCase() : norm;
 };
 
-/** The branch Git reports for the worktree at `root`, or null unless it is a linked worktree. */
-export function worktreeBranch(root: string | null | undefined, worktrees: readonly Worktree[]): string | null {
-  if (!root) return null;
-  const entry = worktrees.find((tree) => typeof tree?.path === "string" && pathKey(tree.path) === pathKey(root));
-  if (!entry || entry.main) return null;
-  return entry.branch ?? null;
+/** Whether Git's worktree list has `root` as a worktree other than the main one. */
+export function isLinkedWorktree(root: string, worktrees: readonly Worktree[]): boolean {
+  return worktrees.some((tree) => !tree.main && pathKey(tree.path) === pathKey(root));
 }
