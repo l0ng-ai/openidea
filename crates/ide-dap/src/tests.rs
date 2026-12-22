@@ -1462,6 +1462,54 @@ async fn run_in_terminal_program_reads_typed_input() {
     assert!(h.manager.send_input(session, "x\n").is_err());
 }
 
+/// A JVM's lines reach the console as it writes them, not wrapped at a pseudo-terminal's width
+/// (#12072); standard error keeps its own stream and typed input is shown.
+#[tokio::test]
+async fn java_analyzer_program_runs_on_pipes() {
+    let long = "x".repeat(600);
+    #[cfg(unix)]
+    let program: Vec<String> =
+        vec!["sh".into(), "-c".into(), format!("echo {long}; echo oops >&2; read name; echo \"hello $name\"")];
+    #[cfg(windows)]
+    let program: Vec<String> = vec![
+        "powershell".into(),
+        "-NoProfile".into(),
+        "-Command".into(),
+        format!(
+            "[Console]::Out.WriteLine('{long}'); [Console]::Error.WriteLine('oops'); \
+             $name = [Console]::In.ReadLine(); [Console]::Out.WriteLine('hello ' + $name)"
+        ),
+    ];
+    let h = harness(Script { run_in_terminal: Some(program), ..Script::default() });
+    let session = h.start(LaunchConfig { adapter: crate::adapter::JAVA_ANALYZER.into(), ..config() }).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::ProgramInput)).await;
+    let line = format!("{long}\n");
+    h.wait_event(|e| matches!(e, DebugEvent::Output { category, output } if category == "stdout" && *output == line))
+        .await;
+    h.wait_event(
+        |e| matches!(e, DebugEvent::Output { category, output } if category == "stderr" && output == "oops\n"),
+    )
+    .await;
+    h.manager.send_input(session, "Bob\n").unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Output { category, output } if category == "input" && output == "Bob\n"))
+        .await;
+    h.wait_event(
+        |e| matches!(e, DebugEvent::Output { category, output } if category == "stdout" && output == "hello Bob\n"),
+    )
+    .await;
+    h.manager.stop(session).await.unwrap();
+}
+
+#[test]
+fn java_stream_encoding_is_the_one_the_jvm_uses() {
+    use crate::session::java_stream_encoding;
+    let v = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let argv = v(&["java", "-Dstdout.encoding=UTF-8", "-Dstdout.encoding=GBK", "-Dsun.stderr.encoding=Big5", "a.Main"]);
+    assert_eq!(java_stream_encoding(&argv, "stdout"), Some("GBK"));
+    assert_eq!(java_stream_encoding(&argv, "stderr"), Some("Big5"));
+    assert_eq!(java_stream_encoding(&v(&["java", "a.Main"]), "stdout"), None);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn blocked_program_input_does_not_hold_up_shutdown() {
