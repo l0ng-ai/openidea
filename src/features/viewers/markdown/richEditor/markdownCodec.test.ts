@@ -62,9 +62,19 @@ describe("Markdown <-> TipTap JSON codec", () => {
     expect(tipTapDocToMarkdown(doc, false)).toBe(md);
   });
 
-  it("keeps a bold span with inline code followed by bold text round-tripping", () => {
-    const md = "**`saturation-1kb` is not about writes.** Two clients hit the same master.";
-    expect(tipTapDocToMarkdown(markdownToTipTapDoc(md), false)).toBe(md);
+  it.each([
+    "**`saturation-1kb` is not about writes.** Two clients hit the same master.",
+    "**bold *both* bold** and *italic **both** italic*",
+    "***both* bold** plain",
+    "~~gone **bold** gone~~ kept",
+    "**see [the guide](guide.md) first** then go",
+    "[a **bold** link](guide.md) and [another](other.md)",
+    "[one](a.md)[two](b.md)",
+    "[**bold link**](guide.md) and ~~***all***~~",
+  ])("keeps marks that share text round-tripping: %s", (md) => {
+    const doc = markdownToTipTapDoc(md);
+    expect(tipTapDocToMarkdown(doc, false)).toBe(md);
+    expect(markdownToTipTapDoc(tipTapDocToMarkdown(doc, false))).toEqual(doc);
   });
 
   it("keeps resized images editable beside ordinary images and inside links", () => {

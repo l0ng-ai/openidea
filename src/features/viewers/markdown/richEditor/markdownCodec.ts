@@ -566,65 +566,49 @@ function escapeTableCellPipes(text: string): string {
   return out;
 }
 
-function applyInlineMarks(base: string, marks: readonly MarkSpec[] | undefined, inCodeOnly = false): string {
-  if (!marks?.length) return base;
-  const codeMark = marks.find((m) => m.type === "code");
-  let out = codeMark ? formatInlineCode(base) : base;
-  if (inCodeOnly) return out;
+/** Outermost first when several marks cover the same text. */
+const MARK_ORDER = ["link", "strike", "bold", "italic"];
 
-  const hasBold = marks.some((m) => m.type === "bold");
-  const hasItalic = marks.some((m) => m.type === "italic");
-  const hasStrike = marks.some((m) => m.type === "strike");
-  const linkMark = marks.find((m) => m.type === "link");
+function sameMark(a: MarkSpec, b: MarkSpec): boolean {
+  return a.type === b.type && a.attrs?.href === b.attrs?.href && a.attrs?.title === b.attrs?.title;
+}
 
-  if (hasItalic && hasBold) out = `***${out}***`;
-  else if (hasBold) out = `**${out}**`;
-  else if (hasItalic) out = `*${out}*`;
-  if (hasStrike) out = `~~${out}~~`;
-  if (linkMark) {
-    const href = String(linkMark.attrs?.href ?? "");
-    const title = typeof linkMark.attrs?.title === "string" ? linkMark.attrs.title : null;
-    out = `[${out}](${formatDestination(href)}${formatTitle(title)})`;
+function wrapInMark(inner: string, mark: MarkSpec): string {
+  if (mark.type === "strike") return `~~${inner}~~`;
+  if (mark.type === "bold") return `**${inner}**`;
+  if (mark.type === "italic") return `*${inner}*`;
+  const title = typeof mark.attrs?.title === "string" ? mark.attrs.title : null;
+  return `[${inner}](${formatDestination(String(mark.attrs?.href ?? ""))}${formatTitle(title)})`;
+}
+
+/**
+ * Serializes adjacent text nodes, wrapping each stretch that shares a mark once and the longest
+ * stretch outermost: a wrapper per node would put delimiters side by side (`****`), which no longer
+ * parse as emphasis.
+ */
+function serializeTextRun(run: readonly JSONContent[], applied: readonly MarkSpec[] = []): string {
+  let out = "";
+  for (let i = 0; i < run.length;) {
+    const node = run[i]!;
+    const marks = (node.marks as MarkSpec[] | undefined) ?? [];
+    let outer: MarkSpec | undefined;
+    let end = i + 1;
+    for (const type of MARK_ORDER) {
+      const mark = marks.find((m) => m.type === type);
+      if (!mark || applied.some((m) => sameMark(m, mark))) continue;
+      let stop = i + 1;
+      while (stop < run.length && (run[stop]!.marks as MarkSpec[] | undefined)?.some((m) => sameMark(m, mark))) stop++;
+      if (!outer || stop > end) [outer, end] = [mark, stop];
+    }
+    if (outer) {
+      out += wrapInMark(serializeTextRun(run.slice(i, end), [...applied, outer]), outer);
+    } else {
+      const raw = node.text ?? "";
+      out += marks.some((m) => m.type === "code") ? formatInlineCode(raw) : escapeMarkdownText(raw);
+    }
+    i = end;
   }
   return out;
-}
-
-function emphasisSignature(marks: readonly MarkSpec[]): string {
-  const bold = marks.some((m) => m.type === "bold");
-  const italic = marks.some((m) => m.type === "italic");
-  const strike = marks.some((m) => m.type === "strike");
-  return `${bold ? "b" : ""}${italic ? "i" : ""}${strike ? "s" : ""}`;
-}
-
-function textMarks(node: JSONContent): MarkSpec[] {
-  return (node.marks as MarkSpec[] | undefined) ?? [];
-}
-
-function serializeTextRun(run: readonly JSONContent[]): string {
-  const marks = textMarks(run[0]!);
-  if (run.length === 1) {
-    const raw = run[0]!.text ?? "";
-    const hasCode = marks.some((m) => m.type === "code");
-    return applyInlineMarks(hasCode ? raw : escapeMarkdownText(raw), marks);
-  }
-  // Adjacent text nodes sharing the emphasis marks are wrapped once: separate
-  // wrappers would merge their delimiters into **** and break round-tripping (#12232).
-  let inner = "";
-  for (const node of run) {
-    const raw = node.text ?? "";
-    const nodeMarks = textMarks(node);
-    const linkMark = nodeMarks.find((m) => m.type === "link");
-    const segment = nodeMarks.some((m) => m.type === "code") ? formatInlineCode(raw) : escapeMarkdownText(raw);
-    inner += linkMark
-      ? `[${segment}](${formatDestination(String(linkMark.attrs?.href ?? ""))}${formatTitle(
-          typeof linkMark.attrs?.title === "string" ? linkMark.attrs.title : null,
-        )})`
-      : segment;
-  }
-  const emphasis: MarkSpec[] = (["bold", "italic", "strike"] as const)
-    .filter((type) => marks.some((m) => m.type === type))
-    .map((type) => ({ type }));
-  return applyInlineMarks(inner, emphasis);
 }
 
 function serializeInline(nodes: readonly JSONContent[] | undefined, inTableCell = false): string {
@@ -633,11 +617,8 @@ function serializeInline(nodes: readonly JSONContent[] | undefined, inTableCell 
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i]!;
     if (node.type === "text") {
-      const sig = emphasisSignature(textMarks(node));
       let end = i + 1;
-      while (end < nodes.length && nodes[end]!.type === "text" && emphasisSignature(textMarks(nodes[end]!)) === sig) {
-        end++;
-      }
+      while (nodes[end]?.type === "text") end++;
       out += serializeTextRun(nodes.slice(i, end));
       i = end - 1;
       continue;
@@ -648,11 +629,9 @@ function serializeInline(nodes: readonly JSONContent[] | undefined, inTableCell 
         break;
       }
       case "markdownImage": {
-        const marks = (node.marks as MarkSpec[] | undefined) ?? [];
-        out += applyInlineMarks(
-          formatImage(node),
-          marks.filter((m) => m.type === "link"),
-        );
+        const link = (node.marks as MarkSpec[] | undefined)?.find((m) => m.type === "link");
+        const image = formatImage(node);
+        out += link ? wrapInMark(image, link) : image;
         break;
       }
       case "inlineMath": {
