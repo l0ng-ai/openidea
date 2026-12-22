@@ -69,8 +69,10 @@ test("editor zoom shows a local size indicator with reset and settings", async (
 
   await zoom();
   await indicator.getByRole("button", { name: "Open Editor Settings" }).click();
-  await expect(page.getByRole("dialog", { name: "Settings", exact: true })).toBeVisible();
-  await expect(page.getByText("Mouse Control", { exact: true })).toBeVisible();
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel("Size", { exact: true })).toBeVisible();
+  await expect(dialog.getByLabel("Size", { exact: true })).toBeFocused();
   await expect(indicator).toBeHidden();
 });
 

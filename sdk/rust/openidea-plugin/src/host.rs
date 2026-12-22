@@ -435,6 +435,13 @@ mod imp {
         })
     }
 
+    pub fn invocation_git_action_commits(i: InvocationRef<'_>) -> Vec<GitActionCommit> {
+        i.git_action_commits()
+            .into_iter()
+            .map(|commit| GitActionCommit { repository: commit.repository, hash: commit.hash, subject: commit.subject })
+            .collect()
+    }
+
     pub fn editor_path(e: &EditorRes) -> String {
         e.path()
     }
@@ -1969,9 +1976,16 @@ impl<'a> Invocation<'a> {
     }
 
     /// The click-time repository and branch selection of a Git menu command (API 1.21).
-    /// Requires `vcs.read`. Commands invoked from other surfaces have no Git action context.
+    /// Requires `vcs.read`. Commands invoked from other surfaces have no Git action context;
+    /// for `git.log.context`, `repositories` holds the selected commits' roots and `branch` is `None`.
     pub fn git_action_context(&self) -> Option<GitActionContext> {
         imp::invocation_git_action_context(self.inner)
+    }
+
+    /// The selected Git commits of a `git.log.context` command, in display order (newest first; API 1.26).
+    /// Requires `vcs.read`. Empty for other surfaces or when `vcs.read` is not granted.
+    pub fn git_action_commits(&self) -> Vec<GitActionCommit> {
+        imp::invocation_git_action_commits(self.inner)
     }
 }
 

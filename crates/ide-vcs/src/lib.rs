@@ -1146,6 +1146,14 @@ pub fn clone(
     let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent)?;
     let dest = if dest.is_absolute() { dest.to_path_buf() } else { std::env::current_dir()?.join(dest) };
+    #[cfg(windows)]
+    if let Some(target) = wsl_clone_target(&dest) {
+        let args = clone_args(url, &target.dest, depth, recurse_submodules)?;
+        let mut cmd = cli::wsl_git_command(&target.distro, &target.cwd);
+        cmd.args(&args);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        return cli::run_streaming_prepared(cmd, &args, cancel, on_output);
+    }
     let dest = dest.to_string_lossy();
     // Cloning must not inherit an enclosing project's executable Git settings.
     let cwd = tempfile::tempdir()?;
@@ -1156,9 +1164,53 @@ pub fn clone(
     cli::run_streaming(cwd.path(), &args, cancel, on_output)
 }
 
+/// Where a clone into a WSL distro's share (`\\wsl.localhost\<distro>\…`) runs: that distro's
+/// git, in the Linux parent of the destination.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct WslCloneTarget {
+    distro: String,
+    cwd: String,
+    dest: String,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn wsl_clone_target(dest: &Path) -> Option<WslCloneTarget> {
+    let wsl = ide_core::wsl::parse(dest)?;
+    if !ide_core::wsl::is_valid_distro(&wsl.distro) || wsl.path == "/" {
+        return None;
+    }
+    let cwd = match wsl.path.rsplit_once('/') {
+        Some(("", _)) | None => "/".to_owned(),
+        Some((parent, _)) => parent.to_owned(),
+    };
+    Some(WslCloneTarget { distro: wsl.distro, cwd, dest: wsl.path })
+}
+
 #[cfg(test)]
 mod clone_tests {
-    use super::clone_args;
+    use super::{WslCloneTarget, clone_args, wsl_clone_target};
+    use std::path::Path;
+
+    #[test]
+    fn a_clone_into_a_wsl_share_runs_in_that_distro() {
+        assert_eq!(
+            wsl_clone_target(Path::new(r"\\wsl.localhost\Ubuntu-24.04\home\me\code\app")),
+            Some(WslCloneTarget {
+                distro: "Ubuntu-24.04".into(),
+                cwd: "/home/me/code".into(),
+                dest: "/home/me/code/app".into(),
+            })
+        );
+        assert_eq!(
+            wsl_clone_target(Path::new("//wsl$/Debian/app")),
+            Some(WslCloneTarget { distro: "Debian".into(), cwd: "/".into(), dest: "/app".into() })
+        );
+        assert_eq!(wsl_clone_target(Path::new(r"C:\code\app")), None);
+        assert_eq!(wsl_clone_target(Path::new(r"\\server\share\app")), None);
+        assert_eq!(wsl_clone_target(Path::new(r"\\wsl.localhost\Ubuntu")), None);
+        assert_eq!(wsl_clone_target(Path::new(r"\\wsl.localhost\-x\app")), None);
+    }
 
     #[test]
     fn builds_full_and_shallow_clone_commands() {
@@ -1268,7 +1320,34 @@ impl Repo {
     pub fn contains_commit_id(&self, id: &str) -> IdeResult<bool> {
         let _scope = self.execution_scope();
         let id = gix::ObjectId::from_hex(id.as_bytes()).map_err(repo::gx)?;
-        Ok(self.gix()?.try_find_header(id).map_err(repo::gx)?.is_some_and(|h| h.kind() == gix::object::Kind::Commit))
+        let gix_repo = self.gix()?;
+        if id.kind() != gix_repo.object_hash() {
+            return Ok(false);
+        }
+        Ok(gix_repo.try_find_header(id).map_err(repo::gx)?.is_some_and(|h| h.kind() == gix::object::Kind::Commit))
+    }
+    /// The commit's subject (`git log --format=%s`), or `None` when `id` is not a commit in this repository.
+    pub fn commit_subject(&self, id: &str) -> IdeResult<Option<String>> {
+        use gix::bstr::ByteSlice;
+        let _scope = self.execution_scope();
+        let id = gix::ObjectId::from_hex(id.as_bytes()).map_err(repo::gx)?;
+        let gix_repo = self.gix()?;
+        if id.kind() != gix_repo.object_hash() {
+            return Ok(None);
+        }
+        if !gix_repo.try_find_header(id).map_err(repo::gx)?.is_some_and(|h| h.kind() == gix::object::Kind::Commit) {
+            return Ok(None);
+        }
+        let Some(object) = gix_repo.try_find_object(id).map_err(repo::gx)? else {
+            return Ok(None);
+        };
+        if object.kind != gix::object::Kind::Commit {
+            return Ok(None);
+        }
+        let commit = object.into_commit();
+        let encoding = repo::commit_encoding(&commit);
+        let message = repo::commit_text(commit.message_raw_sloppy(), encoding);
+        Ok(Some(log_index::subject(message.as_bytes().as_bstr())))
     }
     /// git's own folders for this worktree: its git dir and the common one (they differ for a
     /// linked worktree, whose `.git` file points into the main repository).
@@ -2924,5 +3003,76 @@ impl Repo {
     pub(crate) fn execution_scope(&self) -> ExecutionScope {
         let git = self.git_executable.read().unwrap_or_else(|p| p.into_inner()).clone();
         ExecutionScope::enter_with(self.execution_allowed.load(std::sync::atomic::Ordering::Acquire), git)
+    }
+}
+
+#[cfg(test)]
+mod commit_subject_tests {
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git").current_dir(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    #[test]
+    fn commit_subject_handles_hash_mismatch_non_commits_empty_messages_and_encodings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        init(root).unwrap();
+
+        let commit = |extra: &[&str], msg: &[u8]| {
+            let mut cmd = std::process::Command::new("git");
+            cmd.current_dir(root)
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"])
+                .args(extra)
+                .args(["commit", "--allow-empty", "--allow-empty-message", "-F", "-"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            let mut child = cmd.spawn().unwrap();
+            use std::io::Write;
+            child.stdin.take().unwrap().write_all(msg).unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            git(root, &["rev-parse", "HEAD"])
+        };
+
+        let normal = commit(&[], b"first line\n\nbody paragraph\n");
+        let empty = commit(&[], b"");
+        // ISO-8859-1 "caf\xe9" with explicit commit encoding.
+        let latin1 = commit(&["-c", "i18n.commitEncoding=ISO-8859-1"], b"caf\xe9 fix\n");
+        git(
+            root,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "tag",
+                "-a",
+                "v1",
+                "-m",
+                "release tag",
+                &normal,
+            ],
+        );
+        let tag_oid = git(root, &["rev-parse", "v1"]);
+        let tree_oid = git(root, &["rev-parse", &format!("{normal}^{{tree}}")]);
+        let blob_oid = git(root, &["hash-object", "-w", "--stdin"]);
+
+        let repos = Repos::discover(root, &|_| false).unwrap();
+        let repo = repos.primary().unwrap();
+
+        assert_eq!(repo.commit_subject(&normal).unwrap().as_deref(), Some("first line"));
+        assert_eq!(repo.commit_subject(&empty).unwrap().as_deref(), Some(""));
+        assert_eq!(repo.commit_subject(&latin1).unwrap().as_deref(), Some("café fix"));
+        // Non-commit objects and mismatched hash kind (SHA-256 against SHA-1 repo) return None/false without panicking.
+        assert_eq!(repo.commit_subject(&tag_oid).unwrap(), None);
+        assert_eq!(repo.commit_subject(&tree_oid).unwrap(), None);
+        assert_eq!(repo.commit_subject(&blob_oid).unwrap(), None);
+        assert_eq!(repo.commit_subject(&"0".repeat(64)).unwrap(), None);
+        assert!(!repo.contains_commit_id(&"0".repeat(64)).unwrap());
     }
 }

@@ -156,8 +156,9 @@ const RUN_CONSOLE_TOOLBAR_MENU: &str = "runConsole.toolbar";
 const CUSTOM_EDITOR_TOOLBAR_MENU: &str = "customEditor.toolbar";
 pub(super) const GIT_BRANCHES_POPUP_MENU: &str = "git.branches.popup";
 pub(super) const GIT_BRANCH_CONTEXT_MENU: &str = "git.branch.context";
+pub(super) const GIT_LOG_CONTEXT_MENU: &str = "git.log.context";
 const RENDERED_DOC_MENU: &str = "renderedDoc.context";
-const MENU_IDS: [&str; 22] = [
+const MENU_IDS: [&str; 23] = [
     "editor.context",
     "projectView.context",
     "editorTab.context",
@@ -179,6 +180,7 @@ const MENU_IDS: [&str; 22] = [
     CUSTOM_EDITOR_TOOLBAR_MENU,
     GIT_BRANCHES_POPUP_MENU,
     GIT_BRANCH_CONTEXT_MENU,
+    GIT_LOG_CONTEXT_MENU,
     RENDERED_DOC_MENU,
 ];
 const MAX_TITLE: usize = 256;
@@ -329,6 +331,9 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
         if d.submenu.is_some() {
             return Err(format!("contributes.menus: `submenu` is not supported by {:?}", d.menu));
         }
+    }
+    if d.menu == GIT_LOG_CONTEXT_MENU {
+        pkg.manifest.needs_api(&format!("contributes.menus: {GIT_LOG_CONTEXT_MENU}"), 26)?;
     }
     if [DATABASE_SOURCE_MENU, DATABASE_SCHEMA_MENU, DATABASE_COLUMN_MENU].contains(&d.menu.as_str()) {
         pkg.manifest.needs_api(&format!("contributes.menus: {}", d.menu), 21)?;
@@ -2478,6 +2483,22 @@ command='picker'"#;
                 assert_eq!(menu(&pkg, toml::from_str(&decl).unwrap()).is_ok(), valid);
                 assert!(menu(&pkg, toml::from_str(&format!("{decl}\nsubmenu='Nested'")).unwrap()).is_err());
             }
+        }
+    }
+
+    #[test]
+    fn git_log_context_menu_requires_api26_and_supports_submenu_and_when() {
+        for (api, valid) in [("^1.25", false), ("^1.26", true)] {
+            let source = format!(
+                "id='patcher'\nname='Patcher'\nversion='1.0.0'\nengines.openidea='{api}'\n[[contributes.commands]]\nid='export'\ntitle='Export Commit'"
+            );
+            let pkg = Package::new(ide_extension::Manifest::parse(&source).unwrap(), PathBuf::from("/unused"));
+            let plain = "menu='git.log.context'\ncommand='export'\nwhen='vcsKind == git'";
+            assert_eq!(menu(&pkg, toml::from_str(plain).unwrap()).is_ok(), valid);
+            let nested = format!("{plain}\nsubmenu='PatchExport'");
+            assert_eq!(menu(&pkg, toml::from_str(&nested).unwrap()).is_ok(), valid);
+            assert!(menu(&pkg, toml::from_str(&format!("{plain}\nsubmenu='   '")).unwrap()).is_err());
+            assert!(menu(&pkg, toml::from_str("menu='git.log.context'\ncommand='undeclared'").unwrap()).is_err());
         }
     }
 

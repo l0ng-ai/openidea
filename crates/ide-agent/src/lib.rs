@@ -45,6 +45,7 @@ pub mod swarm;
 mod swarm_mcp;
 mod timeline;
 mod tool_diff;
+mod turn_stats;
 mod worktree;
 
 pub use automation::*;
@@ -1488,6 +1489,9 @@ struct TaskState {
     steers_unconfirmed: HashSet<String>,
     /// The waiting message the user asked to send now when the agent couldn't take it at once.
     steer_sent_now: Option<String>,
+    /// Turn stats (tokens per second, cache hit ratio, context usage) per session, from
+    /// the `usage_update`s of the running turn.
+    turn_stats: HashMap<String, turn_stats::TurnStats>,
 }
 
 impl TaskState {
@@ -6944,6 +6948,7 @@ impl Task {
                 steers_requeued: Vec::new(),
                 steers_unconfirmed: HashSet::new(),
                 steer_sent_now: None,
+                turn_stats: HashMap::new(),
             }),
             live: Mutex::new(None),
             connecting_peer: Mutex::new(None),
@@ -7444,6 +7449,7 @@ impl Task {
         let (cwd, turn, dir) = self.last_turn();
         let Some(turn) = turn else { return };
         let start = turn.clone();
+        let summary_dir = dir.clone();
         let (before, handed) = {
             let s = self.state.lock();
             (s.before.clone(), s.saved.clone())
@@ -7477,6 +7483,30 @@ impl Task {
         let Ok((base_root, in_worktree, all, kept)) = read.await else { return };
         // The files this turn's tool calls reported: they attribute exactly when present.
         let reported = self.reported_turn_files(&cwd, &base_root);
+        let summary = if all.is_empty() {
+            None
+        } else {
+            vcs(&self.shared, {
+                let cwd = self.state.lock().task.cwd.0.clone();
+                let start = turn.clone();
+                let changed = all.clone();
+                let dir = summary_dir.clone();
+                move || worktree::turn_changes(&cwd, &start, &dir, &changed)
+            })
+            .await
+            .map_err(|e| {
+                tracing::warn!("summarizing what turn of agent task {} changed: {e}", self.id);
+                e
+            })
+            .ok()
+            .and_then(|changes| {
+                (!changes.is_empty()).then(|| AgentTurnSummary {
+                    files: changes.len() as u32,
+                    added: changes.iter().map(|c| c.added).sum(),
+                    removed: changes.iter().map(|c| c.removed).sum(),
+                })
+            })
+        };
         {
             let mut s = self.state.lock();
             if self.shared.shut_down_since(epoch) {
@@ -7512,6 +7542,25 @@ impl Task {
             }
             if let Some(last) = s.history.turns.last_mut() {
                 *last = Some(Arc::new(worktree::TurnStart { changed: Some(all), ..(*turn).clone() }));
+            }
+            // The turn's message owns its summary: it started the turn, so it ends it.
+            let changed = s
+                .history
+                .conversation
+                .main
+                .entries
+                .iter()
+                .rposition(|e| matches!(e, AgentEntry::User { steered: false, turn_summary: None, .. }))
+                .map(|i| {
+                    if let AgentEntry::User { turn_summary, .. } = &mut s.history.conversation.main.entries[i] {
+                        *turn_summary = summary;
+                    }
+                    (None, i)
+                });
+            if let Some((session, index)) = changed {
+                drop(s);
+                self.mark_dirty([(session, index)]);
+                return;
             }
         }
         self.persist_soon_for_epoch(epoch);
@@ -7998,6 +8047,7 @@ impl Task {
                         retry_attempt: None,
                         turn_tokens: None,
                         turn_diffs: Vec::new(),
+                        turn_summary: None,
                     });
                 }
                 if in_flight {
@@ -9406,6 +9456,7 @@ impl Task {
             retry_attempt: None,
             turn_tokens: None,
             turn_diffs: Vec::new(),
+            turn_summary: None,
         });
     }
 
@@ -9449,6 +9500,7 @@ impl Task {
                 retry_attempt,
                 turn_tokens: None,
                 turn_diffs: Vec::new(),
+                turn_summary: None,
             });
             s.change_status(if starting { AgentStatus::Starting } else { AgentStatus::Running }, None);
             i
@@ -9468,6 +9520,8 @@ impl Task {
         self.prompt_sent.store(false, Ordering::Release);
         {
             let mut s = self.state.lock();
+            // A new turn measures afresh: the previous turn's samples are not its speed.
+            s.turn_stats.values_mut().for_each(turn_stats::TurnStats::reset);
             s.task.resets_ms = None;
             s.idle_since = None;
         }
@@ -10877,6 +10931,9 @@ impl Task {
         }
         // A subagent's title, settings and usage are its own, not the task's.
         if is_child {
+            if kind == "usage_update" {
+                self.turn_stats_of(session, update);
+            }
             if !SESSION_STATE.contains(&kind) && (!self.replaying.load(Ordering::Acquire) || self.adopts_replay()) {
                 self.apply(session, kind, update, epoch);
             }
@@ -10992,6 +11049,7 @@ impl Task {
                             u
                         })
                         .or(s.task.usage.take());
+                    s.task.stats.turn = s.turn_stats.entry(String::new()).or_default().sample(update, now_ms());
                     true
                 }
                 "prompt_suggestions_update" => {
@@ -11059,6 +11117,24 @@ impl Task {
         self.apply(session, kind, update, epoch);
     }
 
+    /// A subagent's own `usage_update`: its turn stats live on its card, keyed by session.
+    fn turn_stats_of(self: &Arc<Self>, session: Option<&str>, update: &Value) {
+        if self.replaying.load(Ordering::Acquire) {
+            return;
+        }
+        let stats = {
+            let mut s = self.state.lock();
+            s.turn_stats.entry(session.unwrap_or_default().to_owned()).or_default().sample(update, now_ms())
+        };
+        if let Some(stats) = stats {
+            self.shared.emit(AgentEvent::TurnStats {
+                task: self.id.clone(),
+                session: session.map(str::to_owned),
+                stats: Box::new(stats),
+            });
+        }
+    }
+
     fn adopts_replay(&self) -> bool {
         self.adopting_replay.load(Ordering::Acquire)
     }
@@ -11091,6 +11167,7 @@ impl Task {
                     retry_attempt: None,
                     turn_tokens: None,
                     turn_diffs: Vec::new(),
+                    turn_summary: None,
                 })
             }
         };
@@ -11765,6 +11842,10 @@ fn shown_command(command: &str) -> String {
 
 /// The script of a `<shell> -c <quoted script>` command line, when the whole line is exactly that.
 pub(crate) fn shell_script(command: &str) -> Option<String> {
+    let command = command.trim();
+    if let Some(script) = powershell_script(command) {
+        return Some(script);
+    }
     let (shell, rest) = command.split_once(' ')?;
     if !matches!(shell.rsplit('/').next(), Some("sh" | "bash" | "zsh")) {
         return None;
@@ -11800,6 +11881,168 @@ pub(crate) fn shell_script(command: &str) -> Option<String> {
         }
     }
     Some(out)
+}
+
+/// Whether a program is PowerShell, from its name or the last part of its path.
+fn is_powershell_program(program: &str) -> bool {
+    let base = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
+    let base = base.strip_suffix(".exe").unwrap_or(&base);
+    matches!(base, "pwsh" | "powershell")
+}
+
+/// The program and the rest of a command line. A quoted program ends at its closing quote; an
+/// unquoted Windows path with spaces ends at its `.exe`.
+fn command_program(command: &str) -> Option<(&str, &str)> {
+    if let Some(quoted) = command.strip_prefix('"') {
+        let end = quoted.find('"')?;
+        return Some((&quoted[..end], &quoted[end + 1..]));
+    }
+    let end = command.find(char::is_whitespace).unwrap_or(command.len());
+    if is_powershell_program(&command[..end]) {
+        return Some((&command[..end], &command[end..]));
+    }
+    let drive_path = matches!(command.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic());
+    if !drive_path && !command.starts_with("\\\\") {
+        return None;
+    }
+    let lower = command.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(offset) = lower[from..].find(".exe") {
+        let end = from + offset + 4;
+        if command[end..].starts_with(char::is_whitespace) && is_powershell_program(&command[..end]) {
+            return Some((&command[..end], &command[end..]));
+        }
+        from = end;
+    }
+    None
+}
+
+/// One whitespace-delimited argument; a double-quoted word loses its quotes. `\"` inside it is a
+/// literal quote (Windows command-line quoting), so paths keep their backslashes.
+fn command_word(text: &str) -> Option<(String, &str)> {
+    let text = text.trim_start();
+    if text.is_empty() {
+        return None;
+    }
+    let Some(quoted) = text.strip_prefix('"') else {
+        let end = text.find(char::is_whitespace).unwrap_or(text.len());
+        return Some((text[..end].to_owned(), &text[end..]));
+    };
+    let mut out = String::new();
+    let mut slashes = 0usize;
+    for (i, c) in quoted.char_indices() {
+        if c == '\\' {
+            slashes += 1;
+            continue;
+        }
+        if c == '"' {
+            if slashes % 2 == 1 {
+                out.push_str(&"\\".repeat(slashes / 2));
+                out.push('"');
+                slashes = 0;
+                continue;
+            }
+            out.push_str(&"\\".repeat(slashes / 2));
+            return Some((out, &quoted[i + 1..]));
+        }
+        if slashes > 0 {
+            out.push_str(&"\\".repeat(slashes));
+            slashes = 0;
+        }
+        out.push(c);
+    }
+    None
+}
+
+/// A PowerShell script written as one quoted literal: `'...'` (a doubled `''` is one quote) or
+/// `"..."` (Windows command-line `\"` and PowerShell `""` both give a quote). Anything after the
+/// literal other than whitespace means the line is not a plain wrapper and stays as it is.
+fn script_literal(text: &str) -> Option<String> {
+    let quote = text.chars().next()?;
+    if quote != '\'' && quote != '"' {
+        return None;
+    }
+    let body = &text[1..];
+    let mut out = String::new();
+    let mut slashes = 0usize;
+    let mut pos = 0usize;
+    while pos < body.len() {
+        let c = body[pos..].chars().next()?;
+        let next = pos + c.len_utf8();
+        if quote == '"' && c == '\\' {
+            slashes += 1;
+            pos = next;
+            continue;
+        }
+        if c == quote {
+            if quote == '"' && slashes % 2 == 1 {
+                out.push_str(&"\\".repeat(slashes / 2));
+                out.push('"');
+                slashes = 0;
+                pos = next;
+                continue;
+            }
+            if slashes > 0 {
+                out.push_str(&"\\".repeat(slashes / 2));
+                slashes = 0;
+            }
+            if body[next..].starts_with(quote) {
+                out.push(quote);
+                pos = next + quote.len_utf8();
+                continue;
+            }
+            return text[1 + next..].trim().is_empty().then_some(out);
+        }
+        if slashes > 0 {
+            out.push_str(&"\\".repeat(slashes));
+            slashes = 0;
+        }
+        out.push(c);
+        pos = next;
+    }
+    None
+}
+
+/// The script of a PowerShell line: `pwsh(.exe)` / `powershell(.exe)`, its path quoted or ending
+/// at `.exe`, flags such as `-NoProfile` or `-ExecutionPolicy Bypass`, then `-Command` / `-c`
+/// and one quoted script. `-File` and `-EncodedCommand` lines are left alone.
+fn powershell_script(command: &str) -> Option<String> {
+    let (program, rest) = command_program(command)?;
+    if !is_powershell_program(program) {
+        return None;
+    }
+    let mut rest = rest.trim_start();
+    loop {
+        let (flag, after) = command_word(rest)?;
+        let flag = flag.to_ascii_lowercase();
+        if flag == "-command" || flag == "-c" {
+            return script_literal(after.trim_start());
+        }
+        if flag.len() < 2 || !flag.starts_with('-') || !flag[1..].chars().all(|c| c.is_ascii_alphabetic()) {
+            return None;
+        }
+        if matches!(flag.as_str(), "-file" | "-encodedcommand" | "-e" | "-ec" | "-enc" | "-f") {
+            return None;
+        }
+        rest = after.trim_start();
+        // PowerShell parameters that take a value, which is not the command.
+        if matches!(
+            flag.as_str(),
+            "-executionpolicy"
+                | "-windowstyle"
+                | "-inputformat"
+                | "-outputformat"
+                | "-version"
+                | "-configurationname"
+                | "-custompipename"
+                | "-workingdirectory"
+                | "-psconsolefile"
+                | "-settingsfile"
+        ) {
+            let (_value, after) = command_word(rest)?;
+            rest = after.trim_start();
+        }
+    }
 }
 
 /// The questions a permission request asks, and whether they answer by question index.
@@ -13723,6 +13966,7 @@ fn tool_event(
         started_ms,
         ended_ms,
         command,
+        raw_command,
         description,
         attribution,
     } = entry
@@ -13741,6 +13985,7 @@ fn tool_event(
         started_ms: *started_ms,
         ended_ms: *ended_ms,
         command: command.clone(),
+        raw_command: raw_command.clone(),
         description: description.clone(),
         attribution: attribution.as_ref().map(|a| {
             let mut stripped = (**a).clone();

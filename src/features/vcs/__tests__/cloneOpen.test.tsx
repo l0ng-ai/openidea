@@ -7,6 +7,7 @@ const windowOpenProject = vi.hoisted(() => vi.fn());
 const windowOpenRemote = vi.hoisted(() => vi.fn());
 const connectRemote = vi.hoisted(() => vi.fn(async () => {}));
 const openProject = vi.hoisted(() => vi.fn());
+const wslResolve = vi.hoisted(() => vi.fn(async (_path: string): Promise<unknown> => null));
 
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => ({ listen, setFocus: async () => {} }),
@@ -31,7 +32,7 @@ vi.mock("@/platform/ipc", async (original) => {
   return {
     ...real,
     isTauri: () => true,
-    commands: { ...real.commands, windowOpenProject, windowOpenRemote, wslResolve: async () => null },
+    commands: { ...real.commands, windowOpenProject, windowOpenRemote, wslResolve },
   };
 });
 
@@ -73,11 +74,11 @@ afterEach(() => {
 });
 
 /** A background clone finishes and the user picks Open on its notification. */
-function openFromNotification() {
+function openFromNotification(dest = DEST) {
   emitLocalIdeEvent({
     type: "cloneFinished",
     request: 1,
-    dest: DEST,
+    dest,
     vcs: "subversion",
     error: null,
     cancelled: false,
@@ -169,6 +170,20 @@ describe("opening what was cloned", () => {
     expect(windowOpenProject).not.toHaveBeenCalled();
     expect(openProject).not.toHaveBeenCalled();
     expect(connectRemote).toHaveBeenCalledTimes(newWindow ? 0 : 1);
+  });
+
+  it("opens a clone into a WSL distro's share as that distro's project, by its Linux path (#12013)", async () => {
+    const wsl = { kind: "wsl", distro: "Ubuntu" };
+    const share = "\\\\wsl.localhost\\Ubuntu\\home\\me\\app";
+    wslResolve.mockImplementation(async (path: string) =>
+      path === share ? { target: wsl, path: "/home/me/app" } : null,
+    );
+    setUp("new");
+    useRemote.setState({ session: { target: wsl, commands: [] } as never });
+    openFromNotification(share);
+    await settle();
+    expect(windowOpenRemote).toHaveBeenLastCalledWith(wsl, "/home/me/app", true, false);
+    expect(windowOpenProject).not.toHaveBeenCalled();
   });
 
   it("opens in the phone's one window as before", async () => {

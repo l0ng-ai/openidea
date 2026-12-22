@@ -2279,7 +2279,7 @@ export const commands = {
 } | null, paths: string[] | null, settingsScope: "global" | "project" | null, commandChain: string[] | null, request: number | null) => typedError<string | null, IdeError>(__TAURI_INVOKE("plugin_run_command", { pluginId, commandId, arg, editor, paths, settingsScope, commandChain, request })),
 	/**  Completions for a field of a plugin's own run configuration (API 1.18). */
 	pluginRunConfigurationComplete: (configId: string, field: string, text: string, caret: number) => typedError<RunConfigCompletion[], IdeError>(__TAURI_INVOKE("plugin_run_configuration_complete", { configId, field, text, caret })),
-	/**  Runs a declared Git menu command with the menu's repository and branch snapshot. */
+	/**  Runs a declared Git menu command with the menu's repository, branch, or commit snapshot. */
 	pluginRunGitCommand: (pluginId: string, commandId: string, context: GitActionContext, editor: {
 	path: string,
 	language: string,
@@ -4620,7 +4620,12 @@ retryAttempt?: number | null;
 /**  Token counts reported for the turn this message started, when available. */
 turnTokens?: AgentTokens | null; 
 /**  Checkout changes without an edit event, relative to this prompt's checkpoint. */
-turnDiffs?: AgentToolDiff[] } | { type: "agent"; text: string } | 
+turnDiffs?: AgentToolDiff[]; 
+/**
+ *  What the turn this message started changed; recorded when it ended, `None` when
+ *  it touched no files (and in tasks saved before this was kept).
+ */
+turnSummary?: AgentTurnSummary | null } | { type: "agent"; text: string } | 
 /**  A question that can be answered while the agent keeps working, or after the turn ends. */
 { type: "question"; id: string; title: string; questions: AgentQuestion[]; 
 /**  The submitted answers, or `Skipped`; `None` while unanswered. */
@@ -4635,8 +4640,16 @@ images?: AgentImage[];
 output: string | null; diffs: AgentToolDiff[]; 
 /**  When the call started and ended (ms since the epoch); `None` in tasks saved before. */
 startedMs?: number | null; endedMs?: number | null; 
-/**  The command an `execute` call runs, from its structured input; `None` when the agent gave none. */
+/**
+ *  The command an `execute` call runs, from its structured input with a shell wrapper
+ *  (`sh -c`, `pwsh -Command`) unwrapped; `None` when the agent gave none.
+ */
 command?: string | null; 
+/**
+ *  The command line from the structured input before that unwrapping, for Copy Command
+ *  and the tooltip; `None` when the agent gave no command or it was saved before this was kept.
+ */
+rawCommand?: string | null; 
 /**  The purpose the agent supplied for this command. */
 description?: string | null; 
 /**  Structured provenance (MCP server/tool, skill, memory, plugin, confidence, permission wait). */
@@ -4682,7 +4695,13 @@ form?: AgentForm | null;
  */
 urlElicitation?: AgentUrlElicitation | null; 
 /**  Name of the chosen option, or `None` while pending. Cancelled requests read "Cancelled". */
-chosen: string | null } | { type: "error"; message: string; 
+chosen: string | null } | 
+/**  An informational notice from the agent (ACP `notice` update), shown as a muted row. */
+{ type: "notice"; title: string; description: string; 
+/**  `info` today; `warning`/`error` if an agent sends them. */
+severity: string; 
+/**  Extension payloads the agent attached (e.g. jcode's cache and memory notices). */
+meta?: unknown | null } | { type: "error"; message: string; 
 /**  A notice the agent reported (a config warning) rather than a failure. */
 warning?: boolean };
 
@@ -4690,76 +4709,88 @@ warning?: boolean };
 export type AgentEvent = AgentEvent_Serialize | AgentEvent_Deserialize;
 
 /**  Streamed to the window that subscribed (`AgentManager::subscribe_as`). */
-export type AgentEvent_Deserialize = ({ type: "taskOrganization"; revision: number; organization: AgentTaskOrganization }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; plan?: never; post?: never; provider?: never; reason?: never; severity?: never; subagent?: never; swarm?: never; task?: never; text?: never; title?: never } | 
+export type AgentEvent_Deserialize = ({ type: "taskOrganization"; revision: number; organization: AgentTaskOrganization }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; plan?: never; post?: never; provider?: never; reason?: never; session?: never; severity?: never; stats?: never; subagent?: never; swarm?: never; task?: never; text?: never; title?: never } | 
 /**  A task was created or its metadata changed. */
-({ type: "task"; task: AgentTask_Deserialize }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; severity?: never; subagent?: never; swarm?: never; text?: never; title?: never } | ({ type: "removed"; id: string }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; severity?: never; subagent?: never; swarm?: never; task?: never; text?: never; title?: never } | 
+({ type: "task"; task: AgentTask_Deserialize }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; subagent?: never; swarm?: never; text?: never; title?: never } | ({ type: "removed"; id: string }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; subagent?: never; swarm?: never; task?: never; text?: never; title?: never } | 
 /**  The task's conversation was cut to its first `length` entries (turns rolled back). */
-({ type: "truncated"; task: string; length: number }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; severity?: never; subagent?: never; swarm?: never; text?: never; title?: never } | 
+({ type: "truncated"; task: string; length: number }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; subagent?: never; swarm?: never; text?: never; title?: never } | 
 /**  Entry `index` of `task` (of its subagent `subagent`) was added or replaced. */
-({ type: "entry"; task: string; subagent: string | null; index: number; entry: AgentEntry }) & { catalog?: never; description?: never; eventId?: never; from?: never; id?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; severity?: never; swarm?: never; text?: never; title?: never } | 
+({ type: "entry"; task: string; subagent: string | null; index: number; entry: AgentEntry }) & { catalog?: never; description?: never; eventId?: never; from?: never; id?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; swarm?: never; text?: never; title?: never } | 
 /**
  *  Text was appended to entry `index` (an agent message or a thought): it read the first
  *  `from` UTF-16 units of its text when the previous event for it was sent.
  */
-({ type: "append"; task: string; subagent: string | null; index: number; from: number; text: string }) & { catalog?: never; description?: never; entry?: never; eventId?: never; id?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; severity?: never; swarm?: never; title?: never } | 
+({ type: "append"; task: string; subagent: string | null; index: number; from: number; text: string }) & { catalog?: never; description?: never; entry?: never; eventId?: never; id?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; swarm?: never; title?: never } | 
 /**
  *  Text was appended to the output of tool entry `index`: it read the first `from` UTF-16
  *  units of its output when the previous event for it was sent. Any other change of the
  *  tool (status, title, diffs…) arrives as an `Entry`.
  */
-({ type: "toolOutput"; task: string; subagent: string | null; index: number; from: number; text: string }) & { catalog?: never; description?: never; entry?: never; eventId?: never; id?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; severity?: never; swarm?: never; title?: never } | 
+({ type: "toolOutput"; task: string; subagent: string | null; index: number; from: number; text: string }) & { catalog?: never; description?: never; entry?: never; eventId?: never; id?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; swarm?: never; title?: never } | 
 /**  An agent reported the usage limits of its account (shared by every task of `provider`). */
-({ type: "limits"; provider: string; task?: string | null; model?: string | null; limits: AgentLimit[]; plan?: string | null }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; organization?: never; post?: never; reason?: never; revision?: never; severity?: never; subagent?: never; swarm?: never; text?: never; title?: never } | 
+({ type: "limits"; provider: string; task?: string | null; model?: string | null; limits: AgentLimit[]; plan?: string | null }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; organization?: never; post?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; subagent?: never; swarm?: never; text?: never; title?: never } | 
 /**  A model lookup started or completed, including unsuccessful lookups. */
-({ type: "modelCatalog"; catalog: AgentModelCatalog }) & { description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; severity?: never; subagent?: never; swarm?: never; task?: never; text?: never; title?: never } | 
+({ type: "modelCatalog"; catalog: AgentModelCatalog }) & { description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; subagent?: never; swarm?: never; task?: never; text?: never; title?: never } | 
 /**  The installed or configured agent providers changed. */
-({ type: "providers" }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; severity?: never; subagent?: never; swarm?: never; task?: never; text?: never; title?: never } | 
+({ type: "providers" }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; subagent?: never; swarm?: never; task?: never; text?: never; title?: never } | 
 /**  A swarm was created or its roster, plan or state changed. */
-({ type: "swarm"; swarm: AgentSwarm_Deserialize }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; severity?: never; subagent?: never; task?: never; text?: never; title?: never } | 
+({ type: "swarm"; swarm: AgentSwarm_Deserialize }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; subagent?: never; task?: never; text?: never; title?: never } | 
 /**  A post was added to swarm `swarm`'s board. */
-({ type: "swarmPost"; swarm: string; post: SwarmPost_Deserialize }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; provider?: never; reason?: never; revision?: never; severity?: never; subagent?: never; task?: never; text?: never; title?: never } | 
+({ type: "swarmPost"; swarm: string; post: SwarmPost_Deserialize }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; provider?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; subagent?: never; task?: never; text?: never; title?: never } | 
 /**  Swarm `swarm` was deleted with its coordinator. */
-({ type: "swarmRemoved"; swarm: string }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; severity?: never; subagent?: never; task?: never; text?: never; title?: never } | 
+({ type: "swarmRemoved"; swarm: string }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; subagent?: never; task?: never; text?: never; title?: never } | 
 /**  The task needs attention once (finished turn, explicit input, or failure). */
-({ type: "attention"; task: string; eventId: string; reason: AgentAttentionReason }) & { catalog?: never; description?: never; entry?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; revision?: never; severity?: never; subagent?: never; swarm?: never; text?: never; title?: never } | 
+({ type: "attention"; task: string; eventId: string; reason: AgentAttentionReason }) & { catalog?: never; description?: never; entry?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; revision?: never; session?: never; severity?: never; stats?: never; subagent?: never; swarm?: never; text?: never; title?: never } | 
 /**  A transient notice from the agent (`session/update` with `sessionUpdate: "notice"`). */
-({ type: "notice"; task: string; severity: string; title: string; description?: string | null }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; subagent?: never; swarm?: never; text?: never };
+({ type: "notice"; task: string; severity: string; title: string; description?: string | null }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; session?: never; stats?: never; subagent?: never; swarm?: never; text?: never } | 
+/**
+ *  A subagent session's running turn stats (tokens per second, cache hit, context
+ *  usage), each time its `usage_update` samples move. The task's own session reports
+ *  them inside its `Task` event instead.
+ */
+({ type: "turnStats"; task: string; session: string | null; stats: AgentTurnStats }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; severity?: never; subagent?: never; swarm?: never; text?: never; title?: never };
 
 /**  Streamed to the window that subscribed (`AgentManager::subscribe_as`). */
-export type AgentEvent_Serialize = ({ type: "taskOrganization"; revision: number; organization: AgentTaskOrganization }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; plan?: never; post?: never; provider?: never; reason?: never; severity?: never; subagent?: never; swarm?: never; task?: never; text?: never; title?: never } | 
+export type AgentEvent_Serialize = ({ type: "taskOrganization"; revision: number; organization: AgentTaskOrganization }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; plan?: never; post?: never; provider?: never; reason?: never; session?: never; severity?: never; stats?: never; subagent?: never; swarm?: never; task?: never; text?: never; title?: never } | 
 /**  A task was created or its metadata changed. */
-({ type: "task"; task: AgentTask_Serialize }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; severity?: never; subagent?: never; swarm?: never; text?: never; title?: never } | ({ type: "removed"; id: string }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; severity?: never; subagent?: never; swarm?: never; task?: never; text?: never; title?: never } | 
+({ type: "task"; task: AgentTask_Serialize }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; subagent?: never; swarm?: never; text?: never; title?: never } | ({ type: "removed"; id: string }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; subagent?: never; swarm?: never; task?: never; text?: never; title?: never } | 
 /**  The task's conversation was cut to its first `length` entries (turns rolled back). */
-({ type: "truncated"; task: string; length: number }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; severity?: never; subagent?: never; swarm?: never; text?: never; title?: never } | 
+({ type: "truncated"; task: string; length: number }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; subagent?: never; swarm?: never; text?: never; title?: never } | 
 /**  Entry `index` of `task` (of its subagent `subagent`) was added or replaced. */
-({ type: "entry"; task: string; subagent: string | null; index: number; entry: AgentEntry }) & { catalog?: never; description?: never; eventId?: never; from?: never; id?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; severity?: never; swarm?: never; text?: never; title?: never } | 
+({ type: "entry"; task: string; subagent: string | null; index: number; entry: AgentEntry }) & { catalog?: never; description?: never; eventId?: never; from?: never; id?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; swarm?: never; text?: never; title?: never } | 
 /**
  *  Text was appended to entry `index` (an agent message or a thought): it read the first
  *  `from` UTF-16 units of its text when the previous event for it was sent.
  */
-({ type: "append"; task: string; subagent: string | null; index: number; from: number; text: string }) & { catalog?: never; description?: never; entry?: never; eventId?: never; id?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; severity?: never; swarm?: never; title?: never } | 
+({ type: "append"; task: string; subagent: string | null; index: number; from: number; text: string }) & { catalog?: never; description?: never; entry?: never; eventId?: never; id?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; swarm?: never; title?: never } | 
 /**
  *  Text was appended to the output of tool entry `index`: it read the first `from` UTF-16
  *  units of its output when the previous event for it was sent. Any other change of the
  *  tool (status, title, diffs…) arrives as an `Entry`.
  */
-({ type: "toolOutput"; task: string; subagent: string | null; index: number; from: number; text: string }) & { catalog?: never; description?: never; entry?: never; eventId?: never; id?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; severity?: never; swarm?: never; title?: never } | 
+({ type: "toolOutput"; task: string; subagent: string | null; index: number; from: number; text: string }) & { catalog?: never; description?: never; entry?: never; eventId?: never; id?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; swarm?: never; title?: never } | 
 /**  An agent reported the usage limits of its account (shared by every task of `provider`). */
-({ type: "limits"; provider: string; task?: string | null; model?: string | null; limits: AgentLimit[]; plan?: string | null }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; organization?: never; post?: never; reason?: never; revision?: never; severity?: never; subagent?: never; swarm?: never; text?: never; title?: never } | 
+({ type: "limits"; provider: string; task?: string | null; model?: string | null; limits: AgentLimit[]; plan?: string | null }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; organization?: never; post?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; subagent?: never; swarm?: never; text?: never; title?: never } | 
 /**  A model lookup started or completed, including unsuccessful lookups. */
-({ type: "modelCatalog"; catalog: AgentModelCatalog }) & { description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; severity?: never; subagent?: never; swarm?: never; task?: never; text?: never; title?: never } | 
+({ type: "modelCatalog"; catalog: AgentModelCatalog }) & { description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; subagent?: never; swarm?: never; task?: never; text?: never; title?: never } | 
 /**  The installed or configured agent providers changed. */
-({ type: "providers" }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; severity?: never; subagent?: never; swarm?: never; task?: never; text?: never; title?: never } | 
+({ type: "providers" }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; subagent?: never; swarm?: never; task?: never; text?: never; title?: never } | 
 /**  A swarm was created or its roster, plan or state changed. */
-({ type: "swarm"; swarm: AgentSwarm_Serialize }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; severity?: never; subagent?: never; task?: never; text?: never; title?: never } | 
+({ type: "swarm"; swarm: AgentSwarm_Serialize }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; subagent?: never; task?: never; text?: never; title?: never } | 
 /**  A post was added to swarm `swarm`'s board. */
-({ type: "swarmPost"; swarm: string; post: SwarmPost_Serialize }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; provider?: never; reason?: never; revision?: never; severity?: never; subagent?: never; task?: never; text?: never; title?: never } | 
+({ type: "swarmPost"; swarm: string; post: SwarmPost_Serialize }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; provider?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; subagent?: never; task?: never; text?: never; title?: never } | 
 /**  Swarm `swarm` was deleted with its coordinator. */
-({ type: "swarmRemoved"; swarm: string }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; severity?: never; subagent?: never; task?: never; text?: never; title?: never } | 
+({ type: "swarmRemoved"; swarm: string }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; session?: never; severity?: never; stats?: never; subagent?: never; task?: never; text?: never; title?: never } | 
 /**  The task needs attention once (finished turn, explicit input, or failure). */
-({ type: "attention"; task: string; eventId: string; reason: AgentAttentionReason }) & { catalog?: never; description?: never; entry?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; revision?: never; severity?: never; subagent?: never; swarm?: never; text?: never; title?: never } | 
+({ type: "attention"; task: string; eventId: string; reason: AgentAttentionReason }) & { catalog?: never; description?: never; entry?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; revision?: never; session?: never; severity?: never; stats?: never; subagent?: never; swarm?: never; text?: never; title?: never } | 
 /**  A transient notice from the agent (`session/update` with `sessionUpdate: "notice"`). */
-({ type: "notice"; task: string; severity: string; title: string; description?: string | null }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; subagent?: never; swarm?: never; text?: never };
+({ type: "notice"; task: string; severity: string; title: string; description?: string | null }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; session?: never; stats?: never; subagent?: never; swarm?: never; text?: never } | 
+/**
+ *  A subagent session's running turn stats (tokens per second, cache hit, context
+ *  usage), each time its `usage_update` samples move. The task's own session reports
+ *  them inside its `Task` event instead.
+ */
+({ type: "turnStats"; task: string; session: string | null; stats: AgentTurnStats }) & { catalog?: never; description?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; model?: never; organization?: never; plan?: never; post?: never; provider?: never; reason?: never; revision?: never; severity?: never; subagent?: never; swarm?: never; text?: never; title?: never };
 
 export type AgentExecutable = {
 	path: string,
@@ -5878,6 +5909,21 @@ export type AgentRetry_Serialize = {
 	deadlineMs?: number | null,
 };
 
+/**
+ *  One `usage_update` the agent published: its standard fields plus the token counters
+ *  an agent that sends them attaches in `_meta` (jcode's `com.jcode/tokenUsage`).
+ */
+export type AgentSample = {
+	/**  Tokens in the context window (standard `used`). */
+	used: number,
+	/**  Size of the context window (standard `size`). */
+	size: number,
+	input?: number | null,
+	output?: number | null,
+	cacheRead?: number | null,
+	cacheCreation?: number | null,
+};
+
 /**  Tools › Agents: Command Execution Policy (whitelist and blacklist patterns). */
 export type AgentSecuritySettings = {
 	/**  Commands or patterns (`git status*`, `pwd`) automatically approved without prompting. */
@@ -5896,6 +5942,11 @@ export type AgentSessionStats = {
 	tokens?: AgentTokens | null,
 	/**  How many times the agent compressed the conversation (Hermes `compressionDepth`). */
 	compressions?: number,
+	/**
+	 *  The running turn's stats (tokens per second, cache hit ratio), when its agent
+	 *  publishes `usage_update` samples with token counters.
+	 */
+	turn?: AgentTurnStats | null,
 };
 
 /**  Settings › Agents: what the conversation shows and how messages are sent. */
@@ -6701,6 +6752,34 @@ export type AgentToolDiff = {
 };
 
 export type AgentToolStatus = "pending" | "running" | "completed" | "failed";
+
+/**  A running turn's speed and cache efficiency, derived from its `usage_update` samples. */
+export type AgentTurnStats = {
+	/**  Context window use of the latest sample (standard `used`/`size`, no `_meta` needed). */
+	contextUsed: number,
+	contextSize: number,
+	/**
+	 *  `cache_read / (input + cache_read + cache_creation)` of the latest sample; `None`
+	 *  when no sample carried a cache counter.
+	 */
+	cacheHit: number | null,
+	/**  Output tokens per second between the two latest samples. */
+	tokensPerS?: number | null,
+	/**  Output tokens per second over the whole turn so far. */
+	averageTps?: number | null,
+	/**  The latest raw sample. */
+	sample: AgentSample,
+};
+
+/**
+ *  What one turn changed, recorded when it ends: how many files, and the lines it added
+ *  and removed among them.
+ */
+export type AgentTurnSummary = {
+	files: number,
+	added: number,
+	removed: number,
+};
 
 /**  A URL the agent asks the user to open out of band (ACP `elicitation/create`, URL mode). */
 export type AgentUrlElicitation = {
@@ -12890,9 +12969,16 @@ export type GitActionBranch = {
 	remote: boolean,
 };
 
+export type GitActionCommit = {
+	repository: string,
+	hash: string,
+	subject: string,
+};
+
 export type GitActionContext = {
 	repositories: string[],
 	branch: GitActionBranch | null,
+	commits?: GitActionCommit[],
 };
 
 export type GitAnnotateMovement = "none" | "withinFile" | "acrossFiles";
@@ -17035,6 +17121,16 @@ export type MoveInfo = {
 export type MoveKind = "type" | "staticMember" | "instanceMethod";
 
 /**
+ *  A notification muted with "Don't Show Again": matched by `id` (its key, else its title), listed
+ *  by `title` (a catalog key unless `verbatim`).
+ */
+export type MutedNotification = {
+	id?: string,
+	title?: string,
+	verbatim?: boolean,
+};
+
+/**
  *  A named set of files: `file:src//*.ts && !file:*.test.ts` (project-relative path patterns
  *  joined with `||`, `&&`, `!` and parentheses).
  */
@@ -17332,6 +17428,8 @@ export type NotificationSettings = {
 	terminalThresholdSeconds?: number,
 	/**  Group id → display; groups not listed use their default. */
 	groups?: { [key in string]: NotificationGroupSettings },
+	/**  Notifications muted via "Don't Show Again" (Settings › Notifications). */
+	muted?: MutedNotification[],
 };
 
 export type NotifyLevel = "info" | "warning" | "error";

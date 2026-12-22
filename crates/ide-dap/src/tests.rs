@@ -1260,6 +1260,7 @@ async fn run_in_terminal_spawns_debuggee() {
     assert!(response["body"]["processId"].as_u64().unwrap() > 0);
 }
 
+#[cfg(unix)]
 fn exits(h: &Harness) -> Vec<(i32, Option<i32>)> {
     h.events
         .lock()

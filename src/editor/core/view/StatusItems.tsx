@@ -34,7 +34,7 @@ import {
   untitledTitle,
   virtualName,
 } from "@/platform/virtualDocs";
-import { editorController, isTextInput, useEditorStatus, useGotoLine, useTabs } from "../controller";
+import { editorController, useEditorStatus, useGotoLine, useTabs } from "../controller";
 import { useBreadcrumbOverrides } from "../breadcrumbs";
 import { setLineSeparators } from "../fileAttributes";
 import { languageInfo } from "../cm/languages";
@@ -63,7 +63,7 @@ function useActiveTabPath(): string | null {
   return useTabs((s) => {
     const pane = s.panes[s.activePane];
     const tab = pane?.tabs.find((t) => t.id === pane.active);
-    return tab && isTextInput(tab.input) ? tab.input.path : null;
+    return tab?.input.path ?? null;
   });
 }
 

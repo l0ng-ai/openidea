@@ -91,6 +91,20 @@ fn desktop_id(state: &AppState) -> String {
 /// Printed before a probe's answer: shell start-up files and `wsl.exe` may print first.
 pub(crate) const PROBE_MARK: &str = "__OPENIDEA_PROBE__";
 
+/// What an unsupported remote operation's error names: the project kind the window actually
+/// targets, not one particular kind. `remote_download_local` and `remote_import_local` transfer
+/// files over the SSH session, so windows without one (WSL, dev containers, P2P) cannot serve
+/// them yet.
+fn unsupported_transfer_error(action: &str, target: &RemoteTarget) -> IdeError {
+    let (article, kind) = match target {
+        RemoteTarget::DevContainer { .. } => ("a", "dev container"),
+        RemoteTarget::Wsl { .. } => ("a", "WSL"),
+        RemoteTarget::Iroh { .. } => ("a", "P2P"),
+        RemoteTarget::Ssh { .. } => ("an", "SSH"),
+    };
+    IdeError::unavailable(format!("{action} is not supported in {article} {kind} project yet"))
+}
+
 /// One remote window's connection.
 pub struct Connection {
     peer: Peer,
@@ -2582,7 +2596,7 @@ pub async fn remote_import_local(
     let label = AppState::owner_window(window.label());
     let c = state.remote_dev.get(label).ok_or_else(|| IdeError::unavailable("Remote project is disconnected"))?;
     let Some(session) = c.session.clone() else {
-        return Err(IdeError::unavailable("Importing local files is not supported in a WSL project yet"));
+        return Err(unsupported_transfer_error("Importing local files", &c.target));
     };
     let cancel = state.host.begin_request(request);
     let result = async {
@@ -2622,7 +2636,7 @@ pub async fn remote_download_local(
     let label = AppState::owner_window(window.label());
     let c = state.remote_dev.get(label).ok_or_else(|| IdeError::unavailable("Remote project is disconnected"))?;
     let Some(session) = c.session.clone() else {
-        return Err(IdeError::unavailable("Downloading files is not supported in a WSL project yet"));
+        return Err(unsupported_transfer_error("Downloading files", &c.target));
     };
     let cancel = state.host.begin_request(request);
     let result = async {
@@ -2822,6 +2836,35 @@ mod tests {
         assert_eq!(forward_route(&iroh, Some("selenium")), None);
         assert_eq!(forward_route(&wsl, None), Some(ForwardRoute::Wsl));
         assert_eq!(forward_route(&wsl, Some("selenium")), None);
+    }
+
+    #[test]
+    fn unsupported_transfer_errors_name_the_project_kind() {
+        let container = RemoteTarget::DevContainer { folder: "/work/app".into(), config: String::new() };
+        let wsl = RemoteTarget::Wsl { distro: "Ubuntu".into() };
+        let iroh = RemoteTarget::Iroh { host: "abc123endpoint".into() };
+        let ssh = RemoteTarget::Ssh { config: "box".into() };
+        assert_eq!(
+            unsupported_transfer_error("Downloading files", &container).message,
+            "Downloading files is not supported in a dev container project yet"
+        );
+        assert_eq!(
+            unsupported_transfer_error("Downloading files", &wsl).message,
+            "Downloading files is not supported in a WSL project yet"
+        );
+        assert_eq!(
+            unsupported_transfer_error("Importing local files", &iroh).message,
+            "Importing local files is not supported in a P2P project yet"
+        );
+        assert_eq!(
+            unsupported_transfer_error("Importing local files", &ssh).message,
+            "Importing local files is not supported in an SSH project yet"
+        );
+        for target in [&container, &wsl, &iroh, &ssh] {
+            let e = unsupported_transfer_error("Downloading files", target);
+            assert_eq!(e.kind, ide_core::error::ErrorKind::Unavailable);
+            assert!(!e.message.contains("WSL") || matches!(target, RemoteTarget::Wsl { .. }));
+        }
     }
 
     #[test]

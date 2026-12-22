@@ -130,14 +130,27 @@ describe("markdown LaTeX math", () => {
       ["unpadded", "list\\[int\\] and dict\\[str, int\\]", "list[int] and dict[str, int]"],
       ["nested", "f(a\\[, b\\[, c\\]\\])", "f(a[, b[, c]])"],
       ["single unpadded line", "\\[x\\]", "[x]"],
+      ["escaped parens", "f\\(a, b\\)", "f(a, b)"],
     ])("stays text: %s", (_n, md, expected) => {
       const root = parseHover(md);
       expect(root.querySelector(".katex")).toBeNull();
       expect(root.textContent?.trim()).toBe(expected);
     });
 
+    it("keeps Roslyn's escaped doc-comment parens literal (#12015)", () => {
+      // The Roslyn LSP escapes markdown specials in doc prose (`(` -> `\(`) and keeps
+      // structural spaces as `&nbsp;` entities, so `Represents a Boolean (true or false)
+      // value.` arrives in hover Markdown as the line below (dotnet/roslyn
+      // ProtocolConversions.GetStyledText). Its `\(...\)` must stay text, not KaTeX.
+      const root = parseHover("Represents&nbsp;a&nbsp;Boolean&nbsp;\\(true&nbsp;or&nbsp;false\\)&nbsp;value.");
+      expect(root.querySelector(".katex")).toBeNull();
+      expect(root.textContent?.trim()).toBe(
+        "Represents\u00A0a\u00A0Boolean\u00A0(true\u00A0or\u00A0false)\u00A0value.",
+      );
+    });
+
     it("still renders padded inline, multi-line, and neighbouring real math", () => {
-      const root = parseHover("a \\[ x^2 \\] b $y$ and \\(z\\)\n\n\\[\nq\n\\]\n\nlist\\[int\\]");
+      const root = parseHover("a \\[ x^2 \\] b $y$ and \\( z \\)\n\n\\[\nq\n\\]\n\nlist\\[int\\]");
       expect(root.querySelectorAll(".katex")).toHaveLength(4);
       expect(root.querySelectorAll(".katex-display")).toHaveLength(2);
       expect([...root.querySelectorAll("p")].at(-1)!.textContent).toBe("list[int]");

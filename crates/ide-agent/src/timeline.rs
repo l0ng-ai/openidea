@@ -137,6 +137,7 @@ impl Timeline {
                     started_ms: Some(crate::now_ms()),
                     ended_ms: None,
                     command: None,
+                    raw_command: None,
                     description: None,
                     attribution: None,
                 };
@@ -186,6 +187,18 @@ impl Timeline {
                 self.plan = Some(index);
                 out.changed.push(index);
             }
+            "notice" => {
+                let entry = AgentEntry::Notice {
+                    title: str_field(update, "title"),
+                    description: str_field(update, "description"),
+                    severity: {
+                        let s = str_field(update, "severity");
+                        if s.is_empty() { "info".to_owned() } else { s }
+                    },
+                    meta: update.get("_meta").filter(|m| m.is_object()).cloned(),
+                };
+                out.changed.push(self.push(entry));
+            }
             _ => {}
         }
         out
@@ -225,6 +238,7 @@ impl Timeline {
             diffs,
             ended_ms,
             command,
+            raw_command,
             description,
             attribution,
             ..
@@ -288,6 +302,7 @@ impl Timeline {
         if let Some(raw) = update.pointer("/rawInput/command").or_else(|| update.pointer("/rawInput/cmd"))
             && let Some(cmd) = crate::security::command_from_value(raw)
         {
+            *raw_command = Some(Box::new(cmd.clone()));
             *command = Some(crate::shell_script(&cmd).unwrap_or(cmd));
         }
         if update.get("locations").is_some_and(Value::is_array) {
@@ -748,6 +763,48 @@ mod tests {
     }
 
     #[test]
+    fn notice_updates_get_their_own_entries_and_unknown_kinds_stay_empty() {
+        let mut t = Timeline::default();
+        assert_eq!(t.apply(&json!({"sessionUpdate": "future_kind", "x": 1})).changed, Vec::<usize>::new());
+        assert_eq!(t.apply(&json!({"sessionUpdate": "notice"})).changed, vec![0]);
+        assert!(matches!(
+            &t.entries[0],
+            AgentEntry::Notice { title, description, severity, .. }
+                if title.is_empty() && description.is_empty() && severity == "info"
+        ));
+        // A non-string field is not one: the entry keeps the defaults.
+        assert_eq!(
+            t.apply(&json!({"sessionUpdate": "notice", "title": 5, "description": {"nested": true}})).changed,
+            vec![1]
+        );
+        assert!(matches!(
+            &t.entries[1],
+            AgentEntry::Notice { title, description, severity, .. }
+                if title.is_empty() && description.is_empty() && severity == "info"
+        ));
+        // jcode's cache-miss and memory-injection notices keep their `_meta` payloads.
+        let miss = json!({"sessionUpdate": "notice", "title": "KV cache miss", "severity": "warning",
+            "description": "The cache missed 1200 tokens",
+            "_meta": {"com.jcode/kvCacheMiss": {"reason": "edited file", "harness_caused": false,
+                "missed_tokens": 1200, "expected_tokens": 1200, "read_tokens": 0}}});
+        assert_eq!(t.apply(&miss).changed, vec![2]);
+        let memory = json!({"sessionUpdate": "notice", "title": "Memory injected", "severity": "info",
+            "description": "2 memories injected",
+            "_meta": {"com.jcode/memoryInjection": {"count": 2, "prompt_chars": 900, "computed_age_ms": 50,
+                "prompt": "...", "entries": [{"id": "m1", "scope": "project"}, {"id": "m2", "scope": "global"}]}}});
+        assert_eq!(t.apply(&memory).changed, vec![3]);
+        let entries = serde_json::to_string(&t.entries[2..]).unwrap();
+        let parsed: Vec<AgentEntry> = serde_json::from_str(&entries).unwrap();
+        assert!(parsed.iter().any(|e| matches!(e, AgentEntry::Notice { meta: Some(m), .. }
+                if m.get("com.jcode/kvCacheMiss").and_then(|k| k.get("harness_caused")) == Some(&Value::Bool(false)))));
+        assert!(parsed.iter().any(|e| matches!(e, AgentEntry::Notice { meta: Some(m), .. }
+                if m.get("com.jcode/memoryInjection").and_then(|k| k.pointer("/entries/1/scope"))
+                .and_then(Value::as_str) == Some("global"))));
+        let saved = serde_json::to_string(&t.entries).unwrap();
+        assert_eq!(Timeline::from_entries(serde_json::from_str(&saved).unwrap()).entries, t.entries);
+    }
+
+    #[test]
     fn an_execute_call_keeps_the_command_from_its_structured_input() {
         let mut t = Timeline::default();
         let command = |t: &Timeline, i: usize| match &t.entries[i] {
@@ -772,10 +829,36 @@ mod tests {
         assert_eq!(command(&t, 2).as_deref(), Some("node hello.js"));
         let mut old = serde_json::to_value(&t.entries[2]).unwrap();
         old.as_object_mut().unwrap().remove("command");
+        old.as_object_mut().unwrap().remove("rawCommand");
         old.as_object_mut().unwrap().remove("description");
         assert!(matches!(
             serde_json::from_value(old).unwrap(),
-            AgentEntry::Tool { command: None, description: None, .. }
+            AgentEntry::Tool { command: None, raw_command: None, description: None, .. }
+        ));
+    }
+
+    #[test]
+    fn a_powershell_command_is_unwrapped_for_display_and_its_raw_line_is_kept() {
+        let mut t = Timeline::default();
+        let raw = r#""C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -Command 'git status --short'"#;
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "p", "title": "git status --short",
+            "kind": "execute", "rawInput": {"command": raw}}));
+        let AgentEntry::Tool { command, raw_command, title, .. } = &t.entries[0] else { panic!() };
+        assert_eq!(title, "git status --short");
+        assert_eq!(command.as_deref(), Some("git status --short"));
+        assert_eq!(raw_command.as_deref().map(String::as_str), Some(raw));
+        // An ordinary command stays in both fields.
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "q", "title": "Run command",
+            "kind": "execute", "rawInput": {"command": "git status --short"}}));
+        let AgentEntry::Tool { command, raw_command, .. } = &t.entries[1] else { panic!() };
+        assert_eq!(command.as_deref(), Some("git status --short"));
+        assert_eq!(raw_command.as_deref().map(String::as_str), Some("git status --short"));
+        // Tasks saved before `rawCommand` existed load it as absent.
+        let mut old = serde_json::to_value(&t.entries[0]).unwrap();
+        old.as_object_mut().unwrap().remove("rawCommand");
+        assert!(matches!(
+            serde_json::from_value::<AgentEntry>(old).unwrap(),
+            AgentEntry::Tool { raw_command: None, .. }
         ));
     }
 
@@ -1050,6 +1133,7 @@ mod tests {
             retry_attempt: None,
             turn_tokens: None,
             turn_diffs: Vec::new(),
+            turn_summary: None,
         };
         let mut t = Timeline::default();
         t.push(user(1.0));
@@ -1075,6 +1159,7 @@ mod tests {
             retry_attempt: None,
             turn_tokens: None,
             turn_diffs: Vec::new(),
+            turn_summary: None,
         };
         let mut t = Timeline::default();
         t.push(user(1.0, false));
@@ -1126,6 +1211,7 @@ mod tests {
             retry_attempt: None,
             turn_tokens: None,
             turn_diffs: Vec::new(),
+            turn_summary: None,
         });
         t.apply(&serde_json::json!({
             "sessionUpdate": "tool_call",

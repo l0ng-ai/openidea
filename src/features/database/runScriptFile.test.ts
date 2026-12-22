@@ -170,6 +170,57 @@ describe("Run SQL Script on a selection", () => {
     expect(summary()).toBe("2 statements ran on 2 databases.");
   });
 
+  it("runs a script picked on a schema node in that schema", async () => {
+    const schemas = [
+      { kind: "schema" as const, key: "a/sales", id: "a", schema: "sales" },
+      { kind: "schema" as const, key: "b/hr", id: "b", schema: "hr" },
+    ];
+    useDatabase.setState({ selectedNode: schemas[0]!, selectedNodes: schemas });
+    const stream = mockFileStream((_req, _id, _path, ch) => {
+      ch.onmessage({ type: "prepared", total: 1 });
+      ch.onmessage({ type: "started", index: 0 });
+      ch.onmessage({ type: "completed", index: 0, outcome: goodOutcome });
+      ch.onmessage({ type: "done", error: null });
+    });
+
+    act(() => void executeAction("db.runSqlScript"));
+    await vi.waitFor(() => expect(stream).toHaveBeenCalledTimes(2));
+
+    expect(stream.mock.calls.map(([, id]) => id)).toEqual(["a", "b"]);
+    expect(stream.mock.calls.map(([, , , , schema]) => schema)).toEqual(["sales", "hr"]);
+  });
+
+  it("keeps the schema when one data source is selected under a schema node", async () => {
+    const schema = { kind: "schema" as const, key: "a/sales", id: "a", schema: "sales" };
+    useDatabase.setState({ selectedNode: schema, selectedNodes: [schema] });
+    const stream = mockFileStream((_req, _id, _path, ch) => {
+      ch.onmessage({ type: "prepared", total: 1 });
+      ch.onmessage({ type: "started", index: 0 });
+      ch.onmessage({ type: "completed", index: 0, outcome: goodOutcome });
+      ch.onmessage({ type: "done", error: null });
+    });
+
+    act(() => void executeAction("db.runSqlScript"));
+    await vi.waitFor(() => expect(stream).toHaveBeenCalledTimes(1));
+
+    expect(stream.mock.calls.map(([, id]) => id)).toEqual(["a"]);
+    expect(stream.mock.calls.map(([, , , , s]) => s)).toEqual(["sales"]);
+  });
+
+  it("still runs without a schema on a source selection", async () => {
+    const stream = mockFileStream((_req, _id, _path, ch) => {
+      ch.onmessage({ type: "prepared", total: 1 });
+      ch.onmessage({ type: "started", index: 0 });
+      ch.onmessage({ type: "completed", index: 0, outcome: goodOutcome });
+      ch.onmessage({ type: "done", error: null });
+    });
+
+    act(() => void executeAction("db.runSqlScript"));
+    await vi.waitFor(() => expect(stream).toHaveBeenCalledTimes(2));
+
+    expect(stream.mock.calls.map(([, , , , schema]) => schema)).toEqual([null, null]);
+  });
+
   it("counts the failed statements and writes the summary in Output", async () => {
     mockFileStream((_req, id, _path, ch) => {
       ch.onmessage({ type: "prepared", total: 1 });
