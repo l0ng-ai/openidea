@@ -1777,6 +1777,31 @@ async fn granted_agents_start_task_fork_reuses_fork_validation() {
     host.close_project_detached("main");
 }
 
+/// API 1.26: up to 8 actions on a card (those past 3 go to its More Actions menu). A plugin for
+/// an older API keeps the limit of 4.
+#[test]
+fn api26_allows_eight_actions_per_decoration() {
+    let f = fixture(Limits::default());
+    let pkg = f._tmp.path().join("decorations-old");
+    copy_dir(&sample("decorations"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let old = text.replace("engines.openidea = \"^1.26\"", "engines.openidea = \"^1.25\"");
+    assert_ne!(old, text);
+    std::fs::write(&manifest, old).unwrap();
+    f.install(&pkg);
+    let err = f.run("decorations", "actionable-bad", Some("5 src/notes.txt")).unwrap_err();
+    assert!(err.contains("more than 4 actions per decoration is new in plugin API 1.26"), "{err}");
+    assert!(f.host.decoration_sets().get("decorations").is_none_or(|s| s.is_empty()), "nothing is stored");
+
+    let f = fixture(Limits::default());
+    f.install(&sample("decorations"));
+    f.run("decorations", "actionable-bad", Some("8 src/notes.txt")).unwrap();
+    let sets = f.host.decoration_sets();
+    let labels: Vec<_> = sets["decorations"][0].items[0].actions.iter().map(|a| a.label.as_str()).collect();
+    assert_eq!(labels, ["A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7"]);
+}
+
 /// API 1.21: a pre-1.21 `engines.openidea` is refused by `require_api`, not trapped.
 #[test]
 fn agents_start_task_requires_api_1_21() {
@@ -8800,7 +8825,7 @@ fn actionable_decoration_bounds_are_enforced() {
     let f = fixture(Limits::default());
     f.install(&sample("decorations"));
     for (mode, needle) in [
-        ("five", "4 actions"),
+        ("9", "at most 8 actions"),
         ("empty-label", "label"),
         ("big-label", "label"),
         ("control-label", "label"),

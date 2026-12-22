@@ -256,6 +256,8 @@ An indented script after a URL ending in `?` or `&` ends the URL. OpenIDEA skips
 
 `< scripts/sign.js` runs that file instead. Several scripts run in order. `client.exit()` stops only the script that called it; later scripts of the same request still run.
 
+Inline scripts are highlighted as JavaScript, and completion lists the names below. It offers only what the kind of script supports.
+
 The script can use:
 
 - `request.variables.set`, `get`, `isEmpty`, `clear` and `clearAll`, for this request only.
