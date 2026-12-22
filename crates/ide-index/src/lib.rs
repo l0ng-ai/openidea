@@ -893,7 +893,7 @@ pub mod bench_support {
         }
 
         /// Heap bytes of each symbol column and of the symbol text arena.
-        pub fn symbol_column_bytes(&self) -> [(&'static str, usize); 8] {
+        pub fn symbol_column_bytes(&self) -> [(&'static str, usize); 7] {
             self.data.syms.column_bytes()
         }
 

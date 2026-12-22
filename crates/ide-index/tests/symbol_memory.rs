@@ -45,6 +45,9 @@ const SYMBOLS: usize = FILES * CLASSES * (METHODS + 1);
 /// Names (15.7 bytes a symbol here), bases (0.5) and each class's name once as a container (1.4);
 /// a copy of the container for every member adds 10.9.
 const TEXT_PER_SYMBOL: f64 = 18.0;
+/// The fixed columns (42 bytes), that text, and an entry for the one symbol in twenty with a base.
+/// A base and a flavor slot on every symbol add 9.
+const LIVE_PER_SYMBOL: f64 = 62.0;
 
 /// The bytes `build` leaves allocated, and the index.
 fn live(build: impl FnOnce() -> SyntheticIndex) -> (usize, SyntheticIndex) {
@@ -69,6 +72,7 @@ fn symbols_cost_what_their_columns_and_text_hold() {
     for (label, index, bytes) in [("cold", &index, full - empty), ("warm", &warm, full_warm - empty_warm)] {
         let per_symbol = |n: usize| n as f64 / SYMBOLS as f64;
         println!("{label}: {SYMBOLS} symbols, {bytes} live bytes, {:.2} per symbol", per_symbol(bytes));
+        assert!(per_symbol(bytes) < LIVE_PER_SYMBOL, "{label}: {} bytes a symbol", per_symbol(bytes));
         for (column, bytes) in index.symbol_column_bytes() {
             println!("{label}:   {column}: {bytes} bytes, {:.2} per symbol", per_symbol(bytes));
             if column == "text" {

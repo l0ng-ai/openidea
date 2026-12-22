@@ -445,6 +445,15 @@ pub(crate) struct SymHead {
     pub name: Span,
 }
 
+/// What only some type definitions have, kept beside the columns: a slot in every row would
+/// cost more than the entries do.
+#[derive(Clone, Copy)]
+struct SymExtra {
+    sym: u32,
+    bases: Span,
+    flavor: Option<TypeFlavor>,
+}
+
 /// Index-wide symbol storage: one row per symbol in parallel arrays, with names and
 /// containers interned in a single arena, where the symbols of a file share the text of each
 /// container. Each file points at a contiguous range.
@@ -455,9 +464,9 @@ pub(crate) struct SymTable {
     kind: Vec<SymbolKind>,
     range: Vec<Range>,
     definition: Vec<bool>,
-    /// Base names joined with `'\0'`, one interned span per symbol (`NONE` for none).
-    bases: Vec<Span>,
-    flavor: Vec<Option<TypeFlavor>>,
+    /// One entry for each symbol with base names (joined with `'\0'`) or a flavor, by
+    /// ascending symbol number.
+    extras: Vec<SymExtra>,
     text: String,
     dead_rows: usize,
 }
@@ -479,11 +488,17 @@ impl SymTable {
         (span.start != u32::MAX).then(|| span.get(&self.text))
     }
 
+    fn extra(&self, i: u32) -> Option<&SymExtra> {
+        self.extras.binary_search_by_key(&i, |e| e.sym).ok().map(|k| &self.extras[k])
+    }
+
     /// The symbol's base names joined with `'\0'`; empty when it has none.
     #[inline]
     pub(crate) fn bases(&self, i: u32) -> &str {
-        let span = self.bases[i as usize];
-        if span.start == u32::MAX { "" } else { span.get(&self.text) }
+        match self.extra(i) {
+            Some(e) if e.bases != Span::NONE => e.bases.get(&self.text),
+            _ => "",
+        }
     }
 
     /// The base names of row `i`, split out of the interned string.
@@ -515,12 +530,12 @@ impl SymTable {
 
     #[inline]
     pub(crate) fn flavor(&self, i: u32) -> Option<TypeFlavor> {
-        self.flavor[i as usize]
+        self.extra(i).and_then(|e| e.flavor)
     }
 
     /// Heap bytes of each column and of the text arena, for memory measurements.
     #[cfg(feature = "bench-support")]
-    pub(crate) fn column_bytes(&self) -> [(&'static str, usize); 8] {
+    pub(crate) fn column_bytes(&self) -> [(&'static str, usize); 7] {
         fn bytes<T>(column: &Vec<T>) -> usize {
             column.capacity() * size_of::<T>()
         }
@@ -530,8 +545,7 @@ impl SymTable {
             ("kind", bytes(&self.kind)),
             ("range", bytes(&self.range)),
             ("definition", bytes(&self.definition)),
-            ("bases", bytes(&self.bases)),
-            ("flavor", bytes(&self.flavor)),
+            ("extras", bytes(&self.extras)),
             ("text", self.text.capacity()),
         ]
     }
@@ -540,6 +554,13 @@ impl SymTable {
         let span = Span::of(&self.text, s);
         self.text.push_str(s);
         span
+    }
+
+    /// Records the extra fields of the symbol about to be pushed, if it has any.
+    fn push_extra(&mut self, bases: Span, flavor: Option<TypeFlavor>) {
+        if bases != Span::NONE || flavor.is_some() {
+            self.extras.push(SymExtra { sym: self.head.len() as u32, bases, flavor });
+        }
     }
 
     /// Appends a file's symbols; they stay contiguous. Returns the start index
@@ -557,13 +578,12 @@ impl SymTable {
                 None => Span::NONE,
             };
             let bases = if s.bases.is_empty() { Span::NONE } else { self.intern(&s.bases.join("\0")) };
+            self.push_extra(bases, s.flavor);
             self.head.push(SymHead { mask, name });
             self.container.push(container);
             self.kind.push(s.kind);
             self.range.push(s.range);
             self.definition.push(s.definition);
-            self.bases.push(bases);
-            self.flavor.push(s.flavor);
         }
         (start, agg_mask)
     }
@@ -571,13 +591,12 @@ impl SymTable {
     /// Appends a symbol whose strings are already in the arena; returns its mask.
     fn push_spans(&mut self, s: SpanSymbol) -> u64 {
         let mask = char_mask(s.name.get(&self.text));
+        self.push_extra(s.bases, s.flavor);
         self.head.push(SymHead { mask, name: s.name });
         self.container.push(s.container);
         self.kind.push(s.kind);
         self.range.push(s.range);
         self.definition.push(s.definition);
-        self.bases.push(s.bases);
-        self.flavor.push(s.flavor);
         mask
     }
 
@@ -610,8 +629,7 @@ impl SymTable {
         let mut kind = Vec::with_capacity(head.capacity());
         let mut range = Vec::with_capacity(head.capacity());
         let mut definition = Vec::with_capacity(head.capacity());
-        let mut bases = Vec::with_capacity(head.capacity());
-        let mut flavor = Vec::with_capacity(head.capacity());
+        let mut extras = Vec::with_capacity(self.extras.len());
         let mut live = 0u32;
         // The containers of the file being copied: old span to new.
         let mut containers: HashMap<Span, Span> = HashMap::new();
@@ -645,14 +663,16 @@ impl SymTable {
                 kind.push(self.kind[i as usize]);
                 range.push(self.range[i as usize]);
                 definition.push(self.definition[i as usize]);
-                flavor.push(self.flavor[i as usize]);
-                let bases_span = self.bases[i as usize];
-                if bases_span.start == u32::MAX {
-                    bases.push(Span::NONE);
-                } else {
-                    let b = bases_span.get(&self.text);
-                    bases.push(Span::of(&text, b));
-                    text.push_str(b);
+                if let Some(&extra) = self.extra(i) {
+                    let bases = if extra.bases == Span::NONE {
+                        Span::NONE
+                    } else {
+                        let b = extra.bases.get(&self.text);
+                        let span = Span::of(&text, b);
+                        text.push_str(b);
+                        span
+                    };
+                    extras.push(SymExtra { sym: live, bases, ..extra });
                 }
                 live += 1;
             }
@@ -662,8 +682,7 @@ impl SymTable {
         self.kind = kind;
         self.range = range;
         self.definition = definition;
-        self.bases = bases;
-        self.flavor = flavor;
+        self.extras = extras;
         self.text = text;
         self.dead_rows = 0;
     }
@@ -674,8 +693,7 @@ impl SymTable {
         self.kind.shrink_to_fit();
         self.range.shrink_to_fit();
         self.definition.shrink_to_fit();
-        self.bases.shrink_to_fit();
-        self.flavor.shrink_to_fit();
+        self.extras.shrink_to_fit();
         self.text.shrink_to_fit();
     }
 }
@@ -751,8 +769,6 @@ impl IndexData {
         self.syms.kind.reserve(symbols);
         self.syms.range.reserve(symbols);
         self.syms.definition.reserve(symbols);
-        self.syms.bases.reserve(symbols);
-        self.syms.flavor.reserve(symbols);
     }
 
     /// Hydrates a validated warm-start snapshot in one pass, without per-file
