@@ -92,7 +92,7 @@ is not a claim of full IntelliJ feature parity.
 ## Rebuild and delivery
 
 The checked-in jar is embedded by ide-sdk `include_bytes!`, installed as
-`java-usages-1.20.2.jar`, and added alongside existing initialization bundles.
+`java-usages-1.22.0.jar`, and added alongside existing initialization bundles.
 Users need no compiler, Maven or Python. Manifest/install version must change
 when replacing the bundle because OSGi caches bundles.
 
@@ -154,6 +154,10 @@ Version 1.20.2 corrects [m2e's compact3 selection](https://github.com/eclipse-m2
 for Maven modules with a matching Java 8 VM. It leaves explicit compiler profiles, project-owned
 `.classpath` files and other Java versions alone. Its reproducible SHA-256 is
 `76830d1785ae6f114febfa0d1b521bb443ab378587150c2fb6eddf0006213416`.
+Version 1.22.0 adds `openidea.java.implementationMarkers`, the implementations of several types
+and methods of a library class in one request, for the gutter: from the sources and the
+dependencies, and for a JDK type from the sources alone; its reproducible SHA-256 is
+`aa01a78b4d4a5f2bf614b8c7943c4ff03eb6d660a3ce80b711bf42a4dc98860d`.
 
 ```sh
 export PATH=/path/to/jdk25/bin:$PATH

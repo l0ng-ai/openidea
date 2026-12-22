@@ -25,6 +25,9 @@
     <delegateCommandHandler class="ai.openidea.implementations.ImplementationsCommand">
       <command id="openidea.java.implementations"/>
     </delegateCommandHandler>
+    <delegateCommandHandler class="ai.openidea.implementations.ImplementationMarkersCommand">
+      <command id="openidea.java.implementationMarkers"/>
+    </delegateCommandHandler>
     <delegateCommandHandler class="ai.openidea.archives.RefreshArchivesCommand">
       <command id="openidea.java.refreshArchives"/>
       <command id="openidea.java.updateProjectConfigurations"/>
