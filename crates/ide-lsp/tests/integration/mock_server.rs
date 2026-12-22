@@ -11248,6 +11248,36 @@ async fn gradle_running_out_of_heap_during_a_kotlin_import_warns_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_failed_kotlin_import_warns_once_with_its_cause() {
+    let (h, s) = kotlin_lsp_harness();
+    h.open("Main.kt", "fun main() {}");
+    h.wait_status("kotlin-lsp", ServerStatus::Ready).await;
+    let warnings = |h: &Harness| -> Vec<String> {
+        h.events
+            .lock()
+            .iter()
+            .filter_map(|e| match e {
+                IdeEvent::Notify { title, body: Some(b), .. } if title == "Kotlin project import failed" => {
+                    Some(b.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    import_finished(&s, &[(&h.root, "SUCCESS")]);
+    import_log(&h, &s, "[ERROR] \tCould not find artifact org.acme:lib:jar:9 in central").await;
+    assert!(warnings(&h).is_empty(), "a successful import warns about nothing");
+
+    for _ in 0..2 {
+        import_finished(&s, &[(&h.root, "FAILED")]);
+    }
+    import_log(&h, &s, "[INFO] after").await;
+    let warnings = warnings(&h);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("Could not find artifact org.acme:lib:jar:9 in central"), "{}", warnings[0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn gradle_out_of_memory_without_the_heap_line_still_warns() {
     let (h, s) = kotlin_lsp_harness();
     h.open("Main.kt", "fun main() {}");
