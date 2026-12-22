@@ -40,6 +40,7 @@ export default defineConfig({
         "debugValueLayout.spec.ts",
         "findInFilesArrows.spec.ts",
         "gitInlineBlameLayout.spec.ts",
+        "keptTabSpinner.spec.ts",
         "mobileAgentTasks.spec.ts",
         "mobileWorkspaces.spec.ts",
         "runConfigScrollbarGutter.spec.ts",

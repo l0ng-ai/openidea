@@ -423,4 +423,109 @@ describe("MarkdownRichEditor (TipTap strictly-Markdown WYSIWYG)", () => {
     fireEvent.mouseDown(document.body);
     expect(screen.queryByRole("menu", { name: "Text style" })).not.toBeInTheDocument();
   });
+
+  it("restores the saved reading anchor on mount, follows layout settling, and yields to reader input", async () => {
+    const doc = "# Title\n\nIntro paragraph.\n\n## Target\n\nBody paragraph.\n";
+    let targetTop = 300;
+    const origRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute("data-markdown-rich-editor")) return new DOMRect(0, 0, 800, 400);
+      if (this.className.includes("scroll")) return new DOMRect(0, 0, 800, 400);
+      if (this.tagName === "H1")
+        return new DOMRect(0, 16 - (this.closest('[class*="scroll"]')?.scrollTop ?? 0), 740, 40);
+      if (this.tagName === "H2")
+        return new DOMRect(0, targetTop - (this.closest('[class*="scroll"]')?.scrollTop ?? 0), 740, 32);
+      if (this.tagName === "P") {
+        const y = this.textContent?.includes("Intro") ? 80 : targetTop + 48;
+        return new DOMRect(0, y - (this.closest('[class*="scroll"]')?.scrollTop ?? 0), 740, 24);
+      }
+      return origRect.call(this);
+    });
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const view = new EditorView({ state: EditorState.create({ doc }), parent: host });
+    const handle: TextEditorHandle = {
+      view,
+      ctx: { doc: 1, path: PATH, language: "markdown", uiMode: "Markdown", readOnly: false },
+      tabId: "tab-1",
+    };
+    _addEditor(handle);
+    handles.push(handle);
+    useLiveMarkdown.setState({
+      [PATH]: {
+        text: view.state.doc,
+        topLine: 0,
+        sourceAtEnd: false,
+        scrollSeq: 0,
+        fontZoom: 0,
+        caretLine: 0,
+        caretSeq: 0,
+        previewTop: 280,
+        previewAnchor: { line: 4, offset: -20 },
+      },
+    });
+
+    const { container } = render(<MarkdownRichEditor path={PATH} filePath={PATH} tabId="tab-1" />);
+    const scroller = container.querySelector<HTMLElement>('[class*="scroll"]')!;
+    expect(scroller.scrollTop).toBe(280);
+
+    // Content above the heading grows (e.g. an image or Mermaid diagram finishes loading).
+    targetTop = 700;
+    await act(async () => {
+      useLiveMarkdown.setState((s) => ({ [PATH]: { ...s[PATH]!, fontZoom: 2 } }));
+    });
+    expect(scroller.scrollTop).toBe(680);
+
+    // Reader interacts and scrolls; Live Preview publishes the new anchor and stops snapping back.
+    await act(async () => {
+      scroller.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      scroller.scrollTop = 720;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    expect(useLiveMarkdown.getState()[PATH]?.previewTop).toBe(720);
+    expect(useLiveMarkdown.getState()[PATH]?.previewAnchor).toEqual({ line: 4, offset: 20 });
+
+    targetTop = 900;
+    await act(async () => {
+      useLiveMarkdown.setState((s) => ({ [PATH]: { ...s[PATH]!, fontZoom: 3 } }));
+    });
+    expect(scroller.scrollTop).toBe(720);
+  });
+
+  it("flushes shifted block line numbers on unmount when edited without scrolling", async () => {
+    const doc = "# Title\n\n## Target\n\nBody.\n";
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const scrollTop = this.closest<HTMLElement>('[class*="scroll"]')?.scrollTop ?? 0;
+      if (this.className.includes("scroll")) return new DOMRect(0, 0, 800, 400);
+      if (this.tagName === "H1") return new DOMRect(0, 16 - scrollTop, 740, 40);
+      if (this.tagName === "H2") return new DOMRect(0, 400 - scrollTop, 740, 32);
+      if (this.tagName === "P") {
+        const y = this.textContent?.includes("Inserted") ? 100 : 460;
+        return new DOMRect(0, y - scrollTop, 740, 24);
+      }
+      return new DOMRect(0, 0, 0, 0);
+    });
+
+    const { rendered } = mountBackedEditor(doc);
+    const scroller = rendered.container.querySelector<HTMLElement>('[class*="scroll"]')!;
+    await act(async () => {
+      scroller.scrollTop = 380;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    expect(useLiveMarkdown.getState()[PATH]?.previewAnchor).toEqual({ line: 2, offset: -20 });
+
+    // Insert a paragraph before `## Target` without scrolling.
+    const { editor } = screen.getByLabelText("Rich Markdown editor") as HTMLElement & { editor: Editor };
+    act(() => {
+      const headingEnd = editor.state.doc.child(0).nodeSize;
+      editor.commands.insertContentAt(headingEnd, {
+        type: "paragraph",
+        content: [{ type: "text", text: "Inserted" }],
+      });
+    });
+
+    rendered.unmount();
+    expect(useLiveMarkdown.getState()[PATH]?.previewAnchor).toEqual({ line: 4, offset: -20 });
+  });
 });
