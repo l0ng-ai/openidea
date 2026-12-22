@@ -388,6 +388,7 @@ doc_reload_from_disk                         always             project_host bin
 doc_remember_encoding                        always             project_host bindings async
 doc_save                                     always             project_host bindings async
 doc_save_as                                  always             project_host bindings async
+doc_script_ranges                            always             project_host bindings async
 doc_selection_ranges                         always             project_host bindings async
 doc_set_bom                                  always             project_host bindings async
 doc_set_encoding                             always             project_host bindings async
