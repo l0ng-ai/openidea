@@ -15,6 +15,7 @@ mod closing_labels;
 mod compose;
 mod convert;
 mod doc_selectors;
+mod dockerfile;
 mod external_project;
 mod file_ops;
 mod file_watch;
@@ -70,6 +71,7 @@ mod watched_hold;
 mod xml_catalog;
 mod xml_comment;
 
+pub use external_project::{LIBRARY_SCRIPT_BYTES_LIMIT, ScriptLibraries, script_lib_file};
 pub use injections::{InjectedRange, InjectionProvider, MAX_INJECTED_DOCUMENT_BYTES};
 pub use inspect::{CheckedServer, DocumentCheck, FileInspection, InspectHost, InspectOptions};
 pub use java_build_coordinator::JavaBuildCoordinator;
@@ -505,6 +507,8 @@ pub struct LspManager {
     servers_hook: RwLock<Option<Arc<ServersFn>>>,
     candidates_hook: RwLock<Option<Arc<CandidateFn>>>,
     excludes_hook: RwLock<Option<Arc<external_project::ExcludesFn>>>,
+    /// Script libraries by contributor ([`Self::set_script_libraries`]).
+    script_libraries: Mutex<BTreeMap<String, ScriptLibraries>>,
     watch_roots_hook: RwLock<Option<Arc<WatchRootsFn>>>,
     jdtls_shared_hook: RwLock<Option<Arc<JdtlsSharedFn>>>,
     locale_hook: RwLock<Option<Arc<LocaleFn>>>,
@@ -801,6 +805,9 @@ const JAVA_IMPLEMENTATIONS: &str = "openidea.java.implementations";
 /// with it, for implementation classes in dependencies: its standard request puts those at the
 /// start of the decompiled class instead of at the method.
 const JAVA_IMPLEMENTATION_LOCATIONS: &str = "openidea.java.implementationLocations";
+/// jdtls command (`java/java-usages`): the implementations of several types and methods of a
+/// library class. The standard request searches the JDK too, for one of them at a time.
+const JAVA_IMPLEMENTATION_MARKERS: &str = "openidea.java.implementationMarkers";
 
 /// The answer of [`JAVA_IMPLEMENTATIONS`]: `complete` when the type is declared in the
 /// sources, so no dependency can implement it.
@@ -889,6 +896,7 @@ impl LspManager {
             servers_hook: RwLock::new(None),
             candidates_hook: RwLock::new(None),
             excludes_hook: RwLock::new(None),
+            script_libraries: Mutex::default(),
             watch_roots_hook: RwLock::new(None),
             jdtls_shared_hook: RwLock::new(None),
             locale_hook: RwLock::new(None),
@@ -3156,6 +3164,49 @@ impl LspManager {
         self.goto_each(GotoKind::Implementation, doc, positions, cancel).await
     }
 
+    /// [`Self::implementations`] in a library class jdtls opened, in one request.
+    async fn java_library_implementations(
+        &self,
+        doc: DocId,
+        positions: &[Pos],
+        cancel: CancellationToken,
+    ) -> IdeResult<Vec<Vec<Location>>> {
+        let (_, cap, feature) = goto_method(GotoKind::Implementation);
+        let (snap, targets) = self.doc_targets(doc, feature, |c| c.has(cap)).await?;
+        let supported = |t: &&Target| {
+            t.server.name == jdtls::SERVER && t.caps().commands().iter().any(|c| c == JAVA_IMPLEMENTATION_MARKERS)
+        };
+        let Some(t) = targets.iter().find(supported) else {
+            return Err(IdeError::unavailable("the language server lists no implementations for library classes"));
+        };
+        let at: Vec<_> = positions
+            .iter()
+            .map(|pos| {
+                let position = &snap.pos_params(t, *pos)["position"];
+                json!([position["line"], position["character"]])
+            })
+            .collect();
+        let uri = snap.pos_params(t, Pos::default())["textDocument"]["uri"].clone();
+        let found: Vec<Vec<lsp::Location>> = self
+            .call(
+                t,
+                "workspace/executeCommand",
+                json!({ "command": JAVA_IMPLEMENTATION_MARKERS, "arguments": [uri, at] }),
+                Some(&cancel),
+                LONG_TIMEOUT,
+            )
+            .await?;
+        let mut out = Vec::with_capacity(positions.len());
+        for locations in found {
+            let mut locs = convert::goto_response(&self.conv(t.enc()), lsp::GotoDefinitionResponse::Array(locations));
+            locs.iter_mut().for_each(|l| self.use_open_jdt_source(&snap, l));
+            self.note_virtual(&t.server, locs.iter().map(|l| l.uri.as_deref()));
+            out.push(locs);
+        }
+        out.resize_with(positions.len(), Vec::new);
+        Ok(out)
+    }
+
     /// The same `kind` of go-to request at each of `positions`, with the answers of
     /// [`Self::implementations`] (the ↑ gutter markers of languages without a type hierarchy).
     pub async fn goto_each(
@@ -3165,6 +3216,11 @@ impl LspManager {
         positions: &[Pos],
         cancel: CancellationToken,
     ) -> IdeResult<Vec<Vec<Location>>> {
+        if matches!(kind, GotoKind::Implementation)
+            && self.snapshot(doc).is_ok_and(|snap| virtual_doc::scheme(snap.uri.as_str()) == "jdt")
+        {
+            return self.java_library_implementations(doc, positions, cancel).await;
+        }
         let (method, cap, feature) = goto_method(kind);
         let (snap, targets) = self.doc_targets(doc, feature, |c| c.has(cap)).await?;
         let requests = positions.iter().copied().map(|pos| {

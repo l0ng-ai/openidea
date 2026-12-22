@@ -21,10 +21,9 @@ export function ImageDiffHost({
   onClose,
   toolbarActions,
   fit,
-  combined,
 }: Pick<
   DiffEditorProps,
-  "onNeighbour" | "skipUnchangedFiles" | "onJumpToSource" | "onClose" | "toolbarActions" | "fit" | "combined"
+  "onNeighbour" | "skipUnchangedFiles" | "onJumpToSource" | "onClose" | "toolbarActions" | "fit"
 > & {
   data: DiffData;
   onSource?: () => void;
@@ -32,7 +31,6 @@ export function ImageDiffHost({
   const request = useRef<object | null>(null);
   const navigator = useMemo<DiffNavigator>(() => {
     const file = async (dir: 1 | -1) => {
-      if (combined) return combined.file(dir);
       const id = {};
       request.current = id;
       const next = skipUnchangedFiles
@@ -63,19 +61,13 @@ export function ImageDiffHost({
       swapSides: () => false,
       showInExternalTool: () => false,
     };
-  }, [data, onClose, onJumpToSource, onNeighbour, skipUnchangedFiles, combined]);
+  }, [data, onClose, onJumpToSource, onNeighbour, skipUnchangedFiles]);
   const blur = useCallback(() => {
     if (focusedDiffNavigator() !== navigator) return;
     setFocusedDiffNavigator(null);
     setContext("diffEditorFocus", false);
   }, [navigator]);
   const root = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const request = combined?.take();
-    if (!request) return;
-    if (typeof request.move === "number") navigator.file(request.move);
-    else if (request.focus) root.current?.focus({ preventScroll: true });
-  }, [combined, navigator]);
   useEffect(() => {
     if (root.current?.contains(document.activeElement)) {
       setFocusedDiffNavigator(navigator);
@@ -89,7 +81,6 @@ export function ImageDiffHost({
   return (
     <div
       ref={root}
-      tabIndex={fit ? -1 : undefined}
       className={clsx(styles.root, fit && styles.fit)}
       onFocusCapture={() => {
         setFocusedDiffNavigator(navigator);

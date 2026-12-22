@@ -21,7 +21,9 @@ import { shortcutLabel } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import {
   beginDrag,
+  Button,
   dragRequiresAlt,
+  EmptyState,
   Icon,
   IconButton,
   lockDragCursor,
@@ -41,6 +43,7 @@ import {
   type ToolWindowContribution,
 } from "../contributions";
 import { useDistractionFree } from "../distractionFree";
+import { ErrorBoundary } from "../ErrorBoundary";
 import { ProjectWindowRail } from "../ProjectWindowRail";
 import {
   hideToolWindow,
@@ -916,6 +919,16 @@ function HeaderRow({
 const LATE_FOCUS_MS = 5000;
 
 /** One tool window: header and content. The phone shell shows it as a page. */
+/** Takes the place of a tool window's content that failed to render; the window around it stays usable. */
+const toolWindowFailure = (error: Error, retry: () => void) => (
+  <EmptyState
+    title="This tool window could not be displayed"
+    actions={<Button onClick={retry}>{tx("Try Again")}</Button>}
+  >
+    {error.message}
+  </EmptyState>
+);
+
 export function ToolWindowView({ tw, hidden }: { tw: ToolWindowContribution; hidden: boolean }) {
   const ref = useRef<HTMLElement>(null);
   const asPage = useContext(ToolWindowAsPage);
@@ -1010,15 +1023,19 @@ export function ToolWindowView({ tw, hidden }: { tw: ToolWindowContribution; hid
       {!ownHeader && (
         <HeaderRow tw={tw} title actions>
           {Tabs && (
-            <TabStripRegistry.Provider value={tabRegistry}>
-              <Tabs id={tw.id} />
-            </TabStripRegistry.Provider>
+            <ErrorBoundary name={`tool window header ${tw.id}`}>
+              <TabStripRegistry.Provider value={tabRegistry}>
+                <Tabs id={tw.id} />
+              </TabStripRegistry.Provider>
+            </ErrorBoundary>
           )}
         </HeaderRow>
       )}
       <div className={styles.body} data-toolwindow-body="">
         <ToolWindowFrame.Provider value={frame}>
-          <ToolWindowShownProvider value={!hidden}>{content}</ToolWindowShownProvider>
+          <ErrorBoundary name={`tool window ${tw.id}`} fallback={toolWindowFailure}>
+            <ToolWindowShownProvider value={!hidden}>{content}</ToolWindowShownProvider>
+          </ErrorBoundary>
         </ToolWindowFrame.Provider>
       </div>
     </section>

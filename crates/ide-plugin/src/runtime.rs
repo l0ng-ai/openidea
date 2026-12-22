@@ -283,6 +283,10 @@ pub trait HostApi: Send + Sync {
     fn set_project_structure(&self, _root: &Path, _structure: crate::StructureContribution) -> Result<(), HostError> {
         Err(HostError::Failed("Project Structure contributions are unavailable on this host".into()))
     }
+    /// Replaces the plugin's script libraries for `root` and applies them (API 1.26).
+    fn set_script_libraries(&self, _root: &Path, _libraries: crate::ScriptLibraries) -> Result<(), HostError> {
+        Err(HostError::Failed("Script libraries are unavailable on this host".into()))
+    }
     /// Maven modules of `root`, from POMs and last sync (API 1.23).
     fn build_maven_projects(&self, _root: &Path) -> Result<Vec<crate::MavenProjectInfo>, HostError> {
         Err(HostError::Failed("Maven project inspection is unavailable on this host".into()))

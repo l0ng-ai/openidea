@@ -86,6 +86,7 @@ import {
   SYNTAX_NOTE,
   declarationFallback,
   identifierText,
+  importedClassDefinitions,
   indexDefinitions,
   isDeclarationName,
   isSelfTarget,
@@ -712,6 +713,31 @@ async function withImportedDeclaration(
   return resolved.length ? resolved : locs;
 }
 
+/** What follows a type in a declaration (`Svc svc`, `List<Svc> all`, `Svc[] all`): the declared name. */
+const DECLARED_AFTER_TYPE = /^(?:\s*[<,][^()=;]*>)?[>[\]\s]*\s(?!(?:as|extends|implements|in|instanceof)\b)[A-Za-z_$]/;
+
+/**
+ * groovy-language-server doesn't read Java sources, so a class declared in one has no answer; and
+ * the type in `Svc svc` is answered with the field itself. Both mean the class.
+ */
+async function withGroovyClass(
+  view: EditorView,
+  doc: EditorDocContext,
+  offset: number,
+  locs: DeclarationTarget[],
+): Promise<DeclarationTarget[]> {
+  const pos = offsetToPos(view.state.doc, offset);
+  const word = navigationWord(view, offset);
+  if (!word || !locs.every((l) => isSelfTarget([l], doc.path, pos))) return locs;
+  const line = view.state.doc.lineAt(word.to);
+  if (locs.length && !DECLARED_AFTER_TYPE.test(line.text.slice(word.to - line.from))) return locs;
+  const name = view.state.sliceDoc(word.from, word.to);
+  const classes = await importedClassDefinitions(doc.path, view.state.doc, name).catch(() => []);
+  if (classes.length || !locs.length) return classes;
+  const types = await requestNavigation(view, offset, "typeDefinition").catch(() => []);
+  return types.length ? types : locs;
+}
+
 /**
  * Vue's server answers a component tag with the file's `components: { X }` entry, that entry with
  * the import binding, and only the binding with the component's file. ⌘-click on the tag opens the
@@ -1033,6 +1059,7 @@ async function gotoResolved(
   // A server that only sees its own root answers the import statement for a name it cannot
   // resolve; the import names the module that declares it, also in an attached project.
   if (declaration && doc.language === "python") locs = await withImportedDeclaration(view, doc, offset, locs);
+  if (declaration && doc.language === "groovy" && !fromSyntax) locs = await withGroovyClass(view, doc, offset, locs);
   if (declaration && doc.language === "vue") {
     if (!locs.length && !fromSyntax) locs = componentRegistrationTarget(view, doc, offset);
     if (!locs.length) locs = await globalComponentTargets(view, doc, offset);
@@ -1480,6 +1507,8 @@ async function probeNavigation(
     }
     if (!navigable && !fromSyntax && CLANGD_LANGUAGES.has(doc.language))
       navigable = !!(await gotoFallback(view, doc, pos, false))?.length;
+    if (!navigable && !fromSyntax && doc.language === "groovy")
+      navigable = (await withGroovyClass(view, doc, offset, [])).length > 0;
     if (!navigable && WEB_LANGUAGES.has(doc.language) && !doc.virtual)
       navigable = !!(await lspRequest(() => commands.webGoto(doc.doc, pos)).catch(() => null))?.targets.length;
     // The index answers across dependency roots too (unresolved imports), but a module path

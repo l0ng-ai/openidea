@@ -1,6 +1,4 @@
 import { branchesByRepo } from "./multiRoot";
-import { reviewCount, useReviews } from "./reviewStore";
-import { fileCount } from "./model";
 /** Title bar branch widget (branch name + incoming / outgoing markers) + Branches popup. */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import clsx from "clsx";
@@ -115,8 +113,6 @@ export function StatusBranchWidget() {
 }
 
 export function BranchWidget({ place = "toolbar" }: { place?: BranchWidgetPlace }) {
-  const changed = useReviews(reviewCount);
-  const reviewLabel = tx`Review ${fileCount(changed)}`;
   const available = useVcs((s) => s.available);
   const current = useActiveRepository();
   const roots = useBranchRepositories(current);
@@ -194,18 +190,6 @@ export function BranchWidget({ place = "toolbar" }: { place?: BranchWidgetPlace 
         <BranchSync behind={branch.behind} ahead={ahead} unfetched={!!pending} showCounts={false} onSelect={openSync} />
         {toolbar && <Icon name="chevron-down" size={16} className={styles.widgetChevron} />}
       </BarButton>
-      {toolbar && changed > 0 && (
-        <BarButton
-          variant="title"
-          className={styles.widget}
-          aria-label={reviewLabel}
-          tooltip="Review branch and uncommitted changes across all repositories"
-          onClick={() => void executeAction("vcs.reviewChanges")}
-        >
-          <Icon name="diff" size={16} className={styles.icon} />
-          <span>{reviewLabel}</span>
-        </BarButton>
-      )}
     </>
   );
 }
@@ -220,7 +204,6 @@ export function BranchesPopupHost() {
 }
 
 const POPUP_ACTIONS: PopupAction[] = [
-  { id: "vcs.reviewChanges", label: "Review Changes", icon: "diff", group: "review" },
   { id: "vcs.update", label: "Update Project…", icon: "git-pull", group: "sync" },
   { id: "vcs.commit", label: "Commit…", icon: "commit", group: "sync" },
   { id: "vcs.push", label: "Push…", icon: "git-push", group: "sync" },
