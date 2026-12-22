@@ -335,7 +335,9 @@ export function changeNodeDiff(node: ChangeNode, line?: number): DiffData {
     stagingAreaOn() && (node.group === "staged" || node.group === "unstaged")
       ? node.group
       : stagingSide(node.group, file);
-  return workingDiffData(node.path!, line, side, file);
+  const data = workingDiffData(node.path!, line, side, file);
+  const name = baseName(data.path);
+  return workflowSettings().vcs.commit.nonModal ? { ...data, title: tx`Commit: ${name}` } : data;
 }
 
 export function stagingGutterDiffData(path: string, line?: number, range?: StagingRange): DiffData {
