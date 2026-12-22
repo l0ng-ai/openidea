@@ -8,6 +8,7 @@ import { memo, useEffect, useLayoutEffect, useRef } from "react";
 import { AgentReply } from "../AgentReply";
 import styles from "../Session.module.css";
 import { useAgentSettings } from "@/platform/agentSettings";
+import { formatTokensShort } from "../compareModel";
 import { formatDuration } from "../conversation";
 import { Markdown, openPathLink } from "../Markdown";
 import { subagentTitle, subagentWorking, type SubagentEntry } from "../model";
@@ -18,7 +19,7 @@ import { cancelTask, useAgents } from "../store";
 import { acceptTaskFile, openChangeDiff, rollbackTaskFile } from "./ChangesTab";
 import { EditPreview } from "./EditPreview";
 import { Fold } from "./Folds";
-import { liveTool } from "./conversationRows";
+import { liveTool, type ToolEntryData } from "./conversationRows";
 import { commandTitle, type RowTask, shortTitle, useNow } from "./shared";
 
 /** A location as the agent reported it: absolute on any platform, or relative to the task's folder. */
@@ -392,6 +393,77 @@ export function EditCards({
   return <>{diffs.map(renderEdit)}</>;
 }
 
+/** A compaction of the conversation: how it stands, what it freed and how long it took. */
+function CompactionEntry({ entry, entryIndex }: { entry: ToolEntryData; entryIndex?: number }) {
+  const { expandToolOutput } = useAgentSettings();
+  const tx = useTx();
+  const { preTokens, postTokens, stopped } = entry.compaction!;
+  const live = liveTool(entry);
+  const took = toolDuration(entry);
+  const title = live
+    ? tx("Compacting conversation…")
+    : entry.status === "completed"
+      ? tx("Conversation compacted")
+      : stopped
+        ? tx("Compaction stopped")
+        : tx("Compaction failed");
+  const tokens =
+    entry.status === "completed" && preTokens && postTokens
+      ? tx`${formatTokensShort(preTokens)} → ${formatTokensShort(postTokens)} tokens`
+      : null;
+  const head = (
+    <>
+      {live ? (
+        <Spinner size={13} className={styles.toolSpinner} />
+      ) : entry.status === "completed" ? (
+        <Icon name="check" size={13} className={styles.done} />
+      ) : stopped ? (
+        <Icon name="minus" size={13} className={styles.muted} />
+      ) : (
+        <Icon name="error" size={13} className={styles.toolFailedIcon} />
+      )}
+      <span className={styles.toolTitle} title={title}>
+        {title}
+      </span>
+      {tokens && (
+        <span className={styles.compactionTokens} title={tokens}>
+          {tokens}
+        </span>
+      )}
+      {took != null && took >= 1000 && (
+        <span className={styles.toolEnd}>
+          <span className={styles.muted}>{formatDuration(took)}</span>
+        </span>
+      )}
+    </>
+  );
+  return (
+    <div className={clsx(styles.process, styles.toolEntry)} data-entry-index={entryIndex}>
+      {entry.output ? (
+        <Fold
+          className={styles.toolDetails}
+          open={live || expandToolOutput}
+          summary={
+            <summary className={styles.tool}>
+              <Icon name="chevron-right" size={12} className={styles.toolChevron} />
+              {head}
+            </summary>
+          }
+        >
+          <pre className={styles.output}>
+            <ToolOutput text={entry.output} />
+          </pre>
+        </Fold>
+      ) : (
+        <div className={styles.tool}>
+          <span className={styles.toolChevronSpacer} aria-hidden="true" />
+          {head}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export const ToolEntry = memo(function ToolEntry({
   task,
   entry,
@@ -430,6 +502,8 @@ export const ToolEntry = memo(function ToolEntry({
       path: isAbsolute(path) ? path : `${task.cwd}/${path}`,
       line,
     });
+
+  if (entry.compaction) return <CompactionEntry entry={entry} entryIndex={entryIndex} />;
 
   if (isEditCard) {
     return (

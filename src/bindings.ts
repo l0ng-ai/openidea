@@ -4533,6 +4533,15 @@ export type AgentCommit = {
 	files: AgentChange[],
 };
 
+/**  What an [`AgentEntry::Tool`] call that compacted the conversation reported. */
+export type AgentCompaction = {
+	/**  Tokens in the context before and after, when the agent reported them. */
+	preTokens?: number | null,
+	postTokens?: number | null,
+	/**  It was cancelled or cut off (the call's status is `Failed`), rather than failing itself. */
+	stopped?: boolean,
+};
+
 /**  A setting chosen for a new task, by [`AgentConfigOption::id`]. */
 export type AgentConfigChoice = {
 	id: string,
@@ -4665,7 +4674,9 @@ rawCommand?: string | null;
 /**  The purpose the agent supplied for this command. */
 description?: string | null; 
 /**  Structured provenance (MCP server/tool, skill, memory, plugin, confidence, permission wait). */
-attribution?: AgentToolAttribution | null } | { type: "plan"; items: AgentPlanItem[]; 
+attribution?: AgentToolAttribution | null; 
+/**  Set on the call that stands for a compaction of the conversation. */
+compaction?: AgentCompaction | null } | { type: "plan"; items: AgentPlanItem[]; 
 /**  What the plan works toward, when the agent states it (Codex's plan explanation). */
 explanation?: string | null } | 
 /**  A subagent the agent started: its own session, whose entries are listed separately. */

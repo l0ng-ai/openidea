@@ -1,8 +1,8 @@
 //! Folds ACP `session/update` notifications into a task's entries.
 
 use crate::model::{
-    AgentEntry, AgentImage, AgentPlanItem, AgentSubagentStatus, AgentTokens, AgentToolAttribution, AgentToolCategory,
-    AgentToolDiff, AgentToolStatus, AttributionConfidence,
+    AgentCompaction, AgentEntry, AgentImage, AgentPlanItem, AgentSubagentStatus, AgentTokens, AgentToolAttribution,
+    AgentToolCategory, AgentToolDiff, AgentToolStatus, AttributionConfidence,
 };
 use ide_core::IpcPath;
 use serde_json::Value;
@@ -125,6 +125,12 @@ impl Timeline {
                 if self.launch_tools.contains_key(&id) {
                     return out;
                 }
+                // A compaction first heard of when it was over: nobody saw it start.
+                let unseen = compaction_meta(update).is_some()
+                    && matches!(
+                        tool_status(update.get("status")),
+                        Some(AgentToolStatus::Completed | AgentToolStatus::Failed)
+                    );
                 let entry = AgentEntry::Tool {
                     id: id.clone(),
                     title: str_field(update, "title"),
@@ -134,12 +140,13 @@ impl Timeline {
                     output: None,
                     images: Vec::new(),
                     diffs: Vec::new(),
-                    started_ms: Some(crate::now_ms()),
+                    started_ms: (!unseen).then(crate::now_ms),
                     ended_ms: None,
                     command: None,
                     raw_command: None,
                     description: None,
                     attribution: None,
+                    compaction: None,
                 };
                 let index = match self.tools.get(&id) {
                     Some(&i) => {
@@ -236,11 +243,13 @@ impl Timeline {
             output,
             images,
             diffs,
+            started_ms,
             ended_ms,
             command,
             raw_command,
             description,
             attribution,
+            compaction,
             ..
         } = &mut self.entries[index]
         else {
@@ -289,6 +298,25 @@ impl Timeline {
             *status = s;
             if matches!(s, AgentToolStatus::Completed | AgentToolStatus::Failed) && ended_ms.is_none() {
                 *ended_ms = Some(crate::now_ms());
+            }
+        }
+        if let Some(meta) = compaction_meta(update) {
+            let tokens = |key: &str| {
+                meta.get(key).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0)
+            };
+            let known = compaction.get_or_insert_with(Box::<AgentCompaction>::default);
+            known.pre_tokens = tokens("preTokens").or(known.pre_tokens);
+            known.post_tokens = tokens("postTokens").or(known.post_tokens);
+            if update.get("status").is_some() {
+                known.stopped = meta.get("stopped").and_then(Value::as_bool) == Some(true);
+            }
+            if update.get("status").and_then(Value::as_str) == Some("completed") {
+                // Its completion can come after the turn it was thought to be cut off with.
+                let now = crate::now_ms();
+                *ended_ms = Some(now);
+                if started_ms.is_none() {
+                    *started_ms = meta.get("durationMs").and_then(Value::as_f64).map(|took| now - took);
+                }
             }
         }
         let purpose = update
@@ -523,10 +551,13 @@ impl Timeline {
                     *done_ms = done;
                     changed.push(i);
                 }
-                AgentEntry::Tool { status, .. }
+                AgentEntry::Tool { status, compaction, .. }
                     if matches!(status, AgentToolStatus::Pending | AgentToolStatus::Running) =>
                 {
                     *status = AgentToolStatus::Failed;
+                    if let Some(compaction) = compaction {
+                        compaction.stopped = true;
+                    }
                     changed.push(i);
                 }
                 AgentEntry::Permission { id, chosen, .. } if chosen.is_none() && !open.contains(id) => {
@@ -605,6 +636,12 @@ fn merge_content(
     *diffs = new_diffs;
     *images = new_images;
     bytes
+}
+
+/// What an update says of the compaction its call stands for; present (even empty) on every
+/// such call.
+fn compaction_meta(update: &Value) -> Option<&Value> {
+    update.pointer("/_meta/openidea/compaction").filter(|m| m.is_object())
 }
 
 fn parse_explicit_attribution(update: &Value) -> Option<AgentToolAttribution> {
@@ -1031,6 +1068,23 @@ mod tests {
         assert_eq!(locations, &vec![IpcPath("/p/a.rs".into())]);
         // Unknown calls are ignored.
         assert!(t.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "zz"})).changed.is_empty());
+    }
+
+    #[test]
+    fn a_compaction_its_turn_leaves_running_is_stopped() {
+        let mut t = Timeline::default();
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "k", "title": "Compact conversation",
+            "status": "in_progress", "_meta": {"openidea": {"compaction": {}}}}));
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "r", "title": "Read", "status": "in_progress"}));
+        t.end_turn(Some(1.0), &HashSet::new());
+        assert!(matches!(&t.entries[0], AgentEntry::Tool { status: AgentToolStatus::Failed, compaction: Some(c), .. }
+            if c.stopped));
+        assert!(matches!(&t.entries[1], AgentEntry::Tool { compaction: None, .. }));
+        // Conversations saved before compactions were told apart.
+        let mut saved = serde_json::to_value(&t.entries[0]).unwrap();
+        saved.as_object_mut().unwrap().remove("compaction");
+        let entry: AgentEntry = serde_json::from_value(saved).unwrap();
+        assert!(matches!(entry, AgentEntry::Tool { compaction: None, .. }));
     }
 
     #[test]

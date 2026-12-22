@@ -211,7 +211,10 @@ function RenameDialog({ id, object, database }: { id: string; object: DbObjectRe
 
 // ---- Drop / Truncate -----------------------------------------------------------
 
-function batchDropLead(kind: DbObjectRef["kind"], count: number): string {
+function batchDropLead(objects: readonly DbObjectRef[]): string {
+  const count = objects.length;
+  const kind = objects[0]!.kind;
+  if (objects.some((object) => object.kind !== kind)) return tx`Drop ${count} objects:`;
   switch (kind) {
     case "view":
       return tx`Drop ${count} views:`;
@@ -292,7 +295,7 @@ function DropDialog({ id, objects }: { id: string; objects: DbObjectRef[] }) {
             </>
           ) : (
             <>
-              {batchDropLead(first.kind, count)} <strong>{pending.map((object) => object.name).join(", ")}</strong>
+              {batchDropLead(pending)} <strong>{pending.map((object) => object.name).join(", ")}</strong>
               {tx`? This cannot be undone.`}
             </>
           )}
