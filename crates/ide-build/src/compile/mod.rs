@@ -1386,7 +1386,7 @@ fn maven_launch_projects<'a>(
     module: &Path,
     test: bool,
 ) -> Vec<&'a maven::MavenProject> {
-    maven_upstream_projects(root, m, module, test, false)
+    maven_upstream_projects(root, m, module, test, false).into_iter().map(|(project, _)| project).collect()
 }
 
 /// The upstream reactor modules whose classes a launch's classpath carries, using Maven
@@ -1401,16 +1401,34 @@ fn maven_classpath_projects<'a>(
     test: bool,
 ) -> Vec<&'a maven::MavenProject> {
     // Maven's test classpath, like javac's compile classpath, does include `provided`.
-    maven_upstream_projects(root, m, module, test, !test)
+    maven_class_projects(root, m, module, test, !test)
 }
 
-fn maven_upstream_projects<'a>(
+/// Of [`maven_upstream_projects`], those whose classes are on the classpath. A jar another
+/// classifier selects holds only what the module packs into it, so Maven's resolved classpath
+/// supplies that jar and the module's whole output stays off (#12209).
+fn maven_class_projects<'a>(
     root: &Path,
     m: &'a maven::MavenModel,
     module: &Path,
     test: bool,
     runtime_only: bool,
 ) -> Vec<&'a maven::MavenProject> {
+    maven_upstream_projects(root, m, module, test, runtime_only)
+        .into_iter()
+        .filter_map(|(project, classes)| classes.then_some(project))
+        .collect()
+}
+
+/// The launch module and its upstream modules in the same reactor, and whether a dependency
+/// asks for each one's own classes rather than only for a jar with another classifier.
+fn maven_upstream_projects<'a>(
+    root: &Path,
+    m: &'a maven::MavenModel,
+    module: &Path,
+    test: bool,
+    runtime_only: bool,
+) -> Vec<(&'a maven::MavenProject, bool)> {
     let rel = rel_str(root, module);
     let Some(top) = maven_reactor(m, &rel) else { return Vec::new() };
     let reactor = reactor_projects(m, top);
@@ -1426,6 +1444,7 @@ fn maven_upstream_projects<'a>(
         .collect();
     let mut pending = vec![*start];
     let mut seen = HashSet::new();
+    let mut classes = HashSet::from([&start.pom]);
     let mut projects = Vec::new();
     while let Some(p) = pending.pop() {
         if !seen.insert(&p.pom) {
@@ -1437,10 +1456,6 @@ fn maven_upstream_projects<'a>(
                 || dep.scope == "system"
                 || (dep.scope == "test" && (!test || p.pom != start.pom))
                 || (runtime_only && (dep.scope == "provided" || non_runtime.contains(&dependency_key(dep))))
-                // A classifier selects an attach artifact (maven-jar-plugin `<includes>` output),
-                // not the module's main classes; Maven's probe resolves that jar.
-                || dep.classifier.as_deref().is_some_and(|c| !c.is_empty())
-                || !matches!(dep.kind.as_str(), "jar" | "pom")
             {
                 continue;
             }
@@ -1449,11 +1464,14 @@ fn maven_upstream_projects<'a>(
                     && u.artifact_id == dep.artifact_id
                     && dep.version.as_ref().is_none_or(|v| *v == u.version)
             }) {
+                if matches!(dep.classifier.as_deref(), None | Some("" | "tests")) || dep.kind == "test-jar" {
+                    classes.insert(&upstream.pom);
+                }
                 pending.push(*upstream);
             }
         }
     }
-    projects
+    projects.into_iter().map(|p| (p, classes.contains(&p.pom))).collect()
 }
 
 /// Whether a launch requires the external JVM compiler. Maven includes upstream
@@ -2622,7 +2640,6 @@ mod tests {
                     group_id: "probe".into(),
                     artifact_id: (*d).into(),
                     version: Some("1".into()),
-                    kind: "jar".into(),
                     scope: "compile".into(),
                     ..Default::default()
                 })
