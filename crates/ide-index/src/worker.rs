@@ -2288,7 +2288,6 @@ mod metric_tests {
         let scanned = open();
         scanned.scan(None, &[], None, SystemTime::now() + Duration::from_secs(2)).unwrap();
         let expected = contents(&scanned);
-        drop(scanned);
         let warm = open();
         assert_eq!(warm.try_fast_start(), Ok(()));
         let found = contents(&warm);
@@ -2298,6 +2297,29 @@ mod metric_tests {
         for part in ["container: Some(", "bases: [\"", "flavor: Some(", "definition: false", "ignored: true"] {
             assert!(all.contains(part), "{part} in {all}");
         }
+        // Later edits and compaction read the adopted arena like an interned one.
+        for index in [&scanned, &warm] {
+            let mut d = index.data.write();
+            let record_of = |d: &crate::data::IndexData, rel: &str| {
+                d.record(d.files.iter().flatten().find(|e| &*e.rel == rel).expect("indexed"))
+            };
+            let put = |d: &mut crate::data::IndexData, rel: &str, record| {
+                let (entry, symbols) = crate::data::FileEntry::new(root.join(rel), rel.to_owned(), record);
+                d.insert(entry, symbols);
+            };
+            let model = record_of(&d, "py/model.py");
+            let kotlin = record_of(&d, "kt/Single.kt");
+            put(&mut d, "added/model.py", model);
+            put(&mut d, "src/config.rs", kotlin);
+            let mut unchanged = record_of(&d, "src/deep/config.rs");
+            unchanged.mtime += 1;
+            put(&mut d, "src/deep/config.rs", unchanged);
+            d.remove(&root.join("py/model.py")).expect("removed");
+            d.shrink();
+        }
+        let edited = contents(&warm);
+        assert_ne!(edited, expected);
+        assert_eq!(edited, contents(&scanned));
     }
 
     #[test]
