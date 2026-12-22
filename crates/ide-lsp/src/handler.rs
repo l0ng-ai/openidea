@@ -350,6 +350,7 @@ impl ClientHandler {
     fn kotlin_import_log(&self, mgr: &LspManager, params: &Value) {
         let text = params.get("message").and_then(Value::as_str).unwrap_or_default();
         tracing::debug!(server = ?self.server.id, generation = self.generation, "[{}] import: {text}", self.server.name);
+        self.server.import_cause.lock().read(params);
         let step = crate::kotlin_lsp::import_step(text);
         // The reader thread is outside the runtime: read the clock `watch_progress` compares with.
         let _clock = mgr.runtime.enter();
@@ -378,6 +379,22 @@ impl ClientHandler {
                 body: Some(body),
             });
         }
+    }
+
+    /// Says once per server start why kotlin-lsp could not import the project.
+    fn kotlin_import_failure(&self, mgr: &LspManager, params: &Value) {
+        let Some(body) = crate::kotlin_lsp::import_failure(params, &self.server.import_cause.lock()) else { return };
+        if self.server.initialized_gen(self.generation).is_none()
+            || !mgr.first_message(&self.server.name, &format!("import failure {}: {body}", self.generation))
+        {
+            return;
+        }
+        tracing::warn!(server = ?self.server.id, generation = self.generation, "[{}] {body}", self.server.name);
+        mgr.sink().emit(IdeEvent::Notify {
+            level: NotifyLevel::Warning,
+            title: "Kotlin project import failed".into(),
+            body: Some(body),
+        });
     }
 
     /// Ends every running task of a tsserver that died at its heap limit: the process
@@ -960,7 +977,8 @@ impl Handler for ClientHandler {
                 self.kotlin_import_log(&mgr, &params)
             }
             "intellij/workspaceImportState" if self.server.name == crate::kotlin_lsp::KOTLIN_LSP => {
-                crate::kotlin_lsp::record_import_state(&self.server, self.generation, &params)
+                crate::kotlin_lsp::record_import_state(&self.server, self.generation, &params);
+                self.kotlin_import_failure(&mgr, &params);
             }
             "language/status" if self.server.name == "jdtls" && params["type"] == "ServiceReady" => {
                 if self.server.initialized_gen(self.generation).is_some()
