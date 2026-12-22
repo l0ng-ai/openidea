@@ -15218,5 +15218,8 @@
   "Load More": "加载更多",
   "Showing {loadedText} of {totalText} ({percentText}) — read-only preview.": "已显示 {loadedText} / {totalText}（{percentText}）— 只读预览。",
   "Showing all {totalText} — read-only preview.": "已显示全部 {totalText} — 只读预览。",
-  "No complete rows in the first {loadedText}. Click Load More or open in Hex View.": "前 {loadedText} 中没有完整的行。请点击「加载更多」或在十六进制视图中打开。"
+  "No complete rows in the first {loadedText}. Click Load More or open in Hex View.": "前 {loadedText} 中没有完整的行。请点击「加载更多」或在十六进制视图中打开。",
+  "Extra `docker run` options, such as --network host or a mount.": "额外的 `docker run` 选项，例如 --network host 或挂载。",
+  "Its variables are passed to the container.": "其中的变量会传递给容器。",
+  "Configure, build and run happen in a container of the image, with the project folder mounted at the path it has here. The tools are the image's own: leave a field empty to use the name it resolves.": "配置、构建和运行都在该镜像的容器中进行，项目文件夹以它在此处的路径挂载。工具来自镜像本身：留空即使用镜像解析到的名称。"
 }

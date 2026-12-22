@@ -100,6 +100,13 @@ pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) ->
         config = host
             .blocking(move || {
                 apply_cmake_toolchain_env(&mut config, &settings, name.as_deref())?;
+                // A Docker toolchain builds binaries this machine has no debugger for: the
+                // program runs in the container, where nothing is attached to it yet.
+                if super::build::cmake_container(&settings, name.as_deref())?.is_some() {
+                    return Err(ide_core::IdeError::unavailable(
+                        "Debugging a CMake configuration built by a Docker toolchain is not supported yet: run it, or choose a toolchain on this machine",
+                    ));
+                }
                 Ok(config)
             })
             .await?;

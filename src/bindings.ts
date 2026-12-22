@@ -23418,6 +23418,14 @@ export type Toolchain = {
 	 *  variables it sets reach CMake, the build, and the programs it runs. Empty = none.
 	 */
 	environmentFile?: string,
+	/**  The image a Docker toolchain's CMake, compilers and make are in (`ubuntu:24.04`). */
+	image?: string,
+	/**  A Docker connection (Services tool window) by id; empty = the CLI's daemon. */
+	dockerConnection?: string,
+	/**  Extra `docker run` options (`--network host`, `-e CCACHE_DIR=/ccache`). */
+	runOptions?: string,
+	/**  Run as the image's user rather than the project folder's owner (Linux only). */
+	imageUser?: boolean,
 };
 
 export type ToolchainKind = 
@@ -23432,7 +23440,13 @@ export type ToolchainKind =
  *  A Visual Studio installation: configure, build and run get the environment its
  *  `vcvarsall.bat` sets up (Windows only).
  */
-"visualStudio";
+"visualStudio" | 
+/**
+ *  A container of a Docker image: its CMake configures and builds the project folder,
+ *  mounted at the path it has here, so the recorded build directory and
+ *  `compile_commands.json` are the ones this machine reads.
+ */
+"docker";
 
 /**  Something the user must know to read the trace correctly. */
 export type TraceBanner = { kind: "truncated"; dropped: number } | 
