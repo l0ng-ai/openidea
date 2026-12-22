@@ -4,6 +4,7 @@ import { usePlatform } from "@/platform/platformInfo";
 import { registerRunConfigType } from "@/workbench/contributions";
 import {
   categoryOf,
+  configIcon,
   kindLabel,
   commandLine,
   createdConfigs,
@@ -639,6 +640,13 @@ describe("categoryOf", () => {
     });
     expect(categoryOf("fake-server")).toBe("Servers");
     dispose();
+  });
+});
+
+describe("configIcon", () => {
+  it("shows the Gleam icon for gleam run and the test icon for gleam test", () => {
+    expect(configIcon(cfg({ id: "gleam:run", kind: "gleam" }))).toBe("file-gleam");
+    expect(configIcon(cfg({ id: "gleam:test", kind: "gleam", isTest: true }))).toBe("check");
   });
 });
 

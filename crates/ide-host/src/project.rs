@@ -446,6 +446,8 @@ impl Host {
                     // Before anything reads the install the command resolves to.
                     let managed = ide_tools::tools_dir(&data_dir).join("jdtls").join("bin").join("jdtls");
                     ide_sdk::jdtls::skip_plain_launcher_wrappers(cfg, &managed);
+                }
+                if matches!(cfg.name.as_str(), "jdtls" | "java-analyzer") {
                     // A workspace member keeps its build model under its own key (Build Project).
                     let cache = match &member {
                         Some(member) if member != window_root => build_cache.join(crate::project::project_key(member)),
@@ -453,6 +455,7 @@ impl Host {
                     };
                     let profiles = ide_build::maven_profiles(&cache);
                     ide_sdk::maven_profiles::configure_jdtls(cfg, root, &effective, &profiles, &cache);
+                    ide_sdk::maven_profiles::configure_java_analyzer(cfg, &effective, &profiles);
                     ide_sdk::maven_profiles::configure_offline(cfg, ide_build::maven_offline(&cache));
                 }
                 ide_sdk::java::cap_java_home(cfg, &ide_sdk::java::installed_jdks());

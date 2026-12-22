@@ -18,6 +18,8 @@ import {
 import { useRowHeight } from "@/ui/density";
 import type { OutlineItem } from "@/platform/ipc";
 import { useShownLine } from "@/editor/api";
+import { useTabs } from "@/editor/core/controller";
+import { type EditorOutline, type EditorOutlineNode, useEditorOutlines } from "@/workbench/contributions";
 import { badgeKind, basename, openLocation } from "../common/open";
 import { useTracking } from "../common/tracking";
 import {
@@ -150,7 +152,60 @@ function SymbolRow({
   );
 }
 
+function useCustomOutline() {
+  const tabId = useTabs((s) => s.panes[s.activePane]?.active ?? null);
+  const outline = useEditorOutlines((s) => (tabId ? s.byTab.get(tabId) : undefined));
+  return { tabId, outline };
+}
+
+function CustomStructureTree({ outline, onActivate }: { outline: EditorOutline; onActivate?: () => void }) {
+  if (!outline.nodes.length)
+    return (
+      <EmptyState>
+        <T>No structure to show</T>
+      </EmptyState>
+    );
+  return (
+    <Tree<EditorOutlineNode>
+      aria-label="Structure"
+      className={styles.tree}
+      roots={outline.nodes}
+      getKey={(node) => node.id}
+      getLabel={(node) => node.label}
+      getChildren={(node) => (node.children.length ? node.children : undefined)}
+      isExpandable={(node) => node.children.length > 0}
+      defaultExpanded={outline.nodes.map((node) => node.id)}
+      multiSelect={false}
+      activateExpandable
+      autoFocus={!!onActivate}
+      onSelectionChange={(_next, lead) => {
+        if (lead && !onActivate && useStructureOptions.getState().autoscrollToSource) outline.navigate(lead.id);
+      }}
+      onActivate={(node) => {
+        outline.navigate(node.id);
+        onActivate?.();
+      }}
+      renderNode={(node, state) => (
+        <span className={styles.node}>
+          <HighlightedText
+            className={styles.name}
+            text={node.label}
+            indices={state.matches}
+            tone={state.selected ? "accent" : "strong"}
+          />
+          {node.detail && <span className={styles.detail}>{node.detail}</span>}
+        </span>
+      )}
+    />
+  );
+}
+
 export function StructureView() {
+  const { tabId, outline } = useCustomOutline();
+  return outline ? <CustomStructureTree key={tabId} outline={outline} /> : <TextStructureView />;
+}
+
+function TextStructureView() {
   useLiveOutline();
   const path = useOutline((s) => s.path);
   const items = useOutline((s) => s.items);
@@ -242,10 +297,11 @@ export function StructureView() {
 }
 
 export function StructureHeaderActions() {
+  const { outline } = useCustomOutline();
   const available = useOutline(
     (s) => !!s.path && ((s.language !== "plaintext" && s.language !== "ignore") || !!s.items?.length),
   );
-  return available ? <StructureViewOptions /> : null;
+  return !outline && available ? <StructureViewOptions /> : null;
 }
 
 function StructureViewOptions() {
@@ -296,7 +352,25 @@ export { useFileStructurePopup };
 
 export function FileStructureOverlay() {
   const open = useFileStructurePopup((s) => s.open);
-  return open ? <FileStructureDialog /> : null;
+  const { tabId, outline } = useCustomOutline();
+  if (!open) return null;
+  if (!outline) return <FileStructureDialog />;
+  const close = () => useFileStructurePopup.setState({ open: false });
+  return (
+    <Dialog
+      open
+      onClose={close}
+      width={540}
+      position="top"
+      transparentBackdrop
+      aria-label="File Structure"
+      title={tx("File Structure")}
+    >
+      <div className={styles.customPopupTree}>
+        <CustomStructureTree key={tabId} outline={outline} onActivate={close} />
+      </div>
+    </Dialog>
+  );
 }
 
 const POPUP_ROW = 22;

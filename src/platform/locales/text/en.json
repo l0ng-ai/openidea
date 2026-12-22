@@ -3040,6 +3040,7 @@
   "Install Arduino IDE 2 (includes Arduino Language Server, Arduino CLI and clangd) and the board's core. Configure the server command and arguments in Settings > Languages & Frameworks > Language Servers, or set languages.arduino.cli, languages.arduino.clangd, languages.arduino.languageServer and languages.arduino.cliConfig in settings.toml. Set the board FQBN in sketch.yaml or languages.arduino.fqbn in settings.toml.": "Install Arduino IDE 2 (includes Arduino Language Server, Arduino CLI and clangd) and the board's core. Configure the server command and arguments in Settings > Languages & Frameworks > Language Servers, or set languages.arduino.cli, languages.arduino.clangd, languages.arduino.languageServer and languages.arduino.cliConfig in settings.toml. Set the board FQBN in sketch.yaml or languages.arduino.fqbn in settings.toml.",
   "Install Bun 1.0 or later: https://bun.sh": "Install Bun 1.0 or later: https://bun.sh",
   "Install CLI": "Install CLI",
+  "Install Clif in Settings › Languages & Frameworks › Language Servers": "Install Clif in Settings › Languages & Frameworks › Language Servers",
   "Install Composer: https://getcomposer.org/download/": "Install Composer: https://getcomposer.org/download/",
   "Install Elixir: https://elixir-lang.org/install.html": "Install Elixir: https://elixir-lang.org/install.html",
   "Install Flutter or add it to PATH, then restart the daemon": "Install Flutter or add it to PATH, then restart the daemon",
@@ -8339,5 +8340,17 @@
   "Agent notice: warning": "Warning",
   "Open the changes of the last turn": "Open the changes of the last turn",
   "{n} file changed": "{n} file changed",
-  "{n} files changed": "{n} files changed"
+  "{n} files changed": "{n} files changed",
+  "Resources & Diagnostics": "Resources & Diagnostics",
+  "Show or hide the system resources indicator in the status bar": "Show or hide the system resources indicator in the status bar",
+  "Show Resources & Diagnostics": "Show Resources & Diagnostics",
+  "System Resources": "System Resources",
+  "System resources: {tooltip}": "System resources: {tooltip}",
+  "Memory {used} / {total}": "Memory {used} / {total}",
+  "Disk {used} / {total} ({free} free)": "Disk {used} / {total} ({free} free)",
+  "Disk {free} free": "Disk {free} free",
+  "This Project": "This Project",
+  "These add to your user-level blocked commands; a project cannot allow what you block. Allowed commands and approval modes are user settings.": "These add to your user-level blocked commands; a project cannot allow what you block. Allowed commands and approval modes are user settings.",
+  "Always rejected here, even when allowed. Supports * and ? wildcards.": "Always rejected here, even when allowed. Supports * and ? wildcards.",
+  "Could not read this project's blocked commands. Editing stays off until it loads.": "Could not read this project's blocked commands. Editing stays off until it loads."
 }
