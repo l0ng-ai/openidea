@@ -731,28 +731,48 @@ pub fn pick_jdk(jdks: &[Jdk], release: Option<u32>) -> Option<&Jdk> {
 /// `<maven.compiler.release|source|target>`, else `<java.version>` (which reaches the compiler
 /// through a parent such as spring-boot-starter-parent), Gradle toolchains
 /// (`JavaLanguageVersion.of(21)`) or `sourceCompatibility`. A module that sets none inherits
-/// it from the build one folder up: the Maven parent it names, or the enclosing Gradle build.
+/// it: from the local Maven parent it names, or from the Gradle build one folder up.
 pub fn project_java_version(module_dir: &Path) -> Option<u32> {
-    own_java_version(module_dir).or_else(|| {
-        let parent = module_dir.parent()?;
-        inherits_build_of(module_dir, parent).then(|| project_java_version(parent)).flatten()
-    })
+    let mut dir = module_dir.to_path_buf();
+    // Bounded: a broken pair of poms can name each other as parents.
+    for _ in 0..16 {
+        if let Some(version) = own_java_version(&dir) {
+            return Some(version);
+        }
+        dir = parent_build(&dir)?;
+    }
+    None
 }
 
-/// Whether `module` takes its build settings from the build in `parent`: its pom's `<parent>`
-/// is the pom there, or it is a Gradle subproject of the build there.
-fn inherits_build_of(module: &Path, parent: &Path) -> bool {
-    let read = |dir: &Path, name: &str| std::fs::read_to_string(dir.join(name)).ok();
-    if let (Some(pom), Some(parent_pom)) = (read(module, "pom.xml"), read(parent, "pom.xml")) {
-        let declared = pom
-            .split_once("<parent>")
-            .and_then(|(_, rest)| rest.split_once("</parent>"))
-            .and_then(|(block, _)| xml_value(block, "artifactId"));
-        return declared.is_some_and(|id| parent_pom.contains(&format!("<artifactId>{id}</artifactId>")));
+/// The directory of the local build `module` takes its settings from.
+fn parent_build(module: &Path) -> Option<PathBuf> {
+    let read = |file: &Path| std::fs::read_to_string(file).ok();
+    if let Some(pom) = read(&module.join("pom.xml")) {
+        let block = |text: &str| Some(text.split_once("<parent>")?.1.split_once("</parent>")?.0.to_owned());
+        let declared = block(&pom)?;
+        let mut file = match xml_value(&declared, "relativePath") {
+            // Empty: Maven takes the parent from the repository only.
+            Some(path) if path.is_empty() => return None,
+            Some(path) => module.join(path),
+            None if declared.contains("<relativePath") => return None,
+            None => module.join("../pom.xml"),
+        };
+        if file.is_dir() {
+            file.push("pom.xml");
+        }
+        let file = ide_core::canonicalize(&file).ok()?;
+        // `spring-boot-starter-parent` from the repository isn't the pom that happens to be there.
+        let found = read(&file)?;
+        let own = found.replacen(&block(&found).unwrap_or_default(), "", 1);
+        return (xml_value(&own, "artifactId") == xml_value(&declared, "artifactId"))
+            .then(|| file.parent().map(Path::to_path_buf))
+            .flatten();
     }
+    let parent = module.parent()?;
     let gradle = |dir: &Path, names: &[&str]| names.iter().any(|n| dir.join(n).is_file());
-    gradle(module, &["build.gradle.kts", "build.gradle"])
-        && gradle(parent, &["settings.gradle.kts", "settings.gradle", "build.gradle.kts", "build.gradle"])
+    (gradle(module, &["build.gradle.kts", "build.gradle"])
+        && gradle(parent, &["settings.gradle.kts", "settings.gradle", "build.gradle.kts", "build.gradle"]))
+    .then(|| parent.to_path_buf())
 }
 
 fn own_java_version(module_dir: &Path) -> Option<u32> {
@@ -1768,6 +1788,45 @@ echo 'openjdk version 1.8'
         )
         .unwrap();
         assert_eq!(project_java_version(&module), None);
+
+        // Nor when the pom above has that same parent itself, or the module asks for the repository's.
+        let above = std::fs::read_to_string(root.join("pom.xml")).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            above.replacen(
+                "<project>",
+                "<project><parent><artifactId>spring-boot-starter-parent</artifactId></parent>",
+                1,
+            ),
+        )
+        .unwrap();
+        assert_eq!(project_java_version(&module), None);
+        std::fs::write(
+            module.join("pom.xml"),
+            "<project><parent><artifactId>shop-parent</artifactId><relativePath/></parent></project>",
+        )
+        .unwrap();
+        assert_eq!(project_java_version(&module), None);
+
+        // `relativePath` says where the parent is; poms naming each other end the search.
+        let nested = root.join("services/api");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(
+            nested.join("pom.xml"),
+            "<project><parent><artifactId>shop-parent</artifactId><relativePath>../../pom.xml</relativePath></parent></project>",
+        )
+        .unwrap();
+        assert_eq!(project_java_version(&nested), Some(17));
+        let (a, b) = (root.join("a"), root.join("b"));
+        for (dir, id, parent) in [(&a, "a", "b"), (&b, "b", "a")] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(
+                dir.join("pom.xml"),
+                format!("<project><parent><artifactId>{parent}</artifactId><relativePath>../{parent}</relativePath></parent><artifactId>{id}</artifactId></project>"),
+            )
+            .unwrap();
+        }
+        assert_eq!(project_java_version(&a), None);
 
         // A module that sets its own version keeps it.
         std::fs::write(
