@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { getSchema } from "@tiptap/react";
-import { draftSpacing, markdownToTipTapDoc, minimalTextDiff, tipTapDocToMarkdown } from "./markdownCodec";
+import {
+  draftSpacing,
+  markdownToTipTapDoc,
+  minimalTextDiff,
+  tipTapDocToMarkdown,
+  type MarkdownBlockLineRange,
+} from "./markdownCodec";
 import { createMarkdownTipTapExtensions, isAllowedMarkdownLinkUri } from "./schema";
 
 describe("TipTap Markdown schema (strictly CommonMark + GFM)", () => {
@@ -238,4 +244,41 @@ it("preserves a prompt's blank lines and adjacent blocks during rich text edits"
   expect(tipTapDocToMarkdown(doc, true, (i) => (i === 1 ? undefined : blocks[i]), spacing)).toBe(
     prompt.replace("Notes", "Review"),
   );
+});
+
+it("records 0-based source line ranges for top-level blocks and list items during parse and serialize", () => {
+  const md = [
+    "---",
+    "title: Guide",
+    "---",
+    "",
+    "# Heading",
+    "",
+    "- First",
+    "  - Nested",
+    "- [x] Task",
+    "",
+    "| A | B |",
+    "| --- | --- |",
+    "| 1 | 2 |",
+    "",
+    "Final paragraph",
+  ].join("\n");
+
+  const parsedLines: MarkdownBlockLineRange[] = [];
+  const doc = markdownToTipTapDoc(md, undefined, parsedLines);
+  expect(parsedLines).toEqual([
+    { line: 0, endLine: 3 },
+    { line: 4, endLine: 5 },
+    { line: 6, endLine: 8, itemLines: [6, 7] },
+    { line: 8, endLine: 9, itemLines: [8] },
+    { line: 10, endLine: 13 },
+    { line: 14, endLine: 15 },
+  ]);
+
+  const serializedLines: MarkdownBlockLineRange[] = [];
+  const serialized = tipTapDocToMarkdown(doc, false, undefined, undefined, serializedLines);
+  const reparsedLines: MarkdownBlockLineRange[] = [];
+  markdownToTipTapDoc(serialized, undefined, reparsedLines);
+  expect(serializedLines).toEqual(reparsedLines);
 });

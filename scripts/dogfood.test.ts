@@ -145,10 +145,18 @@ describe("dogfood local, servers and all", () => {
     expect(dogfoodBuildEnv({})).toEqual({
       CARGO_PROFILE_RELEASE_LTO: "off",
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16",
+      CARGO_PROFILE_RELEASE_INCREMENTAL: "true",
     });
-    expect(dogfoodBuildEnv({ CARGO_PROFILE_RELEASE_LTO: "thin", CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4" })).toEqual({
+    expect(
+      dogfoodBuildEnv({
+        CARGO_PROFILE_RELEASE_LTO: "thin",
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4",
+        CARGO_PROFILE_RELEASE_INCREMENTAL: "false",
+      }),
+    ).toEqual({
       CARGO_PROFILE_RELEASE_LTO: "thin",
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4",
+      CARGO_PROFILE_RELEASE_INCREMENTAL: "false",
     });
   });
 

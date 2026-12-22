@@ -66,6 +66,7 @@ mod uri;
 mod virtual_doc;
 mod vue_navigation;
 mod vue_refs;
+mod watched_hold;
 mod xml_catalog;
 mod xml_comment;
 
@@ -227,6 +228,9 @@ struct DocState {
     closing_labels: Option<ClosingLabels>,
     /// The last semantic tokens a server sent with a `resultId`, to ask it for a delta next.
     semantic_tokens: Option<SemanticTokensResult>,
+    /// The server instance whose whole-file semantic tokens failed for this document (gopls refuses
+    /// files over 100 KB): until it restarts, the editor asks it for the visible ranges instead.
+    semantic_by_range: Option<(ide_core::ServerId, u64)>,
 }
 
 /// Builds full-text `didChange` notifications for every server that has `d`
@@ -447,6 +451,15 @@ fn graceful_stop_budget(config: &LanguageServerConfig) -> Duration {
     Duration::from_secs(if is_local_jdtls(config) { 8 } else { 3 })
 }
 
+/// See [`LspManager::hold_watched_files`].
+pub struct WatchedFilesHold<'a>(&'a LspManager);
+
+impl Drop for WatchedFilesHold<'_> {
+    fn drop(&mut self) {
+        self.0.watched_hold.release(self.0);
+    }
+}
+
 pub struct LspManager {
     me: Weak<LspManager>,
     project_root: PathBuf,
@@ -521,6 +534,8 @@ pub struct LspManager {
     asmdef_cache: Mutex<unity_asmdef::Cache>,
     /// Lazy per-project Unity GUID-to-asset index for go-to-definition.
     unity_guids: Arc<Mutex<unity::GuidIndex>>,
+    /// rust-analyzer's watched-file notifications, held for the VCS commands rewriting the working tree.
+    watched_hold: watched_hold::Held<LspManager>,
     /// Last built-in diagnostics published for each `.asmdef` / `.asmref` document.
     asmdef_diagnostics: Mutex<HashMap<PathBuf, Vec<ide_core::Diagnostic>>>,
     /// Virtual (non-`file:`) URIs a server returned, by the server that owns them.
@@ -893,6 +908,7 @@ impl LspManager {
             workspace_revision: Default::default(),
             asmdef_cache: Mutex::new(unity_asmdef::Cache::default()),
             unity_guids: Arc::new(Mutex::new(unity::GuidIndex::default())),
+            watched_hold: Default::default(),
             asmdef_diagnostics: Mutex::new(HashMap::new()),
             virtual_origins: Mutex::new(HashMap::new()),
             jdt_text_servers: Mutex::new(HashMap::new()),
@@ -1936,6 +1952,11 @@ impl LspManager {
                 init_options["triggerFiles"] = json!(triggers);
             }
         }
+        if server.name == "java-analyzer" {
+            // It imports the project right after `initialize`: with the Maven profiles only in the
+            // `didChangeConfiguration` that follows, it would import twice.
+            init_options = handler::all_settings(&cfg);
+        }
         let locale = server.effective_locale().unwrap_or_else(|| self.current_locale());
         let mut params = json!({
             "processId": std::process::id(),
@@ -2110,6 +2131,7 @@ impl LspManager {
             symbols: None,
             closing_labels: None,
             semantic_tokens: None,
+            semantic_by_range: None,
         };
         // A diff pane may have this file swapped while an editor tab opens it:
         // put the working copy back first, so both documents agree again, then
@@ -4858,6 +4880,13 @@ impl LspManager {
         self.dispatch_watched_files(None, created, modified, removed, excluded_dirs, ignored);
     }
 
+    /// Until the returned value is dropped, rust-analyzer hears of watched file changes only then,
+    /// in order: it must not react to files a VCS command put aside while it runs (#11730).
+    pub fn hold_watched_files(&self) -> WatchedFilesHold<'_> {
+        self.watched_hold.hold();
+        WatchedFilesHold(self)
+    }
+
     /// Forgets the Unity GUID index after dropped watcher events or a rescan, so the next lookup
     /// rebuilds it from the project folders.
     pub fn watched_files_rescanned(&self) {
@@ -5098,11 +5127,25 @@ impl LspManager {
                 && changes.iter().any(|(p, _)| p.extension().is_some_and(|e| e == "java"));
             let changes: Vec<Value> =
                 changes.iter().map(|(p, c)| json!({ "uri": uri::path_to_uri(p), "type": *c as u8 })).collect();
-            if let Err(e) = run.peer.notify("workspace/didChangeWatchedFiles", json!({ "changes": changes })) {
-                tracing::debug!("{}: didChangeWatchedFiles: {e}", s.name);
-            } else if recheck_open {
-                self.recheck_documents(&s, run.generation);
+            let generation = run.generation;
+            if s.name == "rust-analyzer" {
+                self.watched_hold.run(
+                    self,
+                    Box::new(move |lsp: &LspManager| lsp.send_watched_files(&s, generation, changes, recheck_open)),
+                );
+            } else {
+                self.send_watched_files(&s, generation, changes, recheck_open);
             }
+        }
+    }
+
+    /// Tells `s` of `changes`, unless it restarted since they were worked out for it.
+    fn send_watched_files(&self, s: &Server, generation: u64, changes: Vec<Value>, recheck_open: bool) {
+        let Some(run) = s.running_gen(generation) else { return };
+        if let Err(e) = run.peer.notify("workspace/didChangeWatchedFiles", json!({ "changes": changes })) {
+            tracing::debug!("{}: didChangeWatchedFiles: {e}", s.name);
+        } else if recheck_open {
+            self.recheck_documents(s, generation);
         }
     }
 
@@ -5304,20 +5347,73 @@ impl LspManager {
     pub async fn semantic_tokens(&self, doc: DocId) -> IdeResult<Option<SemanticTokens>> {
         let snap = self.snapshot(doc)?;
         let targets = self
-            .doc_ready_targets(&snap, &snap.servers, |c| c.semantic_tokens_full() && c.semantic_legend.is_some())
+            .doc_ready_targets(&snap, &snap.servers, |c| {
+                (c.semantic_tokens_full() || c.semantic_tokens_range()) && c.semantic_legend.is_some()
+            })
+            .await;
+        let Some(t) = targets.iter().find(|t| t.caps().semantic_tokens_full()).or(targets.first()) else {
+            return Ok(None);
+        };
+        let by_range = |doc_state: Option<&DocState>| {
+            !t.caps().semantic_tokens_full()
+                || doc_state.and_then(|d| d.semantic_by_range) == Some((t.server.id, t.run.generation))
+        };
+        if by_range(self.docs.lock().get(&doc)) {
+            return Ok(Some(self.decoded_semantic_tokens(t, &snap, &[], true)));
+        }
+        let data = match self.semantic_token_data(doc, &snap, t).await {
+            Ok(Some(data)) => data,
+            Ok(None) => return Ok(None),
+            // Any failure, not one server's wording: a size limit, a timeout on a huge file…
+            Err(e)
+                if t.caps().semantic_tokens_range()
+                    && !matches!(e.kind, ErrorKind::Cancelled | ErrorKind::Unavailable) =>
+            {
+                tracing::debug!("{}: semanticTokens/full: {}; asking by range", t.server.name, e.message);
+                if let Some(d) = self.docs.lock().get_mut(&doc) {
+                    d.semantic_by_range = Some((t.server.id, t.run.generation));
+                    d.semantic_tokens = None;
+                }
+                return Ok(Some(self.decoded_semantic_tokens(t, &snap, &[], true)));
+            }
+            Err(e) => return Err(e),
+        };
+        Ok(Some(self.decoded_semantic_tokens(t, &snap, &data, false)))
+    }
+
+    /// The semantic tokens of `range` (`textDocument/semanticTokens/range`), for a document whose
+    /// whole-file answer came back `by_range`.
+    pub async fn semantic_tokens_range(
+        &self,
+        doc: DocId,
+        range: Range,
+        cancel: CancellationToken,
+    ) -> IdeResult<Option<SemanticTokens>> {
+        let snap = self.snapshot(doc)?;
+        let targets = self
+            .doc_ready_targets(&snap, &snap.servers, |c| c.semantic_tokens_range() && c.semantic_legend.is_some())
             .await;
         let Some(t) = targets.first() else { return Ok(None) };
-        let Some(data) = self.semantic_token_data(doc, &snap, t).await? else { return Ok(None) };
+        let params = json!({ "textDocument": snap.ident(), "range": snap.range(t, range) });
+        let r: Option<Value> =
+            self.call(t, "textDocument/semanticTokens/range", params, Some(&cancel), DEFAULT_TIMEOUT).await?;
+        let Some(data) = r.as_ref().and_then(semantic_token_array) else { return Ok(None) };
+        Ok(Some(self.decoded_semantic_tokens(t, &snap, &data, false)))
+    }
+
+    fn decoded_semantic_tokens(&self, t: &Target, snap: &DocSnap, data: &[i64], by_range: bool) -> SemanticTokens {
         let (enc, legend) = {
             let caps = t.caps();
             (caps.encoding, caps.semantic_legend.clone().unwrap_or_default())
         };
-        let text = (enc != Encoding::Utf16).then(|| self.text_for_path(&snap.path).unwrap_or(snap.text.clone()));
-        Ok(Some(SemanticTokens {
-            data: convert::decode_semantic_tokens(&data, enc, text.as_deref()),
+        let text = (enc != Encoding::Utf16 && !data.is_empty())
+            .then(|| self.text_for_path(&snap.path).unwrap_or(snap.text.clone()));
+        SemanticTokens {
+            data: convert::decode_semantic_tokens(data, enc, text.as_deref()),
             token_types: legend.0,
             token_modifiers: legend.1,
-        }))
+            by_range,
+        }
     }
 
     /// The server's raw token data for the document: a delta on its previous answer when it

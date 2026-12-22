@@ -5,6 +5,7 @@ import { call, commands } from "@/platform/ipc";
 import { Icon, IconButton, Select, SplitGroup, SplitHandle, SplitPanel, Tree, showContextMenu } from "@/ui";
 import { useRowHeight } from "@/ui/density";
 import { applyStash, dropStash, stashChanges } from "./changeOps";
+import { deleteShortcut, isDeleteStroke } from "./deleteKey";
 import { formatTime, stashLabel } from "./model";
 import { RepoColor } from "./RepoColor";
 import { StashChanges, type StashEntry } from "./StashChanges";
@@ -93,7 +94,16 @@ export function StashesPanel({ orientation = "vertical" }: { orientation?: "vert
   }, [request]);
 
   const stashList = (
-    <div className={styles.treeWrap}>
+    <div
+      className={styles.treeWrap}
+      onKeyDown={(e) => {
+        // IDEA's Drop Stash takes the Delete key ($Delete); the tree's speed search takes ⌫ first.
+        if (e.defaultPrevented || !current || !loaded || !isDeleteStroke(e.nativeEvent)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        void dropStash(current, current.repo);
+      }}
+    >
       <Tree<StashNode>
         roots={groups.length ? groups : stashes}
         getKey={nodeKey}
@@ -134,7 +144,7 @@ export function StashesPanel({ orientation = "vertical" }: { orientation?: "vert
             { label: "Pop Stash", icon: "undo", run: () => void applyStash(s, true, s.repo) },
             { kind: "action", action: "vcs.unstashAs", arg: s },
             { kind: "separator" },
-            { label: "Drop Stash", icon: "trash", run: () => void dropStash(s, s.repo) },
+            { label: "Drop Stash", icon: "trash", shortcut: deleteShortcut(), run: () => void dropStash(s, s.repo) },
             { kind: "action", action: "vcs.clearStashes", arg: s.repo },
           ]);
         }}

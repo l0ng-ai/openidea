@@ -569,6 +569,14 @@ pub trait HostApi: Send + Sync {
         prompt: Prompt,
         cancel: &CancellationToken,
     ) -> Result<Option<Vec<String>>, HostError>;
+    fn open_picker(
+        &self,
+        client: Option<&str>,
+        title: String,
+        items: Vec<crate::PickItem>,
+        multiple: bool,
+        cancel: CancellationToken,
+    ) -> Result<Box<dyn crate::PickerSession>, HostError>;
     /// Brings the plugin's declared view to the front in `client`'s window.
     /// When `allow_dialogs` is `false` (non-interactive MCP presentation), only declared
     /// tool-window views are allowed.
@@ -846,8 +854,10 @@ pub trait HostApi: Send + Sync {
     ) -> Result<ProcessChunk, HostError>;
     /// Starts a progress indicator; cancelling it from the UI cancels `cancel`.
     fn task_begin(&self, client: Option<&str>, title: String, cancellable: bool, cancel: CancellationToken) -> u64;
+    fn task_begin_detached(&self, client: &str, key: String, title: String) -> Result<u64, HostError>;
     fn task_report(&self, id: u64, done: u32, total: Option<u32>, message: Option<String>);
-    fn task_cancelled(&self, id: u64) -> bool;
+    /// None when the task has ended, e.g. its window closed.
+    fn task_cancelled(&self, id: u64) -> Option<bool>;
     fn task_end(&self, id: u64);
     /// The plugin's view (or custom editors) `view` must be rendered again.
     fn refresh_view(&self, view: &str);
@@ -1191,6 +1201,8 @@ pub struct StoreData {
     pub(crate) invocation: Invocation,
     /// The running call is a command or an event.
     pub(crate) interactive: bool,
+    pub(crate) picker: Option<Box<dyn crate::PickerSession>>,
+    pub(crate) lookup_cancel: Option<CancellationToken>,
     /// Non-modal UI presentation is permitted (commands, events, or MCP tool calls with an open window).
     pub(crate) can_present: bool,
     /// The running call is an MCP tool invocation.
@@ -1200,7 +1212,7 @@ pub struct StoreData {
     pub(crate) user_invoked: bool,
     /// Editor window for pick, pick-many, input, confirm and message during action resolution.
     pub(crate) action_prompt_client: Option<String>,
-    /// Tasks begun by the running call and not ended yet.
+    /// Call-scoped tasks only. Detached handles own their lifetime.
     pub(crate) open_tasks: Vec<u64>,
     pub(crate) last_report: Option<Instant>,
     /// One-shot unwind window after a blocking host I/O call times out.
@@ -1519,6 +1531,8 @@ impl Runtime {
             review_activation: None,
             invocation: Invocation::default(),
             interactive: false,
+            picker: None,
+            lookup_cancel: None,
             can_present: false,
             in_mcp_call: false,
             user_invoked: false,
@@ -2896,12 +2910,25 @@ impl Runtime {
     /// Delivers a batch of events (from the window in `invocation`).
     pub fn handle_events(&mut self, events: Vec<WorkbenchEvent>, invocation: Invocation) -> Result<(), CallError> {
         let events: Vec<wit_events::Event> = events.into_iter().take(MAX_BATCH).map(event_to_wit).collect();
+        self.deliver_events(&events, invocation)
+    }
+
+    /// A private notification from the owning window, never a broadcast workbench event.
+    pub fn task_cancelled(&mut self, key: &str, invocation: Invocation) -> Result<(), CallError> {
+        let event = wit_events::Event::Other(wit_types::Extension {
+            kind: "task-cancelled".into(),
+            data: serde_json::to_string(key).expect("task id serializes"),
+        });
+        self.deliver_events(&[event], invocation)
+    }
+
+    fn deliver_events(&mut self, events: &[wit_events::Event], invocation: Invocation) -> Result<(), CallError> {
         self.call(invocation, self.limits.timeout, |e, store| {
             let ctx = store.data_mut().new_invocation()?;
             store.data_mut().interactive = true;
             let r = e.plugin.openidea_plugin_event_handler().call_handle(
                 &mut *store,
-                &events,
+                events,
                 wasmtime::component::Resource::new_borrow(ctx.rep()),
             );
             store.data_mut().drop_invocation(ctx);
@@ -2943,11 +2970,13 @@ impl Runtime {
         let data = self.store.data_mut();
         data.invocation = Invocation::default();
         data.interactive = false;
+        // A guest can trap or return without answering the last lookup.
+        data.picker = None;
+        data.lookup_cancel = None;
         data.can_present = false;
         data.in_mcp_call = false;
         data.user_invoked = false;
         data.action_prompt_client = None;
-        // Tasks don't outlive the call that began them.
         for id in std::mem::take(&mut data.open_tasks) {
             data.host.task_end(id);
         }
@@ -3059,18 +3088,24 @@ fn bind_task_fuel_refill(linker: &mut Linker<StoreData>) -> wasmtime::Result<()>
         "[method]task.report",
         |mut caller: StoreContextMut<'_, StoreData>,
          (this, done, total, message): (Resource<TaskRes>, u32, Option<u32>, Option<String>)| {
+            let refill = matches!(caller.data().table.get(&this)?, TaskRes::Call(_));
             HostTask::report(caller.data_mut(), this, done, total, message)?;
-            let fuel = caller.data().active_fuel;
-            caller.set_fuel(fuel)?;
+            if refill {
+                let fuel = caller.data().active_fuel;
+                caller.set_fuel(fuel)?;
+            }
             Ok(())
         },
     )?;
     inst.func_wrap(
         "[method]task.is-cancelled",
         |mut caller: StoreContextMut<'_, StoreData>, (this,): (Resource<TaskRes>,)| {
+            let refill = matches!(caller.data().table.get(&this)?, TaskRes::Call(_));
             let cancelled = HostTask::is_cancelled(caller.data_mut(), this)?;
-            let fuel = caller.data().active_fuel;
-            caller.set_fuel(fuel)?;
+            if refill {
+                let fuel = caller.data().active_fuel;
+                caller.set_fuel(fuel)?;
+            }
             Ok((cancelled,))
         },
     )?;

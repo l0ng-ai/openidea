@@ -73,10 +73,13 @@ it("renders the plugin's translated HTML and toggles back when the answer change
   const menu = renderedDocAtTarget(widget(v).querySelector("p"));
   expect(menu).toMatchObject({ path: "/proj/src/A.java", language: "java", translated: true });
 
+  const measure = vi.spyOn(v, "requestMeasure");
   reply = null;
   notifyRenderedDocsChanged("/proj/src/A.java", ["*"]);
   await vi.waitFor(() => expect(widget(v).textContent).toContain("Books a room."));
   expect(calls.length).toBe(2);
+  // The widget's height may have changed (translation shorter or longer): measure again.
+  expect(measure).toHaveBeenCalled();
   const original = renderedDocAtTarget(widget(v).querySelector("p"));
   expect(original).toMatchObject({ translated: false });
   expect(widget(v).querySelector(".cm-openidea-renderedDocSections")).toBeNull();

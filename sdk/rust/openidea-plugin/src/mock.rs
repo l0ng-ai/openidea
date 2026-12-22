@@ -49,6 +49,7 @@ pub struct PickAtCall {
 /// A task the plugin began.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MockTask {
+    pub detached_id: Option<String>,
     pub title: String,
     /// `(done, total, message)` reports, in order.
     pub reports: Vec<(u32, Option<u32>, Option<String>)>,
@@ -143,6 +144,7 @@ struct State {
     editor: Option<Editor>,
     selected_paths: Vec<String>,
     git_action_context: Option<GitActionContext>,
+    git_action_commits: Vec<GitActionCommit>,
     notifications: Vec<Notification>,
     action_notifications: Vec<ActionNotification>,
     project_notifications: Vec<(String, ActionNotification)>,
@@ -189,6 +191,7 @@ struct State {
     opened_urls: Vec<String>,
     opened_projects: Vec<(String, bool)>,
     answers: VecDeque<Option<Vec<String>>>,
+    pick_queries: VecDeque<(String, Option<String>)>,
     revealed_views: Vec<String>,
     view_badges: BTreeMap<String, String>,
     opened_settings: Vec<Option<String>>,
@@ -666,6 +669,24 @@ impl MockHost {
         self
     }
 
+    /// Populates the `git.log.context` commit selection returned by the mock invocation.
+    /// Also fills `git_action_context` with the commits' deduplicated repositories if unset.
+    pub fn with_git_action_commits(self, commits: Vec<GitActionCommit>) -> Self {
+        let mut state = self.state.borrow_mut();
+        if state.git_action_context.is_none() && !commits.is_empty() {
+            let mut repositories = Vec::new();
+            for commit in &commits {
+                if !repositories.contains(&commit.repository) {
+                    repositories.push(commit.repository.clone());
+                }
+            }
+            state.git_action_context = Some(GitActionContext { repositories, branch: None });
+        }
+        state.git_action_commits = commits;
+        drop(state);
+        self
+    }
+
     /// Revision comparisons requested through the mock host, in order.
     pub fn revision_comparisons(&self) -> Vec<RevisionComparison> {
         self.state.borrow().revision_comparisons.clone()
@@ -795,7 +816,9 @@ impl MockHost {
     /// The user cancels every open task.
     pub fn cancel_tasks(&self) {
         for t in &mut self.state.borrow_mut().tasks {
-            t.cancelled = true;
+            if !t.ended {
+                t.cancelled = true;
+            }
         }
     }
 
@@ -844,6 +867,11 @@ impl MockHost {
     pub fn answer_next_prompt(&self, answer: Option<&[&str]>) {
         let answer = answer.map(|a| a.iter().map(|&s| s.to_owned()).collect());
         self.state.borrow_mut().answers.push_back(answer);
+    }
+
+    /// Script a lookup before the next search picker's final answer.
+    pub fn queue_pick_query(&self, text: &str, cursor: Option<&str>) {
+        self.state.borrow_mut().pick_queries.push_back((text.to_owned(), cursor.map(str::to_owned)));
     }
 
     /// Views brought forward with [`crate::host::reveal_view`], in order.
@@ -1791,6 +1819,21 @@ pub mod current {
         }
     }
 
+    pub fn pick_search(
+        title: &str,
+        initial: &[PickItem],
+        multiple: bool,
+        mut search: impl FnMut(&str, Option<&str>) -> Result<crate::PickPage, Error>,
+    ) -> Result<Option<Vec<String>>, Error> {
+        let mut items = initial.to_vec();
+        while let Some((text, cursor)) = with(|s| s.pick_queries.pop_front()) {
+            if let Ok(page) = search(&text, cursor.as_deref()) {
+                items.extend(page.items);
+            }
+        }
+        if multiple { pick_many(title, &items) } else { Ok(pick(title, &items)?.map(|key| vec![key])) }
+    }
+
     pub fn pick_many(_title: &str, items: &[PickItem]) -> Result<Option<Vec<String>>, Error> {
         let answer = with(|s| s.answers.pop_front().flatten());
         let Some(keys) = answer else { return Ok(None) };
@@ -2195,6 +2238,10 @@ pub mod current {
 
     pub fn invocation_git_action_context(_: InvocationRef<'_>) -> Option<GitActionContext> {
         with(|s| require(s, "vcs.read").ok().and_then(|()| s.git_action_context.clone()))
+    }
+
+    pub fn invocation_git_action_commits(_: InvocationRef<'_>) -> Vec<GitActionCommit> {
+        with(|s| require(s, "vcs.read").ok().map(|()| s.git_action_commits.clone()).unwrap_or_default())
     }
 
     pub fn editor_path(_: &EditorRes) -> String {
@@ -4729,6 +4776,17 @@ pub mod current {
         })
     }
 
+    pub fn begin_detached_task(id: &str, title: &str) -> Result<TaskRes, Error> {
+        with(|s| {
+            let open = s.tasks.iter().filter(|t| !t.ended).filter_map(|t| t.detached_id.as_deref());
+            if !(1..=128).contains(&id.len()) || open.clone().any(|key| key == id) || open.count() >= 4 {
+                return Err(Error::Invalid("invalid or unavailable detached task id".into()));
+            }
+            s.tasks.push(MockTask { detached_id: Some(id.into()), title: title.into(), ..MockTask::default() });
+            Ok(MockTaskRes { index: s.tasks.len() - 1 })
+        })
+    }
+
     pub fn task_report(t: &TaskRes, done: u32, total: Option<u32>, message: Option<&str>) {
         with(|s| s.tasks[t.index].reports.push((done, total, message.map(str::to_owned))))
     }
@@ -4926,6 +4984,14 @@ mod tests {
         assert_eq!(host::pick("Pick", &items).unwrap().as_deref(), Some("b"));
         mock.answer_next_prompt(Some(&["a", "b"]));
         assert_eq!(host::pick_many("Pick", &items).unwrap(), Some(vec!["a".to_owned(), "b".to_owned()]));
+        mock.queue_pick_query("other", None);
+        mock.answer_next_prompt(Some(&["a", "other"]));
+        let picked = host::pick_search("Find", &items, true, |text, cursor| {
+            assert!(cursor.is_none());
+            Ok(crate::PickPage { items: vec![PickItem::new(text, text)], next: None })
+        })
+        .unwrap();
+        assert_eq!(picked.unwrap(), ["a", "other"]);
         mock.answer_next_prompt(Some(&["zzz"]));
         assert!(matches!(host::pick_many("Pick", &items), Err(Error::Invalid(_))));
         mock.answer_next_prompt(Some(&["x.txt"]));
@@ -4953,6 +5019,20 @@ mod tests {
             assert!(task.is_cancelled());
         }
         assert!(mock.tasks()[0].ended);
+    }
+
+    #[test]
+    fn detached_tasks_hold_their_ids_until_dropped() {
+        let mock = MockHost::install().with_capabilities(&[]);
+        let task = host::begin_detached_task("build", "Build").unwrap();
+        task.report(1, Some(2), None);
+        mock.cancel_tasks();
+        assert!(task.is_cancelled());
+        assert_eq!(mock.tasks()[0].reports, [(1, Some(2), None)]);
+        assert!(matches!(host::begin_detached_task("build", "Again"), Err(Error::Invalid(_))));
+        drop(task);
+        assert!(mock.tasks()[0].ended);
+        assert!(host::begin_detached_task("build", "Again").is_ok());
     }
 
     #[test]

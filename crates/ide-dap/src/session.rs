@@ -523,6 +523,9 @@ impl Session {
                 if let Some(m) = b.log_message.as_deref().filter(|m| !m.is_empty()) {
                     v["logMessage"] = m.into();
                 }
+                if b.suspend_thread {
+                    v["suspendPolicy"] = "thread".into();
+                }
                 v
             })
             .collect();

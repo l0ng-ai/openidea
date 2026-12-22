@@ -42,6 +42,12 @@ On macOS and Linux, **Profile '…' Allocations** runs a Python script, module o
 
 The snapshot shows what was allocated **at the moment memory use was highest**, by allocation stack, with sizes in bytes. Memory freed before that moment is not listed. Every Python object allocation is tracked, so the program runs slower than usual. Only the profiled process is tracked, not its child processes.
 
+## Open a snapshot file
+
+Profiles recorded outside the IDE open in the same views: V8 `.cpuprofile` files (`node --cpu-prof`, Chrome DevTools), cProfile `.pstats`, `.pstat` and `.prof` files, and Java Flight Recorder `.jfr` recordings (`java -XX:StartFlightRecording`, JDK Mission Control, a server). Run **Open Snapshot…** from Find Action, or right-click the files in the Project view and choose **Open in Profiler**. A `.jfr` file also opens in the Profiler when you open it from the Project view, **Go to File**, **File › Open** or by dropping it on the window, unless Settings › Editor › File Types associates `.jfr` with another application.
+
+A recording opens as a CPU snapshot (`jdk.ExecutionSample` events) and, when it also has allocation samples (`jdk.ObjectAllocationSample`, or the TLAB allocation events of JDK 15 and older), as an allocations snapshot beside it. The JDK's `default` and `profile` settings record both. A recording without them opens with a message naming the events it lacks. Classes of the open project link to their sources. A recording copied while the JVM was still writing it opens with the chunks before the unfinished one.
+
 ## Read the results
 
 Each profiled run becomes a snapshot. The last five snapshots stay available as tabs in the Profiler tool window header. Each snapshot has three views:

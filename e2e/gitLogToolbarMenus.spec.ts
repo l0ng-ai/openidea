@@ -932,7 +932,8 @@ test("Branch and User › Select… open a popup under the filter that applies o
       const anchor = (await button.boundingBox())!;
       // Below the filter, or above it when the Log sits too low, like the Date menu.
       const gap = Math.min(Math.abs(box.y - anchor.y - anchor.height), Math.abs(anchor.y - box.y - box.height));
-      expect(gap).toBeLessThanOrEqual(6);
+      // The popup lands on a fractional offset: allow for subpixel rounding.
+      expect(gap).toBeLessThanOrEqual(6.5);
       expect(Math.abs(box.x - anchor.x)).toBeLessThanOrEqual(1);
       await popup.getByRole("checkbox").first().check();
       if (dismiss === "Escape") await page.keyboard.press("Escape");

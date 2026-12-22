@@ -16,6 +16,7 @@ agent_automation_save                        trusted            project_host bin
 agent_automation_set_enabled                 trusted            project_host bindings async
 agent_automation_snapshot                    always             project_host bindings async
 agent_base_text                              trusted            project_host bindings async
+agent_before_text                            trusted            project_host bindings async
 agent_cancel                                 always             project_host bindings sync
 agent_changes                                trusted            project_host bindings async
 agent_checkout_branch                        trusted            project_host bindings async
@@ -81,6 +82,7 @@ agent_probe                                  trusted            project_host bin
 agent_prompt                                 trusted            project_host bindings async
 agent_providers                              trusted            project_host bindings async
 agent_reconcile_interrupted                  trusted            project_host bindings async
+agent_recorded_changes                       trusted            project_host bindings async
 agent_refresh_models                         trusted            project_host bindings async
 agent_refresh_usage_limits                   trusted            project_host bindings async
 agent_registry_install                       always             project_host bindings async
@@ -153,9 +155,17 @@ android_preview_clear_cache                  trusted            project_host bin
 android_preview_download_jdk                 trusted            project_host bindings async
 android_preview_image_vectors                always             project_host bindings async
 android_preview_install_engine               trusted            project_host bindings async
+android_preview_key                          trusted            project_host bindings async
 android_preview_list_previews                trusted            project_host bindings async
 android_preview_render                       trusted            project_host bindings async
+android_preview_session_info                 trusted            project_host bindings async
+android_preview_session_start                trusted            project_host bindings async
+android_preview_session_stop                 trusted            project_host bindings async
+android_preview_set_clock_time               trusted            project_host bindings async
 android_preview_status                       always             project_host bindings async
+android_preview_stream_frames                trusted            project_host bindings async
+android_preview_touch                        trusted            project_host bindings async
+android_preview_update_animation_states      trusted            project_host bindings async
 android_run_targets                          trusted            desktop      bindings async
 android_sdk_status                           always             project_host bindings async
 android_stop_emulator                        trusted            desktop      bindings async
@@ -594,6 +604,7 @@ lsp_restart                                  outside_project    project_host bin
 lsp_restart_named                            trusted            project_host bindings async
 lsp_restore_revision                         trusted            project_host bindings sync
 lsp_semantic_tokens                          trusted_file       project_host bindings async
+lsp_semantic_tokens_range                    trusted_file       project_host bindings async
 lsp_servers                                  always             project_host bindings sync
 lsp_signature_help                           trusted_file       project_host bindings async
 lsp_signature_info                           trusted_file       project_host bindings async
@@ -733,6 +744,7 @@ plugin_navigation_invalidate                 trusted            project_host bin
 plugin_navigation_markers                    trusted            project_host bindings async
 plugin_net_setting_host                      always             desktop      bindings async
 plugin_parse_test_results                    trusted            project_host bindings async
+plugin_picker_action                         trusted            project_host bindings async
 plugin_post_events                           trusted            project_host bindings async
 plugin_prepare_debug_run                     trusted            project_host bindings async
 plugin_preview_install                       always             desktop      bindings async

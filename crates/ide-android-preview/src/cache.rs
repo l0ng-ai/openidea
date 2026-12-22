@@ -1,7 +1,7 @@
 //! Content-addressed PNG render cache keyed by `sha256(resources + config + engine version)`.
 
 use crate::compose::ComposeRenderConfig;
-use crate::worker::{PreviewDiagnostic, RenderConfig};
+use crate::worker::{PreviewDiagnostic, PreviewViewInfo, RenderConfig};
 use ide_core::{IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -31,6 +31,8 @@ pub struct CacheMeta {
     pub height: u32,
     #[serde(default)]
     pub diagnostics: Vec<PreviewDiagnostic>,
+    #[serde(default)]
+    pub view_infos: Vec<PreviewViewInfo>,
 }
 
 /// Resolved cache hit containing the PNG path and its sidecar metadata.
@@ -437,6 +439,7 @@ mod tests {
                 code: "MISSING_CLASS".into(),
                 message: "Missing view class com.example.CustomView".into(),
             }],
+            view_infos: vec![],
         };
         for key in ["k1", "k2", "k3"] {
             std::fs::write(cache.path_for(key), b"\x89PNG\r\n\x1a\nfake").unwrap();

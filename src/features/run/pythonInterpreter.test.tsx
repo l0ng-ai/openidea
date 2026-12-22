@@ -18,6 +18,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 });
 
 import type { RunConfig } from "@/platform/ipc";
+import { formatBinding } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import { ConfigForm } from "./ConfigForm";
 import {
@@ -94,7 +95,7 @@ describe("Python run configuration", () => {
     );
     const { rerender } = render(form(config));
     const inline = () => screen.getByRole("textbox", { name: "Arguments" });
-    const expandButton = () => screen.getByRole("button", { name: "Expand (⇧⏎)" });
+    const expandButton = () => screen.getByRole("button", { name: `Expand (${formatBinding("Shift+Enter")})` });
     const expand = () => fireEvent.click(expandButton());
     const dialog = () => within(screen.getByRole("dialog", { name: "Arguments" }));
     const editor = () => dialog().getByRole("textbox", { name: "Arguments" });

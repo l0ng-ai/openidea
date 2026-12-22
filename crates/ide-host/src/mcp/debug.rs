@@ -630,7 +630,14 @@ persists with the project; this needs a project window.",
             let ui_path = editor_path(&path);
             let file = call.display(&path);
             let mut bp = files.get(&ui_path).and_then(|bps| bps.iter().find(|b| b.line == line0)).cloned().unwrap_or(
-                Breakpoint { line: line0, condition: None, hit_condition: None, log_message: None, enabled: true },
+                Breakpoint {
+                    line: line0,
+                    condition: None,
+                    hit_condition: None,
+                    log_message: None,
+                    suspend_thread: false,
+                    enabled: true,
+                },
             );
             apply_optional_string(&call, "condition", &mut bp.condition)?;
             apply_optional_string(&call, "hitCondition", &mut bp.hit_condition)?;

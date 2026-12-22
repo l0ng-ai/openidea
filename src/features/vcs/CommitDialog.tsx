@@ -8,6 +8,7 @@
 import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { tx } from "@/platform/i18n";
+import { formatBinding, hostBinding } from "@/platform/keymap";
 import { Dialog, Select, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import { activeList, useChangelists } from "./changelists";
 import { CommitOptionsBody } from "./CommitOptions";
@@ -124,7 +125,7 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
           label: commitLabel(amend, blocked),
           role: "default",
           disabled: !runner.canCommit,
-          title: "⌘↩",
+          title: formatBinding(hostBinding("Meta+Enter")),
           onClick: () => void runner.run(false),
         },
         // A Subversion commit already is on the server: there is nothing to push.
@@ -134,7 +135,7 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
                 label: commitAndPushLabel(amend),
                 role: "extra" as const,
                 disabled: !runner.canCommit || !!remoteBusy,
-                title: "⌥⌘↩",
+                title: formatBinding(hostBinding("Alt+Meta+Enter")),
                 onClick: () => void runner.run(true),
               },
             ]

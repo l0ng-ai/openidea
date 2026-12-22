@@ -21,6 +21,7 @@ import type {
   AgentModelCatalog,
   AgentPrompt,
   AgentProvider,
+  AgentRecordedChange,
   AgentSkillMode,
   AgentTask,
   Isolation,
@@ -37,7 +38,7 @@ import { useSkillsCatalog, useSkillsCatalogSync } from "./skillsModel";
 import { basename, useProject } from "@/platform/project";
 import { isRemoteWindow, projectLocation } from "@/platform/remote";
 import { defaultTaskProject } from "./project";
-import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
+import { call, commands, isErrorKind, isTauri, nextRequestId } from "@/platform/ipc";
 import { editorContext } from "./composerContext";
 import {
   editorService,
@@ -67,6 +68,7 @@ import {
 } from "./composerModel";
 import { highestImageNumber, prependImagePrompt, retainedImages } from "./composerImages";
 import { withQuote } from "./conversation";
+import { asksInCard } from "./permission";
 import { loadSwarms, onSwarmEvent, resetSwarms, stripSwarmCommand } from "./swarm";
 import { receiveOrganization, startOrganizationSync, stopOrganizationSync } from "./organizationSync";
 import { EMPTY_ORGANIZE, loadOrganize, pruneOrganize, saveOrganize } from "./organize";
@@ -861,6 +863,7 @@ export async function connect(resume?: AbortSignal): Promise<void> {
     pendingPrompts: new Map(),
     entryLoads: new Map(),
     changes: new Map(),
+    recordedChanges: new Map(),
     groupedChanges: new Map(),
     turnChanges: new Map(),
     // The previous list stays until the refresh below replaces it, so pickers don't flash empty.
@@ -1042,6 +1045,11 @@ function withoutTaskCache(s: AgentsState, taskId: string): Partial<AgentsState> 
     changes = new Map(s.changes);
     changes.delete(taskId);
   }
+  let recordedChanges: Map<string, AgentRecordedChange[]> | undefined;
+  if (s.recordedChanges.has(taskId)) {
+    recordedChanges = new Map(s.recordedChanges);
+    recordedChanges.delete(taskId);
+  }
   let groupedChanges: Map<string, AgentChanges> | undefined;
   if (s.groupedChanges.has(taskId)) {
     groupedChanges = new Map(s.groupedChanges);
@@ -1052,11 +1060,12 @@ function withoutTaskCache(s: AgentsState, taskId: string): Partial<AgentsState> 
     turnChanges = new Map(s.turnChanges);
     turnChanges.delete(taskId);
   }
-  if (!entries && !entryLoads && !changes && !groupedChanges && !turnChanges) return null;
+  if (!entries && !entryLoads && !changes && !recordedChanges && !groupedChanges && !turnChanges) return null;
   return {
     ...(entries ? { entries } : {}),
     ...(entryLoads ? { entryLoads } : {}),
     ...(changes ? { changes } : {}),
+    ...(recordedChanges ? { recordedChanges } : {}),
     ...(groupedChanges ? { groupedChanges } : {}),
     ...(turnChanges ? { turnChanges } : {}),
   };
@@ -1096,7 +1105,13 @@ function isTaskOpenInUi(taskId: string): boolean {
 /** Whether a background trigger should reload a task's changes: only while they are shown or still cached. */
 function wantsChanges(taskId: string): boolean {
   const s = useAgents.getState();
-  return s.changes.has(taskId) || s.groupedChanges.has(taskId) || s.turnChanges.has(taskId) || isTaskOpenInUi(taskId);
+  return (
+    s.changes.has(taskId) ||
+    s.recordedChanges.has(taskId) ||
+    s.groupedChanges.has(taskId) ||
+    s.turnChanges.has(taskId) ||
+    isTaskOpenInUi(taskId)
+  );
 }
 
 /**
@@ -1199,6 +1214,7 @@ export function disconnect() {
     pendingPrompts: new Map(),
     entryLoads: new Map(),
     changes: new Map(),
+    recordedChanges: new Map(),
     groupedChanges: new Map(),
     turnChanges: new Map(),
     modelCatalogs: new Map(),
@@ -1540,6 +1556,7 @@ export function refreshChanges(task: string): Promise<void> {
       // The session summary needs the whole task even when the pane shows just its last turn.
       await Promise.all([
         refreshTaskChanges(task, stillWanted),
+        refreshRecordedChanges(task, stillWanted),
         useChangesOptions.getState().scope === "turn" && refreshTurnChanges(task, stillWanted),
       ]);
     } finally {
@@ -1556,6 +1573,20 @@ async function refreshTurnChanges(task: string, stillWanted: () => boolean): Pro
   const changes = await call(commands.agentChanges(task, "lastTurn")).catch(() => []);
   if (!stillWanted()) return;
   useAgents.setState((s) => ({ turnChanges: new Map(s.turnChanges).set(task, changes) }));
+}
+
+async function refreshRecordedChanges(task: string, stillWanted: () => boolean): Promise<void> {
+  if (typeof commands.agentRecordedChanges !== "function") return;
+  try {
+    const recorded = await call(commands.agentRecordedChanges(task));
+    if (!stillWanted()) return;
+    useAgents.setState((s) => ({ recordedChanges: new Map(s.recordedChanges).set(task, recorded) }));
+  } catch (e) {
+    // Older remote servers without `agent_recorded_changes` return `protocol` (METHOD_NOT_FOUND)
+    // or `unavailable`: leave the entry unset so the UI falls back to conversation entries.
+    if (!stillWanted() || isErrorKind(e, "unavailable") || isErrorKind(e, "protocol")) return;
+    useAgents.setState((s) => ({ recordedChanges: new Map(s.recordedChanges).set(task, []) }));
+  }
 }
 
 async function refreshTaskChanges(task: string, stillWanted: () => boolean): Promise<void> {
@@ -3100,6 +3131,22 @@ export const stopBackgroundTask = (task: string, background: string) =>
   call(commands.agentStopBackground(task, background));
 export const respond = (task: string, permission: number, option: string | null) =>
   call(commands.agentRespond(task, permission, option));
+
+/** Denies every pending permission request of `task`: the first reject option of each, else a cancel. */
+export async function denyPendingPermissions(task: string): Promise<void> {
+  const entries =
+    useAgents.getState().entries.get(task) ?? (await call(commands.agentEntries(task, null)).catch(() => []));
+  const pending = entries.filter(
+    (entry): entry is Extract<AgentEntry, { type: "permission" }> =>
+      entry.type === "permission" && entry.chosen === null && !asksInCard(entry),
+  );
+  await Promise.allSettled(
+    pending.map((entry) => {
+      const reject = entry.options.find((o) => o.kind.startsWith("reject"))?.id ?? null;
+      return respond(task, entry.id, reject).catch(() => {});
+    }),
+  );
+}
 export const answerQuestion = (task: string, question: string, answer: string | null) =>
   call(commands.agentAnswerQuestion(task, question, answer));
 export const unarchiveTask = (task: string) => call(commands.agentUnarchive(task));
