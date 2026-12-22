@@ -10,6 +10,7 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
+  overscroll-behavior-x: none;
   outline: none;
   /* The right padding narrows while the vertical scrollbar shows; tint bands end at it. */
   --tree-inset-end: var(--tree-inset, 12px);

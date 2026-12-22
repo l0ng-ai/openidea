@@ -1030,6 +1030,12 @@ impl Host {
                     {
                         crate::ops::project::project_settings_file_changed(&host, &root);
                     }
+                    if trusted.load(Ordering::Acquire) {
+                        // An ignored folder that appears is reported as created too.
+                        let changed = changed.iter().filter(|p| !batch.ignored.contains(p)).cloned().collect();
+                        let (runtime, remote, root) = (&runtime, remote.clone(), root.clone());
+                        upload_external(runtime, remote, &settings, root, host.clone(), changed, sink.clone());
+                    }
                     if trusted.load(Ordering::Acquire) && !batch.removed.is_empty() {
                         delete_deployed(
                             &runtime,
@@ -3415,16 +3421,15 @@ fn nested_member_globs(root: &Path, members: &BTreeMap<PathBuf, Vec<String>>) ->
     out
 }
 
-/// The member roots of an explicit workspace container (empty for a plain
-/// project): how the editor and the language servers resolve a file's own
+/// The member roots of a workspace container, or the projects attached to `root`
+/// (empty for a plain project): how the editor and the language servers resolve a file's own
 /// project in a project window group. Also the roots the plugin surface may
 /// reach into — see `plugins::api`.
 pub(crate) fn workspace_member_roots(root: &Path) -> Vec<PathBuf> {
     ide_workspace::workspace::Workspace::load(root)
         .ok()
         .flatten()
-        .filter(|w| w.is_container(root))
-        .map(|w| w.projects)
+        .map(|w| w.projects.into_iter().filter(|p| p != root).collect())
         .unwrap_or_default()
 }
 
@@ -4434,6 +4439,7 @@ impl DocumentObserver for DeployObserver {
         if !self.trusted.load(Ordering::Acquire) {
             return;
         }
+        self.remote.note_saved(path);
         let (remote, settings, root, sink, path) =
             (self.remote.clone(), self.settings.clone(), self.root.clone(), self.sink.clone(), path.to_path_buf());
         self.runtime.spawn(async move {
@@ -4456,6 +4462,45 @@ impl DocumentObserver for UnityObserver {
             self.editor.refresh_soon();
         }
     }
+}
+
+/// Automatic upload set to Always: files other programs changed below the project.
+fn upload_external(
+    runtime: &tokio::runtime::Handle,
+    remote: Arc<ide_remote::RemoteService>,
+    settings: &SettingsStore,
+    root: PathBuf,
+    host: std::sync::Weak<Host>,
+    mut changed: Vec<PathBuf>,
+    sink: SharedSink,
+) {
+    let settings = settings.effective();
+    if changed.is_empty() || !ide_remote::RemoteService::uploads_external(&settings) {
+        return;
+    }
+    runtime.spawn(async move {
+        let expanded = tokio::task::spawn_blocking(move || {
+            // A folder moved into the project can arrive without events for its files.
+            let dirs: Vec<PathBuf> = changed.extract_if(.., |path| path.is_dir()).collect();
+            if !dirs.is_empty()
+                && let Some(project) = host.upgrade().and_then(|host| host.open_elsewhere(&root))
+            {
+                let excludes = project.exclude_globs();
+                let files = Mutex::new(Vec::new());
+                for dir in &dirs {
+                    ide_vfs::walk_files_below(&root, dir, &excludes, |path| files.lock().push(path.to_path_buf()));
+                }
+                changed.append(&mut files.into_inner());
+            }
+            (root, changed)
+        })
+        .await;
+        let Ok((root, changed)) = expanded else { return };
+        if let Some(result) = remote.on_external(&settings, &root, &changed).await {
+            let first = changed.first().cloned().unwrap_or_default();
+            notify_transfer(&sink, "Upload", &first, result);
+        }
+    });
 }
 
 fn delete_deployed(

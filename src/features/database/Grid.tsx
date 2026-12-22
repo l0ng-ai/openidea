@@ -182,11 +182,22 @@ export function gridRowHeight(fontSize: number | undefined): number {
   return fontSize ? Math.max(ROW_H, Math.round(fontSize * 1.6)) : ROW_H;
 }
 
-/** Wide enough for the whole header (icon, name, filter, sort) and the longest sampled value. */
-function initialWidth(c: GridColumn, sample: Cell[], decorations: number): number {
-  const header = c.name.length * 8 + 32 + decorations;
-  const longest = Math.max(...sample.map((v) => Math.min((v ?? "<null>").length, 60)), 0) * 7.5 + 20;
-  return Math.max(64, Math.min(360, Math.max(header, longest)));
+let measureContext: CanvasRenderingContext2D | null | undefined;
+/** The width of a text in the font `el` shows it in. */
+function textMeasurer(el: Element | null): (text: string) => number {
+  measureContext ??= document.createElement("canvas").getContext("2d");
+  const context = measureContext;
+  if (!context || !el) return (text) => text.length * 8;
+  const { fontSize, fontFamily } = getComputedStyle(el);
+  context.font = `${fontSize} ${fontFamily}`;
+  return (text) => context.measureText(text).width;
+}
+
+/** Wide enough for the whole header (icon, name, filter, sort) and the widest sampled value. */
+function initialWidth(c: GridColumn, sample: Cell[], decorations: number, measure: (text: string) => number): number {
+  const header = measure(c.name) + 36 + decorations;
+  const widest = Math.max(...sample.map((v) => measure((v ?? "<null>").slice(0, 60))), 0) + 20;
+  return Math.max(64, Math.min(360, Math.ceil(Math.max(header, widest))));
 }
 
 /** SQLite renders whole REALs as `3108.0`; IDEA shows `3108`. */
@@ -411,7 +422,8 @@ export function Grid(props: GridProps) {
     const sampleRows = Math.min(rowCount, 50);
     const samples = columns.map((_, ci) => Array.from({ length: sampleRows }, (_, r) => value(r, ci)));
     const decorations = (props.onFilter ? 20 : 0) + (onSort ? 20 : 0);
-    setWidths(columns.map((c, ci) => initialWidth(c, samples[ci]!, decorations)));
+    const measure = textMeasurer(scrollRef.current);
+    setWidths(columns.map((c, ci) => initialWidth(c, samples[ci]!, decorations, measure)));
     setNumeric(columns.map((c, ci) => isNumericColumn(c.type, samples[ci]!)));
     setSel(null);
     setEditing(null);

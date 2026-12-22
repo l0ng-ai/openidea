@@ -1550,6 +1550,7 @@ mod tests {
                 env_file: Some(&caller),
                 env_mount: None,
                 env_dir: None,
+                cookies: None,
             },
             &HashMap::new(),
             &ide_core::CancellationToken::new(),
