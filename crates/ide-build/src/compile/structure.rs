@@ -879,7 +879,7 @@ fn archive(from: &Path, to: &Path, manifest: Option<&str>, cancel: &Cancellation
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
-    file.persist(to).map_err(|e| err(&e))?;
+    ide_core::replace::persist(file, to).map_err(|e| err(&e))?;
     Ok(())
 }
 
