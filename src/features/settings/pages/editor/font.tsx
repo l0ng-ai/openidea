@@ -55,11 +55,7 @@ function SizeRow() {
   const sizeId = useId();
   const lineId = useId();
 
-  useSettingFocus(
-    "fontSize",
-    rowRef,
-    () => document.getElementById(sizeId),
-  );
+  useSettingFocus("fontSize", rowRef, () => document.getElementById(sizeId));
 
   return (
     <div ref={rowRef}>
