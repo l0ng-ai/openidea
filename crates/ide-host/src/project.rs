@@ -2862,6 +2862,18 @@ impl Project {
         self.recorded(operation, || self.with_repo_at(at, Backend::status), || self.with_repo_at(at, f))
     }
 
+    /// [`Self::with_repo_recorded`] for an operation that rewrites nothing but `paths`: only those
+    /// are looked at and kept, however many files a merge in progress has changed.
+    pub fn with_repo_paths_recorded<T>(
+        &self,
+        at: Option<&Path>,
+        paths: &[PathBuf],
+        operation: Option<&str>,
+        f: impl FnOnce(&Repo) -> IdeResult<T>,
+    ) -> IdeResult<T> {
+        self.recorded(operation, || self.with_repo_at(at, |r| r.status_paths(paths)), || self.with_repo_at(at, f))
+    }
+
     /// Runs `run` with the Local History labels and snapshots of [`Self::with_repo_recorded`]:
     /// `changed` lists the files to snapshot.
     fn recorded<T>(

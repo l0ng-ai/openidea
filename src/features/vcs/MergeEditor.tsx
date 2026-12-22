@@ -97,7 +97,7 @@ import { MergeFooter, MergeToolbar } from "./MergeToolbar";
 import { conflictStateInVcs, trackMountedMergeEditor } from "./mergeSync";
 import { baseName } from "./model";
 import { errorMessage, runOp, writeFileText } from "./ops";
-import { refreshNow, repoOf, useVcs, vcsKindOf, type VcsState } from "./store";
+import { markConflictsResolved, repoOf, useVcs, vcsKindOf, type VcsState } from "./store";
 import styles from "./MergeEditor.module.css";
 
 import type { MergeData } from "./mergeKind";
@@ -734,7 +734,6 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   const closeResolved = async () => {
     resolvedRef.current = true;
     setResolved(true);
-    await refreshNow();
     await editorService().closeInput?.(input.key);
     showRemainingConflicts(path);
   };
@@ -749,6 +748,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
           await writeFileText(path, text, { save: true, exact: true });
           // Git stages the result; another system marks the file resolved (`svn resolve`).
           await call(vcsKindOf(repoOf(path)) === "git" ? commands.vcsStage([path]) : commands.vcsMarkResolved([path]));
+          markConflictsResolved([path]);
           return true;
         },
         { success: tx`${baseName(path)}: conflicts resolved` },
