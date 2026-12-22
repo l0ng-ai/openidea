@@ -660,8 +660,36 @@ describe("Menu action enablement", () => {
     fireEvent.keyDown(save, { key: "ArrowDown" });
     expect(screen.getByRole("menuitem", { name: "Close" })).toHaveFocus();
     fireEvent.pointerLeave(save);
-    fireEvent.pointerEnter(save);
+    fireEvent.pointerEnter(save, { clientX: 10, clientY: 10 });
     expect(active).toEqual(["Save", "Close", "Save"]);
+  });
+
+  it("keeps the row chosen with the keyboard while rows scroll under a resting pointer", () => {
+    render(<MenuList items={["One", "Two", "Three", "Four"].map((label) => ({ label }))} onDone={() => {}} />);
+    const row = (name: string) => screen.getByRole("menuitem", { name });
+    const at = { clientX: 40, clientY: 20 };
+    fireEvent.pointerEnter(row("One"), at);
+    fireEvent.keyDown(row("One"), { key: "ArrowDown" });
+    fireEvent.pointerLeave(row("One"), at);
+    fireEvent.pointerEnter(row("Four"), at);
+    fireEvent.pointerMove(row("Four"), at);
+    expect(row("Two")).toHaveFocus();
+    fireEvent.keyDown(row("Two"), { key: "ArrowDown" });
+    expect(row("Three")).toHaveFocus();
+    // It hovers again once it moves, though it stays on the row that scrolled under it.
+    expect(row("Four")).toHaveAttribute("tabindex", "-1");
+    fireEvent.pointerMove(row("Four"), { clientX: 41, clientY: 20 });
+    expect(row("Four")).toHaveAttribute("tabindex", "0");
+  });
+
+  it("does not hover the row a menu opened with under the pointer once a key was pressed", () => {
+    render(<MenuList items={["One", "Two", "Three"].map((label) => ({ label }))} onDone={() => {}} />);
+    const row = (name: string) => screen.getByRole("menuitem", { name });
+    row("One").focus();
+    fireEvent.keyDown(row("One"), { key: "Home" });
+    fireEvent.pointerEnter(row("Three"), { clientX: 40, clientY: 20 });
+    fireEvent.keyDown(row("One"), { key: "ArrowDown" });
+    expect(row("Two")).toHaveFocus();
   });
 
   it.each(["enter submenu", "enter padding", "stop", "move away", "switch submenu", "unmount"])(
