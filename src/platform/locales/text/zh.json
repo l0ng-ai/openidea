@@ -15187,5 +15187,8 @@
   "Choose a server…": "选择服务器…",
   "Choose a server to browse its files": "选择服务器以浏览其文件",
   "Automatic upload needs a default server": "自动上传需要默认服务器",
-  "Needs a default server; without one, nothing is uploaded automatically.": "需要默认服务器；没有默认服务器时不会自动上传任何文件。"
+  "Needs a default server; without one, nothing is uploaded automatically.": "需要默认服务器；没有默认服务器时不会自动上传任何文件。",
+  "Extra `docker run` options, such as --network host or a mount.": "额外的 `docker run` 选项，例如 --network host 或挂载。",
+  "Its variables are passed to the container.": "其中的变量会传递给容器。",
+  "Configure, build and run happen in a container of the image, with the project folder mounted at the path it has here. The tools are the image's own: leave a field empty to use the name it resolves.": "配置、构建和运行都在该镜像的容器中进行，项目文件夹以它在此处的路径挂载。工具来自镜像本身：留空即使用镜像解析到的名称。"
 }

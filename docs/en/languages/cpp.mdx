@@ -114,7 +114,7 @@ To control the build directories yourself, add profiles in **Settings › Build,
 | Generator       | Optional `-G` value, for example `Ninja`, `Unix Makefiles`, `MinGW Makefiles`, `Ninja Multi-Config`, `Visual Studio 17 2022` or `Xcode`. Empty lets CMake decide.                        |
 | CMake options   | Extra arguments for the configure step.                                                                                                                                                  |
 | Build directory | Empty means `cmake-build-<build type>`, for example `cmake-build-debug` (`cmake-build-default` for the Default build type).                                                              |
-| Build options   | Extra arguments for `cmake --build`; arguments after `--` go to the native build tool.                                                                                                   |
+| Build options   | Extra arguments for `cmake --build`; arguments after `--` go to the native build tool. Cache variables (`-DNAME=VALUE`) go to the configure step, as a CLion profile writes them.        |
 | Cache variables | The build directory's `CMakeCache.txt` once configured (**Show advanced** for all). Editing a value adds `-DNAME:TYPE=value` to the CMake options, shown in bold; **Revert** removes it. |
 | Environment     | Set for configure, build, test and run.                                                                                                                                                  |
 
@@ -142,6 +142,21 @@ Any toolchain can name an **Environment file**: a script (`sh`, or a `.bat`/`.cm
 A Visual Studio toolchain names the installation and the **Architecture** passed to its `vcvarsall.bat` (`x64`, `x86`, `arm64`, or `host_target` such as `x64_arm64`; empty is the machine's own). Configure, build, CTest and run use the resulting environment, which is what generators such as Ninja need to find `cl.exe` and the system headers and libraries. The environment is captured once per installation and architecture, and the profile's own environment variables take precedence. After switching toolchain or architecture in a configured build directory, delete its `CMakeCache.txt` so CMake picks the new compiler. Debugging a CMake target uses the same environment.
 
 Each tool can be set: **CMake** (configure, build, and the `ctest` next to it), **Build Tool** (`CMAKE_MAKE_PROGRAM`), **C Compiler** and **C++ Compiler** (`CMAKE_C_COMPILER`, `CMAKE_CXX_COMPILER`), and **Debugger** (preferred over lldb-dap for the profile's run configurations). Under each one the page shows the executable it resolves to and its version. A toolchain never overrides what the profile sets itself: a variable among its CMake options or its preset's `cacheVariables`, the compilers and build tool when it names a toolchain file, and the build tool when its generator cannot use it (Visual Studio, Xcode, or Ninja with a make).
+
+#### Docker toolchains
+
+A **Docker** toolchain configures, builds, tests and runs a CMake profile inside a container of an image that has CMake and the compilers, as CLion's Docker toolchain does. The project folder is mounted at the path it has on this machine, and the commands run in it, so the build directory, `compile_commands.json`, the File API replies and the built binaries keep the paths the IDE reads: code insight, navigation and the run configurations need no mapping.
+
+- **Image**: the image to run, for example `ubuntu:24.04` with CMake and a toolchain installed, or your project's own build image. Pull it first (`docker pull ubuntu:24.04`); the IDE does not build images.
+- **Docker connection**: one of the Services tool window's connections, or the CLI's own daemon. Only a daemon on this machine can mount the project.
+- **Run options**: extra `docker run` options, shell-quoted, such as `--network host` or `-v /cache:/ccache`.
+- **User**: by default on Linux the container runs as the project folder's owner, so the files it writes belong to you; on Docker Desktop and OrbStack ownership is mapped anyway. Turn this on to run as the image's user instead.
+
+The tools are the image's own: leave a field empty to use the name the image resolves (`cmake`, `ninja`, `gcc`), or name a path inside the image. Each field's check runs that tool in the container. A MinGW or System toolchain's `PATH` and derived paths never apply in a container.
+
+A Docker toolchain needs a Linux or macOS host, where a container sees the project at the path this machine uses; on Windows it is refused rather than mounted at a path the container cannot use.
+
+A CMake profile picks the toolchain as usual (**Toolchain**); the profile's cache variables, options and environment still win. Debugging a configuration built in a container is not supported yet: run it instead. Running the built binaries in a container needs no extra setup, since the run configuration's own command runs in the same container with the same mount.
 
 #### Test executables
 

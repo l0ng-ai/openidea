@@ -8386,5 +8386,14 @@
   "Choose a server to browse its files": "Choose a server to browse its files",
   "Automatic upload needs a default server": "Automatic upload needs a default server",
   "This tool window could not be displayed": "This tool window could not be displayed",
-  "Needs a default server; without one, nothing is uploaded automatically.": "Needs a default server; without one, nothing is uploaded automatically."
+  "Needs a default server; without one, nothing is uploaded automatically.": "Needs a default server; without one, nothing is uploaded automatically.",
+  "Docker CLI default": "Docker CLI default",
+  "Docker connection": "Docker connection",
+  "Image": "Image",
+  "Only daemons on this machine can mount the project.": "Only daemons on this machine can mount the project.",
+  "Run options": "Run options",
+  "Run as the image's user, not the project folder's owner (Linux)": "Run as the image's user, not the project folder's owner (Linux)",
+  "Extra `docker run` options, such as --network host or a mount.": "Extra `docker run` options, such as --network host or a mount.",
+  "Its variables are passed to the container.": "Its variables are passed to the container.",
+  "Configure, build and run happen in a container of the image, with the project folder mounted at the path it has here. The tools are the image's own: leave a field empty to use the name it resolves.": "Configure, build and run happen in a container of the image, with the project folder mounted at the path it has here. The tools are the image's own: leave a field empty to use the name it resolves."
 }

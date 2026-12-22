@@ -114,7 +114,7 @@ Xcode 和 Command Line Tools 自带的 `clangd` 不运行 clang-tidy。如果项
 | 生成器     | 可选的 `-G` 值，例如 `Ninja`、`Unix Makefiles`、`MinGW Makefiles`、`Ninja Multi-Config`、`Visual Studio 17 2022` 或 `Xcode`。留空由 CMake 决定。                |
 | CMake 选项 | 配置步骤的额外参数。                                                                                                                                            |
 | 构建目录   | 留空表示 `cmake-build-<构建类型>`，例如 `cmake-build-debug`（Default 构建类型为 `cmake-build-default`）。                                                       |
-| 构建选项   | `cmake --build` 的额外参数；`--` 之后的参数传给原生构建工具。                                                                                                   |
+| 构建选项   | `cmake --build` 的额外参数；`--` 之后的参数传给原生构建工具。缓存变量（`-DNAME=VALUE`）会传给配置步骤，与 CLion 配置的写法一致。                                |
 | 缓存变量   | 配置后构建目录中的 `CMakeCache.txt`（勾选 **显示高级** 可看全部）。修改某个值会在 CMake 选项中加入 `-DNAME:TYPE=value`，并以粗体显示；**还原** 会将其移除。     |
 | 环境       | 用于配置、构建、测试和运行。                                                                                                                                    |
 
@@ -142,6 +142,21 @@ IDE 支持 `include`、`inherits` 和各种条件（`equals`、`inList`、`match
 Visual Studio 工具链指定安装位置，以及传给它 `vcvarsall.bat` 的**架构**（`x64`、`x86`、`arm64`，或交叉编译用的 `宿主_目标`，例如 `x64_arm64`；留空表示本机架构）。配置、构建、CTest 和运行会使用得到的环境；Ninja 等生成器需要这个环境才能找到 `cl.exe` 以及系统头文件和库。每个安装和架构的环境只获取一次，配置自己的环境变量优先。已配置的构建目录切换工具链或架构后，请删除其中的 `CMakeCache.txt`，让 CMake 重新选择编译器。调试 CMake 目标时也使用同样的环境。
 
 每个工具都可以单独设置：**CMake**（用于配置、构建，以及同目录下的 `ctest`）、**构建工具**（`CMAKE_MAKE_PROGRAM`）、**C 编译器**和 **C++ 编译器**（`CMAKE_C_COMPILER`、`CMAKE_CXX_COMPILER`），以及**调试器**（该配置的运行配置会优先使用它，而不是 lldb-dap）。页面会在每个工具下方显示解析到的可执行文件及其版本。工具链不会覆盖配置自身设置的内容：其 CMake 选项或预设 `cacheVariables` 中的变量；配置指定了工具链文件时的编译器和构建工具；以及生成器无法使用该构建工具时的构建工具（Visual Studio、Xcode，或 Ninja 搭配 make）。
+
+#### Docker 工具链
+
+**Docker** 工具链在镜像的容器中完成 CMake 配置、构建、测试和运行，镜像中需要有 CMake 和编译器，用法与 CLion 的 Docker 工具链一致。项目文件夹以它在本机上的路径挂载，命令也在该目录中执行，因此构建目录、`compile_commands.json`、File API 响应和构建出的可执行文件都保留 IDE 读取的路径：代码洞察、导航和运行配置都不需要做路径映射。
+
+- **镜像**：要运行的镜像，例如已安装 CMake 和编译器的 `ubuntu:24.04`，或项目自己的构建镜像。请先拉取（`docker pull ubuntu:24.04`）；IDE 不构建镜像。
+- **Docker 连接**：Services 工具窗口中的某个连接，或 Docker CLI 自己的守护进程。只有本机上的守护进程才能挂载项目。
+- **运行选项**：额外的 `docker run` 选项，按 shell 规则分词，例如 `--network host` 或 `-v /cache:/ccache`。
+- **用户**：Linux 上默认以项目文件夹所有者的身份运行容器，写入的文件因此属于你；Docker Desktop 和 OrbStack 本就会映射所有者。启用此项则改为以镜像的用户运行。
+
+工具取自镜像本身：字段留空即使用镜像解析到的名称（`cmake`、`ninja`、`gcc`），也可以填写镜像内的路径。每个字段的检测都会在容器中运行该工具。MinGW 或 System 工具链的 `PATH` 及其派生路径不会在容器中生效。
+
+Docker 工具链需要 Linux 或 macOS 主机：容器在该主机使用的路径上看到项目。Windows 上会被拒绝，而不会挂载到容器无法使用的路径。
+
+CMake 配置照常通过**工具链**选择，配置自己的缓存变量、选项和环境变量依然优先。目前还不支持调试在容器中构建的配置，请直接运行。运行构建产物无需额外配置：运行配置的命令在同一个容器、同一挂载下执行。
 
 #### 测试可执行文件
 
