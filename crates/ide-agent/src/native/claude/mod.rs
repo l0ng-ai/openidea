@@ -1133,7 +1133,10 @@ impl Session {
             }
         });
         // Stop ends the turn only: the client stops background tasks one by one.
-        let init = match proc.control(json!({ "subtype": "initialize", "perTaskStopAffordance": true })).await {
+        // Prompt suggestions stay off when the user's own Claude Code settings turn them off.
+        let hello =
+            json!({ "subtype": "initialize", "perTaskStopAffordance": true, "promptSuggestions": !self.ephemeral });
+        let init = match proc.control(hello).await {
             Ok(init) => init,
             Err(_) if !no_bypass && refused_root(&proc.output).await => {
                 tracing::info!("claude session {}: Claude Code runs as root; starting it without bypass mode", self.id);
@@ -1512,6 +1515,18 @@ impl Session {
                     if let Some(mut report) = st.tr.on_rate_limit(&info) {
                         report.update["plan"] = json!(st.subscription);
                         updates.push(report);
+                    }
+                }
+                // Generated after the turn; it is about the conversation as it was then.
+                "prompt_suggestion" => {
+                    if st.turn.is_none()
+                        && let Some(text) = msg.get("suggestion").and_then(Value::as_str)
+                    {
+                        updates.push(Update {
+                            session: self.id.clone(),
+                            update: json!({ "sessionUpdate": "prompt_suggestions_update",
+                                "suggestions": [{ "prompt": [{ "type": "text", "text": text }] }] }),
+                        });
                     }
                 }
                 "command_lifecycle" => {
