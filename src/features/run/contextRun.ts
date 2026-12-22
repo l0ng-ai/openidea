@@ -203,30 +203,25 @@ export async function debugBinary(
 }
 
 /**
- * The binary of a shell line's final run segment (`./run`, `.\\run.exe`): a plain word the
- * debugger can launch, or null when the segment does more than start one (pipes, redirections).
+ * The debug plan of a configuration whose `command` the user edited: the steps before the last
+ * `&&` build, the last one names the binary the debugger starts and its arguments. Null when that
+ * step isn't just the built binary (`echo done`, `./run | tee log`, `DEBUG=1 ./run`) or runs in
+ * another folder (`cd build && …`): the shell would start something the debugger can't.
  */
-function runBinary(segment: string, windows: boolean): string | null {
-  const trimmed = segment.trim();
-  // A redirection, pipe or chain means the line does more than launch the binary.
-  if ((windows ? /[&|<>^]/ : /[&|;<>]/).test(trimmed)) return null;
-  const words = parseArgs(trimmed, windows);
-  return words.length ? words[0]! : null;
-}
-
-/**
- * The debug plan of a configuration whose `command` the user edited (no longer the generated
- * build-then-run line): the last `&&`-separated build step becomes the before-launch build, the
- * final run segment's binary is what the debugger starts. Null when the run segment isn't a
- * plain binary, so such configurations keep the regenerated default plan.
- */
-function customDebugPlan(config: RunConfig, windows: boolean): NonNullable<Produced["debug"]> | null {
-  const steps = config.command.split(" && ").map((s) => s.trim());
-  if (steps.length < 2) return null;
-  const last = steps[steps.length - 1]!;
-  const run = runBinary(last, windows);
-  if (!run) return null;
-  const build = steps.slice(0, -1).join(" && ");
+function editedDebugPlan(config: RunConfig, windows: boolean): NonNullable<Produced["debug"]> | null {
+  const steps = config.command.split("&&").map((step) => step.trim());
+  const last = steps.pop()!;
+  if (!steps.length || steps.some((step) => !step || /^(cd|chdir|pushd)\b/i.test(step))) return null;
+  // Shell syntax, which the debugger would pass on literally.
+  if ((windows ? /[&|<>^%]/ : /[&|;<>$`*?~()\n]/).test(last)) return null;
+  const [word, ...args] = parseArgs(last, windows);
+  if (!word || /^\w+=/.test(word)) return null;
+  const build = steps.join(" && ");
+  // cmd also starts `run.exe` and `.\run` from the working directory; the debugger needs the path.
+  const file = windows && !/\.\w+$/.test(word) ? `${word}.exe` : word;
+  const inPath = /[\\/]/.test(word);
+  if (!inPath && !(windows && parseArgs(build, windows).some((w) => w === word || w === file))) return null;
+  const binary = inPath ? file : `.\\${file}`;
   return {
     build: {
       ...config,
@@ -236,7 +231,7 @@ function customDebugPlan(config: RunConfig, windows: boolean): NonNullable<Produ
       isTest: false,
       debugAdapter: null,
     },
-    config: { ...config, kind: "native", command: run, args: parseArgs(last, windows).slice(1), isTest: false },
+    config: { ...config, kind: "native", command: binary, args, isTest: false },
   };
 }
 
@@ -271,11 +266,9 @@ export async function compiledDebugPlan(config: RunConfig): Promise<Produced | n
     return line >= 0 ? produceContext({ ...input, line }, env) : null;
   }
   const produced = produceFile(input, env);
-  // A user-edited command (the generated build-then-run line replaced) debugs what the user
-  // wrote instead of the regenerated default, so run and debug share one build (issue #12083).
-  if (produced && produced.debug && produced.config && config.command !== produced.config.command) {
-    const custom = customDebugPlan(config, !!env.windows);
-    if (custom) return { ...produced, debug: custom };
+  if (produced?.debug && config.command !== produced.config?.command) {
+    const debug = editedDebugPlan(config, !!env.windows);
+    if (debug) return { ...produced, debug };
   }
   return produced;
 }

@@ -502,19 +502,33 @@ describe("Debug entry", () => {
     expect(plan!.debug!.config).toMatchObject({ kind: "native", command: ".\\run.exe", args: [] });
   });
 
-  it("an edited command whose last step isn't a plain binary keeps the regenerated plan", async () => {
+  it("passes the edited run step's arguments to the debugged binary", async () => {
     mocks.toolEnv.value = () => cppEnv;
     mocks.read.value = "int main() { return 0; }\n";
-    const saved = config({
-      id: "context:file:src/main.cpp",
-      kind: "cc",
-      command: "g++ -g src/main.cpp -o app && ./app | tee log",
-      args: [],
-      cwd: null,
-      debugAdapter: "lldb-dap",
-    });
-    const plan = await compiledDebugPlan(saved);
-    expect(plan?.debug).toBeTruthy();
+    const command = "g++ -g src/main.cpp -o 'my app' && './my app' --in 'a b.txt' 3";
+    const plan = await compiledDebugPlan(config({ id: "context:file:src/main.cpp", kind: "cc", command, args: [] }));
+    expect(plan!.debug!.config).toMatchObject({ command: "./my app", args: ["--in", "a b.txt", "3"] });
+  });
+
+  it.each(["run.exe", "run", ".\\run"])("starts the built binary cmd finds as %s", async (step) => {
+    mocks.toolEnv.value = () => ({ ...cppEnv, windows: true });
+    mocks.read.value = "int main() { return 0; }\n";
+    const command = `g++ -g *.cpp -o run.exe && ${step}`;
+    const plan = await compiledDebugPlan(config({ id: "context:file:main.cpp", kind: "cc", command, args: [] }));
+    expect(plan!.debug!.config.command).toBe(".\\run.exe");
+  });
+
+  it.each([
+    "g++ -g src/main.cpp -o app && ./app | tee log",
+    "g++ -g src/main.cpp -o app && ./app; echo done",
+    "g++ -g src/main.cpp -o app && DEBUG=1 ./app",
+    "g++ -g src/main.cpp -o app && ./app $HOME",
+    "g++ -g src/main.cpp -o app && echo built",
+    "cd src && g++ -g main.cpp -o app && ./app",
+  ])("an edited command that does more than start the binary keeps the generated plan: %s", async (command) => {
+    mocks.toolEnv.value = () => cppEnv;
+    mocks.read.value = "int main() { return 0; }\n";
+    const plan = await compiledDebugPlan(config({ id: "context:file:src/main.cpp", kind: "cc", command, args: [] }));
     expect(plan!.debug!.build.command).toMatch(/^mkdir -p \/tmp\/openidea-run && \/bin\/g\+\+ -g -std=c\+\+17/);
   });
 
