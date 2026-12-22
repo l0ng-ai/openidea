@@ -151,7 +151,7 @@ The **Options** page under Deployment has:
 | **Delete remote files when local are deleted**               | off                                                         |
 | **Preserve files timestamps**                                | on                                                          |
 
-Automatic upload runs only in trusted projects. Failed automatic transfers are reported; successful ones are silent.
+**Always** also uploads files that other programs change in the project, such as a Git checkout; excluded and Git-ignored files are left out. Automatic upload runs only in trusted projects. Failed automatic transfers are reported; successful ones are silent.
 
 ### Transfer files
 
