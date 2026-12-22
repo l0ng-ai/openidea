@@ -1,50 +1,34 @@
-import { describe, expect, it, vi } from "vitest";
-import type { RunConfig } from "@/platform/ipc";
-import { configWorkspaceRoot } from "./configRoot";
+import { describe, expect, it } from "vitest";
+import type { ProjectInfo } from "@/platform/ipc";
+import { configFolder } from "./configRoot";
 
-vi.mock("@/platform/ipc", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/platform/ipc")>()),
-  isTauri: () => false,
-}));
+const project = (root: string, projects?: string[]) =>
+  ({ root, name: "ws", workspace: projects ? { projects } : null }) as unknown as ProjectInfo;
+const rootOf = (config: { module?: string; cwd?: string }, p: ProjectInfo) =>
+  configFolder({ module: null, cwd: null, ...config }, p)?.root ?? null;
 
-const config = (extra: Partial<Pick<RunConfig, "module" | "cwd">> = {}): Pick<RunConfig, "module" | "cwd"> => ({
-  module: null,
-  cwd: null,
-  ...extra,
-});
-
-describe("configWorkspaceRoot", () => {
+describe("configFolder", () => {
   const roots = ["/ws/a", "/ws/b"];
 
-  it("returns null outside a multi-root workspace", () => {
-    expect(configWorkspaceRoot(config({ cwd: "/ws/a" }), "/ws/a", null)).toBe(null);
-    expect(configWorkspaceRoot(config({ cwd: "/ws/a" }), "/ws/a", ["/ws/a"])).toBe(null);
+  it("names no folder outside a multi-root workspace", () => {
+    expect(rootOf({ cwd: "/ws/a" }, project("/ws/a"))).toBeNull();
+    expect(rootOf({ cwd: "/ws/a" }, project("/ws/a", ["/ws/a"]))).toBeNull();
   });
 
-  it("prefers the module, absolute or relative to the project root", () => {
-    expect(configWorkspaceRoot(config({ module: "/ws/b/app", cwd: "/ws/a" }), "/ws/a", roots)).toBe("/ws/b");
-    expect(configWorkspaceRoot(config({ module: "app" }), "/ws/b", roots)).toBe("/ws/b");
+  it("prefers the module over the working directory, absolute or relative to the project root", () => {
+    expect(rootOf({ module: "/ws/b/app", cwd: "/ws/a" }, project("/ws/a", roots))).toBe("/ws/b");
+    expect(rootOf({ module: "app" }, project("/ws/b", roots))).toBe("/ws/b");
+    expect(rootOf({ cwd: "/ws/b/app" }, project("/ws/a", roots))).toBe("/ws/b");
+    expect(rootOf({ cwd: "app" }, project("/ws/b", roots))).toBe("/ws/b");
   });
 
-  it("falls back to the working directory", () => {
-    expect(configWorkspaceRoot(config({ cwd: "/ws/b/app" }), "/ws/a", roots)).toBe("/ws/b");
-    expect(configWorkspaceRoot(config({ cwd: "app" }), "/ws/b", roots)).toBe("/ws/b");
+  it("takes the project root without either, and the innermost folder of nested ones", () => {
+    expect(rootOf({ module: "" }, project("/ws/b", roots))).toBe("/ws/b");
+    expect(rootOf({ cwd: "/ws/ab" }, project("/ws/a", ["/ws/a", "/ws/ab"]))).toBe("/ws/ab");
+    expect(rootOf({ cwd: "/ws/a/sub/x" }, project("/ws/a", ["/ws/a", "/ws/a/sub"]))).toBe("/ws/a/sub");
   });
 
-  it("treats an empty module and cwd as the project root", () => {
-    expect(configWorkspaceRoot(config(), "/ws/b", roots)).toBe("/ws/b");
-    expect(configWorkspaceRoot(config({ module: "" }), "/ws/b", roots)).toBe("/ws/b");
-  });
-
-  it("matches on path-segment boundaries", () => {
-    expect(configWorkspaceRoot(config({ cwd: "/ws/ab" }), "/ws/a", ["/ws/a", "/ws/ab"])).toBe("/ws/ab");
-  });
-
-  it("keeps the longest matching root", () => {
-    expect(configWorkspaceRoot(config({ cwd: "/ws/a/sub" }), "/ws/a", ["/ws/a", "/ws/a/sub"])).toBe("/ws/a/sub");
-  });
-
-  it("returns null when no root owns the configuration", () => {
-    expect(configWorkspaceRoot(config({ cwd: "/elsewhere" }), "/ws/a", roots)).toBe(null);
+  it("names no folder for a configuration outside every one", () => {
+    expect(rootOf({ cwd: "/elsewhere" }, project("/ws/a", roots))).toBeNull();
   });
 });
