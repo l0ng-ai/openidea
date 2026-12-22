@@ -924,6 +924,7 @@ export function ProjectView() {
   const [drag, setDrag] = useState<DragState | null>(null);
   const [blankDrop, setBlankDrop] = useState(false);
   const revealing = useRef(false);
+  const passiveReveal = useRef(false);
 
   const labelProviders = useDocumentLabels((s) => s.providers);
   const pluginSettings = useProject((s) => s.settings?.plugins);
@@ -1039,7 +1040,9 @@ export function ProjectView() {
     }
     clearRevealRequest(seq);
     revealing.current = true;
+    passiveReveal.current = !focus;
     handle.current?.reveal(key);
+    passiveReveal.current = false;
     revealing.current = false;
     if (focus) handle.current?.focus();
     const shown = model.byKey.get(key)?.path;
@@ -1160,7 +1163,7 @@ export function ProjectView() {
   const openedOnSelection = useRef<string | null>(null);
 
   const onSelectionChange = useCallback((next: Set<string>, lead: ProjectNode | null, reason?: "contextMenu") => {
-    setSelection(next, lead?.key ?? null);
+    setSelection(next, lead?.key ?? null, undefined, { passive: passiveReveal.current });
     const { options: o } = useProjectTree.getState();
     const preview = previewTabEnabled();
     if (
