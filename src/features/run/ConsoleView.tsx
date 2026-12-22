@@ -415,7 +415,8 @@ export function selectionText(
     const row = rows[p.row];
     if (row?.kind === "line") return { line: row.index, offset: p.offset };
     if (row) return { line: row.fold.start, offset: 0 };
-    return { line: lines.length - 1, offset: lines[lines.length - 1]?.text.length ?? 0 };
+    // The empty line after the output's last line break.
+    return { line: lines.length, offset: 0 };
   };
   const start = at(from);
   const end = at(to);
@@ -557,14 +558,15 @@ export function ConsoleView({
   );
   // Pending input continues the open line (a prompt), or starts a row of its own.
   const lastRow = folded[folded.length - 1];
-  const inputInline =
-    !!input && !!model.openLine && lastRow?.kind === "line" && lines[lastRow.index] === model.openLine;
-  const inputRow = !!input && !inputInline;
+  const lineOpen = !!model.openLine && lastRow?.kind === "line" && lines[lastRow.index] === model.openLine;
+  const inputInline = !!input && lineOpen;
+  // As in IDEA, output that ends with a line break has an empty line after it, where the caret goes at the end.
+  const endRow = !lineOpen && (!!input || folded.length > 0);
   const [widest] = useState(() => new WidestColumns());
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` marks in-place appends to `lines`
   const columns = useMemo(() => widest.measure(lines), [widest, lines, version]);
   const rows = folded;
-  const count = rows.length + (inputRow ? 1 : 0);
+  const count = rows.length + (endRow ? 1 : 0);
   const toggleFold = (id: number) =>
     setExpanded((s) => {
       const next = new Set(s);
@@ -586,7 +588,7 @@ export function ConsoleView({
     overscan: 10,
     getItemKey: (i) => {
       const r = rows[i];
-      if (!r) return "input";
+      if (!r) return "end";
       return r.kind === "fold" ? r.fold.id : (lines[r.index]?.id ?? i);
     },
   });
@@ -656,7 +658,7 @@ export function ConsoleView({
   };
 
   const caretRows: CaretRows = {
-    count: rows.length,
+    count,
     text: (i) => {
       const row = rows[i];
       return row?.kind === "line" ? (lines[row.index]?.text ?? "") : "";
@@ -887,7 +889,7 @@ export function ConsoleView({
     if (!extra || !range.isPointInRange(extra, 0)) return text;
     const tail = range.cloneRange();
     tail.setStart(extra, 0);
-    return text + (end.row === rows.length ? "\n" : "") + tail.toString();
+    return text + tail.toString();
   };
   const selectedOutput = () =>
     selectedBufferText() ?? scrollRef.current?.ownerDocument.getSelection()?.toString() ?? "";
@@ -1044,7 +1046,7 @@ export function ConsoleView({
     const el = node instanceof Element ? node : node?.parentElement;
     const row = el?.closest<HTMLElement>("[data-index]");
     if (!row || !innerRef.current?.contains(row)) return true;
-    return Number(row.dataset.index) === rows.length - 1;
+    return Number(row.dataset.index) >= rows.length - 1;
   };
 
   /** Appends what the input method committed to the textarea. */
