@@ -55,6 +55,8 @@ import {
   type Markup,
   type RequestId,
 } from "@/platform/ipc";
+import { getContext, setContext } from "@/platform/context";
+import { bindingsFor } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import {
   completionSymbolKind,
@@ -1551,6 +1553,27 @@ export function moveLookup(view: EditorView, forward: boolean): boolean {
   return moveCompletionSelection(forward)(view);
 }
 
+/** Inserts the selected item over the rest of the identifier at the caret. */
+export function chooseLookupItemReplace(view: EditorView): boolean {
+  replaceMode = true;
+  try {
+    return acceptCompletion(view);
+  } finally {
+    replaceMode = false;
+  }
+}
+
+export const REPLACE_ACTION = "editor.chooseLookupItemReplace";
+/** Context key: the focused editor shows a completion lookup. */
+export const LOOKUP_VISIBLE = "lookupVisible";
+
+/** The dispatcher leaves Tab to the lookup, which may decline it (see the Tab binding below). */
+export const lookupTabClaim = (e: KeyboardEvent, stroke: string): boolean =>
+  stroke === "Tab" &&
+  getContext()[LOOKUP_VISIBLE] === true &&
+  e.target instanceof Element &&
+  !!e.target.closest(".cm-editor");
+
 /** IDEA inserts a sole candidate right away on explicit invocation (Code Completion › Automatically insert single suggestions). */
 const AUTO_INSERT_DELAY = 80; // past CodeMirror's interactionDelay
 
@@ -1562,6 +1585,7 @@ const lookupTracker = ViewPlugin.fromClass(
       const status = completionStatus(u.state);
       const prev = this.prev;
       this.prev = status;
+      if ((status === "active") !== (prev === "active")) setContext(LOOKUP_VISIBLE, status === "active");
       if (status === prev && status !== "active") return;
       const view = this.view;
       if (status === null) {
@@ -1596,6 +1620,9 @@ const lookupTracker = ViewPlugin.fromClass(
           }, AUTO_INSERT_DELAY);
         }
       }
+    }
+    destroy() {
+      if (this.prev === "active") setContext(LOOKUP_VISIBLE, false);
     }
   },
 );
@@ -1790,13 +1817,8 @@ export function completionExtension() {
         {
           key: "Tab",
           run: (view) => {
-            if (completionStatus(view.state) !== "active") return false;
-            replaceMode = true;
-            try {
-              if (acceptCompletion(view)) return true;
-            } finally {
-              replaceMode = false;
-            }
+            if (completionStatus(view.state) !== "active" || !bindingsFor(REPLACE_ACTION).includes("Tab")) return false;
+            if (chooseLookupItemReplace(view)) return true;
             // A lookup that typing opened, refused only by CodeMirror's interactionDelay: close it so Tab
             // does what it does without one (expand a template, move to a field) instead of inserting
             // a tab. A lookup the user requested or navigated keeps Tab.

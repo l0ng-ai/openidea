@@ -25,7 +25,8 @@ import {
 } from "@/workbench/contributions";
 import { lspDoc, workingCopyTarget } from "./lsp";
 import { hintExtension } from "./hint";
-import { completionExtension } from "./completion";
+import { registerKeyClaim } from "@/platform/keymap";
+import { completionExtension, lookupTabClaim } from "./completion";
 import { inplaceRenameExtension } from "./inplaceRename";
 import { diagnosticsExtension, installDiagnosticsEvents } from "./diagnostics";
 import { hoverExtension } from "./hover";
@@ -247,6 +248,7 @@ export function activate(): () => void {
       component: DocumentationWindow,
     }),
     registerLspActions(),
+    registerKeyClaim(lookupTabClaim),
     registerImportsOnPasteActions(),
     registerInlineCompletionActions(),
     registerNavigationActions(),
