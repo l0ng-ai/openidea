@@ -1970,7 +1970,6 @@ function TwoPaneDiff({
         disabled: viewMode !== "split",
         run: () => setOpts({ syncScroll: !opts.syncScroll }),
       },
-      { kind: "separator" },
       ...placementItems,
       ...(!placementItems.length &&
       !isReviewDiff(data) &&
@@ -1985,20 +1984,6 @@ function TwoPaneDiff({
                 void Promise.resolve(indexDoc?.save())
                   .then(() => executeAction("vcs.showDiffInNewWindow", deletedOneSided ? input_ : data))
                   .catch(() => {});
-              },
-            },
-          ]
-        : []),
-      // A tab of one file of a change: show every file of it in one scrollable tab instead.
-      ...(input_.chain && input_.chain.length > 1 && !input_.embedded && onClose
-        ? [
-            {
-              id: "allInOne",
-              label: "Show All Files in One Diff View",
-              checked: false,
-              run: () => {
-                setAllInOneDiff(true);
-                void openDiff(input_).then(() => onClose());
               },
             },
           ]
@@ -2198,7 +2183,45 @@ function TwoPaneDiff({
       originalRow ? [] : findUsagesItems(hit, pos),
       inclusion,
       blameItems(viewer, pane),
-      [{ label: "Refresh", icon: "refresh", run: () => void (gitlink ? refreshNow() : refresh()) }],
+      [
+        ...(canStage
+          ? [
+              {
+                label: "Stage Change (git add hunk)",
+                icon: "plus",
+                disabled: !chunkInfo.count || busy,
+                run: () => void stageChunk(),
+              },
+            ]
+          : []),
+        ...(canUnstage
+          ? [
+              {
+                label: "Unstage Change",
+                icon: "minus",
+                disabled: !chunkInfo.count || busy,
+                run: () => {
+                  const cur = currentChunk(true);
+                  if (cur) viewsRef.current?.applyIndexChange?.(cur.chunk, "a");
+                },
+              },
+            ]
+          : []),
+      ],
+      [
+        { label: "Refresh", icon: "refresh", run: () => void (gitlink ? refreshNow() : refresh()) },
+        ...(input_.chain && input_.chain.length > 1 && !input_.embedded && onClose
+          ? [
+              {
+                label: "Show All Files in One Diff View",
+                run: () => {
+                  setAllInOneDiff(true);
+                  void openDiff(input_).then(() => onClose());
+                },
+              },
+            ]
+          : []),
+      ],
     ].filter((g) => g.length);
     if (!groups.length) return;
     e.preventDefault();
@@ -2438,34 +2461,10 @@ function TwoPaneDiff({
             pressed={opts.collapse}
             onClick={() => setOpts({ collapse: !opts.collapse })}
           />
-          {(canSwap || canStage || canUnstage) && <span className={styles.sep} />}
           {canSwap && (
-            <IconButton icon="swap-panels" title="Swap Sides" size="small" onClick={() => void swapSides()} />
-          )}
-          {(canStage || canUnstage) && (
             <>
-              {canSwap && <span className={styles.sep} />}
-              {canStage && (
-                <IconButton
-                  icon="plus"
-                  title="Stage Change (git add hunk)"
-                  size="small"
-                  disabled={!chunkInfo.count || busy}
-                  onClick={() => void stageChunk()}
-                />
-              )}
-              {canUnstage && (
-                <IconButton
-                  icon="minus"
-                  title="Unstage Change"
-                  size="small"
-                  disabled={!chunkInfo.count || busy}
-                  onClick={() => {
-                    const cur = currentChunk(true);
-                    if (cur) viewsRef.current?.applyIndexChange?.(cur.chunk, "a");
-                  }}
-                />
-              )}
+              <span className={styles.sep} />
+              <IconButton icon="swap-panels" title="Swap Sides" size="small" onClick={() => void swapSides()} />
             </>
           )}
           <div className={styles.statusTools}>
