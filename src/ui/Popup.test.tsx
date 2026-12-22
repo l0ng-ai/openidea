@@ -1077,6 +1077,18 @@ describe("Menu action enablement", () => {
       expect(active).toEqual(["Dark", "High Contrast", "Dark"]);
     });
 
+    it("jumps by letter in a plain context menu, and filters a numbered one", () => {
+      render(<ContextMenuHost />);
+      act(() => showContextMenu({ x: 0, y: 0 }, rows("Open", "Save", "Close")));
+      fireEvent.keyDown(document.activeElement!, { key: "c" });
+      expect(labels()).toEqual(["Open", "Save", "Close"]);
+      expect(screen.getByRole("menuitem", { name: "Close" })).toHaveFocus();
+      act(() => showContextMenu({ x: 0, y: 0 }, rows("Open", "Save", "Close"), { numbers: true }));
+      typeInMenu("sa");
+      expect(labels()).toEqual(["Save"]);
+      act(() => hideContextMenu());
+    });
+
     it("keeps a context menu's title while filtering, and clears the query on Escape without closing", () => {
       render(<ContextMenuHost />);
       act(() => showContextMenu({ x: 0, y: 0 }, rows("Open", "Save", "Close"), { title: "Branch 'develop'" }));
