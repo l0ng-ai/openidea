@@ -1496,14 +1496,15 @@ async fn java_analyzer_program_runs_on_pipes() {
             })
             .collect::<String>()
     };
-    let wait_stdout = async |end: &str| {
+    // The fake adapter prints to stdout too, at any time.
+    let wait_stdout = async |text: &str| {
         for _ in 0..500 {
-            if stdout().ends_with(end) {
+            if stdout().contains(text) {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        panic!("{end:?} not printed; got {:?}", h.events.lock());
+        panic!("{text:?} not printed; got {:?}", h.events.lock());
     };
     wait_stdout(&format!("{long}\n")).await;
     h.wait_event(
