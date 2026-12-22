@@ -122,7 +122,7 @@ function linkAriaLabel(text: string, kind: LinkKind): string {
   return tx`Link ${text}`;
 }
 
-const openLink = (url: string) => void openExternalUrl(url);
+const openLink = (url: string) => void openExternalUrl(url, { allowHandlers: true });
 
 /** A web link's chip as DOM, for the composer's editor: a click opens it; `onRemove` adds its × button. */
 export function linkChipElement(url: string, label: string | null, onRemove?: () => void): HTMLElement {
