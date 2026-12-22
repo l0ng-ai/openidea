@@ -623,10 +623,9 @@
   border-top: 1px solid var(--border);
 }
 .secretGroup summary {
-  cursor: pointer;
   overflow-wrap: anywhere;
 }
-.secretGroup summary > * + * {
+.secretGroupCount {
   margin-inline-start: var(--space-2);
 }
 .secretGroup details > :not(summary) {
