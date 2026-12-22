@@ -67,7 +67,8 @@ export function installWindowTitle(): () => void {
       active?.tabPath ?? active?.ctx.path,
       fullPath,
       host,
-      branchOf(project?.root ?? null),
+      // Several attached projects have several branches: none names the window.
+      branchOf(project && !project.workspace ? project.root : null),
     );
     if (title === last) return;
     last = title;
