@@ -158,7 +158,9 @@ opt-level = 2
 debug = false
 
 [profile.release]
-codegen-units = 1
+# Parallelize ThinLTO codegen without ballooning peak link RAM on 16 GB release runners
+# (`codegen-units = 1` was a holdover from fat LTO before #2366).
+codegen-units = 8
 # Thin LTO: fat LTO's whole-program link outgrew the 16 GB release runners
 # (Linux arm64 was killed mid-link from v0.1.39 on).
 lto = "thin"
