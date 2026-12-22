@@ -64,6 +64,13 @@ export const commands = {
 "lastTurn" | null) => typedError<AgentChange[], IdeError>(__TAURI_INVOKE("agent_changes", { task, view })),
 	/**  Checks out (or creates and checks out) a Git branch in an idle task's working directory. */
 	agentCheckoutBranch: (task: string, branch: string, create: boolean) => typedError<CheckoutOutcome, IdeError>(__TAURI_INVOKE("agent_checkout_branch", { task, branch, create })),
+	/**  The account Claude Code agent `id` is signed in to; `None` when unknown. */
+	agentClaudeAuthStatus: (id: string) => typedError<{
+	signedIn: boolean,
+	/**  Absent when signed in with an API key or a cloud provider. */
+	email: string | null,
+	organization: string | null,
+} | null, IdeError>(__TAURI_INVOKE("agent_claude_auth_status", { id })),
 	/**  Installs a missing built-in CLI on the project host using the command shown in Agent Setup. */
 	agentCliInstall: (provider: string, approvedCommand: string, request: RequestId) => typedError<AgentCliInstallResult, IdeError>(__TAURI_INVOKE("agent_cli_install", { provider, approvedCommand, request })),
 	/**  Removes the IDE-managed CLI prefix for a built-in agent so it falls back to PATH. */
@@ -1078,6 +1085,11 @@ export const commands = {
 	 *  (undo history and version are kept; the language is re-detected).
 	 */
 	docSaveAs: (doc: DocId, path: string) => typedError<DocumentInfo, IdeError>(__TAURI_INVOKE("doc_save_as", { doc, path })),
+	/**
+	 *  `[from, to]` UTF-16 offset pairs, flattened, of the parts of a document written in a script
+	 *  language inside another (CFScript in a CFML page); empty for every other document.
+	 */
+	docScriptRanges: (doc: DocId) => typedError<number[], IdeError>(__TAURI_INVOKE("doc_script_ranges", { doc })),
 	/**
 	 *  Extend Selection (⌥↑): syntax ranges around `offset`, innermost first.
 	 *  Large documents fall back to word / line / document ranges.
@@ -8508,6 +8520,14 @@ export type ClassifiedReference = {
 	text?: string | null,
 };
 
+/**  The account Claude Code is signed in to. Not `Debug`, so account details stay out of logs. */
+export type ClaudeAuthStatus = {
+	signedIn: boolean,
+	/**  Absent when signed in with an API key or a cloud provider. */
+	email: string | null,
+	organization: string | null,
+};
+
 export type ClearCachesResult = {
 	/**  Syntax trees dropped (they are rebuilt on demand). */
 	syntaxTrees: number,
@@ -15365,6 +15385,11 @@ export type LanguageCodeStyle_Deserialize = {
 	keywordCase?: string | null,
 	/**  SQL › Case › Identifiers (unquoted names): `upper` | `lower` | `keep`. */
 	identifierCase?: string | null,
+	/**  SQL › Wrapping: preserve existing breaks and wrap INSERT lists at the margin. */
+	keepExistingLineBreaks?: boolean | null,
+	wrapColumns?: boolean | null,
+	wrapValues?: boolean | null,
+	alignColumns?: boolean | null,
 	/**
 	 *  Java: organize imports switches to a wildcard import once this many
 	 *  classes of one package are used (jdtls `starThreshold`; IDEA's default
@@ -15418,6 +15443,11 @@ export type LanguageCodeStyle_Serialize = {
 	keywordCase?: string | null,
 	/**  SQL › Case › Identifiers (unquoted names): `upper` | `lower` | `keep`. */
 	identifierCase?: string | null,
+	/**  SQL › Wrapping: preserve existing breaks and wrap INSERT lists at the margin. */
+	keepExistingLineBreaks?: boolean | null,
+	wrapColumns?: boolean | null,
+	wrapValues?: boolean | null,
+	alignColumns?: boolean | null,
 	/**
 	 *  Java: organize imports switches to a wildcard import once this many
 	 *  classes of one package are used (jdtls `starThreshold`; IDEA's default
@@ -19147,6 +19177,11 @@ export type ProjectRoots = {
 	roots: SourceFolder[],
 	/**  Every auto-detected root, including ones the user overrode or unmarked. */
 	detected: SourceFolder[],
+	/**
+	 *  Folders of the Maven modules linked from outside the project (absolute), whose roots are in
+	 *  `detected` too. Only the `project_roots` command fills them in.
+	 */
+	linkedModules: IpcPath[],
 };
 
 export type ProjectStructureSettings = ProjectStructureSettings_Serialize | ProjectStructureSettings_Deserialize;

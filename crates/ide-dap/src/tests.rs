@@ -2851,6 +2851,7 @@ fn godot_registry(port: u16, command: &str, args: &[&str]) -> Arc<LanguageRegist
         framework_files: Vec::new(),
         formatter: None,
         scratch_template: None,
+        injections: false,
         rainbow_brackets: Default::default(),
         editing: Default::default(),
         tree_sitter: None,

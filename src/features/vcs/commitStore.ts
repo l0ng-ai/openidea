@@ -156,6 +156,7 @@ export function sameCommitDraft(a: CommitState, b: CommitState): boolean {
     a.amendPreview === b.amendPreview &&
     a.amendTarget === b.amendTarget &&
     a.checks === b.checks &&
+    a.dialogList === b.dialogList &&
     a.excludedStagedRepos === b.excludedStagedRepos &&
     a.groupByRepo === b.groupByRepo &&
     a.excludedHunks === b.excludedHunks &&

@@ -2,8 +2,9 @@ import { create } from "zustand";
 import clsx from "clsx";
 import { useTx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
-import type { RootFolder } from "@/platform/languageSettings";
-import { currentRoots, inFileSet, type ProjectFileSet } from "@/platform/projectRoots";
+import { normalizeFolder, type RootFolder } from "@/platform/languageSettings";
+import { currentRoots, inFileSet, projectRelative, type ProjectFileSet } from "@/platform/projectRoots";
+import { isModuleFile } from "@/editor/api";
 import { IconButton, Select } from "@/ui";
 import type { Usage, UsageScope } from "./usages";
 import styles from "./UsageAccessFilter.module.css";
@@ -95,8 +96,10 @@ export function filterUsageAccess(
   fileSet: ProjectFileSet = "all",
   roots: readonly RootFolder[] = fileSet === "all" ? [] : currentRoots(),
 ): Usage[] {
+  // A library below a linked module's folder is no part of the project.
+  const relative = (path: string) => projectRelative(path) ?? (isModuleFile(path) ? normalizeFolder(path) : null);
   return items.filter((u) => {
-    if (fileSet !== "all" && !inFileSet(fileSet, u.path, roots)) return false;
+    if (fileSet !== "all" && !inFileSet(fileSet, u.path, roots, relative(u.path))) return false;
     if (isImportStatement(u) && !options.imports) return false;
     // Old categories and ordinary LSP locations are unclassified. Never infer
     // access from an accessor name/category or silently hide unknown entries.
