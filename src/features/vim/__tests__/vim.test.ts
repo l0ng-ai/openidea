@@ -699,6 +699,30 @@ describe("Vim engine", () => {
     }
   });
 
+  it("hides the block cursor while the editor is not focused", async () => {
+    const view = makeView();
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    try {
+      const frame = () => new Promise((r) => setTimeout(r, 30));
+      vi.spyOn(view, "coordsAtPos").mockReturnValue(new DOMRect(0, 0, 8, 16));
+      const cursor = () => view.dom.querySelector<HTMLElement>(".cm-fat-cursor");
+      view.focus();
+      await until(() => view.dom.classList.contains("cm-focused"));
+      await frame();
+      expect(cursor()).not.toBeNull();
+      expect(getComputedStyle(cursor()!).display).not.toBe("none");
+      hasFocus.mockReturnValue(false);
+      window.dispatchEvent(new Event("blur"));
+      await until(() => !view.dom.classList.contains("cm-focused"));
+      await frame();
+      expect(cursor()).not.toBeNull();
+      expect(getComputedStyle(cursor()!).display).toBe("none");
+    } finally {
+      hasFocus.mockRestore();
+      view.destroy();
+    }
+  });
+
   it("publishes the mode and leaves Insert mode on the Escape that closes a popup", () => {
     let popupOpen = true;
     const closePopup = Prec.highest(

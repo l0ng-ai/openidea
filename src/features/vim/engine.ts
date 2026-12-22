@@ -409,8 +409,8 @@ const modeTracker = (ctx?: EditorDocContext) =>
   });
 
 /**
- * WebKitGTK keeps the cursor layer's unfocused outline painted after a focus class change: the
- * focused block cursor then blinks between solid and hollow. Recreate the block cursor element
+ * WebKitGTK keeps the cursor layer's unfocused style painted after a focus class change: the
+ * focused block cursor then blinks between solid and hidden. Recreate the block cursor element
  * whenever focus changes, so the new element only ever has the current focus style.
  */
 function resetVimBlockCursor(view: EditorView) {
@@ -463,9 +463,10 @@ const vimTheme = EditorView.theme({
   "&.cm-focused > .cm-scroller > .cm-vimCursorLayer .cm-fat-cursor:not([style*='color: transparent'])": {
     color: "var(--bg-editor, var(--bg-island, var(--bg-app))) !important",
   },
+  // An unfocused editor shows no caret, as CodeMirror hides its native one; the package's hollow
+  // outline would otherwise stay visible at the last position when focus moves to a tool window.
   "&:not(.cm-focused) > .cm-scroller > .cm-vimCursorLayer .cm-fat-cursor": {
-    background: "none",
-    outline: `1px solid ${caret}`,
+    display: "none",
   },
   ".cm-vim-panel": {
     padding: "2px 10px",
