@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ComponentType } from "react";
 import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { DEFAULT_DEPLOYMENT_SERVER } from "@/platform/remoteSettings";
@@ -9,11 +10,7 @@ import { stagedValue, useSettingsDialog } from "../model/staging";
 import { DEPLOYMENT_PAGES } from "../pages/deployment";
 import { preloadBuiltinPage } from "../pages/lazyPage";
 
-const server = (id: string, name: string) => ({
-  ...DEFAULT_DEPLOYMENT_SERVER,
-  id,
-  name,
-});
+const server = (id: string, name: string) => ({ ...DEFAULT_DEPLOYMENT_SERVER, id, name });
 let scope: "project" | "global" = "project";
 const CONTEXTS = {
   project: { pageId: "build.deployment", scope: "project" },
@@ -24,20 +21,9 @@ beforeAll(() => preloadBuiltinPage("build.deployment"));
 
 beforeEach(() => {
   scope = "project";
-  const base = structuredClone(DEFAULT_SETTINGS) as typeof DEFAULT_SETTINGS & {
-    deployment: Record<string, unknown>;
-  };
-  base.deployment = {
-    ...base.deployment,
-    servers: [server("a", "Alpha"), server("b", "Beta")],
-    defaultServer: "a",
-  };
-  useSettingsDialog.setState({
-    base,
-    globalBase: structuredClone(base),
-    staged: {},
-    query: "",
-  });
+  const base = structuredClone(DEFAULT_SETTINGS) as typeof DEFAULT_SETTINGS & { deployment: Record<string, unknown> };
+  base.deployment = { ...base.deployment, servers: [server("a", "Alpha"), server("b", "Beta")], defaultServer: "a" };
+  useSettingsDialog.setState({ base, globalBase: structuredClone(base), staged: {}, query: "" });
 });
 afterEach(() => {
   act(() => useContextMenuStore.setState({ menu: null }));
@@ -93,20 +79,14 @@ it("only adds from the empty part of the list", () => {
   expect(labels).toEqual(["Add"]);
 });
 
-const group = (id: string, name: string, servers: string[]) => ({
-  id,
-  name,
-  servers,
-});
+const group = (id: string, name: string, servers: string[]) => ({ id, name, servers });
 const withGroups = (groups: ReturnType<typeof group>[]) =>
   act(() =>
     useSettingsDialog.setState((s) => ({
-      base: {
-        ...s.base,
-        deployment: { ...s.base.deployment, groups },
-      } as typeof s.base,
+      base: { ...s.base, deployment: { ...s.base.deployment, groups } } as typeof s.base,
     })),
   );
+const addSubmenu = () => (menuItem("Add") as unknown as { submenu: { label: string; run: () => void }[] }).submenu;
 const members = () =>
   (staged("deployment.groups") as { id: string; servers: string[] }[]).map((g) => [g.id, g.servers]);
 
@@ -147,25 +127,14 @@ it("Add › Server on a group's menu puts the new server in that group; elsewher
   withGroups([group("g1", "Web", ["a"])]);
   renderList();
   fireEvent.contextMenu(screen.getByRole("option", { name: /Web/ }));
-  const addGroupItems = (
-    menuItem("Add") as unknown as {
-      submenu: { label: string; run: () => void }[];
-    }
-  ).submenu;
+  const addGroupItems = addSubmenu();
   act(() => addGroupItems.find((i) => i.label === "Server")!.run());
-  const servers = staged("deployment.servers") as {
-    id: string;
-    name: string;
-  }[];
+  const servers = staged("deployment.servers") as { id: string; name: string }[];
   expect(servers).toHaveLength(3);
   expect(members()).toEqual([["g1", ["a", servers[2]!.id]]]);
 
   fireEvent.contextMenu(screen.getByRole("option", { name: /Alpha/ }));
-  const plain = (
-    menuItem("Add") as unknown as {
-      submenu: { label: string; run: () => void }[];
-    }
-  ).submenu;
+  const plain = addSubmenu();
   act(() => plain.find((i) => i.label === "Server")!.run());
   expect(members()).toEqual([["g1", ["a", servers[2]!.id]]]);
 });
@@ -178,6 +147,27 @@ it("removing a member server drops it from groups; renaming a group keeps member
   expect(members()).toEqual([["g1", ["b"]]]);
   fireEvent.mouseDown(screen.getByRole("option", { name: /Beta/ }));
   expect(screen.getByRole("checkbox", { name: "Web" })).toBeChecked();
+});
+
+it("renaming a group keeps its members and the server's checkbox shows the new name", () => {
+  withGroups([group("g1", "Web", ["a"])]);
+  renderList();
+  fireEvent.mouseDown(screen.getByRole("option", { name: /Web/ }));
+  fireEvent.change(screen.getByRole("textbox", { name: /Name/ }), { target: { value: "Frontend" } });
+  expect(members()).toEqual([["g1", ["a"]]]);
+  fireEvent.mouseDown(screen.getByRole("option", { name: /Alpha/ }));
+  expect(screen.getByRole("checkbox", { name: "Frontend" })).toBeChecked();
+});
+
+it("ticks a group from the keyboard", async () => {
+  withGroups([group("g1", "Web", [])]);
+  renderList();
+  fireEvent.mouseDown(screen.getByRole("option", { name: /Alpha/ }));
+  const box = screen.getByRole("checkbox", { name: "Web" });
+  box.focus();
+  expect(box).toHaveFocus();
+  await userEvent.keyboard(" ");
+  expect(members()).toEqual([["g1", ["a"]]]);
 });
 
 it("edits membership in the Global scope too, and staged edits are discarded by Cancel", () => {

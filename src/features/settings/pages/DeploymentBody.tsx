@@ -135,11 +135,7 @@ function RemoteFolderDialog({
   const [path, setPath] = useState(initial.trim() || "~");
   const [draft, setDraft] = useState(path);
   const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<{
-    key: string;
-    folders?: RemoteEntry[];
-    error?: unknown;
-  } | null>(null);
+  const [result, setResult] = useState<{ key: string; folders?: RemoteEntry[]; error?: unknown } | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const connectionKey = JSON.stringify(connection);
   const key = `${path}\n${attempt}`;
@@ -202,12 +198,7 @@ function RemoteFolderDialog({
       width={520}
       buttons={[
         { label: "Cancel", role: "cancel" },
-        {
-          label: "OK",
-          role: "default",
-          disabled: !!error || chosen === "~",
-          onClick: () => onChoose(chosen),
-        },
+        { label: "OK", role: "default", disabled: !!error || chosen === "~", onClick: () => onChoose(chosen) },
       ]}
     >
       <div className={styles.chooser}>
@@ -585,11 +576,7 @@ function MappingsTab({
     if (!projectRoot) return;
     const current = mappings[i]?.local.trim() ?? "";
     const start = isAbsolute(current) ? current : current ? `${projectRoot}/${current}` : projectRoot;
-    const picked = await choosePath({
-      directory: true,
-      title: "Choose Folder",
-      defaultPath: start,
-    });
+    const picked = await choosePath({ directory: true, title: "Choose Folder", defaultPath: start });
     const rel = picked === null ? null : folderWithin(projectRoot, picked);
     if (rel !== null) set(i, { local: rel });
   };
@@ -874,20 +861,9 @@ export function DeploymentServersEditor() {
       run: () => setDefaultServer(id),
     });
     showContextMenu(e, [
-      {
-        label: "Add",
-        icon: "plus",
-        submenu: target?.kind === "group" ? addItemsFor(target.id) : addItems,
-      },
+      { label: "Add", icon: "plus", submenu: target?.kind === "group" ? addItemsFor(target.id) : addItems },
       ...(server
-        ? [
-            {
-              label: "Duplicate",
-              icon: "copy",
-              run: () => add(server),
-            } as MenuItem,
-            defaultItem(server.id),
-          ]
+        ? [{ label: "Duplicate", icon: "copy", run: () => add(server) } as MenuItem, defaultItem(server.id)]
         : []),
       ...(target?.kind === "group" ? [defaultItem(target.id)] : []),
       { kind: "separator" },
