@@ -107,6 +107,37 @@ describe("copy reference", () => {
     ).toBe("com.acme.util.Svc#get");
   });
 
+  it.each([
+    ["kotlin", "package com.acme.`in`.api\n", "com.acme.in.api.Svc#get"],
+    ["scala", "package com.acme.`type`\n", "com.acme.type.Svc#get"],
+    ["kotlin", "package `my app`.api // `x`\n", "my app.api.Svc#get"],
+    ["kotlin", '@file:JvmName("S")\n\npackage com.магазин.été\n', "com.магазин.été.Svc#get"],
+    ["java", "package com.acme.größe;\n", "com.acme.größe.Svc#get"],
+    ["groovy", "package com.my$app\n", "com.my$app.Svc#get"],
+    ["go", "package größe\n", "größe.Svc.get"],
+    ["php", "<?php\nnamespace App\\Größe;\n", "\\App\\Größe\\Svc::get"],
+  ])("keeps every segment of a %s package: %j", (language, text, reference) => {
+    expect(qualifiedReference({ ...base, language, path: "/p/src/Svc.x", text, chain: ["Svc", "get"] })).toBe(
+      reference,
+    );
+  });
+
+  it.each([
+    ["kotlin", "/*\n package `api` holds x\n*/\npackage com.acme\n", "com.acme.Svc#get"],
+    ["java", "/*\n  package является частью проекта\n*/\n/* a */ package com.acme;\n", "com.acme.Svc#get"],
+    ["go", "/*\npackage größe is old\n*/\npackage server\n", "server.Svc.get"],
+    ["php", "<?php\n/*\nnamespace Größe;\n*/\nnamespace App;\n", "\\App\\Svc::get"],
+    // `/*` in a `#` comment or in quotes opens no comment.
+    ["php", "<?php\n# Handles /api/* routes\nnamespace App;\n/** Doc */\nclass Svc {}", "\\App\\Svc::get"],
+    ["kotlin", '@file:Suppress("/*", "\\"//")\npackage com.acme\n/** Doc */\nclass Svc', "com.acme.Svc#get"],
+    ["groovy", "@Foo('/*')\npackage com.acme\n/** Doc */\nclass Svc", "com.acme.Svc#get"],
+    ["kotlin", "package com.`c#`.api\n", "com.c#.api.Svc#get"],
+  ])("doesn't take a %s package from a comment: %j", (language, text, reference) => {
+    expect(qualifiedReference({ ...base, language, path: "/p/src/Svc.x", text, chain: ["Svc", "get"] })).toBe(
+      reference,
+    );
+  });
+
   it("strips a language server's signature from a callable's name", () => {
     expect(declaredName({ name: "getUserById(int)", kind: "method" })).toBe("getUserById");
     expect(declaredName({ name: "UserService(int)", kind: "constructor" })).toBe("UserService");
