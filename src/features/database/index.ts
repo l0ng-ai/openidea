@@ -49,6 +49,7 @@ import { parseJetbrainsDataSources } from "./jetbrainsDataSources";
 import { offerProjectDataSources } from "./projectDataSources";
 import { DB_CONSOLES_ROOT, SQL_LANGUAGE } from "./sqlLanguage";
 import { TABLE_KIND, tableTitle, type TableRef } from "./tableInput";
+import { installTableNavigation } from "./tableNavigation";
 import { DIAGRAM_KIND, diagramTitle } from "./erDiagram";
 import { isCsvPath } from "./csv";
 import { CSV_PREVIEW_KIND, csvPreviewInput } from "./csvPreview";
@@ -383,6 +384,7 @@ export function activate(): () => void {
         catalogs: {},
         schemas: {},
         tables: {},
+        ddlFiles: {},
         tableSizes: {},
         details: {},
         objects: {},
@@ -431,6 +433,7 @@ export function activate(): () => void {
     watchConsoleSessions(),
     watchIdleConnections(),
     installTableEditorFocus(),
+    installTableNavigation(),
     installValueEditorActions(),
     installCellActions(),
     registerResultTabActions(),
