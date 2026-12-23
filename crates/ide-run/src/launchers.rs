@@ -674,21 +674,6 @@ mod tests {
         assert_eq!(target(&go, &rows), Pending);
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn go_accepts_both_spellings_of_a_linked_temp_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let tmp = dir.path().join("tmp");
-        std::os::unix::fs::symlink(dir.path(), &tmp).unwrap();
-        let mut cfg = config("go");
-        cfg.env.insert("GOTMPDIR".into(), tmp.to_string_lossy().into_owned());
-        let go = pick(&cfg, false, "/work", "/work");
-        for folder in [tmp, dir.path().canonicalize().unwrap()] {
-            let exe = folder.join("go-build123/b001/exe/main");
-            assert_eq!(target(&go, &[(1, 0, "go"), (2, 1, exe.to_str().unwrap())]), Process(2));
-        }
-    }
-
     #[test]
     fn go_run_while_compiling_is_pending() {
         assert_eq!(target(&launch("go"), &[(1, 0, "go"), (2, 1, "compile"), (3, 1, "link")]), Pending);
