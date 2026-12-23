@@ -78,6 +78,7 @@ import {
 import { lineLiteralAt } from "./literals";
 import { linkedTags } from "./linkedTags";
 import { emptyTag } from "./emptyTag";
+import { splitTag } from "./splitTag";
 import { tagAttributes } from "./tagAttributes";
 import { textDrag } from "./textDrag";
 import { splitStringPaste, stringClipboard } from "./stringClipboard";
@@ -1124,6 +1125,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   // Token-based modes (ERB, Blade) have no syntax tree, so they stay out.
   if (!o.readOnly && k.simultaneousTagEditing && MARKUP_LANGUAGES.has(o.language ?? "")) out.push(linkedTags);
   if (!o.readOnly && o.language && MARKUP_LANGUAGES.has(o.language)) out.push(tagAttributes, emptyTag(o.language));
+  if (!o.readOnly && o.language) out.push(splitTag(o.language));
   if (!o.readOnly && k.reformatBlockOnTypingBrace) {
     const cs = prefs.codeStyle;
     out.push(

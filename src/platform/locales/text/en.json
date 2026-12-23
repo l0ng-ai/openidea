@@ -6247,6 +6247,7 @@
   "Specified": "Specified",
   "Specified Activity": "Specified Activity",
   "Split": "Split",
+  "Split current tag": "Split current tag",
   "Spring Boot {version}": "Spring Boot {version}",
   "Spring dependencies in pom.xml": "Spring dependencies in pom.xml",
   "Spring request mappings": "Spring request mappings",
