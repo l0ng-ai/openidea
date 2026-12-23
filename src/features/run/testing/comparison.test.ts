@@ -106,6 +106,108 @@ describe("parseComparison", () => {
     });
   });
 
+  const compare = (output: string) => parseComparison(output.split("\n"));
+
+  it("xUnit", () => {
+    expect(compare("Assert.Equal() Failure: Values differ\nExpected: 1\nActual:   2")).toEqual({
+      expected: "1",
+      actual: "2",
+    });
+    // The arrows point at the first difference.
+    const strings = [
+      "Assert.Equal() Failure: Strings differ",
+      "              ↓ (pos 2)",
+      'Expected: "a\\nb\\nc"',
+      'Actual:   "a\\nx\\nc"',
+      "              ↑ (pos 2)",
+    ];
+    expect(parseComparison(strings)).toEqual({ expected: '"a\\nb\\nc"', actual: '"a\\nx\\nc"' });
+    // The test's own output comes after the failure.
+    expect(compare("Expected: 3\nActual:   2\n   at X.T.Int()\nReceived: order-1")).toEqual({
+      expected: "3",
+      actual: "2",
+    });
+    expect(compare("Assert.NotEqual() Failure: Values are equal\nExpected: Not 1\nActual:       1")).toBeNull();
+    expect(compare("Assert.InRange() Failure: Value not in range\nRange:  (1 - 3)\nActual: 5")).toBeNull();
+  });
+
+  it("NUnit", () => {
+    expect(compare("  Assert.That(value, Is.EqualTo(1))\n  Expected: 1\n  But was:  2\n")).toEqual({
+      expected: "1",
+      actual: "2",
+    });
+    const strings = '  Strings differ at index 1.\n  Expected: "abc"\n  But was:  "axc"\n  ------------^\n';
+    expect(compare(strings)).toEqual({ expected: '"abc"', actual: '"axc"' });
+  });
+
+  it("NUnit conditions and objects of several lines are no values", () => {
+    expect(compare("  Expected: greater than 5\n  But was:  1")).toBeNull();
+    expect(compare("  Expected: not equal to 1\n  But was:  1")).toBeNull();
+    expect(compare('  Expected: String containing "x"\n  But was:  "abc"')).toBeNull();
+    expect(
+      compare("  Expected: <System.ArgumentException>\n  But was:  <System.Exception: b\n   at N.T.F()>"),
+    ).toBeNull();
+    expect(compare("  Expected: null\n  But was:  <N.Point>")).toEqual({ expected: "null", actual: "<N.Point>" });
+  });
+
+  it("MSTest", () => {
+    const older = "Assert.AreEqual failed. Expected:<3>. Actual:<2>. ";
+    expect(compare(older)).toEqual({ expected: "3", actual: "2" });
+    const newer = `Assert.AreEqual failed. Expected:<List<int> (System.String)>. Actual:<5 (System.Int32)>. 'expected' expression: '"List<int>"', 'actual' expression: '5'.`;
+    expect(compare(newer)).toEqual({ expected: "List<int> (System.String)", actual: "5 (System.Int32)" });
+    expect(compare("Assert.AreEqual failed. Expected:<a\nb>. Actual:<a\nc>. note")).toEqual({
+      expected: "a\nb",
+      actual: "a\nc",
+    });
+    expect(compare("Assert.AreEqual failed. Expected:<<b>a</b>. x>. Actual:<<b>b</b>. x>. ")).toEqual({
+      expected: "<b>a</b>. x",
+      actual: "<b>b</b>. x",
+    });
+    expect(compare("Assert.AreEqual failed. Expected:<1>. Actual:<2>. 'expected' expression: '1'. custom")).toEqual({
+      expected: "1",
+      actual: "2",
+    });
+    const strings = 'Assert.AreEqual failed.\nExpected: "abc"\nBut was:  "axc"\n------------^';
+    expect(compare(strings)).toEqual({ expected: '"abc"', actual: '"axc"' });
+    expect(compare("Assert.AreNotEqual failed. Expected any value except:<1>. Actual:<1>. ")).toBeNull();
+  });
+
+  it("Minitest", () => {
+    expect(compare("custom.\nExpected: 1\n  Actual: 2")).toEqual({ expected: "1", actual: "2" });
+    expect(compare("Expected 5 to be nil.")).toBeNull();
+  });
+
+  it("Minitest's diff of long and multi-line values", () => {
+    expect(compare('--- expected\n+++ actual\n@@ -1,4 +1,4 @@\n "a\n-b\n+x\n c\n "\n\nNext: failure')).toEqual({
+      expected: '"a\nb\nc\n"',
+      actual: '"a\nx\nc\n"',
+    });
+    // The values may hold what other frameworks print.
+    expect(
+      compare("--- expected\n+++ actual\n@@ -1,5 +1,5 @@\n Expected: 1\n Actual: 2\n left: 1\n right: 2\n-a\n+b"),
+    ).toEqual({
+      expected: "Expected: 1\nActual: 2\nleft: 1\nright: 2\na",
+      actual: "Expected: 1\nActual: 2\nleft: 1\nright: 2\nb",
+    });
+    expect(compare("--- expected\n+++ actual\n@@ -1,2 +1,2 @@\n-a\n+x\n b\n@@ -9 +9,2 @@\n i\n+y")).toEqual({
+      expected: "a\nb\n@@ -9 +9,2 @@\ni",
+      actual: "x\nb\n@@ -9 +9,2 @@\ni\ny",
+    });
+    expect(compare("--- expected\n+++ actual\nno diff")).toBeNull();
+    // The middle of a long output is left out.
+    expect(compare("--- expected\n+++ actual\n@@ -1,3 +1,3 @@\n-a\n… 4 lines not shown …\n+z")).toBeNull();
+  });
+
+  it("no pair without the line of the other value right after", () => {
+    expect(compare("Expected: 1\nlog\nActual: 2")).toBeNull();
+    expect(compare("Actual: 2\nExpected: 1")).toBeNull();
+    expect(compare("Expected:\nActual: 2")).toBeNull();
+  });
+
+  it("a runner's own message wins over a pair the test printed", () => {
+    expect(compare("Expected: 1\nActual: 2\nE       assert 3 == 4")).toEqual({ expected: "4", actual: "3" });
+  });
+
   it("doctest", () => {
     const output = [
       "Failed example:",

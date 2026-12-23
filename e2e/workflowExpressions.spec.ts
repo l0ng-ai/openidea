@@ -10,7 +10,7 @@ const TEXT = `jobs:
       - run: echo 
 `;
 
-test("contexts complete in a GitHub workflow's expressions", async ({ workbench: page }) => {
+test("contexts and functions complete in a GitHub workflow's expressions", async ({ workbench: page }) => {
   await stubDesktop(page);
   await page.evaluate(
     async ({ path, text }) => {
@@ -38,4 +38,11 @@ test("contexts complete in a GitHub workflow's expressions", async ({ workbench:
   await expect(options).toHaveText(["version"]);
   await options.click();
   await expect(editor.locator(".cm-line").nth(6)).toHaveText("      - run: echo ${{ steps.meta.outputs.version}}");
+  await page.keyboard.type(" && conta");
+  await expect(options).toHaveText(["contains(search, item)"]);
+  await options.click();
+  await page.keyboard.type("env.A");
+  await expect(editor.locator(".cm-line").nth(6)).toHaveText(
+    "      - run: echo ${{ steps.meta.outputs.version && contains(env.A)}}",
+  );
 });

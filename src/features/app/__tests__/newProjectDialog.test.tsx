@@ -516,3 +516,49 @@ describe("File › New Project… Xcode Project", () => {
     expect(screen.getByRole("option", { name: "Framework" })).toHaveAttribute("aria-selected", "true");
   });
 });
+
+describe("the wizard with one generator (a solution's Add New Project…)", () => {
+  const solutionField: Field = {
+    ...text("solution", "Create solution", "true"),
+    kind: { type: "checkbox" },
+  };
+  const preset = { title: "Add New Project", generator: "dotnet-new", values: { solution: "existing", sdk: "" } };
+  beforeEach(() => {
+    localStorage.clear();
+    mocks.freeName.mockImplementation(() => ok("untitled"));
+    mocks.taken.mockImplementation(() => ok(false));
+    mocks.options.mockImplementation(() =>
+      ok([choiceField("template", "Template:", [["classlib", "Class Library"]], "classlib"), solutionField]),
+    );
+    mocks.create.mockImplementation(() => ok("/work/shop/Lib"));
+  });
+  afterEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+  });
+
+  it("shows only that generator's open fields and sends the fixed ones", async () => {
+    const onCreated = vi.fn(async () => {});
+    render(<NewProjectDialog preset={preset} location="/work/shop" onClose={() => {}} onCreated={onCreated} />);
+    expect(screen.getByRole("dialog", { name: "Add New Project" })).toBeTruthy();
+    await screen.findByText("Class Library");
+    expect(screen.queryByRole("listbox", { name: "Generators" })).toBeNull();
+    for (const label of ["Create solution", "Create Git repository"])
+      expect(screen.queryByRole("checkbox", { name: label })).toBeNull();
+    expect(screen.queryByText("SDK version:")).toBeNull();
+
+    fireEvent.change(nameInput(), { target: { value: "Lib" } });
+    await waitFor(() => expect(createButton().hasAttribute("disabled")).toBe(false));
+    fireEvent.click(createButton());
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith("/work/shop/Lib"));
+    expect(mocks.create.mock.calls[0]![0]).toEqual({
+      generator: "dotnet-new",
+      location: "/work/shop",
+      name: "Lib",
+      git: false,
+      values: { template: "classlib", solution: "existing", sdk: "" },
+    });
+    // The next New Project does not start in the solution's folder.
+    expect(localStorage.getItem("openidea.newProject.location")).toBeNull();
+  });
+});

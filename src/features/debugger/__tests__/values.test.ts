@@ -94,6 +94,39 @@ describe("frames", () => {
     expect(isLibraryFrame(frame(1, "/elsewhere/a.py"), root)).toBe(true);
   });
 
+  it.each([
+    "/usr/src/app",
+    "/opt/shop",
+    "/Library/WebServer/Documents/shop",
+    "/home/me/go/pkg/mod/example.com/lib@v1.2.0",
+  ])("shows the frames of a project in %s", (dir) => {
+    expect(isLibraryFrame(frame(1, `${dir}/src/a.py`), dir)).toBe(false);
+    expect(isLibraryFrame(frame(1, `${dir}/node_modules/x/i.js`), dir)).toBe(true);
+    expect(isLibraryFrame(frame(1, `${dir}/.venv/lib/python3.12/site-packages/x.py`), dir)).toBe(true);
+    expect(isLibraryFrame(frame(1, `${dir}-other/a.py`), dir)).toBe(true);
+    expect(isLibraryFrame(frame(1, "/usr/lib/python3/x.py"), dir)).toBe(true);
+  });
+
+  it("shows the frames of a project's own usr folder", () => {
+    expect(isLibraryFrame(frame(1, "/proj/usr/share/a.py"), root)).toBe(false);
+  });
+
+  it.each([
+    ["/home/me/go", "/home/me/go/pkg/mod/example.com/lib@v1.2.0/a.go"],
+    ["/home/me/.cargo", "/home/me/.cargo/registry/src/index/serde-1.0.0/lib.rs"],
+    ["/home/me/go/pkg/mod/lib@v1.2.0", "/home/me/go/pkg/mod/lib@v1.2.0/go/pkg/mod/x/a.go"],
+    ["/w/node_modules", "/w/node_modules/node_modules/x/i.js"],
+  ])("detects packages below the project folder %s", (dir, path) => {
+    expect(isLibraryFrame(frame(1, path), dir)).toBe(true);
+    expect(isLibraryFrame(frame(1, `${dir}/src/a.go`), dir)).toBe(false);
+  });
+
+  it("detects library frames without a project folder", () => {
+    expect(isLibraryFrame(frame(1, "/usr/lib/python3/x.py"), null)).toBe(true);
+    expect(isLibraryFrame(frame(1, "/home/me/node_modules/x/i.js"), null)).toBe(true);
+    expect(isLibraryFrame(frame(1, "/home/me/a.py"), null)).toBe(false);
+  });
+
   it("collapses runs of library frames but keeps the top and selected frames", () => {
     const frames = [
       frame(1, "/proj/a.py"),

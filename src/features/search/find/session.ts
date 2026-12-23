@@ -186,6 +186,8 @@ export class FindSession {
 /** Flat result rows (one per matching line) as shown by the popup. */
 export interface MatchRow {
   key: string;
+  /** The file's entry in the results. */
+  file: FileMatches;
   path: string;
   relPath: string;
   line: number;
@@ -217,6 +219,7 @@ export function matchRows(files: readonly FileMatches[]): MatchRow[] {
       rows.push({
         // A long line comes in several windows: the column tells them apart.
         key: `${f.path}:${m.line}:${first[0] + m.textOffset}`,
+        file: f,
         path: f.path,
         relPath: f.relPath,
         line: m.line,
