@@ -633,7 +633,7 @@ describe("postfix customization and expression types", () => {
     const v = await editor("typescript", "ready.when");
     expect(expandPostfixAtCaret(v)).toBe(true);
     await tick();
-    expect(v.state.doc.toString()).toBe("when (ready) {");
+    expect(v.state.doc.toString()).toBe("when (ready) {}");
     v.destroy();
 
     resetPostfixOverride("ts.if");
