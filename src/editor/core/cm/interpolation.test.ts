@@ -104,6 +104,40 @@ describe("frontend string interpolation", () => {
   });
 
   it.each([
+    ["Kotlin", '"""say "hi""""'],
+    ["Kotlin", '""""a""""'],
+    ["Kotlin", '"""a\n""""'],
+    ["Scala", '"""say "hi""""'],
+    ["Scala", 's"""say "hi""""'],
+    ["Groovy", '"""say "hi""""'],
+  ])("%s ends a raw string at the last of its closing quotes in %s", async (mode, literal) => {
+    const out = await tokens(mode, `f(${literal}, 1)\nval after = 2`);
+    const string = out.filter((t) => t.style === "tok-string");
+    const from = literal.indexOf('"');
+    expect(string.map((t) => t.text).join("")).toBe(literal.slice(from).replace("\n", ""));
+    expect(out.filter((t) => t.style === "tok-number").map((t) => t.text)).toEqual(["1", "2"]);
+  });
+
+  it("still ends a Kotlin raw string before a following string", async () => {
+    const out = await tokens("Kotlin", 'f("""a""", "b", """""", "", 1)');
+    expect(out).toContainEqual(expect.objectContaining({ text: "1", style: "tok-number" }));
+    const strings = out.filter((t) => t.style === "tok-string").map((t) => t.text);
+    expect(strings.join("")).toBe('"""a""""b"""""""""');
+  });
+
+  it.each([
+    ["raw", '$$"""{"$schema": "$$id", "$$$tail": $${n + 1}, "${x}": 5}"""'],
+    ["single-line", '$$"{$schema: $$id, $$$tail: $${n + 1}, ${x}: 5}"'],
+  ])("substitutes only after as many dollars as a Kotlin %s string starts with", async (_, literal) => {
+    const out = await tokens("Kotlin", `val s = ${literal}\nval after = 2`);
+    const code = (text: string) => out.filter((t) => t.text === text && !t.style.includes("string")).length;
+    expect([code("id"), code("tail"), code("n"), code("schema"), code("x")]).toEqual([1, 1, 1, 0, 0]);
+    expect(out.filter((t) => t.style === "tok-number").map((t) => t.text)).toEqual(["1", "2"]);
+    expect(out.some((t) => t.text.includes("$schema") && t.style === "tok-string")).toBe(true);
+    expect(out.some((t) => t.text.endsWith("$") && t.style === "tok-string")).toBe(true);
+  });
+
+  it.each([
     ["Kotlin", '"\\$name \\${value}"'],
     ["Scala", '"$name ${value}"'],
     ["Scala", 's"$$name"'],
