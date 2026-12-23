@@ -19,6 +19,7 @@ pub mod archive;
 mod bundled;
 mod dotnet;
 pub mod formatter;
+pub mod go_fix;
 pub mod jdk;
 pub mod mirror;
 mod moved_venv;

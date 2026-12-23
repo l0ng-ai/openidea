@@ -77,6 +77,8 @@ export interface CommitSettingsValid {
   cleanup: boolean;
   /** Apply Ruff's safe lint fixes before composing the commit, independently of formatting. */
   fixOnCommit: boolean;
+  /** Apply the fixes `go fix` suggests to Go files before composing the commit. */
+  goFix: boolean;
   blankLineAfterSubject: boolean;
   limitSubject: boolean;
   subjectLimit: number;
@@ -389,6 +391,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
       optimizeImports: false,
       cleanup: false,
       fixOnCommit: false,
+      goFix: false,
       blankLineAfterSubject: true,
       limitSubject: true,
       subjectLimit: 72,
@@ -594,6 +597,7 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
       optimizeImports: bool(c.optimizeImports, d.commit.optimizeImports),
       cleanup: bool(c.cleanup, d.commit.cleanup),
       fixOnCommit: bool(c.fixOnCommit, d.commit.fixOnCommit),
+      goFix: bool(c.goFix, d.commit.goFix),
       blankLineAfterSubject: bool(c.blankLineAfterSubject, d.commit.blankLineAfterSubject),
       limitSubject: bool(c.limitSubject, d.commit.limitSubject),
       subjectLimit: num(c.subjectLimit, d.commit.subjectLimit, L.messageLimit, true),
