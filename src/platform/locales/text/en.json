@@ -3361,6 +3361,8 @@
   "Java agents of {list} were not added: they load only in local projects.": "Java agents of {list} were not added: they load only in local projects.",
   "Java archives": "Java archives",
   "Java build process heap size (MB)": "Java build process heap size (MB)",
+  "Java build process VM options": "Java build process VM options",
+  "Added to the JVM options in .mvn/jvm.config when the IDE's javac server starts. -XX:ActiveProcessorCount=4 limits how many CPU cores it uses.": "Added to the JVM options in .mvn/jvm.config when the IDE's javac server starts. -XX:ActiveProcessorCount=4 limits how many CPU cores it uses.",
   "Java compiler output must be inside its module: {output}": "Java compiler output must be inside its module: {output}",
   "Java language level": "Java language level",
   "Java module '{value}' could not be imported because its build has errors: {problems}. Fix them, then reload the Maven or Gradle project.": "Java module '{value}' could not be imported because its build has errors: {problems}. Fix them, then reload the Maven or Gradle project.",
