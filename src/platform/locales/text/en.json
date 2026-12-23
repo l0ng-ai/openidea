@@ -3052,6 +3052,7 @@
   "In foo(bar|), typing ; gives foo(bar);|. Only when nothing but ) follows the caret; not in for headers, strings or comments.": "In foo(bar|), typing ; gives foo(bar);|. Only when nothing but ) follows the caret; not in for headers, strings or comments.",
   "In memory": "In memory",
   "In review": "In review",
+  "In the child suffix, * matches any characters, e.g. .*.tsx.": "In the child suffix, * matches any characters, e.g. .*.tsx.",
   "In use": "In use",
   "In use by a coding agent": "In use by a coding agent",
   "In-Editor Results": "In-Editor Results",

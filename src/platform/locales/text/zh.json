@@ -5574,6 +5574,7 @@
   "In foo(bar|), typing ; gives foo(bar);|. Only when nothing but ) follows the caret; not in for headers, strings or comments.": "在 foo(bar|) 中输入 ; 会得到 foo(bar);|。仅当光标后只剩 ) 时生效；for 语句头、字符串和注释中不生效。",
   "In memory": "内存",
   "In review": "审查中",
+  "In the child suffix, * matches any characters, e.g. .*.tsx.": "在子文件后缀中，* 匹配任意字符，例如 .*.tsx。",
   "In the task you're looking at.": "仅限正在查看的任务。",
   "In use": "使用中",
   "In use by a coding agent": "编程智能体正在使用",
