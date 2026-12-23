@@ -111,6 +111,8 @@ On an attribute of an XML file, **Show Context Actions** › **Replace attribute
 
 On a number in Java, JavaScript or TypeScript, **Show Context Actions** (`⌥↵` / `Alt+Enter`) writes an integer in another base (**Convert to hex**, **binary**, **octal** or **decimal**) and adds or removes the underscores between digit groups (`1000000` ↔ `1_000_000`).
 
+**Join Lines** also puts a string split over two lines back together: `"Hello, " +` with `"world"` below becomes `"Hello, world"`. It merges literals joined with `+` in Java, Kotlin, C#, Groovy, JavaScript, TypeScript, Python and Go, and literals written next to each other in Python, C and C++. Both need the same quotes and prefix, and in Kotlin, C# and Groovy no interpolation. They stay apart where one literal would have another value, as in `"a" + "b".length`.
+
 On a Java string literal with `\n` in the middle, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Break string on '\n'** splits it after each `\n` into literals joined with `+`, one per line.
 
 On a Java text block, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Replace with regular string literal** writes the same text as a string literal, or as literals joined with `+`, one per line of the text.
