@@ -184,7 +184,7 @@ Python 调试使用 debugpy。开始调试时如果缺少 debugpy，OpenIDEA 会
 
 ## 框架支持
 
-Django 有 `manage.py runserver` 和 `manage.py test` 运行配置、**Django 测试** 配置类型（目标、settings 模块、选项）、在左侧栏运行单个 `TestCase` 测试，以及调试器的 Django 模式。除下文的 Flask 和 FastAPI 外，其他框架按普通脚本或命令行入口运行。
+Django 有 `manage.py runserver` 和 `manage.py test` 运行配置、**Django 测试** 配置类型（目标、settings 模块、选项）、在左侧栏运行单个 `TestCase` 测试，以及调试器的 Django 模式。在 `Product.objects.filter(` 这样的查询中，关键字参数会补全模型的字段、关联（`brand__name`）和查找类型，这些信息读取自各应用的 `models.py` 或 `models` 包。除下文的 Flask 和 FastAPI 外，其他框架按普通脚本或命令行入口运行。
 
 ### Flask 和 FastAPI
 

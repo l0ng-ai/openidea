@@ -2,13 +2,14 @@
  * Django field lookups in Python code: in `Coffee.objects.filter(` (and `exclude`, `get`, `Q(`
  * inside them, …) the keyword completes the model's fields, `__` follows a relation to its model's
  * fields, and after a field come its lookups (`name__icontains`). Models are read from the
- * project's `models.py` files; fields and managers on instances come from basedpyright with
- * django-types.
+ * project's `models.py` files and `models` packages; fields and managers on instances come from
+ * basedpyright with django-types.
  */
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { EditorState, type Extension } from "@codemirror/state";
 import type { EditorDocContext } from "@/editor/api";
 import { call, commands } from "@/platform/ipc";
+import { ipcPath } from "@/platform/paths";
 import { callArgs, masks, pyString } from "./pyscan";
 
 export interface ModelField {
@@ -23,7 +24,7 @@ export interface ModelField {
 }
 
 export interface Model {
-  /** `app.Model`, the app being the folder of its models.py. */
+  /** `app.Model`, the app being the folder of its models.py or `models` package. */
   key: string;
   name: string;
   app: string;
@@ -60,7 +61,7 @@ const QUERIES = new Set(["filter", "exclude", "get", "get_or_create", "update_or
 
 const indent = (line: string) => line.length - line.trimStart().length;
 
-/** Model classes of a models.py (of app `app`): `class X(…):` and the fields assigned in its body. */
+/** Model classes of a models file (of app `app`): `class X(…):` and the fields assigned in its body. */
 export function parseModels(text: string, app = ""): Model[] {
   const { code, bare } = masks(text);
   const models: Model[] = [];
@@ -174,9 +175,10 @@ export function modelFields(models: readonly Model[]): Map<string, ModelField[]>
   return out;
 }
 
-/** The model key a `Model.objects` query in `app` means: that app's own model of the name first. */
-export function modelKey(fields: Map<string, ModelField[]>, name: string, app: string): string | null {
-  if (fields.has(`${app}.${name}`)) return `${app}.${name}`;
+/** The model key a `Model.objects` query in a file of `apps` means: these apps' own models of the name first. */
+export function modelKey(fields: Map<string, ModelField[]>, name: string, apps: readonly string[]): string | null {
+  const own = apps.find((app) => fields.has(`${app}.${name}`));
+  if (own !== undefined) return `${own}.${name}`;
   return [...fields.keys()].find((k) => k.slice(k.lastIndexOf(".") + 1) === name) ?? null;
 }
 
@@ -271,22 +273,89 @@ export function lookupOptions(
   return lookups([...LOOKUPS, ...extra, ...time]);
 }
 
-/** The app a file belongs to: the folder of its models.py (`shop/models.py`, `shop/views.py` → `shop`). */
-export const appOf = (path: string) => path.split("/").at(-2) ?? "";
+/**
+ * Whether a change of `path` can change the models: a models.py, a file of a `models` package,
+ * or such a package's folder (renamed or moved as a whole).
+ */
+export const isModels = (path: string) => /\/models(?:(?:\/[^/.]+)*|(?:\/.+)?\.py)$/.test(path);
 
-let cache: Promise<Map<string, ModelField[]>> | null = null;
+export interface ProjectModels {
+  /** Fields by model key. */
+  fields: Map<string, ModelField[]>;
+  /** The app folder (`/p/shop`) by folder: of a models.py, of a `models` package, and the package itself. */
+  apps: Map<string, string>;
+}
 
-/** Fields of the project's models (read once, until a models.py changes or indexing ends). */
-export function projectModels(): Promise<Map<string, ModelField[]>> {
+const folder = (path: string) => path.slice(0, path.lastIndexOf("/"));
+const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+
+/**
+ * The folders of the apps around a file, the closest first (`shop/models/product.py`,
+ * `shop/models.py`, `shop/api/views.py` → `shop`), then the file's own.
+ */
+function appFolders(path: string, apps: ReadonlyMap<string, string>): string[] {
+  const found: string[] = [];
+  for (let dir = folder(path); dir; dir = folder(dir)) if (apps.has(dir)) found.push(apps.get(dir)!);
+  return [...found, folder(path)];
+}
+
+/**
+ * The classes of `models` packages without those that aren't models but have a model's name: a
+ * package may hold a schema or form called like it.
+ */
+function packageModels(classes: readonly Model[], single: readonly Model[]): Model[] {
+  const names = new Set(["Model", "AbstractUser", "AbstractBaseUser"]);
+  const isModel = (m: Model) => m.fields.length > 0 || m.bases.some((b) => names.has(b));
+  const all = [...single, ...classes];
+  // Until a pass finds no more: a class may come before its base.
+  for (let size = 0; size !== names.size;) {
+    size = names.size;
+    for (const m of all) if (isModel(m)) names.add(m.name);
+  }
+  const taken = new Set([...single, ...classes.filter(isModel)].map((m) => m.name));
+  return classes.filter((m) => isModel(m) || !taken.has(m.name));
+}
+
+const installed = (path: string) => /\/(?:site-packages|node_modules|\.venv|venv)(?:\/|$)/.test(path);
+
+/** Project files of this name, installed packages left out. */
+const named = async (name: string) =>
+  (await call(commands.findFilesNamed(name))).map((p) => ipcPath(String(p))).filter((p) => !installed(p));
+
+/** The Python files of a package, at any depth. */
+async function pythonFiles(dir: string): Promise<string[]> {
+  const entries = await call(commands.fsReadDir(dir)).catch(() => []);
+  const found = entries.map((e) => {
+    const path = `${dir}/${e.name}`;
+    if (e.ignored || e.excluded || installed(path)) return [];
+    if (e.kind === "dir") return pythonFiles(path);
+    return path.endsWith(".py") ? [path] : [];
+  });
+  return (await Promise.all(found)).flat();
+}
+
+let cache: Promise<ProjectModels> | null = null;
+
+/** The project's models (read once, until a models file changes or indexing ends). */
+export function projectModels(): Promise<ProjectModels> {
   const read = (cache ??= (async () => {
-    const paths = (await call(commands.findFilesNamed("models.py")))
-      .map(String)
-      .filter((p) => !/\/(?:site-packages|node_modules|\.venv|venv)\//.test(p));
-    const texts = await Promise.all(paths.map((p) => call(commands.fsReadText(p)).catch(() => "")));
-    return modelFields(texts.flatMap((t, i) => parseModels(t, appOf(paths[i]!))));
-  })().catch(() => new Map<string, ModelField[]>()));
+    const [single, inits] = await Promise.all([named("models.py"), named("__init__.py")]);
+    const packages = inits.map(folder).filter((dir) => dir.endsWith("/models"));
+    const apps = new Map(single.map((p) => [folder(p), folder(p)]));
+    for (const dir of packages) apps.set(folder(dir), folder(dir)).set(dir, folder(dir));
+    const classesOf = async (path: string) => {
+      const app = basename(appFolders(path, apps)[0]!);
+      return parseModels(await call(commands.fsReadText(path)).catch(() => ""), app);
+    };
+    // The last class of a key is kept: the package itself after a build folder's copy of it.
+    const files = new Set((await Promise.all(packages.sort((a, b) => b.length - a.length).map(pythonFiles))).flat());
+    const inSingle = (await Promise.all(single.map(classesOf))).flat();
+    const inPackages = (await Promise.all([...files].filter((p) => !single.includes(p)).map(classesOf))).flat();
+    const models = [...inSingle, ...packageModels(inPackages, inSingle)];
+    return { fields: modelFields([...new Map(models.map((m) => [m.key, m])).values()]), apps };
+  })().catch(() => ({ fields: new Map<string, ModelField[]>(), apps: new Map<string, string>() })));
   // Nothing found (the index may still be building): ask again next time.
-  void read.then((models) => !models.size && cache === read && (cache = null));
+  void read.then(({ fields }) => !fields.size && cache === read && (cache = null));
   return read;
 }
 
@@ -296,8 +365,8 @@ export function lookupCompletion(path: string) {
   return async (ctx: CompletionContext): Promise<CompletionResult | null> => {
     const at = lookupAt(ctx.state.sliceDoc(Math.max(0, ctx.pos - 1000), ctx.pos));
     if (!at) return null;
-    const fields = await projectModels();
-    const key = modelKey(fields, at.model, appOf(path));
+    const { fields, apps } = await projectModels();
+    const key = modelKey(fields, at.model, appFolders(ipcPath(path), apps).map(basename));
     const options = key ? lookupOptions(fields, key, at.path) : [];
     if (ctx.aborted || !options.length) return null;
     // The whole keyword (`category__name`), so the list merges with sources completing the word.
