@@ -541,6 +541,8 @@ function scalaTargets(lines: string[]): RunTarget[] {
   let pendingTest = false;
   let depth = 0;
   let bodyDepth = 0;
+  /** Lines before this offset are the rest of a suite's heading, or a class nested in an indented body. */
+  let skipTo = 0;
   for (let i = 0; i < code.length; i++) {
     const line = code[i]!;
     const start = offset;
@@ -554,14 +556,26 @@ function scalaTargets(lines: string[]): RunTarget[] {
       if (part) pkg += part[1] + ".";
       if (trimmed.startsWith("import ")) imports += trimmed + "\n";
     }
+    if (start < skipTo) continue;
     if (suite && (before < bodyDepth || (!bodyDepth && indentOf(line) <= indentOf(code[suite.line]!))))
       suite = undefined;
-    const decl = /^(?:(?:final|sealed|private|open)\s+)*(?:class|object)\s+(\w+)\b/.exec(trimmed);
+    const decl =
+      /^(?:@[\w.]+(?:\[[^[\]]*\])?(?:\((?:[^()]|\([^()]*\))*\))?\s+)*(?:(?:final|sealed|private|open)\s+)*(?:class|object)\s+(\w+)\b/.exec(
+        trimmed,
+      );
     if (decl && before === 0) {
+      const heading = start + line.search(/\S/);
+      const body = scalaClassBody(masked, heading);
+      if (suite) {
+        skipTo = body?.end ?? 0;
+        continue;
+      }
       const name = decl[1]!;
-      bodyDepth = depth;
+      const bodyStart = body?.start ?? 0;
+      skipTo = bodyStart;
+      bodyDepth = bodyStart < offset ? depth : masked[bodyStart - 1] === "{" ? 1 : 0;
       pendingTest = false;
-      const base = /\bextends\s+([\w.]+)/.exec(trimmed)?.[1] ?? "";
+      const base = /\bextends\s+([\w.]+)/.exec(masked.slice(heading, Math.max(bodyStart, offset)))?.[1] ?? "";
       const scalaFramework =
         base.startsWith("munit.") || (base === "FunSuite" && /^import munit\./m.test(imports))
           ? "munit"
@@ -569,8 +583,7 @@ function scalaTargets(lines: string[]): RunTarget[] {
             ? "scalatest"
             : undefined;
       suite = { line: i, kind: "suite", name, path: [name], className: pkg + name, scalaFramework };
-      const body = scalaFramework === "scalatest" && scalaClassBody(masked, start + line.search(/\S/));
-      const specs = body ? scalaSpecs(text, masked, body.start, body.end) : [];
+      const specs = body && scalaFramework === "scalatest" ? scalaSpecs(text, masked, body.start, body.end) : [];
       if (specs.length) out.push(suite);
       let at = start;
       let specLine = i;
