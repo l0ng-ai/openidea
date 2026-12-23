@@ -1898,6 +1898,11 @@ export const commands = {
 } | null, IdeError>(__TAURI_INVOKE("maven_dependency_completion", { doc, offset, request })),
 	/**  Where the direct dependency `dependency` of the Maven module `pom` is declared. */
 	mavenDependencyDeclaration: (pom: string, dependency: ArtifactKey) => typedError<Location, IdeError>(__TAURI_INVOKE("maven_dependency_declaration", { pom, dependency })),
+	/**
+	 *  Duplicate `<dependency>` declarations in a Maven POM, scoped per `<dependencies>` block and
+	 *  resolved with inherited parent properties and active profiles. Cancel with `cancel_request(request)`.
+	 */
+	mavenDuplicateDependencies: (pom: string, request: RequestId) => typedError<PomDuplicateDependency[], IdeError>(__TAURI_INVOKE("maven_duplicate_dependencies", { pom, request })),
 	/**  Update direct dependencies in one undoable edit against the POM the picker displayed. */
 	mavenEditStarters: (path: string, stamp: string, selected: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("maven_edit_starters", { path, stamp, selected })),
 	/**
@@ -18949,6 +18954,26 @@ export type PomCompletionOption = {
 	/**  The text the completion inserts (`org.example.lib`, `example-lib`, `1.2.0`). */
 	label: string,
 	detail: string | null,
+};
+
+/**
+ *  A `<dependency>` element whose Maven management key (`groupId:artifactId:type[:classifier]`)
+ *  appears more than once in the same `<dependencies>` block.
+ */
+export type PomDuplicateDependency = {
+	/**  Range of the opening `<dependency>` tag (underlined by the diagnostic). */
+	openTag: Range,
+	/**  Range of the whole `<dependency>...</dependency>` element (deleted by the quick fix). */
+	element: Range,
+	/**  Human-readable Maven coordinate (`groupId:artifactId[:type][:classifier]`). */
+	coordinate: string,
+	/**
+	 *  Up to `MAX_DUPLICATE_OTHER_LINES` 1-based line numbers of other duplicate declarations
+	 *  in the same `<dependencies>` block.
+	 */
+	otherLines: number[],
+	/**  Number of additional distinct duplicate line numbers omitted beyond `other_lines`. */
+	extraOtherLines: number,
 };
 
 /**  What a go-to-declaration in a POM found, and where. */
