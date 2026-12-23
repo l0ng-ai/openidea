@@ -238,7 +238,8 @@ function defaultTabName(base?: string, desktop = false): Pick<TerminalTab, "name
       useTerminals.getState().tabs.map((t) => t.name),
       name,
     ),
-    generatedName: base === undefined && name === "Local",
+    // A "Local" the user typed is shown as typed, not translated.
+    generatedName: base === undefined && name === "Local" && !workflowSettings().terminal.tabName,
   };
 }
 

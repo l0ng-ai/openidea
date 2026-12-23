@@ -11,6 +11,25 @@ import type { EditorView } from "@codemirror/view";
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** Text right after a marker: a word, an emoji, or one opening quote or bracket (`[` opens a tag) and a word; or none. */
+const TEXT = /^(?:$|\s|(?!\[)["`\p{Ps}\p{Pi}]?[\p{L}\p{N}_]|\p{Emoji_Presentation}|\p{Emoji}\uFE0F)/u;
+/** Other symbols up to a space belong to the marker (`#'`, `//----`). */
+const SYMBOLS = /^[^\s\p{L}\p{N}_]+(?=\s|$)/u;
+
+/**
+ * The marker of a line comment: `token`, its last symbol repeated, `!` and `:` (`///`, `//!`, `#:`), and `SYMBOLS`.
+ * `null` if symbols run into a word, as in the directives `//#region` and `//@ts-ignore`.
+ */
+function lineMarker(token: string, text: string): string | null {
+  const repeat = /\w$/.test(token) ? "" : escape(token.slice(-1));
+  const marker = new RegExp(`^${escape(token)}[${repeat}!:]*`).exec(text)?.[0];
+  if (marker == null) return null;
+  const rest = text.slice(marker.length);
+  if (TEXT.test(rest)) return marker;
+  const symbols = SYMBOLS.exec(rest)?.[0];
+  return symbols ? marker + symbols : null;
+}
+
 function inComment(state: EditorState, pos: number): boolean {
   return /comment/i.test(syntaxTree(state).resolveInner(pos, 1).name);
 }
@@ -25,9 +44,8 @@ function markerOf(state: EditorState, line: Line): string | null {
   // A shebang or a block comment opened by the line token (Lua's `--[[`) isn't a line comment.
   if ((line.number === 1 && rest.startsWith("#!")) || (tokens?.block && rest.startsWith(tokens.block.open)))
     return null;
-  // `///`, `//!` and `#:` are markers of their own, not text after `//` or `#`.
-  const lineComment = tokens?.line && new RegExp(`^${escape(tokens.line)}[^\\s\\w]*`).exec(rest);
-  if (lineComment && inComment(state, at)) return indent + lineComment[0];
+  const lineComment = tokens?.line ? lineMarker(tokens.line, rest) : null;
+  if (lineComment && inComment(state, at)) return indent + lineComment;
   if (/^\*(?!\/)/.test(rest) && inComment(state, at)) return indent + "*";
   return null;
 }
@@ -38,6 +56,9 @@ function contentOf(state: EditorState, line: Line, marker: string): string | nul
   const text = line.text.slice(marker.length).trim();
   return text && !text.includes("*/") ? text : null;
 }
+
+/** Whitespace between words. Only no-break spaces (`10\u00A0km`) don't separate: they belong to the word. */
+const GAP = /\s*[^\S\u00A0\u2007\u202F\uFEFF]\s*/;
 
 const solid = (s: string) => s.replace(/\s/g, "").length;
 
@@ -69,7 +90,7 @@ export function fillParagraph(view: EditorView, width: number): boolean {
       const offset = head - line.from - marker.length;
       before += offset > 0 ? solid(line.text.slice(marker.length, marker.length + offset)) : 0;
     }
-    for (const word of text.split(/\s+/)) {
+    for (const word of text.split(GAP)) {
       const next = current ? `${current} ${word}` : word;
       if (current && countColumn(prefix + next, state.tabSize) > width) {
         lines.push(current);

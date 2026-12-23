@@ -1,5 +1,5 @@
 /** Link detection in terminal lines: URLs and `path:line[:col]` file locations. */
-import { CJK_PUNCTUATION } from "@/platform/urlText";
+import { CJK_PUNCTUATION, fileUrlTarget } from "@/platform/urlText";
 
 export type TerminalLink =
   | { kind: "url"; start: number; end: number; text: string; url: string }
@@ -43,24 +43,6 @@ export function trimUrl(url: string): string {
     }
     return out;
   }
-}
-
-/**
- * A `file://` URL (compiler output such as Kotlin's `file:///src/A.kt:15:56`) as a file location:
- * it opens in the editor, on the machine the terminal runs on, like a plain path.
- */
-function fileUrlTarget(url: string): { path: string; line?: number; col?: number } | null {
-  const m = /^file:\/\/[^/]*(\/.*?)(?::(\d+)(?::(\d+))?)?$/i.exec(url);
-  if (!m) return null;
-  let path: string;
-  try {
-    path = decodeURIComponent(m[1]!);
-  } catch {
-    return null;
-  }
-  // `file:///C:/x` is the Windows path `C:/x`.
-  if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1);
-  return { path, line: m[2] ? Number(m[2]) : undefined, col: m[3] ? Number(m[3]) : undefined };
 }
 
 function scanUrls(text: string): TerminalLink[] {

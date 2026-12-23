@@ -93,7 +93,11 @@ const GENERATE_LANGUAGES = [
   "php",
   "python",
 ];
-export const GENERATE_KEY_WHEN = GENERATE_LANGUAGES.map((id) => `editorLangId == ${id}`).join(" || ");
+/** Markdown has a table of contents to generate, but only in the source: a preview has no caret to put it at. */
+export const GENERATE_KEY_WHEN = [
+  ...GENERATE_LANGUAGES.map((id) => `editorLangId == ${id}`),
+  "editorLangId == markdown && editorTextFocus",
+].join(" || ");
 
 function withEditor(run: (view: EditorView) => unknown): Action["run"] {
   return () => {

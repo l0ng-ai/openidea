@@ -211,6 +211,28 @@ describe("Bookmarks tool window actions", () => {
     expect(error).not.toHaveBeenCalled();
   });
 
+  it("greys out a bookmark whose line is gone, and acts on it alone", async () => {
+    const openLocation = vi.spyOn(open, "openLocation").mockResolvedValue();
+    const gone = { path: "/p/src/a.ts", line: 0, text: "gone", list: "default", created: 9, lost: true as const };
+    useBookmarks.setState((s) => ({ items: [...s.items, gone] }));
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: "Editor Preview" }));
+    fireEvent.click(screen.getByRole("button", { name: "Expand All" }));
+    expect(screen.getByRole("treeitem", { name: /hello/ })).not.toHaveTextContent("unavailable");
+    expect(screen.getByRole("treeitem", { name: /gone/ })).toHaveTextContent("unavailable");
+    selectRow(/gone/);
+    expect(screen.queryByTestId("bookmark-preview")).not.toBeInTheDocument();
+    fireEvent.doubleClick(screen.getByRole("treeitem", { name: /gone/ }));
+    await waitFor(() => expect(openLocation).toHaveBeenCalledWith("/p/src/a.ts", { line: 0, col: 0 }, undefined));
+    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+    fireEvent.change(screen.getByLabelText("Description"), { target: { value: "gone for now" } });
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(useBookmarks.getState().items.map((b) => b.description)).toEqual([undefined, "gone for now"]);
+    selectRow(/gone/);
+    fireEvent.keyDown(screen.getByRole("tree", { name: "Bookmarks" }), { key: "Delete" });
+    expect(useBookmarks.getState().items.map((b) => b.text)).toEqual(["hello"]);
+  });
+
   it("removes a folder's bookmark, not that of a file with its path", () => {
     useBookmarks.setState((s) => ({
       paths: [...s.paths, { path: "/p/src", dir: false, list: "default", created: 4 }],

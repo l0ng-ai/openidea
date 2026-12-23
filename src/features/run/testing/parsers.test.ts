@@ -500,6 +500,94 @@ ok  	example.com/util	(cached)
     );
     expect(leaf(r, "example.com/calc", "TestSub")?.location?.line).toBe(9);
   });
+
+  it("gives the output of parallel tests to the test named in === NAME", () => {
+    const r = results(
+      goParser(),
+      `=== RUN   TestA
+=== PAUSE TestA
+=== RUN   TestB
+=== PAUSE TestB
+=== CONT  TestA
+    par_test.go:10: a starts
+=== CONT  TestB
+    par_test.go:18: b is fine
+=== NAME  TestA
+    par_test.go:12: a is wrong
+--- FAIL: TestA (0.20s)
+--- PASS: TestB (0.30s)
+FAIL
+FAIL	example.com/par	0.464s
+`,
+    );
+    const a = leaf(r, "example.com/par", "TestA");
+    const b = leaf(r, "example.com/par", "TestB");
+    expect(a).toMatchObject({ own: "failed", location: { line: 10 } });
+    expect(a?.output).toEqual(["    par_test.go:10: a starts", "    par_test.go:12: a is wrong"]);
+    expect(b).toMatchObject({ own: "passed", location: { line: 18 } });
+    expect(b?.output).toEqual(["    par_test.go:18: b is fine"]);
+  });
+
+  it("returns to the parent test after a subtest", () => {
+    const r = results(
+      goParser(),
+      `=== RUN   TestC
+=== RUN   TestC/sub
+    par_test.go:23: in sub
+=== NAME  TestC
+    par_test.go:24: c failed after sub
+--- FAIL: TestC (0.00s)
+    --- PASS: TestC/sub (0.00s)
+FAIL
+FAIL	example.com/par	0.464s
+`,
+    );
+    expect(leaf(r, "example.com/par", "TestC")).toMatchObject({
+      own: "failed",
+      location: { line: 24 },
+      output: ["    par_test.go:24: c failed after sub"],
+    });
+    expect(leaf(r, "example.com/par", "TestC", "sub")).toMatchObject({
+      own: "passed",
+      output: ["    par_test.go:23: in sub"],
+    });
+  });
+
+  it.each(["=== ATTR  TestA/one owner me", "=== ARTIFACTS TestA/one /tmp/artifacts"])(
+    "gives the output after %s to that test",
+    (marker) => {
+      const r = results(
+        goParser(),
+        `=== RUN   TestA
+=== RUN   TestA/one
+=== PAUSE TestA/one
+=== RUN   TestA/two
+=== PAUSE TestA/two
+=== CONT  TestA/one
+=== CONT  TestA/two
+    a_test.go:16: two logs
+${marker}
+    a_test.go:12: one failed
+--- FAIL: TestA (0.00s)
+    --- FAIL: TestA/one (0.00s)
+    --- PASS: TestA/two (0.00s)
+FAIL
+FAIL	example.com/par	0.2s
+`,
+      );
+      expect(leaf(r, "example.com/par", "TestA", "one")?.output).toEqual(["    a_test.go:12: one failed"]);
+      expect(leaf(r, "example.com/par", "TestA", "two")?.output).toEqual(["    a_test.go:16: two logs"]);
+    },
+  );
+
+  it.each(["=== ARTIFACTS ===", "=== NAME of the build ==="])("doesn't take the banner %j for a test", (banner) => {
+    const r = results(
+      goParser(),
+      `=== RUN   TestA\n${banner}\n    dist/app.js\n--- PASS: TestA (0.00s)\nPASS\nok  \texample.com/par\t0.2s\n`,
+    );
+    expect(leaf(r, "example.com/par", "TestA")?.output).toEqual(["    dist/app.js"]);
+    expect(r.roots[0]?.children.map((n) => n.name)).toEqual(["TestA"]);
+  });
 });
 
 describe("gradle / maven", () => {

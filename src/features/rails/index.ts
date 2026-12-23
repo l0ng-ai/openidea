@@ -69,14 +69,19 @@ export function activate(): () => void {
       return target ? { from: ref.from, to: ref.to, targets: [target] } : null;
     }
     const root = doc.path.slice(0, routes!.index);
-    const path = `${root}/app/controllers/${ref.resource}_controller.rb`;
-    const controller = await fs.read(path);
-    if (controller === null) return null;
-    const name = controllerName(ref.resource);
-    const target = ref.action
-      ? method(path, controller, ref.action, `${name}#${ref.action}`)
-      : { path, range: offsetsToRange(Text.of([""]), 0, 0), name };
-    return target ? { from: ref.from, to: ref.to, targets: [target] } : null;
+    const targets = await Promise.all(
+      ref.resources.map(async (resource) => {
+        const path = `${root}/app/controllers/${resource}_controller.rb`;
+        const controller = await fs.read(path);
+        if (controller === null) return null;
+        const name = controllerName(resource);
+        return ref.action
+          ? method(path, controller, ref.action, `${name}#${ref.action}`)
+          : { path, range: offsetsToRange(Text.of([""]), 0, 0), name };
+      }),
+    );
+    const found = targets.filter((t) => t !== null);
+    return found.length ? { from: ref.from, to: ref.to, targets: found } : null;
   });
   return () => {
     unregisterNavigation();

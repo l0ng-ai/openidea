@@ -883,11 +883,12 @@ fn recompiles_the_classes_an_api_change_reaches() {
         ("lib/src/main/java/l/ConstUser.java", "package l;\nclass ConstUser { int c() { return Const.X; } }\n"),
         ("lib/src/main/java/l/Other.java", "package l;\npublic class Other { public int o() { return 1; } }\n"),
         ("app/src/main/java/a/A.java", "package a;\nclass A { int a() { return new l.Other().o(); } }\n"),
-        ("app/src/main/java/a/B.java", "package a;\nclass B { int b() { return l.Const.X; } }\n"),
+        ("app/src/main/java/a/B.java", "package a;\nclass B { static final int Y = l.Const.X; }\n"),
+        ("app/src/main/java/a/C.java", "package a;\nclass C { int c() { return B.Y; } }\n"),
     ]) else {
         return;
     };
-    assert_eq!(f.steps_of_launch()[1..], ["javac lib (main, 6 files)", "javac app (main, 2 files)"]);
+    assert_eq!(f.steps_of_launch()[1..], ["javac lib (main, 6 files)", "javac app (main, 3 files)"]);
 
     // A body change: that class only, and nothing downstream.
     f.write("lib/src/main/java/l/Other.java", "package l;\npublic class Other { public int o() { return 2; } }\n");
@@ -905,19 +906,57 @@ fn recompiles_the_classes_an_api_change_reaches() {
         "lib/src/main/java/l/Other.java",
         "package l;\npublic class Other { public int o() { return 2; } public void p() {} }\n",
     );
-    assert_eq!(f.steps_of_launch(), ["javac lib (main, 1 of 6 files)", "javac app (main, 1 of 2 files)"]);
+    assert_eq!(f.steps_of_launch(), ["javac lib (main, 1 of 6 files)", "javac app (main, 1 of 3 files)"]);
 
-    // A compile-time constant is copied into its uses: everything compiled against it compiles again.
+    // A compile-time constant is copied into its uses, and the constants made of it into theirs.
     f.write("lib/src/main/java/l/Const.java", "package l;\npublic class Const { public static final int X = 2; }\n");
     assert_eq!(
         f.steps_of_launch(),
-        ["javac lib (main, 1 of 6 files)", "javac lib (main, 5 of 6 files)", "javac app (main, 2 files)"]
+        [
+            "javac lib (main, 1 of 6 files)",
+            "javac lib (main, 1 of 6 files)",
+            "javac app (main, 1 of 3 files)",
+            "javac app (main, 1 of 3 files)"
+        ]
     );
+    // A removed one fails a class that has only its value.
+    f.write("lib/src/main/java/l/Const.java", "package l;\npublic class Const {}\n");
+    assert!(f.launch(false).failure.expect("fails").contains("ConstUser.java"));
+    f.write("lib/src/main/java/l/Const.java", "package l;\npublic class Const { public static final int X = 2; }\n");
+    assert_eq!(f.launch(false).failure, None);
 
     // A removed method fails the classes that still call it.
     f.write("lib/src/main/java/l/Base.java", "package l;\npublic class Base { public int n() { return 2; } }\n");
     let failed = f.launch(false);
     assert!(failed.failure.expect("fails").contains("User.java"));
+}
+
+#[test]
+fn a_constant_reaches_its_users_through_other_constants() {
+    let constant =
+        |class: &str, value: &str| format!("package l;\nclass {class} {{ static final int {class}_C = {value}; }}\n");
+    let Some(f) = Fixture::new(&[
+        ("lib/src/main/java/l/P.java", &constant("P", "1")),
+        ("lib/src/main/java/l/J.java", &constant("J", "P.P_C + 1")),
+        ("lib/src/main/java/l/K.java", &constant("K", "J.J_C + 1")),
+        ("lib/src/main/java/l/V.java", "package l;\nclass V { int v() { return P.P_C + K.K_C; } }\n"),
+        ("app/src/main/java/a/A.java", "package a;\nclass A {}\n"),
+    ]) else {
+        return;
+    };
+    assert_eq!(f.launch(false).failure, None);
+    f.steps();
+    // V compiles with J, before K has its new value, and again after it.
+    f.write("lib/src/main/java/l/P.java", &constant("P", "2"));
+    assert_eq!(
+        f.steps_of_launch(),
+        [
+            "javac lib (main, 1 of 4 files)",
+            "javac lib (main, 2 of 4 files)",
+            "javac lib (main, 1 of 4 files)",
+            "javac lib (main, 1 of 4 files)"
+        ]
+    );
 }
 
 #[test]
@@ -941,7 +980,7 @@ fn an_api_change_from_a_failed_build_still_reaches_other_modules() {
     let failed = f.launch(false);
     assert!(failed.failure.expect("app fails").contains("A.java"), "{:?}", failed.messages);
 
-    // So does a changed constant: C compiles, then the whole set, where U fails.
+    // So does a changed constant: C compiles, then U, which fails.
     f.write("app/src/main/java/a/A.java", "package a;\nclass A { int a() { return l.L.n() + l.C.X; } }\n");
     let c = |x: u32, y: &str| format!("package l;\npublic class C {{ public static final int X = {x};{y} }}\n");
     f.write("lib/src/main/java/l/C.java", &c(1, " public static int y() { return 0; }"));
@@ -1017,7 +1056,7 @@ fn reads_what_a_class_file_declares() {
     let b = compile(
         "package p;\nimport java.util.List;\npublic class C extends Thread implements Runnable {\n  public static final String K = \"k\";\n  @Deprecated public List<javax.swing.JButton> f;\n  public Object g() { return \"x\"; }\n  private long hidden2() { return 1; }\n}\nclass Z {}\n",
     );
-    assert_eq!((a.api, a.constants), (b.api, b.constants));
+    assert_eq!((a.api, &a.constants), (b.api, &b.constants));
     let c = compile(
         "package p;\nimport java.util.List;\npublic class C extends Thread implements Runnable {\n  public static final String K = \"changed\";\n  @Deprecated public List<javax.swing.JButton> f;\n  public Object g() { return \"x\"; }\n}\nclass Z {}\n",
     );
@@ -1037,15 +1076,32 @@ fn reads_what_a_class_file_declares() {
 #[test]
 fn follows_api_changes_through_the_log() {
     let mut state = SetState { generation: 1, ..Default::default() };
-    state.log(2, ["a/A".to_owned()].into(), false);
-    state.log(3, ["a/B".to_owned()].into(), false);
-    assert_eq!(state.changes_since(3), Some(BTreeSet::new()));
-    assert_eq!(state.changes_since(2), Some(["a/B".to_owned()].into()));
-    assert_eq!(state.changes_since(1), Some(["a/A".to_owned(), "a/B".to_owned()].into()));
+    let changes = |classes: &[&str], constants: &[&str]| {
+        let set = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
+        incremental::Changes { classes: set(classes), constants: set(constants) }
+    };
+    state.log(2, changes(&["a/A"], &["X"]), false);
+    state.log(3, changes(&["a/B"], &[]), false);
+    assert_eq!(state.changes_since(3), Some(changes(&[], &[])));
+    assert_eq!(state.changes_since(2), Some(changes(&["a/B"], &[])));
+    assert_eq!(state.changes_since(1), Some(changes(&["a/A", "a/B"], &["X"])));
     // Unknown generations, and a log entry where everything changed, mean everything.
     assert_eq!(state.changes_since(0), None);
-    state.log(4, BTreeSet::new(), true);
+    state.log(4, changes(&[], &[]), true);
     assert_eq!(state.changes_since(3), None);
+}
+
+#[test]
+fn finds_the_sources_that_name_a_constant() {
+    let names: BTreeSet<String> = ["MAX".to_owned()].into();
+    let mentions = |text: &[u8]| incremental::mentions(text, &names);
+    assert!(mentions(b"int a = Limits.MAX;"));
+    assert!(mentions(b"int a = \\u004dA\\uu0058+1;"));
+    assert!(!mentions(b"int a = MAX_SIZE + Limits.CMAX; // \\u4e2d \\"));
+    // GBK text next to it, and UTF-16.
+    assert!(mentions(b"/* \xd6\xd0 */MAX"));
+    assert!(mentions(b"M\0A\0X\0"));
+    assert!(incremental::mentions(b"int a;", &["\u{4e2d}".to_owned()].into()));
 }
 
 #[test]

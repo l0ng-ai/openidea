@@ -593,7 +593,8 @@ export function applyPostfix(view: EditorView, t: PostfixTemplate, target: Postf
       })();
       return;
     }
-    void expandInto(view, t, c.from, end, { predefined: { EXPR: expr }, expression: c.text });
+    const values = t.values?.(c.text, { state: view.state, pos: c.from });
+    void expandInto(view, t, c.from, end, { predefined: { EXPR: expr, ...values }, expression: c.text });
   };
   if (candidates.length <= 1) {
     if (candidates[0]) run(candidates[0]);

@@ -77,6 +77,8 @@ import {
 } from "./smartKeys";
 import { lineLiteralAt } from "./literals";
 import { linkedTags } from "./linkedTags";
+import { emptyTag } from "./emptyTag";
+import { tagAttributes } from "./tagAttributes";
 import { textDrag } from "./textDrag";
 import { splitStringPaste, stringClipboard } from "./stringClipboard";
 import { filterCopiedText } from "./clipboard";
@@ -810,12 +812,13 @@ const surroundWithAngles = EditorView.inputHandler.of((view, from, to, text) => 
 
 /**
  * Languages whose parser builds `@lezer/html`, `@lezer/xml`, or JSX / TSX
- * tag trees, where simultaneous `<tag></tag>` editing works from the syntax
- * tree without a language server. Angular and Thymeleaf templates carry the
- * `html` backend id; token-based modes (`erb`, `blade`) have no syntax tree
- * and stay out.
+ * tag trees, where simultaneous `<tag></tag>` editing, splitting or joining a
+ * tag's attributes and collapsing an empty tag work from the syntax tree without
+ * a language server.
+ * Angular and Thymeleaf templates carry the `html` backend id; token-based
+ * modes (`erb`, `blade`) have no syntax tree and stay out.
  */
-const LINKED_TAG_LANGUAGES = new Set([
+const MARKUP_LANGUAGES = new Set([
   "html",
   "xml",
   "axaml",
@@ -1119,7 +1122,8 @@ export function prefsExtension(o: PrefsOptions): Extension {
   // `@lezer/html` or `@lezer/xml` (HTML, XML, Avalonia XAML, UXML, Vue, Svelte, Angular,
   // Thymeleaf, JSP, Django, Jinja, Twig, FreeMarker, PHP, Razor, Astro), and JSX / TSX.
   // Token-based modes (ERB, Blade) have no syntax tree, so they stay out.
-  if (!o.readOnly && k.simultaneousTagEditing && LINKED_TAG_LANGUAGES.has(o.language ?? "")) out.push(linkedTags);
+  if (!o.readOnly && k.simultaneousTagEditing && MARKUP_LANGUAGES.has(o.language ?? "")) out.push(linkedTags);
+  if (!o.readOnly && o.language && MARKUP_LANGUAGES.has(o.language)) out.push(tagAttributes, emptyTag(o.language));
   if (!o.readOnly && k.reformatBlockOnTypingBrace) {
     const cs = prefs.codeStyle;
     out.push(

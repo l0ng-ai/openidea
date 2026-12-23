@@ -3366,7 +3366,7 @@ fn workbench_navigation(dev_origin: Option<&str>, next: &tauri::Url) -> bool {
 }
 
 fn tool_window_navigation(page: &tauri::Url, next: &tauri::Url) -> bool {
-    if next.as_str() == "about:blank" {
+    if matches!(next.as_str(), "about:blank" | "about:srcdoc") {
         return true;
     }
     let mut target = next.clone();
@@ -3755,6 +3755,7 @@ mod tests {
         let allowed = |url| tool_window_navigation(&page, &tauri::Url::parse(url).unwrap());
         for url in [
             "about:blank",
+            "about:srcdoc",
             "tauri://localhost/tool-window.html",
             "tauri://localhost/tool-window.html#float-42",
             "openidea-plugin://localhost/.frame",

@@ -118,6 +118,45 @@ it("commits the files of the chosen list", async () => {
   expect(committedFiles()).toEqual([["/p/b.ts"]]);
 });
 
+it.each(["before", "after"])(
+  "commits just the files chosen when Commit… is pressed again, the list chosen %s an earlier commit ends",
+  async (when) => {
+    useProject.setState({
+      settings: { vcs: { commit: { nonModal: false, includeChangesByDefault: false } } } as Settings,
+    });
+    act(() => {
+      useVcs.setState({ status: [file("a.ts"), file("b.ts"), file("c.ts")] });
+      useChangelists.setState((s) => ({ state: { ...s.state, files: { ...s.state.files, "c.ts": "default" } } }));
+    });
+    const tick = (name: string) =>
+      fireEvent.mouseDown(within(dialog()).getByRole("checkbox", { name: `Include ${name} in commit` }));
+    const chooseC = () => {
+      choose("Changes");
+      tick("c.ts");
+    };
+    tick("b.ts");
+    const committing = deferred<string>();
+    mocks.commit.mockReturnValueOnce(committing.promise);
+    press("Commit");
+    await waitFor(() => expect(mocks.commit).toHaveBeenCalled());
+    press("Cancel");
+
+    act(() => showCommitDialog());
+    tick("a.ts");
+    if (when === "before") chooseC();
+    act(() => useVcs.setState({ status: [file("a.ts"), file("c.ts")] }));
+    await act(async () => committing.resolve("c1"));
+    await finished();
+    if (when === "after") chooseC();
+
+    act(() => useCommit.setState({ message: "Fix c" }));
+    await act(async () => commitFromContext());
+    press("Commit");
+    await waitFor(() => expect(committedFiles()).toEqual([["/p/b.ts"], ["/p/c.ts"]]));
+    await finished();
+  },
+);
+
 it("does not commit another list chosen while the files are saved", async () => {
   await commitAndMeanwhile(() => choose("Feature"));
   expect(committedFiles()).toEqual([]);

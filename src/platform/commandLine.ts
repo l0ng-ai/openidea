@@ -1,8 +1,10 @@
 /** Command-line helpers shared by the terminal and External Tools. */
 
 /**
- * Splits a command line into arguments: whitespace, '…' and "…" quoting, backslash escapes.
- * `windowsPaths`: a backslash only escapes a quote, so `C:\dir\app.jar` stays as typed.
+ * Splits a command line into arguments: whitespace, '…' and "…" quoting, backslash escapes and
+ * line continuations.
+ * `windowsPaths`: a backslash only escapes a quote, so `C:\dir\app.jar` stays as typed,
+ * and only a backslash on its own continues the line.
  */
 export function parseArgs(input: string, windowsPaths = false): string[] {
   return tokenizeArgs(input, windowsPaths, false);
@@ -69,7 +71,11 @@ function tokenizeArgs(input: string, windowsPaths: boolean, keepSyntax: boolean)
   let quote: "'" | '"' | null = null;
   for (let i = 0; i < input.length; i++) {
     const ch = input[i]!;
-    if (quote) {
+    const inWord = has || cur !== "";
+    if (ch === "\\" && input[i + 1] === "\n" && quote !== "'" && !(windowsPaths && inWord)) {
+      i++;
+      if (!inWord) start = i + 1;
+    } else if (quote) {
       if (ch === quote) quote = null;
       else if (
         ch === "\\" &&

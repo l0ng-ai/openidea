@@ -19,9 +19,11 @@ import {
   Text,
   type ChangeSpec,
   type Transaction,
+  type TransactionSpec,
 } from "@codemirror/state";
 import { Decoration, EditorView, keymap, WidgetType, type Command } from "@codemirror/view";
 import { isExternalChange } from "@/editor/api";
+import { restoreFieldBraces } from "./snippetBraces";
 
 interface SnippetSite {
   from: number;
@@ -262,6 +264,19 @@ export function snippetFieldMoved(tr: Transaction): number | undefined {
   return codeMirrorSnippet(tr)?.active;
 }
 
+const restoreBraces = (text: Text) => Text.of(restoreFieldBraces(text.toString()).split("\n"));
+
+/** The view as a target for `snippet()`, with the braces restored before any transaction filter sees the text. */
+function bracedTarget(view: EditorView) {
+  const { state } = view;
+  const update = (spec: TransactionSpec & { changes: { from: number; to: number; insert: Text } }) =>
+    state.update({ ...spec, changes: { ...spec.changes, insert: restoreBraces(spec.changes.insert) } });
+  return {
+    state: Object.create(state, { update: { value: update } }) as EditorState,
+    dispatch: (tr: Transaction) => view.dispatch(tr),
+  };
+}
+
 /** Render with CodeMirror to keep its snippet syntax and indentation. */
 function instantiate(source: EditorState, site: SnippetSite) {
   const line = source.doc.lineAt(site.from);
@@ -280,7 +295,7 @@ function instantiate(source: EditorState, site: SnippetSite) {
       state,
       dispatch(tr) {
         tr.changes.iterChanges((_from, _to, _start, _end, text) => {
-          insert = text;
+          insert = restoreBraces(text);
         });
         ranges = codeMirrorSnippet(tr)?.ranges ?? [];
       },
@@ -308,7 +323,7 @@ export function applySnippet(view: EditorView, sites: readonly SnippetSite[], co
   if (entries.length === 1 && entries[0]!.segments.every((segment) => segment.primary)) {
     const { snippet: source, from, to } = sites[0]!;
     clearLinkedSnippet(view);
-    snippet(source)(view, completion, from, to);
+    snippet(source)(restoreFieldBraces(source) === source ? view : bracedTarget(view), completion, from, to);
     return;
   }
 

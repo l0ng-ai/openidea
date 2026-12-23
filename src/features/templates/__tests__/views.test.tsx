@@ -270,6 +270,22 @@ describe("settings pages", () => {
     expect(usePostfixSettings.getState().disabled).not.toContain("ts.if");
   });
 
+  it("previews a template that depends on the enclosing function", () => {
+    render(<PostfixPage />);
+    fireEvent.click(screen.getByRole("tab", { name: "Go" }));
+    fireEvent.click(screen.getByText(".rr"));
+    expect(screen.getByRole("region", { name: "Template preview" })).toHaveTextContent(
+      "if expr != nil { return expr }",
+    );
+  });
+
+  it("previews a template that uses the expression's text", () => {
+    render(<PostfixPage />);
+    fireEvent.click(screen.getByRole("tab", { name: "Java" }));
+    fireEvent.click(screen.getByText(".soutv"));
+    expect(screen.getByRole("region", { name: "Template preview" })).toHaveTextContent(/println\("(\S+) = " \+ \1\);/);
+  });
+
   it("adds, edits and removes a postfix template of the selected language", () => {
     render(<PostfixPage />);
     fireEvent.click(screen.getByRole("tab", { name: "Java" }));

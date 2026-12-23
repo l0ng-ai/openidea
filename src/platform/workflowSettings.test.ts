@@ -261,7 +261,9 @@ describe("validateWorkflow", () => {
       debug: "var(--ansi-cyan)",
       trace: "var(--ansi-magenta)",
     });
-    expect(v.terminal).toMatchObject({ cursorShape: "bar", env: { A: "1" }, tabName: "Local" });
+    expect(v.terminal).toMatchObject({ cursorShape: "bar", env: { A: "1" }, tabName: "" });
+    // A typed "Local" is not the default: a remote window would otherwise replace it.
+    expect(validateWorkflow({ terminal: { tabName: "Local" } }).terminal.tabName).toBe("Local");
     expect(v.externalTools.map((t) => [t.id, t.name])).toEqual([
       ["x", "Lint"],
       ["x_", "Again"],

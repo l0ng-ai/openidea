@@ -28,6 +28,7 @@ export function sectionTitle(id: SectionId): string {
 export type SectionId =
   | "recent"
   | "recentActions"
+  | "calculator"
   | "classes"
   | "files"
   | "symbols"
@@ -50,6 +51,7 @@ export const TABS: ReadonlyArray<{ id: SeTab; label: string }> = [
 export const SECTION_ORDER: readonly SectionId[] = [
   "recent",
   "recentActions",
+  "calculator",
   "classes",
   "files",
   "symbols",
@@ -62,6 +64,7 @@ export const SECTION_ORDER: readonly SectionId[] = [
 export const SECTION_TITLES: Record<Exclude<SectionId, SearchCategoryId>, string> = {
   recent: "Recent Files",
   recentActions: "Recent Actions",
+  calculator: "Calculator",
   classes: "Classes",
   files: "Files",
   symbols: "Symbols",
@@ -535,7 +538,16 @@ export function textItems(path: string, rel: string, matches: readonly LineMatch
 // Rows
 
 /** Sections the All tab mixes into one relevance-ordered list. */
-const MIXED: readonly SectionId[] = ["classes", "files", "symbols", "database", "endpoints", "actions", "text"];
+const MIXED: readonly SectionId[] = [
+  "calculator",
+  "classes",
+  "files",
+  "symbols",
+  "database",
+  "endpoints",
+  "actions",
+  "text",
+];
 
 /**
  * Weight of a text hit: a literal substring in a line ranks below name
@@ -695,12 +707,13 @@ export function parseCommand(query: string): ParsedCommand | null {
  * items has finished. Enter typed before that waits (IDEA opens the first
  * result of the new query, never a stale row of the previous one).
  * With `mix`, any section can still outrank the top row; only a slow text
- * search is not waited for once the top row beats every text hit.
+ * search is not waited for once the top row beats every text hit, and nothing
+ * outranks the calculator's result.
  */
 export function topResultSettled(sections: ReadonlyMap<SectionId, SectionState>, mix?: string): boolean {
   if (mix?.trim()) {
     const top = mixItems(sections, mix.trim())[0]?.weight ?? -Infinity;
-    return MIXED.every((id) => !sections.get(id)?.loading || (id === "text" && top > TEXT_WEIGHT));
+    return top === Infinity || MIXED.every((id) => !sections.get(id)?.loading || (id === "text" && top > TEXT_WEIGHT));
   }
   for (const id of [...SECTION_ORDER, ...[...sections.keys()].filter(isCustomTab)]) {
     const s = sections.get(id);
