@@ -998,6 +998,16 @@ const SMART_KEYS = editorPage({
       items: [{ t: "check", key: `${P}.smartKeys.closeJavadocTags`, label: "Automatically insert closing tag" }],
     },
     {
+      title: "JavaScript",
+      items: [
+        {
+          t: "check",
+          key: `${P}.smartKeys.templateStringOnBrace`,
+          label: "Automatically replace string literal with template string on typing '${'",
+        },
+      ],
+    },
+    {
       title: "Cycle Identifier Case",
       items: [
         { t: "check", key: `${P}.smartKeys.cycleCase.snake`, label: "snake_case" },

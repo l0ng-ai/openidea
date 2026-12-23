@@ -42,6 +42,7 @@ import {
   insertNewlineKeepIndent,
   selectLineStart,
 } from "@codemirror/commands";
+import { templateStringOnBrace } from "./templateString";
 import { markdownImages } from "./markdownImages";
 import { verticalScrollOffset } from "./scrollOffset";
 import { selectionMarks } from "./selectionMarks";
@@ -1107,6 +1108,9 @@ export function prefsExtension(o: PrefsOptions): Extension {
   out.push(Prec.highest(EditorState.languageData.of(() => [{ closeBrackets: pairing }])));
   // `<` pairs where the syntax says a generic type list starts, as in IDEA — no separate option.
   if (k.pairBrackets && !o.readOnly) out.push(smartAngleBrackets(o.language));
+  // Before the pairing of `${`, which would keep the quotes.
+  if (k.templateStringOnBrace && !o.readOnly)
+    out.push(Prec.highest(templateStringOnBrace(o.language ?? "", k.pairBrackets)));
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(templateBrace(o.language ?? "")));
   if (!k.surroundSelection) out.push(Prec.highest(noSurround));
   else if (!o.readOnly) out.push(surroundWithAngles);

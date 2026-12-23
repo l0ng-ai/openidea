@@ -21984,6 +21984,8 @@ export type SmartKeysSettings = {
 	/**  Advanced Settings: linewise paste `above` the caret | `caret` | `trim` at mid-line. */
 	linePasteMode?: string,
 	escapeOnPaste?: boolean,
+	/**  JavaScript: typing `${` in a quoted string turns it into a template string. */
+	templateStringOnBrace?: boolean,
 	smartIndent?: boolean,
 	/**  Enter › Insert documentation comment stub: Enter after `/**` closes the comment. */
 	insertDocStub?: boolean,

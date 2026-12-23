@@ -1204,6 +1204,7 @@
   "Automatically insert closing tag": "自动插入结束标签",
   "Automatically insert single suggestions": "自动插入单个建议",
   "Automatically mark opened files as viewed": "自动将打开的文件标记为已查看",
+  "Automatically replace string literal with template string on typing '${'": "输入 '${' 时自动将字符串字面量替换为模板字符串",
   "Automation Markdown": "自动化 Markdown 内容",
   "Automation Prompt": "自动化提示词",
   "Automation Settings": "自动化设置",
