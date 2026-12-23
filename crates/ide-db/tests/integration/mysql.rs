@@ -2,7 +2,7 @@
 //! `OPENIDEA_TEST_MYSQL=host:port:user:password` names a throwaway server.
 
 use ide_core::{CancellationToken, IdeResult};
-use ide_db::{CellValue, DataSource, DbDriver, DbManager, DbOptions, DbProperty, DbRowEdit};
+use ide_db::{CellValue, DataSource, DbDriver, DbManager, DbOptions, DbProperty, DbReferentialAction, DbRowEdit};
 
 const SCHEMAS: [&str; 2] = ["oi_bin_meta", "oi_数据"];
 
@@ -642,5 +642,62 @@ async fn the_session_does_not_add_pipes_as_concat() -> IdeResult<()> {
         "SELECT FIND_IN_SET('PIPES_AS_CONCAT', @@SESSION.sql_mode) = FIND_IN_SET('PIPES_AS_CONCAT', @@GLOBAL.sql_mode)";
     let r = db.execute("m", sql, 10, &CancellationToken::new()).await?;
     assert_eq!(r.rows, vec![vec![Some("1".to_owned())]]);
+    Ok(())
+}
+
+/// Modify Table reads a foreign key's name and actions, and the statements it generates drop the
+/// key by that name and add one with its actions.
+#[tokio::test]
+async fn foreign_keys_carry_their_name_and_actions() -> IdeResult<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in [
+        "DROP DATABASE IF EXISTS oi_fk",
+        "CREATE DATABASE oi_fk",
+        "CREATE TABLE oi_fk.customers (id INT PRIMARY KEY, region INT, UNIQUE KEY (region, id))",
+        "CREATE TABLE oi_fk.orders (id INT PRIMARY KEY, customer_id INT, region INT, \
+         CONSTRAINT orders_customer_fk FOREIGN KEY (customer_id) REFERENCES oi_fk.customers (id) \
+         ON DELETE CASCADE ON UPDATE SET NULL)",
+    ] {
+        db.execute("m", stmt, 10, &c).await?;
+    }
+    let key = |k: &ide_db::ForeignKey| {
+        (k.name.clone(), k.columns.join(","), k.ref_table.clone(), k.ref_columns.join(","), k.on_delete, k.on_update)
+    };
+    let details = db.table_details("m", "oi_fk", "orders").await?;
+    assert_eq!(
+        details.foreign_keys.iter().map(key).collect::<Vec<_>>(),
+        [(
+            Some("orders_customer_fk".into()),
+            "customer_id".into(),
+            "customers".into(),
+            "id".into(),
+            Some(DbReferentialAction::Cascade),
+            Some(DbReferentialAction::SetNull)
+        )]
+    );
+    for stmt in [
+        "alter table oi_fk.orders drop foreign key orders_customer_fk;",
+        "alter table oi_fk.orders add constraint orders_customers_fk foreign key (region, customer_id) \
+         references oi_fk.customers (region, id) on delete restrict;",
+    ] {
+        db.execute("m", stmt, 10, &c).await?;
+    }
+    let details = db.table_details("m", "oi_fk", "orders").await?;
+    assert_eq!(
+        details
+            .foreign_keys
+            .iter()
+            .map(|k| (k.name.clone(), k.columns.join(","), k.ref_columns.join(","), k.on_delete))
+            .collect::<Vec<_>>(),
+        [(
+            Some("orders_customers_fk".into()),
+            "region,customer_id".into(),
+            "region,id".into(),
+            Some(DbReferentialAction::Restrict)
+        )]
+    );
+    db.execute("m", "DROP DATABASE oi_fk", 10, &c).await?;
     Ok(())
 }

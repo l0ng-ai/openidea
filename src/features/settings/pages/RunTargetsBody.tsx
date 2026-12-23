@@ -6,7 +6,7 @@
 import { usePluginRunTargets } from "@/platform/pluginRunTargets";
 import { useEffect, useId, useState } from "react";
 import clsx from "clsx";
-import { call, commands, isTauri, type DockerConnection } from "@/platform/ipc";
+import { call, commands, isTauri } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import {
@@ -20,6 +20,7 @@ import { Row, Section, Select } from "../components/Form";
 import { useSetting } from "../components/context";
 import { SshFolderDialog } from "../components/SshFolderDialog";
 import { SshConfigSelect, useSshConfigs } from "../components/SshConfigSelect";
+import { DockerConnectionSelect } from "../components/DockerConnectionSelect";
 import { choosePath } from "@/platform/choosePath";
 import { composeServices, DEFAULT_COMPOSE_FILES, relativeToRoot, splitList } from "./runTargetsPaths";
 import styles from "./Workflow.module.css";
@@ -182,34 +183,6 @@ function ServiceField({ target, update }: { target: RunTargetValid; update: (p: 
       />
     </Row>
   );
-}
-
-/** The Services tool window's Docker connections (app-wide `docker.json`). */
-function useDockerConnections(): DockerConnection[] {
-  const [connections, setConnections] = useState<DockerConnection[]>([]);
-  useEffect(() => {
-    if (!isTauri()) return;
-    let live = true;
-    call(commands.dockerSettings()).then(
-      (s) => live && setConnections(s.connections ?? []),
-      () => {},
-    );
-    return () => {
-      live = false;
-    };
-  }, []);
-  return connections;
-}
-
-function DockerConnectionSelect({ value, onChange }: { value: string; onChange: (id: string) => void }) {
-  const connections = useDockerConnections();
-  const options: SelectOption[] = [
-    { value: "", label: tx("Docker CLI default") },
-    ...connections.map((c) => ({ value: c.id, verbatim: true, label: c.name })),
-  ];
-  if (value && connections.length && !connections.some((c) => c.id === value))
-    options.push({ value, label: tx`${value} (missing)` });
-  return <Select value={value} options={options} onChange={onChange} aria-label="Docker connection" />;
 }
 
 const KIND_OPTIONS: SelectOption[] = [

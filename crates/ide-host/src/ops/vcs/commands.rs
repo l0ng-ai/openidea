@@ -536,10 +536,10 @@ fn per_repo(
 ) -> IdeResult<()> {
     let groups = project.repos().group(paths);
     if groups.is_empty() {
-        return project.with_repo_recorded(None, recorded, |r| f(r, paths));
+        return project.with_repo_paths_recorded(None, paths, recorded, |r| f(r, paths));
     }
     for (repo, paths) in groups {
-        project.with_repo_recorded(Some(repo.root()), recorded, |r| f(r, &paths))?;
+        project.with_repo_paths_recorded(Some(repo.root()), &paths, recorded, |r| f(r, &paths))?;
     }
     Ok(())
 }

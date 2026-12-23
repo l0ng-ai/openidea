@@ -14,6 +14,7 @@ import type {
   AgentModelCatalog,
   AgentProvider,
   AgentRegistry,
+  ClaudeAuthStatus,
   CopilotAuthStatus,
   CustomAgentInput,
   InstallEvent,
@@ -41,6 +42,8 @@ export interface CommandsBackend {
   cancel(request: RequestId): void;
   providers(): Promise<AgentProvider[]>;
   copilotAuthStatus?(): Promise<CopilotAuthStatus>;
+  /** The account Claude Code agent `id` is signed in to; `null` when unknown. Runs its CLI. */
+  claudeAuthStatus?(id: string): Promise<ClaudeAuthStatus | null>;
   loginSpawn?(id: string, cols: number, rows: number, onEvent: (e: AgentLoginEvent) => void): Promise<TerminalId>;
   ghLoginSpawn?(cols: number, rows: number, onEvent: (e: AgentLoginEvent) => void): Promise<TerminalId>;
   refreshModels?(id: string, model: string | null, force?: boolean): Promise<AgentModelCatalog>;
@@ -85,6 +88,7 @@ export const tauriCommands: CommandsBackend = {
   cancel: tauriRegistry.cancel,
   providers: () => call(commands.agentProviders()),
   copilotAuthStatus: () => call(commands.agentCopilotAuthStatus()),
+  claudeAuthStatus: (id) => call(commands.agentClaudeAuthStatus(id)),
   loginSpawn: async (id, cols, rows, onEvent) => {
     const channel = new Channel<AgentLoginEvent>();
     channel.onmessage = onEvent;

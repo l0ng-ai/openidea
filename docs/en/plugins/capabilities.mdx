@@ -67,7 +67,7 @@ Later:
 | `agents`                 | Medium | `host::fork_agent_session`: fork a recorded native agent session (`claude`, `codex`, or `copilot`) into a new task in the invoking window's project; `host::start_agent_task` (API 1.21): create an unsent task with the prompt prefilled for the user to review and send; trusted projects only | 1.18 (start-task: 1.21)       |
 | `agents.limits`          | Low    | `host::agent_usage_limits` and `agent-limits-changed` events: read the latest usage-limit windows reported by configured agents for their active account, without exposing credentials                                                                                                           | 1.24                          |
 | `secrets`                | Medium | `{{secret:<name>}}` in request headers and UTF-8 bodies, `secret_is_set`, `secret_set`, `secret_delete`                                                                                                                                                                                          | 1.0                           |
-| `net:<host>`             | Medium | `host::fetch` / `host::fetch_stream` over HTTPS (and loopback HTTP) to that host; `*.example.com` matches subdomains                                                                                                                                                                             | 1.0                           |
+| `net:<host>`             | Medium | `host::fetch` / `host::fetch_stream` / `host::start_fetch` over HTTPS (and loopback HTTP) to that host; `*.example.com` matches subdomains                                                                                                                                                       | 1.0                           |
 | `net:ask`                | Medium | Ask the user at the first request to an HTTPS host that isn't declared                                                                                                                                                                                                                           | 1.5                           |
 | `net.http:<host>`        | Medium | Unencrypted HTTP to that host                                                                                                                                                                                                                                                                    | 1.4                           |
 | `net:setting:<key>`      | Medium | HTTPS (and loopback HTTP) to the host in the plugin's own `string` setting `<key>`, approved by the user when the value is applied                                                                                                                                                               | 1.18                          |
@@ -128,6 +128,16 @@ description = "Used only with the OpenAI backend."
 ```
 
 The plugin cannot read a stored secret directly. It writes `{{secret:api-key}}` in a request header or, since API 1.23, a UTF-8 request body (percent-encoded when `Content-Type` is `application/x-www-form-urlencoded`, for OAuth refresh-token and client-secret form bodies) and the host fills it in on the way out. Binary request bodies pass through unchanged. The host blocks redirects that would carry an expanded secret to another origin and replaces direct echoes in response headers and bodies with the placeholder. `host::secret_is_set` says whether the user entered one. API 1.4 adds `secret_set` and `secret_delete` (for example to store an OAuth token), which still never return the value. In remote projects secrets stay in the desktop's keychain.
+
+A plugin that stores one secret per object — one password per saved connection, for example — declares a group instead of a fixed list (API 1.26):
+
+```toml
+[[contributes.secretGroups]]
+name = "credential"
+label = "Connection passwords"
+```
+
+It then writes `host::secret_set("credential/<id>", value)` for entries it creates at runtime, and the same `{{secret:credential/<id>}}` placeholder works in requests. Settings › Plugins shows one collapsible row per group with its saved entries, each of which can be removed on its own; a plugin stores at most 256 secrets, entries included, and uninstalling it removes all of them.
 
 ## Trusted projects
 

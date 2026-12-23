@@ -11,7 +11,12 @@ import { useProject } from "@/platform/project";
 import { onWorkflowSettingsChange, workflowSettings, type ExternalToolValid } from "@/platform/workflowSettings";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import type { MenuItem } from "@/ui";
-import { notifications, projectViewContextLead, registerMenuGroup } from "@/workbench/contributions";
+import {
+  notifications,
+  projectViewContextLead,
+  registerMenuGroup,
+  type MenuGroupContext,
+} from "@/workbench/contributions";
 import { MACRO_RE, resolveToolMacros } from "./toolMacros";
 import { startRun, useRun } from "./store";
 
@@ -81,22 +86,24 @@ export function expandMacros(text: string, ctx: MacroContext, prompt = ""): stri
   return text.replace(MACRO_RE, (all, name: string) => macroValue(name, ctx) ?? (name === "Prompt" ? prompt : all));
 }
 
+type ExternalToolTarget = { path: string; dir: boolean };
+
 /**
- * The file macros resolve against, as IDEA's data context: the Project view's file while the
- * tree is the user's context (it hands the context back on editor focus or a tab switch), else
- * the editor's file. A selected folder is the file, as in IDEA.
+ * The file macros resolve against, as IDEA's data context: an explicit context-menu target when
+ * given, else the Project view's file while the tree is the user's context (it hands the context
+ * back on editor focus or a tab switch), else the editor's file. A folder is the file, as in IDEA.
  */
-function contextFile(editorPath: string | null): { path: string | null; dir: boolean } {
-  const lead = projectViewContextLead();
-  if (lead && !isVirtualUri(lead.path)) return { path: lead.path, dir: lead.dir };
+function contextFile(editorPath: string | null, target?: ExternalToolTarget): { path: string | null; dir: boolean } {
+  const picked = target ?? projectViewContextLead();
+  if (picked && !isVirtualUri(picked.path)) return { path: picked.path, dir: picked.dir };
   return { path: editorPath, dir: false };
 }
 
-function currentContext(): MacroContext | null {
+function currentContext(target?: ExternalToolTarget): MacroContext | null {
   const project = useProject.getState().project;
   if (!project) return null;
   const ed = activeEditor();
-  const { path: filePath, dir: fileIsDir } = contextFile(ed?.ctx.path ?? null);
+  const { path: filePath, dir: fileIsDir } = contextFile(ed?.ctx.path ?? null, target);
   let line: number | null = null;
   let column: number | null = null;
   let selectedText = "";
@@ -107,7 +114,7 @@ function currentContext(): MacroContext | null {
     SelectionEndColumn: "",
   };
   // The caret macros describe the editor, so only when it shows the file the macros use.
-  if (ed && ed.ctx.path === filePath) {
+  if (!fileIsDir && ed && ed.ctx.path === filePath) {
     const state = ed.view.state;
     const sel = state.selection.main;
     const l = state.doc.lineAt(sel.head);
@@ -164,8 +171,11 @@ export function toolRunConfig(tool: ExternalToolValid, ctx: MacroContext, prompt
 }
 
 /** The configuration running `tool` now (macros expanded, `$Prompt$` asked); null when cancelled or not possible. */
-export async function externalToolConfig(tool: ExternalToolValid): Promise<RunConfig | null> {
-  const ctx = currentContext();
+export async function externalToolConfig(
+  tool: ExternalToolValid,
+  target?: ExternalToolTarget,
+): Promise<RunConfig | null> {
+  const ctx = currentContext(target);
   if (!ctx) return null;
   if (!tool.program.trim()) {
     notifications().notify({ level: "warning", title: `External tool '${tool.name}' has no program` });
@@ -192,8 +202,8 @@ export async function externalToolConfig(tool: ExternalToolValid): Promise<RunCo
   return toolRunConfig(tool, ctx);
 }
 
-export async function runExternalTool(tool: ExternalToolValid) {
-  const config = await externalToolConfig(tool);
+export async function runExternalTool(tool: ExternalToolValid, target?: ExternalToolTarget) {
+  const config = await externalToolConfig(tool, target);
   if (!config) return;
   const session = await startRun(config, undefined, undefined, { show: tool.openConsole });
   if (!session || !tool.synchronizeAfter) return;
@@ -211,6 +221,12 @@ export async function runExternalTool(tool: ExternalToolValid) {
   check();
 }
 
+function actionTarget(arg: unknown): ExternalToolTarget | undefined {
+  if (!arg || typeof arg !== "object") return undefined;
+  const { path, dir } = arg as { path?: unknown; dir?: unknown };
+  return typeof path === "string" && path ? { path, dir: dir === true } : undefined;
+}
+
 function toolActions(tools: readonly ExternalToolValid[]): Action[] {
   return tools
     .filter((t) => t.enabled)
@@ -221,21 +237,29 @@ function toolActions(tools: readonly ExternalToolValid[]): Action[] {
       icon: "run",
       when: "projectOpen",
       keywords: ["external tool", "tools", ...(t.description ? [t.description] : [])],
-      run: () => void runExternalTool(t),
+      run: ({ arg }) => runExternalTool(t, actionTarget(arg)),
     }));
+}
+
+/** The file a menu's tools run on: of several selected ones, the Project view's current node. */
+function menuTarget({ paths, dirs }: MenuGroupContext): ExternalToolTarget | undefined {
+  const at = Math.max(0, paths.indexOf(projectViewContextLead()?.path ?? ""));
+  const path = paths[at];
+  return path ? { path, dir: !!dirs?.[at] } : undefined;
 }
 
 /**
  * The editor and Project view context menus' External Tools: one submenu per tool group (the
  * default group is "External Tools"), each running its tool against the menu's file.
  */
-export function externalToolMenuItems(tools: readonly ExternalToolValid[]): MenuItem[] {
+export function externalToolMenuItems(tools: readonly ExternalToolValid[], ctx?: MenuGroupContext): MenuItem[] {
+  const arg = ctx && menuTarget(ctx);
   const groups = new Map<string, MenuItem[]>();
   for (const t of tools) {
     if (!t.enabled) continue;
     const group = t.group || "External Tools";
     const items = groups.get(group) ?? [];
-    items.push({ kind: "action", action: `externalTools.${t.id}` });
+    items.push({ kind: "action", action: `externalTools.${t.id}`, ...(arg ? { arg } : {}) });
     groups.set(group, items);
   }
   // A custom group name is the user's own text; the default one is translated.
@@ -248,7 +272,7 @@ export function registerExternalTools(): () => void {
     id: "externalTools",
     menus: ["editor", "projectView"],
     order: 85,
-    items: () => externalToolMenuItems(workflowSettings().externalTools),
+    items: (_menu, ctx) => externalToolMenuItems(workflowSettings().externalTools, ctx),
   });
   let dispose = registerActions(toolActions(workflowSettings().externalTools));
   const unsub = onWorkflowSettingsChange(

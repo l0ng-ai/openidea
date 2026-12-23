@@ -6,6 +6,7 @@
  */
 import { readClipboardPlainText, writeClipboardText } from "@/platform/clipboard";
 import { isTauri } from "@/platform/ipc";
+import { openExternalUrl } from "@/platform/openUrl";
 import type { KeyboardEvent } from "react";
 import { hasPrimaryModifier, formatBinding, isMacHost } from "@/platform/keymap";
 import type { MenuItem } from "./Menu";
@@ -53,8 +54,13 @@ export function copyMenuFor(target: EventTarget | null): MenuItem[] | null {
       run: () => void copyText(text, el.ownerDocument),
     },
   ];
-  if (link)
+  if (link) {
     items.push({ id: "copy-link", label: "Copy Link Address", run: () => void copyText(link, el.ownerDocument) });
+    if (/^https?:\/\//i.test(link)) {
+      // Bypass plugin URL handlers so the user always has a direct browser escape hatch.
+      items.push({ id: "open-in-browser", label: "Open in Browser", run: () => void openExternalUrl(link) });
+    }
+  }
   return items;
 }
 

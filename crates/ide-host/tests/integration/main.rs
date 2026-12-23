@@ -22,6 +22,7 @@ mod csharpier;
 mod data_dirs;
 mod db_consoles;
 mod debug_jvm_memory_ipc;
+mod deployment_external;
 mod directory_sync;
 mod distribution;
 #[cfg(unix)]
@@ -62,6 +63,7 @@ mod plugin_inline_completion;
 mod plugin_input_method;
 mod plugin_language_features;
 mod plugin_merge_editor;
+mod plugin_net_start;
 mod plugin_problems_changed;
 mod plugin_project_structure;
 mod plugin_project_view;
