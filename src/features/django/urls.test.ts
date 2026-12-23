@@ -82,6 +82,46 @@ describe("URL names", () => {
     ]);
   });
 
+  it("reads names and namespaces given by position", () => {
+    const { names: found } = parseUrls(
+      "/p/shop/urls.py",
+      `urlpatterns = [
+    path("list/", views.items, {}, "list"),
+    re_path(r"^r/$", views.r, None, r"r"),
+    path("kw/", views.kw, {"name": "not-this"}, name="kw"),
+    path("fn/", lambda request, pk, slug: HttpResponse(), name="fn"),
+    path("none/", views.none, {"a": "b"}),
+    path("var/", views.var, {}, NAME),
+    path(*COMMON, {}, "x", "not-this-either"),
+]
+`,
+    );
+    expect(found).toEqual([
+      { name: "list", range: { start: { line: 1, col: 36 }, end: { line: 1, col: 40 } } },
+      { name: "r", range: { start: { line: 2, col: 38 }, end: { line: 2, col: 39 } } },
+      { name: "kw", range: { start: { line: 3, col: 54 }, end: { line: 3, col: 56 } } },
+      { name: "fn", range: { start: { line: 4, col: 64 }, end: { line: 4, col: 66 } } },
+    ]);
+    expect(
+      names({
+        "/p/site/urls.py": `urlpatterns = [
+    path("a/", include("shop.urls", "first")),
+    path("b/", include(("blog.urls", "blog"), "second")),
+]
+`,
+        "/p/shop/urls.py": `app_name = "shop"\nurlpatterns = [path("", v, {}, "list")]\n`,
+        "/p/blog/urls.py": BLOG,
+      }),
+    ).toEqual(["blog:index", "first:list", "second:index", "shop:list"]);
+  });
+
+  it("reads an annotated app_name", () => {
+    expect(parseUrls("/p/urls.py", `app_name: str = "shop"\n`).app).toBe("shop");
+    expect(parseUrls("/p/urls.py", `app_name: Final[str] = 'shop'\n`).app).toBe("shop");
+    expect(parseUrls("/p/urls.py", `app_name: str\nother = "shop"\n`).app).toBeNull();
+    expect(parseUrls("/p/urls.py", `app_name_old: str = "shop"\n`).app).toBeNull();
+  });
+
   it("finds the name in reverse() and the like, also when the call starts a line above", () => {
     const line = `    return redirect("shop:product", slug=p.slug) or reverse_lazy('home')`;
     expect(urlNameAt(line, line.indexOf("shop:") + 3)).toEqual({ name: "shop:product", from: 21, to: 33 });
