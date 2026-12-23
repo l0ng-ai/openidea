@@ -379,6 +379,64 @@ describe("completeStatementSpec: TypeScript and Python", () => {
   });
 });
 
+describe("completeStatementSpec: Python method headers and collections", () => {
+  const py = [comments("#"), indentUnit.of("    ")];
+  const ts = [comments("//", ["/*", "*/"]), indentUnit.of("  ")];
+  const complete = (text: string, language: string, ext: Extension) => {
+    const s = state(text, ext);
+    return withCaret(s, completeStatementSpec(s, language));
+  };
+
+  it("gives a Python function header `()` and a class method `(self)`", () => {
+    expect(complete("def foo|", "python", py)).toBe("def foo():\n    |");
+    expect(complete("def foo(|", "python", py)).toBe("def foo():\n    |");
+    expect(complete("class A:\n    def paint|", "python", py)).toBe("class A:\n    def paint(self):\n        |");
+    expect(complete("class A:\n    def paint(|", "python", py)).toBe("class A:\n    def paint(self):\n        |");
+    expect(complete("class A:\n    def paint()|", "python", py)).toBe("class A:\n    def paint(self):\n        |");
+    expect(complete("class A:\n    def paint|  # note", "python", py)).toBe(
+      "class A:\n    def paint(self):  # note\n        |",
+    );
+  });
+
+  it("leaves existing parameters, `@staticmethod` and nested functions without `self`", () => {
+    expect(complete("class A:\n    def paint(x|", "python", py)).toBe("class A:\n    def paint(x):\n        |");
+    expect(complete("class A:\n    def paint(self)|", "python", py)).toBe("class A:\n    def paint(self):\n        |");
+    expect(complete("class A:\n    @staticmethod\n    def paint|", "python", py)).toBe(
+      "class A:\n    @staticmethod\n    def paint():\n        |",
+    );
+    expect(complete("class A:\n    @staticmethod\n    def paint(|", "python", py)).toBe(
+      "class A:\n    @staticmethod\n    def paint():\n        |",
+    );
+    expect(complete("class A:\n    def run(self):\n        def helper|", "python", py)).toBe(
+      "class A:\n    def run(self):\n        def helper():\n            |",
+    );
+  });
+
+  it("finishes a dict or object key with `: ` and keeps the caret on the line", () => {
+    expect(complete('d = {\n    "key"|\n}', "python", py)).toBe('d = {\n    "key": |\n}');
+    expect(complete("d = {\n    key|\n}", "python", py)).toBe("d = {\n    key: |\n}");
+    expect(complete('d = {\n    "key"|  # note\n}', "python", py)).toBe('d = {\n    "key": |  # note\n}');
+    expect(complete("s = {\n    a,\n    b|\n}", "python", py)).toBe("s = {\n    a,\n    b,\n    |\n}");
+    expect(complete("const o = {\n  key|\n};", "typescript", ts)).toBe("const o = {\n  key,\n  |\n};");
+    expect(complete('const o = {\n  "a b"|\n};', "typescript", ts)).toBe('const o = {\n  "a b": |\n};');
+  });
+
+  it("adds a trailing comma and moves to the next element line", () => {
+    expect(complete("xs = [\n    1|\n    2,\n]", "python", py)).toBe("xs = [\n    1,\n    |\n    2,\n]");
+    expect(complete("xs = [\n    1|\n]", "python", py)).toBe("xs = [\n    1,\n    |\n]");
+    expect(complete("t = (\n    1|\n    2,\n)", "python", py)).toBe("t = (\n    1,\n    |\n    2,\n)");
+    expect(complete("t = (\n    1|\n)", "python", py)).toBe("t = (\n    1\n    |\n)");
+    expect(complete('d = {\n    "a": 1|\n}', "python", py)).toBe('d = {\n    "a": 1,\n    |\n}');
+    expect(complete("xs = [\n    1|  # one\n]", "python", py)).toBe("xs = [\n    1,  # one\n    |\n]");
+    expect(complete("const xs = [\n  1|\n];", "typescript", ts)).toBe("const xs = [\n  1,\n  |\n];");
+    expect(complete("const o = {\n  a: 1|\n};", "typescript", ts)).toBe("const o = {\n  a: 1,\n  |\n};");
+  });
+
+  it("leaves JS/TS blocks that look like brace collections alone", () => {
+    expect(complete("if (x) {\n  foo|\n}", "typescript", ts)).toBe("if (x) {\n  foo;\n  |\n}");
+  });
+});
+
 describe("completeStatementSpec: function names without a parameter list", () => {
   const ext = [comments("//"), indentUnit.of("    ")];
   it("adds the parameter list before the body", () => {
@@ -455,6 +513,20 @@ describe("planCompleteStatement", () => {
   it("indents the body after a complete keyword-block head", () => {
     const s = state("def f(x)|\n  x\nend\n", indentUnit.of("  "));
     expect(withCaret(s, planCompleteStatement(s, "ruby", null, errs()))).toBe("def f(x)\n  |\n  x\nend\n");
+  });
+
+  it("finishes Python method headers and collection entries before tree-sitter token inserts", () => {
+    const py = [comments("#"), indentUnit.of("    ")];
+    const method = state("class A:\n    def paint|\n", py);
+    const methodAt = method.doc.line(2).to;
+    expect(withCaret(method, planCompleteStatement(method, "python", null, errs(missing(method, methodAt, ")"))))).toBe(
+      "class A:\n    def paint(self):\n        |\n",
+    );
+    const list = state("xs = [\n    1|\n]\n", py);
+    const listAt = list.doc.line(2).to;
+    expect(withCaret(list, planCompleteStatement(list, "python", null, errs(missing(list, listAt, "]"))))).toBe(
+      "xs = [\n    1,\n    |\n]\n",
+    );
   });
 
   it("gives a Java block head a body even when tree-sitter asks for a `;`", () => {
