@@ -106,15 +106,11 @@ function phpReference(namespace: string | null, chain: string[]): string {
 
 const PROPERTIES_ESCAPES: Record<string, string> = { t: "\t", n: "\n", r: "\r", f: "\f" };
 
-/**
- * The key of the `.properties` entry on `line` (`task.pool.corePoolSize = 8`), escapes resolved;
- * null on a comment or blank line, or a key with a malformed `\uXXXX` (which `java.util.Properties` rejects).
- */
-export function propertiesKey(line: string): string | null {
-  const text = line.replace(/^[ \t\f]+/, "");
-  if (!text || text[0] === "#" || text[0] === "!") return null;
-  let key = "";
-  for (let i = 0; i < text.length; i++) {
+/** `text` up to an unescaped character `ends` accepts, escapes resolved; null with a malformed `\uXXXX`. */
+function unescapeProperties(text: string, ends?: RegExp): { text: string; length: number } | null {
+  let out = "";
+  let i = 0;
+  for (; i < text.length; i++) {
     const c = text[i]!;
     if (c === "\\") {
       const next = text[++i];
@@ -122,15 +118,39 @@ export function propertiesKey(line: string): string | null {
       if (next === "u") {
         const hex = text.slice(i + 1, i + 5);
         if (!/^[0-9a-fA-F]{4}$/.test(hex)) return null;
-        key += String.fromCharCode(parseInt(hex, 16));
+        out += String.fromCharCode(parseInt(hex, 16));
         i += 4;
-      } else key += PROPERTIES_ESCAPES[next] ?? next;
+      } else out += PROPERTIES_ESCAPES[next] ?? next;
       continue;
     }
-    if (c === "=" || c === ":" || c === " " || c === "\t" || c === "\f") break;
-    key += c;
+    if (ends?.test(c)) break;
+    out += c;
   }
-  return key || null;
+  return { text: out, length: i };
+}
+
+/** A `.properties` entry, escapes resolved; `value` is null with a malformed `\uXXXX` in it. */
+export interface PropertiesEntry {
+  key: string;
+  value: string | null;
+}
+
+/**
+ * The `.properties` entry on `line` (`task.pool.corePoolSize = 8`); null on a comment or blank line,
+ * or with a malformed `\uXXXX` in the key (which `java.util.Properties` rejects).
+ */
+function propertiesEntry(line: string): PropertiesEntry | null {
+  const text = line.replace(/^[ \t\f]+/, "");
+  if (!text || text[0] === "#" || text[0] === "!") return null;
+  const key = unescapeProperties(text, /[=: \t\f]/);
+  if (!key) return null;
+  const value = text.slice(key.length).replace(/^[ \t\f]*[=:]?[ \t\f]*/, "");
+  return { key: key.text, value: unescapeProperties(value)?.text ?? null };
+}
+
+/** The key of the `.properties` entry on `line`. */
+export function propertiesKey(line: string): string | null {
+  return propertiesEntry(line)?.key || null;
 }
 
 /** An odd run of trailing backslashes continues the entry on the next line. */
@@ -140,17 +160,18 @@ function continues(line: string): boolean {
   return n % 2 === 1;
 }
 
+type Lines = { readonly lines: number; line(n: number): { text: string } };
+
 /**
- * The key of the `.properties` entry covering 1-based line `at` of `doc`, which starts on an earlier
+ * The `.properties` entry covering 1-based line `at` of `doc`, which starts on an earlier
  * line when that one ends in a continuation backslash (as `java.util.Properties` reads the file).
  */
-export function propertiesKeyAt(
-  doc: { readonly lines: number; line(n: number): { text: string } },
-  at: number,
-): string | null {
-  // Whether a line is a comment depends on whether it continues an entry, so read from the top.
+export function propertiesEntryAt(doc: Lines, at: number): PropertiesEntry | null {
+  // Whether a line is a comment depends on whether it continues an entry, so read from a line that can't.
+  let first = at;
+  while (first > 1 && continues(doc.line(first - 1).text)) first--;
   let logical: string | null = null;
-  for (let n = 1; n <= doc.lines; n++) {
+  for (let n = first; n <= doc.lines; n++) {
     let text = doc.line(n).text;
     if (logical === null && /^[ \t\f]*[#!]/.test(text)) {
       if (n >= at) return null;
@@ -160,10 +181,15 @@ export function propertiesKeyAt(
     const more = n < doc.lines && continues(text);
     logical = (logical ?? "") + (more ? text.slice(0, -1) : text);
     if (more) continue;
-    if (n >= at) return propertiesKey(logical);
+    if (n >= at) return propertiesEntry(logical);
     logical = null;
   }
   return null;
+}
+
+/** The key of the `.properties` entry covering 1-based line `at` of `doc`. */
+export function propertiesKeyAt(doc: Lines, at: number): string | null {
+  return propertiesEntryAt(doc, at)?.key || null;
 }
 
 const JSON_LANGUAGES = ["json", "jsonc"];

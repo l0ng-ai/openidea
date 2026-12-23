@@ -2956,6 +2956,8 @@
   "Copy file '{sourceName}'": "复制文件“{sourceName}”",
   "Copy local files listed in .worktreeinclude": "复制 .worktreeinclude 中列出的本地文件",
   "Copy revision number": "复制修订号",
+  "Copy property key to the clipboard": "将属性键复制到剪贴板",
+  "Copy property value to the clipboard": "将属性值复制到剪贴板",
   "Copy string concatenation text to the clipboard": "将字符串拼接文本复制到剪贴板",
   "Copy string literal text to the clipboard": "将字符串字面量文本复制到剪贴板",
   "Copy text from {name}?": "复制来自 {name} 的文本？",
