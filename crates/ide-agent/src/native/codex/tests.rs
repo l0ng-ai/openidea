@@ -1118,6 +1118,7 @@ enum Scenario {
     Approvals,
     UsageLimit,
     Subagent,
+    SubagentRollback,
     /// Chooses the mode, then sends one prompt.
     Mode(&'static str),
 }
@@ -1139,6 +1140,7 @@ impl Scenario {
             Scenario::Approvals => "approvals",
             Scenario::UsageLimit => "usage_limit",
             Scenario::Subagent => "subagent",
+            Scenario::SubagentRollback => "subagent_rollback",
             Scenario::Mode(_) => "simple",
         }
     }
@@ -1188,6 +1190,14 @@ async fn drive(scenario: Scenario, acp: &Peer, client: &Client, cwd: &str, threa
     match scenario {
         Scenario::AuthFailure | Scenario::Simple | Scenario::UsageLimit | Scenario::Subagent => {
             out.push(("prompt", request(acp, "session/prompt", prompt("Reply with the single word: hi")).await));
+        }
+        Scenario::SubagentRollback => {
+            out.push(("prompt", request(acp, "session/prompt", prompt("Spawn a worker")).await));
+            out.push((
+                "rollback",
+                request(acp, "_openidea/rollback", rollback_child(&session, &load(scenario.file()).meta["child"]))
+                    .await,
+            ));
         }
         Scenario::Compact => {
             out.push(("prompt", request(acp, "session/prompt", prompt("/compact")).await));
@@ -2881,7 +2891,7 @@ fn terminal(process: &str, command: &str) -> Value {
 }
 
 /// A session over a codex playing `server`; the codex peer and the ACP peer.
-async fn terminal_session(server: Arc<TerminalServer>, client: Arc<Client>) -> (Peer, Peer) {
+async fn terminal_session(server: Arc<dyn Handler>, client: Arc<Client>) -> (Peer, Peer) {
     let (ours, theirs) = tokio::io::duplex(1 << 16);
     let (read, write) = tokio::io::split(theirs);
     let native = Peer::connect_framed(read, write, server, Framing::Lines);
@@ -2894,6 +2904,121 @@ async fn terminal_session(server: Arc<TerminalServer>, client: Arc<Client>) -> (
     assert_eq!(init["agentCapabilities"]["_meta"]["openidea"]["backgroundTasks"], true);
     request(&acp, "session/new", json!({"cwd": "/w", "mcpServers": []})).await.unwrap();
     (native, acp)
+}
+
+fn rollback_child(session: &str, child: &Value) -> Value {
+    json!({"sessionId": session, "turns": 1, "_meta": {"openidea": {"droppedSubagents": [child]}}})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recorded_rollback_stops_the_subagent_first() {
+    let scenario = Scenario::SubagentRollback;
+    let (results, _, frames, _) = replay(scenario).await;
+    result(&results, "prompt").as_ref().unwrap();
+    result(&results, "rollback").as_ref().unwrap();
+    let expected = load(scenario.file())
+        .frames
+        .into_iter()
+        .filter(|(out, frame)| *out && frame.get("params").is_some())
+        .map(|(_, frame)| (frame["method"].clone(), frame["params"].clone()))
+        .collect::<Vec<_>>();
+    let actual = &frames[frames.len() - expected.len()..];
+    assert_eq!(actual.iter().map(|f| (f["method"].clone(), f["params"].clone())).collect::<Vec<_>>(), expected);
+}
+
+struct RollbackServer {
+    terminals: Arc<TerminalServer>,
+    notify_completion: Mutex<Option<Peer>>,
+}
+
+impl Handler for RollbackServer {
+    fn on_notification(&self, _: &str, _: Value) {}
+
+    fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
+        if method == "thread/rollback" {
+            self.terminals.calls.lock().push((method.into(), params));
+            return Ok(json!({}));
+        }
+        let reply = self.terminals.on_request(method, params.clone());
+        if method == "turn/interrupt"
+            && let Some(peer) = self.notify_completion.lock().as_ref()
+        {
+            peer.notify(
+                "turn/completed",
+                json!({"threadId": params["threadId"],
+                "turn": {"id": params["turnId"], "status": "interrupted"}}),
+            )
+            .unwrap();
+        }
+        reply
+    }
+}
+
+async fn rollback_with_running_children(complete: bool) -> (Result<Value, RpcError>, Vec<(String, Value)>) {
+    let terminals = TerminalServer::new(vec![], true);
+    let server = Arc::new(RollbackServer { terminals: terminals.clone(), notify_completion: Mutex::default() });
+    let client = Arc::new(Client::default());
+    let (native, acp) = terminal_session(server.clone(), client.clone()).await;
+    if complete {
+        *server.notify_completion.lock() = Some(native.clone());
+    }
+    for (id, parent) in [("s", None), ("kept", Some("s")), ("child", Some("s")), ("nested", Some("child"))] {
+        native.notify("thread/started", json!({"thread": {"id": id, "parentThreadId": parent}})).unwrap();
+        native.notify("turn/started", json!({"threadId": id, "turn": {"id": format!("turn-{id}")}})).unwrap();
+    }
+    until("the nested turn to start", || {
+        client
+            .of("child")
+            .iter()
+            .any(|u| u["sessionId"] == "nested" && u["state"]["state"] == "running" && u.get("capabilities").is_none())
+    })
+    .await;
+    let reply = tokio::time::timeout(
+        Duration::from_secs(10),
+        request(&acp, "_openidea/rollback", rollback_child("s", &json!("child"))),
+    )
+    .await
+    .unwrap();
+    server.notify_completion.lock().take();
+    let calls = terminals
+        .calls
+        .lock()
+        .iter()
+        .filter(|(m, _)| {
+            matches!(m.as_str(), "turn/interrupt" | "thread/backgroundTerminals/clean" | "thread/rollback")
+        })
+        .cloned()
+        .collect();
+    native.kill();
+    acp.kill();
+    (reply, calls)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_interrupts_the_subagents_it_drops() {
+    let (reply, mut calls) = rollback_with_running_children(true).await;
+    reply.unwrap();
+    assert_eq!(calls.pop(), Some(("thread/rollback".into(), json!({"threadId": "s", "numTurns": 1}))));
+    assert_eq!(calls.len(), 4);
+    assert!(calls[..2].iter().all(|(method, _)| method == "turn/interrupt"));
+    for id in ["child", "nested"] {
+        let own: Vec<_> = calls.iter().filter(|(_, p)| p["threadId"] == id).cloned().collect();
+        assert_eq!(
+            own,
+            [
+                ("turn/interrupt".into(), json!({"threadId": id, "turnId": format!("turn-{id}")})),
+                ("thread/backgroundTerminals/clean".into(), json!({"threadId": id})),
+            ]
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_fails_while_a_dropped_subagent_works_on() {
+    let (reply, calls) = rollback_with_running_children(false).await;
+    reply.unwrap_err();
+    assert!(calls.iter().any(|(m, _)| m == "turn/interrupt"));
+    assert!(!calls.iter().any(|(m, _)| m == "thread/rollback"));
 }
 
 fn shown_tasks(client: &Client) -> Vec<Value> {
