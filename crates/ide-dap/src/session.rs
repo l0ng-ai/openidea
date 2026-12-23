@@ -30,6 +30,12 @@ pub(crate) struct PendingRestore {
     pub data: bool,
 }
 
+pub(crate) enum MetricsTarget {
+    Launched,
+    Requested(u32),
+    Unavailable,
+}
+
 pub(crate) struct Session {
     pub id: DebugSessionId,
     /// Who started the session (inherited by child sessions); all its events go to the owner's sink.
@@ -74,7 +80,8 @@ pub(crate) struct Session {
     /// `systemProcessId` from the adapter's `process` event: the program being debugged.
     pub debuggee_pid: AtomicI64,
     pub local_adapter: bool,
-    pub requested_pid: Option<u32>,
+    pub launch_rooted: bool,
+    pub metrics_target: MetricsTarget,
     /// Positive for a local target, zero while unknown, negative when the adapter
     /// reports a non-local process and its descendants must also be excluded.
     pub metrics_pid: AtomicI64,
@@ -375,7 +382,8 @@ impl Session {
             stop_signal: AtomicI32::new(0),
             debuggee_pid: AtomicI64::new(0),
             local_adapter: false,
-            requested_pid: None,
+            launch_rooted: false,
+            metrics_target: MetricsTarget::Unavailable,
             metrics_pid: AtomicI64::new(0),
             jvm_pid: AtomicI64::new(0),
             jdwp_port: std::sync::OnceLock::new(),
@@ -452,7 +460,11 @@ impl Session {
         let metrics = if !local || !self.local_adapter {
             -1
         } else {
-            pid.filter(|&p| self.request == "launch" || self.requested_pid.map(i64::from) == Some(p)).unwrap_or(0)
+            match self.metrics_target {
+                MetricsTarget::Launched => pid.unwrap_or(0),
+                MetricsTarget::Requested(expected) => pid.filter(|&p| p == i64::from(expected)).unwrap_or(0),
+                MetricsTarget::Unavailable => 0,
+            }
         };
         self.metrics_pid.store(metrics, Ordering::Release);
         if let Some(pid) = pid {

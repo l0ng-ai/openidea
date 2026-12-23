@@ -1065,10 +1065,56 @@ mod local_debuggee {
         check(&h.manager, id, None).await;
     }
 
-    async fn local_child(h: &Harness, parent: DebugSessionId) -> DebugSessionId {
+    async fn start_child(h: &Harness, parent: DebugSessionId, request: &str, args: Value) -> DebugSessionId {
         let session = h.manager.session(parent).unwrap();
-        h.manager.start_child(&session, "launch".into(), json!({"isChild":true})).await.unwrap();
-        let child = child_of(h, parent).await;
+        h.manager.start_child(&session, request.into(), args).await.unwrap();
+        child_of(h, parent).await
+    }
+
+    #[tokio::test]
+    async fn a_subprocess_attach_inherits_the_local_launch() {
+        let h = harness(adapter_script());
+        let root = h.start(config()).await.unwrap();
+        let args = json!({"subProcessId": PID, "connect": {"host":"127.0.0.1","port":4711}});
+        let child = start_child(&h, root, "attach", args).await;
+        check(&h.manager, child, Some(PID)).await;
+        let grandchild = start_child(&h, child, "attach", json!({})).await;
+        check(&h.manager, grandchild, Some(PID)).await;
+    }
+
+    #[tokio::test]
+    async fn a_child_with_a_process_id_must_match_it() {
+        for (requested, expected) in [(json!(PID), Some(PID)), (json!(42), None), (json!("invalid"), None)] {
+            let h = harness(adapter_script());
+            let parent = h.start(config()).await.unwrap();
+            let child = start_child(&h, parent, "launch", json!({"processId": requested})).await;
+            check(&h.manager, child, expected).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_attach_root_excludes_its_children() {
+        for (request, args) in [("launch", json!({})), ("attach", json!({"processId": PID}))] {
+            let h = harness(adapter_script());
+            let extra_json = Some(json!({"processId": PID}).to_string());
+            let parent = h.start(LaunchConfig { request: "attach".into(), extra_json, ..config() }).await.unwrap();
+            check(&h.manager, parent, Some(PID)).await;
+            let child = start_child(&h, parent, request, args).await;
+            check(&h.manager, child, None).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_subprocess_attach_under_a_remote_launch_is_not_local() {
+        let h = harness(adapter_script());
+        let extra_json = Some(json!({"debugServer": "10.0.0.5:4711"}).to_string());
+        let parent = h.start(LaunchConfig { extra_json, ..config() }).await.unwrap();
+        let child = start_child(&h, parent, "attach", json!({"subProcessId": PID})).await;
+        check(&h.manager, child, None).await;
+    }
+
+    async fn local_child(h: &Harness, parent: DebugSessionId) -> DebugSessionId {
+        let child = start_child(h, parent, "launch", json!({"isChild":true})).await;
         h.manager.session(child).unwrap().record_process(&json!({"systemProcessId": PID, "isLocalProcess": true}));
         child
     }
