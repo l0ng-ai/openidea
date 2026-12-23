@@ -15294,5 +15294,10 @@
   "Saves the conversation's prompts, replies and tool calls to a Markdown file on this machine.": "将对话中的提示词、回复和工具调用保存到本机的 Markdown 文件。",
   "Conversation exported": "对话已导出",
   "Cannot export conversation": "无法导出对话",
-  "This task has no messages to export": "此任务没有可导出的消息"
+  "This task has no messages to export": "此任务没有可导出的消息",
+  "Export to HTML": "导出为 HTML",
+  "Export to HTML…": "导出为 HTML…",
+  "Exported to HTML": "已导出为 HTML",
+  "Cannot export to HTML": "无法导出为 HTML",
+  "The text to export is no longer in the editor.": "要导出的文本已不在编辑器中。"
 }

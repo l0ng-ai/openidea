@@ -269,6 +269,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
         act("file.saveAs", "Save As…"),
         act("file.save", "Save All"),
         act("templates.saveFileAsTemplate", "Save File as Template…"),
+        act("file.exportToHtml", "Export to HTML…"),
         act("file.reloadAllFromDisk", "Reload All from Disk"),
         sub(
             "fileProperties",

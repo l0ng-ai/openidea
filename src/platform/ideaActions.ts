@@ -125,6 +125,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   "Debugger.RemoveAllBreakpointsInFile": "debug.removeAllBreakpointsInFile",
   ToggleBreakpointEnabled: "debug.toggleBreakpointEnabled",
   SaveAs: "file.saveAs",
+  ExportToHTML: "file.exportToHtml",
   SaveAll: "file.save",
   ConvertToWindowsLineSeparators: "file.lineSeparators.crLf",
   ConvertToUnixLineSeparators: "file.lineSeparators.lf",

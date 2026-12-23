@@ -492,6 +492,7 @@ export const intellijWindows: Record<string, string[]> = {
   "code.pasteAsPlainText": ["Ctrl+Alt+Shift+V"],
   "code.copyAsPlainText": [],
   "code.copyAsRichText": [],
+  "file.exportToHtml": [],
   "code.expressionTypeInfo": ["Ctrl+Shift+P"],
   "code.implementMethods": ["Ctrl+I"],
   "code.overrideMethods": ["Ctrl+O"],

@@ -8515,5 +8515,11 @@
   "Saves the conversation's prompts, replies and tool calls to a Markdown file on this machine.": "Saves the conversation's prompts, replies and tool calls to a Markdown file on this machine.",
   "Conversation exported": "Conversation exported",
   "Cannot export conversation": "Cannot export conversation",
-  "This task has no messages to export": "This task has no messages to export"
+  "This task has no messages to export": "This task has no messages to export",
+  "Export to HTML": "Export to HTML",
+  "Export to HTML…": "Export to HTML…",
+  "Exported to HTML": "Exported to HTML",
+  "Cannot export to HTML": "Cannot export to HTML",
+  "File '{name}'": "File '{name}'",
+  "The text to export is no longer in the editor.": "The text to export is no longer in the editor."
 }

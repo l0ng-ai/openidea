@@ -502,6 +502,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "code.pasteAsPlainText": [],
   "code.copyAsPlainText": [],
   "code.copyAsRichText": [],
+  "file.exportToHtml": [],
   "code.expressionTypeInfo": [],
   "code.implementMethods": [],
   "code.overrideMethods": [],
