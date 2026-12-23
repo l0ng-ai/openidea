@@ -96,6 +96,7 @@ import {
   projectIndexDefinitions,
   usageRole,
   type DeclarationTarget,
+  type LocalHighlight,
 } from "./syntaxFallback";
 import { workflowUsesAt } from "./githubWorkflows";
 import { showHint, showPendingHint } from "./hint";
@@ -2135,15 +2136,40 @@ export function usagesInFileTerm(state: EditorState): string | null {
   return span ? line.text.slice(span.from, span.to) : null;
 }
 
-/**
- * ⌘/Ctrl+F7: highlight every usage of the selected text, or of the word at the caret, in the
- * current file, select the first one, and show the count in the status bar. Escape or a new
- * selection/search clears it; Find Next / Previous Occurrence cycle its occurrences.
- */
-export function findUsagesInFile(view: EditorView): boolean {
+/** Sorts occurrences in file order, dropping empty and duplicate ranges. */
+function normalizeUsages(items: readonly HighlightItem[]): HighlightItem[] {
+  const seen = new Set<string>();
+  const out: HighlightItem[] = [];
+  for (const item of items) {
+    if (item.from >= item.to) continue;
+    const key = `${item.from}:${item.to}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out.sort((a, b) => a.from - b.from || a.to - b.to);
+}
+
+/** Shows semantic Find Usages in File occurrences and selects the first one in file order. */
+function applyUsagesInFile(view: EditorView, raw: readonly HighlightItem[], fromSyntax: boolean): boolean {
+  const items = normalizeUsages(raw);
+  if (!items.length) return false;
+  const first = items[0]!;
+  view.dispatch({
+    selection: EditorSelection.single(first.from, first.to),
+    effects: setHighlights.of({ items, sticky: true, source: "usagesInFile" }),
+    scrollIntoView: true,
+    userEvent: "select.search",
+  });
+  if (fromSyntax) showHint(view, SYNTAX_NOTE, { timeout: 2500 });
+  setUsagesStatus(view, usagesInFileStatusText(items.length));
+  return true;
+}
+
+/** The literal text search Find Usages in File falls back to when there is no symbol to ask about. */
+function searchUsagesInFileText(view: EditorView, term: string): boolean {
   const { state } = view;
-  const term = usagesInFileTerm(state);
-  const occurrences = term ? findUsageOccurrences(state.doc.toString(), term) : [];
+  const occurrences = findUsageOccurrences(state.doc.toString(), term);
   if (!occurrences.length) {
     if (state.field(highlightField, false)?.source === "usagesInFile") clearHighlights(view);
     showHint(view, "No usages found in file");
@@ -2167,6 +2193,59 @@ export function findUsagesInFile(view: EditorView): boolean {
   return true;
 }
 
+/**
+ * ⌘/Ctrl+F7: highlight every usage of the symbol at the caret (or of a selected identifier) in the
+ * current file using the same lookups as Highlight Usages in File — the language server first, and
+ * a certain local's same-scope occurrences from the syntax tree without one — select the first
+ * occurrence, and show the count in the status bar. A non-symbol selection, a position the server
+ * finds no symbol at and a file without language support search the text literally instead.
+ * Escape or a new selection/search clears it; Find Next / Previous Occurrence cycle its occurrences.
+ */
+export async function findUsagesInFile(view: EditorView): Promise<boolean> {
+  const { state } = view;
+  const term = usagesInFileTerm(state);
+  if (term === null) {
+    if (state.field(highlightField, false)?.source === "usagesInFile") clearHighlights(view);
+    showHint(view, "No usages found in file");
+    return false;
+  }
+  const main = state.selection.main;
+  // A selection that is not a word/identifier (e.g. `a+b`) is text to find, not a symbol.
+  if (main.from < main.to && !isUsageWord(term)) return searchUsagesInFileText(view, term);
+  const doc = docOf(view);
+  if (doc) {
+    await whenSynced(view);
+    const synced = view.state;
+    const sel = synced.selection.main;
+    if (!view.dom.isConnected || synced.doc !== state.doc || sel.from !== main.from || sel.to !== main.to) return false;
+    const pos = sel.empty ? sel.head : sel.from;
+    const result = await lookupHighlights(view, doc, synced, pos);
+    if (result.kind === "stale") return false;
+    if (
+      !view.dom.isConnected ||
+      view.state.doc !== synced.doc ||
+      view.state.selection.main.from !== main.from ||
+      view.state.selection.main.to !== main.to
+    )
+      return false;
+    if (result.kind === "lsp") {
+      if (normalizeUsages(result.items).length) return applyUsagesInFile(view, result.items, false);
+      // The server found nothing at this position: it is not a symbol, so search the text.
+    } else if (result.kind === "syntax") {
+      return applyUsagesInFile(view, result.items, true);
+    } else if (result.syntax === "none") {
+      // The language supports syntax locals, this is not a certain one, and no server answered:
+      // a text search would only match other names, so stop here.
+      if (view.state.field(highlightField, false)?.source === "usagesInFile") clearHighlights(view);
+      if (result.error) reportLspError(view, result.error, true);
+      else showHint(view, NO_SERVER);
+      return false;
+    }
+    // `syntax === "unsupported"`: no language support to ask; search the text.
+  }
+  return searchUsagesInFileText(view, term);
+}
+
 /** Find Next / Previous Occurrence while Find Usages in File is active: step and wrap through its occurrences. */
 export function stepUsagesInFile(view: EditorView, dir: 1 | -1): boolean {
   const st = view.state.field(highlightField, false);
@@ -2185,13 +2264,93 @@ export function stepUsagesInFile(view: EditorView, dir: 1 | -1): boolean {
   return true;
 }
 
+/** How looking up the occurrences at a position ended. */
+type HighlightLookup =
+  | { kind: "lsp"; items: HighlightItem[] }
+  | { kind: "syntax"; items: HighlightItem[] }
+  | { kind: "unresolved"; error: unknown; syntax: "unsupported" | "none" }
+  | { kind: "stale" };
+
+type SyntaxHighlightStatus =
+  | { status: "ok"; items: LocalHighlight[] }
+  | { status: "unsupported" }
+  | { status: "none" }
+  | { status: "stale" };
+
+/**
+ * The semantic occurrences at `pos`: the language server's document highlights, else a certain
+ * local's same-scope occurrences from the syntax tree. `state` is the snapshot `pos` refers to;
+ * any document or caret change while a request runs ends in `stale`.
+ */
+async function lookupHighlights(
+  view: EditorView,
+  doc: EditorDocContext,
+  state: EditorState,
+  pos: number,
+): Promise<HighlightLookup> {
+  const stale = () =>
+    !view.dom.isConnected ||
+    view.state.doc !== state.doc ||
+    view.state.selection.main.head !== state.selection.main.head;
+  let lspError: unknown = null;
+  if (!highlightsBackoff.active(doc.doc)) {
+    try {
+      const items = await lspRequest(() => commands.lspDocumentHighlights(doc.doc, offsetToPos(state.doc, pos)));
+      if (stale()) return { kind: "stale" };
+      return {
+        kind: "lsp",
+        items: items.map((h) => ({ ...rangeToOffsets(state.doc, h.range), kind: h.kind })),
+      };
+    } catch (e) {
+      if (isCancelled(e)) return { kind: "stale" };
+      if (isUnavailable(e)) highlightsBackoff.mark(doc.doc);
+      lspError = e;
+    }
+  }
+  // No usable server: only a certain local's same-scope occurrences (anything wider is too noisy to guess).
+  const local = await syntaxHighlights(view, doc, state, pos);
+  if (local.status === "stale") return { kind: "stale" };
+  if (stale()) return { kind: "stale" };
+  if (local.status === "ok")
+    return {
+      kind: "syntax",
+      items: local.items.map((h) => ({ ...rangeToOffsets(state.doc, h.range), kind: h.kind })),
+    };
+  return { kind: "unresolved", error: lspError, syntax: local.status };
+}
+
+async function syntaxHighlights(
+  view: EditorView,
+  doc: EditorDocContext,
+  state: EditorState,
+  pos: number,
+): Promise<SyntaxHighlightStatus> {
+  const stale = () =>
+    !view.dom.isConnected ||
+    view.state.doc !== state.doc ||
+    view.state.selection.main.head !== state.selection.main.head;
+  try {
+    const support = await structure.support(doc.language);
+    if (stale()) return { status: "stale" };
+    if (!support.locals) return { status: "unsupported" };
+    await whenSynced(view);
+    if (stale()) return { status: "stale" };
+    const locals = await structure.locals(doc.doc, offsetToPos(state.doc, pos));
+    if (stale()) return { status: "stale" };
+    const items = localHighlights(locals);
+    return items ? { status: "ok", items } : { status: "none" };
+  } catch (e) {
+    if (!isCancelled(e)) console.debug("[syntax] highlight fallback", e);
+    return { status: "none" };
+  }
+}
+
 async function fetchHighlights(view: EditorView, sticky: boolean) {
   const doc = docOf(view);
   if (!doc) return;
   await whenSynced(view);
   const state = view.state;
   const head = state.selection.main.head;
-  const stale = () => view.state.doc !== state.doc || view.state.selection.main.head !== head;
   const apply = (items: HighlightItem[]) => {
     if (!sticky && view.state.field(highlightField, false)?.source === "usagesInFile") return;
     view.dispatch({ effects: setHighlights.of({ items, sticky: sticky && items.length > 0 }) });
@@ -2208,44 +2367,22 @@ async function fetchHighlights(view: EditorView, sticky: boolean) {
       usagesStatusText(items.length, name ? `'${name}'` : "the element", shortcutLabel("find.highlightUsages") ?? null),
     );
   };
-  let lspError: unknown = null;
-  if (!highlightsBackoff.active(doc.doc)) {
-    try {
-      const items = await lspRequest(() => commands.lspDocumentHighlights(doc.doc, offsetToPos(state.doc, head)));
-      if (stale()) return;
-      if (sticky && !items.length) showHint(view, "No usages found in file");
-      apply(items.map((h) => ({ ...rangeToOffsets(state.doc, h.range), kind: h.kind })));
-      return;
-    } catch (e) {
-      if (isCancelled(e)) return;
-      if (isUnavailable(e)) highlightsBackoff.mark(doc.doc);
-      lspError = e;
-    }
-  }
-  // No usable server: only a certain local's same-scope occurrences (anything wider is too noisy to guess).
-  const local = await syntaxHighlights(view, doc, head);
-  if (stale()) return;
-  if (local) {
-    if (sticky) showHint(view, SYNTAX_NOTE, { timeout: 2500 });
-    apply(local.map((h) => ({ ...rangeToOffsets(state.doc, h.range), kind: h.kind })));
+  const result = await lookupHighlights(view, doc, state, head);
+  if (result.kind === "stale") return;
+  if (result.kind === "lsp") {
+    if (sticky && !result.items.length) showHint(view, "No usages found in file");
+    apply(result.items);
     return;
   }
-  if (lspError) reportLspError(view, lspError, sticky);
+  if (result.kind === "syntax") {
+    if (sticky) showHint(view, SYNTAX_NOTE, { timeout: 2500 });
+    apply(result.items);
+    return;
+  }
+  if (result.error) reportLspError(view, result.error, sticky);
   else if (sticky) showHint(view, NO_SERVER);
   // Drop stale marks from an earlier caret position.
   if (view.state.field(highlightField).ranges.length) apply([]);
-}
-
-async function syntaxHighlights(view: EditorView, doc: EditorDocContext, head: number) {
-  try {
-    if (!(await structure.support(doc.language)).locals) return null;
-    await whenSynced(view);
-    if (view.state.selection.main.head !== head) return null;
-    return localHighlights(await structure.locals(doc.doc, offsetToPos(view.state.doc, head)));
-  } catch (e) {
-    if (!isCancelled(e)) console.debug("[syntax] highlight fallback", e);
-    return null;
-  }
 }
 
 /** ⌘⇧F7: highlight usages of the symbol at the caret until Escape; again on a highlighted usage removes them. */
