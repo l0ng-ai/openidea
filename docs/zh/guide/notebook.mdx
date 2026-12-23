@@ -119,7 +119,7 @@ OpenIDEA 会先用服务器校验它们，再把令牌保存在系统凭据库�
 
 脚本使用 `# %%` 单元格标记，即 VS Code 和 Jupytext 读取的格式：
 
-- 代码单元格原样写入。IPython magic 和 shell 行（`%matplotlib inline`、`!pip list`）会被注释掉，以 `%%bash` 这类单元格 magic 开头的整个单元格也会被注释掉，因此脚本可以直接用 `python` 运行。
+- 代码单元格原样写入。IPython magic、shell 行和帮助查询（`%matplotlib inline`、`!pip list`、`files = !ls`、`df?`）会被注释掉，以 `%%bash` 这类单元格 magic 开头的整个单元格也会被注释掉，因此脚本可以直接用 `python` 运行。
 - Markdown 单元格写成 `# %% [markdown]`，后面跟注释行；Raw 单元格写成 `# %% [raw]`。
 - 输出不会写入脚本。
 
