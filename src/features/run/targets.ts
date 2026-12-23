@@ -22,6 +22,15 @@ import { scanJvmTargets, simpleClassName, stripCommentsAndStrings } from "./jvmT
 import { escapeRegExp } from "./testing/rerun";
 import { pestFilter, phpunitArgs, phpunitFilter } from "./testing/phpunit";
 import { frameworkFor } from "./testing";
+import {
+  rubyHeredocLines,
+  rubyRegexpSource,
+  specExample,
+  specExamplePattern,
+  specGroup,
+  specGroupPattern,
+  type SpecName,
+} from "./minitestSpecs";
 import { withNodeTestNamePattern } from "./testing/nodeTest";
 import { cypressSelection, cypressSpecs } from "./testing/cypress";
 
@@ -49,6 +58,8 @@ export interface RunTarget {
   doctest?: boolean;
   /** Ruby: a `module` suite, which runs the tests of every class declared inside it. */
   rubyModule?: boolean;
+  /** Ruby: regexp source over the `Class#method` names of a Minitest `describe` group or `it` example. */
+  rubySpec?: string;
   pest?: boolean;
   /** JVM: a JUnit `@Test` method (sbt's JUnit interfaces select one test by its name). */
   junit?: boolean;
@@ -302,14 +313,31 @@ const isRubyTestClass = (name: string, superclass: string | undefined) =>
  * Minitest / Test::Unit: test classes, the modules that hold them (run together) and their
  * `def test_*` methods (ActiveSupport's `test "does x" do` is `test_does_x`). Frames are tracked
  * by indentation, as Python's are. Results name a class by its full name (`Outer::InnerTest`).
+ * With `specs`, Minitest's `describe` groups and their `it` examples too.
  */
-function rubyTargets(lines: string[]): RunTarget[] {
-  const frames: Array<{ indent: number; name: string; test: boolean; at: number; hasTests: boolean }> = [];
+function rubyTargets(lines: string[], specs: boolean): RunTarget[] {
+  const frames: Array<{
+    indent: number;
+    name: string;
+    test: boolean;
+    at: number;
+    hasTests: boolean;
+    /** A `describe` group: its full name, null when it is only known at run time. */
+    group?: SpecName | null;
+    /** A test class with examples: the regexp sources of the names they run under. */
+    specs?: string[];
+  }> = [];
   const out: Array<RunTarget & { frame?: (typeof frames)[number] }> = [];
-  const fullName = () => frames.map((f) => f.name).join("::");
+  // Groups are no namespace for the constants declared inside them.
+  const fullName = () =>
+    frames
+      .filter((f) => f.group === undefined)
+      .map((f) => f.name)
+      .join("::");
+  const text = rubyHeredocLines(lines);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
-    if (!line.trim() || /^\s*#/.test(line)) continue;
+    if (!line.trim() || /^\s*#/.test(line) || text.has(i)) continue;
     const indent = indentOf(line);
     while (frames.length && frames[frames.length - 1]!.indent >= indent) frames.pop();
     const decl = /^\s*(class|module)\s+([A-Z]\w*(?:::[A-Z]\w*)*)(?:\s*<\s*([\w:]+))?/.exec(line);
@@ -328,6 +356,54 @@ function rubyTargets(lines: string[]): RunTarget[] {
       continue;
     }
     const owner = frames[frames.length - 1];
+    const group = specs
+      ? specGroup(
+          line,
+          frames.filter((f) => f.group === undefined && !f.test).map((f) => f.name),
+        )
+      : null;
+    if (group) {
+      let name = group.name;
+      if (name && owner?.group !== undefined)
+        name = owner.group && {
+          text: `${owner.group.text}::${name.text}`,
+          source: `${owner.group.source}::${name.source}`,
+        };
+      else if (name && owner?.test) {
+        // Minitest before 5.25.2 leaves the class out of the name.
+        (owner.specs ??= [fullName()]).push(name.source);
+        name = { text: `${fullName()}::${name.text}`, source: `(?:${fullName()}::)?${name.source}` };
+      }
+      const frame = { indent, name: "", test: false, at: i, hasTests: false, group: name };
+      frames.push(frame);
+      if (name)
+        out.push({
+          line: i,
+          kind: "suite",
+          name: name.text,
+          path: [name.text],
+          rubySpec: specGroupPattern(name.source),
+          frame,
+        });
+      continue;
+    }
+    const example = specs && owner && (owner.group || owner.test) ? specExample(line, !!owner.group) : null;
+    if (example) {
+      // The names of groups leave out the modules around them, so those can't run the examples.
+      const cls = frames.findLastIndex((f) => f.test);
+      frames.forEach((f, at) => (f.hasTests ||= f.group !== undefined || at <= cls));
+      if (cls >= 0) frames[cls]!.specs ??= [fullName()];
+      if (example === "unnamed") continue;
+      const holder = owner!.group ?? { text: fullName(), source: fullName() };
+      out.push({
+        line: i,
+        kind: "test",
+        name: `${holder.text}#${example.text}`,
+        path: [holder.text, example.text],
+        rubySpec: specExamplePattern(holder.source, example),
+      });
+      continue;
+    }
     if (!owner?.test) continue;
     const [, quote, literal = ""] = /^\s*test\s*\(?\s*(["'])((?:\\.|(?!\1)[^\\])+)\1/.exec(line) ?? [];
     const method =
@@ -337,12 +413,14 @@ function rubyTargets(lines: string[]): RunTarget[] {
         .replace(/\s+/g, "_")
         .replace(/^(?=.)/, "test_");
     if (method && method !== "test_") {
-      for (const f of frames) f.hasTests = true;
+      for (const f of frames) f.hasTests ||= f.group === undefined;
       out.push({ line: i, kind: "test", name: `${fullName()}#${method}`, path: [fullName(), method] });
     }
   }
   // A class or module that holds no tests is noise.
-  return out.filter((t) => t.kind !== "suite" || t.frame?.hasTests).map(({ frame: _frame, ...t }) => t);
+  return out
+    .filter((t) => t.kind !== "suite" || t.frame?.hasTests)
+    .map(({ frame, ...t }) => (frame?.specs ? { ...t, rubySpec: specGroupPattern(...frame.specs) } : t));
 }
 
 /**
@@ -351,10 +429,11 @@ function rubyTargets(lines: string[]): RunTarget[] {
  */
 function rubyTestFilter(test: string, shell: boolean): string {
   if (/^[\w\u0080-\uffff:#?!.,-]+$/.test(test)) return test;
-  const escaped = test.replace(/[^\w\u0080-\uffff:#]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
-  // Inside double quotes `sh` and `cmd` leave `^`, `$/` and `\x` alone.
-  return shell ? `"/^${escaped}$/"` : `/^${escaped}$/`;
+  return rubyRegexpFilter(`^${rubyRegexpSource(test)}$`, shell);
 }
+
+/** Inside double quotes `sh` and `cmd` leave `^`, `$/` and `\x` alone. */
+const rubyRegexpFilter = (source: string, shell: boolean) => (shell ? `"/${source}/"` : `/${source}/`);
 
 /** Java / Kotlin: classes and methods with binary class names (see `jvmTargets.ts`). */
 function javaKotlinTargets(text: string, relPath: string): RunTarget[] {
@@ -626,7 +705,9 @@ export function detectRunTargets(
     }
     case "ruby":
       // RSpec files (`spec/`) are not Minitest.
-      return /(^|\/)test_[^/]*\.rb$|_test\.rb$|(^|\/)tests?\//.test(relPath) ? rubyTargets(lines) : [];
+      return /(^|\/)test_[^/]*\.rb$|_test\.rb$|(^|\/)tests?\//.test(relPath)
+        ? rubyTargets(lines, !/_spec\.rb$/.test(relPath))
+        : [];
     default:
       return [];
   }
@@ -820,8 +901,9 @@ export function targetConfig(
       // Minitest's `--name=`: `Class#test_x` names one test exactly, a regexp the rest. The `=` form is one
       // argument: rake's test loader would `require` the value of `-n x`.
       const full = target.path[0]!;
-      const pattern =
-        target.kind === "test"
+      const pattern = target.rubySpec
+        ? rubyRegexpFilter(target.rubySpec, file.kind === "rake")
+        : target.kind === "test"
           ? rubyTestFilter(`${full}#${target.path[1]}`, file.kind === "rake")
           : target.rubyModule
             ? `/^${full}::/`

@@ -37,7 +37,7 @@ Running a single test creates a temporary run configuration based on the project
 | Go                          | `func TestX(t *testing.T)`, benchmarks, methods of testify suites                                                       | `go test`                                                      |
 | Java, Kotlin, Scala, Groovy | JUnit `@Test`, `@ParameterizedTest`, `@RepeatedTest`, `@TestFactory`, `@TestTemplate`; TestNG; Spock features in Groovy | Maven Surefire (`-Dtest=`) or Gradle (`--tests`)               |
 | PHP                         | PHPUnit test classes and methods, Pest `test` / `it` / `describe`                                                       | PHPUnit, Pest                                                  |
-| Ruby                        | Minitest and Test::Unit classes, modules that hold them, `def test_*`                                                   | Minitest through `ruby` or `rake test`                         |
+| Ruby                        | Minitest and Test::Unit classes, modules that hold them, `def test_*`; `describe` / `it`                                | Minitest through `ruby` or `rake test`                         |
 | C#                          | xUnit `[Fact]` / `[Theory]`, NUnit `[Test]` / `[TestCase]`, MSTest `[TestMethod]`                                       | `dotnet test` (VSTest or Microsoft.Testing.Platform)           |
 
 RSpec has its own configuration type (**RSpec**) and a detected `rspec` configuration, but no gutter icons. Plugins can add test frameworks and report their results to the same test tree.
