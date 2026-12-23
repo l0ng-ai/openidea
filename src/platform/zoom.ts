@@ -1,7 +1,5 @@
 import { commandsRunElsewhere } from "./choosePath";
-import { isTauri } from "./ipc";
 import { hasMachineRoute } from "./tauriCore";
-import { isWebMode } from "./webBridge";
 
 export const ZOOM_LIMITS = { min: 50, max: 300 } as const;
 export const PHONE_ZOOM_LIMITS = { min: 80, max: 150 } as const;
@@ -26,19 +24,6 @@ export function isPhoneZoomClient(): boolean {
   return commandsRunElsewhere() || hasMachineRoute();
 }
 
-function isAndroidUserAgent(): boolean {
-  return typeof navigator !== "undefined" && navigator.userAgent.includes("Android");
-}
-
-/**
- * iOS WKWebView supports native `setPageZoom` via Tauri (`wry`), keeping safe areas, keyboard
- * insets and editor coordinates exact. Android's `wry::zoom` is a no-op, so Android and browser
- * previews apply CSS `zoom` with viewport/safe-area compensation instead.
- */
-export function prefersNativePhoneZoom(): boolean {
-  return isTauri() && !isWebMode() && !isAndroidUserAgent();
-}
-
 export function loadPhoneZoom(): number {
   try {
     const raw = localStorage.getItem(PHONE_ZOOM_KEY);
@@ -60,7 +45,7 @@ export function savePhoneZoom(percent: number): number {
   return clamped;
 }
 
-/** The active CSS zoom factor on `root` (1 when unzoomed or using native WebView zoom). */
+/** The active CSS zoom factor on `root` (1 when unzoomed). */
 export function cssZoomFactor(root: HTMLElement = document.documentElement): number {
   const value = Number.parseFloat(root.style.zoom);
   return Number.isFinite(value) && value > 0 ? value : 1;
@@ -68,25 +53,15 @@ export function cssZoomFactor(root: HTMLElement = document.documentElement): num
 
 let lastAppliedPhoneZoom = 100;
 
+/**
+ * Applies a device-local mobile zoom via CSS `zoom` on both iOS and Android.
+ * Tauri's `set_webview_zoom` is desktop-only, Android's `wry::zoom` is a no-op, and iOS
+ * `WKWebView.setPageZoom` overflows/leaves a right gutter under `width=device-width, maximum-scale=1`.
+ * CSS `zoom` keeps the layout full-width on both WebKit and Chromium while `--phone-zoom`
+ * compensates safe-area insets and `viewport.ts` compensates viewport/keyboard heights.
+ */
 export function applyPhoneZoom(percent: number, root: HTMLElement = document.documentElement): number {
   const clamped = clampPhoneZoom(percent);
-  if (prefersNativePhoneZoom()) {
-    const hadCssZoom = root.style.zoom !== "" || root.style.getPropertyValue("--phone-zoom") !== "";
-    if (hadCssZoom) {
-      root.style.removeProperty("zoom");
-      root.style.removeProperty("--phone-zoom");
-    }
-    if (clamped === lastAppliedPhoneZoom) {
-      if (hadCssZoom && typeof window !== "undefined") window.dispatchEvent(new Event(PHONE_ZOOM_EVENT));
-      return clamped;
-    }
-    lastAppliedPhoneZoom = clamped;
-    void import("@tauri-apps/api/webview")
-      .then(({ getCurrentWebview }) => getCurrentWebview().setZoom(clamped / 100))
-      .catch((e) => console.warn("cannot set zoom", e));
-    if (hadCssZoom && typeof window !== "undefined") window.dispatchEvent(new Event(PHONE_ZOOM_EVENT));
-    return clamped;
-  }
   const factor = clamped === 100 ? "" : String(clamped / 100);
   if (
     clamped === lastAppliedPhoneZoom &&
