@@ -125,8 +125,7 @@ export type OptionId =
   | "focusToolWindow"
   | "isTest"
   | "watch"
-  | "emulateTerminal"
-  | "elevated";
+  | "emulateTerminal";
 
 const VALUE_OPTIONS: ReadonlySet<OptionId> = new Set([
   "stdinFile",
@@ -150,15 +149,10 @@ const OPTION_LABELS: Record<OptionId, string> = {
   isTest: "Show results in the test runner",
   watch: "Watch for changes",
   emulateTerminal: "Emulate terminal in output console",
-  elevated: "Run with elevated privileges",
 };
 
 const OPTION_GROUPS: ReadonlyArray<{ label: string; options: OptionId[]; process: boolean }> = [
-  {
-    label: "Operating System",
-    options: ["allowParallel", "stdinFile", "envFiles", "emulateTerminal", "elevated"],
-    process: true,
-  },
+  { label: "Operating System", options: ["allowParallel", "stdinFile", "envFiles", "emulateTerminal"], process: true },
   { label: "Logs", options: ["outputFile", "showOnStdout", "showOnStderr"], process: true },
   { label: "Test", options: ["isTest", "watch"], process: true },
   {
@@ -197,8 +191,6 @@ export function optionSet(config: RunConfig, id: OptionId, openByDefault: boolea
       return !!config.watch;
     case "emulateTerminal":
       return !!config.emulateTerminal;
-    case "elevated":
-      return !!config.elevated;
   }
 }
 
@@ -231,8 +223,6 @@ export function optionPatch(id: OptionId, on: boolean): Partial<RunConfig> {
       return { watch: on };
     case "emulateTerminal":
       return on ? { emulateTerminal: true, elevated: false } : { emulateTerminal: false };
-    case "elevated":
-      return on ? { elevated: true, emulateTerminal: false } : { elevated: false };
   }
 }
 
@@ -449,8 +439,7 @@ export function ConfigForm({
   // A terminal has no separate input file: the two options exclude each other.
   const blocked = (id: OptionId) =>
     (id === "emulateTerminal" && (isShown("stdinFile") || !!config.elevated)) ||
-    (id === "stdinFile" && !!config.emulateTerminal) ||
-    (id === "elevated" && !!config.emulateTerminal);
+    (id === "stdinFile" && !!config.emulateTerminal);
   const menuItems: MenuItem[] = OPTION_GROUPS.filter((g) => !noProcess || !g.process).flatMap((g): MenuItem[] => [
     { kind: "header", label: g.label },
     ...g.options
@@ -497,7 +486,6 @@ export function ConfigForm({
     [
       "allowParallel",
       "emulateTerminal",
-      "elevated",
       "showOnStdout",
       "showOnStderr",
       "openToolWindow",
@@ -819,6 +807,15 @@ export function ConfigForm({
                   options={adapterOptions}
                   onChange={(v) => update({ debugAdapter: v || null })}
                   aria-label="Debug adapter"
+                />
+              </Field>
+              <Field label="">
+                <Checkbox
+                  checked={!!config.elevated}
+                  onChange={(on) =>
+                    update(on ? { elevated: true, emulateTerminal: false } : { elevated: false })
+                  }
+                  label="Run with elevated privileges"
                 />
               </Field>
             </>
