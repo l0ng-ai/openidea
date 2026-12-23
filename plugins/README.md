@@ -2516,7 +2516,9 @@ it, with the same prompts and editor window as `resolve_code_action`. File actio
 the tool that found them (`source`) and be `unnecessary` (faded) or
 `deprecated` (struck through).
 Editor providers run under the edit-path budget: 50 ms, after which the
-result is dropped, and an interruption at 500 ms. Every plugin providing a
+result is dropped, and an interruption at 500 ms. Navigation the user asked
+for (`definition`, `implementation`, `type-definition`) has 500 ms and 2 s
+instead; `implementation` for gutter markers keeps the edit-path budget. Every plugin providing a
 kind is asked at the same time, so each has the whole budget. When a
 plugin's `line-markers` call is dropped, the editor keeps the markers it
 shows from that plugin until the next edit or plugin event asks it again. Saving
@@ -4885,7 +4887,7 @@ WASI, plus the host functions above. Every call into the plugin is bounded:
 - **time:** 5 s wall clock for commands, activation and deactivation; editor
   providers (syntax, completion, code actions, navigation, line markers) get
   50 ms — a later result is dropped, but the instance keeps running — and are
-  interrupted at 500 ms;
+  interrupted at 500 ms; navigation the user asked for gets 500 ms and 2 s;
 - **memory:** 256 MiB total across all of the plugin's linear memories;
 - **table elements:** 1,048,576 total across all of the plugin's tables.
 
