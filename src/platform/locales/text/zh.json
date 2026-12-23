@@ -15719,5 +15719,11 @@
   "Generate DTD from XML File": "从 XML 文件生成 DTD",
   "Cannot generate a DTD": "无法生成 DTD",
   "The file already has a DOCTYPE.": "文件中已有 DOCTYPE。",
-  "The file is not well-formed XML. Fix its errors first.": "文件不是格式良好的 XML。请先修复其中的错误。"
+  "The file is not well-formed XML. Fix its errors first.": "文件不是格式良好的 XML。请先修复其中的错误。",
+  "Create Container": "创建容器",
+  "The container did not start: see the Run tool window. Docker may have kept it under its name.": "容器未能启动：请查看“运行”工具窗口。Docker 可能已保留使用该名称的容器。",
+  "Create Container…": "创建容器…",
+  "Run a container from the image selected in the Services tool window": "从“服务”工具窗口中选中的镜像运行容器",
+  "Use at least two letters, digits, '_', '.' or '-', starting with a letter or digit.": "至少使用两个字母、数字、“_”、“.”或“-”，并以字母或数字开头。",
+  "A container named '{name}' already exists.": "名为“{name}”的容器已存在。"
 }

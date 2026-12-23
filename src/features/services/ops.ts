@@ -6,6 +6,7 @@ import { shortcutLabel } from "@/platform/keymap";
 import { executeAction } from "@/platform/actions";
 import type { MenuItem } from "@/ui";
 import { confirm, confirmChecked } from "@/workbench/messages";
+import { openCreateContainerDialog } from "./createContainer";
 import { promptText } from "./dialogs";
 import { openContainerLogInEditor } from "./logEditor";
 import { hasComposeSource, jumpToComposeProjectSource, jumpToContainerComposeSource } from "./composeSource";
@@ -414,6 +415,8 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
       { label: "Copy Image Name", run: () => copy(n.container.image) },
     );
   }
+  if (n.kind === "image")
+    items.push({ label: "Create Container…", icon: "plus", run: () => openCreateContainerDialog(conn, n.image) });
   if (n.kind === "image" || n.kind === "volume" || n.kind === "network") {
     items.push({ label: "Dashboard", icon: "layout", run: () => showDetail("dashboard") });
     if (n.kind === "image") {

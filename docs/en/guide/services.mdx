@@ -56,11 +56,13 @@ Under each connection:
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Container       | **Start**, **Stop**, **Restart**, **Pause** / **Unpause**, **Dashboard**, **Show Log**, **Open Log in Editor**, **Show Processes**, **Inspect**, **Create Terminal**, **Create Terminal as Root**, **Copy Container ID**, **Copy Image Name**, **Delete…** |
 | Compose project | **Start**, **Stop**, **Restart**, **Compose Down**                                                                                                                                                                                                         |
-| Image           | **Dashboard**, **Show Layers**, **Inspect**, **Pull Again**, **Copy Image ID**, **Delete…**                                                                                                                                                                |
+| Image           | **Create Container…**, **Dashboard**, **Show Layers**, **Inspect**, **Pull Again**, **Copy Image ID**, **Delete…**                                                                                                                                         |
 | Volume, network | **Dashboard**, **Inspect**, **Delete…**                                                                                                                                                                                                                    |
 | Connection      | **Refresh**, **Pull Image…**, **View Options**, **Prune**                                                                                                                                                                                                  |
 
 **Create Terminal** opens a [terminal](/en/guide/terminal) tab inside a running container (`bash` if present, otherwise `sh`). **Create Terminal as Root** does the same as the root user, whatever user the container runs as.
+
+**Create Container…** on an image, also on its **Dashboard**, asks for the container name, ports, mounts, environment, command and `docker run` options, then starts the container in the background and selects it in the tree. The suggested name is one no container has yet, and a name already in use is refused. If the container doesn't start, the dialog comes back with what you entered. No run configuration is added; to redeploy a container from one, use the **Docker Image** [type](#docker-run-configurations).
 
 **Prune** removes, after confirmation, **Stopped Containers**, **Dangling Images**, **Unused Images**, **Unused Volumes**, **Unused Networks** or **Everything Unused (System Prune)**. Each group node also has its own prune entry.
 

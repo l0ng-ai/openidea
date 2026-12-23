@@ -8937,5 +8937,11 @@
   "Generate DTD from XML File": "Generate DTD from XML File",
   "Cannot generate a DTD": "Cannot generate a DTD",
   "The file already has a DOCTYPE.": "The file already has a DOCTYPE.",
-  "The file is not well-formed XML. Fix its errors first.": "The file is not well-formed XML. Fix its errors first."
+  "The file is not well-formed XML. Fix its errors first.": "The file is not well-formed XML. Fix its errors first.",
+  "Create Container": "Create Container",
+  "The container did not start: see the Run tool window. Docker may have kept it under its name.": "The container did not start: see the Run tool window. Docker may have kept it under its name.",
+  "Create Container…": "Create Container…",
+  "Run a container from the image selected in the Services tool window": "Run a container from the image selected in the Services tool window",
+  "Use at least two letters, digits, '_', '.' or '-', starting with a letter or digit.": "Use at least two letters, digits, '_', '.' or '-', starting with a letter or digit.",
+  "A container named '{name}' already exists.": "A container named '{name}' already exists."
 }
