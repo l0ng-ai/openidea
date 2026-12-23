@@ -6,6 +6,7 @@ use super::python_stubs::{
     PythonStubLinks, counterpart_candidates, interpreter_site_packages, match_declarations, module_name, site_packages,
     stub_path,
 };
+use super::string_keys::{StringKeys, string_keys};
 use super::{blocking, library_files};
 use crate::Host;
 use crate::Project;
@@ -261,6 +262,32 @@ pub async fn web_goto(host: &Host, window: &str, doc: DocId, pos: Pos) -> IdeRes
         Ok(Some(WebGoto { reference, targets }))
     })
     .await
+}
+
+/// The properties the JavaScript / TypeScript string literal at `pos` may name, matched by name
+/// only; `None` when there is no such string there. Cancellable.
+#[command(trust = always)]
+pub async fn nav_string_keys(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    pos: Pos,
+    request: RequestId,
+) -> IdeResult<Option<StringKeys>> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    let token = host.begin_request(request);
+    let result = blocking(move || {
+        let snap = project.documents.snapshot(doc)?;
+        if snap.large {
+            return Ok(None);
+        }
+        let Some(name) = syntax.property_name_at(&snap.language, &snap.text, pos) else { return Ok(None) };
+        string_keys(&project, &syntax, (&snap.path, &snap.language, &snap.text), name, &token).map(Some)
+    })
+    .await;
+    host.end_request(request);
+    result
 }
 
 /// Custom properties declared in `doc` (from its current text, first) and in the project's
@@ -868,6 +895,7 @@ ide_command::domain!(
     nav_python_module,
     nav_python_stubs,
     nav_resolve_module,
+    nav_string_keys,
     path_completions,
     recent_files,
     remove_recent,

@@ -2102,6 +2102,16 @@ export const commands = {
 	 *  no project or content root has it.
 	 */
 	navResolveModule: (name: string, from: IpcPath) => typedError<string | null, IdeError>(__TAURI_INVOKE("nav_resolve_module", { name, from })),
+	/**
+	 *  The properties the JavaScript / TypeScript string literal at `pos` may name, matched by name
+	 *  only; `None` when there is no such string there. Cancellable.
+	 */
+	navStringKeys: (doc: DocId, pos: Pos, request: RequestId) => typedError<{
+	name: string,
+	targets: StringKeyTarget[],
+	/**  There may be more declarations: too many were found, or a file with the name was not read. */
+	limitHit: boolean,
+} | null, IdeError>(__TAURI_INVOKE("nav_string_keys", { doc, pos, request })),
 	/**  Every Express / Fastify / NestJS / Koa / Hono route source of the project, for the request-path index. */
 	nodeRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("node_route_sources")),
 	notebookCellDocs: (id: string) => typedError<NotebookCellDoc[], IdeError>(__TAURI_INVOKE("notebook_cell_docs", { id })),
@@ -22552,6 +22562,21 @@ links: Link[]; terminal: TerminalView; banners: TraceBanner[];
 generation: number }) & { detail?: never; reason?: never } | ({ status: "unavailable"; reason: TraceUnavailable }) & { banners?: never; chain?: never; detail?: never; generation?: never; links?: never; records?: never; steps?: never; terminal?: never } | ({ status: "failed"; detail: string }) & { banners?: never; chain?: never; generation?: never; links?: never; reason?: never; records?: never; steps?: never; terminal?: never } | 
 /**  Recording was stopped, or the operation aborted, before the chain ran: nothing went wrong. */
 ({ status: "cancelled"; detail: string }) & { banners?: never; chain?: never; generation?: never; links?: never; reason?: never; records?: never; steps?: never; terminal?: never };
+
+export type StringKeyTarget = {
+	kind: SymbolKind,
+	/**  The variable, property, type or function the declaration is in. */
+	container: string | null,
+	location: Location,
+};
+
+/**  The property name a string holds and the declarations of that name. */
+export type StringKeys = {
+	name: string,
+	targets: StringKeyTarget[],
+	/**  There may be more declarations: too many were found, or a file with the name was not read. */
+	limitHit: boolean,
+};
 
 export type StructuralEvent = { type: "file"; file: StructuralFile } | { type: "done"; summary: StructuralSummary };
 
