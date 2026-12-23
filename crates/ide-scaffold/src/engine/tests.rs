@@ -215,6 +215,22 @@ fn hono_and_elysia_run_without_prompting() {
     assert!(!elysia.after[0].applies(&values));
 }
 
+/// `gleam new` writes either target with Gleam alone: neither Erlang nor Node.js is required.
+#[test]
+fn gleam_creates_either_target_with_gleam_alone() {
+    let def = def("gleam").unwrap();
+    let mut values = with_defaults(&def, "web-demo", &Values::new());
+    values.insert("target".into(), "javascript".into());
+    values.insert("package".into(), "web_app".into());
+    assert_eq!(argv(&def.steps[0], &values), ["gleam", "new", ".", "--name", "web_app", "--template", "javascript"]);
+    for target in ["erlang", "javascript"] {
+        values.insert("target".into(), target.into());
+        let required: Vec<&str> =
+            def.requires.iter().filter(|r| matches(&r.when, &values)).map(|r| r.program.as_str()).collect();
+        assert_eq!(required, ["gleam"], "{target}");
+    }
+}
+
 #[test]
 fn conditional_arguments() {
     let def = def("python").unwrap();

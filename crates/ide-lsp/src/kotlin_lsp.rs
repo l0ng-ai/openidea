@@ -80,6 +80,71 @@ pub(crate) fn record_import_state(server: &Server, generation: u64, params: &Val
     server.set_import_state(generation, ImportState { finished: params["phase"] == "FINISHED", failed });
 }
 
+/// Why the running import fails, picked from the build tool's output as it streams by.
+#[derive(Default)]
+pub(crate) struct ImportCause {
+    line: Option<String>,
+    /// `line` names the dependency or build file at fault: later lines don't replace it.
+    specific: bool,
+    /// The previous line was Gradle's `* What went wrong:`.
+    gradle_heading: bool,
+}
+
+impl ImportCause {
+    /// Reads one `intellij/importLog` notification; `started` begins another import.
+    pub(crate) fn read(&mut self, params: &Value) {
+        if params["started"] == true {
+            *self = Self::default();
+        }
+        for line in params["message"].as_str().unwrap_or_default().lines() {
+            self.read_line(line.trim());
+        }
+    }
+
+    fn read_line(&mut self, line: &str) {
+        if std::mem::take(&mut self.gradle_heading) {
+            return self.keep(line, true);
+        }
+        if line == "* What went wrong:" {
+            self.gradle_heading = true;
+            return;
+        }
+        let mut text = line;
+        let mut fatal = false;
+        while let Some((rest, is_fatal)) = [("[ERROR]", false), ("[FATAL]", true)]
+            .into_iter()
+            .find_map(|(tag, is_fatal)| text.strip_prefix(tag).map(|rest| (rest.trim(), is_fatal)))
+        {
+            (text, fatal) = (rest, fatal || is_fatal);
+        }
+        // A line ending in ":" only introduces the ones after it.
+        if text.len() < line.len() && !text.ends_with(':') {
+            self.keep(text, fatal || text.starts_with("Could not "));
+        }
+    }
+
+    fn keep(&mut self, text: &str, specific: bool) {
+        if !text.is_empty() && (self.line.is_none() || specific && !self.specific) {
+            (self.line, self.specific) = (Some(text.to_owned()), specific);
+        }
+    }
+}
+
+/// The notification for a finished import with failed folders: without the project model
+/// kotlin-lsp answers every request about libraries and other files with nothing.
+pub(crate) fn import_failure(params: &Value, cause: &ImportCause) -> Option<String> {
+    if params["phase"] != "FINISHED" {
+        return None;
+    }
+    let failed = params["folders"].as_array()?.iter().find(|folder| folder["status"] == "FAILED")?;
+    let cause = cause.line.as_deref().or_else(|| failed["message"].as_str()).unwrap_or_default();
+    let folder = failed["folderUri"].as_str().and_then(crate::uri::uri_to_path).unwrap_or_default();
+    Some(format!(
+        "Completion and navigation in Kotlin files need the build of {} to be imported. {cause}\nFix the problem, then restart kotlin-lsp.",
+        folder.display()
+    ))
+}
+
 /// The Gradle step an `intellij/importLog` line names (`> Task :app:compileKotlin`,
 /// `> Configure project :app`), shown as the import task's message.
 pub(crate) fn import_step(line: &str) -> Option<&str> {
@@ -221,6 +286,61 @@ mod tests {
         for line in ["", "BUILD SUCCESSFUL in 3s", "> Task", "w: Some warning > Task :x", "> Transform x"] {
             assert_eq!(import_step(line), None, "{line:?}");
         }
+    }
+
+    fn failure(lines: &[&str]) -> String {
+        let mut cause = ImportCause::default();
+        cause.read(&json!({ "message": "[ERROR] from the import before" }));
+        cause.read(&json!({ "message": "Importing with Maven: /p", "started": true }));
+        for line in lines {
+            cause.read(&json!({ "message": line, "started": false }));
+        }
+        let folder = json!({ "folderUri": "file:///p/", "status": "FAILED", "message": "Failed to import project" });
+        import_failure(&json!({ "phase": "FINISHED", "folders": [folder] }), &cause).unwrap()
+    }
+
+    #[test]
+    fn an_import_failure_names_its_cause() {
+        for (lines, cause) in [
+            (
+                &[
+                    "[INFO] Building untitled 1.0-SNAPSHOT",
+                    "[ERROR] Failed to execute goal on project untitled: Could not resolve dependencies",
+                    "[ERROR] dependency: org.jetbrains.kotlin:kotlin-stdlib:jar:9 (compile)",
+                    "[ERROR] \tCould not find artifact org.jetbrains.kotlin:kotlin-stdlib:jar:9 in central",
+                    "[ERROR] \tCould not find artifact org.jetbrains.kotlin:kotlin-test:jar:9 in central",
+                    "[ERROR] -> [Help 1]",
+                ][..],
+                "Could not find artifact org.jetbrains.kotlin:kotlin-stdlib:jar:9 in central",
+            ),
+            (
+                &[
+                    "[ERROR] [ERROR] Some problems were encountered while processing the POMs:",
+                    "[FATAL] Non-parseable POM /p/pom.xml: expected START_TAG",
+                    "[ERROR] The build could not read 1 project -> [Help 1]",
+                ],
+                "Non-parseable POM /p/pom.xml: expected START_TAG",
+            ),
+            (&["[ERROR] No plugin found for prefix 'x'", "[ERROR] later"], "No plugin found for prefix 'x'"),
+            (
+                &["FAILURE: Build failed with an exception.", "* What went wrong:", "Plugin [id: 'x'] was not found"],
+                "Plugin [id: 'x'] was not found",
+            ),
+            (&["[INFO] BUILD SUCCESS"], "Failed to import project"),
+        ] {
+            let body = failure(lines);
+            assert!(body.contains(&format!("imported. {cause}\n")), "{body}");
+        }
+    }
+
+    #[test]
+    fn only_a_finished_import_with_a_failed_folder_is_a_failure() {
+        let cause = ImportCause::default();
+        for (phase, status) in [("IN_PROGRESS", "FAILED"), ("FINISHED", "SUCCESS")] {
+            let state = json!({ "phase": phase, "folders": [{ "folderUri": "file:///p/", "status": status }] });
+            assert_eq!(import_failure(&state, &cause), None, "{phase} {status}");
+        }
+        assert_eq!(import_failure(&json!({ "phase": "FINISHED", "folders": [] }), &cause), None);
     }
 
     #[test]

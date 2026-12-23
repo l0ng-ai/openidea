@@ -1669,8 +1669,7 @@ pub fn configure_server_with_trust(
     // folder, so an untrusted project keeps the `gleam` on `PATH`.
     if name == "gleam"
         && trusted
-        && let Some(dir) =
-            pinned::pinned_install(server_root, Tool::Gleam).and_then(|(dir, _)| pinned::gleam_dir_in_install(&dir))
+        && let Some(dir) = pinned::pinned_gleam_dir(server_root)
     {
         path_dirs.push(dir);
     }
@@ -2414,7 +2413,8 @@ pub fn apply_build_tool_env(c: &mut RunConfig, root: &Path, s: &Settings) {
 /// Points run configurations at the selected toolchains: Python configs use the
 /// project interpreter, npm scripts the chosen package manager and Node.js,
 /// cargo / go configs the selected toolchain, Maven / Gradle their runner JDK
-/// (and Maven the configured home and options).
+/// (and Maven the configured home and options), Gleam configs the pinned Gleam, Erlang
+/// and rebar3.
 pub fn apply_to_run_configs(configs: &mut [RunConfig], root: &Path, s: &Settings) {
     apply_to_run_configs_in(configs, root, None, s)
 }
@@ -2468,6 +2468,11 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
                     "node" => node_dir(root, s),
                     "go" if non_empty(&s.languages.go.goroot).is_none() => goroot(near, s).or_else(|| goroot(root, s)),
                     "go" => goroot(root, s),
+                    "gleam" => pinned::pinned_gleam_dir(near),
+                    "erlang" => pinned::pinned_install(near, Tool::Erlang)
+                        .and_then(|(dir, _)| pinned::erlang_dir_in_install(&dir)),
+                    "rebar3" => pinned::pinned_install(near, Tool::Rebar3)
+                        .and_then(|(dir, _)| pinned::rebar3_dir_in_install(&dir)),
                     _ => setting_path(root, &s.languages.ruby.interpreter).or_else(|| ruby_interpreter(near, s)),
                 }
             })
@@ -2611,6 +2616,8 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
                     path_dirs.push(bin);
                 }
             }
+            // `gleam` itself, and the `erl` and `rebar3` it starts.
+            "gleam" => path_dirs.extend(["gleam", "erlang", "rebar3"].into_iter().filter_map(|t| toolchain(t, &owner))),
             // JAR Application's default JRE is the project JDK; a chosen JRE is an absolute `java`.
             "jar-application" => {
                 if let Some(jdk) = &jdk
@@ -2748,6 +2755,8 @@ fn sh_quote(s: &str) -> String {
 
 /// Command run in a new terminal to activate the project virtualenv
 /// (Tools › Terminal › "Activate virtualenv"). `shell` must be the resolved PTY shell.
+/// An IDE started from a shell with that environment active passes its variables on, but not the
+/// prompt and functions, and a login shell or a profile may reset `PATH`: activate there too.
 pub fn terminal_activation(root: &Path, s: &Settings, shell: &str) -> Option<String> {
     if !s.languages.python.activate_virtualenv {
         return None;
@@ -2763,9 +2772,6 @@ pub fn terminal_activation(root: &Path, s: &Settings, shell: &str) -> Option<Str
             crate::discover::conda_exe(),
         );
     };
-    if std::env::var_os("VIRTUAL_ENV").is_some_and(|v| Path::new(&v) == venv) {
-        return None;
-    }
     let script = |file: &str| venv.join(bin_dir()).join(file);
     let line = match name.as_str() {
         "fish" => format!("source {}", sh_quote(&script("activate.fish").to_string_lossy())),
@@ -2801,9 +2807,6 @@ pub fn conda_env_prefix(python: &Path) -> Option<PathBuf> {
 /// `CONDA_EXE` or the `conda` on PATH). `name` is the shell's lowercased file stem.
 fn conda_activation(python: &Path, name: &str, conda_exe: Option<PathBuf>, on_path: Option<PathBuf>) -> Option<String> {
     let env = crate::discover::conda_env_home(python).filter(|env| env.join("conda-meta").is_dir())?;
-    if std::env::var_os("CONDA_PREFIX").is_some_and(|p| Path::new(&p) == env) {
-        return None;
-    }
     let is_base = |dir: &Path| dir.join("condabin").is_dir();
     // `<base>/bin/conda`, `<base>/condabin/conda[.bat]`, `<base>\Scripts\conda.exe`.
     let base_of = |exe: PathBuf| exe.parent()?.parent().map(Path::to_path_buf).filter(|b| is_base(b));
@@ -3552,11 +3555,14 @@ mod maven_linkage_tests {
         let mut settings = Settings::default();
         settings.languages.java.jdk = home("project", 11);
         settings.languages.java.jdtls_jdk = home("server", 25);
+        // Tests running next to this one can rescan the installed JDKs.
+        let before = crate::java::installed_jdks();
         let jdks = jdbc_jdks(root, &settings, &root.join("data"));
+        let after = crate::java::installed_jdks();
         let name = |i: usize| jdks[i].home.file_name().unwrap().to_string_lossy().into_owned();
         // The project's 11 stays first in the list; the bridge's minimum of 17 passes over it.
         assert_eq!((name(0), name(1)), ("project".into(), "server".into()));
-        assert!(jdks.len() >= 2 + crate::java::installed_jdks().len());
+        assert!(before.iter().filter(|jdk| after.contains(jdk)).all(|jdk| jdks[2..].contains(jdk)));
         assert_eq!(crate::java::java_runtime(&jdks, 17), Some(&jdks[1]));
     }
 

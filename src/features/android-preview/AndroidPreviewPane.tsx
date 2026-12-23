@@ -691,7 +691,9 @@ export function AndroidPreviewPane({
         if (!isCancelled(e)) {
           consumedTriggerSeqRef.current = renderTrigger.seq;
         }
-        if (msg && msg.includes("MISSING_UI_TOOLING")) {
+        // The host's verdict from the Gradle model. The preview JVM's "MISSING_UI_TOOLING: … is
+        // required" only says its classpath lacked the library, which a retry can fix.
+        if (msg?.includes("MISSING_UI_TOOLING: Add")) {
           setComposeHasUiTooling(false);
         }
         setSettledRender({ key: renderKey, error: msg });

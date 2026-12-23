@@ -190,7 +190,7 @@ pub fn current(app: &AppHandle, caller: &str) -> Vec<WindowTab> {
                 let loc = crate::remote_dev::remote_location(&c.target, &c.root);
                 (c.display_name.clone(), Some(PathBuf::from(loc).into()), Some(c.host.clone()))
             } else if let Ok(p) = host.project(label) {
-                (ide_host::ops::project::info(&p).display_name, Some(p.root.clone().into()), None)
+                (ide_host::ops::project::display_name(&p), Some(p.root.clone().into()), None)
             } else if let Some(launch) = state.pending(label) {
                 if let Some(remote) = launch.remote {
                     let loc = crate::remote_dev::remote_location(&remote.target, &remote.path);
@@ -255,7 +255,6 @@ pub fn focused(app: &AppHandle, label: &str) {
                 }
             }
         }
-        changed(app);
         app.state::<AppState>().sink.emit(IdeEvent::WindowFullscreenChanged);
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -282,7 +281,7 @@ pub fn toggle_fullscreen(window: &WebviewWindow) -> IdeResult<bool> {
 }
 
 pub fn select(app: &AppHandle, caller: &str, target: &str) -> IdeResult<()> {
-    select_returning_label(app, caller, target).map(|_| ())
+    select_returning_label(app, caller, target, false).map(|_| ())
 }
 
 trait SuccessorWake: Send {
@@ -432,15 +431,36 @@ fn wake_dormant_successor(app: &AppHandle, first: &str) -> Option<WebviewWindow>
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SelectEvents {
+    groups_changed: bool,
+    fullscreen_changed: bool,
+}
+
+/// Which broadcast events `select_returning_label` must emit.
+///
+/// Switching between already-live tabs changes neither tab membership, order, titles, dormancy,
+/// nor any window's `current` flag (`label == caller`), so broadcasting `WindowGroupsChanged`
+/// would trigger redundant `window_group_current` and `loadRecent` IPC storms in every open
+/// window. Structural changes (`join`, `merge`, `reorder`, `detach`, waking a dormant tab) still
+/// emit `WindowGroupsChanged`.
+fn select_events(woke_dormant: bool, selection_changed: bool, succeeded: bool) -> SelectEvents {
+    SelectEvents { groups_changed: woke_dormant, fullscreen_changed: succeeded && (woke_dormant || selection_changed) }
+}
+
 /// Selects `target`, waking it first when it is a dormant tab; returns the selected window's label.
-fn select_returning_label(app: &AppHandle, caller: &str, target: &str) -> IdeResult<String> {
+fn select_returning_label(app: &AppHandle, caller: &str, target: &str, skip_auto_merge: bool) -> IdeResult<String> {
     let state = app.state::<WindowsState>();
+    let mut woke_dormant = false;
     let live_target = if state.is_dormant(target) {
         if !state.groups.lock().in_same_group(caller, target) {
             return Err(IdeError::invalid("The window is not in this group"));
         }
-        match wake_dormant_in_place(app, target, true, false)? {
-            Some(window) => window.label().to_owned(),
+        match wake_dormant_in_place(app, target, true, skip_auto_merge)? {
+            Some(window) => {
+                woke_dormant = true;
+                window.label().to_owned()
+            }
             None => {
                 state.groups.lock().detach(target);
                 state.take_dormant(target);
@@ -484,9 +504,14 @@ fn select_returning_label(app: &AppHandle, caller: &str, target: &str) -> IdeRes
             }
         }
     }
-    changed(app);
-    // A tab shown in a fullscreen group is in full screen too; its title bar asks again.
-    app.state::<AppState>().sink.emit(IdeEvent::WindowFullscreenChanged);
+    let events = select_events(woke_dormant, previous.selected != live_target, result.is_ok());
+    if events.groups_changed {
+        changed(app);
+    }
+    if events.fullscreen_changed {
+        // A tab shown in a fullscreen group is in full screen too; its title bar asks again.
+        app.state::<AppState>().sink.emit(IdeEvent::WindowFullscreenChanged);
+    }
     result.map(|()| live_target)
 }
 
@@ -516,7 +541,7 @@ pub(crate) fn wake_dormant_by_path(
         .or(group_selected)
         .filter(|l| app.get_webview_window(l).is_some())
     {
-        (select_returning_label(app, &caller, &dormant_label)?, true)
+        (select_returning_label(app, &caller, &dormant_label, false)?, true)
     } else {
         // No window of its group is open to show it: wake it as the group's window.
         let Some(window) = windows::wake_dormant_window(app, &dormant.path, false)? else {
@@ -564,6 +589,18 @@ fn native_select(app: &AppHandle, group: &Group, to: &WebviewWindow) -> IdeResul
 
 pub fn join(app: &AppHandle, anchor: &str, new_window: &str) -> IdeResult<()> {
     let state = app.state::<WindowsState>();
+    let has_window = |label: &str| app.get_webview_window(label).is_some();
+    if has_window(anchor) && has_window(new_window) {
+        show_replacement(
+            &state,
+            anchor,
+            new_window,
+            has_window,
+            |label| state.dormant(label).is_some_and(|d| windows::saved_project_window(app, &d.path).is_none()),
+            // The page of a woken tab would otherwise merge it into `anchor`'s group and take the focus.
+            |next| select_returning_label(app, new_window, next, true).map(|_| ()),
+        )?;
+    }
     let rollback = {
         let mut groups = state.groups.lock();
         if app.get_webview_window(anchor).is_none() || app.get_webview_window(new_window).is_none() {
@@ -574,7 +611,7 @@ pub fn join(app: &AppHandle, anchor: &str, new_window: &str) -> IdeResult<()> {
     };
     let result = select(app, anchor, new_window);
     let rolled_back = result.is_err() && rollback_join(&mut state.groups.lock(), anchor, new_window, &rollback);
-    if rolled_back {
+    if result.is_ok() || rolled_back {
         changed(app);
     }
     if let Err(error) = &result {
@@ -583,6 +620,72 @@ pub fn join(app: &AppHandle, anchor: &str, new_window: &str) -> IdeResult<()> {
         tracing::debug!(anchor, new_window, "window group join succeeded");
     }
     result
+}
+
+/// The tabs that can take the place of `leaving` on screen, best first: those with a window, then the
+/// nearest dormant one, then the other dormant ones.
+fn successors_in_order(
+    members: &[String],
+    leaving: &str,
+    live: impl Fn(&str) -> bool,
+    dormant: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let at = members.iter().position(|m| m == leaving).unwrap_or(0);
+    let nearest = members[at..].iter().chain(members[..at].iter().rev()).find(|m| *m != leaving && dormant(m));
+    let mut ordered: Vec<String> = members.iter().filter(|m| *m != leaving && live(m)).cloned().collect();
+    for member in nearest.into_iter().chain(members.iter().filter(|m| *m != leaving && dormant(m))) {
+        if !ordered.contains(member) {
+            ordered.push(member.clone());
+        }
+    }
+    ordered
+}
+
+/// Before `leaving` moves to `anchor`'s group, shows the tab that takes its place in its own, chosen
+/// as when `leaving` closes. On an error `leaving` stays.
+fn show_replacement(
+    state: &WindowsState,
+    anchor: &str,
+    leaving: &str,
+    has_window: impl Fn(&str) -> bool,
+    can_wake: impl Fn(&str) -> bool,
+    mut show: impl FnMut(&str) -> IdeResult<()>,
+) -> IdeResult<()> {
+    // AppKit shows the neighbour of a tab that moves to another native group. Decided once: a tab that
+    // woke but could not be shown leaves no dormant tab behind.
+    if cfg!(target_os = "macos")
+        && state.groups.lock().group(leaving).is_some_and(|g| !g.members.iter().any(|m| state.is_dormant(m)))
+    {
+        return Ok(());
+    }
+    let mut tried = HashSet::new();
+    let mut failed = None;
+    loop {
+        // Read again each time: the lock is not held while a tab wakes.
+        let Some(group) = state.groups.lock().group(leaving).cloned() else { return Ok(()) };
+        let another_shown = group.selected != leaving && has_window(&group.selected);
+        if another_shown || group.members.iter().any(|m| m == anchor) {
+            return Ok(());
+        }
+        let successors = successors_in_order(&group.members, leaving, &has_window, &can_wake);
+        let Some(next) = successors.into_iter().find(|m| !tried.contains(m)) else {
+            if let Some(error) = failed {
+                return Err(error);
+            }
+            // Only tabs whose project is open in another window are left: no window would show them.
+            for stale in group.members.iter().filter(|m| state.is_dormant(m)) {
+                state.groups.lock().detach(stale);
+                state.take_dormant(stale);
+            }
+            return Ok(());
+        };
+        let Err(error) = show(&next) else { return Ok(()) };
+        // A tab whose folder is gone has left the group: it holds nothing up.
+        if state.groups.lock().in_same_group(leaving, &next) {
+            failed = Some(error);
+        }
+        tried.insert(next);
+    }
 }
 
 struct JoinRollback {
@@ -737,7 +840,9 @@ pub async fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
     let mut merged = members;
     merged.extend(dormant_extras);
     state.groups.lock().merge(merged, caller)?;
-    select(app, caller, caller)
+    let result = select(app, caller, caller);
+    changed(app);
+    result
 }
 
 #[cfg(target_os = "macos")]
@@ -1325,29 +1430,21 @@ fn finish_cohort_visuals(
     let group_snapshot = state.groups.lock().group(label).cloned();
     if let Some(group) = group_snapshot {
         let cohort_set: HashSet<&str> = cohort.iter().map(String::as_str).collect();
-        let has_live_survivor =
-            group.members.iter().any(|m| !cohort_set.contains(m.as_str()) && app.get_webview_window(m).is_some());
-        let dormant_survivors: Vec<String> =
-            group.members.iter().filter(|m| !cohort_set.contains(m.as_str()) && state.is_dormant(m)).cloned().collect();
+        let has_window = |m: &str| app.get_webview_window(m).is_some();
+        let survivors = successors_in_order(
+            &group.members,
+            label,
+            |m| !cohort_set.contains(m) && has_window(m),
+            |m| !cohort_set.contains(m) && state.is_dormant(m),
+        );
+        let has_live_survivor = survivors.first().is_some_and(|m| has_window(m));
         let whole_window_close = cohort.iter().all(|m| state.is_whole_window_close(m));
-        if !has_live_survivor && !dormant_survivors.is_empty() && !whole_window_close {
+        if !has_live_survivor && !survivors.is_empty() && !whole_window_close {
             // Closing the last live window of a group that still has dormant tabs: wake a dormant
             // sibling in place before hiding the closing windows, so a live window stays on screen.
-            let keep_candidate = keep_label.and_then(|k| dormant_survivors.iter().find(|d| d.as_str() == k).cloned());
-            let neighbour = group.members.iter().position(|m| m == label).and_then(|pos| {
-                group
-                    .members
-                    .iter()
-                    .skip(pos + 1)
-                    .chain(group.members[..pos].iter().rev())
-                    .find(|m| !cohort_set.contains(m.as_str()) && dormant_survivors.contains(*m))
-                    .cloned()
-            });
-            let mut ordered: Vec<String> = Vec::new();
-            for candidate in keep_candidate.into_iter().chain(neighbour).chain(dormant_survivors.iter().cloned()) {
-                if !ordered.contains(&candidate) {
-                    ordered.push(candidate);
-                }
+            let mut ordered = survivors;
+            if let Some(keep) = ordered.iter().position(|m| Some(m.as_str()) == keep_label) {
+                ordered[..=keep].rotate_right(1);
             }
             let mut woken = None;
             for candidate in &ordered {
@@ -1383,13 +1480,10 @@ fn finish_cohort_visuals(
                 let windows: Vec<_> = to_hide.into_iter().filter_map(|l| app.get_webview_window(&l)).collect();
                 windows::hide_windows(windows);
             } else {
-                let survivor = keep_label.filter(|k| !cohort_set.contains(*k)).map(str::to_owned).or_else(|| {
-                    group
-                        .members
-                        .iter()
-                        .find(|m| !cohort_set.contains(m.as_str()) && app.get_webview_window(m).is_some())
-                        .cloned()
-                });
+                let survivor = keep_label
+                    .filter(|k| !cohort_set.contains(*k))
+                    .map(str::to_owned)
+                    .or_else(|| survivors.into_iter().next());
                 // Only switch tabs if the currently visible tab is one of the closing ones.
                 if cohort_set.contains(group.selected.as_str())
                     && let Some(survivor) = survivor
@@ -1568,10 +1662,10 @@ pub async fn restore(app: &AppHandle, caller: &str) -> IdeResult<()> {
         };
         state.groups.lock().merge(group.members.clone(), &active)?;
         let selected_label = if state.is_dormant(&group.selected) {
-            select_returning_label(app, &active, &group.selected)
-                .or_else(|_| select_returning_label(app, &active, &active))?
+            select_returning_label(app, &active, &group.selected, false)
+                .or_else(|_| select_returning_label(app, &active, &active, false))?
         } else {
-            select_returning_label(app, &active, &active)?
+            select_returning_label(app, &active, &active, false)?
         };
         if let Some(current_group) = state.groups.lock().group(&selected_label).cloned() {
             for member in &current_group.members {
@@ -1659,7 +1753,7 @@ pub fn hibernate(app: &AppHandle, label: &str) -> IdeResult<()> {
     let window = app.get_webview_window(label).ok_or_else(|| IdeError::not_found("Window closed"))?;
     let dormant = windows::DormantTab {
         path: project.root.clone(),
-        name: ide_host::ops::project::info(&project).display_name,
+        name: ide_host::ops::project::display_name(&project),
         remote_host: None,
     };
     let dormant_label = state.insert_dormant(dormant);
@@ -1758,6 +1852,96 @@ mod tests {
         let group = groups.group("a").unwrap();
         assert_eq!(group.members, members(&["a", "b"]));
         assert_eq!(group.selected, "a");
+    }
+
+    #[test]
+    fn a_tab_joining_another_group_first_shows_the_one_that_takes_its_place() {
+        use super::{IdeError, show_replacement};
+        use crate::windows::{DormantTab, WindowsState};
+
+        // `~name` is dormant; `~open` has its project open in another window. Returns whether `c` may
+        // leave, the tab its group shows, and how many tabs are still dormant once it has left.
+        // A `broken` tab gets no window; a `stuck` one wakes but cannot be shown.
+        let run_stuck = |tabs: &[&str], selected: &str, broken: &[&str], gone: &[&str], stuck: &[&str]| {
+            let state = WindowsState::default();
+            let labels = tabs
+                .iter()
+                .map(|tab| match tab.strip_prefix('~') {
+                    Some(name) => {
+                        state.insert_dormant(DormantTab { path: name.into(), name: name.into(), remote_host: None })
+                    }
+                    None => (*tab).to_owned(),
+                })
+                .collect();
+            state.groups.lock().merge(labels, selected).unwrap();
+            let result = show_replacement(
+                &state,
+                "a",
+                "c",
+                |label| !state.is_dormant(label),
+                |label| state.dormant(label).is_some_and(|d| d.name != "open"),
+                |label| {
+                    let mut groups = state.groups.lock();
+                    let shown = match state.dormant(label) {
+                        Some(tab) if broken.contains(&tab.name.as_str()) => {
+                            return Err(IdeError::internal("no window"));
+                        }
+                        Some(tab) => {
+                            state.take_dormant(label);
+                            if gone.contains(&tab.name.as_str()) {
+                                groups.detach(label);
+                                return Err(IdeError::not_found("folder gone"));
+                            }
+                            assert!(groups.replace_member(label, &tab.name));
+                            tab.name
+                        }
+                        None => label.to_owned(),
+                    };
+                    if stuck.contains(&shown.as_str()) {
+                        return Err(IdeError::internal("not shown"));
+                    }
+                    groups.select("c", &shown).map(|_| ())
+                },
+            );
+            let shown = state.groups.lock().group("c").map(|g| g.selected.clone());
+            if result.is_ok() {
+                let mut groups = state.groups.lock();
+                prepare_join(&mut groups, "a", "c").unwrap();
+                assert!(groups.in_same_group("a", "c"));
+            }
+            for (label, _) in state.dormant_entries() {
+                assert!(state.groups.lock().group(&label).is_some(), "{label} is in no window: {tabs:?}");
+            }
+            (result.is_ok(), shown, state.dormant_count())
+        };
+        let run = |tabs: &[&str], selected: &str, broken: &[&str], gone: &[&str]| {
+            run_stuck(tabs, selected, broken, gone, &[])
+        };
+        let shows = |label: &str, dormant| (true, Some(label.to_owned()), dormant);
+
+        assert_eq!(run(&["c", "~b"], "c", &[], &[]), shows("b", 0));
+        assert_eq!(run(&["c", "~b", "~d"], "c", &[], &[]), shows("b", 1));
+        assert_eq!(run(&["c", "~b", "x"], "c", &[], &[]), shows("x", 1));
+        assert_eq!(run(&["c", "x", "~b"], "x", &[], &[]), shows("x", 1));
+        let live_only = if cfg!(target_os = "macos") { "c" } else { "x" };
+        assert_eq!(run(&["c", "x"], "c", &[], &[]), shows(live_only, 0));
+        // Already in the anchor's group.
+        assert_eq!(run(&["a", "c", "~b"], "c", &[], &[]), shows("c", 1));
+        // The folder is gone, or the window cannot be created.
+        assert_eq!(run(&["c", "~b"], "c", &[], &["b"]), (true, None, 0));
+        assert_eq!(run(&["c", "~b", "~d"], "c", &["b"], &[]), shows("d", 1));
+        assert_eq!(run(&["c", "~b"], "c", &["b"], &[]), (false, Some("c".into()), 1));
+        assert_eq!(run(&["c", "~b", "~d"], "c", &["b"], &["d"]), (false, Some("c".into()), 1));
+        // The same order as closing `c`.
+        assert_eq!(run(&["x", "c", "~b", "y"], "c", &[], &[]), shows("x", 1));
+        assert_eq!(run(&["~x", "c", "~b", "~d"], "c", &["b"], &[]), shows("x", 2));
+        // The tab woke but its window cannot be shown.
+        assert_eq!(run_stuck(&["c", "~b"], "c", &[], &[], &["b"]), (false, Some("c".into()), 0));
+        assert_eq!(run_stuck(&["c", "~b", "~d"], "c", &[], &[], &["b"]), shows("d", 0));
+        // Open in another window: that window is left alone, and a tab nothing would show is dropped.
+        assert_eq!(run(&["c", "~open"], "c", &[], &[]), (true, None, 0));
+        assert_eq!(run(&["c", "~open", "~open"], "c", &[], &[]), (true, None, 0));
+        assert_eq!(run(&["c", "~open", "~d"], "c", &[], &[]), shows("d", 1));
     }
 
     #[test]
@@ -1896,5 +2080,27 @@ mod tests {
         assert!(!state.is_whole_window_close("main"));
         state.close_settled("main");
         assert!(!state.is_single_tab_close("main"));
+    }
+
+    #[test]
+    fn select_events_skip_group_broadcast_for_live_tab_switches() {
+        use super::{SelectEvents, select_events};
+
+        // Switching between two already-live tabs changes no tab membership, order, title, or dormancy.
+        assert_eq!(select_events(false, true, true), SelectEvents { groups_changed: false, fullscreen_changed: true });
+        // Selecting the already-selected live tab emits neither broadcast.
+        assert_eq!(
+            select_events(false, false, true),
+            SelectEvents { groups_changed: false, fullscreen_changed: false }
+        );
+        // Waking a dormant tab changes its label and dormancy state across all windows.
+        assert_eq!(select_events(true, true, true), SelectEvents { groups_changed: true, fullscreen_changed: true });
+        // A failed live switch rolled back without changing membership or fullscreen state.
+        assert_eq!(
+            select_events(false, true, false),
+            SelectEvents { groups_changed: false, fullscreen_changed: false }
+        );
+        // Even if native selection failed after waking a dormant tab, membership still changed.
+        assert_eq!(select_events(true, true, false), SelectEvents { groups_changed: true, fullscreen_changed: false });
     }
 }

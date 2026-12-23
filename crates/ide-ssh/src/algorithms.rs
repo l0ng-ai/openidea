@@ -60,6 +60,9 @@ fn default_host_keys() -> Vec<Algorithm> {
         Algorithm::Rsa { hash: Some(HashAlg::Sha512) },
         Algorithm::Rsa { hash: Some(HashAlg::Sha256) },
         Algorithm::Rsa { hash: None },
+        // The post-quantum hybrid comes last: only servers with nothing classical to
+        // offer negotiate it (ML-DSA-44 + Ed25519, as implemented by OpenSSH 10.6).
+        Algorithm::MlDsa44Ed25519,
     ]
 }
 
@@ -143,6 +146,17 @@ mod tests {
         assert!(names(&p.kex).ends_with(&["ext-info-c", "kex-strict-c-v00@openssh.com"]));
         assert!(names(&p.mac).contains(&"hmac-sha1"));
         assert!(!names(&p.cipher).iter().any(|c| c.ends_with("-cbc")));
+    }
+
+    #[test]
+    fn the_composite_host_key_is_offered_last() {
+        let key = AlgorithmConfig::default().preferred().key;
+        assert_eq!(key.last(), Some(&Algorithm::MlDsa44Ed25519));
+        // Every classical algorithm stays ahead of it, so classical-only servers are unaffected.
+        let classical = &key[..key.len() - 1];
+        assert!(classical.contains(&Algorithm::Ed25519));
+        assert!(classical.contains(&Algorithm::Rsa { hash: None }));
+        assert!(!classical.contains(&Algorithm::MlDsa44Ed25519));
     }
 
     #[test]

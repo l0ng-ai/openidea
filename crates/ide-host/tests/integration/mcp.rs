@@ -1550,6 +1550,25 @@ async fn brave_mode_runs_tools_without_asking_only_from_the_global_settings() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn check_files_reports_the_managed_vue_release_missing_from_the_project() {
+    let h = Harness::new();
+    std::fs::write(h.root.join("package.json"), r#"{"dependencies":{"vue":"^2.7.16"}}"#).unwrap();
+    std::fs::write(h.root.join("src/App.vue"), "<template><div /></template>").unwrap();
+    h.trust().await;
+
+    let result = h.json("check_files", json!({"filePaths": ["src/App.vue"], "timeout": 5000})).await;
+    let vue = result["files"][0]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|server| server["name"] == "vue-language-server")
+        .expect("Vue language server");
+    assert_eq!(vue["status"], "missing", "{vue}");
+    let message = vue["message"].as_str().unwrap();
+    assert!(message.contains("3.0.x") && !message.contains("npm i -g"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn check_files_says_why_a_file_could_not_be_checked() {
     let h = Harness::new();
     let untrusted = h.json("check_files", json!({"filePaths": ["src/a.txt"]})).await;

@@ -7,6 +7,7 @@
 
 use super::translate::*;
 use super::*;
+use crate::{AgentEntry, AgentToolStatus};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -629,6 +630,29 @@ fn a_windows_powershell_command_keeps_its_raw_line_and_an_unwrapped_title() {
 }
 
 #[test]
+fn an_unclassified_powershell_read_is_titled_by_what_it_does() {
+    let call = |actions: Value, script: &str| {
+        let raw = format!(r#""C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -Command '{script}'"#);
+        let item = json!({"id": "c", "type": "commandExecution", "command": raw, "cwd": "C:\\repo",
+            "status": "inProgress", "commandActions": actions});
+        (tool_call(&item, false, Some("C:\\repo"), None).unwrap(), raw)
+    };
+    for actions in [json!([]), json!([{"type": "unknown", "command": "Get-Content README.md"}])] {
+        let (call, raw) = call(actions, "Get-Content README.md");
+        assert_eq!((call["title"].as_str(), call["kind"].as_str()), (Some("Read README.md"), Some("read")));
+        assert_eq!(call["locations"], json!([{"path": "C:\\repo\\README.md"}]));
+        assert_eq!(call["rawInput"]["command"], raw);
+    }
+    let script = "Get-Content a.txt; Remove-Item a.txt";
+    let (call, _) = call(json!([{"type": "unknown", "command": script}]), script);
+    assert_eq!((call["title"].as_str(), call["kind"].as_str()), (Some(script), Some("execute")));
+    // Only in PowerShell do these words mean its cmdlets.
+    let item = json!({"id": "c", "type": "commandExecution", "command": "/bin/zsh -lc 'type ls'", "cwd": "/p",
+        "status": "inProgress", "commandActions": [{"type": "unknown", "command": "type ls"}]});
+    assert_eq!(tool_call(&item, false, Some("/p"), None).unwrap()["title"], "type ls");
+}
+
+#[test]
 fn file_changes_carry_diffs() {
     let item = json!({"id": "f", "type": "fileChange", "status": "completed", "changes": [
         {"path": "/p/new.txt", "kind": {"type": "add"}, "diff": "hello\n"},
@@ -898,6 +922,18 @@ fn history_replays_turns() {
         ["user_message_chunk", "agent_thought_chunk", "agent_message_chunk", "tool_call", "tool_call_update"]
     );
     assert_eq!(updates[4]["status"], "completed");
+}
+
+#[test]
+fn a_compaction_in_history_is_one_finished_call_without_a_duration() {
+    let thread =
+        json!({"turns": [{"id": "t", "status": "completed", "items": [{"type": "contextCompaction", "id": "k"}]}]});
+    let updates = history(&thread, None);
+    assert_eq!(updates.len(), 1);
+    let mut timeline = crate::timeline::Timeline::default();
+    timeline.apply(&updates[0]);
+    assert!(matches!(&timeline.entries[..], [AgentEntry::Tool {
+        status: AgentToolStatus::Completed, started_ms: None, compaction: Some(c), .. }] if !c.stopped));
 }
 
 #[test]
@@ -2992,6 +3028,40 @@ async fn a_command_left_running_by_a_completed_turn_is_not_a_failure() {
             Vec::new()
         };
         assert_eq!(updates, expected, "turn {status}");
+        acp.kill();
+        native.kill();
+    }
+}
+
+/// How a compaction's row ends when its item completes, and when its turn ends without that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_compaction_ends_with_its_item_or_its_turn() {
+    let failed = json!({"id": "t1", "status": "failed", "error": {"message": "Stream disconnected"}});
+    for (completes, turn, expected) in [
+        (true, json!({"id": "t1", "status": "completed"}), (AgentToolStatus::Completed, false, None)),
+        (false, json!({"id": "t1", "status": "completed"}), (AgentToolStatus::Completed, false, None)),
+        (false, json!({"id": "t1", "status": "interrupted"}), (AgentToolStatus::Failed, true, None)),
+        (false, failed, (AgentToolStatus::Failed, false, Some("Stream disconnected".to_owned()))),
+    ] {
+        let client = Arc::new(Client::default());
+        let (native, acp) = terminal_session(TerminalServer::new(Vec::new(), true), client.clone()).await;
+        let item = json!({"threadId": "s", "turnId": "t1", "item": {"type": "contextCompaction", "id": "k"}});
+        native.notify("item/started", item.clone()).unwrap();
+        if completes {
+            native.notify("item/completed", item).unwrap();
+        }
+        native.notify("turn/completed", json!({"threadId": "s", "turn": turn})).unwrap();
+        until("the compaction to end", || client.of("s").iter().any(|u| u["sessionUpdate"] == "tool_call_update"))
+            .await;
+        let mut timeline = crate::timeline::Timeline::default();
+        client.of("s").iter().for_each(|u| drop(timeline.apply(u)));
+        let [AgentEntry::Tool { status, output, compaction: Some(c), started_ms, ended_ms, .. }] =
+            &timeline.entries[..]
+        else {
+            panic!("{:?}", timeline.entries)
+        };
+        assert_eq!((*status, c.stopped, output.clone()), expected, "{turn}");
+        assert!(started_ms.is_some() && ended_ms.is_some());
         acp.kill();
         native.kill();
     }

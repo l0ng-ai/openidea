@@ -213,6 +213,31 @@ describe("HotSwap", () => {
     expect(notes.at(-1)?.level).toBe("info");
   });
 
+  it("updates a Tomcat deployment instead of redefining its classes only, and still reloads other sessions", async () => {
+    const tomcat = { ...analyzerSession(), launch: null, attachedModule: "/p/web" };
+    tomcat.runConfig = { ...tomcat.runConfig!, kind: "tomcat", id: "tc", params: { deployment: "artifact" } };
+    executeAction.mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+    useDebug.setState({ sessions: { 1: tomcat } });
+    await reloadChangedClasses();
+    expect(executeAction).toHaveBeenCalledWith("run.updateClasses", { configId: "tc" });
+    expect(ipc.debugRedefineClasses).not.toHaveBeenCalled();
+
+    useDebug.setState({ sessions: { 1: tomcat, 2: session(2, true) } });
+    await reloadChangedClasses();
+    expect(ipc.debugRedefineClasses).toHaveBeenCalledTimes(1);
+    expect(ipc.debugRedefineClasses).toHaveBeenCalledWith(2, null, null);
+
+    // The update's own reload names the configuration; a WAR file has no classes to update.
+    executeAction.mockClear();
+    useDebug.setState({ sessions: { 1: tomcat } });
+    await reloadChangedClasses(true, { configId: "tc" });
+    tomcat.runConfig = { ...tomcat.runConfig, params: { deployment: "war" } };
+    useDebug.setState({ sessions: { 1: tomcat } });
+    await reloadChangedClasses();
+    expect(executeAction).not.toHaveBeenCalled();
+    expect(ipc.debugRedefineClasses).toHaveBeenCalledTimes(3);
+  });
+
   it.each(["timeout", "redefineClasses not implemented", "ADD_METHOD_NOT_IMPLEMENTED\nother error"])(
     "keeps ordinary adapter errors visible when building the attached module: %s",
     async (errorMessage) => {
@@ -221,7 +246,7 @@ describe("HotSwap", () => {
       useDebug.setState({ sessions: { 1: s } });
       const onStructuralChange = vi.fn(async () => {});
       ipc.debugRedefineClasses.mockImplementationOnce(() => ipc.ok({ changedClasses: [], errorMessage }));
-      await reloadChangedClasses(true, { onStructuralChange });
+      await reloadChangedClasses(true, { configId: "tc", onStructuralChange });
       expect(resolveJavaLaunch).toHaveBeenCalledWith("/p/web", false, "make", expect.any(Number), expect.anything());
       expect(ipc.javaBuildWorkspace).not.toHaveBeenCalled();
       expect(onStructuralChange).not.toHaveBeenCalled();

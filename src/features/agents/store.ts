@@ -1398,9 +1398,11 @@ function notifyAttention(taskId: string, reason: "finished" | "input" | "failed"
   // The project window remains responsible for task notifications.
   if (auxiliaryWindow() || useActiveWorkspace.getState().current) return;
   if (viewing(taskId) || useAgents.getState().quietTasks.has(taskId)) return;
-  if (reason === "input") flashTaskbarForRequest();
   const { tasks, providers } = useAgents.getState();
   const task = tasks.get(taskId);
+  // A swarm member reports to its coordinator, whose own turn end is the news.
+  if (reason === "finished" && task?.swarm && task.swarm.member !== "coordinator") return;
+  if (reason === "input") flashTaskbarForRequest();
   const title = task?.title ?? "Agent";
   const icon =
     task?.swarm?.member === "coordinator" ? "swarm" : task ? agentIcon(task.provider, providers) : "toolwindow-agents";
@@ -3132,20 +3134,25 @@ export const stopBackgroundTask = (task: string, background: string) =>
 export const respond = (task: string, permission: number, option: string | null) =>
   call(commands.agentRespond(task, permission, option));
 
-/** Denies every pending permission request of `task`: the first reject option of each, else a cancel. */
-export async function denyPendingPermissions(task: string): Promise<void> {
+/**
+ * Denies the pending permission requests of `task` that aren't in `denied` yet: the first reject
+ * option of each, else a cancel. Resolves to whether something else waits for a person (a question,
+ * a form), which is left unanswered.
+ */
+export async function denyPendingPermissions(task: string, denied: Set<number>): Promise<boolean> {
   const entries =
     useAgents.getState().entries.get(task) ?? (await call(commands.agentEntries(task, null)).catch(() => []));
   const pending = entries.filter(
     (entry): entry is Extract<AgentEntry, { type: "permission" }> =>
-      entry.type === "permission" && entry.chosen === null && !asksInCard(entry),
+      entry.type === "permission" && entry.chosen === null && !denied.has(entry.id),
   );
-  await Promise.allSettled(
-    pending.map((entry) => {
-      const reject = entry.options.find((o) => o.kind.startsWith("reject"))?.id ?? null;
-      return respond(task, entry.id, reject).catch(() => {});
-    }),
-  );
+  for (const entry of pending) {
+    if (asksInCard(entry)) continue;
+    denied.add(entry.id);
+    const reject = entry.options.find((o) => o.kind.startsWith("reject"))?.id ?? null;
+    respond(task, entry.id, reject).catch(() => denied.delete(entry.id));
+  }
+  return pending.some(asksInCard);
 }
 export const answerQuestion = (task: string, question: string, answer: string | null) =>
   call(commands.agentAnswerQuestion(task, question, answer));

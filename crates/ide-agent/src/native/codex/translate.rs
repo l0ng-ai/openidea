@@ -1,5 +1,6 @@
 //! Pure translations between `codex app-server` (v2) messages and ACP.
 
+use super::powershell;
 use serde_json::{Map, Value, json};
 
 /// Tool output sent per update; longer output keeps its tail (the timeline keeps no more).
@@ -699,7 +700,9 @@ pub(super) fn tool_call(item: &Value, done: bool, cwd: Option<&str>, output: Opt
     call.insert("title".into(), json!(title));
     call.insert("kind".into(), json!(kind));
     call.insert("status".into(), json!(tool_status(item, done)));
-    if let Some(attribution) = codex_tool_attribution(ty, item) {
+    if ty == "contextCompaction" {
+        call.insert("_meta".into(), json!({ "openidea": { "compaction": {} } }));
+    } else if let Some(attribution) = codex_tool_attribution(ty, item) {
         call.insert("_meta".into(), json!({ "openidea": { "attribution": attribution } }));
     }
     Some(Value::Object(call))
@@ -755,6 +758,18 @@ fn generated_image(item: &Value) -> Option<crate::model::AgentImage> {
     crate::images::from_file(std::path::Path::new(item.get("savedPath")?.as_str()?))
 }
 
+/// Ends the compaction `id` left open by a turn that ended with `status` and maybe an `error`.
+pub(super) fn compaction_end(id: &str, status: Option<&str>, error: Option<&Value>) -> Value {
+    let stopped = status == Some("interrupted");
+    let ended = if status == Some("completed") && error.is_none() { "completed" } else { "failed" };
+    let mut update = json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "status": ended,
+        "_meta": { "openidea": { "compaction": { "stopped": stopped } } } });
+    if let Some(error) = error.filter(|_| !stopped) {
+        update["content"] = json!([text_content(&error_message(error))]);
+    }
+    update
+}
+
 /// The output of a running command, as a `tool_call_update`.
 pub(super) fn command_output(id: &str, output: &str) -> Value {
     json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "content": [text_content(&tail(output))] })
@@ -797,8 +812,15 @@ fn command_title(item: &Value, cwd: Option<&str>) -> (String, &'static str, Vec<
         [one] => one.get("command").and_then(Value::as_str),
         _ => None,
     };
-    let command = command.or_else(|| item.get("command").and_then(Value::as_str)).unwrap_or_default();
-    (command.to_owned(), "execute", Vec::new())
+    let line = item.get("command").and_then(Value::as_str).unwrap_or_default();
+    // Codex classifies few of the commands it runs in PowerShell.
+    if actions.iter().all(|a| ty(a) == "unknown")
+        && let Some(script) = crate::powershell_script(line)
+        && let Some(title) = powershell::title(&script, cwd)
+    {
+        return title;
+    }
+    (command.unwrap_or(line).to_owned(), "execute", Vec::new())
 }
 
 fn file_change_title(changes: &[Value], cwd: Option<&str>) -> (String, &'static str) {
@@ -1195,6 +1217,11 @@ pub(super) fn history(thread: &Value, cwd: Option<&str>) -> Vec<Value> {
                         out.push(chunk("agent_thought_chunk", &text));
                     }
                 }
+                // When it ran isn't kept: announced as already over, it shows no duration.
+                Some("contextCompaction") => out.extend(tool_call(item, true, cwd, None).map(|mut call| {
+                    call["sessionUpdate"] = json!("tool_call");
+                    call
+                })),
                 _ => {
                     if let Some(call) = tool_call(item, false, cwd, None) {
                         out.push(call);

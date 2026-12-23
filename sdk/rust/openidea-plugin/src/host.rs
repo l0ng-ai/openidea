@@ -633,6 +633,71 @@ mod imp {
             .collect::<Vec<_>>();
         wit::decorations::set_labels(path, set, &items).map_err(error)
     }
+    fn decoration_font_out(font: &DecorationFont) -> wit::decorations::DecorationFont {
+        use wit::decorations as w;
+        w::DecorationFont {
+            family: font.family.map(|family| match family {
+                DecorationFontFamily::Editor => w::DecorationFontFamily::Editor,
+                DecorationFontFamily::Monospace => w::DecorationFontFamily::Monospace,
+                DecorationFontFamily::Ui => w::DecorationFontFamily::Ui,
+            }),
+            size_percent: font.size_percent,
+            weight: font.weight.map(|weight| match weight {
+                DecorationFontWeight::Normal => w::DecorationFontWeight::Normal,
+                DecorationFontWeight::Medium => w::DecorationFontWeight::Medium,
+                DecorationFontWeight::Semibold => w::DecorationFontWeight::Semibold,
+                DecorationFontWeight::Bold => w::DecorationFontWeight::Bold,
+            }),
+            style: font.style.map(|style| match style {
+                DecorationFontStyle::Normal => w::DecorationFontStyle::Normal,
+                DecorationFontStyle::Italic => w::DecorationFontStyle::Italic,
+            }),
+        }
+    }
+    pub fn set_font_decorations(path: &str, set: &str, items: &[FontDecoration]) -> Result<(), Error> {
+        let items = items
+            .iter()
+            .map(|d| wit::decorations::FontDecoration {
+                range: range_out(d.range),
+                style: d.style.clone(),
+                hover: d.hover.clone(),
+                after: d.after.clone(),
+                markdown_hover: d.markdown_hover.clone(),
+                colors: d.colors.as_ref().map(|c| wit::decorations::DecorationColors {
+                    foreground: c.foreground.clone(),
+                    background: c.background.clone(),
+                }),
+                actions: d
+                    .actions
+                    .iter()
+                    .map(|a| wit::types::CardAction {
+                        icon: a.icon.clone(),
+                        label: a.label.clone(),
+                        tooltip: a.tooltip.clone(),
+                        command: a.command.clone(),
+                        argument: a.argument.clone(),
+                    })
+                    .collect(),
+                font: d.font.as_ref().map(decoration_font_out),
+            })
+            .collect::<Vec<_>>();
+        wit::decorations::set_fonts(path, set, &items).map_err(error)
+    }
+    pub fn set_font_labels(path: &str, set: &str, items: &[FontInlineLabel]) -> Result<(), Error> {
+        let items = items
+            .iter()
+            .map(|d| wit::decorations::FontInlineLabel {
+                position: wit::types::Position { line: d.position.line, character: d.position.character },
+                text: d.text.clone(),
+                colors: d.colors.as_ref().map(|c| wit::decorations::DecorationColors {
+                    foreground: c.foreground.clone(),
+                    background: c.background.clone(),
+                }),
+                font: d.font.as_ref().map(decoration_font_out),
+            })
+            .collect::<Vec<_>>();
+        wit::decorations::set_label_fonts(path, set, &items).map_err(error)
+    }
     pub fn clear_decorations(set: &str) -> Result<(), Error> {
         wit::decorations::clear(set).map_err(error)
     }
@@ -969,14 +1034,31 @@ mod imp {
         r.close()
     }
 
+    fn http_response(r: wit::net::Response) -> HttpResponse {
+        HttpResponse {
+            status: r.status,
+            headers: r.headers.into_iter().map(|h| (h.name, h.value)).collect(),
+            body: r.body,
+        }
+    }
+
     pub fn fetch(req: &HttpRequest) -> Result<HttpResponse, Error> {
-        wit::net::fetch(&net_request(req))
-            .map(|r| HttpResponse {
-                status: r.status,
-                headers: r.headers.into_iter().map(|h| (h.name, h.value)).collect(),
-                body: r.body,
-            })
-            .map_err(error)
+        wit::net::fetch(&net_request(req)).map(http_response).map_err(error)
+    }
+
+    pub type PendingResponseRes = wit::net::PendingResponse;
+
+    pub fn start_fetch(req: &HttpRequest, timer: Option<&str>) -> Result<PendingResponseRes, Error> {
+        wit::net::start(&net_request(req), timer).map_err(error)
+    }
+    pub fn pending_response_id(p: &PendingResponseRes) -> u64 {
+        p.id()
+    }
+    pub fn pending_response_poll(p: &PendingResponseRes) -> Option<Result<HttpResponse, Error>> {
+        p.poll().map(|r| r.map(http_response).map_err(error))
+    }
+    pub fn pending_response_cancel(p: &PendingResponseRes) {
+        p.cancel()
     }
 
     pub type WebSocketRes = wit::net::Websocket;
@@ -1406,6 +1488,14 @@ mod imp {
                 .collect(),
         };
         wit::project_structure::set(project, &structure).map_err(error)
+    }
+    pub fn set_script_libraries(project: &ProjectRes, libraries: &ScriptLibraries) -> Result<(), Error> {
+        let libraries = wit::project_structure::ScriptLibraries {
+            files: libraries.files.clone(),
+            lib: libraries.lib.clone(),
+            shared_globals: libraries.shared_globals,
+        };
+        wit::project_structure::set_script_libraries(project, &libraries).map_err(error)
     }
     pub fn build_artifacts(project: &ProjectRes) -> Result<Vec<ArtifactInfo>, Error> {
         use wit::build::{ArtifactKind as K, ArtifactOrigin as O};
@@ -2128,6 +2218,21 @@ impl Project {
         imp::set_project_structure(&self.inner, structure)
     }
 
+    /// Replaces the script libraries this plugin gives this project's JavaScript and TypeScript
+    /// code (API 1.26) and applies them to the running language server: `.d.ts` / `.js` files,
+    /// the `lib` they are checked with, and whether files share one global scope. Trees with
+    /// their own `tsconfig.json` / `jsconfig.json` are left alone. Several plugins' libraries are
+    /// merged, and a later edit of a file is picked up without another call.
+    ///
+    /// They stay while the project is open, also when the idle plugin is unloaded; an empty
+    /// [`ScriptLibraries`] clears them, and disabling or uninstalling the plugin does too. Set
+    /// them again when a project opens. The files must be ones the plugin may read (its plugin
+    /// or install directory, an `fs.read` grant, or this project with `project.read`). Requires
+    /// `project.structure` and a trusted project.
+    pub fn set_script_libraries(&self, libraries: &ScriptLibraries) -> Result<(), Error> {
+        imp::set_script_libraries(&self.inner, libraries)
+    }
+
     /// Project Structure › Artifacts definitions of this project (API 1.21).
     /// Requires `build.read` and a trusted project.
     pub fn artifacts(&self) -> Result<Vec<ArtifactInfo>, Error> {
@@ -2346,6 +2451,56 @@ pub fn fetch(request: &HttpRequest) -> Result<HttpResponse, Error> {
 /// the headers. At most eight streams may be open at once.
 pub fn fetch_stream(request: &HttpRequest) -> Result<ResponseStream, Error> {
     imp::fetch_stream(request).map(|inner| ResponseStream { inner })
+}
+
+/// As [`fetch`], with the same grants, secrets, redirects and response limit,
+/// but returns without waiting for the response (API 1.26), so the plugin keeps
+/// serving commands, views and events while it is in flight; take the outcome
+/// with [`PendingResponse::poll`]. A request the grants or secrets refuse fails
+/// here, before anything connects. `timeout_ms` bounds the whole request (default
+/// 30 s, at most 120 s) instead of the call's budget.
+///
+/// With `timer`, the IDE fires that [`schedule`] timer ([`crate::Event::Timer`], in the
+/// window of the call that started the request) once the request finishes: poll
+/// there instead of on a schedule. At most eight requests are pending per plugin,
+/// counting finished ones not yet polled; keep the [`PendingResponse`] (in the
+/// plugin's state) until then, as dropping it cancels the request.
+///
+/// ```no_run
+/// # use openidea_plugin::{host, HttpRequest};
+/// let pending = host::start_fetch(&HttpRequest::get("https://example.com/api/items"), Some("items-ready"))?;
+/// // Later, in `handle_events` for `Event::Timer("items-ready")`:
+/// if let Some(outcome) = pending.poll() {
+///     let response = outcome?;
+/// }
+/// # Ok::<(), openidea_plugin::Error>(())
+/// ```
+pub fn start_fetch(request: &HttpRequest, timer: Option<&str>) -> Result<PendingResponse, Error> {
+    imp::start_fetch(request, timer).map(|inner| PendingResponse { inner })
+}
+
+/// A request started with [`start_fetch`] (API 1.26). Dropping it cancels the
+/// request if it is still in flight.
+pub struct PendingResponse {
+    inner: imp::PendingResponseRes,
+}
+
+impl PendingResponse {
+    /// Unique among this plugin's pending requests.
+    pub fn id(&self) -> u64 {
+        imp::pending_response_id(&self.inner)
+    }
+    /// Never waits: `None` while the request is in flight, then its outcome as
+    /// [`fetch`] would have returned it. The outcome is returned once; a later
+    /// poll returns [`Error::Invalid`], and one after [`cancel`](Self::cancel)
+    /// [`Error::Cancelled`].
+    pub fn poll(&self) -> Option<Result<HttpResponse, Error>> {
+        imp::pending_response_poll(&self.inner)
+    }
+    /// Stops the request and drops its outcome.
+    pub fn cancel(&self) {
+        imp::pending_response_cancel(&self.inner)
+    }
 }
 
 /// A response whose body is still arriving (API 1.19). Dropping it closes the
@@ -3328,6 +3483,18 @@ pub fn set_actionable_decorations(path: &str, set: &str, items: &[ActionableDeco
 /// set ids as [`set_decorations`].
 pub fn set_inline_labels(path: &str, set: &str, items: &[InlineLabel]) -> Result<(), Error> {
     imp::set_inline_labels(path, set, items)
+}
+/// Replace a file's editor decorations with typography overrides (API 1.26). Unset
+/// dimensions keep the decoration's normal styling; `size_percent` is 50-200.
+/// Requires project.read; the same limits and set ids as [`set_decorations`].
+pub fn set_font_decorations(path: &str, set: &str, items: &[FontDecoration]) -> Result<(), Error> {
+    imp::set_font_decorations(path, set, items)
+}
+/// Replace a file's inline labels with typography overrides (API 1.26). The label
+/// text uses `font`; the characters under it are unchanged. Requires project.read;
+/// the same limits and set ids as [`set_decorations`].
+pub fn set_font_labels(path: &str, set: &str, items: &[FontInlineLabel]) -> Result<(), Error> {
+    imp::set_font_labels(path, set, items)
 }
 /// Clear this plugin's editor decoration set in all projects. Requires project.read.
 pub fn clear_decorations(set: &str) -> Result<(), Error> {

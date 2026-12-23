@@ -24,7 +24,6 @@ import {
 } from "./CommitView";
 import { commitLegend } from "./commitLegend";
 import { openDialog } from "./dialogs";
-import { useVcs } from "./store";
 import { useCommitTargetsGit } from "./commitSelection";
 import viewStyles from "./CommitView.module.css";
 import styles from "./CommitDialog.module.css";
@@ -103,7 +102,6 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
   const legend = commitLegend(includedFiles);
   const amend = useCommit((s) => s.amend);
   const blocked = useCommit((s) => !!s.checkResult?.blocked && !s.checkResult.stale);
-  const remoteBusy = useVcs((s) => s.remoteBusy);
   const git = useCommitTargetsGit();
   const runner = useCommitRunner(included, onClose);
   const diff = useCommit((s) => s.dialogDiffPreview);
@@ -134,7 +132,7 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
               {
                 label: commitAndPushLabel(amend),
                 role: "extra" as const,
-                disabled: !runner.canCommit || !!remoteBusy,
+                disabled: !runner.canPush,
                 title: formatBinding(hostBinding("Alt+Meta+Enter")),
                 onClick: () => void runner.run(true),
               },
@@ -162,7 +160,7 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
                   <div className={styles.changes}>
                     <ChangelistChooser />
                     <div className={styles.tree}>
-                      <ChangesTree mode="dialog" />
+                      <ChangesTree mode="dialog" runner={runner} />
                     </div>
                     {legend.length > 0 && (
                       <div className={styles.legend} role="status" aria-label={tx("Included changes")}>

@@ -901,6 +901,17 @@ pub struct AgentToolAttribution {
     pub result_bytes: Option<u32>,
 }
 
+/// What an [`AgentEntry::Tool`] call that compacted the conversation reported.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentCompaction {
+    /// Tokens in the context before and after, when the agent reported them.
+    pub pre_tokens: Option<u32>,
+    pub post_tokens: Option<u32>,
+    /// It was cancelled or cut off (the call's status is `Failed`), rather than failing itself.
+    pub stopped: bool,
+}
+
 /// Authoritative server-side record emitted by OpenIDEA's built-in `ide-mcp` server when an
 /// agent session invokes a built-in IDE tool or IDE WASM plugin MCP tool.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -1011,6 +1022,10 @@ pub enum AgentEntry {
         /// Structured provenance (MCP server/tool, skill, memory, plugin, confidence, permission wait).
         #[serde(default)]
         attribution: Option<Box<AgentToolAttribution>>,
+        /// Set on the call that stands for a compaction of the conversation.
+        #[serde(default)]
+        #[specta(optional)]
+        compaction: Option<Box<AgentCompaction>>,
     },
     Plan {
         items: Vec<AgentPlanItem>,
@@ -1052,6 +1067,9 @@ pub enum AgentEntry {
         /// any other request, whatever its title says.
         #[serde(default)]
         command: Option<String>,
+        /// Why the user's own agent settings ask about this one, as their hook words it.
+        #[serde(default)]
+        reason: Option<String>,
         options: Vec<AgentPermissionOption>,
         /// Set when the request asks `AskUserQuestion`'s questions; answered with a JSON object
         /// of question to answer instead of an option.
@@ -1206,6 +1224,16 @@ pub struct CopilotAuthStatus {
     pub status_message: Option<String>,
     pub gh_installed: bool,
     pub gh_accounts: Vec<GhAuthAccount>,
+}
+
+/// The account Claude Code is signed in to. Not `Debug`, so account details stay out of logs.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeAuthStatus {
+    pub signed_in: bool,
+    /// Absent when signed in with an API key or a cloud provider.
+    pub email: Option<String>,
+    pub organization: Option<String>,
 }
 
 /// Output and completion of an interactive sign-in PTY started by the IDE.

@@ -322,7 +322,11 @@ impl PluginHost {
         if !plugin.meta.lock().granted.iter().any(|g| g.covers(&ide_extension::Capability::Secrets)) {
             return None;
         }
-        if !self.ui.items(super::providers::SECRETS_POINT, Some(plugin.id())).iter().any(|s| s.key == name) {
+        if !super::providers::secret_name_ok(
+            &super::providers::ui_keys(&self.ui, super::providers::SECRETS_POINT, plugin.id()),
+            &super::providers::ui_keys(&self.ui, super::providers::SECRET_GROUPS_POINT, plugin.id()),
+            name,
+        ) {
             return None;
         }
         let store = self.shared.secrets.read().clone();
@@ -383,6 +387,13 @@ impl SecretStore for ClientSecrets {
         };
         answer.map_err(|_| "desktop timed out".to_owned())?.map_err(|e| e.to_string())?
     }
+
+    /// The desktop's keychain has no enumeration request; writes are capped
+    /// there (`remote_secret_write`), so an empty list only skips the local
+    /// pre-check.
+    fn names(&self, _plugin: &str) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 impl RemotePlugins {
@@ -414,7 +425,6 @@ impl RemotePlugins {
         ide_language::set_external_syntax(Some(host.syntax_provider()));
         ide_run::set_external_detection(Some(host.run_detection()));
         host.load_all();
-        host.startup_finished();
         spawn_supervision(&host)?;
         Ok(Arc::new(Self { host, incoming: data_dir.join(INCOMING_DIR), sync: Mutex::new(()) }))
     }
@@ -556,10 +566,16 @@ impl RemotePlugins {
     }
 }
 
+/// Starts the plugins that activate at startup, then delivers events and supervises. On its own
+/// thread: a plugin's host calls block on the runtime, which a runtime thread must not do, and a
+/// slow one must not keep the server from getting ready.
 fn spawn_supervision(host: &Arc<PluginHost>) -> IdeResult<()> {
     let wake = host.event_wake();
     let host = Arc::downgrade(host);
     std::thread::Builder::new().name("remote-plugins".into()).spawn(move || {
+        if let Some(host) = host.upgrade() {
+            host.startup_finished();
+        }
         let mut tick_due = Instant::now() + EVENT_FLUSH * TICKS_PER_SUPERVISION;
         loop {
             wake.wait(EVENT_FLUSH);
@@ -676,13 +692,25 @@ impl PluginHost {
         if !plugin.meta.lock().granted.iter().any(|g| g.covers(&ide_extension::Capability::Secrets)) {
             return Err("secrets capability not granted".into());
         }
-        if !self.ui.items(super::providers::SECRETS_POINT, Some(plugin.id())).iter().any(|s| s.key == request.name) {
+        if !super::providers::secret_name_ok(
+            &super::providers::ui_keys(&self.ui, super::providers::SECRETS_POINT, plugin.id()),
+            &super::providers::ui_keys(&self.ui, super::providers::SECRET_GROUPS_POINT, plugin.id()),
+            &request.name,
+        ) {
             return Err("undeclared secret".into());
         }
-        if request.value.as_ref().is_some_and(|v| v.len() > 64 << 10) {
+        let value = request.value.as_deref();
+        if value.is_some_and(|v| v.len() > 64 << 10) {
             return Err("secret value too long".into());
         }
-        self.shared.secrets.read().set(plugin.id(), &request.name, request.value.as_deref())
+        let store = self.shared.secrets.read().clone();
+        if value.is_some() && store.get(plugin.id(), &request.name).is_none() {
+            let count = store.names(plugin.id()).len();
+            if count >= super::MAX_SECRETS_PER_PLUGIN {
+                return Err(format!("plugin stores at most {} secrets", super::MAX_SECRETS_PER_PLUGIN));
+            }
+        }
+        store.set(plugin.id(), &request.name, value)
     }
     /// Serves a connected remote instance using this connection's actual window.
     pub fn remote_auth(&self, window: &str, request: AuthRequest) -> Result<serde_json::Value, ide_plugin::HostError> {

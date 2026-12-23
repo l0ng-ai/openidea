@@ -400,14 +400,14 @@ async fn a_working_copy_answers_the_shared_vcs_commands() {
     fs::fs_set_writable(&host, "main", file.clone(), true).await.unwrap();
     assert_eq!(*fake.opened.lock(), std::slice::from_ref(&file));
 
-    // Rollback rewrites the file: Local History keeps the text from before, between labels.
+    // Rollback rewrites the file: Local History keeps the text from before, and both labels.
     vcs::vcs_discard(&host, "main", vec![file.clone()]).await.unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "depot\n");
     let history = project.history.list(&file).unwrap();
     let labels: Vec<&str> = history.iter().map(|e| e.label.as_str()).collect();
     assert!(labels.contains(&"After Rollback") && labels.contains(&"Before Rollback"), "{labels:?}");
-    let snapshot = history.iter().find(|e| !e.id.is_empty() && e.label == "Before Rollback").expect("a snapshot");
-    assert_eq!(project.history.content(&snapshot.id).unwrap(), "edited\n");
+    // Kept once: under "External change" when the file watcher recorded that text first.
+    assert!(history.iter().any(|e| project.history.content(&e.id).is_ok_and(|s| s == "edited\n")), "{labels:?}");
 
     // Update Project and the branch widget use the shared commands too.
     let output = Arc::new(Mutex::new(Vec::new()));

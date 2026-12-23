@@ -118,12 +118,24 @@ export interface LensTarget {
 /** Servers name callbacks and anonymous functions (`<function>`, `map() callback`); they have no usages. */
 const anonymous = (name: string) => /^<.*>$/.test(name) || / callback$/.test(name);
 
+/**
+ * Intelephense names a closure or arrow function `Closure`, placed at its `fn` / `function` keyword,
+ * and an anonymous class `class`. A function declared as `Closure` is placed at that name.
+ */
+function anonymousPhp({ name, kind, selection_range }: OutlineItem, text: Text): boolean {
+  if (kind === "class") return name === "class";
+  if (kind !== "function" || name !== "Closure") return false;
+  const from = posToOffset(text, selection_range.start);
+  return text.sliceString(from, from + name.length) !== name;
+}
+
 /** Declarations worth a usages lens, in document order. Exported for tests. */
-export function lensTargets(items: readonly OutlineItem[]): LensTarget[] {
+export function lensTargets(items: readonly OutlineItem[], language: string, text: Text): LensTarget[] {
+  const php = language === "php" || language === "blade";
   const out: LensTarget[] = [];
   const walk = (list: readonly OutlineItem[]) => {
     for (const it of list) {
-      if (LENS_KINDS.has(it.kind) && !anonymous(it.name))
+      if (LENS_KINDS.has(it.kind) && !anonymous(it.name) && !(php && anonymousPhp(it, text)))
         out.push({
           name: it.name,
           line: it.selection_range.start.line,
@@ -468,7 +480,7 @@ class UsagesLensPlugin {
       if (this.outline?.doc !== text) {
         const items = await lspRequest(() => commands.docOutline(doc.doc), wanted);
         if (!wanted()) return;
-        this.outline = { doc: text, items, targets: lensTargets(items) };
+        this.outline = { doc: text, items, targets: lensTargets(items, doc.language, text) };
       }
       const { from, to } = view.viewport;
       const firstLine = Math.max(0, text.lineAt(from).number - 1 - MARGIN_LINES);
