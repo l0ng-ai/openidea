@@ -67,6 +67,7 @@ import { visibleGoalColumns } from "./verticalMotion";
 import { deletePairBackward, tabKeymap } from "./smartKeys";
 import { joinBraceReformat } from "./reformatOnBrace";
 import { editorBaseKeymap } from "./baseKeymap";
+import { recordedInput } from "./inputRecorder";
 import { occurrenceSearch } from "./editing";
 import { gutterLineDrag } from "./gutterDrag";
 import { overwriteField } from "./overwrite";
@@ -421,6 +422,7 @@ const tooltipSpace = tooltips({
 
 export function baseExtensions(o: SetupOptions): Extension {
   return [
+    recordedInput,
     tooltipSpace,
     localAppearanceField,
     compartments.font.of(fontExtension(o.settings)),

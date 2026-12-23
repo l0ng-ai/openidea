@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { registerAction } from "@/platform/actions";
+import { onActionExecuted, registerAction } from "@/platform/actions";
 import { hoistRefusal } from "@/editor/refactor/introduce";
 import { activeEditor } from "@/editor/api";
 
@@ -600,6 +600,9 @@ describe("Java .var", () => {
         seen = { doc: view!.state.doc.toString(), selected: view!.state.sliceDoc(sel.from, sel.to) };
       },
     });
+    // A macro records the key that expanded it, not this action as well.
+    const reported = vi.fn();
+    const stopListening = onActionExecuted(reported);
     try {
       const v = await editor(
         "java",
@@ -615,7 +618,9 @@ describe("Java .var", () => {
         );
       await vi.waitFor(() => expect(seen).not.toBeNull());
       expect(seen).toEqual({ doc: "class A { void f() {\n  list.get(0);\n} }", selected: "list.get(0)" });
+      expect(reported).not.toHaveBeenCalled();
     } finally {
+      stopListening();
       dispose();
     }
   });
