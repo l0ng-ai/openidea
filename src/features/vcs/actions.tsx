@@ -1326,7 +1326,7 @@ export function registerVcsActions(): () => void {
     },
     {
       id: "vcs.showHistory",
-      title: "Show History for File",
+      title: "Show History",
       category: "Git",
       icon: "history",
       when: VCS,
