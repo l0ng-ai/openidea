@@ -16,7 +16,7 @@ import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { useMarkdownPreviewFontSize } from "@/platform/languageSettings";
 import { Button, Dialog, EmptyState, IconButton, Select, selectableText, Spinner, type SelectOption } from "@/ui";
-import type { EditorInput } from "@/workbench/contributions";
+import { setEditorOutline, useEditorTabId, type EditorInput, type EditorOutlineNode } from "@/workbench/contributions";
 import { CellEditor } from "./CellEditor";
 import { CellTiming } from "./CellTiming";
 import { debugCell } from "./debugCell";
@@ -26,15 +26,30 @@ import { trackNotebookFocus } from "./runCell";
 import { notebookSession, type CellReveal, type NotebookSession, type NotebookView } from "./session";
 import styles from "./Notebook.module.css";
 
+/** Structure outline of a notebook: one row per cell, named by its first heading or line. */
+function cellOutlineLabel(cell: NotebookCell, index: number): string {
+  const line = cell.source.match(/^\s*\S.*$/m)?.[0].trim();
+  if (!line) return `${tx("Cell")} ${index + 1}`;
+  const heading = cell.cellType === "markdown" ? /^#{1,6}\s+(.+)$/.exec(line)?.[1] : undefined;
+  const label = heading ?? line;
+  return label.length > 80 ? `${label.slice(0, 80)}…` : label;
+}
+
+function notebookOutlineNodes(cells: readonly NotebookCell[]): EditorOutlineNode[] {
+  return cells.map((cell, index) => ({ id: cell.id, label: cellOutlineLabel(cell, index), children: [] }));
+}
+
 export function NotebookEditor({ input }: { input: EditorInput }) {
   if (!input.path) return <EmptyState title="Notebook path is missing" />;
   return <NotebookDocument key={input.path} session={notebookSession(input.path)} />;
 }
 
 function NotebookDocument({ session }: { session: NotebookSession }) {
+  const tabId = useEditorTabId();
   const state = useSyncExternalStore(session.subscribe, session.getState);
   const root = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
+  const publishedOutline = useRef<string | null>(null);
   const [selected, select] = useState<string | null>(session.selectedCell);
   const [view] = useState<NotebookView>(() => ({}));
   // A notebook shown again keeps the cell selected since its last reveal.
@@ -54,6 +69,8 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
     refold();
   };
   const cells = session.cells();
+  const outlineNodes = tabId ? notebookOutlineNodes(cells) : [];
+  const outlineKey = JSON.stringify(outlineNodes.map((node) => [node.id, node.label]));
   const active = cells.find((cell) => cell.id === selected) ?? cells.find((cell) => cell.cellType === "code");
   const invoke = useCallback(
     (work: Promise<unknown>) => {
@@ -93,6 +110,21 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
     invoke(session.load());
   }, [session, invoke]);
   useLayoutEffect(() => (root.current ? trackNotebookFocus(root.current, session, view) : undefined), [session, view]);
+  useEffect(() => {
+    if (!tabId || publishedOutline.current === outlineKey) return;
+    publishedOutline.current = outlineKey;
+    setEditorOutline(tabId, {
+      nodes: outlineNodes,
+      navigate: (id, focus = true) => session.reveal(id, undefined, "start", { target: "cell", view, focus }),
+    });
+  }, [tabId, outlineKey, outlineNodes, session, view]);
+  useEffect(() => {
+    if (!tabId) return;
+    return () => {
+      publishedOutline.current = null;
+      setEditorOutline(tabId, null);
+    };
+  }, [tabId]);
   const reveal = state.reveal && (state.reveal.view ?? view) === view ? state.reveal : null;
   useEffect(() => {
     if (!reveal || reveal.seq <= revealedBefore) return;
@@ -459,6 +491,7 @@ function NotebookCellView({
   const structuralDisabled = frozen || running;
   useLayoutEffect(() => {
     if (reveal?.target !== "cell" || !session.takeReveal(reveal)) return;
+    if (reveal.focus === false) return;
     section.current?.focus({ preventScroll: true });
     // A cell editor removed while it has focus (rendered Markdown) never reports losing it.
     if (!focusedCellEditor()) {
