@@ -312,6 +312,7 @@ env down[==========] 5 tests from 3 test suites ran. (0 ms total)`,
       "Nums/P > Even/1": "failed",
     });
     expect(results.node(["S", "First"]).output).toEqual(["hi"]);
+    expect(results.node(["S"]).output).toEqual(["connecting...", "closing"]);
     expect(events.filter((e) => e.type === "start")).toHaveLength(5);
   });
 
@@ -335,6 +336,221 @@ env down[==========] 5 tests from 3 test suites ran. (0 ms total)`,
     const { events, results } = run("gtest", text.join("\n"));
     expect(statuses(results)).toEqual({ "S > First": "passed" });
     expect(events.filter((e) => e.type === "start")).toHaveLength(1);
+  });
+
+  describe("GoogleTest suite set-up and tear-down", () => {
+    const HOOKS = "SetUpTestSuite or TearDownTestSuite";
+
+    it("reports their failures beside the suite's tests", () => {
+      // From GoogleTest 1.15.2, shortened.
+      const { events, results } = run(
+        "gtest",
+        `[==========] Running 5 tests from 4 test suites.
+[----------] Global test environment set-up.
+[----------] 1 test from Up
+connecting
+t.cpp:4: Failure
+Failed
+no database
+
+[ RUN      ] Up.A
+t.cpp:5: Skipped
+
+[  SKIPPED ] Up.A (0 ms)
+[----------] 1 test from Up (0 ms total)
+
+[----------] 2 tests from Down
+[ RUN      ] Down.A
+[       OK ] Down.A (0 ms)
+[ RUN      ] Down.B
+[       OK ] Down.B (0 ms)
+closing
+t.cpp:12: Failure
+Failed
+leak
+
+[----------] 2 tests from Down (0 ms total)
+
+[----------] 1 test from Typed/0, where TypeParam = int
+unknown file: Failure
+C++ exception with description "no port" thrown in SetUpTestSuite().
+
+[ RUN      ] Typed/0.A
+t.cpp:26: Skipped
+
+[  SKIPPED ] Typed/0.A (0 ms)
+[----------] 1 test from Typed/0 (0 ms total)
+
+[----------] 1 test from Plain
+[ RUN      ] Plain.Ok
+[       OK ] Plain.Ok (0 ms)
+[----------] 1 test from Plain (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 5 tests from 4 test suites ran. (0 ms total)
+[  PASSED  ] 3 tests.
+[  SKIPPED ] 2 tests, listed below:
+[  SKIPPED ] Up.A
+[  SKIPPED ] Typed/0.A
+[  FAILED  ] 0 tests, listed below:
+
+ 0 FAILED TESTS
+[  FAILED  ] Up: SetUpTestSuite or TearDownTestSuite
+[  FAILED  ] Down: SetUpTestSuite or TearDownTestSuite
+[  FAILED  ] Typed/0: SetUpTestSuite or TearDownTestSuite
+
+ 3 FAILED TEST SUITES`,
+      );
+      expect(statuses(results)).toEqual({
+        [`Up > ${HOOKS}`]: "failed",
+        "Up > A": "skipped",
+        "Down > A": "passed",
+        "Down > B": "passed",
+        [`Down > ${HOOKS}`]: "failed",
+        [`Typed/0 > ${HOOKS}`]: "failed",
+        "Typed/0 > A": "skipped",
+        "Plain > Ok": "passed",
+      });
+      expect(results.counts()).toMatchObject({ passed: 3, failed: 3, skipped: 2 });
+      expect(results.node(["Up"]).output).toEqual(["connecting"]);
+      expect(results.node(["Up", HOOKS]).output).toEqual(["t.cpp:4: Failure", "Failed", "no database", ""]);
+      expect(results.node(["Down"]).output).toEqual(["closing"]);
+      expect(results.node(["Down", "B"]).output).toEqual([]);
+      expect(locations(events)).toEqual([
+        "Up > A @ t.cpp:5",
+        "Typed/0 > A @ t.cpp:26",
+        `Up > ${HOOKS} @ t.cpp:4`,
+        `Down > ${HOOKS} @ t.cpp:12`,
+      ]);
+    });
+
+    const FAILED = `[  FAILED  ] S: ${HOOKS}`;
+    const END = "[==========] 1 test from 1 test suite ran.";
+    const TEST = ["[ RUN      ] S.A", "[       OK ] S.A (0 ms)"];
+
+    it.each([
+      ["MSVC's", "C:\\t.cpp(4): error: Failed", ["C:\\t.cpp:4"]],
+      // The start of the path is lost in the text before it.
+      ["one after output without a newline", "db: t.cpp:4: Failure", []],
+    ])("reads a failure: %s", (_, failure, at) => {
+      const text = ["[----------] 1 test from S", failure, "no database", ...TEST, END, FAILED];
+      const { events, results } = run("gtest", text.join("\n"));
+      expect(results.node(["S", HOOKS]).output).toEqual([failure, "no database"]);
+      expect(locations(events)).toEqual(at.map((place) => `S > ${HOOKS} @ ${place}`));
+    });
+
+    it("reads the names of typed suites with spaces and commas", () => {
+      const text = ["unsigned int", "std::pair<int, char>"].map(
+        (type) => `[----------] 1 test from Typed/${type}, where TypeParam = ${type}
+up
+n.cpp:5: Failure
+Failed
+
+[ RUN      ] Typed/${type}.A
+[  SKIPPED ] Typed/${type}.A (0 ms)
+down[----------] 1 test from Typed/${type} (0 ms total)
+`,
+      );
+      const summary = ["unsigned int", "std::pair<int, char>"].map((type) => `[  FAILED  ] Typed/${type}: ${HOOKS}`);
+      const { results } = run(
+        "gtest",
+        [...text, "[==========] 2 tests from 2 test suites ran.", ...summary].join("\n"),
+      );
+      expect(results.roots.map((n) => n.name)).toEqual(["Typed/unsigned int", "Typed/std::pair<int, char>"]);
+      for (const suite of results.roots) {
+        expect(suite.output).toEqual(["up", "down"]);
+        expect(results.node([suite.name, HOOKS])).toMatchObject({
+          own: "failed",
+          output: ["n.cpp:5: Failure", "Failed", ""],
+        });
+      }
+    });
+
+    it("reads the summary after output without a newline hid the end of the last suite", () => {
+      const text = [
+        "[----------] 1 test from S",
+        ...TEST,
+        "t.cpp:4: Failure",
+        "closing[----------] Global test environment tear-down",
+        `env down${END}`,
+        FAILED,
+      ];
+      const { results } = run("gtest", text.join("\n"));
+      expect(statuses(results)).toEqual({ "S > A": "passed", [`S > ${HOOKS}`]: "failed" });
+      expect(results.node(["S", HOOKS]).location).toMatchObject({ path: "t.cpp", line: 4 });
+    });
+
+    it("keeps output that only looks like a failure in the suite's", () => {
+      const lines = ["gen.c:3: error: retrying", "child: unknown file: Failure", "ready"];
+      const { results } = run("gtest", ["[----------] 1 test from S", ...lines, ...TEST, ...lines, END].join("\n"));
+      expect(statuses(results)).toEqual({ "S > A": "passed" });
+      expect(results.node(["S"]).output).toEqual([...lines, ...lines]);
+    });
+
+    it("does not fail the suite before when its tear-down's output hides the next suite's line", () => {
+      // `--gtest_print_time=0`: no line ends a suite.
+      const { results } = run(
+        "gtest",
+        `[----------] 1 test from Before
+[ RUN      ] Before.A
+[       OK ] Before.A
+closing[----------] 1 test from S
+[ RUN      ] S.A
+[       OK ] S.A
+t.cpp:4: Failure
+leak
+${END}
+${FAILED}`,
+      );
+      expect(statuses(results)).toEqual({ "Before > A": "passed", "S > A": "passed", [`S > ${HOOKS}`]: "failed" });
+      expect(results.node(["S", HOOKS]).output).toEqual(["t.cpp:4: Failure", "leak"]);
+    });
+
+    it("shows why a suite was skipped and what it printed without failing it", () => {
+      const { results } = run(
+        "gtest",
+        `[----------] 1 test from Gpu
+t.cpp:9: Skipped
+no gpu
+
+[ RUN      ] Gpu.A
+[  SKIPPED ] Gpu.A (0 ms)
+[----------] 1 test from Gpu (0 ms total)
+
+[----------] 1 test from Loud
+up
+[ RUN      ] Loud.A
+[       OK ] Loud.A (0 ms)
+bye[----------] 1 test from Loud (0 ms total)
+
+[----------] Global test environment tear-down`,
+      );
+      expect(statuses(results)).toEqual({ "Gpu > A": "skipped", "Loud > A": "passed" });
+      expect(results.node(["Gpu"]).output).toEqual(["t.cpp:9: Skipped", "no gpu", ""]);
+      expect(results.node(["Loud"]).output).toEqual(["up", "bye"]);
+    });
+
+    it("fails a suite only the summary names", () => {
+      // The tear-down's output follows a verdict after other text, so it goes to the test.
+      const { results } = run(
+        "gtest",
+        `[----------] 1 test from S
+[ RUN      ] S.A
+hi[       OK ] S.A (0 ms)
+t.cpp:3: Failure
+[----------] 1 test from S (0 ms total)
+
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  FAILED  ] S: SetUpTestSuite or TearDownTestSuite`,
+      );
+      expect(statuses(results)).toEqual({ "S > A": "passed", [`S > ${HOOKS}`]: "failed" });
+    });
+
+    it("keeps the output of a suite whose run ended before the summary, which a stopped run does too", () => {
+      const { results } = run("gtest", ["[----------] 1 test from S", "opening", "t.cpp:4: Failure", "x"].join("\n"));
+      expect(statuses(results)).toEqual({ S: "none" });
+      expect(results.node(["S"]).output).toEqual(["opening", "t.cpp:4: Failure", "x"]);
+    });
   });
 
   it("reads Catch2's TeamCity reporter, at the failed assertion", () => {
