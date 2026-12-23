@@ -1,10 +1,5 @@
+import { loopBody, runsOnce, split, stringConstant, tableCases, type TableCase, type Token } from "./goTableCases";
 import type { RunTarget } from "./targets";
-
-interface Token {
-  text: string;
-  line: number;
-  literal?: string;
-}
 
 const goSubtestName = (name: string) => name.replace(/\s/g, "_");
 
@@ -54,6 +49,7 @@ export function goTargets(text: string): RunTarget[] {
       if (start !== undefined) pairs.set(start, i);
     }
   });
+  const source = { tokens, pairs };
   const aliases = new Set(["testing"]);
   /** The names testify's suite package is imported under. */
   const suitePackages = new Set<string>();
@@ -87,10 +83,7 @@ export function goTargets(text: string): RunTarget[] {
   const inLoop = (start: number, i: number) => {
     for (let n = start; n < i; n++) {
       if (tokens[n]!.text !== "for") continue;
-      let brace = n + 1;
-      while (brace < i && tokens[brace]!.text !== "{") brace++;
-      // `range []T{…} {`: the literal's braces come before the body's.
-      while (tokens[(pairs.get(brace) ?? i) + 1]?.text === "{") brace = pairs.get(brace)! + 1;
+      const brace = loopBody(source, n);
       if (brace < i && (pairs.get(brace) ?? 0) > i) return true;
     }
     return false;
@@ -126,6 +119,62 @@ export function goTargets(text: string): RunTarget[] {
     if (!out.some((target) => target.line === at && target.path.join("/") === path.join("/")))
       out.push({ line: at, kind: "test", name: path.join("/"), path });
   };
+  const rows = new Map<number, RunTarget>();
+  /** Adds the target of a table's row. One that names several subtests has their group, or else the first. */
+  const addRow = ({ line: at, endLine, row, name }: TableCase, parent: string[]) => {
+    const path = [...parent, ...goSubtestName(name).split("/")];
+    const earlier = rows.get(row);
+    if (!earlier) {
+      add(at, path);
+      const target = out.find((found) => found.line === at && found.path.join("/") === path.join("/"))!;
+      if (endLine !== undefined) target.endLine = endLine;
+      rows.set(row, target);
+    } else {
+      const differs = path.findIndex((part, i) => part !== earlier.path[i]);
+      const shared = differs < 0 ? path.length : differs;
+      if (shared > parent.length) {
+        earlier.path = path.slice(0, shared);
+        earlier.name = earlier.path.join("/");
+      }
+    }
+    return path;
+  };
+  /** The subtests a table names with the expression from `start` to `end`, in a function whose body is `body`. */
+  const tableNames = (start: number, end: number, body: readonly [number, number]): TableCase[] => {
+    const table = tableCases(source, [start, end], body[0], scope);
+    const cases = table?.cases ?? [];
+    if (end !== start + 1 && (end !== start + 3 || tokens[start + 1]!.text !== ".")) return cases;
+    const arg = tokens[start]!.text;
+    const field = end === start + 3 ? tokens[start + 2]!.text : undefined;
+    const keyed =
+      !field &&
+      tokens.slice(body[0], start).some((token, n, before) => token.text === "for" && before[n + 1]?.text === arg);
+    // Any value of a field, or key, of that name: in the whole body, or in what is appended to a known table.
+    let appended = -1;
+    for (let n = body[0]; n < body[1]; n++) {
+      if (table) {
+        const call = tokens[n]!.text === "append" && tokens[n + 2]?.text === table.variable;
+        if (call) appended = pairs.get(n + 1) ?? n;
+        if (n > appended) continue;
+      }
+      const value = tokens[n]!;
+      if (tokens[n + 1]?.text !== ":") continue;
+      if (field && value.text === field && tokens[n + 2]?.literal !== undefined)
+        cases.push({ line: value.line, row: n, name: tokens[n + 2]!.literal! });
+      if (keyed && value.literal !== undefined && tokens[n + 2]?.text === "{")
+        cases.push({ line: value.line, row: n, name: value.literal });
+    }
+    return cases;
+  };
+  /** How often a subtest's path has been used so far, or NaN when that isn't known. */
+  const used = new Map<string, number>();
+  /** The name Go gives a subtest: a repeated one gets a number, `a#01`. */
+  const numbered = (parent: string[], name: string, ordered = false) => {
+    const key = [...parent, goSubtestName(name)].join("/");
+    const earlier = used.get(key) ?? 0;
+    used.set(key, ordered ? earlier + 1 : NaN);
+    return ordered && earlier ? `${name}#${String(earlier).padStart(2, "0")}` : name;
+  };
   const subtests = (
     start: number,
     end: number,
@@ -147,27 +196,31 @@ export function goTargets(text: string): RunTarget[] {
         continue;
       const close = pairs.get(i + 3);
       if (close === undefined) continue;
-      const arg = tokens[i + 4]!;
-      const names: { line: number; name: string }[] = [];
-      if (arg.literal !== undefined) names.push({ line: tokens[i]!.line, name: arg.literal });
-      else {
-        const field = tokens[i + 5]?.text === "." ? tokens[i + 6]?.text : undefined;
-        const keyed =
-          !field &&
-          tokens.slice(start, i).some((token, n, before) => token.text === "for" && before[n + 1]?.text === arg.text);
-        for (let n = start; n < end; n++) {
-          const value = tokens[n]!;
-          if (field && value.text === field && tokens[n + 1]?.text === ":" && tokens[n + 2]?.literal !== undefined)
-            names.push({ line: value.line, name: tokens[n + 2]!.literal! });
-          if (keyed && value.literal !== undefined && tokens[n + 1]?.text === ":" && tokens[n + 2]?.text === "{")
-            names.push({ line: value.line, name: value.literal });
+      const name = i + 4;
+      const nameEnd = split(source, [name, close], ",")[0]?.[1] ?? close;
+      const { line: at } = tokens[i]!;
+      const fixed = stringConstant(source, [name, nameEnd]);
+      const paths: string[][] = [];
+      if (fixed !== undefined) {
+        paths.push([...path, ...goSubtestName(fixed).split("/")]);
+        add(at, paths[0]!);
+        numbered(path, fixed, runsOnce(source, start, i));
+      } else {
+        const cases = tableNames(name, nameEnd, [start, end]);
+        for (const found of cases)
+          paths.push(addRow({ ...found, name: numbered(path, found.name, found.ordered) }, path));
+        // `tt.name + "/" + other`: the group of subtests, whatever the rest of their names is.
+        const parts = split(source, [name, nameEnd], "+");
+        for (let n = parts.length - 1; n > 0; n--) {
+          const groupEnd = parts[n]![0] - 1;
+          if (!tokens[groupEnd + 1]!.literal?.startsWith("/")) continue;
+          const group = stringConstant(source, [name, groupEnd]);
+          const groups = tableNames(name, groupEnd, [start, end]);
+          if (group !== undefined) add(at, [...path, ...goSubtestName(group).split("/")]);
+          for (const found of groups) if (!cases.some((known) => known.line === found.line)) addRow(found, path);
+          if (group !== undefined || groups.length) break;
         }
       }
-      const paths = names.map(({ line, name }) => {
-        const child = [...path, ...goSubtestName(name).split("/")];
-        add(line, child);
-        return child;
-      });
       const relative = tokens.slice(i + 5, close).findIndex((token) => token.text === "func");
       const callback = relative < 0 ? -1 : i + 5 + relative;
       const paramsEnd = pairs.get(callback + 1);
@@ -226,6 +279,7 @@ export function goTargets(text: string): RunTarget[] {
       // A suite run several times has several tests per method, which one target can't stand for.
       if (!once || !free) continue;
       add(tokens[i]!.line, path);
+      scope = i;
       subtests(close + 5, end, path, words[0] === "*" || words[0] === type ? "" : words[0]!, "T", true);
       i = end;
     }
