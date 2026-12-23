@@ -11863,6 +11863,8 @@ export type EditorAppearanceSettings = {
 	/**  Right margin and visual guides from Code Style. */
 	hardWrapGuides?: boolean,
 	intentionBulb?: boolean,
+	/**  The Send to Agent button at the end of a selection. */
+	agentSelectionButton?: boolean,
 	/**
 	 *  Draw doc comments (Javadoc, KDoc, JSDoc, rustdoc) as rendered documentation
 	 *  instead of their source, as IDEA's option of the same name. View › Active

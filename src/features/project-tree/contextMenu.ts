@@ -298,6 +298,7 @@ export function contextMenuItems(
     single && single.chain.length > 1 && act("project.showIndividualFolders", single.path),
     single?.root && act("maven.importExternal", undefined, "Import Module from Existing Sources"),
     { kind: "separator" },
+    ...menuGroupItems("projectView", contributionContext, "top"),
   );
 
   // Clipboard and opening files.
@@ -410,7 +411,7 @@ export function contextMenuItems(
   );
 
   // Contributed groups (Run / Debug '…', More Run/Debug ›), each followed by a separator.
-  push(...menuGroupItems("projectView", contributionContext));
+  push(...menuGroupItems("projectView", contributionContext, "rest"));
 
   // Open in Right Split / Open In ›
   push(

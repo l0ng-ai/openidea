@@ -6199,6 +6199,7 @@
   "Show the ER diagram of the selected tables in a popup": "Show the ER diagram of the selected tables in a popup",
   "Show the Generate Commit Message with Agent button": "Show the Generate Commit Message with Agent button",
   "Show the Optimize Prompt button": "Show the Optimize Prompt button",
+  "Show the Send to Agent button next to selected code": "Show the Send to Agent button next to selected code",
   "Show the Unity project's editor version, installed packages and assembly definition graph": "Show the Unity project's editor version, installed packages and assembly definition graph",
   "Show the current branch beside repository roots in the Project view": "Show the current branch beside repository roots in the Project view",
   "Show the files of a deployment server, SSH host, or P2P host in the Remote Host tool window": "Show the files of a deployment server, SSH host, or P2P host in the Remote Host tool window",
