@@ -233,6 +233,7 @@ cmake_reset_cache                            trusted            project_host bin
 coverage_collect                             trusted            project_host bindings async
 coverage_import                              always             project_host bindings async
 coverage_prepare                             trusted            project_host bindings async
+coverage_write_report                        always             project_host bindings async
 cucumber_sources                             trusted            project_host bindings async
 cucumber_sources_for                         trusted            project_host bindings async
 db_apply_edits                               trusted            project_host bindings async

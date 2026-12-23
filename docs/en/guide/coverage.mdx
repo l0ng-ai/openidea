@@ -77,4 +77,12 @@ Each coverage run or imported report is a suite. The last five runs stay availab
 
 To see several suites together, for example unit and integration tests, select them with `⌘`/`Ctrl`-click or `⇧` and click **Show Selected**. The editor, the project view and a tab of their own in the Coverage tool window show the merged results: a line is covered if at least one of the suites executed it, and its hit counts add up. The IDE compares how many branches of a line each suite covered, not which ones, so a merged line shows the highest count: two suites that take different branches can still leave it partly covered. Click the tab of a single suite to go back to it; a new coverage run is shown on its own.
 
+## Generate an HTML report
+
+**Run › Generate Coverage Report…**, also a button in the Coverage tool window header, saves the suite you are looking at as HTML pages that you can open without the IDE. Choose the output directory (`htmlReport` in the project by default) and whether to open the report in the browser. `index.html` lists the files with their percentages, and each file of the project has a page with its source, hit counts and covered, partly covered and uncovered lines in color. Files of an imported report that are not in the project are listed without their source.
+
+If several suites are shown, the report has their merged results. The filters of the tool window don't apply to it. Generating into the same directory again replaces the earlier report; the IDE refuses a directory whose `index.html` or `sources` folder is not from a coverage report.
+
+## Hide coverage
+
 To remove the highlighting, use **Run › Hide Coverage** or the button in the Coverage tool window. **Show Coverage** brings the selected suite back. Editor stripes follow your edits until the next run.

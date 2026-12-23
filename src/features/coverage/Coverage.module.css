@@ -190,3 +190,20 @@
   font-size: var(--fs-small);
   color: var(--fg-muted);
 }
+
+/* Generate Coverage Report */
+.reportForm {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--space-2);
+  padding: 14px;
+}
+.reportForm > :last-child {
+  grid-column: 1 / -1;
+}
+.reportField {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}

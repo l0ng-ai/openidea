@@ -772,6 +772,12 @@ export const commands = {
 	 *  or which tool is missing.
 	 */
 	coveragePrepare: (config: RunConfig_Deserialize) => typedError<CoveragePrepared_Serialize, IdeError>(__TAURI_INVOKE("coverage_prepare", { config })),
+	/**
+	 *  Writes an HTML report of `suite`, shown as `name`, into `dir` (relative to the project, or `~/…`)
+	 *  and returns its index page. Only files of the project get a page with their source: an imported
+	 *  report can name any file of this machine.
+	 */
+	coverageWriteReport: (suite: CoverageSuite, name: string, dir: IpcPath) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("coverage_write_report", { suite, name, dir })),
 	/**  Every Cucumber source of the project (its folder and the content roots outside it). */
 	cucumberSources: () => typedError<StepSource[], IdeError>(__TAURI_INVOKE("cucumber_sources")),
 	/**  The Cucumber sources among `paths`, without walking the project. */
