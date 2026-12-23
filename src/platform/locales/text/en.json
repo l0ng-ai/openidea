@@ -8861,5 +8861,9 @@
   "Edit Inline Watch…": "Edit Inline Watch…",
   "Remove Inline Watch": "Remove Inline Watch",
   "Expression:": "Expression:",
-  "Show the value of the selected expression, or the one at the caret, at the end of its line": "Show the value of the selected expression, or the one at the caret, at the end of its line"
+  "Show the value of the selected expression, or the one at the caret, at the end of its line": "Show the value of the selected expression, or the one at the caret, at the end of its line",
+  "Generate DTD from XML File": "Generate DTD from XML File",
+  "Cannot generate a DTD": "Cannot generate a DTD",
+  "The file already has a DOCTYPE.": "The file already has a DOCTYPE.",
+  "The file is not well-formed XML. Fix its errors first.": "The file is not well-formed XML. Fix its errors first."
 }
