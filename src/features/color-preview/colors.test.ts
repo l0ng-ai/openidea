@@ -48,6 +48,38 @@ describe("findColors", () => {
     expect(texts(".one { color: var(--brand); border: 1px solid white; }", "css")).toEqual(["white"]);
   });
 
+  it("finds a name that is a function's first argument or follows a comma without a space", () => {
+    const found = (value: string) => texts(`  background: ${value};`, "css");
+    expect(found("linear-gradient(red, white)")).toEqual(["red", "white"]);
+    expect(found("linear-gradient(90deg,red,white 50%,RebeccaPurple)")).toEqual(["red", "white", "RebeccaPurple"]);
+    expect(found("url(a.png), -webkit-repeating-radial-gradient(red, white)")).toEqual(["red", "white"]);
+    expect(found("linear-gradient(calc(1turn / 3),var(--a,red),white)")).toEqual(["red", "white"]);
+    expect(texts("a{filter:drop-shadow(red 0 0 2px);color:light-dark(white,red)}", "css")).toEqual([
+      "red",
+      "white",
+      "red",
+    ]);
+    expect(texts("a{filter:blur(2px)drop-shadow(red 0 0 2px);background:0/var(--a,white)}", "css")).toEqual([
+      "red",
+      "white",
+    ]);
+    expect(texts("  color: rgba(white, 0.5);", "scss")).toEqual(["white"]);
+    expect(texts('<p style="background:linear-gradient(red,white)">', "html")).toEqual(["red", "white"]);
+    expect(findColors("a{background:linear-gradient(red,white)}", "css", isName)[0]).toMatchObject({
+      from: 29,
+      to: 32,
+      format: "name",
+    });
+  });
+
+  it("takes no name from arguments that are no colors", () => {
+    expect(texts("  background: url(red.png) no-repeat, url(white);", "css")).toEqual([]);
+    expect(texts("li:is(red,white):not(red) { margin: 0 }", "css")).toEqual([]);
+    expect(texts("  color: palette(red); fill: my-var(red); transition: all,white;", "scss")).toEqual([]);
+    expect(texts("  background: linear-gradient(var(--red), $white); width: calc(1px),red", "scss")).toEqual([]);
+    expect(texts('<a :class="var(red)" href="https://example.com/a,red">', "vue")).toEqual([]);
+  });
+
   it("takes only quoted hex values in code, and no names", () => {
     expect(texts(`const accent = "#1b766c"; // see #123 and #add`, "typescript")).toEqual(["#1b766c"]);
     expect(texts("color = 'rgb(255, 0, 0)'  # red", "python")).toEqual(["rgb(255, 0, 0)"]);

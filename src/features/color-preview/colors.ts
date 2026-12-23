@@ -74,7 +74,22 @@ function afterPropertyColon(line: string, from: number): boolean {
   const colon = line.lastIndexOf(":", from - 1);
   if (colon < 0) return false;
   const value = line.slice(colon + 1, from);
-  return !/[;{}]/.test(value) && /^\s*(?:\S+\s+)*$/.test(value);
+  return !/[;{}]/.test(value) && (/^\s*(?:\S+\s+)*$/.test(value) || atColorArgument(value));
+}
+
+/** CSS functions with color arguments, and Sass's `rgba(black, 0.5)`: not `url(red.png)`, `:is(mark)` or a design token's `palette(red)`. */
+const TAKES_COLORS =
+  /(?:^|[\s,()/])(?:(?:-\w+-)?(?:repeating-)?(?:linear|radial|conic)-gradient|drop-shadow|light-dark|contrast-color|var|rgba)$/i;
+
+/** Whether `value` ends right after the `(` or a `,` of a call that takes colors: `linear-gradient(`, `linear-gradient(red,`. */
+function atColorArgument(value: string): boolean {
+  if (!/[(,]$/.test(value)) return false;
+  let closed = 0;
+  for (let i = value.length - 1; i >= 0; i--) {
+    if (value[i] === ")") closed++;
+    else if (value[i] === "(" && closed-- === 0) return TAKES_COLORS.test(value.slice(0, i));
+  }
+  return false;
 }
 
 /** Global keywords and words that are valid colors but say nothing about one. */
