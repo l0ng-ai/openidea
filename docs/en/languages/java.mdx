@@ -100,6 +100,8 @@ The IDE's own Java build (without Maven delegation) is incremental even in modul
 
 To change the maximum heap for the IDE's `javac` server, open **Settings › Build, Execution, Deployment › Compiler** and enter a whole number in **Java build process heap size (MB)**, for example `4096`. The next compilation uses the project limit if set, then the global limit. Clear both to use the Maven project's `.mvn/jvm.config` heap limit or the 2048 MB default. This setting leaves the file, delegated builds, jdtls and your application's JVM unchanged.
 
+Other JVM options for that server go in **Java build process VM options** on the same page. They are added after the ones in `.mvn/jvm.config`, a heap limit or a garbage collector given there replaces the file's, and the heap size setting wins over both. `-XX:ActiveProcessorCount=4`, for example, limits how many CPU cores a build of several modules uses, at the price of a longer build. JDK 8 knows this option from update 191 on.
+
 ### Kotlin in Maven projects
 
 In a Maven project with Kotlin sources, OpenIDEA builds the Kotlin code in the background after you save. It uses the project's own Maven configuration and writes to a private output folder. The compiled Kotlin classes are then added to jdtls as libraries, so Java code can call Kotlin code from the same or another module. Errors from this build appear in **Problems** under `kotlin-bridge`. The last good build stays in use until the next build succeeds. The bridge covers compiled Kotlin APIs only. Navigating from Java into Kotlin sources, analysis of unsaved Kotlin edits and cross-language refactoring are not part of it.
@@ -156,6 +158,12 @@ See [Debugging](/en/guide/debugging).
 ### MyBatis
 
 Navigation between MyBatis mapper interfaces and their XML statements is not part of the IDE itself; a plugin can provide it.
+
+## Resource bundles
+
+**New › Resource Bundle** in the Project tool window creates the `.properties` files of a bundle together. Enter the **Base name** (`i18n/messages` puts them in a subfolder) and the locales, for example `en, de, pt_BR`. This creates `messages.properties` for the default locale and one `messages_<locale>.properties` for each of the others. Locales that other bundles in the project use are offered below the field. **Use XML-based properties files** creates `.xml` files instead.
+
+To add locales to a bundle, enter its base name and the new locales. Files that already exist are not changed. Select the XML option for a bundle of XML files.
 
 ## Limitations
 

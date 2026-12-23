@@ -29,6 +29,14 @@ const documentText = (page: Page) =>
     return (await import(/* @vite-ignore */ api)).activeEditor()!.view.state.doc.toString();
   });
 
+/** Stops recording, keeping the steps as the last macro only: the name is left empty. */
+async function stopRecording(page: Page) {
+  const stopped = run(page, "macro.stopRecording");
+  const dialog = page.getByRole("dialog", { name: "Enter Macro Name", exact: true });
+  await dialog.getByRole("button", { name: "OK", exact: true }).click();
+  await stopped;
+}
+
 test("a macro replays paired brackets and the editing keys pressed while recording", async ({ workbench: page }) => {
   await openFile(page, "/dev/acme-api/macro-one.txt");
   await run(page, "macro.startRecording");
@@ -41,13 +49,37 @@ test("a macro replays paired brackets and the editing keys pressed while recordi
   await page.keyboard.type("-");
   const recorded = "ab(c)\n[]-x";
   await expect.poll(() => documentText(page)).toBe(recorded);
-  // Stopping asks for a name; an empty one keeps the last macro.
-  const stopped = run(page, "macro.stopRecording");
-  const dialog = page.getByRole("dialog", { name: "Enter Macro Name", exact: true });
-  await dialog.getByRole("button", { name: "OK", exact: true }).click();
-  await stopped;
+  await stopRecording(page);
 
   await openFile(page, "/dev/acme-api/macro-two.txt");
+  await run(page, "macro.playBack");
+  await expect.poll(() => documentText(page)).toBe(recorded);
+});
+
+test("a macro replays the text an input method committed, not its preedit", async ({ workbench: page }) => {
+  await openFile(page, "/dev/acme-api/macro-ime.txt");
+  await run(page, "macro.startRecording");
+  const input = await page.context().newCDPSession(page);
+  const compose = async (preedits: string[], text: string) => {
+    for (const part of preedits) {
+      await input.send("Input.imeSetComposition", {
+        text: part,
+        selectionStart: part.length,
+        selectionEnd: part.length,
+      });
+    }
+    await input.send("Input.insertText", { text });
+  };
+  await page.keyboard.type("a(");
+  await compose(["n", "ni", "ni h"], "你好");
+  await compose(["s", "sh"], "世");
+  await page.keyboard.press("End");
+  await page.keyboard.type("b");
+  const recorded = "a(你好世)b";
+  await expect.poll(() => documentText(page)).toBe(recorded);
+  await stopRecording(page);
+
+  await openFile(page, "/dev/acme-api/macro-ime-replay.txt");
   await run(page, "macro.playBack");
   await expect.poll(() => documentText(page)).toBe(recorded);
 });

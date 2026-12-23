@@ -71,6 +71,8 @@ export interface FrameDocument {
   bytes(): Promise<Uint8Array>;
   size?(): Promise<number>;
   readRange?(offset: number, length: number): Promise<Uint8Array>;
+  /** The language id the text editor would use for a binary document's file. */
+  resolveLanguage?(): Promise<string>;
   /** Applies the frame's edits as one change; throws `stale` when not at `version`. Returns the new version. */
   edit(version: number, changes: readonly TextChange[]): number;
   /** Changes made other than through `edit` (the text editor, Undo, other windows). */
@@ -625,6 +627,10 @@ export function WebView({
             throw new Error("invalid byte range (at most 1 MiB per read)");
           const bytes = await document.readRange(offset, length);
           return [bytes, [bytes.buffer]];
+        }
+        case "document.resolveLanguage": {
+          if (!document?.resolveLanguage) throw new Error("this view shows no binary document");
+          return [await document.resolveLanguage()];
         }
         case "document.edit":
         case "document.replace": {

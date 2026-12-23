@@ -20,6 +20,21 @@ const step = (text: string): FeatureStep => ({
 const apply = (text: string, insertions: { at: number; text: string }[]) =>
   [...insertions].sort((a, b) => b.at - a.at).reduce((out, i) => out.slice(0, i.at) + i.text + out.slice(i.at), text);
 
+describe("commented Python steps", () => {
+  it("skips commented decorators and matcher switches", () => {
+    const text = `# use_step_matcher("re")
+# @given("an old step")
+class Steps:
+    #@when("older")
+    @when("a cart (full)")  # @then("x")
+    def step_impl(context): ...
+`;
+    const definitions = stepDefinitions(text, "features/steps/cart.py");
+    expect(definitions.map((d) => d.source)).toEqual(["a cart (full)"]);
+    expect(matchesStep(definitions[0]!, step("a cart (full)"))).toBe(true);
+  });
+});
+
 describe("behave steps", () => {
   const BEHAVE = `from behave import given, then
 

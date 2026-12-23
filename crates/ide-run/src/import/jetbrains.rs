@@ -1393,7 +1393,9 @@ impl Cx<'_> {
                     .filter_map(|n| n.attr("value"))
                     .collect();
                 if !names.is_empty() {
-                    let pattern = names.iter().map(|n| regex_escape(n)).collect::<Vec<_>>().join(" ");
+                    // Vitest 5 joins the names by " > ", Jest and earlier versions by a space.
+                    let separator = if vitest { " (?:> )?" } else { " " };
+                    let pattern = names.iter().map(|n| regex_escape(n)).collect::<Vec<_>>().join(separator);
                     let anchored = if c.value("scope-kind") == Some("TEST") {
                         format!("^{pattern}$")
                     } else {

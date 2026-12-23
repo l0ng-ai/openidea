@@ -5,7 +5,7 @@ import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isMacHost } from "@/platform/keymap";
 import { basename, useProject } from "@/platform/project";
-import { Button, copyText, fileIconName, Icon, IconButton, T } from "@/ui";
+import { Button, copyText, fileIconName, Icon, IconButton, T, tooltipAttrs } from "@/ui";
 import { notifications, usePaneShown } from "@/workbench/contributions";
 import clsx from "clsx";
 import {
@@ -30,7 +30,14 @@ import { SubmitButton } from "../SubmitButton";
 import { useAgentSettings } from "@/platform/agentSettings";
 import { canSend, messageTokens, parseMention, resolveTyped, toPrompt, type FileRef } from "../composerModel";
 import { prependImagePrompt } from "../composerImages";
-import { formatDuration, formatSentAt, userMessageText } from "../conversation";
+import {
+  formatClockTooltip,
+  formatDuration,
+  formatSentAt,
+  formatTimeRange,
+  isLongTurn,
+  userMessageText,
+} from "../conversation";
 import { isSignInErrorMessage, useAgentErrorText } from "../loginHint";
 import {
   canForkAt,
@@ -81,10 +88,14 @@ function MessageTime({
 }) {
   const shown = at === "done" ? doneMs : sentMs;
   if (shown == null) return null;
+  const elapsed = sentMs != null && doneMs != null ? Math.max(0, doneMs - sentMs) : null;
+  const showRange = at === "done" && sentMs != null && doneMs != null && isLongTurn(sentMs, doneMs);
+  const label = showRange ? formatTimeRange(sentMs, doneMs) : formatSentAt(shown);
+  const tooltip = showRange ? formatClockTooltip(sentMs, doneMs) : formatClockTooltip(shown);
   return (
-    <span className={styles.messageTime} title={new Date(shown).toLocaleString()}>
-      {formatSentAt(shown)}
-      {sentMs != null && doneMs != null && ` · ${formatDuration(Math.max(0, doneMs - sentMs))}`}
+    <span className={styles.messageTime} title={tooltip}>
+      {label}
+      {elapsed != null && ` · ${formatDuration(elapsed)}`}
     </span>
   );
 }
@@ -95,6 +106,7 @@ function AgentMessage({
   sessionKey,
   entryIndex,
   text,
+  sentMs,
   turnCount,
   reply,
   time,
@@ -105,6 +117,7 @@ function AgentMessage({
   sessionKey?: string;
   entryIndex?: number;
   text: string;
+  sentMs?: number | null;
   turnCount: number;
   reply?: ReplyTurn;
   time?: ReplyTimes | null;
@@ -126,8 +139,18 @@ function AgentMessage({
   useLayoutEffect(() => {
     if (working) onDiagramDrawn();
   }, [shown, working, onDiagramDrawn]);
+  const showFinalFooter = !!reply && !(isBusy(task.status) && reply.turn === turnCount - 1);
   return (
     <div className={styles.agentMessage}>
+      {!showFinalFooter && sentMs != null && text.trim() && (
+        <time
+          className={styles.stepTime}
+          dateTime={new Date(sentMs).toISOString()}
+          {...tooltipAttrs(formatClockTooltip(sentMs), undefined, true)}
+        >
+          {formatSentAt(sentMs)}
+        </time>
+      )}
       <div className={styles.agentCard}>
         <AgentReply
           text={shown}
@@ -143,7 +166,7 @@ function AgentMessage({
         />
       </div>
       {/* Only a turn's final reply carries its time and actions, once the turn has ended. */}
-      {reply && !(isBusy(task.status) && reply.turn === turnCount - 1) && (
+      {showFinalFooter && (
         <div className={styles.messageFooter}>
           <MessageTime sentMs={time?.sentMs ?? null} doneMs={time?.doneMs ?? null} at="done" />
           <ReplyActions text={text} task={task} reply={reply} turnCount={turnCount} />
@@ -202,6 +225,7 @@ function EntryView({
           sessionKey={sessionKey}
           entryIndex={index}
           text={entry.text}
+          sentMs={entry.sentMs ?? null}
           turnCount={turnCount}
           reply={reply}
           time={time}
@@ -216,6 +240,7 @@ function EntryView({
           sessionKey={sessionKey}
           entryIndex={index}
           text={entry.text}
+          startedMs={entry.startedMs ?? null}
           took={thoughtMs ?? null}
           working={working}
           onDiagramDrawn={onDiagramDrawn}

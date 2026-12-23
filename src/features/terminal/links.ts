@@ -1,4 +1,4 @@
-/** Link detection in terminal lines: URLs and `path:line[:col]` file locations. */
+/** Link detection in terminal lines: URLs, `path:line[:col]` and `path … line N` file locations. */
 import { CJK_PUNCTUATION, fileUrlTarget } from "@/platform/urlText";
 
 export type TerminalLink =
@@ -32,6 +32,15 @@ const FILE_RE = new RegExp(
   String.raw`${BUNDLER_LABEL}|((?:(?:(?:[A-Za-z]:|~|\.{1,2})?[\\/]|~?[\w.@+-]+[\\/])(?:${DIR})*${NAME}|(?:~|\.{1,2})?[\w@+-][\w.@+-]*)\.[A-Za-z][\w]{0,9})(?::(\d+)(?::(\d+))?|\((\d+)(?:[,:](\d+))?\))`,
   "gu",
 );
+
+// `File "/abs/x.py", line 12`: Python tracebacks. `<string>`, `<stdin>` and `<frozen …>` name no file.
+const PYTHON_RE = /\bFile "([^"<>]+)", line (\d+)/g;
+// `in /abs/x.php on line 12`: PHP messages.
+const ON_LINE_RE = / on line (\d+)/g;
+const IN_ABSOLUTE_RE = / in (?=(?:[A-Za-z]:)?[\\/])/g;
+// An absolute path may hold spaces when only its last word has an extension: not `/etc/a.conf near b.c`.
+const ABSOLUTE_PATH_RE = /^(?:\S*[^\s:]|(?!.*\.[A-Za-z]\w*[,;]?\s)[^'"<>]*\.[A-Za-z]\w*)$/;
+const RELATIVE_PATH_RE = /^\S*\.[A-Za-z]\w*$/;
 
 /** Strips trailing punctuation that is almost never part of a URL (keeps balanced parens). */
 export function trimUrl(url: string): string {
@@ -76,6 +85,36 @@ export function findUrlLinks(text: string): TerminalLink[] {
   return scanUrls(text).filter((l) => l.kind === "url");
 }
 
+/** Where the path that ends `text` starts, after ` in `; -1 when `text` ends in none (`in Command line code`). */
+function trailingPathStart(text: string): number {
+  // A folder name may hold ` in ` too, so an absolute path is tried first.
+  const absolute = [...text.matchAll(IN_ABSOLUTE_RE)].at(-1);
+  if (absolute) {
+    const start = absolute.index + absolute[0].length;
+    const path = text.slice(start);
+    if (ABSOLUTE_PATH_RE.test(path) && !path.slice(2).includes(":")) return start;
+  }
+  const at = text.lastIndexOf(" in ");
+  const path = text.slice(at + 4);
+  return at >= 0 && RELATIVE_PATH_RE.test(path) && !path.includes("://") ? at + 4 : -1;
+}
+
+/** Locations that name the line in words after the path, which may hold spaces. */
+function scanLineWords(text: string): Extract<TerminalLink, { kind: "file" }>[] {
+  const links: Extract<TerminalLink, { kind: "file" }>[] = [];
+  const add = (start: number, end: number, path: string, line: string) =>
+    links.push({ kind: "file", start, end, text: text.slice(start, end), path, line: Number(line) });
+  for (const m of text.matchAll(PYTHON_RE)) add(m.index, m.index + m[0].length, m[1]!, m[2]!);
+  let from = 0;
+  for (const m of text.matchAll(ON_LINE_RE)) {
+    const before = text.slice(from, m.index);
+    const start = trailingPathStart(before);
+    if (start >= 0) add(from + start, m.index + m[0].length, before.slice(start), m[1]!);
+    from = m.index + m[0].length;
+  }
+  return links;
+}
+
 export function findTerminalLinks(text: string): TerminalLink[] {
   const links = scanUrls(text);
   const overlaps = (s: number, e: number) => links.some((l) => s < l.end && e > l.start);
@@ -102,6 +141,8 @@ export function findTerminalLinks(text: string): TerminalLink[] {
       });
     }
   }
+  // Last: `in /abs/x.php(3) : eval()'d code on line 1` is line 3 of the file.
+  for (const l of scanLineWords(text)) if (!overlaps(l.start, l.end)) links.push(l);
   return links.sort((a, b) => a.start - b.start);
 }
 

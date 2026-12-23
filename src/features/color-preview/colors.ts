@@ -18,7 +18,7 @@ export interface ColorMatch {
   to: number;
   text: string;
   format: ColorFormat;
-  /** A hex literal in a language that writes alpha first, including when adding alpha to an opaque color. */
+  /** A hex literal whose reader (a language or an Android call) takes alpha first, including when adding alpha to an opaque color. */
   argb?: boolean;
 }
 
@@ -29,6 +29,20 @@ const MARKUP = new Set(["html", "jinja-html", "vue", "svelte", "astro", "xml", "
 export const isMarkupLanguage = (language: string): boolean => MARKUP.has(language);
 /** Languages whose hex colors put the alpha first: `#AARRGGBB` / `#ARGB` (XAML). */
 const ALPHA_FIRST = new Set(["axaml"]);
+/** Languages Android apps are written in: a string there is alpha-first when {@link isAndroidColor}. */
+const ANDROID = new Set(["java", "kotlin"]);
+
+/**
+ * Whether the string literal around `from..to` is read by Android as `#AARRGGBB`: the argument of
+ * `Color.parseColor("…")`, or the receiver of androidx.core's `"…".toColorInt()`. Any name ending in
+ * `Color` counts: next to Compose's `Color`, Android's is imported under an alias (`AndroidColor`).
+ */
+function isAndroidColor(line: string, from: number, to: number): boolean {
+  return (
+    /\b\w*Color\s*\.\s*parseColor\s*\(\s*"$/.test(line.slice(0, from)) ||
+    /^"\s*\.\s*toColorInt\s*\(/.test(line.slice(to))
+  );
+}
 
 /** The literal as CSS reads it: an alpha-first hex with its alpha moved to the end. */
 export function cssColor(color: ColorMatch): string {
@@ -74,7 +88,22 @@ function afterPropertyColon(line: string, from: number): boolean {
   const colon = line.lastIndexOf(":", from - 1);
   if (colon < 0) return false;
   const value = line.slice(colon + 1, from);
-  return !/[;{}]/.test(value) && /^\s*(?:\S+\s+)*$/.test(value);
+  return !/[;{}]/.test(value) && (/^\s*(?:\S+\s+)*$/.test(value) || atColorArgument(value));
+}
+
+/** CSS functions with color arguments, and Sass's `rgba(black, 0.5)`: not `url(red.png)`, `:is(mark)` or a design token's `palette(red)`. */
+const TAKES_COLORS =
+  /(?:^|[\s,()/])(?:(?:-\w+-)?(?:repeating-)?(?:linear|radial|conic)-gradient|drop-shadow|light-dark|contrast-color|var|rgba)$/i;
+
+/** Whether `value` ends right after the `(` or a `,` of a call that takes colors: `linear-gradient(`, `linear-gradient(red,`. */
+function atColorArgument(value: string): boolean {
+  if (!/[(,]$/.test(value)) return false;
+  let closed = 0;
+  for (let i = value.length - 1; i >= 0; i--) {
+    if (value[i] === ")") closed++;
+    else if (value[i] === "(" && closed-- === 0) return TAKES_COLORS.test(value.slice(0, i));
+  }
+  return false;
 }
 
 /** Global keywords and words that are valid colors but say nothing about one. */
@@ -112,7 +141,9 @@ export function findColors(line: string, language: string, isColorName: (word: s
         continue;
       if (!isColorName(text)) continue;
     } else if (format === "hex" && !looseHex && !/["'`]$/.test(line.slice(0, from))) continue;
-    const argb = format === "hex" && ALPHA_FIRST.has(language);
+    const argb =
+      format === "hex" &&
+      (ALPHA_FIRST.has(language) || (ANDROID.has(language) && isAndroidColor(line, from, from + text.length)));
     out.push(
       argb ? { from, to: from + text.length, text, format, argb } : { from, to: from + text.length, text, format },
     );

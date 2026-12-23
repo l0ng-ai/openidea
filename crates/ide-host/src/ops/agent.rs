@@ -3327,7 +3327,7 @@ mod tests {
 
     #[test]
     fn mobile_pages_keep_pending_questions_accessible() {
-        let mut entries = vec![AgentEntry::Agent { text: "reply".into() }; 100];
+        let mut entries = vec![AgentEntry::Agent { text: "reply".into(), sent_ms: None }; 100];
         entries[8] = AgentEntry::Question { id: "ask".into(), title: "choice".into(), questions: vec![], chosen: None };
         assert_eq!(HistoryPage::select(&entries, None, None).unwrap().start, 8);
         if let AgentEntry::Question { chosen, .. } = &mut entries[8] {
@@ -3341,7 +3341,7 @@ mod tests {
         use base64::Engine as _;
         use flate2::read::GzDecoder;
 
-        let entries: Vec<_> = (0..205).map(|i| AgentEntry::Agent { text: i.to_string() }).collect();
+        let entries: Vec<_> = (0..205).map(|i| AgentEntry::Agent { text: i.to_string(), sent_ms: None }).collect();
         let mut before = None;
         let mut full = Vec::new();
         loop {
@@ -3373,7 +3373,7 @@ mod tests {
             "images": [{"data": data, "mimeType":"image/png", "name":"shot.png", "inlineNumber": 1}]
         }))
         .unwrap();
-        let mut entries = vec![AgentEntry::Agent { text: "reply".into() }; 100];
+        let mut entries = vec![AgentEntry::Agent { text: "reply".into(), sent_ms: None }; 100];
         entries[0] = prompt.clone();
         entries[53] = prompt;
         let page = HistoryPage::select(&entries, None, None).unwrap().encode().unwrap();
