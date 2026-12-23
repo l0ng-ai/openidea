@@ -205,6 +205,23 @@ const GENERAL = editorPage({
       ],
     },
     {
+      title: "Caret Movement",
+      items: [
+        {
+          t: "select",
+          key: `${P}.general.wordMoveStops`,
+          label: "When moving by words",
+          options: [
+            { value: "current", label: "Jump to the current word boundaries" },
+            { value: "neighbor", label: "Jump to the next/previous word boundaries" },
+            { value: "start", label: "Always jump to the word start" },
+            { value: "end", label: "Always jump to the word end" },
+            { value: "both", label: "Stop at both word boundaries" },
+          ],
+        },
+      ],
+    },
+    {
       title: "Gutter",
       items: [
         {
@@ -867,6 +884,7 @@ const SMART_KEYS = editorPage({
     "brackets",
     "quotes",
     "home",
+    "end",
     "camel humps",
     "copy",
     "cut",
@@ -886,6 +904,7 @@ const SMART_KEYS = editorPage({
     {
       items: [
         { t: "check", key: `${P}.smartKeys.smartHome`, label: "Home moves caret to first non-whitespace character" },
+        { t: "check", key: `${P}.smartKeys.endOnBlankLine`, label: "End on blank line moves caret to indent position" },
         {
           t: "check",
           key: `${P}.smartKeys.pairBrackets`,
@@ -973,6 +992,20 @@ const SMART_KEYS = editorPage({
           t: "check",
           key: `${P}.smartKeys.escapeOnPaste`,
           label: "Escape text on paste in string literals",
+        },
+      ],
+    },
+    {
+      title: "JavaDoc",
+      items: [{ t: "check", key: `${P}.smartKeys.closeJavadocTags`, label: "Automatically insert closing tag" }],
+    },
+    {
+      title: "JavaScript",
+      items: [
+        {
+          t: "check",
+          key: `${P}.smartKeys.templateStringOnBrace`,
+          label: "Automatically replace string literal with template string on typing '${'",
         },
       ],
     },

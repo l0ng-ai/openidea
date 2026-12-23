@@ -37,7 +37,15 @@ const HEADER = new RegExp(
 const SKIP_DECL =
   /^(using|typedef|friend|static|template|static_assert|enum|class|struct|union|namespace|public|private|protected|virtual|explicit|operator|inline\s+static|constexpr\s+static)\b/;
 const SCALAR =
-  /^(const\s+)?(unsigned\s+|signed\s+)?(bool|char|char8_t|char16_t|char32_t|wchar_t|short|int|long|long\s+long|long\s+int|float|double|long\s+double|size_t|std::size_t|ptrdiff_t|std::ptrdiff_t|u?int(8|16|32|64|ptr|max)?_t|std::u?int(8|16|32|64|ptr|max)?_t|auto)$/;
+  /^(const\s+)?((unsigned|signed|short|long|int|char|double)(\s+(unsigned|signed|short|long|int|char|double))*|bool|char8_t|char16_t|char32_t|wchar_t|float|size_t|std::size_t|ptrdiff_t|std::ptrdiff_t|u?int(8|16|32|64|ptr|max)?_t|std::u?int(8|16|32|64|ptr|max)?_t|auto)$/;
+/** A `const` written after the type it applies to (`char *const`, `int const`). */
+const EAST_CONST = /\s*\bconst$/;
+/** Types that can only be moved, also as an argument of another type (`std::vector<std::unique_ptr<T>>`). */
+const MOVE_ONLY =
+  /\bstd::(unique_ptr|unique_lock|shared_lock|future|promise|packaged_task|thread|jthread|[io]?fstream|[io]?stringstream)\b(?!(<.*>)?::)/;
+/** Types that can be neither copied nor moved. */
+const PINNED =
+  /^(const\s+)?(::)?std::(atomic(?!_ref)\w*|\w*mutex|condition_variable(_any)?|once_flag|lock_guard|scoped_lock|latch|barrier|\w+_semaphore|stop_callback)\b(?!(<.*>)?::)/;
 
 /** The class or struct whose body directly or indirectly contains `pos` (the innermost one). */
 export function enclosingRecord(masked: string, pos: number): CppRecord | null {
@@ -175,7 +183,7 @@ export function recordFields(masked: string, rec: CppRecord): CppField[] {
       fields.push({
         name: m[3]!,
         type: full,
-        readOnly: /^const\b/.test(type) && !ptr.includes("*") ? true : ptr.includes("&"),
+        readOnly: (/^const\b/.test(type) && !ptr.includes("*")) || (!ptr && EAST_CONST.test(type)) || ptr.includes("&"),
       });
     }
   }
@@ -197,13 +205,29 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const isScalar = (type: string) => SCALAR.test(type.replace(/\s+/g, " ")) || /[*]$/.test(type);
 const isBool = (type: string) => /^(const\s+)?bool$/.test(type);
 
-/** How a field is passed or returned: by value for scalars and pointers, else by const reference. */
-function paramType(f: CppField): string {
-  const bare = f.type.replace(/\s*&$/, "").trim();
-  if (bare.endsWith("*")) return bare;
+/** The type of a field without the reference and `const` of the field itself. */
+const bareType = (f: CppField) => f.type.replace(/\s*&+$/, "").replace(EAST_CONST, "");
+const isPointer = (f: CppField) => bareType(f).endsWith("*");
+
+const isPinned = (f: CppField) => PINNED.test(f.type) && !isPointer(f) && !f.type.endsWith("&");
+const isMoved = (f: CppField) =>
+  f.type.endsWith("&") ? f.type.endsWith("&&") : MOVE_ONLY.test(f.type) && !isPointer(f);
+
+/** How a field is returned: by value for scalars and pointers, else by const reference. */
+function returnType(f: CppField): string {
+  const bare = bareType(f);
+  if (isPointer(f)) return bare;
   if (isScalar(bare)) return bare.replace(/^const\s+/, "");
   return `const ${bare.replace(/^const\s+/, "")} &`;
 }
+
+/** How a field's new value is passed: a reference field binds to the argument itself, a move-only one is moved from it. */
+function paramType(f: CppField): string {
+  if (f.type.endsWith("&")) return f.type;
+  return isMoved(f) ? bareType(f).replace(/^const\s+/, "") : returnType(f);
+}
+
+const passed = (f: CppField, param: string) => (isMoved(f) ? `std::move(${param})` : param);
 
 const join = (type: string, name: string) => (/[*&]$/.test(type) ? `${type}${name}` : `${type} ${name}`);
 
@@ -217,20 +241,19 @@ export function setterName(f: CppField): string {
 
 export function constructorText(rec: CppRecord, fields: readonly CppField[], indent: string): string {
   const params = fields.map((f) => join(paramType(f), baseName(f.name))).join(", ");
-  const init = fields.map((f) => `${f.name}(${baseName(f.name)})`).join(", ");
+  const init = fields.map((f) => `${f.name}(${passed(f, baseName(f.name))})`).join(", ");
   const explicit = fields.length === 1 ? "explicit " : "";
   return `${indent}${explicit}${rec.name}(${params})${init ? ` : ${init}` : ""} {}`;
 }
 
 export function getterText(f: CppField, indent: string, unit: string): string {
-  const ret = paramType(f);
-  return `${indent}${join(ret, getterName(f))}() const {\n${indent}${unit}return ${f.name};\n${indent}}`;
+  return `${indent}${join(returnType(f), getterName(f))}() const {\n${indent}${unit}return ${f.name};\n${indent}}`;
 }
 
 export function setterText(f: CppField, indent: string, unit: string): string {
   const p = baseName(f.name);
   const self = p === f.name ? `this->${f.name}` : f.name;
-  return `${indent}void ${setterName(f)}(${join(paramType(f), p)}) {\n${indent}${unit}${self} = ${p};\n${indent}}`;
+  return `${indent}void ${setterName(f)}(${join(paramType(f), p)}) {\n${indent}${unit}${self} = ${passed(f, p)};\n${indent}}`;
 }
 
 export function equalityText(rec: CppRecord, fields: readonly CppField[], indent: string, unit: string): string {
@@ -355,13 +378,18 @@ async function run(
 export const generateCppConstructor = (view: EditorView) =>
   run(
     view,
-    { title: "Choose Fields to Initialize by Constructor", allowEmpty: true, none: "" },
+    {
+      title: "Choose Fields to Initialize by Constructor",
+      filter: (f) => !isPinned(f),
+      allowEmpty: true,
+      none: "",
+    },
     (ctx, chosen) => (indent) => constructorText(ctx.rec, chosen, indent),
   );
 
 /** A field without a getter yet / a writable field without a setter yet. */
 const needsGetter = (f: CppField, taken: Set<string>) => !taken.has(getterName(f));
-const needsSetter = (f: CppField, taken: Set<string>) => !f.readOnly && !taken.has(setterName(f));
+const needsSetter = (f: CppField, taken: Set<string>) => !f.readOnly && !isPinned(f) && !taken.has(setterName(f));
 const needsAccessor = (f: CppField, taken: Set<string>) => needsGetter(f, taken) || needsSetter(f, taken);
 
 export const generateCppGetters = (view: EditorView) =>
@@ -398,8 +426,8 @@ export const generateCppGettersAndSetters = (view: EditorView) =>
       const taken = existingMembers(ctx.masked, ctx.rec);
       return chosen
         .flatMap((f) => [
-          ...(taken.has(getterName(f)) ? [] : [getterText(f, indent, unit)]),
-          ...(f.readOnly || taken.has(setterName(f)) ? [] : [setterText(f, indent, unit)]),
+          ...(needsGetter(f, taken) ? [getterText(f, indent, unit)] : []),
+          ...(needsSetter(f, taken) ? [setterText(f, indent, unit)] : []),
         ])
         .join("\n\n");
     },

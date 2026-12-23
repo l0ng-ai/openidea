@@ -28,7 +28,7 @@ import {
   type Text,
 } from "@codemirror/state";
 import { EditorView, keymap, type Command } from "@codemirror/view";
-import { executeAction, getAction } from "@/platform/actions";
+import { executeAction, executeActionQuietly, getAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import {
   activeEditor,
@@ -707,7 +707,8 @@ async function runPostfixAction(
   const insert = statement && !/^[ \t]*;/.test(after) ? ";" : "";
   view.dispatch({ changes: { from: dot, to: end, insert }, selection: EditorSelection.range(from, dot) });
   markPostfixIntroduce(view);
-  if (await executeAction(action)) return true;
+  // Part of the expansion: a recorded macro has the key that expanded it and must not run this again.
+  if (await executeActionQuietly(action)) return true;
   // The action didn't run (unavailable / cancelled): don't leak the marker into a later introduce.
   consumePostfixIntroduce(view);
   if (insert)

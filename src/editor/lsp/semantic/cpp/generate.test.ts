@@ -153,6 +153,95 @@ describe("C++ Generate", () => {
     expect(out).not.toContain("setId");
   });
 
+  it("passes move-only fields by value and moves them into place", async () => {
+    const doc = `class Pool {
+    std::unique_ptr<Engine> engine_;
+    std::vector<std::unique_ptr<Task>> tasks_;
+    const std::unique_ptr<int> id_;
+    std::shared_ptr<Log> log_;@
+};`;
+    expect(await run(doc, generateCppConstructor)).toContain(
+      "    Pool(std::unique_ptr<Engine> engine, std::vector<std::unique_ptr<Task>> tasks, std::unique_ptr<int> id, " +
+        "const std::shared_ptr<Log> &log) : engine_(std::move(engine)), tasks_(std::move(tasks)), id_(std::move(id)), log_(log) {}",
+    );
+    const setters = await run(doc, generateCppSetters);
+    expect(setters).toContain(
+      "void setEngine(std::unique_ptr<Engine> engine) {\n        engine_ = std::move(engine);\n    }",
+    );
+    expect(setters).toContain("void setLog(const std::shared_ptr<Log> &log) {\n        log_ = log;\n    }");
+    expect(setters).not.toContain("setId");
+    expect(await run(doc, generateCppGetters)).toContain("const std::unique_ptr<Engine> &getEngine() const {");
+  });
+
+  it("leaves fields that can be neither copied nor moved out of constructors and setters", async () => {
+    const doc =
+      "class C {\n    mutable std::mutex mutex_;\n    std::atomic<int> hits_;\n    std::shared_ptr<std::mutex> shared_;\n    int n_;@\n};";
+    expect(await run(doc, generateCppConstructor)).toContain(
+      "    C(const std::shared_ptr<std::mutex> &shared, int n) : shared_(shared), n_(n) {}",
+    );
+    const setters = await run(doc, generateCppSetters);
+    expect(setters.match(/set\w+/g)).toEqual(["setShared", "setN"]);
+    const both = await run(doc, generateCppGettersAndSetters);
+    expect(both).toContain("const std::atomic<int> &getHits() const");
+    expect(both).not.toContain("setHits");
+    expect(await run("class L {\n    std::mutex mutex_;@\n};", generateCppConstructor)).toContain("    L() {}");
+  });
+
+  it("copies pointers and references to such types", async () => {
+    const doc =
+      "class C {\n    std::atomic<Node *> head_;\n    std::mutex *mutex_;\n    std::mutex *const lock_;\n    std::mutex &ref_;\n    std::unique_ptr<A> *out_;@\n};";
+    expect(await run(doc, generateCppConstructor)).toContain(
+      "    C(std::mutex *mutex, std::mutex *lock, std::mutex &ref, std::unique_ptr<A> *out) : " +
+        "mutex_(mutex), lock_(lock), ref_(ref), out_(out) {}",
+    );
+    expect((await run(doc, generateCppSetters)).match(/set\w+/g)).toEqual(["setMutex", "setOut"]);
+  });
+
+  it("copies the member types of such classes", async () => {
+    const doc =
+      "class W {\n    std::thread::id owner_;\n    std::mutex::native_handle_type handle_;\n    std::atomic<int>::value_type hits_;@\n};";
+    const out = await run(doc, generateCppSetters);
+    expect(out).toContain("void setOwner(const std::thread::id &owner) {\n        owner_ = owner;\n    }");
+    expect(out.match(/set\w+/g)).toEqual(["setOwner", "setHandle", "setHits"]);
+  });
+
+  it("binds reference fields to the constructor's argument, not to a copy of it", async () => {
+    const out = await run(
+      "class V {\n    Model &model_;\n    int &count_;\n    const Theme &theme_;\n    Node *&head_;\n    Buf &&buf_;@\n};",
+      generateCppConstructor,
+    );
+    expect(out).toContain(
+      "    V(Model &model, int &count, const Theme &theme, Node *&head, Buf &&buf) : " +
+        "model_(model), count_(count), theme_(theme), head_(head), buf_(std::move(buf)) {}",
+    );
+    const getters = await run(
+      "class V {\n    Model &model_;\n    int &count_;\n    Buf &&buf_;@\n};",
+      generateCppGetters,
+    );
+    expect(getters).toContain("const Model &getModel() const");
+    expect(getters).toContain("int getCount() const");
+    expect(getters).toContain("const Buf &getBuf() const");
+  });
+
+  it("reads a const written after the type", async () => {
+    const doc =
+      "struct S {\n    char *const buf;\n    const char *const label;\n    std::string const name;\n    int const id;\n    int const *p;@\n};";
+    expect(await run(doc, generateCppConstructor)).toContain(
+      "    S(char *buf, const char *label, const std::string &name, int id, int const *p) :",
+    );
+    expect((await run(doc, generateCppSetters)).match(/set\w+/g)).toEqual(["setP"]);
+    const getters = await run(doc, generateCppGetters);
+    expect(getters).toContain("    char *getBuf() const");
+    expect(getters).toContain("    const std::string &getName() const");
+  });
+
+  it("returns every spelling of the built-in integer types by value", async () => {
+    const types = ["unsigned", "signed", "unsigned long long", "long long int", "unsigned short int", "long unsigned"];
+    const getters = await Promise.all(types.map((t) => run(`struct S {\n    ${t} n : 3;@\n};`, generateCppGetters)));
+    getters.forEach((out, i) => expect(out).toContain(`    ${types[i]} getN() const`));
+    expect(await run("struct S {\n    unsigned_t n;@\n};", generateCppGetters)).toContain("const unsigned_t &getN()");
+  });
+
   it("skips accessors that already exist", async () => {
     const out = await run(
       "struct S {\n    int a;\n    int b;\n    int getA() const { return a; }@\n};",

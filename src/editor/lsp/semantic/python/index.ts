@@ -21,6 +21,8 @@ import { pythonQuoteIntentions } from "./quotes";
 import { pythonCollectionIntentions } from "./collections";
 import { pythonDocstringIntentions } from "./docstring";
 import { pythonInvertIfIntentions } from "./invertIf";
+import { pythonDeMorganIntentions } from "./deMorgan";
+import { pythonConditionalIntentions } from "./conditional";
 import { pythonSplitIfIntentions } from "./splitIf";
 import { pythonLibraryImports } from "./libraryImports";
 
@@ -72,6 +74,8 @@ const pythonSemantics: LanguageSemantics = {
       ...pythonCollectionIntentions(view),
       ...pythonDocstringIntentions(view),
       ...pythonInvertIfIntentions(view),
+      ...pythonDeMorganIntentions(view),
+      ...pythonConditionalIntentions(view),
       ...pythonSplitIfIntentions(view),
     ];
   },

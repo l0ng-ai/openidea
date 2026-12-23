@@ -59,6 +59,8 @@ The editor follows IntelliJ IDEA's behaviour and default keymap. Shortcuts below
 
 **Move Caret Forward a Paragraph** / **Backward a Paragraph** jump each caret over a run of non-blank lines to the blank line after or before it (a line of only spaces or tabs counts as blank), or to the end or start of the file; their **with Selection** variants select up to there. They have no default shortcut.
 
+**Settings › Editor › General › Caret Movement › When moving by words** sets where `⌥←` / `⌥→` (`Ctrl+←` / `Ctrl+→` on Windows and Linux), also with `⇧` / `Shift`, stop: at the boundary of the current word (the word end going right, the word start going left; the default), at the next or previous word's near boundary, always at the word start, always at the word end, or at both. It also applies to CamelHumps words; deleting by word is not affected.
+
 **Move Caret to Next Word** / **Previous Word in Different "CamelHumps" Mode** (and their **with Selection** variants), **Delete to Word Start** and **Delete to Word End in Different "CamelHumps" Mode** move or delete by word the other way from **Settings › Editor › General › Smart Keys › Use "CamelHumps" words**: by hump (`parse|HTML|Document`) while it is off, by whole word while it is on. They have no default shortcut.
 
 **Edit › Sort Lines** and **Edit › Reverse Lines** reorder the selected lines (the whole file without a selection); they have no default shortcut. Sort Lines orders by character code, so uppercase letters come before lowercase ones. **Delete Duplicate Lines** works on the same lines and keeps only the first of each repeated line (the text must match exactly, whitespace included); run it from **Find Action** or assign a shortcut in **Settings › Keymap**.
@@ -95,7 +97,9 @@ On a number in Java, JavaScript or TypeScript, **Show Context Actions** (`⌥↵
 
 On a Java string literal with `\n` in the middle, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Break string on '\n'** splits it after each `\n` into literals joined with `+`, one per line.
 
-Brackets and quotes are paired as you type, and typing a quote or bracket over a selection surrounds it. These and other typing aids (smart Home, Tab out of a closing bracket, a `;` typed before a closing `)` moving to the end of the statement, smart indent on Enter, documentation comment stubs, what Backspace does with indentation, reformat on paste) are under **Settings › Editor › General › Smart Keys**.
+Brackets and quotes are paired as you type, and typing a quote or bracket over a selection surrounds it. Typing `=` after an attribute name in an HTML or XML tag, also in Vue files and templates such as Twig, adds the quotes for its value; typing the opening quote as well does no harm, and `'` turns them into single quotes. These and other typing aids (smart Home, End moving to the indent position on a blank line, Tab out of a closing bracket, a `;` typed before a closing `)` moving to the end of the statement, smart indent on Enter, documentation comment stubs, the closing tag added when you type an HTML tag in a Javadoc comment, what Backspace does with indentation, reformat on paste) are under **Settings › Editor › General › Smart Keys**.
+
+Typing `${` in a quoted JavaScript or TypeScript string turns it into a template string: `"Hello, $"` becomes `` `Hello, ${}` `` with the caret between the braces. Undo once to get the quotes back, or turn it off in **Settings › Editor › General › Smart Keys**, section **JavaScript**.
 
 ## Clipboard
 
