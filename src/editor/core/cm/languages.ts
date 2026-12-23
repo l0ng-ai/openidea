@@ -187,6 +187,10 @@ const OWN_MODES = [
     load: async () => new LanguageSupport((await import("./cmake")).cmakeLanguage),
   }),
   LanguageDescription.of({
+    name: "Dockerfile",
+    load: () => import("./dockerfile").then((m) => new LanguageSupport(m.dockerfileLanguage)),
+  }),
+  LanguageDescription.of({
     name: "AsciiDoc",
     extensions: ["adoc", "asciidoc"],
     load: () => import("./asciidoc").then((m) => new LanguageSupport(m.asciidocLanguage)),
