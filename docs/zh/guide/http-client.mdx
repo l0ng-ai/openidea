@@ -97,6 +97,14 @@ Content-Type: application/json
 | `{{$isoTimestamp}}`                     | 当前 UTC 时间，格式 `YYYY-MM-DDTHH:MM:SSZ`                                |
 | `{{$randomInt}}`、`{{$random.integer}}` | 0 到 999 的随机整数                                                       |
 | `{{$random.integer(from, to)}}`         | 不小于 `from`、小于 `to` 的随机整数，例如 `{{$random.integer(100, 500)}}` |
+| `{{$random.float}}`                     | 不小于 0、小于 1000 的随机数                                              |
+| `{{$random.float(from, to)}}`           | 不小于 `from`、小于 `to` 的随机数，例如 `{{$random.float(10.5, 20.3)}}`   |
+| `{{$random.alphabetic(length)}}`        | `length` 个随机大小写字母                                                 |
+| `{{$random.alphanumeric(length)}}`      | `length` 个随机字母、数字或下划线                                         |
+| `{{$random.hexadecimal(length)}}`       | `length` 个随机十六进制数字（`0`–`9`、`a`–`f`）                           |
+| `{{$random.email}}`                     | `example.com`（保留给示例使用的域名）下的随机邮箱地址                     |
+
+`length` 的取值范围是 1 到 65536。
 
 ### 环境
 
