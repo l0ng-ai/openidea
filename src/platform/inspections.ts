@@ -254,6 +254,10 @@ export const CONFLICT_MARKERS_INSPECTION = "builtin:merge-conflict-markers";
 export const HTTP_JSON_BODY_PRODUCER = "http-json-body";
 export const HTTP_JSON_BODY_INSPECTION = "builtin:http-json-body";
 
+/** Duplicate `<dependency>` declarations in Maven POM files (`features/build-tools/pomDuplicateDependencies.ts`). */
+export const MAVEN_DUPLICATE_DEPENDENCIES_PRODUCER = "maven-duplicate-dependencies";
+export const MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION = "builtin:maven-duplicate-dependencies";
+
 /** Gherkin steps no step definition of the project matches. */
 export const CUCUMBER_UNDEFINED_STEP_PRODUCER = "cucumber-undefined-step";
 export const CUCUMBER_UNDEFINED_STEP_INSPECTION = "builtin:cucumber-undefined-step";
@@ -451,6 +455,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports JSON syntax errors in HTTP Client (.http / .rest) request bodies with a JSON Content-Type or a headerless JSON-like body, while accepting {{variable}} placeholders.",
     defaultLevel: "error",
+  },
+  {
+    id: MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION,
+    producer: MAVEN_DUPLICATE_DEPENDENCIES_PRODUCER,
+    name: "Duplicate dependencies",
+    group: "Maven",
+    description:
+      "Reports duplicate <dependency> declarations with the same groupId, artifactId, type and classifier inside a Maven POM <dependencies> block. Alt+Enter removes the duplicate declaration.",
+    defaultLevel: "warning",
   },
   {
     id: SPELLING_INSPECTION,
