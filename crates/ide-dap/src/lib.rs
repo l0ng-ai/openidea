@@ -551,19 +551,19 @@ fn no_session(s: DebugSessionId) -> IdeError {
     IdeError::not_found(format!("no debug session {}", s.0))
 }
 
-fn loopback(host: &str) -> bool {
+fn is_loopback_host(host: &str) -> bool {
     host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 fn local_adapter(spec: &AdapterSpec, reuse_port: Option<u16>, spawned: bool) -> bool {
     if reuse_port.is_some() {
-        return spec.server_host.as_deref().is_none_or(loopback);
+        return spec.server_host.as_deref().is_none_or(is_loopback_host);
     }
     if !spawned
         && spec.transport == adapter::Transport::Tcp
         && let Some(address) = &spec.connect
     {
-        return adapter::parse_address(address).is_some_and(|(host, _)| loopback(&host));
+        return adapter::parse_address(address).is_some_and(|(host, _)| is_loopback_host(&host));
     }
     true
 }
@@ -584,7 +584,7 @@ fn subprocess_connection(configuration: &Value, spec: &AdapterSpec) -> Option<(A
     let port = u16::try_from(connect.get("port")?.as_u64()?).ok()?;
     let mut spec = spec.clone();
     if let Some(host) = connect.get("host").and_then(Value::as_str) {
-        spec.server_host = (!loopback(host)).then(|| host.to_owned());
+        spec.server_host = (!is_loopback_host(host)).then(|| host.to_owned());
     }
     Some((spec, port))
 }

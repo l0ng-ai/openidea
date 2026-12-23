@@ -1041,6 +1041,16 @@ mod local_debuggee {
     }
 
     #[test]
+    fn loopback_hosts_include_both_ip_families() {
+        for host in ["localhost", "127.0.0.2", "::1"] {
+            assert!(is_loopback_host(host), "{host}");
+        }
+        for host in ["10.0.0.1", "::", "localhost.example"] {
+            assert!(!is_loopback_host(host), "{host}");
+        }
+    }
+
+    #[test]
     fn embedded_adapters_require_a_loopback_connection_or_a_local_child() {
         let registry = godot_registry(6006, "godot", &[]);
         let mut spec = adapter::resolve(&adapter::find_config(&registry, "godot").unwrap(), PathBuf::new());
