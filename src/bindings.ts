@@ -147,7 +147,8 @@ export const commands = {
 	agentExecutables: (id: string) => typedError<AgentExecutables, IdeError>(__TAURI_INVOKE("agent_executables", { id })),
 	/**
 	 *  Sessions on this machine that no task holds yet, newest first: those of the open project
-	 *  (`SessionScope::Project`) or every project (`SessionScope::All`).
+	 *  (`SessionScope::Project`), of every worktree of its repository (`SessionScope::Repository`) or
+	 *  of every project (`SessionScope::All`).
 	 */
 	agentExternalSessions: (scope: SessionScope) => typedError<ExternalSession[], IdeError>(__TAURI_INVOKE("agent_external_sessions", { scope })),
 	/**  Copies the task's conversation into a new task, up to its first `turns` turns (all when `None`). */
@@ -12436,6 +12437,8 @@ export type ExternalSession = {
 	 *  (`session/list`) can only be imported.
 	 */
 	forkable: boolean,
+	/**  Set by [`SessionScope::Repository`] only. */
+	worktree: SessionWorktree | null,
 };
 
 /**  Tools › External Tools entry. */
@@ -21528,12 +21531,26 @@ export type SessionSchedule_Serialize = {
 	createdMs: number | null,
 };
 
-/**  Which sessions to list: those of the open project, or every session on the machine. */
+/**
+ *  Which sessions to list: those of the open project, of its repository, or every session on the
+ *  machine.
+ */
 export type SessionScope = 
 /**  Sessions that ran in the project (or a folder below it), the default. */
 "project" | 
+/**  Sessions that ran in any worktree of the Git repository the project is in. */
+"repository" | 
 /**  Every session on this machine, whatever project it belongs to. */
 "all";
+
+/**  The worktree of the project's repository a session ran in. */
+export type SessionWorktree = {
+	path: IpcPath,
+	/**  The branch checked out there now; `None` when HEAD is detached. */
+	branch: string | null,
+	/**  The folder the session ran in is gone: the agent can't start there. */
+	missing: boolean,
+};
 
 export type Settings = Settings_Serialize | Settings_Deserialize;
 
