@@ -2454,6 +2454,32 @@ fn a_resumed_subagent_waits_for_permission() {
 }
 
 #[test]
+fn an_agent_result_reports_only_new_links() {
+    for status in ["completed", "async_launched"] {
+        for seeded in [false, true] {
+            let mut t = Translator::new("root", PathBuf::from("/w"), true);
+            if seeded {
+                t.seed_subagents(&json!({"_meta": {"openidea": {"subagents": [
+                    {"sessionId": "saved", "agentId": "a1", "parent": null}
+                ]}}}));
+            }
+            t.on_message(&agent_launch());
+            let updates = t.on_message(&json!({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "child", "content": "OK"}
+            ]}, "tool_use_result": {"agentId": "a1", "status": status}}));
+            assert_eq!(t.session_of_agent(Some("a1")), if seeded { "saved" } else { "child" });
+            assert_eq!(
+                updates.iter().any(|u| u.session == "root"
+                    && u.update["sessionUpdate"] == "subagent_update"
+                    && u.update["sessionId"] == "child"
+                    && u.update["_meta"]["openidea"]["agentId"] == "a1"),
+                !seeded
+            );
+        }
+    }
+}
+
+#[test]
 fn replay_without_task_starts_leaves_finished_subagents_closed() {
     let mut t = Translator::new("s", PathBuf::from("/w"), true);
     let mut c = Conversation::default();
@@ -3048,4 +3074,145 @@ for line in sys.stdin:
     let found = discover(spec, tmp.path().to_path_buf()).await.unwrap();
     assert_eq!(found.commands.len(), 1, "{:?}", found.commands);
     assert!(found.options.to_string().contains("Default (opus)"), "{}", found.options);
+}
+
+fn agent_launch() -> Value {
+    json!({"type": "assistant", "uuid": "launch", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "child", "name": "Agent", "input": {"prompt": "Explore"}}]}})
+}
+
+fn task_start(agent: &str, tool: &str, run: &str) -> Frame {
+    Frame::Cli(json!({"type": "system", "subtype": "task_started", "task_type": "local_agent",
+        "task_id": agent, "run_id": run, "tool_use_id": tool, "is_backgrounded": true}))
+}
+
+fn resumed_process(frames: Vec<Frame>) -> Vec<Frame> {
+    let mut process = load_fixture("resume").pop().unwrap();
+    let at = process.iter().position(|f| matches!(f, Frame::Cli(m) if m["type"] == "result")).unwrap();
+    process.splice(at..at, frames);
+    process
+}
+
+async fn load_with_links(
+    config: &Path,
+    cwd: &Path,
+    transcript: &[Value],
+    links: Value,
+    processes: Vec<Vec<Frame>>,
+) -> Harness {
+    let cwd = std::fs::canonicalize(cwd).unwrap();
+    let dir = config.join("projects").join(history::escape(&cwd));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("root.jsonl"), transcript.iter().map(Value::to_string).collect::<Vec<_>>().join("\n"))
+        .unwrap();
+    let h = Harness::connect(replay_cli(processes), config.into(), config.join("p"), cwd, Vec::new()).await;
+    h.request(
+        "session/load",
+        json!({"sessionId": "root", "cwd": h.cwd, "mcpServers": [],
+        "_meta": {"openidea": {"subagents": links}}}),
+    )
+    .await
+    .unwrap();
+    h
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_launched_before_a_compaction_is_known_to_a_new_process() {
+    let (config, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let transcript = [
+        agent_launch(),
+        json!({"type": "user", "uuid": "done", "parentUuid": "launch", "message": {"role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "child", "content": "OK"}]},
+            "toolUseResult": {"agentId": "a1", "status": "completed"}}),
+        json!({"type": "system", "subtype": "compact_boundary", "uuid": "boundary", "parentUuid": null}),
+    ];
+    let process = resumed_process(vec![
+        task_start("a1", "send", "again"),
+        Frame::Cli(json!({"type": "control_request", "request_id": "ask", "request": {"subtype": "can_use_tool",
+            "agent_id": "a1", "tool_use_id": "bash", "tool_name": "Bash", "input": {"command": "sleep 1"}}})),
+        Frame::Shim(json!({"type": "control_response"})),
+    ]);
+    let links = json!([{"sessionId": "child", "agentId": "a1", "parent": null}]);
+    let h = load_with_links(config.path(), cwd.path(), &transcript, links, vec![process]).await;
+    h.settle().await;
+    assert!(h.updates("root", "subagent_update").is_empty());
+    h.prompt("root", "Continue").await.unwrap();
+    h.settle().await;
+    let seen = h.seen.lock();
+    assert_eq!(seen.asked.len(), 1);
+    assert_eq!(seen.asked[0]["sessionId"], "child");
+    drop(seen);
+    assert!(
+        h.updates("root", "subagent_update")
+            .iter()
+            .any(|u| u["sessionId"] == "child" && u["state"]["state"] == "running")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_keeps_the_subagents_it_is_given() {
+    let (config, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let transcript = [
+        json!({"type": "user", "uuid": "first", "message": {"role": "user", "content": "First"}}),
+        json!({"type": "user", "uuid": "second", "parentUuid": "first", "message": {"role": "user", "content": "Second"}}),
+    ];
+    let kept = json!({"sessionId": "kept", "agentId": "a1", "parent": null});
+    let links = json!([kept, {"sessionId": "dropped", "agentId": "a2", "parent": null}]);
+    let process = resumed_process(vec![task_start("a1", "send-one", "one"), task_start("a2", "send-two", "two")]);
+    let h =
+        load_with_links(config.path(), cwd.path(), &transcript, links, vec![resumed_process(vec![]), process]).await;
+    h.request(
+        "_openidea/rollback",
+        json!({"sessionId": "root", "turns": 1, "_meta": {"openidea": {"subagents": [kept]}}}),
+    )
+    .await
+    .unwrap();
+    h.prompt("root", "Continue").await.unwrap();
+    h.settle().await;
+    let updates = h.updates("root", "subagent_update");
+    assert!(updates.iter().any(|u| u["sessionId"] == "kept" && u["state"]["state"] == "running"));
+    assert!(updates.iter().all(|u| u["sessionId"] == "kept"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nested_subagent_is_known_to_a_new_process() {
+    let (config, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let transcript = [json!({"type": "user", "uuid": "first", "message": {"role": "user", "content": "Explore"}})];
+    let links = json!([{"sessionId": "child", "agentId": "a1", "parent": null},
+        {"sessionId": "nested", "agentId": "a2", "parent": "child"}]);
+    let h = load_with_links(
+        config.path(),
+        cwd.path(),
+        &transcript,
+        links,
+        vec![resumed_process(vec![task_start("a2", "send", "again")])],
+    )
+    .await;
+    h.prompt("root", "Continue").await.unwrap();
+    h.settle().await;
+    assert!(
+        h.updates("child", "subagent_update")
+            .iter()
+            .any(|u| u["sessionId"] == "nested" && u["state"]["state"] == "running")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn task_started_reports_the_agent_id() {
+    let (config, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let process = resumed_process(vec![
+        Frame::Cli(agent_launch()),
+        task_start("a1", "child", "first"),
+        Frame::Cli(json!({"type": "system", "subtype": "task_notification", "task_id": "a1",
+            "tool_use_id": "child", "run_id": "first", "status": "completed", "summary": "Done"})),
+        task_start("a1", "send", "second"),
+    ]);
+    let h = load_with_links(config.path(), cwd.path(), &[], json!([]), vec![process]).await;
+    h.prompt("root", "Explore").await.unwrap();
+    h.settle().await;
+    let updates = h.updates("root", "subagent_update");
+    let done = updates.iter().position(|u| u["sessionId"] == "child" && u["state"]["state"] == "idle").unwrap();
+    for run in [&updates[..done], &updates[done + 1..]] {
+        assert!(run.iter().any(|u| u["sessionId"] == "child" && u["_meta"]["openidea"]["agentId"] == "a1"));
+    }
 }
