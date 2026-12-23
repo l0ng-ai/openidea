@@ -112,6 +112,44 @@ test("retyping '}' re-indents its multi-line block and respects Smart Keys optio
   await expect(editor.locator(".cm-content")).toBeVisible();
 });
 
+test("typing '${' turns a JavaScript string into a template string and respects its option", async ({
+  workbench: page,
+}) => {
+  const path = "/dev/acme-api/src/greeting.ts";
+  const text = 'const greeting = "Hello, ";\n';
+  await page.evaluate(
+    async ({ path, text }) => {
+      const backend = "/src/editor/core/backend.ts";
+      (await import(/* @vite-ignore */ backend)).docBackend().files.set(path, text);
+      const service = "/src/workbench/contributions.ts";
+      await (
+        await import(/* @vite-ignore */ service)
+      )
+        .editorService()
+        .openFile(path, { selection: { line: 0, col: text.indexOf('";') }, focus: true });
+    },
+    { path, text },
+  );
+  const editor = page.locator(".cm-content");
+  const line = editor.locator(".cm-line").first();
+  await expect(editor).toBeFocused();
+
+  await page.keyboard.type("${name}!");
+  await expect(line).toHaveText("const greeting = `Hello, ${name}!`;");
+
+  const dialog = await openSmartKeys(page);
+  const toggle = dialog.getByRole("checkbox", { name: /^Automatically replace string literal with template string/ });
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await dialog.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(dialog).toBeHidden();
+
+  await editor.click();
+  await page.keyboard.press("Meta+a");
+  await page.keyboard.type('x = "${');
+  await expect(line).toHaveText('x = "${}"');
+});
+
 test("End on a blank line goes to the indent position once Smart Keys has it on", async ({ workbench: page }) => {
   await openFromTree(page, "build.gradle.kts");
   // The caret starts on the blank line of `if (ok) {`; returns the text with `|` at the caret.

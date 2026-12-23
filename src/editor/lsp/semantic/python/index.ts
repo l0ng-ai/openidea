@@ -21,6 +21,7 @@ import { pythonQuoteIntentions } from "./quotes";
 import { pythonCollectionIntentions } from "./collections";
 import { pythonDocstringIntentions } from "./docstring";
 import { pythonInvertIfIntentions } from "./invertIf";
+import { pythonDeMorganIntentions } from "./deMorgan";
 import { pythonLibraryImports } from "./libraryImports";
 
 /** Server tokens these kinds override: the kind's own classes replace the generic ones. */
@@ -71,6 +72,7 @@ const pythonSemantics: LanguageSemantics = {
       ...pythonCollectionIntentions(view),
       ...pythonDocstringIntentions(view),
       ...pythonInvertIfIntentions(view),
+      ...pythonDeMorganIntentions(view),
     ];
   },
   quickFixes: pythonCreateFixes,

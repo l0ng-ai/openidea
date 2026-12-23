@@ -1316,6 +1316,9 @@ export function fileTargets(
     cargoRoots(input.configs),
     metadata === undefined ? undefined : metadata.length > 0,
   );
+  // One ScalaTest spec runs only through sbt; Gradle and Maven run its class.
+  if (targets.some((t) => t.scalaTests) && testConfigFor(s.rel, [...input.configs], undefined, content)?.kind !== "sbt")
+    return targets.filter((t) => !t.scalaTests);
   // `src/bin/<name>/main.rs` runs only through its binary's configuration.
   if (
     rust &&
@@ -1381,7 +1384,7 @@ export function produceContext(input: ContextInput, env: ToolEnv): Produced | nu
     if (inner) {
       const p = elementProduction(input, env, inner);
       if (p) return p;
-      if (inner.kind === "test" && input.path.endsWith(".scala")) return null;
+      if ((inner.kind === "test" || inner.scalaTests) && input.path.endsWith(".scala")) return null;
     }
   }
   return produceFile(input, env);

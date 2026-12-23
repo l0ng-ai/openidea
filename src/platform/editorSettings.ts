@@ -269,6 +269,8 @@ export const EDITOR_EXTRA_DEFAULTS = {
     /** Advanced Settings: linewise paste above the caret, at the caret, or trimmed at mid-line. */
     linePasteMode: "above" as LinePasteMode,
     escapeOnPaste: true,
+    /** JavaScript: typing `${` in a quoted string turns it into a template string. */
+    templateStringOnBrace: true,
     smartIndent: true,
     insertDocStub: true,
     closeJavadocTags: true,

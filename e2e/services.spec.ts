@@ -323,6 +323,19 @@ test("Docker Compose editor completes service references and navigates to declar
   await page.keyboard.press("ArrowLeft");
   await page.keyboard.press("Meta+b");
   await expect(editor.locator(".cm-activeLine")).toHaveText("  backend:");
+
+  // An inline list with a quoted name completes while typing and navigates too
+  await editor.locator(".cm-line", { hasText: "build: ." }).click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type('links: ["red');
+  await expect(popup.getByText("redis", { exact: true })).toBeVisible();
+  // The lookup ignores Enter for the first 75 ms after it opens.
+  await page.waitForTimeout(200);
+  await page.keyboard.press("Enter");
+  await expect(editor.locator(".cm-activeLine")).toHaveText('    links: ["redis"]');
+  await page.keyboard.press("Meta+b");
+  await expect(editor.locator(".cm-activeLine")).toHaveText("  redis:");
 });
 
 test("the Services detail pane adds no second scrollbar over a console", async ({ workbench: page }) => {

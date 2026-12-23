@@ -331,6 +331,8 @@ pub struct SmartKeysSettings {
     /// Advanced Settings: linewise paste `above` the caret | `caret` | `trim` at mid-line.
     pub line_paste_mode: String,
     pub escape_on_paste: bool,
+    /// JavaScript: typing `${` in a quoted string turns it into a template string.
+    pub template_string_on_brace: bool,
     pub smart_indent: bool,
     /// Enter › Insert documentation comment stub: Enter after `/**` closes the comment.
     pub insert_doc_stub: bool,
@@ -382,6 +384,7 @@ impl Default for SmartKeysSettings {
             select_copied_line: true,
             line_paste_mode: "above".into(),
             escape_on_paste: true,
+            template_string_on_brace: true,
             smart_indent: true,
             insert_doc_stub: true,
             close_javadoc_tags: true,

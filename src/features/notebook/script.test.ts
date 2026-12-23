@@ -40,6 +40,72 @@ describe("notebookToScript", () => {
     );
   });
 
+  const converted = (source: string) =>
+    notebookToScript([{ cellType: "code", source }])
+      .replace(/^# %%\n/, "")
+      .replace(/\n$/, "");
+
+  it("comments assignments from a magic or a shell command", () => {
+    for (const line of [
+      "files = !ls *.csv",
+      'out=!echo "it\'s ("',
+      "t = %timeit -o f()",
+      "a, b = !cat f",
+      "d['k'] = !ls",
+    ])
+      expect(converted(`${line}\nx = 1`)).toBe(`# ${line}\nx = 1`);
+  });
+
+  it("comments help requests that end with a question mark", () => {
+    for (const line of ["df?", "df.head??", "%time?", "x[0]? "])
+      expect(converted(`${line}\nx = 1`)).toBe(`# ${line}\nx = 1`);
+    expect(converted("f(\n  1,\n)?\nx = 1")).toBe("# f(\n#   1,\n# )?\nx = 1");
+  });
+
+  it("comments every line of a command continued with a backslash", () => {
+    expect(converted("!pip install \\\n  numpy \\\n  pandas\nx = 1")).toBe(
+      "# !pip install \\\n#   numpy \\\n#   pandas\nx = 1",
+    );
+    expect(converted("out = !ls \\\n  -la\nx = 1")).toBe("# out = !ls \\\n#   -la\nx = 1");
+    expect(converted("!ls \\")).toBe("# !ls \\");
+  });
+
+  it("keeps a block whose only statement is commented out", () => {
+    expect(converted("try:\n    import x\nexcept ImportError:\n    !pip install \\\n      x\ny = 1")).toBe(
+      "try:\n    import x\nexcept ImportError:\n    pass  # !pip install \\\n#       x\ny = 1",
+    );
+    expect(converted("if a:\n\tn = !nproc")).toBe("if a:\n\tpass  # n = !nproc");
+    expect(converted("\n !ls")).toBe("\n#  !ls");
+    expect(converted("    # why\nif a:\n  !ls")).toBe("    # why\nif a:\n  pass  # !ls");
+  });
+
+  it("keeps the block header in front of a commented assignment", () => {
+    expect(converted("try: f = !ls\nexcept OSError: f = []")).toBe("try: pass  # f = !ls\nexcept OSError: f = []");
+    expect(converted("if (a and\n    b[1:]): f = !ls \\\n  -l\nelse: f = 1")).toBe(
+      "if (a and\n    b[1:]): pass  # f = !ls \\\n#   -l\nelse: f = 1",
+    );
+    expect(converted("if n := g(): f = !ls")).toBe("if n := g(): pass  # f = !ls");
+    expect(converted("f: list = !ls")).toBe("# f: list = !ls");
+  });
+
+  it("leaves Python with the same characters alone", () => {
+    const source = [
+      "ok = a != b",
+      "n %= 3",
+      'url = "http://h/?q=!x"',
+      "s = '= !ls'  # why?",
+      "f(a=1, b='?')",
+      'print(f"{n = !r}")',
+      'doc = """',
+      "x = !ls",
+      "df?",
+      '"""',
+      "z = (a",
+      "  % b)",
+    ].join("\n");
+    expect(converted(source)).toBe(source);
+  });
+
   it("keeps an empty notebook empty", () => {
     expect(notebookToScript([])).toBe("");
   });
