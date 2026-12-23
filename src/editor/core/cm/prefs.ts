@@ -43,6 +43,7 @@ import {
   selectLineStart,
 } from "@codemirror/commands";
 import { markdownImages } from "./markdownImages";
+import { verticalScrollOffset } from "./scrollOffset";
 import { selectionMarks } from "./selectionMarks";
 import { seamlessSelection } from "./selectionLayer";
 import { changeMarkerDisplay, useEditorRegistry } from "@/editor/api";
@@ -1092,6 +1093,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (g.wheelZoom) out.push(wheelZoom);
   out.push(g.dragAndDrop ? textDrag : noTextDrag);
   if (g.caretScroll === "center") out.push(centerCaret);
+  if (g.verticalScrollOffset) out.push(verticalScrollOffset(g.verticalScrollOffset));
   // Before rich-text copy: record selections, but own no-selection line copies and cuts.
   out.push(clipboardHistoryExtension(k));
   out.push(richTextCopyExtension(g.richTextCopy));

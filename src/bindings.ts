@@ -11884,6 +11884,8 @@ export type EditorGeneralSettings = {
 	dragAndDrop?: boolean,
 	/**  When the caret moves out of view: `minimize` scrolling | `center` the caret line. */
 	caretScroll?: string,
+	/**  Lines kept visible above and below the caret when it is scrolled into view. */
+	verticalScrollOffset?: number,
 	/**  Glob patterns (`;`-separated) of files soft-wrapped when `editor.softWrap` is on. */
 	softWrapFiles?: string,
 	/**  Wrapped parts keep the original line's indent. */
