@@ -1037,6 +1037,7 @@ syntax_identifiers                           always             project_host bin
 syntax_identifiers_in_files                  always             project_host bindings async
 syntax_locals                                always             project_host bindings async
 syntax_node_at                               always             project_host bindings async
+syntax_rewrite_at                            always             project_host bindings async
 syntax_structural_ranges                     always             project_host bindings async
 syntax_support                               always             project_host bindings sync
 system_font_families                         always             desktop      bindings async

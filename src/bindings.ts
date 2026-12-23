@@ -3362,6 +3362,18 @@ export const commands = {
 	ancestors: SyntaxNode[],
 } | null, IdeError>(__TAURI_INVOKE("syntax_node_at", { doc, range, request })),
 	/**
+	 *  The statement at `pos` written with the opposite keyword where that reads better (Ruby's
+	 *  `if !a` as `unless a`), or nothing.
+	 */
+	syntaxRewriteAt: (doc: DocId, pos: Pos, request: number | null) => typedError<{
+	/**  The keyword now, e.g. `if`. */
+	from: string,
+	/**  The keyword after `edits`, e.g. `unless`. */
+	to: string,
+	/**  Edits of the document that do not overlap, the keyword's first. */
+	edits: TextEdit[],
+} | null, IdeError>(__TAURI_INVOKE("syntax_rewrite_at", { doc, pos, request })),
+	/**
 	 *  Extend Selection chain plus statement / declaration ranges at `pos`
 	 *  (Move Statement, Complete Statement for languages without a Lezer grammar).
 	 */
@@ -23168,6 +23180,16 @@ export type SyntaxNodeSnapshot = {
 	name: string,
 	range: Range,
 	parent: number | null,
+};
+
+/**  A statement written with another keyword (`rewrite_at`), the meaning unchanged. */
+export type SyntaxRewrite = {
+	/**  The keyword now, e.g. `if`. */
+	from: string,
+	/**  The keyword after `edits`, e.g. `unless`. */
+	to: string,
+	/**  Edits of the document that do not overlap, the keyword's first. */
+	edits: TextEdit[],
 };
 
 /**  Trailing status dot tone shown on a plugin web tab (API 1.23). */
