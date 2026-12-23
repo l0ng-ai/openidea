@@ -1236,6 +1236,7 @@ web_file_api_confirm                         always             desktop      bin
 web_goto                                     always             project_host bindings async
 web_open                                     always             desktop      bindings async
 web_open_html                                trusted            desktop      bindings async
+web_sass_members                             always             project_host bindings async
 web_server_open                              outside_restricted desktop      bindings async
 web_server_start                             outside_restricted desktop      bindings async
 web_server_status                            always             desktop      bindings sync

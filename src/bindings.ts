@@ -3854,6 +3854,11 @@ export const commands = {
 	webOpen: (url: string, browser: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("web_open", { url, browser })),
 	/**  Opens `html`, a page that is no file (an HTTP response), in the default browser. */
 	webOpenHtml: (html: string) => typedError<null, IdeError>(__TAURI_INVOKE("web_open_html", { html })),
+	/**
+	 *  The Sass members `doc` gets through `@use`, `@forward`, `@import` and the bundler's
+	 *  `additionalData`; those it declares itself are the language server's.
+	 */
+	webSassMembers: (doc: DocId) => typedError<SassMember[], IdeError>(__TAURI_INVOKE("web_sass_members", { doc })),
 	/**  Opens the running web IDE server in a browser, signed in with this run's access token. */
 	webServerOpen: (browser: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("web_server_open", { browser })),
 	/**
@@ -20946,6 +20951,20 @@ export type RustSettings = {
 	/**  Extra arguments for rustfmt (rust-analyzer `rustfmt.extraArgs`), space-separated. */
 	rustfmtArgs?: string,
 };
+
+/**  A function, mixin or variable a Sass stylesheet gets from another file. */
+export type SassMember = {
+	kind: SassMemberKind,
+	/**  A variable's name has no `$`. */
+	name: string,
+	/**  What it is reached through (`utils` in `utils.calcSize()`); `None` when it is named directly. */
+	namespace: string | null,
+	/**  The parameters of a function or mixin, or a variable's value. */
+	detail: string,
+	location: Location,
+};
+
+export type SassMemberKind = "function" | "mixin" | "variable";
 
 /**  Input payload for creating or updating an [`AgentAutomation`]. */
 export type SaveAutomationInput = SaveAutomationInput_Serialize | SaveAutomationInput_Deserialize;
