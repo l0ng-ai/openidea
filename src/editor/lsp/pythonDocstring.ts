@@ -174,14 +174,12 @@ function parseFieldLine(line: string): RawFieldLine | null {
   const rest = REST_FIELD.exec(line);
   if (rest) {
     const name = rest[2]!.toLowerCase();
-    if (FIELD_NAMES.has(name))
-      return { style: "rest", name, arg: (rest[3] ?? "").trim(), desc: rest[4] ?? "" };
+    if (FIELD_NAMES.has(name)) return { style: "rest", name, arg: (rest[3] ?? "").trim(), desc: rest[4] ?? "" };
   }
   const epy = EPYTEXT_FIELD.exec(line);
   if (epy) {
     const name = epy[2]!.toLowerCase();
-    if (FIELD_NAMES.has(name))
-      return { style: "epytext", name, arg: (epy[3] ?? "").trim(), desc: epy[4] ?? "" };
+    if (FIELD_NAMES.has(name)) return { style: "epytext", name, arg: (epy[3] ?? "").trim(), desc: epy[4] ?? "" };
   }
   return null;
 }
