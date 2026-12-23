@@ -12,7 +12,7 @@ const XC_CASE_RE = new RegExp(
   String.raw`Test Case '${XC_NAME}' (?:started(?:\.| at \S+ \S+)|(passed|failed|skipped) \((\d+(?:\.\d+)?) seconds\)\.?)$`,
 );
 const XC_ERROR_RE = new RegExp(
-  String.raw`^(?:[^/]*(?<!\b[A-Za-z]:)(?=/))?(.+\.swift):(\d+): error: ${XC_NAME} : (.*)$`,
+  String.raw`^(?:(?![^/]*\b[A-Za-z]:/)[^/]*(?=/))?(.+\.swift):(\d+): error: ${XC_NAME} : (.*)$`,
 );
 /**
  * A record of the event stream, anywhere in a line: a record and its newline are written apart from each
