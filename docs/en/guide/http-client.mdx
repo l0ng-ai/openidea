@@ -40,11 +40,18 @@ Content-Type: application/json
 | Name          | `# @name createUser` or `// @name createUser` (overrides the separator text).                                                                                                         |
 | Comments      | Lines starting with `#` or `//` before the request line and among the headers. Lines in the body are sent as written.                                                                 |
 | Request line  | `METHOD URL [HTTP/version]`, or just a URL for `GET`. Methods: `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS`, `TRACE`, `CONNECT`.                                        |
-| Long URLs     | Indented lines starting with `?`, `&` or `/` continue the URL.                                                                                                                        |
+| Long URLs     | Indented lines starting with `?`, `&` or `/` continue the URL, and so does any indented line after one that ends in `?` or `&`.                                                       |
 | Relative URLs | `GET /path` needs a `Host:` header. A URL without a scheme gets `http://`.                                                                                                            |
 | Headers       | `Name: value` lines up to the first blank line. `Authorization: Basic user password` is sent Base64-encoded.                                                                          |
 | Body          | Everything after the blank line, except a `< {% … %}` block, which is not part of the body and is not run. `< ./file` sends a file's bytes as they are, relative to the `.http` file. |
 | Multipart     | With a `multipart/*` `Content-Type`, body lines are joined with CRLF. Write the boundaries yourself.                                                                                  |
+
+To break a long query or form body into lines, press <kbd>Alt</kbd>+<kbd>Enter</kbd> in it:
+
+- **Put query parameters on separate lines** in the query of a URL. The lines are indented as the file is.
+- **Put form-urlencoded parameters on separate lines** in the body of a request with the `Content-Type` `application/x-www-form-urlencoded`.
+
+The request that is sent stays the same.
 
 ## Variables
 
