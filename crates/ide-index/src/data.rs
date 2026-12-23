@@ -1527,15 +1527,52 @@ mod tests {
         check("loaded and compacted", &compacted, &files);
     }
 
+    fn assert_reads_back(stage: &str, d: &IndexData, files: &[(&str, &[StoredSymbol])]) {
+        for (path, symbols) in files {
+            let read = d.record(d.get(Path::new(path)).unwrap()).symbols;
+            assert_eq!(format!("{read:?}"), format!("{symbols:?}"), "{stage} {path}");
+        }
+    }
+
     #[test]
     fn symbols_read_back_as_they_were_stored() {
         each_stage(|stage, d, files| {
-            for (path, symbols) in files {
-                let read = d.record(d.get(Path::new(path)).unwrap()).symbols;
-                assert_eq!(format!("{read:?}"), format!("{symbols:?}"), "{stage} {path}");
-            }
+            assert_reads_back(stage, d, files);
             assert_consistent(d);
         });
+    }
+
+    #[test]
+    fn a_change_of_only_a_flavor_or_only_a_base_is_stored() {
+        let mut d = IndexData::default();
+        let mut symbols = members();
+        insert_symbols(&mut d, "a.rs", symbols.clone());
+        type Change = fn(&mut [StoredSymbol]);
+        let changes: [(&str, Change); 4] = [
+            ("flavor changed", |s| s[7].flavor = Some(TypeFlavor::Abstract)),
+            ("flavor removed", |s| s[7].flavor = None),
+            ("base changed", |s| s[0].bases[1] = "pkg.Else".into()),
+            ("bases removed", |s| s[0].bases.clear()),
+        ];
+        for (stage, change) in changes {
+            change(&mut symbols);
+            insert_symbols(&mut d, "a.rs", symbols.clone());
+            assert_reads_back(stage, &d, &[("/r/a.rs", &symbols)]);
+        }
+    }
+
+    #[test]
+    fn a_replaced_file_reads_back_before_compaction() {
+        let all = members();
+        let fewer = all[..5].to_vec();
+        let mut d = IndexData::default();
+        insert_symbols(&mut d, "a.rs", all.clone());
+        insert_symbols(&mut d, "b.rs", all.clone());
+        insert_symbols(&mut d, "a.rs", fewer.clone());
+        assert_eq!(d.syms.head.len(), 25, "not compacted");
+        let files: [(&str, &[StoredSymbol]); 2] = [("/r/a.rs", &fewer), ("/r/b.rs", &all)];
+        assert_reads_back("replaced", &d, &files);
+        assert_reads_back("loaded", &reloaded(&d), &files);
     }
 
     #[test]

@@ -1059,6 +1059,9 @@ mod tests {
         assert_eq!(symbols[0].bases, vec!["Base".to_string()], "bases survive the snapshot");
         assert_eq!(symbols[0].flavor, Some(TypeFlavor::Object), "the flavor survives the snapshot");
 
+        let other = Store::open(dir.path(), Path::new("/p"), "fp2").unwrap();
+        assert!(other.load_snapshot().is_none(), "another fingerprint invalidates the snapshot");
+
         store.apply(&[], &[], false).unwrap();
         assert!(store.load_snapshot().is_none(), "a file change invalidates the snapshot");
     }
