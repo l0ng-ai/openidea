@@ -72,6 +72,8 @@ interface ImeComposition {
   before: string;
   /** Selection before the composition, to restore it afterwards. */
   selection: { anchor: number; head: number };
+  /** Whether the composition began in Visual mode (a selection in Normal mode is not Visual). */
+  visual: boolean;
   /** The text the IME committed. */
   ended: string | null;
   timer: ReturnType<typeof setTimeout> | undefined;
@@ -142,6 +144,7 @@ const imeHandlers = EditorView.domEventHandlers({
       to: range.to,
       before: view.state.sliceDoc(range.from, range.to),
       selection: { anchor: range.anchor, head: range.head },
+      visual: !!cm.state.vim.visualMode,
       ended: null,
       timer: undefined,
     });
@@ -233,8 +236,13 @@ function imeNextKey(view: EditorView, text: string): boolean {
 const imeInput = EditorView.inputHandler.of((view, _from, _to, text) => {
   if (imeNextKey(view, text) || vimKeyEcho(view, text)) return true;
   const composition = imeCompositions.get(view);
-  if (!composition) return false;
   const cm = getCM(view);
+  if (!composition) {
+    // Direct IME text outside a composition (Chinese punctuation, emoji, a candidate
+    // committed without preedit) has no Vim Normal-mode meaning.
+    if (cm?.state.vim && !cm.state.vim.insertMode && [...text].some((ch) => ch.charCodeAt(0) > 0x7f)) return true;
+    return false;
+  }
   if (cm?.state.vim && !cm.state.vim.insertMode && cm.state.vimPlugin) {
     cm.state.vimPlugin.useNextTextInput = false;
   }
@@ -284,16 +292,22 @@ const imeCleanup = ViewPlugin.define((view) => ({
 }));
 
 /**
- * Insert mode's IME keys belong to the input method alone: Vim mappings (including insert-mode
- * mappings such as `inoremap jk <Esc>`), the editor keymaps, popups and completion must not act
- * on them, and the key must keep its native default action. Intercept in the capture phase on the
- * editor root, before CodeMirror dispatches the event to its DOM handlers, without preventing
- * the default.
+ * IME keys in Insert and Normal mode belong to the input method alone: Vim mappings (including
+ * insert-mode mappings such as `inoremap jk <Esc>`), the editor keymaps, popups and completion
+ * must not act on them, and the key must keep its native default action. Intercept in the capture
+ * phase on the editor root, before CodeMirror dispatches the event to its DOM handlers, without
+ * preventing the default. Visual mode is left unchanged.
  */
-const imeInsertKeys = ViewPlugin.define((view) => {
+const imeKeyBoundary = ViewPlugin.define((view) => {
   const onKeyDown = (e: KeyboardEvent) => {
     if (!isImeKey(e) || !(e.target instanceof Node) || !view.contentDOM.contains(e.target)) return;
-    if (!getCM(view)?.state.vim?.insertMode) return;
+    const vim = getCM(view)?.state.vim;
+    if (!vim) return;
+    // A Normal-mode composition selects its preedit text, which makes codemirror-vim enter
+    // Visual mode for the duration of the composition; only a composition that began in
+    // Visual mode is left to Vim.
+    const composition = imeCompositions.get(view);
+    if (vim.visualMode && (!composition || composition.visual)) return;
     const control =
       e.target instanceof Element
         ? e.target.closest("input, textarea, select, button, [contenteditable='true']")
@@ -523,7 +537,7 @@ export function vimExtension(ctx?: EditorDocContext): Extension {
   return [
     Prec.highest([
       vimInsert,
-      imeInsertKeys,
+      imeKeyBoundary,
       imeHandlers,
       imeKeydown,
       imeInput,

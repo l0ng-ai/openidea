@@ -498,6 +498,97 @@ describe("Vim engine", () => {
     view.destroy();
   });
 
+  it("drops direct non-ASCII IME text in Normal mode and keeps it in Insert mode", async () => {
+    const view = makeView([vimExtension()]);
+    const cm = getCM(view)!;
+    const typeText = (text: string) => {
+      const { from, to } = view.state.selection.main;
+      const insert = () => view.state.update({ changes: { from, to, insert: text }, userEvent: "input.type" });
+      if (!view.state.facet(EditorView.inputHandler).some((h) => h(view, from, to, text, insert))) {
+        view.dispatch(insert());
+      }
+    };
+    try {
+      view.dispatch({ selection: { anchor: 0 } });
+      typeText("，");
+      typeText("。");
+      typeText("你好");
+      expect(view.state.doc.toString()).toBe("one two\nthree");
+      expect(view.state.selection.main.head).toBe(0);
+      expect(cm.state.vim?.insertMode).toBe(false);
+
+      Vim.handleKey(cm as never, "i", "user");
+      await tick();
+      typeText("，");
+      expect(view.state.doc.toString()).toBe("，one two\nthree");
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("keeps IME keydowns from running Vim commands in Normal mode", async () => {
+    const view = makeView([vimExtension()]);
+    const cm = getCM(view)!;
+    const press = (key: string, code: string, keyCode: number, isComposing: boolean) => {
+      const event = new KeyboardEvent("keydown", { key, code, bubbles: true, cancelable: true, isComposing });
+      Object.defineProperty(event, "keyCode", { get: () => keyCode });
+      view.contentDOM.dispatchEvent(event);
+      return event;
+    };
+    try {
+      Vim.handleKey(cm as never, "x", "user");
+      await tick();
+      expect(view.state.doc.toString()).toBe("ne two\nthree");
+      const head = view.state.selection.main.head;
+
+      const composingJ = press("j", "KeyJ", 229, true);
+      expect(composingJ.defaultPrevented).toBe(false);
+      expect(view.state.selection.main.head).toBe(head);
+
+      const punctuation = press(".", "Period", 229, false);
+      expect(punctuation.defaultPrevented).toBe(false);
+      expect(view.state.doc.toString()).toBe("ne two\nthree");
+      expect(view.state.selection.main.head).toBe(head);
+      expect(cm.state.vim?.insertMode).toBe(false);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("keeps IME keydowns away from Vim when Normal-mode preedit selects its text", async () => {
+    const view = makeView([vimExtension()]);
+    const cm = getCM(view)!;
+    const content = view.contentDOM;
+    const composition = (type: string, data: string) =>
+      content.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+    try {
+      composition("compositionstart", "");
+      view.dispatch({
+        changes: { from: 0, insert: "ni" },
+        selection: { anchor: 0, head: 2 },
+        userEvent: "input.type.compose.start",
+      });
+      expect(cm.state.vim?.visualMode).toBe(true);
+      const event = new KeyboardEvent("keydown", {
+        key: "x",
+        code: "KeyX",
+        bubbles: true,
+        cancelable: true,
+        isComposing: true,
+      });
+      Object.defineProperty(event, "keyCode", { get: () => 229 });
+      content.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(view.state.doc.toString()).toBe("nione two\nthree");
+      composition("compositionend", "");
+      await tick();
+      expect(view.state.doc.toString()).toBe("one two\nthree");
+      expect(cm.state.vim?.visualMode).toBe(false);
+    } finally {
+      view.destroy();
+    }
+  });
+
   it("keeps Normal-mode Vim edits in the document", async () => {
     const transient: boolean[] = [];
     const view = makeView([
