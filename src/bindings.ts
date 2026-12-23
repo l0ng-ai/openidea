@@ -20319,9 +20319,13 @@ export type Renamed = {
 	incomplete: ReferencesIncomplete | null,
 };
 
+/**
+ *  File events carry the edits in their original coordinates and document order, including
+ *  edits still in an open buffer after a save failure.
+ */
 export type ReplaceEvent = 
 /**  A file was changed (`replacements` > 0) or had nothing left to replace. */
-{ type: "file"; path: IpcPath; replacements: number; done: number; total: number } | { type: "failed"; path: IpcPath; message: string; done: number; total: number } | { type: "done"; summary: ReplaceSummary };
+{ type: "file"; path: IpcPath; replacements: number; edits: TextEdit[]; done: number; total: number } | { type: "failed"; path: IpcPath; message: string; edits: TextEdit[]; done: number; total: number } | { type: "done"; summary: ReplaceSummary };
 
 /**  Before / after text of one file for the Replace preview. */
 export type ReplacePreview = {
