@@ -634,9 +634,12 @@ describe("block navigation", () => {
       ],
     });
 
+    const includeName = "shop/nav.html";
+    const includeFrom = PAGE.indexOf(includeName);
     const includeAt = PAGE.indexOf("nav.html");
     expect(await djangoTemplateNavigation(pagePath, PAGE, includeAt)).toMatchObject({
-      from: includeAt,
+      from: includeFrom,
+      to: includeFrom + includeName.length,
       targets: [{ path: "/p/app/templates/shop/nav.html" }],
     });
 
