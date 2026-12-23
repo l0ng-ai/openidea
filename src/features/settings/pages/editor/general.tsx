@@ -1045,6 +1045,12 @@ const SMART_KEYS = editorPage({
       ],
     },
     {
+      title: "YAML",
+      items: [
+        { t: "check", key: `${P}.smartKeys.yamlExpandKeysOnPaste`, label: "Auto expand key sequences upon paste" },
+      ],
+    },
+    {
       title: "Cycle Identifier Case",
       items: [
         { t: "check", key: `${P}.smartKeys.cycleCase.snake`, label: "snake_case" },

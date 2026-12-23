@@ -17,8 +17,8 @@ interface PlainString {
   splitIndent: string | null;
 }
 
-/** Marks a paste split into a `+` concatenation: its lines are indented already. */
-export const splitStringPaste = Annotation.define<boolean>();
+/** Marks a paste whose lines are indented already, such as one split into a `+` concatenation. */
+export const indentedPaste = Annotation.define<boolean>();
 
 /**
  * JavaScript nodes where `"a" + "b"` can stand for a string: anywhere in the node (""), or only
@@ -229,7 +229,7 @@ export function stringClipboard(language: string | undefined): Extension {
         });
         if (!valid || !corrections.length) return tr;
         const changes = ChangeSet.of(corrections, tr.newDoc.length);
-        const annotations = split ? splitStringPaste.of(true) : undefined;
+        const annotations = split ? indentedPaste.of(true) : undefined;
         return [tr, { changes, selection: tr.newSelection.map(changes, 1), annotations, sequential: true }];
       }),
     ),
