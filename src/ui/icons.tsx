@@ -1598,7 +1598,7 @@ const EXT_ICONS = table({
   "file-makefile": "mk mak make",
   "file-cmake": "cmake",
   "file-bazel": "bazel bzl",
-  "file-terraform": "tf tofu tfvars tftest.hcl",
+  "file-terraform": "tf tofu tfvars tfcomponent.hcl tfdeploy.hcl tftest.hcl tfmock.hcl tfquery.hcl",
   "file-hcl": "hcl nomad pkr.hcl",
   "file-http": "http rest",
   "file-regexp": "regexp",

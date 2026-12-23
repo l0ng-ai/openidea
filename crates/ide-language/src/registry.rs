@@ -104,6 +104,12 @@ const BUILTIN: &[(&str, &str)] = &[
     ("strings", include_str!("../../../languages/strings.toml")),
     ("swift", include_str!("../../../languages/swift.toml")),
     ("t4", include_str!("../../../languages/t4.toml")),
+    // Before `terraform`: the later definition wins, so a user's terraform.toml that lists `tftest.hcl` keeps it.
+    ("terraform-deploy", include_str!("../../../languages/terraform-deploy.toml")),
+    ("terraform-mock", include_str!("../../../languages/terraform-mock.toml")),
+    ("terraform-search", include_str!("../../../languages/terraform-search.toml")),
+    ("terraform-stack", include_str!("../../../languages/terraform-stack.toml")),
+    ("terraform-test", include_str!("../../../languages/terraform-test.toml")),
     ("terraform", include_str!("../../../languages/terraform.toml")),
     ("terraform-vars", include_str!("../../../languages/terraform-vars.toml")),
     ("textproto", include_str!("../../../languages/textproto.toml")),
@@ -1823,7 +1829,14 @@ mod tests {
             ("schema.prisma", "prisma"),
             ("main.tf", "terraform"),
             ("prod.tfvars", "terraform-vars"),
+            ("network.tfcomponent.hcl", "terraform-stack"),
+            ("prod.tfdeploy.hcl", "terraform-deploy"),
+            ("tests/web.tftest.hcl", "terraform-test"),
+            ("tests/aws.tfmock.hcl", "terraform-mock"),
+            ("find.tfquery.hcl", "terraform-search"),
             ("job.nomad", "hcl"),
+            ("terragrunt.hcl", "hcl"),
+            ("tfcomponent.hcl", "hcl"),
             ("flake.nix", "nix"),
             ("setup.cfg", "ini"),
             ("app.properties", "properties"),
@@ -2043,6 +2056,16 @@ mod tests {
         assert_eq!(detect(&reg, "/other/notes.txt"), "plaintext");
         assert_eq!(detect(&reg, "/abs/run"), "python");
         assert_eq!(detect(&reg, "/proj/bad.txt"), "plaintext");
+    }
+
+    #[test]
+    fn a_users_terraform_definition_keeps_its_test_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = "id = \"terraform\"\nname = \"OpenTofu\"\nextensions = [\"tf\", \"tofu\", \"tftest.hcl\"]\n";
+        std::fs::write(dir.path().join("terraform.toml"), user).unwrap();
+        let reg = LanguageRegistry::load(Some(dir.path())).unwrap();
+        assert_eq!(detect(&reg, "web.tftest.hcl"), "terraform");
+        assert_eq!(detect(&reg, "aws.tfmock.hcl"), "terraform-mock");
     }
 
     #[test]
