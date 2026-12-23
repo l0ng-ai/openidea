@@ -194,6 +194,9 @@ describe("Python external documentation URLs", () => {
     expect(resolvePythonChain("date.today", bindings)).toBe(`${LIBRARY}datetime.html#datetime.date.today`);
     expect(resolvePythonChain("Iterable", bindings)).toBe(`${LIBRARY}collections.abc.html#collections.abc.Iterable`);
     expect(resolvePythonChain("Map", bindings)).toBe(`${LIBRARY}collections.abc.html#collections.abc.Mapping`);
+    // Names the file doesn't import are its own variables, except the built-ins.
+    expect(resolvePythonChain("random.choice", bindings)).toBeUndefined();
+    expect(resolvePythonChain("dict.get", bindings)).toBe(`${LIBRARY}stdtypes.html#dict.get`);
     expect(resolvePythonChain("system.exit", bindings)).toBe(`${LIBRARY}sys.html#sys.exit`);
     expect(resolvePythonChain("np.array", bindings, [{ prefix: "numpy", url: "https://custom/{name}" }])).toBe(
       "https://custom/array",

@@ -465,7 +465,10 @@ export function resolvePythonChain(
   bindings: ReadonlyMap<string, string>,
   mappings: readonly ExternalDocMapping[] = [],
 ): string | undefined {
-  return resolvePythonExternalDoc(canonicalPythonChain(chain, bindings), mappings);
+  const qname = canonicalPythonChain(chain, bindings);
+  if (bindings.has(chain.split(".")[0]!)) return resolvePythonExternalDoc(qname, mappings);
+  // Without an import, `time.x` or `requests.x` is a variable of the file: only built-ins are known by name.
+  return userDocsUrl(qname, mappings) ?? builtinDocsUrl(qname);
 }
 
 function inLiteral(node: SyntaxNode | null): boolean {
