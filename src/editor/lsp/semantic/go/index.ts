@@ -1,4 +1,5 @@
 import { registerLanguageSemantics, type LanguageSemantics } from "../languages";
+import { goStructLayoutIntentions } from "./structLayout";
 
 const goSemantics: LanguageSemantics = {
   tokenClasses({ type, modifiers, classes }) {
@@ -15,6 +16,7 @@ const goSemantics: LanguageSemantics = {
     }
   },
   isLocal: ({ type, modifiers }) => type === "parameter" || (type === "variable" && !modifiers.includes("readonly")),
+  intentions: goStructLayoutIntentions,
 };
 
 registerLanguageSemantics("go", goSemantics);
