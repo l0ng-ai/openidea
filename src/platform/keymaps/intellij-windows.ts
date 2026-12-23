@@ -402,6 +402,7 @@ export const intellijWindows: Record<string, string[]> = {
   "debug.attachToProcess": ["Ctrl+Alt+F5"],
   "debug.setValue": ["F2"],
   "debug.markObject": ["F11"],
+  "debug.pinToTop": [],
   "debug.moveWatchUp": ["Alt+Shift+Up"],
   "debug.moveWatchDown": ["Alt+Shift+Down"],
   "debug.jumpToTypeSource": ["Shift+F4"],
