@@ -189,7 +189,7 @@ Flask 和 FastAPI 的路由也会建立索引，来源是导入了这两个框�
 
 Laravel 和 Symfony 的路由也会建立索引，来源是声明路由的 PHP 和 YAML 文件（跳过 `vendor`、`node_modules`、Symfony 的 `var`、Laravel 的 `storage` 以及排除的文件夹）：
 
-- Laravel：`routes` 文件夹中的文件以及导入了 `Route` 门面的文件里的 `Route::get` / `post` / `put` / `patch` / `delete` / `options` / `any` / `match` / `view`，还有 `Route::resource` / `apiResource` 及其 `only` 和 `except`。路由外层分组的前缀和控制器会一并计入（`Route::prefix('admin')->group(…)`、`Route::group(['prefix' => …], …)`、`Route::controller(…)`），`routes/api.php` 中的路由位于 `/api` 之下。
+- Laravel：`routes` 文件夹中的文件以及导入了 `Route` 门面的文件里的 `Route::get` / `post` / `put` / `patch` / `delete` / `options` / `any` / `match` / `view` / `redirect`，还有 `Route::resource` / `apiResource` / `singleton` / `apiSingleton`（或它们的列表 `Route::apiResources([…])`）及其 `only`、`except`、`parameters` 和 `shallow`。路由外层分组的前缀和控制器会一并计入（`Route::prefix('admin')->group(…)`、`Route::group(['prefix' => …], …)`、`Route::controller(…)`），`routes/api.php` 中的路由位于 `/api` 之下。
 - Symfony：控制器方法上的 `#[Route]` 属性和 `@Route` 注解，带上类上那个的路径和方法，属性中本地化路由的每个路径各列一条；可调用控制器自身的路由；以及 `config/routes.yaml` 和 `config/routes/*.yaml` 中同时有 `path` 和 `controller` 的路由。
 - 路径只有在运行时才能确定的路由（变量、字符串拼接）会被略过，而不是显示在错误的 URL 下。其他文件添加的前缀无法得知：服务提供者中的 `Route::prefix()`，或带 `prefix` 的 YAML `resource:` 导入。
 - 路径参数写成 `{name}`（Laravel 的 `{user?}` 和 `{post:slug}` 变成 `{user}` 和 `{post}`）。这些路由会出现在随处搜索的 **端点** 标签页中，并在 `.http` 文件里参与补全。
