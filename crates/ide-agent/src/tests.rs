@@ -164,6 +164,8 @@ struct FakeAgent {
     no_native_fork: bool,
     /// Omits `_meta.openidea.rollback` when true.
     no_native_rollback: bool,
+    fails_rollback: bool,
+    observe_file_on_stop: Option<PathBuf>,
     /// Advertises `sessionCapabilities.close` / `session.close` when true.
     advertise_close: bool,
     /// Advertises `sessionCapabilities.options` / `session.options` when true.
@@ -180,6 +182,7 @@ struct FakeAgent {
     fails_steer: bool,
     /// The params of every `_openidea/steer`.
     steers: Mutex<Vec<Value>>,
+    rollbacks: Mutex<Vec<Value>>,
 }
 
 impl FakeAgent {
@@ -524,6 +527,12 @@ impl Handler for FakeAgent {
                 Ok(reply)
             }
             "_openidea/usage_limits" => self.quota.lock().clone().ok_or((codes::METHOD_NOT_FOUND, method.to_owned())),
+            "_openidea/stop_with_commands" => {
+                if let Some(path) = &self.observe_file_on_stop {
+                    self.calls.lock().push(format!("file at stop: {}", std::fs::read_to_string(path).unwrap()));
+                }
+                Ok(json!({}))
+            }
             "_openidea/stop_task" => {
                 self.calls.lock().push(format!("{method} {}", params["taskId"]));
                 Ok(json!({}))
@@ -531,6 +540,12 @@ impl Handler for FakeAgent {
             "_openidea/rollback" | "_openidea/steer" => {
                 let detail = params.get("turns").cloned().unwrap_or_else(|| params["prompt"][0]["text"].clone());
                 self.calls.lock().push(format!("{method} {detail}"));
+                if method == "_openidea/rollback" {
+                    self.rollbacks.lock().push(params.clone());
+                    if self.fails_rollback {
+                        return Err((codes::INTERNAL_ERROR, "rollback failed".into()));
+                    }
+                }
                 if method == "_openidea/steer" {
                     self.steers.lock().push(params.clone());
                     if self.fails_steer {
@@ -787,6 +802,23 @@ impl Handler for FakeAgent {
                         .unwrap();
                     let chosen = answer.pointer("/outcome/optionId").and_then(Value::as_str).unwrap_or("none");
                     self.say(&session, &format!("escalation chose {chosen}"));
+                    return Ok(json!({"stopReason": "end_turn"}));
+                }
+                if text == "explicit ask" {
+                    let peer = self.latest();
+                    let answer: Value = tokio::runtime::Handle::current()
+                        .block_on(peer.request(
+                            "session/request_permission",
+                            json!({"sessionId": session, "toolCall": {"toolCallId": "x1", "title": "cargo test",
+                                "kind": "execute", "rawInput": {"command": "cargo test"}},
+                                "_meta": {"explicitAsk": {"reason": "confirm this command"}},
+                                "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+                                            {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}),
+                            None,
+                        ))
+                        .unwrap();
+                    let chosen = answer.pointer("/outcome/optionId").and_then(Value::as_str).unwrap_or("none");
+                    self.say(&session, &format!("explicit chose {chosen}"));
                     return Ok(json!({"stopReason": "end_turn"}));
                 }
                 if text == "form" {
@@ -5325,6 +5357,321 @@ async fn persistent_project_trust_needs_confirmation_even_with_bypass() {
     mgr.shutdown();
 }
 
+// Observe the handler's answer even when rollback closes its transport.
+fn rollback_permission(task: &Arc<Task>, child: &'static str) -> tokio::task::JoinHandle<Value> {
+    let client = Client::new(task, task.shared.shutdown_epoch(), None);
+    tokio::task::spawn_blocking(move || {
+        let params = json!({"sessionId": child, "toolCall": {"toolCallId": "read", "title": "Read file"},
+            "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}]});
+        client.on_request("session/request_permission", params).unwrap()
+    })
+}
+
+async fn two_turns_with_subagents(
+    mgr: &AgentManager,
+    provider: &str,
+) -> (Arc<Task>, u32, tokio::task::JoinHandle<Value>) {
+    let created = mgr
+        .create(NewAgentTask {
+            prompt: text("silent"),
+            provider: provider.into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let task = mgr.task(&created.id).unwrap();
+    let id = &task.id;
+    wait_for(mgr, id, AgentStatus::Ready).await;
+    let spawn = |parent: Option<&str>, child: &str| {
+        let update = json!({"sessionUpdate": "subagent_update", "sessionId": child,
+            "title": child, "state": {"state": "running"}});
+        task.on_update(parent, &update);
+    };
+    spawn(None, "worker");
+    spawn(Some("worker"), "nested");
+    spawn(None, "finished");
+    task.on_update(
+        None,
+        &json!({"sessionUpdate": "subagent_update", "sessionId": "finished",
+        "state": {"state": "idle", "stopReason": "end_turn"}}),
+    );
+    task.on_update(
+        None,
+        &json!({"sessionUpdate": "session_message", "messageId": "reply",
+        "senderSessionId": "finished", "recipientSessionId": "s1", "content": [{"type": "text", "text": "Found it"}]}),
+    );
+
+    let answer = rollback_permission(&task, "worker");
+    let request = open_requests(mgr, id, 1).await[0];
+    mgr.prompt(id, text("silent"), false).await.unwrap();
+    wait_for(mgr, id, AgentStatus::Ready).await;
+    spawn(None, "dropped");
+    task.on_update(
+        None,
+        &json!({"sessionUpdate": BACKGROUND_TASKS_UPDATE, "tasks": [
+        {"task_id": "job", "task_type": "local_bash", "description": "Check files"}]}),
+    );
+    {
+        let state = task.state.lock();
+        assert_eq!(state.task.background.len(), 1);
+        assert_eq!(state.background_tasks.len(), 1);
+    }
+    assert!(task.permissions.lock().contains_key(&request));
+    (task, request, answer)
+}
+
+fn announce_child(task: &Arc<Task>, parent: Option<&str>, child: &str) {
+    task.on_update(
+        parent,
+        &json!({"sessionUpdate": "subagent_update", "sessionId": child,
+        "title": child, "state": {"state": "running"}}),
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_subagent_no_longer_reaches_the_task() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let _down = ShutDown(&mgr);
+    let (task, _, _kept_answer) = two_turns_with_subagents(&mgr, "codex").await;
+    announce_child(&task, Some("dropped"), "grandchild");
+    let answer = rollback_permission(&task, "grandchild");
+    open_requests(&mgr, &task.id, 2).await;
+    mgr.rollback(&task.id, 1, false).await.unwrap();
+    let snapshot = || {
+        let s = task.state.lock();
+        (
+            s.history.conversation.main.entries.clone(),
+            json!(s.history.conversation.saved_subagents()),
+            s.task.usage.clone(),
+            s.task.title.clone(),
+        )
+    };
+    let before = snapshot();
+    for child in ["dropped", "grandchild"] {
+        task.on_update(Some(child), &agent_chunk("late text"));
+        announce_child(&task, Some(child), "late worker");
+        task.on_update(Some(child), &json!({"sessionUpdate": "usage_update", "used": 900, "size": 1000}));
+        task.on_update(Some(child), &json!({"sessionUpdate": "session_info_update", "title": "late title"}));
+    }
+    announce_child(&task, None, "dropped");
+    for (sender, recipient) in [("grandchild", "worker"), ("worker", "dropped")] {
+        task.on_update(
+            Some("s1"),
+            &json!({"sessionUpdate": "session_message", "messageId": sender,
+            "senderSessionId": sender, "recipientSessionId": recipient,
+            "content": [{"type": "text", "text": "late reply"}]}),
+        );
+    }
+    assert_eq!(snapshot(), before);
+    let timeout = Duration::from_secs(2);
+    assert_eq!(tokio::time::timeout(timeout, answer).await.unwrap().unwrap(), cancelled());
+    let permission = rollback_permission(&task, "dropped");
+    assert_eq!(tokio::time::timeout(timeout, permission).await.unwrap().unwrap(), cancelled());
+    let client = Client::new(&task, task.shared.shutdown_epoch(), None);
+    let form = tokio::task::spawn_blocking(move || {
+        client
+            .on_request(
+                "elicitation/create",
+                json!({
+                    "sessionId": "grandchild", "mode": "form", "message": "Which layout?",
+                    "requestedSchema": {"type": "object", "properties": {"layout": {"type": "string"}}}
+                }),
+            )
+            .unwrap()
+    });
+    assert_eq!(tokio::time::timeout(timeout, form).await.unwrap().unwrap(), json!({"action": "cancel"}));
+    assert_eq!(snapshot(), before);
+    let calls = agent.rollbacks.lock();
+    assert_eq!(calls.len(), 1);
+    let mut ids: Vec<String> =
+        serde_json::from_value(calls[0]["_meta"]["openidea"]["droppedSubagents"].clone()).unwrap();
+    ids.sort();
+    assert_eq!(ids, ["dropped", "grandchild"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_native_rollback_keeps_the_remaining_subagents_messages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let _down = ShutDown(&mgr);
+    let (task, _, _answer) = two_turns_with_subagents(&mgr, "codex").await;
+    mgr.rollback(&task.id, 1, false).await.unwrap();
+    let calls = agent.rollbacks.lock();
+    assert_eq!(calls.len(), 1);
+    assert!(!calls[0].to_string().contains("worker"));
+    let before = mgr.entries(&task.id, None).unwrap();
+    task.on_update(Some("worker"), &agent_chunk("still working"));
+    assert_eq!(mgr.entries(&task.id, None).unwrap(), before);
+    assert!(
+        mgr.entries(&task.id, Some("worker".into()))
+            .unwrap()
+            .contains(&AgentEntry::Agent { text: "still working".into() })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_codex_rollback_keeps_the_subagents_messages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent { fails_rollback: true, ..Default::default() }));
+    let _down = ShutDown(&mgr);
+    let (task, _, _answer) = two_turns_with_subagents(&mgr, "codex").await;
+    announce_child(&task, Some("dropped"), "grandchild");
+    assert!(mgr.rollback(&task.id, 1, false).await.unwrap_err().to_string().contains("rollback failed"));
+    for child in ["dropped", "grandchild"] {
+        task.on_update(Some(child), &agent_chunk("still here"));
+        assert!(
+            mgr.entries(&task.id, Some(child.into()))
+                .unwrap()
+                .contains(&AgentEntry::Agent { text: "still here".into() })
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_rollback_omits_dropped_subagents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let _down = ShutDown(&mgr);
+    let (task, _, _answer) = two_turns_with_subagents(&mgr, "claude").await;
+    mgr.rollback(&task.id, 1, false).await.unwrap();
+    let calls = agent.rollbacks.lock();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].pointer("/_meta/openidea/droppedSubagents").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_session_after_rollback_can_reuse_a_dropped_subagent_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent { no_native_rollback: true, ..Default::default() }));
+    let _down = ShutDown(&mgr);
+    let (task, _, _answer) = two_turns_with_subagents(&mgr, "codex").await;
+    mgr.rollback(&task.id, 1, false).await.unwrap();
+    assert!(task.state.lock().session_id.is_none());
+    mgr.prompt(&task.id, text("silent"), false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    announce_child(&task, None, "dropped");
+    task.on_update(Some("dropped"), &agent_chunk("new worker"));
+    assert!(
+        mgr.entries(&task.id, None)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, AgentEntry::Subagent { id, .. } if id == "dropped"))
+    );
+    assert_eq!(
+        mgr.entries(&task.id, Some("dropped".into())).unwrap(),
+        [AgentEntry::Agent { text: "new worker".into() }]
+    );
+}
+
+async fn check_rollback_stops_subagents(no_native_rollback: bool) {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { no_native_rollback, ..Default::default() });
+    let mgr = manager(tmp.path(), agent.clone());
+    let _down = ShutDown(&mgr);
+    let (task, request, answer) = two_turns_with_subagents(&mgr, "claude").await;
+    let id = &task.id;
+    // A fresh request after the second turn puts the idle task back in NeedsInput.
+    let nested_answer = rollback_permission(&task, "nested");
+    open_requests(&mgr, id, 2).await;
+    wait_for(&mgr, id, AgentStatus::NeedsInput).await;
+    mgr.rollback(id, 1, false).await.unwrap();
+    assert_eq!(agent.calls.lock().iter().any(|c| c == "_openidea/rollback 1"), !no_native_rollback);
+    assert_eq!(task.state.lock().session_id.is_none(), no_native_rollback);
+    let mut parent = None;
+    for child in ["worker", "nested"] {
+        parent = Some(
+            mgr.entries(id, parent)
+                .unwrap()
+                .into_iter()
+                .find_map(|entry| match entry {
+                    AgentEntry::Subagent { id, title, status, ended_ms, .. } if title.as_deref() == Some(child) => {
+                        assert_eq!(status, AgentSubagentStatus::Cancelled, "{child}");
+                        assert!(ended_ms.is_some(), "{child}");
+                        Some(id)
+                    }
+                    _ => None,
+                })
+                .expect("retained subagent card"),
+        );
+    }
+    for reply in [answer, nested_answer] {
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), reply).await.unwrap().unwrap(), cancelled());
+    }
+    assert_eq!(chosen(&mgr, id, request).as_deref(), Some("Cancelled"));
+    {
+        let state = task.state.lock();
+        assert_eq!(state.task.status, AgentStatus::Ready);
+        assert!(state.task.background.is_empty());
+        assert!(state.background_tasks.is_empty());
+    }
+    task.prepare_handoff("codex", &[], task.shared.shutdown_epoch()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_stops_the_subagents_at_work() {
+    check_rollback_stops_subagents(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_to_a_new_session_stops_the_subagents_at_work() {
+    check_rollback_stops_subagents(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rollback_drops_the_last_turns_card_and_preserves_a_finished_reply() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::default());
+    let _down = ShutDown(&mgr);
+    let (task, _, _answer) = two_turns_with_subagents(&mgr, "claude").await;
+    let entries = || mgr.entries(&task.id, None).unwrap();
+    let dropped = |entry: &AgentEntry| matches!(entry, AgentEntry::Subagent { id, .. } if id == "dropped");
+    assert!(entries().iter().any(dropped));
+    mgr.rollback(&task.id, 1, false).await.unwrap();
+    assert!(!entries().iter().any(dropped));
+    assert!(entries().iter().any(|entry| matches!(entry, AgentEntry::Subagent {
+        id, status: AgentSubagentStatus::Done, reply: Some(reply), .. } if id == "finished" && reply == "Found it")));
+}
+
+async fn check_rollback_keeps_work(provider: &str, fails_rollback: bool) {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { fails_rollback, ..Default::default() });
+    let mgr = manager(tmp.path(), agent.clone());
+    let _down = ShutDown(&mgr);
+    let (task, request, answer) = two_turns_with_subagents(&mgr, provider).await;
+    let before = mgr.entries(&task.id, None).unwrap();
+    let result = mgr.rollback(&task.id, 1, false).await;
+    assert!(agent.calls.lock().iter().any(|c| c == "_openidea/rollback 1"));
+    let after = mgr.entries(&task.id, None).unwrap();
+    if fails_rollback {
+        assert!(result.unwrap_err().to_string().contains("rollback failed"));
+        assert_eq!(after, before);
+    } else {
+        assert!(result.unwrap().is_some());
+    }
+    assert!(after.iter().any(|e| matches!(e, AgentEntry::Subagent { id, status: AgentSubagentStatus::Running,
+        ended_ms: None, .. } if id == "worker")));
+    assert_eq!(open_requests(&mgr, &task.id, 1).await, [request]);
+    assert_eq!(task.state.lock().task.background.len(), 1);
+    assert_eq!(task.state.lock().background_tasks.len(), 1);
+    mgr.respond(&task.id, request, Some("yes".into())).unwrap();
+    assert_eq!(answer.await.unwrap()["outcome"]["optionId"], "yes");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_codex_rollback_keeps_the_subagent_and_its_request() {
+    check_rollback_keeps_work("codex", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_native_rollback_closes_nothing() {
+    check_rollback_keeps_work("claude", true).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn forks_rollbacks_and_steering() {
     let tmp = tempfile::tempdir().unwrap();
@@ -6712,6 +7059,55 @@ async fn cursor_approval_choice_applies_before_first_prompt() {
         .await
         .unwrap();
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    mgr.shutdown();
+}
+
+/// The user's own hook or `ask` rule wants the answer: neither a bypass, set before or while
+/// it waits, nor an allowed command gives it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_explicit_ask_waits_for_the_user_in_every_mode() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    mgr.set_security_hook(Arc::new(|| ide_core::settings::AgentSecuritySettings {
+        allowed_commands: vec!["cargo test".into()],
+        blocked_commands: vec![],
+    }));
+    for choice in ["bypass", "ask"] {
+        let task = mgr
+            .create(NewAgentTask {
+                project_root: None,
+                prompt: text("explicit ask"),
+                provider: "cursor".into(),
+                config: vec![AgentConfigChoice { id: config::CURSOR_APPROVAL.into(), value: choice.into() }],
+                isolation: Isolation::Local,
+                base: None,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+        mgr.set_config(&task.id, config::CURSOR_APPROVAL, "bypass".into()).await.unwrap();
+        let entries = mgr.entries(&task.id, None).unwrap();
+        let id = entries
+            .iter()
+            .find_map(|e| match e {
+                AgentEntry::Permission { id, reason: Some(reason), chosen: None, .. }
+                    if reason == "confirm this command" =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{choice}: {entries:?}"));
+        assert!(mgr.task(&task.id).unwrap().permissions.lock().contains_key(&id), "{choice}");
+        mgr.respond(&task.id, id, Some("no".into())).unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        let entries = mgr.entries(&task.id, None).unwrap();
+        assert!(
+            entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == "explicit chose no")),
+            "{choice}: {entries:?}"
+        );
+    }
     mgr.shutdown();
 }
 
@@ -9237,6 +9633,52 @@ async fn rolling_back_to_a_message_puts_back_the_files_as_it_was_sent() {
     }
 }
 
+async fn check_first_turn_command_stop(provider: &str) {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("a.txt", "before");
+    repo.commit("init");
+    let agent = Arc::new(FakeAgent {
+        advertise_close: true,
+        observe_file_on_stop: Some(repo.dir.join("a.txt")),
+        ..Default::default()
+    });
+    let mgr = manager(&repo.dir, agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("Hello"),
+            provider: provider.into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    one_turn(&mgr, &task.id, None, || repo.write("a.txt", "edited")).await;
+    agent.calls.lock().clear();
+    mgr.rollback(&task.id, 0, true).await.unwrap();
+    assert_eq!(repo.read("a.txt"), "before");
+    let calls = agent.calls.lock();
+    let events: Vec<_> = calls
+        .iter()
+        .map(String::as_str)
+        .filter(|s| matches!(*s, "_openidea/stop_with_commands" | "session/close") || s.starts_with("file at stop:"))
+        .collect();
+    if provider == "claude" {
+        assert_eq!(events, ["_openidea/stop_with_commands", "file at stop: edited", "session/close"]);
+    } else {
+        assert_eq!(events, ["session/close"]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_to_a_new_session_stops_the_commands_first() {
+    check_first_turn_command_stop("claude").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_rollback_to_a_new_session_skips_the_claude_stop_request() {
+    check_first_turn_command_stop("codex").await;
+}
+
 fn sized_checkpoint_file(path: &Path, bytes: u64) {
     std::fs::File::create(path).unwrap().set_len(bytes).unwrap();
 }
@@ -10315,6 +10757,51 @@ async fn attention_finished_not_cancelled() {
         "cancelled must not notify finished: {:?}",
         *events.lock()
     );
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn attention_input_for_an_async_question() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let events = Arc::new(Mutex::new(Vec::<AgentEvent>::new()));
+    let sink = events.clone();
+    mgr.subscribe_as("", Arc::new(move |e| sink.lock().push(e)));
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("wait"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Running).await;
+    let handle = mgr.task(&task.id).unwrap();
+    handle.on_update(Some("s1"), &asynchronous_question());
+    assert_eq!(attention_reasons(&events.lock()), [AgentAttentionReason::Input]);
+    assert!(mgr.task_snapshot(&task.id).unwrap().unread);
+    // Delivered again, it is not asked again.
+    handle.on_update(Some("s1"), &asynchronous_question());
+    assert_eq!(attention_reasons(&events.lock()), [AgentAttentionReason::Input]);
+
+    // The turn that ends meanwhile still waits for the answer.
+    events.lock().clear();
+    handle.emit_turn_finished();
+    assert_eq!(attention_reasons(&events.lock()), [AgentAttentionReason::Input]);
+    mgr.answer_question(&task.id, "call-1", None).await.unwrap();
+    events.lock().clear();
+    handle.emit_turn_finished();
+    assert_eq!(attention_reasons(&events.lock()), [AgentAttentionReason::Finished]);
+
+    // History read back asks nothing.
+    events.lock().clear();
+    handle.replaying.store(true, Ordering::Release);
+    let mut replayed = asynchronous_question();
+    replayed["id"] = json!("call-2");
+    handle.on_update(Some("s1"), &replayed);
+    handle.replaying.store(false, Ordering::Release);
+    assert!(attention_reasons(&events.lock()).is_empty());
     mgr.shutdown();
 }
 

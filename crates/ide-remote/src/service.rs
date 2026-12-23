@@ -2,6 +2,7 @@
 //! Shared by IPC commands and project save/delete hooks.
 
 use crate::deploy::{Deployment, FileStamp, SyncEntry, SyncStatus, SyncStep, TransferError, TransferReport, status};
+use crate::local_writes::LocalWrites;
 use crate::mapping::{Excludes, Mappings, ResolvedMapping, posix};
 use crate::target::{
     DEBUG_PARAM, PROBE_NO_FOLDER, RemoteDebug, RemoteRuns, RemoteStart, SyncFn, debug_interpreter, debugpy_probe,
@@ -57,6 +58,7 @@ pub struct RemoteService {
     /// Local copies of remote files, separated by filesystem connection.
     cache: PathBuf,
     edits: Mutex<HashMap<PathBuf, RemoteEdit>>,
+    writes: LocalWrites,
     pub runs: RemoteRuns,
 }
 
@@ -119,7 +121,14 @@ pub fn run_target(settings: &Settings, id: &str) -> IdeResult<RunTarget> {
 
 impl RemoteService {
     pub fn new(ssh: Arc<SshManager>, cache: PathBuf) -> Self {
-        Self { ssh, iroh_fs: OnceLock::new(), cache, edits: Mutex::default(), runs: RemoteRuns::new() }
+        Self {
+            ssh,
+            iroh_fs: OnceLock::new(),
+            cache,
+            edits: Mutex::default(),
+            writes: LocalWrites::default(),
+            runs: RemoteRuns::new(),
+        }
     }
 
     /// Registers the desktop iroh P2P filesystem opener for [`FsConnection::Iroh`].
@@ -199,6 +208,7 @@ impl RemoteService {
             map: &map,
             exclude: &exclude,
             preserve_time: settings.deployment.preserve_timestamps,
+            writes: Some(&self.writes),
             cancel,
         };
         let out = f(&d).await;
@@ -446,13 +456,62 @@ impl RemoteService {
         if settings.deployment.auto_upload == AutoUpload::Never || targets.is_empty() || !path.starts_with(root) {
             return None;
         }
+        Some(self.upload_to_defaults(settings, root, targets, &[path.to_path_buf()]).await)
+    }
+
+    async fn upload_to_defaults(
+        &self,
+        settings: &Settings,
+        root: &Path,
+        targets: Vec<String>,
+        paths: &[PathBuf],
+    ) -> IdeResult<TransferReport> {
         let mut reports = Vec::new();
         for id in targets {
-            let paths = [path.to_path_buf()];
-            let r = self.upload(settings, root, Some(&id), &paths, CancellationToken::new(), &mut |_, _, _| {}).await;
+            let r = self.upload(settings, root, Some(&id), paths, CancellationToken::new(), &mut |_, _, _| {}).await;
             reports.push((id, r));
         }
-        Some(merge_reports(reports))
+        merge_reports(reports)
+    }
+
+    /// The IDE just saved `path`: the watcher's report of that write is not an external change.
+    pub fn note_saved(&self, path: &Path) {
+        self.writes.finish(path);
+    }
+
+    /// Whether changes made outside the IDE are uploaded (automatic upload set to Always).
+    pub fn uploads_external(settings: &Settings) -> bool {
+        settings.deployment.auto_upload == AutoUpload::Always && !default_targets(settings).is_empty()
+    }
+
+    /// After the files `paths` changed on disk: uploads those the IDE did not write itself. Files
+    /// that change during an upload go together in the next one. `None` when nothing applies.
+    pub async fn on_external(
+        &self,
+        settings: &Settings,
+        root: &Path,
+        paths: &[PathBuf],
+    ) -> Option<IdeResult<TransferReport>> {
+        if !Self::uploads_external(settings) {
+            return None;
+        }
+        // A local deployment folder inside the project: its files are uploads themselves.
+        let deployed: Vec<PathBuf> = default_targets(settings)
+            .iter()
+            .filter_map(|id| server(settings, Some(id)).ok())
+            .filter(|server| server.kind == DeploymentType::Local && !server.root_path.is_empty())
+            .map(|server| PathBuf::from(&server.root_path))
+            .filter(|folder| folder != root && folder.starts_with(root))
+            .collect();
+        let changed: Vec<PathBuf> =
+            paths.iter().filter(|path| !deployed.iter().any(|folder| path.starts_with(folder))).cloned().collect();
+        self.writes.add_pending(root, &changed);
+        let _uploading = self.writes.uploading.lock().await;
+        let paths = self.writes.take_pending(root);
+        if paths.is_empty() {
+            return None;
+        }
+        Some(self.upload_to_defaults(settings, root, default_targets(settings), &paths).await)
     }
 
     /// After files were deleted locally: their remote copies too (automatic upload + Delete remote files).
@@ -556,6 +615,7 @@ impl RemoteService {
                         map: &map,
                         exclude: &exclude,
                         preserve_time: true,
+                        writes: None,
                         cancel: CancellationToken::new(),
                     };
                     let started = std::time::Instant::now();

@@ -35,6 +35,7 @@ import { literalBounds } from "./javaLiterals";
 import { jsonBraces, jsonBrackets, jsonColon, jsonComma, jsonPropertyKey, rustMacro, rustSelf } from "./highlight";
 import { jsonEscapes } from "./jsonEscapes";
 import { docCommentTags } from "./docCommentTags";
+import { SCRIPT_RANGE_LANGUAGES, inScriptRange, scriptRangesField } from "./scriptRanges";
 import { COMMENT_HOSTS, withCommentInjections } from "./commentHosts";
 import type { FencedCodeMode } from "./markdown";
 import { sqlEditorLanguage } from "../../sqlEditorLanguage";
@@ -782,6 +783,48 @@ const caseBodyIndent = indentService.of((cx, pos) => {
   return cx.countColumn(before, before.search(/\S|$/)) + cx.unit;
 });
 
+/** Enter after a YAML key with nothing beside it goes to its children's column, else one level past the key. */
+const yamlIndent = indentService.of((cx, pos) => {
+  if (cx.simulatedBreak == null || cx.textAfterPos(pos).trim()) return undefined;
+  const state = cx.state;
+  const line = state.doc.lineAt(pos);
+  const tree = syntaxTree(state);
+  if (tree.length < pos) return undefined;
+  const before = line.text.slice(0, pos - line.from);
+  let end = pos;
+  const node = tree.resolveInner(pos, -1);
+  if (node.name === "Comment") {
+    end = node.from;
+  }
+  while (end > line.from && /[ \t]/.test(state.sliceDoc(end - 1, end))) {
+    end--;
+  }
+  const previousNode = tree.resolveInner(end, -1);
+  const mapping = previousNode.parent?.parent;
+  // In flow mappings such as `{key: …}`, CodeMirror aligns continuations with the first key.
+  if (mapping?.name !== "BlockMapping") return undefined;
+  const keyNode = previousNode.prevSibling;
+  if (
+    previousNode.name === ":" &&
+    previousNode.parent?.name === "Pair" &&
+    keyNode?.name === "Key" &&
+    keyNode.from >= line.from
+  ) {
+    let value = previousNode.nextSibling;
+    while (value?.name === "Comment") value = value.nextSibling;
+    // The key's children are on the lines below: the new line joins them. A block starts right after the `:`.
+    const child = value?.getChild("Pair") ?? value?.getChild("-") ?? value;
+    if (child) return child.from > line.to ? cx.column(child.from, 1) : undefined;
+    return cx.countColumn(before, keyNode.from - line.from) + cx.unit;
+  }
+  // A leading comment can be the mapping's first child. Align with the first pair instead.
+  if (mapping.firstChild?.name === "Comment") {
+    const pairNode = mapping.getChild("Pair");
+    if (pairNode) return cx.column(pairNode.from, 1);
+  }
+  return undefined;
+});
+
 /**
  * Kotlin: Enter after a `when` branch's `->` or an assignment's `=` with nothing after it
  * continues one level deeper (the branch body or the assigned expression follows), as IDEA does.
@@ -822,6 +865,7 @@ const EXTRA_SUPPORT: Record<string, Extension[]> = {
   PHP: [caseBodyIndent],
   JSON: [jsonEscapes],
   Kotlin: [kotlinContinuation],
+  YAML: [yamlIndent],
 };
 
 function patchSupport(desc: LanguageDescription, support: LanguageSupport): LanguageSupport {
@@ -968,6 +1012,25 @@ export function fallbackIndent(language?: string): Extension {
   });
 }
 
+/**
+ * The language data at a position. In a page that embeds a script language (CFML), the line comment
+ * and `/* *\/` belong to the script ranges and the block comment of the definition to the markup,
+ * where a line comment would print on the page.
+ */
+function scriptAwareData(
+  lang: string | undefined,
+  info: LanguageInfo | undefined,
+  data: Record<string, unknown>,
+): (state: EditorState, pos: number) => readonly Record<string, unknown>[] {
+  if (!lang || !SCRIPT_RANGE_LANGUAGES.has(lang) || !info?.lineComment || !info.blockComment) return () => [data];
+  const script = { ...data, commentTokens: { line: info.lineComment, block: { open: "/*", close: "*/" } } };
+  const markup = {
+    ...data,
+    commentTokens: { block: { open: info.blockComment[0], close: info.blockComment[1] } },
+  };
+  return (state, pos) => [inScriptRange(state, pos) ? script : markup];
+}
+
 /** Comment tokens and fallback indentation from the backend definition, below the mode's own data. */
 export function commentTokens(info: LanguageInfo | undefined, language = info?.id, path?: string): Extension {
   const lang = language ?? info?.id;
@@ -984,7 +1047,8 @@ export function commentTokens(info: LanguageInfo | undefined, language = info?.i
     data.commentTokens = tokens;
   }
   if (needsIndent) data.indentOnInput = /^\s*[}\])]$/;
-  const out: Extension[] = [Prec.lowest(EditorState.languageData.of(() => [data]))];
+  const out: Extension[] = [Prec.lowest(EditorState.languageData.of(scriptAwareData(lang, info, data)))];
+  if (hasComments && lang && SCRIPT_RANGE_LANGUAGES.has(lang)) out.push(scriptRangesField);
   if (needsIndent) out.push(Prec.lowest(fallbackIndent(lang)));
   return out;
 }

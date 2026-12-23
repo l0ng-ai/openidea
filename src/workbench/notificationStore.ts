@@ -13,6 +13,8 @@ export type NotificationLevel = "info" | "warning" | "error";
 export interface IdeNotification {
   id: number;
   key?: string;
+  /** What "Don't Show Again" mutes instead of the key or title (see `NotificationService.notify`). */
+  muteId?: string;
   level: NotificationLevel;
   icon?: string;
   title: string;
@@ -64,8 +66,8 @@ export function notificationPrefs(group: string): NotificationPrefs {
 }
 
 /** Stable identifier used when muting a single notification with "Don't Show Again". */
-export function notificationSuppressionId(n: { key?: string; title?: string }): string {
-  return n.key ?? n.title ?? "";
+export function notificationSuppressionId(n: { muteId?: string; key?: string; title?: string }): string {
+  return n.muteId ?? n.key ?? n.title ?? "";
 }
 
 /** A notification muted with "Don't Show Again": matched by `id`, listed by `title` (a catalog key unless `verbatim`). */
@@ -118,7 +120,7 @@ export function restoreInProject(root: string, ids: ReadonlySet<string>): MutedN
 }
 
 /** Muted everywhere or in the open project. */
-export function isMuted(n: { key?: string; title?: string }): boolean {
+export function isMuted(n: Parameters<typeof notificationSuppressionId>[0]): boolean {
   const id = notificationSuppressionId(n);
   if (!id) return false;
   const root = useProject.getState().project?.root;
@@ -127,7 +129,8 @@ export function isMuted(n: { key?: string; title?: string }): boolean {
 
 /** Errors always show; other notifications offer Don't Show Again, which mutes this notification only (Settings › Notifications lists muted ones). */
 export function canSuppress(
-  n: Pick<IdeNotification, "level" | "group" | "key" | "suppressGroupAction"> & Partial<Pick<IdeNotification, "title">>,
+  n: Pick<IdeNotification, "level" | "group" | "muteId" | "key" | "suppressGroupAction"> &
+    Partial<Pick<IdeNotification, "title">>,
 ): boolean {
   return (
     n.suppressGroupAction !== false &&
@@ -143,7 +146,10 @@ export function canSuppressInProject(n: Parameters<typeof canSuppress>[0]): bool
 }
 
 /** `muted` with `n` added, replacing an earlier entry. */
-function withMuted(muted: MutedNotification[], n: { key?: string; title?: string; verbatim?: boolean }) {
+function withMuted(
+  muted: MutedNotification[],
+  n: { muteId?: string; key?: string; title?: string; verbatim?: boolean },
+) {
   const id = notificationSuppressionId(n);
   // The title is kept for Settings: a muted notification never shows again to name itself.
   const entry: MutedNotification = { id, title: n.title || id, verbatim: n.verbatim === true };
@@ -151,10 +157,15 @@ function withMuted(muted: MutedNotification[], n: { key?: string; title?: string
 }
 
 /**
- * "Don't Show Again": mutes this notification by key (or title when it has no
- * key) without changing its group setting (Settings › Notifications lists muted ones).
+ * "Don't Show Again": mutes this notification by its mute id (or key, or title when it has
+ * neither) without changing its group setting (Settings › Notifications lists muted ones).
  */
-export async function suppressKey(n: { key?: string; title?: string; verbatim?: boolean }): Promise<void> {
+export async function suppressKey(n: {
+  muteId?: string;
+  key?: string;
+  title?: string;
+  verbatim?: boolean;
+}): Promise<void> {
   const id = notificationSuppressionId(n);
   if (!id) return;
   const muted = withMuted(mutedNotifications(), n);
@@ -164,7 +175,7 @@ export async function suppressKey(n: { key?: string; title?: string; verbatim?: 
 }
 
 /** "Don't Show Again for This Project": as `suppressKey`, in the open project only. */
-export function suppressKeyInProject(n: { key?: string; title?: string; verbatim?: boolean }): void {
+export function suppressKeyInProject(n: { muteId?: string; key?: string; title?: string; verbatim?: boolean }): void {
   const id = notificationSuppressionId(n);
   const root = useProject.getState().project?.root;
   if (!id || !root) return;
@@ -276,6 +287,7 @@ export function notify(n: Parameters<NotificationService["notify"]>[0]): number 
   const item: IdeNotification = {
     id,
     key: n.key,
+    muteId: n.muteId,
     level: n.level,
     icon: n.icon,
     title: n.title,
@@ -320,6 +332,7 @@ export function recordNotification(n: {
   body?: string;
   group?: string;
   key?: string;
+  muteId?: string;
   icon?: string;
   verbatim?: boolean;
   suppressGroupAction?: boolean;
@@ -331,6 +344,7 @@ export function recordNotification(n: {
   const item: IdeNotification = {
     id,
     key: n.key,
+    muteId: n.muteId,
     level: n.level,
     icon: n.icon,
     title: n.title,

@@ -12,6 +12,7 @@ import DOMPurify from "dompurify";
 import { mathExtension } from "@/editor/lsp/markdownMath";
 import { takeDetachedHtml } from "@/platform/detachedDocument";
 import { opensOtherShare } from "@/platform/paths";
+import { renderBlockquote } from "./alerts";
 import { footnoteExtension, renderFootnotes } from "./footnotes";
 import { yieldPreviewWork } from "./previewTasks";
 
@@ -71,6 +72,7 @@ function previewParser(marker: string, breaks: boolean, blockMath: boolean, foot
     breaks,
     tokenizer: sizedImageTokenizer,
     renderer: {
+      blockquote: renderBlockquote,
       listitem(item) {
         const line = listItemLines.get(item);
         if (line === undefined) return false;

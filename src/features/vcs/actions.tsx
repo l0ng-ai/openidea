@@ -4,6 +4,7 @@ import { commitRepo } from "./multiRoot";
 import { executeAction, registerActions, useRunningActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { loadSettings, useProject } from "@/platform/project";
+import { projectSession } from "@/platform/projectSession";
 import { call, commands } from "@/platform/ipc";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { whileVcsEnabled } from "@/platform/gitEnabled";
@@ -500,9 +501,14 @@ export function registerVcsActions(): () => void {
       icon: "check",
       when: VCS,
       enabled: () => !useCommit.getState().operation,
-      run: ({ arg }) => {
-        if (arg !== "current") openCommit();
-        return checkCommitChanges();
+      run: async ({ arg }) => {
+        if (arg !== "current") {
+          // The dialog chooses the changelist to check.
+          const session = projectSession();
+          await openCommit();
+          if (session !== projectSession()) return;
+        }
+        await checkCommitChanges();
       },
     },
     {
@@ -1320,7 +1326,7 @@ export function registerVcsActions(): () => void {
     },
     {
       id: "vcs.showHistory",
-      title: "Show History for File",
+      title: "Show History",
       category: "Git",
       icon: "history",
       when: VCS,

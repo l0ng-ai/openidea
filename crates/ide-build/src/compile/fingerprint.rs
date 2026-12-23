@@ -41,6 +41,25 @@ fn content_hash(path: &Path) -> IdeResult<String> {
     Ok(hasher.finalize().to_hex().to_string())
 }
 
+/// Whether an output folder holds the resource `path` (relative to the project) with the bytes of
+/// `hash`. The resource folder is a prefix of `path`: the longest rest found in an output is its copy.
+/// Several modules may hold that path; all must have these bytes, or the copy isn't known.
+fn copied_as_is(root: &Path, path: &Path, hash: &str, class_dirs: &[PathBuf]) -> bool {
+    let source = path.extension().is_some_and(|e| ["java", "kt", "groovy", "scala"].iter().any(|s| e == *s));
+    if source || path.is_absolute() {
+        return false;
+    }
+    let mut rest = path.components();
+    while rest.next().is_some() && !rest.as_path().as_os_str().is_empty() {
+        let mut copies =
+            class_dirs.iter().map(|dir| root.join(dir).join(rest.as_path())).filter(|copy| copy.is_file()).peekable();
+        if copies.peek().is_some() {
+            return copies.all(|copy| content_hash(&copy).is_ok_and(|copied| copied == hash));
+        }
+    }
+    false
+}
+
 fn scan(
     root: &Path,
     path: &Path,
@@ -296,8 +315,29 @@ impl LaunchFingerprint {
     pub(super) fn project_dirs(&self) -> impl Iterator<Item = &Path> {
         self.files
             .keys()
-            .filter(|p| p.is_relative() && p.file_name().is_some_and(|n| n == "pom.xml"))
+            .filter(|p| p.is_relative() && p.file_name().and_then(|n| n.to_str()).is_some_and(maven::pom_name_ok))
             .map(|pom| pom.parent().unwrap_or(Path::new("")))
+    }
+
+    /// Whether `current` holds the inputs of a build made from `self` whose classes are in
+    /// `class_dirs`. A plugin that writes a resource again with the same bytes (Sass into
+    /// `src/main/resources`) only advances its mtime, in the build and in the classpath probe
+    /// after it. An edit undone while Maven ran looks the same, so the outputs must hold those
+    /// bytes too; a source file has no such copy and always counts as changed.
+    pub fn same_inputs(&self, current: &Self, root: &Path, class_dirs: &[PathBuf]) -> bool {
+        self.version == current.version
+            && self.parameters == current.parameters
+            && self.files.len() == current.files.len()
+            && self.files.iter().zip(&current.files).all(|((path, old), (current_path, new))| {
+                path == current_path
+                    && (old == new
+                        || match (old, new) {
+                            (Some((old_len, _, Some(old_hash))), Some((len, _, Some(hash)))) => {
+                                old_len == len && old_hash == hash && copied_as_is(root, path, hash, class_dirs)
+                            }
+                            _ => false,
+                        })
+            })
     }
 
     /// Relative paths whose content changed while `(length, mtime)` stayed the same
@@ -400,6 +440,35 @@ mod tests {
             fs::remove_file(root.join(rel)).unwrap();
             assert_ne!(touched, fingerprint(root, &model), "deleted {rel}");
         }
+    }
+
+    #[test]
+    fn a_resource_written_again_with_the_bytes_of_its_output_is_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let model = fixture(root);
+        let classes = [root.join("app/target/classes"), root.join("lib/target/classes")];
+        write(root, "app/src/main/resources/static/site.css", "a {}");
+        let before = fingerprint(root, &model).unwrap();
+        let touch = |rel: &str, secs| {
+            let file = fs::File::options().write(true).open(root.join(rel)).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+        };
+        let same = || before.same_inputs(&fingerprint(root, &model).unwrap(), root, &classes);
+        assert!(same(), "nothing changed");
+
+        touch("app/src/main/resources/static/site.css", 42);
+        assert!(!same(), "no copy in the outputs");
+        write(root, "app/target/classes/static/site.css", "b {}");
+        assert!(!same(), "the outputs hold what an edit undone meanwhile left");
+        write(root, "app/target/classes/static/site.css", "a {}");
+        assert!(same());
+
+        write(root, "app/target/classes/Custom.java", "class Custom {}");
+        touch("lib/code/Custom.java", 42);
+        assert!(!same(), "a source file was written again");
+        write(root, "app/src/main/resources/static/site.css", "c {}");
+        assert!(!same(), "a resource changed");
     }
 
     /// An external tool that keeps the byte length and the mtime (timestamp-preserving

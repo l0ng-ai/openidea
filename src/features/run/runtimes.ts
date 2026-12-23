@@ -55,9 +55,16 @@ export async function locateTools(
   const out = new Map<string, LocatedTool | null | undefined>();
   const todo: string[] = [];
   for (const n of names) {
-    const hit = cache.get(`${near}|${n}`);
+    const key = `${near}|${n}`;
+    const hit = cache.get(key);
     if (hit && now - hit.at < TTL) out.set(n, hit.tool);
-    else todo.push(n);
+    else {
+      if (hit) cache.delete(key);
+      todo.push(n);
+    }
+  }
+  if (cache.size > 512) {
+    for (const [key, entry] of cache) if (now - entry.at >= TTL) cache.delete(key);
   }
   if (!todo.length || !isTauri()) return out;
   let found: Map<string, LocatedTool | null | undefined>;

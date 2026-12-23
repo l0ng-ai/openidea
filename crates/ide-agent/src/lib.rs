@@ -94,6 +94,20 @@ pub fn login_launch_without_project(
     spec.login_launch(cwd, None)
 }
 
+/// The account Claude Code agent `id` is signed in to, without an open project; `None` when unknown.
+pub fn claude_auth_status_without_project(
+    custom_agents_dir: Option<&Path>,
+    secrets: Option<&dyn EnvSecrets>,
+    cwd: &Path,
+    id: &str,
+) -> Option<ClaudeAuthStatus> {
+    let mut specs = provider::load(custom_agents_dir, secrets);
+    if let Some(store) = secrets {
+        model_services::attach(store, &mut specs);
+    }
+    specs.into_iter().find(|p| p.id == id)?.claude_auth_status(cwd)
+}
+
 /// The built-in agent `id` is an instance of, or `id` itself, outside a project.
 pub fn base_provider_id_without_project(custom_agents_dir: Option<&Path>, id: &str) -> String {
     let specs = provider::load(custom_agents_dir, None);
@@ -1534,6 +1548,17 @@ impl TaskState {
         Ok(())
     }
 
+    fn settle_stopped_work(&mut self) -> Vec<(Session, usize)> {
+        let dirty = self.history.conversation.settle(now_ms());
+        self.task.background.clear();
+        self.background_tasks.clear();
+        // A cancelled permission can resume the task while rollback still holds it busy.
+        if matches!(self.task.status, AgentStatus::NeedsInput | AgentStatus::Running) {
+            self.change_status(AgentStatus::Ready, None);
+        }
+        dirty
+    }
+
     fn change_status(&mut self, status: AgentStatus, error: Option<String>) {
         self.task.retry = None;
         if matches!(status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::Archived) {
@@ -1811,6 +1836,8 @@ struct PendingRequest {
     rpc_id: Option<Value>,
     /// The `elicitationId` of a URL-mode elicitation, matched by `elicitation/complete`.
     elicitation_id: Option<String>,
+    /// Only the user may answer it, whatever mode the task is in (see [`security::EXPLICIT_ASK`]).
+    explicit: bool,
     /// Where to send the chosen option id; `None` cancels the request.
     reply: std::sync::mpsc::Sender<Option<String>>,
 }
@@ -2338,6 +2365,12 @@ impl AgentManager {
         self.shared.paths.catalogs.clear_failed_cooldown(&self.shared, id);
         self.shared.clear_limits(id);
         Ok(launch)
+    }
+
+    /// The account Claude Code agent `id` is signed in to; `None` when unknown. Runs its CLI.
+    pub fn claude_auth_status(&self, id: &str) -> Option<ClaudeAuthStatus> {
+        let spec = self.shared.paths.provider_specs().into_iter().find(|p| p.id == id)?;
+        spec.claude_auth_status(&self.shared.paths.project_root)
     }
 
     /// The installs agent `id`'s Executable setting can choose (each with its `--version`,
@@ -4252,13 +4285,30 @@ impl AgentManager {
         };
         if let Some(live) = native_live {
             let drop_turns = (starts.len() - turns as usize) as u32;
+            let mut params = json!({ "sessionId": live.session, "turns": drop_turns });
+            if live.driver == provider::Driver::Codex {
+                let mut s = task.state.lock();
+                let (dropped, resumed) = task.cancel_dropped_requests(&mut s, cut);
+                if !dropped.is_empty() {
+                    params["_meta"] = json!({"openidea": {"droppedSubagents": dropped}});
+                }
+                if resumed {
+                    drop(s);
+                    task.emit_task();
+                }
+            }
             let _: Value = live
                 .peer
-                .request("_openidea/rollback", json!({ "sessionId": live.session, "turns": drop_turns }), None)
+                .request("_openidea/rollback", params, None)
                 .await
                 .map_err(|e| IdeError::internal(task.describe(e)))?;
             let restamped = self.write_rewind(&task, planned).await?;
-            let (first, dir, kept) = {
+            // Claude replaces its process on rollback; Codex keeps its subagents running.
+            let stopped_work = live.driver == provider::Driver::Claude;
+            if stopped_work {
+                task.cancel_permissions();
+            }
+            let (first, dir, kept, dirty) = {
                 let mut s = task.state.lock();
                 let first = match s.history.conversation.main.entries.get(cut) {
                     Some(AgentEntry::User { text, .. }) => {
@@ -4266,17 +4316,25 @@ impl AgentManager {
                     }
                     _ => None,
                 };
+                if live.driver == provider::Driver::Codex {
+                    // A request can arrive while the driver waits for the interrupted turns.
+                    task.cancel_dropped_requests(&mut s, cut);
+                }
                 s.history.conversation.truncate(cut);
+                let dirty = if stopped_work { s.settle_stopped_work() } else { Vec::new() };
                 s.ide_mcp_invocations.retain(|r| r.turn_index > 0 && r.turn_index <= turns);
                 s.task.prompt_suggestions.clear();
                 s.task.updated_ms = now_ms();
                 Self::finish_rewind(&mut s, turns as usize, restamped);
-                (first, task.turn_dir(), s.history.turns.clone())
+                (first, task.turn_dir(), s.history.turns.clone(), dirty)
             };
             drop(guard);
             task.streamed.lock().clear();
             task.persist();
             self.shared.emit(AgentEvent::Truncated { task: id.to_owned(), length: cut as u32 });
+            if !dirty.is_empty() {
+                task.mark_dirty(dirty);
+            }
             task.emit_task();
             self.prune_turn_copies(dir, kept).await;
             // Undoing may have started the agent: it stops again once idle.
@@ -4286,6 +4344,19 @@ impl AgentManager {
         // Dropping every turn, rewinding across an agent switch, or rolling back an agent without
         // native rollback starts a fresh session (seeded with handoff context when turns remain).
         if let Some(live) = task.take_live_for_close() {
+            if live.driver == provider::Driver::Claude {
+                // Commands beyond the reach of close_live could rewrite the files we're about to restore.
+                let stop = live.peer.request::<_, Value>(
+                    "_openidea/stop_with_commands",
+                    json!({ "sessionId": live.session }),
+                    None,
+                );
+                match tokio::time::timeout(Duration::from_secs(10), stop).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => tracing::warn!("stopping Claude commands before rollback: {e}"),
+                    Err(_) => tracing::warn!("timed out stopping Claude commands before rollback"),
+                }
+            }
             close_live(live).await;
         }
         let restamped = self.write_rewind(&task, planned).await?;
@@ -4299,7 +4370,7 @@ impl AgentManager {
             s.pending_model = None;
             s.model_choice += 1;
             s.discovering_model = None;
-            let dirty = if turns == 0 {
+            let mut dirty = if turns == 0 {
                 s.history.conversation = Conversation::default();
                 s.ide_mcp_invocations.clear();
                 s.task.previous_agents.clear();
@@ -4313,6 +4384,7 @@ impl AgentManager {
                 }
                 s.history.conversation.archive_session()
             };
+            dirty.extend(s.settle_stopped_work());
             s.needs_handoff = turns != 0;
             // The fresh session reports its own usage; nothing carries over.
             s.task.usage = None;
@@ -7714,7 +7786,7 @@ impl Task {
         self.persist_for_epoch(epoch);
         self.emit_task();
         if !stopped && next.is_none() {
-            self.emit_attention(AgentAttentionReason::Finished);
+            self.emit_turn_finished();
         }
         if let Some((prompt, scheduled)) = next {
             let task = self.clone();
@@ -7788,6 +7860,22 @@ impl Task {
             event_id: format!("{}:{tag}:{n}", self.id),
             reason,
         });
+    }
+
+    /// A completed turn asks for the user's answer while a question it asked is still open.
+    fn emit_turn_finished(&self) {
+        let open_question = self
+            .state
+            .lock()
+            .history
+            .conversation
+            .main
+            .entries
+            .iter()
+            .rev()
+            .take_while(|entry| !matches!(entry, AgentEntry::User { .. }))
+            .any(|entry| matches!(entry, AgentEntry::Question { chosen: None, .. }));
+        self.emit_attention(if open_question { AgentAttentionReason::Input } else { AgentAttentionReason::Finished });
     }
 
     /// After NeedsInput + optional auto-approve: notify only when the user must still answer.
@@ -8627,7 +8715,7 @@ impl Task {
                         return;
                     }
                     if completed {
-                        self.emit_attention(AgentAttentionReason::Finished);
+                        self.emit_turn_finished();
                     }
                     self.maybe_spawn_auto_judge(epoch);
                     if (self.mcp_reload_pending.swap(false, Ordering::AcqRel)
@@ -10886,6 +10974,9 @@ impl Task {
         let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default();
         let (provider, is_child) = {
             let s = self.state.lock();
+            if s.history.conversation.drops_update(session, kind, update) {
+                return;
+            }
             (s.task.provider.clone(), s.history.conversation.owner(session).is_some())
         };
         let base = self.shared.base_id(&provider);
@@ -11181,6 +11272,9 @@ impl Task {
         let applied = {
             let mut s = self.state.lock();
             let conversation = &mut s.history.conversation;
+            if conversation.drops_update(session, kind, update) {
+                return;
+            }
             let applied = conversation.apply(session, update, now_ms());
             if applied.iter().any(|(owner, index)| {
                 let Some(AgentEntry::Tool { kind, status, .. }) = conversation.main.entries.get(*index) else {
@@ -11194,6 +11288,7 @@ impl Task {
             }
             applied
         };
+        let asked = kind == "user_question" && !applied.is_empty() && !self.replaying.load(Ordering::Acquire);
         self.mark_dirty(applied);
         // A subagent that stopped working no longer waits for what it asked.
         if kind == "subagent_update"
@@ -11208,13 +11303,24 @@ impl Task {
         } else if kind == "user_question" {
             self.persist_soon_for_epoch(epoch);
         }
+        // The turn goes on without an answer, so the status never says that one is waited for.
+        if asked {
+            let marked_unread = !std::mem::replace(&mut self.state.lock().task.unread, true);
+            if marked_unread {
+                self.emit_task();
+            }
+            self.emit_attention(AgentAttentionReason::Input);
+        }
     }
 
     /// Blocks the calling (blocking-pool) thread until the user answers. `rpc_id` is the
     /// request's JSON-RPC id.
     fn ask_permission(self: &Arc<Self>, params: &Value, rpc_id: Option<Value>, epoch: u64) -> Value {
         // Reject before consulting command policies or the session's automatic approvals.
-        if self.shared.shut_down_since(epoch) || self.state.lock().prompt_optimization.is_some() {
+        if self.shared.shut_down_since(epoch) || {
+            let s = self.state.lock();
+            s.prompt_optimization.is_some() || s.history.conversation.is_dropped(params["sessionId"].as_str())
+        } {
             return json!({ "outcome": { "outcome": "cancelled" } });
         }
         let id = self.next_permission.fetch_add(1, Ordering::Relaxed);
@@ -11247,6 +11353,10 @@ impl Task {
         let command = security::extract_command(params);
         // What the card names as the command: not for a request that grants more than running it.
         let shown = command.as_deref().filter(|_| !security::widens_access(params)).map(shown_command);
+        let asked_for = security::explicit_ask(params);
+        let explicit = asked_for.is_some();
+        let reason =
+            asked_for.and_then(|ask| ask["reason"].as_str()).filter(|r| !r.trim().is_empty()).map(str::to_owned);
         let is_judge = self.state.lock().task.batch.as_deref().is_some_and(|b| b.role == AgentBatchRole::Judge);
         if is_judge {
             let reject = options
@@ -11258,6 +11368,7 @@ impl Task {
                 id,
                 title,
                 command: shown,
+                reason,
                 options,
                 questions: Vec::new(),
                 form: None,
@@ -11279,6 +11390,7 @@ impl Task {
                         id,
                         title,
                         command: shown.clone(),
+                        reason,
                         options,
                         questions: Vec::new(),
                         form: None,
@@ -11290,7 +11402,7 @@ impl Task {
                         None => json!({ "outcome": { "outcome": "cancelled" } }),
                     };
                 }
-                security::PolicyDecision::Allowed if !security::widens_access(params) => {
+                security::PolicyDecision::Allowed if !explicit && !security::widens_access(params) => {
                     if let Some(allow) = options
                         .iter()
                         .find(|o| o.kind == "allow_once")
@@ -11304,6 +11416,7 @@ impl Task {
         }
         // Short-circuit bypass approvals without recording a permission entry, flashing NeedsInput, or persisting.
         if !self.cancel_pending.load(Ordering::Acquire)
+            && !explicit
             && questions.is_empty()
             && let Some(option) = options.iter().find(|o| o.kind == "allow_once")
             && config::bypass_approvals(&self.state.lock().task.config)
@@ -11322,6 +11435,7 @@ impl Task {
                     id,
                     title,
                     command: shown,
+                    reason,
                     options: options.clone(),
                     questions,
                     form: None,
@@ -11329,7 +11443,9 @@ impl Task {
                     chosen: None,
                 });
                 let session = s.history.conversation.owner(params.get("sessionId").and_then(Value::as_str));
-                self.permissions.lock().insert(id, PendingRequest { session, rpc_id, elicitation_id: None, reply: tx });
+                self.permissions
+                    .lock()
+                    .insert(id, PendingRequest { session, rpc_id, elicitation_id: None, explicit, reply: tx });
                 s.change_status(AgentStatus::NeedsInput, None);
                 entry
             };
@@ -11432,7 +11548,10 @@ impl Task {
         {
             elicitation::in_schema_order(form, raw);
         }
-        if self.shared.shut_down_since(epoch) || self.state.lock().prompt_optimization.is_some() {
+        if self.shared.shut_down_since(epoch) || {
+            let s = self.state.lock();
+            s.prompt_optimization.is_some() || s.history.conversation.is_dropped(params["sessionId"].as_str())
+        } {
             return Ok(match &parsed {
                 elicitation::Elicitation::Form(form) => elicitation::answer(form, None).0,
                 elicitation::Elicitation::Url(_) => elicitation::answer_url(None).0,
@@ -11466,6 +11585,7 @@ impl Task {
                     id,
                     title,
                     command: None,
+                    reason: None,
                     options: elicitation::options(),
                     questions: questions.clone().unwrap_or_default(),
                     form: form_field,
@@ -11473,7 +11593,9 @@ impl Task {
                     chosen: None,
                 });
                 let session = s.history.conversation.owner(params.get("sessionId").and_then(Value::as_str));
-                self.permissions.lock().insert(id, PendingRequest { session, rpc_id, elicitation_id, reply: tx });
+                self.permissions
+                    .lock()
+                    .insert(id, PendingRequest { session, rpc_id, elicitation_id, explicit: false, reply: tx });
                 s.change_status(AgentStatus::NeedsInput, None);
                 entry
             };
@@ -11556,6 +11678,7 @@ impl Task {
             if let AgentEntry::Permission { id, options, questions, chosen: None, .. } = entry
                 && questions.is_empty()
                 && let Some(option) = options.iter().find(|o| o.kind == "allow_once")
+                && pending.get(id).is_some_and(|request| !request.explicit)
                 && let Some(request) = pending.remove(id)
             {
                 let _ = request.reply.send(Some(option.id.clone()));
@@ -11574,6 +11697,21 @@ impl Task {
         for (_, request) in self.permissions.lock().extract_if(|_, r| &r.session == session) {
             let _ = request.reply.send(None);
         }
+    }
+
+    /// Set Ready here because a cancelled request would otherwise set Running while rollback holds the task busy.
+    fn cancel_dropped_requests(&self, s: &mut TaskState, cut: usize) -> (HashSet<String>, bool) {
+        let dropped = s.history.conversation.subagents_after(cut);
+        let mut pending = self.permissions.lock();
+        let before = pending.len();
+        for (_, request) in pending.extract_if(|_, r| r.session.as_ref().is_some_and(|id| dropped.contains(id))) {
+            let _ = request.reply.send(None);
+        }
+        let resumed = before != 0 && pending.is_empty() && s.task.status == AgentStatus::NeedsInput;
+        if resumed {
+            s.change_status(AgentStatus::Ready, None);
+        }
+        (dropped, resumed)
     }
 
     /// Answers the open request the agent sent with JSON-RPC id `rpc_id` as cancelled: the agent withdrew it.

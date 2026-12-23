@@ -60,6 +60,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   ParameterInfo: "code.parameterInfo",
   CodeCompletion: "code.completion",
   SmartTypeCompletion: "code.smartTypeCompletion",
+  EditorChooseLookupItemReplace: "editor.chooseLookupItemReplace",
   Generate: "code.generate",
   SurroundWith: "code.surroundWith",
   SaveAsTemplate: "code.saveAsLiveTemplate",

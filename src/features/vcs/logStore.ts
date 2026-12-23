@@ -36,7 +36,7 @@ import { chooseLogCommit } from "./CommitChooser";
 import { presentLogGraph } from "./logPresentation";
 import { toggleBookmark, updateBookmarks, useBookmarks } from "@/features/search/bookmarks/store";
 import { commitBookmarkPath, parseCommitBookmark } from "./logBookmarks";
-import { authorLabel, stripSlash } from "./model";
+import { authorLabel, baseName, stripSlash } from "./model";
 import { chooseRepositoryRevision } from "./RevisionChooser";
 import { expandLogAuthors, fetchLogUsers, forgetLogUsers } from "./log/logUsers";
 
@@ -1057,6 +1057,16 @@ export function setLogFilters(patch: Partial<LogFilters>) {
       s.logTabs.find((tab) => tab.id === s.shownLog),
     ),
   }));
+  // The history of a file or folder without its path is the repository's log.
+  useGitLog.setState((s) =>
+    s.filters.path || s.filters.paths?.length || !s.logTabs.some((t) => t.id === s.shownLog && t.kind === "history")
+      ? {}
+      : {
+          logTabs: s.logTabs.map((t) =>
+            t.id === s.shownLog ? { ...t, kind: "log", target: baseName(t.repo ?? t.target) } : t,
+          ),
+        },
+  );
   // History of a file in another repository: that repository's log.
   void reloadLog().then(() => {
     const s = useGitLog.getState();

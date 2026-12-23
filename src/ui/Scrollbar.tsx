@@ -85,7 +85,7 @@ export function Scrollbar({
     const el = target.current;
     if (!el) return;
     const scrollOffset = () => (horizontal ? el.scrollLeft : el.scrollTop);
-    let lastOffset = scrollOffset();
+    let lastOffset: number | null = null;
     let frame = 0;
     const sync = () => {
       geometry.current = layout(el, track.current, thumb.current, horizontal);
@@ -93,13 +93,18 @@ export function Scrollbar({
     const flush = () => {
       frame = 0;
       const offset = scrollOffset();
-      const moved = offset !== lastOffset;
+      const moved = offset !== (lastOffset ?? 0);
       lastOffset = offset;
-      // The size is already tracked by layout and resize observers. During a drag
-      // only the thumb's position changes, and the native scroll event may repeat it.
-      if (drag.current && geometry.current && thumb.current) {
-        if (moved) positionThumb(thumb.current, geometry.current, offset, horizontal);
-      } else sync();
+      const g = geometry.current;
+      // On a scroll only the thumb's position changes: writing the track styles again would
+      // invalidate the layout on each scroll event. The observers miss content that grows without
+      // resizing a child of the scroller, so compare the size; reading the offset already laid out.
+      // The first offset is read here, not in the mount effect, so mounting does not force a layout.
+      if (g && thumb.current && (drag.current || sameSize(el, g, horizontal))) {
+        if (moved || drag.current) positionThumb(thumb.current, g, offset, horizontal);
+      } else {
+        sync();
+      }
       if (horizontal && moved && geometry.current) {
         track.current?.setAttribute("data-active", "");
         scheduleHide();
@@ -127,7 +132,6 @@ export function Scrollbar({
     };
     if (horizontal) el.addEventListener("pointermove", onPointerMove, { passive: true });
     const observer = new ResizeObserver(() => {
-      lastOffset = scrollOffset();
       sync();
     });
     // The scroller's size does not change when its content grows (a Markdown preview reflowing),
@@ -213,6 +217,12 @@ export function Scrollbar({
 }
 
 type Geometry = { range: number; max: number; page: number };
+
+function sameSize(el: HTMLElement, { max, page }: Geometry, horizontal: boolean) {
+  return horizontal
+    ? el.clientWidth === page && el.scrollWidth - page === max
+    : el.clientHeight === page && el.scrollHeight - page === max;
+}
 
 /** Positions the track over `el` and the thumb at its scroll offset; null when nothing scrolls. */
 function layout(

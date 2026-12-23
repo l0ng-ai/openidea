@@ -2,6 +2,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { javascript } from "@codemirror/lang-javascript";
+import { completedSyntaxState } from "@/test/syntax";
 import { expandEmmetAtCaret } from "../emmet/editor";
 import { enclosingTag, expandAt, loadEmmet, syntaxAt, updateTagEdits, type TextEdit } from "../emmet/model";
 
@@ -108,11 +109,13 @@ describe("emmet in JSX", () => {
   function tab(text: string): string | null {
     const at = text.indexOf("|");
     const view = new EditorView({
-      state: EditorState.create({
-        doc: text.replace("|", ""),
-        selection: { anchor: at },
-        extensions: javascript({ jsx: true, typescript: true }),
-      }),
+      state: completedSyntaxState(
+        EditorState.create({
+          doc: text.replace("|", ""),
+          selection: { anchor: at },
+          extensions: javascript({ jsx: true, typescript: true }),
+        }),
+      ),
       parent: document.body,
     });
     views.push(view);

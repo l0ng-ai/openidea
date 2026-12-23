@@ -102,6 +102,7 @@ import { defineProgressBarUiPoint } from "./views/progressBar";
 import { projectDialog, type DialogDecl } from "./views/dialog";
 import { projectRunConfigType, type RunConfigTypeDecl } from "./views/runConfigForm";
 import { projectRunAnything, type RunAnythingDecl } from "./runAnything";
+import { projectUrlHandler, type UrlHandlerDecl } from "./urlHandlers";
 import { registerContentActions } from "./views/contentActions";
 import {
   PluginContentEditor,
@@ -148,6 +149,8 @@ interface MenuDecl {
     | "viewItem.context"
     | "tools"
     | "commit.message"
+    | "changes.context"
+    | "git.log.changes.context"
     | "services.context"
     | "services.toolbar"
     | "database.table.context"
@@ -177,12 +180,21 @@ const CONTEXT_MENUS: Record<string, ContextMenuId> = {
   "searchResults.context": "searchResults",
   "projectView.context": "projectView",
   "editorTab.context": "editorTab",
+  "changes.context": "changes",
+  "git.log.changes.context": "gitLogChanges",
   openIn: "openIn",
   "renderedDoc.context": "renderedDoc",
 };
 
 /** Menus whose entry is tied to a file, so their `when` can test the resource keys. */
-const RESOURCE_MENUS: ReadonlySet<ContextMenuId> = new Set(["projectView", "editorTab", "openIn", "editor"]);
+const RESOURCE_MENUS: ReadonlySet<ContextMenuId> = new Set([
+  "projectView",
+  "editorTab",
+  "openIn",
+  "editor",
+  "changes",
+  "gitLogChanges",
+]);
 
 const contextItems = new Map<string, { pluginId: string; decl: MenuDecl }>();
 let menuSeq = 0;
@@ -228,6 +240,7 @@ export function pluginMenuItems(
   projectView?: ProjectViewMenuContext,
   renderedDoc?: RenderedDocMenuContext,
 ): MenuItem[] {
+  if ((menu === "changes" || menu === "gitLogChanges") && !paths.length) return [];
   const out: MenuItem[] = [];
   const groups = new Map<string, MenuItem[]>();
   const resource = RESOURCE_MENUS.has(menu) ? resourceWhenContext(paths, dirs) : undefined;
@@ -626,9 +639,30 @@ interface StatusDecl {
   command?: string | null;
   align: "left" | "right";
   priority: number;
+  /** API 1.26: while false the item is not shown. */
+  when?: string | null;
 }
 
 function projectStatusBar(pluginId: string, decl: StatusDecl, plugin: PluginInfo | undefined): () => void {
+  if (!decl.when) return declareDeclaredStatusBar(pluginId, decl, plugin);
+  let dispose = () => {};
+  let visible = false;
+  const refresh = () => {
+    const next = evaluateWhen(decl.when ?? undefined);
+    if (next === visible) return;
+    dispose();
+    visible = next;
+    dispose = next ? declareDeclaredStatusBar(pluginId, decl, plugin) : () => {};
+  };
+  const unsubscribe = useContextKeys.subscribe(refresh);
+  refresh();
+  return () => {
+    unsubscribe();
+    dispose();
+  };
+}
+
+function declareDeclaredStatusBar(pluginId: string, decl: StatusDecl, plugin: PluginInfo | undefined): () => void {
   let disposed = false;
   const initialIcon = decl.icon
     ? decl.icon.endsWith(".svg")
@@ -945,6 +979,10 @@ export function defineViewUiPoints(): () => void {
       title: "Commit Checks",
       project: ({ pluginId, decl }) => projectCommitCheck(pluginId, decl),
     }),
+    defineUiPoint<UrlHandlerDecl>("urlHandlers", {
+      title: "URL Handlers",
+      project: (item) => projectUrlHandler(item),
+    }),
     defineTemplateUiPoints(),
   ];
   return () => disposers.reverse().forEach((d) => d());
@@ -1041,7 +1079,17 @@ export function startViewUi(
     registerServiceSelectionItems({ id: "plugins", menu: pluginServiceMenuItems, actions: pluginServiceActions }),
     registerMenuGroup({
       id: "plugins",
-      menus: ["editor", "projectView", "editorTab", "problems", "searchResults", "openIn", "renderedDoc"],
+      menus: [
+        "editor",
+        "projectView",
+        "editorTab",
+        "changes",
+        "gitLogChanges",
+        "problems",
+        "searchResults",
+        "openIn",
+        "renderedDoc",
+      ],
       order: 90,
       virtualProjectFolders: true,
       items: (menu, ctx) => {

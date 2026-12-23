@@ -3,6 +3,7 @@
 //! a subagent session of the thread that spawned it.
 
 mod commands;
+mod powershell;
 mod translate;
 mod trust;
 
@@ -41,6 +42,10 @@ const EXIT_GRACE: Duration = Duration::from_millis(100);
 const TERMINAL_POLL: Duration = Duration::from_secs(3);
 #[cfg(test)]
 const TERMINAL_POLL: Duration = Duration::from_millis(20);
+#[cfg(not(test))]
+const ROLLBACK_WAIT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const ROLLBACK_WAIT: Duration = Duration::from_millis(250);
 /// How long closing the connection waits for codex to stop the background terminals.
 const TERMINAL_CLEAN: Duration = Duration::from_secs(3);
 /// What a thread's name is asked for with, after its first turn.
@@ -276,6 +281,23 @@ struct State {
 }
 
 impl State {
+    /// A stopping subagent can spawn more workers while its turn winds down.
+    fn subagent_tree(&self, roots: &[&str]) -> Vec<String> {
+        let mut pending = roots.to_vec();
+        let mut seen = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if self.threads.get(id).is_some_and(|t| t.parent.is_some()) && seen.insert(id) {
+                pending.extend(
+                    self.threads
+                        .iter()
+                        .filter(|(_, t)| t.parent.as_deref() == Some(id))
+                        .map(|(child, _)| child.as_str()),
+                );
+            }
+        }
+        seen.into_iter().map(str::to_owned).collect()
+    }
+
     fn update_limits(&mut self, snapshot: &Value, partial: bool) -> Option<Value> {
         if !snapshot.is_object() || snapshot["limitId"].as_str().is_some_and(|id| id != "codex") {
             return None;
@@ -322,6 +344,8 @@ struct Thread {
     /// What turns run with (sessions of their own only).
     settings: Option<Settings>,
     cwd: Option<String>,
+    /// Rollback must interrupt any new turn this thread starts.
+    stopping: bool,
     /// The turn running now.
     turn: Option<String>,
     /// The last turn that completed.
@@ -1044,18 +1068,74 @@ impl CodexShim {
     async fn rollback(&self, params: &Value) -> Result<Value, ResponseError> {
         let session = str_param(params, "sessionId")?;
         let turns = params.get("turns").and_then(Value::as_u64).filter(|n| *n > 0).ok_or_else(|| invalid("turns"))?;
-        match self.call("thread/rollback", json!({ "threadId": session, "numTurns": turns })).await {
-            Ok(_) => {}
+        let roots: Vec<&str> = params
+            .pointer("/_meta/openidea/droppedSubagents")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if !roots.is_empty() {
+            self.stop_rollback_threads(&roots).await?;
+        }
+        let result = match self.call("thread/rollback", json!({ "threadId": session, "numTurns": turns })).await {
+            Ok(_) => Ok(()),
             Err(e)
                 if e.code == codes::METHOD_NOT_FOUND
                     || (e.code == codes::INVALID_REQUEST
                         && e.message.contains("unknown variant `thread/rollback`")) =>
             {
-                self.revert(session, turns).await?;
+                self.revert(session, turns).await
             }
-            Err(e) => return Err(e),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = result {
+            self.clear_stopping(&roots);
+            return Err(e);
         }
         Ok(json!({}))
+    }
+
+    /// A failed rollback leaves these subagents in the conversation.
+    fn clear_stopping(&self, roots: &[&str]) {
+        let mut state = self.state.lock();
+        for id in state.subagent_tree(roots) {
+            state.threads.get_mut(&id).unwrap().stopping = false;
+        }
+    }
+
+    /// An interrupted turn can leave a command running in a background terminal.
+    async fn stop_rollback_threads(&self, roots: &[&str]) -> Result<(), ResponseError> {
+        {
+            let mut state = self.state.lock();
+            for id in state.subagent_tree(roots) {
+                let t = state.threads.get_mut(&id).unwrap();
+                t.stopping = true;
+                if let Some(turn) = &t.turn {
+                    self.interrupt(&id, turn);
+                }
+            }
+        }
+        let deadline = Instant::now() + ROLLBACK_WAIT;
+        loop {
+            let stopped = {
+                let state = self.state.lock();
+                let ids = state.subagent_tree(roots);
+                ids.iter().all(|id| state.threads[id].turn.is_none()).then_some(ids)
+            };
+            if let Some(ids) = stopped {
+                self.clean_terminals(&ids).await;
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                self.clear_stopping(roots);
+                return Err(error(
+                    codes::INTERNAL_ERROR,
+                    "Couldn't stop a subagent of the turns being undone. Try again.",
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     /// New Codex versions replace rollback counts with an exclusive turn id.
@@ -1268,6 +1348,9 @@ impl CodexShim {
             return;
         }
         if started {
+            if t.stopping && t.turn.as_deref() != Some(turn) {
+                self.interrupt(session, turn);
+            }
             t.turn = Some(turn.to_owned());
         }
         let Some(p) = t.prompt.as_mut() else { return };
@@ -1521,12 +1604,12 @@ impl CodexShim {
             return;
         }
         let mut state = self.state.lock();
-        if !state.threads.contains_key(parent) {
-            return;
-        }
-        let cwd = state.threads.get(parent).and_then(|t| t.cwd.clone());
+        let Some(p) = state.threads.get(parent) else { return };
+        let cwd = p.cwd.clone();
+        let stopping = p.stopping;
         let known = state.threads.contains_key(child);
         let t = state.threads.entry(child.to_owned()).or_default();
+        t.stopping |= stopping;
         t.parent = Some(parent.to_owned());
         t.cwd = t.cwd.take().or(cwd);
         if !known {

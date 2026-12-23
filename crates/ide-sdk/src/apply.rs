@@ -354,6 +354,11 @@ pub fn maven_command(root: &Path, s: &Settings) -> Option<PathBuf> {
             None => tracing::warn!("Maven daemon is enabled but mvnd was not found; building with mvn"),
         }
     }
+    plain_maven(root, s)
+}
+
+/// [`maven_command`] without the Maven Daemon.
+fn plain_maven(root: &Path, s: &Settings) -> Option<PathBuf> {
     let Some(p) = setting_path(root, &s.languages.java.maven.home) else {
         if root.join("mvnw").is_file() || root.join("mvnw.cmd").is_file() {
             return None;
@@ -1674,6 +1679,14 @@ pub fn configure_server_with_trust(
         path_dirs.push(dir);
     }
 
+    // These import the build by running `mvn` and `gradle` from `PATH` when the project has no
+    // wrapper: give them the ones the IDE's own builds use.
+    if trusted && ["kotlin-lsp", "kotlin-language-server", "metals"].contains(&name) {
+        let gradle = resolve_gradle_command(root, server_root, s, false);
+        let tools = [plain_maven(root, s), Some(gradle).filter(|p| p.is_file())];
+        path_dirs.extend(tools.iter().flatten().filter_map(|tool| tool.parent()).map(Path::to_path_buf));
+    }
+
     if name == "jdtls" {
         // The jdtls launcher forwards `--jvm-arg=` values to the JVM it starts.
         let args = s.languages.java.jdtls_vm_args.split_whitespace().map(|a| format!("--jvm-arg={a}"));
@@ -2755,6 +2768,8 @@ fn sh_quote(s: &str) -> String {
 
 /// Command run in a new terminal to activate the project virtualenv
 /// (Tools › Terminal › "Activate virtualenv"). `shell` must be the resolved PTY shell.
+/// An IDE started from a shell with that environment active passes its variables on, but not the
+/// prompt and functions, and a login shell or a profile may reset `PATH`: activate there too.
 pub fn terminal_activation(root: &Path, s: &Settings, shell: &str) -> Option<String> {
     if !s.languages.python.activate_virtualenv {
         return None;
@@ -2770,9 +2785,6 @@ pub fn terminal_activation(root: &Path, s: &Settings, shell: &str) -> Option<Str
             crate::discover::conda_exe(),
         );
     };
-    if std::env::var_os("VIRTUAL_ENV").is_some_and(|v| Path::new(&v) == venv) {
-        return None;
-    }
     let script = |file: &str| venv.join(bin_dir()).join(file);
     let line = match name.as_str() {
         "fish" => format!("source {}", sh_quote(&script("activate.fish").to_string_lossy())),
@@ -2808,9 +2820,6 @@ pub fn conda_env_prefix(python: &Path) -> Option<PathBuf> {
 /// `CONDA_EXE` or the `conda` on PATH). `name` is the shell's lowercased file stem.
 fn conda_activation(python: &Path, name: &str, conda_exe: Option<PathBuf>, on_path: Option<PathBuf>) -> Option<String> {
     let env = crate::discover::conda_env_home(python).filter(|env| env.join("conda-meta").is_dir())?;
-    if std::env::var_os("CONDA_PREFIX").is_some_and(|p| Path::new(&p) == env) {
-        return None;
-    }
     let is_base = |dir: &Path| dir.join("condabin").is_dir();
     // `<base>/bin/conda`, `<base>/condabin/conda[.bat]`, `<base>\Scripts\conda.exe`.
     let base_of = |exe: PathBuf| exe.parent()?.parent().map(Path::to_path_buf).filter(|b| is_base(b));

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import clsx from "clsx";
 import type { Worktree } from "@/bindings";
 import { choosePath } from "@/platform/choosePath";
+import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -39,8 +40,10 @@ interface WorktreeNode {
   children?: WorktreeNode[];
 }
 
-const folderOf = (node: WorktreeNode) =>
-  node.worktree ? baseName(node.worktree.path.replaceAll("\\", "/")) || node.worktree.path : node.label;
+const worktreeName = (tree: Worktree) => baseName(tree.path.replaceAll("\\", "/")) || tree.path;
+const folderOf = (node: WorktreeNode) => (node.worktree ? worktreeName(node.worktree) : node.label);
+
+const copyText = (text: string) => void writeClipboardText(text).catch(() => undefined);
 
 let measureContext: CanvasRenderingContext2D | null | undefined;
 /** The widest of `texts` in the UI font, so the name and branch columns line up across rows. */
@@ -281,6 +284,25 @@ export function WorktreesPanel({ className, listClassName }: { className?: strin
             kind: "action" as const,
             action: OPEN_WORKTREE_REVIEW,
             arg: selectedReview,
+          },
+        ]
+      : []),
+    ...(current
+      ? [
+          {
+            label: "Copy",
+            icon: "copy" as const,
+            submenu: [
+              { label: "Copy Name", run: () => copyText(worktreeName(current)) },
+              current.branch
+                ? { label: "Copy Branch Name", run: () => copyText(current.branch!) }
+                : {
+                    label: "Copy Revision Number",
+                    disabled: !current.head,
+                    run: () => current.head && copyText(current.head),
+                  },
+              { label: "Copy Path", run: () => copyText(current.path) },
+            ],
           },
         ]
       : []),

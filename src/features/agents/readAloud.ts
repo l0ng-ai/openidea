@@ -4,7 +4,7 @@
  * read as their text. One reply speaks at a time, with the voice and speed of Settings › Agents ›
  * General › Voice; Thai passages use a Thai voice unless the chosen voice is one.
  */
-import { Marked, type Token } from "marked";
+import type { Marked, Token } from "marked";
 import { useEffect, useRef } from "react";
 import { create } from "zustand";
 import { useProject } from "@/platform/project";
@@ -19,7 +19,16 @@ interface ReadAloudState {
 
 export const useReadAloud = create<ReadAloudState>(() => ({ available: false, speaking: null }));
 
-const lexer = new Marked();
+let lexer: Marked | null = null;
+/** The Markdown parser loads on first use: Read Aloud is rare, its parser is not startup code. */
+async function markdownLexer(): Promise<Marked> {
+  if (!lexer) {
+    const { Marked: Parser } = await import("marked");
+    lexer = new Parser();
+  }
+  return lexer;
+}
+
 /** Longer passages are split at sentence ends: some engines stop long utterances early. */
 const MAX_CHUNK = 240;
 const EMOJI = /[\p{Extended_Pictographic}\uFE0F\u200D]/gu;
@@ -69,9 +78,10 @@ function blocks(tokens: Token[], out: string[]) {
 }
 
 /** The passages of a Markdown reply worth reading aloud, one per paragraph or list item. */
-export function speakableParts(markdown: string): string[] {
+export async function speakableParts(markdown: string): Promise<string[]> {
   const out: string[] = [];
-  blocks(lexer.lexer(markdown), out);
+  const parser = await markdownLexer();
+  blocks(parser.lexer(markdown), out);
   return (
     out
       // Emoji would be read out by name ("airplane").
@@ -107,19 +117,23 @@ export function stopReading() {
 }
 
 /** Reads `text` aloud, or stops if it is the reply being read. */
-export function toggleReadAloud(text: string) {
-  if (useReadAloud.getState().speaking === text) stopReading();
-  else readReplyAloud(text);
+export function toggleReadAloud(text: string): Promise<void> {
+  if (useReadAloud.getState().speaking === text) {
+    stopReading();
+    return Promise.resolve();
+  }
+  return readReplyAloud(text);
 }
 
 /** Reads `text` aloud from the start, stopping any other reply. */
-export function readReplyAloud(text: string) {
+export async function readReplyAloud(text: string): Promise<void> {
   const speech = speechSynthesisOrNull();
   if (!speech) return;
   stopReading();
-  const pieces = speakableParts(text).flatMap((p) => chunks(p));
-  if (!pieces.length) return;
   const id = session;
+  const pieces = (await speakableParts(text)).flatMap((p) => chunks(p));
+  // Another reply started or reading stopped while the Markdown parser loaded.
+  if (session !== id || !pieces.length) return;
   const voices = speech.getVoices();
   const agents = useProject.getState().settings?.agents;
   const rate = SPEECH_RATES[agents?.readAloudSpeed ?? "normal"] ?? 1;
@@ -167,6 +181,6 @@ export function useReadAloudWhenFinished(finished: boolean, text: string, enable
     }
     if (!waited.current) return;
     waited.current = false;
-    if (enabled) readReplyAloud(text);
+    if (enabled) void readReplyAloud(text);
   }, [finished, enabled, text]);
 }

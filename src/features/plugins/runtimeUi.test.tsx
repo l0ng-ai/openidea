@@ -6,11 +6,12 @@ import {
   notifyHttpEnvironmentChanged,
   provideAgentsService,
   provideHttpClientEnvironmentService,
+  provideNotificationService,
   useConsoleRules,
 } from "@/workbench/contributions";
 import { MessagesHost } from "@/workbench/messages";
 import { createMemoryPluginsBackend, setPluginsBackend, type PluginsBackend } from "./backend";
-import { handleRuntimeEvent, refreshEventKinds, startRuntimeUi } from "./runtimeUi";
+import { handlePluginRequest, handleRuntimeEvent, refreshEventKinds, startRuntimeUi } from "./runtimeUi";
 
 const URL_FROM_SERVER = "https://example.com/login?state=abc&redirect=https%3A%2F%2Fexample.org%2Fcallback";
 const remote: RemoteSession = {
@@ -276,5 +277,47 @@ describe("HTTP client environment sync with a plugin", () => {
     } finally {
       stop();
     }
+  });
+});
+
+describe("plugin notification muting scope", () => {
+  const notify = vi.fn();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    provideNotificationService({ notify });
+  });
+
+  afterEach(() => {
+    provideNotificationService({ notify: () => {} });
+  });
+
+  it("keys a plugin balloon per plugin so one plugin's mute cannot silence another's", () => {
+    act(
+      () =>
+        void handlePluginRequest({
+          type: "notification",
+          pluginId: "alpha",
+          level: "info",
+          title: "Sync done",
+          body: "ok",
+          actions: [],
+        }),
+    );
+    act(
+      () =>
+        void handlePluginRequest({
+          type: "notification",
+          pluginId: "beta",
+          level: "info",
+          title: "Sync done",
+          body: "ok",
+          actions: [],
+        }),
+    );
+    expect(notify.mock.calls.map((c) => (c[0] as { muteId?: string }).muteId)).toEqual([
+      "plugins:alpha:Sync done",
+      "plugins:beta:Sync done",
+    ]);
   });
 });

@@ -1481,6 +1481,9 @@ fn private_uninstall_retains_failed_secret_cleanup_for_retry() {
         fn set(&self, _: &str, _: &str, _: Option<&str>) -> Result<(), String> {
             Err("keychain locked".into())
         }
+        fn names(&self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
     }
     let f = fixture(Limits::default());
     let id = "test.private-dir";
@@ -1573,6 +1576,9 @@ fn private_uninstall_blocks_inactive_reactivation_during_cleanup() {
             self.entered.wait();
             self.release.wait();
             Ok(())
+        }
+        fn names(&self, _: &str) -> Vec<String> {
+            Vec::new()
         }
     }
     let f = fixture(Limits::default());
@@ -1769,6 +1775,31 @@ async fn granted_agents_start_task_fork_reuses_fork_validation() {
     let err = f.run("misbehave", "start-task", Some(&arg)).unwrap_err();
     assert!(err.contains("unknown claude session"), "{err}");
     host.close_project_detached("main");
+}
+
+/// API 1.26: up to 8 actions on a card (those past 3 go to its More Actions menu). A plugin for
+/// an older API keeps the limit of 4.
+#[test]
+fn api26_allows_eight_actions_per_decoration() {
+    let f = fixture(Limits::default());
+    let pkg = f._tmp.path().join("decorations-old");
+    copy_dir(&sample("decorations"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let old = text.replace("engines.openidea = \"^1.26\"", "engines.openidea = \"^1.25\"");
+    assert_ne!(old, text);
+    std::fs::write(&manifest, old).unwrap();
+    f.install(&pkg);
+    let err = f.run("decorations", "actionable-bad", Some("5 src/notes.txt")).unwrap_err();
+    assert!(err.contains("more than 4 actions per decoration is new in plugin API 1.26"), "{err}");
+    assert!(f.host.decoration_sets().get("decorations").is_none_or(|s| s.is_empty()), "nothing is stored");
+
+    let f = fixture(Limits::default());
+    f.install(&sample("decorations"));
+    f.run("decorations", "actionable-bad", Some("8 src/notes.txt")).unwrap();
+    let sets = f.host.decoration_sets();
+    let labels: Vec<_> = sets["decorations"][0].items[0].actions.iter().map(|a| a.label.as_str()).collect();
+    assert_eq!(labels, ["A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7"]);
 }
 
 /// API 1.21: a pre-1.21 `engines.openidea` is refused by `require_api`, not trapped.
@@ -5225,6 +5256,9 @@ fn uninstalling_deletes_the_plugins_secrets() {
             };
             Ok(())
         }
+        fn names(&self, plugin: &str) -> Vec<String> {
+            self.0.lock().keys().filter(|(p, _)| p == plugin).map(|(_, n)| n.clone()).collect()
+        }
     }
     let f = fixture(Limits::default());
     let keychain = Arc::new(Keychain::default());
@@ -5234,6 +5268,90 @@ fn uninstalling_deletes_the_plugins_secrets() {
     assert!(keychain.get("test.ai-completion", "api-key").is_some());
     f.host.uninstall("test.ai-completion").unwrap();
     assert!(keychain.0.lock().is_empty(), "{:?}", keychain.0.lock().keys().collect::<Vec<_>>());
+}
+
+/// A declared secret group takes runtime entries: `group/id` names are stored,
+/// listed by `secrets`, refused when the group or the entry is not declared,
+/// and removed with the plugin.
+#[test]
+fn secret_groups_store_list_and_clean_up() {
+    #[derive(Default)]
+    struct Keychain(Mutex<std::collections::HashMap<(String, String), String>>);
+
+    impl SecretStore for Keychain {
+        fn get(&self, plugin: &str, name: &str) -> Option<String> {
+            self.0.lock().get(&(plugin.into(), name.into())).cloned()
+        }
+        fn set(&self, plugin: &str, name: &str, value: Option<&str>) -> Result<(), String> {
+            let key = (plugin.to_owned(), name.to_owned());
+            match value {
+                Some(v) => self.0.lock().insert(key, v.into()),
+                None => self.0.lock().remove(&key),
+            };
+            Ok(())
+        }
+        fn names(&self, plugin: &str) -> Vec<String> {
+            self.0.lock().keys().filter(|(p, _)| p == plugin).map(|(_, n)| n.clone()).collect()
+        }
+    }
+
+    let f = fixture(Limits::default());
+    let keychain = Arc::new(Keychain::default());
+    f.host.set_secret_store(keychain.clone());
+    let pkg = f._tmp.path().join("grouped");
+    copy_dir(&sample("ai-completion"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        manifest,
+        format!("{text}\n[[contributes.secretGroups]]\nname = \"credential\"\nlabel = \"Connection passwords\"\n"),
+    )
+    .unwrap();
+    let old = f._tmp.path().join("grouped-old");
+    copy_dir(&pkg, &old);
+    let gated = std::fs::read_to_string(old.join("plugin.toml")).unwrap().replace("^1.26", "^1.25");
+    std::fs::write(old.join("plugin.toml"), gated).unwrap();
+    let refused = f.host.install_from_dir(&old, &Consent::default());
+    assert!(format!("{refused:?}").contains("new in plugin API 1.26"), "{refused:?}");
+    f.install(&pkg);
+    let id = "test.ai-completion";
+    f.host.set_secret(id, "credential/one", Some("pw-1")).unwrap();
+    f.host.set_secret(id, "credential/two", Some("pw-2")).unwrap();
+    assert!(f.host.set_secret(id, "other/one", Some("x")).is_err(), "undeclared group");
+    assert!(f.host.set_secret(id, "credential/", Some("x")).is_err(), "empty entry");
+    assert!(f.host.set_secret(id, "credential/a/b", Some("x")).is_err(), "nested entry");
+    assert!(f.host.set_secret(id, "nope", Some("x")).is_err(), "undeclared secret");
+    let list = f.host.secrets(id).unwrap();
+    assert!(list.contains(&("credential/one".to_owned(), true)));
+    assert!(list.contains(&("credential/two".to_owned(), true)));
+    assert!(list.contains(&("api-key".to_owned(), false)));
+    f.host.set_secret(id, "credential/one", None).unwrap();
+    assert!(!f.host.secrets(id).unwrap().iter().any(|(n, _)| n == "credential/one"));
+    f.host.uninstall(id).unwrap();
+    assert!(keychain.0.lock().is_empty(), "entries outlive the plugin: {:?}", keychain.0.lock());
+}
+
+/// One plugin stores at most `MAX_SECRETS_PER_PLUGIN` secrets, group entries
+/// included; a new entry past the ceiling is refused, an overwrite still works.
+#[test]
+fn secret_groups_are_capped_per_plugin() {
+    let f = fixture(Limits::default());
+    let pkg = f._tmp.path().join("capped");
+    copy_dir(&sample("ai-completion"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        manifest,
+        format!("{text}\n[[contributes.secretGroups]]\nname = \"credential\"\nlabel = \"Connection passwords\"\n"),
+    )
+    .unwrap();
+    f.install(&pkg);
+    let id = "test.ai-completion";
+    for i in 0..MAX_SECRETS_PER_PLUGIN {
+        f.host.set_secret(id, &format!("credential/{i}"), Some("x")).unwrap();
+    }
+    assert!(f.host.set_secret(id, "credential/over", Some("x")).is_err(), "ceiling not enforced");
+    f.host.set_secret(id, &format!("credential/{}", MAX_SECRETS_PER_PLUGIN - 1), Some("y")).unwrap();
 }
 
 /// Plugin API 1.0 leaves room to grow: event kinds are names, and the editor
@@ -6082,6 +6200,17 @@ fn endpoint_exports_refresh_matching_files_and_follow_plugin_lifecycle() {
     assert!(paths().is_empty());
     std::fs::write(&routes, "/enabled\n").unwrap();
     f.host.set_enabled(id, true).unwrap();
+    assert_eq!(paths(), ["/enabled"]);
+    // What a window asked for while the plugin was away was empty: it is told again afterwards.
+    f.take_events();
+    f.host.reload(id).unwrap();
+    let events = f.take_events();
+    let last = |matches: fn(&PluginEvent) -> bool| events.iter().rposition(|(_, e)| matches(e)).unwrap();
+    assert!(
+        last(|e| matches!(e, PluginEvent::EndpointsChanged { .. }))
+            > last(|e| matches!(e, PluginEvent::CommandsChanged)),
+        "{events:?}"
+    );
     assert_eq!(paths(), ["/enabled"]);
     f.take_events();
     assert!(f.run(id, "crash", None).is_err());
@@ -8707,7 +8836,7 @@ fn actionable_decoration_bounds_are_enforced() {
     let f = fixture(Limits::default());
     f.install(&sample("decorations"));
     for (mode, needle) in [
-        ("five", "4 actions"),
+        ("9", "at most 8 actions"),
         ("empty-label", "label"),
         ("big-label", "label"),
         ("control-label", "label"),
@@ -8864,19 +8993,29 @@ struct GroupFixture {
 
 impl GroupFixture {
     fn new() -> Self {
+        Self::with(false)
+    }
+
+    /// `alpha` opened as a project with `beta` attached to it: `root` is `alpha`.
+    fn attached() -> Self {
+        Self::with(true)
+    }
+
+    fn with(attached: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let base = ide_core::canonicalize(tmp.path()).unwrap();
-        let (root, alpha, beta) = (base.join("workspace"), base.join("alpha"), base.join("beta"));
+        let (alpha, beta) = (base.join("alpha"), base.join("beta"));
+        let root = if attached { alpha.clone() } else { base.join("workspace") };
         let inner = alpha.join("inner");
         for dir in [alpha.join("src"), inner.join("mappers"), beta.join("src")] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        ide_workspace::workspace::Workspace::save(
-            &root,
-            "Group",
-            vec![alpha.clone(), inner.clone(), beta.clone()],
-            true,
-        )
+        if attached {
+            ide_workspace::workspace::Workspace::attach(&root, "Alpha", vec![alpha.clone(), beta.clone()])
+        } else {
+            let members = vec![alpha.clone(), inner.clone(), beta.clone()];
+            ide_workspace::workspace::Workspace::save(&root, "Group", members, true)
+        }
         .unwrap();
         std::fs::write(alpha.join("src/needle.php"), "alpha needle\n").unwrap();
         std::fs::write(inner.join("mappers/route.idx"), "def route:item\nref route:item\n").unwrap();
@@ -9028,6 +9167,35 @@ fn project_search_reaches_workspace_members() {
     assert!(!own.contains("needle.php"), "{own}");
     // What is outside every root is never found.
     assert!(!search(&f.root, "top secret").contains("secret.txt"));
+}
+
+/// The same holds for projects attached to an open one, whose own root comes first in
+/// the workspace.
+#[test]
+fn attached_projects_are_reached_like_workspace_members() {
+    let f = GroupFixture::attached();
+    let host = HostWorkspace(Arc::downgrade(&f.host));
+    assert_eq!(f.listed_roots(), [f.alpha.clone(), f.beta.clone()]);
+    assert_eq!(host.member_roots(&f.root), std::slice::from_ref(&f.beta));
+
+    f.install(&sample("path-events"));
+    let notes = f.beta.join("src/Notes.txt");
+    let project =
+        |path: &Path| f.run("test.path-events", "project", Some(path.to_str().unwrap()), None).unwrap().unwrap();
+    assert_eq!(project(&f.alpha.join("src/needle.php")), to_ipc(&f.alpha));
+    assert_eq!(project(&notes), to_ipc(&f.beta));
+
+    f.install(&misbehave_pkg());
+    assert_eq!(f.run("misbehave", "read", Some(notes.to_str().unwrap()), None).unwrap().unwrap(), "beta needle\n");
+    let outside = f.base.join("secret.txt");
+    let err = f.run("misbehave", "read", Some(outside.to_str().unwrap()), None).unwrap_err();
+    assert!(err.contains("outside the project root"), "{err}");
+
+    f.install(&sample("api14"));
+    let search = |root: &Path| f.run("api14", "search-text", Some("needle"), Some(root)).unwrap().unwrap();
+    let all = search(&f.root);
+    assert!(all.contains("needle.php") && all.contains("Notes.txt"), "{all}");
+    assert!(!search(&f.beta).contains("needle.php"));
 }
 
 /// The document-indexer covers member files: discovery offers them, indexing

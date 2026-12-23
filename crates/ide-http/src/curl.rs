@@ -12,9 +12,16 @@ use crate::PreparedRequest;
 use crate::body::BodyChunk;
 
 /// `req` as a cURL command line, one option per line (POSIX shell quoting). Binary files of the
-/// body are read by their path, relative to the request file.
-pub fn to_curl(req: &PreparedRequest) -> String {
+/// body are read by their path, relative to the request file. `--insecure` without `verify_certificate`.
+pub fn to_curl(req: &PreparedRequest, verify_certificate: bool) -> String {
     let mut parts = vec![format!("curl -X {} {}", req.method, quote(&req.url))];
+    // cURL takes `[1-3]` and `{a,b}` in a URL as patterns for several URLs.
+    if req.url.contains(['[', ']', '{', '}']) {
+        parts.push("--globoff".to_owned());
+    }
+    if !verify_certificate {
+        parts.push("--insecure".to_owned());
+    }
     for (k, v) in &req.headers {
         parts.push(format!("-H {}", quote(&format!("{k}: {v}"))));
     }
@@ -56,6 +63,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_unchecked_certificate_is_insecure_in_curl() {
+        let req =
+            PreparedRequest { name: None, method: "GET".into(), url: "https://h/".into(), headers: vec![], body: None };
+        assert_eq!(to_curl(&req, false), "curl -X GET 'https://h/' \\\n  --insecure");
+    }
+
+    #[test]
+    fn brackets_in_a_url_are_not_patterns_in_curl() {
+        for url in ["https://h/?filter[id]=1", "https://h/?id={1,2}"] {
+            let req =
+                PreparedRequest { name: None, method: "GET".into(), url: url.into(), headers: vec![], body: None };
+            let curl = to_curl(&req, true);
+            assert_eq!(curl, format!("curl -X GET '{url}' \\\n  --globoff"));
+            // And back.
+            assert_eq!(from_curl(&curl).unwrap(), format!("GET {url}\n"));
+        }
+    }
+
+    #[test]
     fn a_prepared_request_becomes_a_quoted_curl_command() {
         let req = PreparedRequest {
             name: None,
@@ -65,11 +91,11 @@ mod tests {
             body: Some("{\"name\": \"O'Brien\"}".into()),
         };
         assert_eq!(
-            to_curl(&req),
+            to_curl(&req, true),
             "curl -X POST 'https://api.example.com/users?q=a b' \\\n  -H 'Content-Type: application/json' \\\n  --data-raw '{\"name\": \"O'\\''Brien\"}'"
         );
         // And back.
-        let http = from_curl(&to_curl(&req)).unwrap();
+        let http = from_curl(&to_curl(&req, true)).unwrap();
         assert_eq!(
             http,
             "POST https://api.example.com/users?q=a b\nContent-Type: application/json\n\n{\"name\": \"O'Brien\"}\n"

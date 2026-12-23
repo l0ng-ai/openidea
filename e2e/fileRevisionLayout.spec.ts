@@ -31,7 +31,11 @@ test("the file revision chooser previews commit messages and compares the select
       },
     ];
     window.__ipc.handlers.vcs_log_details_batch = () => [
-      { message: "Update reviewed totals\n\nUse the totals reviewed by the release team." },
+      {
+        message: "Update reviewed totals\n\nUse the totals reviewed by the release team.",
+        containingBranches: [],
+        signature: "N",
+      },
     ];
     window.__ipc.handlers.vcs_file_at = () => "val reviewedTotal = 28\n";
     window.__ipc.handlers.vcs_file_mode = () => "100644";

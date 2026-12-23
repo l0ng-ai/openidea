@@ -4,7 +4,7 @@
 
 use crate::{
     AcpImportOutcome, AgentCommandReadOnlyReason, AgentExecutable, AgentExecutables, AgentIcon, AgentProvider,
-    AgentSource, CustomAgentInput, EnvSecrets, GhAuthAccount,
+    AgentSource, ClaudeAuthStatus, CustomAgentInput, EnvSecrets, GhAuthAccount,
 };
 use ide_core::{IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
@@ -101,14 +101,14 @@ fn read_icon(file: &str) -> IdeResult<String> {
 /// `(id, name, driver, command line, sign-in hint)`. npm adapters are pinned so a
 /// session's protocol does not change under the user.
 const BUILTIN: &[(&str, &str, Driver, &[&str], &str)] = &[
-    ("claude", "Claude Code", Driver::Claude, &["claude"], "Run `claude` in a terminal and sign in."),
+    ("claude", "Claude Code", Driver::Claude, &["claude"], "Run `claude auth login` in a terminal."),
     ("codex", "Codex", Driver::Codex, &["codex", "app-server"], "Run `codex login` in a terminal."),
     (
         "claude-acp",
         "Claude Code (ACP)",
         Driver::Acp,
         &["npx", "-y", "@agentclientprotocol/claude-agent-acp@0.97.0"],
-        "Run `claude` in a terminal and sign in.",
+        "Run `claude auth login` in a terminal.",
     ),
     (
         "codex-acp",
@@ -329,7 +329,7 @@ impl ProviderSpec {
         };
 
         if let Some((separate_cmd, separate_args)) = match self.base_id() {
-            "claude-acp" => Some(("claude", &[][..])),
+            "claude-acp" => Some(("claude", &["auth", "login"][..])),
             "codex-acp" => Some(("codex", &["login"][..])),
             "vibe" => Some(("vibe", &[][..])),
             _ => None,
@@ -364,6 +364,29 @@ impl ProviderSpec {
         let resolved = self.clone().resolve_launch(cwd, true, pick_newest);
         let program = resolve_exe(&resolved.command, &resolved.env)?;
         Some(LoginLaunch { program, args, env: resolved.env.into_iter().collect() })
+    }
+
+    /// Asks Claude Code which account its sessions use, with the executable and environment
+    /// Sign In runs. `None` when that is unknown, and with a model service, whose key sessions
+    /// use instead of the account.
+    pub(crate) fn claude_auth_status(&self, cwd: &Path) -> Option<ClaudeAuthStatus> {
+        if self.base_id() != "claude" || self.service.is_some() {
+            return None;
+        }
+        let mut launch = self.resolve_login(cwd, None, true)?;
+        launch.args = vec!["auth".into(), "status".into()];
+        let mut env = launch.env.into_iter().collect();
+        crate::node_runtime::prepare(&self.name, &mut launch.program, &mut launch.args, &mut env, cwd).ok()?;
+        let mut cmd = std::process::Command::new(&launch.program);
+        cmd.args(&launch.args).current_dir(cwd).envs(ide_core::process::shell_env_in(cwd)).envs(env);
+        ide_core::process::prepare_tool(&mut cmd, None);
+        let out = crate::native::bounded_command_output(
+            ide_core::process::own_group(&mut cmd)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped()),
+        )?;
+        out.status.success().then(|| parse_claude_auth_status(&out.stdout)).flatten()
     }
 
     pub(crate) fn can_sign_in(&self, cwd: &Path, terminal_auth_args: Option<&[String]>) -> bool {
@@ -427,6 +450,17 @@ pub struct LoginLaunch {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+}
+
+fn parse_claude_auth_status(stdout: &[u8]) -> Option<ClaudeAuthStatus> {
+    let status: Value = serde_json::from_slice(stdout).ok()?;
+    let text =
+        |key: &str| status.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    Some(ClaudeAuthStatus {
+        signed_in: status.get("loggedIn")?.as_bool()?,
+        email: text("email"),
+        organization: text("orgName"),
+    })
 }
 
 fn builtin_login_args(builtin: &ProviderSpec) -> Option<Vec<String>> {
@@ -1681,6 +1715,8 @@ mod tests {
             assert!(builtin_login_args(&spec).is_some(), "{}: {}", spec.id, spec.login_hint);
         }
         let args = |id: &str| builtin_login_args(&builtin_spec(id).unwrap()).unwrap();
+        // Bare `claude` opens a session that never exits when an account is already signed in.
+        assert_eq!(args("claude"), ["auth", "login"]);
         assert_eq!(args("copilot"), ["login"]);
         assert_eq!(args("goose"), ["configure"]);
         assert_eq!(args("hermes"), ["model"]);
@@ -2728,7 +2764,7 @@ github.com
         assert_eq!(work.base.as_deref(), Some("claude"));
         assert!(!work.can_duplicate && !work.can_check_cli_update && !work.command_editable);
         assert_eq!(work.command_read_only_reason, Some(AgentCommandReadOnlyReason::CustomAgent));
-        assert_eq!(work.login_hint.as_deref(), Some("Run `claude` in a terminal and sign in."));
+        assert_eq!(work.login_hint.as_deref(), Some("Run `claude auth login` in a terminal."));
         let claude = info("claude");
         assert!(claude.can_duplicate && claude.base.is_none());
         let mine = info("mine");
@@ -2749,8 +2785,65 @@ github.com
         assert!(spec.can_sign_in(dir.path(), None));
         let launch = spec.login_launch(dir.path(), None).unwrap();
         assert_eq!(launch.program, bin);
-        assert!(launch.args.is_empty());
+        assert_eq!(launch.args, ["auth", "login"]);
         assert_eq!(launch.env.get("CLAUDE_CONFIG_DIR").map(String::as_str), Some("/home/me/.claude-work"));
+    }
+
+    #[test]
+    fn claude_auth_status_needs_only_the_signed_in_flag() {
+        let parse =
+            |text: &str| parse_claude_auth_status(text.as_bytes()).map(|s| (s.signed_in, s.email, s.organization));
+        assert_eq!(
+            parse(r#"{"loggedIn": true, "email": "alice@example.com", "orgName": "Example"}"#),
+            Some((true, Some("alice@example.com".into()), Some("Example".into())))
+        );
+        assert_eq!(parse(r#"{"loggedIn": true, "authMethod": "api_key", "email": null}"#), Some((true, None, None)));
+        assert_eq!(parse(r#"{"loggedIn": true, "email": " ", "orgName": 1}"#), Some((true, None, None)));
+        assert_eq!(parse(r#"{"loggedIn": false}"#), Some((false, None, None)));
+        for unknown in ["", "Not logged in", "[]", r#"{"email": "alice@example.com"}"#, r#"{"loggedIn": "yes"}"#] {
+            assert!(parse(unknown).is_none(), "{unknown}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_auth_status_asks_the_agents_own_executable_and_environment() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("claude");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\n[ \"$*\" = \"auth status\" ] || exit 2\n\
+             printf '{\"loggedIn\": true, \"email\": \"%s\"}' \"$CLAUDE_CONFIG_DIR\"\nexit \"${STATUS_EXIT:-0}\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let command = format!("command = {:?}\n", bin.to_string_lossy());
+        write_agent(dir.path(), "claude", &format!("driver = \"claude\"\n{command}"));
+        write_agent(dir.path(), "work", "base = \"claude\"\n[env]\nCLAUDE_CONFIG_DIR = \"/work\"\n");
+        write_agent(
+            dir.path(),
+            "failing",
+            "base = \"claude\"\n[env]\nCLAUDE_CONFIG_DIR = \"/work\"\nSTATUS_EXIT = \"1\"\n",
+        );
+        write_agent(dir.path(), "qwen", &format!("driver = \"acp\"\n{command}"));
+        let status = |id: &str| spec_of(dir.path(), id).unwrap().claude_auth_status(dir.path());
+        let work = status("work").expect("status");
+        assert!(work.signed_in);
+        assert_eq!(work.email.as_deref(), Some("/work"));
+        assert!(status("failing").is_none(), "a non-zero exit is unknown");
+        assert!(status("qwen").is_none(), "only Claude Code is asked");
+
+        let mut with_service = spec_of(dir.path(), "work").unwrap();
+        with_service.service = Some(ide_ai::ResolvedModel {
+            protocol: ide_ai::AiProtocol::Anthropic,
+            base_url: "https://example.org".into(),
+            api_key: Some("test-key".into()),
+            model: "custom/model".into(),
+            overrides: Default::default(),
+            siblings: Vec::new(),
+        });
+        assert!(with_service.claude_auth_status(dir.path()).is_none(), "sessions use the service's key");
     }
 
     #[cfg(unix)]

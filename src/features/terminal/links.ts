@@ -1,4 +1,5 @@
 /** Link detection in terminal lines: URLs and `path:line[:col]` file locations. */
+import { CJK_PUNCTUATION } from "@/platform/urlText";
 
 export type TerminalLink =
   | { kind: "url"; start: number; end: number; text: string; url: string }
@@ -11,7 +12,8 @@ export interface PathCandidate {
   path: string;
 }
 
-const URL_RE = /\b(?:https?|file):\/\/[^\s<>"'`]+/g;
+// A `file://` URL names a file, whose name may hold any punctuation.
+const URL_RE = new RegExp(`\\b(?:https?:\\/\\/[^\\s<>"'\`${CJK_PUNCTUATION}]+|file:\\/\\/[^\\s<>"'\`]+)`, "g");
 
 // `src/main.rs:10:5`, `./a/b.ts:3`, `/abs/x.py:12`, `foo.go(12,3)`, `Foo.kt:22`,
 // and Windows paths: `src\main.rs:10:5`, `.\main.go:5:2`, `C:\p\Program.cs(10,5)`.

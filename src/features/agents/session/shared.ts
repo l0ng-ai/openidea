@@ -1,4 +1,5 @@
 import type { AgentCapabilities, AgentEntry, AgentTask } from "@/bindings";
+import { usePaneShown } from "@/ui/paneShown";
 import { useEffect, useMemo, useState } from "react";
 import { commandPreview, splitLeadingCd } from "../shellCommand";
 import { shellSummary } from "../shellSummary";
@@ -8,13 +9,20 @@ export function providerName(id: string) {
   return useAgents.getState().providers.find((p) => p.id === id)?.name ?? id;
 }
 
-/** `Date.now()`, updated every `interval` ms. */
+/** `Date.now()`, updated every `interval` ms while the pane is shown. */
 export function useNow(interval: number): number {
+  const shown = usePaneShown();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
+    if (!shown) return;
+    // Shown again after a while: don't keep the old time for another interval.
+    const catchUp = setTimeout(() => setNow((last) => (Date.now() - last >= interval ? Date.now() : last)));
     const t = setInterval(() => setNow(Date.now()), interval);
-    return () => clearInterval(t);
-  }, [interval]);
+    return () => {
+      clearTimeout(catchUp);
+      clearInterval(t);
+    };
+  }, [interval, shown]);
   return now;
 }
 
@@ -81,7 +89,7 @@ function folderPrefix(dir: string): RegExp | null {
 }
 
 /** Whether `a` and `b` name the same folder (Windows: either separator, any letter case). */
-function sameFolder(a: string, b: string): boolean {
+export function sameFolder(a: string, b: string): boolean {
   const norm = (p: string) => (windowsPath(p) ? p.replace(/[\\/]+/g, "/").toLowerCase() : p).replace(/\/+$/, "");
   return norm(a) === norm(b);
 }

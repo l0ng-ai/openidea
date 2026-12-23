@@ -7,6 +7,7 @@ import { openPolicy } from "./projectWindow";
 import { setContext } from "@/platform/context";
 import { isRemoteWindow, projectLocation, useRemote } from "@/platform/remote";
 import { useProject } from "@/platform/project";
+import { featuresReady, featuresReadyNow } from "@/platform/startupReadiness";
 import {
   provideNotificationService,
   provideToolWindowService,
@@ -53,11 +54,23 @@ export function activateWorkbench(): () => void {
   };
   // Synchronous so the frame's first render after opening already has the project's layout.
   let prevLocation = projectLocation(useProject.getState().project?.root);
+  let layoutRequest = 0;
   const onProject = (scope: string | null) => {
     setContext("projectOpen", scope !== null);
     syncProjectContext();
     setContext("lightEdit", useProject.getState().lightEdit);
-    if (scope !== null) loadProjectToolWindowLayout(scope);
+    if (scope !== null) {
+      if (featuresReadyNow()) loadProjectToolWindowLayout(scope);
+      else {
+        // Tool windows register with their features; load the saved layout once they are all in.
+        const request = ++layoutRequest;
+        void featuresReady().then(() => {
+          if (request !== layoutRequest) return;
+          if (projectLocation(useProject.getState().project?.root) !== scope) return;
+          loadProjectToolWindowLayout(scope);
+        });
+      }
+    } else layoutRequest++;
   };
   onProject(prevLocation);
   const unsubProject = useProject.subscribe((s, prev) => {

@@ -34,7 +34,7 @@ rustls.workspace = true
 uuid.workspace = true
 base64.workspace = true
 flate2 = "1"
-rsa = { version = "0.10.0-rc.18", features = ["sha2", "pkcs5"] }
+rsa = { version = "0.10", features = ["pkcs1v15", "pkcs5"] }
 zeroize = "1"
 open = "5"
 

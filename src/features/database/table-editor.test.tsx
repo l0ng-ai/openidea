@@ -6,7 +6,7 @@ import { executeAction, getAction, isActionEnabled, registerAction } from "@/pla
 import { activate } from "./index";
 import { installKeyboardDispatcher, shortcutLabel, useKeymap } from "@/platform/keymap";
 import { activeCellGrid, installCellActions } from "./cellActions";
-import { getContext } from "@/platform/context";
+import { clearContext, getContext, setContext } from "@/platform/context";
 import { ContextMenuHost, useContextMenuStore } from "@/ui";
 import { TableEditor, _resetTableViewStates } from "./TableEditor";
 import { activeTableEditor, installTableEditorFocus, type TableCommand } from "./tableEditorFocus";
@@ -801,5 +801,207 @@ describe("go to related rows (#9089)", () => {
     } finally {
       uninstall();
     }
+  });
+});
+
+describe("copy column reference in the table grid", () => {
+  let deactivate: () => void;
+  let uninstall: () => void;
+  let previousOverrides: ReturnType<typeof useKeymap.getState>["overrides"];
+
+  beforeEach(() => {
+    previousOverrides = useKeymap.getState().overrides;
+    useKeymap.setState({ preset: "intellij-macos", overrides: {} });
+    setContext("projectOpen", true);
+    deactivate = activate();
+    uninstall = installKeyboardDispatcher();
+  });
+
+  afterEach(() => {
+    uninstall();
+    deactivate();
+    clearContext("projectOpen");
+    useKeymap.setState({ overrides: previousOverrides });
+  });
+
+  const clipboard = () => {
+    const writeText = vi.fn((_text: string) => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    return writeText;
+  };
+
+  it.each([
+    ["postgres", "public", undefined, "public.users.name"],
+    ["postgres", "", undefined, "users.name"],
+    ["sqlite", "main", undefined, "users.name"],
+    ["mysql", "app", undefined, "app.users.name"],
+    ["jdbc", "main", "other", '"other"."main"."users"."name"'],
+  ] as const)(
+    "copies the full reference with %s schema %s catalog %s instead of the row",
+    async (driver, schema, catalog, expected) => {
+      backend.driver = driver;
+      backend.catalogPage.mockResolvedValue({ status: "ok", data: page });
+      const writeText = clipboard();
+      await act(async () => {
+        render(<TableEditor input={tableInput("source", schema, "users", catalog)} />);
+      });
+      const cell = await screen.findByRole("gridcell", { name: "Ann" });
+      fireEvent.mouseDown(cell, { button: 0 });
+      const grid = screen.getByRole("grid");
+      act(() => grid.focus());
+      await act(async () => {
+        fireEvent.keyDown(grid, { key: "C", code: "KeyC", metaKey: true, altKey: true, shiftKey: true });
+      });
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(expected);
+    },
+  );
+
+  it("quotes special identifiers using the dialect's conventions", async () => {
+    backend.driver = "mysql";
+    backend.page.mockResolvedValue({
+      status: "ok",
+      data: {
+        ...page,
+        result: {
+          ...page.result,
+          columns: [{ name: "user id", typeName: "VARCHAR" }],
+          rows: [["Ann"]],
+        },
+        details: {
+          ...page.details,
+          columns: [{ name: "user id", dataType: "VARCHAR", primaryKey: true, nullable: false, default: null }],
+        },
+      },
+    });
+    const writeText = clipboard();
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "my db", "order")} />);
+    });
+    const cell = await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.mouseDown(cell, { button: 0 });
+    const grid = screen.getByRole("grid");
+    act(() => grid.focus());
+    await act(async () => {
+      fireEvent.keyDown(grid, { key: "C", code: "KeyC", metaKey: true, altKey: true, shiftKey: true });
+    });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("`my db`.`order`.`user id`");
+  });
+
+  it("offers Copy Reference in the grid context menu", async () => {
+    backend.driver = "postgres";
+    const writeText = clipboard();
+    await act(async () => {
+      render(
+        <>
+          <TableEditor input={tableInput("source", "public", "users")} />
+          <ContextMenuHost />
+        </>,
+      );
+    });
+    const cell = await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.mouseDown(cell, { button: 0 });
+    fireEvent.contextMenu(cell, { clientX: 5, clientY: 5 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Copy Reference/ }));
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("public.users.name");
+  });
+
+  const threeColumns: DbTablePage = {
+    result: {
+      statement: "select * from users",
+      columns: [
+        { name: "id", typeName: "int4" },
+        { name: "name", typeName: "text" },
+        { name: "email", typeName: "text" },
+      ],
+      rows: [
+        ["1", "Ann", "ann@example.com"],
+        ["2", "Bob", "bob@example.com"],
+      ],
+      affected: null,
+      hasMore: false,
+      elapsedMs: 1,
+      executionMs: 1,
+      truncated: [],
+    },
+    details: {
+      columns: [
+        { name: "id", dataType: "int4", primaryKey: true, nullable: false, default: null },
+        { name: "name", dataType: "text", primaryKey: false, nullable: true, default: null },
+        { name: "email", dataType: "text", primaryKey: false, nullable: true, default: null },
+      ],
+      indexes: [],
+      foreignKeys: [],
+      triggers: [],
+    },
+    offset: 0,
+  };
+
+  it("copies the right-clicked column's reference from a multi-column selection", async () => {
+    backend.driver = "postgres";
+    backend.page.mockResolvedValue({ status: "ok", data: threeColumns });
+    const writeText = clipboard();
+    await act(async () => {
+      render(
+        <>
+          <TableEditor input={tableInput("source", "public", "users")} />
+          <ContextMenuHost />
+        </>,
+      );
+    });
+    const name = await screen.findByRole("gridcell", { name: /^Ann$/ });
+    const email = screen.getByRole("gridcell", { name: /^ann@example\.com$/ });
+    fireEvent.mouseDown(name, { button: 0 });
+    fireEvent.mouseEnter(email);
+    fireEvent.mouseUp(window);
+    fireEvent.mouseDown(name, { button: 2 });
+    fireEvent.contextMenu(name, { clientX: 5, clientY: 5 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Copy Reference/ }));
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("public.users.name");
+  });
+
+  it("does not guess a column for whole-row selection, but right-clicking a cell copies that column", async () => {
+    backend.driver = "postgres";
+    backend.page.mockResolvedValue({ status: "ok", data: threeColumns });
+    const writeText = clipboard();
+    await act(async () => {
+      render(
+        <>
+          <TableEditor input={tableInput("source", "public", "users")} />
+          <ContextMenuHost />
+        </>,
+      );
+    });
+    await screen.findByRole("gridcell", { name: /^Ann$/ });
+    const firstRow = screen.getAllByRole("row")[1]!;
+    fireEvent.mouseDown(firstRow.firstElementChild!, { button: 0 });
+    fireEvent.mouseUp(window);
+    const grid = screen.getByRole("grid");
+    act(() => grid.focus());
+    await act(async () => {
+      fireEvent.keyDown(grid, { key: "C", code: "KeyC", metaKey: true, altKey: true, shiftKey: true });
+    });
+    expect(writeText).not.toHaveBeenCalled();
+
+    const name = screen.getByRole("gridcell", { name: /^Ann$/ });
+    fireEvent.mouseDown(name, { button: 2 });
+    fireEvent.contextMenu(name, { clientX: 5, clientY: 5 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Copy Reference/ }));
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("public.users.name");
+  });
+
+  it("keeps plain copy of the selected cell", async () => {
+    backend.driver = "postgres";
+    const writeText = clipboard();
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "public", "users")} />);
+    });
+    const cell = await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.mouseDown(cell, { button: 0 });
+    const grid = screen.getByRole("grid");
+    act(() => grid.focus());
+    await act(async () => {
+      fireEvent.keyDown(grid, { key: "c", code: "KeyC", metaKey: true });
+    });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("Ann");
   });
 });

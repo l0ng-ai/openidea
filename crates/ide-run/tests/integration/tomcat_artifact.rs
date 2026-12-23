@@ -45,6 +45,32 @@ fn build_and_deploy(root: &Path, id: &str, expected: &Path) {
 
 #[test]
 #[ignore = "requires Maven and downloads Maven plugins"]
+fn maven_jar_goal_after_war_does_not_change_the_tomcat_deployment() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "pom.xml",
+        r#"<project>
+          <modelVersion>4.0.0</modelVersion>
+          <groupId>test</groupId><artifactId>web</artifactId><version>1</version><packaging>war</packaging>
+          <build><plugins>
+            <plugin><artifactId>maven-war-plugin</artifactId><version>3.4.0</version>
+              <configuration><failOnMissingWebXml>false</failOnMissingWebXml></configuration>
+            </plugin>
+            <plugin><artifactId>maven-jar-plugin</artifactId><version>2.6</version>
+              <executions><execution><phase>package</phase><goals><goal>jar</goal></goals></execution></executions>
+            </plugin>
+          </plugins></build>
+        </project>"#,
+    );
+    write(root, "src/main/webapp/index.html", "issue 515 timesheet");
+    // The last goal replaces project.artifact.file with the JAR, which has no index.html.
+    build_and_deploy(root, "maven:pom.xml", &root.join("target/web-1.jar"));
+}
+
+#[test]
+#[ignore = "requires Maven and downloads Maven plugins"]
 fn maven_packaged_artifacts_deploy_from_root_and_nested_reactors() {
     for (reactor, module, custom) in
         [("", "", false), ("", "timesheet", false), ("parent", "apps/timesheet", true), ("timesheet", "", true)]

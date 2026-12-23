@@ -878,6 +878,33 @@ test("keeps mermaid `<style>` rules scoped to the rendered svg after id rewritin
   expect(await css(reply, ".flowchart-link", "fill")).toBe("none");
 });
 
+test("keeps wrapped Mermaid flowchart labels inside their node boxes", async ({ page }) => {
+  const diagram = [
+    "```mermaid",
+    "flowchart TD",
+    '  A["WeatherStationMonitor"] -->|1| B["WeatherStationRecorder"]',
+    "```",
+  ].join("\n");
+  const reply = await openReply(page, `Diagram:\n\n${diagram}`);
+  const svg = reply.locator("[data-mermaid-state='ok'] .mermaid-output svg");
+  await expect(svg).toBeVisible();
+  const boxes = await svg.evaluate((node) => {
+    const root = node.getRootNode() as ShadowRoot | Document;
+    return [...root.querySelectorAll("foreignObject")].map((box) => {
+      const bounds = box.getBoundingClientRect();
+      const bottoms = [...box.querySelectorAll("*")]
+        .filter((el) => !el.children.length && el.textContent?.trim())
+        .flatMap((el) => {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          return [...range.getClientRects()].map((rect) => rect.bottom);
+        });
+      return Math.max(...bottoms) - bounds.bottom;
+    });
+  });
+  for (const overflow of boxes) expect(overflow).toBeLessThanOrEqual(1);
+});
+
 test("renders KaTeX math in mermaid labels", async ({ page }) => {
   const diagram = ["```mermaid", "flowchart LR", '  A["$$x^2 + \\frac{a}{b}$$"] --> B', "```"].join("\n");
   const reply = await openReply(page, `Diagram:\n\n${diagram}`);
