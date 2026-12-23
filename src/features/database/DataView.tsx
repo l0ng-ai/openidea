@@ -271,6 +271,8 @@ export interface DataViewProps extends Pick<
   | "onEdit"
   | "onResetCell"
   | "driver"
+  | "pasteInsertTarget"
+  | "pasteInsertColumns"
   | "sort"
   | "onSort"
   | "rowMenu"
@@ -530,6 +532,8 @@ export function DataView(props: DataViewProps) {
             onResetCell={props.onResetCell && ((r, c) => props.onResetCell!(at(r), c))}
             onEdit={props.onEdit && ((r, c, v) => props.onEdit!(at(r), c, v))}
             driver={props.driver}
+            pasteInsertTarget={props.pasteInsertTarget}
+            pasteInsertColumns={props.pasteInsertColumns}
             sort={sort}
             onSort={onSort}
             copySelectedCells={copySelectedCells}

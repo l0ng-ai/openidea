@@ -21,6 +21,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { Checkbox, Dialog, Icon, lockDragCursor, Popup, SelectListbox, showContextMenu, T, type MenuItem } from "@/ui";
 import { parseGridPaste, toCsv, toOneRow, toTsv, type Cell } from "./model";
+import { parseInsertPaste } from "./pasteInsert";
 import { literalKind, sqlLiteral } from "./sqlLiteral";
 import { initialJsonText, isJsonColumn, isJsonValue } from "./jsonValue";
 import { JsonValueWindow } from "./JsonValueEditor";
@@ -107,6 +108,10 @@ export interface GridProps {
   plainText?: boolean;
   /** The data source's driver: which literals boolean editors write (`t`/`f`, `1`/`0`…). */
   driver?: DbDriver;
+  /** Target table of Copy as SQL INSERT; a pasted single-row INSERT of it fills an added row by column name. */
+  pasteInsertTarget?: string;
+  /** Columns a pasted Copy as INSERT may fill (default every grid column). */
+  pasteInsertColumns?: readonly string[];
   /** Omit an inserted cell from the INSERT, so its database default applies. */
   onResetCell?: (row: number, col: number) => void;
   sort?: ReadonlyArray<{ column: string; descending: boolean }>;
@@ -936,7 +941,22 @@ export function Grid(props: GridProps) {
     const text = e.clipboardData.getData("text/plain");
     if (!text) return;
     e.preventDefault();
-    const { top, left, right: selectionRight } = norm(sel);
+    const { top, bottom: selectionBottom, left, right: selectionRight } = norm(sel);
+    if (props.pasteInsertTarget) {
+      const insert = parseInsertPaste(
+        text,
+        props.driver ?? "sqlite",
+        props.pasteInsertTarget,
+        props.pasteInsertColumns ?? columns.map((c) => c.name),
+      );
+      if (insert.kind !== "none") {
+        if (insert.kind !== "row" || top !== selectionBottom || props.rowState?.(top) !== "inserted") return;
+        columns.forEach((column, col) => {
+          if (insert.values.has(column.name)) onEdit(top, col, insert.values.get(column.name)!);
+        });
+        return;
+      }
+    }
     const rows = parseGridPaste(text, selectionRight - left + 1);
     let bottom = top;
     let right = left;
