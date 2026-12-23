@@ -78,6 +78,51 @@ class Second {
       "T",
     ]);
   });
+  it("keeps a test whose attributes or parameters hold an array initializer", () => {
+    const text = `class Sums {
+  [Theory]
+  [InlineData(new[] { 1, 2 }, 3)]
+  [InlineData(new int[] { 4, 5 },
+    9)]
+  public void Adds(int[] values, int sum) { var all = new[] { 1, 2 }; }
+  [TestCase(new[] { typeof(int[]) }, TestName = "types")]
+  public void Types(Type[] types) {}
+  [Test]
+  public void Lengths([Values(new[] { 1 }, new Demo.Color[2] { Color.Red, Color.Blue })] object values) {}
+  public void Helper(int[] values) {}
+}
+class After {
+  [Fact] public void Runs() {}
+}`;
+    expect(csharpTargets(text).map((t) => [t.line, t.path])).toEqual([
+      [0, ["Sums"]],
+      [5, ["Sums", "Adds"]],
+      [7, ["Sums", "Types"]],
+      [9, ["Sums", "Lengths"]],
+      [12, ["After"]],
+      [13, ["After", "Runs"]],
+    ]);
+  });
+  it("finds generic test methods, constrained or not", () => {
+    const text = `class Generic {
+  [Theory, InlineData(1)]
+  public void One<T>(T value) {}
+  [Theory, InlineData(1, "a")]
+  public void Two<TKey, TValue>(TKey key, TValue value)
+    where TKey : struct
+    where TValue : class, IComparable<TValue>
+  {}
+  [Fact]
+  public Task<List<int>> Three<T>() where T : new() => Load<T>();
+  public void Helper<T>(T value) where T : class { Call<T>(value); }
+}`;
+    expect(csharpTargets(text).map((t) => [t.line, t.path])).toEqual([
+      [0, ["Generic"]],
+      [2, ["Generic", "One"]],
+      [4, ["Generic", "Two"]],
+      [9, ["Generic", "Three"]],
+    ]);
+  });
   it("selects the owning project when same-named tests exist in sibling projects", () => {
     const targets = csharpTargets(source);
     const configs = [config("one/One.csproj"), config("two/Two.csproj")];
