@@ -1,8 +1,9 @@
-import { expect, test } from "./fixtures";
+import { expect, stubDesktop, test } from "./fixtures";
 
 test("flags duplicate Maven dependencies in pom.xml and removes the duplicate via Alt+Enter quick fix (#10820)", async ({
   workbench: page,
 }) => {
+  await stubDesktop(page);
   await page.evaluate(async () => {
     const docMod = "/src/editor/core/backend.ts";
     const contribMod = "/src/workbench/contributions.ts";
@@ -27,13 +28,41 @@ test("flags duplicate Maven dependencies in pom.xml and removes the duplicate vi
       "</project>",
       "",
     ].join("\n");
+
+    const ctrlMod = "/src/editor/core/controller.ts";
+    const { editorController } = await import(/* @vite-ignore */ ctrlMod);
+
+    window.__ipc.handlers.maven_duplicate_dependencies = ({ pom }) => {
+      const view = editorController()
+        .manager.get(pom as string)
+        ?.primarySlot()?.view;
+      const text = view ? view.state.doc.toString() : (docBackend().files.get(pom as string) ?? "");
+      if (!text.includes("1.18.34")) return [];
+      return [
+        {
+          openTag: { start: { line: 3, col: 4 }, end: { line: 3, col: 16 } },
+          element: { start: { line: 3, col: 4 }, end: { line: 7, col: 17 } },
+          coordinate: "org.projectlombok:lombok",
+          otherLines: [9],
+          extraOtherLines: 0,
+        },
+        {
+          openTag: { start: { line: 8, col: 4 }, end: { line: 8, col: 16 } },
+          element: { start: { line: 8, col: 4 }, end: { line: 12, col: 17 } },
+          coordinate: "org.projectlombok:lombok",
+          otherLines: [4],
+          extraOtherLines: 0,
+        },
+      ];
+    };
+
     docBackend().files.set(pomPath, content);
     await editorService().openFile(pomPath, { focus: true });
   });
 
   const editor = page.locator(".cm-editor").first();
   await expect(editor).toBeVisible();
-  // Both duplicate <dependency> opening tags get warning squiggles immediately.
+  // Both duplicate <dependency> opening tags get warning squiggles from the backend command.
   await expect(editor.locator(".cm-lintRange-warning")).toHaveCount(2);
 
   // Move caret inside the second duplicate <dependency> block and invoke Show Context Actions (Alt+Enter).
