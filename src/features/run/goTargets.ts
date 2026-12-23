@@ -55,12 +55,64 @@ export function goTargets(text: string): RunTarget[] {
     }
   });
   const aliases = new Set(["testing"]);
+  /** The names testify's suite package is imported under. */
+  const suitePackages = new Set<string>();
   tokens.forEach((token, i) => {
-    if (token.literal === "testing") {
-      const previous = tokens[i - 1]?.text;
-      if (previous && !["import", "("].includes(previous)) aliases.add(previous);
-    }
+    const previous = tokens[i - 1]?.text;
+    const alias = previous && /^[\p{L}_.]/u.test(previous) && previous !== "import" ? previous : undefined;
+    if (token.literal === "testing" && alias) aliases.add(alias);
+    if (token.literal === "github.com/stretchr/testify/suite") suitePackages.add(alias ?? "suite");
   });
+  /**
+   * Suite types and the test paths that run each, in run order: `suite.Run(t, new(S))` in `TestS`.
+   * `once`: that is the only run, so a method is one test.
+   */
+  const suites = new Map<string, { paths: string[][]; once: boolean }>();
+  /** The type in `new(S)`, `&S{…}` or `S{…}` at `i`, or the name of a variable there. */
+  const operand = (i: number) => {
+    const at = tokens[i]?.text === "&" ? i + 1 : tokens[i]?.text === "new" && tokens[i + 1]?.text === "(" ? i + 2 : i;
+    return tokens[at]?.text ?? "";
+  };
+  /** The type of the suite passed at `i`, looking a variable up in the function that starts at `start`. */
+  const suiteType = (i: number, start: number) => {
+    const name = operand(i);
+    for (let n = i - 1; n > start; n--) {
+      if (tokens[n]!.text !== name) continue;
+      if (tokens[n + 1]?.text === ":=") return tokens[n - 1]?.text === "," ? "" : operand(n + 2);
+      if (tokens[n - 1]?.text === "var") return operand(tokens[n + 1]?.text === "=" ? n + 2 : n + 1);
+    }
+    return name;
+  };
+  /** Whether a `for` between `start` and `i` has `i` in its body. */
+  const inLoop = (start: number, i: number) => {
+    for (let n = start; n < i; n++) {
+      if (tokens[n]!.text !== "for") continue;
+      let brace = n + 1;
+      while (brace < i && tokens[brace]!.text !== "{") brace++;
+      // `range []T{…} {`: the literal's braces come before the body's.
+      while (tokens[(pairs.get(brace) ?? i) + 1]?.text === "{") brace = pairs.get(brace)! + 1;
+      if (brace < i && (pairs.get(brace) ?? 0) > i) return true;
+    }
+    return false;
+  };
+  /** The top-level function being scanned. */
+  let scope = 0;
+  /** Records a `suite.Run(` at `i` inside a test; without a `path`, the subtest it runs in has no known name. */
+  const suiteRun = (i: number, start: number, path?: string[]) => {
+    if (
+      !suitePackages.has(tokens[i]!.text) ||
+      tokens[i + 1]?.text !== "." ||
+      tokens[i + 2]?.text !== "Run" ||
+      tokens[i + 5]?.text !== ","
+    )
+      return;
+    const suite = suiteType(i + 6, scope);
+    const earlier = suites.get(suite);
+    suites.set(suite, {
+      paths: [...(earlier?.paths ?? []), ...(path ? [path] : [])],
+      once: !earlier && !!path && !inLoop(start, i),
+    });
+  };
   const parameter = (start: number, end: number, type: string) => {
     const params = tokens.slice(start + 1, end).filter((token) => token.text !== ",");
     const star = params.findIndex((token) => token.text === "*");
@@ -74,9 +126,18 @@ export function goTargets(text: string): RunTarget[] {
     if (!out.some((target) => target.line === at && target.path.join("/") === path.join("/")))
       out.push({ line: at, kind: "test", name: path.join("/"), path });
   };
-  const subtests = (start: number, end: number, path: string[], receiver: string, type: string) => {
+  const subtests = (
+    start: number,
+    end: number,
+    path: string[],
+    receiver: string,
+    type: string,
+    /** `receiver` is a testify suite: the callback of its `Run` has no parameter. */
+    inSuite = false,
+  ) => {
     if (!receiver) return;
     for (let i = start; i < end; i++) {
+      suiteRun(i, start, tokens[i + 4]?.text === receiver ? path : undefined);
       if (
         tokens[i]?.text !== receiver ||
         tokens[i + 1]?.text !== "." ||
@@ -113,8 +174,11 @@ export function goTargets(text: string): RunTarget[] {
       const body = paramsEnd === undefined ? undefined : paramsEnd + 1;
       const bodyEnd = body === undefined ? undefined : pairs.get(body);
       if (callback >= 0 && paramsEnd !== undefined && body !== undefined && bodyEnd !== undefined) {
-        const childReceiver = parameter(callback + 1, paramsEnd, type);
-        if (childReceiver !== null) paths.forEach((child) => subtests(body + 1, bodyEnd, child, childReceiver, type));
+        const childReceiver =
+          inSuite && paramsEnd === callback + 2 ? receiver : parameter(callback + 1, paramsEnd, type);
+        if (childReceiver !== null)
+          paths.forEach((child) => subtests(body + 1, bodyEnd, child, childReceiver, type, inSuite));
+        if (!paths.length) for (let n = body + 1; n < bodyEnd; n++) suiteRun(n, body + 1);
       }
       i = close;
     }
@@ -133,12 +197,38 @@ export function goTargets(text: string): RunTarget[] {
       const receiver = parameter(i + 2, paramsEnd, type);
       if ((prefix[1] === "Example" && paramsEnd === i + 3) || (prefix[1] !== "Example" && receiver !== null)) {
         add(tokens[i]!.line, [name]);
+        scope = i;
         if (prefix[1] === "Test" || prefix[1] === "Benchmark")
           subtests(paramsEnd + 2, end, [name], receiver ?? "", type);
       }
     } else if (main && name === "main" && paramsEnd === i + 3)
       out.push({ line: tokens[i]!.line, kind: "main", name: "main", path: [] });
     i = end;
+  }
+  // The `Test` methods of a testify suite are subtests of the function that runs the suite. Go adds
+  // `#01` to a name an earlier suite of the same function took.
+  const taken = new Set(out.map((target) => target.path.join("/")));
+  for (const [suite, { paths, once }] of suites) {
+    for (let i = 0; i < tokens.length; i++) {
+      if (tokens[i]!.text !== "func" || tokens[i + 1]?.text !== "(") continue;
+      const close = pairs.get(i + 1);
+      if (close === undefined) continue;
+      const [name = "", ...signature] = tokens.slice(close + 1, close + 5).map((token) => token.text);
+      if (!name.startsWith("Test") || signature.join("") !== "(){") continue;
+      const words = tokens.slice(i + 2, close).map((token) => token.text);
+      const generic = words.indexOf("[");
+      const type = words.slice(0, generic < 0 ? undefined : generic).at(-1);
+      const end = pairs.get(close + 4);
+      if (type !== suite || end === undefined) continue;
+      const path = [...(paths[0] ?? []), name];
+      const free = !taken.has(path.join("/"));
+      paths.forEach((runner) => taken.add([...runner, name].join("/")));
+      // A suite run several times has several tests per method, which one target can't stand for.
+      if (!once || !free) continue;
+      add(tokens[i]!.line, path);
+      subtests(close + 5, end, path, words[0] === "*" || words[0] === type ? "" : words[0]!, "T", true);
+      i = end;
+    }
   }
   return out.sort((a, b) => a.line - b.line);
 }
