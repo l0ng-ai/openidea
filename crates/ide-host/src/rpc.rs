@@ -511,6 +511,7 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         IdeEvent::WindowGroupsChanged
         | IdeEvent::McpBackgroundProjectsChanged
         | IdeEvent::MobileDevicesChanged
+        | IdeEvent::AccountChanged
         | IdeEvent::IrohHostsChanged
         | IdeEvent::WindowFullscreenChanged
         | IdeEvent::RemoteConnectionLost { .. }
@@ -979,6 +980,7 @@ mod tests {
             IdeEvent::WindowFullscreenChanged,
             IdeEvent::McpBackgroundProjectsChanged,
             IdeEvent::MobileDevicesChanged,
+            IdeEvent::AccountChanged,
             IdeEvent::IrohHostsChanged,
         ] {
             assert!(!client_accepts(&event, true), "{event:?}");

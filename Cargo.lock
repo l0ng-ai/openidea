@@ -4381,6 +4381,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d3067d79b975e8844ca9eb072e16b31c3c1c36928edf9c6789548c524d0d954"
 
 [[package]]
+name = "ide-account"
+version = "0.1.62"
+dependencies = [
+ "base64 0.22.1",
+ "ide-core",
+ "ide-http",
+ "ide-ssh",
+ "parking_lot 0.12.5",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "specta",
+ "specta-typescript",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ide-agent"
 version = "0.1.62"
 dependencies = [
@@ -4490,6 +4511,7 @@ dependencies = [
  "dunce",
  "encoding_rs",
  "ide-core",
+ "rayon",
  "roxmltree",
  "serde",
  "serde_json",
@@ -7750,6 +7772,7 @@ dependencies = [
  "dunce",
  "flate2",
  "gtk",
+ "ide-account",
  "ide-agent",
  "ide-android",
  "ide-cli",

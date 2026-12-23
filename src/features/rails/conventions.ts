@@ -127,17 +127,33 @@ async function existing(fs: RailsFs, path: string, group: RailsGroup, label?: st
   return names?.includes(path.slice(dir.length + 1)) ? [{ path, group, label }] : [];
 }
 
-/** The models `resource` is named after. Rails derives the plural from the model; the way back is ambiguous. */
+const lastSegment = (resource: string) => resource.slice(resource.lastIndexOf("/") + 1);
+
+/** The namespaces around `name`, innermost first: `shop/admin/user` → `shop/admin/`, `shop/` and the top level. */
+function namespaces(name: string): string[] {
+  const parts = name.split("/").slice(0, -1);
+  return [...parts.map((_, i) => `${parts.slice(0, parts.length - i).join("/")}/`), ""];
+}
+
+/**
+ * The models `resource` is named after, in its namespace and the ones around it (`Admin::UsersController` may manage
+ * `Admin::User` or `User`). Rails derives the plural from the model; the way back is ambiguous.
+ */
 async function models(fs: RailsFs, root: string, resource: string): Promise<RailsTarget[]> {
-  const dir = `${root}/app/models`;
-  const names = (await fs.list(dir)) ?? [];
-  return names
-    .filter((n) => {
-      const model = /^(.+)\.rb$/.exec(n)?.[1];
-      return model !== undefined && (model === resource || plurals(model).includes(resource));
-    })
-    .sort()
-    .map((n) => ({ path: `${dir}/${n}`, group: "model" }));
+  const plural = lastSegment(resource);
+  const found = await Promise.all(
+    namespaces(resource).map(async (namespace): Promise<RailsTarget[]> => {
+      const names = (await fs.list(`${root}/app/models/${namespace}`.replace(/\/$/, ""))) ?? [];
+      return names
+        .filter((n) => {
+          const model = /^(.+)\.rb$/.exec(n)?.[1];
+          return model !== undefined && (model === plural || plurals(model).includes(plural));
+        })
+        .sort()
+        .map((n) => ({ path: `${root}/app/models/${namespace}${n}`, group: "model" }));
+    }),
+  );
+  return found.flat();
 }
 
 async function controller(fs: RailsFs, root: string, resource: string, action: string | null): Promise<RailsTarget[]> {
@@ -149,8 +165,6 @@ async function controller(fs: RailsFs, root: string, resource: string, action: s
   return [{ path, group: "controller", line, label: line === undefined ? name : `${name}#${action}` }];
 }
 
-const lastSegment = (resource: string) => resource.slice(resource.lastIndexOf("/") + 1);
-
 export async function railsTargets(path: string, text: string, offset: number, fs: RailsFs): Promise<RailsTarget[]> {
   const file = railsFile(path);
   if (!file) return [];
@@ -161,7 +175,7 @@ export async function railsTargets(path: string, text: string, offset: number, f
       return [
         ...(await views(fs, root, file.resource, action)),
         ...(await existing(fs, `${root}/app/helpers/${file.resource}_helper.rb`, "helper")),
-        ...(await models(fs, root, lastSegment(file.resource))),
+        ...(await models(fs, root, file.resource)),
       ];
     }
     case "view":
@@ -172,8 +186,12 @@ export async function railsTargets(path: string, text: string, offset: number, f
     case "helper":
       return [...(await controller(fs, root, file.resource, null)), ...(await views(fs, root, file.resource, null))];
     case "model": {
-      const tables = plurals(lastSegment(file.model));
-      const controllers = await Promise.all(tables.map((t) => controller(fs, root, t, null)));
+      const resources = namespaces(file.model).flatMap((namespace) =>
+        plurals(lastSegment(file.model)).map((plural) => namespace + plural),
+      );
+      const controllers = await Promise.all(resources.map((r) => controller(fs, root, r, null)));
+      // A module may prefix its tables with its name: `Admin::User` is in `admin_users` or `users`.
+      const tables = resources.map((r) => r.replaceAll("/", "_"));
       const migrations = ((await fs.list(`${root}/db/migrate`)) ?? [])
         .filter((n) => new RegExp(`^\\d+_\\w*(?:create|to)_(?:${tables.join("|")})\\.rb$`).test(n))
         .sort()
