@@ -20,8 +20,13 @@ test("Alt+Enter › Explain shell asks, then opens the command on explainshell.c
   const editor = page.locator(".cm-content").first();
   const choose = async () => {
     await expect(editor).toBeFocused();
-    await page.keyboard.press("Alt+Enter");
-    await page.getByRole("option", { name: "Explain shell" }).click();
+    const explain = page.getByRole("option", { name: "Explain shell" });
+    // The shell actions load with the first shell file.
+    await expect(async () => {
+      await page.keyboard.press("Alt+Enter");
+      await expect(explain).toBeVisible({ timeout: 1000 });
+    }).toPass();
+    await explain.click();
     await expect(dialog).toContainText("tar -xzf app.tgz -C /srv | wc -l");
   };
 
