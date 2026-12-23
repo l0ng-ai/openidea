@@ -55,6 +55,60 @@ describe("doc comment tags", () => {
     ]);
   });
 
+  it("marks the tags and links of a Java Markdown doc comment", async () => {
+    const doc = [
+      "/// Sums {@link Math#addExact} values as [Math#addExact(int, int)], see [the list][java.util.List].",
+      "/// Also [String#copyValueOf(char\\[\\])] and <b>bold</b>.",
+      "/// Text: `@param [Code]`, ``{@code `x`} [Code]``, {@code [Code]}, \\[Escaped], [a note], [site](https://example.com), a[0][1].",
+      "/// @param <T> the type",
+      "///   @param left the [Left]",
+      "/// ```java",
+      "/// @Override [Code]",
+      "/// ~~~",
+      "/// {@code still code}",
+      "/// ```",
+      "/// @return the sum",
+      "//// @param banner",
+      "// @param line",
+      "int a; /// @param trailing",
+      'String s = """',
+      "  /// @param text",
+      '  """;',
+      "/// ~~~",
+      "/// @param unclosed",
+      "int b;",
+      "/// @since 1",
+    ].join("\n");
+    const s = await state("Java", "/p/A.java", doc);
+    expect(ranges(s, "Java")).toEqual([
+      ["@link", "tag"],
+      ["[Math#addExact(int, int)]", "value"],
+      ["[java.util.List]", "value"],
+      ["[String#copyValueOf(char\\[\\])]", "value"],
+      ["<b>", "markup"],
+      ["</b>", "markup"],
+      ["@code", "tag"],
+      ["[1]", "value"],
+      ["@param", "tag"],
+      ["<T>", "value"],
+      ["@param", "tag"],
+      ["left", "value"],
+      ["[Left]", "value"],
+      ["@return", "tag"],
+      ["@since", "tag"],
+    ]);
+    // A range that starts inside the code block still knows it is code.
+    expect(ranges(s, "Java", doc.indexOf("/// {@code still"))).toEqual([
+      ["@return", "tag"],
+      ["@since", "tag"],
+    ]);
+  });
+
+  it("leaves /// lines of other languages alone", async () => {
+    const s = await state("TypeScript", "/p/a.ts", "/// @param x {@link A}\nlet a = 1;");
+    expect(ranges(s, "TypeScript")).toEqual([]);
+  });
+
   it("marks KDoc tags, their subjects and [links], also when the comment starts above the range", async () => {
     const doc = [
       "/**",
@@ -318,6 +372,23 @@ describe("doc comment tags", () => {
         expect(tag?.closest(`.${cls}`), language).not.toBeNull();
       }),
     );
+  });
+
+  it("gives the /// lines of a Java Markdown doc comment the doc comment style", async () => {
+    const support = await loadSupport(findLanguageDescription("Java", "/p/A.java")!);
+    const doc = "/// Books a room.\n/// @param id the id\n// Plain note.\nint a; /// Trailing note.\n";
+    const view = new EditorView({
+      parent: document.body,
+      state: completedSyntaxState(
+        EditorState.create({ doc, extensions: [support!, syntaxHighlighting(openideaHighlightStyle)] }),
+      ),
+    });
+    views.push(view);
+    const cls = highlightingFor(view.state, [tags.docComment])!;
+    expect([...view.contentDOM.querySelectorAll(`.${cls}`)].map((e) => e.textContent)).toEqual([
+      "/// Books a room.",
+      "/// @param id the id",
+    ]);
   });
 
   it("keeps the tags of a line that a fold splits into two visible ranges", async () => {
