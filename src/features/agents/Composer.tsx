@@ -2008,16 +2008,6 @@ export function Composer(props: ComposerProps) {
       : null;
   const ownAddAnchor = useRef<HTMLButtonElement>(null);
   const addAnchor = props.addContextRef ?? ownAddAnchor;
-  const insertMention = () => {
-    const view = viewRef.current;
-    if (!view) return;
-    // At the caret while typing, else after the text.
-    const end = view.state.doc.length;
-    const { from, to } = view.hasFocus ? view.state.selection.main : { from: end, to: end };
-    const before = view.state.sliceDoc(Math.max(0, from - 1), from);
-    replace(from, to, before && !/\s/.test(before) ? " @" : "@");
-    view.focus();
-  };
   const showContext = chip || unplacedImages.length > 0 || attached.length > 0;
   const showExpand = expanded || text.includes("\n") || text.length >= 120;
 
@@ -2377,7 +2367,6 @@ export function Composer(props: ComposerProps) {
             onClose={() => setAddOpen(false)}
             aria-label="Add Context"
             items={[
-              { id: "reference", label: "Reference a File (@)", icon: "mention", run: insertMention },
               { id: "file", label: "Attach File…", icon: "paperclip", run: attachFiles },
               ...(!props.hideStash
                 ? [

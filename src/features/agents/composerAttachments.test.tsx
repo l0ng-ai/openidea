@@ -128,6 +128,7 @@ describe("Composer Attach File…", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Add Context" }));
     expect(screen.queryByRole("menuitem", { name: "Attach Image…" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Reference a File (@)" })).toBeNull();
     fireEvent.click(screen.getByRole("menuitem", { name: "Attach File…" }));
 
     await waitFor(() => {
