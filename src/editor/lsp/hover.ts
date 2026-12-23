@@ -531,7 +531,7 @@ function docEntry(view: EditorView, pos: number, hover: Hover): DocEntry {
   const language = ctx?.language ?? ctx?.uiMode;
   return {
     markup: hover.contents,
-    language: ctx?.uiMode ?? null,
+    language: ctx?.uiMode ?? ctx?.language ?? null,
     file: ctx?.path,
     source: ctx && !construct ? definitionOf(ctx.doc, offsetToPos(view.state.doc, pos)) : undefined,
     externalUrl:

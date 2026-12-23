@@ -15516,5 +15516,18 @@
   "Django verbatim block": "Django verbatim 块",
   "Django with block": "Django with 块",
   "Show full method signatures": "显示完整方法签名",
-  "Show the method name and return type in the parameter info popup.": "在形参信息弹出窗口中显示方法名和返回类型。"
+  "Show the method name and return type in the parameter info popup.": "在形参信息弹出窗口中显示方法名和返回类型。",
+  "Raises": "抛出",
+  "Yields": "产出",
+  "Note": "注意",
+  "See Also": "另请参阅",
+  "Todo": "待办",
+  "Important": "重要",
+  "Tip": "提示",
+  "Caution": "小心",
+  "Danger": "危险",
+  "Attention": "注意",
+  "Hint": "提示",
+  "Version Added": "新增于",
+  "Version Changed": "变更于"
 }

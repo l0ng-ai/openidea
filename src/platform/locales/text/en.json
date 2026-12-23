@@ -8739,5 +8739,21 @@
   "Django verbatim block": "Django verbatim block",
   "Django with block": "Django with block",
   "Show full method signatures": "Show full method signatures",
-  "Show the method name and return type in the parameter info popup.": "Show the method name and return type in the parameter info popup."
+  "Show the method name and return type in the parameter info popup.": "Show the method name and return type in the parameter info popup.",
+  "Parameters": "Parameters",
+  "Returns": "Returns",
+  "Raises": "Raises",
+  "Yields": "Yields",
+  "Note": "Note",
+  "See Also": "See Also",
+  "Todo": "Todo",
+  "Deprecated": "Deprecated",
+  "Important": "Important",
+  "Tip": "Tip",
+  "Caution": "Caution",
+  "Danger": "Danger",
+  "Attention": "Attention",
+  "Hint": "Hint",
+  "Version Added": "Version Added",
+  "Version Changed": "Version Changed"
 }
