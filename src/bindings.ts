@@ -22498,8 +22498,6 @@ export type StructuralMatch = {
 	range: Range,
 	/**  The matched code (capped). */
 	text: string,
-	/**  The first line of the match, for result rows. */
-	lineText: string,
 	replacement: string | null,
 };
 
