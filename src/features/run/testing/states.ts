@@ -53,6 +53,7 @@ function closestToTitle(candidates: readonly TestNode[]): TestNode | undefined {
 /** Records the outcome of every finished test and suite of a run (newer runs win). */
 export function recordTestStates(results: Pick<TestResults, "roots">) {
   let changed = false;
+  const run = ++lastRun;
   const visit = (nodes: readonly TestNode[]) => {
     const titled = new Map<string, TestNode[]>();
     for (const node of nodes)
@@ -63,19 +64,11 @@ export function recordTestStates(results: Pick<TestResults, "roots">) {
       if (!state) continue;
       const path = [...node.path.slice(0, -1), title];
       const key = path.join(SEP);
-      if (entries.get(key)?.state !== state) changed = true;
-      const file = node.location?.resolve === "path" ? node.location.path : undefined;
-      entries.set(key, { path, state, file });
-  const run = ++lastRun;
-  const visit = (n: TestNode) => {
-    const state = toState(nodeStatus(n));
-    if (state) {
-      const key = n.path.join(SEP);
-      const file = n.location?.resolve === "path" ? n.location.path : undefined;
       const old = entries.get(key);
       // With other results recorded since, it may be the newest of its target again.
       if (old?.state !== state || old.run < run - 1) changed = true;
-      entries.set(key, { path: n.path, state, run, file });
+      const file = node.location?.resolve === "path" ? node.location.path : undefined;
+      entries.set(key, { path, state, run, file });
     }
     for (const node of nodes) visit(node.children);
   };
@@ -192,30 +185,22 @@ export function matchesTarget(
  */
 export function testState(query: StateQuery): TestState | null {
   if (!query.path.length) return null;
+  const { spec } = query;
   const stateOf = (exact: boolean): TestState | null => {
     let passed = false;
+    let newest: Entry | null = null;
     for (const e of entries.values()) {
       if (!matchesTarget(e.path, query, exact)) continue;
-      if (query.spec && e.file && !sameFile(e.file, query.spec.file)) continue;
+      if (spec?.file && e.file && !sameFile(e.file, spec.file)) continue;
+      if (spec && !spec.file) {
+        if (!newest || e.run > newest.run || (e.run === newest.run && e.state === "failed")) newest = e;
+        continue;
+      }
       if (e.state === "failed") return "failed";
       passed = true;
     }
-    return passed ? "passed" : null;
+    return newest?.state ?? (passed ? "passed" : null);
   };
   // `sizes (big)` may be `sizes` with a suffix, unless there is a result for `sizes` itself.
   return (query.titles ? stateOf(true) : null) ?? stateOf(false);
-  const { spec } = query;
-  let passed = false;
-  let newest: Entry | null = null;
-  for (const e of entries.values()) {
-    if (!matchesTarget(e.path, query)) continue;
-    if (spec?.file && e.file && !sameFile(e.file, spec.file)) continue;
-    if (spec && !spec.file) {
-      if (!newest || e.run > newest.run || (e.run === newest.run && e.state === "failed")) newest = e;
-      continue;
-    }
-    if (e.state === "failed") return "failed";
-    passed = true;
-  }
-  return newest?.state ?? (passed ? "passed" : null);
 }
