@@ -287,6 +287,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "window.previous": [],
   "file.reloadFromDisk": [],
   "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
   "editor.copyAbsolutePathWithLineNumber": [],
   "editor.copyPath": ["Meta+K P"],
   "navigate.searchText": [],
