@@ -132,15 +132,19 @@ it("marks both opened roots current while grouping their repository once", async
   expect(screen.getAllByRole("treeitem")).toHaveLength(2);
 });
 
-it("copies a worktree cell's text from the cell's copy button", async () => {
+it("copies the selected worktree's name, branch and path from its menu", async () => {
   render(<WorktreesPanel />);
-  const row = await rowAt("/work/app-feature");
-  fireEvent.click(row.getByRole("button", { name: "Copy Name" }));
-  expect(copy).toHaveBeenLastCalledWith("app-feature");
-  fireEvent.click(row.getByRole("button", { name: "Copy Branch Name" }));
-  expect(copy).toHaveBeenLastCalledWith("feature");
-  fireEvent.click(row.getByRole("button", { name: "Copy Path" }));
-  expect(copy).toHaveBeenLastCalledWith("/work/app-feature");
+  await rowAt("/work/app-feature");
+  for (const [label, text] of [
+    ["Copy Name", "app-feature"],
+    ["Copy Branch Name", "feature"],
+    ["Copy Path", "/work/app-feature"],
+  ] as const) {
+    fireEvent.contextMenu(screen.getByText("feature"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: label }));
+    expect(copy).toHaveBeenLastCalledWith(text);
+  }
   expect(copy).toHaveBeenCalledTimes(3);
 });
 

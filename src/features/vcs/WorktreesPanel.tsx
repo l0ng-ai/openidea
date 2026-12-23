@@ -43,7 +43,6 @@ interface WorktreeNode {
 const worktreeName = (tree: Worktree) => baseName(tree.path.replaceAll("\\", "/")) || tree.path;
 const folderOf = (node: WorktreeNode) => (node.worktree ? worktreeName(node.worktree) : node.label);
 
-/** Copy a cell's text; a refused clipboard stays silent, like the other row copy actions. */
 const copyText = (text: string) => void writeClipboardText(text).catch(() => undefined);
 
 let measureContext: CanvasRenderingContext2D | null | undefined;
@@ -288,19 +287,25 @@ export function WorktreesPanel({ className, listClassName }: { className?: strin
           },
         ]
       : []),
-    {
-      label: "Copy",
-      icon: "copy",
-      submenu: [
-        { label: "Copy Name", disabled: !current, run: () => current && copyText(worktreeName(current)) },
-        {
-          label: "Copy Branch Name",
-          disabled: !current?.branch,
-          run: () => current?.branch && copyText(current.branch),
-        },
-        { label: "Copy Path", disabled: !current, run: () => current && copyText(current.path) },
-      ],
-    },
+    ...(current
+      ? [
+          {
+            label: "Copy",
+            icon: "copy" as const,
+            submenu: [
+              { label: "Copy Name", run: () => copyText(worktreeName(current)) },
+              current.branch
+                ? { label: "Copy Branch Name", run: () => copyText(current.branch!) }
+                : {
+                    label: "Copy Revision Number",
+                    disabled: !current.head,
+                    run: () => current.head && copyText(current.head),
+                  },
+              { label: "Copy Path", run: () => copyText(current.path) },
+            ],
+          },
+        ]
+      : []),
     {
       label: "New Worktree…",
       icon: "plus",
@@ -408,11 +413,9 @@ export function WorktreesPanel({ className, listClassName }: { className?: strin
           roots={tree}
           getKey={(n) => n.key}
           getLabel={(n) => (n.worktree ? `${folderOf(n)} ${n.label}` : n.label)}
-          // The cells carry copy buttons: name the row by its text, not by every button's label.
-          getAriaLabel={(n) => (n.worktree ? `${folderOf(n)} ${n.label}` : n.label)}
           getChildren={(n) => n.children}
           isExpandable={(n) => !!n.children}
-          renderNode={(node, { matches, sticky }) => {
+          renderNode={(node, { matches }) => {
             const w = node.worktree;
             const folder = folderOf(node);
             const branchStart = folder.length + 1;
@@ -426,25 +429,6 @@ export function WorktreesPanel({ className, listClassName }: { className?: strin
             }
             const current = isCurrent(w.path);
             const review = w.branch ? reviews?.get(node.repo)?.get(w.branch) : undefined;
-            // A pinned copy of a row is aria-hidden: it renders no focusable or clickable controls.
-            const copy = sticky
-              ? null
-              : (text: string, label: string) => (
-                  <IconButton
-                    icon="copy"
-                    title={label}
-                    size="small"
-                    iconSize={12}
-                    tabIndex={-1}
-                    className={layout.cellCopy}
-                    onMouseDown={(e) => e.stopPropagation()}
-                    onDoubleClick={(e) => e.stopPropagation()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      copyText(text);
-                    }}
-                  />
-                );
             return (
               <>
                 {current ? (
@@ -462,27 +446,15 @@ export function WorktreesPanel({ className, listClassName }: { className?: strin
                   {w.locked && <Icon name="lock" size={12} label={tx("locked")} />}
                   {w.prunable && <Icon name="warning" size={12} label={tx("prunable")} />}
                   {w.submodule && <span className={layout.kind}>{tx("Submodule")}</span>}
-                  {copy && copy(folder, "Copy Name")}
                 </span>
-                <span className={layout.branchCell}>
-                  <HighlightedText
-                    className={layout.truncated}
-                    text={node.label}
-                    indices={matches?.filter((index) => index >= branchStart).map((index) => index - branchStart)}
-                    tone="accent"
-                  />
-                  {copy &&
-                    (w.branch
-                      ? copy(w.branch, "Copy Branch Name")
-                      : w.head
-                        ? copy(w.head, "Copy Revision Number")
-                        : null)}
-                </span>
-                <span className={layout.pathCell}>
-                  <span className={layout.truncated} title={w.path}>
-                    {w.path}
-                  </span>
-                  {copy && copy(w.path, "Copy Path")}
+                <HighlightedText
+                  className={clsx(layout.branch, layout.truncated)}
+                  text={node.label}
+                  indices={matches?.filter((index) => index >= branchStart).map((index) => index - branchStart)}
+                  tone="accent"
+                />
+                <span className={clsx(layout.path, layout.truncated)} title={w.path}>
+                  {w.path}
                 </span>
                 {review && (
                   <span className={layout.review} title={review.title}>
