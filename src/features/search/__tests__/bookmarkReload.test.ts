@@ -6,6 +6,7 @@ import { createMemoryBackend, type MemoryBackend } from "@/editor/core/backend";
 import { attachDocument } from "@/editor/core/model/attachment";
 import { DocumentManager, type DocModel } from "@/editor/core/model/document";
 import { EditorSlot, releaseKeptViews, type SlotHost } from "@/editor/core/model/slot";
+import { changedRegion } from "@/test/reload";
 import { bookmarkGutter } from "../bookmarks/gutter";
 import {
   describeBookmark,
@@ -88,20 +89,10 @@ async function preview() {
 }
 
 /** Another program wrote the file: the backend reloads the open document. */
-async function reload(text: string, changes = trimmed(model.sync.localText.toString(), text)) {
+async function reload(text: string, changes = changedRegion(model.sync.localText.toString(), text)) {
   backend.patch(model.doc, changes);
   await settle();
   expect(model.sync.localText.toString()).toBe(text);
-}
-
-/** One change without the text both ends share, as `Document::diff` sends for one changed region. */
-function trimmed(old: string, text: string) {
-  const max = Math.min(old.length, text.length);
-  let head = 0;
-  while (head < max && old[head] === text[head]) head++;
-  let tail = 0;
-  while (tail < max - head && old[old.length - 1 - tail] === text[text.length - 1 - tail]) tail++;
-  return [{ from: head, to: old.length - tail, insert: text.slice(head, text.length - tail) }];
 }
 
 const gutter = (slot: EditorSlot) =>
@@ -120,6 +111,25 @@ const type = async (slot: EditorSlot, from: number, to: number, insert = "", use
 };
 
 describe("bookmarks of an open file that is reloaded from disk", () => {
+  it("stay when a feature loaded later adds its extensions to the open editor", async () => {
+    await open("zero\none\ntwo", [bookmark(2, "two")]);
+    registerEditorContribution({ id: "test.later", extensions: () => [] })();
+    expect(items()).toEqual([bookmark(2, "two")]);
+    await reload("zero");
+    expect(items()).toEqual([bookmark(2, "two", { lost: true })]);
+  });
+
+  it("keep what a tab without a view followed when a bookmark of another file changes", async () => {
+    const slot = await open(FULL, [one, four]);
+    slot.unmount();
+    releaseKeptViews();
+    await reload(SHORT);
+    slot.mount(document.body);
+    updateBookmarks((list) => [...list, { ...bookmark(0, "x"), path: "/project/other.txt" }]);
+    await settle();
+    expect(items().filter((b) => b.path === path)).toEqual([one, { ...four, lost: true }]);
+  });
+
   it("come back with the text, also after edits of the shorter file", async () => {
     const slot = await open(FULL, [one, four]);
     await reload(SHORT);

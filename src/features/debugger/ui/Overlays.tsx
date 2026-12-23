@@ -13,6 +13,7 @@ import {
   type MutableRefObject,
   type ReactNode,
 } from "react";
+import clsx from "clsx";
 import { basename, relativePath, useProject } from "@/platform/project";
 import { executeAction, getAction } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
@@ -40,7 +41,7 @@ import {
   showContextMenu,
 } from "@/ui";
 import { useRowHeight } from "@/ui/density";
-import { isConditional, suspends, type BreakpointEntry } from "../breakpoints/model";
+import { isConditional, sortByLine, suspends, type BreakpointEntry } from "../breakpoints/model";
 import { suspendsThreadAlone } from "../java";
 import {
   removeAllBreakpoints,
@@ -143,7 +144,11 @@ function errorText(e: unknown) {
 
 function BreakpointPopover() {
   const popover = useOverlays((s) => s.popover);
-  const bp = useBreakpoints((s) => (popover ? s.byFile[popover.path]?.find((b) => b.id === popover.id) : undefined));
+  const bp = useBreakpoints((s) =>
+    popover
+      ? [...(s.byFile[popover.path] ?? []), ...(s.lost[popover.path] ?? [])].find((b) => b.id === popover.id)
+      : undefined,
+  );
   const special = useSpecialBreakpoints((s) =>
     popover ? [...s.methods, ...s.fields].find((b) => b.id === popover.id) : undefined,
   );
@@ -328,7 +333,10 @@ function BreakpointFields({
   });
   const conditionField = useRef<HTMLInputElement>(null);
   const logField = useRef<HTMLInputElement>(null);
-  const source = useMemo(() => breakpointCompletionSource(path, bp.line), [path, bp.line]);
+  const source = useMemo(
+    () => (bp.lost ? undefined : breakpointCompletionSource(path, bp.line)),
+    [path, bp.line, bp.lost],
+  );
   const conditionCompletion = useExpressionCompletion(conditionField, condition, setCondition, null, source);
   const logCompletion = useExpressionCompletion(logField, logMessage, setLogMessage, null, source);
   const onKey = (e: KeyboardEvent) => {
@@ -565,11 +573,13 @@ function RowNote({ description, location }: { description?: string; location?: s
   return location ? <span className={styles.bpDir}>{location}</span> : null;
 }
 
-function BreakpointLocation({ path, line }: { path: string; line: number }) {
+function BreakpointLocation({ path, line, lost }: { path: string; line: number; lost?: boolean }) {
+  const title = `${path}:${line + 1}`;
   return (
-    <span className={styles.bpLocation} title={`${path}:${line + 1}`}>
+    <span className={styles.bpLocation} title={lost ? `${title} · ${tx("unavailable")}` : title}>
       <span className={styles.bpName}>{basename(path)}</span>
       <span className={styles.bpLine}>:{line + 1}</span>
+      {lost && <span className={styles.srOnly}>{tx("unavailable")}</span>}
     </span>
   );
 }
@@ -577,6 +587,7 @@ function BreakpointLocation({ path, line }: { path: string; line: number }) {
 function BreakpointsDialog() {
   const state = useOverlays((s) => s.breakpoints);
   const byFile = useBreakpoints((s) => s.byFile);
+  const lost = useBreakpoints((s) => s.lost);
   const status = useBreakpoints((s) => s.status);
   const muted = useBreakpoints((s) => s.muted);
   const methods = useSpecialBreakpoints((s) => s.methods);
@@ -588,9 +599,16 @@ function BreakpointsDialog() {
   const any = anyException(knownFilters, filterChoices);
   const root = useProject((s) => s.project?.root ?? "");
   const rows = useMemo<DialogRow[]>(() => {
-    const lines: DialogRow[] = Object.keys(byFile)
+    const lines: DialogRow[] = Object.keys({ ...byFile, ...lost })
       .sort()
-      .flatMap((path) => byFile[path]!.map((bp) => ({ type: "line" as const, key: bp.id, path, bp })));
+      .flatMap((path) =>
+        sortByLine([...(byFile[path] ?? []), ...(lost[path] ?? [])]).map((bp) => ({
+          type: "line" as const,
+          key: bp.id,
+          path,
+          bp,
+        })),
+      );
     const out: DialogRow[] = [];
     const section = (label: string, list: DialogRow[]) => {
       if (list.length) out.push({ type: "section", key: `section:${label}`, label }, ...list);
@@ -609,7 +627,7 @@ function BreakpointsDialog() {
       ...exceptionClasses.map((bp) => ({ type: "exceptionClass" as const, key: bp.id, bp })),
     ]);
     return out;
-  }, [byFile, methods, fields, exceptionClasses]);
+  }, [byFile, lost, methods, fields, exceptionClasses]);
   const items = rows.filter((r) => r.type !== "section");
   const [selected, setSelected] = useState<string | null>(null);
   // The shown breakpoint's typed fields, saved before it is closed or another one is shown:
@@ -640,10 +658,11 @@ function BreakpointsDialog() {
   };
   const goTo = (r: DialogRow) => {
     const path = r.type === "line" ? r.path : r.type === "special" ? r.bp.path : null;
-    const line = r.type === "line" ? r.bp.line : r.type === "special" ? r.bp.line : null;
-    if (!path || line == null) return;
+    if (!path) return;
+    // Without its line, the file still opens: that is what brings the breakpoint back once the line is.
+    const line = r.type === "line" ? (r.bp.lost ? null : r.bp.line) : r.type === "special" ? r.bp.line : null;
     close();
-    void maybeEditorService()?.openFile(path, { selection: { line, col: 0 } });
+    void maybeEditorService()?.openFile(path, line === null ? {} : { selection: { line, col: 0 } });
   };
   const removeAll = () => {
     removeAllBreakpoints();
@@ -798,9 +817,9 @@ function BreakpointsDialog() {
                   </div>
                 );
               }
-              const st = status[r.bp.id];
+              const st = r.bp.lost ? undefined : status[r.bp.id];
               return (
-                <div className={styles.bpRow}>
+                <div className={clsx(styles.bpRow, r.bp.lost && styles.bpMissing)}>
                   <Checkbox
                     checked={r.bp.enabled}
                     onChange={(enabled) => updateBreakpoint(r.path, r.bp.id, { enabled })}
@@ -817,7 +836,7 @@ function BreakpointsDialog() {
                     }
                     aria-hidden
                   />
-                  <BreakpointLocation path={r.path} line={r.bp.line} />
+                  <BreakpointLocation path={r.path} line={r.bp.line} lost={r.bp.lost} />
                   <RowNote description={r.bp.description} location={relativePath(root, r.path)} />
                   {isConditional(r.bp) && <span className={styles.bpCond}>{suspends(r.bp) ? "if" : "log"}</span>}
                   {r.bp.temporary && (
@@ -961,7 +980,7 @@ function BreakpointDetail({
   return (
     <div className={styles.detail}>
       <div className={styles.bpTitle}>
-        <BreakpointLocation path={path} line={bp.line} />
+        <BreakpointLocation path={path} line={bp.line} lost={bp.lost} />
         <Button size="small" variant="ghost" onClick={onGo}>
           <T>Go to Source</T>
         </Button>
@@ -969,7 +988,9 @@ function BreakpointDetail({
           <T>Remove</T>
         </Button>
       </div>
-      {st && <div className={styles.statusLine}>{st.verified ? tx("Verified") : tx(st.message ?? "Not verified")}</div>}
+      {st && !bp.lost && (
+        <div className={styles.statusLine}>{st.verified ? tx("Verified") : tx(st.message ?? "Not verified")}</div>
+      )}
       <BreakpointFields path={path} bp={bp} commitRef={commitRef} showRemoveOnceHit />
     </div>
   );

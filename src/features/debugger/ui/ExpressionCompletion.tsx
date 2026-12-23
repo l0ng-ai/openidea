@@ -4,7 +4,7 @@
  * or on ⌃Space. ↑/↓ move, Enter or Tab inserts, Escape closes. Breakpoint conditions pass their
  * own `source` (the language server at the breakpoint's line), which needs no debug session.
  */
-import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { isolateHistory } from "@codemirror/commands";
 import { fieldEcho, type TextFieldHandle } from "@/editor/TextField";
 import { minimalChanges } from "@/editor/core/sync/diff";
@@ -113,7 +113,9 @@ export function useExpressionCompletion(
     clearTimeout(timer.current);
     setItems(null);
   };
-  useEffect(() => () => clearTimeout(timer.current), []);
+  // What the former source offers, or is still about to, isn't for the next one.
+  const onSourceGone = useEffectEvent(close);
+  useEffect(() => () => onSourceGone(), [source]);
   // ⌃Space in the field asks for completions here, not for the editor's behind a non-modal popup.
   useEffect(
     () => registerKeyClaim((e, stroke) => stroke === "Ctrl+Space" && e.target === domOf(field.current)),
