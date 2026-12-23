@@ -416,7 +416,8 @@ describe("completeStatementSpec: Python method headers and collections", () => {
     expect(complete('d = {\n    "key"|\n}', "python", py)).toBe('d = {\n    "key": |\n}');
     expect(complete("d = {\n    key|\n}", "python", py)).toBe("d = {\n    key: |\n}");
     expect(complete('d = {\n    "key"|  # note\n}', "python", py)).toBe('d = {\n    "key": |  # note\n}');
-    expect(complete("const o = {\n  key|\n};", "typescript", ts)).toBe("const o = {\n  key: |\n};");
+    expect(complete("s = {\n    a,\n    b|\n}", "python", py)).toBe("s = {\n    a,\n    b,\n    |\n}");
+    expect(complete("const o = {\n  key|\n};", "typescript", ts)).toBe("const o = {\n  key,\n  |\n};");
     expect(complete('const o = {\n  "a b"|\n};', "typescript", ts)).toBe('const o = {\n  "a b": |\n};');
   });
 

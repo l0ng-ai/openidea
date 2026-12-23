@@ -1178,7 +1178,12 @@ function collectionCompletion(ctx: CompleteContext): TransactionSpec | null {
   } else {
     return null;
   }
-  if (kind === "brace" && !trimmedCode.includes(":") && isCollectionKey(trimmedCode)) {
+  // `{ name }` is a whole property in JavaScript, so a bare name there is an element, not a key.
+  const shorthand = language !== "python" && /^[\p{L}_$][\p{L}\p{N}_$]*$/u.test(trimmedCode);
+  // The element above has no `:` in a Python set.
+  const above = line.number - 1 > open.line ? state.doc.line(line.number - 1).text.trim() : "";
+  const inSet = language === "python" && above.endsWith(",") && !above.includes(":") && !above.startsWith("**");
+  if (kind === "brace" && !shorthand && !inSet && !trimmedCode.includes(":") && isCollectionKey(trimmedCode)) {
     const at = line.from + text.length;
     return {
       changes: { from: at, insert: ": " },
