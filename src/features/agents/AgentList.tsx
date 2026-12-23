@@ -29,6 +29,7 @@ import { useRemote } from "@/platform/remote";
 import clsx from "clsx";
 import {
   Button,
+  Checkbox,
   copyText,
   Dialog,
   EditableCombo,
@@ -58,7 +59,7 @@ import {
 } from "./composerModel";
 import { findableById, typedModelSearch } from "./ConfigPickers";
 import { providerLogo, slugifyId } from "./model";
-import { useAgents } from "./store";
+import { saveHiddenProviders, useAgents } from "./store";
 import {
   DISTRIBUTION_LABEL,
   afterInstall,
@@ -183,7 +184,23 @@ export function agentStatus(
   return null;
 }
 
-function AgentItem({ agent, working, phone }: { agent: Agent; working: boolean; phone: boolean }) {
+function useHiddenProviders() {
+  const form = useSettingsForm();
+  const hidden = useAgents((s) => s.hiddenProviders);
+  return form.useExternal("agents.hiddenProviders", hidden, saveHiddenProviders);
+}
+
+function AgentItem({
+  agent,
+  working,
+  phone,
+  hidden,
+}: {
+  agent: Agent;
+  working: boolean;
+  phone: boolean;
+  hidden: boolean;
+}) {
   const status = agent.provider
     ? agentStatus(agent.provider, agent.registry)
     : registryUpdate(null, agent.registry)
@@ -193,6 +210,11 @@ function AgentItem({ agent, working, phone }: { agent: Agent; working: boolean; 
     <div className={clsx(styles.agentRow, !runnable(agent) && styles.agentMissing)}>
       <Icon name={agentLogo(agent)} size={16} />
       <span className={styles.agentName}>{agent.name}</span>{" "}
+      {hidden && (
+        <span className={styles.tag}>
+          <T>Hidden</T>
+        </span>
+      )}
       {working ? (
         <Spinner size={12} />
       ) : (
@@ -216,6 +238,7 @@ export function AgentList({
   registry: RegistryBackend;
   onChanged?: () => void;
 }) {
+  const hidden = useHiddenProviders();
   const [providers, setProviders] = useState<AgentProvider[] | null>(() => {
     if (backend !== tauriCommands) return null;
     if (cachedProviders) return cachedProviders;
@@ -517,7 +540,11 @@ export function AgentList({
           rowHeight={phone ? 44 : 28}
           sectionHeight={26}
           aria-label={tx("Agents")}
-          renderItem={(r) => <AgentItem phone={phone} agent={r as Agent} working={jobOf(r as Agent) != null} />}
+          renderItem={(r) =>
+            !isSection(r) && (
+              <AgentItem phone={phone} agent={r} working={jobOf(r) != null} hidden={hidden.value.includes(r.id)} />
+            )
+          }
         />
       ) : !providers ? (
         <div className={styles.loadingList}>
@@ -1223,6 +1250,7 @@ function ProviderSettings({
   onChanged?: () => void;
 }) {
   const form = useSettingsForm();
+  const hidden = useHiddenProviders();
   const host = useRemote((state) => state.session?.host);
   const [claudeRevision, setClaudeRevision] = useState(0);
   const recheckClaudeAccount = () => setClaudeRevision((n) => n + 1);
@@ -1548,6 +1576,14 @@ function ProviderSettings({
         )
       )}
       <Section title="New Tasks">
+        <Checkbox
+          label="Show in agent pickers"
+          checked={!hidden.value.includes(agent.id)}
+          disabled={hidden.saving}
+          onChange={(show) =>
+            hidden.set(show ? hidden.value.filter((id) => id !== agent.id) : [...hidden.value, agent.id].sort())
+          }
+        />
         <AgentDefaults
           agent={agent}
           backend={backend}
