@@ -17,7 +17,7 @@ import {
 } from "@/workbench/contributions";
 import { useTx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
-import { isRemoteWindow, useRemote } from "@/platform/remote";
+import { isRemoteWindow, projectLocation, useRemote } from "@/platform/remote";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { Badge } from "@/ui";
 import { loadTerminalRuntime } from "./loader";
@@ -280,21 +280,43 @@ export async function moveEditorToTerminal(keyOrInput?: string | EditorInput, ta
     session = rt.createDetachedSession(data.cwd ?? rt.startDirectory(root), data.shell, root);
     if (data.command) session.input(`${data.command}\r`);
   }
-  const closed = await (svc.closeInput?.(input.key) ?? Promise.resolve(true));
-  if (!closed) {
-    rt.adoptCli(input.key, session);
-    return;
+  const endMove = rt.beginSessionMove?.(session);
+  const startLocation = projectLocation(useProject.getState().project?.root);
+  let adopted = false;
+  try {
+    let closed: boolean;
+    try {
+      closed = await (svc.closeInput?.(input.key) ?? Promise.resolve(true));
+    } catch {
+      const stillOpen = svc.openTabs
+        ? svc.openTabs().some((t) => t.input.key === input.key)
+        : svc.activeInput?.()?.key === input.key;
+      closed = !stillOpen;
+    }
+    const sameProject = projectLocation(useProject.getState().project?.root) === startLocation;
+    if (!sameProject || session.isDisposed || session.state.status === "error") {
+      if (!session.isDisposed) session.dispose(false);
+      return;
+    }
+    if (!closed) {
+      rt.adoptCli(input.key, session);
+      return;
+    }
+    rt.adoptTab(
+      session,
+      {
+        name: data.baseName ?? data.name,
+        ...(data.generatedName !== undefined ? { generatedName: data.generatedName } : {}),
+        customName: data.customName ?? null,
+        shell: data.shell ?? null,
+      },
+      target,
+    );
+    adopted = true;
+  } finally {
+    endMove?.();
   }
-  rt.adoptTab(
-    session,
-    {
-      name: data.baseName ?? data.name,
-      ...(data.generatedName !== undefined ? { generatedName: data.generatedName } : {}),
-      customName: data.customName ?? null,
-      shell: data.shell ?? null,
-    },
-    target,
-  );
+  if (!adopted) return;
   toolWindowService().show("terminal", true);
   requestAnimationFrame(() => requestAnimationFrame(() => rt.activeSession()?.focus()));
 }
