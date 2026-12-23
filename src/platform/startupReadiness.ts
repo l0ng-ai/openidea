@@ -29,9 +29,3 @@ export function featuresReady(): Promise<void> {
 export function featuresReadyNow(): boolean {
   return finish === null;
 }
-
-/** Tests only. */
-export function _resetFeaturesReadyForTests(): void {
-  ready = Promise.resolve();
-  finish = null;
-}

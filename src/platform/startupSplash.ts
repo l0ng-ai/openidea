@@ -32,12 +32,3 @@ export function releaseStartupSplash(): void {
   released = true;
   release();
 }
-
-/** Tests only. */
-export function _resetStartupSplashForTests(): void {
-  hold = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  released = false;
-  installed = false;
-}

@@ -78,7 +78,7 @@ import { logError } from "@/platform/errorLog";
 import { WorkspaceHistory } from "./workspaceHistory";
 import { useDocMeta, useOutline, type Banner, type DocMeta } from "./docMeta";
 
-export type { Banner, DocMeta } from "./docMeta";
+export type { DocMeta } from "./docMeta";
 export { useDocMeta, useOutline } from "./docMeta";
 
 /**
