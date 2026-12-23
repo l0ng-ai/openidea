@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { deleteCharBackward, history, indentLess, insertNewlineAndIndent, undo } from "@codemirror/commands";
@@ -18,7 +18,7 @@ import {
   selectLineAtCaret,
   unselectOccurrence,
 } from "./editing";
-import { caretExtension, pasteReindentFilter } from "./prefs";
+import { CARET_BLINK_RESUME_MS, caretExtension, pasteReindentFilter } from "./prefs";
 import { closesStringAt, skipClosingQuote } from "./smartKeys";
 import {
   collapseAllEffects,
@@ -777,6 +777,41 @@ describe("overwrite mode", () => {
     v.dispatch({ selection: { anchor: 1 } });
     v.state.facet(EditorView.inputHandler).some((h) => h(v, 1, 1, "", () => v.state.update({})));
     expect(v.state.doc.toString()).toBe("😀b");
+  });
+});
+
+describe("caret blink", () => {
+  const caret = (appearance: object) => caretExtension(validateEditorExtras({ appearance }));
+  const scrolling = (v: EditorView) => v.dom.classList.contains("cm-openidea-scrolling");
+
+  it("does not blink while the editor scrolls, and blinks again shortly after", () => {
+    vi.useFakeTimers();
+    try {
+      const v = make("ab|c", caret({ caretBlinking: true }));
+      v.scrollDOM.dispatchEvent(new Event("scroll"));
+      expect(scrolling(v)).toBe(true);
+      // Each scroll event starts the pause again.
+      vi.advanceTimersByTime(CARET_BLINK_RESUME_MS - 10);
+      v.scrollDOM.dispatchEvent(new Event("scroll"));
+      vi.advanceTimersByTime(CARET_BLINK_RESUME_MS - 10);
+      expect(scrolling(v)).toBe(true);
+      vi.advanceTimersByTime(10);
+      expect(scrolling(v)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("is only in an editor whose caret blinks, and clears the pause when reconfigured away", () => {
+    const still = make("ab|c", caret({ caretBlinking: false }));
+    still.scrollDOM.dispatchEvent(new Event("scroll"));
+    expect(scrolling(still)).toBe(false);
+    const slot = new Compartment();
+    const v = make("ab|c", slot.of(caret({ caretBlinking: true })));
+    v.scrollDOM.dispatchEvent(new Event("scroll"));
+    expect(scrolling(v)).toBe(true);
+    v.dispatch({ effects: slot.reconfigure([]) });
+    expect(scrolling(v)).toBe(false);
   });
 });
 
