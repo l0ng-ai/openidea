@@ -2947,3 +2947,18 @@ fn a_launch_discovers_transitive_workspace_reactor_through_linked_reactor_and_in
     // Warm launch must run zero `mvn` / `javac` steps.
     assert_eq!(f.steps_of_launch(), Vec::<String>::new());
 }
+
+#[test]
+fn a_failed_prepare_run_says_why() {
+    let pom = LIB_POM.replace(
+        "</project>",
+        "<build><plugins><plugin><groupId>no.such</groupId><artifactId>gone-plugin</artifactId><version>1</version>\
+         <executions><execution><phase>generate-resources</phase><goals><goal>run</goal></goals></execution></executions>\
+         </plugin></plugins></build></project>",
+    );
+    let Some(f) = Fixture::new(&[("lib/pom.xml", &pom)]) else { return };
+    let app = f.root.join("app");
+    let target = Target::Launch { module: &app, test: false, include_provided: false };
+    let Ok(Built::Unsupported(reason)) = f.try_build(target, &[]) else { panic!("the build was prepared") };
+    assert!(reason.starts_with("Maven could not prepare the build: ") && reason.contains("gone-plugin"), "{reason}");
+}

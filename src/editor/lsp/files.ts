@@ -99,6 +99,14 @@ export function targetLabel(line: string, col: number): string | null {
   return identifierAt(line, col);
 }
 
+/** PHPantom points at the type keyword. Keep that position for navigation and index lookups. */
+export function phpTypeName(path: string, line: string, col: number): string | null {
+  if (!/\.(?:php[345st]?|phtml)$/i.test(path)) return null;
+  if (!/^\s*(?:<\?php\s+)?(?:(?:abstract|final|readonly)\s+)*$/i.test(line.slice(0, col))) return null;
+  const name = /^(?:class|interface|trait|enum)\s+([\p{L}_][\p{L}\p{N}_]*)/iu.exec(line.slice(col))?.[1];
+  return name && !/^(?:extends|implements)$/i.test(name) ? name : null;
+}
+
 /** The identifier at (or starting right after) `col` of `line`; null when there is none. */
 function identifierAt(line: string, col: number): string | null {
   const re = /[\p{L}\p{N}_$]+/gu;
