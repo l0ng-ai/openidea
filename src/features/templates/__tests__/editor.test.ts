@@ -1088,6 +1088,34 @@ describe("template fields", () => {
     expect(v.state.doc.toString()).toBe(renamed.replace(" = 0", " = 1"));
   });
 
+  it("leaves a template that ends in a variable after the typed text", async () => {
+    const id = "test.trailing-variable";
+    saveTemplate({
+      id,
+      group: "Test",
+      abbrev: "ret",
+      description: "Return",
+      body: "return $VALUE$",
+      contexts: ["typescript"],
+      variables: [{ name: "VALUE" }],
+    });
+    try {
+      const v = await editor("typescript", "ret", undefined, [history()]);
+      expect(tab(v)).toBe(true);
+      await tick();
+      v.dispatch(v.state.replaceSelection("a"), { userEvent: "input.type" });
+      v.dispatch(v.state.replaceSelection("b"), { userEvent: "input.type" });
+      expect(undo(v)).toBe(true);
+      expect(redo(v)).toBe(true);
+      expect(tab(v)).toBe(true);
+      expect(selected(v)).toBe("");
+      v.dispatch(v.state.replaceSelection(";"));
+      expect(v.state.doc.toString()).toBe("return ab;");
+    } finally {
+      removeTemplate(id);
+    }
+  });
+
   it("keeps one index caret per Java fori expansion", async () => {
     const doc = "class Main {\n  void f() {\n    fori\n    fori\n  }\n}";
     const v = await editor("java", doc);
