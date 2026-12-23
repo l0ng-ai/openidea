@@ -118,6 +118,21 @@ impl Translator {
         }
     }
 
+    /// After compaction, restart, or rollback, only the task may still know these links.
+    /// Seed closed children so none is announced or stopped until its next run.
+    pub fn seed_subagents(&mut self, params: &Value) {
+        if !self.subagents {
+            return;
+        }
+        let Some(links) = params.pointer("/_meta/openidea/subagents").and_then(Value::as_array) else { return };
+        for link in links {
+            let (Some(id), Some(agent)) = (link["sessionId"].as_str(), link["agentId"].as_str()) else { continue };
+            let parent = link["parent"].as_str().unwrap_or(&self.root);
+            self.children.insert(id.to_owned(), Child { parent: parent.to_owned(), done: true, ..Default::default() });
+            self.agent_ids.insert(agent.to_owned(), id.to_owned());
+        }
+    }
+
     /// The session a message with `parent_tool_use_id` belongs to; `None` when it is a
     /// subagent's the client doesn't show.
     fn owner(&self, parent: Option<&str>) -> Option<String> {
@@ -386,18 +401,25 @@ impl Translator {
             (tool.name.clone(), tool.input.clone(), tool.session.clone(), tool.emitted);
         let failed = block.get("is_error").and_then(Value::as_bool) == Some(true);
         if tools::is_agent(&name) && self.children.contains_key(&id) {
+            let mut out = Vec::new();
             // Transcripts omit task_started, so replay needs the agent id from the Agent result.
             if let Some(agent) = structured
                 .filter(|s| matches!(s["status"].as_str(), Some("completed" | "async_launched")))
                 .and_then(|s| s["agentId"].as_str())
+                && !self.agent_ids.contains_key(agent)
             {
                 self.agent_ids.insert(agent.to_owned(), id.clone());
+                out.push(Update {
+                    session,
+                    update: json!({"sessionUpdate": "subagent_update", "sessionId": id,
+                        "_meta": {"openidea": {"agentId": agent}}}),
+                });
             }
             // A background launch reports its result later, in a task notification.
             let launched = structured.and_then(|s| s.get("status")).and_then(Value::as_str) == Some("async_launched")
                 || structured.and_then(|s| s.get("isAsync")).and_then(Value::as_bool) == Some(true);
             if launched && !failed {
-                return Vec::new();
+                return out;
             }
             // Its report, without what the harness adds for the model.
             let report = structured
@@ -413,7 +435,8 @@ impl Translator {
                 })
                 .unwrap_or_else(|| tools::result_text(block));
             let state = if failed { "error" } else { "end_turn" };
-            return self.finish_child(&id, state, Some(report));
+            out.extend(self.finish_child(&id, state, Some(report)));
+            return out;
         }
         if tools::is_plan(&name) {
             if !failed && let Some(entries) = self.task_plan(&name, &input, block, structured) {
@@ -482,17 +505,25 @@ impl Translator {
                         run_id: run_id.map(str::to_owned),
                         tool_use_id: msg["tool_use_id"].as_str().map(str::to_owned),
                     });
-                    if let Some(task) = task {
-                        self.agent_ids.insert(task.to_owned(), id.clone());
-                    }
-                    if resumed {
+                    let mut update = if resumed {
                         child.done = false;
                         child.last_text.clear();
                         // The Agent result has already arrived, so only a notification can finish this run.
                         child.background = Some(true);
-                        return vec![child.state_update(&id)];
+                        Some(child.state_update(&id))
+                    } else {
+                        child.background = msg["is_backgrounded"].as_bool();
+                        None
+                    };
+                    if let Some(task) = task {
+                        let linked = update.get_or_insert_with(|| Update {
+                            session: child.parent.clone(),
+                            update: json!({"sessionUpdate": "subagent_update", "sessionId": id}),
+                        });
+                        linked.update["_meta"] = json!({"openidea": {"agentId": task}});
+                        self.agent_ids.insert(task.to_owned(), id);
                     }
-                    child.background = msg["is_backgrounded"].as_bool();
+                    return update.into_iter().collect();
                 } else if let Some(t) = self.tools.get(&tool_use).filter(|t| t.emitted) {
                     let update =
                         json!({ "sessionUpdate": "tool_call_update", "toolCallId": tool_use, "status": "in_progress" });

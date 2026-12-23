@@ -990,6 +990,18 @@ pub async fn debug_restart_frame(host: &Host, session: DebugSessionId, frame_id:
     host.debugger.restart_frame(session, frame_id).await
 }
 
+/// Set Next Statement: `thread_id` continues from `line` (0-based) of `path`.
+#[command(trust = trusted)]
+pub async fn debug_set_next_statement(
+    host: &Host,
+    session: DebugSessionId,
+    thread_id: i64,
+    path: PathBuf,
+    line: u32,
+) -> IdeResult<()> {
+    host.debugger.set_next_statement(session, thread_id, path, line).await
+}
+
 /// Breakpoints of a debugged page on DOM events and on requests (js-debug).
 #[command(trust = trusted)]
 pub async fn debug_js_custom_breakpoints(
@@ -1626,6 +1638,7 @@ ide_command::domain!(
     debug_replace_breakpoints,
     debug_resolve_variable,
     debug_restart_frame,
+    debug_set_next_statement,
     debug_resume,
     debug_run_to,
     debug_scopes,

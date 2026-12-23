@@ -93,6 +93,7 @@ const deferred: Feature[] = [
   { name: "python-console", load: () => import("./python-console") },
   { name: "django", load: () => import("./django") },
   { name: "jinja", load: () => import("./jinja") },
+  { name: "editorconfig", load: () => import("./editorconfig") },
   { name: "python-packages", load: () => import("./python-packages") },
   { name: "viewers", load: () => import("./viewers") },
   { name: "web", load: () => import("./web") },

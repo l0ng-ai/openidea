@@ -248,6 +248,10 @@
   text-align: right;
 }
 
+.bpDescription {
+  text-align: left;
+}
+
 .bpCond {
   flex: none;
   color: var(--syn-keyword);
@@ -286,6 +290,11 @@
 .statusLine {
   color: var(--fg-subtle);
   font-size: var(--fs-small);
+}
+
+.bpDescribed {
+  padding: var(--space-3) var(--space-3) 0;
+  overflow-wrap: anywhere;
 }
 
 .unsupportedField {

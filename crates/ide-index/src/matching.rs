@@ -10,7 +10,7 @@
 //! thread-local matcher and one UTF-32 buffer per scan rather than per candidate.
 
 use crate::data::{DirRow, FileEntry, FileRow, IndexData, SymTable, char_mask};
-use crate::{FileMatch, SymbolFilter, SymbolMatch};
+use crate::{ClassDecl, FileMatch, SymbolFilter, SymbolMatch};
 use ide_core::SymbolKind;
 use nucleo_matcher::{Config, Matcher, Utf32Str, Utf32String};
 use rayon::prelude::*;
@@ -837,6 +837,31 @@ pub(crate) fn find_symbols_until(
         })
         .collect();
     (!stopped()).then_some(results)
+}
+
+/// Every class declaration with the base names written in its source.
+pub(crate) fn class_decls(data: &IndexData) -> Vec<ClassDecl> {
+    let classes: usize = data
+        .files
+        .iter()
+        .flatten()
+        .map(|e| (e.sym_start..e.sym_start + e.sym_len).filter(|&i| data.syms.kind(i) == SymbolKind::Class).count())
+        .sum();
+    let mut out = Vec::with_capacity(classes);
+    for entry in data.files.iter().flatten() {
+        for i in entry.sym_start..entry.sym_start + entry.sym_len {
+            if data.syms.kind(i) != SymbolKind::Class {
+                continue;
+            }
+            out.push(ClassDecl {
+                path: entry.path.to_path_buf(),
+                name: data.syms.name(i).to_owned(),
+                range: data.syms.range(i),
+                bases: data.syms.bases(i).split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
+            });
+        }
+    }
+    out
 }
 
 /// Symbols named exactly `name` (and of `kind`, when given), by path then position.

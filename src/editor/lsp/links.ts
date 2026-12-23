@@ -15,6 +15,7 @@ import { openExternalUrl } from "@/platform/openUrl";
 import { CJK_PUNCTUATION } from "@/platform/urlText";
 import { executeAction } from "@/platform/actions";
 import { editorService } from "@/workbench/contributions";
+import { workflowUsesReference } from "./githubWorkflows";
 import { lspRequest } from "./lsp";
 import { npmDependencyReference } from "./npmDependencies";
 import { rangeToOffsets } from "./positions";
@@ -236,6 +237,8 @@ export async function referenceAt(view: EditorView, doc: EditorDocContext, offse
     if (!doc.virtual) {
       const npm = await npmDependencyReference(view.state.doc, offset, doc.path);
       if (npm) return npm;
+      const uses = await workflowUsesReference(view.state.doc, offset, doc.path);
+      if (uses) return uses;
     }
     if (!ref || doc.virtual) return ref?.kind === "url" ? ref : null;
     return resolvePath(ref, doc.path);

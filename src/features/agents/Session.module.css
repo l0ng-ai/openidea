@@ -200,6 +200,10 @@
   overflow-x: hidden;
   overscroll-behavior-y: none;
   overflow-anchor: none;
+  /* Isolate the conversation stream from sibling layout queries (e.g. Composer's CodeMirror
+     measure) without toggling `content-visibility: hidden` on the scroll container, which forces
+     WebKit to discard and synchronously re-lay out every row when returning to a kept-alive tab. */
+  contain: strict;
   /* Keep the navigation gutter stable when Jump to Latest appears. */
   padding: var(--agent-chat-stream-padding);
   padding-right: calc(var(--agent-chat-stream-padding) + var(--nav-size));
@@ -244,9 +248,11 @@
   min-width: 0;
   contain-intrinsic-size: auto var(--row-height, 120px);
 }
-/* Laid out once, a row away from the view skips rendering at its remembered size (`useOffscreenRows`). */
+/* Laid out once, a row away from the view skips rendering at its remembered size (`useOffscreenRows`),
+   and releases its compositing layer while skipped so long histories don't bloat WebKit's layer tree. */
 .conversationRow[data-measured]:not([data-near]) {
   content-visibility: auto;
+  will-change: auto;
 }
 /* WebKit leaves a stale selection highlight on rows that skipped rendering (`useOffscreenRows`). */
 .conversationRow[data-measured][data-selection] {
@@ -263,15 +269,6 @@
 }
 .stream:focus {
   outline: none;
-}
-/* Isolate the conversation stream from sibling layout queries (e.g. Composer's CodeMirror
-   IntersectionObserver measure) while the kept-alive tab is hidden, without blocking WebKit's
-   stale-selection flush when `[data-selection]` is set on the hidden tab. */
-.streamHidden {
-  content-visibility: hidden;
-}
-:global([data-selection]) .streamHidden {
-  content-visibility: visible;
 }
 .jumpToLatest {
   position: absolute;
@@ -1881,6 +1878,12 @@
 }
 
 /* The Changes tab: the file tree beside the diff of every file, under one toolbar. */
+.changesTreeWrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
 .changes {
   composes: surface glassClear from "../../styles/BackgroundImage.module.css";
   --background-image-surface: var(--bg-app);
