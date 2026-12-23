@@ -1,9 +1,11 @@
 import { CompletionContext, type CompletionSource } from "@codemirror/autocomplete";
 import { languages } from "@codemirror/language-data";
 import type { LanguageSupport } from "@codemirror/language";
-import { EditorState } from "@codemirror/state";
-import { beforeAll, describe, expect, it } from "vitest";
+import { EditorSelection, EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import type { EditorDocContext } from "@/editor/api";
+import { useProject } from "@/platform/project";
 import { writtenNames } from "./completion";
 import { expressionsExtension } from "./index";
 
@@ -24,6 +26,7 @@ function complete(marked: string, { path = WORKFLOW, explicit = false } = {}) {
   const result = source?.(new CompletionContext(state, pos, explicit));
   if (!result || result instanceof Promise) return null;
   return {
+    options: result.options,
     labels: result.options.map((option) => option.label),
     typed: doc.slice(result.from, pos),
     to: result.to,
@@ -32,6 +35,36 @@ function complete(marked: string, { path = WORKFLOW, explicit = false } = {}) {
 
 const offered = (marked: string, options?: { path?: string; explicit?: boolean }) =>
   complete(marked, options)?.labels ?? null;
+
+/** The contexts offered, without the functions. */
+const contexts = (marked: string) =>
+  complete(marked)?.options.flatMap((option) => (option.type === "function" ? [] : option.label)) ?? null;
+
+const functions = (marked: string, path?: string) =>
+  complete(marked, { path })?.options.flatMap((option) => (option.type === "function" ? option.label : [])) ?? null;
+
+/** The text after the function `name` is chosen at the last `|>`, with every caret as `|>`. */
+function accept(marked: string, name: string) {
+  const parts = marked.split("|>");
+  const doc = parts.join("");
+  const carets = parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join("").length);
+  const pos = carets.at(-1)!;
+  const { options, typed } = complete(`${doc.slice(0, pos)}|>${doc.slice(pos)}`)!;
+  const selection = EditorSelection.create(
+    carets.map((caret) => EditorSelection.cursor(caret)),
+    carets.length - 1,
+  );
+  const extensions = EditorState.allowMultipleSelections.of(true);
+  const view = new EditorView({ state: EditorState.create({ doc, selection, extensions }) });
+  const option = options.find(({ label }) => label === name)!;
+  if (typeof option.apply === "function") option.apply(view, option, pos - typed.length, pos);
+  const { state } = view;
+  view.destroy();
+  return state.selection.ranges.reduceRight(
+    (text, { head }) => `${text.slice(0, head)}|>${text.slice(head)}`,
+    state.doc.toString(),
+  );
+}
 
 const release = (expression: string) => `
 on:
@@ -167,15 +200,15 @@ describe("properties", () => {
 
 describe("contexts", () => {
   it("offers the ones GitHub allows at the place", () => {
-    expect(offered("run-name: ${{ g|> }}")).toEqual(["github", "inputs", "vars"]);
-    expect(offered("env:\n  A: ${{ s|> }}")).toEqual(["github", "inputs", "vars", "secrets"]);
-    expect(offered("jobs:\n  j:\n    if: n|>")).toEqual(["github", "inputs", "vars", "needs"]);
+    expect(contexts("run-name: ${{ g|> }}")).toEqual(["github", "inputs", "vars"]);
+    expect(contexts("env:\n  A: ${{ s|> }}")).toEqual(["github", "inputs", "vars", "secrets"]);
+    expect(contexts("jobs:\n  j:\n    if: n|>")).toEqual(["github", "inputs", "vars", "needs"]);
     const step = (key: string) => offered(`jobs:\n  j:\n    steps:\n      - ${key}: \${{ s|> }}`);
     expect(step("if")).not.toContain("secrets");
     expect(step("if")).toContain("steps");
     expect(step("name")).toContain("secrets");
     expect(step("uses")).toBeNull();
-    expect(offered("jobs:\n  j:\n    runs-on: ${{ s|> }}")).toEqual([
+    expect(contexts("jobs:\n  j:\n    runs-on: ${{ s|> }}")).toEqual([
       "github",
       "inputs",
       "vars",
@@ -230,6 +263,85 @@ describe("contexts", () => {
       "jobs:\n  j:\n    if: true # github.|>",
     ];
     for (const text of outside) expect(offered(text, { explicit: true }), text).toBeNull();
+  });
+});
+
+describe("functions", () => {
+  const ANYWHERE = ["case", "contains", "endsWith", "format", "fromJSON", "join", "startsWith", "toJSON"];
+  const STATUS = ["always", "cancelled", "failure", "success"];
+  const inStep = (key: string) => functions(`jobs:\n  j:\n    steps:\n      - ${key}: \${{ s|> }}`);
+
+  it("offers the status checks only in an if:", () => {
+    expect(functions("jobs:\n  j:\n    if: s|>")).toEqual([...ANYWHERE, ...STATUS]);
+    expect(inStep("if")).toEqual([...ANYWHERE, "hashFiles", ...STATUS]);
+    expect(functions("runs:\n  steps:\n    - if: s|>", ACTION)).toEqual([...ANYWHERE, "hashFiles", ...STATUS]);
+  });
+
+  it("offers hashFiles only where the runner has the files", () => {
+    for (const key of ["name", "run", "continue-on-error", "timeout-minutes", "working-directory"])
+      expect(inStep(key), key).toEqual([...ANYWHERE, "hashFiles"]);
+    for (const key of ["with", "env"]) {
+      const step = `jobs:\n  j:\n    steps:\n      - ${key}:\n          if: \${{ s|> }}`;
+      expect(functions(step), key).toEqual([...ANYWHERE, "hashFiles"]);
+    }
+    for (const text of [
+      "run-name: ${{ s|> }}",
+      "jobs:\n  j:\n    runs-on: ${{ s|> }}",
+      "jobs:\n  j:\n    env:\n      A: ${{ s|> }}",
+      "jobs:\n  j:\n    outputs:\n      a: ${{ s|> }}",
+    ])
+      expect(functions(text), text).toEqual(ANYWHERE);
+    expect(functions("inputs:\n  a:\n    default: ${{ s|> }}", ACTION)).toEqual([...ANYWHERE, "hashFiles"]);
+    expect(functions("outputs:\n  a:\n    value: ${{ s|> }}", ACTION)).toEqual(ANYWHERE);
+  });
+
+  it("offers them in arguments and after operators, not as properties", () => {
+    const condition = (value: string) => functions(`jobs:\n  j:\n    if: ${value}`);
+    for (const value of ["github.ref == f|>", "github.ref && !c|>", "contains(f|>", "contains(github.ref, f|>)"])
+      expect(condition(value), value).toContain("format");
+    for (const value of ["github.f|>", "contains('f|>')", "needs.f|>"])
+      expect(condition(value) ?? [], value).toEqual([]);
+    expect(inStep("uses")).toBeNull();
+  });
+
+  it("puts the caret between the parentheses, or after them when there are no parameters", () => {
+    const at = (value: string) => `jobs:\n  j:\n    if: ${value}`;
+    expect(accept(at("cont|> && true"), "contains")).toBe(at("contains(|>) && true"));
+    expect(accept(at("${{ !canc|> }}"), "cancelled")).toBe(at("${{ !cancelled()|> }}"));
+  });
+
+  it("completes at every caret after the same text", () => {
+    const jobs = (a: string, b: string, c: string) =>
+      `jobs:\n  a:\n    name: x${a}\n  b:\n    if: ${b}\n  c:\n    if: ${c}`;
+    expect(accept(jobs("|>", "cont|>", "cont|>"), "contains")).toBe(jobs("|>", "contains(|>)", "contains(|>)"));
+    expect(accept(jobs("", "cont|>(a, b)", "cont|>"), "contains")).toBe(jobs("", "contains|>(a, b)", "contains(|>)"));
+  });
+
+  it("replaces the selected text", () => {
+    const doc = "jobs:\n  j:\n    if: github.ref == foo";
+    const from = doc.indexOf("foo");
+    const option = complete(doc.replace("foo", "|>foo"), { explicit: true })!.options.find(
+      ({ label }) => label === "format",
+    )!;
+    const view = new EditorView({ state: EditorState.create({ doc, selection: { anchor: from, head: doc.length } }) });
+    if (typeof option.apply === "function") option.apply(view, option, from, from);
+    expect(view.state.doc.toString()).toBe(doc.replace("foo", "format()"));
+    expect(view.state.selection.main.head).toBe(from + "format(".length);
+    view.destroy();
+  });
+
+  it("adds no parentheses when Settings turn them off", () => {
+    const { settings } = useProject.getState();
+    onTestFinished(() => useProject.setState({ settings }));
+    useProject.setState({ settings: { editor: { completion: { insertParentheses: false } } } as never });
+    expect(accept("jobs:\n  j:\n    if: cont|>", "contains")).toBe("jobs:\n  j:\n    if: contains|>");
+  });
+
+  it("adds no parentheses before a call or the rest of a name", () => {
+    const at = (value: string) => `jobs:\n  j:\n    if: ${value}`;
+    expect(accept(at("starts|>(github.ref, 'v')"), "endsWith")).toBe(at("endsWith|>(github.ref, 'v')"));
+    expect(accept(at("starts|> (github.ref, 'v')"), "endsWith")).toBe(at("endsWith|> (github.ref, 'v')"));
+    expect(accept(at("al|>ways()"), "always")).toBe(at("always|>ways()"));
   });
 });
 

@@ -152,6 +152,7 @@ describe("standalone .NET tool window removal", () => {
       "dotnet.format /repo/Demo.sln",
       "dotnet.formatVerify /repo/Demo.sln",
       "separator",
+      "dotnet.solution.newProject [object Object]",
       "dotnet.solution.addProject [object Object]",
       "separator",
     ]);

@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,7 +24,10 @@ vi.mock("@/platform/dotnet", async (orig) => ({
     }),
 }));
 
+import { registerActions } from "@/platform/actions";
+import { commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { provideProjectTrustPrompt } from "@/platform/projectTrust";
 import { provideNotificationService } from "@/workbench/contributions";
 import { useDotnet } from "./store";
 import {
@@ -32,6 +35,7 @@ import {
   addProjectsToSolution,
   cancelDotnetEdit,
   editItems,
+  newSolutionProject,
   referenceArgs,
   removeProjectFromSolution,
   removeProjectReference,
@@ -77,6 +81,21 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 describe("CLI arguments", () => {
   it("builds solution and reference commands", () => {
     expect(slnArgs("add", "/a/App.sln", ["/a/B.csproj"])).toEqual(["sln", "/a/App.sln", "add", "/a/B.csproj"]);
+    expect(slnArgs("add", "/a/App.sln", ["/a/B.csproj"], [])).toEqual([
+      "sln",
+      "/a/App.sln",
+      "add",
+      "--in-root",
+      "/a/B.csproj",
+    ]);
+    expect(slnArgs("add", "/a/App.sln", ["/a/B.csproj"], ["src", "libs"])).toEqual([
+      "sln",
+      "/a/App.sln",
+      "add",
+      "--solution-folder",
+      "src/libs",
+      "/a/B.csproj",
+    ]);
     expect(referenceArgs("remove", "/a/A.csproj", ["/b/B.csproj"])).toEqual([
       "remove",
       "/a/A.csproj",
@@ -222,6 +241,138 @@ describe.each(["sln", "slnx"] as const)("solution edits on .%s (real dotnet CLI)
   });
 });
 
+describe.each(["sln", "slnx"] as const)("Add New Project on .%s", (format) => {
+  interface Wizard {
+    directory: string;
+    preset: { generator: string; values: Record<string, string> };
+    onCreated: (dir: string) => Promise<void>;
+  }
+  let wizard: Wizard | undefined;
+  let unregister = () => {};
+  const previous = useProject.getState().project;
+  const pinned = (version: string | null, effective: string) =>
+    vi.spyOn(commands, "sdkDotnetStatus").mockResolvedValue({
+      status: "ok",
+      data: { found: true, sdks: [], effective, globalJson: version ? { version } : null },
+    } as unknown as Awaited<ReturnType<typeof commands.sdkDotnetStatus>>);
+  /** Creates in the wizard and waits for the solution edit it starts. */
+  const created = async (path: string) => {
+    await wizard!.onCreated(path);
+    await vi.waitFor(() => expect(mocks.reload).toHaveBeenCalled(), { timeout: 60_000 });
+  };
+  beforeEach(() => {
+    wizard = undefined;
+    useProject.setState({ project: { root: dir } as NonNullable<typeof previous> });
+    pinned(null, "10.0.100");
+    vi.spyOn(commands, "fsDelete").mockImplementation((path) => {
+      rmSync(path);
+      return Promise.resolve({ status: "ok", data: null });
+    });
+    unregister = registerActions([
+      { id: "project.newModule", title: "New Module…", run: ({ arg }) => void (wizard = arg as Wizard) },
+    ]);
+    vi.spyOn(commands, "fsReadDir").mockImplementation((path) =>
+      Promise.resolve({
+        status: "ok",
+        data: readdirSync(path, { withFileTypes: true }).map((e) => ({
+          name: e.name,
+          path: join(path, e.name),
+          kind: e.isDirectory() ? "dir" : "file",
+        })),
+      } as Awaited<ReturnType<typeof commands.fsReadDir>>),
+    );
+  });
+  afterEach(() => {
+    unregister();
+    vi.restoreAllMocks();
+    useProject.setState({ project: previous });
+  });
+  const listed = (sln: string) => read(sln).replace(/\\/g, "/");
+
+  real("opens the .NET templates beside the solution and adds the project at its top level", async () => {
+    const sln = solution(format);
+    await newSolutionProject(sln);
+    expect(wizard!.directory).toBe(join(dir, "sln"));
+    expect(wizard!.preset).toMatchObject({ generator: "dotnet", values: { solution: "existing", sdk: "" } });
+    file("sln/src/Lib/Program.cs", "");
+    file("sln/src/Lib/Lib.fsproj");
+    await created(join(dir, "sln/src/Lib"));
+    expect(listed(sln)).toContain("src/Lib/Lib.fsproj");
+    // Not in a solution folder `src` made of the path, which `dotnet sln add` does on its own.
+    expect(listed(sln)).not.toMatch(/Folder Name|"src", "src"/);
+    expect(mocks.notify).not.toHaveBeenCalled();
+    expect(mocks.reload).toHaveBeenCalledTimes(1);
+  });
+
+  real("adds the project to the solution folder it was asked for on", async () => {
+    const sln = solution(format);
+    await newSolutionProject(sln, ["共享 libs", "core"]);
+    file("sln/Lib/Lib.csproj");
+    await created(join(dir, "sln/Lib"));
+    if (format === "slnx")
+      expect(listed(sln)).toMatch(/<Folder Name="\/共享 libs\/core\/">\s*<Project Path="Lib\/Lib.csproj"/);
+    else {
+      const id = (name: string) => new RegExp(`= "${name}", "[^"]*", "({[^}]+})"`).exec(listed(sln))![1];
+      expect(listed(sln)).toContain(`${id("Lib")} = ${id("core")}`);
+      expect(listed(sln)).toContain(`${id("core")} = ${id("共享 libs")}`);
+    }
+    expect(mocks.notify).not.toHaveBeenCalled();
+  });
+
+  real("adds every project of a template that makes several (Blazor with a client project)", async () => {
+    const sln = solution(format);
+    await newSolutionProject(sln);
+    file("sln/Web/Web/Web.csproj");
+    file("sln/Web/Web.Client/Web.Client.csproj");
+    file("sln/Web/Web.sln", "");
+    await created(join(dir, "sln/Web"));
+    expect(listed(sln)).toContain("Web/Web/Web.csproj");
+    expect(listed(sln)).toContain("Web/Web.Client/Web.Client.csproj");
+    // The template's own solution would show as a second one in the tree.
+    expect(existsSync(join(dir, "sln/Web/Web.sln"))).toBe(false);
+    expect(existsSync(sln)).toBe(true);
+  });
+
+  real("finds the projects of a template at any depth, but not in build output", async () => {
+    const sln = solution(format);
+    await newSolutionProject(sln);
+    file("sln/App/App.csproj");
+    file("sln/App/tests/unit/App.Tests/App.Tests.csproj");
+    file("sln/App/obj/Generated.csproj");
+    await created(join(dir, "sln/App"));
+    expect(listed(sln)).toContain("App/App.csproj");
+    expect(listed(sln)).toContain("App/tests/unit/App.Tests/App.Tests.csproj");
+    expect(listed(sln)).not.toContain("Generated");
+  });
+
+  it("reads the templates with the SDK global.json selects", async () => {
+    pinned("8.0.100", "8.0.404");
+    await newSolutionProject(join(dir, "App.sln"));
+    expect(wizard!.preset.values.sdk).toBe("8.0.404");
+  });
+
+  it("does not open for a project the user will not trust", async () => {
+    const ask = vi.fn(async () => false);
+    const dispose = provideProjectTrustPrompt(ask);
+    try {
+      await newSolutionProject(join(dir, "App.sln"));
+      expect(ask).toHaveBeenCalledWith(dir, "current", true, expect.any(Function));
+      expect(wizard).toBeUndefined();
+    } finally {
+      dispose();
+    }
+  });
+
+  real("a template without a project file fails in the dialog and leaves the solution alone", async () => {
+    const sln = solution(format);
+    const before = read(sln);
+    await newSolutionProject(sln);
+    file("sln/Empty/readme.txt", "");
+    await expect(wizard!.onCreated(join(dir, "sln/Empty"))).rejects.toThrow("no project");
+    expect(read(sln)).toBe(before);
+  });
+});
+
 describe("project reference edits (real dotnet CLI)", () => {
   real("adds and removes a reference, also for a multi-targeted project", async () => {
     const lib = file("Lib/Lib.csproj", csproj().replace("net9.0", "net8.0"));
@@ -283,6 +434,11 @@ describe("Project view menu items", () => {
     expect(editItems("/s/One.sln")).toContainEqual(
       expect.objectContaining({ action: "dotnet.solution.addProject", arg: { solution: "/s/One.sln" } }),
     );
+  });
+
+  it("a solution offers Add New Project above Add Existing Project", () => {
+    const actions = editItems("/s/One.sln").flatMap((i) => ("action" in i ? [i.action] : []));
+    expect(actions).toEqual(["dotnet.solution.newProject", "dotnet.solution.addProject"]);
   });
 
   it("a project offers add / remove reference and one removal per owning solution", () => {
