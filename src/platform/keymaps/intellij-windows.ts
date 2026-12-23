@@ -82,6 +82,7 @@ export const intellijWindows: Record<string, string[]> = {
   "find.inPath": ["Ctrl+Shift+F"],
   "find.replaceInPath": ["Ctrl+Shift+R"],
   "find.usages": ["Alt+F7"],
+  "find.usagesInFile": ["Ctrl+F7"],
   "find.showUsages": ["Ctrl+Alt+F7"],
   "find.recentUsages": [],
   "find.highlightUsages": ["Ctrl+Shift+F7"],

@@ -15344,5 +15344,8 @@
   "Convert color to hsl()": "将颜色转换为 hsl()",
   "Table of Contents": "目录",
   "Update Table of Contents": "更新目录",
-  "No headings in this file": "此文件中没有标题"
+  "No headings in this file": "此文件中没有标题",
+  "Find Usages in File": "查找文件中的用法",
+  "1 usage in file": "文件中有 1 处用法",
+  "{count} usages in file": "文件中有 {count} 处用法"
 }

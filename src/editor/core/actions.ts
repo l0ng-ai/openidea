@@ -26,7 +26,7 @@ import { syntaxTree, toggleFold } from "@codemirror/language";
 import { acceptCompletion, completionStatus, moveCompletionSelection } from "@codemirror/autocomplete";
 import { executeAction, registerActions, type Action, type ActionContext } from "@/platform/actions";
 import { getContext, type ContextKeys } from "@/platform/context";
-import { focusedCellEditor, focusedDiffPane } from "@/editor/api";
+import { activeEditor, focusedCellEditor, focusedDiffPane } from "@/editor/api";
 import { focusedSoftWrapSurface } from "@/workbench/softWrap";
 import { resetSurfaceFontZoom, stepFocusedSurfaceFontZoom, stepSurfaceFontZoomIn } from "@/workbench/contributions";
 import { editorController, useGotoLine, useTabs } from "./controller";
@@ -105,6 +105,7 @@ import { toggleRenderedViewAtCaret } from "./cm/renderedDocs";
 import { enclosingHeaders } from "./cm/stickyScroll";
 import { moveElementLeft, moveElementRight } from "./cm/moveElement";
 import { caretAnchor, openPopup, updatePopup, useLspPopup } from "@/editor/lsp/popupStore";
+import { stepUsagesInFile } from "@/editor/lsp/navigation";
 import { copyPathPopup } from "./copyPathChooser";
 import {
   cursorCodeBlockEnd,
@@ -237,6 +238,11 @@ const GO_TO_TAB_TITLES = [
 function activeSlot(): EditorSlot | null {
   const slot = editorController().activeSlot;
   return slot && !slot.disposed ? slot : null;
+}
+
+/** The editor Find Next / Previous Occurrence steps in, matching the editor Find Usages in File runs in. */
+function activeFindView(): EditorView | null {
+  return focusedCellEditor() ?? activeEditor()?.view ?? activeSlot()?.view ?? null;
 }
 
 /** `run` on the focused pane while a diff or a preview has focus, otherwise on the active editor. */
@@ -1905,7 +1911,11 @@ export function registerEditorActions(): () => void {
       category: "Find",
       icon: "arrow-down",
       when: SOURCE_SEARCH_WHEN,
-      run: () => findAgain(useTabs.getState().activePane, true),
+      run: () => {
+        const view = activeFindView();
+        if (view && stepUsagesInFile(view, 1)) return;
+        findAgain(useTabs.getState().activePane, true);
+      },
     },
     {
       id: "find.previous",
@@ -1913,7 +1923,11 @@ export function registerEditorActions(): () => void {
       category: "Find",
       icon: "arrow-up",
       when: SOURCE_SEARCH_WHEN,
-      run: () => findAgain(useTabs.getState().activePane, false),
+      run: () => {
+        const view = activeFindView();
+        if (view && stepUsagesInFile(view, -1)) return;
+        findAgain(useTabs.getState().activePane, false);
+      },
     },
     {
       id: "find.wordAtCaret",

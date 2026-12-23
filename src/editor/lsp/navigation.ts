@@ -16,10 +16,12 @@ import {
   Prec,
   StateEffect,
   StateField,
+  type EditorState,
   type Extension,
   type Text,
 } from "@codemirror/state";
-import { findChangedRanges } from "@/editor/core/cm/find";
+import { setSearchQuery } from "@codemirror/search";
+import { findChangedRanges, setFindOpen } from "@/editor/core/cm/find";
 import { foldedRanges, foldState, syntaxTree } from "@codemirror/language";
 import { LINE_INSET } from "@/editor/core/cm/lineInset";
 import {
@@ -129,6 +131,7 @@ import {
 } from "@/platform/navigationModifier";
 import { create } from "zustand";
 import { tx } from "@/platform/i18n";
+import { charAround, IDENTIFIER_CHAR, identifierAround } from "@/platform/codePoints";
 import { cssVariableAt, STYLESHEETS } from "./cssVariables";
 import {
   CONFIGURATION_NAVIGATION_MAX_AGE,
@@ -1875,16 +1878,26 @@ function placeCaretAndFocus(view: EditorView, e: MouseEvent): number | null {
 // ---------------------------------------------------------------------------
 // Document highlights
 
+type HighlightSource = "highlights" | "usagesInFile";
+
 interface HighlightState {
   deco: DecorationSet;
   /** The highlighted usages (the decorations also hold whole-line backgrounds). */
   ranges: readonly { from: number; to: number; kind: Highlight["kind"] }[];
   sticky: boolean;
+  /** `usagesInFile` is Find Usages in File's own highlighting, cycled by Find Next / Previous Occurrence. */
+  source: HighlightSource;
 }
 
 type HighlightItem = { from: number; to: number; kind: Highlight["kind"] };
 
-const setHighlights = StateEffect.define<{ items: HighlightItem[]; sticky: boolean }>();
+const setHighlights = StateEffect.define<{
+  items: HighlightItem[];
+  sticky: boolean;
+  source?: HighlightSource;
+}>();
+
+const NO_HIGHLIGHTS: HighlightState = { deco: Decoration.none, ranges: [], sticky: false, source: "highlights" };
 
 const OCCURRENCE = "cm-lsp-occurrence";
 const KIND_CLASS = {
@@ -1937,7 +1950,7 @@ function highlightDeco(doc: Text, tabSize: number, items: readonly HighlightItem
 }
 
 const highlightField = StateField.define<HighlightState>({
-  create: () => ({ deco: Decoration.none, ranges: [], sticky: false }),
+  create: () => NO_HIGHLIGHTS,
   update(value, tr) {
     for (const e of tr.effects)
       if (e.is(setHighlights)) {
@@ -1946,8 +1959,29 @@ const highlightField = StateField.define<HighlightState>({
           deco: highlightDeco(tr.state.doc, tr.state.tabSize, items),
           ranges: items.map(({ from, to, kind }) => ({ from, to, kind })),
           sticky: e.value.sticky,
+          source: e.value.source ?? "highlights",
         };
       }
+    if (value.source === "usagesInFile") {
+      if (tr.docChanged)
+        return {
+          deco: value.deco.map(tr.changes),
+          ranges: value.ranges.map((r) => ({
+            from: tr.changes.mapPos(r.from, 1),
+            to: tr.changes.mapPos(r.to, -1),
+            kind: r.kind,
+          })),
+          sticky: value.sticky,
+          source: value.source,
+        };
+      // Find Usages in File ends when another search starts or the selection leaves its occurrences.
+      if (tr.effects.some((e) => e.is(setSearchQuery) || (e.is(setFindOpen) && e.value))) return NO_HIGHLIGHTS;
+      if (tr.selection) {
+        const { from, to } = tr.state.selection.main;
+        if (!value.ranges.some((r) => r.from === from && r.to === to)) return NO_HIGHLIGHTS;
+      }
+      return value;
+    }
     // Kept (mapped) until recomputed; ⌘⇧F7 highlights survive edits until Escape.
     if (tr.docChanged)
       return {
@@ -1958,6 +1992,7 @@ const highlightField = StateField.define<HighlightState>({
           kind: r.kind,
         })),
         sticky: value.sticky,
+        source: value.source,
       };
     return value;
   },
@@ -2057,6 +2092,99 @@ function clearHighlights(view: EditorView) {
   if (useUsagesStatus.getState().owner === view) setUsagesStatus(null, null);
 }
 
+/** IDEA's status bar text while Find Usages in File shows its occurrences. */
+export function usagesInFileStatusText(count: number): string {
+  return count === 1 ? tx("1 usage in file") : tx`${count} usages in file`;
+}
+
+export interface UsageOccurrence {
+  from: number;
+  to: number;
+}
+
+function isUsageWord(term: string): boolean {
+  if (!term) return false;
+  for (const ch of term) if (!IDENTIFIER_CHAR.test(ch)) return false;
+  return true;
+}
+
+/** Every occurrence of `term` in `text`: whole words only when `term` is a word, otherwise literal substrings. */
+export function findUsageOccurrences(text: string, term: string): UsageOccurrence[] {
+  if (!term) return [];
+  const whole = isUsageWord(term);
+  const out: UsageOccurrence[] = [];
+  let from = 0;
+  for (;;) {
+    const at = text.indexOf(term, from);
+    if (at < 0) break;
+    const to = at + term.length;
+    if (!whole || (!IDENTIFIER_CHAR.test(charAround(text, at - 1)) && !IDENTIFIER_CHAR.test(charAround(text, to)))) {
+      out.push({ from: at, to });
+      from = to;
+    } else from = at + 1;
+  }
+  return out;
+}
+
+/** Find Usages in File's search term: the primary selection, or the identifier at the caret. */
+export function usagesInFileTerm(state: EditorState): string | null {
+  const main = state.selection.main;
+  if (main.from < main.to) return state.sliceDoc(main.from, main.to);
+  const line = state.doc.lineAt(main.head);
+  const span = identifierAround(line.text, main.head - line.from);
+  return span ? line.text.slice(span.from, span.to) : null;
+}
+
+/**
+ * ⌘/Ctrl+F7: highlight every usage of the selected text, or of the word at the caret, in the
+ * current file, select the first one, and show the count in the status bar. Escape or a new
+ * selection/search clears it; Find Next / Previous Occurrence cycle its occurrences.
+ */
+export function findUsagesInFile(view: EditorView): boolean {
+  const { state } = view;
+  const term = usagesInFileTerm(state);
+  const occurrences = term ? findUsageOccurrences(state.doc.toString(), term) : [];
+  if (!occurrences.length) {
+    if (state.field(highlightField, false)?.source === "usagesInFile") clearHighlights(view);
+    showHint(view, "No usages found in file");
+    return false;
+  }
+  const main = state.selection.main;
+  const target =
+    occurrences.find((o) => o.from === main.from && o.to === main.to) ??
+    occurrences.find((o) => o.from <= main.head && main.head <= o.to) ??
+    occurrences.find((o) => o.from >= main.head) ??
+    occurrences.find((o) => o.from >= main.from) ??
+    occurrences[0]!;
+  const items = occurrences.map(({ from, to }): HighlightItem => ({ from, to, kind: "text" }));
+  view.dispatch({
+    selection: EditorSelection.single(target.from, target.to),
+    effects: setHighlights.of({ items, sticky: true, source: "usagesInFile" }),
+    scrollIntoView: true,
+    userEvent: "select.search",
+  });
+  setUsagesStatus(view, usagesInFileStatusText(occurrences.length));
+  return true;
+}
+
+/** Find Next / Previous Occurrence while Find Usages in File is active: step and wrap through its occurrences. */
+export function stepUsagesInFile(view: EditorView, dir: 1 | -1): boolean {
+  const st = view.state.field(highlightField, false);
+  if (st?.source !== "usagesInFile" || !st.ranges.length) return false;
+  const ranges = [...st.ranges].sort((a, b) => a.from - b.from);
+  const sel = view.state.selection.main;
+  const target =
+    dir > 0
+      ? (ranges.find((r) => r.from >= sel.to) ?? ranges[0]!)
+      : ([...ranges].reverse().find((r) => r.to <= sel.from) ?? ranges[ranges.length - 1]!);
+  view.dispatch({
+    selection: EditorSelection.single(target.from, target.to),
+    scrollIntoView: true,
+    userEvent: "select.search",
+  });
+  return true;
+}
+
 async function fetchHighlights(view: EditorView, sticky: boolean) {
   const doc = docOf(view);
   if (!doc) return;
@@ -2065,6 +2193,7 @@ async function fetchHighlights(view: EditorView, sticky: boolean) {
   const head = state.selection.main.head;
   const stale = () => view.state.doc !== state.doc || view.state.selection.main.head !== head;
   const apply = (items: HighlightItem[]) => {
+    if (!sticky && view.state.field(highlightField, false)?.source === "usagesInFile") return;
     view.dispatch({ effects: setHighlights.of({ items, sticky: sticky && items.length > 0 }) });
     rememberHighlights(view, state.doc, items);
     if (!sticky) return;
@@ -2124,7 +2253,7 @@ export function highlightUsages(view: EditorView) {
   const st = view.state.field(highlightField, false);
   const head = view.state.selection.main.head;
   const onUsage = !!st?.ranges.some(({ from, to }) => from <= head && head <= to);
-  if (st?.sticky && onUsage) {
+  if (st?.source === "highlights" && st.sticky && onUsage) {
     clearHighlights(view);
     return;
   }
@@ -2137,6 +2266,7 @@ export function highlightUsages(view: EditorView) {
  */
 export function gotoHighlightedUsage(view: EditorView, dir: 1 | -1): boolean {
   const st = view.state.field(highlightField, false);
+  if (st?.source !== "highlights") return false;
   const ranges = [...(st?.ranges ?? [])].sort((a, b) => a.from - b.from);
   const head = view.state.selection.main.head;
   const current = ranges.findIndex((r) => r.from <= head && head <= r.to);
@@ -2153,9 +2283,15 @@ const highlightPlugin = ViewPlugin.fromClass(
     private request = debounce(() => void fetchHighlights(this.view, false), 100);
     constructor(private view: EditorView) {}
     update(u: ViewUpdate) {
+      const before = u.startState.field(highlightField);
+      const st = u.state.field(highlightField);
+      if (before.source === "usagesInFile" && st.source !== "usagesInFile") {
+        this.request.cancel();
+        if (useUsagesStatus.getState().owner === this.view) setUsagesStatus(null, null);
+        return;
+      }
       // Recomputed after caret moves and, like IDEA's daemon, after edits.
       if (!u.selectionSet && !u.docChanged) return;
-      const st = u.state.field(highlightField);
       if (st.sticky) {
         this.request.cancel();
         return;
