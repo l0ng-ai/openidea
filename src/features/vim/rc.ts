@@ -35,16 +35,22 @@ export interface RcParseResult {
 
 export const RC_FILES = [".openideavimrc", ".ideavimrc"] as const;
 
-const SOURCE_RE = /^so(?:urce)?\s+(.+)$/;
-const MAP_RE = /^(n|v|x|i|o)?(map|noremap)$/;
-const MAP_MODES: Record<string, MapMode> = {
-  "": undefined,
-  n: "normal",
-  v: "visual",
-  x: "visual",
-  i: "insert",
-  o: "operatorPending",
-};
+const SOURCE_RE = /^so(?:urce)?\s+(.+?)(?:\s+".*)?$/;
+/** Name, the shortest abbreviation Vim accepts, and mode: `nn`, `nno`… all mean `nnoremap`. */
+const MAP_COMMANDS: [name: string, shortest: string, mode: MapMode][] = [
+  ["map", "map", undefined],
+  ["nmap", "nm", "normal"],
+  ["vmap", "vm", "visual"],
+  ["xmap", "xm", "visual"],
+  ["imap", "im", "insert"],
+  ["omap", "om", "operatorPending"],
+  ["noremap", "no", undefined],
+  ["nnoremap", "nn", "normal"],
+  ["vnoremap", "vn", "visual"],
+  ["xnoremap", "xn", "visual"],
+  ["inoremap", "ino", "insert"],
+  ["onoremap", "ono", "operatorPending"],
+];
 /**
  * Vim special-key names are case-insensitive (`<esc>`, `<Esc>`, `<CR>`, `<cr>`…), but
  * codemirror-vim compares the exact canonical spelling, so a lowercase `<esc>` in a mapping
@@ -128,11 +134,11 @@ function leaderKeys(value: string): string {
   return value;
 }
 
-/** `let mapleader = ","` / `"\<Space>"` / `' '`: the quoted value, or null. */
+/** `let mapleader = ","` / `"\<Space>"` / `' '`, with or without a trailing comment: the quoted value, or null. */
 function parseLetValue(rest: string): string | null {
-  const m = /^=\s*(["'])(.*)\1\s*$/.exec(rest.trim());
+  const m = /^=\s*(?:"((?:\\.|[^"\\])*\\?)"|'([^']*)')\s*(?:".*)?$/.exec(rest);
   if (!m) return null;
-  return m[1] === '"' ? m[2]!.replace(/\\(<[^>]+>)/g, "$1").replace(/\\\\/g, "\\") : m[2]!;
+  return m[1] !== undefined ? m[1].replace(/\\(<[^>]+>)/g, "$1").replace(/\\(["\\])/g, "$1") : m[2]!;
 }
 
 function splitArgs(s: string): string[] {
@@ -194,12 +200,14 @@ export function parseVimrc(text: string, sources?: ReadonlyMap<string, string | 
     if (!line || line.startsWith('"')) return;
     const ignore = (reason: string) =>
       ignored.push({ ...(file === undefined ? {} : { file }), line: lineNumber, text: line, reason });
-    const [word = "", ...restWords] = splitArgs(line);
+    const [word = ""] = splitArgs(line);
     const rest = line.slice(line.indexOf(word) + word.length);
 
     if (word === "set" || word === "se") {
-      if (!restWords.length) return ignore("set without options");
-      for (const opt of restWords) {
+      // A quote inside a word stays: `langmap` values can hold one.
+      const options = splitArgs(rest.replace(/\s".*$/, ""));
+      if (!options.length) return ignore("set without options");
+      for (const opt of options) {
         const eq = /^([a-zA-Z]+)([-+^]?)=(.*)$/.exec(opt);
         let cmd: RcCommand | null = null;
         if (eq) {
@@ -223,17 +231,24 @@ export function parseVimrc(text: string, sources?: ReadonlyMap<string, string | 
       return;
     }
 
-    const map = MAP_RE.exec(word);
+    const map = MAP_COMMANDS.find(([name, shortest]) => name.startsWith(word) && word.startsWith(shortest));
     if (map) {
       const args = splitArgs(rest).filter((a) => !MAP_FLAGS.test(a));
       if (args.length < 2) return ignore("mapping needs a left and right side");
       const withLeader = (keys: string) => keys.replace(/<leader>/gi, () => leader);
       const lhs = normalizeVimKeys(withLeader(args[0]!));
       const rawRhs = withLeader(args.slice(1).join(" "));
-      const mode = MAP_MODES[map[1] ?? ""];
+      const [name, , mode] = map;
       const ex = exOfRhs(rawRhs);
       if (ex) commands.push({ kind: "mapEx", mode, lhs, ex });
-      else commands.push({ kind: "map", mode, noremap: map[2] !== "map", lhs, rhs: normalizeVimKeys(rawRhs, true) });
+      else
+        commands.push({
+          kind: "map",
+          mode,
+          noremap: name.endsWith("noremap"),
+          lhs,
+          rhs: normalizeVimKeys(rawRhs, true),
+        });
       return;
     }
 

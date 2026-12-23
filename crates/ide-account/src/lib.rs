@@ -9,6 +9,7 @@ use ide_core::{CancellationToken, IdeResult};
 use ide_ssh::secrets::SecretFile;
 use parking_lot::Mutex;
 use reqwest::Method;
+use reviews::News;
 use serde::{Deserialize, Serialize};
 use service::{Refusal, Service};
 use std::path::PathBuf;
@@ -73,12 +74,18 @@ pub struct Account {
     service: Service,
     store: SecretFile,
     token: Mutex<Token>,
+    news: tokio::sync::Mutex<News>,
 }
 
 impl Account {
     /// The account at the service `url`; `store` indexes its token in the credential store.
     pub fn new(url: &str, store: PathBuf) -> Self {
-        Self { service: Service::new(url), store: SecretFile::new(store), token: Mutex::new(Token::Unread) }
+        Self {
+            service: Service::new(url),
+            store: SecretFile::new(store),
+            token: Mutex::new(Token::Unread),
+            news: Default::default(),
+        }
     }
 
     fn token(&self) -> Option<String> {
@@ -155,6 +162,7 @@ impl Account {
         // Signing in again on this computer replaces its session.
         let previous = self.token();
         self.keep(token);
+        *self.news.lock().await = News::default();
         if let Some(previous) = previous {
             self.end(&previous).await;
         }

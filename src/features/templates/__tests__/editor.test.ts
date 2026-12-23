@@ -56,6 +56,7 @@ const MODES: Record<string, string> = {
   java: "Java",
   go: "Go",
   php: "PHP",
+  ruby: "Ruby",
 };
 
 let view: EditorView | null = null;
@@ -714,6 +715,59 @@ describe("Java .var", () => {
 });
 
 describe("surround with", () => {
+  it.each([
+    ["for", "for ($i = 0; $i < ; $i++) {", "}"],
+    ["foreach", "foreach ( as $value) {", "}"],
+    ["try / catch", "try {", "} catch (\\Exception $e) {\n    \n  }"],
+    ["function", "function () {", "}"],
+    ["//region...//endregion Comments", "//region Description", "//endregion"],
+  ])("wraps PHP lines in %s", async (label, open, close) => {
+    const doc = "<?php\nif ($a) {\n  $b = $a['x'];\n  echo \"$b {$a['y']}\";\n}\n";
+    const v = await editor("php", doc);
+    v.dispatch({ selection: EditorSelection.range(doc.indexOf("  $b"), doc.indexOf('";') + 2) });
+    surroundWith(v);
+    const req = useChooser.getState().request!;
+    req.onPick(
+      req.items.find((i) => i.label === label)!,
+      "",
+    );
+    await tick();
+    const pad = label.startsWith("//") ? "  " : "    ";
+    expect(v.state.doc.toString()).toBe(
+      `<?php\nif ($a) {\n  ${open}\n${pad}$b = $a['x'];\n${pad}echo "$b {$a['y']}";\n  ${close}\n}\n`,
+    );
+  });
+
+  it("types the PHP loop variable in every place it is used", async () => {
+    const doc = "<?php\nwork();\n";
+    const v = await editor("php", doc, doc.indexOf("work"));
+    surroundWith(v);
+    const req = useChooser.getState().request!;
+    req.onPick(
+      req.items.find((i) => i.label === "for")!,
+      "",
+    );
+    await tick();
+    v.dispatch(v.state.replaceSelection("n"));
+    expect(v.state.doc.toString()).toBe("<?php\nfor ($n = 0; $n < ; $n++) {\n  work();\n}\n");
+  });
+
+  it("starts the PHP foreach on the iterable, then goes to the value", async () => {
+    const doc = "<?php\nwork();\n";
+    const v = await editor("php", doc, doc.indexOf("work"));
+    surroundWith(v);
+    const req = useChooser.getState().request!;
+    req.onPick(
+      req.items.find((i) => i.label === "foreach")!,
+      "",
+    );
+    await tick();
+    v.dispatch(v.state.replaceSelection("$items"));
+    expect(tab(v)).toBe(true);
+    v.dispatch(v.state.replaceSelection("item"));
+    expect(v.state.doc.toString()).toBe("<?php\nforeach ($items as $item) {\n  work();\n}\n");
+  });
+
   it("wraps the selected lines", async () => {
     const doc = "def f():\n    a()\n    b()\n";
     const v = await editor("python", doc);
@@ -756,6 +810,95 @@ describe("surround with", () => {
     surroundWith(v);
     const labels = useChooser.getState().request!.items.map((i) => i.label);
     expect(labels).toEqual(["(expr)", "!(expr)"]);
+  });
+
+  const surround = async (doc: string, selection: string, label: string) => {
+    const v = await editor("ruby", doc);
+    const from = doc.indexOf(selection);
+    v.dispatch({ selection: EditorSelection.range(from, from + selection.length) });
+    surroundWith(v);
+    const req = useChooser.getState().request!;
+    req.onPick(
+      req.items.find((i) => i.label === label)!,
+      "",
+    );
+    await tick();
+    return v;
+  };
+
+  it.each([
+    ["if", "if ", "end"],
+    ["while", "while ", "end"],
+    ["unless", "unless ", "end"],
+    ["begin / end", "begin", "end"],
+    ["BEGIN { }", "BEGIN {", "}"],
+    ["END { }", "END {", "}"],
+    ["# region...# endregion Comments", "# region Description", "# endregion"],
+  ])("wraps Ruby lines in %s", async (label, open, close) => {
+    const v = await surround("load_all\nsave if ready?\nputs 1\n", "load_all\nsave if ready?", label);
+    const body = label.startsWith("#") ? "load_all\nsave if ready?" : "  load_all\n  save if ready?";
+    expect(v.state.doc.toString()).toBe(`${open}\n${body}\n${close}\nputs 1\n`);
+  });
+
+  it("keeps the indentation inside a Ruby method and puts the caret on the condition", async () => {
+    const v = await surround("def f\n  a\n  b do\n    c\n  end\nend\n", "  a\n  b do\n    c\n  end\n", "unless");
+    v.dispatch(v.state.replaceSelection("done?"));
+    expect(v.state.doc.toString()).toBe("def f\n  unless done?\n    a\n    b do\n      c\n    end\n  end\nend\n");
+  });
+
+  it.each([
+    ["a squiggly heredoc", "x = <<~SQL\n  select 1\nSQL"],
+    ["a heredoc with a call after it", "run(<<~SQL.strip, 1)\n  select 1\n  SQL"],
+    ["two heredocs", "f(<<~A, <<~'B')\none\nA\ntwo\nB"],
+    ["a heredoc after a regular expression", "s.gsub(/#/, <<~A)\n  z\nA"],
+    ["a heredoc with a quoted delimiter", 'x = <<~"END OF SQL"\n  a\nEND OF SQL'],
+  ])("includes the text of %s at the caret", async (_, code) => {
+    const v = await editor("ruby", `${code}\nputs 1\n`, 0);
+    surroundWith(v);
+    const req = useChooser.getState().request!;
+    req.onPick(
+      req.items.find((i) => i.label === "begin / end")!,
+      "",
+    );
+    await tick();
+    expect(v.state.doc.toString()).toBe(`begin\n${code.replace(/^/gm, "  ")}\nend\nputs 1\n`);
+  });
+
+  it("includes the text of a heredoc opened on the last selected line", async () => {
+    const v = await surround("a\nx = <<~SQL\n  select 1\nSQL\n", "a\nx = <<~SQL", "begin / end");
+    expect(v.state.doc.toString()).toBe("begin\n  a\n  x = <<~SQL\n    select 1\n  SQL\nend\n");
+  });
+
+  it("parenthesizes only the selected heredoc opener", async () => {
+    const v = await surround("x = <<~SQL\n  select 1\nSQL\n", "<<~SQL", "(expr)");
+    expect(v.state.doc.toString()).toBe("x = (<<~SQL)\n  select 1\nSQL\n");
+  });
+
+  it.each(["puts '<<~A'", "a # <<~A", "list <<item"])("takes only the line of %s at the caret", async (code) => {
+    const v = await editor("ruby", `${code}\nA\n`, 0);
+    surroundWith(v);
+    const req = useChooser.getState().request!;
+    req.onPick(
+      req.items.find((i) => i.label === "begin / end")!,
+      "",
+    );
+    await tick();
+    expect(v.state.doc.toString()).toBe(`begin\n  ${code}\nend\nA\n`);
+  });
+
+  it("offers BEGIN only in unindented Ruby code", async () => {
+    const doc = "a\ndef f\n  b\nend\n";
+    const labels = async (at: string) => {
+      surroundWith(await editor("ruby", doc, doc.indexOf(at)));
+      return useChooser.getState().request!.items.map((i) => i.label);
+    };
+    expect(await labels("a\n")).toContain("BEGIN { }");
+    expect(await labels("b\n")).not.toContain("BEGIN { }");
+  });
+
+  it("parenthesizes a Ruby expression", async () => {
+    const v = await surround("x = a + b\n", "a + b", "(expr)");
+    expect(v.state.doc.toString()).toBe("x = (a + b)\n");
   });
 });
 

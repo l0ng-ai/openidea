@@ -38,6 +38,7 @@ import {
 } from "@/ui";
 import { useAccountAvailable } from "@/workbench/account";
 import { Reviews } from "./Reviews";
+import { Screenshots } from "./Screenshots";
 import { RatingLabel } from "./Stars";
 import { CapabilityReason, RiskBadge, sortByRisk, capabilityDescription } from "./consent";
 import { pluginIconName } from "./pluginIcon";
@@ -68,6 +69,7 @@ import {
   updateAllPlugins,
   usePlugins,
   PERMISSIONS_FOCUS,
+  REVIEWS_FOCUS,
 } from "./store";
 import { useProject } from "@/platform/project";
 import { onIndexListChanged } from "@/platform/indexState";
@@ -506,17 +508,21 @@ function scopeMenuItems(plugin: PluginInfo): MenuItem[] {
   ];
 }
 
+type DetailTab = "overview" | "whatsNew" | "reviews";
+
 function DetailTabs({
   notes,
   overview,
   reviewed,
+  initialTab = "overview",
 }: {
   notes: string | null;
   overview: ReactNode;
   /** The marketplace plugin whose reviews to offer, and its installed version. */
   reviewed?: { id: string; version: string | null };
+  initialTab?: DetailTab;
 }) {
-  const [tab, setTab] = useState<"overview" | "whatsNew" | "reviews">("overview");
+  const [tab, setTab] = useState<DetailTab>(initialTab);
   const reviews = useAccountAvailable() ? reviewed : undefined;
   return (
     <>
@@ -920,6 +926,11 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
         <div className={styles.error} role="alert">
           {plugin.error}
         </div>
+      )}
+      {!!plugin.screenshots && (
+        <Screenshots
+          source={{ kind: "installed", id: plugin.id, version: plugin.version, count: plugin.screenshots }}
+        />
       )}
       {description && <PluginMarkdown text={description} className={styles.description} />}
 
@@ -1442,10 +1453,13 @@ function MarketGroup({
 
 function MarketDetails({
   entry,
+  showReviews,
   suggestedBy,
   onInstalled,
 }: {
   entry: MarketPlugin;
+  /** Open with the Reviews tab. */
+  showReviews: boolean;
   suggestedBy: string | undefined;
   onInstalled: (id: string) => void;
 }) {
@@ -1455,6 +1469,16 @@ function MarketDetails({
   const { authors, emails } = authorContacts(entry.authors ?? []);
   const overview = (
     <>
+      {entry.screenshots && (
+        <Screenshots
+          source={{
+            kind: "market",
+            id: entry.id,
+            hash: entry.screenshots.sha256,
+            count: entry.screenshots.images.length,
+          }}
+        />
+      )}
       {description && <PluginMarkdown text={description} className={styles.description} />}
       <dl className={styles.facts}>
         <dt>
@@ -1548,7 +1572,12 @@ function MarketDetails({
           <span>{tx`Suggested because this project has ${suggestedBy}.`}</span>
         </p>
       )}
-      <DetailTabs notes={notes} overview={overview} reviewed={{ id: entry.id, version: entry.installed ?? null }} />
+      <DetailTabs
+        notes={notes}
+        overview={overview}
+        reviewed={{ id: entry.id, version: entry.installed ?? null }}
+        initialTab={showReviews ? "reviews" : undefined}
+      />
     </div>
   );
 }
@@ -1621,6 +1650,19 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
     setTab("marketplace");
     setCategory("themes");
     consume();
+  }, [focus, consume]);
+  // `plugins#reviews:<id>`, from a notification about a review.
+  const [reviewsOf, setReviewsOf] = useState<string | null>(null);
+  useEffect(() => {
+    if (!focus?.startsWith(REVIEWS_FOCUS)) return;
+    const id = focus.slice(REVIEWS_FOCUS.length);
+    consume();
+    setTab("marketplace");
+    setQuery("");
+    setCategory("all");
+    setSelectedCatalogId(null);
+    setSelectedMarketId(id);
+    setReviewsOf(id);
   }, [focus, consume]);
   const marketShown = useMemo(
     () =>
@@ -1855,8 +1897,9 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
             )
           ) : selectedMarket ? (
             <MarketDetails
-              key={`market:${selectedMarket.id}`}
+              key={`market:${selectedMarket.id}${selectedMarket.id === reviewsOf ? "#reviews" : ""}`}
               entry={selectedMarket}
+              showReviews={selectedMarket.id === reviewsOf}
               suggestedBy={suggestions.get(selectedMarket.id)}
               onInstalled={(id) => {
                 setTab("installed");
