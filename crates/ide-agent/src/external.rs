@@ -15,21 +15,98 @@
 
 use super::native::claude::history;
 use crate::automation::parse_iso_timestamp_ms;
+use ide_core::{IdeResult, IpcPath};
+use ide_vcs::Repo;
 use serde::Serialize;
 use specta::Type;
 use std::collections::HashMap;
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-/// Which sessions to list: those of the open project, or every session on the machine.
+/// Which sessions to list: those of the open project, of its repository, or every session on the
+/// machine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum SessionScope {
     /// Sessions that ran in the project (or a folder below it), the default.
     #[default]
     Project,
+    /// Sessions that ran in any worktree of the Git repository the project is in.
+    Repository,
     /// Every session on this machine, whatever project it belongs to.
     All,
+}
+
+/// The worktree of the project's repository a session ran in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionWorktree {
+    pub path: IpcPath,
+    /// The branch checked out there now; `None` when HEAD is detached.
+    pub branch: Option<String>,
+    /// The folder the session ran in is gone: the agent can't start there.
+    pub missing: bool,
+}
+
+/// A folder whose sessions are listed, with the worktree they are shown under.
+pub(crate) struct SessionFolder {
+    pub path: PathBuf,
+    pub worktree: Option<SessionWorktree>,
+}
+
+impl SessionFolder {
+    /// The innermost of `folders` that `cwd` is in: worktrees may lie inside one another.
+    pub fn of<'a>(cwd: &Path, folders: &'a [SessionFolder]) -> Option<&'a SessionFolder> {
+        folders.iter().filter(|f| cwd.starts_with(&f.path)).max_by_key(|f| f.path.components().count())
+    }
+}
+
+/// The folders of [`SessionScope::Repository`]: every worktree `git worktree list` names for each of
+/// `repos`, and `project_root` as the project spells it (it may be a link, or in no repository).
+/// Fails when Git can't list the worktrees of any of them.
+pub(crate) fn repository_folders(project_root: &Path, repos: &[Arc<Repo>]) -> IdeResult<Vec<SessionFolder>> {
+    let mut folders: Vec<SessionFolder> = Vec::new();
+    let mut failed = None;
+    for repo in repos {
+        match repo.worktrees() {
+            Ok(worktrees) => folders.extend(worktrees.into_iter().map(|w| SessionFolder {
+                path: w.path.0.clone(),
+                worktree: Some(SessionWorktree { path: w.path, branch: w.branch, missing: false }),
+            })),
+            Err(e) => {
+                tracing::warn!("listing the worktrees of {}: {e}", repo.root().display());
+                failed = Some(e);
+            }
+        }
+    }
+    if let Some(e) = failed.filter(|_| folders.is_empty()) {
+        return Err(e);
+    }
+    let canonical = ide_core::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    let worktree = SessionFolder::of(&canonical, &folders).and_then(|f| f.worktree.clone());
+    folders.push(SessionFolder { path: project_root.to_path_buf(), worktree });
+    Ok(folders)
+}
+
+/// Keeps the `sessions` that ran in one of `folders` and names the worktree of each. One without a
+/// folder stays: its agent listed it for one of them.
+pub(crate) fn place_sessions(sessions: &mut Vec<ExternalSession>, folders: &[SessionFolder]) {
+    sessions.retain_mut(|s| {
+        let Some(cwd) = s.cwd.as_deref().map(Path::new) else { return true };
+        let Some(folder) = SessionFolder::of(cwd, folders) else { return false };
+        s.worktree = folder.worktree.clone();
+        if let Some(worktree) = &mut s.worktree
+            && !cwd.is_dir()
+        {
+            worktree.missing = true;
+            // It may have been a worktree of its own that Git no longer lists.
+            if worktree.path.0.is_dir() {
+                worktree.branch = None;
+            }
+        }
+        true
+    });
 }
 
 /// A session on this machine that no task holds yet.
@@ -54,6 +131,8 @@ pub struct ExternalSession {
     /// Forking copies its transcript into a new session; a session an ACP agent lists
     /// (`session/list`) can only be imported.
     pub forkable: bool,
+    /// Set by [`SessionScope::Repository`] only.
+    pub worktree: Option<SessionWorktree>,
 }
 
 /// Modification time of `path` in ms, else 0.
@@ -215,6 +294,7 @@ pub fn claude_sessions(config_dir: &Path, roots: Option<&[PathBuf]>) -> Vec<Exte
                 created_ms,
                 in_use: false,
                 forkable: true,
+                worktree: None,
             });
         }
     }
@@ -294,6 +374,7 @@ fn codex_file(path: &Path) -> Option<ExternalSession> {
         created_ms,
         in_use: false,
         forkable: true,
+        worktree: None,
     })
 }
 
@@ -620,6 +701,7 @@ pub fn jcode_sessions(jcode_home: &Path, roots: Option<&[PathBuf]>) -> Vec<Exter
             created_ms: None,
             in_use: jcode_session_in_use(jcode_home, &session_id),
             forkable: true,
+            worktree: None,
         });
     }
     // Files not in the index (older installs): streamed once each; `messages` is skipped
@@ -657,6 +739,7 @@ pub fn jcode_sessions(jcode_home: &Path, roots: Option<&[PathBuf]>) -> Vec<Exter
             created_ms: None,
             in_use: jcode_session_in_use(jcode_home, &id),
             forkable: true,
+            worktree: None,
         });
     }
     out
@@ -984,6 +1067,7 @@ pub fn copilot_sessions(copilot_home: &Path, home: Option<&Path>, roots: Option<
                 created_ms: None,
                 in_use: copilot_session_in_use(&dir),
                 forkable: true,
+                worktree: None,
             };
             Some((session, cli_user_named))
         })

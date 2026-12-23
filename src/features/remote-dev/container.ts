@@ -1,13 +1,21 @@
 /** Reopen in Container: the local project's dev container, opened as a remote project. */
 import { executeAction } from "@/platform/actions";
 import { t, tx } from "@/platform/i18n";
-import { call, callDesktop, commands, isCancelled, isTauri, type FileEntry } from "@/platform/ipc";
+import {
+  call,
+  callDesktop,
+  commands,
+  isCancelled,
+  isTauri,
+  type DevContainerConfigChange,
+  type FileEntry,
+} from "@/platform/ipc";
 import { projectFolder, useProject } from "@/platform/project";
 import { confirmProjectTrust } from "@/platform/projectTrust";
-import { isRemoteWindow, useRemote } from "@/platform/remote";
+import { isRemoteWindow, useRemote, type DevContainerOpening } from "@/platform/remote";
 import { isWebMode } from "@/platform/webBridge";
 import { notifications, registerEditorBanner } from "@/workbench/contributions";
-import { confirm } from "@/workbench/messages";
+import { ask, confirm } from "@/workbench/messages";
 import { openRemoteProject } from "@/workbench/projectWindow";
 
 const DIRECTORY = ".devcontainer";
@@ -69,6 +77,45 @@ async function confirmHostRequirements(folder: string, config = ""): Promise<boo
     ok: tx("Continue Anyway"),
     icon: "warning",
   });
+}
+
+const openAsIs: DevContainerOpening = async () => {};
+
+/**
+ * Offers to rebuild the dev container when its configuration changed since the IDE built it:
+ * `devcontainer up` starts an existing container as it is. Resolves to what to do right before
+ * connecting, or to `null` when the user cancels or `signal` aborts.
+ */
+export async function askDevContainerRebuild(
+  folder: string,
+  config: string,
+  signal?: AbortSignal,
+): Promise<DevContainerOpening | null> {
+  if (!isTauri()) return openAsIs;
+  let change: DevContainerConfigChange | null;
+  try {
+    change = await call(commands.remoteDevcontainerConfigChange(folder, config));
+  } catch {
+    return openAsIs; // Opening it reports what is wrong with Docker.
+  }
+  if (!change) return openAsIs;
+  const { container } = change;
+  const files = change.files.map((file) => `• ${file}`).join("\n");
+  const { button } = await ask({
+    title: tx("Dev Container Configuration Changed"),
+    body: tx`These files changed since the dev container was built:\n\n${files}\n\nRebuild the container to apply the changes? Files in the container outside the project folder and volumes will be lost.`,
+    icon: "warning",
+    buttons: [
+      { id: "rebuild", label: tx("Rebuild"), primary: true },
+      { id: "open", label: tx("Open Existing Container") },
+    ],
+    signal,
+  });
+  if (button === "rebuild")
+    return async () => {
+      await call(commands.remoteDevcontainerRemove(folder, config, container));
+    };
+  return button === "open" ? openAsIs : null;
 }
 
 export async function openDevContainer(folder: string, config: string): Promise<boolean> {

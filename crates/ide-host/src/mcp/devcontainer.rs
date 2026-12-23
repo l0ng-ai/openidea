@@ -521,6 +521,7 @@ async fn start(call: Call) -> IdeResult<Output> {
     let removed = removed.map(str::to_owned);
     let folder_for_override = target.folder().to_path_buf();
     let config_for_override = ide_core::ipc_path::to_ipc(config);
+    let (data_dir, config_for_up) = (call.host.local_data_dir.clone(), config_for_override.clone());
     let cancel = call.cancel.clone();
     let up = call
         .host
@@ -529,14 +530,22 @@ async fn start(call: Call) -> IdeResult<Output> {
                 ensure_inside(target.folder(), config)?;
             }
             let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
-            ide_remote::devcontainer::up(
-                &cli,
-                &docker,
-                &target,
-                &extra,
-                limit,
-                &mut |line| tracing::debug!(target: "devcontainer", "{line}"),
-                &cancel,
+            crate::devcontainer_built::remember_built(
+                &data_dir,
+                &DockerEndpoint::Default,
+                target.folder(),
+                &config_for_up,
+                || {
+                    ide_remote::devcontainer::up(
+                        &cli,
+                        &docker,
+                        &target,
+                        &extra,
+                        limit,
+                        &mut |line| tracing::debug!(target: "devcontainer", "{line}"),
+                        &cancel,
+                    )
+                },
             )
         })
         .await?;

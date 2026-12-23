@@ -1,14 +1,19 @@
-/** Completion of contexts and their properties in the expressions of a workflow or an action file. */
-import type { Completion, CompletionContext, CompletionResult, CompletionSource } from "@codemirror/autocomplete";
+/** Completion of contexts, their properties and functions in the expressions of a workflow or an action file. */
+import {
+  type Completion,
+  type CompletionContext,
+  type CompletionResult,
+  type CompletionSource,
+  pickedCompletion,
+} from "@codemirror/autocomplete";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
-import type { Text } from "@codemirror/state";
+import { EditorSelection, type Text } from "@codemirror/state";
 import type { SyntaxNode } from "@lezer/common";
-import { contextsAt, PROPERTIES } from "./contexts";
+import { editorPrefs } from "@/platform/editorSettings";
+import { CONDITION, contextsAt, type ExpressionFunction, functionsAt, PROPERTIES } from "./contexts";
 import { items, pairs, rootOf, scalarBefore, scalarText, valueAt } from "./yaml";
 
 const PARSE_MS = 100;
-/** The keys whose whole value is an expression. */
-const CONDITION = /^jobs\/[^/]+\/(?:steps\/\d+\/)?if$|^runs\/steps\/\d+\/if$/;
 /** A name that can follow a `.`. */
 const NAME = /^[A-Za-z_][\w-]*$/;
 const REFERENCE =
@@ -174,6 +179,33 @@ class Declarations {
   }
 }
 
+/** What follows a name that needs no parentheses: the rest of the name, or a call. */
+const CALLED = /^(?:[\w-]|\s*\()/;
+
+const functionOption = ({ name, parameters }: ExpressionFunction): Completion => ({
+  label: name,
+  detail: `(${parameters})`,
+  type: "function",
+  apply: (view, completion, from, to) => {
+    const { state } = view;
+    const typed = state.sliceDoc(from, to);
+    const { insertParentheses } = editorPrefs().completion;
+    const change = state.changeByRange((range) => {
+      const start = range.from - typed.length;
+      if (start < 0 || state.sliceDoc(start, range.from) !== typed) return { range };
+      const parens = insertParentheses && !CALLED.test(state.sliceDoc(range.to, state.doc.lineAt(range.to).to));
+      const insert = parens ? `${name}()` : name;
+      const caret = start + insert.length - (parens && parameters ? 1 : 0);
+      return { changes: { from: start, to: range.to, insert }, range: EditorSelection.cursor(caret) };
+    });
+    view.dispatch(change, {
+      scrollIntoView: true,
+      userEvent: "input.complete",
+      annotations: pickedCompletion.of(completion),
+    });
+  },
+});
+
 export const expressionCompletion =
   (action: boolean): CompletionSource =>
   (ctx: CompletionContext): CompletionResult | null => {
@@ -196,5 +228,6 @@ export const expressionCompletion =
     const labels = [...new Set(found)].filter((name) => NAME.test(name));
     if (!labels.length) return null;
     const options = labels.map((label): Completion => ({ label, type: context ? "property" : "variable" }));
+    if (!context) options.push(...functionsAt(path, action).map(functionOption));
     return { from: pos - typed.length, options, validFor: /^[\w-]*$/ };
   };

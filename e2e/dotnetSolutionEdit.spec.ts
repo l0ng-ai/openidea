@@ -79,6 +79,96 @@ test("the solution node adds an existing project with dotnet sln add", async ({ 
   await expect(page.getByText("was not added")).toHaveCount(0);
 });
 
+test("the solution and its folders add a new project from a .NET template", async ({ workbench: page }) => {
+  await stubHost(page, ["Lib/Lib.csproj"]);
+  await page.evaluate(async () => {
+    const storeModule = "/src/features/dotnet/store.ts";
+    const { useDotnet } = await import(/* @vite-ignore */ storeModule);
+    const { model } = useDotnet.getState();
+    const folders = [{ path: ["src", "libs"], files: [], projects: ["/dev/acme-api/Core/Core.csproj"] }];
+    useDotnet.setState({ model: { ...model, solutions: [{ ...model.solutions[0], folders }] } });
+    const field = (id: string, label: string, kind: unknown, value: string) => ({
+      id,
+      label,
+      kind,
+      default: value,
+      visible: {},
+      hint: "",
+      remember: false,
+    });
+    const options = [
+      { value: "console", label: "Console App" },
+      { value: "classlib", label: "Class Library" },
+    ];
+    const h = window.__ipc.handlers;
+    h.scaffold_catalog = () => [
+      {
+        id: "dotnet",
+        name: ".NET",
+        group: ".NET",
+        icon: "project-dotnet",
+        order: 0,
+        description: "A .NET project from dotnet new.",
+        platforms: [],
+        section: "",
+        namePattern: null,
+        git: true,
+        directory: null,
+        dynamic: false,
+        fields: [
+          field("template", "Template:", { type: "choice", options, segmented: false }, "classlib"),
+          field("solution", "Create solution", { type: "checkbox" }, "true"),
+        ],
+      },
+    ];
+    h.scaffold_free_name = () => "untitled";
+    h.scaffold_target_taken = () => false;
+    h.scaffold_requirements = () => [];
+    h.scaffold_create = ({ req }) => {
+      const { location, name } = req as { location: string; name: string };
+      return `${location}/${name}`;
+    };
+    h.fs_read_dir = ({ path }) =>
+      path === "/dev/acme-api/Lib" ? [{ name: "Lib.csproj", path: `${path}/Lib.csproj`, kind: "file" }] : [];
+  });
+  const solution = page.getByRole("treeitem", { name: /^Acme\b/ });
+  await solution.click({ button: "right" });
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/1-solution-menu.png`, animations: "disabled" });
+  await page.getByRole("menuitem", { name: "Add New Project…" }).click();
+  const wizard = page.getByRole("dialog", { name: "Add New Project", exact: true });
+  await expect(wizard.getByLabel("Location:", { exact: true })).toHaveValue("/dev/acme-api");
+  await expect(wizard.getByLabel("Name:", { exact: true })).toBeFocused();
+  await expect(wizard.getByText("Class Library")).toBeVisible();
+  await expect(wizard.getByText("Create solution")).toHaveCount(0);
+  await wizard.getByLabel("Name:", { exact: true }).fill("Lib");
+  if (SHOTS) {
+    await page.screenshot({ path: `${SHOTS}/2-dialog-light.png`, animations: "disabled" });
+    await page.evaluate(() => (document.documentElement.dataset.theme = "dark"));
+    await page.screenshot({ path: `${SHOTS}/3-dialog-dark.png`, animations: "disabled" });
+  }
+  await wizard.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  await solution.click();
+  await page.keyboard.press("ArrowRight");
+  await page.getByRole("treeitem", { name: "src 1 project", exact: true }).click();
+  await page.keyboard.press("ArrowRight");
+  await page.getByRole("treeitem", { name: "libs 1 project", exact: true }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Add New Project…" }).click();
+  await wizard.getByLabel("Name:", { exact: true }).fill("Lib");
+  await wizard.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(wizard).toHaveCount(0);
+  await expect
+    .poll(() => runs(page))
+    .toContainEqual([
+      "sln",
+      "/dev/acme-api/Acme.sln",
+      "add",
+      "--solution-folder",
+      "src/libs",
+      "/dev/acme-api/Lib/Lib.csproj",
+    ]);
+});
+
 test("a same-named project the CLI skipped gets a warning", async ({ workbench: page }) => {
   await stubHost(page, ["Other/Lib.csproj"]);
   await page.getByRole("treeitem", { name: /^Acme\b/ }).click({ button: "right" });

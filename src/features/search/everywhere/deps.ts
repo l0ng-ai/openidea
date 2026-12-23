@@ -1,3 +1,4 @@
+import { customFileTypes, withCustomFileTypes } from "@/platform/customFileTypes";
 import { libraryRootPaths } from "@/editor/api";
 import { allActions, isActionEnabled } from "@/platform/actions";
 import type { ContextKeys } from "@/platform/context";
@@ -64,12 +65,13 @@ export function ipcDeps(ctx: ContextKeys): SeDeps {
 
 let languages: Promise<LanguageInfo[]> | null = null;
 
-/** The backend's language list (file types of the Files / Symbols filters), loaded once. */
-export function loadLanguages(): Promise<LanguageInfo[]> {
-  return (languages ??= commands.languages().catch(() => {
+/** The backend's language list, loaded once, and the custom file types (file types of the Files / Symbols filters). */
+export async function loadLanguages(): Promise<LanguageInfo[]> {
+  languages ??= commands.languages().catch(() => {
     languages = null;
     return [];
-  }));
+  });
+  return withCustomFileTypes(await languages, customFileTypes());
 }
 
 const MAX_OUTSIDE_FILES = 2000;
