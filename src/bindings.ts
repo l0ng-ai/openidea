@@ -24142,6 +24142,8 @@ export type VcsRoot = {
 	refsVersion?: number | null,
 	/**  Whether this Git repository has at least one tag, so tag lists can load lazily on expand. */
 	hasTags?: boolean | null,
+	/**  The project was just opened and is still searched for nested repositories: more may follow. */
+	searching?: boolean,
 };
 
 /**  Version Control (main page) and its sub-pages. */
