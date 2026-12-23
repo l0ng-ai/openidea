@@ -1460,7 +1460,10 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
         config.background_color = Some(frame_color(a, os_prefers_dark()));
     }
     #[cfg(target_os = "linux")]
-    let show_after_build = crate::linux_window_state::prepare(app, &mut config);
+    let show_after_build = {
+        configure_native_titlebar(&mut config);
+        crate::linux_window_state::prepare(app, &mut config)
+    };
     // Windows opens a project window at the configured size (window-state restores only the
     // maximized flag there), which Restore Down returns to, on the display last worked on.
     #[cfg(windows)]
@@ -1547,6 +1550,15 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
 fn decorate_csd(window: &WebviewWindow) {
     if crate::linux_window_state::is_wayland() {
         let _ = window.set_decorations(true);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn configure_native_titlebar(config: &mut WindowConfig) {
+    if !crate::linux_window_state::is_wayland()
+        && std::env::var_os("OPENIDEA_NATIVE_TITLEBAR").as_deref() == Some(std::ffi::OsStr::new("1"))
+    {
+        config.decorations = true;
     }
 }
 
@@ -2721,7 +2733,10 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     }
     windows.set_launch(&label, aux.launch);
     #[cfg(target_os = "linux")]
-    crate::linux_window_state::prepare(app, &mut config);
+    {
+        configure_native_titlebar(&mut config);
+        crate::linux_window_state::prepare(app, &mut config);
+    }
     let builder = WebviewWindowBuilder::from_config(app, &config);
     // Windows: an owned child (WS_POPUP) of a borderless parent gets no DWM
     // shadow, leaving the frameless window flat against its parent.

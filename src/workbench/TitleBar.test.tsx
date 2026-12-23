@@ -215,6 +215,17 @@ describe("project widget remote badge", () => {
 });
 
 describe("title bar in Distraction Free Mode (bare)", () => {
+  it("keeps the main menu available with a native Linux title bar", () => {
+    const saved = usePlatform.getState();
+    usePlatform.setState({ os: "linux", framelessTitleBar: false, nativeTitleBar: true, overlayTitleBar: false });
+    try {
+      render(<TitleBar bare />);
+      expect(screen.getByRole("button", { name: "Main Menu" })).toBeInTheDocument();
+    } finally {
+      usePlatform.setState(saved);
+    }
+  });
+
   // The main menu is the way back out of a view mode that hides the toolbar:
   // the title bar's ☰ where the window is frameless (Windows), the OS menu bar elsewhere.
   it.each([

@@ -2,10 +2,25 @@ import { afterEach, expect, it, vi } from "vitest";
 import { loadPlatformInfo, usePlatform } from "./platformInfo";
 
 const appInfo = vi.hoisted(() => vi.fn());
+const isDecorated = vi.hoisted(() => vi.fn());
 vi.mock("@/platform/ipc", () => ({ isTauri: () => true, commands: { appInfo } }));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ isDecorated }) }));
 
 const initialPlatform = usePlatform.getState();
 afterEach(() => usePlatform.setState(initialPlatform));
+
+it.each([false, true])("uses the native title bar for decorated X11 windows: %s", async (decorated) => {
+  appInfo.mockResolvedValue({ platform: "linux", wayland: false });
+  isDecorated.mockResolvedValue(decorated);
+  await loadPlatformInfo();
+  expect(usePlatform.getState()).toMatchObject({ nativeTitleBar: decorated, framelessTitleBar: !decorated });
+});
+
+it("keeps the frameless title bar on Wayland even when GTK decorates the window", async () => {
+  appInfo.mockResolvedValue({ platform: "linux", wayland: true });
+  await loadPlatformInfo();
+  expect(usePlatform.getState()).toMatchObject({ nativeTitleBar: false, framelessTitleBar: true });
+});
 
 it.each([
   ["windows", 19045],
