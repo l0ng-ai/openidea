@@ -1869,8 +1869,50 @@ async fn a_simple_turn_streams_reasoning_text_and_usage() {
     let kinds: Vec<String> =
         client.of(&session).iter().map(|u| u["sessionUpdate"].as_str().unwrap().to_owned()).collect();
     assert!(kinds.contains(&"usage_update".to_owned()));
+    let tokens = client.of(&session).into_iter().find(|u| u["sessionUpdate"] == crate::TOKENS_UPDATE).unwrap();
+    assert_eq!(tokens["tokens"], json!({"input": 12000, "cached": 0, "output": 200}));
     let info = client.of(&session).into_iter().find(|u| u["sessionUpdate"] == "session_info_update").unwrap();
     assert_eq!(info["title"], "Say hi");
+}
+
+/// The input tokens reported on the session when its thread and its subagent's send
+/// `reports`: whether it is the subagent's, its turn, and `total` and `last`.
+async fn input_tokens(reports: &[(bool, &str, u32, u32)]) -> Vec<u64> {
+    let mut t = load(Scenario::Subagent.file());
+    let (main, child) = ("01a18300-0000-7000-8000-000000000001", "01a18300-0000-7000-8000-0000000000c1");
+    let counts = |n: u32| json!({"totalTokens": n, "inputTokens": n, "cachedInputTokens": 0, "outputTokens": 0});
+    let at = t.frames.iter().position(|(_, f)| f["method"] == "turn/completed").unwrap();
+    let frames = reports.iter().map(|&(sub, turn, total, last)| {
+        let usage = json!({"total": counts(total), "last": counts(last), "modelContextWindow": 258_400});
+        let params = json!({"threadId": if sub { child } else { main }, "turnId": turn, "tokenUsage": usage});
+        (false, json!({"method": "thread/tokenUsage/updated", "params": params}))
+    });
+    t.frames.splice(at..at, frames);
+    let (results, client, ..) = replay_transcript(Scenario::Subagent, t).await;
+    let updates = client.of(&session_of(&results, "new"));
+    let tokens = updates.iter().filter(|u| u["sessionUpdate"] == crate::TOKENS_UPDATE);
+    tokens.map(|u| u["tokens"]["input"].as_u64().unwrap()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_request_is_counted_once() {
+    const TURN: &str = "01a18300-0000-7000-8000-000000000001";
+    const CHILD: &str = "01a18300-0000-7000-8000-00000000c0c1";
+    // Codex repeats a report when only the rate limits changed.
+    assert_eq!(
+        input_tokens(&[(false, TURN, 100, 100), (false, TURN, 250, 150), (false, TURN, 250, 150)]).await,
+        [100, 150, 0]
+    );
+    // A resumed thread's total has its earlier turns, and its last request is one of theirs.
+    assert_eq!(input_tokens(&[(false, "old", 9000, 3000), (false, TURN, 9100, 100)]).await, [100]);
+    assert_eq!(input_tokens(&[(false, TURN, 9100, 100)]).await, [100]);
+    // A total that starts over adds its last request.
+    assert_eq!(input_tokens(&[(false, TURN, 100, 100), (false, TURN, 30, 30)]).await, [100, 30]);
+    // A subagent works for the session that started it.
+    assert_eq!(
+        input_tokens(&[(false, TURN, 100, 100), (true, CHILD, 40, 40), (true, CHILD, 60, 20)]).await,
+        [100, 40, 20]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2153,9 +2195,13 @@ async fn plan_toggles_collaboration_mode_and_updates_the_composer() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn plan_applies_to_the_next_normal_turn() {
-    let (results, _client, frames, _meta, _codex) =
+    let (results, client, frames, _meta, _codex) =
         replay_transcript(Scenario::PlanThenPrompt, load(Scenario::Simple.file())).await;
     assert_eq!(result(&results, "plan").as_ref().unwrap(), &json!({ "stopReason": "end_turn" }));
+    // The command is a turn of its own that used nothing.
+    let updates = client.of(&session_of(&results, "new"));
+    let tokens: Vec<&Value> = updates.iter().filter(|u| u["sessionUpdate"] == crate::TOKENS_UPDATE).collect();
+    assert_eq!((tokens[0]["tokens"]["input"].as_u64(), tokens[1]["tokens"]["input"].as_u64()), (Some(0), Some(12000)));
     assert_eq!(result(&results, "prompt").as_ref().unwrap(), &json!({ "stopReason": "end_turn" }));
     let start = sent(&frames, "turn/start")[0];
     assert_eq!(start["params"]["collaborationMode"]["mode"], "plan");

@@ -14,6 +14,7 @@
     "startupInteractive.firstShortcutMs": 100,
     "startupInteractive.paletteOpenMs": 50,
     "startupInteractive.openFileMs": 150,
+    "startupInteractive.loadingFeatureShortcutMs": 600,
 
     "feedback.themeToggleMs": 50,
     "feedback.settingsOpenMs": 100,

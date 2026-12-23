@@ -384,7 +384,12 @@ export function resolvePythonExternalDoc(
 
 /** Local import bindings (`np` → `numpy`, `date` → `datetime.date`) of a Python source file. */
 export function pythonImportBindings(source: string): Map<string, string> {
-  const out = new Map<string, string>();
+  return new Map(pythonImports(source).filter(([, target]) => !target.startsWith(".")));
+}
+
+/** Every name an import binds with what it stands for, in order; relative ones keep their dots (`.models.Order`). */
+export function pythonImports(source: string): [name: string, target: string][] {
+  const out: [string, string][] = [];
   const lines = source.split(/\r\n?|\n/);
   for (let i = 0; i < lines.length; i++) {
     let text = lines[i]!;
@@ -396,7 +401,6 @@ export function pythonImportBindings(source: string): Map<string, string> {
     const from = /^from\s+(\S+)\s+import\s+([\s\S]*)$/.exec(text);
     if (from) {
       const module = from[1]!;
-      if (module.startsWith(".")) continue;
       let names = from[2]!;
       // `from m import (a,\n    b)`.
       if (names.includes("(")) {
@@ -405,7 +409,7 @@ export function pythonImportBindings(source: string): Map<string, string> {
       for (const part of names.replace(/[()]/g, "").split(",")) {
         const m = /^\s*(\w+)(?:\s+as\s+(\w+))?\s*$/.exec(part);
         if (!m || m[1] === "*") continue;
-        out.set(m[2] ?? m[1]!, `${module}.${m[1]!}`);
+        out.push([m[2] ?? m[1]!, `${module}.${m[1]!}`]);
       }
       continue;
     }
@@ -415,10 +419,10 @@ export function pythonImportBindings(source: string): Map<string, string> {
       const m = /^\s*([\w.]+)(?:\s+as\s+(\w+))?\s*$/.exec(part);
       if (!m) continue;
       const module = m[1]!;
-      if (m[2]) out.set(m[2], module);
+      if (m[2]) out.push([m[2], module]);
       else {
         const root = module.split(".")[0]!;
-        out.set(root, root);
+        out.push([root, root]);
       }
     }
   }
