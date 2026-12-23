@@ -192,13 +192,14 @@ export async function moveTerminalToEditor(id?: string, target?: EditorDropTarge
 }
 
 /**
- * Settings › Terminal › Default Tab name. "Local" would name a shell on this computer, so a remote
- * window's shells take the host's name instead (as the status bar names it), unless they run here.
+ * Settings › Terminal › Default Tab name, as typed. Left empty, tabs are named "Local", which names
+ * a shell on this computer, so a remote window's shells take the host's name instead (as the status
+ * bar names it), unless they run here.
  */
 export function defaultTabBase(desktop = false): string {
   const configured = workflowSettings().terminal.tabName;
   const host = desktop ? null : useRemote.getState().session?.host;
-  return configured === "Local" && host ? host : configured;
+  return configured || host || "Local";
 }
 
 function nextCliTabName(rt: Awaited<ReturnType<typeof loadTerminalRuntime>>, base?: string): string {

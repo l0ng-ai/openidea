@@ -15,6 +15,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
 vi.mock("./store", () => run);
 
 import { emitLocalIdeEvent, type IdeEvent, type RunConfig } from "@/platform/ipc";
+import { getAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { provideNotificationService } from "@/workbench/contributions";
 import {
@@ -202,6 +203,62 @@ it("asks once at the workspace root for a member's dependency change", async () 
   expect(run.startRun.mock.calls[0]![0]).toMatchObject({ command: "yarn", args: ["install"], cwd: "/p" });
 });
 
+it("checks a workspace once when one event changes many of its members", async () => {
+  write("/p/package.json", 1_000, pkg({}, { workspaces: ["packages/*"] }));
+  write("/p/package-lock.json", 1_000);
+  write("/p/node_modules/.package-lock.json", 2_000);
+  const members = Array.from({ length: 20 }, (_, i) => `/p/packages/m${i}/package.json`);
+  for (const path of members) write(path, 1_000, pkg({ react: "^19.0.0" }));
+  await open();
+  expect(notify).not.toHaveBeenCalled();
+  for (const path of members) write(path, 60_000, pkg({ react: "^19.1.0" }));
+  write("/p/package-lock.json", 60_000);
+  ipc.fsReadText.mockClear();
+  ipc.fsReadDir.mockClear();
+  await fsChanged(...members, "/p/package-lock.json");
+  expect(titles()).toEqual(["Dependencies changed since the last install"]);
+  const times = (fn: typeof ipc.fsReadDir, path: string) => fn.mock.calls.filter(([p]) => p === path).length;
+  expect(times(ipc.fsReadDir, "/p")).toBe(1);
+  // Once for its workspace patterns, once for its dependencies.
+  for (const path of ["/p/package.json", ...members]) expect(times(ipc.fsReadText, path), path).toBeLessThanOrEqual(2);
+});
+
+it("does not let a slower, older check undo a newer one", async () => {
+  write("/p/package.json", 1_000, pkg());
+  await open();
+  write("/p/package.json", 60_000, pkg({ react: "^19.0.0" }));
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const list = ipc.fsReadDir.getMockImplementation()!;
+  ipc.fsReadDir.mockImplementationOnce((dir: string) => {
+    const before = list(dir);
+    return held.then(() => before);
+  });
+  await fsChanged("/p/package.json");
+  // Installed from a terminal while the first check still waits for its listing.
+  write("/p/node_modules/.package-lock.json", 70_000);
+  await fsChanged("/p/node_modules/.package-lock.json");
+  release();
+  await settle();
+  expect(expire.mock.invocationCallOrder.at(-1)).toBeGreaterThan(notify.mock.invocationCallOrder.at(-1) ?? 0);
+});
+
+it("drops a change still being looked up when another project opens", async () => {
+  write("/p/package.json", 1_000, pkg());
+  await open();
+  write("/p/package.json", 60_000, pkg({ react: "^19.0.0" }));
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const read = ipc.fsReadText.getMockImplementation()!;
+  ipc.fsReadText.mockImplementation((path: string) => held.then(() => read(path)));
+  await fsChanged("/p/package.json");
+  useProject.setState({ project: { root: "/q", trusted: true } as never });
+  release();
+  await settle();
+  await settle();
+  expect(notify).not.toHaveBeenCalled();
+});
+
 it("stays quiet after Ignore until the dependencies change again, also after reopening", async () => {
   write("/p/package.json", 1_000, pkg({ react: "^19.0.0" }));
   await open();
@@ -322,4 +379,240 @@ it("updates an active install prompt when the package manager setting changes un
   useProject.setState({ settings: { languages: { node: { packageManager: "yarn" } } } as never });
   await settle();
   expect(notify).toHaveBeenCalledTimes(2);
+});
+
+/** Holds the next read of `path`, answering with what the disk had when it was asked. */
+const hold = (fn: typeof ipc.fsReadDir, path: string) => {
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  const impl = fn.getMockImplementation()!;
+  let armed = true;
+  fn.mockImplementation((p: string) => {
+    if (p !== path || !armed) return impl(p);
+    armed = false;
+    const before = impl(p);
+    return held.then(() => before);
+  });
+  return release;
+};
+let exit: (code: number | null) => void = () => {};
+const captureExit = () =>
+  run.startRun.mockImplementation((_c: unknown, _a: unknown, _b: unknown, opts: { onExit: typeof exit }) => {
+    exit = opts.onExit;
+    return Promise.resolve({ id: "s" });
+  });
+
+it("keeps the installed dependencies as the baseline when an edit follows an install during a slow check", async () => {
+  write("/p/package.json", 1_000, pkg({ react: "^18.0.0" }));
+  await open();
+  notify.mockClear();
+  const release = hold(ipc.fsReadDir, "/p");
+  write("/p/package.json", 2_000, pkg({ react: "^18.0.0" }, { version: "2" }));
+  await fsChanged("/p/package.json");
+  write("/p/node_modules/.package-lock.json", 70_000);
+  emitLocalIdeEvent({ type: "excludedDirsChanged", dirs: ["/p/node_modules"] } as unknown as IdeEvent);
+  await settle();
+  write("/p/package.json", 80_000, pkg({ react: "^19.0.0" }));
+  await fsChanged("/p/package.json");
+  release();
+  await settle();
+  await settle();
+  expect(titles()).toContain("Dependencies changed since the last install");
+});
+
+it("does so too when the lockfile is the first sign of that install", async () => {
+  write("/p/package.json", 1_000, pkg({ react: "^18.0.0" }));
+  await open();
+  notify.mockClear();
+  const release = hold(ipc.fsReadDir, "/p");
+  write("/p/package.json", 2_000, pkg({ react: "^18.0.0" }, { version: "2" }));
+  await fsChanged("/p/package.json");
+  write("/p/node_modules/.package-lock.json", 70_000);
+  write("/p/package-lock.json", 70_000);
+  await fsChanged("/p/package-lock.json");
+  write("/p/package.json", 80_000, pkg({ react: "^19.0.0" }));
+  await fsChanged("/p/package.json");
+  release();
+  await settle();
+  await settle();
+  expect(titles()).toContain("Dependencies changed since the last install");
+});
+
+it("keeps a slow check of a finished install when other output follows", async () => {
+  write("/p/package.json", 1_000, pkg({ react: "^18.0.0" }));
+  await open();
+  captureExit();
+  act("Install");
+  await vi.waitFor(() => expect(run.startRun).toHaveBeenCalled());
+  await settle();
+  const now = Date.now();
+  write("/p/node_modules/.package-lock.json", now);
+  const release = hold(ipc.fsReadText, "/p/package.json");
+  exit(0);
+  await settle();
+  write("/p/package.json", now + 10_000, pkg({ react: "^19.0.0" }));
+  await fsChanged("/p/package.json");
+  write("/p/node_modules/.vite/deps/react.js", now + 11_000);
+  emitLocalIdeEvent({ type: "excludedDirsChanged", dirs: ["/p/node_modules/.vite"] } as unknown as IdeEvent);
+  await settle();
+  release();
+  await settle();
+  await settle();
+  notify.mockClear();
+  write("/p/package.json", now + 20_000, pkg({ react: "^19.0.0" }, { version: "2" }));
+  await fsChanged("/p/package.json");
+  expect(titles()).toContain("Dependencies changed since the last install");
+});
+
+it("asks after a failed install of a package never checked before, edited meanwhile", async () => {
+  write("/p/package.json", 1_000, pkg());
+  write("/p/apps/web/ui/package.json", 1_000, pkg({ react: "^18.0.0" }));
+  write("/p/apps/web/ui/node_modules/.package-lock.json", 2_000);
+  await open();
+  expect(notify).not.toHaveBeenCalled();
+  captureExit();
+  void getAction("npm.install")!.run({ arg: "/p/apps/web/ui/src/x.ts" } as never);
+  await vi.waitFor(() => expect(run.startRun).toHaveBeenCalled());
+  await settle();
+  const now = Date.now();
+  write("/p/apps/web/ui/package.json", now + 10_000, pkg({ react: "^19.0.0" }));
+  await fsChanged("/p/apps/web/ui/package.json");
+  exit(1);
+  await settle();
+  await settle();
+  expect(titles()).toContain("Dependencies changed since the last install");
+});
+
+it("asks for a change made while another project was open", async () => {
+  write("/p/package.json", 1_000, pkg({ react: "^18.0.0" }));
+  write("/p/node_modules/.package-lock.json", 2_000);
+  write("/q/package.json", 1_000, pkg());
+  const release = hold(ipc.fsReadDir, "/p/node_modules");
+  await open();
+  useProject.setState({ project: { root: "/q", trusted: true } as never });
+  await settle();
+  release();
+  await settle();
+  write("/p/package.json", 60_000, pkg({ react: "^19.0.0" }));
+  notify.mockClear();
+  useProject.setState({ project: { root: "/p", trusted: true } as never });
+  await settle();
+  await settle();
+  expect(titles()).toContain("Dependencies changed since the last install");
+});
+
+it("does not ask again when a slow lookup of the same event ends after an install", async () => {
+  write("/p/package.json", 1_000, pkg({}, { workspaces: ["packages/*"] }));
+  write("/p/packages/a/package.json", 1_000, pkg({ react: "^18.0.0" }));
+  write("/p/packages/b/package.json", 1_000, pkg({ react: "^18.0.0" }));
+  await open();
+  expect(titles()).toEqual(["Dependencies are not installed"]);
+  write("/p/packages/a/package.json", 60_000, pkg({ react: "^18.1.0" }));
+  write("/p/packages/b/package.json", 60_000, pkg({ react: "^18.0.0" }, { version: "2" }));
+  const releaseB = hold(ipc.fsReadText, "/p/packages/b/pnpm-workspace.yaml");
+  const releaseA = hold(ipc.fsReadDir, "/p");
+  await fsChanged("/p/packages/a/package.json", "/p/packages/b/package.json");
+  write("/p/node_modules/.package-lock.json", 70_000);
+  emitLocalIdeEvent({ type: "excludedDirsChanged", dirs: ["/p/node_modules"] } as unknown as IdeEvent);
+  await settle();
+  releaseA();
+  await settle();
+  releaseB();
+  await settle();
+  await settle();
+  expect(expire.mock.invocationCallOrder.at(-1)).toBeGreaterThan(notify.mock.invocationCallOrder.at(-1)!);
+});
+
+it("reads a new member again when it changes during a slow lookup of its event", async () => {
+  write("/p/package.json", 1_000, pkg({ x: "1" }, { workspaces: ["packages/*"] }));
+  write("/p/node_modules/.package-lock.json", 2_000);
+  await open();
+  expect(notify).not.toHaveBeenCalled();
+  write("/p/packages/m/package.json", 60_000, pkg({ react: "1" }));
+  write("/p/other/yarn.lock", 60_000);
+  const release = hold(ipc.fsEntryKind, "/p/other/package.json");
+  await fsChanged("/p/packages/m/package.json", "/p/other/yarn.lock");
+  write("/p/packages/m/package.json", 70_000, pkg({ react: "2" }));
+  await fsChanged("/p/packages/m/package.json");
+  release();
+  await settle();
+  expect(titles()).toContain("Dependencies changed since the last install");
+});
+
+it("drops the slow answer of an earlier visit to the project", async () => {
+  write("/p/package.json", 1_000, pkg({ react: "^18.0.0" }));
+  write("/q/package.json", 1_000, pkg());
+  await open();
+  write("/p/package.json", 2_000, pkg({ react: "^18.0.0" }, { version: "2" }));
+  const release = hold(ipc.fsReadDir, "/p");
+  await fsChanged("/p/package.json");
+  useProject.setState({ project: { root: "/q", trusted: true } as never });
+  await settle();
+  write("/p/node_modules/.package-lock.json", 70_000);
+  useProject.setState({ project: { root: "/p", trusted: true } as never });
+  await settle();
+  await settle();
+  notify.mockClear();
+  release();
+  await settle();
+  expect(notify).not.toHaveBeenCalled();
+});
+
+it("asks once when one event adds a member and removes the install output", async () => {
+  write("/p/package.json", 1_000, pkg({ react: "1" }, { workspaces: ["packages/*"] }));
+  write("/p/yarn.lock", 1_000);
+  write("/p/.pnp.cjs", 2_000);
+  await open();
+  expect(notify).not.toHaveBeenCalled();
+  write("/p/packages/m/package.json", 60_000, pkg({ vite: "1" }));
+  write("/p/yarn.lock", 60_000);
+  disk.delete("/p/.pnp.cjs");
+  emitLocalIdeEvent({
+    type: "fsChanged",
+    created: ["/p/packages/m/package.json"],
+    modified: ["/p/yarn.lock"],
+    removed: ["/p/.pnp.cjs"],
+  } as unknown as IdeEvent);
+  await settle();
+  await settle();
+  expect(notify.mock.calls.length).toBe(1);
+});
+
+it("stays quiet for an ignored state when one event also removes the install output", async () => {
+  write("/p/package.json", 1_000, pkg({ react: "1" }, { workspaces: ["apps/**"] }));
+  write("/p/apps/x/y/package.json", 1_000, pkg({ vite: "1" }));
+  await open();
+  await fsChanged("/p/apps/x/y/package.json");
+  act("Ignore");
+  dispose();
+  write("/p/.pnp.cjs", 2_000);
+  notify.mockClear();
+  await open();
+  expect(notify).not.toHaveBeenCalled();
+  disk.delete("/p/.pnp.cjs");
+  emitLocalIdeEvent({
+    type: "fsChanged",
+    created: [],
+    modified: ["/p/apps/x/y/package.json"],
+    removed: ["/p/.pnp.cjs"],
+  } as unknown as IdeEvent);
+  await settle();
+  await settle();
+  expect(notify).not.toHaveBeenCalled();
+});
+
+it("reads the second of two new members again when it changes during a slow check of the first", async () => {
+  write("/p/package.json", 1_000, pkg({ x: "1" }, { workspaces: ["packages/*"] }));
+  write("/p/node_modules/.package-lock.json", 2_000);
+  await open();
+  write("/p/packages/a/package.json", 60_000, pkg({ react: "1" }));
+  write("/p/packages/m/package.json", 60_000, pkg({ react: "1" }));
+  const release = hold(ipc.fsReadDir, "/p");
+  await fsChanged("/p/packages/a/package.json", "/p/packages/m/package.json");
+  write("/p/packages/m/package.json", 70_000, pkg({ react: "2" }));
+  await fsChanged("/p/packages/m/package.json");
+  release();
+  await settle();
+  await settle();
+  expect(titles()).toContain("Dependencies changed since the last install");
 });

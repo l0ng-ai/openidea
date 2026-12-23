@@ -29,6 +29,8 @@ export const intellijWindows: Record<string, string[]> = {
   "navigate.fileStructure": ["Ctrl+F12"],
   "navigate.nextError": ["F2"],
   "navigate.prevError": ["Shift+F2"],
+  "emmet.nextEditPoint": ["Alt+Shift+]"],
+  "emmet.previousEditPoint": ["Alt+Shift+["],
   "navigate.callHierarchy": ["Ctrl+Alt+H"],
   "navigate.typeHierarchy": ["Ctrl+H"],
   // Shared with Shelve Silently, which only takes it in the Commit and Git tool windows.

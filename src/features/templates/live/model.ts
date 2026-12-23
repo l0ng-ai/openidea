@@ -10,6 +10,7 @@
  * variables and calls such as `className()`, `capitalize(fileNameWithoutExtension())`,
  * `date("yyyy-MM-dd")`, `suggestVariableName()` or `complete()`.
  */
+import { escapeFieldBraces } from "@/editor/core/cm/snippetBraces";
 
 export interface TemplateVariable {
   name: string;
@@ -429,7 +430,7 @@ export interface ExpansionEnv {
 }
 
 export interface Expansion {
-  /** `@codemirror/autocomplete` snippet template. */
+  /** Snippet template for `applySnippet`. */
   snippet: string;
   /** Variable names of the editable fields, in tab order. */
   fields: string[];
@@ -442,8 +443,11 @@ export interface Expansion {
 }
 
 const escapeText = (s: string) => s.replace(/[{}]/g, (m) => `\\${m}`);
-/** Field defaults cannot contain braces or line breaks in CodeMirror snippets. */
-const fieldDefault = (s: string) => s.replace(/[{}]/g, "").replace(/\r?\n[\s\S]*$/, "");
+/** Field defaults cannot contain line breaks in CodeMirror snippets: the first line stays, without braces. */
+const fieldDefault = (s: string) => {
+  const line = s.replace(/\r?\n[\s\S]*$/, "");
+  return line === s ? escapeFieldBraces(s) : line.replace(/[{}]/g, "");
+};
 
 function dedentSelection(text: string, indent: string | undefined): string[] {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");

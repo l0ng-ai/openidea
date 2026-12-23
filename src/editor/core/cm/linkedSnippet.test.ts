@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { hasNextSnippetField } from "@codemirror/autocomplete";
 import { EditorState } from "@codemirror/state";
 import { EditorView, runScopeHandlers } from "@codemirror/view";
 import { applySnippet, hasLinkedSnippetField } from "./linkedSnippet";
+import { escapeFieldBraces } from "./snippetBraces";
 
 let view: EditorView;
 afterEach(() => view.destroy());
@@ -78,5 +80,26 @@ describe("linked snippets", () => {
     expect(doc()).toBe(prefix + "call(value, value)");
     expect(press("Tab")).toBe(true);
     expect(view.state.selection.main.head).toBe(doc().length);
+  });
+
+  it.each(["{ a: 1 }", "{}", "}{", "\\{x\\}", "${2}"])("selects a default of %s and types over it", (value) => {
+    expand(`\\{ \${1:${escapeFieldBraces(value)}}, \${2:next} \\}\${0}`);
+    expect(doc()).toBe(`{ ${value}, next }`);
+    expect(selected()).toEqual([value]);
+    expect(hasNextSnippetField(view.state)).toBe(true);
+    type("x");
+    expect(press("Tab")).toBe(true);
+    expect(selected()).toEqual(["next"]);
+    expect(press("Tab")).toBe(true);
+    expect(doc()).toBe("{ x, next }");
+    expect(view.state.selection.main.head).toBe(doc().length);
+  });
+
+  it("mirrors a default with braces", () => {
+    expand(`\${1:${escapeFieldBraces("{a}")}}\n\t\${1:${escapeFieldBraces("{a}")}}\${0}`);
+    expect(doc()).toBe("{a}\n  {a}");
+    expect(selected()).toEqual(["{a}"]);
+    type("b");
+    expect(doc()).toBe("b\n  b");
   });
 });

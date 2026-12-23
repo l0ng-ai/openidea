@@ -186,6 +186,9 @@ pub struct DebugCapabilities {
     /// `evaluate` takes the `clipboard` context: the whole value as Copy Value should put it.
     #[serde(default)]
     pub clipboard_context: bool,
+    /// The execution point can be moved ([`DebugManager::set_next_statement`]).
+    #[serde(default)]
+    pub goto_targets: bool,
 }
 
 /// Result of [`DebugManager::redefine_classes`].
@@ -856,6 +859,7 @@ pub(crate) fn capabilities_from(caps: &Value) -> DebugCapabilities {
         disassemble: has("supportsDisassembleRequest"),
         instruction_stepping: has("supportsSteppingGranularity"),
         clipboard_context: has("supportsClipboardContext"),
+        goto_targets: false,
     }
 }
 
@@ -868,7 +872,14 @@ pub(crate) fn session_capabilities(session: &Session) -> DebugCapabilities {
     caps.js_page = js_debug::is_page(session);
     caps.live_evaluate = session.adapter == js_debug::ADAPTER;
     caps.stream_trace = stream_trace::available(session);
+    caps.goto_targets = can_set_next_statement(session);
     caps
+}
+
+/// CodeLLDB is left out: LLDB's `JumpToLine` goes to a line of another function when the current
+/// one has no code there, and the program then runs on with the wrong stack frame.
+fn can_set_next_statement(session: &Session) -> bool {
+    session.supports("supportsGotoTargetsRequest") && session.adapter != "codelldb"
 }
 
 /// States of a file's line breakpoints that no session has been sent.
@@ -2621,6 +2632,40 @@ impl DebugManager {
             return Err(IdeError::unavailable(format!("debug adapter `{}` cannot reset frames", session.adapter)));
         }
         session.conn.request_timeout("restartFrame", json!({ "frameId": frame_id }), REQUEST_TIMEOUT).await?;
+        Ok(())
+    }
+
+    /// Set Next Statement: moves the execution point of `thread_id` to `line` (0-based) of `path`
+    /// without running the code in between. The adapter reports the new place with a stop.
+    pub async fn set_next_statement(
+        &self,
+        s: DebugSessionId,
+        thread_id: i64,
+        path: PathBuf,
+        line: u32,
+    ) -> IdeResult<()> {
+        let session = self.session(s)?;
+        if !can_set_next_statement(&session) {
+            return Err(IdeError::unavailable(format!(
+                "debug adapter `{}` cannot set the next statement",
+                session.adapter
+            )));
+        }
+        session.check_thread(thread_id)?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let source = json!({ "path": session.adapter_path(&path), "name": name });
+        let body = session
+            .conn
+            .request_timeout("gotoTargets", json!({ "source": source, "line": line + 1 }), REQUEST_TIMEOUT)
+            .await?;
+        let target = body
+            .pointer("/targets/0/id")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| IdeError::not_found(format!("no statement to continue from on line {}", line + 1)))?;
+        session
+            .conn
+            .request_timeout("goto", json!({ "threadId": thread_id, "targetId": target }), REQUEST_TIMEOUT)
+            .await?;
         Ok(())
     }
 

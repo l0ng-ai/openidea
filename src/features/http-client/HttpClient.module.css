@@ -194,6 +194,19 @@
   font-weight: var(--fw-code-bold);
   color: var(--fg-secondary);
 }
+.preview {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+/* A page without colours of its own expects the browser's: black on white, in every theme. */
+.preview iframe {
+  flex: 1;
+  min-height: 0;
+  border: 0;
+  background: white;
+  color-scheme: light;
+}
 .pre {
   margin: 0;
   padding: 8px;

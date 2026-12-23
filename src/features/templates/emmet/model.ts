@@ -6,6 +6,7 @@
  */
 import type { UserConfig } from "emmet";
 import { razorContextAt } from "@/editor/core/cm/razor/scan";
+import { scanExpressions } from "@/editor/core/cm/svelte/scan";
 
 type Emmet = typeof import("emmet");
 let emmet: Emmet | null = null;
@@ -155,6 +156,12 @@ interface Attr {
   name: string;
   /** null for a boolean attribute. */
   value: string | null;
+  /** `value` with its Svelte expressions masked. */
+  masked: string | null;
+  /** "" for an unquoted value, also a missing one (`id=`). */
+  quote: string;
+  from: number;
+  to: number;
 }
 
 export interface TagRange {
@@ -170,14 +177,42 @@ export interface TagRange {
 
 const VOID = new Set("area base br col embed hr img input link meta param source track wbr".split(" "));
 const TAG_RE = /<!--[\s\S]*?-->|<(\/?)([A-Za-z][\w:.-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/g;
-const ATTR_RE = /([^\s=/>"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
+const ATTR_RE = /([^\s=/>"']+)(?:\s*=(?:\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?)?/g;
 
-export function parseAttrs(text: string): Attr[] {
-  return [...text.matchAll(ATTR_RE)].map((m) => ({ name: m[1]!, value: m[2] ?? m[3] ?? m[4] ?? null }));
+/** The attributes in `from..to` of `text`, matched on `masked`. */
+function parseAttrs(text: string, masked = text, from = 0, to = text.length): Attr[] {
+  return [...masked.slice(from, to).matchAll(ATTR_RE)].map((m) => {
+    const start = from + m.index;
+    const end = start + m[0].length;
+    const value = m[2] ?? m[3] ?? m[4] ?? (m[0].endsWith("=") ? "" : null);
+    const quote = m[2] !== undefined ? '"' : m[3] !== undefined ? "'" : "";
+    const valueEnd = end - quote.length;
+    return {
+      name: text.slice(start, start + m[1]!.length),
+      value: value === null ? null : text.slice(valueEnd - value.length, valueEnd),
+      masked: value,
+      quote,
+      from: start,
+      to: end,
+    };
+  });
 }
 
-/** The innermost element whose start tag, content or end tag contains `pos`. */
-export function enclosingTag(text: string, pos: number): TagRange | null {
+/** `text` with Svelte's `{…}` and tag comments blanked at the same length: their `>` and quotes are not markup. */
+function maskSvelte(text: string): string {
+  let out = "";
+  let copied = 0;
+  for (const { from, to, closed, place } of scanExpressions(text)) {
+    if (!closed || place === "component" || place === "directive" || place === "end") continue;
+    out += text.slice(copied, from) + (place === "comment" ? " " : "_").repeat(to - from);
+    copied = to;
+  }
+  return out + text.slice(copied);
+}
+
+/** The innermost element of a `language` document whose start tag, content or end tag contains `pos`. */
+export function enclosingTag(source: string, pos: number, language: string): TagRange | null {
+  const text = language === "svelte" ? maskSvelte(source) : source;
   const stack: TagRange[] = [];
   let best: TagRange | null = null;
   const finish = (tag: TagRange, end: number) => {
@@ -200,7 +235,9 @@ export function enclosingTag(text: string, pos: number): TagRange | null {
       continue;
     }
     if (from > pos && !stack.some((t) => t.from <= pos)) break;
-    const tag: TagRange = { name, from, to, attrs: parseAttrs(m[3] ?? ""), selfClosing: !!m[4], close: null };
+    const attrsFrom = from + 1 + name.length;
+    const attrs = parseAttrs(source, text, attrsFrom, attrsFrom + (m[3] ?? "").length);
+    const tag: TagRange = { name, from, to, attrs, selfClosing: !!m[4], close: null };
     if (tag.selfClosing || VOID.has(name.toLowerCase())) {
       finish(tag, to);
       continue;
@@ -225,6 +262,7 @@ export interface TextEdit {
 /**
  * Edits applying `abbreviation` to `tag`: a leading name renames the element
  * (start and end tag), `.class` adds classes, `#id` and `[attr=value]` set attributes.
+ * The rest of the start tag stays as written.
  * Null when the abbreviation is not a single element.
  */
 export function updateTagEdits(tag: TagRange, abbreviation: string): TextEdit[] | null {
@@ -240,20 +278,33 @@ export function updateTagEdits(tag: TagRange, abbreviation: string): TextEdit[] 
   const m = /^<([A-Za-z][\w:.-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)\/?>/.exec(html);
   if (!m) return null;
   const name = /^[A-Za-z]/.test(abbr) ? m[1]! : tag.name;
-  const attrs = tag.attrs.map((a) => ({ ...a }));
-  for (const a of parseAttrs(m[2] ?? "")) {
-    const old = attrs.find((x) => x.name.toLowerCase() === a.name.toLowerCase());
-    if (!old) attrs.push(a);
-    else if (a.name.toLowerCase() === "class" && old.value) {
-      const have = old.value.split(/\s+/).filter(Boolean);
-      old.value = [...have, ...(a.value ?? "").split(/\s+/).filter((c) => c && !have.includes(c))].join(" ");
-    } else old.value = a.value;
+  const nameEnd = tag.from + 1 + tag.name.length;
+  const edits: TextEdit[] = name === tag.name ? [] : [{ from: tag.from + 1, to: nameEnd, insert: name }];
+  let added = "";
+  // Names are case-insensitive; the last of `[ID=a id=b]` wins.
+  const wanted = new Map(parseAttrs(m[2] ?? "").map((a) => [a.name.toLowerCase(), a]));
+  for (const [key, a] of wanted) {
+    const old = tag.attrs.find((x) => x.name.toLowerCase() === key);
+    // Emmet quotes every value with `"`.
+    let value = a.value === null ? "" : `="${a.value}"`;
+    if (!old) {
+      added += ` ${a.name}${value}`;
+      continue;
+    }
+    if (key === "class" && old.value) {
+      const have = old.masked!.split(/\s+/);
+      const classes = (a.value ?? "").split(/\s+/).filter((c) => c && !have.includes(c));
+      if (!classes.length) continue;
+      const quote = classes.some((c) => c.includes("'")) ? '"' : old.quote || '"';
+      value = `=${quote}${old.value.trim()} ${classes.join(" ")}${quote}`;
+    }
+    edits.push({ from: old.from, to: old.to, insert: old.name + value });
   }
-  const quote = (v: string) => (v.includes('"') ? `'${v}'` : `"${v}"`);
-  const attrText = attrs.map((a) => (a.value === null ? ` ${a.name}` : ` ${a.name}=${quote(a.value)}`)).join("");
-  const edits: TextEdit[] = [
-    { from: tag.from, to: tag.to, insert: `<${name}${attrText}${tag.selfClosing ? " /" : ""}>` },
-  ];
+  const last = tag.attrs.at(-1);
+  const end = last?.to ?? nameEnd;
+  // After `id=`, the next attribute would be read as its value.
+  const unfinished = last?.value === "" && !last.quote && !wanted.has(last.name.toLowerCase());
+  if (added) edits.push({ from: end, to: end, insert: unfinished ? `""${added}` : added });
   if (tag.close && name !== tag.name) edits.push({ from: tag.close.from, to: tag.close.to, insert: name });
   return edits;
 }
