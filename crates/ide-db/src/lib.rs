@@ -217,6 +217,10 @@ pub struct ColumnInfo {
     #[serde(default)]
     #[specta(optional)]
     pub comment: Option<String>,
+    /// The constraint that holds the default, which SQL Server drops by name. `None` on the other engines.
+    #[serde(default)]
+    #[specta(optional)]
+    pub default_constraint: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1634,7 +1638,8 @@ impl DbManager {
                 let default = it.next().flatten();
                 let primary_key = flag(&it.next().flatten());
                 let comment = it.next().flatten().filter(|c| !c.is_empty());
-                Some(ColumnInfo { name, data_type, nullable, default, primary_key, comment })
+                let default_constraint = it.next().flatten();
+                Some(ColumnInfo { name, data_type, nullable, default, primary_key, comment, default_constraint })
             })
             .collect();
         if driver == DbDriver::Jdbc {
