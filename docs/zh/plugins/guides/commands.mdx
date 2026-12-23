@@ -220,6 +220,7 @@ submenu = "PatchExport"
 ```
 
 **更改文件菜单**（API 1.26）。`changes.context` 显示在提交工具窗口、提交对话框和 Git 工具窗口 Local Changes 的更改文件右键菜单中；`git.log.changes.context` 显示在 Git 日志和文件历史的选中提交文件列表右键菜单中。两者都支持 `when`（含资源键）和 `submenu` 分组。命令通过 `ctx.selected_paths()` 收到右键节点下未被删除的文件绝对路径（目录展开为文件，多选合并并去重，`arg` 是第一个路径），不需要额外权限。
+Git 日志中的路径来自选中的提交：文件之后可能已被修改或删除。
 
 ```toml
 [[contributes.menus]]
