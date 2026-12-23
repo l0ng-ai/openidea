@@ -449,8 +449,8 @@ describe("disk directory comparison", () => {
     expect(directoryDiff("/p/a.jar!", "/p/b", rows[1]!)?.left).toMatchObject({ path: "/p/a.jar!/nested/中文.txt" });
     render(<DirectoryCompare left="/p/a.jar!" right="/p/right" />);
     expect(await screen.findByText("Archives are compared read-only and cannot be synchronized")).toBeInTheDocument();
+    expect((await screen.findAllByRole("button", { name: "Only on left: Copy to Right" }))[0]).toBeDisabled();
     expect(screen.getByRole("button", { name: "Synchronize All" })).toBeDisabled();
-    expect(screen.getAllByRole("button", { name: "Only on left: Copy to Right" })[0]).toBeDisabled();
   });
 
   it("selects with ⇧-click in the operation column and steps each selected row to its own next operation", async () => {

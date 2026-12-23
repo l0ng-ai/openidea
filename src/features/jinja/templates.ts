@@ -75,9 +75,12 @@ export function resolveTemplate(name: string, from: string, files: string[]): st
 }
 
 let cache: Promise<string[]> | null = null;
+/** Whether names were read since they were last forgotten: navigation answered from them. */
+let used = false;
 
 /** Every file under a `templates` folder of the project, installed packages left out. */
 export function templateFiles(): Promise<string[]> {
+  used = true;
   const read = (cache ??= call(commands.findFiles("templates/", LIMIT)).then(
     (matches) =>
       matches
@@ -90,8 +93,11 @@ export function templateFiles(): Promise<string[]> {
   return read;
 }
 
+/** Drops the names; navigation is asked again only if it was answered from them. */
 export function forgetTemplates() {
   cache = null;
+  if (!used) return;
+  used = false;
   invalidateNavigationProviders();
 }
 

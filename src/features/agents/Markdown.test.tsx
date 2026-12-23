@@ -150,10 +150,39 @@ it.each([
   expect(openExternalUrl).not.toHaveBeenCalled();
 });
 
+it("gives each text block the direction of its first letter outside code, keeping code blocks left to right", () => {
+  const { container } = render(
+    <Markdown
+      text={[
+        "سلام، این یک پیام است.",
+        "",
+        "- `run()` مورد اول",
+        "- second",
+        "",
+        "> نقل قول",
+        "",
+        "```ts",
+        "const a = 1;",
+        "```",
+        "",
+        "English paragraph.",
+      ].join("\n")}
+      cwd="/repo"
+    />,
+  );
+  const dir = (selector: string) => [...container.querySelectorAll(selector)].map((el) => el.getAttribute("dir"));
+  expect(dir("p")).toEqual(["rtl", "rtl", "ltr"]);
+  expect(dir("ul")).toEqual(["rtl"]);
+  expect(dir("li")).toEqual(["rtl", "ltr"]);
+  expect(dir("blockquote")).toEqual(["rtl"]);
+  expect(dir("li > code")).toEqual(["auto"]);
+  expect(dir("pre")).toEqual(["ltr"]);
+});
+
 it("keeps web links external", () => {
   render(<Markdown text="[Website](https://example.com/image.jpg)" cwd="/repo" />);
   fireEvent.click(screen.getByRole("link"));
-  expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/image.jpg");
+  expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/image.jpg", { allowHandlers: true });
   expect(openFile).not.toHaveBeenCalled();
 });
 
@@ -186,7 +215,7 @@ it("turns inline-code http(s) URLs into external links and leaves commands, temp
   expect(container.querySelector("pre a")).toBeNull();
 
   fireEvent.click(links[0]!);
-  expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith("https://status.example.org");
+  expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith("https://status.example.org", { allowHandlers: true });
   expect(openFile).not.toHaveBeenCalled();
 
   const innerNode = links[1]!.querySelector("code")!.firstChild!;
@@ -204,12 +233,16 @@ it("turns inline-code http(s) URLs into external links and leaves commands, temp
     expect(openExternalUrl).toHaveBeenCalledTimes(1);
     fireEvent.click(links[1]!, { detail: 0 });
     expect(openExternalUrl).toHaveBeenCalledTimes(2);
-    expect(openExternalUrl).toHaveBeenLastCalledWith("http://localhost:5173/docs?tab=api#links");
+    expect(openExternalUrl).toHaveBeenLastCalledWith("http://localhost:5173/docs?tab=api#links", {
+      allowHandlers: true,
+    });
 
     selectNode(outerNode);
     fireEvent.click(links[1]!, { detail: 1 });
     expect(openExternalUrl).toHaveBeenCalledTimes(3);
-    expect(openExternalUrl).toHaveBeenLastCalledWith("http://localhost:5173/docs?tab=api#links");
+    expect(openExternalUrl).toHaveBeenLastCalledWith("http://localhost:5173/docs?tab=api#links", {
+      allowHandlers: true,
+    });
   } finally {
     window.getSelection()?.removeAllRanges();
   }

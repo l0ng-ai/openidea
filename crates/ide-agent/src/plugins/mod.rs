@@ -46,7 +46,7 @@ const MARKETPLACE_MANIFEST_PATHS: &[&str] = &[
     ".github/plugin/marketplace.json",
 ];
 
-mod icons;
+pub(crate) mod icons;
 mod json_edit;
 #[cfg(test)]
 mod tests;
@@ -139,7 +139,7 @@ pub fn discover_plugins(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Agen
     let mut seen_ws: HashSet<PathBuf> = HashSet::new();
     let mut all_ws: Vec<PathBuf> = Vec::new();
     for ws in workspaces {
-        let canon = dunce::canonicalize(ws).unwrap_or_else(|_| ws.clone());
+        let canon = ide_core::canonicalize(ws).unwrap_or_else(|_| ws.clone());
         if seen_ws.insert(canon) {
             all_ws.push(ws.clone());
         }
@@ -147,7 +147,7 @@ pub fn discover_plugins(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Agen
     let base_ws = all_ws.clone();
     for ws in &base_ws {
         for sub in monorepo_plugin_subdirs(ws, 2) {
-            let canon = dunce::canonicalize(&sub).unwrap_or_else(|_| sub.clone());
+            let canon = ide_core::canonicalize(&sub).unwrap_or_else(|_| sub.clone());
             if seen_ws.insert(canon) {
                 all_ws.push(sub);
             }
@@ -155,7 +155,7 @@ pub fn discover_plugins(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Agen
     }
 
     let mut push = |mut plugin: AgentPlugin| {
-        let canon = dunce::canonicalize(&plugin.root_path.0).unwrap_or_else(|_| plugin.root_path.0.clone());
+        let canon = ide_core::canonicalize(&plugin.root_path.0).unwrap_or_else(|_| plugin.root_path.0.clone());
         plugin.root_path = canon.clone().into();
         let owner = plugin.workspace_root.as_ref().map(|root| root.0.clone());
         if path_index.iter().any(|(path, source, scope, workspace)| {
@@ -216,8 +216,8 @@ pub fn discover_plugins(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Agen
             if scope == McpScope::Workspace {
                 for workspace in &all_ws {
                     if project_path.as_deref().is_some_and(|registered| {
-                        dunce::canonicalize(registered).unwrap_or_else(|_| registered.to_path_buf())
-                            != dunce::canonicalize(workspace).unwrap_or_else(|_| workspace.clone())
+                        ide_core::canonicalize(registered).unwrap_or_else(|_| registered.to_path_buf())
+                            != ide_core::canonicalize(workspace).unwrap_or_else(|_| workspace.clone())
                     }) {
                         continue;
                     }
@@ -833,7 +833,7 @@ fn copilot_marketplace_key(plugin: &AgentPlugin) -> Option<String> {
 /// name and marketplace (`""` for direct installs).
 fn copilot_record_matches(record: &Value, plugin: &AgentPlugin) -> bool {
     if let Some(cache_path) = record.get("cache_path").and_then(Value::as_str) {
-        let canon = dunce::canonicalize(cache_path).unwrap_or_else(|_| PathBuf::from(cache_path));
+        let canon = ide_core::canonicalize(cache_path).unwrap_or_else(|_| PathBuf::from(cache_path));
         if canon == plugin.root_path.0 {
             return true;
         }
@@ -896,7 +896,7 @@ fn register_native_plugin(
         let project_path = if plugin.scope == McpScope::Workspace {
             let workspace =
                 workspace_root.ok_or_else(|| IdeError::invalid("Open a project to install workspace agent plugins"))?;
-            Some(dunce::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf()))
+            Some(ide_core::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf()))
         } else {
             None
         };
@@ -1435,12 +1435,12 @@ pub fn preview_plugin(
     if let Some(local_dir) = resolve_local_source(trimmed, user_home, workspace_root)
         && local_dir.exists()
     {
-        let local_canon = dunce::canonicalize(&local_dir)?;
+        let local_canon = ide_core::canonicalize(&local_dir)?;
         let target_dir = match subpath_override.filter(|s| !s.trim().is_empty()) {
             Some(sub) => contained_join(&local_canon, sub)?,
             None => local_canon.clone(),
         };
-        let canon = dunce::canonicalize(&target_dir)?;
+        let canon = ide_core::canonicalize(&target_dir)?;
         if !canon.starts_with(&local_canon) {
             return Err(IdeError::invalid("Plugin subpath escapes its local root"));
         }
@@ -1573,7 +1573,7 @@ pub fn install_plugin(
             let local = resolve_local_source(raw_local.trim(), user_home, workspace_root).ok_or_else(|| {
                 IdeError::invalid("Local plugin folders must be absolute, `~/…`, or `./…` relative to the project")
             })?;
-            let canon = dunce::canonicalize(local)?;
+            let canon = ide_core::canonicalize(local)?;
             let sub = scan_local_subtree(&canon, MAX_PLUGIN_FILES, MAX_PLUGIN_BYTES, "plugin")?;
             let pinned = req
                 .tree_sha
@@ -2670,7 +2670,7 @@ fn collect_plugin_skill_dirs(root: &Path) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     let mut push = |p: PathBuf| {
         if p.is_dir() {
-            let c = dunce::canonicalize(&p).unwrap_or_else(|_| p.clone());
+            let c = ide_core::canonicalize(&p).unwrap_or_else(|_| p.clone());
             if seen.insert(c) {
                 dirs.push(p);
             }
@@ -2714,7 +2714,7 @@ fn collect_plugin_rule_files(root: &Path) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     let mut push_file = |p: PathBuf| {
         if p.is_file() {
-            let c = dunce::canonicalize(&p).unwrap_or_else(|_| p.clone());
+            let c = ide_core::canonicalize(&p).unwrap_or_else(|_| p.clone());
             if seen.insert(c) {
                 out.push(p);
             }
@@ -3168,7 +3168,7 @@ fn discover_copilot_plugins(copilot_dir: &Path) -> Vec<(PathBuf, Option<String>,
             if !dir.is_dir() {
                 continue;
             }
-            let canon = dunce::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+            let canon = ide_core::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
             if !seen.insert(canon) {
                 continue;
             }
@@ -3189,7 +3189,7 @@ fn discover_copilot_plugins(copilot_dir: &Path) -> Vec<(PathBuf, Option<String>,
     }
 
     for (dir, mkt) in scan_plugin_container(&copilot_dir.join("installed-plugins"), true) {
-        let canon = dunce::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        let canon = ide_core::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
         if seen.insert(canon) {
             let folder = dir.file_name().and_then(|s| s.to_str()).unwrap_or_default();
             let settings_override =
@@ -3203,7 +3203,7 @@ fn discover_copilot_plugins(copilot_dir: &Path) -> Vec<(PathBuf, Option<String>,
     for (key, enabled) in &disabled_by_settings {
         let Some((name, marketplace)) = key.rsplit_once('@') else { continue };
         let Some(dir) = copilot_live_plugin_dir(copilot_dir, name, marketplace) else { continue };
-        let canon = dunce::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        let canon = ide_core::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
         if seen.insert(canon) {
             out.push((dir, Some(marketplace.to_owned()), Some(*enabled)));
         }
@@ -3313,10 +3313,10 @@ fn discover_claude_plugins(claude_dir: &Path) -> Vec<ClaudeDiscoveredPlugin> {
                         .and_then(Value::as_str)
                         .filter(|path| !path.trim().is_empty())
                         .map(PathBuf::from);
-                    let canon = dunce::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+                    let canon = ide_core::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
                     registered_paths.insert(canon.clone());
                     if let Some(base) = dir.parent() {
-                        registered_bases.insert(dunce::canonicalize(base).unwrap_or_else(|_| base.to_path_buf()));
+                        registered_bases.insert(ide_core::canonicalize(base).unwrap_or_else(|_| base.to_path_buf()));
                     }
                     if seen.insert((canon, scope, project_path.clone())) {
                         let en = lookup_plugin_bool(&enabled_map, plug_name, mkt.as_deref()).copied();
@@ -3334,14 +3334,13 @@ fn discover_claude_plugins(claude_dir: &Path) -> Vec<ClaudeDiscoveredPlugin> {
     }
 
     for (dir, mkt) in scan_versioned_plugin_container(&claude_dir.join("plugins/cache"), false) {
-        let canon = dunce::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        let canon = ide_core::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
         if registered_paths.contains(&canon) {
             continue;
         }
-        if dir
-            .parent()
-            .is_some_and(|base| registered_bases.contains(&dunce::canonicalize(base).unwrap_or_else(|_| base.into())))
-        {
+        if dir.parent().is_some_and(|base| {
+            registered_bases.contains(&ide_core::canonicalize(base).unwrap_or_else(|_| base.into()))
+        }) {
             continue;
         }
         if seen.insert((canon, McpScope::User, None)) {
@@ -3859,12 +3858,12 @@ fn plugin_installed_in(
                 .unwrap_or_default();
             let user = records.iter().any(|r| r.get("scope").and_then(Value::as_str) == Some("user"));
             let workspace = workspace_root.is_some_and(|ws| {
-                let ws = dunce::canonicalize(ws).unwrap_or_else(|_| ws.to_path_buf());
+                let ws = ide_core::canonicalize(ws).unwrap_or_else(|_| ws.to_path_buf());
                 records.iter().any(|r| {
                     r.get("scope").and_then(Value::as_str) == Some("project")
                         && r.get("projectPath")
                             .and_then(Value::as_str)
-                            .is_some_and(|p| dunce::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p)) == ws)
+                            .is_some_and(|p| ide_core::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p)) == ws)
                 })
             });
             (user, workspace)
@@ -4159,7 +4158,7 @@ fn contained_join(root: &Path, raw: &str) -> IdeResult<PathBuf> {
 }
 
 fn local_marketplace_source(start: &Path, marketplace: &str) -> Option<PathBuf> {
-    let start = dunce::canonicalize(start).ok()?;
+    let start = ide_core::canonicalize(start).ok()?;
     if start.is_file() {
         return read_marketplace_name(&start).filter(|name| name == marketplace).map(|_| start);
     }
@@ -4264,8 +4263,8 @@ fn resolve_file_within(base_dir: &Path, candidate: &str) -> Option<PathBuf> {
         return None;
     }
     let joined = base_dir.join(rel);
-    let base_canon = dunce::canonicalize(base_dir).ok()?;
-    let target_canon = dunce::canonicalize(&joined).ok()?;
+    let base_canon = ide_core::canonicalize(base_dir).ok()?;
+    let target_canon = ide_core::canonicalize(&joined).ok()?;
     (target_canon.starts_with(&base_canon) && target_canon.is_file()).then_some(joined)
 }
 
@@ -4279,8 +4278,8 @@ fn resolve_dir_within(base_dir: &Path, candidate: &str) -> Option<PathBuf> {
         return None;
     }
     let joined = base_dir.join(rel);
-    let base_canon = dunce::canonicalize(base_dir).ok()?;
-    let target_canon = dunce::canonicalize(&joined).ok()?;
+    let base_canon = ide_core::canonicalize(base_dir).ok()?;
+    let target_canon = ide_core::canonicalize(&joined).ok()?;
     (target_canon.starts_with(&base_canon) && target_canon.is_dir()).then_some(joined)
 }
 

@@ -12,7 +12,9 @@
 use ide_core::{Range, SymbolKind, TypeFlavor};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range as IndexRange;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Bit set of the (lower-cased) ASCII letters/digits/punctuation present in a
 /// string; a cheap pre-filter before fuzzy matching (query mask ⊆ haystack mask).
@@ -133,6 +135,18 @@ pub(crate) struct StoredSymbol {
     pub flavor: Option<TypeFlavor>,
 }
 
+/// A symbol whose strings already lie in the arena [`IndexData::load_bulk`] takes over.
+pub(crate) struct SpanSymbol {
+    pub name: Span,
+    pub container: Span,
+    /// Base names joined with `'\0'`; [`Span::NONE`] when the symbol has none.
+    pub bases: Span,
+    pub kind: SymbolKind,
+    pub range: Range,
+    pub definition: bool,
+    pub flavor: Option<TypeFlavor>,
+}
+
 /// A symbol resolved out of [`SymTable`].
 pub(crate) struct SymRef<'a> {
     pub name: &'a str,
@@ -146,7 +160,7 @@ pub(crate) struct SymRef<'a> {
 }
 
 pub(crate) struct FileEntry {
-    pub path: PathBuf,
+    pub path: Arc<Path>,
     /// `/`-separated path relative to the root, as displayed.
     pub rel: Box<str>,
     /// Byte offset of the file name inside `rel`.
@@ -176,7 +190,7 @@ impl FileEntry {
             name_mask: char_mask(name),
             rel_mask: char_mask(&rel),
             name_start: name_start as u32,
-            path,
+            path: path.into(),
             rel: rel.into_boxed_str(),
             mtime,
             size,
@@ -334,7 +348,9 @@ impl HotFiles {
     }
 
     fn shrink(&mut self) {
-        self.compact();
+        if self.dead_text > 0 {
+            self.compact();
+        }
         self.rows.shrink_to_fit();
         self.text.shrink_to_fit();
     }
@@ -412,7 +428,9 @@ impl HotDirs {
     }
 
     fn shrink(&mut self) {
-        self.compact();
+        if self.dead > 0 {
+            self.compact();
+        }
         self.rows.shrink_to_fit();
         self.text.shrink_to_fit();
     }
@@ -530,6 +548,19 @@ impl SymTable {
         (start, agg_mask)
     }
 
+    /// Appends a symbol whose strings are already in the arena; returns its mask.
+    fn push_spans(&mut self, s: SpanSymbol) -> u64 {
+        let mask = char_mask(s.name.get(&self.text));
+        self.head.push(SymHead { mask, name: s.name });
+        self.container.push(s.container);
+        self.kind.push(s.kind);
+        self.range.push(s.range);
+        self.definition.push(s.definition);
+        self.bases.push(s.bases);
+        self.flavor.push(s.flavor);
+        mask
+    }
+
     /// Whether `symbols` would flatten to exactly the range at `start`.
     fn same(&self, start: u32, len: u32, symbols: &[StoredSymbol]) -> bool {
         len as usize == symbols.len()
@@ -626,7 +657,7 @@ impl SymTable {
 #[derive(Default)]
 pub(crate) struct IndexData {
     pub files: Vec<Option<FileEntry>>,
-    by_path: HashMap<PathBuf, u32>,
+    by_path: HashMap<Arc<Path>, u32>,
     /// Exact UTF-8 basename → live file slots, kept in sync by `insert`/`remove`/`load_bulk`
     /// so basename queries (`SKILL.md`, `files_named`, `files_with_names`) run in O(matches).
     by_name: HashMap<Box<str>, Vec<u32>>,
@@ -700,9 +731,15 @@ impl IndexData {
 
     /// Hydrates a validated warm-start snapshot in one pass, without per-file
     /// duplicate checks, ancestor walks or compaction checks.
+    ///
+    /// `text` becomes the symbol arena as it is, so no name is copied or allocated:
+    /// each entry comes with the numbers of its symbols, and `symbol` gives the spans
+    /// of one of them in `text`.
     pub(crate) fn load_bulk(
         &mut self,
-        entries: Vec<(FileEntry, Vec<StoredSymbol>)>,
+        entries: Vec<(FileEntry, IndexRange<usize>)>,
+        text: String,
+        symbol: impl Fn(usize, &str) -> SpanSymbol,
         dirs: Vec<(Box<str>, PathBuf, u32)>,
     ) {
         self.files = Vec::with_capacity(entries.len());
@@ -710,15 +747,20 @@ impl IndexData {
         self.by_name = HashMap::new();
         self.hot = HotFiles::default();
         self.dirs_hot = HotDirs::default();
-        self.syms = SymTable::default();
+        self.syms = SymTable { text, ..Default::default() };
         self.dirs = HashMap::with_capacity(dirs.len());
         let symbols: usize = entries.iter().map(|(_, symbols)| symbols.len()).sum();
         self.reserve(entries.len(), symbols, dirs.len());
+        self.hot.text.reserve(entries.iter().map(|(entry, _)| entry.rel.len()).sum());
         self.symbol_count = 0;
         for (slot, (mut entry, symbols)) in entries.into_iter().enumerate() {
-            let (sym_start, sym_mask) = self.syms.push(&symbols);
-            entry.sym_start = sym_start;
+            let sym_start = self.syms.head.len() as u32;
             entry.sym_len = symbols.len() as u32;
+            let sym_mask = symbols.fold(0, |mask, i| {
+                let symbol = symbol(i, &self.syms.text);
+                mask | self.syms.push_spans(symbol)
+            });
+            entry.sym_start = sym_start;
             self.symbol_count += entry.sym_len;
             let rel = self.hot.append(&entry.rel);
             self.hot.set(
@@ -955,9 +997,9 @@ impl IndexData {
         // once per file instead of hashing every ancestor up to the filesystem root.
         let doomed: Vec<PathBuf> = if dirs.len() == 1 {
             let dir = dirs.iter().next().unwrap();
-            self.by_path.keys().filter(|p| p.starts_with(dir)).cloned().collect()
+            self.by_path.keys().filter(|p| p.starts_with(dir)).map(|p| p.to_path_buf()).collect()
         } else {
-            self.by_path.keys().filter(|p| p.ancestors().any(|a| dirs.contains(a))).cloned().collect()
+            self.by_path.keys().filter(|p| p.ancestors().any(|a| dirs.contains(a))).map(|p| p.to_path_buf()).collect()
         };
         doomed.into_iter().filter(|p| self.remove(p).is_some()).collect()
     }
@@ -977,7 +1019,7 @@ impl IndexData {
             .by_path
             .keys()
             .filter(|p| p.ancestors().skip(1).find(|a| dirs.contains_key(a)).is_some_and(|dir| stale(p, dir)))
-            .cloned()
+            .map(|p| p.to_path_buf())
             .collect();
         doomed.into_iter().filter(|p| self.remove(p).is_some()).collect()
     }
@@ -1006,16 +1048,21 @@ impl IndexData {
         self.hot.rows.truncate(self.files.len());
         self.hot.shrink();
         self.dirs_hot.shrink();
-        self.syms.compact(&mut self.hot.rows, &mut self.files);
+        if self.syms.dead_rows > 0 {
+            self.syms.compact(&mut self.hot.rows, &mut self.files);
+        }
         self.syms.shrink();
         self.free.shrink_to_fit();
         self.by_path.shrink_to_fit();
+        for slots in self.by_name.values_mut() {
+            slots.shrink_to_fit();
+        }
         self.by_name.shrink_to_fit();
         self.dirs.shrink_to_fit();
     }
 
-    pub(crate) fn paths(&self) -> impl Iterator<Item = &PathBuf> {
-        self.by_path.keys()
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.by_path.keys().map(Arc::as_ref)
     }
 }
 
@@ -1135,8 +1182,27 @@ mod tests {
         assert_consistent(&incremental);
 
         let mut bulk = IndexData::default();
-        bulk.load_bulk(vec![entry("a/b.rs", 2), entry("c.rs", 1)], vec![("a/".into(), PathBuf::from("/r/a"), 1)]);
+        let span = |start, len| Span { start, len };
+        let names = [span(0, 2), span(2, 2), span(4, 2)];
+        bulk.load_bulk(
+            vec![(entry("a/b.rs", 0).0, 0..2), (entry("c.rs", 0).0, 2..3)],
+            "s0s1s0".to_owned(),
+            |i, _| SpanSymbol {
+                name: names[i],
+                container: Span::NONE,
+                bases: Span::NONE,
+                kind: SymbolKind::Function,
+                range: Range::default(),
+                definition: true,
+                flavor: None,
+            },
+            vec![("a/".into(), PathBuf::from("/r/a"), 1)],
+        );
         assert_consistent(&bulk);
+        let record = |d: &IndexData| -> Vec<String> {
+            ["/r/a/b.rs", "/r/c.rs"].iter().map(|p| format!("{:?}", d.record(d.get(Path::new(p)).unwrap()))).collect()
+        };
+        assert_eq!(record(&bulk), record(&incremental));
         assert_eq!((bulk.file_count, bulk.symbol_count), (2, 3));
         assert_eq!(bulk.hot.text(), incremental.hot.text());
         assert_eq!(bulk.files.len(), incremental.files.len());
@@ -1194,7 +1260,7 @@ mod tests {
             }
             let dirs = path_set(&[dir]);
             let mut expected: Vec<_> =
-                d.by_path.keys().filter(|p| p.ancestors().any(|a| dirs.contains(a))).cloned().collect();
+                d.by_path.keys().filter(|p| p.ancestors().any(|a| dirs.contains(a))).map(|p| p.to_path_buf()).collect();
             let mut removed = d.remove_trees(&dirs);
             expected.sort();
             removed.sort();

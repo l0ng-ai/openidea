@@ -254,7 +254,7 @@ impl Fixture {
             return None;
         };
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for (rel, text) in
             [("pom.xml", ROOT_POM), ("lib/pom.xml", LIB_POM), ("app/pom.xml", APP_POM)].iter().chain(files)
         {
@@ -289,14 +289,14 @@ impl Fixture {
             return None;
         };
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let build = [
             // A persistent Gradle daemon can keep the fixture's output pipes open on Windows.
             ("gradle.properties", "org.gradle.daemon=false\n"),
             ("settings.gradle", "rootProject.name = 'root'\ninclude 'lib', 'app'\n"),
             (
                 "build.gradle",
-                "subprojects {\n  apply plugin: 'java'\n  group = 't'\n  tasks.withType(JavaCompile).configureEach { options.release = 11; options.encoding = 'UTF-8' }\n}\n",
+                "subprojects {\n  apply plugin: 'java'\n  group = 't'\n  tasks.withType(JavaCompile).configureEach { if (options.hasProperty('release')) options.release = 11; options.encoding = 'UTF-8' }\n}\n",
             ),
             ("lib/build.gradle", ""),
             (
@@ -518,6 +518,37 @@ fn maven_resource_goals_work_without_plugin_metadata_at_the_reactor_root() {
 }
 
 #[test]
+fn refreshes_maven_resources_without_a_newer_timestamp() {
+    // #7340: before 3.4.0 the plugin compares timestamps. Maven uses the plugin's
+    // configuration in lib and the default-cli execution's configuration in app.
+    let root = ROOT_POM.replace("3.4.0", "3.3.1");
+    let app = APP_POM.replace(
+        "</build>",
+        "<plugins><plugin><artifactId>maven-resources-plugin</artifactId><executions>\
+         <execution><id>default-cli</id><configuration><encoding>UTF-8</encoding></configuration></execution>\
+         </executions></plugin></plugins></build>",
+    );
+    let main = "lib/src/main/resources/mapper.xml";
+    let test = "app/src/test/resources/test.txt";
+    let Some(f) = Fixture::new(&[("pom.xml", &root), ("app/pom.xml", &app), (main, "old"), (test, "old")]) else {
+        return;
+    };
+    assert_eq!(f.launch(true).failure, None);
+    let copies = [f.out("t.lib/classes/mapper.xml"), f.out("t.app/test-classes/test.txt")];
+    for (source, copy) in [main, test].into_iter().zip(&copies) {
+        assert_eq!(fs::read_to_string(copy).unwrap(), "old");
+        let path = f.root.join(source);
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        f.write(source, "updated");
+        fs::File::options().write(true).open(path).unwrap().set_modified(modified).unwrap();
+    }
+    assert_eq!(f.launch(true).failure, None);
+    for copy in copies {
+        assert_eq!(fs::read_to_string(copy).unwrap(), "updated");
+    }
+}
+
+#[test]
 fn builds_maven_modules_with_javac_and_only_what_changed() {
     let Some(f) = Fixture::new(&[
         (
@@ -707,7 +738,7 @@ fn spring_boot_can_run_with_a_provided_reactor_module() {
 #[test]
 fn maps_resources_to_the_output_paths_the_build_tool_writes() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     write(&root, "src/main/resources/app.properties", "a=1");
     write(&root, "src/main/resources/notes.txt", "n");
     write(&root, "src/main/resources/deep/app.properties", "b=2");
@@ -932,7 +963,7 @@ fn reads_the_compile_time_constants_of_a_class_file() {
     write(
         tmp.path(),
         "p/Api.java",
-        "package p;\npublic interface Api {\n  String BASE = \"/manage/api\";\n  String V1 = BASE + \"/1\";\n  int PORT = 8080; long BIG = 1L << 40; boolean ON = true; char SEP = '/'; double RATIO = 0.5;\n  java.util.List<String> NOT_CONSTANT = java.util.List.of();\n}\n",
+        "package p;\npublic interface Api {\n  String BASE = \"/manage/api\";\n  String V1 = BASE + \"/1\";\n  String TEXT = \"\\0\\uD83D\\uDE00\";\n  int PORT = 8080; long BIG = 1L << 40; boolean ON = true; char SEP = '/'; double RATIO = 0.5;\n  java.util.List<String> NOT_CONSTANT = java.util.List.of();\n}\n",
     );
     let status = std::process::Command::new(home.join("bin/javac"))
         .args(["-d", "out", "p/Api.java"])
@@ -947,6 +978,7 @@ fn reads_the_compile_time_constants_of_a_class_file() {
         [
             ("BASE".to_owned(), V::String("/manage/api".into())),
             ("V1".to_owned(), V::String("/manage/api/1".into())),
+            ("TEXT".to_owned(), V::String("\0\u{1f600}".into())),
             ("PORT".to_owned(), V::Integer(8080)),
             ("BIG".to_owned(), V::Integer(1 << 40)),
             ("ON".to_owned(), V::Boolean(true)),
@@ -995,6 +1027,11 @@ fn reads_what_a_class_file_declares() {
         "package p;\nimport java.util.List;\npublic class C extends Thread implements Runnable {\n  public static final String K = \"k\";\n  @Deprecated public List<javax.swing.JLabel> f;\n  public Object g() { return \"x\"; }\n}\nclass Z {}\n",
     );
     assert_ne!(a.api, d.api);
+
+    // A change between supplementary characters must invalidate callers that inlined K.
+    let first = compile(r#"package p; public class C { public static final String K = "\uD83D\uDE00"; }"#);
+    let second = compile(r#"package p; public class C { public static final String K = "\uD83D\uDE01"; }"#);
+    assert_ne!(first.constants, second.constants);
 }
 
 #[test]
@@ -1342,7 +1379,7 @@ fn sources_of(root: &Path) -> Vec<PathBuf> {
 fn java_sources_follow_directory_links_and_keep_the_linked_spelling() {
     use std::os::unix::fs::symlink;
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let root = base.join("app/src/main/java");
     write(&root, "a/A.java", "package a;\nclass A {}\n");
     write(&base, "shared/b/B.java", "package b;\npublic class B {}\n");
@@ -1366,7 +1403,7 @@ fn java_sources_follow_directory_links_and_keep_the_linked_spelling() {
 fn java_sources_stop_at_link_cycles() {
     use std::os::unix::fs::symlink;
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let root = base.join("src");
     write(&root, "a/A.java", "package a;\nclass A {}\n");
     write(&base, "shared/b/B.java", "package b;\npublic class B {}\n");
@@ -1382,7 +1419,7 @@ fn java_sources_stop_at_link_cycles() {
 fn java_sources_follow_links_that_share_a_folder() {
     use std::os::unix::fs::symlink;
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     write(&base, "shared/s/S.java", "package s;\npublic class S {}\n");
     let shared = base.join("shared/s");
     // Each module links the same folder into its own sources: every one of them compiles it.
@@ -1406,7 +1443,7 @@ fn java_sources_follow_links_that_share_a_folder() {
 fn java_sources_list_a_file_reached_through_two_paths_once() {
     use std::os::unix::fs::symlink;
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("src");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("src");
     write(&root, "p/C.java", "package p;\npublic class C {}\n");
     symlink(root.join("p"), root.join("alias")).unwrap();
     symlink(root.join("p/C.java"), root.join("C.java")).unwrap();
@@ -1419,7 +1456,7 @@ fn java_sources_match_each_nested_root_against_its_own_paths() {
     // Without links the listing is what it was before links were followed: a file the outer
     // root's relative path excludes is still listed through the inner root.
     let tmp = tempfile::tempdir().unwrap();
-    let outer = dunce::canonicalize(tmp.path()).unwrap();
+    let outer = ide_core::canonicalize(tmp.path()).unwrap();
     let inner = outer.join("inner");
     write(&outer, "inner/X.java", "class X {}\n");
     write(&outer, "Y.java", "class Y {}\n");
@@ -1438,7 +1475,7 @@ fn java_sources_find_a_file_deep_in_plain_folders() {
     // trees. Target 3000 levels on Windows (long paths up to 32,767 chars); on Unix, cap to the
     // deepest path that fits under PATH_MAX (1024 bytes on macOS, 4096 bytes on Linux).
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     let max_path_bytes: Option<usize> = if cfg!(target_os = "macos") {
         Some(1020)
     } else if cfg!(unix) {
@@ -1557,7 +1594,7 @@ fn resources_under_a_linked_folder_are_copied_refreshed_and_pruned() {
 fn java_sources_keep_a_valid_link_when_an_earlier_alias_is_excluded() {
     use std::os::unix::fs::symlink;
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let root = base.join("src/main/java");
     write(&base, "shared/one/p/C.java", "package p;\npublic class C {}\n");
     fs::create_dir_all(&root).unwrap();
@@ -1606,7 +1643,7 @@ fn excluded_link_alias_does_not_drop_compiled_classes() {
 fn java_sources_prefer_a_plain_path_over_an_earlier_linked_alias() {
     use std::os::unix::fs::symlink;
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("src/main/java");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("src/main/java");
     write(&root, "p/C.java", "package p;\npublic class C {}\n");
     fs::create_dir_all(root.join("a")).unwrap();
     symlink(root.join("p"), root.join("a/link")).unwrap();
@@ -1923,7 +1960,7 @@ fn workspace(projects: &[(&str, String)], installed: &[String], files: &[(&str, 
     let (home, mvn) = tools()?;
     let user_repo = dirs::home_dir()?.join(".m2/repository");
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     let repo = root.join(".repo");
     let options =
         [format!("-Dmaven.repo.local={}", repo.display()), format!("-Dmaven.repo.local.tail={}", user_repo.display())];
@@ -2522,7 +2559,7 @@ fn parallel_compilation_matches_sequential_outputs_byte_for_byte() {
 
     let tmp = tempfile::tempdir().unwrap();
     // javac reports the classes it writes by their real path (`/private/var`, 8.3 names on Windows).
-    let root = &dunce::canonicalize(tmp.path()).unwrap();
+    let root = &ide_core::canonicalize(tmp.path()).unwrap();
     write(
         root,
         "base/src/main/java/demo/Base.java",
@@ -2682,7 +2719,11 @@ fn parallel_compilation_matches_sequential_outputs_byte_for_byte() {
 
 #[test]
 fn maven_build_without_declared_encoding_falls_back_to_project_encoding() {
-    let stripped_pom = ROOT_POM.replace("<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>", "");
+    // Maven 3.10's super POM declares UTF-8; an empty property leaves the encoding undeclared.
+    let stripped_pom = ROOT_POM.replace(
+        "<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>",
+        "<project.build.sourceEncoding/>",
+    );
     assert_ne!(ROOT_POM, stripped_pom);
     let Some(f) = Fixture::new(&[("pom.xml", &stripped_pom)]) else {
         return;
@@ -2718,4 +2759,191 @@ fn maven_build_without_declared_encoding_falls_back_to_project_encoding() {
     // Switching fallback back to UTF-8 invalidates the cached GBK build and fails again.
     let back_to_utf8 = build_with(Some("UTF-8"));
     assert!(back_to_utf8.failure.is_some(), "expected changing fallback back to UTF-8 to recompile and fail");
+}
+
+#[test]
+fn relevant_maven_reactors_skips_unrelated_sibling_services() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let app_pom = standalone_pom("app", "1", &["core:1.0-SNAPSHOT", "ranged:[1.0,2.0)"])
+        .replace(
+            "<version>1.0-SNAPSHOT</version></dependency>",
+            "<version>1.0-SNAPSHOT</version><exclusions><exclusion><groupId>t</groupId>\
+             <artifactId>excluded-svc</artifactId></exclusion></exclusions></dependency>",
+        )
+        .replace(
+            "</project>",
+            "<build><plugins><plugin><artifactId>maven-compiler-plugin</artifactId><configuration>\
+             <annotationProcessorPaths><path><groupId>t</groupId><artifactId>proc</artifactId><version>1</version>\
+             </path></annotationProcessorPaths></configuration></plugin></plugins></build></project>",
+        );
+    let core_pom = standalone_pom("core", "1.0-SNAPSHOT", &[]).replace(
+        "</project>",
+        "<profiles><profile><id>extra</id><dependencies><dependency><groupId>t</groupId>\
+         <artifactId>helper</artifactId><version>1</version></dependency></dependencies></profile></profiles></project>",
+    );
+    let projects = [
+        ("ap-center", standalone_pom("ap-center", "1", &[])),
+        ("app", app_pom),
+        ("canal-center", standalone_pom("canal-center", "1", &[])),
+        ("core", core_pom),
+        ("core-v2", standalone_pom("core", "2.0-SNAPSHOT", &[])),
+        ("excluded-svc", standalone_pom("excluded-svc", "1", &[])),
+        ("helper", standalone_pom("helper", "1", &[])),
+        ("proc", standalone_pom("proc", "1", &[])),
+        ("ranged", standalone_pom("ranged", "1.5", &[])),
+    ];
+    for (dir, pom) in &projects {
+        write(root, &format!("{dir}/pom.xml"), pom);
+    }
+    let cache = root.join(".cache");
+    let settings = ide_core::settings::MavenSettings {
+        linked_projects: projects.iter().map(|(dir, _)| format!("{dir}/pom.xml")).collect(),
+        ..Default::default()
+    };
+    let model = crate::load_linked(root, &cache, None, &settings, &Default::default(), &Default::default());
+    let service = JavaBuildService::default();
+    let jdk = |_: Option<u32>| None;
+    let build = JavaBuild {
+        root,
+        model: &model,
+        cache: &cache,
+        jar: Path::new(JAR),
+        jar_version: "test",
+        local_repo: None,
+        ignored_maven_compile_goals: &[],
+        javac_heap_mb: None,
+        service: &service,
+        jdk: &jdk,
+        fallback_encoding: None,
+    };
+    let m = model.maven.as_ref().unwrap();
+    let reactor_of = |dir: &str| Reactor::Maven(m.projects.iter().find(|p| p.dir == dir).unwrap());
+    let mut nest = Nesting::default();
+    let mut keys = |dir: &str| -> Vec<String> {
+        build.relevant_maven_reactors(reactor_of(dir), &mut nest).into_iter().map(|r| r.key()).collect()
+    };
+    // `app` pulls in direct `core`, transitive `helper` (inside a profile), `proc`
+    // (annotationProcessorPaths), and `ranged` (version range), while skipping unrelated
+    // services (`ap-center`, `canal-center`), `<exclusion>` (`excluded-svc`), and mismatched
+    // version `core-v2`.
+    assert_eq!(keys("app"), vec!["core", "helper", "proc", "ranged"]);
+    assert_eq!(keys("core"), vec!["helper"]);
+    assert!(keys("ap-center").is_empty());
+    assert!(keys("canal-center").is_empty());
+}
+
+/// Installs an external Maven artifact into `f`'s private `.repo` with its own sources (unlike
+/// `workspace()`'s `installed` slice, which compiles `CORE_JAR` into every jar).
+fn install_maven_artifact(f: &Fixture, dir_name: &str, pom: &str, files: &[(&str, &str)]) -> bool {
+    let Some((home, mvn)) = tools() else { return false };
+    let Some(user_repo) = dirs::home_dir().map(|h| h.join(".m2/repository")) else { return false };
+    let staging = f.root.join(".staging").join(dir_name);
+    write(&staging, "pom.xml", pom);
+    for (rel, text) in files {
+        write(&staging, rel, text);
+    }
+    let repo = f.root.join(".repo");
+    let status = std::process::Command::new(&mvn)
+        .args(["-q", "-B", "install", "-DskipTests"])
+        .arg(format!("-Dmaven.repo.local={}", repo.display()))
+        .arg(format!("-Dmaven.repo.local.tail={}", user_repo.display()))
+        .current_dir(&staging)
+        .env("JAVA_HOME", &home)
+        .status()
+        .unwrap();
+    status.success()
+}
+
+#[test]
+fn a_launch_does_not_prepare_unrelated_sibling_reactors() {
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
+    let projects = [
+        ("ap-center", standalone_pom("ap-center", "1", &[])),
+        ("canal-center", standalone_pom("canal-center", "1", &[])),
+        ("core", core.clone()),
+        ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"])),
+    ];
+    let Some(f) = workspace(&projects, &[core], &SOURCES) else { return };
+    f.steps();
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert_eq!(run_app(&built.class_paths), "workspace");
+    let steps = f.steps();
+    assert!(!steps.iter().any(|s| s.contains("ap-center") || s.contains("canal-center")), "{steps:?}");
+    assert!(!model::reactor_dir(&f.cache, "ap-center").exists());
+    assert!(!model::reactor_dir(&f.cache, "canal-center").exists());
+
+    // A second launch with nothing changed hits the prepare cache immediately.
+    assert_eq!(f.steps_of_launch(), Vec::<String>::new());
+
+    // Editing an unrelated sibling service must not invalidate `app`'s cached build.
+    f.write("ap-center/pom.xml", &standalone_pom("ap-center", "2", &[]));
+    assert_eq!(f.steps_of_launch(), Vec::<String>::new());
+}
+
+#[test]
+fn a_launch_discovers_transitive_workspace_reactor_through_installed_jar() {
+    // `app` depends only on installed `middle:1` (outside the workspace), which transitively
+    // depends on `core:1.0-SNAPSHOT` (a sibling reactor in the workspace).
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
+    let middle = standalone_pom("middle", "1", &["core:1.0-SNAPSHOT"]);
+    let projects = [("core", core.clone()), ("app", standalone_pom("app", "1", &["middle:1"]))];
+    let Some(f) = workspace(&projects, &[core], &SOURCES) else { return };
+    let middle_src = "package m;\npublic class M { public static String name() { return c.C.name(); } }\n";
+    if !install_maven_artifact(&f, "middle", &middle, &[("src/main/java/m/M.java", middle_src)]) {
+        return;
+    }
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert_eq!(run_app(&built.class_paths), "workspace");
+    let core_out = model::output_root(&f.cache, "core").join("t.core/classes");
+    assert!(built.class_paths.contains(&core_out), "{:?}", built.class_paths);
+    assert!(!built.class_paths.iter().any(|p| is_installed_core(p)), "{:?}", built.class_paths);
+
+    // Warm launch must keep the discovered reactor cached and run zero `mvn` / `javac` steps.
+    assert_eq!(f.steps_of_launch(), Vec::<String>::new());
+}
+
+#[test]
+fn a_launch_discovers_transitive_workspace_reactor_through_linked_reactor_and_installed_jar() {
+    // `app` -> `core` (workspace) -> `middle:1` (installed external jar) -> `leaf:1.0-SNAPSHOT` (workspace).
+    let leaf = standalone_pom("leaf", "1.0-SNAPSHOT", &[]);
+    let middle = standalone_pom("middle", "1", &["leaf:1.0-SNAPSHOT"]);
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &["middle:1"]);
+    let projects =
+        [("leaf", leaf.clone()), ("core", core), ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]))];
+    let files = [
+        (
+            "leaf/src/main/java/l/L.java",
+            "package l;\npublic class L { public static String name() { return \"workspace\"; } }\n",
+        ),
+        (
+            "core/src/main/java/c/C.java",
+            "package c;\npublic class C { public static String name() { return l.L.name(); } }\n",
+        ),
+        ("app/src/main/java/a/A.java", APP_SRC),
+    ];
+    let Some(f) = workspace(&projects, &[], &files) else { return };
+    let leaf_jar_src = "package l;\npublic class L { public static String name() { return \"jar\"; } }\n";
+    let middle_src = "package m;\npublic class M { public static String name() { return l.L.name(); } }\n";
+    if !install_maven_artifact(&f, "leaf", &leaf, &[("src/main/java/l/L.java", leaf_jar_src)]) {
+        return;
+    }
+    if !install_maven_artifact(&f, "middle", &middle, &[("src/main/java/m/M.java", middle_src)]) {
+        return;
+    }
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert_eq!(run_app(&built.class_paths), "workspace");
+    let leaf_out = model::output_root(&f.cache, "leaf").join("t.leaf/classes");
+    assert!(built.class_paths.contains(&leaf_out), "{:?}", built.class_paths);
+    assert!(
+        !built.class_paths.iter().any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("leaf-"))),
+        "{:?}",
+        built.class_paths
+    );
+
+    // Warm launch must run zero `mvn` / `javac` steps.
+    assert_eq!(f.steps_of_launch(), Vec::<String>::new());
 }

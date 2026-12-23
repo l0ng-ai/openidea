@@ -149,6 +149,13 @@ impl AppState {
             // An encrypted SSH key's passphrase is asked for in the same dialog as `ssh`'s.
             host.ssh.set_auth_prompt(server.prompter());
         }
+        let iroh = Arc::new(crate::remote_iroh::RemoteIroh::new(&config_dir, &data_dir));
+        let iroh_fs = iroh.clone();
+        host.remote.set_iroh_fs(Arc::new(move |host_id: &str| {
+            let iroh = iroh_fs.clone();
+            let host_id = host_id.to_owned();
+            Box::pin(async move { iroh.open_fs(&host_id).await })
+        }));
         Ok(Self {
             recent: RecentProjects::load(&config_dir),
             updates: Default::default(),
@@ -156,7 +163,7 @@ impl AppState {
             sink: global_sink,
             plugins: crate::commands::plugin::create_host(&app, &data_dir, &host)?,
             remote_dev: crate::remote_dev::Connections::default(),
-            iroh: Arc::new(crate::remote_iroh::RemoteIroh::new(&config_dir, &data_dir)),
+            iroh,
             mobile,
             built_in_server: crate::built_in_server::BuiltInServer::default(),
             web_server: crate::web_server::DesktopWebServer::default(),
@@ -205,7 +212,15 @@ impl AppState {
         Ok(opened)
     }
 
+    /// Applies Settings › General › Project › recent projects limit (0 = the default cap),
+    /// trimming the stored list when the cap went down.
+    pub fn sync_recent_limit(&self) -> IdeResult<()> {
+        let limit = self.host.global_settings.effective().general.recent_projects_limit;
+        self.recent.set_max(if limit == 0 { ide_workspace::recent::MAX_RECENT_PROJECTS } else { limit as usize })
+    }
+
     pub fn record_project(&self, project: &Project) -> IdeResult<()> {
+        self.sync_recent_limit()?;
         ide_host::ops::project::record_recent(&self.recent, project)?;
         crate::jump_list::refresh(&self.app, self.recent.list());
         Ok(())

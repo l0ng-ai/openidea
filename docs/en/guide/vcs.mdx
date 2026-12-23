@@ -116,6 +116,8 @@ With **Use non-modal commit interface** turned off (**Settings › Version Contr
 
 The editor gutter marks added, modified and deleted lines compared with HEAD. Click a marker to open a popup with **Previous Change**, **Next Change**, **Rollback**, **Show Diff** and **Copy Original Text**. **Rollback…** with the caret on changed lines rolls back just those lines.
 
+For modified lines, the popup highlights the old words and the editor highlights their replacements. The highlights follow **Previous Change** and **Next Change** and disappear when you close the popup or edit the file.
+
 ## Roll back, add and ignore
 
 - **Rollback…** opens **Rollback Changes**: pick the files, optionally **Delete local copies of added files**.
@@ -135,7 +137,7 @@ Diffs open in an editor tab.
 | Jump to source             | `F4` or `⌘↓`  | `F4`                       |
 | Diff settings              | `⇧⌘D`         | `Ctrl+Shift+D`             |
 
-The toolbar switches between **Side-by-side Viewer** and **Unified Viewer**, and sets whitespace handling (**Do not ignore**, **Trim whitespaces**, **Ignore whitespaces**, **Ignore whitespaces and empty lines**), highlighting (words, lines or none), **Collapse Unchanged Fragments**, **Synchronize Scrolling** and **Align Changes**. When the right side is your working file you can edit it, use **Revert Change**, or **Stage Change (git add hunk)**. Gutter arrows apply a change from one side to the other.
+The toolbar switches between **Side-by-side Viewer** and **Unified Viewer**, and has **Collapse Unchanged Fragments**. Its **Diff Options** menu sets **Synchronize Scrolling**, **Align Changes In Side-by-Side Diff**, which differences to ignore (trailing and leading, all whitespace, or empty lines too) and what to highlight (lines, words, split changes, characters or nothing). **Appearance** in that menu shows whitespaces, line numbers, indent guides and breadcrumbs, and turns on **Soft-Wrap**, which is off by default and independent of the editor. When the right side is your working file you can edit it; right-click a change for **Stage Change (git add hunk)**. Gutter arrows apply a change from one side to the other, which also reverts it.
 
 Other ways to compare:
 
@@ -175,7 +177,7 @@ With several repositories, the popup shows branches common to all of them, plus 
 
 ## Sync with remotes
 
-- **Fetch** fetches all repositories. OpenIDEA also checks for incoming commits in the background, fetching every repository whose branch has an upstream one after another (after 20 seconds, then every 15 minutes by default); see **Explicitly check for incoming commits on remotes** and **Check for incoming commits every** in the Git settings.
+- **Fetch** fetches all repositories. By default, OpenIDEA checks for incoming commits 20 seconds after opening a project, then every 15 minutes. Background fetches run once per repository per check, even when the project includes several linked worktrees, and don't start automatic Git maintenance. See **Explicitly check for incoming commits on remotes** and **Check for incoming commits every** in the Git settings.
 - **Update Project…** (`⌘T` / `Ctrl+T`) pulls all repositories, by merge or by rebase. Uncommitted changes are stashed and restored. The **Update Project** dialog only shows when **Show options before Update** is on.
 - **Pull…** pulls a chosen remote branch into the current branch, with `--rebase`, `--ff-only`, `--no-ff`, `--squash` and other options.
 - **Push…** (`⇧⌘K` / `Ctrl+Shift+K`) lists outgoing commits and their files. Edit the target branch, pick a remote, and choose **Force (with lease)**, **Set upstream** or push tags. Force push is not allowed to protected branches (`master; main` by default). If the push is rejected, OpenIDEA offers to merge or rebase and push again.

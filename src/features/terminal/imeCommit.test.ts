@@ -160,6 +160,79 @@ describe("ImeCommitGate", () => {
     expect(gate.accept("text")).toBe(false);
   });
 
+  it("sends the same syllable typed again while the one before is still to be sent", () => {
+    const { gate, run } = gateWithRebase();
+    const sent: string[] = [];
+    const emit = (data: string) => {
+      const text = gate.remaining(data);
+      if (text && gate.accept(text)) sent.push(text);
+    };
+    gate.compositionStart();
+    for (let i = 0; i < 2; i++) {
+      gate.finish();
+      gate.compositionStart();
+      emit("ㅋ");
+      run();
+    }
+    gate.finish();
+    emit("ㅋ");
+    run();
+    expect(sent).toEqual(["ㅋ", "ㅋ", "ㅋ"]);
+  });
+
+  it("takes text a key sent early off two compositions sent together", () => {
+    const { gate } = gateWithRebase();
+    gate.compositionStart();
+    expect(gate.remaining("再说一次")).toBe("再说一次");
+    gate.finish();
+    gate.compositionStart();
+    gate.finish();
+    expect(gate.remaining("再说一次完")).toBe("完");
+  });
+
+  it("takes text a key sent early off its own composition only", () => {
+    const { gate, run } = gateWithRebase();
+    gate.compositionStart();
+    expect(gate.remaining("你")).toBe("你");
+    gate.finish();
+    gate.compositionStart();
+    expect(gate.remaining("你好")).toBe("好");
+    run();
+    gate.finish();
+    run();
+
+    // Cancelled after the key: nothing follows, and a paste into the next composition stays whole.
+    gate.compositionStart();
+    expect(gate.remaining("你")).toBe("你");
+    gate.finish();
+    gate.compositionStart();
+    run();
+    expect(gate.remaining("你")).toBe("你");
+  });
+
+  it("sends composed text once when a key made xterm send it before the composition ended", () => {
+    const { gate, run } = gateWithRebase();
+    const sent: string[] = [];
+    const emit = (data: string) => {
+      const text = gate.remaining(data);
+      if (text && gate.accept(text)) sent.push(text);
+    };
+    gate.compositionStart();
+    emit("你好");
+    emit("\r");
+    gate.finish();
+    emit("你好世界");
+    run();
+    expect(sent).toEqual(["你好", "\r", "世界"]);
+
+    // The next one composes the same text, without such a key.
+    gate.compositionStart();
+    gate.finish();
+    emit("你好");
+    run();
+    expect(sent).toEqual(["你好", "\r", "世界", "你好"]);
+  });
+
   it("accepts every emission while composing", () => {
     const { gate } = gateWithRebase();
     gate.compositionStart();

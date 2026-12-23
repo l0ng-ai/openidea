@@ -6,6 +6,7 @@ import { tx } from "@/platform/i18n";
 import { logError } from "@/platform/errorLog";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { executeAction, getAction } from "@/platform/actions";
+import { goSdkRecovery, goSettingsAction } from "@/platform/buildToolRecovery";
 import { create } from "zustand";
 import { AnsiStream, appendSpans, type Span } from "@/ui/ansi";
 import { setContext } from "@/platform/context";
@@ -57,8 +58,9 @@ import {
   launchedBrowser,
   launchedUrl,
   loopbackUrls,
+  withBrowserExecutable,
 } from "./browser";
-import { missingAdapter } from "./missingAdapter";
+import { delveRejectedGo, missingAdapter } from "./missingAdapter";
 import { startFailureMessage } from "./startFailure";
 import { evaluateWithImports, forgetImports } from "./classImports";
 import { JAVA_ADAPTER, JAVA_ANALYZER_ADAPTER, KOTLIN_ADAPTER } from "./java";
@@ -344,17 +346,33 @@ const provisional = new Set<DebugSessionId>();
 const owned = new Set<DebugSessionId>();
 
 /** Registers a session as owned by this window (idempotent). */
-export function adoptSession(id: DebugSessionId, p: Partial<DebugSession> = {}): DebugSession {
+export function adoptSession(
+  id: DebugSessionId,
+  p: Partial<DebugSession> = {},
+  /** A preparing tab the session takes over (its console, place and selection). */
+  replaces?: DebugSessionId,
+): DebugSession {
   const existing = useDebug.getState().sessions[id];
   if (existing) return existing;
   clearObjectMarks(id);
   owned.add(id);
   const s = blank(id, { status: "running", ...p });
   void loadCapabilities(id);
-  useDebug.setState((st) => ({
-    sessions: { ...st.sessions, [id]: s },
-    active: st.active == null || !isLive(st.sessions[st.active]) ? id : st.active,
-  }));
+  if (replaces != null) {
+    flushConsoleOutput();
+    ansiStreams.delete(replaces);
+  }
+  useDebug.setState((st) => {
+    const sessions = { ...st.sessions, [id]: s };
+    if (replaces == null) {
+      return { sessions, active: st.active == null || !isLive(st.sessions[st.active]) ? id : st.active };
+    }
+    const console = { ...st.console, [id]: [...(st.console[replaces] ?? []), ...(st.console[id] ?? [])] };
+    delete sessions[replaces];
+    delete console[replaces];
+    const active = st.active === replaces || st.active == null || !isLive(st.sessions[st.active]) ? id : st.active;
+    return { sessions, console, active };
+  });
   publishContext();
   return s;
 }
@@ -395,13 +413,29 @@ function ownSession(id: DebugSessionId, event: DebugEvent): DebugSession | null 
   // A Python Debug Server's `debugStart` returns once a program connects: until then it is starting.
   // The start this session belongs to (by name): a server still waiting must not lend its configuration.
   const at = event.kind === "started" ? pendingConfigs.findIndex((c) => c.name === event.name) : -1;
-  const rc = at >= 0 ? pendingConfigs.splice(at, 1)[0]!.runConfig : undefined;
+  const claimed = at >= 0 ? pendingConfigs.splice(at, 1)[0] : undefined;
+  const rc = claimed?.runConfig;
   const waiting = listensAgain(rc) ? { runConfig: rc, status: "starting" as const } : {};
-  const slot = { ...waiting, ...(replaced ? { tabOrder: replaced.tabOrder, pinned: replaced.pinned } : {}) };
+  // A prepared start's tab becomes this session's now, not once `debugStart` returns: one tab, one process.
+  const prepared = claimed?.preparation != null ? st.sessions[claimed.preparation] : undefined;
+  if (prepared) adoptedPreparations.set(prepared.id, prepared);
+  const slot = {
+    ...waiting,
+    ...(replaced ? { tabOrder: replaced.tabOrder, pinned: replaced.pinned } : {}),
+    ...(prepared
+      ? {
+          runConfig: prepared.runConfig,
+          startedAt: prepared.startedAt,
+          tabOrder: tabOrderOf(prepared),
+          pinned: prepared.pinned,
+          inPlace: prepared.inPlace,
+        }
+      : {}),
+  };
   const s =
     event.kind === "started"
-      ? adoptSession(id, { name: event.name, adapter: event.adapter, ...slot })
-      : adoptSession(id, slot);
+      ? adoptSession(id, { name: event.name, adapter: event.adapter, ...slot }, prepared?.id)
+      : adoptSession(id, slot, prepared?.id);
   if (replaced) {
     // Listening again for the next program keeps the output of the previous ones.
     const previous = replaced.session;
@@ -459,7 +493,9 @@ interface ReplacedTab {
 /** Finished tabs whose starting replacements have no session yet, oldest start first. */
 const pendingReplacements: ReplacedTab[] = [];
 /** The run configurations of starts in flight, oldest first. */
-const pendingConfigs: { name: string; runConfig?: RunConfig }[] = [];
+const pendingConfigs: { name: string; runConfig?: RunConfig; preparation?: DebugSessionId }[] = [];
+/** Preparing tabs a session announced before its start returned has taken over, by preparation id. */
+const adoptedPreparations = new Map<DebugSessionId, DebugSession>();
 
 /** The new session is shown: the finished tab it replaces gives way. */
 function takeReplacement(r: ReplacedTab | undefined) {
@@ -806,7 +842,7 @@ export async function startBrowserSession(
   const running = Object.values(sessions).find(
     (s) => s.parent == null && isLive(s) && s.launch?.cwd === launch.cwd && launchedBrowser(s.launch) === browser,
   );
-  if (!running) return startSession(launch, options);
+  if (!running) return startSession(await withBrowserExecutable(launch), options);
   const page = Object.values(sessions).find((s) => s.parent === running.id && isLive(s));
   if (!page) return running.id;
   selectSession(page.id);
@@ -958,6 +994,13 @@ export function clearConsole(session: DebugSessionId) {
 
 // --- lifecycle ---------------------------------------------------------------
 
+/** Shows the Debug tool window as the run configuration's Modify options ask, else as Settings do. */
+function showDebugWindow(config: RunConfig | undefined, show: boolean | undefined) {
+  if (show === false) return;
+  if (config?.focusToolWindow) toolWindowService().show("debug", true);
+  else if (config?.openToolWindow ?? workflowSettings().run.showOnStart) toolWindowService().show("debug");
+}
+
 let preparationSeq = 0;
 const preparations = new Map<DebugSessionId, AbortController>();
 
@@ -994,7 +1037,7 @@ export async function startPreparedSession(
   }));
   publishContext();
   try {
-    if (options.show !== false && workflowSettings().run.showOnStart) toolWindowService().show("debug");
+    showDebugWindow(config, options.show);
   } catch {
     /* no workbench (tests) */
   }
@@ -1017,6 +1060,7 @@ export async function startPreparedSession(
     throw e;
   } finally {
     preparations.delete(id);
+    adoptedPreparations.delete(id);
     if (useDebug.getState().sessions[id]) markTerminated(id);
   }
 }
@@ -1050,7 +1094,7 @@ export async function startSession(
     !afterDetach && !options.preparation ? replaceFinished(launch.name, options.runConfig?.id, true) : undefined;
   if (replaced?.session != null) pendingReplacements.push(replaced);
   try {
-    if (options.show !== false && workflowSettings().run.showOnStart) toolWindowService().show("debug");
+    showDebugWindow(options.runConfig, options.show);
   } catch {
     // Workbench not ready (tests).
   }
@@ -1060,7 +1104,7 @@ export async function startSession(
     await flushBreakpoints();
     options.preparation?.signal.throwIfAborted();
     const adapterStarted = performance.now();
-    const pending = { name: launch.name, runConfig: options.runConfig };
+    const pending = { name: launch.name, runConfig: options.runConfig, preparation: options.preparation?.id };
     pendingConfigs.push(pending);
     const id = await (options.start?.() ?? call(commands.debugStart(launch))).finally(() => {
       // Its session took the entry when it was announced, unless it never was.
@@ -1079,7 +1123,9 @@ export async function startSession(
     flushConsoleOutput();
     takeReplacement(replaced);
     if (!useDebug.getState().sessions[id]) clearObjectMarks(id);
-    const preparation = options.preparation && useDebug.getState().sessions[options.preparation.id];
+    const preparation =
+      options.preparation &&
+      (useDebug.getState().sessions[options.preparation.id] ?? adoptedPreparations.get(options.preparation.id));
     useDebug.setState((s) => {
       const cur = s.sessions[id] ?? blank(id, { status: "running" });
       const sessions = { ...s.sessions };
@@ -1136,8 +1182,14 @@ export async function startSession(
       return null;
     }
     if (options.preparation?.signal.aborted || isCancelled(e)) return null;
+    const recovery = goSdkRecovery(e);
     if (options.preparation)
-      appendConsole(options.preparation.id, "stderr", (e instanceof Error ? e.message : String(e)) + "\n");
+      appendConsole(
+        options.preparation.id,
+        "stderr",
+        (recovery?.body ?? (e instanceof Error ? e.message : String(e))) + "\n",
+      );
+    const goSettings = delveRejectedGo(launch, e) ? [goSettingsAction()] : undefined;
     const missing = missingAdapter(launch.adapter, e);
     if (missing) {
       notifications().notify({
@@ -1157,6 +1209,7 @@ export async function startSession(
                 else void startSession(launch, options);
               }),
           },
+          ...(goSettings ?? []),
         ],
       });
       return null;
@@ -1165,7 +1218,8 @@ export async function startSession(
       group: "run",
       level: "error",
       title: `Cannot start debugger for ${launch.name}`,
-      body: startFailureMessage(e),
+      body: recovery?.body ?? startFailureMessage(e),
+      actions: recovery?.actions ?? goSettings,
       key: "debug.start",
     });
     return null;

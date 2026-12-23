@@ -12,6 +12,7 @@ import { MCP_SERVER_PAGE } from "./mcpServer";
 import { preloadBuiltinPage } from "./lazyPage";
 import { OptionsPage } from "./OptionsPage";
 import { REMOTE_DEVELOPMENT_PAGE } from "./remoteDevelopment";
+import { QUICK_LISTS_PAGE } from "./quickLists";
 import { WEB_SERVER_PAGE } from "./webServer";
 import { RUN_TARGET_PAGES } from "./runTargets";
 import { SCOPE_PAGES } from "./scopes";
@@ -27,6 +28,7 @@ export { preloadBuiltinPage };
 const BUILTIN_PAGES = [
   ...BEHAVIOR_PAGES,
   ...SCOPE_PAGES,
+  QUICK_LISTS_PAGE,
   UPDATES_PAGE,
   SETTINGS_SYNC_PAGE,
   ...CORE_PAGES,

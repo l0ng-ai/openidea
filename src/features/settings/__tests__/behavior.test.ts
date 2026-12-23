@@ -291,10 +291,20 @@ describe("appearance & behavior settings", () => {
       balloons: true,
       sound: false,
       systemNotifications: true,
+      flashTaskbarOnAgentRequest: true,
       terminalCompletion: "longRunning",
       terminalThresholdSeconds: 10,
       groups: { vcs: { display: "balloon", log: false } },
+      muted: [],
     });
+    expect(
+      validateNotifications({
+        muted: [{ id: "k1", title: "Shown" }, { id: "" }, { id: "  " }, 42, "k2", { id: "k3", verbatim: true }],
+      }).muted,
+    ).toEqual([
+      { id: "k1", title: "Shown", verbatim: false },
+      { id: "k3", title: "k3", verbatim: true },
+    ]);
     expect(validateNotifications({ systemNotifications: false }).systemNotifications).toBe(false);
     expect(
       validateNotifications({

@@ -1,5 +1,5 @@
 /**
- * Interactive sign-in dialog for coding agents (`copilot login`, `codex login`, `claude`, …)
+ * Interactive sign-in dialog for coding agents (`copilot login`, `codex login`, `claude auth login`, …)
  * and GitHub CLI (`gh auth login`), backed by an IDE-managed PTY (`agent_login_spawn` /
  * `agent_gh_login_spawn`) and a lazily loaded embedded terminal widget.
  */

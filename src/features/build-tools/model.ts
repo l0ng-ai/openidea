@@ -7,6 +7,7 @@
  * Tasks (grouped), Run Configurations and its subprojects.
  */
 import { tx } from "@/platform/i18n";
+import { gradleRunTasks, isSyncedGradleTestTask } from "@/platform/buildModel";
 import type {
   GradleModel,
   GradleProject,
@@ -170,9 +171,23 @@ export function mavenPomAtPath(projects: readonly MavenProject[], root: string |
   return projects.find((p) => p.pom === path || (root && `${root}/${p.pom}` === path))?.pom ?? null;
 }
 
-/** Run configurations of a Maven project: `maven` configs whose directory is the project's. */
+function alternatePomFile(project: MavenProject): string | undefined {
+  const file = project.pom.split("/").at(-1);
+  return file?.toLowerCase() === "pom.xml" ? undefined : file;
+}
+
+function mavenProjectLabel(project: MavenProject): string {
+  const file = alternatePomFile(project);
+  return file ? `${file} (${project.displayName})` : project.displayName;
+}
+
+/** Goals belong to their POM. Configurations with just a working directory use the default POM. */
 export function mavenRunConfigs(project: MavenProject, configs: readonly RunConfig[]): RunConfig[] {
-  return configs.filter((c) => c.kind === "maven" && normalizeDir(c.cwd) === project.dir);
+  return configs.filter((c) => {
+    if (c.kind !== "maven" || normalizeDir(c.cwd) !== project.dir) return false;
+    if (c.id.startsWith("maven:goal:")) return c.id.startsWith(`maven:goal:${project.pom}:`);
+    return !alternatePomFile(project);
+  });
 }
 
 /** Run configurations under this build, with nested independent builds owning their own runs. */
@@ -407,7 +422,7 @@ export function nodeLabel(node: BuildNode): string {
     case "profile":
       return node.profile.id;
     case "mavenProject":
-      return node.project.displayName;
+      return mavenProjectLabel(node.project);
     case "lifecycle":
       return tx("Lifecycle");
     case "phase":
@@ -597,7 +612,7 @@ export function resolveMavenGoals(goals: readonly string[], project: MavenProjec
 
 /** IDEA names Maven configurations `<project> [goal1,goal2]`. */
 export function mavenConfigName(project: MavenProject, goals: readonly string[]): string {
-  return `${project.displayName} [${goals.filter((g) => !g.startsWith("-")).join(",")}]`;
+  return `${mavenProjectLabel(project)} [${goals.filter((g) => !g.startsWith("-")).join(",")}]`;
 }
 
 export function mavenGoalConfig(
@@ -611,6 +626,14 @@ export function mavenGoalConfig(
     { profiles: model.profiles.filter((p) => p.projectRoot === project.projectRoot) },
     options,
   );
+  const pomFile = alternatePomFile(project);
+  if (
+    pomFile &&
+    !goals.some((arg) => arg === "-f" || arg === "--file" || arg.startsWith("--file=") || arg.startsWith("-f="))
+  ) {
+    const endOfOptions = args.indexOf("--");
+    args.splice(endOfOptions < 0 ? args.length : endOfOptions, 0, "-f", pomFile);
+  }
   return {
     id: `maven:goal:${project.pom}:${goals.join(" ")}`,
     name: mavenConfigName(project, goals),
@@ -734,8 +757,12 @@ export function gradleTaskConfig(
   // Typed task names are project-path prefixed above, so the typed line is the one to inspect.
   if (options.skipTests && gradleHasTestTask([model]) && !excludesTest(tasks)) args.push("-x", "test");
   const android = model.projects.some((p) => p.android);
+  // Synced builds report their `Test` tasks (`unitTests`, `functionalTest`); the names cover
+  // aggregate tasks (`check`, `build`) and builds not synced yet.
   const isTest = (t: string) =>
-    /(^|:)(test|check|build|integrationTest)$/.test(t) || (android && /(^|:)test\w+UnitTest$/.test(t));
+    isSyncedGradleTestTask(model.projects, t) ||
+    /(^|:)(test|check|build|integrationTest)$/.test(t) ||
+    (android && /(^|:)test\w+UnitTest$/.test(t));
   return {
     id: `gradle:task:${JSON.stringify([model.dir, project.path])}:${tasks.join(" ")}`,
     name: `${project.name} [${names.join(",")}]`,
@@ -746,7 +773,7 @@ export function gradleTaskConfig(
     // As for Maven: the Gradle JVM / `JAVA_HOME` is derived from Settings at launch, not frozen here.
     env: {},
     detected: false,
-    isTest: !options.skipTests && names.some(isTest),
+    isTest: !options.skipTests && gradleRunTasks(args).some(isTest),
     debugAdapter: null,
   };
 }

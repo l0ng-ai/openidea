@@ -369,7 +369,7 @@ impl Dispatcher {
         let Some((trust, handler)) = self.handlers.get(cmd).cloned() else {
             return Err(IdeError::unavailable(format!("command {cmd} is not available")));
         };
-        host.authorize(&window, trust)?;
+        host.authorize_call(&window, trust, &args)?;
         let call = Call { host, window, args, channel_sink };
         handler(call).await
     }
@@ -377,16 +377,22 @@ impl Dispatcher {
 
 /// Serves `host` over `reader` / `writer` until the client disconnects.
 /// `peer` must be the one whose events `host` sends ([`event_sink`]).
+///
+/// This is the `--stdio` transport (and non-Unix `--attach`). The outbound queue is
+/// bounded and a write that makes no progress for 10 seconds disconnects the client.
+/// [`serve_scoped`] stays unbounded so the mobile transport is unchanged.
 pub async fn serve<R, W, P>(host: Arc<Host>, dispatcher: Dispatcher, peer: Arc<P>, reader: R, writer: W)
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
     W: tokio::io::AsyncWrite + Unpin + Send + 'static,
     P: PeerHandle,
 {
-    serve_scoped(host, dispatcher, peer, reader, writer, None).await;
+    serve_client(host, dispatcher, peer, reader, writer, None, ClientQueue::Stdio).await;
 }
 
 /// Serve a client sharing the desktop host, restricted to its own windows.
+///
+/// The queue is unbounded. Phone pairing uses this path (`src-tauri` mobile transport).
 pub async fn serve_scoped<R, W, P>(
     host: Arc<Host>,
     dispatcher: Dispatcher,
@@ -394,6 +400,29 @@ pub async fn serve_scoped<R, W, P>(
     reader: R,
     writer: W,
     scope: Option<String>,
+) where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+    P: PeerHandle,
+{
+    serve_client(host, dispatcher, peer, reader, writer, scope, ClientQueue::Scoped).await;
+}
+
+enum ClientQueue {
+    /// `--stdio`: slot budget and a write-progress timeout, same as the daemon.
+    Stdio,
+    /// [`serve_scoped`], including the mobile transport.
+    Scoped,
+}
+
+async fn serve_client<R, W, P>(
+    host: Arc<Host>,
+    dispatcher: Dispatcher,
+    peer: Arc<P>,
+    reader: R,
+    writer: W,
+    scope: Option<String>,
+    queue: ClientQueue,
 ) where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
     W: tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -408,7 +437,10 @@ pub async fn serve_scoped<R, W, P>(
         scope: scope.clone(),
         stop: Default::default(),
     });
-    let p = Peer::connect(reader, writer, handler);
+    let p = match queue {
+        ClientQueue::Stdio => Peer::connect_bounded(reader, writer, handler, std::time::Duration::from_secs(10)),
+        ClientQueue::Scoped => Peer::connect(reader, writer, handler),
+    };
     let (generation, previous) = slot.install(p.clone());
     if let Some(old) = previous {
         old.kill();
@@ -479,6 +511,7 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         IdeEvent::WindowGroupsChanged
         | IdeEvent::McpBackgroundProjectsChanged
         | IdeEvent::MobileDevicesChanged
+        | IdeEvent::IrohHostsChanged
         | IdeEvent::WindowFullscreenChanged
         | IdeEvent::RemoteConnectionLost { .. }
         | IdeEvent::UpdateStatusChanged { .. }
@@ -488,7 +521,9 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::AutomationsChanged
         | IdeEvent::PlotAdded { .. }
         | IdeEvent::ProjectTrustChanged { .. }
+        | IdeEvent::FileTrustChanged
         | IdeEvent::AndroidSdkChanged { .. }
+        | IdeEvent::AndroidPreviewAnimation { .. }
         | IdeEvent::Direnv { .. }
         | IdeEvent::FlutterDevices { .. }
         | IdeEvent::UnityEditor { .. }
@@ -509,6 +544,7 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::CloneFinished { .. }
         | IdeEvent::IndexState { .. }
         | IdeEvent::VcsChanged { .. }
+        | IdeEvent::VcsLogFilterChanged { .. }
         | IdeEvent::MailmapChanged { .. }
         | IdeEvent::LanguageServer { .. }
         | IdeEvent::LanguageServerWarning { .. }
@@ -756,7 +792,7 @@ impl Handler for ServerHandler {
                             format!("command {} is not available remotely", call.cmd),
                         ));
                     };
-                    self.host.authorize(&c.window, trust).map_err(error_reply)?;
+                    self.host.authorize_call(&c.window, trust, &c.args).map_err(error_reply)?;
                     self.host.runtime.block_on(handler(c)).map_err(error_reply)
                 })();
                 for id in channels.unclaimed() {
@@ -943,6 +979,7 @@ mod tests {
             IdeEvent::WindowFullscreenChanged,
             IdeEvent::McpBackgroundProjectsChanged,
             IdeEvent::MobileDevicesChanged,
+            IdeEvent::IrohHostsChanged,
         ] {
             assert!(!client_accepts(&event, true), "{event:?}");
         }
@@ -958,6 +995,7 @@ mod tests {
                 ignore_rules: vec![],
             },
             IdeEvent::VcsChanged { root: "/srv/app".into() },
+            IdeEvent::VcsLogFilterChanged { root: "/srv/app".into(), branches: Some(vec!["main".into()]), paths: None },
             IdeEvent::Notify { level: NotifyLevel::Info, title: "Build".into(), body: None },
             IdeEvent::Askpass { id: 1, prompt: "Password".into(), kind: AskpassKind::Secret, remember: false },
             IdeEvent::ProjectTrustChanged { root: "/srv/app".into(), trusted: true },
@@ -965,5 +1003,98 @@ mod tests {
             assert!(client_accepts(&event, false), "{event:?}");
             assert!(client_accepts(&event, true), "{event:?}");
         }
+    }
+
+    /// `--stdio` must drop a client that stops reading, because a write made no progress.
+    /// Pausing the clock keeps the 10s stall timeout from waiting on wall time.
+    #[tokio::test(start_paused = true)]
+    async fn stdio_client_that_stops_reading_disconnects_when_a_write_stalls() {
+        use std::time::Duration;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let peer_slot = Arc::new(OnceLock::new());
+        let host = Arc::new(Host::new(crate::HostConfig::for_test(tmp.path())));
+        let (mut client, server) = tokio::io::duplex(1);
+        let (server_read, server_write) = tokio::io::split(server);
+        tokio::spawn(serve(host, Dispatcher::default(), peer_slot.clone(), server_read, server_write));
+
+        let started = tokio::time::Instant::now();
+        let request = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":null}"#;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            ide_jsonrpc::framing::write_message(&mut client, request).await.unwrap();
+            loop {
+                if peer_slot.get().is_some() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("stdio client connected");
+
+        // The response cannot be written while this socket is not read. No timeout of our own:
+        // the paused clock jumps to the next timer whenever the runtime waits on blocking work,
+        // so a guard here would fire before the server even writes. The test runner bounds a hang.
+        let peer = peer_slot.get().unwrap().clone();
+        peer.closed().await;
+        let stalled = started.elapsed();
+        assert!(
+            stalled >= Duration::from_secs(10),
+            "disconnected after {stalled:?}, before a write could be stalled for 10s"
+        );
+        assert!(peer.is_closed());
+        // Keep the unread socket alive until the server has given up on it.
+        drop(client);
+    }
+
+    /// A large frame that keeps being accepted must outlive the write timeout. The timeout
+    /// means no bytes moved, not that the whole frame has a single deadline.
+    #[tokio::test(start_paused = true)]
+    async fn stdio_write_timeout_does_not_fire_while_bytes_are_accepted() {
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, BufReader};
+
+        const CHUNK: usize = 64 * 1024;
+        let tmp = tempfile::tempdir().unwrap();
+        let peer_slot = Arc::new(OnceLock::new());
+        let sink_peer = peer_slot.clone();
+        let host = Arc::new(Host::new(crate::HostConfig {
+            sink_for: Box::new(move |window| event_sink(sink_peer.clone(), Some(window.to_owned()))),
+            ..crate::HostConfig::for_test(tmp.path())
+        }));
+        let (client_io, server) = tokio::io::duplex(CHUNK);
+        let (server_read, server_write) = tokio::io::split(server);
+        tokio::spawn(serve(host.clone(), Dispatcher::default(), peer_slot.clone(), server_read, server_write));
+
+        let mut client = BufReader::new(client_io);
+        let request = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":null}"#;
+        // No virtual-time guards while the server works: see the test above.
+        ide_jsonrpc::framing::write_message(&mut client, request).await.unwrap();
+        let response = ide_jsonrpc::framing::read_message(&mut client).await.unwrap().unwrap();
+        assert!(serde_json::from_slice::<Value>(&response).unwrap()["id"] == 1);
+        let peer = peer_slot.get().unwrap().clone();
+
+        let payload = "x".repeat(8 * CHUNK);
+        host.window_sink("main").emit(IdeEvent::Notify {
+            level: NotifyLevel::Info,
+            title: "Build".into(),
+            body: Some(payload.clone()),
+        });
+
+        let mut prefix = Vec::new();
+        let mut buf = vec![0u8; CHUNK];
+        for _ in 0..8 {
+            // Longer than nothing, shorter than the 10s write-progress timeout.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let n = client.read(&mut buf).await.unwrap();
+            assert!(n > 0, "stdio server closed while the client was still reading");
+            prefix.extend_from_slice(&buf[..n]);
+            assert!(!peer.is_closed(), "disconnected while bytes were still being accepted");
+        }
+
+        let mut stream = BufReader::new(prefix.as_slice().chain(client));
+        let body = ide_jsonrpc::framing::read_message(&mut stream).await.unwrap().unwrap();
+        assert!(body.iter().filter(|byte| **byte == b'x').count() >= payload.len());
+        assert!(!peer.is_closed(), "large frame that kept making progress was cut by the write timeout");
     }
 }

@@ -12,6 +12,14 @@
   gap: var(--space-1);
 }
 
+.fieldFocused {
+  background: color-mix(in srgb, var(--bg-selected) 35%, transparent);
+  box-shadow: 0 0 0 1px var(--focus-ring);
+  border-radius: var(--radius-control);
+  padding: var(--space-1-5);
+  margin: calc(var(--space-1-5) * -1);
+}
+
 .group h3 {
   margin: 0;
   font-size: inherit;

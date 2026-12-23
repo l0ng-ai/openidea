@@ -22,6 +22,12 @@ pub(crate) const ISOLATED_PROJECTS_ARG: &str = "-Popenidea.isolated=true";
 /// Appended to those scripts for such a build.
 pub(crate) const CANONICAL_PATHS_SCRIPT: &str = include_str!("gradle-canonical-paths.gradle");
 
+/// Arguments turning the configuration cache off for a step whose init script reads the evaluated
+/// projects. Not `--no-configuration-cache`: Gradle before 6.6 doesn't know the option and stops.
+/// The property had the second name until 8.1; Gradle 6.5 takes `off` for it but not `false`.
+pub(crate) const NO_CONFIGURATION_CACHE: [&str; 2] =
+    ["-Dorg.gradle.configuration-cache=false", "-Dorg.gradle.unsafe.configuration-cache=off"];
+
 /// Arguments turning Isolated Projects off for the IDE build step of the build at `dir`, when the
 /// build enables it: Gradle refuses the step without the configuration cache, and its init script
 /// reads projects across the build. Other builds keep their command line.
@@ -738,10 +744,10 @@ pub fn scripts(dir: &Path) -> Vec<String> {
 
 /// Validates user-selected build folders and stores a stable, deduplicated identity.
 pub fn normalize_linked_projects(root: &Path, dirs: &[String]) -> ide_core::IdeResult<Vec<String>> {
-    let root = dunce::canonicalize(root)?;
+    let root = ide_core::canonicalize(root)?;
     let mut out = Vec::new();
     for dir in dirs {
-        let path = dunce::canonicalize(root.join(dir))?;
+        let path = ide_core::canonicalize(root.join(dir))?;
         if !path.is_dir() || !SETTINGS_FILES.iter().chain(BUILD_FILES).any(|name| path.join(name).is_file()) {
             return Err(ide_core::IdeError::invalid(format!("No Gradle build in {}", path.display())));
         }
@@ -756,7 +762,7 @@ pub fn normalize_linked_projects(root: &Path, dirs: &[String]) -> ide_core::IdeR
 /// The form `normalize_linked_projects` saves `dir` in, also for a folder that no longer
 /// exists, so a path the UI sends (`C:\…` on Windows) matches the saved entry.
 pub fn linked_project_key(root: &Path, dir: &str) -> String {
-    match (dunce::canonicalize(root), dunce::canonicalize(root.join(dir))) {
+    match (ide_core::canonicalize(root), ide_core::canonicalize(root.join(dir))) {
         (Ok(root), Ok(path)) => rel(&root, &path),
         _ => dir.replace('\\', "/"),
     }
@@ -766,10 +772,10 @@ pub fn linked_project_key(root: &Path, dir: &str) -> String {
 /// linked, the discovered ones otherwise. The root build itself (`""`) and builds outside
 /// `root` are not listed.
 pub fn internal_build_dirs(root: &Path, settings: &ide_core::settings::GradleSettings) -> Vec<PathBuf> {
-    let base = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let base = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut out = Vec::new();
     for dir in linked_dirs_cached(root, settings) {
-        let Ok(path) = dunce::canonicalize(base.join(dir)) else { continue };
+        let Ok(path) = ide_core::canonicalize(base.join(dir)) else { continue };
         if path != base && path.starts_with(&base) && !out.contains(&path) {
             out.push(path);
         }
@@ -1338,7 +1344,7 @@ pub fn scripts_of(root: &Path, project_dir: &Path, build_dir: &Path, build_file:
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let first = normalize(&root.join(build_file));
-    let Ok(identity) = dunce::canonicalize(&first) else { return out };
+    let Ok(identity) = ide_core::canonicalize(&first) else { return out };
     seen.insert(identity);
     let mut stack = vec![(first, 0)];
     while let Some((path, depth)) = stack.pop() {
@@ -1350,7 +1356,7 @@ pub fn scripts_of(root: &Path, project_dir: &Path, build_dir: &Path, build_file:
                     break;
                 }
                 if let Some(target) = resolve_script(&spec, &path, project_dir, build_dir)
-                    && let Ok(identity) = dunce::canonicalize(&target)
+                    && let Ok(identity) = ide_core::canonicalize(&target)
                     && seen.insert(identity)
                 {
                     targets.push((target, depth + 1));
@@ -1839,7 +1845,7 @@ mod tests {
     #[test]
     fn builds_linked_in_idea_join_the_discovered_ones_until_the_settings_link_builds() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("workspace");
         for dir in ["workspace", "workspace/mc/1.7.10", "workspace/mc/1.12.2", "workspace/mc/other", "external"] {
             std::fs::create_dir_all(base.join(dir)).unwrap();
@@ -1889,7 +1895,7 @@ mod tests {
     #[test]
     fn internal_build_dirs_lists_sibling_builds_inside_the_root_only() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("workspace");
         for name in ["repo-a", "repo-b"] {
             std::fs::create_dir_all(root.join(name)).unwrap();
@@ -2711,7 +2717,7 @@ Pattern: clean<TaskName>: Cleans the output files of a task.
     #[test]
     fn reported_test_tasks_carry_the_source_folders_they_run() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let src = |dir: &str| root.join(dir).to_string_lossy().into_owned();
         let set = |name: &str, dirs: &[&str], tasks: &[&str]| ReportedSourceSet {
             name: name.into(),

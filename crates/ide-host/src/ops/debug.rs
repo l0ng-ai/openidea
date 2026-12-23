@@ -100,6 +100,13 @@ pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) ->
         config = host
             .blocking(move || {
                 apply_cmake_toolchain_env(&mut config, &settings, name.as_deref())?;
+                // A Docker toolchain builds binaries this machine has no debugger for: the
+                // program runs in the container, where nothing is attached to it yet.
+                if super::build::cmake_container(&settings, name.as_deref())?.is_some() {
+                    return Err(ide_core::IdeError::unavailable(
+                        "Debugging a CMake configuration built by a Docker toolchain is not supported yet: run it, or choose a toolchain on this machine",
+                    ));
+                }
                 Ok(config)
             })
             .await?;
@@ -787,10 +794,12 @@ pub async fn debug_send_input(host: &Host, session: DebugSessionId, text: String
     host.debugger.send_input(session, &text)
 }
 
+#[command(trust = trusted)]
 pub async fn debug_hot_reload(host: &Host, session: DebugSessionId, reason: HotReloadReason) -> IdeResult<()> {
     host.debugger.hot_reload(session, reason).await
 }
 
+#[command(trust = trusted)]
 pub async fn debug_hot_restart(host: &Host, session: DebugSessionId) -> IdeResult<()> {
     host.debugger.hot_restart(session).await
 }
@@ -1598,6 +1607,8 @@ ide_command::domain!(
     debug_fetch_source,
     debug_force_step_over,
     debug_free_port,
+    debug_hot_reload,
+    debug_hot_restart,
     debug_js_custom_breakpoints,
     debug_js_response_body,
     debug_js_response_overrides,

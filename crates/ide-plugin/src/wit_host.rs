@@ -2,11 +2,11 @@
 //! types and the implementation of every import. Capabilities are checked
 //! here; a missing one returns `error::denied` (the plugin can degrade).
 
-use crate::runtime::{MAX_TITLE, SettingsTarget, StoreData, clip};
+use crate::runtime::{CallerDeadline, MAX_TITLE, SettingsTarget, StoreData, clip};
 use crate::sandbox;
 use crate::types::{
-    EditorContext, EventKind, HostError, HttpRequest, NotificationLevel, PickItem, ProcessChunk, ProcessCommand,
-    Prompt, StatusItem, net_capability,
+    EditorContext, EventKind, HostError, HttpRequest, MAX_PICK_ITEMS, NotificationLevel, PickItem, ProcessChunk,
+    ProcessCommand, Prompt, StatusItem, net_capability,
 };
 use ide_core::ipc_path::to_ipc;
 use ide_extension::Capability;
@@ -28,6 +28,7 @@ pub(crate) mod bindings {
             "openidea:plugin/ipc.connection": super::ConnectionRes,
             "openidea:plugin/net.websocket": super::WebSocketRes,
             "openidea:plugin/net.response-stream": super::ResponseStreamRes,
+            "openidea:plugin/net.pending-response": super::PendingResponseRes,
             "openidea:plugin/auth.loopback": super::LoopbackRes,
         },
     });
@@ -153,10 +154,58 @@ pub(crate) mod completion_list_bindings {
     });
 }
 
+/// The optional `inline-suggestions-provider` export (API 1.26), bound on its own when present.
+pub(crate) mod inline_suggestions_bindings {
+    wasmtime::component::bindgen!({
+        world: "plugin-inline-suggestions",
+        path: "../../wit",
+        imports: { default: trappable },
+        with: {
+            "openidea:plugin/types": super::bindings::openidea::plugin::types,
+            "openidea:plugin/log": super::bindings::openidea::plugin::log,
+            "openidea:plugin/ui": super::bindings::openidea::plugin::ui,
+            "openidea:plugin/storage": super::bindings::openidea::plugin::storage,
+            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
+            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
+            "openidea:plugin/decorations": super::bindings::openidea::plugin::decorations,
+            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+            "openidea:plugin/vcs": super::bindings::openidea::plugin::vcs,
+            "openidea:plugin/build": super::bindings::openidea::plugin::build,
+            "openidea:plugin/commit": super::bindings::openidea::plugin::commit,
+            "openidea:plugin/events": super::bindings::openidea::plugin::events,
+            "openidea:plugin/tasks": super::bindings::openidea::plugin::tasks,
+            "openidea:plugin/diagnostics": super::bindings::openidea::plugin::diagnostics,
+            "openidea:plugin/net": super::bindings::openidea::plugin::net,
+            "openidea:plugin/secrets": super::bindings::openidea::plugin::secrets,
+            "openidea:plugin/run": super::bindings::openidea::plugin::run,
+            "openidea:plugin/process": super::bindings::openidea::plugin::process,
+            "openidea:plugin/output": super::bindings::openidea::plugin::output,
+            "openidea:plugin/auth": super::bindings::openidea::plugin::auth,
+            "openidea:plugin/command-runner": super::bindings::openidea::plugin::command_runner,
+            "openidea:plugin/language-servers": super::bindings::openidea::plugin::language_servers,
+            "openidea:plugin/ipc": super::bindings::openidea::plugin::ipc,
+            "openidea:plugin/fs": super::bindings::openidea::plugin::fs,
+            "openidea:plugin/views": super::bindings::openidea::plugin::views,
+            "openidea:plugin/settings": super::bindings::openidea::plugin::settings,
+            "openidea:plugin/database": super::bindings::openidea::plugin::database,
+            "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
+            "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+        },
+    });
+}
+
 /// The optional deferred hover export, bound independently of the base world.
 pub(crate) mod hover_append_bindings {
     wasmtime::component::bindgen!({
         world: "hover-append-exports",
+        path: "../../wit",
+    });
+}
+
+/// The optional rendered-documentation export (API 1.25), bound on its own when present.
+pub(crate) mod rendered_doc_bindings {
+    wasmtime::component::bindgen!({
+        world: "rendered-doc-exports",
         path: "../../wit",
     });
 }
@@ -322,8 +371,8 @@ pub(crate) mod views_bindings {
 }
 
 use bindings::openidea::plugin::{
-    build, commit, detail_types, diagnostics, editor, events, fs, invocation, ipc, log, net, process, secrets,
-    settings, storage, tasks, types as wit, ui, vcs, views, workspace,
+    build, call_budget, commit, detail_types, diagnostics, editor, events, fs, invocation, ipc, log, net, process,
+    secrets, settings, storage, tasks, types as wit, ui, vcs, views, workspace,
 };
 
 /// A project handle: its root and generation when borrowed.
@@ -367,6 +416,29 @@ impl Drop for ResponseStreamRes {
     }
 }
 
+/// A request started with `net.start`, owned by this plugin instance.
+/// Releasing the component resource cancels it while it is in flight.
+pub struct PendingResponseRes {
+    id: u64,
+    state: PendingState,
+    host: std::sync::Arc<dyn crate::HostApi>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingState {
+    Running,
+    Taken,
+    Cancelled,
+}
+
+impl Drop for PendingResponseRes {
+    fn drop(&mut self) {
+        if self.state == PendingState::Running {
+            self.host.fetch_cancel(self.id);
+        }
+    }
+}
+
 impl Drop for ChildRes {
     fn drop(&mut self) {
         self.host.release_process(self.id);
@@ -381,18 +453,30 @@ pub struct EditorRes {
 /// The current call's invocation (read from [`StoreData`]).
 pub struct InvocationRes;
 
-pub struct TaskRes {
-    id: u64,
+pub enum TaskRes {
+    Call(u64),
+    Detached { id: u64, host: std::sync::Arc<dyn crate::HostApi>, last_report: Option<Instant> },
+}
+
+impl Drop for TaskRes {
+    fn drop(&mut self) {
+        // Dropping the store after a trap also releases outstanding handles.
+        if let Self::Detached { id, host, .. } = self {
+            host.task_end(*id);
+        }
+    }
 }
 
 const MAX_EDITS: usize = 10_000;
 const MAX_DIAGNOSTICS: usize = 5_000;
 const MAX_REQUEST_BODY: usize = 8 << 20;
+/// Upper bound for a whole `net.start` request, which outlives the call that started it.
+const MAX_STARTED_REQUEST: Duration = Duration::from_secs(120);
 /// Upper bound for a WebSocket handshake; the call's remaining time can make it shorter.
 const WEBSOCKET_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_FIND: u32 = 10_000;
 const MAX_STATUS_TEXT: usize = 128;
-const MAX_PICK_ITEMS: usize = 5000;
+
 const MAX_PICK_KEY: usize = 256;
 /// Filters of a `ui.pick-file` dialog, and extensions of each.
 const MAX_FILE_FILTERS: usize = 32;
@@ -466,6 +550,36 @@ impl StoreData {
         let mut granted = self.granted.clone();
         granted.extend(self.builtin_read_roots());
         sandbox::resolve_granted(&granted, path).map_err(Into::into)
+    }
+
+    /// The real path of a script library: a file `fs` lets the plugin read, or one in the
+    /// project at `root` under `project.read`.
+    fn library_file(&self, root: &Path, path: &str) -> Result<PathBuf, wit::Error> {
+        if !Path::new(path).is_absolute() {
+            return Err(wit::Error::Invalid(format!("{path:?} is not an absolute path")));
+        }
+        let real = match self.granted_file(path) {
+            Ok(real) => real,
+            Err(denied) => match self.resolve_in_project(root, path) {
+                Ok(real) => {
+                    self.require(Capability::ProjectRead)?;
+                    real
+                }
+                Err(e) if e.ends_with("no such file") => {
+                    self.require(Capability::ProjectRead)?;
+                    return Err(wit::Error::NotFound(e));
+                }
+                Err(_) => return Err(denied),
+            },
+        };
+        match std::fs::metadata(&real) {
+            Ok(meta) if meta.is_file() => Ok(real),
+            Ok(_) => Err(wit::Error::Invalid(format!("{path}: not a file"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(wit::Error::NotFound(format!("{path}: no such file")))
+            }
+            Err(e) => Err(wit::Error::Failed(format!("{path}: {e}"))),
+        }
     }
 
     /// The same for `fs.write:…`: a file that does not exist yet is resolved
@@ -585,6 +699,11 @@ impl StoreData {
         multiple: bool,
         anchor: Option<crate::PickAnchor>,
     ) -> Result<Option<Vec<String>>, wit::Error> {
+        let items = Self::pick_items(items)?;
+        self.ask(Prompt::QuickPick { title: clip(title, MAX_TITLE), items, multiple, anchor })
+    }
+
+    fn pick_items(items: Vec<ui::PickItem>) -> Result<Vec<PickItem>, wit::Error> {
         if items.len() > MAX_PICK_ITEMS {
             return Err(wit::Error::Invalid(format!("more than {MAX_PICK_ITEMS} items")));
         }
@@ -599,7 +718,31 @@ impl StoreData {
                 description: i.description.map(|d| clip(d, 1024)),
             })
             .collect();
-        self.ask(Prompt::QuickPick { title: clip(title, MAX_TITLE), items, multiple, anchor })
+        Ok(items)
+    }
+
+    fn picker_step(&mut self, reply: Option<Result<crate::PickerPage, String>>) -> Result<ui::PickStep, wit::Error> {
+        let Some(mut picker) = self.picker.take() else {
+            return Err(wit::Error::Invalid("no picker is waiting for a reply".into()));
+        };
+        self.lookup_cancel = None;
+        let start = Instant::now();
+        let step = picker.next(reply);
+        let waited = start.elapsed();
+        self.deadline += waited;
+        self.call_started += waited;
+        match step.map_err(to_wit)? {
+            crate::PickerStep::Finished(keys) => Ok(ui::PickStep::Finished(keys)),
+            crate::PickerStep::Search { text, cursor, cancel } => {
+                self.picker = Some(picker);
+                self.lookup_cancel = Some(cancel);
+                Ok(ui::PickStep::Search(ui::PickQuery { text, cursor }))
+            }
+        }
+    }
+
+    fn io_cancel(&self) -> ide_core::CancellationToken {
+        self.lookup_cancel.clone().unwrap_or_else(|| self.cancel.token())
     }
 
     /// A status item with its checked menu (`ui.set-status-item-menu`).
@@ -723,7 +866,11 @@ impl ui::Host for StoreData {
             Err(e) => return Ok(Err(e)),
         };
         let (title, body) = (clip(title, MAX_TITLE), clip(body, 16 << 10));
-        Ok(self.host.notify(self.client(), notification_level(level), title, body, actions).map_err(to_wit))
+        Ok(self
+            .trace_host("ui.notify", |this| {
+                this.host.notify(this.client(), notification_level(level), title, body, actions)
+            })
+            .map_err(to_wit))
     }
 
     fn notify_project(
@@ -762,12 +909,12 @@ impl ui::Host for StoreData {
             command: item.command.map(|c| clip(c, 128)),
             menu: Vec::new(),
         };
-        self.host.status_item(&clip(id, 64), Some(item));
+        self.trace_host("ui.set-status-item", |this| this.host.status_item(&clip(id, 64), Some(item)));
         Ok(())
     }
 
     fn remove_status_item(&mut self, id: String) -> wasmtime::Result<()> {
-        self.host.status_item(&clip(id, 64), None);
+        self.trace_host("ui.remove-status-item", |this| this.host.status_item(&clip(id, 64), None));
         Ok(())
     }
 
@@ -988,6 +1135,39 @@ impl ui::Host for StoreData {
         self.pick_path(Prompt::PickFile { title: clip(title, MAX_TITLE), save: dialog.save, name, filters })
     }
 
+    fn pick_search(&mut self, title: String, initial: Vec<ui::PickItem>, multiple: bool) -> Fallible<ui::PickStep> {
+        Ok((|| {
+            self.host.require_api("ui.pick-search", 26).map_err(to_wit)?;
+            self.require_interactive()?;
+            if self.picker.is_some() {
+                return Err(wit::Error::Invalid("a search picker is already open".into()));
+            }
+            self.picker = Some(
+                self.host
+                    .open_picker(
+                        self.client(),
+                        clip(title, MAX_TITLE),
+                        Self::pick_items(initial)?,
+                        multiple,
+                        self.cancel.token(),
+                    )
+                    .map_err(to_wit)?,
+            );
+            self.picker_step(None)
+        })())
+    }
+
+    fn pick_reply(&mut self, page: Result<ui::PickPage, String>) -> Fallible<ui::PickStep> {
+        let reply = page.map_err(|message| clip(message, 1024)).and_then(|page| {
+            if page.next.as_ref().is_some_and(|cursor| cursor.len() > 4096) {
+                return Err("picker cursor exceeds 4096 bytes".into());
+            }
+            let items = Self::pick_items(page.items).map_err(|e| format!("{e:?}"))?;
+            Ok(crate::PickerPage { items, next: page.next })
+        });
+        Ok(self.picker_step(Some(reply)))
+    }
+
     fn pick_many(&mut self, title: String, items: Vec<ui::PickItem>) -> Fallible<Option<Vec<String>>> {
         Ok(self.pick_prompt(title, items, true, None))
     }
@@ -1022,6 +1202,18 @@ impl ui::Host for StoreData {
         Ok(self.host.locale())
     }
 
+    fn appearance(&mut self) -> wasmtime::Result<ui::ColorScheme> {
+        // Like other calls without an error result, a plugin declaring an older
+        // API gets the neutral value: the default theme's.
+        if self.host.require_api("ui.appearance", 26).is_err() {
+            return Ok(ui::ColorScheme::Light);
+        }
+        Ok(match self.host.appearance() {
+            crate::Appearance::Light => ui::ColorScheme::Light,
+            crate::Appearance::Dark => ui::ColorScheme::Dark,
+        })
+    }
+
     fn http_environment(&mut self, path: Option<String>) -> wasmtime::Result<Option<String>> {
         Ok(self.host.http_environment(self.client(), path.as_deref()))
     }
@@ -1036,28 +1228,28 @@ impl storage::Host for StoreData {
         if let Err(e) = self.require(Capability::Storage) {
             return Ok(Err(e));
         }
-        Ok(self.host.storage_get(&key).map_err(to_wit))
+        Ok(self.trace_host("storage.get", |this| this.host.storage_get(&key)).map_err(to_wit))
     }
 
     fn set(&mut self, key: String, value: String) -> Fallible<()> {
         if let Err(e) = self.require(Capability::Storage) {
             return Ok(Err(e));
         }
-        Ok(self.host.storage_set(&key, Some(value)).map_err(to_wit))
+        Ok(self.trace_host("storage.set", |this| this.host.storage_set(&key, Some(value))).map_err(to_wit))
     }
 
     fn delete(&mut self, key: String) -> Fallible<()> {
         if let Err(e) = self.require(Capability::Storage) {
             return Ok(Err(e));
         }
-        Ok(self.host.storage_set(&key, None).map_err(to_wit))
+        Ok(self.trace_host("storage.delete", |this| this.host.storage_set(&key, None)).map_err(to_wit))
     }
 
     fn keys(&mut self, prefix: String) -> Fallible<Vec<String>> {
         if let Err(e) = self.require(Capability::Storage) {
             return Ok(Err(e));
         }
-        Ok(self.host.storage_keys(&prefix).map_err(to_wit))
+        Ok(self.trace_host("storage.keys", |this| this.host.storage_keys(&prefix)).map_err(to_wit))
     }
 }
 
@@ -1067,12 +1259,13 @@ impl workspace::Host for StoreData {
             return Ok(Err(error));
         }
         let client = self.invocation.client.clone();
-        Ok(self.host.open_project(client.as_deref(), path, new_window).map_err(to_wit))
+        Ok(self
+            .trace_host("workspace.open-project", |this| this.host.open_project(client.as_deref(), path, new_window))
+            .map_err(to_wit))
     }
 
     fn project_of(&mut self, path: String) -> wasmtime::Result<Option<Resource<ProjectRes>>> {
-        self.host
-            .project_of(Path::new(&path))
+        self.trace_host("workspace.project-of", |this| this.host.project_of(Path::new(&path)))
             .map(|root| {
                 let generation = self.host.project_generation(&root).unwrap_or(0);
                 self.push(ProjectRes { root, generation })
@@ -1095,7 +1288,7 @@ impl workspace::Host for StoreData {
             return Ok(Err(e));
         }
         let mut out = Vec::new();
-        for root in self.host.projects() {
+        for root in self.trace_host("workspace.projects", |this| this.host.projects()) {
             let generation = self.host.project_generation(&root).unwrap_or(0);
             out.push(self.push(ProjectRes { root, generation })?);
         }
@@ -1113,7 +1306,7 @@ impl workspace::HostProject for StoreData {
         if let Err(e) = self.require(Capability::ProjectRead) {
             return Ok(Err(e));
         }
-        let root = &self.table.get(&this)?.root;
+        let root = self.table.get(&this)?.root.clone();
         let query = crate::TextQuery {
             pattern: query.pattern,
             regex: query.regex,
@@ -1122,9 +1315,11 @@ impl workspace::HostProject for StoreData {
             include: query.include,
             exclude: query.exclude,
         };
+        let deadline = self.deadline;
         Ok(self
-            .host
-            .search_text(self.client(), root, query, limit.min(10_000), &self.cancel.token(), self.deadline)
+            .trace_host("workspace.search-text", |this| {
+                this.host.search_text(this.client(), &root, query, limit.min(10_000), &this.cancel.token(), deadline)
+            })
             .map(|s| workspace::TextSearch {
                 limit_hit: s.limit_hit,
                 matches: s
@@ -1155,17 +1350,19 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        let real = match self.resolve_in_project(&root, &path) {
-            Ok(real) => real,
-            Err(e) => {
-                let e = if e.ends_with("no such file") { wit::Error::NotFound(e) } else { wit::Error::Invalid(e) };
-                return Ok(Err(e));
+        Ok(self.trace_host("workspace.read-file", |this| {
+            let real = match this.resolve_in_project(&root, &path) {
+                Ok(real) => real,
+                Err(e) => {
+                    let e = if e.ends_with("no such file") { wit::Error::NotFound(e) } else { wit::Error::Invalid(e) };
+                    return Err(e);
+                }
+            };
+            if let Some(text) = this.host.buffer_text(&real) {
+                return Ok(text);
             }
-        };
-        if let Some(text) = self.host.buffer_text(&real) {
-            return Ok(Ok(text));
-        }
-        Ok(sandbox::read_text(&real).map_err(wit::Error::Failed))
+            sandbox::read_text(&real).map_err(wit::Error::Failed)
+        }))
     }
 
     fn read_bytes(&mut self, this: Resource<ProjectRes>, path: String) -> Fallible<Vec<u8>> {
@@ -1173,15 +1370,17 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        let real = match self.resolve_in_project(&root, &path) {
-            Ok(real) => real,
-            Err(e) => {
-                let e = if e.ends_with("no such file") { wit::Error::NotFound(e) } else { wit::Error::Invalid(e) };
-                return Ok(Err(e));
-            }
-        };
-        // The bytes on disk: an unsaved text buffer does not apply, binary files are the point.
-        Ok(sandbox::read_bytes(&real).map_err(wit::Error::Failed))
+        Ok(self.trace_host("workspace.read-bytes", |this| {
+            let real = match this.resolve_in_project(&root, &path) {
+                Ok(real) => real,
+                Err(e) => {
+                    let e = if e.ends_with("no such file") { wit::Error::NotFound(e) } else { wit::Error::Invalid(e) };
+                    return Err(e);
+                }
+            };
+            // The bytes on disk: an unsaved text buffer does not apply, binary files are the point.
+            sandbox::read_bytes(&real).map_err(wit::Error::Failed)
+        }))
     }
 
     fn exists(&mut self, this: Resource<ProjectRes>, path: String) -> Fallible<bool> {
@@ -1189,22 +1388,20 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        match self.inside_project(&root, &path) {
-            Err(e) => Ok(Err(wit::Error::Invalid(e))),
-            Ok(false) => {
-                Ok(Err(wit::Error::Invalid(format!("{path}: access outside the project root is not allowed"))))
-            }
+        Ok(self.trace_host("workspace.exists", |this| match this.inside_project(&root, &path) {
+            Err(e) => Err(wit::Error::Invalid(e)),
+            Ok(false) => Err(wit::Error::Invalid(format!("{path}: access outside the project root is not allowed"))),
             Ok(true) => {
                 let requested = Path::new(&path);
                 let joined =
                     |root: &Path| if requested.is_absolute() { requested.to_path_buf() } else { root.join(requested) };
                 let mut exists = joined(&root).exists();
                 if !exists && !requested.is_absolute() {
-                    exists = self.host.member_roots(&root).iter().any(|root| joined(root).exists());
+                    exists = this.host.member_roots(&root).iter().any(|root| joined(root).exists());
                 }
-                Ok(Ok(exists))
+                Ok(exists)
             }
-        }
+        }))
     }
 
     fn stat(&mut self, this: Resource<ProjectRes>, path: String) -> Fallible<workspace::FileStat> {
@@ -1212,14 +1409,16 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        let real = match self.resolve_in_project(&root, &path) {
-            Ok(real) => real,
-            Err(e) => {
-                let e = if e.ends_with("no such file") { wit::Error::NotFound(e) } else { wit::Error::Invalid(e) };
-                return Ok(Err(e));
-            }
-        };
-        Ok(file_stat(&real, &path))
+        Ok(self.trace_host("workspace.stat", |this| {
+            let real = match this.resolve_in_project(&root, &path) {
+                Ok(real) => real,
+                Err(e) => {
+                    let e = if e.ends_with("no such file") { wit::Error::NotFound(e) } else { wit::Error::Invalid(e) };
+                    return Err(e);
+                }
+            };
+            file_stat(&real, &path)
+        }))
     }
 
     fn find_files(&mut self, this: Resource<ProjectRes>, glob: String, limit: u32) -> Fallible<Vec<String>> {
@@ -1228,7 +1427,9 @@ impl workspace::HostProject for StoreData {
         }
         let root = self.table.get(&this)?.root.clone();
         let deadline = Instant::now() + self.io_timeout();
-        let result = self.host.find_files(&root, &glob, limit.min(MAX_FIND) as usize, &self.cancel.token(), deadline);
+        let result = self.trace_host("workspace.find-files", |this| {
+            this.host.find_files(&root, &glob, limit.min(MAX_FIND) as usize, &this.cancel.token(), deadline)
+        });
         if result.is_err() {
             self.grant_io_error_grace();
         }
@@ -1247,10 +1448,12 @@ impl workspace::HostProject for StoreData {
         if query.len() > 256 {
             return Ok(Err(wit::Error::Invalid("symbol query exceeds 256 UTF-8 bytes".into())));
         }
-        let root = &self.table.get(&this)?.root;
+        let root = self.table.get(&this)?.root.clone();
+        let deadline = self.deadline;
         Ok(self
-            .host
-            .symbols(root, &query, limit.min(1000) as usize, &self.cancel.token(), self.deadline)
+            .trace_host("workspace.symbols", |this| {
+                this.host.symbols(&root, &query, limit.min(1000) as usize, &this.cancel.token(), deadline)
+            })
             .map(|symbols| {
                 symbols
                     .into_iter()
@@ -1276,17 +1479,19 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(too_much_to_write(&path)));
         }
         let root = self.table.get(&this)?.root.clone();
-        let real = match self.resolve_writable_in_project(&root, &path) {
-            Ok(real) => real,
-            Err(e) => return Ok(Err(wit::Error::Invalid(e))),
-        };
-        // The directories it goes in are created, like a new file in the project view.
-        if let Some(parent) = real.parent()
-            && let Err(e) = std::fs::create_dir_all(parent)
-        {
-            return Ok(Err(wit::Error::Failed(format!("{path}: {e}"))));
-        }
-        Ok(self.host.write_text_file(&real, &text).map_err(to_wit))
+        Ok(self.trace_host("workspace.write-file", |this| {
+            let real = match this.resolve_writable_in_project(&root, &path) {
+                Ok(real) => real,
+                Err(e) => return Err(wit::Error::Invalid(e)),
+            };
+            // The directories it goes in are created, like a new file in the project view.
+            if let Some(parent) = real.parent()
+                && let Err(e) = std::fs::create_dir_all(parent)
+            {
+                return Err(wit::Error::Failed(format!("{path}: {e}")));
+            }
+            this.host.write_text_file(&real, &text).map_err(to_wit)
+        }))
     }
 
     fn generation(&mut self, this: Resource<ProjectRes>) -> Fallible<u64> {
@@ -1328,6 +1533,29 @@ impl editor::Host for StoreData {
             None => None,
         };
         Ok(self.host.refresh_line_markers(root, path.as_deref()).map_err(to_wit))
+    }
+
+    fn refresh_rendered_docs(&mut self, project: Resource<ProjectRes>, path: Option<String>) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("editor.refresh-rendered-docs", 25) {
+            return Ok(Err(to_wit(e)));
+        }
+        let root = &self.table.get(&project)?.root;
+        // Like refresh-line-markers: the signal needs no read grant and probes no files.
+        let path = match path {
+            Some(path) => {
+                let relative = Path::new(&path);
+                if path.is_empty()
+                    || path.len() > 4096
+                    || path.contains('\0')
+                    || !relative.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+                {
+                    return Ok(Err(wit::Error::Invalid("expected a project-relative file path".into())));
+                }
+                Some(root.join(relative.components().collect::<PathBuf>()))
+            }
+            None => None,
+        };
+        Ok(self.host.refresh_rendered_docs(root, path.as_deref()).map_err(to_wit))
     }
 
     fn document_at(&mut self, project: Resource<ProjectRes>, path: String) -> Fallible<editor::Document> {
@@ -1602,6 +1830,33 @@ impl invocation::HostInvocation for StoreData {
         }))
     }
 
+    fn git_action_commits(
+        &mut self,
+        _this: Resource<InvocationRes>,
+    ) -> wasmtime::Result<Vec<invocation::GitActionCommit>> {
+        if self.require(Capability::VcsRead).is_err()
+            || self.host.require_api("invocation.git-action-commits", 26).is_err()
+        {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .invocation
+            .git_action
+            .as_ref()
+            .map(|context| {
+                context
+                    .commits
+                    .iter()
+                    .map(|commit| invocation::GitActionCommit {
+                        repository: commit.repository.clone(),
+                        hash: commit.hash.clone(),
+                        subject: commit.subject.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
     fn drop(&mut self, rep: Resource<InvocationRes>) -> wasmtime::Result<()> {
         // Owned by the host for the duration of the call.
         let _ = rep;
@@ -1619,10 +1874,11 @@ impl vcs::Host for StoreData {
         if let Err(e) = self.require(Capability::VcsRead) {
             return Ok(Err(e));
         }
-        let root = &self.table.get(&project)?.root;
+        let root = self.table.get(&project)?.root.clone();
         Ok(self
-            .host
-            .vcs_log(root, path.as_deref(), limit.min(1000), &self.cancel.token())
+            .trace_host("vcs.log", |this| {
+                this.host.vcs_log(&root, path.as_deref(), limit.min(1000), &this.cancel.token())
+            })
             .map(|v| {
                 v.into_iter()
                     .map(|c| vcs::CommitInfo {
@@ -1643,10 +1899,9 @@ impl vcs::Host for StoreData {
         if let Err(e) = self.require(Capability::VcsRead) {
             return Ok(Err(e));
         }
-        let root = &self.table.get(&project)?.root;
+        let root = self.table.get(&project)?.root.clone();
         Ok(self
-            .host
-            .vcs_blame(self.client(), root, &path)
+            .trace_host("vcs.blame", |this| this.host.vcs_blame(this.client(), &root, &path))
             .map(|v| {
                 v.into_iter()
                     .map(|c| vcs::BlameLine {
@@ -1669,8 +1924,12 @@ impl vcs::Host for StoreData {
         if let Err(e) = self.require(Capability::VcsRead) {
             return Ok(Err(e));
         }
-        let root = &self.table.get(&project)?.root;
-        Ok(self.host.vcs_diff(root, path.as_deref(), against.as_deref(), &self.cancel.token()).map_err(to_wit))
+        let root = self.table.get(&project)?.root.clone();
+        Ok(self
+            .trace_host("vcs.diff", |this| {
+                this.host.vcs_diff(&root, path.as_deref(), against.as_deref(), &this.cancel.token())
+            })
+            .map_err(to_wit))
     }
 
     fn status(&mut self, project: Resource<ProjectRes>) -> Fallible<Option<vcs::RepositoryStatus>> {
@@ -1708,6 +1967,24 @@ impl vcs::Host for StoreData {
         let root = self.table.get(&project)?.root.clone();
         let token = self.cancel.token();
         Ok(self.host.vcs_fetch(&root, &token).map_err(to_wit))
+    }
+
+    fn mark_resolved(&mut self, project: Resource<ProjectRes>, path: String) -> Fallible<()> {
+        if let Err(e) = self.require(Capability::VcsWrite) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.host.require_api("vcs.mark-resolved", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let real = match self.resolve_in_project(&root, &path) {
+            Ok(real) => real,
+            Err(e) => {
+                let e = if e.ends_with("no such file") { wit::Error::NotFound(e) } else { wit::Error::Invalid(e) };
+                return Ok(Err(e));
+            }
+        };
+        Ok(self.host.vcs_mark_resolved(self.client(), &root, &real).map_err(to_wit))
     }
 
     fn remotes(&mut self, project: Resource<ProjectRes>) -> Fallible<Vec<(String, String)>> {
@@ -2070,6 +2347,11 @@ impl events::Host for StoreData {
         {
             return Ok(Err(to_wit(e)));
         }
+        if kind == EventKind::ProblemsChangedPaths
+            && let Err(e) = self.host.require_api(kind.name(), 26)
+        {
+            return Ok(Err(to_wit(e)));
+        }
         if matches!(kind, EventKind::AgentLimitsChanged | EventKind::DiffReviewAction)
             && let Err(e) = self.host.require_api(kind.name(), 24)
         {
@@ -2186,7 +2468,7 @@ impl events::Host for StoreData {
         if paths.len() > MAX_WATCHED_PATHS {
             return Ok(Err(wit::Error::Invalid(format!("at most {MAX_WATCHED_PATHS} watched paths"))));
         }
-        let real_project = dunce::canonicalize(&project).unwrap_or_else(|_| project.clone());
+        let real_project = ide_core::canonicalize(&project).unwrap_or_else(|_| project.clone());
         let mut resolved = Vec::with_capacity(paths.len());
         for path in &paths {
             let real = match self.granted_file(path) {
@@ -2217,6 +2499,37 @@ const MAX_WATCHED_PATHS: usize = 32;
 const MIN_TIMER_MS: u32 = 250;
 const MAX_TIMER_MS: u32 = 24 * 60 * 60 * 1000;
 
+impl call_budget::Host for StoreData {
+    fn remaining(&mut self) -> wasmtime::Result<call_budget::Budget> {
+        Ok(call_budget_at(self.caller_deadline, self.deadline, Instant::now()))
+    }
+}
+
+fn call_budget_at(caller: CallerDeadline, deadline: Instant, now: Instant) -> call_budget::Budget {
+    let ms = |at: Instant| u32::try_from(at.saturating_duration_since(now).as_millis()).unwrap_or(u32::MAX);
+    let interrupt = match caller {
+        CallerDeadline::Bounded(at) => deadline.min(at),
+        _ => deadline,
+    };
+    call_budget::Budget { answer_ms: caller.answer_by().map(ms), interrupt_ms: ms(interrupt) }
+}
+
+#[test]
+fn soft_deadlines_count_queue_time_and_expire_without_cutting_execution_short() {
+    let queued = Instant::now();
+    let caller = CallerDeadline::Soft(queued + Duration::from_millis(50));
+    let started = queued + Duration::from_millis(40);
+    let deadline = started + Duration::from_millis(500);
+    let entry = call_budget_at(caller, deadline, started);
+    assert_eq!((entry.answer_ms, entry.interrupt_ms), (Some(10), 500));
+    let late = call_budget_at(caller, deadline, started + Duration::from_millis(11));
+    assert_eq!((late.answer_ms, late.interrupt_ms), (Some(0), 489));
+    let expired = call_budget_at(caller, deadline, deadline + Duration::from_millis(1));
+    assert_eq!((expired.answer_ms, expired.interrupt_ms), (Some(0), 0));
+    let long = call_budget_at(CallerDeadline::None, started + Duration::from_secs(5_000_000), started);
+    assert_eq!((long.answer_ms, long.interrupt_ms), (None, u32::MAX));
+}
+
 impl tasks::Host for StoreData {
     fn begin(&mut self, title: String, cancellable: bool) -> wasmtime::Result<Resource<TaskRes>> {
         let token = self.cancel.token();
@@ -2224,7 +2537,20 @@ impl tasks::Host for StoreData {
         self.open_tasks.push(id);
         // The call may now run for the background budget.
         self.renew_background(self.call_started);
-        self.push(TaskRes { id })
+        self.push(TaskRes::Call(id))
+    }
+
+    fn begin_detached(&mut self, id: String, title: String) -> Fallible<Resource<TaskRes>> {
+        if let Err(e) = self.host.require_api("tasks.begin-detached", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        let Some(client) = self.client() else {
+            return Ok(Err(wit::Error::Invalid("a detached task needs a window".into())));
+        };
+        match self.host.task_begin_detached(client, id, clip(title, MAX_TITLE)) {
+            Ok(id) => self.push(TaskRes::Detached { id, host: self.host.clone(), last_report: None }).map(Ok),
+            Err(e) => Ok(Err(to_wit(e))),
+        }
     }
 }
 
@@ -2236,32 +2562,38 @@ impl tasks::HostTask for StoreData {
         total: Option<u32>,
         message: Option<String>,
     ) -> wasmtime::Result<()> {
-        let id = self.table.get(&this)?.id;
         let now = Instant::now();
-        // A task that is still reporting is still working: the call gets another
-        // background budget, so long work isn't cut off at the first deadline
-        // while a task that goes quiet still is.
-        self.renew_background(now);
-        // At most ~10 updates per second reach the UI.
-        if self.last_report.is_none_or(|t| now.duration_since(t).as_millis() >= 100) || total.is_some_and(|t| done >= t)
-        {
-            self.last_report = Some(now);
+        let (id, last_report) = match self.table.get_mut(&this)? {
+            TaskRes::Call(id) => {
+                let id = *id;
+                self.renew_background(now);
+                (id, &mut self.last_report)
+            }
+            TaskRes::Detached { id, last_report, .. } => (*id, last_report),
+        };
+        // Detached tasks keep their own throttle across calls.
+        if last_report.is_none_or(|t| now.duration_since(t).as_millis() >= 100) || total.is_some_and(|t| done >= t) {
+            *last_report = Some(now);
             self.host.task_report(id, done, total, message.map(|m| clip(m, 256)));
         }
         Ok(())
     }
 
     fn is_cancelled(&mut self, this: Resource<TaskRes>) -> wasmtime::Result<bool> {
-        let id = self.table.get(&this)?.id;
+        let id = match self.table.get(&this)? {
+            TaskRes::Detached { id, .. } => return Ok(self.host.task_cancelled(*id).unwrap_or(true)),
+            TaskRes::Call(id) => *id,
+        };
         // Asking whether to stop is the same sign of life as reporting is.
         self.renew_background(Instant::now());
-        Ok(self.cancel.token().is_cancelled() || self.host.task_cancelled(id))
+        Ok(self.cancel.token().is_cancelled() || self.host.task_cancelled(id).unwrap_or(false))
     }
 
     fn drop(&mut self, rep: Resource<TaskRes>) -> wasmtime::Result<()> {
-        let id = self.table.delete(rep)?.id;
-        self.open_tasks.retain(|t| *t != id);
-        self.host.task_end(id);
+        if let TaskRes::Call(id) = self.table.delete(rep)? {
+            self.open_tasks.retain(|t| *t != id);
+            self.host.task_end(id);
+        }
         Ok(())
     }
 }
@@ -2364,8 +2696,9 @@ fn body_contains_secret_placeholder(body: Option<&[u8]>) -> bool {
 
 impl StoreData {
     /// The host request for `req` once its grants (asking under `net:ask`),
-    /// secrets and body size are checked: shared by `fetch` and `fetch-stream`.
-    fn net_request(&mut self, req: net::Request) -> Result<HttpRequest, wit::Error> {
+    /// secrets and body size are checked: shared by `fetch`, `fetch-stream` and
+    /// `start`. Its timeout is at most `cap`, or the call's remaining budget.
+    fn net_request(&mut self, req: net::Request, cap: Option<Duration>) -> Result<HttpRequest, wit::Error> {
         let capability = net_capability(&req.url).map_err(wit::Error::Invalid)?;
         let mut grants = self.granted.clone();
         if let Err(e) = self.require(capability.clone()) {
@@ -2399,7 +2732,7 @@ impl StoreData {
             url: req.url,
             headers: req.headers.into_iter().map(|h| (h.name, h.value)).collect(),
             body: req.body,
-            timeout: wanted.min(self.io_timeout()),
+            timeout: wanted.min(cap.unwrap_or_else(|| self.io_timeout())),
             grants,
         })
     }
@@ -2407,31 +2740,25 @@ impl StoreData {
 
 impl net::Host for StoreData {
     fn fetch(&mut self, req: net::Request) -> Fallible<net::Response> {
-        let request = match self.net_request(req) {
+        let request = match self.net_request(req, None) {
             Ok(request) => request,
             Err(e) => return Ok(Err(e)),
         };
-        let token = self.cancel.token();
-        let outcome = self.host.fetch(request, &token);
+        let token = self.io_cancel();
+        let outcome = self.trace_host("net.fetch", |this| this.host.fetch(request, &token));
         if outcome.is_err() {
             self.grant_io_error_grace();
         }
-        Ok(outcome
-            .map(|r| net::Response {
-                status: r.status,
-                headers: r.headers.into_iter().map(|(name, value)| net::Header { name, value }).collect(),
-                body: r.body,
-            })
-            .map_err(to_wit))
+        Ok(outcome.map(wit_response).map_err(to_wit))
     }
 
     fn fetch_stream(&mut self, req: net::Request) -> Fallible<Resource<ResponseStreamRes>> {
-        let request = match self.net_request(req) {
+        let request = match self.net_request(req, None) {
             Ok(request) => request,
             Err(e) => return Ok(Err(e)),
         };
-        let token = self.cancel.token();
-        match self.host.fetch_stream(request, &token) {
+        let token = self.io_cancel();
+        match self.trace_host("net.fetch-stream", |this| this.host.fetch_stream(request, &token)) {
             Ok(head) => self
                 .push(ResponseStreamRes {
                     id: head.id,
@@ -2444,6 +2771,26 @@ impl net::Host for StoreData {
                 self.grant_io_error_grace();
                 Ok(Err(to_wit(e)))
             }
+        }
+    }
+
+    fn start(&mut self, req: net::Request, timer: Option<String>) -> Fallible<Resource<PendingResponseRes>> {
+        if let Err(e) = self.host.require_api("net.start", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        if timer.as_ref().is_some_and(|id| id.is_empty() || id.len() > 128 || id.chars().any(char::is_control)) {
+            return Ok(Err(wit::Error::Invalid("timer id must be 1-128 bytes without control characters".into())));
+        }
+        let request = match self.net_request(req, Some(MAX_STARTED_REQUEST)) {
+            Ok(request) => request,
+            Err(e) => return Ok(Err(e)),
+        };
+        let client = self.client().map(str::to_owned);
+        match self.host.fetch_start(request, client.as_deref(), timer) {
+            Ok(id) => {
+                self.push(PendingResponseRes { id, state: PendingState::Running, host: self.host.clone() }).map(Ok)
+            }
+            Err(e) => Ok(Err(to_wit(e))),
         }
     }
 
@@ -2471,7 +2818,7 @@ impl net::Host for StoreData {
         };
         let root = self.table.get(&project)?.root.clone();
         let timeout = WEBSOCKET_HANDSHAKE_TIMEOUT.min(self.io_timeout());
-        match self.host.websocket_connect(&root, request, timeout) {
+        match self.trace_host("net.websocket-connect", |this| this.host.websocket_connect(&root, request, timeout)) {
             Ok(id) => self.push(WebSocketRes { id, host: self.host.clone() }).map(Ok),
             Err(error) => {
                 self.grant_io_error_grace();
@@ -2488,14 +2835,24 @@ impl net::HostWebsocket for StoreData {
 
     fn send(&mut self, this: Resource<WebSocketRes>, bytes: Vec<u8>) -> Fallible<()> {
         let id = self.table.get(&this)?.id;
-        Ok(self.host.websocket_send(id, bytes).map_err(to_wit))
+        Ok(self.trace_host("net.websocket-send", |this| this.host.websocket_send(id, bytes)).map_err(to_wit))
+    }
+
+    fn send_text(&mut self, this: Resource<WebSocketRes>, text: String) -> Fallible<()> {
+        let id = self.table.get(&this)?.id;
+        Ok(self
+            .trace_host("net.websocket-send-text", |this| {
+                this.host
+                    .require_api("net.websocket.send-text", 26)
+                    .and_then(|()| this.host.websocket_send_text(id, text))
+            })
+            .map_err(to_wit))
     }
 
     fn drain(&mut self, this: Resource<WebSocketRes>, limit: u32) -> Fallible<net::WebsocketBatch> {
         let id = self.table.get(&this)?.id;
         Ok(self
-            .host
-            .websocket_drain(id, limit as usize)
+            .trace_host("net.websocket-drain", |this| this.host.websocket_drain(id, limit as usize))
             .map(|batch| net::WebsocketBatch { messages: batch.messages, closed: batch.closed })
             .map_err(to_wit))
     }
@@ -2530,7 +2887,9 @@ impl net::HostResponseStream for StoreData {
         let id = self.table.get(&this)?.id;
         let timeout = Duration::from_millis(u64::from(timeout_ms)).min(self.io_timeout());
         let max = (max_bytes as usize).min(1 << 20);
-        let outcome = self.host.http_stream_read(id, max, timeout, &self.cancel.token());
+        let cancel = self.io_cancel();
+        let outcome =
+            self.trace_host("net.http-stream-read", |this| this.host.http_stream_read(id, max, timeout, &cancel));
         if outcome.is_err() {
             self.grant_io_error_grace();
         }
@@ -2549,6 +2908,52 @@ impl net::HostResponseStream for StoreData {
     }
 }
 
+impl net::HostPendingResponse for StoreData {
+    fn id(&mut self, this: Resource<PendingResponseRes>) -> wasmtime::Result<u64> {
+        Ok(self.table.get(&this)?.id)
+    }
+
+    fn poll(
+        &mut self,
+        this: Resource<PendingResponseRes>,
+    ) -> wasmtime::Result<Option<Result<net::Response, wit::Error>>> {
+        let pending = self.table.get_mut(&this)?;
+        match pending.state {
+            PendingState::Taken => {
+                return Ok(Some(Err(wit::Error::Invalid("the outcome of this request was already taken".into()))));
+            }
+            PendingState::Cancelled => return Ok(Some(Err(wit::Error::Cancelled))),
+            PendingState::Running => {}
+        }
+        // An error of its own: the host no longer has the request.
+        let Some(outcome) = pending.host.fetch_poll(pending.id).transpose() else { return Ok(None) };
+        pending.state = PendingState::Taken;
+        Ok(Some(outcome.and_then(|r| r).map(wit_response).map_err(to_wit)))
+    }
+
+    fn cancel(&mut self, this: Resource<PendingResponseRes>) -> wasmtime::Result<()> {
+        let pending = self.table.get_mut(&this)?;
+        if pending.state == PendingState::Running {
+            pending.host.fetch_cancel(pending.id);
+            pending.state = PendingState::Cancelled;
+        }
+        Ok(())
+    }
+
+    fn drop(&mut self, this: Resource<PendingResponseRes>) -> wasmtime::Result<()> {
+        self.table.delete(this)?;
+        Ok(())
+    }
+}
+
+fn wit_response(r: crate::HttpResponse) -> net::Response {
+    net::Response {
+        status: r.status,
+        headers: r.headers.into_iter().map(|(name, value)| net::Header { name, value }).collect(),
+        body: r.body,
+    }
+}
+
 impl secrets::Host for StoreData {
     fn set(&mut self, name: String, value: String) -> Fallible<()> {
         if let Err(e) = self.require(Capability::Secrets) {
@@ -2557,16 +2962,17 @@ impl secrets::Host for StoreData {
         if name.len() > 128 || value.len() > 64 << 10 {
             return Ok(Err(wit::Error::Invalid("secret name or value too long".into())));
         }
-        Ok(self.host.secret_set(&name, Some(&value)).map_err(to_wit))
+        Ok(self.trace_host("secrets.set", |this| this.host.secret_set(&name, Some(&value))).map_err(to_wit))
     }
     fn delete(&mut self, name: String) -> Fallible<()> {
         if let Err(e) = self.require(Capability::Secrets) {
             return Ok(Err(e));
         }
-        Ok(self.host.secret_set(&name, None).map_err(to_wit))
+        Ok(self.trace_host("secrets.delete", |this| this.host.secret_set(&name, None)).map_err(to_wit))
     }
     fn is_set(&mut self, name: String) -> wasmtime::Result<bool> {
-        Ok(self.granted.iter().any(|g| g.covers(&Capability::Secrets)) && self.host.secret_is_set(&name))
+        Ok(self.granted.iter().any(|g| g.covers(&Capability::Secrets))
+            && self.trace_host("secrets.is-set", |this| this.host.secret_is_set(&name)))
     }
 }
 
@@ -2636,7 +3042,8 @@ impl process::Host for StoreData {
         let cwd = self.cwd_of(cwd)?;
         let token = self.cancel.token();
         let timeout = self.io_timeout();
-        let outcome = self.host.run_process(cmd, cwd.as_deref(), stdin, &token, timeout);
+        let outcome =
+            self.trace_host("process.run", |this| this.host.run_process(cmd, cwd.as_deref(), stdin, &token, timeout));
         if outcome.is_err() {
             self.grant_io_error_grace();
         }
@@ -2656,7 +3063,9 @@ impl process::Host for StoreData {
         let cwd = self.cwd_of(cwd)?;
         let token = self.cancel.token();
         let timeout = self.io_timeout();
-        let outcome = self.host.run_process(cmd, cwd.as_deref(), stdin, &token, timeout);
+        let outcome = self.trace_host("process.run-command", |this| {
+            this.host.run_process(cmd, cwd.as_deref(), stdin, &token, timeout)
+        });
         if outcome.is_err() {
             self.grant_io_error_grace();
         }
@@ -2669,7 +3078,9 @@ impl process::Host for StoreData {
             Err(e) => return Ok(Err(e)),
         };
         let cwd = self.cwd_of(cwd)?;
-        let id = match self.host.start_process(cmd, cwd.as_deref(), self.invocation.client.as_deref()) {
+        let id = match self.trace_host("process.start", |this| {
+            this.host.start_process(cmd, cwd.as_deref(), this.invocation.client.as_deref())
+        }) {
             Ok(id) => id,
             Err(e) => return Ok(Err(to_wit(e))),
         };
@@ -2722,14 +3133,17 @@ impl process::HostChild for StoreData {
     fn poll(&mut self, this: Resource<ChildRes>, max_bytes: u32) -> Fallible<process::Chunk> {
         let id = self.table.get(&this)?.id;
         let max = (max_bytes as usize).min(MAX_CHUNK);
-        Ok(self.host.poll_process(id, max).map(to_chunk).map_err(to_wit))
+        Ok(self.trace_host("process.poll", |this| this.host.poll_process(id, max)).map(to_chunk).map_err(to_wit))
     }
 
     fn wait(&mut self, this: Resource<ChildRes>, timeout_ms: u32) -> Fallible<process::Chunk> {
         let id = self.table.get(&this)?.id;
         let timeout = Duration::from_millis(u64::from(timeout_ms)).min(self.remaining());
         let token = self.cancel.token();
-        Ok(self.host.wait_process(id, MAX_CHUNK, timeout, &token).map(to_chunk).map_err(to_wit))
+        Ok(self
+            .trace_host("process.wait", |this| this.host.wait_process(id, MAX_CHUNK, timeout, &token))
+            .map(to_chunk)
+            .map_err(to_wit))
     }
 
     fn write(&mut self, this: Resource<ChildRes>, text: String) -> Fallible<()> {
@@ -2737,7 +3151,10 @@ impl process::HostChild for StoreData {
             return Ok(Err(wit::Error::Invalid(format!("at most {MAX_STDIN_BYTES} bytes at a time"))));
         }
         let id = self.table.get(&this)?.id;
-        Ok(self.host.write_process(id, &text, &self.cancel.token(), self.remaining()).map_err(to_wit))
+        let remaining = self.remaining();
+        Ok(self
+            .trace_host("process.write", |this| this.host.write_process(id, &text, &this.cancel.token(), remaining))
+            .map_err(to_wit))
     }
 
     fn close_stdin(&mut self, this: Resource<ChildRes>) -> Fallible<()> {
@@ -3110,7 +3527,31 @@ impl views::Host for StoreData {
         Ok(self
             .host
             .require_api("views.open-review-diff", 24)
-            .and_then(|()| self.open_diff_review(diff.into(), key, path, review.into()))
+            .and_then(|()| self.open_diff_review(diff.into(), key, path, review.into(), None))
+            .map_err(to_wit))
+    }
+
+    fn open_review_diff_at(
+        &mut self,
+        diff: views::FileDiff,
+        key: String,
+        path: String,
+        review: views::DiffReview,
+        line: u32,
+        side: views::ReviewSide,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require_presentation_window() {
+            return Ok(Err(e));
+        }
+        let side = match side {
+            views::ReviewSide::Left => crate::ReviewSide::Left,
+            views::ReviewSide::Right => crate::ReviewSide::Right,
+        };
+        let at = crate::DiffPosition { line, side };
+        Ok(self
+            .host
+            .require_api("views.open-review-diff-at", 25)
+            .and_then(|()| self.open_diff_review(diff.into(), key, path, review.into(), Some(at)))
             .map_err(to_wit))
     }
 
@@ -3216,7 +3657,11 @@ impl views::Host for StoreData {
             return Ok(Err(wit::Error::Invalid("requires an open project window".into())));
         }
         let client = self.invocation.client.clone();
-        Ok(self.host.post_view_message(client.as_deref(), &clip(view, 64), message).map_err(to_wit))
+        Ok(self
+            .trace_host("views.post-message", |this| {
+                this.host.post_view_message(client.as_deref(), &clip(view, 64), message)
+            })
+            .map_err(to_wit))
     }
 
     fn open_terminal(&mut self, title: String, program: String, args: Vec<String>) -> Fallible<()> {
@@ -3300,8 +3745,10 @@ impl views::Host for StoreData {
         if let Err(msg) = validate_web_tab(&tab) {
             return Ok(Err(wit::Error::Invalid(msg)));
         }
-        let client = self.invocation.client.as_deref().unwrap();
-        Ok(self.host.open_web_tab(client, tab).map_err(to_wit))
+        let client = self.invocation.client.clone();
+        Ok(self
+            .trace_host("views.open-web-tab", |this| this.host.open_web_tab(client.as_deref().unwrap(), tab))
+            .map_err(to_wit))
     }
 
     fn update_web_tab(&mut self, tab_id: String, key: String, patch: views::WebTabPatch) -> Fallible<()> {
@@ -3322,7 +3769,11 @@ impl views::Host for StoreData {
             return Ok(Err(wit::Error::Invalid(msg)));
         }
         let client = self.invocation.client.clone();
-        Ok(self.host.update_web_tab(client.as_deref(), &tab_id, &key, patch).map_err(to_wit))
+        Ok(self
+            .trace_host("views.update-web-tab", |this| {
+                this.host.update_web_tab(client.as_deref(), &tab_id, &key, patch)
+            })
+            .map_err(to_wit))
     }
 
     fn set_web_tab_badge(
@@ -3420,14 +3871,18 @@ impl views::Host for StoreData {
             return Ok(Err(wit::Error::Invalid(msg)));
         }
         let client = self.invocation.client.clone();
-        Ok(self.host.post_tab_message(client.as_deref(), &tab_id, &key, message).map_err(to_wit))
+        Ok(self
+            .trace_host("views.post-tab-message", |this| {
+                this.host.post_tab_message(client.as_deref(), &tab_id, &key, message)
+            })
+            .map_err(to_wit))
     }
 }
 
 impl settings::Host for StoreData {
     fn get(&mut self, key: String) -> wasmtime::Result<Option<String>> {
         let root = if self.invocation.global_settings { None } else { self.invocation.workspace_root.clone() };
-        Ok(self.host.setting(root.as_deref(), &clip(key, 128)))
+        Ok(self.trace_host("settings.get", |this| this.host.setting(root.as_deref(), &clip(key, 128))))
     }
 
     fn open(&mut self, page: Option<String>) -> Fallible<()> {
@@ -3489,110 +3944,110 @@ impl From<sandbox::Refusal> for wit::Error {
 /// `fs.write:<path>` grants.
 impl fs::Host for StoreData {
     fn plugin_dir(&mut self) -> Fallible<String> {
-        Ok(self.host.plugin_dir().map(|dir| to_ipc(&dir)).map_err(to_wit))
+        Ok(self.trace_host("fs.plugin-dir", |this| this.host.plugin_dir()).map(|dir| to_ipc(&dir)).map_err(to_wit))
     }
 
     fn read_file(&mut self, path: String) -> Fallible<String> {
-        let real = match self.granted_file(&path) {
-            Ok(real) => real,
-            Err(e) => return Ok(Err(e)),
-        };
-        Ok(self.host.read_text_file(&real, sandbox::MAX_READ_BYTES as usize).map_err(to_wit))
+        Ok(self.trace_host("fs.read-file", |this| {
+            let real = this.granted_file(&path)?;
+            this.host.read_text_file(&real, sandbox::MAX_READ_BYTES as usize).map_err(to_wit)
+        }))
     }
 
     fn read_bytes(&mut self, path: String) -> Fallible<Vec<u8>> {
         use std::io::Read;
-        let real = match self.granted_file(&path) {
-            Ok(real) => real,
-            Err(e) => return Ok(Err(e)),
-        };
-        let max = sandbox::MAX_READ_BYTES;
-        let read = std::fs::File::open(&real).and_then(|file| {
-            let mut bytes = Vec::new();
-            // One byte over: a file that grew past the limit is refused, not truncated.
-            file.take(max + 1).read_to_end(&mut bytes).map(|_| bytes)
-        });
-        Ok(match read {
-            Ok(bytes) if bytes.len() as u64 > max => {
-                Err(wit::Error::Invalid(format!("{path}: larger than {} MiB", max >> 20)))
+        Ok(self.trace_host("fs.read-bytes", |this| {
+            let real = this.granted_file(&path)?;
+            let max = sandbox::MAX_READ_BYTES;
+            let read = std::fs::File::open(&real).and_then(|file| {
+                let mut bytes = Vec::new();
+                // One byte over: a file that grew past the limit is refused, not truncated.
+                file.take(max + 1).read_to_end(&mut bytes).map(|_| bytes)
+            });
+            match read {
+                Ok(bytes) if bytes.len() as u64 > max => {
+                    Err(wit::Error::Invalid(format!("{path}: larger than {} MiB", max >> 20)))
+                }
+                Ok(bytes) => Ok(bytes),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    Err(wit::Error::NotFound(format!("{path}: no such file")))
+                }
+                Err(e) => Err(wit::Error::Failed(format!("{path}: {e}"))),
             }
-            Ok(bytes) => Ok(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                Err(wit::Error::NotFound(format!("{path}: no such file")))
-            }
-            Err(e) => Err(wit::Error::Failed(format!("{path}: {e}"))),
-        })
+        }))
     }
 
     fn stat(&mut self, path: String) -> Fallible<workspace::FileStat> {
-        Ok(self.granted_file(&path).and_then(|real| file_stat(&real, &path)))
+        Ok(self.trace_host("fs.stat", |this| this.granted_file(&path).and_then(|real| file_stat(&real, &path))))
     }
 
     fn read_range(&mut self, path: String, offset: u64, max: u32) -> Fallible<fs::ByteRange> {
         use std::io::{Error, ErrorKind, Read, Seek, SeekFrom};
 
-        let real = match self.granted_file(&path) {
-            Ok(real) => real,
-            Err(e) => return Ok(Err(e)),
-        };
-        let read = std::fs::metadata(&real).and_then(|meta| {
-            if !meta.is_file() {
-                return Err(Error::new(ErrorKind::InvalidInput, "not a file"));
-            }
-            let mut file = std::fs::File::open(real)?;
-            let size = file.metadata()?.len();
-            let offset = offset.min(size);
-            let len = u64::from(max).min(sandbox::MAX_READ_BYTES).min(size - offset);
-            file.seek(SeekFrom::Start(offset))?;
-            let mut data = Vec::with_capacity(len as usize);
-            file.take(len).read_to_end(&mut data)?;
-            Ok(fs::ByteRange { offset, data, size })
-        });
-        Ok(read.map_err(|e| match e.kind() {
-            ErrorKind::InvalidInput => wit::Error::Invalid(format!("{path}: {e}")),
-            ErrorKind::NotFound => wit::Error::NotFound(format!("{path}: no such file")),
-            _ => wit::Error::Failed(format!("{path}: {e}")),
+        Ok(self.trace_host("fs.read-range", |this| {
+            let real = this.granted_file(&path)?;
+            let read = std::fs::metadata(&real).and_then(|meta| {
+                if !meta.is_file() {
+                    return Err(Error::new(ErrorKind::InvalidInput, "not a file"));
+                }
+                let mut file = std::fs::File::open(real)?;
+                let size = file.metadata()?.len();
+                let offset = offset.min(size);
+                let len = u64::from(max).min(sandbox::MAX_READ_BYTES).min(size - offset);
+                file.seek(SeekFrom::Start(offset))?;
+                let mut data = Vec::with_capacity(len as usize);
+                file.take(len).read_to_end(&mut data)?;
+                Ok(fs::ByteRange { offset, data, size })
+            });
+            read.map_err(|e| match e.kind() {
+                ErrorKind::InvalidInput => wit::Error::Invalid(format!("{path}: {e}")),
+                ErrorKind::NotFound => wit::Error::NotFound(format!("{path}: no such file")),
+                _ => wit::Error::Failed(format!("{path}: {e}")),
+            })
         }))
     }
 
     fn read_dir(&mut self, path: String) -> Fallible<Vec<fs::DirEntry>> {
-        let real = match self.granted_file(&path) {
-            Ok(real) => real,
-            Err(e) => return Ok(Err(e)),
-        };
-        let read = match std::fs::read_dir(&real) {
-            Ok(read) => read,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Err(wit::Error::NotFound(format!("{path}: no such directory"))));
-            }
-            Err(_) if real.is_file() => return Ok(Err(wit::Error::Invalid(format!("{path}: not a directory")))),
-            Err(e) => return Ok(Err(wit::Error::Failed(format!("{path}: {e}")))),
-        };
-        let mut entries: Vec<fs::DirEntry> = read
-            .flatten()
-            .take(sandbox::MAX_LIST_ENTRIES)
-            .map(|e| fs::DirEntry {
-                name: e.file_name().to_string_lossy().into_owned(),
-                kind: e.file_type().map_or(workspace::FileKind::Other, file_kind),
-            })
-            .collect();
-        // Sorted, so what a plugin picks doesn't depend on the disk's order.
-        entries.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(Ok(entries))
+        Ok(self.trace_host("fs.read-dir", |this| {
+            let real = this.granted_file(&path)?;
+            let read = match std::fs::read_dir(&real) {
+                Ok(read) => read,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(wit::Error::NotFound(format!("{path}: no such directory")));
+                }
+                Err(_) if real.is_file() => return Err(wit::Error::Invalid(format!("{path}: not a directory"))),
+                Err(e) => return Err(wit::Error::Failed(format!("{path}: {e}"))),
+            };
+            let mut entries: Vec<fs::DirEntry> = read
+                .flatten()
+                .take(sandbox::MAX_LIST_ENTRIES)
+                .map(|e| fs::DirEntry {
+                    name: e.file_name().to_string_lossy().into_owned(),
+                    kind: e.file_type().map_or(workspace::FileKind::Other, file_kind),
+                })
+                .collect();
+            // Sorted, so what a plugin picks doesn't depend on the disk's order.
+            entries.sort_by(|a, b| a.name.cmp(&b.name));
+            Ok(entries)
+        }))
     }
 
     fn write_file(&mut self, path: String, text: String) -> Fallible<()> {
         if text.len() > sandbox::MAX_WRITE_BYTES {
             return Ok(Err(too_much_to_write(&path)));
         }
-        Ok(self.writable_file(&path).and_then(|real| self.host.write_text_file(&real, &text).map_err(to_wit)))
+        Ok(self.trace_host("fs.write-file", |this| {
+            this.writable_file(&path).and_then(|real| this.host.write_text_file(&real, &text).map_err(to_wit))
+        }))
     }
 
     fn write_bytes(&mut self, path: String, bytes: Vec<u8>) -> Fallible<()> {
         if bytes.len() > sandbox::MAX_WRITE_BYTES {
             return Ok(Err(too_much_to_write(&path)));
         }
-        Ok(self.writable_file(&path).and_then(|real| self.host.write_bytes_file(&real, &bytes).map_err(to_wit)))
+        Ok(self.trace_host("fs.write-bytes", |this| {
+            this.writable_file(&path).and_then(|real| this.host.write_bytes_file(&real, &bytes).map_err(to_wit))
+        }))
     }
 }
 
@@ -3820,13 +4275,19 @@ impl From<bindings::openidea::plugin::views::ContentTab> for crate::ContentTab {
 
 impl From<bindings::openidea::plugin::views::ContentDiff> for crate::ContentDiff {
     fn from(v: bindings::openidea::plugin::views::ContentDiff) -> Self {
-        Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title }
+        let mut diff =
+            Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title };
+        diff.clip_labels();
+        diff
     }
 }
 
 impl From<bindings::openidea::plugin::views::FileDiff> for crate::FileDiff {
     fn from(v: bindings::openidea::plugin::views::FileDiff) -> Self {
-        Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title }
+        let mut diff =
+            Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title };
+        diff.clip_labels();
+        diff
     }
 }
 
@@ -4347,6 +4808,28 @@ impl StoreData {
     }
 }
 
+fn decoration_font(font: bindings::openidea::plugin::decorations::DecorationFont) -> crate::DecorationFont {
+    use bindings::openidea::plugin::decorations as w;
+    crate::DecorationFont {
+        family: font.family.map(|f| match f {
+            w::DecorationFontFamily::Editor => crate::DecorationFontFamily::Editor,
+            w::DecorationFontFamily::Monospace => crate::DecorationFontFamily::Monospace,
+            w::DecorationFontFamily::Ui => crate::DecorationFontFamily::Ui,
+        }),
+        size_percent: font.size_percent,
+        weight: font.weight.map(|weight| match weight {
+            w::DecorationFontWeight::Normal => crate::DecorationFontWeight::Normal,
+            w::DecorationFontWeight::Medium => crate::DecorationFontWeight::Medium,
+            w::DecorationFontWeight::Semibold => crate::DecorationFontWeight::Semibold,
+            w::DecorationFontWeight::Bold => crate::DecorationFontWeight::Bold,
+        }),
+        style: font.style.map(|style| match style {
+            w::DecorationFontStyle::Normal => crate::DecorationFontStyle::Normal,
+            w::DecorationFontStyle::Italic => crate::DecorationFontStyle::Italic,
+        }),
+    }
+}
+
 impl bindings::openidea::plugin::decorations::Host for StoreData {
     fn set(
         &mut self,
@@ -4364,6 +4847,8 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 markdown_hover: None,
                 colors: None,
                 actions: vec![],
+                label: None,
+                font: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4384,6 +4869,8 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 markdown_hover: d.markdown_hover,
                 colors: None,
                 actions: vec![],
+                label: None,
+                font: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4406,6 +4893,8 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                     .colors
                     .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
                 actions: vec![],
+                label: None,
+                font: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4441,6 +4930,105 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                         argument: a.argument,
                     })
                     .collect(),
+                label: None,
+                font: None,
+            })
+            .collect();
+        self.replace_decorations(path, set_id, items)
+    }
+    fn set_labels(
+        &mut self,
+        path: String,
+        set_id: String,
+        items: Vec<bindings::openidea::plugin::decorations::InlineLabel>,
+    ) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("decorations.set-labels", 25) {
+            return Ok(Err(to_wit(e)));
+        }
+        let items = items
+            .into_iter()
+            .map(|d| {
+                let at = pos(d.position);
+                crate::Decoration {
+                    range: ide_core::Range::new(at, at),
+                    style: String::new(),
+                    hover: None,
+                    after: None,
+                    markdown_hover: None,
+                    colors: d
+                        .colors
+                        .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
+                    actions: vec![],
+                    label: Some(d.text),
+                    font: None,
+                }
+            })
+            .collect();
+        self.replace_decorations(path, set_id, items)
+    }
+    fn set_fonts(
+        &mut self,
+        path: String,
+        set_id: String,
+        items: Vec<bindings::openidea::plugin::decorations::FontDecoration>,
+    ) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("decorations.set-fonts", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        let items = items
+            .into_iter()
+            .map(|d| crate::Decoration {
+                range: core_range(d.range),
+                style: d.style,
+                hover: d.hover,
+                after: d.after,
+                markdown_hover: d.markdown_hover,
+                colors: d
+                    .colors
+                    .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
+                actions: d
+                    .actions
+                    .into_iter()
+                    .map(|a| crate::CardAction {
+                        icon: a.icon,
+                        label: a.label,
+                        tooltip: a.tooltip,
+                        command: a.command,
+                        argument: a.argument,
+                    })
+                    .collect(),
+                label: None,
+                font: d.font.map(decoration_font),
+            })
+            .collect();
+        self.replace_decorations(path, set_id, items)
+    }
+    fn set_label_fonts(
+        &mut self,
+        path: String,
+        set_id: String,
+        items: Vec<bindings::openidea::plugin::decorations::FontInlineLabel>,
+    ) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("decorations.set-label-fonts", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        let items = items
+            .into_iter()
+            .map(|d| {
+                let at = pos(d.position);
+                crate::Decoration {
+                    range: ide_core::Range::new(at, at),
+                    style: String::new(),
+                    hover: None,
+                    after: None,
+                    markdown_hover: None,
+                    colors: d
+                        .colors
+                        .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
+                    actions: vec![],
+                    label: Some(d.text),
+                    font: d.font.map(decoration_font),
+                }
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -5008,6 +5596,9 @@ impl bindings::openidea::plugin::language_servers::Host for StoreData {
     }
 }
 
+/// The most files in one plugin's script libraries for a project.
+const MAX_SCRIPT_LIBRARIES: usize = 1_000;
+
 impl bindings::openidea::plugin::project_structure::Host for StoreData {
     fn set(
         &mut self,
@@ -5056,6 +5647,29 @@ impl bindings::openidea::plugin::project_structure::Host for StoreData {
                 .collect(),
         };
         Ok(self.host.set_project_structure(&root, structure).map_err(to_wit))
+    }
+
+    fn set_script_libraries(
+        &mut self,
+        project: Resource<ProjectRes>,
+        libraries: bindings::openidea::plugin::project_structure::ScriptLibraries,
+    ) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("project-structure.set-script-libraries", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require(Capability::ProjectStructure) {
+            return Ok(Err(e));
+        }
+        if libraries.files.len() > MAX_SCRIPT_LIBRARIES {
+            return Ok(Err(wit::Error::Invalid(format!("at most {MAX_SCRIPT_LIBRARIES} script library files"))));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let files = match libraries.files.iter().map(|path| self.library_file(&root, path)).collect() {
+            Ok(files) => files,
+            Err(e) => return Ok(Err(e)),
+        };
+        let libraries = crate::ScriptLibraries { files, lib: libraries.lib, shared_globals: libraries.shared_globals };
+        Ok(self.host.set_script_libraries(&root, libraries).map_err(to_wit))
     }
 }
 

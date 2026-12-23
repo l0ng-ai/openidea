@@ -1,4 +1,5 @@
 /** Link detection in terminal lines: URLs and `path:line[:col]` file locations. */
+import { CJK_PUNCTUATION } from "@/platform/urlText";
 
 export type TerminalLink =
   | { kind: "url"; start: number; end: number; text: string; url: string }
@@ -11,7 +12,8 @@ export interface PathCandidate {
   path: string;
 }
 
-const URL_RE = /\b(?:https?|file):\/\/[^\s<>"'`]+/g;
+// A `file://` URL names a file, whose name may hold any punctuation.
+const URL_RE = new RegExp(`\\b(?:https?:\\/\\/[^\\s<>"'\`${CJK_PUNCTUATION}]+|file:\\/\\/[^\\s<>"'\`]+)`, "g");
 
 // `src/main.rs:10:5`, `./a/b.ts:3`, `/abs/x.py:12`, `foo.go(12,3)`, `Foo.kt:22`,
 // and Windows paths: `src\main.rs:10:5`, `.\main.go:5:2`, `C:\p\Program.cs(10,5)`.
@@ -61,7 +63,7 @@ function fileUrlTarget(url: string): { path: string; line?: number; col?: number
   return { path, line: m[2] ? Number(m[2]) : undefined, col: m[3] ? Number(m[3]) : undefined };
 }
 
-export function findTerminalLinks(text: string): TerminalLink[] {
+function scanUrls(text: string): TerminalLink[] {
   const links: TerminalLink[] = [];
   for (const m of text.matchAll(URL_RE)) {
     const url = trimUrl(m[0]);
@@ -73,23 +75,38 @@ export function findTerminalLinks(text: string): TerminalLink[] {
         : { kind: "url", start: m.index, end, text: url, url },
     );
   }
+  return links;
+}
+
+/** Non-file URLs in `text`, for always-on link highlighting that must not scan file locations. */
+export function findUrlLinks(text: string): TerminalLink[] {
+  return scanUrls(text).filter((l) => l.kind === "url");
+}
+
+export function findTerminalLinks(text: string): TerminalLink[] {
+  const links = scanUrls(text);
   const overlaps = (s: number, e: number) => links.some((l) => s < l.end && e > l.start);
-  for (const m of text.matchAll(FILE_RE)) {
-    const start = m.index;
-    if (start > 0 && /[\w/.~-]/.test(text[start - 1]!)) continue;
-    const end = start + m[0].length;
-    if (overlaps(start, end)) continue;
-    const line = Number(m[2] ?? m[4]);
-    const colRaw = m[3] ?? m[5];
-    links.push({
-      kind: "file",
-      start,
-      end,
-      text: m[0],
-      path: m[1]!,
-      line: Number.isFinite(line) ? line : undefined,
-      col: colRaw ? Number(colRaw) : undefined,
-    });
+  // File locations can't span whitespace. Skip long build output without a line number
+  // so FILE_RE doesn't retry the entire remaining path at every character.
+  for (const token of text.matchAll(/\S+/g)) {
+    if (!/[:(]\d/.test(token[0])) continue;
+    for (const m of token[0].matchAll(FILE_RE)) {
+      const start = token.index + m.index;
+      if (start > 0 && /[\w/.~-]/.test(text[start - 1]!)) continue;
+      const end = start + m[0].length;
+      if (overlaps(start, end)) continue;
+      const line = Number(m[2] ?? m[4]);
+      const colRaw = m[3] ?? m[5];
+      links.push({
+        kind: "file",
+        start,
+        end,
+        text: m[0],
+        path: m[1]!,
+        line: Number.isFinite(line) ? line : undefined,
+        col: colRaw ? Number(colRaw) : undefined,
+      });
+    }
   }
   return links.sort((a, b) => a.start - b.start);
 }

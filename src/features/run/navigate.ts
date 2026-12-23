@@ -87,7 +87,7 @@ export async function nameCandidates(target: FileTarget, module?: string | null)
 }
 
 /** The best of `nameCandidates`, reading other files only when none is under the printed path. */
-async function findByName(target: FileTarget, module?: string | null): Promise<string | null> {
+export async function findByName(target: FileTarget, module?: string | null): Promise<string | null> {
   try {
     const { exact, rest } = await namedHits(target, module);
     if (exact.length) return exact[0]!;
@@ -292,9 +292,9 @@ export function debugConsoleUrl(e: { metaKey: boolean; ctrlKey: boolean; shiftKe
   return true;
 }
 
-export async function openUrl(url: string): Promise<void> {
+export async function openUrl(url: string, allowHandlers = false): Promise<void> {
   try {
-    await openExternalUrl(url);
+    await openExternalUrl(url, allowHandlers ? { allowHandlers: true } : undefined);
   } catch (e) {
     notifications().notify({ group: "run", level: "error", title: "Cannot open link", body: String(e) });
   }

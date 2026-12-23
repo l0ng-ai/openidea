@@ -18,6 +18,8 @@ const BUILTIN: &[(&str, &str)] = &[
     ("bat", include_str!("../../../languages/bat.toml")),
     ("blade", include_str!("../../../languages/blade.toml")),
     ("c", include_str!("../../../languages/c.toml")),
+    ("cfml", include_str!("../../../languages/cfml.toml")),
+    ("cfscript", include_str!("../../../languages/cfscript.toml")),
     ("clojure", include_str!("../../../languages/clojure.toml")),
     ("cmake", include_str!("../../../languages/cmake.toml")),
     ("cpp", include_str!("../../../languages/cpp.toml")),
@@ -38,6 +40,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("gitattributes", include_str!("../../../languages/gitattributes.toml")),
     ("gdscript", include_str!("../../../languages/gdscript.toml")),
     ("gdshader", include_str!("../../../languages/gdshader.toml")),
+    ("gleam", include_str!("../../../languages/gleam.toml")),
     ("go", include_str!("../../../languages/go.toml")),
     ("gotmpl", include_str!("../../../languages/gotmpl.toml")),
     ("gherkin", include_str!("../../../languages/gherkin.toml")),
@@ -1296,12 +1299,27 @@ mod tests {
         }
         // No other language starts a PHP server.
         for lang in reg.all() {
-            for server in lang.language_servers.iter().filter(|s| s.joins.is_some()) {
+            for server in lang.language_servers.iter().filter(|s| s.joins.as_deref() == Some("php")) {
                 assert!(["phoxite", "phpantom"].contains(&server.name.as_str()), "{}: {}", lang.id, server.name);
-                assert_eq!(server.joins.as_deref(), Some("php"), "{}", lang.id);
             }
         }
         assert!(php.language_servers.iter().all(|s| s.joins.is_none() && s.files.is_empty()));
+    }
+
+    #[test]
+    fn java_analyzer_reads_spring_configuration_where_it_serves_java() {
+        let reg = reg();
+        let server = |language: &str| {
+            let cfg = reg.get(&LanguageId::new(language)).unwrap();
+            cfg.language_servers.into_iter().find(|s| s.name == "java-analyzer").unwrap()
+        };
+        let (of_yaml, of_java) = (server("yaml"), server("java"));
+        assert_eq!(of_yaml.joins.as_deref(), Some("java"));
+        // The same program and roots as Java's, so one process serves both.
+        assert_eq!(
+            (&of_yaml.command, &of_yaml.args, &of_yaml.root_markers),
+            (&of_java.command, &of_java.args, &of_java.root_markers)
+        );
     }
 
     #[test]
@@ -1571,7 +1589,7 @@ mod tests {
     fn templates_spelt_differently_from_the_project_use_framework_modes() {
         let reg = reg();
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("Develop/shop");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("Develop/shop");
         std::fs::create_dir_all(root.join("node_modules/@angular/core")).unwrap();
         let template = root.join("apps/myapp/src/app/example.component.html");
         std::fs::create_dir_all(template.parent().unwrap()).unwrap();
@@ -1751,6 +1769,10 @@ mod tests {
             ("main.dart", "dart"),
             ("build.zig", "zig"),
             ("main.odin", "odin"),
+            ("main.gleam", "gleam"),
+            ("Application.cfc", "cfml"),
+            ("index.cfm", "cfml"),
+            ("tasks.cfs", "cfscript"),
             ("mix.exs", "elixir"),
             ("Main.hs", "haskell"),
             ("a.ml", "ocaml"),

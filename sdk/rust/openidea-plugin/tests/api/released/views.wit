@@ -1,4 +1,4 @@
-package openidea:plugin@1.24.0;
+package openidea:plugin@1.25.0;
 
 /// Declarative views: tool windows declared
 /// under `[[contributes.views]]` and custom editors under
@@ -160,6 +160,10 @@ interface views {
     /// The key identifies the plugin's revision. Path is display data, never read from disk.
     /// Actions come back only to the owner as diff-review-action events in this window.
     open-review-diff: func(diff: file-diff, key: string, path: string, review: diff-review) -> result<_, error>;
+    /// `open-review-diff` with the viewer scrolled to zero-based `line` of `side`
+    /// (API 1.25), as a review plugin does when opening a file for a comment on that line.
+    /// A line past the end of that side shows its last line.
+    open-review-diff-at: func(diff: file-diff, key: string, path: string, review: diff-review, line: u32, side: review-side) -> result<_, error>;
     /// Replace the threads and permissions, or reject the edit and keep its draft.
     reply-diff-review: func(request-id: string, reply: result<diff-review, string>) -> result<_, error>;
     /// Optional updates to an outstanding action or Save request.

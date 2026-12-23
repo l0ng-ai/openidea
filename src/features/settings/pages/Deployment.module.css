@@ -200,6 +200,10 @@
   gap: var(--space-1);
   padding: 8px 0;
 }
+.groupLabel {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .groupTitle {
   color: var(--fg-subtle);
   padding-bottom: 2px;

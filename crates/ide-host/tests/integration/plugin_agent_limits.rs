@@ -22,7 +22,7 @@ fn fixture() -> PathBuf {
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_usage_limits_enforces_grants_and_delivers_change_events() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir(&root).unwrap();
 
     let host =
@@ -127,7 +127,7 @@ async fn agent_usage_limits_enforces_grants_and_delivers_change_events() {
     assert!(events_after_clear.contains(r#""provider":"codex""#), "unexpected clear payload: {events_after_clear:?}");
 
     // Client-scoped queries must not fall through to another open project's cache.
-    let other_root = dunce::canonicalize(tmp.path()).unwrap().join("other-project");
+    let other_root = ide_core::canonicalize(tmp.path()).unwrap().join("other-project");
     std::fs::create_dir(&other_root).unwrap();
     host.open_project("other", &other_root).unwrap();
     host.project("other").unwrap().agents.set_usage_limits("codex", windows);

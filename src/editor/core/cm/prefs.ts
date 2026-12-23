@@ -11,6 +11,7 @@ import {
   StateEffect,
   StateField,
   type Extension,
+  type SelectionRange,
   type Transaction,
   type TransactionSpec,
 } from "@codemirror/state";
@@ -46,6 +47,7 @@ import { selectionMarks } from "./selectionMarks";
 import { seamlessSelection } from "./selectionLayer";
 import { changeMarkerDisplay, useEditorRegistry } from "@/editor/api";
 import { editorPrefs, gutterIconGroupOn, type EditorExtras } from "@/platform/editorSettings";
+import { reformatOnBrace } from "./reformatOnBrace";
 import { openideaHighlightStyle } from "./highlight";
 import {
   cursorHumpLeft,
@@ -72,6 +74,7 @@ import {
   tabOut,
   templateBrace,
 } from "./smartKeys";
+import { lineLiteralAt } from "./literals";
 import { linkedTags } from "./linkedTags";
 import { textDrag } from "./textDrag";
 import { stringClipboard } from "./stringClipboard";
@@ -220,13 +223,16 @@ export function whitespaceMarks(o: { leading: boolean; inner: boolean; trailing:
 export function marginGuides(columns: readonly number[]): Extension {
   const cols = [...new Set(columns.filter((c) => c > 0 && c < 1000))].sort((a, b) => a - b);
   if (!cols.length) return [];
-  const image = cols
-    .map(
-      (c) =>
-        `linear-gradient(to right, transparent calc(${LINE_INSET}px + ${c}ch), var(--border-right-margin, var(--border)) calc(${LINE_INSET}px + ${c}ch), var(--border-right-margin, var(--border)) calc(${LINE_INSET + 1}px + ${c}ch), transparent calc(${LINE_INSET + 1}px + ${c}ch))`,
-    )
-    .join(", ");
-  return EditorView.contentAttributes.of({ style: `background-image: ${image}` });
+  // 1px layers placed by position, not hard colour stops: WebKit paints a band's colour over the
+  // whole content once the band ends past its right edge (content narrower than the guide).
+  const line = "linear-gradient(var(--border-right-margin, var(--border)), var(--border-right-margin, var(--border)))";
+  const style = [
+    `background-image: ${cols.map(() => line).join(", ")}`,
+    `background-position: ${cols.map((c) => `calc(${LINE_INSET}px + ${c}ch) 0`).join(", ")}`,
+    "background-size: 1px 100%",
+    "background-repeat: no-repeat",
+  ].join("; ");
+  return EditorView.contentAttributes.of({ style });
 }
 
 // --- method separators --------------------------------------------------------
@@ -643,12 +649,28 @@ export function resetAllEditorsFontZoom(): void {
   for (const listener of sharedFontZoomListeners) listener(0, true);
 }
 
+/** Dismisses whichever editor's font zoom indicator is currently visible. */
+export function dismissActiveEditorFontZoom(): void {
+  activeFontZoomListener?.(null);
+  activeFontZoomListener = undefined;
+}
+
 /** Steps font zoom according to `editor.general.wheelZoomScope` (`active` editor by default, or `all` editors). */
-export function stepConfiguredEditorsFontZoom(origin: EditorView, delta: number): void {
+export function stepConfiguredEditorsFontZoom(
+  origin: EditorView,
+  delta: number,
+  options?: { notify?: boolean },
+): boolean {
   const before = origin.state.field(fontZoom, false);
   if (editorPrefs().general.wheelZoomScope === "all") stepAllEditorsFontZoom(origin, delta);
   else stepFontZoom(origin, delta);
-  showFontZoom(origin, before);
+  const after = origin.state.field(fontZoom, false);
+  if (options?.notify === false) {
+    dismissActiveEditorFontZoom();
+  } else {
+    showFontZoom(origin, before);
+  }
+  return after !== undefined && after !== before;
 }
 
 /**
@@ -722,6 +744,32 @@ const noSurround = EditorView.inputHandler.of((view, from, to, text) => {
     selection: EditorSelection.cursor(from + 1),
     userEvent: "input.type",
   });
+  return true;
+});
+
+/**
+ * Typing `<` over a selection wraps it in `<>` in any language, as IDEA does. `closeBrackets()`
+ * can't: with `<` in its bracket list it would also pair the `<` of a comparison. A selected
+ * operator (`>=`, `!=`) is replaced instead, except in a string or comment.
+ */
+const surroundWithAngles = EditorView.inputHandler.of((view, from, to, text) => {
+  const { state } = view;
+  const { main, ranges } = state.selection;
+  if (text !== "<" || state.readOnly || view.composing || from !== main.from || to !== main.to) return false;
+  if (ranges.some((r) => r.empty)) return false;
+  const operator = (r: SelectionRange) =>
+    /^[<>=!]{1,3}$/.test(state.sliceDoc(r.from, r.to)) && !lineLiteralAt(state, r.from);
+  if (ranges.some(operator)) return false;
+  view.dispatch(
+    state.changeByRange((r) => ({
+      changes: [
+        { from: r.from, insert: "<" },
+        { from: r.to, insert: ">" },
+      ],
+      range: EditorSelection.range(r.anchor + 1, r.head + 1),
+    })),
+    { scrollIntoView: true, userEvent: "input.type" },
+  );
   return true;
 });
 
@@ -986,6 +1034,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (k.pairBrackets && !o.readOnly) out.push(smartAngleBrackets(o.language));
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(templateBrace(o.language ?? "")));
   if (!k.surroundSelection) out.push(Prec.highest(noSurround));
+  else if (!o.readOnly) out.push(surroundWithAngles);
   if (k.pairQuotes) out.push(Prec.highest(skipClosingQuote));
   if (k.pairQuotes && !o.readOnly && o.language)
     out.push(Prec.highest(tripleQuotePairs(languageInfo(o.language)?.editing?.pairs ?? [])));
@@ -998,6 +1047,22 @@ export function prefsExtension(o: PrefsOptions): Extension {
   // templates, JSP, Django, Razor and Astro; Angular templates carry the `html` backend id),
   // and JSX / TSX. ERB is token-based (no syntax tree), so it stays out.
   if (!o.readOnly && k.simultaneousTagEditing && LINKED_TAG_LANGUAGES.has(o.language ?? "")) out.push(linkedTags);
+  if (!o.readOnly && k.reformatBlockOnTypingBrace) {
+    const cs = prefs.codeStyle;
+    out.push(
+      reformatOnBrace({
+        path: o.path,
+        language: o.language,
+        guard: {
+          doNotFormat: cs.doNotFormat,
+          formatterTagsEnabled: cs.formatterTagsEnabled,
+          formatterOffTag: cs.formatterOffTag,
+          formatterOnTag: cs.formatterOnTag,
+          formatterTagsRegexp: cs.formatterTagsRegexp,
+        },
+      }),
+    );
+  }
   if (o.commentStyle) out.push(lineCommentStyle.of(o.commentStyle));
 
   const keys = [];

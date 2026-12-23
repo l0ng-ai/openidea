@@ -33,10 +33,11 @@ fn get_workspace_roots() -> Tool {
         "get_workspace_roots",
         "Returns the root directories of the IDE workspace: this project and the trusted projects attached to it
 in the same window, as absolute paths. A task works in one directory, but its workspace can hold several projects.
-Call this before the first project-related operation in a session, and when asked about the workspace, project or
-working directories. `projectRoot` is the project this connection serves, the default base for paths; `roots` is
-every project in the workspace, the scope to search and read, not a list of projects to change. It doesn't change the
-working directory or permissions. Other tools reach an attached project by its root as `projectPath`.",
+Call this when working in a multi-root workspace with attached projects, when asked about the workspace, project or
+working directories, or after the user switches or attaches a project. `projectRoot` is the project this connection
+serves, the default base for paths; `roots` is every project in the workspace, the scope to search and read, not a
+list of projects to change. It doesn't change the working directory or permissions. Other tools reach an attached
+project by its root as `projectPath`.",
         |call| async move {
             let root = call.root().to_path_buf();
             let mut roots = vec![root.clone()];
@@ -522,7 +523,7 @@ mod tests {
     #[test]
     fn what_the_project_leaves_out_is_marked_once() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for file in ["ign/deep/a.txt", "out/b.txt", "both/c.txt", "src/d.txt", "src/e.log"] {
             let path = root.join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();

@@ -18,9 +18,19 @@
 //! label = "API key"
 //! description = "Create one at https://example.com/keys"
 //! ```
+//!
+//! And `[[contributes.secretGroups]]` (API 1.26): a namespace whose entries a plugin
+//! creates at runtime with `host::secret_set("<group>/<id>", …)`, usable as
+//! `{{secret:<group>/<id>}}`. Settings › Plugins shows one row per group.
+//!
+//! ```toml
+//! [[contributes.secretGroups]]
+//! name = "credential"
+//! label = "Connection passwords"
+//! ```
 
 use ide_extension::{
-    Capability, Disposable, ExtensionPoint, Package, Placement, Prepared, UiDecl, decode, validate_item_id,
+    Capability, Disposable, ExtensionPoint, Package, Placement, Prepared, UiDecl, UiStore, decode, validate_item_id,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -30,6 +40,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const POINT_ID: &str = "providers";
 pub const SECRETS_POINT: &str = "secrets";
+pub const SECRET_GROUPS_POINT: &str = "secretGroups";
 
 /// What a plugin can provide in the editor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
@@ -61,6 +72,7 @@ pub enum ProviderKind {
     Injections,
     SyntaxDecorations,
     Rename,
+    RenderedDoc,
 }
 
 /// One plugin's rename answer: text edits per file.
@@ -280,6 +292,12 @@ impl ExtensionPoint for ProvidersPoint {
         if d.kinds.contains(&ProviderKind::Rename) {
             pkg.manifest.needs_api("contributes.providers: rename", 21)?;
         }
+        if d.kinds.contains(&ProviderKind::RenderedDoc) {
+            pkg.manifest.needs_api("contributes.providers: rendered-doc", 25)?;
+            if !pkg.manifest.capabilities.all().any(|cap| *cap == Capability::EditorRead) {
+                return Err("contributes.providers: rendered-doc needs the `editor.read` capability".into());
+            }
+        }
         for l in &d.languages {
             if l != "*"
                 && (l.is_empty()
@@ -321,6 +339,44 @@ pub(super) fn secret(_pkg: &Package, decl: toml::Value) -> Result<UiDecl, String
     }
     let json = serde_json::to_value(&d).map_err(|e| e.to_string())?;
     Ok(UiDecl::new(d.name.clone(), d.label, json))
+}
+
+/// One `[[contributes.secretGroups]]` entry: a namespace the plugin fills
+/// at runtime with `host::secret_set("<name>/<id>", …)`.
+#[derive(Clone, Debug, Deserialize, Serialize, specta::Type)]
+pub struct SecretGroupDecl {
+    /// Names the group in the manifest and Settings; stable across releases.
+    pub name: String,
+    /// What the user is storing, in their own words.
+    pub label: String,
+    /// Where to get the values, or how they are used; may be empty.
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+pub(super) fn secret_group(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+    pkg.manifest.needs_api("contributes.secretGroups", 26)?;
+    let d: SecretGroupDecl = decode(SECRET_GROUPS_POINT, decl)?;
+    validate_item_id(&d.name, "secret group name")?;
+    if d.label.trim().is_empty() || d.label.len() > 128 || d.description.as_ref().is_some_and(|x| x.len() > 1024) {
+        return Err(format!("secret group {:?}: `label` 1–128 bytes, `description` up to 1 KiB", d.name));
+    }
+    let json = serde_json::to_value(&d).map_err(|e| e.to_string())?;
+    Ok(UiDecl::new(d.name.clone(), d.label, json))
+}
+
+/// True when `name` is a declared secret, or a `group/entry` pair whose
+/// group the plugin declares and whose entry is a valid id.
+pub(super) fn secret_name_ok(declared: &[String], groups: &[String], name: &str) -> bool {
+    declared.iter().any(|d| d == name)
+        || name.split_once('/').is_some_and(|(group, entry)| {
+            validate_item_id(entry, "secret group entry").is_ok() && groups.iter().any(|g| g == group)
+        })
+}
+
+/// The keys a plugin declares under one UI point.
+pub(super) fn ui_keys(ui: &UiStore, point: &str, plugin: &str) -> Vec<String> {
+    ui.items(point, Some(plugin)).into_iter().map(|c| c.key).collect()
 }
 
 // ---- dispatch ---------------------------------------------------------------
@@ -979,20 +1035,22 @@ impl PluginHost {
         !self.provider_plugins(ProviderKind::InlineCompletion, language).is_empty()
     }
 
-    /// Ghost text from the first plugin that has some. Not bound by the
-    /// edit-path soft deadline (it may need the network) but by `cancel`:
-    /// the editor cancels a request as soon as the user types on.
+    /// Ghost text variants of every plugin offering some, in provider order,
+    /// each tagged with its plugin's id. The plugins are asked at once. Not
+    /// bound by the edit-path soft deadline (they may need the network) but by
+    /// `cancel`: the editor cancels a request as soon as the user types on.
     pub fn provide_inline_completion(
         &self,
         doc: &ProviderDocument,
         at: ide_core::Pos,
         cancel: &CancellationToken,
-    ) -> Option<(String, InlineSuggestion)> {
-        for p in self.provider_plugins(ProviderKind::InlineCompletion, &doc.language) {
+    ) -> Vec<(String, InlineSuggestion)> {
+        let plugins = self.provider_plugins(ProviderKind::InlineCompletion, &doc.language);
+        let ask = |p: &Arc<LoadedPlugin>| -> Vec<InlineSuggestion> {
             if cancel.is_cancelled() {
-                return None;
+                return Vec::new();
             }
-            let Ok((actor, activated)) = self.ensure_active(&p, None) else { continue };
+            let Ok((actor, activated)) = self.ensure_active(p, None) else { return Vec::new() };
             if activated {
                 self.changed();
             }
@@ -1000,8 +1058,46 @@ impl PluginHost {
             let started = Instant::now();
             let result =
                 actor.call_cancellable(cancel, CANCEL_GRACE, move |rt| rt.provide_inline_completion(&d, at, timeout));
-            if let Some(Some(s)) = self.finish_provider_call(&p, &actor, started, result) {
-                return Some((p.id().to_owned(), s));
+            self.finish_provider_call(p, &actor, started, result).unwrap_or_default()
+        };
+        let answers: Vec<Vec<InlineSuggestion>> = match plugins.as_slice() {
+            [] => Vec::new(),
+            [only] => vec![ask(only)],
+            many => std::thread::scope(|scope| {
+                let asked: Vec<_> = many.iter().map(|p| scope.spawn(|| ask(p))).collect();
+                asked.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+            }),
+        };
+        plugins.iter().zip(answers).flat_map(|(p, items)| items.into_iter().map(|s| (p.id().to_owned(), s))).collect()
+    }
+
+    /// Alternate HTML for one rendered doc comment: the first enabled plugin declaring
+    /// `rendered-doc` for its language with the `editor.read` grant that answers.
+    pub fn provide_rendered_doc(
+        &self,
+        path: &std::path::Path,
+        doc: &ide_plugin::RenderedDoc,
+        invocation: ide_plugin::Invocation,
+        cancel: &CancellationToken,
+    ) -> Option<String> {
+        let timeout = Duration::from_millis(500);
+        for p in self.provider_plugins(ProviderKind::RenderedDoc, &doc.language) {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            if !self.enabled_for_path(&p, path) || !p.meta.lock().granted.contains(&Capability::EditorRead) {
+                continue;
+            }
+            let Ok((actor, activated)) = self.ensure_active(&p, None) else { continue };
+            if activated {
+                self.changed();
+            }
+            let (doc, invocation) = (doc.clone(), invocation.clone());
+            let started = Instant::now();
+            let result = actor
+                .call_cancellable(cancel, CANCEL_GRACE, move |rt| rt.provide_rendered_doc(&doc, invocation, timeout));
+            if let Some(Some(html)) = self.finish_provider_call(&p, &actor, started, result) {
+                return Some(html);
             }
         }
         None

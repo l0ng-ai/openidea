@@ -6,8 +6,12 @@ use tauri::{Manager, WebviewWindow};
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub fn window_group_current(window: WebviewWindow) -> IdeResult<Vec<groups::WindowTab>> {
-    Ok(groups::current(window.app_handle(), window.label()))
+pub async fn window_group_current(window: WebviewWindow) -> IdeResult<Vec<groups::WindowTab>> {
+    let app = window.app_handle().clone();
+    let label = window.label().to_owned();
+    tauri::async_runtime::spawn_blocking(move || groups::current(&app, &label))
+        .await
+        .map_err(|e| ide_core::IdeError::internal(e.to_string()))
 }
 
 #[desktop_command(trust = always)]
@@ -89,7 +93,9 @@ pub fn window_group_cancel_close(window: WebviewWindow) {
 #[specta::specta]
 pub async fn window_group_reorder(window: WebviewWindow, labels: Vec<String>) -> IdeResult<()> {
     window.state::<WindowsState>().groups.lock().reorder(window.label(), labels)?;
-    groups::select(window.app_handle(), window.label(), window.label())?;
+    let selected = groups::select(window.app_handle(), window.label(), window.label());
+    groups::notify_changed(window.app_handle());
+    selected?;
     groups::persist(window.app_handle()).await
 }
 

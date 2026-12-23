@@ -38,4 +38,15 @@ describe("swarm board", () => {
       count: 2,
     });
   });
+
+  it("uses structured removedSeq directly even without a matching system departure post", () => {
+    const structuredRoster = [member("coordinator", 0), { ...member("review-2", 2), removed: true, removedSeq: 4 }];
+    const noSystemPosts = [
+      post(1, "coordinator", ["all"], "Starting"),
+      post(2, "coordinator", ["review-2"], "Check"),
+      post(3, "coordinator", ["all"], "Midway"),
+      post(5, "coordinator", ["all"], "After removal"),
+    ];
+    expect(filterPosts(noSystemPosts, "", "", structuredRoster[1]).map((p) => p.seq)).toEqual([2, 3]);
+  });
 });

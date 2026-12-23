@@ -22,7 +22,7 @@ struct Fixture {
 impl Fixture {
     fn new(capability: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let (root, other) = (base.join("project"), base.join("other"));
         for dir in [&root, &other] {
             std::fs::create_dir_all(dir).unwrap();

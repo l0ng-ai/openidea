@@ -3,6 +3,7 @@
 //! a subagent session of the thread that spawned it.
 
 mod commands;
+mod powershell;
 mod translate;
 mod trust;
 
@@ -21,10 +22,11 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
-use translate::{Choice, Failure, ModelInfo, Settings};
+use translate::{Choice, Failure, ModelInfo, Requirements, Settings};
 
 /// Notifications codex need not send: the client builds diffs from the items.
 const OPT_OUT: [&str; 1] = ["turn/diff/updated"];
@@ -110,6 +112,7 @@ pub(crate) async fn discover(
     tokio::time::timeout(Duration::from_secs(30), async {
         let _: Value = peer.request("initialize", initialize_params(), None).await.map_err(|e| e.to_string())?;
         peer.notify("initialized", Value::Null).map_err(|e| e.to_string())?;
+        let requirements = requirements_of(&peer).await;
         let mut models = list_models(&peer).await.map_err(|e| e.message)?;
         models.retain(|model| !model.hidden);
         // What the user configured, as `config/read` reports it, so the options show it
@@ -129,13 +132,14 @@ pub(crate) async fn discover(
             result["model"] = json!(model);
         }
         let mut settings = Settings::of(&result, &models);
+        settings.fit_mode(&requirements);
         if settings.model.is_empty()
             && let Some(model) = models.first()
         {
             settings.model = model.id.clone();
             settings.fit_effort(&models);
         }
-        let options = translate::config_options(&models, &settings);
+        let options = translate::config_options_allowed(&models, &settings, Some(&requirements));
         let config = crate::config::options_of(&json!({ "configOptions": options }));
         let levels = models
             .iter()
@@ -143,7 +147,7 @@ pub(crate) async fn discover(
                 let mut settings = settings.clone();
                 settings.model = model.id.clone();
                 settings.fit_effort(&models);
-                let options = translate::config_options(&models, &settings);
+                let options = translate::config_options_allowed(&models, &settings, Some(&requirements));
                 let levels = crate::config::options_of(&json!({ "configOptions": options }))
                     .into_iter()
                     .filter(|o| matches!(o.category.as_deref(), Some("thought_level" | "model_config")))
@@ -187,6 +191,22 @@ async fn list_models(peer: &Peer) -> Result<Vec<ModelInfo>, ResponseError> {
     }
 }
 
+/// What the codex baseline allows, from `configRequirements/read`. An older app-server
+/// without the method, or a reply without requirements, leaves everything allowed.
+async fn requirements_of(peer: &Peer) -> Requirements {
+    match tokio::time::timeout(Duration::from_secs(5), peer.request("configRequirements/read", json!({}), None)).await {
+        Ok(Ok(result)) => Requirements::of(&result),
+        Ok(Err(e)) => {
+            tracing::info!("codex requirements unreadable: {e}");
+            Requirements::default()
+        }
+        Err(_) => {
+            tracing::info!("codex requirements unreadable: timed out");
+            Requirements::default()
+        }
+    }
+}
+
 /// Connects `client` to a shim driving the codex connection `connect_codex` opens (it
 /// gets the handler for what codex sends). Each side's end closes the other.
 fn attach(
@@ -203,12 +223,14 @@ fn attach(
     });
     let codex = connect_codex(Arc::new(CodexEvents(Arc::downgrade(&shim))))?;
     let _ = shim.codex.set(codex.clone());
-    let ours = super::serve(shim.clone(), client);
+    let pid = Arc::new(AtomicU32::new(codex.pid().unwrap_or(0)));
+    let ours = super::serve_with_pid(shim.clone(), client, pid.clone());
     let to_client = shim.client.get().cloned().expect("serve attaches the client");
     {
-        let (shim, codex, to_client) = (shim.clone(), codex.clone(), to_client.clone());
+        let (shim, codex, to_client, pid) = (shim.clone(), codex.clone(), to_client.clone(), pid);
         tokio::spawn(async move {
             codex.closed().await;
+            pid.store(0, Ordering::Release);
             shim.codex_gone();
             // Answers already on their way (the turn that just ended) go out first.
             tokio::time::sleep(EXIT_GRACE).await;
@@ -246,6 +268,8 @@ struct State {
     rate_limits: Option<Value>,
     /// Account updates can arrive before the thread/start reply has been processed.
     pending_limits: Option<Value>,
+    /// What the codex baseline allows, read once after `initialize`.
+    requirements: Requirements,
     /// Project trust has been checked (and, when needed, asked about) on this connection.
     trust_checked: HashSet<String>,
     /// Codex exited.
@@ -530,6 +554,7 @@ impl CodexShim {
         let info = self.call("initialize", initialize_params()).await?;
         self.codex().notify("initialized", Value::Null).map_err(from_codex)?;
         self.state.lock().initialized = true;
+        self.state.lock().requirements = requirements_of(self.codex()).await;
         // `<client>/<codex version> (<platform>) …`
         let version = info
             .get("userAgent")
@@ -605,10 +630,14 @@ impl CodexShim {
     fn open_thread(&self, result: &Value, models: &[ModelInfo], settings: Option<Settings>) -> (String, Value) {
         let thread = result.get("thread").unwrap_or(&Value::Null);
         let id = thread.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
-        let settings = settings.unwrap_or_else(|| Settings::of(result, models));
-        let options = translate::config_options(models, &settings);
         let cwd = result.get("cwd").or(thread.get("cwd")).and_then(Value::as_str).map(str::to_owned);
         let mut state = self.state.lock();
+        let mut settings = settings.unwrap_or_else(|| Settings::of(result, models));
+        let previous = settings.mode;
+        settings.fit_mode(&state.requirements);
+        let fell_back = settings.mode != previous;
+        let fallback = settings.mode.name();
+        let options = translate::config_options_allowed(models, &settings, Some(&state.requirements));
         let t = state.threads.entry(id.clone()).or_default();
         t.parent = None;
         t.settings = Some(settings);
@@ -616,6 +645,10 @@ impl CodexShim {
         t.named = thread.get("name").and_then(Value::as_str).is_some_and(|n| !n.trim().is_empty());
         if let Some(update) = state.pending_limits.take() {
             self.emit(&id, update);
+        }
+        drop(state);
+        if fell_back && !id.is_empty() {
+            self.say(&id, format!("Mode changed to {fallback}: {} is not allowed on this machine", previous.name()));
         }
         (id, options)
     }
@@ -707,13 +740,21 @@ impl CodexShim {
         let value = str_param(params, "value")?;
         let models = self.models().await?;
         let mut state = self.state.lock();
+        let requirements = state.requirements.clone();
         let settings = state
             .threads
             .get_mut(session)
             .and_then(|t| t.settings.as_mut())
             .ok_or_else(|| invalid(format!("no session {session}")))?;
-        settings.set(&models, option, value).map_err(invalid)?;
-        Ok(json!({ "configOptions": translate::config_options(&models, settings) }))
+        if option == translate::MODEL
+            && crate::config::asks_for_unlisted_model(params)
+            && !models.iter().any(|m| m.id == value)
+        {
+            settings.set_unlisted_model(value);
+        } else {
+            settings.set_allowed(&models, option, value, Some(&requirements)).map_err(invalid)?;
+        }
+        Ok(json!({ "configOptions": translate::config_options_allowed(&models, settings, Some(&requirements)) }))
     }
 
     async fn prompt(&self, params: &Value) -> Result<Value, ResponseError> {
@@ -833,6 +874,7 @@ impl CodexShim {
                 let models = self.models().await?;
                 let options = {
                     let mut state = self.state.lock();
+                    let requirements = state.requirements.clone();
                     let thread =
                         state.threads.get_mut(session).ok_or_else(|| invalid(format!("no session {session}")))?;
                     let settings = thread.settings.as_mut().ok_or_else(|| invalid(format!("no session {session}")))?;
@@ -842,7 +884,7 @@ impl CodexShim {
                         translate::PLAN_COLLABORATION_MODE.to_owned()
                     };
                     settings.collaboration_mode_override = Some(settings.collaboration_mode.clone());
-                    translate::config_options(&models, settings)
+                    translate::config_options_allowed(&models, settings, Some(&requirements))
                 };
                 self.emit(session, json!({ "sessionUpdate": "config_option_update", "configOptions": options }));
             }
@@ -1561,9 +1603,16 @@ impl CodexShim {
                     );
                 }
             }
+            let error = t.error.take();
+            // A failed compaction's item never completes: the turn says how it ended.
+            let status = turn.get("status").and_then(Value::as_str);
+            let why = turn.get("error").filter(|e| !e.is_null()).or(error.as_ref());
+            let compactions = t.items.values().filter(|i| i["type"] == "contextCompaction");
+            for id in compactions.filter_map(|i| i["id"].as_str()) {
+                self.emit(thread, translate::compaction_end(id, status, why));
+            }
             t.items.clear();
             t.last_chunk = None;
-            let error = t.error.take();
             if t.prompt.as_ref().is_some_and(|p| p.turn.as_deref().is_none_or(|p| p == id))
                 && let Some(p) = t.prompt.take()
             {

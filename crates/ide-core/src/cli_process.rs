@@ -11,12 +11,16 @@ use crate::{CancellationToken, IdeError, IdeResult};
 use std::borrow::Cow;
 use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /// How long a cancelled or timed-out child's process group gets to exit on `SIGTERM`
 /// before `SIGKILL`.
 const KILL_GRACE: Duration = Duration::from_millis(20);
+
+/// How long output may keep arriving after the child exits before a run stops reading it.
+/// Absolute: a descendant that keeps writing must not hold the call open.
+const OUTPUT_AFTER_EXIT: Duration = Duration::from_secs(1);
 
 /// How many of a streamed child's last non-blank stderr lines are kept for its error message.
 const STDERR_TAIL: usize = 20;
@@ -134,8 +138,8 @@ impl CliTool {
             _ => {}
         }
         let decoding = self.decoding;
-        let out = child.stdout.take().map(|pipe| read_all(pipe, decoding));
-        let err = child.stderr.take().map(|pipe| read_all(pipe, decoding));
+        let out = child.stdout.take().map(read_shared);
+        let err = child.stderr.take().map(read_shared);
         let deadline = Instant::now() + timeout;
         let status = loop {
             if let Some(status) = child.try_wait()? {
@@ -151,9 +155,10 @@ impl CliTool {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
+        let drain_until = Instant::now() + OUTPUT_AFTER_EXIT;
         Ok(Output {
-            stdout: out.map(|t| t.join().unwrap_or_default()).unwrap_or_default(),
-            stderr: err.map(|t| t.join().unwrap_or_default()).unwrap_or_default(),
+            stdout: collect_shared(out, drain_until, decoding),
+            stderr: collect_shared(err, drain_until, decoding),
             success: status.success(),
         })
     }
@@ -202,7 +207,7 @@ impl CliTool {
             open += 1;
         }
         drop(tx);
-        Ok(Lines { child, rx, open })
+        Ok(Lines { child, rx, open, exited_at: None })
     }
 }
 
@@ -214,12 +219,35 @@ pub fn keep_stderr_line(tail: &mut Vec<String>, line: String) {
     }
 }
 
-fn read_all(mut pipe: impl Read + Send + 'static, decoding: Decoding) -> std::thread::JoinHandle<String> {
+type SharedPipe = (Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>);
+
+fn read_shared(mut pipe: impl Read + Send + 'static) -> SharedPipe {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let out = buf.clone();
+    let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = pipe.read_to_end(&mut buf);
-        decoding.decode(&buf).into_owned()
-    })
+        let mut tmp = [0u8; 8192];
+        loop {
+            match pipe.read(&mut tmp) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => out.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&tmp[..n]),
+            }
+        }
+        let _ = tx.send(());
+    });
+    (buf, rx)
+}
+
+fn collect_shared(pipe: Option<SharedPipe>, deadline: Instant, decoding: Decoding) -> String {
+    let Some((buf, rx)) = pipe else { return String::new() };
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        let _ = rx.try_recv();
+    } else {
+        let _ = rx.recv_timeout(left);
+    }
+    let bytes = buf.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    decoding.decode(&bytes).into_owned()
 }
 
 enum Event {
@@ -269,6 +297,8 @@ pub struct Lines {
     rx: mpsc::Receiver<Event>,
     /// Pipes whose reader has not reported its end yet.
     open: usize,
+    /// When [`Child::try_wait`] first reported that the child had exited.
+    exited_at: Option<Instant>,
 }
 
 /// What [`Lines::poll`] saw.
@@ -284,6 +314,8 @@ pub enum Poll {
 
 impl Lines {
     /// Waits up to `wait` for the next line. Fails, after killing the child, when `cancel` has fired.
+    /// After the child exits, reading stops after a short absolute drain even if a descendant still
+    /// holds a pipe.
     pub fn poll(&mut self, cancel: &CancellationToken, wait: Duration) -> IdeResult<Poll> {
         if self.open == 0 {
             return Ok(Poll::Finished);
@@ -292,18 +324,40 @@ impl Lines {
             terminate_tree(&mut self.child, KILL_GRACE);
             return Err(IdeError::cancelled());
         }
+        self.note_exit()?;
+        if self.drain_expired() {
+            return Ok(Poll::Finished);
+        }
+        let wait = match self.exited_at {
+            Some(at) => wait.min(OUTPUT_AFTER_EXIT.saturating_sub(at.elapsed())),
+            None => wait,
+        };
         match self.rx.recv_timeout(wait) {
             Ok(Event::Line(stream, line)) => Ok(Poll::Line(stream, line)),
             Ok(Event::Closed) => {
                 self.open -= 1;
                 Ok(Poll::Closed)
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => Ok(Poll::Timeout),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.note_exit()?;
+                if self.drain_expired() { Ok(Poll::Finished) } else { Ok(Poll::Timeout) }
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 self.open = 0;
                 Ok(Poll::Finished)
             }
         }
+    }
+
+    fn note_exit(&mut self) -> IdeResult<()> {
+        if self.exited_at.is_none() && self.child.try_wait()?.is_some() {
+            self.exited_at = Some(Instant::now());
+        }
+        Ok(())
+    }
+
+    fn drain_expired(&self) -> bool {
+        self.exited_at.is_some_and(|at| at.elapsed() >= OUTPUT_AFTER_EXIT)
     }
 
     /// Waits for the child to exit and returns how it exited. Fails, after killing it, when
@@ -320,5 +374,91 @@ impl Lines {
             std::thread::sleep(Duration::from_millis(10));
         };
         Ok(status)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    const TOOL: CliTool = CliTool::new("sh", Decoding::Utf8Lossy);
+
+    fn sh(script: &str) -> Command {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script]);
+        cmd
+    }
+
+    fn finish_within<T: Send + 'static>(limit: Duration, work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(work());
+        });
+        rx.recv_timeout(limit).unwrap_or_else(|_| panic!("did not return within {limit:?}"))
+    }
+
+    fn kill_recorded_pid(pid_file: &std::path::Path) {
+        if let Ok(text) = std::fs::read_to_string(pid_file)
+            && let Ok(pid) = text.trim().parse::<i32>()
+        {
+            // SAFETY: SIGKILL of the leftover descendant this test started.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+    }
+
+    struct KillRecordedPid(std::path::PathBuf);
+    impl Drop for KillRecordedPid {
+        fn drop(&mut self) {
+            kill_recorded_pid(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_run_returns_when_a_descendant_holds_the_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let cmd = sh(&format!("echo hi; (sleep 30 & echo $! > '{}'); exit 0", pid_file.display()));
+        let _cleanup = KillRecordedPid(pid_file);
+        let started = Instant::now();
+        let out = finish_within(Duration::from_secs(3), move || TOOL.run(cmd, Duration::from_secs(5), None).unwrap());
+        assert_eq!(out.stdout, "hi\n");
+        assert!(out.success);
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_run_returns_when_a_descendant_keeps_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let cmd = sh(&format!(
+            "echo hi; (while :; do echo y; sleep 0.05; done & echo $! > '{}'); exit 0",
+            pid_file.display()
+        ));
+        let _cleanup = KillRecordedPid(pid_file);
+        let started = Instant::now();
+        let out = finish_within(Duration::from_secs(3), move || TOOL.run(cmd, Duration::from_secs(5), None).unwrap());
+        assert!(out.stdout.starts_with("hi\n"), "{:?}", out.stdout);
+        assert!(out.success);
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_stream_returns_when_a_descendant_holds_the_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let cmd = sh(&format!("echo hi; (sleep 30 & echo $! > '{}'); exit 0", pid_file.display()));
+        let _cleanup = KillRecordedPid(pid_file);
+        let started = Instant::now();
+        let (ok, lines) = finish_within(Duration::from_secs(3), move || {
+            let mut lines = Vec::new();
+            let (ok, _) = TOOL.stream(cmd, &CancellationToken::new(), &mut |_, line| lines.push(line)).unwrap();
+            (ok, lines)
+        });
+        assert!(ok);
+        assert_eq!(lines, ["hi"]);
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
     }
 }

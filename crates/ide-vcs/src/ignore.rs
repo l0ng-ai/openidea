@@ -1,4 +1,4 @@
-//! Literal ignore rules for Project view's Git › Add to .gitignore.
+//! Writing literal ignore rules and finding staged additions covered by a saved .gitignore.
 use crate::{Repo, cli};
 use ide_core::{IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,112 @@ struct IgnoreRule {
     pattern: String,
     relative: PathBuf,
     directory: bool,
+}
+
+impl Repo {
+    /// Regular files staged as additions, unchanged on disk, whose winning ignore rule
+    /// comes from this worktree's `ignore_file`. Never refreshes the index on disk.
+    pub fn ignored_additions(&self, ignore_file: &Path) -> IdeResult<Vec<PathBuf>> {
+        let _scope = self.execution_scope();
+        if self.operation()?.is_some() {
+            return Ok(Vec::new());
+        }
+        if !ignore_file.starts_with(self.root())
+            || !ignore_file.ends_with(".gitignore")
+            || ignore_file.components().any(|part| part == Component::ParentDir)
+        {
+            return Err(IdeError::invalid("Expected a .gitignore in this repository"));
+        }
+        no_symlinks(ignore_file)?;
+        if !ignore_file.is_file() || Self::discover(ignore_file)?.is_none_or(|repo| repo.root() != self.root()) {
+            return Err(IdeError::invalid("Expected a .gitignore in this repository"));
+        }
+        let source = self.given_rel_path(ignore_file)?;
+        let overrides = cli::filter_overrides(self.root(), &ide_core::CancellationToken::new())?;
+        let mut args: Vec<&str> = overrides.iter().map(String::as_str).collect();
+        args.extend([
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--untracked-files=no",
+            "--renames",
+            "--ignore-submodules=all",
+        ]);
+        let status = cli::run(self.root(), &args, None)?;
+        let mut input = Vec::new();
+        let mut records = status.stdout.split(|b| *b == 0);
+        while let Some(record) = records.next() {
+            if record.starts_with(b"2 ") {
+                records.next(); // The source name of a rename is a separate NUL-delimited field.
+                continue;
+            }
+            // Type 1, index added, worktree clean, ordinary file mode (including executable).
+            if record.starts_with(b"1 A. N... 000000 100")
+                && let Some(path) = record.splitn(9, |b| *b == b' ').nth(8)
+            {
+                input.extend_from_slice(b"./"); // check-ignore rejects --literal-pathspecs.
+                input.extend_from_slice(path);
+                input.push(0);
+            }
+        }
+        if input.is_empty() {
+            return Ok(Vec::new());
+        }
+        let args = ["check-ignore", "--no-index", "--verbose", "-z", "--stdin"];
+        let output = cli::run_raw(self.root(), &args, Some(&input))?;
+        match output.code {
+            Some(0) => {}
+            Some(1) => return Ok(Vec::new()),
+            _ => return Err(cli::failure(&args, &output.stderr, &output.stdout, output.code)),
+        }
+        // Verbose output includes negations. Keep only positive rules from the edited file.
+        let mut fields = output.stdout.split(|b| *b == 0);
+        let mut paths = Vec::new();
+        while let (Some(file), Some(_), Some(pattern), Some(path)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        {
+            if file == source.as_bytes()
+                && !pattern.starts_with(b"!")
+                && let Some(rel) = path.strip_prefix(b"./").and_then(|p| std::str::from_utf8(p).ok())
+            {
+                let path = self.abs_path(rel);
+                if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file() && !is_link(&meta)) {
+                    paths.push(path);
+                }
+            }
+        }
+        Ok(paths)
+    }
+
+    /// Revalidate the user's selection after confirmation. Only remove the exact additions
+    /// from the index, without expanding case-only renames or touching the working files.
+    pub fn unstage_ignored_additions(&self, ignore_file: &Path, confirmed: &[PathBuf]) -> IdeResult<()> {
+        let _scope = self.execution_scope();
+        if confirmed.is_empty() {
+            return Ok(());
+        }
+        // Hold the index lock across the second check and the write. Otherwise a concurrent
+        // commit can turn an addition into a tracked file while Git waits for the lock.
+        let index = self.gix()?.index_path();
+        let lock = gix::lock::File::acquire_to_update_resource(&index, gix::lock::acquire::Fail::Immediately, None, 0)
+            .map_err(crate::repo::gx)?;
+        let confirmed: HashSet<_> = confirmed.iter().collect();
+        let paths = self
+            .ignored_additions(ignore_file)?
+            .into_iter()
+            .filter(|path| confirmed.contains(path))
+            .map(|path| self.literal_rel_path(&path))
+            .collect::<IdeResult<Vec<_>>>()?;
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let scratch = cli::TempIndex::new(self);
+        fs::copy(&index, scratch.path())?;
+        let args = ["--literal-pathspecs", "rm", "--cached", "-q", "--"];
+        cli::run_paths_env(self.root(), &args, &paths, None, &scratch.env())?;
+        crate::staged_text::publish_index(lock, &index, &scratch)
+    }
 }
 
 /// Validate the whole selection before writing. Each destination is replaced atomically;
@@ -355,7 +461,7 @@ fn replace_if_unchanged(file: &Path, before: Option<Snapshot>, temp: tempfile::N
     if snapshot(file)? != before {
         return Err(IdeError::invalid("Ignore file changed while preparing the update; retry"));
     }
-    temp.persist(file).map_err(|e| IdeError::from(e.error))?;
+    ide_core::replace::persist(temp, file)?;
     Ok(())
 }
 
@@ -376,7 +482,7 @@ mod tests {
     #[test]
     fn concurrent_writer_is_detected_without_overwriting_it() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let file = root.join(".gitignore");
         fs::write(&file, "before\n").unwrap();
         let before = snapshot(&file).unwrap();

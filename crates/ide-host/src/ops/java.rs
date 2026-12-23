@@ -43,7 +43,7 @@ fn javac_encoding_from_defaults(
     canonical_root: &Path,
     path: &Path,
 ) -> String {
-    let target = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let target = ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let configured = defaults.configured_encoding_for(&target);
     let label = match configured.source {
         ide_workspace::file_defaults::EncodingSource::Global => defaults.project_encoding_for(canonical_root).label,
@@ -54,7 +54,7 @@ fn javac_encoding_from_defaults(
 
 #[cfg(test)]
 pub(super) fn javac_encoding_for(root: &Path, settings: &Settings, path: &Path) -> String {
-    let canonical_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canonical_root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let defaults = ide_workspace::file_defaults::FileDefaults::from_settings(settings, Some(&canonical_root));
     javac_encoding_from_defaults(&defaults, &canonical_root, path)
 }
@@ -412,7 +412,7 @@ impl ServiceBuild<'_> {
                 .or_else(|| ide_sdk::java::pick_jdk(&ide_sdk::java::installed_jdks(), release).cloned())
                 .map(|jdk| jdk.home)
         };
-        let canonical_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let canonical_root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let file_defaults = ide_workspace::file_defaults::FileDefaults::from_settings(settings, Some(&canonical_root));
         let fallback_encoding = |path: &Path| Some(javac_encoding_from_defaults(&file_defaults, &canonical_root, path));
         let version = ide_sdk::java::java_build_version();
@@ -451,6 +451,10 @@ impl ServiceBuild<'_> {
             Ok(Built::Done(outputs)) => Ok(Some(outputs)),
             Ok(Built::Unsupported(reason)) => {
                 tracing::info!(module = %module.display(), reason, "Building with the build tool");
+                on_event(BuildEvent::Output {
+                    text: format!("The IDE's Java build can't build this, so the build tool does: {reason}\n"),
+                    stderr: false,
+                });
                 Ok(None)
             }
             Err(e) if e.kind == ErrorKind::Cancelled => Err(e),
@@ -558,6 +562,7 @@ async fn resolve_launch_without_jdtls(
     let (model, built, by_service) = {
         let (scope, module, cancel, events) = (scope.clone(), module.clone(), cancel.clone(), events.clone());
         let (service, data_dir) = (host.java_build.clone(), host.local_data_dir.clone());
+        let structure_project = project.clone();
         tokio::task::spawn_blocking(move || {
             let model = load_launch_model(&scope);
             let aggregator = is_maven_aggregator(&scope.root, &model, &module);
@@ -611,7 +616,33 @@ async fn resolve_launch_without_jdtls(
                 let built = compile::LaunchBuild { class_dirs, failure: None, written_classes: Vec::new() };
                 return (model, Some(Ok(built)), false);
             }
-            let built = compile::build_for_launch(root, &model, &module, test, kind, &cancel, &on_event);
+            let built = match compile::build_for_launch(root, &model, &module, test, kind, &cancel, &on_event) {
+                // No build tool: a Java project builds from its Project Structure.
+                Err(e) if e.kind == ErrorKind::NotFound => {
+                    let detected = if *root == structure_project.root {
+                        structure_project.detected_roots.read().clone()
+                    } else {
+                        ide_workspace::roots::detect(root)
+                    };
+                    let built = super::build::structure_launch_build(
+                        root,
+                        &scope.settings,
+                        &detected,
+                        cache_dir,
+                        &data_dir,
+                        &service,
+                        test,
+                        kind,
+                        &cancel,
+                        &on_event,
+                    );
+                    match built {
+                        Some(built) => return (model, Some(built), false),
+                        None => Err(e),
+                    }
+                }
+                built => built,
+            };
             let succeeded = built.as_ref().ok().filter(|b| b.failure.is_none());
             let unchanged = succeeded.and(before).filter(|before| inputs().as_ref() == Some(before));
             let class_dirs = succeeded.map(|b| b.class_dirs.clone()).unwrap_or_default();
@@ -1156,7 +1187,15 @@ pub async fn java_junit_runner(
         let surefire = model
             .maven
             .as_ref()
-            .and_then(|maven| ide_build::surefire::surefire_config(&scope.root, &scope.cache, maven, &module))
+            .and_then(|maven| {
+                ide_build::surefire::surefire_config(
+                    &scope.root,
+                    &scope.cache,
+                    maven,
+                    &module,
+                    ide_sdk::apply::maven_local_repository(&scope.root, &scope.settings).as_deref(),
+                )
+            })
             .unwrap_or_default();
         let runner = ide_sdk::java::junit_runner_jar(&data_dir)
             .ok_or_else(|| IdeError::internal("Cannot install the JUnit runner"))?;
@@ -1313,6 +1352,31 @@ mod tests {
     }
 
     #[test]
+    fn a_build_left_to_the_build_tool_says_why() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (service, settings, model) = (JavaBuildService::default(), Settings::default(), BuildModel::default());
+        let build = ServiceBuild {
+            service: &service,
+            data_dir: tmp.path(),
+            root: tmp.path(),
+            cache: &tmp.path().join("cache"),
+            settings: &settings,
+            model: &model,
+        };
+        let output = std::sync::Mutex::new(String::new());
+        let on_event = |event| {
+            if let BuildEvent::Output { text, .. } = event {
+                output.lock().unwrap().push_str(&text);
+            }
+        };
+        let built =
+            build.build(Target::Project, compile::BuildKind::Build, &CancellationToken::new(), &on_event).unwrap();
+        assert!(built.is_none());
+        let output = output.into_inner().unwrap();
+        assert!(output.contains("so the build tool does: no Maven or Gradle build"), "{output}");
+    }
+
+    #[test]
     fn groovy_classpath_lists_each_dependency_jar_once() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("app");
@@ -1338,7 +1402,7 @@ mod tests {
     #[test]
     fn library_groups_skip_excluded_folders() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for dir in ["", "scratch/clone"] {
             std::fs::create_dir_all(root.join(dir).join("node_modules/dep")).unwrap();
             std::fs::write(root.join(dir).join("package.json"), r#"{"dependencies":{"dep":"1"}}"#).unwrap();
@@ -1364,7 +1428,7 @@ mod tests {
     #[test]
     fn library_groups_match_exclude_globs_like_the_index() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for dir in ["app/scratch", "app/nested/scratch"] {
             std::fs::create_dir_all(root.join(dir).join("node_modules/dep")).unwrap();
             std::fs::write(root.join(dir).join("package.json"), r#"{"dependencies":{"dep":"1"}}"#).unwrap();
@@ -1446,7 +1510,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn library_constants_of_member_classes() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let (root, gradle) = (base.join("project"), base.join("gradle-home"));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
@@ -1641,7 +1705,7 @@ mod tests {
     #[test]
     fn java_server_launch_classpath_includes_local_maven_system_jars() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let jar = ["src", "main", "resources", "lib", "offline.jar"].iter().fold(root.clone(), |p, c| p.join(c));
         std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
         std::fs::write(&jar, "").unwrap();

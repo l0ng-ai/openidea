@@ -152,6 +152,20 @@
   color: var(--fg-muted);
   font-size: var(--fs-small);
 }
+/* Speed search query above the filtered rows, in the look of the tree's speed search. */
+.speedSearch {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: var(--h-list-row);
+  margin: 0 6px var(--space-1);
+  padding: 0 8px 0 6px;
+  color: var(--fg-muted);
+  pointer-events: none;
+}
+.speedQuery {
+  min-width: 0;
+}
 .title {
   display: flex;
   align-items: center;

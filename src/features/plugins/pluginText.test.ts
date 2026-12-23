@@ -67,14 +67,18 @@ describe("localizeContributions", () => {
     };
     const declaration = {
       title: "Word Tools",
+      group: "languages",
       properties: [field],
       pages: [
         { id: "Refresh", title: "Cancel", properties: [field], actions: [{ title: "Refresh", command: "Refresh" }] },
       ],
     };
-    const out = localizeContributions([item("a", "settings", declaration)], { a: fr })[0]!.decl;
+    const out = localizeContributions([item("a", "settings", declaration)], {
+      a: { ...fr, languages: "Langues" },
+    })[0]!.decl;
     expect(out).toMatchObject({
       title: "Outils de mots",
+      group: "languages",
       pages: [
         {
           id: "Refresh",

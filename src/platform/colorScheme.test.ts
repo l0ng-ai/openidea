@@ -209,7 +209,11 @@ describe("color schemes", () => {
     const customs = {
       "custom-j": { name: "J", parent: "dark" as const, attributes: { "java.className": { foreground: "#123456" } } },
     };
-    for (const id of ids) expect(resolvedAttribute("custom-j", id, customs)?.foreground).toBe("#123456");
+    for (const id of ids.slice(0, 3)) expect(resolvedAttribute("custom-j", id, customs)?.foreground).toBe("#123456");
+    // Type parameters have their own colour in the built-in themes (#11378), Kotlin's falling back to Java's.
+    expect(resolvedAttribute("custom-j", "java.typeParameter", customs)?.foreground).toBe("#16baac");
+    expect(resolvedAttribute("light", "java.typeParameter")?.foreground).toBe("#007e8a");
+    expect(resolvedAttribute("dark", "kotlin.typeParameter")?.foreground).toBe("#16baac");
     const css = schemeCss("dark", { dark: { "java.enum": { foreground: "#4ec9b0" } } });
     expect(css).toContain("--syn-java-enum: #4ec9b0 !important");
     expect(css).not.toMatch(/:root \{[^}]*--syn-java-enum/);
@@ -438,6 +442,39 @@ describe("color schemes", () => {
     expect(css.indexOf('.cm-editor[data-language="Python"]')).toBeGreaterThan(css.indexOf(":root"));
     // Unset values resolve through the shared scheme token, as JetBrains' fallback keys do.
     expect(resolvedAttribute("dark", "pyKeyword")).toMatchObject({ foreground: "#cf8e6d" });
+  });
+
+  it("offers IntelliJ's JSON page and scopes its overrides to JSON editors", () => {
+    expect(
+      ATTRIBUTES.filter((a) => a.path[0] === "JSON")
+        .map((a) => a.name)
+        .sort(),
+    ).toEqual([
+      "Braces",
+      "Brackets",
+      "Colon",
+      "Comma",
+      "Invalid escape sequence",
+      "Keyword",
+      "Number",
+      "Property key",
+      "String",
+      "Valid escape sequence",
+    ]);
+    // A shared token stays on the Language Defaults colour until overridden, and only in JSON editors.
+    const keyword = schemeCss("dark", { dark: { jsonKeyword: { foreground: "#224466" } } });
+    expect(keyword).toContain('.cm-editor[data-language="JSON"]');
+    expect(keyword.slice(keyword.indexOf('.cm-editor[data-language="JSON"]'))).toContain(
+      "--syn-keyword: #224466 !important",
+    );
+    expect(keyword.slice(0, keyword.indexOf('.cm-editor[data-language="JSON"]'))).not.toContain("#224466");
+    // The punctuation and the property key have tokens of their own, so they recolour apart from the generic ones.
+    const colon = schemeCss("dark", { dark: { jsonColon: { foreground: "#aa0000" } } });
+    expect(colon).toContain("--syn-json-colon: #aa0000 !important");
+    expect(ATTRIBUTES.find((a) => a.id === "jsonPropertyKey")).toMatchObject({
+      token: "json-property-key",
+      inherit: "property",
+    });
   });
 
   it("re-resolves Python fallback tokens inside the Python block, as PY.METHOD_CALL falls back to PY.FUNCTION_CALL", () => {

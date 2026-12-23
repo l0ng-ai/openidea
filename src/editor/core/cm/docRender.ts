@@ -14,6 +14,8 @@
  * nodes of the sanitized tree, so it is safe although it never passes through the sanitizer.
  */
 
+import { isAllowedUri } from "@/editor/lsp/allowedUri";
+
 /** A doc comment's text, by the markers that open it. */
 export type DocStyle = "block" | "line";
 
@@ -267,11 +269,30 @@ function inlineTagHtml(tag: string, body: string): string {
   }
 }
 
+/** Attributes DOMPurify never reads as a link, so any text may go back into them. */
+const URI_SAFE_ATTRIBUTES = new Set([
+  "alt",
+  "class",
+  "for",
+  "id",
+  "label",
+  "name",
+  "pattern",
+  "placeholder",
+  "role",
+  "summary",
+  "title",
+  "value",
+  "style",
+  "xmlns",
+]);
+
 /**
  * Puts the inline tags' HTML back where their placeholders are, in the text of the sanitized
  * HTML only. A placeholder can also land in an attribute (`<img alt="{@link Foo}">`), where the
  * tag's HTML would end the attribute and start markup the sanitizer never saw: there it
- * becomes the tag's text.
+ * becomes the tag's text, and the attribute goes when that text is a link the sanitizer
+ * would have refused.
  */
 export function restoreInlineTags(html: string, tags: string[]): string {
   if (!html.includes("\uE000")) return html;
@@ -285,10 +306,12 @@ export function restoreInlineTags(html: string, tags: string[]): string {
   for (const el of template.content.querySelectorAll("*")) {
     for (const attr of Array.from(el.attributes)) {
       if (!attr.value.includes("\uE000")) continue;
-      attr.value = attr.value.replace(PLACEHOLDER, (all, index: string) => {
+      const value = attr.value.replace(PLACEHOLDER, (all, index: string) => {
         const tag = tags[Number(index)];
         return tag === undefined ? all : (fragment(tag).textContent ?? "");
       });
+      if (URI_SAFE_ATTRIBUTES.has(attr.name.toLowerCase()) || isAllowedUri(value)) attr.value = value;
+      else el.removeAttribute(attr.name);
     }
   }
   const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);

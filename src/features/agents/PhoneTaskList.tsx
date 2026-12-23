@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import type { AgentTask } from "@/bindings";
 import { useActiveWorkspace, type TaskTarget } from "@/platform/phoneWorkspace";
@@ -22,16 +22,20 @@ import { canSend } from "./composerModel";
 import { isBusy, isInterrupted, taskStatusLabel, type TaskListState } from "./model";
 import { execution, isOpenRequest, requestLabel } from "./phoneTasks";
 import { openTaskChanges, useLocalHead } from "./session/ChangesTab";
-import { agentIcon, openHome, useAgents } from "./store";
+import { agentIcon, archiveTask, openHome, useAgents } from "./store";
 import { useSwarm } from "./swarm";
-import { taskMenu } from "./taskActions";
+import { canArchive, taskMenu } from "./taskActions";
 import { TaskStatusMark } from "./TaskStatusMark";
 import { useTaskList } from "./useTaskList";
+import { reducedMotion } from "@/platform/motion";
 import styles from "./AgentsPhone.module.css";
+
+const SWIPE_SLOP = 8;
+const ARCHIVE_ACTION_WIDTH = 76;
 
 interface ActionTarget {
   id: string;
-  opener: HTMLButtonElement;
+  opener: HTMLElement;
 }
 
 function TaskActions({ id, opener, close }: ActionTarget & { close: () => void }) {
@@ -128,6 +132,12 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<Map<string, boolean>>(() => new Map());
   const [menu, setMenu] = useState<ActionTarget | null>(null);
+  const [swipedId, setSwipedId] = useState<string | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const swipedIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    swipedIdRef.current = swipedId;
+  }, [swipedId]);
   const head = useLocalHead(workspace && project?.isGit && !project.workspace ? "ready" : null, null);
   const { tasks, unread, matches, organize, pinned, custom, groups, swarmMembers } = useTaskList(
     query,
@@ -153,13 +163,100 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
     if (rest.length) sections.push({ ...section, tasks: rest });
   }
   const list = useHeldSections(sections.filter((s) => s.tasks.length));
-  const active = [...tasks.values()].filter((t) => t.status !== "archived" && !swarmMembers.nested.has(t.id));
+  useEffect(() => {
+    const root = listRef.current;
+    if (!root || picker) return;
+    let start: { id: string; content: HTMLElement; x: number; y: number; base: number; t: number } | null = null;
+    let dragging = false;
+    let offset = 0;
+    let lastX = 0;
+    let lastT = 0;
+    let velocity = 0;
+    const clearInline = (content: HTMLElement) => {
+      content.style.removeProperty("translate");
+      content.style.removeProperty("transition");
+      content.removeAttribute("data-swiping");
+    };
+    const onStart = (event: TouchEvent) => {
+      if (event.touches.length !== 1) return;
+      const touch = event.touches[0]!;
+      const el = event.target as Element;
+      if (el.closest("[data-swipe-action]")) return;
+      const row = el.closest<HTMLElement>("[data-agent-task-row]");
+      const id = row?.dataset.agentTaskRow;
+      if (swipedIdRef.current && swipedIdRef.current !== id) setSwipedId(null);
+      const task = id ? useAgents.getState().tasks.get(id) : undefined;
+      const content = row?.querySelector<HTMLElement>("[data-swipe-content]");
+      if (!row || !id || !task || !canArchive(task) || !content || el.closest("[data-no-swipe]")) {
+        start = null;
+        return;
+      }
+      const base = swipedIdRef.current === id ? -ARCHIVE_ACTION_WIDTH : 0;
+      start = { id, content, x: touch.clientX, y: touch.clientY, base, t: event.timeStamp };
+      dragging = false;
+      offset = base;
+      lastX = touch.clientX;
+      lastT = event.timeStamp;
+      velocity = 0;
+    };
+    const onMove = (event: TouchEvent) => {
+      if (!start || event.touches.length !== 1) return;
+      const touch = event.touches[0]!;
+      const dx = touch.clientX - start.x;
+      const dy = touch.clientY - start.y;
+      if (!dragging) {
+        if (Math.hypot(dx, dy) < SWIPE_SLOP) return;
+        if (Math.abs(dy) >= Math.abs(dx) || (start.base === 0 && dx >= 0)) {
+          start = null;
+          return;
+        }
+        dragging = true;
+        start.content.style.transition = "none";
+        start.content.setAttribute("data-swiping", "");
+      }
+      if (event.cancelable) event.preventDefault();
+      const dt = event.timeStamp - lastT;
+      if (dt > 0) velocity = (touch.clientX - lastX) / dt;
+      lastX = touch.clientX;
+      lastT = event.timeStamp;
+      offset = Math.max(-ARCHIVE_ACTION_WIDTH, Math.min(0, start.base + dx));
+      start.content.style.translate = `${offset}px 0`;
+    };
+    const onEnd = () => {
+      if (!start) return;
+      const { id, content } = start;
+      const wasDragging = dragging;
+      start = null;
+      dragging = false;
+      if (!wasDragging) return;
+      const shouldOpen = offset < -ARCHIVE_ACTION_WIDTH / 2 || (velocity < -0.35 && offset < -16);
+      if (reducedMotion()) {
+        clearInline(content);
+      } else {
+        content.style.transition = "translate 180ms cubic-bezier(0.22, 1, 0.36, 1)";
+        content.style.translate = shouldOpen ? `${-ARCHIVE_ACTION_WIDTH}px 0` : "0px 0";
+        window.setTimeout(() => clearInline(content), 200);
+      }
+      setSwipedId(shouldOpen ? id : null);
+    };
+    const onScroll = () => {
+      if (swipedIdRef.current) setSwipedId(null);
+    };
+    root.addEventListener("touchstart", onStart, { passive: true });
+    root.addEventListener("touchmove", onMove, { passive: false });
+    root.addEventListener("touchend", onEnd);
+    root.addEventListener("touchcancel", onEnd);
+    root.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      root.removeEventListener("touchstart", onStart);
+      root.removeEventListener("touchmove", onMove);
+      root.removeEventListener("touchend", onEnd);
+      root.removeEventListener("touchcancel", onEnd);
+      root.removeEventListener("scroll", onScroll);
+    };
+  }, [loaded, picker]);
   const visibleCount = source.filter((s) => s.key !== "g:archived").reduce((sum, s) => sum + s.tasks.length, 0);
   const count = needs.tasks.length;
-  const running = active.filter((task: AgentTask & TaskListState) => {
-    const status = task.swarmStatus ?? task.status;
-    return status === "running" || status === "starting";
-  }).length;
   const toggle = (key: string, value: boolean) => setExpanded((before) => new Map(before).set(key, value));
   if (!loaded)
     return (
@@ -201,7 +298,7 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
           )}
         </div>
       )}
-      <div className={styles.list} onPointerDownCapture={list.hold}>
+      <div ref={listRef} className={styles.list} onPointerDownCapture={list.hold}>
         {list.sections.length === 0 && (
           <div className={styles.center}>
             {matches ? (
@@ -252,8 +349,24 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
                       : undefined
                   }
                   onSelect={onSelect}
-                  actions={picker ? undefined : (opener) => setMenu({ id: row.id, opener })}
-                  open={menu?.id === row.id}
+                  actions={
+                    picker
+                      ? undefined
+                      : (opener) => {
+                          setSwipedId(null);
+                          setMenu({ id: row.id, opener });
+                        }
+                  }
+                  swiped={!picker && swipedId === row.id}
+                  onCloseSwipe={() => setSwipedId(null)}
+                  onArchive={
+                    !picker && canArchive(tasks.get(row.id) ?? row)
+                      ? () => {
+                          setSwipedId(null);
+                          void archiveTask(row.id);
+                        }
+                      : undefined
+                  }
                 />
               );
             });
@@ -278,22 +391,12 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
           );
         })}
       </div>
-      {!picker && (count > 0 || running > 0) && (
+      {!picker && count > 0 && (
         <footer className={styles.footer}>
-          {count > 0 && (
-            <>
-              <Badge dot tone="warning">
-                {tx("Needs Input")}
-              </Badge>
-              <span>{count === 1 ? tx("1 needs input") : tx`${count} need input`}</span>
-            </>
-          )}
-          {running > 0 && (
-            <span>
-              <Spinner variant="spokes" size={13} label={tx("Running")} />
-              {tx`${running} running`}
-            </span>
-          )}
+          <Badge dot tone="warning">
+            {tx("Needs Input")}
+          </Badge>
+          <span>{count === 1 ? tx("1 needs input") : tx`${count} need input`}</span>
         </footer>
       )}
       {menu && <TaskActions {...menu} close={() => setMenu(null)} />}
@@ -313,7 +416,9 @@ function TaskRow({
   team,
   onSelect,
   actions,
-  open,
+  swiped,
+  onCloseSwipe,
+  onArchive,
 }: {
   task: AgentTask & TaskListState;
   head: string | null;
@@ -325,8 +430,10 @@ function TaskRow({
   member: boolean;
   team?: { count: number; expanded: boolean; toggle: () => void };
   onSelect: ListProps["onSelect"];
-  actions?: (opener: HTMLButtonElement) => void;
-  open: boolean;
+  actions?: (opener: HTMLElement) => void;
+  swiped: boolean;
+  onCloseSwipe: () => void;
+  onArchive?: () => void;
 }) {
   const tx = useTx();
   const workspace = useActiveWorkspace((s) => s.current);
@@ -340,7 +447,7 @@ function TaskRow({
   );
   const swarm = useSwarm(task.swarm?.swarmId);
   const { branch, host, remote } = execution(task, swarm, workspace, head);
-  const icon = team ? "swarm" : agentIcon(task.provider);
+  const icon = useAgents((s) => (team ? "swarm" : agentIcon(task.provider, s.providers)));
   const currentBranch = head ?? workspace?.branch ?? null;
   const effectiveStatus = task.swarmStatus ?? task.status;
   const status = effectiveStatus === "stopped" ? "Stopped" : taskStatusLabel({ ...task, status: effectiveStatus });
@@ -356,101 +463,112 @@ function TaskRow({
     !team && (branch ? branch !== currentBranch : task.isolation === "worktree") ? (branch ?? tx("Worktree")) : null;
   const showDetail = details.length > 0 || branchLabel !== null;
   return (
-    <li className={clsx(styles.line, member && styles.member, current === task.id && styles.selected)}>
-      <button
-        type="button"
-        data-workspace-row=""
-        className={styles.row}
-        aria-current={current === task.id || undefined}
-        aria-description={[
-          team ? tx("Swarm") : provider,
-          workspace?.name,
-          host,
-          branch,
-          unread && tx("Unread"),
-          tx(status),
-        ]
-          .filter(Boolean)
-          .join(" · ")}
-        onClick={(event) => {
-          if (useAgents.getState().tasks.has(task.id)) onSelect({ task: task.id, request }, event.currentTarget);
-        }}
-        onContextMenu={
-          actions &&
-          ((e) => {
-            e.preventDefault();
-            actions(e.currentTarget);
-          })
-        }
-      >
-        <Icon name={icon} size={19} />
-        <span className={styles.rowText}>
-          <span className={clsx(styles.rowTitle, (unread || request) && styles.unread)}>
-            {pinned && <Icon name="pin" size={12} label={tx("Pinned")} />}
-            <span className={styles.rowTitleText}>
-              {highlight?.length ? <HighlightedText text={task.title} indices={highlight} /> : task.title}
-            </span>
+    <li className={clsx(styles.line, member && styles.member, swiped && styles.swiped)} data-agent-task-row={task.id}>
+      {onArchive && (
+        <button
+          type="button"
+          data-swipe-action=""
+          className={styles.swipeArchive}
+          aria-label={tx("Archive")}
+          tabIndex={swiped ? 0 : -1}
+          onClick={onArchive}
+        >
+          <Icon name="archive" size={16} />
+          <span>
+            <T>Archive</T>
           </span>
-          {showDetail && (
-            <span className={styles.rowDetail}>
-              {details.join(" · ")}
-              {branchLabel && (
-                <span className={styles.branch}>
-                  <Icon name="branch" size={12} />
-                  {branchLabel}
+        </button>
+      )}
+      <div data-swipe-content="" className={clsx(styles.swipeContent, current === task.id && styles.selected)}>
+        <button
+          type="button"
+          data-workspace-row=""
+          className={styles.row}
+          aria-current={current === task.id || undefined}
+          aria-description={[
+            team ? tx("Swarm") : provider,
+            workspace?.name,
+            host,
+            branch,
+            unread && tx("Unread"),
+            tx(status),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+          onClick={(event) => {
+            if (swiped) {
+              onCloseSwipe();
+              return;
+            }
+            if (useAgents.getState().tasks.has(task.id)) onSelect({ task: task.id, request }, event.currentTarget);
+          }}
+          onContextMenu={
+            actions &&
+            ((e) => {
+              e.preventDefault();
+              actions(e.currentTarget);
+            })
+          }
+        >
+          <Icon name={icon} size={19} />
+          <span className={styles.rowText}>
+            <span className={clsx(styles.rowTitle, (unread || request) && styles.unread)}>
+              {pinned && <Icon name="pin" size={12} label={tx("Pinned")} />}
+              <span className={styles.rowTitleText}>
+                {highlight?.length ? <HighlightedText text={task.title} indices={highlight} /> : task.title}
+              </span>
+            </span>
+            {showDetail && (
+              <span className={styles.rowDetail}>
+                {details.join(" · ")}
+                {branchLabel && (
+                  <span className={styles.branch}>
+                    <Icon name="branch" size={12} />
+                    {branchLabel}
+                  </span>
+                )}
+              </span>
+            )}
+          </span>
+          {showState && (
+            <span className={styles.state}>
+              {(showStatusLabel || unread) && (
+                <span>
+                  {request ? (
+                    <Icon name="warning" size={14} />
+                  ) : (
+                    <span aria-hidden="true">
+                      <TaskStatusMark task={task.id} />
+                    </span>
+                  )}
+                  {showStatusLabel && (request ? requestLabel(request) : draft ? tx("Draft") : tx(status))}
+                </span>
+              )}
+              {request && draft && (
+                <span>
+                  <T>Draft</T>
+                </span>
+              )}
+              {current === task.id && (
+                <span className={styles.current}>
+                  <T>Current</T>
                 </span>
               )}
             </span>
           )}
-        </span>
-        {showState && (
-          <span className={styles.state}>
-            {(showStatusLabel || unread) && (
-              <span>
-                {request ? (
-                  <Icon name="warning" size={14} />
-                ) : (
-                  <span aria-hidden="true">
-                    <TaskStatusMark task={task.id} />
-                  </span>
-                )}
-                {showStatusLabel && (request ? requestLabel(request) : draft ? tx("Draft") : tx(status))}
-              </span>
-            )}
-            {request && draft && (
-              <span>
-                <T>Draft</T>
-              </span>
-            )}
-            {current === task.id && (
-              <span className={styles.current}>
-                <T>Current</T>
-              </span>
-            )}
-          </span>
+        </button>
+        {team && (
+          <IconButton
+            icon={team.expanded ? "chevron-down" : "chevron-right"}
+            className={styles.hit}
+            title="Swarm members"
+            data-no-swipe=""
+            aria-description={task.title}
+            aria-expanded={team.expanded}
+            onClick={team.toggle}
+          />
         )}
-      </button>
-      {team && (
-        <IconButton
-          icon={team.expanded ? "chevron-down" : "chevron-right"}
-          className={styles.hit}
-          title="Swarm members"
-          aria-description={task.title}
-          aria-expanded={team.expanded}
-          onClick={team.toggle}
-        />
-      )}
-      {actions && (
-        <IconButton
-          icon="more"
-          title="Task Actions"
-          className={styles.hit}
-          aria-description={task.title}
-          aria-haspopup="dialog"
-          aria-expanded={open}
-          onClick={(e) => actions(e.currentTarget)}
-        />
-      )}
+      </div>
     </li>
   );
 }

@@ -32,6 +32,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub mod ssh;
 
+pub mod fs;
+
 /// The protocol both ends announce in the QUIC handshake.
 pub const ALPN: &[u8] = b"openidea/mobile/1";
 /// What a pairing QR code holds before the encoded ticket.
@@ -117,6 +119,22 @@ pub struct Device {
     pub paired_at: u64,
     #[serde(default)]
     pub role: PeerRole,
+    /// Rotates on an explicit pairing, not on reconnect. Empty for pre-versioned pairings.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pairing_id: String,
+}
+
+impl Device {
+    pub fn new(id: String, name: String, role: PeerRole) -> Self {
+        let pairing_id = if role == PeerRole::Mobile {
+            let mut bytes = [0; 16];
+            getrandom::fill(&mut bytes).expect("system randomness");
+            URL_SAFE_NO_PAD.encode(bytes)
+        } else {
+            String::new()
+        };
+        Self { id, name, role, paired_at: now_secs(), pairing_id }
+    }
 }
 
 /// The paired phones, kept in a JSON file.
@@ -157,13 +175,18 @@ impl DeviceStore {
     }
 
     pub fn remove(&self, id: &str) -> std::io::Result<bool> {
+        self.remove_if(id, |_| true)
+    }
+
+    fn remove_if(&self, id: &str, matches: impl FnOnce(&Device) -> bool) -> std::io::Result<bool> {
         let mut devices = self.devices.lock();
-        let before = devices.len();
-        devices.retain(|d| d.id != id);
-        if devices.len() == before {
+        if !devices.iter().find(|d| d.id == id).is_some_and(matches) {
             return Ok(false);
         }
-        self.save(&devices)?;
+        let mut next = devices.clone();
+        next.retain(|d| d.id != id);
+        self.save(&next)?;
+        *devices = next;
         Ok(true)
     }
 
@@ -363,6 +386,8 @@ pub enum StreamRequest {
     Rpc,
     /// Opens a bidirectional TCP tunnel to `host:port` as seen from the remote host.
     Tcp { host: String, port: u16 },
+    /// Opens a streaming filesystem session on the remote host (metadata + chunked transfers).
+    Fs,
 }
 
 /// Reply to a [`StreamRequest`] before raw protocol / TCP bytes flow.
@@ -400,6 +425,31 @@ pub struct Welcome {
     pub desktop: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, rename = "pairingId", skip_serializing_if = "String::is_empty")]
+    pub pairing_id: String,
+}
+
+/// No `name` or pairing code: an older listener cannot mistake a retry for a session.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Unpair {
+    v: u32,
+    unpair: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum FirstLine {
+    Unpair(Unpair),
+    Hello(Hello),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum UnpairReply {
+    Unpaired,
+    Replaced,
+    SaveFailed,
 }
 
 async fn read_line(recv: &mut RecvStream) -> std::io::Result<Vec<u8>> {
@@ -452,6 +502,30 @@ struct Shared {
 }
 
 impl Shared {
+    fn remove_if(&self, id: &str, matches: impl FnOnce(&Device) -> bool) -> std::io::Result<bool> {
+        let mut online = self.online.lock();
+        if !self.store.remove_if(id, matches)? {
+            return Ok(false);
+        }
+        if let Some(connection) = online.remove(id) {
+            connection.close(0u32.into(), b"unpaired");
+        }
+        drop(online);
+        (self.on_change)();
+        Ok(true)
+    }
+
+    fn unpair(&self, id: &str, pairing_id: &str) -> UnpairReply {
+        match self.remove_if(id, |d| d.role == PeerRole::Mobile && d.pairing_id == pairing_id) {
+            Ok(false) if self.store.get(id).is_some() => UnpairReply::Replaced,
+            Ok(_) => UnpairReply::Unpaired,
+            Err(e) => {
+                tracing::warn!("cannot remove the paired phone: {e}");
+                UnpairReply::SaveFailed
+            }
+        }
+    }
+
     /// Uses up the pairing code when `code` matches it in time.
     fn redeem(&self, code: &str, role: PeerRole) -> Option<u64> {
         let given = URL_SAFE_NO_PAD.decode(code).ok()?;
@@ -602,15 +676,7 @@ impl Listener {
 
     /// Forgets a device and drops its connection.
     pub fn remove(&self, id: &str) -> std::io::Result<bool> {
-        let removed = self.shared.store.remove(id);
-        if let Some(connection) = self.shared.online.lock().remove(id) {
-            connection.close(0u32.into(), b"unpaired");
-        }
-        let removed = removed?;
-        if removed {
-            (self.shared.on_change)();
-        }
-        Ok(removed)
+        self.shared.remove_if(id, |_| true)
     }
 
     pub fn has_devices(&self) -> bool {
@@ -629,34 +695,62 @@ impl Listener {
 async fn accept(shared: Arc<Shared>, connection: Connection) {
     let id = connection.remote_id().to_string();
     let Ok((mut send, mut recv)) = connection.accept_bi().await else { return };
-    let hello = match tokio::time::timeout(HELLO_TIMEOUT, read_line(&mut recv)).await {
-        Ok(Ok(line)) => serde_json::from_slice::<Hello>(&line).ok(),
+    let first = match tokio::time::timeout(HELLO_TIMEOUT, read_line(&mut recv)).await {
+        Ok(Ok(line)) => serde_json::from_slice::<FirstLine>(&line).ok(),
         _ => None,
     };
-    let refuse = |error: &str| Welcome { ok: false, desktop: shared.desktop.clone(), error: Some(error.into()) };
-    let Some(hello) = hello.filter(|h| h.v == PROTOCOL) else {
-        let _ = write_line(&mut send, &refuse("unsupported client")).await;
-        let _ = send.finish();
-        return;
+    let refuse = |error: &str| Welcome {
+        ok: false,
+        desktop: shared.desktop.clone(),
+        error: Some(error.into()),
+        pairing_id: String::new(),
+    };
+    let hello = match first {
+        Some(FirstLine::Unpair(Unpair { v: PROTOCOL, unpair })) => {
+            // Only the authenticated peer, never a device ID supplied by a caller.
+            let reply = shared.unpair(&id, &unpair);
+            let _ = write_line(&mut send, &reply).await;
+            let _ = send.finish();
+            let _ = tokio::time::timeout(HELLO_TIMEOUT, connection.closed()).await;
+            return;
+        }
+        Some(FirstLine::Hello(hello)) if hello.v == PROTOCOL => hello,
+        _ => {
+            let _ = write_line(&mut send, &refuse("unsupported client")).await;
+            let _ = send.finish();
+            return;
+        }
     };
     let receipt = hello.code.as_deref().and_then(|code| shared.redeem(code, hello.role));
-    let device = if let Some(known) = shared.store.get(&id) {
-        known
-    } else if receipt.is_some() {
-        let device = Device { id: id.clone(), name: hello.name.clone(), paired_at: now_secs(), role: hello.role };
-        if let Err(e) = shared.store.add(device.clone()) {
-            tracing::warn!("cannot save the paired device: {e}");
+    // Only a fresh phone invitation can rename or replace a mobile pairing. A
+    // reconnect must never replace the stored role with a client-supplied one.
+    let device = match (shared.store.get(&id), receipt) {
+        (Some(known), None) if hello.code.is_none() => known,
+        (Some(known), _) if known.role != hello.role || known.role == PeerRole::Desktop => known,
+        (_, Some(_)) => {
+            let device = Device::new(id.clone(), hello.name, hello.role);
+            if let Err(e) = shared.store.add(device.clone()) {
+                tracing::warn!("cannot save the paired device: {e}");
+                let _ = write_line(&mut send, &refuse("could not save pairing")).await;
+                let _ = send.finish();
+                return;
+            }
+            device
         }
-        device
-    } else {
-        let reason =
-            if hello.code.is_some() { "the pairing code is invalid or expired" } else { "this device is not paired" };
-        let _ = write_line(&mut send, &refuse(reason)).await;
-        let _ = send.finish();
-        connection.closed().await;
-        return;
+        _ => {
+            let reason = if hello.code.is_some() {
+                "the pairing code is invalid or expired"
+            } else {
+                "this device is not paired"
+            };
+            let _ = write_line(&mut send, &refuse(reason)).await;
+            let _ = send.finish();
+            connection.closed().await;
+            return;
+        }
     };
-    let welcome = Welcome { ok: true, desktop: shared.desktop.clone(), error: None };
+    let welcome =
+        Welcome { ok: true, desktop: shared.desktop.clone(), error: None, pairing_id: device.pairing_id.clone() };
     if write_line(&mut send, &welcome).await.is_err() {
         return;
     }
@@ -667,7 +761,16 @@ async fn accept(shared: Arc<Shared>, connection: Connection) {
         paired.insert(request, (Instant::now(), device.clone()));
     }
     // One connection per device: a reconnect replaces the one it left behind.
-    if let Some(old) = shared.online.lock().insert(id.clone(), connection.clone()) {
+    let replaced = {
+        let mut online = shared.online.lock();
+        // A removal or a new pairing can win while the welcome is being written.
+        if shared.store.get(&id).as_ref() != Some(&device) {
+            connection.close(0u32.into(), b"pairing changed");
+            return;
+        }
+        online.insert(id.clone(), connection.clone())
+    };
+    if let Some(old) = replaced {
         old.close(0u32.into(), b"replaced");
     }
     (shared.on_change)();
@@ -720,6 +823,12 @@ async fn accept(shared: Arc<Shared>, connection: Connection) {
                         }
                         StreamRequest::Tcp { host, port } => {
                             serve_tcp_stream(conn, s_send, s_recv, &host, port).await;
+                        }
+                        StreamRequest::Fs => {
+                            if write_line(&mut s_send, &StreamReply { ok: true, error: None }).await.is_err() {
+                                return;
+                            }
+                            fs::serve_fs_stream(conn, s_send, s_recv).await;
                         }
                     }
                 });
@@ -787,6 +896,24 @@ pub async fn hello(
     code: Option<&str>,
 ) -> Result<(Connection, Welcome, SendStream, RecvStream), PairError> {
     hello_with_role(connection, name, code, PeerRole::Mobile, false).await
+}
+
+/// Remove only the calling phone's pairing without starting a workbench session.
+/// A lost acknowledgement is safe to retry. `false` means a different pairing now owns this ID.
+pub async fn unpair(connection: Connection, pairing_id: &str) -> Result<bool, PairError> {
+    let (mut send, mut recv) = connection.open_bi().await.map_err(|e| PairError::Connect(e.to_string()))?;
+    write_line(&mut send, &Unpair { v: PROTOCOL, unpair: pairing_id.into() }).await?;
+    let _ = send.finish();
+    let line = read_line(&mut recv).await?;
+    match serde_json::from_slice(&line) {
+        Ok(UnpairReply::Unpaired) => Ok(true),
+        Ok(UnpairReply::Replaced) => Ok(false),
+        Ok(UnpairReply::SaveFailed) => Err(std::io::Error::other("could not save unpairing").into()),
+        Err(_) if serde_json::from_slice::<Welcome>(&line).is_ok_and(|reply| !reply.ok) => {
+            Err(PairError::Refused("this version does not support unpairing from a phone".into()))
+        }
+        Err(e) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, e).into()),
+    }
 }
 
 /// Connects a multiplexed Desktop remote-dev client to `addr` (control handshake only;

@@ -12,6 +12,7 @@ import {
   useRef,
   useState,
   type ClipboardEvent,
+  type CSSProperties,
   type FocusEvent,
   type KeyboardEvent,
   type MouseEvent,
@@ -26,7 +27,7 @@ import { JsonValueWindow } from "./JsonValueEditor";
 import styles from "./Database.module.css";
 import { tx } from "@/platform/i18n";
 import { isImeKey } from "@/platform/ime";
-import { hasPrimaryModifier } from "@/platform/keymap";
+import { formatBinding, hasPrimaryModifier, hostBinding } from "@/platform/keymap";
 import { CELL_PREVIEW_LIMIT, cellPreview, hasLineBreak } from "./cellPreview";
 import {
   booleanLiterals,
@@ -39,6 +40,8 @@ import {
 import { copyAggregate, registerCellGrid, type CellActions } from "./cellActions";
 import { AGGREGATE_ROWS, aggregateText, aggregates } from "./resultView";
 import { useProject } from "@/platform/project";
+import { booleanPosition, heatAt, heatPosition, heatRanges, type Heat } from "./heatmap";
+import { alternateRowColors, colorBooleanColumns, tableColorMapping, tableColorMappingScope } from "./store";
 import type { DbDriver } from "@/platform/ipc";
 
 export interface GridColumn {
@@ -67,6 +70,12 @@ export function isNumericColumn(type: string, sample: readonly Cell[]): boolean 
   return values.length > 0 && values.every((v) => NUMBER.test(v));
 }
 
+/** The class of each Table Color Mapping wash; the cell sets its share of the wash in `--heat`. */
+const HEAT_CLASS: Record<Heat["end"], string | undefined> = {
+  low: styles.cellHeatLow,
+  high: styles.cellHeatHigh,
+};
+
 /** The grid's own copy formats (the extractor drop-down chooses one for plain ⌘C). */
 export type CopyFormat = "tsv" | "csv" | "onerow";
 
@@ -75,6 +84,13 @@ export interface GridProps {
   rowCount: number;
   /** Displayed value (pending edits applied). */
   value: (row: number, col: number) => Cell;
+  /**
+   * The loaded rows, when `value` shows them filtered or sorted: Table Color Mapping takes its ranges from
+   * them, so a filter does not recolour the cells left. A function that changes only with the data, which
+   * keeps the ranges from being worked out again on every render. Without it: `value` over `rowCount`.
+   */
+  loadedValue?: (row: number, col: number) => Cell;
+  loadedRowCount?: number;
   /** The whole length (UTF-16 units) of a cell shown cut short (a page carries only the start of a large value); `null` when it is whole. */
   truncated?: (row: number, col: number) => number | null;
   /** Reads the whole values of cut cells (the resolved values follow `cells`); `null` when they could not be read. */
@@ -104,6 +120,12 @@ export interface GridProps {
   firstRowNumber?: number;
   /** Row number shown for a row (local sort / filter reorder them); `firstRowNumber + row` otherwise. */
   rowNumber?: (row: number) => number;
+  /**
+   * The caller's loaded row a displayed row shows (local sort / filter reorder them); the row itself
+   * otherwise. Row actions run from a shortcut or Find Action read the selection through it, so they
+   * act on the same rows as the row menu.
+   */
+  loadedRow?: (row: number) => number;
   /** The selected range changed (the Record / Value / Aggregates panel follows it). */
   onSelectionChange?: (range: GridRange | null) => void;
   /** The header's filter button (IDEA's local filter); `filtered` marks the columns with one. */
@@ -125,6 +147,8 @@ export interface GridProps {
   initialScrollLeft?: number;
   /** Reports horizontal scroll changes to a caller that keeps view state across mounts. */
   onHorizontalScroll?: (left: number) => void;
+  /** Fired when the user scrolls near the bottom of the grid (partial preview auto-loading). */
+  onReachEnd?: () => void;
   "aria-label"?: string;
 }
 
@@ -158,11 +182,22 @@ export function gridRowHeight(fontSize: number | undefined): number {
   return fontSize ? Math.max(ROW_H, Math.round(fontSize * 1.6)) : ROW_H;
 }
 
-/** Wide enough for the whole header (icon, name, filter, sort) and the longest sampled value. */
-function initialWidth(c: GridColumn, sample: Cell[], decorations: number): number {
-  const header = c.name.length * 8 + 32 + decorations;
-  const longest = Math.max(...sample.map((v) => Math.min((v ?? "<null>").length, 60)), 0) * 7.5 + 20;
-  return Math.max(64, Math.min(360, Math.max(header, longest)));
+let measureContext: CanvasRenderingContext2D | null | undefined;
+/** The width of a text in the font `el` shows it in. */
+function textMeasurer(el: Element | null): (text: string) => number {
+  measureContext ??= document.createElement("canvas").getContext("2d");
+  const context = measureContext;
+  if (!context || !el) return (text) => text.length * 8;
+  const { fontSize, fontFamily } = getComputedStyle(el);
+  context.font = `${fontSize} ${fontFamily}`;
+  return (text) => context.measureText(text).width;
+}
+
+/** Wide enough for the whole header (icon, name, filter, sort) and the widest sampled value. */
+function initialWidth(c: GridColumn, sample: Cell[], decorations: number, measure: (text: string) => number): number {
+  const header = measure(c.name) + 36 + decorations;
+  const widest = Math.max(...sample.map((v) => measure((v ?? "<null>").slice(0, 60))), 0) + 20;
+  return Math.max(64, Math.min(360, Math.ceil(Math.max(header, widest))));
 }
 
 /** SQLite renders whole REALs as `3108.0`; IDEA shows `3108`. */
@@ -239,6 +274,13 @@ function boundSelection(sel: Sel | null, rowCount: number, colCount: number): Se
   return { r0: lead, c0: 0, r1: lead, c1: lastCol, ...(rest.length ? { rows: rest } : {}) };
 }
 
+/** The rows of a selection, top to bottom: its block's rows and the whole rows ⌘/Ctrl-click added. */
+export function rangeRows(range: Pick<GridRange, "top" | "bottom" | "rows">): number[] {
+  const block = Array.from({ length: range.bottom - range.top + 1 }, (_, i) => range.top + i);
+  if (!range.rows?.length) return block;
+  return [...new Set([...range.rows, ...block])].sort((a, b) => a - b);
+}
+
 /** Keeps a reported `GridRange` inside `rowCount × colCount` before `Grid`'s effect syncs it. */
 export function boundRange(range: GridRange | null, rowCount: number, colCount: number): GridRange | null {
   if (!range || rowCount <= 0 || colCount <= 0) return null;
@@ -300,6 +342,10 @@ export function Grid(props: GridProps) {
   } = props;
   const scrollRef = useRef<HTMLDivElement>(null);
   const rowH = gridRowHeight(useProject((s) => s.settings?.editor?.fontSize) ?? undefined);
+  const striped = useProject((s) => alternateRowColors(s.settings));
+  const colorMapping = useProject((s) => tableColorMapping(s.settings));
+  const colorMappingScope = useProject((s) => tableColorMappingScope(s.settings));
+  const booleansColored = useProject((s) => colorBooleanColumns(s.settings));
   const numberWidth = Math.max(40, String(firstRowNumber + rowCount - 1).length * 8 + 8);
   const [rawSel, setSel] = useState<Sel | null>(null);
   const sel = useMemo(() => boundSelection(rawSel, rowCount, columns.length), [rawSel, rowCount, columns.length]);
@@ -357,11 +403,27 @@ export function Grid(props: GridProps) {
   /** Boolean columns edit as a checkbox; enum columns offer their allowed values. */
   const bools = columns.map((c) => isBooleanType(c.type, props.driver));
   const enums = columns.map((c) => c.enumValues ?? enumValuesOfType(c.type));
+  /** Table Color Mapping: the ranges of the loaded rows (null: off). A boolean column is no numeric one, whatever its driver stores. */
+  const heatValue = props.loadedValue ?? value;
+  const heatRowCount = props.loadedRowCount ?? rowCount;
+  const heatRange = useMemo(
+    () =>
+      colorMapping === "off"
+        ? null
+        : heatRanges(
+            numeric.map((isNumeric, c) => isNumeric && !isBooleanType(columns[c]?.type ?? "", props.driver)),
+            heatRowCount,
+            heatValue,
+          ),
+    [colorMapping, numeric, columns, props.driver, heatRowCount, heatValue],
+  );
+  const booleanText = booleanLiterals(props.driver);
   useEffect(() => {
     const sampleRows = Math.min(rowCount, 50);
     const samples = columns.map((_, ci) => Array.from({ length: sampleRows }, (_, r) => value(r, ci)));
     const decorations = (props.onFilter ? 20 : 0) + (onSort ? 20 : 0);
-    setWidths(columns.map((c, ci) => initialWidth(c, samples[ci]!, decorations)));
+    const measure = textMeasurer(scrollRef.current);
+    setWidths(columns.map((c, ci) => initialWidth(c, samples[ci]!, decorations, measure)));
     setNumeric(columns.map((c, ci) => isNumericColumn(c.type, samples[ci]!)));
     setSel(null);
     setEditing(null);
@@ -427,22 +489,26 @@ export function Grid(props: GridProps) {
     // Follows the match only, not the virtualizer's identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentMatch?.row, currentMatch?.col]);
+  // Focused once the cell is selected: focusing with no selection yet selects the first cell.
+  const focusRevealed = useRef(false);
   const { revealColumn } = props;
+  // A grid that just mounted measures its columns first: the request waits for the widths.
+  const measured = widths.length === columns.length;
+  const revealedColumn = useRef<typeof revealColumn>(null);
   useEffect(() => {
-    if (!revealColumn || !rowCount) return;
+    if (!revealColumn || revealedColumn.current === revealColumn || !rowCount || !measured) return;
+    revealedColumn.current = revealColumn;
     const { col } = revealColumn;
     if (col < 0 || col >= columns.length) return;
     const row = sel ? sel.r1 : 0;
     setSel({ r0: row, c0: col, r1: row, c1: col });
     virtualizer.scrollToIndex(row, { align: "auto" });
     scrollColumnIntoView(col);
-    scrollRef.current?.focus({ preventScroll: true });
+    focusRevealed.current = true;
     // Runs once per request.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revealColumn]);
+  }, [revealColumn, measured]);
   const { revealCell } = props;
-  // Focused once the cell is selected: focusing with no selection yet selects the first cell.
-  const focusRevealed = useRef(false);
   useEffect(() => {
     if (
       !revealCell ||
@@ -483,13 +549,26 @@ export function Grid(props: GridProps) {
     return (r >= n.top && r <= n.bottom && c >= n.left && c <= n.right) || !!sel.rows?.includes(r);
   };
 
-  const selectedRows = (): number[] => {
-    if (!sel) return [];
-    const n = norm(sel);
-    const block = Array.from({ length: n.bottom - n.top + 1 }, (_, i) => n.top + i);
-    if (!sel.rows?.length) return block;
-    return [...new Set([...sel.rows, ...block])].sort((a, b) => a - b);
+  /**
+   * The wash of a plain cell under Table Color Mapping. The cell loop asks for none for a selected, matched
+   * or edited cell, which keep their own colours.
+   */
+  const heatOfCell = (c: number, val: Cell): Heat | null => {
+    if (colorMapping === "off" || !heatRange) return null;
+    if (bools[c]) {
+      const isTrue = val === booleanText.t;
+      return booleansColored && (isTrue || val === booleanText.f)
+        ? heatAt(booleanPosition(isTrue), colorMapping)
+        : null;
+    }
+    // As in IDEA, a column without a range of its own stays plain under the whole table's range too.
+    const own = heatRange.columns[c];
+    if (!own) return null;
+    const position = heatPosition(val, colorMappingScope === "column" ? own : heatRange.table);
+    return position === null ? null : heatAt(position, colorMapping);
   };
+
+  const selectedRows = (): number[] => (sel ? rangeRows({ ...norm(sel), rows: sel.rows }) : []);
   const selectedCols = (): number[] => {
     if (!sel) return [];
     const n = norm(sel);
@@ -727,7 +806,7 @@ export function Grid(props: GridProps) {
         else if (kind === "rowsCsv") copy("csv", true, true);
         else copy(kind, false);
       },
-      selectedRows,
+      selectedRows: () => (props.loadedRow ? selectedRows().map(props.loadedRow) : selectedRows()),
       aggregates: () => (sel && !editing ? aggregates(selectedCells()) : null),
     };
     Object.assign((cellActions.current ??= {} as CellActions), actions);
@@ -857,7 +936,7 @@ export function Grid(props: GridProps) {
     e.preventDefault();
     if (!sel) return;
     const items: MenuItem[] = [
-      { label: "Copy", shortcut: "⌘C", run: copySelection },
+      { label: "Copy", shortcut: formatBinding(hostBinding("Meta+C")), run: copySelection },
       {
         label: "Copy as",
         submenu: [
@@ -953,7 +1032,7 @@ export function Grid(props: GridProps) {
   return (
     <div
       ref={scrollRef}
-      className={styles.grid}
+      className={clsx(styles.grid, striped && styles.gridStriped)}
       tabIndex={0}
       role="grid"
       data-db-cell-grid=""
@@ -965,7 +1044,13 @@ export function Grid(props: GridProps) {
         pointerFocus.current = true;
         setTimeout(() => (pointerFocus.current = false));
       }}
-      onScroll={(e) => props.onHorizontalScroll?.(e.currentTarget.scrollLeft)}
+      onScroll={(e) => {
+        props.onHorizontalScroll?.(e.currentTarget.scrollLeft);
+        if (props.onReachEnd) {
+          const { scrollTop, clientHeight, scrollHeight } = e.currentTarget;
+          if (scrollTop > 0 && scrollTop + clientHeight >= scrollHeight - 160) props.onReachEnd();
+        }
+      }}
       onPaste={onPaste}
       onContextMenu={onContextMenu}
     >
@@ -1066,7 +1151,7 @@ export function Grid(props: GridProps) {
                 title={
                   `${c.name}: ${c.type}` +
                   (c.comment?.trim() ? `\n${c.comment}` : "") +
-                  (onSort ? "\nClick to sort, ⇧-click to add to the sort" : "") +
+                  (onSort ? `\nClick to sort, ${formatBinding("Shift")}-click to add to the sort` : "") +
                   (movable ? "\nDrag onto another header to move the column before it" : "")
                 }
               >
@@ -1118,6 +1203,8 @@ export function Grid(props: GridProps) {
               role="row"
               className={clsx(
                 styles.gridRow,
+                striped && r % 2 === 1 && styles.rowStripe,
+                rowSelected(r) && styles.rowCurrent,
                 state === "deleted" && styles.rowDeleted,
                 state === "inserted" && styles.rowInserted,
               )}
@@ -1205,6 +1292,10 @@ export function Grid(props: GridProps) {
                   );
                 }
                 const val = value(r, c);
+                const isSelected = selected(r, c);
+                const isMatch = !!props.isMatch?.(r, c);
+                const isModified = !!props.isModified?.(r, c);
+                const heat = isSelected || isMatch || isModified || state !== null ? null : heatOfCell(c, val);
                 const cut = props.truncated?.(r, c) ?? null;
                 const [shown, total] = [val?.length ?? 0, cut ?? 0];
                 // Boolean cells show a checkbox while the grid is editable (DataGrip); Space toggles too.
@@ -1215,15 +1306,19 @@ export function Grid(props: GridProps) {
                     // oxlint-disable-next-line react/no-array-index-key -- SQL aliases can repeat; cells and selection use column positions
                     key={c}
                     role="gridcell"
-                    aria-selected={selected(r, c)}
+                    aria-selected={isSelected}
                     className={clsx(
                       styles.cell,
                       numeric[c] && styles.cellNumber,
-                      props.isMatch?.(r, c) && styles.cellMatch,
+                      heat && HEAT_CLASS[heat.end],
+                      isMatch && styles.cellMatch,
                       currentMatch?.row === r && currentMatch.col === c && styles.cellMatchCurrent,
-                      selected(r, c) && styles.cellSelected,
-                      props.isModified?.(r, c) && styles.cellModified,
+                      isSelected && styles.cellSelected,
+                      isModified && styles.cellModified,
                     )}
+                    style={
+                      heat ? ({ "--heat": `${Math.round(heat.intensity * 100) / 100}` } as CSSProperties) : undefined
+                    }
                     onMouseDown={(e) => onCellMouseDown(e, r, c)}
                     onMouseEnter={() => {
                       if (dragging.current === "cells")

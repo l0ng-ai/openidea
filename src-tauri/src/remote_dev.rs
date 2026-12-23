@@ -91,6 +91,20 @@ fn desktop_id(state: &AppState) -> String {
 /// Printed before a probe's answer: shell start-up files and `wsl.exe` may print first.
 pub(crate) const PROBE_MARK: &str = "__OPENIDEA_PROBE__";
 
+/// What an unsupported remote operation's error names: the project kind the window actually
+/// targets, not one particular kind. `remote_download_local` and `remote_import_local` transfer
+/// files over the SSH session, so windows without one (WSL, dev containers, P2P) cannot serve
+/// them yet.
+fn unsupported_transfer_error(action: &str, target: &RemoteTarget) -> IdeError {
+    let (article, kind) = match target {
+        RemoteTarget::DevContainer { .. } => ("a", "dev container"),
+        RemoteTarget::Wsl { .. } => ("a", "WSL"),
+        RemoteTarget::Iroh { .. } => ("a", "P2P"),
+        RemoteTarget::Ssh { .. } => ("an", "SSH"),
+    };
+    IdeError::unavailable(format!("{action} is not supported in {article} {kind} project yet"))
+}
+
 /// One remote window's connection.
 pub struct Connection {
     peer: Peer,
@@ -980,6 +994,24 @@ pub(crate) async fn local_server(
     Ok(LocalServer::Binary { path: local, build, release_hash: release.then_some(hash) })
 }
 
+/// Parts untouched for this long are safe to drop: another window's in-progress upload keeps a recent mtime.
+const STALE_SERVER_PART_MINUTES: u32 = 30;
+
+/// Names a per-install temp upload file (another window may use its own).
+pub(crate) fn server_upload_part(remote_bin: &str, pid: u32, nanos: u128) -> String {
+    format!("{remote_bin}.{pid}-{nanos}.part")
+}
+
+/// `find` fragment that deletes old `openidea-server.*.part` files but not `keep` (in-progress elsewhere).
+pub(crate) fn stale_server_parts_cleanup(build_dir: &str, keep: &str) -> String {
+    let q = ide_ssh::shell::quote;
+    format!(
+        "find {} -maxdepth 1 -type f -name 'openidea-server.*.part' ! -name {} -mmin +{STALE_SERVER_PART_MINUTES} -delete",
+        q(build_dir),
+        q(keep),
+    )
+}
+
 /// Makes sure this version of the server is installed on the host; returns its path.
 async fn ensure_server(state: &AppState, session: &ide_ssh::Session, progress: Arc<Progress>) -> IdeResult<String> {
     progress(RemoteStage::Checking, None);
@@ -1006,12 +1038,14 @@ async fn ensure_server(state: &AppState, session: &ide_ssh::Session, progress: A
     fs.close().await;
     let remote_dir = remote_dir?;
     let remote_bin = ide_ssh::sftp::join(&ide_ssh::sftp::join(&remote_dir, &build), "openidea-server");
+    let build_dir = ide_ssh::sftp::join(&remote_dir, &build);
     // Per install: another window may be installing the same build right now.
-    let tmp = format!(
-        "{remote_bin}.{}-{}.part",
+    let tmp = server_upload_part(
+        &remote_bin,
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos(),
     );
+    let part_name = std::path::Path::new(&tmp).file_name().unwrap().to_string_lossy();
     let started = std::time::Instant::now();
     progress(RemoteStage::Uploading, Some(0.0));
     let archive = if let Some(hash) = release_hash {
@@ -1034,7 +1068,8 @@ async fn ensure_server(state: &AppState, session: &ide_ssh::Session, progress: A
     session
         .exec(
             &format!(
-                "chmod 755 {tmp} && mv -f {tmp} {bin} && find {dir} -mindepth 1 -maxdepth 1 ! -name {build} -exec rm -rf {{}} +",
+                "chmod 755 {tmp} && mv -f {tmp} {bin} && find {dir} -mindepth 1 -maxdepth 1 ! -name {build} -exec rm -rf {{}} + && {}",
+                stale_server_parts_cleanup(&build_dir, &part_name),
                 tmp = q(&tmp),
                 bin = q(&remote_bin),
                 dir = q(&remote_dir),
@@ -2561,7 +2596,7 @@ pub async fn remote_import_local(
     let label = AppState::owner_window(window.label());
     let c = state.remote_dev.get(label).ok_or_else(|| IdeError::unavailable("Remote project is disconnected"))?;
     let Some(session) = c.session.clone() else {
-        return Err(IdeError::unavailable("Importing local files is not supported in a WSL project yet"));
+        return Err(unsupported_transfer_error("Importing local files", &c.target));
     };
     let cancel = state.host.begin_request(request);
     let result = async {
@@ -2601,7 +2636,7 @@ pub async fn remote_download_local(
     let label = AppState::owner_window(window.label());
     let c = state.remote_dev.get(label).ok_or_else(|| IdeError::unavailable("Remote project is disconnected"))?;
     let Some(session) = c.session.clone() else {
-        return Err(IdeError::unavailable("Downloading files is not supported in a WSL project yet"));
+        return Err(unsupported_transfer_error("Downloading files", &c.target));
     };
     let cancel = state.host.begin_request(request);
     let result = async {
@@ -2804,6 +2839,35 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_transfer_errors_name_the_project_kind() {
+        let container = RemoteTarget::DevContainer { folder: "/work/app".into(), config: String::new() };
+        let wsl = RemoteTarget::Wsl { distro: "Ubuntu".into() };
+        let iroh = RemoteTarget::Iroh { host: "abc123endpoint".into() };
+        let ssh = RemoteTarget::Ssh { config: "box".into() };
+        assert_eq!(
+            unsupported_transfer_error("Downloading files", &container).message,
+            "Downloading files is not supported in a dev container project yet"
+        );
+        assert_eq!(
+            unsupported_transfer_error("Downloading files", &wsl).message,
+            "Downloading files is not supported in a WSL project yet"
+        );
+        assert_eq!(
+            unsupported_transfer_error("Importing local files", &iroh).message,
+            "Importing local files is not supported in a P2P project yet"
+        );
+        assert_eq!(
+            unsupported_transfer_error("Importing local files", &ssh).message,
+            "Importing local files is not supported in an SSH project yet"
+        );
+        for target in [&container, &wsl, &iroh, &ssh] {
+            let e = unsupported_transfer_error("Downloading files", target);
+            assert_eq!(e.kind, ide_core::error::ErrorKind::Unavailable);
+            assert!(!e.message.contains("WSL") || matches!(target, RemoteTarget::Wsl { .. }));
+        }
+    }
+
+    #[test]
     fn a_command_missing_on_a_server_of_another_version_says_which_versions() {
         let ssh = RemoteTarget::Ssh { config: "box".into() };
         let iroh = RemoteTarget::Iroh { host: "abc123endpoint".into() };
@@ -2872,6 +2936,24 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    // The cleanup is a POSIX command for the remote host; Windows has no `sh` or `touch -t` for it.
+    #[cfg(unix)]
+    #[test]
+    fn stale_server_parts_cleanup_drops_only_old_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let build = dir.path();
+        let foreign = build.join("openidea-server.99999-111.part");
+        let stale = build.join("openidea-server.88888-222.part");
+        std::fs::write(&foreign, b"x").unwrap();
+        std::fs::write(&stale, b"x").unwrap();
+        let set_old = format!("touch -t 202401010000 {}", stale.display());
+        std::process::Command::new("sh").arg("-c").arg(&set_old).status().unwrap();
+        let cmd = stale_server_parts_cleanup(build.to_str().unwrap(), foreign.file_name().unwrap().to_str().unwrap());
+        std::process::Command::new("sh").arg("-c").arg(&cmd).status().unwrap();
+        assert!(foreign.exists(), "a recent .part from another install must stay");
+        assert!(!stale.exists(), "an old .part must be removed");
     }
 
     #[test]

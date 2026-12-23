@@ -35,6 +35,7 @@ import {
   prefetchLevel,
   refreshHierarchy,
   noneFoundLabel,
+  openedAt,
   setDirection,
   useHierarchy,
   type HierarchyNode,
@@ -53,6 +54,7 @@ import {
 import type { HierarchyDirection } from "@/bindings";
 import styles from "./HierarchyView.module.css";
 import { tx, useTx } from "@/platform/i18n";
+import { formatBinding, hostBinding, shortcutLabel } from "@/platform/keymap";
 
 type Node = { kind: "root"; id: string } | { kind: "item"; id: string; node: HierarchyNode };
 
@@ -266,14 +268,15 @@ export function HierarchyView() {
   }, [scope, t]);
 
   const sortAlphabetically = useHierarchyOptions((s) => s.sortAlphabetically);
+  const openedPath = root && openedAt(root).path;
   const filterLevel = useCallback(
     (list: readonly HierarchyNode[] | undefined): readonly HierarchyNode[] | undefined => {
       if (!list || scope === "all") return list;
-      return list.filter((node) => matchesHierarchyScope(scope, node.item.path, scopeCtx, root?.path));
+      return list.filter((node) => matchesHierarchyScope(scope, node.item.path, scopeCtx, openedPath));
     },
     // `attachedRoots` updates attached-project root matching inside `matchesHierarchyScope`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [scope, scopeCtx, root?.path, attachedRoots],
+    [scope, scopeCtx, openedPath, attachedRoots],
   );
   const getChildren = useCallback(
     (n: Node): Node[] | undefined => {
@@ -311,9 +314,7 @@ export function HierarchyView() {
   if (!root)
     return (
       <EmptyState>
-        <T>
-          Use Call Hierarchy (⌃⌥H), Type Hierarchy (⌃H) or Method Hierarchy (⇧⌘H) on a symbol to see its hierarchy here
-        </T>
+        {tx`Use Call Hierarchy (${shortcutLabel("navigate.callHierarchy") ?? formatBinding("Ctrl+Alt+H")}), Type Hierarchy (${shortcutLabel("navigate.typeHierarchy") ?? formatBinding("Ctrl+H")}) or Method Hierarchy (${shortcutLabel("navigate.methodHierarchy") ?? formatBinding(hostBinding("Meta+Shift+H"))}) on a symbol to see its hierarchy here`}
       </EmptyState>
     );
 

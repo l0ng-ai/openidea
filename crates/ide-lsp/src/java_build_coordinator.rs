@@ -96,7 +96,7 @@ impl JavaBuildCoordinator {
         roots: Vec<PathBuf>,
         cancel: &CancellationToken,
     ) -> IdeResult<Registration> {
-        let roots = roots.into_iter().map(|p| dunce::canonicalize(&p).unwrap_or(p)).collect::<Vec<_>>();
+        let roots = roots.into_iter().map(|p| ide_core::canonicalize(&p).unwrap_or(p)).collect::<Vec<_>>();
         let instance = (server.id, generation);
         loop {
             let changed = self.changed.notified();
@@ -232,8 +232,8 @@ async fn drain(run: &Running, roots: &[PathBuf], cancel: Option<CancellationToke
         Some(projects) => projects
             .iter()
             .filter_map(Value::as_str)
-            .filter_map(crate::jdtls::project_path)
-            .map(|p| dunce::canonicalize(&p).unwrap_or(p))
+            .filter_map(crate::uri::uri_to_path)
+            .map(|p| ide_core::canonicalize(&p).unwrap_or(p))
             .filter(|p| roots.iter().any(|root| p.starts_with(root)))
             .collect::<Vec<_>>(),
         None => roots.to_vec(),

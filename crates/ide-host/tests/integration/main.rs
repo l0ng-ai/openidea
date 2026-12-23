@@ -22,6 +22,7 @@ mod csharpier;
 mod data_dirs;
 mod db_consoles;
 mod debug_jvm_memory_ipc;
+mod deployment_external;
 mod directory_sync;
 mod distribution;
 #[cfg(unix)]
@@ -35,6 +36,8 @@ mod java_analyzer_encoding;
 mod java_build;
 mod jdtls_excluded_checkout;
 mod light_edit;
+#[cfg(unix)] // Its fake tools are executable scripts.
+mod light_edit_trust;
 mod maven_external;
 mod maven_reload_all;
 mod mcp;
@@ -56,15 +59,22 @@ mod plugin_diagnostics;
 mod plugin_hover;
 mod plugin_indexing;
 mod plugin_inlay_hints;
+mod plugin_inline_completion;
 mod plugin_input_method;
 mod plugin_language_features;
+mod plugin_merge_editor;
+mod plugin_net_start;
+mod plugin_problems_changed;
 mod plugin_project_structure;
 mod plugin_project_view;
 mod plugin_refactoring;
+mod plugin_remote_events;
+mod plugin_remote_fonts;
 mod plugin_rename;
 mod plugin_run_anything;
 mod plugin_run_output;
 mod plugin_run_refresh;
+mod plugin_script_libraries;
 mod plugin_semantic_tokens;
 mod plugin_server_commands;
 mod plugin_symbols;
@@ -102,6 +112,7 @@ mod shared_project;
 mod spell_check;
 mod spell_dictionary;
 mod ssh_terminal;
+mod svg_icons;
 mod svn;
 // Runs the machine's commands with `sh`.
 #[cfg(unix)]

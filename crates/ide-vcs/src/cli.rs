@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 const KILL_GRACE: Duration = Duration::from_millis(20);
 /// Longest the wait for a captured child sleeps before it looks at cancellation again.
 const POLL: Duration = Duration::from_millis(20);
-
 /// A throwaway index file in the repository's Git directory.
 pub(crate) struct TempIndex(PathBuf);
 
@@ -511,12 +510,26 @@ pub(crate) fn run_raw_env(
     stdin: Option<&[u8]>,
     env: &[(&str, &std::ffi::OsStr)],
 ) -> IdeResult<Output> {
-    let first = run_raw_env_once(root, args, stdin, env)?;
+    run_raw_env_cancellable(root, args, stdin, env, &CancellationToken::new())
+}
+
+/// [`run_raw_env`] that stops git and its process tree when `cancel` is cancelled.
+pub(crate) fn run_raw_env_cancellable(
+    root: &Path,
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    env: &[(&str, &std::ffi::OsStr)],
+    cancel: &CancellationToken,
+) -> IdeResult<Output> {
+    let first = run_raw_env_once(root, args, stdin, env, cancel)?;
     if !retryable_index_conflict(args, &first) {
         return Ok(first);
     }
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Ok(first);
@@ -525,7 +538,7 @@ pub(crate) fn run_raw_env(
         if Instant::now() >= deadline {
             return Ok(first);
         }
-        let out = run_raw_env_once(root, args, stdin, env)?;
+        let out = run_raw_env_once(root, args, stdin, env, cancel)?;
         if !retryable_index_conflict(args, &out) {
             return Ok(out);
         }
@@ -580,36 +593,21 @@ fn run_raw_env_once(
     args: &[&str],
     stdin: Option<&[u8]>,
     env: &[(&str, &std::ffi::OsStr)],
+    cancel: &CancellationToken,
 ) -> IdeResult<Output> {
     let mut cmd = command(root)?;
     for (k, v) in env {
         cmd.env(k, v);
     }
-    add_args(&mut cmd, args)
-        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    add_args(&mut cmd, args);
     tracing::debug!(?args, "git");
     let refresh = IndexRefresh::before(root, args, env);
     let mut session = CommandSession::start(&mut cmd);
-    let mut child = cmd.spawn().map_err(spawn_error)?;
-    let writer = match (stdin, child.stdin.take()) {
-        (Some(data), Some(mut pipe)) => {
-            let data = data.to_vec();
-            Some(std::thread::spawn(move || {
-                // A broken pipe just means git stopped reading early; its exit status tells the story.
-                let _ = pipe.write_all(&data);
-            }))
-        }
-        _ => None,
-    };
-    let out = child.wait_with_output()?;
-    if let Some(w) = writer {
-        let _ = w.join();
-    }
-    session.finish(out.status.success(), &String::from_utf8_lossy(&out.stderr));
+    // Uncapped, as before: a mutating command's output is its result.
+    let mut out =
+        capture_with_stdout(cmd, stdin, cancel, StdoutSink::Buffer { max: usize::MAX }, usize::MAX, true, "git")?;
+    session.finish(out.code == Some(0), &String::from_utf8_lossy(&out.stderr));
     refresh.after();
-    let mut out = Output { stdout: out.stdout, stderr: out.stderr, code: out.status.code() };
     if diffs_outside_a_repository(args, &out)
         && let Some(reason) = untrusted(root, env)
     {
@@ -1047,7 +1045,18 @@ pub(crate) fn run_env(
     stdin: Option<&[u8]>,
     env: &[(&str, &std::ffi::OsStr)],
 ) -> IdeResult<Output> {
-    let out = run_raw_env(root, args, stdin, env)?;
+    run_env_cancellable(root, args, stdin, env, &CancellationToken::new())
+}
+
+/// [`run_env`] that stops git and its process tree when `cancel` is cancelled.
+pub(crate) fn run_env_cancellable(
+    root: &Path,
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    env: &[(&str, &std::ffi::OsStr)],
+    cancel: &CancellationToken,
+) -> IdeResult<Output> {
+    let out = run_raw_env_cancellable(root, args, stdin, env, cancel)?;
     if out.code == Some(0) { Ok(out) } else { Err(failure(args, &out.stderr, &out.stdout, out.code)) }
 }
 
@@ -1189,7 +1198,55 @@ fn run_streaming_command(
     if silent {
         suppress_credential_prompts(&mut cmd);
     }
-    add_args(&mut cmd, args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    add_args(&mut cmd, args);
+    stream_command(cmd, args, should_cancel, on_output, (capture_stream, capture))
+}
+
+/// The distro's own git through `wsl.exe`, started in `cwd` (a Linux path): a folder inside a WSL
+/// distro gets that machine's git, SSH keys and configuration, not the Windows ones.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn wsl_git_command(distro: &str, cwd: &str) -> Command {
+    let mut cmd = Command::new(ide_core::wsl::EXE);
+    cmd.args(["-d", distro, "--cd", cwd, "--exec", "git", "-c", "core.quotepath=off", "-c", "color.ui=false"]);
+    // `WSL_UTF8`: wsl.exe's own messages (an unknown distro) in UTF-8 rather than UTF-16.
+    cmd.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C").env("LANG", "C").env("WSL_UTF8", "1");
+    // Windows variables reach the Linux process only when WSLENV names them.
+    let mut shared = std::env::var("WSLENV").unwrap_or_default();
+    for name in ["GIT_TERMINAL_PROMPT", "LC_ALL", "LANG"] {
+        if !shared.split(':').any(|entry| entry.split('/').next() == Some(name)) {
+            if !shared.is_empty() {
+                shared.push(':');
+            }
+            shared.push_str(name);
+        }
+    }
+    cmd.env("WSLENV", shared);
+    ide_core::process::prepare(&mut cmd);
+    cmd
+}
+
+/// Streams a prepared git command (`args` are its git arguments, already added) like [`run_streaming`].
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn run_streaming_prepared(
+    cmd: Command,
+    args: &[&str],
+    cancel: &CancellationToken,
+    on_output: &dyn Fn(String),
+) -> IdeResult<()> {
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    stream_command(cmd, args, &|| cancel.is_cancelled(), on_output, (Stream::Stdout, &mut |_| {}))
+}
+
+fn stream_command(
+    mut cmd: Command,
+    args: &[&str],
+    should_cancel: &dyn Fn() -> bool,
+    on_output: &dyn Fn(String),
+    (capture_stream, capture): (Stream, &mut dyn FnMut(&str)),
+) -> IdeResult<()> {
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     own_group(&mut cmd);
     tracing::debug!(?args, "git (streaming)");
     let mut session = CommandSession::start(&mut cmd);
@@ -1571,7 +1628,7 @@ mod index_lock_tests {
         let lock = dir.path().join(".git/index.lock");
         std::fs::write(&lock, "held by someone else").unwrap();
         let args = ["switch", "other"];
-        let original = run_raw_env_once(dir.path(), &args, None, &[]).unwrap();
+        let original = run_raw_env_once(dir.path(), &args, None, &[], &CancellationToken::new()).unwrap();
         let start = Instant::now();
         let error = run(dir.path(), &args, None).err().unwrap();
         assert!(start.elapsed() >= Duration::from_secs(2));
@@ -1748,6 +1805,109 @@ mod capture_tests {
     }
 }
 
+#[cfg(all(test, unix))]
+mod mutation_cancel_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn pid_alive(pid: i32) -> bool {
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    fn read_pid(path: &Path) -> Option<i32> {
+        std::fs::read_to_string(path).ok()?.trim().parse().ok()
+    }
+
+    fn kill_pid(pid: i32) {
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
+
+    /// A mutating `git commit` whose `pre-commit` hook never returns must stop, and the hook
+    /// (and a child it started) must not be left running. The wait is bounded so cargo cannot hang.
+    #[test]
+    fn a_hung_commit_is_stopped_and_does_not_leave_the_child_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        run(root, &["init", "-q", "-b", "main"], None).unwrap();
+        std::fs::write(root.join("file"), "one\n").unwrap();
+        run(root, &["add", "file"], None).unwrap();
+        let identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"];
+        run(root, &[&identity[..], &["commit", "-qm", "initial"]].concat(), None).unwrap();
+        std::fs::write(root.join("file"), "two\n").unwrap();
+        run(root, &["add", "file"], None).unwrap();
+
+        let hook_pid = root.join("hook.pid");
+        let sleep_pid = root.join("sleep.pid");
+        let hook = root.join(".git/hooks/pre-commit");
+        std::fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\necho $$ > '{}'\nsleep 120 &\necho $! > '{}'\nwait\n",
+                hook_pid.display(),
+                sleep_pid.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let cancel = CancellationToken::new();
+        let (tx, rx) = mpsc::channel();
+        let commit_root = root.to_path_buf();
+        let commit_cancel = cancel.clone();
+        std::thread::spawn(move || {
+            let _scope = crate::ExecutionScope::enter(true);
+            let result = run_env_cancellable(
+                &commit_root,
+                &[
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-qm",
+                    "hang",
+                ],
+                None,
+                &[],
+                &commit_cancel,
+            );
+            let _ = tx.send(result);
+        });
+
+        let started = Instant::now();
+        while !hook_pid.exists() || !sleep_pid.exists() {
+            assert!(started.elapsed() < Duration::from_secs(5), "the pre-commit hook never started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let hook = read_pid(&hook_pid).expect("hook pid");
+        let sleeper = read_pid(&sleep_pid).expect("sleep pid");
+
+        std::thread::sleep(Duration::from_secs(2));
+        cancel.cancel();
+
+        let outcome = rx.recv_timeout(Duration::from_secs(8));
+        let elapsed = started.elapsed();
+        if outcome.is_err() {
+            kill_pid(hook);
+            kill_pid(sleeper);
+        }
+        let result = outcome.unwrap_or_else(|_| panic!("hung commit still running after {elapsed:?}"));
+        assert!(result.is_err(), "a hung commit must not succeed");
+        assert!(elapsed < Duration::from_secs(8), "commit took {elapsed:?}");
+
+        let gone_deadline = Instant::now() + Duration::from_secs(2);
+        while (pid_alive(hook) || pid_alive(sleeper)) && Instant::now() < gone_deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!pid_alive(hook), "pre-commit hook {hook} still running");
+        assert!(!pid_alive(sleeper), "hook child {sleeper} still running");
+    }
+}
+
 // Git for Windows ignores GIT_TEST_ASSUME_DIFFERENT_OWNER.
 #[cfg(all(test, not(windows)))]
 mod untrusted_tests {
@@ -1786,5 +1946,25 @@ mod untrusted_tests {
         let out =
             run_raw_env(root, &["diff", "--no-ext-diff", "--no-index", "--", "f", "g"], None, &other_owner).unwrap();
         assert_eq!(out.code, Some(1), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+#[cfg(test)]
+mod wsl_git_tests {
+    #[test]
+    fn wsl_git_runs_the_distros_git_with_the_prompt_and_locale_shared() {
+        let cmd = super::wsl_git_command("Ubuntu", "/home/me");
+        assert_eq!(cmd.get_program(), ide_core::wsl::EXE);
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(&args[..7], ["-d", "Ubuntu", "--cd", "/home/me", "--exec", "git", "-c"]);
+        let wslenv = cmd
+            .get_envs()
+            .find(|(k, _)| *k == "WSLENV")
+            .and_then(|(_, v)| v)
+            .map(|v| v.to_string_lossy().into_owned())
+            .unwrap();
+        for name in ["GIT_TERMINAL_PROMPT", "LC_ALL", "LANG"] {
+            assert!(wslenv.split(':').any(|e| e == name), "{wslenv}");
+        }
     }
 }

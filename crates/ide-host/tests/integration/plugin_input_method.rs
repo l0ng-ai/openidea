@@ -20,7 +20,7 @@ fn fixture() -> PathBuf {
 #[tokio::test(flavor = "multi_thread")]
 async fn input_method_changed_requires_events_input_and_delivers_state() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir(&root).unwrap();
 
     let host =

@@ -73,9 +73,10 @@ function flush() {
       .then(
         (details) =>
           entries.forEach((entry, i) => {
-            if (details[i]) {
+            const result = details[i];
+            // An answer of another shape is a failed request, not a commit on no branch.
+            if (Array.isArray(result?.containingBranches)) {
               entry.settled = true;
-              const result = details[i]!;
               if (result.signature !== "N") entry.expires = performance.now() + SIGNATURE_TTL_MS;
               entry.resolve(result);
             } else {

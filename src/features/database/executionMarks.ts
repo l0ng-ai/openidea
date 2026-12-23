@@ -156,9 +156,10 @@ class TimingWidget extends WidgetType {
   }
 }
 
+const elapsedTimers = new WeakMap<HTMLElement, ReturnType<typeof setInterval>>();
+
 /** The running time of the request, ticking until it ends. */
-class ElapsedWidget extends WidgetType {
-  private timer: ReturnType<typeof setInterval> | undefined;
+export class ElapsedWidget extends WidgetType {
   constructor(readonly startedAt: number) {
     super();
   }
@@ -173,11 +174,15 @@ class ElapsedWidget extends WidgetType {
       span.textContent = tx`Executing… ${elapsed}`;
     };
     tick();
-    this.timer = setInterval(tick, 100);
+    elapsedTimers.set(span, setInterval(tick, 100));
     return span;
   }
-  destroy() {
-    clearInterval(this.timer);
+  destroy(dom: HTMLElement) {
+    const timer = elapsedTimers.get(dom);
+    if (timer !== undefined) {
+      clearInterval(timer);
+      elapsedTimers.delete(dom);
+    }
   }
 }
 

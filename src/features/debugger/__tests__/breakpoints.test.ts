@@ -109,6 +109,23 @@ describe("suspend and logging (IDEA's independent options)", () => {
     ]);
   });
 
+  it("sends IDEA's Suspend: Thread and keeps it; breakpoints saved before suspend all threads", () => {
+    localStorage.setItem(
+      "openidea.debugger.breakpoints:/policy",
+      JSON.stringify({
+        files: {
+          "/x": [
+            { id: "a", line: 1, suspendPolicy: "thread" },
+            { id: "b", line: 2 },
+          ],
+        },
+      }),
+    );
+    loadBreakpoints("/policy");
+    expect(breakpointsOf("/x").map((b) => b.suspendPolicy)).toEqual(["thread", undefined]);
+    expect(toBackend(breakpointsOf("/x"), false).map((b) => !!b.suspendThread)).toEqual([true, false]);
+  });
+
   it("interpolates {expressions} in log templates", async () => {
     const out = await interpolateLog("a={a} b={ b }", async (e) => {
       if (e === "b") throw new Error("undefined");

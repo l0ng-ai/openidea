@@ -182,7 +182,7 @@ fn pipenv_env_in(dir: &Path, homes: &[PathBuf], custom_name: Option<&OsStr>) -> 
             } else {
                 homes.first()?.join(path)
             };
-            return python_in(&dunce::canonicalize(home).ok()?);
+            return python_in(&ide_core::canonicalize(home).ok()?);
         }
     }
     if let Some(python) = python_in(&dot_venv) {
@@ -194,7 +194,7 @@ fn pipenv_env_in(dir: &Path, homes: &[PathBuf], custom_name: Option<&OsStr>) -> 
     }
 
     // Pipenv hashes the path it was started in, which may or may not have its symlinks resolved.
-    let mut names: Vec<String> = [Some(dir.to_path_buf()), dunce::canonicalize(dir).ok()]
+    let mut names: Vec<String> = [Some(dir.to_path_buf()), ide_core::canonicalize(dir).ok()]
         .into_iter()
         .flatten()
         .map(|d| pipenv_env_name(&d))
@@ -483,7 +483,7 @@ fn hatch_default_python(root: &Path) -> Option<PathBuf> {
     });
     if let Some(home) = custom {
         let home = PathBuf::from(home);
-        let home = if home.is_absolute() { home } else { dunce::canonicalize(project.join(home)).ok()? };
+        let home = if home.is_absolute() { home } else { ide_core::canonicalize(project.join(home)).ok()? };
         let python = home.join(bin_dir()).join(exe("python"));
         return (home.join("pyvenv.cfg").is_file() && python.is_file()).then_some(python);
     }
@@ -499,7 +499,7 @@ fn stored_hatch_env_pythons(project: &Path) -> Vec<PathBuf> {
 
 fn hatch_envs_in(root: &Path, storage: &Path, host: Host) -> Vec<PathBuf> {
     // Hatch hashes the path it was started in, which may or may not have its symlinks resolved.
-    let mut ids: Vec<String> = [Some(root.to_path_buf()), dunce::canonicalize(root).ok()]
+    let mut ids: Vec<String> = [Some(root.to_path_buf()), ide_core::canonicalize(root).ok()]
         .into_iter()
         .flatten()
         .map(|path| hatch_project_id(host, &path))
@@ -711,7 +711,7 @@ fn python(root: Option<&Path>, which_hatch: impl Fn(&str) -> Option<PathBuf>) ->
         .filter(|(p, source)| {
             if *source == "venv" || venv_of(p).is_some() {
                 let home = venv_of(p).unwrap_or_else(|| p.clone());
-                seen_venv.insert(dunce::canonicalize(&home).unwrap_or(home))
+                seen_venv.insert(ide_core::canonicalize(&home).unwrap_or(home))
             } else {
                 seen_real.insert(p.canonicalize().unwrap_or_else(|_| p.clone()))
             }
@@ -749,7 +749,8 @@ pub fn python_interpreter_sdk(path: &Path, root: Option<&Path>) -> Option<Sdk> {
     }
     let source = if let Some(home) = venv_of(&path) {
         let pipenv_home = root.and_then(pipenv_env_python).and_then(|p| venv_of(&p));
-        if pipenv_home.is_some_and(|p| dunce::canonicalize(p).is_ok_and(|p| dunce::canonicalize(&home).ok() == Some(p)))
+        if pipenv_home
+            .is_some_and(|p| ide_core::canonicalize(p).is_ok_and(|p| ide_core::canonicalize(&home).ok() == Some(p)))
         {
             "pipenv"
         } else {
@@ -1058,8 +1059,8 @@ pub fn detect_node(child_path: Option<&OsStr>) -> Vec<Sdk> {
             continue;
         }
         #[cfg(windows)]
-        if let Ok(real) = dunce::canonicalize(&p)
-            && nvm.iter().any(|node| dunce::canonicalize(node).is_ok_and(|node| node == real))
+        if let Ok(real) = ide_core::canonicalize(&p)
+            && nvm.iter().any(|node| ide_core::canonicalize(node).is_ok_and(|node| node == real))
         {
             found.push((real, "nvm"));
             continue;
@@ -1116,7 +1117,7 @@ pub fn node_version(program: &Path, cwd: Option<&Path>, env: &[(String, String)]
 pub(crate) fn nvm_windows_nodes(home: Option<&Path>, link: Option<&Path>, appdata: Option<&Path>) -> Vec<PathBuf> {
     let default_home = appdata.map(|dir| dir.join("nvm"));
     let active_root = link
-        .and_then(|link| dunce::canonicalize(link).ok())
+        .and_then(|link| ide_core::canonicalize(link).ok())
         .filter(|real| real.file_name().and_then(OsStr::to_str).is_some_and(is_nvm_version));
     let mut roots = [home, default_home.as_deref(), active_root.as_deref().and_then(Path::parent)]
         .into_iter()
@@ -1714,7 +1715,7 @@ mod maven_path_tests {
         let drive = Subst::new(mapped.path());
         let home = drive.root.join("apache-maven");
         let launcher = home.join("bin/mvn.cmd");
-        assert_ne!(dunce::canonicalize(&home).unwrap(), home);
+        assert_ne!(ide_core::canonicalize(&home).unwrap(), home);
         assert_eq!(launch_path(&home).unwrap(), home);
         assert_eq!(launch_path(&launcher).unwrap(), launcher);
         assert_eq!(maven_home(&home), Some(home.clone()));
@@ -1741,9 +1742,9 @@ mod maven_path_tests {
             .unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let launcher = launch_path(&drive.root.join("shims/mvn.cmd")).unwrap();
-        assert_eq!(launcher, dunce::canonicalize(real.path().join("bin/mvn.cmd")).unwrap());
+        assert_eq!(launcher, ide_core::canonicalize(real.path().join("bin/mvn.cmd")).unwrap());
         let home = launcher.parent().and_then(Path::parent).and_then(maven_home).unwrap();
-        assert_eq!(home, dunce::canonicalize(real.path()).unwrap());
+        assert_eq!(home, ide_core::canonicalize(real.path()).unwrap());
     }
 }
 
@@ -1815,7 +1816,7 @@ mod hatch_tests {
         let pipenv = venv(&project.join(".venv"));
         assert_eq!(project_venv_python(&subdir), Some(pipenv));
         std::fs::remove_dir_all(project.join(".venv")).unwrap();
-        assert_eq!(project_venv_python(&subdir), Some(dunce::canonicalize(external).unwrap()));
+        assert_eq!(project_venv_python(&subdir), Some(ide_core::canonicalize(external).unwrap()));
     }
 
     #[cfg(unix)]
@@ -1867,7 +1868,7 @@ mod hatch_tests {
         let (shop, other) = (tmp.path().join("shop"), tmp.path().join("elsewhere").join("shop"));
         std::fs::create_dir_all(&shop).unwrap();
         let storage = tmp.path().join("data").join("env").join("virtual");
-        let id = hatch_project_id(Host::current(), &dunce::canonicalize(&shop).unwrap());
+        let id = hatch_project_id(Host::current(), &ide_core::canonicalize(&shop).unwrap());
         let ours = storage.join("shop").join(id);
         // Another project of the same name keeps its environments under its own id.
         let theirs = storage.join("shop").join(hatch_project_id(Host::current(), &other));
@@ -1920,7 +1921,7 @@ mod pipenv_tests {
     #[test]
     fn the_environment_named_for_the_pipfile_is_the_projects() {
         let tmp = tempfile::tempdir().unwrap();
-        let tmp = dunce::canonicalize(tmp.path()).unwrap();
+        let tmp = ide_core::canonicalize(tmp.path()).unwrap();
         let (shop, blog) = (tmp.join("shop"), tmp.join("blog"));
         for project in [&shop, &blog] {
             std::fs::create_dir_all(project.join("src/pkg")).unwrap();
@@ -1964,7 +1965,7 @@ mod pipenv_tests {
     #[test]
     fn pipenv_uses_the_explicit_environment_without_a_project_marker() {
         let tmp = tempfile::tempdir().unwrap();
-        let tmp = dunce::canonicalize(tmp.path()).unwrap();
+        let tmp = ide_core::canonicalize(tmp.path()).unwrap();
         let shop = tmp.join("shop");
         let subdir = shop.join("src");
         std::fs::create_dir_all(&subdir).unwrap();

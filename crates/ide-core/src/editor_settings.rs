@@ -286,7 +286,7 @@ impl Default for EditorTabsSettings {
             show_close_button: true,
             close_button_position: "right".into(),
             sort_alphabetically: false,
-            preview_tab: true,
+            preview_tab: false,
             open_at_end: false,
             tab_limit: 30,
             closing_policy: "lru".into(),
@@ -311,6 +311,8 @@ pub struct SmartKeysSettings {
     pub semicolon_at_statement_end: bool,
     /// Simultaneous `<tag></tag>` editing: renaming a tag renames its matching tag.
     pub simultaneous_tag_editing: bool,
+    /// Reformat a multi-line block when typing its closing `}`.
+    pub reformat_block_on_typing_brace: bool,
     /// Reformat on paste: `none` | `indentBlock` | `indentEachLine`.
     pub reformat_on_paste: String,
     /// Advanced Settings: Copy/Cut without a selection copies the whole caret lines.
@@ -362,6 +364,7 @@ impl Default for SmartKeysSettings {
             tab_out_of_pair: true,
             semicolon_at_statement_end: true,
             simultaneous_tag_editing: true,
+            reformat_block_on_typing_brace: true,
             reformat_on_paste: "indentEachLine".into(),
             copy_line_when_no_selection: true,
             select_copied_line: true,
@@ -543,6 +546,15 @@ pub struct LanguageCodeStyle {
     /// SQL › Case › Identifiers (unquoted names): `upper` | `lower` | `keep`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub identifier_case: Option<String>,
+    /// SQL › Wrapping: preserve existing breaks and wrap INSERT lists at the margin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_existing_line_breaks: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrap_columns: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrap_values: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub align_columns: Option<bool>,
     /// Java: organize imports switches to a wildcard import once this many
     /// classes of one package are used (jdtls `starThreshold`; IDEA's default
     /// 5; unset keeps the language server's default).
@@ -667,6 +679,21 @@ impl Default for EncodingSettings {
 }
 
 #[cfg(test)]
+mod smart_keys_tests {
+    use super::SmartKeysSettings;
+
+    #[test]
+    fn reformat_block_on_typing_brace_defaults_to_true_for_existing_settings() {
+        let settings: SmartKeysSettings = serde_json::from_str(r#"{"pairBrackets":false}"#).unwrap();
+        assert!(!settings.pair_brackets);
+        assert!(settings.reformat_block_on_typing_brace);
+
+        let disabled: SmartKeysSettings = serde_json::from_str(r#"{"reformatBlockOnTypingBrace":false}"#).unwrap();
+        assert!(!disabled.reformat_block_on_typing_brace);
+    }
+}
+
+#[cfg(test)]
 mod encoding_mappings_tests {
     use super::EncodingSettings;
 
@@ -766,5 +793,23 @@ mod sticky_lines_tests {
         assert!(!hidden.show_diagnostic_source_on_hover);
         let serialized = serde_json::to_value(&hidden).unwrap();
         assert_eq!(serialized["showDiagnosticSourceOnHover"], false);
+    }
+}
+
+#[cfg(test)]
+mod sql_wrapping_tests {
+    use super::LanguageCodeStyle;
+    use serde_json::json;
+
+    #[test]
+    fn sql_wrapping_round_trips_without_rewriting_old_styles() {
+        for style in [
+            json!({"keywordCase": "lower", "hardWrapAt": 90}),
+            json!({"keepExistingLineBreaks": true, "wrapColumns": true, "wrapValues": false,
+                   "alignColumns": false, "hardWrapAt": 80}),
+        ] {
+            let decoded: LanguageCodeStyle = serde_json::from_value(style.clone()).unwrap();
+            assert_eq!(serde_json::to_value(decoded).unwrap(), style);
+        }
     }
 }

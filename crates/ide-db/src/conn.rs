@@ -1299,25 +1299,41 @@ impl Pool {
     }
 
     async fn cancel_query(&self, sql: String) {
-        if let Pool::Postgres(p) = self
-            && p.transaction_read_only
-        {
-            // The target owns its backend until cancellation finishes; all regular pool slots may be busy.
-            let control = async {
-                let mut c = p.inner.dedicated_connection().await.map_err(db_err)?;
-                c.start_read_only().await?;
-                Ok::<_, IdeError>(c)
-            };
-            // Never queue a late cancel after giving up the backend whose PID it names.
-            if let Ok(Ok(mut conn)) = tokio::time::timeout(Duration::from_secs(2), control).await {
-                let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!("{sql}; ROLLBACK"))).execute(&mut *conn).await;
-            } else {
-                tracing::debug!(
-                    "No PostgreSQL backend available to signal cancellation; discarding the client connection"
-                );
+        const TIMEOUT: Duration = Duration::from_secs(2);
+        // The target owns its backend until cancellation finishes; all regular pool slots may be busy.
+        match self {
+            Pool::Postgres(p) => {
+                let transaction_read_only = p.transaction_read_only;
+                let cancel = async move {
+                    let mut c = p.inner.dedicated_connection().await.map_err(db_err)?;
+                    if transaction_read_only {
+                        c.start_read_only().await?;
+                    }
+                    let stmt = if transaction_read_only { format!("{sql}; ROLLBACK") } else { sql };
+                    sqlx::raw_sql(sqlx::AssertSqlSafe(stmt)).execute(&mut *c).await.map_err(db_err)?;
+                    Ok::<_, IdeError>(())
+                };
+                if tokio::time::timeout(TIMEOUT, cancel).await.is_err() {
+                    tracing::debug!(
+                        "No PostgreSQL backend available to signal cancellation; discarding the client connection"
+                    );
+                }
             }
-        } else {
-            let _ = self.rows(&sql, 1).await;
+            Pool::Mysql(p) => {
+                let cancel = async move {
+                    let mut c = p.inner.dedicated_connection().await.map_err(db_err)?;
+                    sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&mut *c).await.map_err(db_err)?;
+                    Ok::<_, IdeError>(())
+                };
+                if tokio::time::timeout(TIMEOUT, cancel).await.is_err() {
+                    tracing::debug!(
+                        "No MySQL backend available to signal cancellation; discarding the client connection"
+                    );
+                }
+            }
+            _ => {
+                let _ = self.rows(&sql, 1).await;
+            }
         }
     }
 
@@ -1340,7 +1356,12 @@ impl Pool {
             conn.fetch_rows(sql, max).await
         }
         .await;
-        Ok(conn.finish_read_only(owned, result).await?.1)
+        let fetched = conn.finish_read_only(owned, result).await?;
+        if fetched.3 && discards_undrained(self.driver()) {
+            // Unread rows stay on the wire; the next borrower must not inherit them.
+            conn.discard().await;
+        }
+        Ok(fetched.1)
     }
 
     pub(crate) async fn read_workspace_postgres(
@@ -1441,7 +1462,7 @@ impl Pool {
             conn.discard().await;
             return Err(IdeError::cancelled());
         }
-        conn.release_after(sql, self.driver()).await;
+        conn.release_after(sql, self.driver(), r.as_ref().is_ok_and(|result| result.has_more)).await;
         r
     }
 
@@ -1619,6 +1640,12 @@ impl Pool {
 
 fn driver_name(driver: DbDriver) -> &'static str {
     driver.display_name()
+}
+
+/// PostgreSQL, MySQL and SQL Server keep unread result bytes on the connection. Returning that
+/// connection to the pool makes the next borrower drain or flush the previous stream.
+fn discards_undrained(driver: DbDriver) -> bool {
+    matches!(driver, DbDriver::Postgres | DbDriver::Mysql | DbDriver::SqlServer)
 }
 
 pub(crate) fn read_only_unsupported(driver: DbDriver) -> IdeError {
@@ -1870,9 +1897,10 @@ impl Held {
         tokio::time::timeout(Duration::from_secs(5), ping).await.unwrap_or(false)
     }
 
-    /// Returns the connection that ran `sql` to its pool, unless `sql` left a transaction open on it.
-    pub(crate) async fn release_after(self, sql: &str, driver: DbDriver) {
-        if crate::console_session::opens_transaction(sql, driver) {
+    /// Returns the connection that ran `sql` to its pool, unless `sql` left a transaction open
+    /// on it or `undrained` left unread rows of the result on the wire.
+    pub(crate) async fn release_after(self, sql: &str, driver: DbDriver, undrained: bool) {
+        if (undrained && discards_undrained(driver)) || crate::console_session::opens_transaction(sql, driver) {
             self.discard().await;
         }
     }
@@ -2212,6 +2240,8 @@ fn statement_columns<S: sqlx::Statement>(s: &S) -> Vec<ResultColumn> {
 mod tests {
     use super::*;
     use crate::source::{DbOptions, DbProperty};
+    use std::sync::atomic::AtomicUsize;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn rows(cells: Vec<Vec<Option<String>>>) -> QueryResult {
         query_result("select", (Vec::new(), cells, None, false, None), Instant::now())
@@ -2593,5 +2623,327 @@ mod tests {
             assert!(error.message.contains(driver_name(driver)), "{}", error.message);
             assert!(error.message.contains("no read-only session"), "{}", error.message);
         }
+    }
+
+    /// Speaks enough of the PostgreSQL wire protocol for a checkout (`SHOW search_path`, ping) and
+    /// for the cancel statement. No real server: the point is pool slots, not query results.
+    async fn fake_postgres(
+        mut socket: tokio::net::TcpStream,
+        cancel_statements: Arc<AtomicUsize>,
+    ) -> std::io::Result<()> {
+        socket.set_nodelay(true)?;
+        let mut len_buf = [0u8; 4];
+        socket.read_exact(&mut len_buf).await?;
+        let startup_len = u32::from_be_bytes(len_buf) as usize;
+        if !(8..=4096).contains(&startup_len) {
+            return Ok(());
+        }
+        let mut startup = vec![0u8; startup_len - 4];
+        socket.read_exact(&mut startup).await?;
+        socket.write_all(&pg_startup_ok()).await?;
+        socket.flush().await?;
+        loop {
+            let mut header = [0u8; 5];
+            if socket.read_exact(&mut header).await.is_err() {
+                return Ok(());
+            }
+            let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
+            if len < 4 {
+                return Ok(());
+            }
+            let mut body = vec![0u8; len - 4];
+            if socket.read_exact(&mut body).await.is_err() {
+                return Ok(());
+            }
+            match header[0] {
+                b'Q' => {
+                    let sql = String::from_utf8_lossy(body.strip_suffix(&[0u8]).unwrap_or(&body));
+                    if sql.contains("pg_cancel_backend") {
+                        cancel_statements.fetch_add(1, Ordering::SeqCst);
+                    }
+                    socket.write_all(&pg_text_row("public")).await?;
+                    socket.flush().await?;
+                }
+                b'S' => {
+                    socket.write_all(&pg_msg(b'Z', b"I")).await?;
+                    socket.flush().await?;
+                }
+                b'X' => return Ok(()),
+                _ => return Ok(()),
+            }
+        }
+    }
+
+    fn pg_msg(tag: u8, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(5 + body.len());
+        out.push(tag);
+        out.extend_from_slice(&(body.len() as u32 + 4).to_be_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn pg_startup_ok() -> Vec<u8> {
+        let mut key = [0u8; 8];
+        key[..4].copy_from_slice(&1u32.to_be_bytes());
+        key[4..].copy_from_slice(&1u32.to_be_bytes());
+        let mut out = pg_msg(b'R', &0i32.to_be_bytes());
+        out.extend(pg_msg(b'K', &key));
+        out.extend(pg_msg(b'Z', b"I"));
+        out
+    }
+
+    fn pg_text_row(value: &str) -> Vec<u8> {
+        pg_text_rows(&[value])
+    }
+
+    fn pg_text_rows(values: &[&str]) -> Vec<u8> {
+        let mut desc = Vec::new();
+        desc.extend_from_slice(&1u16.to_be_bytes());
+        desc.extend_from_slice(b"result\0");
+        desc.extend_from_slice(&0u32.to_be_bytes());
+        desc.extend_from_slice(&0i16.to_be_bytes());
+        desc.extend_from_slice(&25u32.to_be_bytes());
+        desc.extend_from_slice(&(-1i16).to_be_bytes());
+        desc.extend_from_slice(&(-1i32).to_be_bytes());
+        desc.extend_from_slice(&0i16.to_be_bytes());
+        let mut out = pg_msg(b'T', &desc);
+        for value in values {
+            let mut row = Vec::new();
+            row.extend_from_slice(&1u16.to_be_bytes());
+            row.extend_from_slice(&(value.len() as i32).to_be_bytes());
+            row.extend_from_slice(value.as_bytes());
+            out.extend(pg_msg(b'D', &row));
+        }
+        out.extend(pg_msg(b'C', b"SELECT 1\0"));
+        out.extend(pg_msg(b'Z', b"I"));
+        out
+    }
+
+    fn pg_command_ok() -> Vec<u8> {
+        let mut out = pg_msg(b'C', b"SET\0");
+        out.extend(pg_msg(b'Z', b"I"));
+        out
+    }
+
+    /// Every pool slot is checked out. Cancel must open its own connection (`dedicated_connection`)
+    /// and return without waiting out `connection_timeout` on `Pool::get` / `Held::acquire`.
+    #[tokio::test]
+    async fn cancel_query_does_not_take_a_pool_slot_when_every_slot_is_held() {
+        use tokio::net::TcpListener;
+
+        const SLOTS: u32 = 2;
+        // Long enough that a checkout blocked on a full pool fails the bound below.
+        let blocked_for = Duration::from_secs(3);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let opened = Arc::new(AtomicUsize::new(0));
+        let cancel_statements = Arc::new(AtomicUsize::new(0));
+        let opened_task = Arc::clone(&opened);
+        let cancel_task = Arc::clone(&cancel_statements);
+        tokio::spawn(async move {
+            loop {
+                let Ok((socket, _)) = listener.accept().await else { return };
+                opened_task.fetch_add(1, Ordering::SeqCst);
+                let cancel_statements = Arc::clone(&cancel_task);
+                tokio::spawn(async move {
+                    let _ = fake_postgres(socket, cancel_statements).await;
+                });
+            }
+        });
+        tokio::task::yield_now().await;
+
+        let manager = PgManager {
+            options: PostgresOptions {
+                connection: PgConnectOptions::new()
+                    .host("127.0.0.1")
+                    .port(port)
+                    .username("postgres")
+                    .database("postgres")
+                    .ssl_mode(PgSslMode::Disable),
+                read_only: PgReadOnly::Off,
+                local_settings: Arc::<[String]>::from([]),
+            },
+            init: Arc::new(Vec::new()),
+            timeout: blocked_for,
+        };
+        let inner = Bb8Pool::builder()
+            .max_size(SLOTS)
+            .connection_timeout(blocked_for)
+            .retry_connection(false)
+            .build_unchecked(manager);
+        let pool = Pool::Postgres(ServerPool { inner, transaction_read_only: false, closed: AtomicBool::new(false) });
+        let mut held = Vec::with_capacity(SLOTS as usize);
+        for _ in 0..SLOTS {
+            held.push(Held::acquire(&pool).await.unwrap_or_else(|e| panic!("checkout: {e}")));
+        }
+        assert_eq!(opened.load(Ordering::SeqCst), SLOTS as usize, "filling the pool opened one connection per slot");
+
+        let started = Instant::now();
+        pool.cancel_query("SELECT pg_cancel_backend(1)".into()).await;
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "cancel waited {elapsed:?}; checking out a pooled connection blocks until the {blocked_for:?} timeout"
+        );
+        assert_eq!(
+            opened.load(Ordering::SeqCst),
+            SLOTS as usize + 1,
+            "cancel must open a dedicated connection and not a pooled one"
+        );
+        assert_eq!(
+            cancel_statements.load(Ordering::SeqCst),
+            1,
+            "the cancel statement never reached a connection outside the pool"
+        );
+        let Pool::Postgres(server) = &pool else { unreachable!("postgres pool") };
+        let state = server.inner.state();
+        assert_eq!(state.connections, SLOTS, "the dedicated connection took a pool slot");
+        assert_eq!(state.idle_connections, 0, "a held slot was returned while cancel ran");
+        drop(held);
+    }
+
+    /// Fake PostgreSQL that can leave a first page unread: a query tagged `undrained_page`
+    /// returns more rows than the page, and every accepted socket is counted.
+    async fn fake_postgres_pages(mut socket: tokio::net::TcpStream) -> std::io::Result<()> {
+        socket.set_nodelay(true)?;
+        let mut len_buf = [0u8; 4];
+        socket.read_exact(&mut len_buf).await?;
+        let startup_len = u32::from_be_bytes(len_buf) as usize;
+        if !(8..=4096).contains(&startup_len) {
+            return Ok(());
+        }
+        let mut startup = vec![0u8; startup_len - 4];
+        socket.read_exact(&mut startup).await?;
+        socket.write_all(&pg_startup_ok()).await?;
+        socket.flush().await?;
+        loop {
+            let mut header = [0u8; 5];
+            if socket.read_exact(&mut header).await.is_err() {
+                return Ok(());
+            }
+            let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
+            if len < 4 {
+                return Ok(());
+            }
+            let mut body = vec![0u8; len - 4];
+            if socket.read_exact(&mut body).await.is_err() {
+                return Ok(());
+            }
+            match header[0] {
+                b'Q' => {
+                    let sql = String::from_utf8_lossy(body.strip_suffix(&[0u8]).unwrap_or(&body));
+                    let reply = if sql.contains("undrained_page") {
+                        pg_text_rows(&["keep", "leftover-a", "leftover-b", "leftover-c"])
+                    } else if sql.to_ascii_uppercase().contains("SHOW SEARCH_PATH") {
+                        pg_text_row("public")
+                    } else if sql.to_ascii_uppercase().starts_with("SET ") {
+                        pg_command_ok()
+                    } else {
+                        pg_text_row("1")
+                    };
+                    socket.write_all(&reply).await?;
+                    socket.flush().await?;
+                }
+                b'S' => {
+                    socket.write_all(&pg_msg(b'Z', b"I")).await?;
+                    socket.flush().await?;
+                }
+                b'X' => return Ok(()),
+                _ => return Ok(()),
+            }
+        }
+    }
+
+    async fn postgres_page_pool() -> (Pool, Arc<AtomicUsize>, u16) {
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let opened = Arc::new(AtomicUsize::new(0));
+        let opened_task = Arc::clone(&opened);
+        tokio::spawn(async move {
+            loop {
+                let Ok((socket, _)) = listener.accept().await else { return };
+                opened_task.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let _ = fake_postgres_pages(socket).await;
+                });
+            }
+        });
+        tokio::task::yield_now().await;
+
+        let manager = PgManager {
+            options: PostgresOptions {
+                connection: PgConnectOptions::new()
+                    .host("127.0.0.1")
+                    .port(port)
+                    .username("postgres")
+                    .database("postgres")
+                    .ssl_mode(PgSslMode::Disable),
+                read_only: PgReadOnly::Off,
+                local_settings: Arc::<[String]>::from([]),
+            },
+            init: Arc::new(Vec::new()),
+            timeout: Duration::from_secs(5),
+        };
+        let inner = Bb8Pool::builder().max_size(1).connection_timeout(Duration::from_secs(5)).build_unchecked(manager);
+        (
+            Pool::Postgres(ServerPool { inner, transaction_read_only: false, closed: AtomicBool::new(false) }),
+            opened,
+            port,
+        )
+    }
+
+    /// After a first page is left unread, the ordinary pool must not hand that connection
+    /// to the next borrower (leftover rows or a protocol error from the previous stream).
+    #[tokio::test]
+    async fn undrained_first_page_is_not_reused_by_the_ordinary_pool() {
+        let (pool, opened, port) = postgres_page_pool().await;
+        let cancel = CancellationToken::new();
+        let first = pool.execute_from("SELECT 'undrained_page'", 0, 1, &cancel).await.expect("first page");
+        assert_eq!(first.rows, vec![vec![Some("keep".into())]]);
+        assert!(first.has_more);
+        assert_eq!(opened.load(Ordering::SeqCst), 1, "the first page opened one connection");
+
+        let next = pool.execute("SELECT 1", 1, &cancel).await.expect("next query");
+        assert_eq!(next.rows, vec![vec![Some("1".into())]], "next query saw leftover rows: {:?}", next.rows);
+        assert_eq!(opened.load(Ordering::SeqCst), 2, "the undrained connection was returned to the pool and reused");
+
+        // Selected-schema path in `DbManager::run_paged`: schema applied, then the same pool release.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let ssh = std::sync::Arc::new(ide_ssh::SshManager::new(root.join("ssh-passwords.json")));
+        let db = crate::DbManager::new(root.clone(), root.join("passwords.json"), root.join("history.json"), ssh);
+        db.save_sources(vec![DataSource {
+            id: "p".into(),
+            name: "postgres".into(),
+            driver: DbDriver::Postgres,
+            host: "127.0.0.1".into(),
+            port: Some(port),
+            user: "postgres".into(),
+            ssl: DbSslMode::Disable,
+            ..Default::default()
+        }])
+        .await
+        .unwrap();
+        db.set_password("p", Some(String::new()), false).await.unwrap();
+        let page =
+            db.execute_from("p", "SELECT 'undrained_page'", 0, 1, &cancel, Some("app")).await.expect("schema page");
+        assert_eq!(page.rows, vec![vec![Some("keep".into())]]);
+        assert!(page.has_more);
+        let opened_after_page = opened.load(Ordering::SeqCst);
+        let after_schema = db.execute("p", "SELECT 1", 1, &cancel).await.expect("query after schema page");
+        assert_eq!(
+            after_schema.rows,
+            vec![vec![Some("1".into())]],
+            "schema path saw leftover rows: {:?}",
+            after_schema.rows
+        );
+        assert_eq!(
+            opened.load(Ordering::SeqCst),
+            opened_after_page + 1,
+            "the selected-schema path returned an undrained connection to the pool"
+        );
     }
 }

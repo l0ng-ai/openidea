@@ -126,12 +126,24 @@ const anonymous = ({ name, kind }: OutlineItem, language: string) =>
     ? !/^[\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*$/u.test(name)
     : /^<.*>$| callback$/.test(name);
 
+/**
+ * Intelephense names a closure or arrow function `Closure`, placed at its `fn` / `function` keyword,
+ * and an anonymous class `class`. A function declared as `Closure` is placed at that name.
+ */
+function anonymousPhp({ name, kind, selection_range }: OutlineItem, text: Text): boolean {
+  if (kind === "class") return name === "class";
+  if (kind !== "function" || name !== "Closure") return false;
+  const from = posToOffset(text, selection_range.start);
+  return text.sliceString(from, from + name.length) !== name;
+}
+
 /** Declarations worth a usages lens, in document order. Exported for tests. */
-export function lensTargets(items: readonly OutlineItem[], language: string): LensTarget[] {
+export function lensTargets(items: readonly OutlineItem[], language: string, text: Text): LensTarget[] {
+  const php = language === "php" || language === "blade";
   const out: LensTarget[] = [];
   const walk = (list: readonly OutlineItem[]) => {
     for (const it of list) {
-      if (LENS_KINDS.has(it.kind) && !anonymous(it, language))
+      if (LENS_KINDS.has(it.kind) && !anonymous(it, language) && !(php && anonymousPhp(it, text)))
         out.push({
           name: it.name,
           line: it.selection_range.start.line,
@@ -153,6 +165,20 @@ export function lensTargets(items: readonly OutlineItem[], language: string): Le
 export function usagesLabel(n: number): string {
   if (n === 0) return tx("no usages");
   return n === 1 ? tx("1 usage") : tx`${n} usages`;
+}
+
+/** Go invokes package main's func main() without a source-level reference. */
+function isGoEntryPoint(state: EditorState, offset: number): boolean {
+  const tree = syntaxTree(state);
+  const pkg = tree.topNode.getChild("PackageClause")?.getChild("DefName");
+  if (!pkg || state.sliceDoc(pkg.from, pkg.to) !== "main") return false;
+  const fn = tree.resolveInner(offset, 1).parent;
+  if (fn?.name !== "FunctionDecl" || fn.getChild("TypeParams")) return false;
+  const params = fn.getChild("Parameters");
+  if (!params || params.getChild("Parameter")) return false;
+  let next = params.nextSibling;
+  while (next?.name === "BlockComment") next = next.nextSibling;
+  return next?.name === "Block";
 }
 
 /**
@@ -462,7 +488,7 @@ class UsagesLensPlugin {
       if (this.outline?.doc !== text) {
         const items = await lspRequest(() => commands.docOutline(doc.doc), wanted);
         if (!wanted()) return;
-        this.outline = { doc: text, items, targets: lensTargets(items, doc.language) };
+        this.outline = { doc: text, items, targets: lensTargets(items, doc.language, text) };
       }
       const { from, to } = view.viewport;
       const firstLine = Math.max(0, text.lineAt(from).number - 1 - MARGIN_LINES);
@@ -551,8 +577,8 @@ class UsagesLensPlugin {
       const allowNoUsages = editorPrefs().inlay.codeVisionNoUsages;
       const holdRows = usages && !!placeholderSyntax(view.state) && placeholdersWanted(view.state);
       const lenses: CodeLens[] = [];
-      // WebStorm's Code Vision on a Vue single-file component: its usages from other files, on request.
-      if (usagesWanted && doc.language === "vue" && !doc.virtual) {
+      // WebStorm's Code Vision on a Vue or Svelte component: its usages from other files, on request.
+      if (usagesWanted && (doc.language === "vue" || doc.language === "svelte") && !doc.virtual) {
         const path = doc.path;
         lenses.push({
           pos: 0,
@@ -579,6 +605,15 @@ class UsagesLensPlugin {
         const n = usages ? this.cache.get(key(t)) : undefined;
         if (n !== undefined) {
           if (n === 0 && !allowNoUsages) continue;
+          // An entry point is used by the runtime, not the source: no usages hint, as for Java's main.
+          if (
+            n === 0 &&
+            doc.language === "go" &&
+            t.name === "main" &&
+            !doc.path.endsWith("_test.go") &&
+            isGoEntryPoint(view.state, offset)
+          )
+            continue;
           const run: NonNullable<CodeLens["run"]> = (v) => {
             const current = v.state.facet(codeLenses).find((l) => l.run === run);
             if (current) openUsages(v, Math.min(current.pos, v.state.doc.length));

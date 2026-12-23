@@ -28,8 +28,9 @@ vi.mock("@/platform/project", async (orig) => {
   return { ...real, openProject: (p: string) => openProject(p), closeProject: () => closeProject() };
 });
 
-const { cancelReopen, reopenLastProject, useSession, _resetSessionForTests } = await import("./session");
+const { cancelReopen, reopenLastProject, trackSession, useSession, _resetSessionForTests } = await import("./session");
 const { provideStartupLaunch, useProject } = await import("@/platform/project");
+const { IpcError } = await import("@/platform/ipc");
 
 beforeEach(() => {
   openProject.mockReset();
@@ -131,6 +132,29 @@ describe("reopenLastProject", () => {
     resolveOpen();
     await promise;
     expect(closeProject).not.toHaveBeenCalled();
+  });
+
+  it("keeps the project opened after cancelling when the cancelled reconnect settles late", async () => {
+    localStorage.setItem("openidea.session.openProject", "ssh://box/srv/idea");
+    let rejectConnect!: (err: unknown) => void;
+    connectRemote.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectConnect = reject;
+        }),
+    );
+    provideStartupLaunch(Promise.resolve());
+    const promise = reopenLastProject();
+    await new Promise((r) => setTimeout(r, 0));
+    cancelReopen();
+    const stop = trackSession();
+    // A local open doesn't wait for the remote connect to settle.
+    useProject.setState({ project: { root: "/p/other" } as never });
+    rejectConnect(new IpcError({ kind: "cancelled", message: "Remote connection cancelled" }));
+    await promise;
+    stop();
+    expect(localStorage.getItem("openidea.session.openProject")).toBe("/p/other");
+    expect(sessionStorage.getItem("openidea.window.project")).toBe("/p/other");
   });
 
   it("clears reopening immediately when a remote reconnect is cancelled from the workbench", async () => {

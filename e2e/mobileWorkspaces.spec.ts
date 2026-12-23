@@ -70,7 +70,7 @@ async function boot(page: Page, mode: "new" | "empty" | "saved" = "saved") {
     h.phone_connect = ({ desktop }) => connect(Number(String(desktop).slice(5)));
     h.phone_pair_preview = ({ code }) => {
       if (code === "bad") throw { kind: "invalidInput" };
-      return host(code === "desktop" ? 2 : 3);
+      return { ...host(code === "desktop" ? 2 : 3), deviceName: "Blue Heron · iPhone" };
     };
     h.phone_pair = ({ code }) => {
       if (code === "expired") throw { kind: "permissionDenied" };
@@ -94,7 +94,9 @@ async function boot(page: Page, mode: "new" | "empty" | "saved" = "saved") {
       const id = Number(String(desktop).slice(5));
       saved.delete(id);
       connected.delete(id);
-      return false;
+      if (!navigator.onLine)
+        window.__ipc.dispatch("phone://unpair", { status: "pending", name: names[id - 1], server: id >= 3 });
+      return null;
     };
     h.phone_release_channels = h.phone_cancel_connect = () => null;
     h["plugin:barcode-scanner|check_permissions"] = () => "denied";
@@ -159,7 +161,7 @@ async function boot(page: Page, mode: "new" | "empty" | "saved" = "saved") {
           projects.delete(window);
           return answer(null);
         case "mobile_host_allow":
-          return answer({ name: "orbit", addr: { id: "peer-3" } });
+          return answer({ name: "orbit", addr: { id: "peer-3" }, pairingId: "grant-3" });
         case "agent_subscribe":
           return answer([
             {
@@ -232,36 +234,58 @@ function onScreen(el: Element) {
   const r = el.getBoundingClientRect();
   const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
   if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return false;
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const oy = getComputedStyle(p).overflowY;
+    if (oy === "auto" || oy === "scroll") {
+      const pr = p.getBoundingClientRect();
+      const stuck = p.querySelector("[data-stuck]");
+      const top = stuck && !stuck.contains(el) ? Math.max(pr.top, stuck.getBoundingClientRect().bottom) : pr.top;
+      if (r.top < top || r.bottom > pr.bottom) return false;
+    }
+  }
   const at = document.elementFromPoint(x, y);
   return (
     !!at && (el.contains(at) || (el instanceof HTMLInputElement && [...(el.labels ?? [])].some((l) => l.contains(at))))
   );
 }
-async function connect(page: Page, name: RegExp) {
-  await page.getByRole("button", { name: new RegExp(`^(Connect to|Projects on) .*${name.source}`) }).tap();
-  await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
+/** The saved connection's row on Connections, named by its label and status. */
+const hostRow = (p: Page, name: string) => p.getByRole("button", { name: new RegExp(`^${name} · `) });
+/** Connects a saved host from its details on Connections and returns to the project list. */
+async function connect(page: Page, name: string) {
+  await button(page, /^Connections…/).tap();
+  await hostRow(page, name).tap();
+  await button(page, "Connect").tap();
+  await expect(button(page, "Refresh")).toBeVisible();
+  await button(page, "Back").tap();
+  await button(page, "Back").tap();
+  await expect(button(page, /^Connections…/)).toBeVisible();
 }
 
 for (const scheme of ["light", "dark"] as const) {
-  test(`first launch, rejected and expired code, review, and the first server folder (${scheme})`, async ({
+  test(`first launch, help sheet, rejected and expired code, review, and the first server folder (${scheme})`, async ({
     page,
   }, info) => {
     await page.emulateMedia({ colorScheme: scheme });
     await boot(page, "new");
     await expect(page.locator("html")).toHaveAttribute("data-theme", scheme);
-    await expect(page.getByText("Where is your work?")).toBeVisible();
-    await photo(page, info, `01-add-${scheme}`);
-    await button(page, /Join a Desktop/).tap();
-    await expect(page.getByRole("tab", { name: "SSH" })).toHaveCount(0);
+    await expect(page.getByText("Pair a computer or server")).toBeVisible();
     await expect(button(page, "Scan QR Code")).toBeVisible();
-    await photo(page, info, `01-desktop-${scheme}`);
-    await button(page, "Back").tap();
-    await button(page, /Remote Server/).tap();
-    await expect(page.getByText("openidea-server --serve")).toBeVisible();
-    await photo(page, info, `02-server-${scheme}`);
-    const input = page.getByLabel("Pairing code", { exact: true });
+    await expect(button(page, "Enter pairing code manually")).toBeVisible();
+    await expect(button(page, /Connect via SSH/)).toBeVisible();
+    await expect(page.getByText("Join a Desktop")).toHaveCount(0);
+    await expect(page.getByText("Through a Desktop")).toHaveCount(0);
+    await photo(page, info, `01-add-${scheme}`);
+    await button(page, "Where do I find my QR code?").tap();
+    const help = page.getByRole("dialog", { name: "Where do I find my QR code?" });
+    await expect(help.getByText(/Tools › Pair Mobile Device/)).toBeVisible();
+    await expect(help.getByText("openidea-server --serve")).toBeVisible();
+    await expect(help.getByText("openidea-server pair")).toBeVisible();
+    await photo(page, info, `02-help-${scheme}`);
+    await help.getByRole("button", { name: "Close" }).tap();
     await button(page, "Scan QR Code").tap();
     await expect(page.getByRole("alert")).toContainText("camera");
+    const input = page.getByLabel("Pairing code", { exact: true });
+    await expect(input).toBeVisible();
     await input.fill("bad");
     await button(page, "Continue").tap();
     await expect(page.getByRole("alert")).toContainText("isn’t an OpenIDEA");
@@ -273,25 +297,36 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(page.getByRole("alert")).toContainText("expired");
     await input.fill("fresh");
     await button(page, "Continue").tap();
+    await photo(page, info, `pair-review-${scheme}`);
+    const device = page.getByRole("textbox", { name: "Device name" });
+    await expect(device).toHaveValue("Blue Heron · iPhone");
+    await device.fill("  ");
+    await expect(button(page, "Pair")).toBeDisabled();
+    await device.fill("  Studio iPhone  ");
     await button(page, "Pair").tap();
-    await expect(page.getByText("No recent projects on Orbit VM")).toBeVisible();
-    await button(page, "Open Folder").tap();
+    expect(await ipcCalls(page, "phone_pair")).toEqual([
+      { code: "expired", deviceName: "Blue Heron · iPhone" },
+      { code: "fresh", deviceName: "Studio iPhone" },
+    ]);
+    await expect(page.getByText("No recent projects", { exact: true })).toBeVisible();
+    await expect(button(page, /^Connections…/)).toContainText("1 online");
+    await button(page, "Open…").tap();
+    await expect(page.getByRole("heading", { name: "Open Project" })).toBeVisible();
     await expect(page.getByText("file", { exact: true })).toHaveCount(0);
     await button(page, "checkout-api").tap();
     await expect(page.getByLabel("Folder path")).toHaveValue("/work/checkout-api");
     await photo(page, info, `03-folder-${scheme}`);
-    await button(page, "Open Folder").tap();
+    await button(page, "Open Project").tap();
     await expect(widget(page, /checkout-api.*Orbit VM/)).toBeVisible();
     const opened = (await ipcCalls(page, "remote_invoke")).filter((a) => a.cmd === "open_project");
     expect(opened).toMatchObject([{ connection: 3, args: JSON.stringify({ path: "/work/checkout-api" }) }]);
   });
 }
 
-test("a changed SSH host key blocks the server; a desktop pairs only over P2P", async ({ page }, info) => {
+test("a changed SSH host key blocks the server; a desktop pairs directly over P2P", async ({ page }, info) => {
   await page.setViewportSize({ width: 360, height: 780 });
   await boot(page, "new");
-  await button(page, /Remote Server/).tap();
-  await page.getByRole("tab", { name: "SSH" }).tap();
+  await button(page, /Connect via SSH/).tap();
   await page.getByLabel("Host", { exact: true }).fill("changed.example.com");
   await page.getByLabel("User", { exact: true }).fill("dev");
   await button(page, "Verify Host Key").tap();
@@ -300,30 +335,29 @@ test("a changed SSH host key blocks the server; a desktop pairs only over P2P", 
   expect(await ipcCalls(page, "phone_ssh_pair")).toEqual([]);
   await photo(page, info, "04-changed-key");
   await button(page, "Close").tap();
-  await button(page, /Join a Desktop/).tap();
-  await expect(page.getByRole("tab", { name: "SSH" })).toHaveCount(0);
+  await button(page, "Enter pairing code manually").tap();
   await page.getByLabel("Pairing code", { exact: true }).fill("desktop");
   await button(page, "Continue").tap();
   await expect(page.getByText("Home PC", { exact: true })).toBeVisible();
   await expect(page.getByText("P2P", { exact: true })).toBeVisible();
   await button(page, "Pair").tap();
-  await expect(page.getByText("No recent projects on Home PC")).toBeVisible();
-  expect(await ipcCalls(page, "phone_pair")).toEqual([{ code: "desktop" }]);
+  await expect(page.getByText("No recent projects", { exact: true })).toBeVisible();
+  expect(await ipcCalls(page, "phone_pair")).toEqual([{ code: "desktop", deviceName: "Blue Heron · iPhone" }]);
   expect(await ipcCalls(page, "phone_ssh_pair")).toEqual([]);
 });
 
 test("direct SSH opens a server folder without pairing with a desktop", async ({ page }, info) => {
   await boot(page, "new");
-  await button(page, /Remote Server/).tap();
-  await page.getByRole("tab", { name: "SSH" }).tap();
+  await button(page, /Connect via SSH/).tap();
   await expect(page.getByLabel("Pairing code", { exact: true })).toHaveCount(0);
+  await expect(button(page, "Scan QR Code")).toHaveCount(0);
   await page.getByLabel("Host", { exact: true }).fill("lab.example.com");
   await page.getByLabel("User", { exact: true }).fill("dev");
   await button(page, "Verify Host Key").tap();
   await expect(page.getByText(/Compare this fingerprint/)).toBeVisible();
   await photo(page, info, "05-server-ssh");
   await button(page, "Trust and Connect").tap();
-  await expect(page.getByText("No recent projects on Lab VM")).toBeVisible();
+  await expect(page.getByText("No recent projects", { exact: true })).toBeVisible();
   expect(await ipcCalls(page, "phone_ssh_pair")).toEqual([
     {
       request: {
@@ -334,9 +368,9 @@ test("direct SSH opens a server folder without pairing with a desktop", async ({
       },
     },
   ]);
-  await button(page, "Open Folder").tap();
+  await button(page, "Open…").tap();
   await button(page, "checkout-api").tap();
-  await button(page, "Open Folder").tap();
+  await button(page, "Open Project").tap();
   await expect(widget(page, /checkout-api.*Lab VM.*SSH/)).toBeVisible();
   expect(await ipcCalls(page, "phone_pair")).toHaveLength(0);
   expect((await ipcCalls(page, "remote_invoke")).filter((a) => a.cmd === "open_project")).toMatchObject([
@@ -351,16 +385,18 @@ test.describe("narrow Android phone", () => {
     userAgent: "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36",
   });
 
-  test("keeps hosts and the SSH form touch sized", async ({ page }, info) => {
+  test("keeps projects, connections, add connection and the SSH form touch sized", async ({ page }, info) => {
     await page.emulateMedia({ colorScheme: "dark" });
     await boot(page);
-    await connect(page, /Studio Mac/);
-    await button(page, "Back").tap();
-    await expect(button(page, /Host details for Studio Mac/)).toBeVisible();
+    await connect(page, "Studio Mac");
+    await expect(button(page, /Open checkout-api on Studio Mac/)).toBeVisible();
+    await photo(page, info, "android-projects", 48);
+    await button(page, /^Connections…/).tap();
+    await expect(hostRow(page, "Studio Mac")).toBeVisible();
     await photo(page, info, "android-hosts", 48);
     await button(page, "Add Connection").tap();
-    await button(page, /Remote Server/).tap();
-    await page.getByRole("tab", { name: "SSH" }).tap();
+    await photo(page, info, "android-add", 48);
+    await button(page, /Connect via SSH/).tap();
     await expect(button(page, "Share Public Key")).toBeVisible();
     await photo(page, info, "android-ssh", 48);
   });
@@ -368,7 +404,7 @@ test.describe("narrow Android phone", () => {
 
 test("a long host label leaves room for the project and Git branch", async ({ page }) => {
   await boot(page);
-  await connect(page, /Studio Mac/);
+  await connect(page, "Studio Mac");
   await button(page, /Open checkout-api/)
     .first()
     .tap();
@@ -407,24 +443,40 @@ test("a long host label leaves room for the project and Git branch", async ({ pa
   }
 });
 
-test("choose a desktop as the intermediary and keep the second hop explicit", async ({ page }, info) => {
+test("lists local, bridged remote and direct projects of every connected host in one project list", async ({
+  page,
+}, info) => {
   await boot(page);
-  await button(page, "Add Connection").tap();
-  await button(page, /Through a Desktop/).tap();
-  await expect(button(page, /Orbit VM|Lab VM/)).toHaveCount(0);
-  await button(page, /Studio Mac/).tap();
-  await expect(button(page, /Orbit VM.*P2P/)).toBeVisible();
-  await expect(button(page, /Ubuntu.*WSL/)).toBeVisible();
-  await expect(button(page, /devbox.*Dev Container/)).toBeVisible();
-  await button(page, /Lab VM/).tap();
-  await expect(page.getByText("Connection path")).toBeVisible();
-  await expect(page.getByText(/Studio Mac must stay online/)).toBeVisible();
-  await photo(page, info, "06-via-desktop");
-  await button(page, "Show Projects").tap();
-  await expect(page.getByText("render-worker", { exact: true })).toBeVisible();
-  await expect(page.getByText("release-kit", { exact: true })).toHaveCount(0);
-  await button(page, /Open render-worker on Lab VM via Studio Mac/).tap();
-  await expect(widget(page, /render-worker.*Lab VM.*SSH/)).toBeVisible();
+  await connect(page, "Studio Mac");
+  await connect(page, "Orbit VM");
+  const localRow = button(page, /Open checkout-api on Studio Mac/);
+  const sshBridgedRow = button(page, /Open render-worker on Lab VM via Studio Mac/);
+  const p2pBridgedRow = button(page, /Open release-kit on Orbit VM via Studio Mac/);
+  const wslBridgedRow = button(page, /Open site on Ubuntu via Studio Mac/);
+  const directRow = button(page, /^Open checkout-api on Orbit VM(?! via)/);
+  await expect(localRow).toContainText("Studio Mac:~/checkout-api");
+  await expect(localRow.locator("[data-remote-hops]")).toHaveCount(0);
+  await expect(localRow.locator("[data-remote-hop]")).toHaveCount(0);
+  await expect(sshBridgedRow).toContainText("SSH");
+  await expect(sshBridgedRow).toContainText("Lab VM via Studio Mac");
+  await expect(sshBridgedRow.locator('[data-remote-hops="iroh->ssh"]')).toBeVisible();
+  await expect(sshBridgedRow.locator("[data-remote-hop]")).toBeVisible();
+  await expect(p2pBridgedRow).toContainText("P2P");
+  await expect(p2pBridgedRow).toContainText("Orbit VM via Studio Mac");
+  await expect(p2pBridgedRow.locator('[data-remote-hops="iroh->iroh"]')).toBeVisible();
+  await expect(p2pBridgedRow.locator("[data-remote-hop]")).toBeVisible();
+  await expect(wslBridgedRow).toContainText("WSL");
+  await expect(wslBridgedRow).toContainText("Ubuntu via Studio Mac");
+  await expect(wslBridgedRow.locator('[data-remote-hops="iroh->wsl"]')).toBeVisible();
+  await expect(directRow).toContainText("Orbit VM:~/checkout-api");
+  await expect(directRow.locator("[data-remote-hops]")).toHaveCount(0);
+  await expect(directRow.locator("[data-remote-hop]")).toHaveCount(0);
+  await photo(page, info, "06-connections-tree");
+
+  await sshBridgedRow.tap();
+  const active = widget(page, /render-worker.*Lab VM.*SSH/);
+  await expect(active).toBeVisible();
+  await expect(active.locator('[data-remote-hops="iroh->ssh"]')).toBeVisible();
   expect((await ipcCalls(page, "remote_invoke")).filter((a) => a.cmd === "open_project")).toMatchObject([
     { connection: 1, args: JSON.stringify({ path: "ssh://lab/work/render-worker", keepOpen: true }) },
   ]);
@@ -433,13 +485,9 @@ test("choose a desktop as the intermediary and keep the second hop explicit", as
 
 test("desktop-local targets stay on the paired desktop without a direct grant", async ({ page }) => {
   await boot(page);
-  await button(page, "Add Connection").tap();
-  await button(page, /Through a Desktop/).tap();
-  await button(page, /Studio Mac/).tap();
-  await button(page, /Ubuntu.*WSL/).tap();
-  await button(page, "Show Projects").tap();
+  await connect(page, "Studio Mac");
   await button(page, /Actions for site on Ubuntu via Studio Mac/).tap();
-  await expect(page.getByRole("menuitem", { name: "Pin", exact: true })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Remove from Recent Projects", exact: true })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: /Connect without/ })).toHaveCount(0);
   await page.keyboard.press("Escape");
   await button(page, /Open site on Ubuntu via Studio Mac/).tap();
@@ -449,7 +497,7 @@ test("desktop-local targets stay on the paired desktop without a direct grant", 
   ]);
 });
 
-test("returns to Connections without closing the project and filters a long list by the named destination", async ({
+test("visits Connections without closing the project and filters a long list by the named destination", async ({
   page,
 }, info) => {
   await page.setViewportSize({ width: 320, height: 667 });
@@ -474,44 +522,47 @@ test("returns to Connections without closing the project and filters a long list
       return invoke(args);
     };
   });
-  await connect(page, /Studio Mac/);
+  await connect(page, "Studio Mac");
   await button(page, /Open site on Studio Mac/).tap();
   const project = widget(page, /site.*Studio Mac/);
   await project.tap();
   const sheet = page.getByRole("dialog", { name: "Switch Project" });
-  const list = sheet.locator("[data-dialog-body]");
-  await expect(sheet.getByRole("button", { name: /Open api-15/ })).toBeAttached();
+  const last = sheet.getByRole("button", { name: /Open api-15/ });
+  await expect(last).toBeAttached();
+  const list = last.locator("xpath=ancestor::div[contains(@class, 'list')][1]");
   await photo(page, info, "switch-long-list");
   await sheet.getByRole("textbox", { name: "Search projects" }).fill("Build VM");
   await expect(sheet.getByRole("button", { name: /Open site/ })).toHaveCount(0);
   const row = sheet.getByRole("button", { name: /Open api-0 on Build VM via Studio Mac/ });
-  await expect(row.getByText("SSH · Build VM", { exact: true })).toBeVisible();
-  await expect(row).not.toContainText(/via Studio Mac|\/work\/api-0/);
+  await expect(row).toContainText("SSH");
+  await expect(row).toContainText("Build VM via Studio Mac");
+  await expect(row).not.toContainText("/work/api-0");
+  await sheet.getByRole("textbox", { name: "Search projects" }).fill("");
   await list.evaluate((el) => (el.scrollTop = el.scrollHeight));
   expect(await list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
-  await expect(button(page, "Close Project…")).toBeInViewport();
-  await button(page, "Connections").tap();
+  await list.evaluate((el) => (el.scrollTop = 0));
+  await sheet.getByRole("button", { name: /^Connections…/ }).tap();
   await expect(page.getByRole("heading", { name: "Paired Computers" })).toBeVisible();
   await photo(page, info, "switch-to-hosts");
-  await connect(page, /Studio Mac/);
-  await expect(button(page, /Open site on lab-dell/)).toContainText("P2P · lab-dell");
-  await button(page, /Open site on Studio Mac/).tap();
+  await hostRow(page, "Studio Mac").tap();
+  await expect(page.getByText("Remote hosts via this computer")).toBeVisible();
+  await expect(button(page, "Connect directly to lab-dell")).toBeVisible();
+  await button(page, "Back").tap();
+  await button(page, "Back").tap();
   await expect(project).toBeVisible();
   expect((await ipcCalls(page, "remote_invoke")).filter((a) => a.cmd === "close_project")).toHaveLength(0);
 });
 
 test("a desktop grant and a direct route to the same verified checkout share a project", async ({ page }) => {
   await boot(page);
-  await connect(page, /Studio Mac/);
+  await connect(page, "Studio Mac");
   await button(page, /Open release-kit on Orbit VM via Studio Mac/).tap();
   await widget(page, /release-kit.*via Studio Mac/).tap();
-  await button(page, "Connections").tap();
-  await connect(page, /Studio Mac/);
   await button(page, /Actions for release-kit on Orbit VM via Studio Mac/).tap();
   await page.getByRole("menuitem", { name: "Connect without Studio Mac" }).tap();
-  await button(page, /Open release-kit on Orbit VM/).tap();
+  await button(page, /^Open release-kit on Orbit VM(?! via)/).tap();
   await expect(widget(page, /release-kit.*Orbit VM/)).not.toContainText("via");
-  expect(await ipcCalls(page, "phone_host_save")).toMatchObject([{ addr: { id: "peer-3" } }]);
+  expect(await ipcCalls(page, "phone_host_save")).toMatchObject([{ addr: { id: "peer-3" }, pairingId: "grant-3" }]);
   await widget(page, /release-kit/).tap();
   const sheet = page.getByRole("dialog", { name: "Switch Project" });
   await expect(sheet.getByRole("button", { name: /Open release-kit/ })).toHaveCount(1);
@@ -536,19 +587,13 @@ test("switch same-named projects on two hosts without disconnecting on failure",
   // Two full phone launches plus the failed switch and retry can exceed 30 s on CI.
   test.slow();
   await boot(page);
-  await connect(page, /Studio Mac/);
-  await button(page, "Back").tap();
-  await connect(page, /Orbit VM/);
-  await button(page, "Back").tap();
-  await connect(page, /Studio Mac/);
-  await button(page, /Actions for checkout-api on Studio Mac/).tap();
-  await page.getByRole("menuitem", { name: "Pin", exact: true }).tap();
+  await connect(page, "Studio Mac");
+  await connect(page, "Orbit VM");
   await button(page, /Open checkout-api on Studio Mac/).tap();
   await expect(widget(page, /checkout-api.*Studio Mac/)).toBeVisible();
   await boot(page);
   expect(await ipcCalls(page, "phone_connect")).toHaveLength(0);
   await photo(page, info, "07-home");
-  await connect(page, /Studio Mac/);
   await button(page, /Open checkout-api on Studio Mac/).tap();
   const project = widget(page, /checkout-api.*Studio Mac/);
   await project.tap();
@@ -571,7 +616,7 @@ test("switch same-named projects on two hosts without disconnecting on failure",
   await button(page, /Open checkout-api on Orbit VM/).tap();
   await expect(widget(page, /checkout-api.*Orbit VM/)).toBeVisible();
   await widget(page, /checkout-api.*Orbit VM/).tap();
-  await button(page, /Open checkout-api on Studio Mac.*Previous Project/).tap();
+  await button(page, /Open checkout-api on Studio Mac/).tap();
   await expect(project).toBeVisible();
   const calls = await ipcCalls(page, "remote_invoke");
   expect(calls.filter((c) => c.cmd === "close_project")).toHaveLength(0);
@@ -582,52 +627,30 @@ test("switch same-named projects on two hosts without disconnecting on failure",
 });
 
 for (const scheme of ["light", "dark"] as const) {
-  test(`swiping a connection reveals Delete without connecting or deleting (${scheme})`, async ({
-    page,
-    browserName,
-  }, info) => {
+  test(`renames and deletes a connection from its details without connecting (${scheme})`, async ({ page }, info) => {
     await page.emulateMedia({ colorScheme: scheme });
     await boot(page);
-    await button(page, "Host details for Home PC").tap();
+    await button(page, /^Connections…/).tap();
+    await hostRow(page, "Home PC").tap();
     await page.getByLabel("Display name on this phone").fill("Studio Mac");
     await button(page, "Save").tap();
-    const touch = browserName === "chromium" ? await finger(page) : null;
-    const swipe = async (name: string) => {
-      const box = (await button(page, `Connect to ${name}`).boundingBox())!;
-      const y = box.y + box.height / 2;
-      if (touch) {
-        await touch.down(250, y);
-        for (let x = 230; x >= 90; x -= 20) await touch.move(x, y);
-        await touch.up();
-      } else {
-        // Playwright's mobile WebKit has no touch drag. Scroll to the same native snap point.
-        await page.getByLabel(`Delete connection to ${name}`).evaluate((el) => el.scrollIntoView({ inline: "end" }));
-      }
-      return y;
-    };
+    await button(page, "Back").tap();
     const peer = "Studio Mac · peer-2";
-    const remove = button(page, `Delete connection to ${peer}`);
-    await expect(remove).toHaveCount(0);
-    const y = await swipe(peer);
-    await expect(remove).toBeInViewport({ ratio: 1 });
-    await photo(page, info, `11-swipe-${scheme}`);
-    await page.touchscreen.tap(110, y);
-    await expect(remove).toHaveCount(0);
-    await page.setViewportSize({ width: 320, height: 667 });
-    await swipe("Lab VM");
-    await expect(button(page, "Delete connection to Lab VM")).toBeInViewport({ ratio: 1 });
-    await swipe(peer);
-    await expect(button(page, "Delete connection to Lab VM")).toHaveCount(0);
-    await expect(remove).toBeInViewport({ ratio: 1 });
-    await expect(page.getByTitle(peer, { exact: true })).toBeInViewport({ ratio: 1 });
-    await remove.tap();
-    await expect(page.getByRole("dialog", { name: `Delete connection to ${peer}?` })).toBeVisible();
+    await expect(hostRow(page, peer)).toBeVisible();
+    await photo(page, info, `11-connections-${scheme}`);
+    await hostRow(page, peer).tap();
+    await button(page, "Delete Connection…").tap();
     await photo(page, info, `12-confirm-${scheme}`);
+    const prompt = page.getByRole("dialog", { name: "Delete connection?" });
+    await expect(prompt.getByText(peer, { exact: true })).toBeVisible();
+    await expect(prompt.getByText(/unpair this phone/)).toBeVisible();
+    await expect(prompt.getByRole("checkbox")).toHaveCount(0);
     expect(await ipcCalls(page, "phone_forget")).toHaveLength(0);
     await button(page, "Delete").tap();
-    await expect(button(page, "Connect to Studio Mac")).toBeVisible();
+    await expect(hostRow(page, "Studio Mac")).toBeVisible();
+    await expect(hostRow(page, peer)).toHaveCount(0);
     await photo(page, info, `13-removed-${scheme}`);
-    expect(await ipcCalls(page, "phone_forget")).toEqual([{ desktop: "peer-2", revoke: false }]);
+    expect(await ipcCalls(page, "phone_forget")).toEqual([{ desktop: "peer-2" }]);
     expect(await ipcCalls(page, "phone_connect")).toHaveLength(0);
   });
 }
@@ -636,9 +659,10 @@ test("deleting an offline server is a cancellable local operation", async ({ pag
   await boot(page, "empty");
   await page.context().setOffline(true);
   const forget = async () => {
-    await button(page, "Host details for Orbit VM").tap();
+    await button(page, /^Connections…/).tap();
+    await hostRow(page, "Orbit VM").tap();
     await button(page, "Delete Connection…").tap();
-    await expect(page.getByText(/To revoke access separately/)).toBeVisible();
+    await expect(page.getByText(/unpair this phone/)).toBeVisible();
   };
   await forget();
   await photo(page, info, "10-offline-forget");
@@ -646,7 +670,84 @@ test("deleting an offline server is a cancellable local operation", async ({ pag
   expect(await ipcCalls(page, "phone_forget")).toHaveLength(0);
   await button(page, "Delete Connection…").tap();
   await button(page, "Delete").tap();
-  await expect(page.getByText("Where is your work?")).toBeVisible();
-  expect(await ipcCalls(page, "phone_forget")).toEqual([{ desktop: "peer-3", revoke: false }]);
+  await expect(page.getByText("Pair a computer or server")).toBeVisible();
+  await expect(page.getByRole("status")).toContainText("Unpairing will finish");
+  await photo(page, info, "11-unpair-pending");
+  expect(await ipcCalls(page, "phone_forget")).toEqual([{ desktop: "peer-3" }]);
   expect(await ipcCalls(page, "phone_connect")).toHaveLength(0);
 });
+
+test("a connected P2P server unpairs without an opt-in and reports an unconfirmed removal", async ({ page }) => {
+  await boot(page);
+  await button(page, /^Connections…/).tap();
+  await hostRow(page, "Orbit VM").tap();
+  await button(page, "Connect").tap();
+  await expect(button(page, "Refresh")).toBeVisible();
+  await button(page, "Delete Connection…").tap();
+  const dialog = page.getByRole("dialog", { name: "Delete connection?" });
+  await expect(dialog.getByRole("checkbox")).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await dialog.getByRole("button", { name: "Delete" }).tap();
+  await expect(hostRow(page, "Orbit VM")).toHaveCount(0);
+  await expect(hostRow(page, "Studio Mac")).toBeVisible();
+  await page.evaluate(() => {
+    window.__ipc.dispatch("phone://unpair", { status: "manual", name: "Orbit VM", server: true });
+  });
+  await expect(page.getByRole("alert")).toContainText("Unpairing with Orbit VM was not confirmed");
+  await expect(page.getByRole("alert")).toContainText("openidea-server devices revoke");
+  expect(await ipcCalls(page, "phone_forget")).toEqual([{ desktop: "peer-3" }]);
+});
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`filters by host chip, swipes an open project to close, and quick-switches via long press (${scheme})`, async ({
+    page,
+    browserName,
+  }, info) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await boot(page);
+    await connect(page, "Studio Mac");
+    await connect(page, "Orbit VM");
+
+    // 1-tap host chip filters the project list without leaving Projects.
+    const chips = page.getByRole("group", { name: "Filter hosts" });
+    await chips.getByRole("button", { name: "Orbit VM", exact: true }).tap();
+    await expect(button(page, /^Open checkout-api on Orbit VM(?! via)/)).toBeVisible();
+    await expect(button(page, /Open storefront on Studio Mac/)).toHaveCount(0);
+    await photo(page, info, `14-host-chips-${scheme}`);
+    await chips.getByRole("button", { name: "All", exact: true }).tap();
+
+    // Open two projects so previous-project quick switch and swipe-to-close can both be verified.
+    await button(page, /Open checkout-api on Studio Mac/).tap();
+    await widget(page, /checkout-api.*Studio Mac/).tap();
+    await button(page, /Open storefront on Studio Mac/).tap();
+    const storefront = widget(page, /storefront.*Studio Mac/);
+    await expect(storefront).toBeVisible();
+
+    // Long-press / context menu on workbench project pill opens quick switcher with previous project.
+    await storefront.dispatchEvent("contextmenu");
+    await expect(page.getByRole("dialog", { name: "storefront" })).toBeVisible();
+    await photo(page, info, `15-quick-popover-${scheme}`);
+    await page.getByRole("menuitem", { name: "Switch to checkout-api" }).tap();
+    await expect(widget(page, /checkout-api.*Studio Mac/)).toBeVisible();
+
+    // Open Switch Project sheet and swipe left on storefront to reveal Close.
+    await widget(page, /checkout-api.*Studio Mac/).tap();
+    const sheet = page.getByRole("dialog", { name: "Switch Project" });
+    await expect(sheet).toBeVisible();
+    const row = sheet.getByRole("button", { name: /Open storefront on Studio Mac/ });
+    const closeBtn = sheet.getByRole("button", { name: "Close storefront" });
+    await expect(closeBtn).toHaveCount(0);
+    const box = (await row.boundingBox())!;
+    const touch = browserName === "chromium" ? await finger(page) : null;
+    if (touch) {
+      const y = box.y + box.height / 2;
+      await touch.down(250, y);
+      for (let x = 230; x >= 90; x -= 20) await touch.move(x, y);
+      await touch.up();
+    } else {
+      await sheet.getByLabel("Close storefront").evaluate((el) => el.scrollIntoView({ inline: "end" }));
+    }
+    await expect(closeBtn).toBeInViewport({ ratio: 1 });
+    await photo(page, info, `16-swipe-close-${scheme}`);
+  });
+}

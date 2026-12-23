@@ -108,6 +108,8 @@ export interface FileItem {
   col: number | null;
   /** A directory: choosing it selects it in the Project view. */
   folder?: boolean;
+  /** An entry of a library archive: the archive's file name, shown on the right. */
+  archive?: string;
 }
 
 export interface SymbolItem {

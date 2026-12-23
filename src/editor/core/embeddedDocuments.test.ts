@@ -122,10 +122,9 @@ it("hands changes to a file made read-only on disk to the project window, which 
     // Typed in a writable file while the project window answers: a later save writes it.
     duringHandOff = () => typedView.dispatch({ changes: { from: 0, insert: "typed " } });
     let saves = 0;
-    await documents.saveAndHandOff("main", async () => {
-      // c.txt turns read-only while the first closing save runs, so the save skips it.
+    await documents.saveAndHandOff("main", true, async () => {
+      // c.txt turns read-only right before the first closing save, so the save skips it.
       if (saves++ === 0) readOnly({ doc: other.doc, readOnly: true });
-      await documents.save();
     });
     expect(adopt.mock.calls).toEqual([
       ["/p/a.txt", doc.doc],
@@ -134,7 +133,7 @@ it("hands changes to a file made read-only on disk to the project window, which 
     expect(backend.files.get("/p/b.txt")).toBe(`typed typed ${before.b}`);
     // A later close hands its documents over again: the project window may have let go of them.
     duringHandOff = () => {};
-    await documents.saveAndHandOff("main", documents.save);
+    await documents.saveAndHandOff("main", true);
     expect(adopt).toHaveBeenCalledTimes(4);
     typedView.destroy();
     typed.release();
@@ -167,12 +166,12 @@ it("keeps the documents when the project window does not take them", async () =>
     const before = (ipcBackend as MemoryBackend).files.get("/p/b.txt");
     view.dispatch({ changes: { from: 0, insert: "kept " } });
     adopt.mockRejectedValueOnce(new Error("Cannot open"));
-    await expect(documents.saveAndHandOff("main", documents.save)).rejects.toThrow("Cannot open");
+    await expect(documents.saveAndHandOff("main", true)).rejects.toThrow("Cannot open");
     // Writable files are saved first, as on a close without a handoff.
     expect((ipcBackend as MemoryBackend).files.get("/p/b.txt")).toBe(`kept ${before}`);
     // An answer for another document is no handoff.
     adopt.mockResolvedValueOnce(doc.doc + 1000);
-    await expect(documents.saveAndHandOff("main", documents.save)).rejects.toThrow("File is read-only: /p/a.txt");
+    await expect(documents.saveAndHandOff("main", true)).rejects.toThrow("File is read-only: /p/a.txt");
     expect(documents.dirty()).toBe(true);
   } finally {
     view.destroy();
@@ -201,7 +200,7 @@ it("does not release text typed while the closing window's last save was written
       return saved;
     };
     // The caller releases the documents once this resolves: nothing typed may still be unsaved.
-    await documents.saveAndHandOff("main", documents.save);
+    await documents.saveAndHandOff("main", true);
     expect(backend.files.get("/p/a.txt")).toContain("second first ");
     expect(documents.dirty()).toBe(false);
   } finally {
@@ -232,7 +231,7 @@ it("does not release text typed during the last save that the backend has not ac
       }
       return saved;
     };
-    await documents.saveAndHandOff("main", documents.save);
+    await documents.saveAndHandOff("main", true);
     expect(backend.files.get("/p/a.txt")).toContain("second first ");
     expect(documents.dirty()).toBe(false);
   } finally {
@@ -257,7 +256,7 @@ it("closes after saving a file open under two paths, though the other path's doc
   try {
     expect(link.doc).toBe(real.doc);
     view.dispatch({ changes: { from: 0, insert: "linked " } });
-    await documents.saveAndHandOff("main", documents.save);
+    await documents.saveAndHandOff("main", true);
     expect(backend.files.get("/p/c.txt")).toBe("linked third\n");
   } finally {
     backend.open = open;
@@ -319,7 +318,7 @@ it("does not save another window's edits that arrive while the closing window sa
       return saved;
     };
     const before = backend.files.get("/p/b.txt");
-    await documents.saveAndHandOff("main", documents.save);
+    await documents.saveAndHandOff("main", true);
     expect(backend.files.get("/p/b.txt")).toBe(before);
   } finally {
     backend.save = save;
@@ -327,5 +326,155 @@ it("does not save another window's edits that arrive while the closing window sa
     doc.release();
     shared.release();
     await documents.dispose();
+  }
+});
+
+/** A project window adopting what the comparison window hands off, and a comparison with a.txt and b.txt edited. */
+async function editConflicting() {
+  const backend = ipcBackend as MemoryBackend;
+  const project = new DocumentManager(backend, { settings: () => null, notify: () => {} });
+  tauri.label = "main";
+  const adopt = vi.fn(async (path: string, _doc: number) => (await project.acquire(path)).doc);
+  const stop = installEmbeddedDocumentHost(adopt);
+  tauri.label = "diff-main-1";
+  await vi.waitFor(() => expect(tauri.listeners.has("openidea://documents/adopt")).toBe(true));
+  const documents = activateEmbeddedDocuments();
+  const a = await attachDocument("/p/a.txt");
+  const aView = new EditorView({ doc: a.text(), extensions: [a.extension] });
+  const b = await attachDocument("/p/b.txt");
+  const bView = new EditorView({ doc: b.text(), extensions: [b.extension] });
+  const before = { a: backend.files.get("/p/a.txt")!, b: backend.files.get("/p/b.txt")! };
+  aView.dispatch({ changes: { from: 0, insert: "mine " } });
+  bView.dispatch({ changes: { from: 0, insert: "mine " } });
+  const write = backend.save.bind(backend);
+  const release = async () => {
+    delete backend.autosave;
+    aView.destroy();
+    bView.destroy();
+    a.release();
+    b.release();
+    await documents.dispose();
+    stop();
+  };
+  const closeProject = () => Promise.all([...project.byId.values()].map((model) => backend.close(model.doc)));
+  return { closeProject, backend, project, adopt, documents, a, aView, before, write, release };
+}
+
+it("hands a file changed on disk since it was edited to the project window instead of saving over it, with autosave on", async () => {
+  _resetLanguages();
+  const { closeProject, backend, project, adopt, documents, a, before, write, release } = await editConflicting();
+  // The backend's autosave refuses a file changed on disk after the buffer was edited.
+  backend.autosave = vi.fn(async (doc) => doc !== a.doc && (await write(doc), true));
+  let released = false;
+  try {
+    await documents.saveAndHandOff("main", true);
+    expect(backend.files.get("/p/a.txt")).toBe(before.a);
+    expect(backend.files.get("/p/b.txt")).toBe(`mine ${before.b}`);
+    expect(adopt.mock.calls).toEqual([["/p/a.txt", a.doc]]);
+    await release();
+    released = true;
+    const kept = project.get("/p/a.txt")!;
+    expect(kept.getMeta().dirty).toBe(true);
+    expect(backend.docs.get(a.doc)?.text).toBe(`mine ${before.a}`);
+  } finally {
+    if (!released) await release();
+    await closeProject();
+  }
+});
+
+it("keeps a file changed on disk in the window when the project window does not take it, with autosave on", async () => {
+  _resetLanguages();
+  const { closeProject, backend, adopt, documents, a, before, write, release } = await editConflicting();
+  backend.autosave = vi.fn(async (doc) => doc !== a.doc && (await write(doc), true));
+  try {
+    // An answer for another document is no handoff.
+    adopt.mockResolvedValueOnce(a.doc + 1000);
+    await expect(documents.saveAndHandOff("main", true)).rejects.toThrow("/p/a.txt changed on disk");
+    expect(backend.files.get("/p/a.txt")).toBe(before.a);
+    expect(documents.dirty()).toBe(true);
+  } finally {
+    await release();
+    await closeProject();
+  }
+});
+
+it("saves over a file changed on disk when autosave is off and the close was confirmed", async () => {
+  _resetLanguages();
+  useProject.setState({ settings: { files: { autoSave: false } } as never });
+  const { closeProject, backend, adopt, documents, a, before, write, release } = await editConflicting();
+  backend.autosave = vi.fn(async (doc) => doc !== a.doc && (await write(doc), true));
+  try {
+    await documents.saveAndHandOff("main", false);
+    expect(backend.files.get("/p/a.txt")).toBe(`mine ${before.a}`);
+    expect(adopt).not.toHaveBeenCalled();
+  } finally {
+    await release();
+    await closeProject();
+  }
+});
+
+it("hands off text typed during the closing save when the file changed on disk meanwhile", async () => {
+  _resetLanguages();
+  const { closeProject, backend, project, adopt, documents, a, aView, before, write, release } =
+    await editConflicting();
+  let saves = 0;
+  backend.autosave = vi.fn(async (doc) => {
+    if (doc !== a.doc) return (await write(doc), true);
+    if (saves++) return false;
+    await write(doc);
+    aView.dispatch({ changes: { from: 0, insert: "typed " } });
+    return true;
+  });
+  let released = false;
+  try {
+    await documents.saveAndHandOff("main", true);
+    expect(backend.files.get("/p/a.txt")).toBe(`mine ${before.a}`);
+    expect(adopt.mock.calls).toEqual([["/p/a.txt", a.doc]]);
+    await release();
+    released = true;
+    expect(project.get("/p/a.txt")!.getMeta().dirty).toBe(true);
+    expect(backend.docs.get(a.doc)?.text).toBe(`typed mine ${before.a}`);
+  } finally {
+    if (!released) await release();
+    await closeProject();
+  }
+});
+
+it("leaves a shared file changed on disk alone when saving after a handoff, with autosave on", async () => {
+  _resetLanguages();
+  const { closeProject, backend, adopt, documents, a, write, release } = await editConflicting();
+  const shared = await attachDocument("/p/c.txt");
+  const before = backend.files.get("/p/c.txt");
+  // Neither a.txt nor c.txt, which another window edits during the handoff, may be written over.
+  backend.autosave = vi.fn(async (doc) => doc !== a.doc && doc !== shared.doc && (await write(doc), true));
+  adopt.mockImplementationOnce(async () => {
+    backend.patch(shared.doc, [{ from: 0, to: 0, insert: "theirs " }]);
+    return a.doc;
+  });
+  try {
+    await documents.saveAndHandOff("main", true);
+    expect(adopt.mock.calls[0]).toEqual(["/p/a.txt", a.doc]);
+    expect(backend.files.get("/p/c.txt")).toBe(before);
+  } finally {
+    shared.release();
+    await release();
+    await closeProject();
+  }
+});
+
+it("reports a failed closing save only after the other files were written, with autosave on", async () => {
+  _resetLanguages();
+  const { closeProject, backend, documents, a, before, write, release } = await editConflicting();
+  backend.autosave = vi.fn(async (doc) => {
+    if (doc === a.doc) throw new Error("Disk full");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return (await write(doc), true);
+  });
+  try {
+    await expect(documents.saveAndHandOff("main", true)).rejects.toThrow("Disk full");
+    expect(backend.files.get("/p/b.txt")).toBe(`mine ${before.b}`);
+  } finally {
+    await release();
+    await closeProject();
   }
 });

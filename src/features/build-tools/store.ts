@@ -31,6 +31,7 @@ import { hostOs } from "@/platform/remote";
 import { editorService, notifications, notifyBuildSynced } from "@/workbench/contributions";
 import { cancelTask, removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import { appendSyncLog, endSyncLog, resetSyncLogs, startSyncLog } from "./syncLog";
+import { applySyncProgress, finishSyncRun, startSyncRun } from "@/platform/buildSync";
 import {
   gradleRoots,
   mavenGoalConfig,
@@ -452,9 +453,13 @@ function comparablePath(p: string) {
   return slashes.replace(/^\/\/\?\//, "");
 }
 
-function isPomFileName(path: string): boolean {
+function pomFileName(path: string): string {
   const name = path.split("/").pop() ?? "";
-  return hostOs() === "windows" ? name.toLowerCase() === "pom.xml" : name === "pom.xml";
+  return hostOs() === "windows" ? name.toLowerCase() : name;
+}
+
+function isPomFileName(path: string): boolean {
+  return pomFileName(path) === "pom.xml";
 }
 
 /** Lexical `.` / `..` collapse. A drive letter stays the first component. */
@@ -488,7 +493,7 @@ function isInsideRoot(root: string, path: string): boolean {
  * project-relative; outside it the link is the absolute `pom.xml`. `.` and `..`
  * collapse first, so `root/a/../b/pom.xml` is `b/pom.xml` and `root/../B/pom.xml`
  * is that sibling. The backend canonicalizes spellings of the same file. A pick
- * that is not a `pom.xml` is rejected. Drive-letter case and `\\?\` prefixes must
+ * outside the recognized POM file names is rejected. Drive-letter case and `\\?\` prefixes must
  * not matter on Windows (#2626).
  */
 export function classifyPickedPoms(root: string, picked: readonly string[]): { link: string[]; rejected: string[] } {
@@ -498,8 +503,10 @@ export function classifyPickedPoms(root: string, picked: readonly string[]): { l
   const seen = new Set<string>();
   for (const raw of picked) {
     const path = lexicalPath(comparablePath(raw));
+    const file = pomFileName(path);
+    const isPom = file === "pom.xml" || /^pom-.+\.xml$/.test(file);
     const absolute = path.startsWith("/") || path.startsWith("//") || /^[A-Za-z]:\//.test(path);
-    if (!isPomFileName(path) || (!isInsideRoot(base, path) && !absolute)) {
+    if (!isPom || (!isInsideRoot(base, path) && !absolute)) {
       rejected.push(raw);
       continue;
     }
@@ -512,7 +519,7 @@ export function classifyPickedPoms(root: string, picked: readonly string[]): { l
   return { link, rejected };
 }
 
-/** Choose `pom.xml` files and link them. `dialogTitle` is already translated. */
+/** Choose Maven POM files and link them. `dialogTitle` is already translated. */
 export async function addProjects(dialogTitle?: string) {
   const root = useProject.getState().project?.root;
   if (!root || useProject.getState().project?.workspace || !isTauri()) return;
@@ -520,7 +527,7 @@ export async function addProjects(dialogTitle?: string) {
     title: dialogTitle ?? tx`Add Maven Projects`,
     directory: false,
     defaultPath: root,
-    filters: [{ name: "pom.xml", extensions: ["xml"] }],
+    filters: [{ name: "pom.xml, pom-*.xml", extensions: ["xml"] }],
   });
   if (!paths.length) return;
   const { link, rejected } = classifyPickedPoms(root, paths);
@@ -531,7 +538,7 @@ export async function addProjects(dialogTitle?: string) {
       group: "tools",
       level: "warning",
       title: tx`Some Maven projects were not added`,
-      body: tx`These files are not named pom.xml, so they were not added: ${rejected.slice(0, 3).join(", ")}${rejected.length > 3 ? ` (+${rejected.length - 3} more)` : ""}`,
+      body: tx`Choose pom.xml or pom-*.xml files. These files were not added: ${rejected.slice(0, 3).join(", ")}${rejected.length > 3 ? ` (+${rejected.length - 3} more)` : ""}`,
       key: "maven-add-outside-root",
     });
 }
@@ -675,7 +682,7 @@ export async function importModuleFromExistingSources() {
       group: "tools",
       level: "warning",
       title: tx`Some Maven projects were not added`,
-      body: tx`These files are not named pom.xml, so they were not added: ${rejected.slice(0, 3).join(", ")}${rejected.length > 3 ? ` (+${rejected.length - 3} more)` : ""}`,
+      body: tx`Choose pom.xml or pom-*.xml files. These files were not added: ${rejected.slice(0, 3).join(", ")}${rejected.length > 3 ? ` (+${rejected.length - 3} more)` : ""}`,
       key: "maven-add-outside-root",
     });
 }
@@ -872,10 +879,16 @@ export async function syncTool(
   const setSync = (s: SyncState | undefined) => useBuild.setState((st) => ({ syncing: { ...st.syncing, [tool]: s } }));
   setSync({ request, message: TITLES[tool], fraction: null });
   startSyncLog(tool);
+  // The Build tool window's Sync tab: Gradle reports each build's sync.
+  const syncRun = tool === "gradle" ? startSyncRun(useProject.getState().project?.name ?? TITLES[tool]) : null;
+  let syncError: string | null = null;
   upsertTask({ id: taskId, title: TITLES[tool], message: null, fraction: null, done: false, cancel });
   const channel = new Channel<SyncProgress>();
   channel.onmessage = (p) => {
     if (useBuild.getState().syncing[tool]?.request !== request) return;
+    if (syncRun !== null) applySyncProgress(syncRun, p);
+    // A build's start or end alone: nothing for the progress line.
+    if (p.event && p.line == null && !p.message) return;
     if (p.line != null) {
       appendSyncLog(tool, p.line);
       return;
@@ -933,7 +946,7 @@ export async function syncTool(
         group: "run",
         level: "warning",
         title: tool === "maven" ? "Maven sync finished with errors" : "Gradle sync failed",
-        ...buildToolRecovery(error),
+        ...withShowInBuild(tool, buildToolRecovery(error)),
         key: `build-sync-${tool}`,
       });
     // A clean reload takes down the previous failure's balloon; the log keeps it.
@@ -943,18 +956,20 @@ export async function syncTool(
     ended = true;
     if (!isCancelled(e)) {
       failed = true;
+      syncError = e instanceof Error ? e.message : String(e);
       if (useBuild.getState().syncing[tool]?.request === request)
         appendSyncLog(tool, e instanceof Error ? e.message : String(e));
       notifications().notify({
         group: "run",
         level: "error",
         title: tool === "maven" ? "Cannot reload Maven projects" : "Cannot reload Gradle projects",
-        ...buildToolRecovery(e instanceof Error ? e.message : String(e)),
+        ...withShowInBuild(tool, buildToolRecovery(e instanceof Error ? e.message : String(e))),
         key: `build-sync-${tool}`,
       });
       notifyBuildSynced(tool, false);
     }
   } finally {
+    if (syncRun !== null) finishSyncRun(syncRun, { cancelled: ended && !failed, error: syncError });
     if (useBuild.getState().syncing[tool]?.request === request) {
       setSync(undefined);
       endSyncLog(tool, failed);
@@ -976,6 +991,13 @@ export async function syncTool(
     }
     if (scopedSync === request) [scopedSync, scopedMissed] = [null, false];
   }
+}
+
+/** A failed Gradle sync also offers its Sync tab in the Build tool window. */
+function withShowInBuild<R extends { actions: { label: string; run: () => void }[] }>(tool: BuildTool, recovery: R): R {
+  if (tool !== "gradle") return recovery;
+  const show = { label: tx("Show in Build"), run: () => void executeAction("build.showSync") };
+  return { ...recovery, actions: [...recovery.actions, show] };
 }
 
 export function cancelSync(tool: BuildTool) {

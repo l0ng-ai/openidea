@@ -8,7 +8,7 @@
 
 export type NameStyle = "camel" | "snake";
 
-const SNAKE = new Set(["python", "ruby", "rust", "elixir", "c", "zig", "lua"]);
+const SNAKE = new Set(["python", "ruby", "rust", "elixir", "c", "zig", "lua", "gleam"]);
 
 export function nameStyle(language: string): NameStyle {
   return SNAKE.has(language) ? "snake" : "camel";
@@ -146,7 +146,8 @@ function wordCandidates(kind: string, raw: string, language: string): string[][]
   if (/^\{[\s\S]*\}$/.test(text) && /object|dictionary|hash|map/.test(kind)) {
     return language === "python" ? [["data"], ["mapping"]] : [["obj"], ["data"]];
   }
-  if (/lambda|arrow|closure|function|anonymous/.test(kind)) return [["fn"], ["callback"]];
+  // `function_call` (Lua) and `function_call_expression` (PHP) are calls, not lambdas.
+  if (/lambda|arrow|closure|function|anonymous/.test(kind) && !/call/.test(kind)) return [["fn"], ["callback"]];
 
   // Construction: `new Foo<T>(…)`, `Foo(…)`, `Foo::new(…)`, `&Foo { … }`.
   const ctor =

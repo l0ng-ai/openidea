@@ -2,6 +2,8 @@
 source: crates/ide-scaffold/src/engine/tests.rs
 expression: lines
 ---
+android:
+  - gradle wrapper --gradle-version 9.6.0 --no-daemon -q
 angular:
   - npx --yes @angular/cli@latest new my-app --defaults --interactive=false --skip-git --skip-install --style=css --ssr=false --package-manager=npm
   - npm install
@@ -48,6 +50,8 @@ flask:
 flutter:
   - flutter create --template app --project-name my_app --no-pub --org com.example .
   - flutter pub get
+gleam:
+  - gleam new . --name my_app --template erlang
 go:
   - go mod init example.com/my-app
 haskell:

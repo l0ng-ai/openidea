@@ -33,7 +33,7 @@ pub(crate) async fn workspace_attach(window: Window, path: PathBuf) -> IdeResult
     let state = window.state::<AppState>();
     let project = state.project(window.label())?;
     state.record_project(&project)?;
-    let _ = window.set_title(&ide_host::ops::project::info(&project).display_name);
+    let _ = window.set_title(&ide_host::ops::project::display_name(&project));
     state.sink.emit(ide_core::IdeEvent::WindowGroupsChanged);
     Ok(root)
 }

@@ -34,7 +34,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub const MANIFEST_FILE: &str = "plugin.toml";
 /// The plugin API (engine) version this host implements.
-pub const ENGINE_VERSION: &str = "1.25.0";
+pub const ENGINE_VERSION: &str = "1.26.0";
 /// The longest `[capabilities.reasons]` entry, in characters: a sentence or two.
 pub const MAX_CAPABILITY_REASON: usize = 500;
 /// The 0.1 API, still accepted for contribution-only packages and 0.1 components.
@@ -186,6 +186,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "action-performed",
     "vcs-changed",
     "problems-changed",
+    "problems-changed-paths",
     "project-closed",
     "watched-files-changed",
     "project-tree-expanded",
@@ -464,6 +465,12 @@ impl Manifest {
                     "`java.agent` comes from `[[contributes.javaAgents]]`: remove it from [capabilities]".into()
                 );
             }
+            if matches!(cap, Capability::UrlHandle(_)) {
+                return Err(
+                    "`url.handle:<host>` comes from `[[contributes.urlHandlers]]`: remove it from [capabilities]"
+                        .into(),
+                );
+            }
         }
         if let Some(dark) = &self.icon_dark {
             if self.icon.is_none() {
@@ -502,6 +509,9 @@ impl Manifest {
             if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "run-started" | "run-output" | "project-tree-expanded"))
             {
                 self.needs_api(&format!("`{event}`"), 21)?;
+            }
+            if matches!(event, ActivationEvent::Event(kind) if kind == "problems-changed-paths") {
+                self.needs_api(&format!("`{event}`"), 26)?;
             }
             if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "input-method-changed" | "http-environment-changed"))
             {
@@ -570,13 +580,28 @@ impl Manifest {
 
     /// Capabilities the plugin's contributions bring without being listed under `[capabilities]`:
     /// `java.agent` from `[[contributes.javaAgents]]`, `project.read` from
-    /// `[[contributes.documentIndexers]]` (the extension points in `ide-host` add them to the grant).
+    /// `[[contributes.documentIndexers]]`, and `url.handle:<host>` from
+    /// `[[contributes.urlHandlers]]` (the extension points in `ide-host` add them to the grant).
     pub fn derived_capabilities(&self) -> Vec<Capability> {
-        [("javaAgents", Capability::JavaAgent), ("documentIndexers", Capability::ProjectRead)]
-            .into_iter()
-            .filter(|(point, _)| self.contributes.contains_key(*point))
-            .map(|(_, cap)| cap)
-            .collect()
+        let mut out: Vec<Capability> =
+            [("javaAgents", Capability::JavaAgent), ("documentIndexers", Capability::ProjectRead)]
+                .into_iter()
+                .filter(|(point, _)| self.contributes.contains_key(*point))
+                .map(|(_, cap)| cap)
+                .collect();
+        for decl in self.declarations("urlHandlers") {
+            if let Some(hosts) = decl.get("hosts").and_then(toml::Value::as_array) {
+                for raw in hosts.iter().filter_map(toml::Value::as_str) {
+                    if let Ok(host) = crate::capability::valid_url_handler_host(raw) {
+                        let cap = Capability::UrlHandle(host);
+                        if !out.contains(&cap) {
+                            out.push(cap);
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Declared capabilities and any additional ones from validated contributions,
@@ -919,13 +944,28 @@ required = [\"lsp:phoxite\"]
 
     #[test]
     fn capability_reasons_explain_capabilities_that_contributions_bring() {
-        let src = |rest: &str| format!("{}{rest}", BASE.replace("^1.2", "^1.19"));
+        let src = |rest: &str| format!("{}{rest}", BASE.replace("^1.2", "^1.26"));
         let reason = "[capabilities.reasons]\n\"java.agent\" = \"Captures the SQL MyBatis runs.\"\n";
         let agent = "[[contributes.javaAgents]]\npath = \"agent.jar\"\n";
         let m = Manifest::parse(&src(&format!("{reason}{agent}"))).unwrap();
         assert_eq!(m.derived_capabilities(), [Capability::JavaAgent]);
         assert_eq!(m.capabilities.reason(&Capability::JavaAgent), Some("Captures the SQL MyBatis runs."));
         assert!(err(&src(reason)).contains("nor comes from a contribution"), "no javaAgents declaration");
+
+        let url_reason = "[capabilities.reasons]\n\"url.handle:*.slack.com\" = \"Opens Slack links in tabs.\"\n";
+        let handler = "[[contributes.urlHandlers]]\nhosts = [\"*.Slack.com\", \"app.slack.com\"]\ncommand = \"open\"\n";
+        let m = Manifest::parse(&src(&format!("{url_reason}{handler}"))).unwrap();
+        assert_eq!(
+            m.derived_capabilities(),
+            [Capability::UrlHandle("*.slack.com".into()), Capability::UrlHandle("app.slack.com".into())]
+        );
+        assert_eq!(
+            m.capabilities.reason(&Capability::UrlHandle("*.slack.com".into())),
+            Some("Opens Slack links in tabs.")
+        );
+        assert!(err(&src(url_reason)).contains("nor comes from a contribution"), "no urlHandlers declaration");
+        let direct = "[capabilities]\noptional = [\"url.handle:*.slack.com\"]\n";
+        assert!(err(&src(direct)).contains("contributes.urlHandlers"));
     }
 
     #[test]
@@ -1200,6 +1240,21 @@ mod net_ask_api_tests {
                 } else {
                     assert!(parsed.unwrap_err().contains("new in plugin API 1.25"), "{event} {engine}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn problems_changed_paths_requires_api_1_26() {
+        for engine in ["^1.25", "^1.26"] {
+            let manifest = format!(
+                "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nengines.openidea = '{engine}'\nactivation = [\"on-event:problems-changed-paths\"]\n"
+            );
+            let parsed = Manifest::parse(&manifest);
+            if engine == "^1.26" {
+                parsed.unwrap();
+            } else {
+                assert!(parsed.unwrap_err().contains("new in plugin API 1.26"), "{engine}");
             }
         }
     }

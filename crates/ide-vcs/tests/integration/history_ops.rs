@@ -1178,7 +1178,7 @@ fn update_branches_fast_forwards_each_selected_branch() {
         ]
     );
     let failed_worktree = result[7].worktree.as_ref().unwrap();
-    assert_eq!(dunce::canonicalize(&failed_worktree.0).unwrap(), dunce::canonicalize(&dirty).unwrap());
+    assert_eq!(ide_core::canonicalize(&failed_worktree.0).unwrap(), ide_core::canonicalize(&dirty).unwrap());
     // The checked-out branch is fast-forwarded with its working tree.
     assert_eq!(fx.git(&["rev-parse", "main"]), tips["main"]);
     assert_eq!(fx.read("a.txt"), "main\n");

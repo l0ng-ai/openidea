@@ -9,11 +9,13 @@ import type {
   AgentLimit,
   AgentModelCatalog,
   AgentProvider,
+  AgentRecordedChange,
   AgentTask,
   ExternalSession,
 } from "@/bindings";
 import type { ComposerDraft } from "./composerModel";
 import { EMPTY_ORGANIZE, type TaskOrganize } from "./organize";
+import type { SessionScope } from "./sessionListOptions";
 import {
   HISTORY_KEY,
   HOME,
@@ -64,6 +66,8 @@ export interface AgentsState {
   pendingPrompts: Map<string, Extract<AgentEntry, { type: "user" }>>;
   entryLoads: Map<string, { error: string | null }>;
   changes: Map<string, AgentChange[]>;
+  /** Files recorded as edited by the task from its own history, independent of Git status. */
+  recordedChanges: Map<string, AgentRecordedChange[]>;
   /** The task's uncommitted changes and commits, when the Changes pane groups by commit. */
   groupedChanges: Map<string, AgentChanges>;
   /** What the task's last turn changed, when the Changes pane shows that. */
@@ -94,6 +98,8 @@ export interface AgentsState {
   organizeRoot: string | null;
   /** Sessions on this machine that no task holds yet (#312). */
   external: ExternalSession[];
+  /** Which scope `external` was listed for; the dialog reloads when another one is chosen. */
+  externalScope: SessionScope;
   /** Why the external sessions could not be listed. */
   externalError: string | null;
   /** The Import Sessions dialog is open. */
@@ -107,6 +113,8 @@ export interface AgentsState {
   sessionLocation: SessionLocation;
   lastTask: string | null;
   homeOpen: boolean;
+  /** The group the New Task page starts its task in, set by that group's New Task. */
+  homeGroup: { id: string } | null;
   pinnedModels: string[];
 }
 
@@ -122,6 +130,7 @@ export const useAgents = create<AgentsState>(() => ({
   pendingPrompts: new Map(),
   entryLoads: new Map(),
   changes: new Map(),
+  recordedChanges: new Map(),
   groupedChanges: new Map(),
   turnChanges: new Map(),
   providers: [],
@@ -139,6 +148,7 @@ export const useAgents = create<AgentsState>(() => ({
   organize: EMPTY_ORGANIZE,
   organizeRoot: null,
   external: [],
+  externalScope: "project",
   externalError: null,
   importOpen: false,
   importing: new Set(),
@@ -147,6 +157,7 @@ export const useAgents = create<AgentsState>(() => ({
   sessionLocation: load<unknown>(SESSION_LOCATION_KEY, null) === "toolWindow" ? "toolWindow" : "editor",
   lastTask: null,
   homeOpen: false,
+  homeGroup: null,
   pinnedModels: load<string[]>(PINNED_MODELS_KEY, []),
   scrollPositions: new Map(),
 }));

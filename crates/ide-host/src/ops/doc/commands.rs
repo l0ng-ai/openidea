@@ -227,6 +227,21 @@ pub async fn doc_folding(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec
     .await
 }
 
+/// `[from, to]` UTF-16 offset pairs, flattened, of the parts of a document written in a script
+/// language inside another (CFScript in a CFML page); empty for every other document.
+#[command(trust = always)]
+pub async fn doc_script_ranges(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<u32>> {
+    let project = host.project(window)?;
+    blocking(move || {
+        let snap = project.documents.text_snapshot(doc)?;
+        if snap.large {
+            return Ok(Vec::new());
+        }
+        Ok(project.syntax.script_ranges(doc, &snap.language, snap.version, &snap.text))
+    })
+    .await
+}
+
 /// Tree-sitter/built-in highlighting for languages the UI has no CodeMirror
 /// mode for (or supplements); empty without a query/parser or on large documents.
 #[command(trust = always)]
@@ -238,6 +253,23 @@ pub async fn doc_highlights(host: &Host, window: &str, doc: DocId) -> IdeResult<
             return Ok(SyntaxHighlights::default());
         }
         Ok(project.syntax.highlights(doc, &snap.language, snap.version, &snap.text))
+    })
+    .await
+}
+
+/// Highlighting of a text that is not an open document (a diff side, another revision), as
+/// an editor of `path` colours it: the language detected for `path` and the text's first
+/// line, then its grammar, a plugin's syntax provider or the built-in parser.
+#[command(trust = always)]
+pub async fn text_highlights(host: &Host, window: &str, path: PathBuf, text: String) -> IdeResult<SyntaxHighlights> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    blocking(move || {
+        if text.len() > ide_language::MAX_PARSE_BYTES {
+            return Ok(SyntaxHighlights::default());
+        }
+        let language = project.documents.language_of(&path, Some(text.lines().next().unwrap_or_default())).language;
+        Ok(syntax.highlights(&language, &text).unwrap_or_default())
     })
     .await
 }
@@ -326,10 +358,12 @@ ide_command::domain!(
     doc_python_facts,
     doc_rearrange,
     doc_remember_encoding,
+    doc_script_ranges,
     doc_selection_ranges,
     doc_set_bom,
     doc_set_encoding,
     doc_set_line_ending,
     history_content,
     history_list,
+    text_highlights,
 );

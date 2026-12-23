@@ -26,9 +26,16 @@ pub struct SurefireConfig {
     pub classpath_excludes: Vec<String>,
 }
 
-/// The Surefire configuration of the Maven module at `module` (absolute), if it is one.
-pub fn surefire_config(root: &Path, cache_dir: &Path, model: &MavenModel, module: &Path) -> Option<SurefireConfig> {
-    let same = |a: &Path, b: &Path| dunce::canonicalize(a).ok() == dunce::canonicalize(b).ok();
+/// The Surefire configuration of the Maven module at `module` (absolute), if it is one. The
+/// local repository is passed in by the caller and seeds `${settings.localRepository}`.
+pub fn surefire_config(
+    root: &Path,
+    cache_dir: &Path,
+    model: &MavenModel,
+    module: &Path,
+    local_repository: Option<&Path>,
+) -> Option<SurefireConfig> {
+    let same = |a: &Path, b: &Path| ide_core::canonicalize(a).ok() == ide_core::canonicalize(b).ok();
     let project = model.projects.iter().find(|p| same(&root.join(&p.dir), module))?;
     let pom = root.join(&project.pom);
     let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
@@ -69,6 +76,11 @@ pub fn surefire_config(root: &Path, cache_dir: &Path, model: &MavenModel, module
         ("project.version", project.version.clone()),
     ] {
         props.entry(key.into()).or_insert(value);
+    }
+    // `${settings.localRepository}`: the repository the build resolves into, which the POM's
+    // properties never carry (Maven resolves it from the settings at runtime).
+    if let Some(repo) = local_repository {
+        props.entry("settings.localRepository".into()).or_insert(repo.to_string_lossy().into_owned());
     }
     Some(read(&element, &props, own))
 }
@@ -187,7 +199,7 @@ mod tests {
         std::fs::write(root.join("pom.xml"), POM).unwrap();
         let cache = root.join("cache");
         std::fs::create_dir_all(&cache).unwrap();
-        let config = surefire_config(root, &cache, &model(root), root).unwrap();
+        let config = surefire_config(root, &cache, &model(root), root, None).unwrap();
         let d = root.to_string_lossy();
         assert_eq!(
             config.arg_line,
@@ -204,7 +216,7 @@ mod tests {
         // A sync's effective POM wins: it has what the module inherits.
         let effective = POM.replace("<argLine>", "<argLine>-Xmx1g ").replace("<TZ>UTC</TZ>", "<TZ>Asia/Tokyo</TZ>");
         std::fs::write(cache.join("effective-pom-0.xml"), format!("<projects>{effective}</projects>")).unwrap();
-        let config = surefire_config(root, &cache, &model(root), root).unwrap();
+        let config = surefire_config(root, &cache, &model(root), root, None).unwrap();
         assert_eq!(config.arg_line[0], "-Xmx1g");
         assert_eq!(config.environment["TZ"], "Asia/Tokyo");
     }
@@ -212,5 +224,36 @@ mod tests {
     #[test]
     fn splits_arg_line_like_surefire() {
         assert_eq!(split_arg_line(r#" -a  "b c" 'd "e"' C:\x\y "" "#), ["-a", "b c", r#"d "e""#, r"C:\x\y", ""]);
+    }
+
+    #[test]
+    fn interpolates_the_settings_local_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(
+            root.join("pom.xml"),
+            r#"<project>
+              <groupId>com.example</groupId><artifactId>orders</artifactId><version>1</version>
+              <build><plugins><plugin>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                  <argLine>-javaagent:"${settings.localRepository}/org/aspectj/aspectjweaver/1.9.9.1/aspectjweaver-1.9.9.1.jar"</argLine>
+                </configuration>
+              </plugin></plugins></build>
+            </project>"#,
+        )
+        .unwrap();
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let repo = root.join("repository");
+        let agent = format!(
+            "-javaagent:{}",
+            root.join("repository/org/aspectj/aspectjweaver/1.9.9.1/aspectjweaver-1.9.9.1.jar").to_string_lossy()
+        );
+        let config = surefire_config(root, &cache, &model(root), root, Some(&repo)).unwrap();
+        assert_eq!(config.arg_line, [agent]);
+        // Without a known repository the expression resolves to nothing, as before.
+        let config = surefire_config(root, &cache, &model(root), root, None).unwrap();
+        assert_eq!(config.arg_line, ["-javaagent:/org/aspectj/aspectjweaver/1.9.9.1/aspectjweaver-1.9.9.1.jar"]);
     }
 }

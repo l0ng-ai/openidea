@@ -60,6 +60,8 @@ export function serverCodeLenses(ctx: EditorDocContext): Extension {
         new (class {
           refresh = new CoalescedRefresh((ticket) => void this.run(ticket), 400);
           skipped = false;
+          running = false;
+          again = false;
           enabled = editorPrefs().inlay.codeVision;
           prefs = lensPrefs();
           off: () => void;
@@ -83,7 +85,22 @@ export function serverCodeLenses(ctx: EditorDocContext): Extension {
           update(u: ViewUpdate) {
             if (u.docChanged || (this.skipped && shownAgain(u))) this.schedule();
           }
+          /** One request at a time: a server slower than the triggers would collect them. */
           async run(ticket: number) {
+            if (this.running) {
+              this.again = true;
+              return;
+            }
+            this.running = true;
+            try {
+              await this.load(ticket);
+            } finally {
+              this.running = false;
+              if (this.again) this.schedule();
+              this.again = false;
+            }
+          }
+          async load(ticket: number) {
             const text = view.state.doc;
             this.enabled = editorPrefs().inlay.codeVision;
             this.prefs = lensPrefs();
@@ -94,9 +111,12 @@ export function serverCodeLenses(ctx: EditorDocContext): Extension {
               if (view.state.field(field).length) view.dispatch({ effects: set.of([]) });
               return;
             }
+            // An editor behind another tab asks when it is shown again.
+            this.skipped = !view.dom.isConnected;
+            if (this.skipped) return;
             try {
               await whenSynced(view);
-              const result = await call(commands.lspCodeLens(ctx.doc));
+              const result = await call(commands.lspCodeLens(ctx.doc, !inheritors));
               if (!this.refresh.current(ticket) || text !== view.state.doc) return;
               this.skipped = !view.dom.isConnected;
               if (this.skipped) return;

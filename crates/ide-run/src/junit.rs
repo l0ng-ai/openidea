@@ -314,7 +314,7 @@ impl ReportSnapshot {
     fn capture_at(cwd: &Path, modules: &[PathBuf], started: SystemTime) -> Self {
         let mut module_dirs: Vec<_> = std::iter::once(cwd)
             .chain(modules.iter().map(PathBuf::as_path))
-            .map(|dir| dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()))
+            .map(|dir| ide_core::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()))
             .collect();
         module_dirs.sort();
         module_dirs.dedup();

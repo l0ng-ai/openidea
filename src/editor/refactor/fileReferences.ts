@@ -1,7 +1,8 @@
 /**
  * Where a file is used from other files (WebStorm's Find Usages on a file): the imports of it
  * (vtsls' file references) and, for a Vue single-file component, the usages of the name each
- * import gives it — its template tags and script references (Show component usages).
+ * import gives it — its template tags and script references (Show component usages). A Svelte
+ * component's "imports" are already all of these: svelte-language-server's component references.
  */
 import { Channel } from "@tauri-apps/api/core";
 import type { Location } from "@/bindings";
@@ -34,9 +35,21 @@ export function defaultImportName(textBefore: string): { name: string; col: numb
   return { name: m[1]!, col: m.index + m[0].indexOf(m[1]!, "import".length) };
 }
 
-/** The imports of `path` in other files (`doc`: its document, when already open); null when no language server can tell. */
-export async function fileImports(path: string, doc?: number): Promise<Location[] | null> {
-  const search = (doc: number) => lspRequest(() => commands.lspFileReferences(nextRequestId(), doc));
+/**
+ * The imports of `path` in other files (for a Svelte component, all its usages); `doc`: its
+ * document, when already open. Null when no language server can tell. `signal` cancels the search.
+ */
+export async function fileImports(path: string, doc?: number, signal?: AbortSignal): Promise<Location[] | null> {
+  const search = async (doc: number) => {
+    const request = nextRequestId();
+    const cancel = () => void commands.cancelRequest(request).catch(() => {});
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      return await lspRequest(() => commands.lspFileReferences(request, doc));
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
+  };
   try {
     return await (doc === undefined ? withDocText(path, search) : search(doc));
   } catch (e) {
@@ -57,7 +70,7 @@ export async function fileReferenceUsages(
   signal?: AbortSignal,
   doc?: number,
 ): Promise<Location[] | null> {
-  const imports = await fileImports(path, doc);
+  const imports = await fileImports(path, doc, signal);
   if (!imports) return null;
   const found = new Map<string, Location>();
   for (const imp of imports) {

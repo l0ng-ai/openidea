@@ -141,7 +141,7 @@ pub fn discover_memories(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Age
     let mut all_workspaces: Vec<(PathBuf, Option<String>)> = Vec::new();
 
     for ws in workspaces {
-        let canon = dunce::canonicalize(ws).unwrap_or_else(|_| ws.clone());
+        let canon = ide_core::canonicalize(ws).unwrap_or_else(|_| ws.clone());
         if seen_workspaces.insert(canon) {
             all_workspaces.push((ws.clone(), None));
         }
@@ -150,7 +150,7 @@ pub fn discover_memories(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Age
     let base_workspaces: Vec<PathBuf> = all_workspaces.iter().map(|(w, _)| w.clone()).collect();
     for ws in &base_workspaces {
         for sub in monorepo_subdirs(ws, 2) {
-            let sub_canon = dunce::canonicalize(&sub).unwrap_or_else(|_| sub.clone());
+            let sub_canon = ide_core::canonicalize(&sub).unwrap_or_else(|_| sub.clone());
             if seen_workspaces.insert(sub_canon) {
                 let prefix =
                     sub.strip_prefix(ws).ok().map(|p| p.to_string_lossy().replace('\\', "/")).filter(|s| !s.is_empty());
@@ -160,7 +160,7 @@ pub fn discover_memories(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Age
     }
 
     let mut push = |mut entry: AgentMemoryEntry| {
-        let canon = dunce::canonicalize(&entry.path.0).unwrap_or_else(|_| entry.path.0.clone());
+        let canon = ide_core::canonicalize(&entry.path.0).unwrap_or_else(|_| entry.path.0.clone());
         entry.path = canon.clone().into();
         if let Some(&idx) = path_index.get(&canon) {
             let existing = &mut out[idx];
@@ -454,9 +454,9 @@ pub fn discover_memories_with_plugins(
 ) -> Vec<AgentMemoryEntry> {
     let mut out = discover_memories(workspaces, home);
     let mut seen: HashSet<PathBuf> =
-        out.iter().map(|e| dunce::canonicalize(&e.path.0).unwrap_or_else(|_| e.path.0.clone())).collect();
+        out.iter().map(|e| ide_core::canonicalize(&e.path.0).unwrap_or_else(|_| e.path.0.clone())).collect();
     for mut entry in projected {
-        let canon = dunce::canonicalize(&entry.path.0).unwrap_or_else(|_| entry.path.0.clone());
+        let canon = ide_core::canonicalize(&entry.path.0).unwrap_or_else(|_| entry.path.0.clone());
         entry.path = canon.clone().into();
         if seen.insert(canon) {
             out.push(entry);
@@ -900,7 +900,7 @@ fn claude_auto_memory_dirs(claude_home: &Path, home: &Path, workspaces: &[PathBu
     let mut seen = HashSet::new();
     let mut push = |p: PathBuf| {
         if p.is_dir() {
-            let canon = dunce::canonicalize(&p).unwrap_or_else(|_| p.clone());
+            let canon = ide_core::canonicalize(&p).unwrap_or_else(|_| p.clone());
             if seen.insert(canon) {
                 dirs.push(p);
             }
@@ -922,7 +922,7 @@ fn claude_auto_memory_dirs(claude_home: &Path, home: &Path, workspaces: &[PathBu
 
     let projects_root = claude_home.join("projects");
     for ws in workspaces {
-        let canon_ws = dunce::canonicalize(ws).unwrap_or_else(|_| ws.clone());
+        let canon_ws = ide_core::canonicalize(ws).unwrap_or_else(|_| ws.clone());
         for candidate_ws in [ws.as_path(), canon_ws.as_path()] {
             let key = crate::native::claude::history::escape(candidate_ws);
             push(projects_root.join(key).join("memory"));
@@ -1206,7 +1206,7 @@ fn sole_import_target(path: &Path) -> Option<PathBuf> {
         return None;
     }
     let target = path.parent()?.join(rel);
-    dunce::canonicalize(target).ok()
+    ide_core::canonicalize(target).ok()
 }
 
 /// Checks `@path` imports outside Markdown fenced code blocks and inline code spans,
@@ -1424,7 +1424,7 @@ mod tests {
         write(&ws.join("packages/sub/AGENTS.md"), "Subpackage build note.\n");
 
         // Claude auto-memory + near-cap `MEMORY.md`
-        let escaped = crate::native::claude::history::escape(&dunce::canonicalize(&ws).unwrap());
+        let escaped = crate::native::claude::history::escape(&ide_core::canonicalize(&ws).unwrap());
         let claude_mem = home.join(".claude/projects").join(escaped).join("memory");
         let long_index = (0..205).map(|i| format!("- item {i}")).collect::<Vec<_>>().join("\n");
         write(&claude_mem.join("MEMORY.md"), &long_index);
@@ -1630,7 +1630,7 @@ mod tests {
         );
 
         // Simulate Claude auto-memory note and promote it into `AGENTS.md` with source cleanup
-        let escaped = crate::native::claude::history::escape(&dunce::canonicalize(&ws).unwrap());
+        let escaped = crate::native::claude::history::escape(&ide_core::canonicalize(&ws).unwrap());
         let note_path = home.join(".claude/projects").join(escaped).join("memory/feedback_lint.md");
         write(&note_path, "---\ntype: feedback\n---\nRun `pnpm lint` before pushing.\n");
 

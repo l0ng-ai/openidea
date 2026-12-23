@@ -42,6 +42,7 @@ describe.each([
     buildOnly: "docker build -f 'docker files/Dockerfile' -t sample/app:latest 'docker files'",
     remove: ">/dev/null 2>&1;",
     appArgs: "-p 8080:80 -v './app data:/data' -e MODE=production --network bridge sample/app:latest",
+    cmdArgs: "serve --title 'Sample app'",
     imageArgs: "--pull always -p 5432:5432 -e 'APP_NAME=Local database' registry.example.com/team/postgres:16",
   },
   {
@@ -51,14 +52,15 @@ describe.each([
     buildOnly: 'docker build -f "docker files/Dockerfile" -t sample/app:latest "docker files"',
     remove: ">nul 2>&1 &",
     appArgs: '-p 8080:80 -v "./app data:/data" -e MODE=production --network bridge sample/app:latest',
+    cmdArgs: 'serve --title "Sample app"',
     imageArgs: '--pull always -p 5432:5432 -e "APP_NAME=Local database" registry.example.com/team/postgres:16',
   },
-])("Docker run command lines on $os", ({ os, build, buildOnly, remove, appArgs, imageArgs }) => {
+])("Docker run command lines on $os", ({ os, build, buildOnly, remove, appArgs, cmdArgs, imageArgs }) => {
   beforeEach(() => vi.mocked(hostOs).mockReturnValue(os));
 
   it.each(foregroundSettings)("runs a Dockerfile in the foreground with %j", (detach) => {
     expect(dockerfileType.commandLine({ ...dockerfileParams, ...detach })).toEqual({
-      command: `${build} && (docker rm -f sample-app ${remove} docker run --name sample-app ${appArgs} serve --title "Sample app")`,
+      command: `${build} && (docker rm -f sample-app ${remove} docker run --name sample-app ${appArgs} ${cmdArgs})`,
       args: [],
       cwd: null,
       stop: "docker stop sample-app",
@@ -76,7 +78,7 @@ describe.each([
 
   it("runs the built image in the background", () => {
     expect(dockerfileType.commandLine({ ...dockerfileParams, detach: "true" })).toEqual({
-      command: `${build} && (docker rm -f sample-app ${remove} docker run -d --name sample-app ${appArgs} serve --title "Sample app")`,
+      command: `${build} && (docker rm -f sample-app ${remove} docker run -d --name sample-app ${appArgs} ${cmdArgs})`,
       args: [],
       cwd: null,
       stop: null,

@@ -23,6 +23,7 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import { appendGeneratedRequests } from "../generatedRequests";
+import { applyHostVariable } from "../hostVariable";
 import { executeAction } from "@/platform/actions";
 import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
@@ -103,7 +104,7 @@ export async function generateRequests(sourcePath: string, text: string, targets
         body: endpoint.bodyType ? skeleton(endpoint.bodyType, lookup) : undefined,
       }),
     );
-    await appendGeneratedRequests(blocks);
+    await appendGeneratedRequests(await applyHostVariable(blocks, host));
   } catch (err) {
     notifications().notify({
       level: "error",
@@ -403,7 +404,8 @@ class SpringMarker extends GutterMarker {
     el.title = this.mark.title;
     el.setAttribute("role", "button");
     el.setAttribute("aria-label", this.mark.title);
-    el.innerHTML = gutterIconMarkup(this.mark.framework === "spring" ? "gutter-spring-request" : "file-http") ?? "";
+    el.innerHTML =
+      gutterIconMarkup(this.mark.framework === "spring" ? "gutter-spring-request" : "gutter-endpoint") ?? "";
     return el;
   }
 }

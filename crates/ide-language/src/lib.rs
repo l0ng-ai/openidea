@@ -70,6 +70,10 @@ pub struct LanguageConfig {
     pub framework_files: Vec<FrameworkFiles>,
     #[serde(default)]
     pub tree_sitter: Option<String>,
+    /// Also highlight the languages embedded in a file (the grammar's `injections.scm`), such as
+    /// the SQL of a `<cfquery>`. Off unless the language was checked with it.
+    #[serde(default)]
+    pub injections: bool,
     #[serde(default)]
     pub language_servers: Vec<LanguageServerConfig>,
     #[serde(default)]

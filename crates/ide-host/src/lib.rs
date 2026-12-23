@@ -680,7 +680,6 @@ impl Host {
         if let Some(watch) = &project.tsc_watch {
             watch.stop();
         }
-        project.documents.clear_workspace_edit_history();
         project.flutter.stop();
         project.devtools.stop();
         project.widget_preview.stop();
@@ -786,6 +785,7 @@ impl Host {
                 std::thread::spawn(move || {
                     #[cfg(windows)]
                     project.stop_language_server_watches();
+                    project.documents.clear_workspace_edit_history();
                     drop(project);
                 })
             });
@@ -1165,6 +1165,11 @@ impl Host {
     }
 }
 
+/// Where language servers' stderr is saved: `<dir>/<server>.log`.
+pub fn set_language_server_log_dir(dir: std::path::PathBuf) {
+    ide_lsp::set_server_log_dir(dir);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1172,7 +1177,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn detached_close_releases_the_project_before_a_reopen() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
@@ -1191,7 +1196,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_project_is_shared_while_another_window_shows_it() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir(&root).unwrap();
         let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
@@ -1208,7 +1213,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn retained_project_survives_switch_and_disconnect_until_explicit_close() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let (a, b) = (base.join("a"), base.join("b"));
         std::fs::create_dir(&a).unwrap();
         std::fs::create_dir(&b).unwrap();
@@ -1327,7 +1332,7 @@ mod tests {
         }
 
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root_a = base.join("proj-a");
         let root_b = base.join("proj-b");
         std::fs::create_dir(&root_a).unwrap();
@@ -1416,7 +1421,7 @@ mod tests {
         }
 
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("rust-proj");
         let marker = root.join("build-script.pid");
         std::fs::create_dir_all(root.join("src")).unwrap();
@@ -1512,7 +1517,7 @@ mod tests {
         }
 
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("proj");
         std::fs::create_dir(&root).unwrap();
 
@@ -1551,7 +1556,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn clients_left_unsubscribes_gone_windows_agent_sinks_and_keeps_connected_clients() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir(&root).unwrap();
         let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });

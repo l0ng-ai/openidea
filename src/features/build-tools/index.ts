@@ -81,8 +81,13 @@ export const MAVEN_WHEN = "projectOpen && build.maven";
 export const GRADLE_WHEN = "projectOpen && build.gradle";
 const SBT_WHEN = "projectOpen && build.sbt";
 
+/** The .mvn option files tracked by the Maven sync cache. */
+const isMavenOptionFile = (path: string) =>
+  /(?:^|[\\/])\.mvn[\\/](?:maven\.config|jvm\.config|extensions\.xml)$/.test(path);
+
 /** Build files whose creation / change / removal re-reads the model. */
 const isBuildFile = (path: string) =>
+  isMavenOptionFile(path) ||
   isGradleBuildInput(path) ||
   /(?:^|[\\/])(?:pom\.xml|mvnw(?:\.cmd)?|gradlew(?:\.bat)?|build\.sbt|project[\\/]build\.properties)$/.test(path) ||
   isSbtDefinition(path);

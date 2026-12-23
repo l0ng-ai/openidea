@@ -727,6 +727,8 @@ describe("Go build configuration fields", () => {
       mode: "debug",
       __goToolArgs: ["-tags", "demo"],
       __goUseTags: true,
+      // `go list cmd/app` would look for an import path, not the folder (#11869).
+      __goTargets: ["./cmd/app"],
     });
   });
 });

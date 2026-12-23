@@ -6,7 +6,8 @@
  * when ignoring whitespace and empty lines, whitespace-only blocks trimmed.
  */
 import { compareLines } from "./byLine";
-import { compareAndSplit } from "./byWord";
+import { compareAndSplit, matchWhitespaces } from "./byWord";
+import { compareNonWhitespaceCharacters } from "./byChar";
 import { DiffTooBigError, type Range } from "./lcs";
 import { type ComparisonPolicy, isEqualTexts, stripSpaces } from "./text";
 
@@ -35,6 +36,8 @@ export interface CompareOptions {
   policy: ComparisonPolicy;
   /** Compare changed blocks by words ("Highlight words"). */
   words: boolean;
+  /** Compare changed blocks by characters. */
+  characters?: boolean;
   /** Drop leading / trailing whitespace-only blocks ("Ignore whitespaces and empty lines"). */
   trimChunks?: boolean;
   /** Keep the line blocks words split a change into ("Highlight split changes"). */
@@ -83,7 +86,7 @@ export function compareTexts(text1: string, text2: string, options: CompareOptio
   const { policy } = options;
   const raw = compareLineFragments(text1, text2, policy);
   const fragments = processBlocks(
-    options.words ? innerFragments(raw, text1, text2, policy) : raw,
+    options.words || options.characters ? innerFragments(raw, text1, text2, policy, options.characters) : raw,
     text1,
     text2,
     policy,
@@ -125,6 +128,7 @@ function innerFragments(
   text1: string,
   text2: string,
   policy: ComparisonPolicy,
+  characters = false,
 ): LineFragment[] {
   const out: LineFragment[] = [];
   let tooBig = 0;
@@ -141,6 +145,11 @@ function innerFragments(
       continue;
     }
     try {
+      if (characters) {
+        const matches = compareNonWhitespaceCharacters(sub1, sub2);
+        out.push({ ...f, inner: matchWhitespaces(sub1, sub2, matches, policy).changes });
+        continue;
+      }
       const blocks = compareAndSplit(sub1, sub2, policy);
       let line1 = f.startLine1;
       let line2 = f.startLine2;

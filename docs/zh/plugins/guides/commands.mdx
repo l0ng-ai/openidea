@@ -42,6 +42,10 @@ when = "editorFocus"                  # 可选：启用条件
 - `workspaceContains:pom.xml`：打开的项目包含这个精确路径（相对项目根目录，不支持通配符）。
   在工作区中，任一项目包含即为真；文件变化时会重新计算。不认识这个键的 IDE 视其为假。
 - `plugin.<plugin-id>.<key>`：插件自己用 `host::set_context` 设置的键（见下）。
+- `resourceExtname == .java`、`resourceFilename == pom.xml`、`resourcePath`、`resourceDir`、
+  `resourceIsDir`、`resourceSelectionCount`：菜单所针对的文件或文件夹。绑定到资源的菜单
+  （项目视图、编辑器、编辑器标签页、**打开方式**）会计算它们；其他地方这些键不存在，
+  写了它们的 `when` 不成立。
 
 ## 执行命令
 
@@ -92,6 +96,7 @@ register_plugin!(WordTools);
   `plugin.<plugin-id>.<command-id>`，或通知按钮、代码透镜、行号槽动作传参时才有值。
 - `ctx.selected_paths()` 列出项目视图或编辑器标签页菜单所针对的文件和文件夹（此时参数是其中第一个），
   其他情况下为空。
+- 编辑器右键菜单作用于当前编辑器：`selected_paths()` 仍为空，该文件是 `ctx.editor()`（`path()` 取其路径）。
 - 从 `problems.context` 和 `searchResults.context` 菜单执行时，`selected_paths()` 是该问题或匹配项所在文件，
   `arg` 是 JSON `{"path": "…", "line": 0, "column": 0}`（行从 0 开始，列为 UTF-16 单位）。
 
@@ -159,6 +164,7 @@ when = "editorLangId == markdown"   # 可选
 | `services.toolbar`      | 选中 IDE 自带节点时的 Services 工具栏                          | 1.18 |
 | `openIn`                | 编辑器、编辑器标签页和项目视图右键菜单里的 **打开方式** 子菜单 | 1.19 |
 | `runConsole.toolbar`    | Run 与 Debug 控制台的工具栏                                    | 1.21 |
+| `git.log.context`       | Git 日志和文件历史中选中 Git 提交的右键菜单                    | 1.26 |
 
 使用 1.0 之后加入的菜单，需要在 `engines.openidea` 中至少声明对应的 API 版本。每个条目都必须指向插件声明过的命令。
 菜单的 `when` 与命令自身的 `when` 同时生效。
@@ -200,6 +206,17 @@ command = "bpmn.showInDiagrams"
 when = "editorLang == xml"
 ```
 
+**Git 日志提交菜单**（API 1.26）。`git.log.context` 条目显示在 Git 日志和文件历史的 Git 提交右键菜单中（支持 `when`
+和 `submenu` 分组）。声明 `vcs.read` 能力后，命令中调用 `Invocation::git_action_commits()` 按显示顺序（最新在前）读取
+每个选中提交的 `repository`、完整小写 `hash` 和 `subject`，`Invocation::git_action_context()` 返回去重后的仓库根路径（`branch` 为 `None`）。
+
+```toml
+[[contributes.menus]]
+menu = "git.log.context"
+command = "export-commit"
+submenu = "PatchExport"
+```
+
 **Services 菜单**（API 1.18）。`services.context` 和 `services.toolbar` 作用于 IDE 自己放进 Services 的节点：
 运行配置和 Docker 容器。`when` 可以对每个选中的服务使用 `serviceProvider`（`runConfigurations` 或 `docker`）、
 `serviceKind`（运行配置类型，例如 `spring-boot`；容器为 `docker-container`）、`serviceId`、`serviceName`、
@@ -233,9 +250,11 @@ tooltip = "Current branch" # 最多 1 KiB
 command = "refresh"        # 点击时执行的插件命令
 align = "right"            # left 或 right（默认 right）
 priority = 100             # 0–1000
+when = "workspaceContains:pom.xml" # API 1.26：为 false 时该项隐藏
 ```
 
-声明的状态栏项在代码运行前就会显示。在代码中：
+声明的状态栏项在代码运行前就会显示。`when` 会随文件和上下文键的变化重新求值；隐藏的项连同
+它的点击目标一起消失，代码用 `set_status_item` 设置的项不受影响。在代码中：
 
 - `host::set_status_item(id, &StatusItem { text, tooltip, command })` 在所有窗口中显示或更新状态栏项
   （每个插件最多 8 个；插件空闲时仍保留）；`remove_status_item(id)` 移除。

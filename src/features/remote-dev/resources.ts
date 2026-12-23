@@ -18,6 +18,20 @@ import {
 import { useRemote } from "@/platform/remote";
 import { formatBytes, formatMs, formatPercent, formatSize } from "@/features/perf/format";
 import {
+  CPU_DANGER_PERCENT,
+  CPU_WARN_PERCENT,
+  diskPressureLevel,
+  diskUsedBytes,
+  diskUsedPercent,
+  maxLevel,
+  MEM_DANGER_PERCENT,
+  MEM_WARN_PERCENT,
+  memoryPercent,
+  sparklineGeometry,
+  thresholdLevel,
+  type PressureLevel,
+} from "@/features/perf/resources";
+import {
   formatCompactCpuLimit,
   formatCompactMemoryLimit,
   formatCpuLimit,
@@ -26,28 +40,19 @@ import {
   resolveDevContainerLimits,
 } from "@/workbench/devcontainerResources";
 
+export { diskUsedBytes, diskUsedPercent, memoryPercent, sparklineGeometry, type PressureLevel };
+
 export const REMOTE_METRICS_POLL_MS = 3000;
 export const REMOTE_DASHBOARD_POLL_MS = 2000;
 export const MAX_RESOURCE_SAMPLES = 30;
 
 const KB = 1024;
 const MB = KB * 1024;
-const GB = MB * 1024;
 
-export const CPU_WARN_PERCENT = 85;
-export const CPU_DANGER_PERCENT = 95;
-export const MEM_WARN_PERCENT = 85;
-export const MEM_DANGER_PERCENT = 92;
-export const DISK_WARN_PERCENT = 88;
-export const DISK_DANGER_PERCENT = 95;
-export const DISK_WARN_FREE_BYTES = 3 * GB;
-export const DISK_DANGER_FREE_BYTES = 1 * GB;
 export const RTT_WARN_MS = 250;
 export const RTT_DANGER_MS = 500;
 export const NET_SATURATED_BPS = 25 * MB;
 export const DISK_IO_SATURATED_BPS = 50 * MB;
-
-export type PressureLevel = "normal" | "warn" | "danger";
 
 export interface ResourceSample {
   cpuPercent: number | null;
@@ -118,28 +123,6 @@ export function syncRemoteResourcesSession(session: RemoteSession | null = useRe
 
 useRemote.subscribe((state) => syncRemoteResourcesSession(state.session));
 
-export function memoryPercent(
-  m: Pick<HostMetrics, "memoryUsedBytes" | "memoryTotalBytes"> | null | undefined,
-): number | null {
-  if (!m || m.memoryUsedBytes == null || m.memoryTotalBytes == null || m.memoryTotalBytes <= 0) return null;
-  return Math.min(100, Math.max(0, (m.memoryUsedBytes / m.memoryTotalBytes) * 100));
-}
-
-export function diskUsedBytes(
-  m: Pick<HostMetrics, "diskAvailableBytes" | "diskTotalBytes"> | null | undefined,
-): number | null {
-  if (!m || m.diskAvailableBytes == null || m.diskTotalBytes == null || m.diskTotalBytes <= 0) return null;
-  return Math.max(0, m.diskTotalBytes - m.diskAvailableBytes);
-}
-
-export function diskUsedPercent(
-  m: Pick<HostMetrics, "diskAvailableBytes" | "diskTotalBytes"> | null | undefined,
-): number | null {
-  const used = diskUsedBytes(m);
-  if (used == null || m?.diskTotalBytes == null || m.diskTotalBytes <= 0) return null;
-  return Math.min(100, Math.max(0, (used / m.diskTotalBytes) * 100));
-}
-
 function sumRates(a: number | null | undefined, b: number | null | undefined): number | null {
   if (a == null && b == null) return null;
   return (a ?? 0) + (b ?? 0);
@@ -152,35 +135,11 @@ export function formatRate(bytesPerSec: number | null | undefined): string {
   return `${formatSize(bytesPerSec)}/s`;
 }
 
-function maxLevel(...levels: PressureLevel[]): PressureLevel {
-  if (levels.includes("danger")) return "danger";
-  if (levels.includes("warn")) return "warn";
-  return "normal";
-}
-
-function thresholdLevel(value: number | null, warn: number, danger: number): PressureLevel {
-  if (value == null || !Number.isFinite(value)) return "normal";
-  if (value >= danger) return "danger";
-  if (value >= warn) return "warn";
-  return "normal";
-}
-
 export function summarizePressure(m: HostMetrics | null, rttMs: number | null): ResourcePressure {
   const cpuLevel = thresholdLevel(m?.cpuPercent ?? null, CPU_WARN_PERCENT, CPU_DANGER_PERCENT);
   const memPct = memoryPercent(m);
   const memoryLevel = thresholdLevel(memPct, MEM_WARN_PERCENT, MEM_DANGER_PERCENT);
-
-  const diskPct = diskUsedPercent(m);
-  const avail = m?.diskAvailableBytes ?? null;
-  const freeLevel: PressureLevel =
-    avail == null
-      ? "normal"
-      : avail <= DISK_DANGER_FREE_BYTES
-        ? "danger"
-        : avail <= DISK_WARN_FREE_BYTES
-          ? "warn"
-          : "normal";
-  const diskLevel = maxLevel(thresholdLevel(diskPct, DISK_WARN_PERCENT, DISK_DANGER_PERCENT), freeLevel);
+  const diskLevel = diskPressureLevel(m);
   const rttLevel = thresholdLevel(rttMs, RTT_WARN_MS, RTT_DANGER_MS);
 
   const netTotal = sumRates(m?.netRxBytesPerSec, m?.netTxBytesPerSec);
@@ -272,53 +231,6 @@ export function resourceTooltip(
     parts.push(`RTT ${formatMs(rttMs)}`);
   }
   return parts.join(" · ");
-}
-
-export interface SparklinePaths {
-  line: string;
-  area: string;
-}
-
-/**
- * Builds SVG `d` paths (`line` and filled `area`) across `width × height`.
- * `fixedMax` pins the top of percentage charts to `100`; throughput charts omit
- * `fixedMax` and pass `minCeiling` so idle keepalive bytes stay flat along the baseline.
- */
-export function sparklineGeometry(
-  values: ReadonlyArray<number | null>,
-  width: number,
-  height: number,
-  options: { fixedMax?: number; minCeiling?: number } = {},
-): SparklinePaths | null {
-  const known = values.map((v, i) => (v != null && Number.isFinite(v) && v >= 0 ? { i, v } : null)).filter(Boolean) as {
-    i: number;
-    v: number;
-  }[];
-  if (!known.length || width <= 0 || height <= 2) return null;
-
-  const peak = known.reduce((acc, p) => Math.max(acc, p.v), 0);
-  const ceiling = options.fixedMax ?? Math.max(peak, options.minCeiling ?? 1);
-  const pad = 1.5;
-  const usableH = height - pad * 2;
-  const slots = Math.max(values.length - 1, 1);
-
-  const coords =
-    known.length === 1
-      ? [
-          { x: 0, y: pad + usableH * (1 - Math.min(1, known[0]!.v / ceiling)) },
-          { x: width, y: pad + usableH * (1 - Math.min(1, known[0]!.v / ceiling)) },
-        ]
-      : known.map(({ i, v }) => ({
-          x: values.length <= 1 ? width : (i / slots) * width,
-          y: pad + usableH * (1 - Math.min(1, v / ceiling)),
-        }));
-
-  const fmt = (n: number) => Number(n.toFixed(1));
-  const line = coords.map((p, idx) => `${idx === 0 ? "M" : "L"}${fmt(p.x)},${fmt(p.y)}`).join(" ");
-  const first = coords[0]!;
-  const last = coords[coords.length - 1]!;
-  const area = `${line} L${fmt(last.x)},${fmt(height)} L${fmt(first.x)},${fmt(height)} Z`;
-  return { line, area };
 }
 
 export async function refreshRemoteResources(includeProcesses: boolean): Promise<void> {

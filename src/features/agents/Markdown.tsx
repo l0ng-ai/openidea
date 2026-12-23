@@ -84,6 +84,9 @@ const marked = new Marked({
 /** Rendered messages by text, least recently used first: reopening a conversation renders it again. */
 const rendered = new Map<string, string>();
 const RENDERED_MAX = 500;
+/** Cap total cached HTML characters (~4 MB UTF-16) so 500 large replies cannot pin tens of MB in WebKit. */
+const RENDERED_MAX_CHARS = 2 * 1024 * 1024;
+let renderedChars = 0;
 
 let purifier: ReturnType<typeof DOMPurify> | null = null;
 
@@ -159,8 +162,18 @@ export function markdownHtml(text: string): string {
   let html = rendered.get(text);
   if (html === undefined) {
     html = renderHtml(text);
-    if (rendered.size >= RENDERED_MAX) rendered.delete(rendered.keys().next().value!);
-  } else rendered.delete(text);
+    const entryChars = text.length + html.length;
+    if (entryChars > RENDERED_MAX_CHARS) return html;
+    while (rendered.size >= RENDERED_MAX || (rendered.size > 0 && renderedChars + entryChars > RENDERED_MAX_CHARS)) {
+      const oldestKey = rendered.keys().next().value!;
+      const oldestVal = rendered.get(oldestKey)!;
+      rendered.delete(oldestKey);
+      renderedChars -= oldestKey.length + oldestVal.length;
+    }
+    renderedChars += entryChars;
+  } else {
+    rendered.delete(text);
+  }
   rendered.set(text, html);
   return html;
 }
@@ -182,6 +195,7 @@ function renderHtml(text: string): string {
   if (!(root instanceof HTMLElement)) return "";
   renderMath(root);
   root.querySelectorAll("li").forEach(wrapLooseText);
+  setTextDirections(root);
   // WebKit cuts controls inside <pre> out of a text selection, even when transparent.
   root.querySelectorAll("pre").forEach((pre) => {
     if (pre.parentElement?.hasAttribute("data-mermaid")) return;
@@ -191,6 +205,35 @@ function renderHtml(text: string): string {
     block.appendChild(pre);
   });
   return takeDetachedHtml(root);
+}
+
+const UNDIRECTED = "pre, code, .katex";
+const RTL_LETTER = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/u;
+
+/**
+ * Text blocks take the direction of their first letter outside code, so a Persian, Arabic or
+ * Hebrew paragraph, list, quote or table runs right to left. Set on each block rather than
+ * `dir="auto"`, which skips descendants that have their own `dir` (a quote's paragraphs, a
+ * list's items). Inline code follows its own text; code blocks and math stay left to right.
+ */
+function setTextDirections(root: HTMLElement) {
+  for (const el of root.querySelectorAll("p, li, ul, ol, h1, h2, h3, h4, h5, h6, blockquote, table"))
+    el.setAttribute("dir", textDirection(el));
+  for (const el of root.querySelectorAll(":not(pre) > code")) el.setAttribute("dir", "auto");
+  for (const el of root.querySelectorAll("pre, .katex")) el.setAttribute("dir", "ltr");
+}
+
+function textDirection(block: Element): "ltr" | "rtl" {
+  const walker = block.ownerDocument.createTreeWalker(block, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+    acceptNode: (node) =>
+      node instanceof Element && node.matches(UNDIRECTED) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+  });
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.nodeType !== Node.TEXT_NODE) continue;
+    const letter = /\p{L}/u.exec(node.textContent ?? "")?.[0];
+    if (letter) return RTL_LETTER.test(letter) ? "rtl" : "ltr";
+  }
+  return "ltr";
 }
 
 const BLOCK = new Set(["UL", "OL", "P", "PRE", "BLOCKQUOTE", "TABLE", "HR", "DIV", "H1", "H2", "H3", "H4", "H5", "H6"]);
@@ -980,7 +1023,7 @@ export function Markdown({
           );
           return;
         }
-        if (/^https?:/i.test(href)) void openExternalUrl(href);
+        if (/^https?:/i.test(href)) void openExternalUrl(href, { allowHandlers: true });
         else {
           const link = fileHref(href, cwd, home);
           if (link) openPathLink(link);

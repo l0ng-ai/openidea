@@ -121,12 +121,16 @@ pub(crate) fn configure(service: &ResolvedModel, spec: &mut ProviderSpec) -> Ide
                 Responses => ("@ai-sdk/openai", url.to_owned()),
                 _ => ("@ai-sdk/openai-compatible", url.to_owned()),
             };
+            // OpenCode lists models from this map, so offer every enabled sibling too.
+            let listed = std::iter::once(model.as_str()).chain(service.siblings.iter().map(String::as_str));
+            let models: serde_json::Map<String, serde_json::Value> =
+                listed.map(|id| (id.to_owned(), json!({"name": id}))).collect();
             let config = json!({
                 "model": format!("openidea/{model}"),
                 "provider": {"openidea": {
                     "npm": npm, "name": "OpenIDEA",
                     "options": {"baseURL": endpoint, "apiKey": "{env:OPENIDEA_OPENCODE_API_KEY}"},
-                    "models": {(model): {"name": model}}
+                    "models": models
                 }}
             });
             put("OPENIDEA_OPENCODE_API_KEY", key);
@@ -149,6 +153,7 @@ mod tests {
             api_key: Some("test-key".into()),
             model: "custom/model".into(),
             overrides: Default::default(),
+            siblings: Vec::new(),
         }
     }
     #[test]
@@ -201,5 +206,22 @@ mod tests {
         let value: Value = serde_json::from_str(config).unwrap();
         assert_eq!(value["model"], "openidea/custom/model");
         assert_eq!(value["provider"]["openidea"]["npm"], "@ai-sdk/openai-compatible");
+    }
+
+    #[test]
+    fn opencode_lists_every_enabled_sibling_model() {
+        let mut spec = crate::provider::builtin_spec("opencode").unwrap();
+        let mut service = example(ChatCompletions);
+        service.siblings = vec!["sibling-a".into(), "sibling-b".into()];
+        configure(&service, &mut spec).unwrap();
+        let config = &spec.env.iter().find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT").unwrap().1;
+        let value: Value = serde_json::from_str(config).unwrap();
+        let models = value["provider"]["openidea"]["models"].as_object().unwrap();
+        assert_eq!(models.len(), 3);
+        for id in ["custom/model", "sibling-a", "sibling-b"] {
+            assert_eq!(models[id]["name"], id);
+        }
+        // The bound model stays the default; siblings are only offered for switching.
+        assert_eq!(value["model"], "openidea/custom/model");
     }
 }

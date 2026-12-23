@@ -30,6 +30,7 @@ const backend = vi.hoisted(() => ({
   notify: vi.fn(),
   open: vi.fn(),
   close: vi.fn(),
+  saveAll: undefined as undefined | ((opts?: { skipUntitled?: boolean }) => Promise<void>),
 }));
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...(await original<typeof import("@tauri-apps/api/core")>()),
@@ -63,6 +64,8 @@ vi.mock("@/platform/ipc", async (original) => ({
     agentProbe: async () => ({ status: "ok", data: null }),
     agentEntries: backend.entries,
     agentChanges: async () => ({ status: "ok", data: [] }),
+    agentStatusline: async () => ok({ text: null, refreshIntervalSeconds: null }),
+    cancelRequest: async () => {},
     vcsBranchInfo: async () => ({ status: "ok", data: { head: "main" } }),
     vcsBranches: async () => ({ status: "ok", data: [] }),
   },
@@ -70,7 +73,7 @@ vi.mock("@/platform/ipc", async (original) => ({
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
   editorService: () => ({ openInput: backend.open, closeInput: backend.close }),
-  maybeEditorService: () => ({ activePath: () => null }),
+  maybeEditorService: () => ({ activePath: () => null, saveAll: backend.saveAll }),
   toolWindowService: () => ({ show: vi.fn() }),
   notifications: () => ({ notify: backend.notify }),
 }));
@@ -163,6 +166,27 @@ const paths = [
   { name: "send now", key: "A", send: () => sendMessage("A", true), mock: backend.prompt },
   { name: "new task", key: HOME, send: () => startTask(), mock: backend.create },
 ];
+
+describe.each(paths)("$name with unsaved documents", (path) => {
+  afterEach(() => {
+    backend.saveAll = undefined;
+  });
+
+  // The agent reads the files on disk: a selection sent from an unsaved editor must be there first.
+  it("saves them before the agent gets the message", async () => {
+    const order: string[] = [];
+    backend.saveAll = vi.fn(async (opts) => {
+      order.push(`save ${JSON.stringify(opts)}`);
+    });
+    path.mock.mockImplementationOnce(async () => {
+      order.push("send");
+      return ok(path.key === HOME ? task("created") : null);
+    });
+    updateComposer(path.key, { ...emptyDraft(), text: "explain this" });
+    await path.send();
+    expect(order).toEqual(['save {"skipUntitled":true}', "send"]);
+  });
+});
 
 describe("new task agent", () => {
   it("starts with the agent the composer shows when the draft names a removed agent", async () => {
@@ -538,6 +562,34 @@ describe("queued message actions", () => {
     expect(queue.getByText("Queued")).toBeInTheDocument();
     expect(queue.queryByText("[Image #1]")).not.toBeInTheDocument();
     expect(queue.getByRole("button", { name: "Edit" })).toBeEnabled();
+  });
+
+  it("shows a queued row's provider prefix only when it hands off to a different agent", () => {
+    useAgents.setState({
+      providers: [provider, { ...provider, id: "claude", name: "Claude Code" }],
+      tasks: new Map([
+        [
+          "A",
+          {
+            ...task("A"),
+            provider: "codex",
+            status: "running",
+            queue: [
+              { id: "q1", prompt: { text: "same agent", files: [], images: [], targetProvider: "codex" } },
+              { id: "q2", prompt: { text: "switch to claude", files: [], images: [], targetProvider: "claude" } },
+              { id: "q3", prompt: { text: "stay on claude", files: [], images: [], targetProvider: "claude" } },
+              { id: "q4", prompt: { text: "back to codex", files: [], images: [], targetProvider: "codex" } },
+            ],
+          },
+        ],
+      ]),
+    });
+    render(<SessionEditor input={{ kind: SESSION_KIND, key: sessionKey("A"), data: { task: "A" } }} />);
+    const queue = within(screen.getByLabelText("Queued messages"));
+    expect(queue.getByText("same agent").textContent).toBe("same agent");
+    expect(queue.getByText(/switch to claude/).textContent).toBe("Claude Code · switch to claude");
+    expect(queue.getByText("stay on claude").textContent).toBe("stay on claude");
+    expect(queue.getByText(/back to codex/).textContent).toBe("Codex · back to codex");
   });
 
   it("locks only the pending row and leaves the draft alone when another turn takes it", async () => {

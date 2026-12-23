@@ -8,6 +8,23 @@
   border-radius: var(--radius-small);
 }
 
+.logo {
+  object-fit: contain;
+}
+
+.logoLight,
+:global(:root[data-theme="light"]) .logoDark {
+  display: none;
+}
+
+:global(:root[data-theme="light"]) .logoLight {
+  display: block;
+}
+
+:global(:root:not([data-theme="light"])) .logoBlack {
+  filter: invert(1) var(--oi-icon-filter,);
+}
+
 .mono {
   color: var(--icon-color, currentColor);
 }

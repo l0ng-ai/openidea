@@ -10,6 +10,7 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
+  overscroll-behavior-x: none;
   outline: none;
   /* The right padding narrows while the vertical scrollbar shows; tint bands end at it. */
   --tree-inset-end: var(--tree-inset, 12px);
@@ -252,7 +253,7 @@
   max-width: calc(100% - 2 * var(--space-1));
   padding-inline: var(--space-2);
 }
-.speedAbove .caret {
+.speedAbove .aboveCaret {
   margin-inline: calc(-1 * var(--space-1)) 0;
 }
 /* The field variant sits on the 32px toolbar row above the tree, covering its first buttons. */
@@ -267,43 +268,9 @@
   box-shadow: none;
   pointer-events: auto;
 }
-.speedField .speedQuery {
+.fieldQuery {
   margin-left: 2px;
-}
-.caret {
-  flex-shrink: 0;
-  width: 1px;
-  height: 16px;
-  margin: 0 auto 0 -2px;
-  background: var(--fg-strong);
-  animation: caret-blink 1s steps(1) infinite;
-}
-@keyframes caret-blink {
-  50% {
-    opacity: 0;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .caret {
-    animation: none;
-  }
 }
 .onlyMatches {
   flex-shrink: 0;
-}
-.speedQuery {
-  color: var(--fg-strong);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: pre;
-}
-.noMatch .speedQuery {
-  color: var(--danger);
-}
-
-.row > .rowMenu {
-  flex: none;
-  margin-inline-start: auto;
-  width: var(--h-list-row);
-  height: var(--h-list-row);
 }

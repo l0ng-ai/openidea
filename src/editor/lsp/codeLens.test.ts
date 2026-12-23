@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EditorState } from "@codemirror/state";
+import { EditorState, Text } from "@codemirror/state";
 import { EditorView, type ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { java } from "@codemirror/lang-java";
 import { codeLensExtension } from "@/editor/core/cm/codeLens";
@@ -48,7 +48,8 @@ const { lspDoc } = await import("./lsp");
 const { useProject } = await import("@/platform/project");
 const { emitLocalIdeEvent } = await import("@/platform/ipc");
 const { useProjectRoots } = await import("@/platform/projectRoots");
-const { _resetLanguages, loadLanguageInfos } = await import("@/editor/core/cm/languages");
+const { _resetLanguages, findLanguageDescription, loadLanguageInfos, loadSupport } =
+  await import("@/editor/core/cm/languages");
 
 const ctx = { doc: 7, path: "/p/a.rs", language: "rust", uiMode: "Rust", readOnly: false };
 const views: EditorView[] = [];
@@ -114,6 +115,63 @@ describe("usages label", () => {
   });
 });
 
+describe("Go program entry point", () => {
+  async function goEditor(source: string, path = "/p/app.go") {
+    const support = await loadSupport(findLanguageDescription("Go", path)!);
+    const lines = source.split("\n");
+    const line = lines.length - 1;
+    const main = item("main", "function", line);
+    main.selection_range = {
+      start: { line, col: lines[line]!.indexOf("main") },
+      end: { line, col: lines[line]!.indexOf("main") + 4 },
+    };
+    ipc.docOutline.mockResolvedValue(ok([main]));
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: source,
+        extensions: [support!, lspDoc.of({ ...ctx, path, language: "go", uiMode: "Go" }), usagesLensExtension()],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    await settle();
+    return view;
+  }
+
+  it("hides the zero count in package main and keeps the author and date", async () => {
+    const { authorLabel } = await import("./authorLens");
+    const timeMs = Date.UTC(2026, 11, 21);
+    const blame = { commit: "c1", author: "Test", timeMs, summary: "init" };
+    ipc.vcsBlame.mockResolvedValue(ok([blame, blame]));
+    ipc.lspReferences.mockResolvedValue(refs(0));
+    useProject.setState({
+      settings: { editor: { inlay: { codeVisionUsages: true, codeVisionAuthor: true } } } as never,
+    });
+    const view = await goEditor("package main\nfunc main() {}");
+    const lenses = view.state.facet(codeLenses);
+    expect(lenses.find((l) => l.kind === "usages")).toBeUndefined();
+    expect(lenses.find((l) => l.kind === "author")?.title).toBe(
+      authorLabel({ author: "Test", authors: ["Test"], others: 0, timeMs }),
+    );
+  });
+
+  it.each([
+    ["package /* name */ main\nfunc main( /* empty */ ) {}", "/p/cli.go", ""],
+    ["/* package main */\npackage lib\nfunc main() {}", "/p/lib.go", "no usages"],
+    ["package main\nfunc (s Server) main() {}", "/p/cli.go", "no usages"],
+    ["package main\nfunc main(n int) {}", "/p/cli.go", "no usages"],
+    ["package main\nfunc main() int { return 1 }", "/p/cli.go", "no usages"],
+    ["package main\nfunc main() {}", "/p/cli_test.go", "no usages"],
+  ])("uses the package and signature in %s (%s)", async (source, path, title) => {
+    ipc.lspReferences.mockResolvedValue(refs(0));
+    expect(titles(await goEditor(source, path))).toEqual(title ? [title] : []);
+  });
+
+  it("keeps real references to main visible", async () => {
+    expect(titles(await goEditor("package main\nfunc main() {}"))).toEqual(["2 usages"]);
+  });
+});
+
 describe("usages lens targets", () => {
   it("skips callbacks and anonymous functions", () => {
     const items = [
@@ -122,7 +180,7 @@ describe("usages lens targets", () => {
         item("<function>", "function", 3),
       ]),
     ];
-    expect(lensTargets(items, "typescript").map((t) => t.name)).toEqual(["Cart", "count"]);
+    expect(lensTargets(items, "typescript", Text.empty).map((t) => t.name)).toEqual(["Cart", "count"]);
   });
 
   it("skips Svelte functions svelte-language-server names by their text", () => {
@@ -140,7 +198,7 @@ describe("usages lens targets", () => {
       item("größe", "function", 8),
       item("paral·lel", "function", 9),
     ];
-    expect(lensTargets(items, "svelte").map((t) => t.name)).toEqual([
+    expect(lensTargets(items, "svelte", Text.empty).map((t) => t.name)).toEqual([
       "tooltip",
       ".used-class",
       "计算总价",
@@ -150,11 +208,39 @@ describe("usages lens targets", () => {
   });
 
   it("keeps operators named with `=>` elsewhere", () => {
-    expect(lensTargets([item("operator<=>", "function", 0)], "cpp").map((t) => t.name)).toEqual(["operator<=>"]);
+    expect(lensTargets([item("operator<=>", "function", 0)], "cpp", Text.empty).map((t) => t.name)).toEqual([
+      "operator<=>",
+    ]);
+  });
+
+  it("skips the PHP closures and anonymous classes Intelephense names `Closure` and `class`", () => {
+    const lines = [
+      "function page($query) {",
+      "    return 1 |> (fn (int $x) => min($x, 100))",
+      "        |> (static function ($p) { return $p; });",
+      "}",
+      "$o = new class { public function named() {} };",
+      "function Closure() {}",
+    ];
+    const at = (name: string, kind: OutlineItem["kind"], line: number, word: string, children?: OutlineItem[]) => {
+      const pos = { line, col: lines[line]!.indexOf(word) };
+      return { ...item(name, kind, line, children), selection_range: { start: pos, end: pos } };
+    };
+    const items = [
+      at("page", "function", 0, "page", [at("Closure", "function", 1, "fn"), at("Closure", "function", 2, "static")]),
+      at("class", "class", 4, "class", [at("named", "method", 4, "named")]),
+      at("Closure", "function", 5, "Closure"),
+    ];
+    const targets = lensTargets(items, "php", Text.of(lines));
+    expect(targets.map((t) => [t.name, t.line])).toEqual([
+      ["page", 0],
+      ["named", 4],
+      ["Closure", 5],
+    ]);
   });
 
   it("counts a CSS selector's usages from its name, past the `.`", () => {
-    const targets = lensTargets([item(".button", "class", 0), item("button", "class", 1)], "css");
+    const targets = lensTargets([item(".button", "class", 0), item("button", "class", 1)], "css", Text.empty);
     expect(targets.map((t) => t.col)).toEqual([1, 0]);
   });
 });
@@ -226,7 +312,7 @@ describe("Python usages through a base", () => {
   });
 });
 
-describe("Vue component usages", () => {
+describe("Vue and Svelte component usages", () => {
   const vue = { doc: 8, path: "/p/Hello.vue", language: "vue", uiMode: "Vue", readOnly: false };
 
   it("offers Show component usages above a .vue file, and nothing extra elsewhere", async () => {
@@ -238,6 +324,17 @@ describe("Vue component usages", () => {
     const rust = editor();
     await settle();
     expect(titles(rust)).not.toContain("Show component usages");
+  });
+
+  it("offers Show component usages above a .svelte file", async () => {
+    ipc.docOutline.mockResolvedValue(ok([]));
+    const svelte = { doc: 9, path: "/p/Button.svelte", language: "svelte", uiMode: "Svelte", readOnly: false };
+    const view = editor(1, undefined, svelte);
+    await settle();
+    expect(view.state.facet(codeLenses).find((l) => l.title === "Show component usages")).toMatchObject({
+      pos: 0,
+      kind: "usages",
+    });
   });
 
   it("is hidden with the usages hints", async () => {

@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { render } from "@testing-library/react";
-import { activateFeatures } from "@/features";
+import { fireEvent, render } from "@testing-library/react";
+import { activateFeatures, featuresReady } from "@/features";
+import { getAction } from "@/platform/actions";
 import { useContributions } from "@/workbench/contributions";
 import {
   Icon,
@@ -13,6 +14,7 @@ import {
   hasIcon,
   iconMarkup,
   isIconName,
+  logoIcon,
   iconMarkupOrFallback,
   registerExternalIcons,
   setFileIconTheme,
@@ -21,9 +23,12 @@ import {
 
 describe("tool window icons", () => {
   let dispose: () => void = () => {};
-  beforeAll(() => {
+  beforeAll(async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     dispose = activateFeatures();
+    await featuresReady();
+    // Settings loads the language status widgets asynchronously in development.
+    await vi.waitFor(() => expect(getAction("python.interpreterPopup")).toBeDefined());
   });
   afterAll(() => {
     dispose();
@@ -321,6 +326,7 @@ describe("fileIconName", () => {
     ["init.lua", "file-lua"],
     ["build.zig", "file-zig"],
     ["main.odin", "file-odin"],
+    ["main.gleam", "file-gleam"],
     ["main.dart", "file-dart"],
     ["App.vue", "file-vue"],
     ["App.svelte", "file-svelte"],
@@ -332,6 +338,9 @@ describe("fileIconName", () => {
     ["orders.ftl", "file-freemarker"],
     ["Model.tt", "file-t4"],
     ["Shared.ttinclude", "file-t4"],
+    ["Application.cfc", "file-cfml"],
+    ["index.cfm", "file-cfml"],
+    ["build.cfs", "file-cfml"],
     ["styles.scss", "file-scss"],
     ["Theme.uss", "file-uss"],
     ["Window.uxml", "file-uxml"],
@@ -472,5 +481,42 @@ describe("themed folder icons", () => {
     setFileIconTheme({ file: () => null, folder: () => null });
     expect(themedFolderIconName("api", false, false, "/p/api", "package")).toBeNull();
     expect(themedFolderIconName("api", false, false, "/p/api")).toBe("folder-resources");
+  });
+});
+
+describe("logo images", () => {
+  const image = (name: string) => `data:image/svg+xml;base64,${btoa(name)}`;
+  const sources = (root: HTMLElement) => [...root.querySelectorAll("img")].map((img) => img.getAttribute("src"));
+
+  it("draws an SVG through <img>, never as markup, at the icon's size", () => {
+    const light = image("<svg xmlns='http://www.w3.org/2000/svg' onload='alert(1)'/>");
+    const { container } = render(
+      <Icon name={logoIcon({ light, dark: light, fallback: "file" })} size={14} label="Mine" className="own" />,
+    );
+    expect(container.querySelector("svg")).toBeNull();
+    const img = container.querySelector("img")!;
+    expect([img.width, img.height, img.alt, img.classList.contains("own")]).toEqual([14, 14, "Mine", true]);
+    expect(sources(container)).toEqual([light]);
+  });
+
+  it("falls back per image, then to the fallback icon", () => {
+    const [light, dark] = [image("light"), image("dark")];
+    const { container } = render(<Icon name={logoIcon({ light, dark, fallback: "agent-claude" })} size={14} />);
+    expect(sources(container)).toEqual([light, dark]);
+    fireEvent.error(container.querySelectorAll("img")[1]!);
+    expect(sources(container)).toEqual([light]);
+    fireEvent.error(container.querySelector("img")!);
+    expect(sources(container)).toEqual([]);
+    const fallback = render(<Icon name="agent-claude" size={14} />);
+    expect(container.innerHTML).toBe(fallback.container.innerHTML);
+  });
+
+  it("falls back through another image", () => {
+    const inner = logoIcon({ light: "https://x/a.svg", dark: "https://x/a.svg", fallback: "file", black: true });
+    const { container } = render(<Icon name={logoIcon({ light: image("a"), dark: image("a"), fallback: inner })} />);
+    fireEvent.error(container.querySelector("img")!);
+    expect(sources(container)).toEqual(["https://x/a.svg"]);
+    expect(container.querySelector("img")!.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(iconMarkup(inner)).toContain("<svg");
   });
 });

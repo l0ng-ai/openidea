@@ -324,3 +324,88 @@ it("loads the next desktop's catalog without restarting the phone workbench", ()
     load.mockRestore();
   }
 });
+
+it("loads desktop fonts only while the P2P path is direct", async () => {
+  routeToDesktop({
+    transport: "iroh",
+    connection: 20,
+    id: "desktop-relay",
+    desktop: "Mac",
+    host: false,
+    os: "macos",
+    home: "/Users/leo",
+    commands: ["open_project", "user_font_data"],
+  });
+  expect(backend.setRemoteUserFonts).toHaveBeenLastCalledWith(true, "desktop-relay");
+  const route = backend.install.mock.lastCall![0];
+  let relayed = true;
+  backend.invoke.mockImplementation((cmd: string) =>
+    Promise.resolve(cmd === "phone_link" ? { peer: "p", relayed, rttMs: 90 } : '"font"'),
+  );
+  await expect(route("user_font_data", { family: "MesloLGS NF" })).rejects.toMatchObject({ kind: "unavailable" });
+  expect(backend.invoke.mock.calls.filter(([cmd]) => cmd === "remote_invoke")).toHaveLength(0);
+
+  relayed = false;
+  expect(await route("user_font_data", { family: "MesloLGS NF" })).toBe("font");
+  expect(backend.invoke.mock.calls.filter(([cmd]) => cmd === "remote_invoke")).toHaveLength(1);
+});
+
+it("disables remote user font downloads on Android", async () => {
+  const agent = vi
+    .spyOn(navigator, "userAgent", "get")
+    .mockReturnValue("Mozilla/5.0 (Linux; Android 15; Pixel 3a) AppleWebKit/537.36 Mobile Safari/537.36");
+  try {
+    routeToDesktop({
+      transport: "iroh",
+      connection: 22,
+      id: "desktop-android",
+      desktop: "Mac",
+      host: false,
+      os: "macos",
+      home: "/Users/leo",
+      commands: ["open_project", "user_font_data"],
+    });
+    expect(backend.setRemoteUserFonts).toHaveBeenLastCalledWith(false, "desktop-android");
+    const route = backend.install.mock.lastCall![0];
+    await expect(route("user_font_data", { family: "MesloLGS NF" })).rejects.toMatchObject({ kind: "unavailable" });
+    expect(backend.invoke).not.toHaveBeenCalled();
+  } finally {
+    agent.mockRestore();
+  }
+});
+
+it("coalesces concurrent read-only RPCs without caching them", async () => {
+  routeToDesktop({
+    transport: "iroh",
+    connection: 21,
+    id: "desktop-coalesce",
+    desktop: "Mac",
+    host: false,
+    os: "macos",
+    home: "/Users/leo",
+    commands: ["languages", "agent_skills_list", "vcs_branch_info"],
+  });
+  const route = backend.install.mock.lastCall![0];
+  let finishSkills!: (value: string) => void;
+  backend.invoke.mockImplementation((cmd: string, args: { cmd?: string }) => {
+    if (cmd === "remote_invoke" && args.cmd === "agent_skills_list") {
+      return new Promise<string>((resolve) => {
+        finishSkills = resolve;
+      });
+    }
+    return Promise.resolve('[{"id":"rust"}]');
+  });
+  const sent = (name: string) => backend.invoke.mock.calls.filter(([, arg]) => arg?.cmd === name).length;
+
+  const [a, b, c] = [route("agent_skills_list"), route("agent_skills_list"), route("agent_skills_list")];
+  finishSkills('["skill-1"]');
+  const results = await Promise.all([a, b, c]);
+  expect(results).toEqual([["skill-1"], ["skill-1"], ["skill-1"]]);
+  expect(results[1]).not.toBe(results[0]);
+  expect(sent("agent_skills_list")).toBe(1);
+
+  // Language definitions follow the open project's settings, so a finished request is never reused.
+  expect(await route("languages")).toEqual([{ id: "rust" }]);
+  expect(await route("languages")).toEqual([{ id: "rust" }]);
+  expect(sent("languages")).toBe(2);
+});

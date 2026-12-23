@@ -1,0 +1,29 @@
+id = "gleam"
+name = "Gleam"
+group = "Gleam"
+icon = "file-gleam"
+description = "A Gleam project from gleam new."
+
+[[requires]]
+program = "gleam"
+hint = "Install Gleam (https://gleam.run/getting-started/installing/)"
+
+[[fields]]
+id = "package"
+label = "Package name:"
+type = "text"
+pattern = '^[a-z][a-z0-9_]*$'
+default = "{{name|snake}}"
+
+[[fields]]
+id = "target"
+label = "Target:"
+type = "choice"
+segmented = true
+options = [{ value = "erlang", label = "Erlang" }, { value = "javascript", label = "JavaScript" }]
+default = "erlang"
+
+[[steps]]
+label = "Running gleam new"
+program = "gleam"
+args = ["new", ".", "--name", "{{package}}", "--template", "{{target}}"]

@@ -6,7 +6,7 @@
  */
 import { useSyncExternalStore } from "react";
 import { useEditorRegistry } from "@/editor/api";
-import { Breadcrumbs } from "@/editor/core";
+import { lazyComponent } from "@/ui/lazy";
 import { basename, useProject } from "@/platform/project";
 import {
   cancelRemoteConnect,
@@ -22,7 +22,7 @@ import { useWindowGroup } from "@/platform/windowGroups";
 import { isUntitledUri, untitledTitle } from "@/platform/virtualDocs";
 import { useT, useTx } from "@/platform/i18n";
 import { Button, ProgressBar, T } from "@/ui";
-import logo from "@/assets/openidea-logo.svg";
+import { useAppIcon } from "@/platform/appIcon";
 import { useDistractionFree } from "./distractionFree";
 import { useFormFactor } from "@/platform/formFactor";
 import { MobileShell } from "./mobile/MobileShell";
@@ -38,6 +38,8 @@ import { Welcome } from "./Welcome";
 import { WindowResizeHandles } from "./WindowResizeHandles";
 import { useContributions, useStandaloneEditor } from "./contributions";
 import styles from "./Workbench.module.css";
+
+const Breadcrumbs = lazyComponent(() => import("@/editor/core/view/StatusItems").then((m) => m.Breadcrumbs));
 
 /** View › Appearance switches (`appearance.showMainToolbar`, `appearance.showStatusBar`), shown by default. */
 function useAppearanceFlag(key: "showMainToolbar" | "showStatusBar"): boolean {
@@ -72,6 +74,7 @@ function LightEditFrame({ title }: { title?: string }) {
 }
 
 function ProjectOpening({ path }: { path: string }) {
+  const logo = useAppIcon();
   const t = useT();
   const tx = useTx();
   const remoteProgress = useRemoteProgress((s) => (s.location === path ? s.progress : null));

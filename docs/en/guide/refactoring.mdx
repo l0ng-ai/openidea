@@ -15,22 +15,22 @@ The **Refactor** menu has IntelliJ IDEA's refactorings with their usual shortcut
 
 ## Available refactorings
 
-| Refactoring              | macOS | Windows / Linux | Works through                                              |
-| ------------------------ | ----- | --------------- | ---------------------------------------------------------- |
-| **Rename…**              | `⇧F6` | `Shift+F6`      | Language server; local variables also without one          |
-| **Change Signature…**    | `⌘F6` | `Ctrl+F6`       | Java and Python (dialog); other languages: language server |
-| **Introduce Variable…**  | `⌥⌘V` | `Ctrl+Alt+V`    | Language server; simple cases also without one             |
-| **Introduce Constant…**  | `⌥⌘C` | `Ctrl+Alt+C`    | Language server; simple cases also without one             |
-| **Introduce Field…**     | `⌥⌘F` | `Ctrl+Alt+F`    | Language server                                            |
-| **Introduce Parameter…** | `⌥⌘P` | `Ctrl+Alt+P`    | Language server                                            |
-| **Extract Method…**      | `⌥⌘M` | `Ctrl+Alt+M`    | Language server                                            |
-| **Extract Interface…**   | —     | —               | Java (dialog); TypeScript: language server                 |
-| **Extract Type Alias…**  | —     | —               | TypeScript, JavaScript (`@typedef`): language server       |
-| **Inline…**              | `⌥⌘N` | `Ctrl+Alt+N`    | Language server                                            |
-| **Move…**                | `F6`  | `F6`            | Language server or Python (symbols); the IDE (files)       |
-| **Safe Delete…**         | `⌘⌦`  | `Alt+Delete`    | The IDE, using the server's references                     |
-| **Pull Members Up…**     | —     | —               | Java; PHP with Phoxite                                     |
-| **Push Members Down…**   | —     | —               | Java; PHP with Phoxite                                     |
+| Refactoring              | macOS | Windows / Linux | Works through                                         |
+| ------------------------ | ----- | --------------- | ----------------------------------------------------- |
+| **Rename…**              | `⇧F6` | `Shift+F6`      | Language server; local variables also without one     |
+| **Change Signature…**    | `⌘F6` | `Ctrl+F6`       | Java, Python and Go (dialog); others: language server |
+| **Introduce Variable…**  | `⌥⌘V` | `Ctrl+Alt+V`    | Language server; simple cases also without one        |
+| **Introduce Constant…**  | `⌥⌘C` | `Ctrl+Alt+C`    | Language server; simple cases also without one        |
+| **Introduce Field…**     | `⌥⌘F` | `Ctrl+Alt+F`    | Language server                                       |
+| **Introduce Parameter…** | `⌥⌘P` | `Ctrl+Alt+P`    | Language server                                       |
+| **Extract Method…**      | `⌥⌘M` | `Ctrl+Alt+M`    | Language server                                       |
+| **Extract Interface…**   | —     | —               | Java (dialog); TypeScript: language server            |
+| **Extract Type Alias…**  | —     | —               | TypeScript, JavaScript (`@typedef`): language server  |
+| **Inline…**              | `⌥⌘N` | `Ctrl+Alt+N`    | Language server                                       |
+| **Move…**                | `F6`  | `F6`            | Language server or Python (symbols); the IDE (files)  |
+| **Safe Delete…**         | `⌘⌦`  | `Alt+Delete`    | The IDE, using the server's references                |
+| **Pull Members Up…**     | —     | —               | Java; PHP with Phoxite                                |
+| **Push Members Down…**   | —     | —               | Java; PHP with Phoxite                                |
 
 ## Rename
 
@@ -98,6 +98,8 @@ In Java, **Change Signature…** (`⌘F6`) on a method opens a dialog to change 
 
 In Python, **Change Signature…** on a function, a method or a class (its `__init__`) opens the same dialog with a **Name** field and a table of **Name** and **Default value**. A row can be `*args`, `**kwargs`, or the markers `*` (keyword-only follows) and `/` (positional-only before it); the preview shows the `def`. A new parameter needs a default value, so existing calls stay valid. Renaming a parameter renames it in the body and in keyword arguments. Annotations, return types and decorators are kept. The change reaches the function, the methods that override it and every call, including calls in unsaved editors, in one undoable step; calls rope and the type checker cannot match (`*args` unpacking, calls with comments between arguments) are listed in a confirmation and left as they are. It runs on rope from **pylsp-rope (Python refactorings)** in **Settings › Languages & Frameworks › Language Servers**; the IDE offers to install it when it is missing.
 
+In Go, **Change Signature…** on a function or method declaration, or on a call, opens the same dialog to reorder and remove parameters; every call is updated. gopls cannot add parameters or change types and results, so those fields are read-only, and it refuses to remove a parameter the body still uses and to change a generic function that is called. It needs gopls 0.17 or later.
+
 ## Undo
 
 A refactoring is one undo step, even when it changed several files. After a multi-file refactoring, a notification offers **Undo** (and then **Redo**).
@@ -105,5 +107,5 @@ A refactoring is one undo step, even when it changed several files. After a mult
 ## Limits
 
 - Refactorings other than Rename, Safe Delete and the syntax-based fallbacks need a running language server that offers them. Check the **Language Services** widget in the status bar if one is missing.
-- Outside Java and Python, Change Signature appears only when the server offers a signature rewrite as a code action. In Python, a subclass constructor call (`Child()` with no `__init__` of its own) and calls through names the type checker cannot follow may not be updated.
+- Outside Java, Python and Go, Change Signature appears only when the server offers a signature rewrite as a code action. In Python, a subclass constructor call (`Child()` with no `__init__` of its own) and calls through names the type checker cannot follow may not be updated.
 - There is no structural search-and-replace refactoring in this menu; see **Edit › Find › Replace Structurally…** in [Inspections](/en/guide/inspections).

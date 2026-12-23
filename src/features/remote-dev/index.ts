@@ -4,6 +4,7 @@
  * to it (platform/remote.ts).
  */
 import { executeAction, registerActions } from "@/platform/actions";
+import { openPopup, type ListPopupItem } from "@/editor/lsp/popupStore";
 import { call, commands, type RemoteTarget } from "@/platform/ipc";
 import {
   connectRemote,
@@ -40,6 +41,65 @@ import { closeConnectDialog } from "./model";
 import { restorePorts, usePorts } from "./ports";
 import { installReconnect, reconnectNow } from "./reconnect";
 import { canMonitorRemoteHost, refreshRemoteResources, useRemoteResources } from "./resources";
+
+/** Polls active iroh P2P transport diagnostics into `useRemote.irohLink` while connected. */
+function trackIrohLinkStatus(): () => void {
+  let activeHost: string | null = null;
+  let generation = 0;
+  let earlyTimers: ReturnType<typeof setTimeout>[] = [];
+  let interval: ReturnType<typeof setInterval> | null = null;
+
+  const stop = () => {
+    generation++;
+    for (const t of earlyTimers) clearTimeout(t);
+    earlyTimers = [];
+    if (interval !== null) {
+      clearInterval(interval);
+      interval = null;
+    }
+    activeHost = null;
+  };
+
+  const sync = () => {
+    const { session, lost } = useRemote.getState();
+    const host = session?.target.kind === "iroh" && lost === null ? session.target.host : null;
+    if (host === activeHost) return;
+    stop();
+    if (!host) {
+      if (useRemote.getState().irohLink !== null) useRemote.setState({ irohLink: null });
+      return;
+    }
+    activeHost = host;
+    const run = generation;
+    const poll = () => {
+      void commands
+        .irohLinkStatus()
+        .then((info) => {
+          const cur = useRemote.getState();
+          if (
+            run !== generation ||
+            cur.lost !== null ||
+            cur.session?.target.kind !== "iroh" ||
+            cur.session.target.host !== host
+          )
+            return;
+          useRemote.setState({ irohLink: info });
+        })
+        .catch(() => {});
+    };
+    poll();
+    // Poll quickly right after connect to catch asynchronous UDP hole-punching upgrades (Relay -> Direct).
+    earlyTimers = [1_000, 3_000, 6_000].map((ms) => setTimeout(poll, ms));
+    interval = setInterval(poll, 15_000);
+  };
+
+  sync();
+  const unsubscribe = useRemote.subscribe(sync);
+  return () => {
+    unsubscribe();
+    stop();
+  };
+}
 
 /** Forwarded ports are available while this window is connected to an SSH host, a WSL distribution or a dev container. */
 function trackPortsWindow(): () => void {
@@ -134,6 +194,7 @@ export function activate(): () => void {
       }),
     ),
     trackPortsWindow(),
+    trackIrohLinkStatus(),
     installReconnect(),
     installDirenvNotifications(),
     installDevContainerNotifications(),
@@ -389,6 +450,41 @@ export function activate(): () => void {
         icon: "remote",
         keywords: ["ssh", "remote", "server", "gateway", "connect", "host", "p2p", "iroh"],
         run: () => showConnect(),
+      },
+      {
+        id: "remote.browseP2pHost",
+        title: "Browse P2P Host…",
+        description: "Opens the Remote Host file browser for a paired P2P host (`arg`: its id; otherwise a chooser).",
+        category: "Tools",
+        icon: "folder",
+        when: "!projectRemote",
+        keywords: ["p2p", "iroh", "remote", "files", "browser", "host", "finder"],
+        run: async ({ arg }) => {
+          if (typeof arg === "string" && arg) {
+            void executeAction("deployment.browseRemoteHost", `p2p:${arg}`);
+            return;
+          }
+          const hosts = await commands.irohHosts().catch(() => []);
+          const items: ListPopupItem[] = hosts.map((host) => ({
+            id: host.id,
+            label: host.name.trim() || host.id.slice(0, 12),
+            detail: `${host.id.slice(0, 12)}…`,
+            icon: "folder",
+            run: () => void executeAction("deployment.browseRemoteHost", `p2p:${host.id}`),
+          }));
+          items.push({
+            id: "<manage>",
+            label: tx(hosts.length ? "Manage P2P Hosts…" : "No paired P2P hosts. Pair one…"),
+            icon: "settings",
+            run: () => showConnect(),
+          });
+          openPopup({
+            kind: "list",
+            anchor: { x: window.innerWidth / 2 - 200, y: 96 },
+            title: tx("Browse P2P Host"),
+            items,
+          });
+        },
       },
       {
         id: "remote.reconnect",

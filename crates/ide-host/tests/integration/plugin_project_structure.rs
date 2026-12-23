@@ -19,7 +19,7 @@ fn fixture() -> PathBuf {
 }
 
 async fn setup(tmp: &Path, consent: &Consent) -> (Arc<Host>, Arc<PluginHost>, PathBuf) {
-    let root = dunce::canonicalize(tmp).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp).unwrap().join("project");
     for file in ["java/app/App.java", "javatests/app/AppTest.java", "out/gen.txt", "lib/guava.jar"] {
         let file = root.join(file);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -81,7 +81,7 @@ async fn a_contribution_applies_live_and_stays_out_of_the_settings_file() {
     let from_plugin =
         SourceFolder { path: "out".into(), kind: RootKind::Excluded, detected_from: Some(format!("plugin:{ID}")) };
     assert!(detected.contains(&from_plugin), "{detected:?}");
-    let shown = ops::project::settings_get(&host, "main").project_structure;
+    let shown = ops::project::settings_get(&host, "main").await.project_structure;
     assert!(shown.source_roots.is_empty() && shown.excluded.is_empty() && shown.libraries.is_empty());
     assert!(!root.join(".openidea/settings.toml").exists(), "nothing is written to the settings file");
     // The excluded folder leaves the index without a reopen.

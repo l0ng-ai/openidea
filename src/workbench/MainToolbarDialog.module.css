@@ -74,6 +74,33 @@
   flex-direction: column;
   gap: var(--space-1-5);
 }
+/* Its own dialog: the same inset as Customize Main Toolbar. */
+.iconPicker {
+  padding: var(--space-3) var(--space-4);
+}
+.pickerBar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+.pickerBar > :first-child {
+  flex: 1;
+}
+.separator {
+  height: 16px;
+  border-left: 1px solid var(--border);
+  margin: 0 var(--space-1);
+}
+.listSeparator {
+  flex: 1;
+  height: 1px;
+  margin: 0 4px;
+  background: var(--border);
+}
+.error {
+  color: var(--danger);
+  font-size: var(--fs-small);
+}
 .pickerList {
   height: 180px;
   border: 1px solid var(--border);

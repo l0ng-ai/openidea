@@ -23,7 +23,7 @@ pub fn plan(root: &Path, model: &BuildModel, module: &Path, cache: &Path) -> Ide
     if manifest.exists() {
         fs::remove_file(&manifest)?;
     }
-    let module = dunce::canonicalize(root.join(module))?;
+    let module = ide_core::canonicalize(root.join(module))?;
     if let Some(p) = model.maven.as_ref().and_then(|m| m.projects.iter().find(|p| root.join(&p.dir) == module)) {
         let mut args = p.options.clone();
         let repo = crate::maven::local_repository_for(&p.options);
@@ -94,12 +94,12 @@ pub fn publish(root: &Path, cache: &Path, class_paths: &[String], main_class: &s
         return Err(IdeError::invalid(invalid_output));
     }
     let output = match fs::metadata(&output) {
-        Ok(metadata) if metadata.is_dir() => Some(dunce::canonicalize(output)?),
+        Ok(metadata) if metadata.is_dir() => Some(ide_core::canonicalize(output)?),
         // Gradle's processResources can succeed with NO-SOURCE and never create its destination.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         _ => return Err(IdeError::invalid(invalid_output)),
     };
-    let paths: Vec<_> = class_paths.iter().filter_map(|p| dunce::canonicalize(root.join(p)).ok()).collect();
+    let paths: Vec<_> = class_paths.iter().filter_map(|p| ide_core::canonicalize(root.join(p)).ok()).collect();
     // A separate resource directory is already on the runtime classpath (e.g. build/resources/main).
     if output.as_ref().is_some_and(|dir| paths.contains(dir)) {
         return Ok(());
@@ -163,7 +163,7 @@ mod tests {
     #[test]
     fn resource_plans_use_the_selected_module_and_build_configuration() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         fs::create_dir(root.join("app")).unwrap();
         let mut model = BuildModel {
             maven: Some(crate::MavenModel {
@@ -216,7 +216,7 @@ mod tests {
             return;
         };
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let builds = crate::gradle::write_test_builds(
             &base,
             // The build realizes tasks early and moves the resources in `afterEvaluate`.

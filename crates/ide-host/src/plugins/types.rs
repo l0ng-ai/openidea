@@ -11,6 +11,15 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::BTreeMap;
 
+/// Only the window owning a search picker may drive its session.
+#[derive(Debug, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PickerAction {
+    Search { request: u32, text: String, cursor: Option<String> },
+    Cancel { request: u32 },
+    Finish { keys: Option<Vec<String>> },
+}
+
 /// A line a view's `process` body printed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -293,6 +302,9 @@ pub enum PluginEvent {
         diff: ide_plugin::FileDiff,
         path: String,
         review: ide_plugin::DiffReview,
+        /// The line the viewer scrolls to (`open-review-diff-at`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<ide_plugin::DiffPosition>,
     },
 
     /// Plugins, their status or their contributions changed: re-fetch `plugin_list`.
@@ -321,6 +333,10 @@ pub enum PluginEvent {
     EditorOpen { path: ide_core::IpcPath, selection: Option<ide_core::Range>, as_text: bool },
     /// Change selection or scrolling only in this window's already open editor.
     EditorRanges { path: ide_core::IpcPath, ranges: Vec<ide_core::Range>, reveal: bool },
+    /// A plugin's merge editor marked `path` resolved (`vcs.mark-resolved`, API 1.26): refresh
+    /// and go back to the Conflicts dialog, as after the built-in merge editor's Apply.
+    #[serde(rename_all = "camelCase")]
+    ConflictResolved { plugin_id: String, path: ide_core::IpcPath },
     /// A bounded output channel snapshot, or withdrawal when the plugin stops.
     #[serde(rename_all = "camelCase")]
     OutputChanged { plugin_id: String, channel: String, text: Option<String> },
@@ -335,6 +351,15 @@ pub enum PluginEvent {
     /// The plugin's line markers may have changed in one file or throughout the project.
     #[serde(rename_all = "camelCase")]
     LineMarkersChanged {
+        plugin_id: String,
+        root: ide_core::IpcPath,
+        path: Option<ide_core::IpcPath>,
+        languages: Vec<String>,
+    },
+    /// The plugin's rendered documentation may have changed in one file or
+    /// throughout the project (API 1.25): ask its `rendered-doc` provider again.
+    #[serde(rename_all = "camelCase")]
+    RenderedDocsChanged {
         plugin_id: String,
         root: ide_core::IpcPath,
         path: Option<ide_core::IpcPath>,
@@ -496,6 +521,7 @@ impl PluginEvent {
             | Self::OpenDiff { plugin_id, .. }
             | Self::OpenReviewDiff { plugin_id, .. }
             | Self::LineMarkersChanged { plugin_id, .. }
+            | Self::RenderedDocsChanged { plugin_id, .. }
             | Self::DecorationsChanged { plugin_id, .. }
             | Self::ConsoleRulesChanged { plugin_id, .. }
             | Self::OpenDatabaseConsole { plugin_id, .. }
@@ -535,6 +561,7 @@ impl PluginEvent {
             | Self::ViewBadgeChanged { plugin_id, .. }
             | Self::OpenSettings { plugin_id, .. }
             | Self::CommitRequested { plugin_id, .. }
+            | Self::ConflictResolved { plugin_id, .. }
             | Self::ClipboardRequested { plugin_id, .. } => Some(plugin_id),
             Self::RunTargetsChanged
             | Self::CommandsChanged

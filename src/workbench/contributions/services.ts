@@ -69,6 +69,13 @@ export interface ServiceProviderContribution {
   /** Inline quick-action buttons shown directly on a tree row. */
   rowActions?(item: ServiceTreeItem): ServiceItemAction[];
   menu?(item: ServiceTreeItem): MenuItem[];
+  /**
+   * Several selected nodes, all of this provider: toolbar buttons and menu entries that
+   * replace the same-keyed ones merged from each node's own, so that one dialog covers
+   * them all (a merged entry would open one per node, and a merged `…` entry is disabled).
+   */
+  batchActions?(items: ServiceTreeItem[]): ServiceItemAction[];
+  batchMenu?(items: ServiceTreeItem[]): MenuItem[];
   /** The service a node stands for, as other contributors see it (plugins' Services menus); null for groups. */
   context?(item: ServiceTreeItem): ServiceContext | null;
   /** Double click / Enter. */
@@ -167,7 +174,8 @@ export interface DatabaseSearchObject {
 }
 
 export interface DatabaseSearchIndex {
-  objects: DatabaseSearchObject[];
+  /** Reads the tables of connected sources first; never connects one. */
+  objects(): Promise<DatabaseSearchObject[]>;
   consoleFolderLabel(folder: string): string | undefined;
 }
 

@@ -79,6 +79,8 @@ test(":vsp, :sp, <C-w> directional navigation, <C-w>p, <C-w>H, and :only manage 
   await page.keyboard.press("Control+w");
   await page.keyboard.press("H");
   await expect.poll(async () => (await paneOrder(page))[0]).toBe(second);
+  // The moved pane is mounted again and takes the focus a frame later.
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
   await runEx(page, "only");
   await expect.poll(() => paneOrder(page)).toEqual([second]);

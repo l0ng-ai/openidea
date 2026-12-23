@@ -113,6 +113,11 @@ register_plugin!(Todos, providers, hover);
   在 `Providers` 中重写它并一并注册：`register_plugin!(T, providers, completion_list)`。默认返回
   `completion` 的结果且不标记为不完整；测试中可用 `MockHost::completion_list` 调用。
 - **`inline_completion(doc, at)`** 在光标处返回幽灵文本（`InlineSuggestion { insert_text, replace }`）。
+- **`inline_completions(doc, at)`**（API 1.26）返回多条候选，最好的排在前面，用户用“显示下一个/上一个内联建议”
+  （`⌥]` / `⌥[`）切换。重写它并一并注册：`register_plugin!(T, providers, inline_completions)`。默认返回
+  `inline_completion` 的那一条；宿主最多保留前 8 条；测试中可用 `MockHost::inline_completions` 调用。
+  列表先放语言服务器的候选，再放每个插件的候选，重复的只留一条。语言服务器已有候选时，500 ms 后仍未返回的插件
+  会被取消，慢插件不会拖住语言服务器的候选。
 - **`definition(doc, at)`** 返回 `Location` 列表，与语言服务器的结果合并，用于跳转到声明（`⌘B` / `Ctrl+B`）。
 - **`line_markers(doc)`** 返回行号槽图标，带 `tooltip` 和可选的点击跳转目标 `target`。
 

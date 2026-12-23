@@ -114,6 +114,7 @@ pub async fn app_metrics(app: AppHandle, state: State<'_, AppState>) -> IdeResul
         m.syntax.incremental_parses += s.incremental_parses;
         m.syntax.full_parses += s.full_parses;
     }
+    roots.extend(ide_host::ops::host_metrics::collect_agent_roots(&state));
     for r in state.processes.list().into_iter().filter(|r| r.running) {
         if let Some(pid) = r.pid {
             roots.push(process_root(pid, r.name, "Run"));
@@ -137,7 +138,14 @@ pub async fn app_metrics(app: AppHandle, state: State<'_, AppState>) -> IdeResul
         }
         let mut cpu = CPU.lock().unwrap_or_else(|e| e.into_inner());
         cpu.retain(&table);
-        Ok(memory::attribute(&table, me, &roots, memory::footprint_bytes, |pid| cpu.percent(pid)))
+        Ok(memory::attribute_with_labels(
+            &table,
+            me,
+            &roots,
+            memory::footprint_bytes,
+            |pid| cpu.percent(pid),
+            memory::process_label,
+        ))
     })
     .await?;
     Ok(m)
@@ -262,7 +270,9 @@ pub async fn clear_caches(window: Window, state: State<'_, AppState>) -> IdeResu
             syntax_trees = p.syntax.clear() as u32;
             p.documents.editorconfig().clear();
             p.index.compact();
+            p.agents.compact();
         }
+        ide_core::memory::release_free_pages();
         Ok(ClearCachesResult { syntax_trees, rss_before_bytes, rss_after_bytes: own_footprint() })
     })
     .await
