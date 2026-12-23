@@ -168,6 +168,8 @@ In a source of a test executable, `TEST`, `TEST_F`, `TEST_P`, `TYPED_TEST`, `TES
 
 A `Makefile`, `makefile` or `GNUmakefile` gives one `make <target>` configuration per target. `test` and `check` targets are marked as tests.
 
+While you edit a makefile, targets complete among prerequisites and variables complete in `$(…)`, `${…}` and `ifdef`. **Go to Declaration** on a prerequisite goes to its rule, on a variable to its assignments (a chooser lists them when there are several), and on the path in an `include` to that file. Files included by a path without variables or wildcards are searched too; relative paths start at the folder of the open file.
+
 ### Single files
 
 A C or C++ file with a `main` function can be run without a build system: use **Run Context Configuration** (`⌃⇧R` / `Ctrl+Shift+F10`) or **Debug Context Configuration** (`⌃⇧D` on macOS). The IDE compiles the file with debug info (`-g`, and `-std=c++17` for C++) into a temporary folder and runs it.
