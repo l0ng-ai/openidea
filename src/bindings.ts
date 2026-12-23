@@ -3166,6 +3166,11 @@ export const commands = {
 	 */
 	settingsProjectBlockedCommands: () => typedError<string[], IdeError>(__TAURI_INVOKE("settings_project_blocked_commands")),
 	/**
+	 *  Whether the project's own settings file sets `key`, also to the value the user's settings
+	 *  have: the effective settings can't tell that from a project without its own.
+	 */
+	settingsProjectHas: (key: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("settings_project_has", { key })),
+	/**
 	 *  Import Settings… with a JetBrains `settings.zip` or an IDE's settings folder: reads it; the
 	 *  frontend maps and applies it.
 	 */

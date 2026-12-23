@@ -8172,6 +8172,8 @@
   "Disabled for this project (enabled globally)": "Disabled for this project (enabled globally)",
   "This project needs Vue Language Server 3.0.x. Install it from the project's Settings › Languages & Frameworks › Language Servers.": "This project needs Vue Language Server 3.0.x. Install it from the project's Settings › Languages & Frameworks › Language Servers.",
   "This project": "This project",
+  "This project only": "This project only",
+  "Kept in the project's .openidea/settings.toml. Other projects show the global image.": "Kept in the project's .openidea/settings.toml. Other projects show the global image.",
   "Disabled for project": "Disabled for project",
   "Markdown preview could not be loaded.": "Markdown preview could not be loaded.",
   " via {via}": " via {via}",
