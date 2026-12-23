@@ -35,6 +35,7 @@ import {
   dropSql,
   ident,
   reference,
+  columnReference,
   canRename,
   renameSql,
   renameDatabaseSql,
@@ -117,6 +118,16 @@ describe("database object SQL", () => {
     expect(reference("postgres", { kind: "column", schema: "public", name: "users", column: "email" })).toBe(
       "public.users.email",
     );
+  });
+
+  it("copies column references per dialect, omitting missing levels and qualifying attached catalogs", () => {
+    expect(columnReference("postgres", "public", "users", "email")).toBe("public.users.email");
+    expect(columnReference("postgres", "", "users", "email")).toBe("users.email");
+    expect(columnReference("sqlite", "main", "users", "email")).toBe("users.email");
+    expect(columnReference("mysql", "my db", "order", "user id")).toBe("`my db`.`order`.`user id`");
+    expect(columnReference("postgres", "public", "Users", "Email Address")).toBe('public."Users"."Email Address"');
+    expect(columnReference("jdbc", "main", "users", "email", "other")).toBe('"other"."main"."users"."email"');
+    expect(columnReference("jdbc", "", "users", "email", "other")).toBe('"other"."users"."email"');
   });
 
   it("drops an Oracle package with neither IF EXISTS nor CASCADE", () => {

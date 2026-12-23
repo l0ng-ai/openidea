@@ -81,6 +81,22 @@ function persist() {
   }
 }
 
+/** Picks up macros saved, renamed or deleted in another window; a recording in this one goes on. */
+export function syncMacrosFromStorage(): () => void {
+  const reload = () => {
+    const { last, saved } = read();
+    const current = new Map(useMacros.getState().saved.map((m) => [JSON.stringify(m), m]));
+    // Unchanged macros stay the same objects: `saveMacro` replaces only the one confirmed.
+    useMacros.setState({ last, saved: saved.map((m) => current.get(JSON.stringify(m)) ?? m) });
+  };
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === STORAGE_KEY) reload();
+  };
+  reload();
+  window.addEventListener("storage", onStorage);
+  return () => window.removeEventListener("storage", onStorage);
+}
+
 /** Test helper: re-reads storage. */
 export function _reloadMacros() {
   useMacros.setState({ recording: null, playing: false, ...read() });

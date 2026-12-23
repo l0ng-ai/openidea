@@ -8,6 +8,7 @@ import { intellijWindows } from "./intellij-windows";
 
 export const visualStudioWindows: Record<string, string[]> = {
   "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
   "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijWindows,
   "build.buildProject": ["F7"],

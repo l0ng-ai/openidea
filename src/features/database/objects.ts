@@ -86,6 +86,21 @@ export function reference(driver: DbDriver, o: DbObjectRef): string {
   return o.kind === "column" && o.column ? `${q}.${ident(driver, o.column)}` : q;
 }
 
+/** Copy Reference of a column: catalog.schema.table.column with an attached catalog, else the tree's reference. */
+export function columnReference(
+  driver: DbDriver,
+  schema: string,
+  table: string,
+  column: string,
+  catalog?: string,
+): string {
+  if (!catalog) return reference(driver, { kind: "column", schema, name: table, column });
+  return [catalog, schema, table, column]
+    .filter((part) => part !== "")
+    .map((part) => quoteIdent(driver, part))
+    .join(".");
+}
+
 /** Snowflake has no indexes or triggers. */
 const exists = (driver: DbDriver, o: DbObjectRef) =>
   driver !== "snowflake" || (o.kind !== "index" && o.kind !== "trigger");
