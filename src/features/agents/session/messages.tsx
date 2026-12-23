@@ -114,12 +114,13 @@ function AgentMessage({
 }) {
   const { smoothText, readRepliesAloud } = useAgentSettings();
   const shown = useRevealedText(text, working && smoothText);
-  const paneShown = usePaneShown();
+  const watchReadAloud = readRepliesAloud && !!reply && reply.turn === turnCount - 1;
+  const paneShown = usePaneShown(watchReadAloud);
   // Settings › Agents › General › Read replies aloud: the turn this reply ends has finished.
   useReadAloudWhenFinished(
     !!reply && reply.turn === turnCount - 1 && task.status === "ready",
     text,
-    readRepliesAloud && paneShown,
+    watchReadAloud && paneShown,
   );
   // The revealed text grows the conversation between its renders: keep following the end.
   useLayoutEffect(() => {

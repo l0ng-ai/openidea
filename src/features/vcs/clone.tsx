@@ -512,7 +512,7 @@ export function CloneDialog({
       await openCloned(target);
     } catch (e) {
       if (backgrounded.current) return;
-      if (isCancelled(e)) setError("Clone cancelled");
+      if (isCancelled(e)) setError(tx("Clone cancelled"));
       else {
         const message = e instanceof Error ? e.message : String(e);
         setError(message);
