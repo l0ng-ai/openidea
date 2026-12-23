@@ -125,30 +125,22 @@ function activateOne(what: string, name: string, activate: Activate, push: (d: (
   }
 }
 
+/** Starts the features anyway when no frame is painted: a hidden or covered window gets none. */
+const NO_FRAME_START_MS = 1000;
+
 function afterFirstPaint(run: () => void): () => void {
-  let cancelled = false;
   let frame = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const start = () => {
-    if (cancelled) return;
-    // Let the first frame (project tree) paint and settle before loading feature code.
-    timer = setTimeout(run, 150);
-  };
-  if (typeof requestAnimationFrame === "function") {
+  let timer = setTimeout(run, NO_FRAME_START_MS);
+  frame = requestAnimationFrame(() => {
     frame = requestAnimationFrame(() => {
-      if (cancelled) return;
-      frame = requestAnimationFrame(start);
+      clearTimeout(timer);
+      // Let the first frame (project tree) paint and settle before loading feature code.
+      timer = setTimeout(run, 150);
     });
-    return () => {
-      cancelled = true;
-      cancelAnimationFrame(frame);
-      if (timer !== undefined) clearTimeout(timer);
-    };
-  }
-  start();
+  });
   return () => {
-    cancelled = true;
-    if (timer !== undefined) clearTimeout(timer);
+    cancelAnimationFrame(frame);
+    clearTimeout(timer);
   };
 }
 

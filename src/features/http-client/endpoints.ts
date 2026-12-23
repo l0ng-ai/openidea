@@ -43,11 +43,10 @@ export async function endpointRequest(endpoint: EndpointEntry): Promise<string> 
   const root = useProject.getState().project?.root ?? null;
   // The server address of the endpoint's module (`server.port`, context path), as for Spring mappings.
   const host =
-    (!endpoint.pluginId ? DEFAULT_HOSTS[endpoint.framework ?? ""] : undefined) ??
-    (endpoint.framework === "ASP.NET Core"
-      ? await import("./aspnet/routeIndex").then((m) => m.aspnetHost(endpoint.path, root))
-      : await findHost(endpoint.path, root, sourceReader)) ??
-    "http://localhost:8080";
+    (!endpoint.pluginId && DEFAULT_HOSTS[endpoint.framework ?? ""]) ||
+    (!endpoint.pluginId && endpoint.framework === "ASP.NET Core"
+      ? await (await import("./aspnet/routeIndex")).aspnetHost(endpoint.path, root)
+      : await findHost(endpoint.path, root, sourceReader));
   const [block] = await applyHostVariable([renderEndpoint(endpoint, host)], host);
   return block!;
 }
