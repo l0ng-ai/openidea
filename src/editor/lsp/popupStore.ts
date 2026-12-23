@@ -61,6 +61,8 @@ export interface DocEntry {
   source?: () => Promise<Location | null>;
   /** Trusted external documentation supplied by the language, never parsed from Markdown. */
   externalUrl?: string;
+  /** The statement that imports the documented symbol, resolved on demand. */
+  importStatement?: () => Promise<string | null>;
 }
 
 export interface DefinitionTarget {

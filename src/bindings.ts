@@ -147,7 +147,8 @@ export const commands = {
 	agentExecutables: (id: string) => typedError<AgentExecutables, IdeError>(__TAURI_INVOKE("agent_executables", { id })),
 	/**
 	 *  Sessions on this machine that no task holds yet, newest first: those of the open project
-	 *  (`SessionScope::Project`) or every project (`SessionScope::All`).
+	 *  (`SessionScope::Project`), of every worktree of its repository (`SessionScope::Repository`) or
+	 *  of every project (`SessionScope::All`).
 	 */
 	agentExternalSessions: (scope: SessionScope) => typedError<ExternalSession[], IdeError>(__TAURI_INVOKE("agent_external_sessions", { scope })),
 	/**  Copies the task's conversation into a new task, up to its first `turns` turns (all when `None`). */
@@ -1529,6 +1530,15 @@ export const commands = {
 	/**  Port of java-debug's DAP server inside the jdtls serving `module` (started on demand). */
 	javaDebugServer: (module: string) => typedError<number, IdeError>(__TAURI_INVOKE("java_debug_server", { module })),
 	/**
+	 *  The `jshell` of the JDK whose launcher is `java` and its `--class-path` for the resolved
+	 *  `class_paths`, or `None` when that JDK has none (JDK 8, a JRE).
+	 */
+	javaJshell: (java: string, classPaths: string[]) => typedError<{
+	program: string,
+	/**  The `--class-path` value; empty when no entry exists. */
+	classPath: string,
+} | null, IdeError>(__TAURI_INVOKE("java_jshell", { java, classPaths })),
+	/**
 	 *  The JVM of OpenIDEA's JUnit runner for the module at `module`, given its resolved test classpath:
 	 *  the classpath with the runner and `junit-platform-launcher` of the engine's version (unless the
 	 *  classpath has one, or has JUnit 4 alone; from the engine's repository, else downloaded once from
@@ -2088,6 +2098,11 @@ export const commands = {
 	 */
 	navPythonLibraryImports: (doc: DocId, name: string, request: RequestId) => typedError<PythonImportCandidate[], IdeError>(__TAURI_INVOKE("nav_python_library_imports", { doc, name, request })),
 	/**
+	 *  The dotted name the project imports the Python file `path` by; None for a file outside the
+	 *  project, or one with a folder on its path that can't be imported from.
+	 */
+	navPythonModule: (path: IpcPath) => typedError<string | null, IdeError>(__TAURI_INVOKE("nav_python_module", { path })),
+	/**
 	 *  The stub (`.pyi`) of a Python document, or the implementation of a stub, and the
 	 *  functions and classes declared in both: PyCharm's stub gutter markers.
 	 */
@@ -2097,6 +2112,16 @@ export const commands = {
 	 *  no project or content root has it.
 	 */
 	navResolveModule: (name: string, from: IpcPath) => typedError<string | null, IdeError>(__TAURI_INVOKE("nav_resolve_module", { name, from })),
+	/**
+	 *  The properties the JavaScript / TypeScript string literal at `pos` may name, matched by name
+	 *  only; `None` when there is no such string there. Cancellable.
+	 */
+	navStringKeys: (doc: DocId, pos: Pos, request: RequestId) => typedError<{
+	name: string,
+	targets: StringKeyTarget[],
+	/**  There may be more declarations: too many were found, or a file with the name was not read. */
+	limitHit: boolean,
+} | null, IdeError>(__TAURI_INVOKE("nav_string_keys", { doc, pos, request })),
 	/**  Every Express / Fastify / NestJS / Koa / Hono route source of the project, for the request-path index. */
 	nodeRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("node_route_sources")),
 	notebookCellDocs: (id: string) => typedError<NotebookCellDoc[], IdeError>(__TAURI_INVOKE("notebook_cell_docs", { id })),
@@ -2675,6 +2700,20 @@ export const commands = {
 	 *  with this machine and the local Docker VM before building or starting the container.
 	 */
 	remoteDevcontainerCheckRequirements: (folder: string, config: string) => typedError<HostRequirementsCheck, IdeError>(__TAURI_INVOKE("remote_devcontainer_check_requirements", { folder, config })),
+	/**
+	 *  The dev container of a local folder when its configuration changed since the IDE built it:
+	 *  opening the folder starts the old container as it is.
+	 */
+	remoteDevcontainerConfigChange: (folder: string, config: string) => typedError<{
+	container: string,
+	/**  The changed files, relative to the project folder (as they are when outside it). */
+	files: string[],
+} | null, IdeError>(__TAURI_INVOKE("remote_devcontainer_config_change", { folder, config })),
+	/**
+	 *  Removes `container`, the dev container of a local folder, so that opening the folder builds
+	 *  a new one. Refused while a window is open in it.
+	 */
+	remoteDevcontainerRemove: (folder: string, config: string, container: string) => typedError<null, IdeError>(__TAURI_INVOKE("remote_devcontainer_remove", { folder, config, container })),
 	/**
 	 *  Live limits, `docker stats` usage, configured limits, local override, pending limit removals,
 	 *  and OOM state for a dev container window. Runs on the desktop where the local Docker daemon
@@ -3373,6 +3412,12 @@ export const commands = {
 	 *  statement, block and caret candidates.
 	 */
 	syntaxExpressionAt: (doc: DocId, range: Range, request: number | null) => typedError<ExpressionAt, IdeError>(__TAURI_INVOKE("syntax_expression_at", { doc, range, request })),
+	/**
+	 *  The functions, methods and constructors `path` declares, an enclosing one before those nested in
+	 *  it, from the syntax tree: which function a search result is in. An open buffer wins over disk;
+	 *  a file without a grammar, or too large to parse, has none.
+	 */
+	syntaxFunctions: (path: string) => typedError<FunctionExtent[], IdeError>(__TAURI_INVOKE("syntax_functions", { path })),
 	/**  Identifier tokens spelled `name` in a document, excluding comments and strings. */
 	syntaxIdentifiers: (doc: DocId, name: string, request: number | null) => typedError<IdentifierOccurrence[], IdeError>(__TAURI_INVOKE("syntax_identifiers", { doc, name, request })),
 	/**
@@ -6881,6 +6926,7 @@ export type AgentTokenPricing = {
 };
 
 export type AgentTokens = {
+	/**  Everything the model read, the cached part included. */
 	input: number,
 	cached: number,
 	output: number,
@@ -9659,6 +9705,18 @@ export type CustomColorScheme_Serialize = {
 	attributes: { [key in string]: TextAttributesOverride_Serialize },
 };
 
+/**  A user-defined file type: highlighting by words and comment delimiters, without a language server. */
+export type CustomFileType = {
+	name?: string,
+	lineComment?: string,
+	/**  Block comments need both delimiters. */
+	blockCommentStart?: string,
+	blockCommentEnd?: string,
+	/**  Up to four keyword groups, each with its own colour. */
+	keywords?: string[][],
+	ignoreCase?: boolean,
+};
+
 /**  A named profile made with Copy. */
 export type CustomInspectionProfile = {
 	name?: string,
@@ -11059,6 +11117,13 @@ export type DeploymentSettings = {
 export type DeploymentType = "sftp" | "ftp" | 
 /**  FTP secured with `AUTH TLS` (explicit FTPS). */
 "ftps" | "local";
+
+/**  An existing dev container whose configuration changed since it was built. */
+export type DevContainerConfigChange = {
+	container: string,
+	/**  The changed files, relative to the project folder (as they are when outside it). */
+	files: string[],
+};
 
 /**  Running or stopped container metadata for a dev container. */
 export type DevContainerContainerSummary = {
@@ -12478,6 +12543,8 @@ export type ExternalSession = {
 	 *  (`session/list`) can only be imported.
 	 */
 	forkable: boolean,
+	/**  Set by [`SessionScope::Repository`] only. */
+	worktree: SessionWorktree | null,
 };
 
 /**  Tools › External Tools entry. */
@@ -12783,6 +12850,8 @@ export type FileSettings = {
 	localHistoryMaxMb?: number,
 	/**  File Types › Recognized File Types: the user's changes, by language id. */
 	fileTypes?: { [key in string]: FileTypeAssociation },
+	/**  File types the user defined, by language id; their patterns are in `file_types`. */
+	customFileTypes?: { [key in string]: CustomFileType },
 	/**  Override File Type: file (project-relative and `/`-separated, or absolute) → language id. */
 	fileTypeOverrides?: { [key in string]: string },
 	/**
@@ -13040,6 +13109,12 @@ export type FunctionBreakpoint = {
 	condition: string | null,
 	hitCondition: string | null,
 	enabled: boolean,
+};
+
+/**  A function or method of a file and its whole extent. */
+export type FunctionExtent = {
+	name: string,
+	range: Range,
 };
 
 /**  `dotnet-gcdump report` of a captured heap: live objects by type, largest first. */
@@ -15388,6 +15463,13 @@ export type JsResponseRule = {
 	status: number,
 	contentType: string,
 	body: string,
+};
+
+/**  How to start a JShell console: see [`java_jshell`]. */
+export type JshellLaunch = {
+	program: string,
+	/**  The `--class-path` value; empty when no entry exists. */
+	classPath: string,
 };
 
 /**  A schema for the JSON and YAML files matching `files`; wins over a built-in SchemaStore mapping. */
@@ -21061,6 +21143,11 @@ export type RustSettings = {
 	checkCommand?: string,
 	/**  Extra arguments for rustfmt (rust-analyzer `rustfmt.extraArgs`), space-separated. */
 	rustfmtArgs?: string,
+	/**
+	 *  The Cargo features code is analysed with (rust-analyzer `cargo.features`), by package name;
+	 *  a package without an entry has its `default` feature.
+	 */
+	cargoFeatures?: { [key in string]: string[] },
 };
 
 /**  A function, mixin or variable a Sass stylesheet gets from another file. */
@@ -21492,6 +21579,7 @@ export type SessionObservabilityKpis_Deserialize = {
 	contextUsedTokens?: number | null,
 	contextMaxTokens?: number | null,
 	cost?: AgentCost | null,
+	tokens?: TokenTotals | null,
 };
 
 /**  Top-level KPI counters for the selected scope. */
@@ -21513,6 +21601,7 @@ export type SessionObservabilityKpis_Serialize = {
 	contextUsedTokens?: number | null,
 	contextMaxTokens?: number | null,
 	cost?: AgentCost | null,
+	tokens?: TokenTotals | null,
 };
 
 /**  Full Level 1 observability report for one task session (or scoped turn/subagent). */
@@ -21590,12 +21679,26 @@ export type SessionSchedule_Serialize = {
 	createdMs: number | null,
 };
 
-/**  Which sessions to list: those of the open project, or every session on the machine. */
+/**
+ *  Which sessions to list: those of the open project, of its repository, or every session on the
+ *  machine.
+ */
 export type SessionScope = 
 /**  Sessions that ran in the project (or a folder below it), the default. */
 "project" | 
+/**  Sessions that ran in any worktree of the Git repository the project is in. */
+"repository" | 
 /**  Every session on this machine, whatever project it belongs to. */
 "all";
+
+/**  The worktree of the project's repository a session ran in. */
+export type SessionWorktree = {
+	path: IpcPath,
+	/**  The branch checked out there now; `None` when HEAD is detached. */
+	branch: string | null,
+	/**  The folder the session ran in is gone: the agent can't start there. */
+	missing: boolean,
+};
 
 export type Settings = Settings_Serialize | Settings_Deserialize;
 
@@ -22565,6 +22668,21 @@ generation: number }) & { detail?: never; reason?: never } | ({ status: "unavail
 /**  Recording was stopped, or the operation aborted, before the chain ran: nothing went wrong. */
 ({ status: "cancelled"; detail: string }) & { banners?: never; chain?: never; generation?: never; links?: never; reason?: never; records?: never; steps?: never; terminal?: never };
 
+export type StringKeyTarget = {
+	kind: SymbolKind,
+	/**  The variable, property, type or function the declaration is in. */
+	container: string | null,
+	location: Location,
+};
+
+/**  The property name a string holds and the declarations of that name. */
+export type StringKeys = {
+	name: string,
+	targets: StringKeyTarget[],
+	/**  There may be more declarations: too many were found, or a file with the name was not read. */
+	limitHit: boolean,
+};
+
 export type StructuralEvent = { type: "file"; file: StructuralFile } | { type: "done"; summary: StructuralSummary };
 
 /**  All matches in one file; streamed as files complete. */
@@ -22583,8 +22701,6 @@ export type StructuralMatch = {
 	range: Range,
 	/**  The matched code (capped). */
 	text: string,
-	/**  The first line of the match, for result rows. */
-	lineText: string,
 	replacement: string | null,
 };
 
@@ -23568,6 +23684,16 @@ export type ThinkingDisplay =
 export type ThreadInfo = {
 	id: number,
 	name: string,
+};
+
+/**  The tokens of the selected turns, summed. */
+export type TokenTotals = {
+	/**  Everything the model read, the cached part included. */
+	input: number,
+	cached: number,
+	output: number,
+	/**  Turns without counts, but the running one: the totals leave them out. */
+	missingTurns: number,
 };
 
 export type TomcatDeploymentInfo = {

@@ -5183,6 +5183,29 @@ async fn hermes_session_info_names_the_task_and_counts_compressions() {
     assert_eq!(t.stats.compressions, 0);
     handle.on_update(None, &info("List files and edit notes.txt", 2));
     assert_eq!(handle.state.lock().task.stats.compressions, 2);
+
+    // A native agent's counts add up on the last turn, also after it ended.
+    for _ in 0..2 {
+        let used = AgentTokens { input: 100, cached: 40, output: 5 };
+        handle.on_update(None, &config::tokens_update(&used));
+    }
+    let total = Some(AgentTokens { input: 200, cached: 80, output: 10 });
+    {
+        let s = handle.state.lock();
+        assert_eq!(s.task.stats.tokens, total);
+        let mut turns = s.history.conversation.main.entries.iter().filter_map(|e| match e {
+            AgentEntry::User { turn_tokens, .. } => Some(turn_tokens),
+            _ => None,
+        });
+        assert_eq!(turns.next_back(), Some(&total));
+    }
+    // The next turn reports none: its tokens are not the last one's.
+    mgr.prompt(&task.id, text("silent"), false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert_eq!(handle.state.lock().task.stats.tokens, None);
+    // Undoing it brings the one before back.
+    mgr.rollback(&task.id, 1, false).await.unwrap();
+    assert_eq!(handle.state.lock().task.stats.tokens, total);
     mgr.shutdown();
 }
 
@@ -6195,10 +6218,10 @@ async fn lists_another_projects_sessions_only_in_the_all_scope_and_imports_them(
     plant_claude_session_in(&mgr, tmp.path(), &outside, NATIVE_SOURCE);
 
     assert!(
-        mgr.external_sessions(SessionScope::Project).iter().all(|s| s.session_id != NATIVE_SOURCE),
+        mgr.external_sessions(SessionScope::Project).unwrap().iter().all(|s| s.session_id != NATIVE_SOURCE),
         "a session of another folder is not part of this project"
     );
-    let all = mgr.external_sessions(SessionScope::All);
+    let all = mgr.external_sessions(SessionScope::All).unwrap();
     let found = all.iter().find(|s| s.session_id == NATIVE_SOURCE).unwrap_or_else(|| panic!("{all:?}"));
     assert_eq!(found.cwd.as_deref(), Some(outside.to_string_lossy().as_ref()));
 
@@ -6209,13 +6232,141 @@ async fn lists_another_projects_sessions_only_in_the_all_scope_and_imports_them(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn lists_the_sessions_of_every_worktree_of_the_repository_with_their_branches() {
+    const LINKED: &str = "22222222-2222-4222-8222-222222222222";
+    const NESTED: &str = "33333333-3333-4333-8333-333333333333";
+    const GONE: &str = "44444444-4444-4444-8444-444444444444";
+    const UNLISTED: &str = "66666666-6666-4666-8666-666666666666";
+    const NEIGHBOUR: &str = "55555555-5555-4555-8555-555555555555";
+    let tmp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
+    let [main, linked, nested, gone, neighbour] =
+        ["app", "app-feature", "app/.wt/nested", "app-gone", "app-other"].map(|d| base.join(d));
+    std::fs::create_dir_all(main.join("web")).unwrap();
+    std::fs::create_dir_all(&neighbour).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(&main).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start"]);
+    git(&["worktree", "add", "-q", "-b", "feature/login", linked.to_str().unwrap()]);
+    git(&["worktree", "add", "-q", "--detach", nested.to_str().unwrap()]);
+    git(&["worktree", "add", "-q", "-b", "gone", gone.to_str().unwrap()]);
+
+    let agent = Arc::new(FakeAgent {
+        listed: vec![
+            json!({"sessionId": "g1", "cwd": linked.to_string_lossy()}),
+            json!({"sessionId": "g2", "cwd": neighbour.to_string_lossy()}),
+            json!({"sessionId": "g3"}),
+        ],
+        ..Default::default()
+    });
+    // The project is a folder of the main checkout.
+    let mgr = manager(&main.join("web"), agent.clone());
+    let _down = ShutDown(&mgr);
+    let home = main.join("web");
+    for (cwd, id) in [
+        (&main, NATIVE_SOURCE),
+        (&linked, LINKED),
+        (&nested, NESTED),
+        (&gone, GONE),
+        (&neighbour, NEIGHBOUR),
+        (&main.join(".wt/removed"), UNLISTED),
+    ] {
+        plant_claude_session_in(&mgr, &home, cwd, id);
+    }
+    std::fs::remove_dir_all(&gone).unwrap();
+
+    assert!(mgr.external_sessions(SessionScope::Project).unwrap().is_empty(), "none ran in the project's folder");
+    let sessions = mgr.external_sessions(SessionScope::Repository).unwrap();
+    let mut shown: Vec<_> = sessions
+        .iter()
+        .map(|s| {
+            let w = s.worktree.as_ref().unwrap();
+            (s.session_id.as_str(), w.path.0.clone(), w.branch.as_deref(), w.missing)
+        })
+        .collect();
+    shown.sort();
+    assert_eq!(
+        shown,
+        [
+            (NATIVE_SOURCE, main.clone(), Some("main"), false),
+            (LINKED, linked.clone(), Some("feature/login"), false),
+            (NESTED, nested.clone(), None, false),
+            (GONE, gone.clone(), Some("gone"), true),
+            // Removed with `git worktree remove`: not the main checkout's branch.
+            (UNLISTED, main.clone(), None, true),
+        ]
+    );
+    let all = mgr.external_sessions(SessionScope::All).unwrap();
+    assert!(all.iter().any(|s| s.session_id == NEIGHBOUR) && all.iter().all(|s| s.worktree.is_none()));
+
+    // An ACP agent's own list is narrowed to the same worktrees.
+    mgr.probe("gemini", false).await.unwrap();
+    let listed = mgr.listed_sessions(SessionScope::Repository).await.unwrap();
+    let mut listed: Vec<_> = listed
+        .iter()
+        .filter(|s| s.provider == "gemini")
+        .map(|s| (s.session_id.as_str(), s.worktree.as_ref().and_then(|w| w.branch.as_deref())))
+        .collect();
+    listed.sort();
+    assert_eq!(listed, [("g1", Some("feature/login")), ("g3", None)]);
+    assert!(agent.calls.lock().contains(&format!("session/list {}", linked.display())));
+
+    // It continues in the worktree it ran in, not in the open project.
+    let task = mgr.import_session("claude", LINKED).unwrap();
+    assert_eq!(task.cwd.0, linked);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lists_the_worktree_sessions_of_repositories_below_the_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
+    let [root, api, linked] = ["work", "work/api", "api-feature"].map(|d| base.join(d));
+    std::fs::create_dir_all(&api).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(&api).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start"]);
+    git(&["worktree", "add", "-q", "-b", "feature", linked.to_str().unwrap()]);
+    let mgr = manager(&root, Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+    let repos = ide_vcs::Repos::discover(&root, &|_| false).unwrap();
+    mgr.set_repos_hook(Arc::new(move |_| Some(repos.clone())));
+    plant_claude_session_in(&mgr, &root, &linked, NATIVE_SOURCE);
+    let sessions = mgr.external_sessions(SessionScope::Repository).unwrap();
+    let branches: Vec<_> = sessions.iter().map(|s| s.worktree.as_ref().unwrap().branch.as_deref()).collect();
+    assert_eq!(branches, [Some("feature")]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repository_sessions_outside_git_are_the_projects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+    plant_claude_session(&mgr, tmp.path(), NATIVE_SOURCE);
+    let sessions = mgr.external_sessions(SessionScope::Repository).unwrap();
+    assert_eq!(
+        sessions.iter().map(|s| (s.session_id.as_str(), &s.worktree)).collect::<Vec<_>>(),
+        [(NATIVE_SOURCE, &None)]
+    );
+
+    mgr.set_git_enabled_hook(Arc::new(|| false));
+    assert!(mgr.external_sessions(SessionScope::Repository).is_err());
+    assert_eq!(mgr.external_sessions(SessionScope::Project).unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn imports_jcode_sessions_and_loads_their_history() {
     let tmp = tempfile::tempdir().unwrap();
     let agent = Arc::new(FakeAgent::default());
     let mgr = manager(tmp.path(), agent.clone());
     plant_jcode_session(tmp.path(), NATIVE_SOURCE);
 
-    let sessions = mgr.external_sessions(SessionScope::Project);
+    let sessions = mgr.external_sessions(SessionScope::Project).unwrap();
     assert!(
         sessions.iter().any(|session| session.provider == "jcode" && session.session_id == NATIVE_SOURCE),
         "{sessions:?}"
@@ -6249,7 +6400,7 @@ async fn imports_copilot_sessions_and_loads_their_history() {
     let mgr = manager(tmp.path(), agent.clone());
     plant_copilot_session(tmp.path(), NATIVE_SOURCE);
 
-    let sessions = mgr.external_sessions(SessionScope::Project);
+    let sessions = mgr.external_sessions(SessionScope::Project).unwrap();
     assert!(sessions.iter().any(|session| session.provider == "copilot" && session.session_id == NATIVE_SOURCE));
     let task = mgr.import_session("copilot", NATIVE_SOURCE).unwrap();
     assert_eq!(task.provider, "copilot");
@@ -14082,10 +14233,15 @@ async fn sessions_an_acp_agent_lists_are_imported_and_loaded() {
     let mgr = manager(tmp.path(), agent.clone());
     mgr.providers();
     // Not installed: the agent is asked once this project has probed it.
-    assert!(mgr.listed_sessions(SessionScope::Project).await.iter().all(|s| s.provider != "gemini"));
+    assert!(mgr.listed_sessions(SessionScope::Project).await.unwrap().iter().all(|s| s.provider != "gemini"));
     mgr.probe("gemini", false).await.unwrap();
-    let listed: Vec<_> =
-        mgr.listed_sessions(SessionScope::Project).await.into_iter().filter(|s| s.provider == "gemini").collect();
+    let listed: Vec<_> = mgr
+        .listed_sessions(SessionScope::Project)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|s| s.provider == "gemini")
+        .collect();
     let shown: Vec<_> = listed.iter().map(|s| (s.session_id.as_str(), s.title.as_str(), s.forkable)).collect();
     assert_eq!(shown, [("p1", "Fix the lexer", false), ("p2", "p2", false)]);
     assert_eq!(listed[0].updated_ms, 1_796_809_318_977.0);
@@ -14099,7 +14255,7 @@ async fn sessions_an_acp_agent_lists_are_imported_and_loaded() {
     }
     assert!(agent.calls.lock().iter().any(|c| c == "session/load"), "importing loads the session");
     assert!(
-        mgr.listed_sessions(SessionScope::Project).await.iter().all(|s| s.session_id != "p1"),
+        mgr.listed_sessions(SessionScope::Project).await.unwrap().iter().all(|s| s.session_id != "p1"),
         "an imported session is not listed"
     );
     assert!(mgr.import_session("gemini", "p3").is_err());
@@ -14692,7 +14848,7 @@ async fn v2_session_resume_sends_replay_from_and_initial_config_options() {
 
     // External import via ACP session/list adopts replay on v2 with replayFrom and wakes on replay_complete.
     mgr.probe("gemini", false).await.unwrap();
-    let listed = mgr.listed_sessions(SessionScope::Project).await;
+    let listed = mgr.listed_sessions(SessionScope::Project).await.unwrap();
     assert!(listed.iter().any(|s| s.provider == "gemini" && s.session_id == "ext-1"), "{listed:?}");
     let imported = mgr.import_session("gemini", "ext-1").unwrap();
     let handle = mgr.task(&imported.id).unwrap();

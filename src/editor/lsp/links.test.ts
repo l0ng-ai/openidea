@@ -259,6 +259,41 @@ describe("links and fragments", () => {
     expect(await fragmentOffset("x", "/i.html", "nope")).toBeNull();
   });
 
+  it.each([
+    ["a meta tag's name", '<meta name="intro">\n<h2 id="intro">'],
+    ["a form field's name", "<input name='intro'>\n<h2 id='intro'>"],
+    ["an <a name> before the id", '<a name="intro"></a>\n<h2 id="intro">'],
+    ["a data attribute", '<li data-id="intro">\n<h2 id="intro">'],
+    ["a bound attribute", '<li :id="intro">\n<h2 id="intro">'],
+    ["a commented-out element", '<!-- <h2 id="intro">\nOld</h2> -->\n<h2 id="intro">'],
+    ["a longer id", '<p id="intro-2">\n<h2 id="intro">'],
+    ["the case of the attribute", '<h1 ID="Intro">\n<h2 ID="intro">'],
+    ["attributes without a space between", '<h1 class="intro">\n<h2 class="x"id="intro">'],
+  ])("finds the element with the id past %s", async (_, html) => {
+    const last = html.lastIndexOf("intro");
+    const id = html.slice(0, last).toLowerCase().lastIndexOf("id");
+    expect(await fragmentOffset(html, "/i.html", "intro")).toBe(id);
+  });
+
+  it.each([
+    ["<a name> past a meta tag", '<meta name="intro">\n<a title="a > b" |name="intro">'],
+    ["an upper-case <A NAME>", '<meta name="intro">\n<A |NAME=intro>'],
+    ["<a name> past a comment", '<!-- <p id="intro"> -->\n<a |name="intro">'],
+    ["<a name> before an unfinished comment", '<a |name="intro"></a>\n<!-- <p id="intro">'],
+    ["an id after an empty comment", '<!--><p |id="intro"><!-- --><a name="intro">'],
+    ["<a name> before a URL parameter", '<a |name="intro"></a>\n<a href="view?id=intro">'],
+    ["another element's name past a comment", '<!-- <p id="intro"> -->\n<xs:element |name="intro">'],
+    ["a commented-out element", '<!-- <p |id="intro"> -->'],
+    ["xml:id", '<section |xml:id="intro">'],
+    ["an AsciiDoc id", '[|id="intro"]\n== Intro'],
+    ["an id after a template expression", '<p {{attrs}}|id="intro">'],
+    ["<a name> after a template expression", '<a href="<?= $url ?>" |name="intro">'],
+    ["<a name> after an attribute without a space", '<a class="x"|name="intro">'],
+    ["the name of another element", '<xs:element |name="intro">'],
+  ])("finds %s when no element has the id", async (_, source) => {
+    expect(await fragmentOffset(source.replace("|", ""), "/i.html", "intro")).toBe(source.indexOf("|"));
+  });
+
   // Repository links to several lines open at the first one.
   it.each([
     ["L2-L3", 2],

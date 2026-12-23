@@ -544,6 +544,7 @@ java_build_workspace                         trusted            project_host bin
 java_class_file                              trusted            project_host bindings async
 java_debug_adapter                           trusted            project_host bindings async
 java_debug_server                            trusted            project_host bindings async
+java_jshell                                  trusted            project_host bindings async
 java_junit_runner                            trusted            project_host bindings async
 java_library_constants                       trusted            project_host bindings async
 java_project_name                            trusted            project_host bindings async
@@ -681,8 +682,10 @@ nav_pytest_fixture_target                    always             project_host bin
 nav_pytest_fixture_usages                    always             project_host bindings async
 nav_pytest_fixtures                          always             project_host bindings async
 nav_python_library_imports                   always             project_host bindings async
+nav_python_module                            always             project_host bindings async
 nav_python_stubs                             always             project_host bindings async
 nav_resolve_module                           always             project_host bindings async
+nav_string_keys                              always             project_host bindings async
 node_route_sources                           trusted            project_host bindings async
 notebook_cell_docs                           trusted            project_host bindings sync
 notebook_close                               always             project_host bindings async
@@ -862,6 +865,8 @@ remote_connect                               always             desktop      bin
 remote_current                               always             desktop      bindings sync
 remote_delete                                trusted            project_host bindings async
 remote_devcontainer_check_requirements       always             desktop      bindings async
+remote_devcontainer_config_change            always             desktop      bindings async
+remote_devcontainer_remove                   always             desktop      bindings async
 remote_devcontainer_resources                always             desktop      bindings async
 remote_devcontainer_set_limits               trusted            desktop      bindings async
 remote_disconnect                            always             desktop      bindings sync
@@ -1040,6 +1045,7 @@ svn_version                                  always             project_host bin
 svn_working_copy_info                        trusted            project_host bindings async
 syntax_errors                                always             project_host bindings async
 syntax_expression_at                         always             project_host bindings async
+syntax_functions                             always             project_host bindings async
 syntax_identifiers                           always             project_host bindings async
 syntax_identifiers_in_files                  always             project_host bindings async
 syntax_locals                                always             project_host bindings async

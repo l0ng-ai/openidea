@@ -44,6 +44,7 @@ targets:
       path: openidea-mobile_iOS/Info.plist
       properties:
         LSRequiresIPhoneOS: true
+        NSLocalNetworkUsageDescription: OpenIDEA uses your local network to connect directly to paired computers and servers on the same Wi-Fi.
         UILaunchScreen:
           UIColorName: LaunchBackground
         UIRequiredDeviceCapabilities: [arm64, metal]
