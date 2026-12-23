@@ -3,6 +3,7 @@
  * `budgets.json` are keyed `<scenario>.<metric>`.
  */
 import { Harness, type Metrics, type Scenario } from "./lib/harness.ts";
+import { cpuPercentBetween } from "./lib/resources.ts";
 import { frameSummary, keySummary, latencySummary, totalBlockingTime } from "./lib/stats.ts";
 import { startTuiRowObserver, stopTuiRowObserver } from "./lib/tuiRows.ts";
 
@@ -724,6 +725,41 @@ const startup: Scenario = {
   },
 };
 
+/** Idle window duration (`OPENIDEA_PERF_IDLE_MS`, e.g. 300000 for five minutes). */
+const IDLE_MS = Number(process.env.OPENIDEA_PERF_IDLE_MS ?? 3000);
+
+/** An idle workbench: no timer / rAF wakeups, main-thread CPU and heap growth. */
+const idle: Scenario = {
+  id: "idle",
+  title: `Idle ${Math.round(IDLE_MS / 1000)}s after loading the workbench`,
+  activity: true,
+  async run(h) {
+    await h.page.waitForTimeout(500);
+    const p0 = h.processSample();
+    const m = await h.idleSample(IDLE_MS);
+    const p1 = h.processSample();
+    const seconds = m.wallMs / 1000;
+    return {
+      cpuPct: m.cpuPct,
+      taskMs: m.taskMs,
+      timerWakes: m.timerWakes,
+      rafWakes: m.rafWakes,
+      timerWakesPerSec: seconds > 0 ? m.timerWakes / seconds : NaN,
+      rafWakesPerSec: seconds > 0 ? m.rafWakes / seconds : NaN,
+      activeTimers: m.activeTimers,
+      activeIntervals: m.activeIntervals,
+      activeRafs: m.activeRafs,
+      heapGrowthMb: m.heapGrowthMb,
+      domNodes: m.domNodes,
+      listeners: m.listeners,
+      tbtMs: m.tbtMs,
+      ...(p0 && p1
+        ? { processRssMb: p1.rssMb, processCpuPct: cpuPercentBetween(p0, p1, m.wallMs), processCount: p1.processCount }
+        : {}),
+    };
+  },
+};
+
 /** Opening files: small sample, then switching between eight open tabs. */
 const tabs: Scenario = {
   id: "tabs",
@@ -1270,6 +1306,7 @@ const leaks: Scenario = {
 
 export const SCENARIOS: Scenario[] = [
   startup,
+  idle,
   typing,
   typingLarge,
   typingAngular,
