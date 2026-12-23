@@ -1204,6 +1204,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
 
 /** Last line (0-based, inclusive) of the declaration starting at `target.line`. */
 export function targetEnd(lines: readonly string[], target: RunTarget, python: boolean): number {
+  if (target.endLine !== undefined) return target.endLine;
   const start = target.line;
   if (python) {
     const indent = /^\s*/.exec(lines[start] ?? "")![0].length;
