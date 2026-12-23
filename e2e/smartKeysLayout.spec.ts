@@ -68,6 +68,37 @@ test("Smart Keys keeps backspace and paste preferences independent across Apply 
   await expect(final.getByRole("button", { name: "Reformat on paste", exact: true })).toHaveText("Indent Block");
 });
 
+test("typing '#' in a Ruby string starts an interpolation once its option is on", async ({ workbench: page }) => {
+  const path = "/dev/acme-api/lib/greeting.rb";
+  const text = 'greeting = "Hello, "\n';
+  await page.evaluate(
+    async ({ path, text }) => {
+      const backend = "/src/editor/core/backend.ts";
+      (await import(/* @vite-ignore */ backend)).docBackend().files.set(path, text);
+      const contributions = "/src/workbench/contributions.ts";
+      const { editorService } = await import(/* @vite-ignore */ contributions);
+      await editorService().openFile(path, { selection: { line: 0, col: text.lastIndexOf('"') }, focus: true });
+    },
+    { path, text },
+  );
+  const editor = page.locator(".cm-content");
+  const line = editor.locator(".cm-line").first();
+  await expect(editor).toBeFocused();
+  await page.keyboard.type("#1 ");
+  await expect(line).toHaveText('greeting = "Hello, #1 "');
+
+  const dialog = await openSmartKeys(page);
+  const toggle = dialog.getByRole("checkbox", { name: "Start Ruby interpolation in strings on '#'" });
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await dialog.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(dialog).toBeHidden();
+
+  await expect(editor).toBeFocused();
+  await page.keyboard.type("#name}!");
+  await expect(line).toHaveText('greeting = "Hello, #1 #{name}!"');
+});
+
 test("retyping '}' re-indents its multi-line block and respects Smart Keys option", async ({ workbench: page }) => {
   const editor = await openFromTree(page, "build.gradle.kts");
 

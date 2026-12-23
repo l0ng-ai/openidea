@@ -271,6 +271,8 @@ export const EDITOR_EXTRA_DEFAULTS = {
     smartIndent: true,
     insertDocStub: true,
     closeJavadocTags: true,
+    /** Ruby: `#` typed in a string that interpolates starts `#{}`. */
+    rubyInterpolationOnHash: false,
     backspaceUnindent: "autoindent",
     /** The styles Cycle Identifier Case goes through. */
     cycleCase: { snake: true, screaming: true, kebab: true, camel: true, pascal: true },

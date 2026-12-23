@@ -998,6 +998,16 @@ const SMART_KEYS = editorPage({
       items: [{ t: "check", key: `${P}.smartKeys.closeJavadocTags`, label: "Automatically insert closing tag" }],
     },
     {
+      title: "Ruby",
+      items: [
+        {
+          t: "check",
+          key: `${P}.smartKeys.rubyInterpolationOnHash`,
+          label: "Start Ruby interpolation in strings on '#'",
+        },
+      ],
+    },
+    {
       title: "Cycle Identifier Case",
       items: [
         { t: "check", key: `${P}.smartKeys.cycleCase.snake`, label: "snake_case" },
