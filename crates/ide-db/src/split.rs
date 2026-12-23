@@ -1574,6 +1574,11 @@ impl StmtTracker {
                         return;
                     }
                 }
+                // ClickHouse `ALTER TABLE v MODIFY QUERY SELECT …`.
+                if driver == DbDriver::Clickhouse && word.eq_ignore_ascii_case("QUERY") {
+                    self.last = LastToken::Dangling;
+                    return;
+                }
             }
             StmtKind::Grant => {
                 if !self.has_body && self.is_revoke && word.eq_ignore_ascii_case("FROM") {
@@ -4286,6 +4291,7 @@ SELECT @x";
             ("ALTER TABLE sales\n  MOVE TABLESPACE users\n  UPDATE INDEXES", DbDriver::Oracle),
             // P0-2: Snowflake ALTER ALERT … MODIFY ACTION and ALTER TASK … MODIFY AS BEGIN … END
             ("ALTER ALERT my_alert\n  MODIFY ACTION\n  DELETE FROM stale_cache", DbDriver::Snowflake),
+            ("ALTER TABLE v\n  MODIFY QUERY\n  SELECT 1", DbDriver::Clickhouse),
             ("ALTER TASK my_task\n  MODIFY AS\n  BEGIN\n    DELETE FROM old_rows;\n  END", DbDriver::Snowflake),
             // P1-1: MySQL LOAD DATA with CHARACTER SET before SET clause
             (
