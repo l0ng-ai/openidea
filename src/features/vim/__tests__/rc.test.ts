@@ -48,6 +48,73 @@ describe("ideavimrc parsing", () => {
     expect(parseVimrc("set ideajoin+=x").ignored.map((i) => i.reason)).toEqual(["option not supported: ideajoin"]);
   });
 
+  it.each([
+    ['set relativenumber " number lines', [{ kind: "set", name: "relativenumber", value: true }]],
+    ['set tw=80\t"wrap here, not at 100', [{ kind: "set", name: "tw", value: "80" }]],
+    ['set nu " a "quoted" word', [{ kind: "set", name: "nu", value: true }]],
+    ["set langmap=Э\",э'", [{ kind: "set", name: "langmap", value: "Э\",э'" }]],
+  ])("ends a set line at a comment: %s", (line, commands) => {
+    expect(parseVimrc(line)).toEqual({ commands, ignored: [] });
+  });
+
+  it("reports a set line that only has a comment", () => {
+    expect(parseVimrc('set " number').ignored.map((i) => i.reason)).toEqual(["set without options"]);
+  });
+
+  it.each([
+    ['let mapleader = "," " comma', ","],
+    ['let mapleader = " " " the "space" key', "<Space>"],
+    ['let mapleader = "\\<Space>"" no gap', "<Space>"],
+    ["let mapleader = ',' \" it's a comma", ","],
+    ['let mapleader = "\\" " backslash', "\\"],
+    ['let mapleader = "\\"" " quote', '"'],
+    ["let mapleader = '\"' \" quote", '"'],
+    ['let mapleader = "\\\\" " backslash', "\\"],
+  ])("reads the leader before a comment: %s", (line, leader) => {
+    expect(parseVimrc(`${line}\nnmap <leader>a b`)).toEqual({
+      commands: [{ kind: "map", mode: "normal", noremap: false, lhs: `${leader}a`, rhs: "b" }],
+      ignored: [],
+    });
+  });
+
+  it("does not take text after the leader's value for a comment", () => {
+    expect(parseVimrc('let mapleader = "," . "x"').ignored).toHaveLength(1);
+  });
+
+  it("keeps a quote on the right-hand side of a mapping, where Vim has no comments", () => {
+    expect(parseVimrc('nnoremap Y "+y').commands[0]).toMatchObject({ lhs: "Y", rhs: '"+y' });
+    expect(parseVimrc('nnoremap x y " z').commands[0]).toMatchObject({ lhs: "x", rhs: 'y " z' });
+  });
+
+  it.each([
+    ["nm nma nmap", "normal", false],
+    ["vm vma vmap", "visual", false],
+    ["xm xma xmap", "visual", false],
+    ["im ima imap", "insert", false],
+    ["om oma omap", "operatorPending", false],
+    ["map", undefined, false],
+    ["no nor nore norem norema noremap", undefined, true],
+    ["nn nno nnoremap", "normal", true],
+    ["vn vno vnoremap", "visual", true],
+    ["xn xno xnoremap", "visual", true],
+    ["ino inor inoremap", "insert", true],
+    ["ono onor onoremap", "operatorPending", true],
+  ])("accepts Vim's abbreviations: %s", (words, mode, noremap) => {
+    for (const word of words.split(" ")) {
+      expect(parseVimrc(`${word} x y`).commands).toEqual([{ kind: "map", mode, noremap, lhs: "x", rhs: "y" }]);
+    }
+  });
+
+  it.each(["n", "m", "ma", "in", "on", "vne", "norm", "nmapx"])(
+    "leaves %s alone: in Vim it is not a map command",
+    (word) => {
+      expect(parseVimrc(`${word} x y`)).toMatchObject({
+        commands: [],
+        ignored: [{ reason: `unsupported command: ${word}` }],
+      });
+    },
+  );
+
   it("parses map variants with modes, noremap and the leader in effect at that line", () => {
     const maps = commands.filter((c) => c.kind !== "set");
     expect(maps).toEqual([
@@ -262,6 +329,13 @@ describe("source", () => {
     expect(ignored).toEqual([
       { file: "~/.vimrc", line: 3, text: "set hlsearch", reason: "option not supported: hlsearch" },
     ]);
+  });
+
+  it("reads a file named before a comment", async () => {
+    const text = 'source ~/.vimrc " shared with Vim';
+    const sources = await readSourcedFiles(text, async () => "set nu", "/home/me");
+    expect([...sources.keys()]).toEqual(["~/.vimrc"]);
+    expect(parseVimrc(text, sources)).toEqual({ commands: [{ kind: "set", name: "nu", value: true }], ignored: [] });
   });
 
   it("reports unreadable files and files that source themselves", () => {

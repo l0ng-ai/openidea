@@ -9,27 +9,85 @@ const JVM_LANGUAGES = new Set(["java", "kotlin", "groovy", "scala"]);
 export const isJvmLanguage = (language: string) => JVM_LANGUAGES.has(language);
 
 const PACKAGE = /^\s*package\s+([\w.]+)/m;
-const IMPORT = /^\s*import\s+(?!static\b)([\w.]+?)(\.\*|\._)?\s*;?\s*$/gm;
+/** An import's clauses; Scala's `{…}` selectors may span lines. */
+const IMPORT = /^[ \t]*import[ \t]+(?!static\b)((?:[^\n;{]|\{[^{}]*\})+)/gm;
+const CLAUSES = /(?:[^,{]|\{[^{}]*\})+/g;
+/** Strings are matched too, so that `"libs/*.jar"` doesn't open a comment. */
+const COMMENT_OR_STRING = /"(?:[^"\\\n]|\\.)*"|\/\/.*|\/\*[^]*?\*\//g;
+/** `a.b.C`, `a.b.C as D`, `a.b.*`, `a.b._` or `a.b.{…}`. */
+const CLAUSE = /^([\w.]+?)(?:\.([*_])|\.\{([^}]*)\}|\s+as\s+(\w+))?$/;
+const SELECTOR = /^(\w+)(?:\s*(?:=>|\bas\b)\s*(\w+))?$/;
 
 /** The package a JVM source file declares, or "" (the default package). */
 export function packageOf(text: string): string {
   return PACKAGE.exec(text)?.[1] ?? "";
 }
 
-interface Imports {
-  single: Set<string>;
-  onDemand: string[];
+interface SingleImport {
+  fqn: string;
+  /** What the file calls the class: its own name unless the import renames it ("_" hides it). */
+  name: string;
+  from: number;
+  to: number;
 }
 
+interface Imports {
+  single: SingleImport[];
+  /** `except`: the names a Scala import renames or hides next to its wildcard. */
+  onDemand: { pkg: string; except: string[] }[];
+}
+
+const simpleName = (fqn: string) => fqn.slice(fqn.lastIndexOf(".") + 1);
+
 function importsOf(text: string): Imports {
-  const single = new Set<string>();
-  const onDemand: string[] = [];
-  for (const m of text.matchAll(IMPORT)) {
-    if (m[2]) onDemand.push(m[1]!);
-    else single.add(m[1]!);
+  const single: SingleImport[] = [];
+  const onDemand: Imports["onDemand"] = [];
+  const code = text.replace(COMMENT_OR_STRING, (m) => (m[0] === '"' ? m : m.replace(/[^\n]/g, " ")));
+  for (const statement of code.matchAll(IMPORT)) {
+    const start = statement.index + statement[0].length - statement[1]!.length;
+    for (const clause of statement[1]!.matchAll(CLAUSES)) {
+      const m = CLAUSE.exec(clause[0].trim());
+      if (!m) continue;
+      const [, path, wildcard, selectors, alias] = m;
+      const from = start + clause.index;
+      if (wildcard) onDemand.push({ pkg: path!, except: [] });
+      else if (selectors === undefined)
+        single.push({ fqn: path!, name: alias ?? simpleName(path!), from, to: from + clause[0].length });
+      else {
+        const except: string[] = [];
+        let all = false;
+        for (const selector of selectors.matchAll(/[^,]+/g)) {
+          const [, name, renamed] = SELECTOR.exec(selector[0].trim()) ?? [];
+          if (!name || name === "_") {
+            all ||= /^[*_]$/.test(selector[0].trim());
+            continue;
+          }
+          if (renamed) except.push(name);
+          const at = from + clause[0].indexOf("{") + 1 + selector.index;
+          single.push({ fqn: `${path}.${name}`, name: renamed ?? name, from: at, to: at + selector[0].length });
+        }
+        if (all) onDemand.push({ pkg: path!, except });
+      }
+    }
   }
   return { single, onDemand };
 }
+
+/**
+ * The fully qualified names the single-type imports of `text` give the simple `name`. For a name
+ * written in an import, at `offset`, that import decides, also by the name it renames.
+ */
+export function importedNames(text: string, name: string, offset?: number): string[] {
+  const { single } = importsOf(text);
+  if (offset === undefined) return single.filter((i) => i.name === name).map((i) => i.fqn);
+  const own = (i: SingleImport) => simpleName(i.fqn) === name;
+  const here = single.find((i) => i.from <= offset && offset <= i.to && (i.name === name || own(i)));
+  return (here ? [here] : single.filter((i) => i.name === name && own(i))).map((i) => i.fqn);
+}
+
+/** The names the classes imported as `name` are declared with. */
+export const declaredNames = (imported: readonly string[], name: string) =>
+  imported.length ? [...new Set(imported.map(simpleName))] : [name];
 
 /**
  * The candidates `fromText` refers to by the simple `name`, by their fully qualified names
@@ -42,9 +100,10 @@ export function narrowByImports<T>(
   name: string,
   candidates: readonly T[],
   qualified: (candidate: T) => string | null,
+  imported?: readonly string[],
 ): T[] {
   if (!isJvmLanguage(language) || candidates.length < 2) return [...candidates];
-  const matches = matchImports(fromText, name, candidates, qualified);
+  const matches = matchImports(fromText, name, candidates, qualified, imported);
   return matches.length ? matches : [...candidates];
 }
 
@@ -54,11 +113,10 @@ export function matchImports<T>(
   name: string,
   candidates: readonly T[],
   qualified: (candidate: T) => string | null,
+  imported: readonly string[] = importedNames(fromText, name),
 ): T[] {
-  const { single, onDemand } = importsOf(fromText);
   const own = packageOf(fromText);
   const join = (pkg: string) => (pkg ? `${pkg}.${name}` : name);
-  const named = [...single].filter((fqn) => fqn === name || fqn.endsWith(`.${name}`));
   const matching = (wanted: ReadonlySet<string>) =>
     candidates.filter((c) => {
       const fqn = qualified(c);
@@ -66,8 +124,9 @@ export function matchImports<T>(
     });
   // A single-type import shadows the package's own classes: when it names a class the
   // candidates don't include, nothing else decides either.
-  if (named.length) return matching(new Set(named));
-  for (const wanted of [new Set([join(own)]), new Set(onDemand.map(join))]) {
+  if (imported.length) return matching(new Set(imported));
+  const onDemand = importsOf(fromText).onDemand.filter((i) => !i.except.includes(name));
+  for (const wanted of [new Set([join(own)]), new Set(onDemand.map((i) => join(i.pkg)))]) {
     const matches = matching(wanted);
     if (matches.length) return matches;
   }

@@ -50,6 +50,7 @@ describe("title bar gear menu", () => {
     expect(keymap.filter((i) => i.checked).map((i) => i.label)).toEqual(["macOS"]);
     // View Mode only switches the existing modes.
     expect((items[9] as Sub).submenu.map((i) => i.action)).toEqual([
+      "view.togglePresentationMode",
       "editor.toggleZen",
       "view.toggleZenMode",
       "window.toggleFullScreen",

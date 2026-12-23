@@ -2,7 +2,7 @@
 //! kept on this computer also when a window shows a remote project.
 
 use crate::state::AppState;
-use ide_account::reviews::{OwnReview, ReportReason, ReportTarget, ReviewPage, ReviewSort};
+use ide_account::reviews::{OwnReview, ReportReason, ReportTarget, ReviewNews, ReviewPage, ReviewSort};
 use ide_account::{Account, AccountProfile, AccountSession};
 use ide_command::desktop_command;
 use ide_core::{IdeError, IdeEvent, IdeResult, RequestId};
@@ -160,6 +160,18 @@ pub async fn plugin_review_report(
     account(&state)?.report(&review, target, reason, &details).await
 }
 
+/// Reviews of the user's plugins and replies to their reviews they haven't been told about; each
+/// goes to one window only.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_review_news(state: State<'_, AppState>) -> IdeResult<Vec<ReviewNews>> {
+    match &state.account {
+        Some(account) => account.take_news().await,
+        None => Ok(Vec::new()),
+    }
+}
+
 ide_command::desktop_domain!(
     account_available,
     account_delete,
@@ -171,6 +183,7 @@ ide_command::desktop_domain!(
     account_sign_out,
     plugin_own_review,
     plugin_review_delete,
+    plugin_review_news,
     plugin_review_reply,
     plugin_review_report,
     plugin_review_save,

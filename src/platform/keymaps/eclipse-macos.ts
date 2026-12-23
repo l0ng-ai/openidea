@@ -123,6 +123,7 @@ export const eclipseMacos: Record<string, string[]> = {
   "editor.moveToPageTop": [],
   "editor.moveToPageBottom": [],
   "code.quickDocumentation": ["F2"],
+  "code.externalDocumentation": ["Shift+F2"],
   "db.quickDoc": ["F2"],
   "localHistory.recentChanges": [],
   "localHistory.showSelectionHistory": [],

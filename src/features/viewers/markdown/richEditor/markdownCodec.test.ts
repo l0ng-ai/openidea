@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getSchema } from "@tiptap/react";
+import { getSchema, type JSONContent } from "@tiptap/react";
 import {
   draftSpacing,
   markdownToTipTapDoc,
@@ -75,6 +75,40 @@ describe("Markdown <-> TipTap JSON codec", () => {
     const doc = markdownToTipTapDoc(md);
     expect(tipTapDocToMarkdown(doc, false)).toBe(md);
     expect(markdownToTipTapDoc(tipTapDocToMarkdown(doc, false))).toEqual(doc);
+  });
+
+  it("puts spaces at the edge of bold, italic, or struck text outside the delimiters", () => {
+    const bold = { type: "bold" };
+    const italic = { type: "italic" };
+    const strike = { type: "strike" };
+    const markdown = (...content: JSONContent[]) =>
+      tipTapDocToMarkdown({ type: "doc", content: [{ type: "paragraph", content }] }, false);
+
+    const typed = markdown({ type: "text", text: "Note ", marks: [bold] }, { type: "text", text: "read this" });
+    expect(typed).toBe("**Note** read this");
+    expect(markdownToTipTapDoc(typed).content?.[0]?.content?.[0]).toEqual({
+      type: "text",
+      text: "Note",
+      marks: [bold],
+    });
+    expect(
+      markdown(
+        { type: "text", text: "a" },
+        { type: "text", text: " b ", marks: [italic] },
+        { type: "text", text: "c" },
+        { type: "text", text: " d", marks: [strike] },
+      ),
+    ).toBe("a *b* c ~~d~~");
+    expect(
+      markdown(
+        { type: "text", text: "a ", marks: [bold] },
+        { type: "text", text: "b ", marks: [bold, italic] },
+        { type: "text", text: "c" },
+      ),
+    ).toBe("**a *b*** c");
+    expect(
+      markdown({ type: "text", text: "a" }, { type: "text", text: " ", marks: [bold] }, { type: "text", text: "b" }),
+    ).toBe("a b");
   });
 
   it("keeps resized images editable beside ordinary images and inside links", () => {

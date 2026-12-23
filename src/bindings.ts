@@ -2253,6 +2253,8 @@ export const commands = {
 	pluginMarket: (refresh: boolean) => typedError<MarketPlugin_Serialize[], IdeError>(__TAURI_INVOKE("plugin_market", { refresh })),
 	/**  Downloads and checks a marketplace plugin; returns the folder for the install page. */
 	pluginMarketDownload: (id: string) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_market_download", { id })),
+	/**  The screenshots of a marketplace plugin, downloaded and checked. */
+	pluginMarketScreenshots: (id: string) => typedError<PluginScreenshot[], IdeError>(__TAURI_INVOKE("plugin_market_screenshots", { id })),
 	pluginMarketUrl: () => __TAURI_INVOKE<string | null>("plugin_market_url"),
 	pluginNavigationFiles: () => typedError<NavigationFiles, IdeError>(__TAURI_INVOKE("plugin_navigation_files")),
 	pluginNavigationGoto: (doc: DocId, pos: Pos) => typedError<{
@@ -2308,6 +2310,11 @@ export const commands = {
 	pluginRenderedDoc: (path: string, language: string, style: string, start: number, end: number, text: string, html: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("plugin_rendered_doc", { path, language, style, start, end, text, html })),
 	pluginReview: (pluginId: string, view: string, mount: string, request: ReviewRequest) => typedError<ReviewReply, IdeError>(__TAURI_INVOKE("plugin_review", { pluginId, view, mount, request })),
 	pluginReviewDelete: (plugin: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_review_delete", { plugin })),
+	/**
+	 *  Reviews of the user's plugins and replies to their reviews they haven't been told about; each
+	 *  goes to one window only.
+	 */
+	pluginReviewNews: () => typedError<ReviewNews[], IdeError>(__TAURI_INVOKE("plugin_review_news")),
 	/**  Answers a review as the plugin's publisher; without a `body` the answer is deleted. */
 	pluginReviewReply: (review: string, body: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_review_reply", { review, body })),
 	/**  Reports a review, or the reply to it, to the moderators. */
@@ -2348,6 +2355,8 @@ export const commands = {
 	/**  Reads an incremental chunk of an authorized log file for a plugin run session. */
 	pluginRunLogTail: (pluginId: string, path: string, offset: number, maxBytes: number | null) => typedError<PluginLogTailChunk, IdeError>(__TAURI_INVOKE("plugin_run_log_tail", { pluginId, path, offset, maxBytes })),
 	pluginRunTargets: () => typedError<RegisteredRunTarget[], IdeError>(__TAURI_INVOKE("plugin_run_targets")),
+	/**  The screenshots of an installed plugin, from its package. */
+	pluginScreenshots: (pluginId: string) => typedError<PluginScreenshot[], IdeError>(__TAURI_INVOKE("plugin_screenshots", { pluginId })),
 	/**
 	 *  One page of `plugin_id`'s results for its search `category`. Cancellable with
 	 *  `cancel_request(request)`.
@@ -3845,6 +3854,11 @@ export const commands = {
 	webOpen: (url: string, browser: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("web_open", { url, browser })),
 	/**  Opens `html`, a page that is no file (an HTTP response), in the default browser. */
 	webOpenHtml: (html: string) => typedError<null, IdeError>(__TAURI_INVOKE("web_open_html", { html })),
+	/**
+	 *  The Sass members `doc` gets through `@use`, `@forward`, `@import` and the bundler's
+	 *  `additionalData`; those it declares itself are the language server's.
+	 */
+	webSassMembers: (doc: DocId) => typedError<SassMember[], IdeError>(__TAURI_INVOKE("web_sass_members", { doc })),
 	/**  Opens the running web IDE server in a browser, signed in with this run's access token. */
 	webServerOpen: (browser: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("web_server_open", { browser })),
 	/**
@@ -6653,6 +6667,8 @@ export type AgentTask_Deserialize = {
 	/**  Model the task runs on (its `model` setting), when known. */
 	model: string | null,
 	status: AgentStatus,
+	/**  Only a subagent is waiting for input; the task's own turn has ended. */
+	turnEnded?: boolean,
 	isolation: Isolation,
 	/**  Directory the agent works in (the worktree, or the project root). */
 	cwd: IpcPath,
@@ -6737,6 +6753,8 @@ export type AgentTask_Serialize = {
 	/**  Model the task runs on (its `model` setting), when known. */
 	model: string | null,
 	status: AgentStatus,
+	/**  Only a subagent is waiting for input; the task's own turn has ended. */
+	turnEnded?: boolean,
 	isolation: Isolation,
 	/**  Directory the agent works in (the worktree, or the project root). */
 	cwd: IpcPath,
@@ -11870,6 +11888,8 @@ export type EditorGeneralSettings = {
 	dragAndDrop?: boolean,
 	/**  When the caret moves out of view: `minimize` scrolling | `center` the caret line. */
 	caretScroll?: string,
+	/**  Lines kept visible above and below the caret when it is scrolled into view. */
+	verticalScrollOffset?: number,
 	/**  Glob patterns (`;`-separated) of files soft-wrapped when `editor.softWrap` is on. */
 	softWrapFiles?: string,
 	/**  Wrapped parts keep the original line's indent. */
@@ -14528,6 +14548,8 @@ export type IndexEntry_Deserialize = {
 	downloads?: number | null,
 	/**  What its reviews add up to, once there are enough of them. */
 	rating?: IndexRating | null,
+	/**  The manifest's `[[screenshots]]`, in a file of their own. */
+	screenshots?: ScreenshotBundle_Deserialize | null,
 	/**  Picked by the marketplace's maintainers. */
 	featured?: boolean,
 	/**
@@ -14576,6 +14598,8 @@ export type IndexEntry_Serialize = {
 	downloads: number | null,
 	/**  What its reviews add up to, once there are enough of them. */
 	rating?: IndexRating | null,
+	/**  The manifest's `[[screenshots]]`, in a file of their own. */
+	screenshots?: ScreenshotBundle_Serialize | null,
 	/**  Picked by the marketplace's maintainers. */
 	featured: boolean,
 	/**
@@ -14596,6 +14620,24 @@ export type IndexRating = {
 export type IndexScan = {
 	id: TaskId,
 	paused: boolean,
+};
+
+export type IndexScreenshot = IndexScreenshot_Serialize | IndexScreenshot_Deserialize;
+
+export type IndexScreenshot_Deserialize = {
+	/**  Its name in the bundle. */
+	file: string,
+	alt: string,
+	/**  Localized `alt` keyed by BCP 47 language tag. */
+	altLocales?: { [key in string]: string },
+};
+
+export type IndexScreenshot_Serialize = {
+	/**  Its name in the bundle. */
+	file: string,
+	alt: string,
+	/**  Localized `alt` keyed by BCP 47 language tag. */
+	altLocales?: { [key in string]: string },
 };
 
 export type IndexStatus = IndexStatus_Serialize | IndexStatus_Deserialize;
@@ -18530,6 +18572,8 @@ export type PluginInfo = {
 	changeNotes: string | null,
 	changeNotesLocales?: { [key in string]: string },
 	icon: PluginIcon | null,
+	/**  How many screenshots its package has. */
+	screenshots?: number,
 	/**  The Java agent this plugin declares, and whether it is still approved. */
 	javaAgent: PluginJavaAgent | null,
 	source: PluginSource,
@@ -18672,6 +18716,16 @@ export type PluginRunTarget = {
 	workdirArgs: string[],
 	containerRoot: string | null,
 	commands: PluginCommandOverride[],
+};
+
+/**  A screenshot to show. */
+export type PluginScreenshot = {
+	mime: string,
+	/**  The file, base64. */
+	data: string,
+	alt: string,
+	/**  Localized `alt` keyed by BCP 47 language tag. */
+	altLocales: { [key in string]: string },
 };
 
 export type PluginSearchItem = {
@@ -20418,6 +20472,21 @@ export type ReviewModel = {
 	status: string | null,
 };
 
+/**  Something about the user's plugins or reviews they haven't been told yet. */
+export type ReviewNews = {
+	kind: ReviewNewsKind,
+	/**  The plugin's id. */
+	plugin: string,
+	/**  The name of whoever wrote it. */
+	from: string,
+};
+
+export type ReviewNewsKind = 
+/**  Somebody reviewed a plugin the user publishes. */
+"review" | 
+/**  A publisher replied to the user's review. */
+"reply";
+
 export type ReviewPage = {
 	rating: PluginRating,
 	reviews: PluginReview[],
@@ -20889,6 +20958,20 @@ export type RustSettings = {
 	rustfmtArgs?: string,
 };
 
+/**  A function, mixin or variable a Sass stylesheet gets from another file. */
+export type SassMember = {
+	kind: SassMemberKind,
+	/**  A variable's name has no `$`. */
+	name: string,
+	/**  What it is reached through (`utils` in `utils.calcSize()`); `None` when it is named directly. */
+	namespace: string | null,
+	/**  The parameters of a function or mixin, or a variable's value. */
+	detail: string,
+	location: Location,
+};
+
+export type SassMemberKind = "function" | "mixin" | "variable";
+
 /**  Input payload for creating or updating an [`AgentAutomation`]. */
 export type SaveAutomationInput = SaveAutomationInput_Serialize | SaveAutomationInput_Deserialize;
 
@@ -21062,6 +21145,36 @@ export type ScopeFiles = {
 	paths: IpcPath[],
 	/**  More files than `limit` matched; `paths` holds the first ones. */
 	truncated: boolean,
+};
+
+/**
+ *  A plugin version's screenshots: a zip the IDE reads when the listing is opened, so the
+ *  index stays small and nothing is requested from the author's site.
+ */
+export type ScreenshotBundle = ScreenshotBundle_Serialize | ScreenshotBundle_Deserialize;
+
+/**
+ *  A plugin version's screenshots: a zip the IDE reads when the listing is opened, so the
+ *  index stays small and nothing is requested from the author's site.
+ */
+export type ScreenshotBundle_Deserialize = {
+	/**  Relative to the index, or an absolute URL. */
+	download: string,
+	/**  SHA-256 of the file, hex. */
+	sha256: string,
+	images: IndexScreenshot_Deserialize[],
+};
+
+/**
+ *  A plugin version's screenshots: a zip the IDE reads when the listing is opened, so the
+ *  index stays small and nothing is requested from the author's site.
+ */
+export type ScreenshotBundle_Serialize = {
+	/**  Relative to the index, or an absolute URL. */
+	download: string,
+	/**  SHA-256 of the file, hex. */
+	sha256: string,
+	images: IndexScreenshot_Serialize[],
 };
 
 /**  One installed interpreter / toolchain. */

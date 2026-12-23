@@ -131,6 +131,7 @@ export function lineCommentStyleFor(
 }
 
 export const MAX_CODE_INSIGHT_FILE_SIZE_MB = 50;
+export const MAX_VERTICAL_SCROLL_OFFSET = 100;
 
 export const EDITOR_EXTRA_DEFAULTS = {
   maxCodeInsightFileSizeMb: 5,
@@ -162,6 +163,8 @@ export const EDITOR_EXTRA_DEFAULTS = {
     markdownImageNamePattern: "image-{timestamp}",
     dragAndDrop: true,
     caretScroll: "minimize",
+    /** Lines kept visible above and below the caret when it is scrolled into view. */
+    verticalScrollOffset: 0,
     softWrapFiles: "*.md; *.txt; *.rst; *.adoc",
     softWrapIndent: true,
     scrollPastEnd: false,
@@ -209,6 +212,8 @@ export const EDITOR_EXTRA_DEFAULTS = {
     documentationDelay: 500,
     parameterInfo: true,
     parameterInfoDelay: 1000,
+    /** Parameter Info › Show full method signatures: the name and return type along with the parameters. */
+    showFullMethodSignatures: false,
   },
   autoImport: { addUnambiguous: false, optimizeOnTheFly: false, importsOnPaste: "ask" as "ask" | "always" | "never" },
   folding: {
@@ -425,6 +430,10 @@ export function validateEditorExtras(raw: unknown): EditorExtras {
     out.maxCodeInsightFileSizeMb = EDITOR_EXTRA_DEFAULTS.maxCodeInsightFileSizeMb;
   }
   if (!["active", "all"].includes(out.general.wheelZoomScope)) out.general.wheelZoomScope = "active";
+  out.general.verticalScrollOffset = Math.min(
+    MAX_VERTICAL_SCROLL_OFFSET,
+    Math.max(0, Math.round(out.general.verticalScrollOffset)),
+  );
   if (!["ask", "always", "never"].includes(out.autoImport.importsOnPaste)) out.autoImport.importsOnPaste = "ask";
   if (!["above", "caret", "trim"].includes(out.smartKeys.linePasteMode)) out.smartKeys.linePasteMode = "above";
   if (!["hover", "always"].includes(out.folding.outlineVisibility)) out.folding.outlineVisibility = "hover";

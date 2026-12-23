@@ -1017,6 +1017,7 @@ mod tests {
                 "window.previous",
                 "window.toggleFullScreen",
                 "view.toggleTheme",
+                "view.togglePresentationMode",
                 "editor.toggleZen",
                 "view.toggleZenMode",
                 "view.toggleToolbar",

@@ -69,6 +69,24 @@ export function trimPrompt(lines: readonly string[]): string[] {
 }
 
 /**
+ * The commands of a `console` block, a recorded session: where its commands have a `$` prompt, the
+ * other lines are what they printed. A command goes on after a trailing backslash (the next line may
+ * have the shell's `>` prompt) and through its here-document.
+ */
+function sessionCommands(lines: readonly string[]): readonly string[] {
+  if (!lines.some((l) => PROMPT.test(l))) return lines;
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!PROMPT.test(lines[i]!)) continue;
+    out.push(lines[i]!);
+    const end = heredocEnd(lines, i, stripComment(lines[i]!));
+    while (i < end) out.push(lines[++i]!);
+    while (end < 0 && lines[i]!.endsWith("\\") && i + 1 < lines.length) out.push(lines[++i]!.replace(/^> ?/, ""));
+  }
+  return out;
+}
+
+/**
  * The runnable places of Markdown `text`: shell code blocks (on their opening fence)
  * and code block lines `accepts` recognizes as commands.
  */
@@ -87,7 +105,9 @@ export function markdownCommands(text: string, accepts: (line: string) => boolea
     while (end < lines.length && !close.test(lines[end]!)) end++;
     const body = lines.slice(i + 1, end).map((l) => l.replace(/\r$/, "").replace(indent, ""));
     if (SHELL.has(language) || POWERSHELL.has(language)) {
-      const commands = POWERSHELL.has(language) ? body.filter((l) => l.trim()) : trimPrompt(body);
+      const commands = POWERSHELL.has(language)
+        ? body.filter((l) => l.trim())
+        : trimPrompt(language === "console" ? sessionCommands(body) : body);
       if (commands.length) out.push({ kind: "block", name: `block:${i}`, line: i, lines: commands });
     }
     body.forEach((raw, k) => {

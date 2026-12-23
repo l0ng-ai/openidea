@@ -97,6 +97,8 @@ interface HierarchyState {
   /** Method hierarchy: node id → whether its class defines the method (absent: not known yet, or undecidable). */
   presence: ReadonlyMap<string, MethodPresence>;
   loading: boolean;
+  /** True while Expand All is loading levels; its toolbar button is disabled meanwhile. */
+  expandingAll: boolean;
   /** Ids of the expanded nodes, so a tab shown again keeps its tree open. */
   expanded: readonly string[];
   /** Bumped per (re)query so stale responses are dropped and the tree resets. */
@@ -131,6 +133,7 @@ export const useHierarchy = create<HierarchyState>(() => ({
   notes: new Map(),
   presence: new Map(),
   loading: false,
+  expandingAll: false,
   expanded: [ROOT_ID],
   generation: 0,
   tabs: [],
@@ -159,7 +162,7 @@ function openTab() {
   cancelInflight();
   if (current && !current.pinned) {
     // The replaced tree's late answers must not set the new root.
-    useHierarchy.setState({ generation: s.generation + 1 });
+    useHierarchy.setState({ generation: s.generation + 1, expandingAll: false });
     return;
   }
   const id = ++tabSeq;
@@ -175,6 +178,7 @@ function openTab() {
     notes: new Map(),
     presence: new Map(),
     loading: false,
+    expandingAll: false,
     expanded: [ROOT_ID],
     generation: s.generation + 1,
   });
@@ -190,6 +194,7 @@ export function selectHierarchyTab(id: number) {
   useHierarchy.setState({
     ...next,
     loading: false,
+    expandingAll: false,
     generation: s.generation + 1,
     active: id,
     tabs: s.tabs.map((t) => (t.id === s.active ? { ...t, saved: saved(s) } : t.id === id ? { ...t, saved: null } : t)),
@@ -230,6 +235,7 @@ let lastTurn = 0;
 const inflight = new Set<RequestId>();
 
 function cancelInflight() {
+  abortExpandAll();
   for (const request of inflight) void commands.cancelRequest(request).catch(() => {});
   inflight.clear();
 }
@@ -245,6 +251,7 @@ export function resetHierarchy() {
     notes: new Map(),
     presence: new Map(),
     loading: false,
+    expandingAll: false,
     expanded: [ROOT_ID],
     generation: s.generation + 1,
     tabs: [],
@@ -420,6 +427,7 @@ async function loadRoot(quiet = false): Promise<RootResult> {
     notes: new Map(),
     presence: new Map(),
     loading: true,
+    expandingAll: false,
     expanded: [ROOT_ID],
   });
   try {
@@ -606,6 +614,179 @@ function background(): Promise<void> {
       off();
       resolve();
     });
+  });
+}
+
+/** Most levels one Expand All batch loads, so a pathologically large hierarchy stops early. */
+export const MAX_EXPAND_ALL_LOADS = 500;
+const EXPAND_ALL_CONCURRENCY = 4;
+
+export interface ExpandAllOptions {
+  /** Only nodes this accepts are opened, and only their levels loaded (the active scope filter). */
+  visible?: (node: HierarchyNode) => boolean;
+  /** Most levels to load in this batch; defaults to `MAX_EXPAND_ALL_LOADS`. */
+  maxLoads?: number;
+}
+
+/** Ids of every node in the loaded part of the tree, parents before their children. */
+export function collectAllNodeIds(children: ReadonlyMap<string, readonly HierarchyNode[]>): string[] {
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  const queue: HierarchyNode[] = [];
+  const push = (level: readonly HierarchyNode[] | undefined) => {
+    if (!level) return;
+    for (const node of level) queue.push(node);
+  };
+  push(children.get(ROOT_ID));
+  for (let i = 0; i < queue.length; i++) {
+    const node = queue[i]!;
+    if (seen.has(node.id)) continue;
+    seen.add(node.id);
+    ids.push(node.id);
+    push(children.get(node.id));
+  }
+  return ids;
+}
+
+/**
+ * Ids of the nodes Expand All opens in the loaded tree: the root when its level has children,
+ * then every node whose level has children or has not loaded yet. Loaded leaves and recursion
+ * leaves are left out.
+ */
+export function expandableNodeIds(children: ReadonlyMap<string, readonly HierarchyNode[]>): string[] {
+  const ids: string[] = [];
+  const rootLevel = children.get(ROOT_ID);
+  if (!rootLevel?.length) return ids;
+  const seen = new Set<string>([ROOT_ID]);
+  ids.push(ROOT_ID);
+  const queue: HierarchyNode[] = [];
+  const push = (level: readonly HierarchyNode[] | undefined) => {
+    if (!level) return;
+    for (const node of level) queue.push(node);
+  };
+  push(rootLevel);
+  for (let i = 0; i < queue.length; i++) {
+    const node = queue[i]!;
+    if (seen.has(node.id) || node.recursion) continue;
+    seen.add(node.id);
+    const level = children.get(node.id);
+    if (level?.length === 0) continue;
+    ids.push(node.id);
+    push(level);
+  }
+  return ids;
+}
+
+interface ExpandBatch {
+  generation: number;
+  cancelled: boolean;
+}
+
+let expandBatch: ExpandBatch | null = null;
+
+function abortExpandAll() {
+  if (!expandBatch) return;
+  expandBatch.cancelled = true;
+  expandBatch = null;
+}
+
+/** Stops an Expand All batch still loading: no further levels load or open. */
+export function cancelExpandAll() {
+  abortExpandAll();
+  if (useHierarchy.getState().expandingAll) useHierarchy.setState({ expandingAll: false });
+}
+
+/** Collapses every level; the root stays shown. */
+export function collapseAllHierarchy() {
+  cancelExpandAll();
+  useHierarchy.setState({ expanded: [] });
+}
+
+async function runExpandAll(batch: ExpandBatch, options: ExpandAllOptions): Promise<void> {
+  const generation = batch.generation;
+  const visible = options.visible;
+  const maxLoads = Math.max(0, options.maxLoads ?? MAX_EXPAND_ALL_LOADS);
+  const active = () => !batch.cancelled && expandBatch === batch && useHierarchy.getState().generation === generation;
+  const scanned = new Set<string>();
+  const pending: HierarchyNode[] = [];
+  const pendingIds = new Set<string>();
+  let toExpand: string[] = [];
+  let loads = 0;
+
+  const flushExpanded = () => {
+    if (!toExpand.length || !active()) return;
+    const ids = toExpand;
+    toExpand = [];
+    useHierarchy.setState((s) => ({ expanded: [...new Set([...s.expanded, ...ids])] }));
+  };
+
+  /** Scans loaded levels under `start` breadth-first, collecting nodes to open and levels to load. */
+  const scan = (start: readonly string[]) => {
+    const s = useHierarchy.getState();
+    const work = [...start];
+    for (let i = 0; i < work.length; i++) {
+      const id = work[i]!;
+      if (scanned.has(id)) continue;
+      scanned.add(id);
+      const level = s.children.get(id);
+      if (level === undefined) continue;
+      const shown = visible
+        ? level.filter((node) => !node.recursion && visible(node))
+        : level.filter((node) => !node.recursion);
+      if (shown.length) toExpand.push(id);
+      for (const node of shown) {
+        if (s.failed.has(node.id)) continue;
+        if (s.children.has(node.id)) work.push(node.id);
+        else if (!pendingIds.has(node.id)) {
+          pendingIds.add(node.id);
+          pending.push(node);
+        }
+      }
+    }
+  };
+
+  scan([ROOT_ID]);
+  flushExpanded();
+
+  while (pending.length && loads < maxLoads) {
+    if (!active()) return;
+    const wave: HierarchyNode[] = [];
+    while (pending.length && wave.length < EXPAND_ALL_CONCURRENCY && loads + wave.length < maxLoads) {
+      const node = pending.shift()!;
+      const s = useHierarchy.getState();
+      if (s.failed.has(node.id)) continue;
+      if (s.children.has(node.id)) {
+        scan([node.id]);
+        continue;
+      }
+      wave.push(node);
+    }
+    flushExpanded();
+    if (!wave.length) continue;
+    loads += wave.length;
+    // oxlint-disable-next-line no-await-in-loop -- each wave of 4 levels is scanned before the next is loaded, so loads stay breadth-first and a cancel stops between waves
+    await Promise.all(wave.map((node) => loadChildren(node)));
+    if (!active()) return;
+    scan(wave.map((node) => node.id));
+    flushExpanded();
+  }
+}
+
+/**
+ * Opens every level of the tree, loading the levels that have not loaded yet (Expand All).
+ * A click while a batch is loading is ignored; a replaced tree or Collapse All stops the batch.
+ */
+export function expandAllHierarchy(options: ExpandAllOptions = {}): Promise<void> {
+  const start = useHierarchy.getState();
+  if (!start.root || start.children.get(ROOT_ID) === undefined) return Promise.resolve();
+  if (expandBatch && !expandBatch.cancelled && expandBatch.generation === start.generation) return Promise.resolve();
+  const batch: ExpandBatch = { generation: start.generation, cancelled: false };
+  expandBatch = batch;
+  useHierarchy.setState({ expandingAll: true });
+  return runExpandAll(batch, options).finally(() => {
+    if (expandBatch !== batch) return;
+    expandBatch = null;
+    if (useHierarchy.getState().generation === batch.generation) useHierarchy.setState({ expandingAll: false });
   });
 }
 
