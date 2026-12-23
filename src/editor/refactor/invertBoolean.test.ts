@@ -95,17 +95,13 @@ describe("catalog entry", () => {
       kind: null,
     });
     expect(entry!.reason(false)).toBe("Caret should be on a boolean variable, parameter, attribute or method");
-    expect(entry!.reason(true)).toBe(
-      "Selected code should contain a boolean variable, parameter, attribute or method",
-    );
+    expect(entry!.reason(true)).toBe("Selected code should contain a boolean variable, parameter, attribute or method");
   });
 });
 
 describe("Invert Boolean planner", () => {
   it("flips a variable, its not uses and comparisons with boolean literals", () => {
-    const result = inverted(
-      "|flag = False\nif not flag:\n    pass\nif flag == True:\n    pass\n",
-    );
+    const result = inverted("|flag = False\nif not flag:\n    pass\nif flag == True:\n    pass\n");
     expect(result.target).toEqual({ kind: "variable", name: "flag" });
     expect(result.text).toBe("flag = True\nif flag:\n    pass\nif flag != True:\n    pass\n");
   });
@@ -113,42 +109,33 @@ describe("Invert Boolean planner", () => {
   it("negates and/or and conditional uses with the least parentheses", () => {
     expect(
       inverted("|flag = True\nother = False\nif flag and other:\n    pass\nresult = 1 if flag else 2\n").text,
-    ).toBe(
-      "flag = False\nother = False\nif not flag and other:\n    pass\nresult = 1 if not flag else 2\n",
-    );
+    ).toBe("flag = False\nother = False\nif not flag and other:\n    pass\nresult = 1 if not flag else 2\n");
   });
 
   it("parenthesizes uses where not cannot bind directly", () => {
-    expect(inverted("|flag = True\nvalue = flag + 1\n").text).toBe(
-      "flag = False\nvalue = (not flag) + 1\n",
-    );
+    expect(inverted("|flag = True\nvalue = flag + 1\n").text).toBe("flag = False\nvalue = (not flag) + 1\n");
   });
 
   it("keeps self-referential writes equivalent", () => {
-    expect(
-      inverted("|flag = False\nflag = not flag\nif flag:\n    pass\n").text,
-    ).toBe("flag = True\nflag = not flag\nif not flag:\n    pass\n");
+    expect(inverted("|flag = False\nflag = not flag\nif flag:\n    pass\n").text).toBe(
+      "flag = True\nflag = not flag\nif not flag:\n    pass\n",
+    );
   });
 
   it("uses a bool annotation when the initializer cannot be typed from syntax", () => {
-    expect(
-      inverted("|flag: bool = compute()\nif flag:\n    pass\n").text,
-    ).toBe("flag: bool = not compute()\nif not flag:\n    pass\n");
+    expect(inverted("|flag: bool = compute()\nif flag:\n    pass\n").text).toBe(
+      "flag: bool = not compute()\nif not flag:\n    pass\n",
+    );
   });
 
   it("resolves a target from a selected declaration", () => {
-    const result = invertedSelection(
-      "flag: bool = compute()\nif flag:\n    pass\n",
-      "flag: bool = compute()",
-    );
+    const result = invertedSelection("flag: bool = compute()\nif flag:\n    pass\n", "flag: bool = compute()");
     expect(result.target).toEqual({ kind: "variable", name: "flag" });
     expect(result.text).toBe("flag: bool = not compute()\nif not flag:\n    pass\n");
   });
 
   it("refuses mixed, unknown or mutated variable values", () => {
-    expect(
-      invertBooleanPlan(caretState("|flag = True\nflag = compute()\nif flag:\n    pass\n")),
-    ).toBeNull();
+    expect(invertBooleanPlan(caretState("|flag = True\nflag = compute()\nif flag:\n    pass\n"))).toBeNull();
     expect(invertBooleanPlan(caretState("|flag = 1\nif flag:\n    pass\n"))).toBeNull();
     expect(invertBooleanPlan(caretState("|flag = True\nflag += 1\nif flag:\n    pass\n"))).toBeNull();
     expect(invertBooleanPlan(caretState("|flag = True\ndel flag\n"))).toBeNull();
@@ -156,38 +143,31 @@ describe("Invert Boolean planner", () => {
 
   it("inverts an annotated parameter and the argument at its call sites", () => {
     const result = inverted(
-      "def set_flag(|flag: bool) -> None:\n    if flag:\n        print(\"on\")\n\nset_flag(True)\n",
+      'def set_flag(|flag: bool) -> None:\n    if flag:\n        print("on")\n\nset_flag(True)\n',
     );
     expect(result.target).toEqual({ kind: "parameter", name: "flag" });
     expect(result.text).toBe(
-      "def set_flag(flag: bool) -> None:\n    if not flag:\n        print(\"on\")\n\nset_flag(False)\n",
+      'def set_flag(flag: bool) -> None:\n    if not flag:\n        print("on")\n\nset_flag(False)\n',
     );
   });
 
   it("inverts a parameter with a boolean default and all matching call arguments", () => {
     expect(
-      inverted("def apply(|flag=False):\n    if flag:\n        return 1\n    return 0\n\napply()\napply(True)\n")
-        .text,
-    ).toBe(
-      "def apply(flag=True):\n    if not flag:\n        return 1\n    return 0\n\napply()\napply(False)\n",
-    );
+      inverted("def apply(|flag=False):\n    if flag:\n        return 1\n    return 0\n\napply()\napply(True)\n").text,
+    ).toBe("def apply(flag=True):\n    if not flag:\n        return 1\n    return 0\n\napply()\napply(False)\n");
   });
 
   it("infers an unannotated parameter from consistent boolean call arguments", () => {
     expect(
-      inverted(
-        "def choose(|flag):\n    if flag:\n        return \"yes\"\n    return \"no\"\n\nchoose(False)\n",
-      ).text,
-    ).toBe(
-      "def choose(flag):\n    if not flag:\n        return \"yes\"\n    return \"no\"\n\nchoose(True)\n",
-    );
+      inverted('def choose(|flag):\n    if flag:\n        return "yes"\n    return "no"\n\nchoose(False)\n').text,
+    ).toBe('def choose(flag):\n    if not flag:\n        return "yes"\n    return "no"\n\nchoose(True)\n');
     expect(
-      invertBooleanPlan(caretState("def choose(|flag):\n    if flag:\n        return \"yes\"\n    return \"no\"\n")),
+      invertBooleanPlan(caretState('def choose(|flag):\n    if flag:\n        return "yes"\n    return "no"\n')),
     ).toBeNull();
     expect(
       invertBooleanPlan(
         caretState(
-          "def choose(|flag):\n    if flag:\n        return \"yes\"\n    return \"no\"\n\nchoose(True)\nchoose(1)\n",
+          'def choose(|flag):\n    if flag:\n        return "yes"\n    return "no"\n\nchoose(True)\nchoose(1)\n',
         ),
       ),
     ).toBeNull();
@@ -264,29 +244,21 @@ describe("Invert Boolean planner", () => {
   });
 
   it("inverts an annotated function's returns and call uses", () => {
-    const result = inverted(
-      "def |is_ready() -> bool:\n    return True\n\nif is_ready():\n    print(\"ready\")\n",
-    );
+    const result = inverted('def |is_ready() -> bool:\n    return True\n\nif is_ready():\n    print("ready")\n');
     expect(result.target).toEqual({ kind: "function", name: "is_ready" });
-    expect(result.text).toBe(
-      "def is_ready() -> bool:\n    return False\n\nif not is_ready():\n    print(\"ready\")\n",
-    );
+    expect(result.text).toBe('def is_ready() -> bool:\n    return False\n\nif not is_ready():\n    print("ready")\n');
   });
 
   it("infers a function from comparison returns and negates its call target", () => {
-    const result = inverted(
-      "def is_even(n):\n    return n % 2 == 0\n\nvalue = |is_even(4)\n",
-    );
+    const result = inverted("def is_even(n):\n    return n % 2 == 0\n\nvalue = |is_even(4)\n");
     expect(result.target).toEqual({ kind: "function", name: "is_even" });
-    expect(result.text).toBe(
-      "def is_even(n):\n    return n % 2 != 0\n\nvalue = not is_even(4)\n",
-    );
+    expect(result.text).toBe("def is_even(n):\n    return n % 2 != 0\n\nvalue = not is_even(4)\n");
   });
 
   it("infers a function from boolean call-site context", () => {
-    expect(
-      inverted("def |lookup():\n    return get_value()\n\nif lookup():\n    pass\n").text,
-    ).toBe("def lookup():\n    return not get_value()\n\nif not lookup():\n    pass\n");
+    expect(inverted("def |lookup():\n    return get_value()\n\nif lookup():\n    pass\n").text).toBe(
+      "def lookup():\n    return not get_value()\n\nif not lookup():\n    pass\n",
+    );
   });
 
   it("inverts a boolean method and a self method call", () => {
@@ -307,18 +279,13 @@ describe("Invert Boolean planner", () => {
     ).toBe(
       "async def is_ready() -> bool:\n    return False\n\nasync def main() -> None:\n    if not await is_ready():\n        pass\n",
     );
-    expect(
-      invertBooleanPlan(
-        caretState("async def |is_ready() -> bool:\n    return True\n\nis_ready()\n"),
-      ),
-    ).toBeNull();
+    expect(invertBooleanPlan(caretState("async def |is_ready() -> bool:\n    return True\n\nis_ready()\n"))).toBeNull();
   });
 
   it("does not split lambda parameter commas when parsing a call argument", () => {
     expect(
-      inverted(
-        "def apply(fn, |flag: bool) -> None:\n    if flag:\n        pass\n\napply(lambda x, y: x and y, True)\n",
-      ).text,
+      inverted("def apply(fn, |flag: bool) -> None:\n    if flag:\n        pass\n\napply(lambda x, y: x and y, True)\n")
+        .text,
     ).toBe(
       "def apply(fn, flag: bool) -> None:\n    if not flag:\n        pass\n\napply(lambda x, y: x and y, False)\n",
     );
@@ -473,26 +440,16 @@ describe("Invert Boolean planner", () => {
   });
 
   it("does not fall back to the enclosing bool function from a non-invertible parameter", () => {
-    expect(
-      invertBooleanPlan(caretState("def desc(|name: str) -> bool:\n    return len(name) > 0\n")),
-    ).toBeNull();
-    expect(
-      invertBooleanPlan(caretState("def desc(name: |str) -> bool:\n    return len(name) > 0\n")),
-    ).toBeNull();
-    expect(
-      invertBooleanPlan(caretState("def desc(|name) -> bool:\n    return len(name) > 0\n")),
-    ).toBeNull();
-    expect(
-      invertBooleanPlan(caretState("def desc(|*args) -> bool:\n    return len(args) > 0\n")),
-    ).toBeNull();
+    expect(invertBooleanPlan(caretState("def desc(|name: str) -> bool:\n    return len(name) > 0\n"))).toBeNull();
+    expect(invertBooleanPlan(caretState("def desc(name: |str) -> bool:\n    return len(name) > 0\n"))).toBeNull();
+    expect(invertBooleanPlan(caretState("def desc(|name) -> bool:\n    return len(name) > 0\n"))).toBeNull();
+    expect(invertBooleanPlan(caretState("def desc(|*args) -> bool:\n    return len(args) > 0\n"))).toBeNull();
   });
 
   it("does not fall back to the enclosing bool function from a selected parameter", () => {
     const doc = "def desc(name: str) -> bool:\n    return len(name) > 0\n";
     const start = doc.indexOf("name");
-    expect(
-      invertBooleanPlan(makeState(doc, { anchor: start, head: start + "name: str".length })),
-    ).toBeNull();
+    expect(invertBooleanPlan(makeState(doc, { anchor: start, head: start + "name: str".length }))).toBeNull();
     const withParens = doc.indexOf("(name: str)");
     expect(
       invertBooleanPlan(makeState(doc, { anchor: withParens, head: withParens + "(name: str)".length })),
@@ -516,9 +473,7 @@ describe("Invert Boolean planner", () => {
   });
 
   it("refuses a boolean used as a decorator target", () => {
-    expect(
-      invertBooleanPlan(caretState("|flag = False\n\n@flag\ndef run():\n    pass\n")),
-    ).toBeNull();
+    expect(invertBooleanPlan(caretState("|flag = False\n\n@flag\ndef run():\n    pass\n"))).toBeNull();
   });
 
   it("refuses to invert a function passed to or used as a decorator", () => {
@@ -528,9 +483,7 @@ describe("Invert Boolean planner", () => {
       ),
     ).toBeNull();
     expect(
-      invertBooleanPlan(
-        caretState("def |is_ready() -> bool:\n    return True\n\n@is_ready\ndef run():\n    pass\n"),
-      ),
+      invertBooleanPlan(caretState("def |is_ready() -> bool:\n    return True\n\n@is_ready\ndef run():\n    pass\n")),
     ).toBeNull();
   });
 
@@ -595,10 +548,7 @@ describe("Invert Boolean command", () => {
     const rust = mount("flag = |True\n", { ...ctx, path: "/p/m.rs", language: "rust", uiMode: "Rust" });
     expect(canInvertBoolean(rust)).toBe(false);
     await invertBoolean(rust);
-    expect(showHint).toHaveBeenCalledWith(
-      rust,
-      "Cannot perform refactoring. Invert Boolean is not supported for Rust",
-    );
+    expect(showHint).toHaveBeenCalledWith(rust, "Cannot perform refactoring. Invert Boolean is not supported for Rust");
   });
 
   it("explains why an unresolved member or decorator use refuses the refactoring", async () => {

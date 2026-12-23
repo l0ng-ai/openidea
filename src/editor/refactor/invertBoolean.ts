@@ -758,16 +758,14 @@ function parseArgList(analysis: Analysis, argList: SyntaxNode): ArgSegmentInfo[]
         const children = directChildren(namedExpression);
         const op = children.find((child) => child.name === "AssignOp");
         walrusTargetNode = op
-          ? children.find((child) => child.name === "VariableName" && child.to <= op.from) ?? null
+          ? (children.find((child) => child.name === "VariableName" && child.to <= op.from) ?? null)
           : null;
       }
       let valueFrom: number;
       let valueTo: number;
       let valueNodes: SyntaxNode[];
       if (keywordName && keywordOp) {
-        valueNodes = nodes
-          .filter((node) => node.from >= keywordOp.to)
-          .sort((a, b) => a.from - b.from);
+        valueNodes = nodes.filter((node) => node.from >= keywordOp.to).sort((a, b) => a.from - b.from);
         if (valueNodes.length) {
           valueFrom = valueNodes[0]!.from;
           valueTo = valueNodes[valueNodes.length - 1]!.to;
@@ -1355,12 +1353,7 @@ function classBases(analysis: Analysis, cls: ClassInfo): ClassInfo[] {
   return out;
 }
 
-function classExtends(
-  analysis: Analysis,
-  cls: ClassInfo,
-  ancestor: SyntaxNode,
-  seen = new Set<string>(),
-): boolean {
+function classExtends(analysis: Analysis, cls: ClassInfo, ancestor: SyntaxNode, seen = new Set<string>()): boolean {
   if (key(cls.node) === key(ancestor)) return true;
   if (seen.has(cls.key)) return false;
   seen.add(cls.key);
@@ -1606,10 +1599,7 @@ function comparisonSide(
   return { binary: parent, op: parts.op, opFrom: first.from, opTo: last.to, other };
 }
 
-function directNotInfo(
-  analysis: Analysis,
-  occurrence: SyntaxNode,
-): { unary: SyntaxNode; side: SyntaxNode } | null {
+function directNotInfo(analysis: Analysis, occurrence: SyntaxNode): { unary: SyntaxNode; side: SyntaxNode } | null {
   const side = climbParens(occurrence);
   const parent = side.parent;
   if (!parent || parent.name !== "UnaryExpression") return null;
@@ -1665,9 +1655,7 @@ function isInUpdateTarget(node: SyntaxNode): boolean {
     const children = directChildren(parent);
     const op = children.find((child) => child.name === "UpdateOp");
     if (!op) return false;
-    return children.some(
-      (child) => child.to <= op.from && child.from === node.from && child.to === node.to,
-    );
+    return children.some((child) => child.to <= op.from && child.from === node.from && child.to === node.to);
   }
   return false;
 }
@@ -1826,10 +1814,7 @@ function memberOccurrenceStatus(analysis: Analysis, member: SyntaxNode): "value"
   return "value";
 }
 
-function isComparisonOperator(
-  state: EditorState,
-  parts: { opNodes: SyntaxNode[]; op: string },
-): boolean {
+function isComparisonOperator(state: EditorState, parts: { opNodes: SyntaxNode[]; op: string }): boolean {
   if (COMPARE_OPS.has(parts.op)) return true;
   if (parts.opNodes.length < 2) return false;
   return parts.opNodes.every((node) => {
@@ -1882,11 +1867,7 @@ function resolveConstructorClass(analysis: Analysis, call: SyntaxNode): ClassInf
 }
 
 /** Whether `node` evaluates to a class object rather than an instance; null when unknown. */
-function isClassObjectExpression(
-  analysis: Analysis,
-  node: SyntaxNode,
-  seen = new Set<string>(),
-): boolean | null {
+function isClassObjectExpression(analysis: Analysis, node: SyntaxNode, seen = new Set<string>()): boolean | null {
   const state = analysis.state;
   const inner = unwrapParenNode(node);
   if (inner.name === "VariableName") {
@@ -2070,9 +2051,7 @@ function isBooleanExpr(analysis: Analysis, node: SyntaxNode, ctx: BooleanContext
       (child) => !isToken(state, child, "if") && !isToken(state, child, "else"),
     );
     return (
-      children.length === 3 &&
-      isBooleanExpr(analysis, children[0]!, ctx) &&
-      isBooleanExpr(analysis, children[2]!, ctx)
+      children.length === 3 && isBooleanExpr(analysis, children[0]!, ctx) && isBooleanExpr(analysis, children[2]!, ctx)
     );
   }
   if (node.name === "NamedExpression") {
@@ -2285,11 +2264,7 @@ function substituteOccurrences(analysis: Analysis, range: Range, occurrences: Sy
   return out;
 }
 
-function negateRange(
-  analysis: Analysis,
-  range: Range,
-  occurrences: SyntaxNode[],
-): string | null {
+function negateRange(analysis: Analysis, range: Range, occurrences: SyntaxNode[]): string | null {
   const raw = analysis.state.sliceDoc(range.from, range.to);
   if (containsComment(raw)) return null;
   const substituted = substituteOccurrences(analysis, range, occurrences);
@@ -2736,9 +2711,7 @@ function planVariableTarget(analysis: Analysis, binding: Binding): InvertBoolean
     binding.annotationBool ||
     (binding.writes.length > 0 &&
       binding.writes.every(
-        (write) =>
-          write.annotationBool ||
-          (!!write.rhsNode && isBooleanExpr(analysis, write.rhsNode, ctx)),
+        (write) => write.annotationBool || (!!write.rhsNode && isBooleanExpr(analysis, write.rhsNode, ctx)),
       ));
   if (!evidence) return null;
   const ranges: Range[] = binding.writes.map((write) => ({ from: write.rhsFrom, to: write.rhsTo }));
@@ -2831,18 +2804,12 @@ function planParameterTarget(
   let evidence = binding.annotationBool || param.annotationBool;
   if (!evidence) {
     const defaultProven =
-      param.defaultFrom === null ||
-      (!!param.defaultNode && isBooleanExpr(analysis, param.defaultNode, ctx));
+      param.defaultFrom === null || (!!param.defaultNode && isBooleanExpr(analysis, param.defaultNode, ctx));
     const writesProven = binding.writes.every(
-      (write) =>
-        write.annotationBool ||
-        (!!write.rhsNode && isBooleanExpr(analysis, write.rhsNode, ctx)),
+      (write) => write.annotationBool || (!!write.rhsNode && isBooleanExpr(analysis, write.rhsNode, ctx)),
     );
-    const argumentsProven = mappedValues.every(
-      (value) => !!value && isBooleanExpr(analysis, value, ctx),
-    );
-    const typedSource =
-      param.defaultFrom !== null || binding.writes.length > 0 || mappedArguments.length > 0;
+    const argumentsProven = mappedValues.every((value) => !!value && isBooleanExpr(analysis, value, ctx));
+    const typedSource = param.defaultFrom !== null || binding.writes.length > 0 || mappedArguments.length > 0;
     evidence = typedSource && defaultProven && writesProven && argumentsProven;
   }
   if (!evidence) return null;
@@ -2880,11 +2847,7 @@ function planParameterTarget(
   return finalizePlan(state, { kind: "parameter", name: binding.name }, edits);
 }
 
-function planAttributeTarget(
-  analysis: Analysis,
-  spec: AttributeSpec,
-  planCtx: PlanContext,
-): InvertBooleanPlan | null {
+function planAttributeTarget(analysis: Analysis, spec: AttributeSpec, planCtx: PlanContext): InvertBooleanPlan | null {
   const state = analysis.state;
   const classBinding = spec.classBinding;
   if (classBinding) {
@@ -3018,11 +2981,7 @@ function hasUnsupportedNonCallReference(analysis: Analysis, fn: FunctionInfo): b
   return false;
 }
 
-function planFunctionTarget(
-  analysis: Analysis,
-  fn: FunctionInfo,
-  planCtx: PlanContext,
-): InvertBooleanPlan | null {
+function planFunctionTarget(analysis: Analysis, fn: FunctionInfo, planCtx: PlanContext): InvertBooleanPlan | null {
   const state = analysis.state;
   if (!functionHasBooleanEvidence(analysis, fn)) return null;
   const property = isPropertyFunction(fn);
@@ -3180,11 +3139,7 @@ function targetCandidatesAt(analysis: Analysis, from: number, to: number): Targe
     if (token.kind === "property") {
       for (const member of analysis.members) {
         const parts = memberParts(analysis.state, member);
-        if (
-          parts &&
-          parts.propertyNode.from <= token.node.from &&
-          token.node.to <= parts.propertyNode.to
-        ) {
+        if (parts && parts.propertyNode.from <= token.node.from && token.node.to <= parts.propertyNode.to) {
           for (const spec of resolveMemberCandidate(analysis, member)) pushUnique(spec);
         }
       }
@@ -3197,11 +3152,7 @@ function targetCandidatesAt(analysis: Analysis, from: number, to: number): Targe
       }
       for (const member of analysis.members) {
         const parts = memberParts(analysis.state, member);
-        if (
-          parts &&
-          parts.receiver.from === token.node.from &&
-          parts.receiver.to === token.node.to
-        ) {
+        if (parts && parts.receiver.from === token.node.from && parts.receiver.to === token.node.to) {
           for (const spec of resolveMemberCandidate(analysis, member)) pushUnique(spec);
         }
       }
@@ -3375,9 +3326,7 @@ export async function invertBoolean(view: EditorView): Promise<void> {
   const plan = outcome.plan;
   if (!plan) {
     const selection = !view.state.selection.main.empty;
-    const reason = outcome.refusal
-      ? refusalText(outcome.refusal)
-      : tx(refactoring("invertBoolean").reason(selection));
+    const reason = outcome.refusal ? refusalText(outcome.refusal) : tx(refactoring("invertBoolean").reason(selection));
     showHint(view, cannotPerform(reason));
     return;
   }
