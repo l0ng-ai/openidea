@@ -81,6 +81,7 @@ import { rubyInterpolation } from "./rubyInterpolation";
 import { attributeQuotes } from "./attributeQuotes";
 import { pythonSelf } from "./pythonSelf";
 import { tagAttributes } from "./tagAttributes";
+import { backspaceYamlMarker, enterInYamlSequence } from "./yamlSequence";
 import { textDrag } from "./textDrag";
 import { splitStringPaste, stringClipboard } from "./stringClipboard";
 import { filterCopiedText } from "./clipboard";
@@ -1203,6 +1204,10 @@ export function prefsExtension(o: PrefsOptions): Extension {
       { key: "Enter", run: enterInStringLiteral(o.language ?? "") },
     );
   if (json && k.jsonCommaOnEnter) keys.push({ key: "Enter", run: enterAfterJsonProperty(k.smartIndent) });
+  if (!o.readOnly && o.language === "yaml") {
+    if (k.smartIndent) keys.push({ key: "Enter", run: enterInYamlSequence });
+    keys.push({ key: "Backspace", run: backspaceYamlMarker });
+  }
   if (!k.smartIndent) keys.push({ key: "Enter", run: insertNewlineKeepIndent });
   if (k.backspaceUnindent === "none") keys.push({ key: "Backspace", run: deleteCharBackwardStrict });
   else if (smartBackspaceApplies(k.backspaceUnindent, o.language)) keys.push({ key: "Backspace", run: smartBackspace });
