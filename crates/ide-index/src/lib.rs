@@ -880,11 +880,16 @@ pub mod bench_support {
 
         /// An index of `files`, inserted one by one.
         pub fn insert_all(files: ClassFiles) -> Self {
-            let mut data = IndexData::default();
+            let mut index = Self { data: IndexData::default(), recent: Vec::new() };
+            index.insert(files);
+            index
+        }
+
+        /// Adds or replaces `files`, one by one.
+        pub fn insert(&mut self, files: ClassFiles) {
             for (entry, symbols) in files.0 {
-                data.insert(entry, symbols);
+                self.data.insert(entry, symbols);
             }
-            Self { data, recent: Vec::new() }
         }
 
         /// Rewrites the symbol table, as after replacing many files.

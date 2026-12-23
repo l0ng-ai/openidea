@@ -44,6 +44,22 @@ fn bench(c: &mut Criterion) {
     g.bench_function("insert", |b| {
         b.iter_batched(|| class_files(5_000, 2, 9), SyntheticIndex::insert_all, BatchSize::LargeInput)
     });
+    let mut index = SyntheticIndex::with_classes(5_000, 2, 9);
+    let cache = tempfile::tempdir().unwrap();
+    index.save_snapshot(cache.path());
+    let hydrated = hydrate_snapshot(cache.path());
+    assert_eq!((hydrated.file_count(), hydrated.symbol_count()), (index.file_count(), index.symbol_count()));
+    drop(hydrated);
+    g.bench_function("save_snapshot", |b| b.iter(|| index.save_snapshot(cache.path())));
+    index.compact_symbols();
+    assert_eq!(index.symbol_count(), 100_000);
+    g.bench_function("compact_symbols", |b| b.iter(|| index.compact_symbols()));
+    let columns = index.symbol_column_bytes();
+    index.insert(class_files(5_000, 2, 9));
+    assert_eq!(index.symbol_column_bytes(), columns, "unchanged files are not written again");
+    g.bench_function("reinsert", |b| {
+        b.iter_batched(|| class_files(5_000, 2, 9), |files| index.insert(files), BatchSize::LargeInput)
+    });
     g.finish();
 }
 
