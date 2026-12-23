@@ -103,7 +103,7 @@ pub(super) fn narrowed_maven_steps(
 ) -> IdeResult<Option<Vec<BuildStep>>> {
     let mut steps = Vec::new();
     for top in m.projects.iter().filter(|p| !p.aggregated) {
-        let Some(record) = load_record(cache, &top.dir) else {
+        let Some(record) = load_record(cache, &top.reactor_cache_key()) else {
             steps.push(step(top, &[]));
             continue;
         };
@@ -161,7 +161,7 @@ pub fn record_module_build(cache: &Path, root: &Path, model: &BuildModel, cancel
                 .collect();
             modules.insert(project.dir.clone(), ModuleRecord { fingerprint, outputs });
         }
-        let path = record_path(cache, &top.dir);
+        let path = record_path(cache, &top.reactor_cache_key());
         if path.parent().is_some_and(|p| fs::create_dir_all(p).is_err()) {
             continue;
         }

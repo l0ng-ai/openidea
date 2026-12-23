@@ -45,7 +45,7 @@ The tree shows **Profiles**, then each project with **Lifecycle**, **Plugins** (
 Toolbar:
 
 - **Reload All Maven Projects** re-reads the POMs and dependency trees.
-- **Add Maven Projects** adds a `pom.xml` the import did not find. Right-click a project to unlink it.
+- **Add Maven Projects** adds a POM the import did not find: a `pom.xml`, or an alternate POM named `pom-*.xml` (for example `pom-dev.xml`), also one next to a `pom.xml` in the same folder. An alternate POM's project is shown as `pom-dev.xml (name)`, and its goals run with `-f pom-dev.xml`. Running or debugging a Java class still uses the folder's `pom.xml` when there is one. Right-click a project to unlink it.
 - **Run Maven Build** runs the selected goal.
 - **Execute Maven Goal…** opens a prompt with goal completion (`Tab` to complete, `Enter` to run). It also lists recent commands.
 - **Toggle Offline Mode** (`-o`) and **Toggle 'Skip Tests' Mode** (`-DskipTests`) apply to every Maven run.
