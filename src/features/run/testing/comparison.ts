@@ -58,11 +58,61 @@ function untilClosing(text: string, open: "<" | "[", close: ">" | "]"): string |
   return output.slice(0, endsLine(last) && !output.slice(first, last).includes(open) ? last : first);
 }
 
+/**
+ * The two sides of the unified diff Minitest prints in place of long or multi-line values. It has only
+ * the changed lines and those around them: the `@@` line before each further part stays on both sides.
+ */
+function minitestDiff(lines: readonly string[]): Comparison | null {
+  let at = lines.findIndex((l, i) => l === "--- expected" && lines[i + 1] === "+++ actual") + 2;
+  if (at < 2) return null;
+  const expected: string[] = [];
+  const actual: string[] = [];
+  for (let hunk; (hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(lines[at] ?? ""));) {
+    if (expected.length || actual.length) {
+      expected.push(lines[at]!);
+      actual.push(lines[at]!);
+    }
+    at++;
+    let left = Number(hunk[1] ?? 1);
+    let right = Number(hunk[2] ?? 1);
+    while (left > 0 || right > 0) {
+      const line = lines[at++] ?? "";
+      // Anything else stands for lines left out of a long output.
+      if (!/^[ +-]/.test(line)) return null;
+      if (line[0] !== "+" && left--) expected.push(line.slice(1));
+      if (line[0] !== "-" && right--) actual.push(line.slice(1));
+    }
+  }
+  return expected.length || actual.length ? { expected: expected.join("\n"), actual: actual.join("\n") } : null;
+}
+
+const EXPECTED_LINE = /^\s*Expected:\s+(\S.*)$/;
+const ACTUAL_LINE = /^\s*(Actual|But was):\s+(\S.*)$/;
+
+/**
+ * xUnit and Minitest: `Expected: x`, then `Actual: y`; NUnit and MSTest's strings: `But was:  y`.
+ * Skips what isn't a value: a condition (`Not 1`, `greater than 5`), or an object printed on several lines.
+ */
+function labelledPair(lines: readonly string[]): Comparison | null {
+  for (let i = 1; i < lines.length; i++) {
+    const [, label, actual] = ACTUAL_LINE.exec(lines[i]!) ?? [];
+    const expected = label && EXPECTED_LINE.exec(lines[i - 1]!)?.[1];
+    if (!expected) continue;
+    const condition = label === "Actual" ? /^Not / : /^(?!null$)[a-z]|^String /;
+    if (condition.test(expected) || /^<[^>]*$/.test(actual!)) continue;
+    return { expected, actual: actual! };
+  }
+  return null;
+}
+
 export function parseComparison(output: readonly string[]): Comparison | null {
   // Output lines reach the parsers with ANSI escapes already stripped.
   const lines = output;
   const text = lines.join("\n");
   let m: RegExpExecArray | null;
+  // Before the others: its lines may hold what they look for.
+  const diff = minitestDiff(lines);
+  if (diff) return diff;
   // JUnit / opentest4j / AssertJ / Hamcrest-style: `expected: <x> but was: <y>`.
   if ((m = /expected:\s*(<[\s\S]*?>|\S[^\n]*?)\s*but was:\s*(<?)/.exec(text))) {
     const rest = text.slice(m.index + m[0].length);
@@ -72,6 +122,13 @@ export function parseComparison(output: readonly string[]): Comparison | null {
   // TestNG `Assert.assertEquals`: `expected [x] but found [y]`.
   if ((m = /expected \[([\s\S]*?)\] but found \[/.exec(text))) {
     const actual = untilClosing(text.slice(m.index + m[0].length), "[", "]");
+    if (actual !== null) return { expected: m[1]!, actual };
+  }
+  // MSTest: `Assert.AreEqual failed. Expected:<x>. Actual:<y>.`, then the source of both or a message.
+  if ((m = /Expected:<([\s\S]*?)>\. Actual:</.exec(text))) {
+    const rest = text.slice(m.index + m[0].length);
+    const end = rest.indexOf(">. 'expected' expression: ");
+    const actual = end >= 0 ? rest.slice(0, end) : untilClosing(rest, "<", ">");
     if (actual !== null) return { expected: m[1]!, actual };
   }
   // kotlin.test: `Expected <x>, actual <y>.`
@@ -88,7 +145,7 @@ export function parseComparison(output: readonly string[]): Comparison | null {
       labels: { expected: "Left", actual: "Right" },
     };
   // Jest / Vitest: `Expected: x` then `Received: y`.
-  const exp = lines.findIndex((l) => /^\s*Expected:\s/.test(l));
+  const exp = lines.findIndex((l, i) => /^\s*Expected:\s/.test(l) && !ACTUAL_LINE.test(lines[i + 1] ?? ""));
   const rec = exp >= 0 ? lines.findIndex((l, i) => i > exp && /^\s*Received:\s/.test(l)) : -1;
   if (exp >= 0 && rec >= 0)
     return {
@@ -118,5 +175,5 @@ export function parseComparison(output: readonly string[]): Comparison | null {
   // pytest: `assert actual == expected`.
   if ((m = /^(?:E\s+)?(?:AssertionError:\s*)?assert\s+(.+?)\s+==\s+(.+)$/m.exec(text)))
     return { expected: m[2]!.trim(), actual: m[1]!.trim() };
-  return null;
+  return labelledPair(lines);
 }

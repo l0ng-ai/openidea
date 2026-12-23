@@ -506,3 +506,56 @@ test("tinted rows don't widen the tree past its vertical scrollbar", async ({ wo
   expect(overflow.tinted).toBeGreaterThan(0);
   expect(overflow.overflow).toBeLessThanOrEqual(0);
 });
+
+test("Flatten Packages lists each package by its qualified name", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const fsModule = "/src/features/project-tree/fs.ts";
+    const storeModule = "/src/features/project-tree/store.ts";
+    const rootsModule = "/src/platform/projectRoots.ts";
+    const { projectFs } = await import(/* @vite-ignore */ fsModule);
+    const { useProjectTree, loadDir, setExpanded } = await import(/* @vite-ignore */ storeModule);
+    const { useProjectRoots } = await import(/* @vite-ignore */ rootsModule);
+    const root = useProjectTree.getState().root;
+    const java = root + "/shop/src/main/java";
+    for (const file of ["App", "orders/Order", "orders/api/OrderApi", "internal/db/Store"])
+      await projectFs(root).createFile(`${java}/com/example/${file}.java`);
+    await loadDir(root, true);
+    useProjectRoots.setState({
+      root,
+      detected: [{ path: "shop/src/main/java", kind: "source", detectedFrom: "shop/pom.xml" }],
+    });
+    setExpanded(new Set([root, root + "/shop", root + "/shop/src", root + "/shop/src/main", java]));
+  });
+  const tree = page.getByRole("tree", { name: "Project" });
+  const row = (name: string) => tree.getByRole("treeitem", { name, exact: true });
+  await expect(row("com.example")).toBeVisible();
+  await expect(row("com.example.orders")).toHaveCount(0);
+
+  const toggle = async (name: string) => {
+    const header = page.locator('[data-toolwindow="project"] header');
+    await header.getByRole("button", { name: "Options", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Appearance", exact: true }).hover();
+    await page.getByRole("menuitemcheckbox", { name, exact: true }).click();
+  };
+  await toggle("Flatten Packages");
+  for (const name of ["com.example", "com.example.internal.db", "com.example.orders", "com.example.orders.api"])
+    await expect(row(name)).toBeVisible();
+  await expect(row("com.example.internal")).toHaveCount(0);
+
+  await page.evaluate(async () => {
+    const storeModule = "/src/features/project-tree/store.ts";
+    const { revealPath, useProjectTree } = await import(/* @vite-ignore */ storeModule);
+    revealPath(useProjectTree.getState().root + "/shop/src/main/java/com/example/orders/api/OrderApi.java");
+  });
+  await expect(row("OrderApi")).toHaveAttribute("aria-selected", "true");
+  await expect(row("com.example.orders")).toHaveAttribute("aria-expanded", "false");
+
+  await row("com.example.orders").click();
+  await page.keyboard.press("ArrowRight");
+  await expect(row("Order")).toBeVisible();
+  await expect(row("com.example.orders.api")).toHaveCount(1);
+
+  await toggle("Hide Empty Middle Packages");
+  await expect(row("com")).toBeVisible();
+  await expect(row("com.example.internal")).toBeVisible();
+});

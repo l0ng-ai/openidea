@@ -57,6 +57,8 @@ If you edit a detected configuration, the change is saved as a user configuratio
   </Step>
 </Steps>
 
+In a Terraform or OpenTofu file (`.tf`, `.tofu`), the ▶ icon is on the first block. It runs `init`, `validate`, `plan`, `apply` or `destroy` in the file's folder, in a terminal, so `apply` and `destroy` ask for confirmation as usual. The menu also lists your other Terraform configurations for that folder, and says when the folder isn't initialized. The commands use `tofu` when the folder has a `.tofu` file or a lock file written by `tofu init`, or when it has neither and your configurations use only `tofu`.
+
 After a test run, the gutter icon turns green or red to show the last result of that test.
 
 ## Launch a configuration

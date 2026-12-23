@@ -173,6 +173,17 @@ JAX-RS (`jakarta.ws.rs` and `javax.ws.rs`) resources in Java and Kotlin are inde
 - Regex path templates such as `{id: \d+}` are normalized to `{id}`, and `@Consumes` / `@Produces`, `@QueryParam` / `@HeaderParam` / `@DefaultValue` and entity body types feed generated requests (using `quarkus.http.port` / `quarkus.http.root-path` or `server.port` when configured).
 - The routes appear in the **Endpoints** tool window (under the **JAX-RS** framework filter) and Search Everywhere's **Endpoints** tab, complete and navigate in `.http` files, and get gutter icons and **Actions for URL** on `@Path` literals.
 
+### Micronaut
+
+Micronaut controllers in Java and Kotlin are indexed next to Spring:
+
+- The methods of `@Controller` classes annotated with `@Get`, `@Post`, `@Put`, `@Delete`, `@Patch`, `@Head`, `@Options`, `@Trace` or `@CustomHttpMethod`, including ones inherited from an interface or a base class. Every path in `uris` is listed.
+- URI templates are simplified: `{id:[0-9]+}` and `{+id}` become `{id}`, `{/id}` becomes `/{id}`, and the variables of `{?max,offset}` become query parameters of the generated request. A placeholder such as `${api.path:/v1}` is replaced by its default.
+- Generated requests take `@QueryValue`, `@Header`, `@Body` and the media types from the method, and `micronaut.server.port`, `micronaut.server.context-path` and TLS from `application.properties` or `application.yml`.
+- The routes appear under the **Micronaut** framework filter in the **Endpoints** tool window and in Search Everywhere, complete and navigate in `.http` files, and get gutter icons and **Actions for URL**.
+
+The `HEAD` route Micronaut adds for each `@Get`, management endpoints (`@Endpoint`), routes built in code and Groovy controllers aren't listed. An inherited method is missed when a class between it and the controller doesn't import `io.micronaut.http.annotation`.
+
 ### Flask and FastAPI
 
 Flask and FastAPI routes are indexed too, from the Python files that import either framework (virtualenvs and excluded folders are skipped):
