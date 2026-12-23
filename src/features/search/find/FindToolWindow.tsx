@@ -35,9 +35,9 @@ import {
   pendingUsages,
   remapExcluded,
   replaceTargets,
+  replacedText,
   skipTargets,
   startReplace,
-  summaryText,
   toggleExcluded,
   type AppliedReplace,
   type ReplaceMarks,
@@ -193,6 +193,9 @@ function FindTabView({ tab }: { tab: FindTab }) {
     }));
   }, [preview?.path, st.files]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Of the results `usages` are in: a search can run again while the menu or the question is open.
+  const resultsByPath = useMemo(() => new Map(st.files.map((f) => [f.path, f])), [st.files]);
+  const resultsOf = (path: string) => resultsByPath.get(path);
   const replace = async (usages: Usage[], allInScope = false) => {
     if (tab.replacement === null || !usages.length || running) return;
     const applied: AppliedReplace[] = [];
@@ -201,7 +204,7 @@ function FindTabView({ tab }: { tab: FindTab }) {
         query: tab.query,
         replacement: tab.replacement,
         preserveCase: !!tab.preserveCase,
-        targets: allInScope ? skipTargets(marks) : replaceTargets(usages),
+        targets: allInScope ? skipTargets(marks) : replaceTargets(usages, resultsOf),
         allInScope,
       },
       { onProgress: setProgress, onApplied: (file) => applied.push(file) },
@@ -213,10 +216,15 @@ function FindTabView({ tab }: { tab: FindTab }) {
       completed = true;
       notifications().notify({
         group: "search",
-        level: summary.failed || summary.unsaved ? "warning" : "info",
-        title: summaryText(summary),
+        level: summary.failed || summary.unsaved || summary.skipped ? "warning" : "info",
+        title: replacedText(summary),
         key: "search.replace",
       });
+      // Another match can be at the position of a skipped one now: which to replace is chosen again.
+      if (summary.skipped) {
+        setSelection(new Set());
+        setLeadNode(null);
+      }
     } catch (e) {
       notifications().notify({
         group: "search",
@@ -246,7 +254,7 @@ function FindTabView({ tab }: { tab: FindTab }) {
       marks,
     );
     try {
-      const p = await loadReplacePreview(tab.query, tab.replacement, !!tab.preserveCase, path, usages);
+      const p = await loadReplacePreview(tab.query, tab.replacement, !!tab.preserveCase, path, usages, resultsOf);
       await executeAction("diff.compareTexts", {
         path,
         title: `Replace Preview`,
