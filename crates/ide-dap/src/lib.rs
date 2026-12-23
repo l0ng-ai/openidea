@@ -53,7 +53,7 @@ pub use memory::{MAX_READ, MemoryBlock};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use session::Session;
+use session::{MetricsTarget, Session};
 use specta::Type;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -1620,6 +1620,7 @@ impl DebugManager {
             return Err(IdeError::cancelled());
         }
         let known_transport = connected.is_none() && parent.is_none_or(|s| s.local_adapter);
+        let launch_rooted = parent.map_or(request == "launch", |s| s.launch_rooted);
         let parent = parent.map(|s| s.id);
         let (io, notebook_cells) = match connected {
             Some((io, cells)) => (io, cells),
@@ -1651,7 +1652,14 @@ impl DebugManager {
         let mut session =
             Session::new(id, owner, name, adapter_name, parent, request, conn, spec, io.port, io.child, elevated);
         session.local_adapter = local;
-        session.requested_pid = process_id;
+        session.launch_rooted = launch_rooted;
+        session.metrics_target = if parent.is_some() && !launch_rooted {
+            MetricsTarget::Unavailable
+        } else if launch_rooted && (parent.is_none() || arguments.get("processId").is_none()) {
+            MetricsTarget::Launched
+        } else {
+            process_id.map_or(MetricsTarget::Unavailable, MetricsTarget::Requested)
+        };
         session.exception_classes = exception_classes;
         session.notebook_cells = notebook_cells;
         session.run = take_run_link(&mut arguments);
@@ -3001,7 +3009,7 @@ impl DebugManager {
         Ok(u32::try_from(session.debuggee_pid.load(Ordering::Acquire)).ok().filter(|&p| p > 0))
     }
 
-    /// A local launch or an attach to the exact pid requested, once the adapter reports it.
+    /// A local launch and its children, or a direct attach to the exact pid requested.
     pub fn local_debuggee_pid(&self, s: DebugSessionId) -> IdeResult<Option<u32>> {
         let sessions = self.sessions.lock();
         let mut session = sessions.get(&s).ok_or_else(|| no_session(s))?;
