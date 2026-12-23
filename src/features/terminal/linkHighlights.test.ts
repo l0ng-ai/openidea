@@ -170,6 +170,15 @@ describe("terminal link highlights", () => {
     expect(activated).toEqual(["https://github.com/settings/tokens/new"]);
   });
 
+  it("opens the line of a traceback the terminal wrapped after the path", async () => {
+    const term = createTerm(20, 4);
+    await write(term, '  File "/w/my dir/mod.py", line 12, in f');
+    const activated: unknown[] = [];
+    for (const y of [1, 2]) xtermLinksAt(term, y, (l) => activated.push(l))![0]!.activate(new MouseEvent("click"), "");
+    const link = expect.objectContaining({ kind: "file", path: "/w/my dir/mod.py", line: 12 });
+    expect(activated).toEqual([link, link]);
+  });
+
   it("does not join a URL with the text after a hard line break", async () => {
     const term = createTerm(20, 4);
     await write(term, "https://a.dev/x\r\nyz/more");
