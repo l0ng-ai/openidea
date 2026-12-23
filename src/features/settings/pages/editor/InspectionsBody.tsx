@@ -176,9 +176,6 @@ export function InspectionsPage() {
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>("all");
   const [groupFilter, setGroupFilter] = useState("");
   const activeGroupFilter = reconcileGroupFilter(tree, groupFilter);
-  useEffect(() => {
-    if (groupFilter !== activeGroupFilter) setGroupFilter(activeGroupFilter);
-  }, [groupFilter, activeGroupFilter]);
   const roots = useMemo(
     () => filterInspectionTree(tree, query, { overrides, severity: severityFilter, group: activeGroupFilter }),
     [tree, query, overrides, severityFilter, activeGroupFilter],
