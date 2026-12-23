@@ -55,7 +55,8 @@ impl ReplaceHost for FakeDocs {
         &self,
         path: &Path,
         compute: &mut dyn FnMut(&str) -> IdeResult<Vec<TextEdit>>,
-    ) -> IdeResult<(u32, bool)> {
+        applied: &mut Vec<TextEdit>,
+    ) -> IdeResult<bool> {
         let mut files = self.files.lock().unwrap();
         let text = files.get(path).cloned().ok_or_else(|| IdeError::not_found("no such file"))?;
         let edits = compute(&text)?;
@@ -66,7 +67,8 @@ impl ReplaceHost for FakeDocs {
         if let Some(c) = &self.cancel_after_first {
             c.cancel();
         }
-        Ok((edits.len() as u32, false))
+        *applied = edits;
+        Ok(false)
     }
 }
 
@@ -237,20 +239,26 @@ fn replace_files_one_step_per_file_with_progress() {
     );
     let events = events.lock().unwrap();
     assert_eq!(events.len(), 4);
-    assert!(matches!(&events[0], ReplaceEvent::File { replacements: 2, done: 1, total: 4, .. }));
-    assert!(matches!(&events[1], ReplaceEvent::File { replacements: 0, done: 2, .. }));
-    assert!(matches!(&events[3], ReplaceEvent::Failed { done: 4, .. }));
+    assert!(matches!(&events[0], ReplaceEvent::File { replacements: 2, edits, done: 1, total: 4, .. }
+        if *edits == replacement_edits("foo foo", &query("foo"), "bar", false, None).unwrap()));
+    assert!(matches!(&events[1], ReplaceEvent::File { replacements: 0, edits, done: 2, .. } if edits.is_empty()));
+    assert!(matches!(&events[3], ReplaceEvent::Failed { edits, done: 4, .. } if edits.is_empty()));
 }
 
 #[test]
 fn replace_files_honours_cancellation() {
     let cancel = CancellationToken::new();
     let docs = FakeDocs { cancel_after_first: Some(cancel.clone()), ..FakeDocs::with(&[("a", "foo"), ("b", "foo")]) };
-    let summary = replace_files(&docs, &query("foo"), "bar", false, &targets(&["a", "b"]), &cancel, &|_| {}).unwrap();
+    let events = Mutex::new(Vec::new());
+    let summary = replace_files(&docs, &query("foo"), "bar", false, &targets(&["a", "b"]), &cancel, &|e| {
+        events.lock().unwrap().push(e);
+    })
+    .unwrap();
     assert!(summary.cancelled);
     assert_eq!(summary.files, 1);
     assert_eq!(docs.text("a"), "bar");
     assert_eq!(docs.text("b"), "foo");
+    assert!(matches!(&events.into_inner().unwrap()[..], [ReplaceEvent::File { edits, .. }] if edits.len() == 1));
 }
 
 #[test]

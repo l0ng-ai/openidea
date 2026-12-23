@@ -87,6 +87,14 @@ impl<'a> Conv<'a> {
         }
     }
 
+    /// IDE → server, for a file that may not be open; `None` when its text can't be read.
+    pub fn lsp_pos(&self, path: &Path, p: Pos) -> Option<lsp::Position> {
+        if self.enc == Encoding::Utf16 {
+            return Some(lsp::Position::new(p.line, p.col));
+        }
+        Some(self.text(path)?.ide_to_lsp(self.enc, p))
+    }
+
     pub fn range(&self, path: &Path, r: lsp::Range) -> Range {
         Range::new(self.pos(path, r.start), self.pos(path, r.end))
     }

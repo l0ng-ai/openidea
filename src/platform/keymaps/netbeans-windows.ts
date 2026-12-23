@@ -16,6 +16,10 @@ export const netbeansWindows: Record<string, string[]> = {
   "editor.copyJsonPointer": [],
   "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijWindows,
+  // Their keys are Find Action, Save and Comment with Line Comment here.
+  "markdown.toggleItalic": [],
+  "markdown.toggleStrikethrough": [],
+  "markdown.toggleCodeSpan": [],
   "code.commentLine": ["Ctrl+/", "Ctrl+Shift+C"],
   "code.completion": ["Ctrl+Space", "Ctrl+\\"],
   "code.deleteLine": ["Ctrl+E"],

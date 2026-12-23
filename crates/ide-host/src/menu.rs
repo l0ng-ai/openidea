@@ -718,6 +718,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 vec![act("debug.reloadChangedClasses", "Reload Changed Classes")],
             ),
             SEP,
+            act("coverage.generateReport", "Generate Coverage Report…"),
             act("coverage.hide", "Hide Coverage"),
             SEP,
             act("debug.toggleBreakpoint", "Toggle Line Breakpoint"),

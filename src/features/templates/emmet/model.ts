@@ -30,7 +30,7 @@ export interface EmmetSyntax {
 }
 
 /** Languages with markup expansion; `<style>` / `<script>` regions are handled. */
-const MARKUP_LANGUAGES = new Set(["html", "vue", "svelte", "django-html", "jinja-html", "razor"]);
+const MARKUP_LANGUAGES = new Set(["html", "vue", "svelte", "django-html", "jinja-html", "gohtml", "razor"]);
 const STYLESHEET_LANGUAGES: Record<string, string> = { css: "css", scss: "scss", less: "less", sass: "sass" };
 /** Languages with JSX expansion (`.card` → `<div className="card">`); the context comes from the syntax tree. */
 export const JSX_LANGUAGES = new Set(["typescriptreact", "javascriptreact"]);
@@ -76,9 +76,9 @@ export function syntaxAt(language: string, before: string): EmmetSyntax | null {
   // Razor: only in markup, not in C# (`@{ var a = 1; }`) or a comment (`@* … *@`).
   if (language === "razor" && razorContextAt(text, text.length) !== "markup") return null;
   if (lastMatch(text, /<!--/g) > lastMatch(text, /-->/g)) return null;
-  // Not inside a Django or Jinja tag, variable or comment (`{% if user|`).
+  // Not inside a Django, Jinja or Go template tag, variable or comment (`{% if user|`).
   if (
-    (language === "django-html" || language === "jinja-html") &&
+    (language === "django-html" || language === "jinja-html" || language === "gohtml") &&
     lastMatch(text, /\{[%{#]/g) > lastMatch(text, /[%}#]\}/g)
   )
     return null;

@@ -180,17 +180,29 @@ Flask 和 FastAPI 的路由也会建立索引，来源是导入了这两个框�
 
 - Flask：`@app.route(path, methods=[...])`、`@app.get` / `post` / `put` / `patch` / `delete` 以及 `app.add_url_rule(...)`，应用和蓝图上的都算，带上蓝图的 `url_prefix`，或 `register_blueprint(...)` 指定的前缀。
 - FastAPI：`@app.get` / `post` / `put` / `patch` / `delete` / `head` / `options` 和 `@app.api_route(path, methods=[...])`，应用和 `APIRouter` 上的都算，路由器的 `prefix` 加上 `include_router(...)` 给的前缀，支持嵌套路由器和子应用（`app.mount(...)`）。
-- 在其他模块注册的蓝图和路由器会顺着导入找到。路径、前缀或方法列表可以是模块常量或配置属性（`settings = Settings()` 时的 `settings.API_V1_STR`）；只有运行时才能确定路径或前缀的路由（f-string、计算出的值）不会列出，以免显示错误的 URL。
+- 在其他模块注册的蓝图和路由器会顺着导入找到，经由包的 `__init__.py` 转手导入的也一样。路径、前缀或方法列表可以是模块常量或配置属性（`settings = Settings()` 时的 `settings.API_V1_STR`）；只有运行时才能确定路径或前缀的路由（f-string、计算出的值）不会列出，以免显示错误的 URL。
 - 只有已知应用、蓝图或路由器上的装饰器才算路由，测试里的 `@mock.patch(...)` 不算。
 - 路径参数写成 `{name}`（Flask 的 `<int:id>` 变成 `{id}`）。这些路由会出现在随处搜索的 **端点** 标签页中，在 `.http` 文件里参与补全，请求 URL 也能跳转到对应的视图函数。
 - 每个路由旁有 **在 HTTP 客户端中打开** 边栏图标，会随输入实时更新，请求发往 `http://127.0.0.1:5000`（Flask）或 `http://127.0.0.1:8000`（FastAPI）。
+
+### Django
+
+Django 的路由也会建立索引，来源是项目的 URLconf（跳过虚拟环境和排除的文件夹）：
+
+- `urlpatterns` 中的 `path()`、`re_path()` 和 `url()` 条目，加上通向它们的各层 `include()` 的前缀。`include()` 可以写模块名，也可以传入导入的模块或模式列表。
+- URL 从设置中的 `ROOT_URLCONF` 开始，没有被包含的 URLconf 不会显示路由。项目中没有 `ROOT_URLCONF` 时（可复用应用），从每个未被其他 URLconf 包含的 URLconf 开始。
+- `urlpatterns` 可以用 `+`、`+=`、`append`、`extend` 和 `*other` 拼成。`i18n_patterns()` 下的语言是一个参数，如 `/{language_code}/about/`；设置 `prefix_default_language=False` 时，显示默认语言的 URL，不带前缀。
+- 参数写成 `{name}`（`<int:pk>` 和 `(?P<pk>\d+)` 变成 `{pk}`），正则表达式中未命名的分组写成 `{var}`。
+- 路径只有运行时才能确定（f-string、`settings.BASE_PATH`），或正则表达式没有唯一形式（`a|b`）的路由不会列出，以免显示错误的 URL。已安装软件包、admin 以及 Django REST framework 路由器（`router.urls`）的路由不会列出。
+- Django 会把任何方法的请求交给视图，因此路由的方法显示为 `*`，生成的是 `GET` 请求。
+- 这些路由会出现在 **端点** 工具窗口和随处搜索的 **端点** 标签页中，并在 `.http` 文件里参与补全。每个路由旁有 **在 HTTP 客户端中打开** 边栏图标，会随输入实时更新，请求发往 `http://127.0.0.1:8000`，即 `manage.py runserver` 监听的地址。
 
 ### Laravel 和 Symfony
 
 Laravel 和 Symfony 的路由也会建立索引，来源是声明路由的 PHP 和 YAML 文件（跳过 `vendor`、`node_modules`、Symfony 的 `var`、Laravel 的 `storage` 以及排除的文件夹）：
 
-- Laravel：`routes` 文件夹中的文件以及导入了 `Route` 门面的文件里的 `Route::get` / `post` / `put` / `patch` / `delete` / `options` / `any` / `match` / `view`，还有 `Route::resource` / `apiResource` 及其 `only` 和 `except`。路由外层分组的前缀和控制器会一并计入（`Route::prefix('admin')->group(…)`、`Route::group(['prefix' => …], …)`、`Route::controller(…)`），`routes/api.php` 中的路由位于 `/api` 之下。
-- Symfony：控制器方法上的 `#[Route]` 属性和 `@Route` 注解，带上类上那个的路径和方法；可调用控制器自身的路由；以及 `config/routes.yaml` 和 `config/routes/*.yaml` 中同时有 `path` 和 `controller` 的路由。
+- Laravel：`routes` 文件夹中的文件以及导入了 `Route` 门面的文件里的 `Route::get` / `post` / `put` / `patch` / `delete` / `options` / `any` / `match` / `view` / `redirect`，还有 `Route::resource` / `apiResource` / `singleton` / `apiSingleton`（或它们的列表 `Route::apiResources([…])`）及其 `only`、`except`、`parameters` 和 `shallow`。路由外层分组的前缀和控制器会一并计入（`Route::prefix('admin')->group(…)`、`Route::group(['prefix' => …], …)`、`Route::controller(…)`），`routes/api.php` 中的路由位于 `/api` 之下。
+- Symfony：控制器方法上的 `#[Route]` 属性和 `@Route` 注解，带上类上那个的路径和方法，属性中本地化路由的每个路径各列一条；可调用控制器自身的路由；以及 `config/routes.yaml` 和 `config/routes/*.yaml` 中同时有 `path` 和 `controller` 的路由。
 - 路径只有在运行时才能确定的路由（变量、字符串拼接）会被略过，而不是显示在错误的 URL 下。其他文件添加的前缀无法得知：服务提供者中的 `Route::prefix()`，或带 `prefix` 的 YAML `resource:` 导入。
 - 路径参数写成 `{name}`（Laravel 的 `{user?}` 和 `{post:slug}` 变成 `{user}` 和 `{post}`）。这些路由会出现在随处搜索的 **端点** 标签页中，并在 `.http` 文件里参与补全。
 - 每个路由旁有 **在 HTTP 客户端中打开** 边栏图标，会随输入实时更新，请求发往 `http://127.0.0.1:8000`，即 `artisan serve` 和 **Symfony server** 配置监听的地址。
@@ -219,6 +231,18 @@ Node.js 的路由也会建立索引，来源是使用 Express、Fastify、NestJS
 - Hono：`new Hono()`（含 `hono/tiny` 和 `hono/quick`）、`.basePath(…)`、`.get` / `post` / … / `.on(method, path, …)`、链式声明以及 `.route(prefix, subApp)` 子应用。
 - 路径和前缀可以是字符串字面量、静态模板字符串、`+` 拼接或常量（含导入的常量、对象常量和字符串枚举）。路径或前缀只有在运行时才能确定的路由（动态模板插值、正则路径、环境变量）会被略过，而不是显示在错误的 URL 下。
 - 路径参数写成 `{name}`（`:id`、`:id?`、`:id(\d+)`、Hono 的 `:id{[0-9]+}` 和 `*splat` 会变成 `{id}` 和 `{splat}`）。这些路由会出现在 **端点** 工具窗口和随处搜索的 **端点** 标签页中，在 `.http` 文件里参与补全与跳转，并在编辑器边栏提供随输入实时更新的 **在 HTTP 客户端中打开** 图标（默认发往 `http://localhost:3000`）。
+
+### Go
+
+Go 的路由也会建立索引，来源是使用 `net/http`、Gin、Chi 或 Gorilla mux 路由器，或注册路由的 `.go` 文件（跳过 `_test.go` 文件、`vendor`、`testdata` 以及排除的文件夹）：
+
+- `net/http`：`ServeMux` 和默认 mux 上的 `HandleFunc` 与 `Handle`，支持模式中的方法、主机和通配符（`GET /tasks/{id}/`），以及 `http.StripPrefix` 在转交给另一个路由器之前去掉的前缀。
+- Gin：`GET` / `POST` / `PUT` / `PATCH` / `DELETE` / `HEAD` / `OPTIONS`、`Any`、`Handle` 和 `Match`，并加上嵌套 `Group` 的前缀。
+- Chi：`Get` / `Post` / …、`Method`、`MethodFunc`、`Handle` 和 `HandleFunc`，并加上 `Route` 和 `Mount` 的前缀，`Group` 内以及 `With` 之后的路由同样支持。
+- Gorilla mux：`HandleFunc` 和 `Handle`（方法由 `Methods` 指定）、`PathPrefix(…).Subrouter()`，以及由 `Path(…)` 构建的路由。
+- 路由器会沿着变量、结构体字段、函数参数和返回值继续追踪，也包括项目中的其他包：`users.Register(r.Group("/users"))` 会把 `Register` 中的路由放到 `/users` 下。
+- 路径可以是字符串字面量、常量、由调用方传入这些值的函数参数，或它们的 `+` 拼接。通过自己编写的函数（`a.Get("/users", h)`）注册的路由，会列在调用该函数的位置。路径、方法或前缀只有在运行时才能确定的路由（配置值、遍历路由表的循环）会被略过，而不是显示在错误的 URL 下。项目中没有任何地方传入的 Gin 路由组上的路由也是如此。
+- 路径参数写成 `{name}`（`:id`、`*path`、`{id:[0-9]+}` 和 `{path...}` 会变成 `{id}` 和 `{path}`）。这些路由会出现在 **端点** 工具窗口和随处搜索的 **端点** 标签页中，在 `.http` 文件里参与补全与跳转，并在编辑器边栏提供随输入实时更新的 **在 HTTP 客户端中打开** 图标（发往 `http://localhost:8080`）。
 
 插件可以提供其他框架的端点，这些端点旁会有 **在 HTTP 客户端中打开** 边栏图标。
 

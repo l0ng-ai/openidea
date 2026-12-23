@@ -4712,7 +4712,7 @@ impl AgentManager {
             std::mem::replace(&mut s.task.unread, unread) != unread
         };
         if changed {
-            task.persist();
+            task.persist_soon_for_epoch(self.shared.shutdown_epoch());
             task.emit_task();
         }
         Ok(())
@@ -8871,7 +8871,7 @@ impl Task {
         }
         let s = self.state.lock();
         match s.history.conversation.main.entries.last() {
-            Some(AgentEntry::Agent { text }) => cursor_error_line(text).map(str::to_owned),
+            Some(AgentEntry::Agent { text, .. }) => cursor_error_line(text).map(str::to_owned),
             _ => None,
         }
     }
@@ -11316,7 +11316,12 @@ impl Task {
             if conversation.drops_update(session, kind, update) {
                 return;
             }
-            let applied = conversation.apply(session, update, now_ms());
+            let now = now_ms();
+            let applied = if self.replaying.load(Ordering::Acquire) {
+                conversation.apply_replayed(session, update, now)
+            } else {
+                conversation.apply(session, update, now)
+            };
             if applied.iter().any(|(owner, index)| {
                 let Some(AgentEntry::Tool { kind, status, .. }) = conversation.main.entries.get(*index) else {
                     return false;
@@ -12735,7 +12740,7 @@ fn cursor_error_line(text: &str) -> Option<&str> {
 fn unanswered_prompt(entries: &[AgentEntry]) -> Option<(String, Vec<AgentImage>)> {
     let i = entries.iter().rposition(|e| matches!(e, AgentEntry::User { steered: false, .. }))?;
     let quiet = entries[i + 1..].iter().all(|e| match e {
-        AgentEntry::Agent { text } => text.trim().is_empty() || cursor_error_line(text) == Some(text.trim()),
+        AgentEntry::Agent { text, .. } => text.trim().is_empty() || cursor_error_line(text) == Some(text.trim()),
         AgentEntry::Error { .. } => true,
         _ => false,
     });
@@ -13365,7 +13370,7 @@ async fn start_judge_task(
                 .iter()
                 .rev()
                 .find_map(|e| match e {
-                    AgentEntry::Agent { text } if !text.trim().is_empty() => Some(text.clone()),
+                    AgentEntry::Agent { text, .. } if !text.trim().is_empty() => Some(text.clone()),
                     _ => None,
                 })
                 .unwrap_or_default();
@@ -14086,7 +14091,7 @@ fn entry_event(
 ) -> Option<AgentEvent> {
     let whole = |subagent| AgentEvent::Entry { task: task.to_owned(), subagent, index: i as u32, entry: entry.clone() };
     let text = match entry {
-        AgentEntry::Agent { text } | AgentEntry::Thought { text, .. } => Some(text),
+        AgentEntry::Agent { text, .. } | AgentEntry::Thought { text, .. } => Some(text),
         AgentEntry::Tool { .. } => return tool_event(task, streamed, subagent, i, entry),
         _ => None,
     };

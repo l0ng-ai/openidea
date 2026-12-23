@@ -45,6 +45,23 @@ describe("template names", () => {
     'loader.render_to_string(template_name="ba|se.html")',
     'class ProductList(ListView):\n    template_name = "ba|se.html"',
     'path("", TemplateView.as_view(template_name="ba|se.html"))',
+    '@register.inclusion_tag("ba|se.html")\ndef results(poll):',
+    '@register.inclusion_tag(\n    "ba|se.html",\n    takes_context=True,\n)',
+    'register.inclusion_tag(filename="ba|se.html")(results)',
+    'TemplateResponse(self.request, "ba|se.html", {})',
+    'TemplateResponse(request=self.request, name="ba|se.html")',
+    'TemplateResponse(request, template="ba|se.html")',
+    'class ProductList(ListView):\n    template_name: str = "ba|se.html"',
+    'template_name: Annotated[Optional[str], doc] = "ba|se.html"',
+    'def page(request, template_name: str = "ba|se.html"):',
+    'def page(\n    request,\n    template_name: "str" = "ba|se.html",\n):',
+    'class Reset(PasswordResetView):\n    email_template_name = "ba|se.html"',
+    'PasswordResetView.as_view(html_email_template_name="ba|se.html")',
+    'form.save(subject_template_name="ba|se.html")',
+    'class ProductAdmin(admin.ModelAdmin):\n    change_list_template = "ba|se.html"',
+    'class ProductAdmin(admin.ModelAdmin):\n    delete_selected_confirmation_template: str = "ba|se.html"',
+    'class Users(UserAdmin):\n    change_user_password_template = "ba|se.html"',
+    'class Site(admin.AdminSite):\n    app_index_template = "ba|se.html"',
   ])("reads the call %s", (text) => expect(at("python", text)).toBe("base.html"));
 
   it.each([
@@ -61,6 +78,18 @@ describe("template names", () => {
     ["python", 'render(request, "a.html", {"page": "ba|se.html"})'],
     ["python", 'self.render(request, "ba|se.html")'],
     ["python", 'prerender(request, "ba|se.html")'],
+    ["python", '@register.inclusion_tag("a.html", name="ba|se.html")'],
+    ["python", '@register.simple_tag("ba|se.html")'],
+    ["python", 'if template_name == "ba|se.html":'],
+    ["python", 'if template_name: page = "ba|se.html"'],
+    ["python", 'def page(template_name: str, title="ba|se.html"):'],
+    ["python", 'def page(template_name: Optional[str], title="ba|se.html"):'],
+    ["python", 'def page(template_name: str, title: Optional[str] = "ba|se.html"):'],
+    ["python", 'template_name_suffix = "ba|se.html"'],
+    ["python", 'template_name: str = Field(title="ba|se.html")'],
+    ["python", 'my_template = "ba|se.html"'],
+    ["python", 'reindex_template = "ba|se.html"'],
+    ["python", 'TemplateResponse(self.request, "a.html", {"page": "ba|se.html"})'],
   ])("leaves other strings alone: %s %s", (language, text) => expect(at(language, text)).toBeNull());
 
   const files = [

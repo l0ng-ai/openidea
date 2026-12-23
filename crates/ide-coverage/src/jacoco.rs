@@ -9,7 +9,8 @@
 //!
 //! Source files are found below the report's module in the conventional
 //! source roots (`src/<set>/{java,kotlin,groovy,scala}`), falling back to
-//! `src/<set>/java`.
+//! `src/<set>/java`. Kotlin's conventions leave the folders of the root package out, so a
+//! Kotlin file may also be nearer to its source root than its package.
 
 use crate::{Accumulator, MAX_LINE_BRANCHES};
 use ide_core::{IdeError, IdeResult};
@@ -19,6 +20,8 @@ use std::path::{Path, PathBuf};
 
 const LANGS: &[&str] = &["java", "kotlin", "groovy", "scala"];
 const MAX_DEPTH: usize = 6;
+/// Every suffix of a Kotlin file's package is tried, so an endless one in a report is not.
+const MAX_PACKAGE_FOLDERS: usize = 32;
 
 /// The module a report belongs to: `<module>/target/site/jacoco/jacoco.xml` (Maven) or
 /// `<module>/build/reports/jacoco/<task>/<task>.xml` (Gradle).
@@ -95,15 +98,52 @@ fn locate(module: &Path, package: &str, name: &str) -> PathBuf {
         // `main` first, so a class compiled from main sources does not resolve into tests.
         sets.sort_by_key(|p| (!p.ends_with("main"), p.clone()));
         for set in sets {
-            for lang in LANGS {
-                let candidate = set.join(lang).join(&rel);
-                if candidate.is_file() {
-                    return candidate;
-                }
+            let roots = LANGS.iter().map(|lang| set.join(lang));
+            if let Some(found) = roots.clone().map(|root| root.join(&rel)).find(|p| p.is_file()) {
+                return found;
+            }
+            if name.ends_with(".kt")
+                && let Some(found) = locate_without_root_package(roots, package, name)
+            {
+                return found;
             }
         }
     }
     src.join("main").join("java").join(rel)
+}
+
+/// `com/example/app/ui/Main.kt` kept as `ui/Main.kt` because every file is in `com.example.app`.
+/// Another package may have a file at that place, so the file has to declare `package`.
+fn locate_without_root_package(
+    roots: impl Iterator<Item = PathBuf> + Clone,
+    package: &str,
+    name: &str,
+) -> Option<PathBuf> {
+    let folders: Vec<&str> = package.split('/').collect();
+    if folders.len() > MAX_PACKAGE_FOLDERS {
+        return None;
+    }
+    let package = folders.join(".");
+    (1..=folders.len()).find_map(|omitted| {
+        let rel = folders[omitted..].iter().collect::<PathBuf>().join(name);
+        roots.clone().map(|root| root.join(&rel)).find(|p| {
+            p.is_file() && std::fs::read(p).is_ok_and(|text| kotlin_package(&String::from_utf8_lossy(&text)) == package)
+        })
+    })
+}
+
+/// The package a Kotlin file declares (empty: none): its first `package` line outside comments.
+fn kotlin_package(text: &str) -> String {
+    let mut rest = text.trim_start_matches('\u{feff}').trim_start();
+    while !rest.is_empty() {
+        if let Some(name) = rest.strip_prefix("package").filter(|name| name.starts_with(char::is_whitespace)) {
+            return name.split(['\n', '/', ';']).next().unwrap_or_default().trim().replace('`', "");
+        }
+        // Comments and file annotations come before it.
+        let end = if rest.starts_with("/*") { "*/" } else { "\n" };
+        rest = rest.split_once(end).map_or("", |(_, next)| next.trim_start());
+    }
+    String::new()
 }
 
 /// Parses one report of the module at `module` into `acc`.
@@ -282,6 +322,71 @@ mod tests {
         assert!(calc.lines[1].partial());
         assert_eq!(calc.lines[2].hits, 0);
         assert_eq!(suite.files[1].path.as_ref() as &Path, kt.join("Util.kt"));
+    }
+
+    #[test]
+    fn locates_kotlin_sources_without_the_root_package_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("src/main/kotlin/App.kt", "// package other\npackage com.example\n\nclass App\n");
+        write("src/main/kotlin/ui/App.kt", "\u{feff}package com.example.ui; // screens\r\nclass App\r\n");
+        write("src/main/kotlin/data/Repo.kt", "@file:JvmName(\"Repos\")\n\npackage com.example.`data` /* db */\n");
+        write("src/main/kotlin/Other.kt", "package org.other\n");
+        write("src/main/kotlin/Tool.java", "package com.example;\n");
+        write("src/main/kotlin/Full.kt", "package com.example\n");
+        write("src/main/kotlin/com/example/Full.kt", "package com.example\n");
+        write("src/main/kotlin/Spec.kt", "package com.example.unit\n");
+        write("src/test/kotlin/Spec.kt", "package com.example\n");
+        write("src/main/kotlin/Ext.kt", "package com.example.app\n");
+        write("src/test/kotlin/app/Ext.kt", "package com.example.app\n");
+        write("src/test/kotlin/com/example/app/Ext.kt", "package com.example.app\n");
+
+        let at = |package: &str, name: &str| locate(dir.path(), package, name);
+        let source = |path: &str| dir.path().join(path);
+        assert_eq!(at("com/example", "App.kt"), source("src/main/kotlin/App.kt"));
+        assert_eq!(at("com/example/ui", "App.kt"), source("src/main/kotlin/ui/App.kt"));
+        assert_eq!(at("com/example/data", "Repo.kt"), source("src/main/kotlin/data/Repo.kt"));
+        // The folders of the whole package win.
+        assert_eq!(at("com/example", "Full.kt"), source("src/main/kotlin/com/example/Full.kt"));
+        // `main` comes before the tests, however many folders it leaves out.
+        assert_eq!(at("com/example/app", "Ext.kt"), source("src/main/kotlin/Ext.kt"));
+        // A file of another package is not taken for the reported one.
+        assert_eq!(at("com/example", "Spec.kt"), source("src/test/kotlin/Spec.kt"));
+        assert_eq!(at("com/example", "Other.kt"), source("src/main/java/com/example/Other.kt"));
+        assert_eq!(at("com/example/data", "App.kt"), source("src/main/java/com/example/data/App.kt"));
+        // Java has no such convention.
+        assert_eq!(at("com/example", "Tool.java"), source("src/main/java/com/example/Tool.java"));
+    }
+
+    #[test]
+    fn reads_the_package_a_kotlin_file_declares() {
+        for (text, package) in [
+            ("package a.b", "a.b"),
+            ("#!/usr/bin/env kotlin\npackage a", "a"),
+            ("/*\npackage x\n*/ package a.b // c\n", "a.b"),
+            ("// package x\npackage a.b;", "a.b"),
+            ("@file:Suppress(\n  \"a)\\\"\",\n  \"b\",\n)\n@file:[JvmName(\"N\") Marker]\n\npackage a.b\r\n", "a.b"),
+            ("package a\n\nval text = \"\"\"\npackage b\n\"\"\"\n", "a"),
+            ("import a.b\n", ""),
+            ("packages()", ""),
+            ("/* open", ""),
+            ("", ""),
+        ] {
+            assert_eq!(kotlin_package(text), package, "{text}");
+        }
+    }
+
+    #[test]
+    fn gives_up_on_endless_kotlin_packages() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src/main/kotlin")).unwrap();
+        let package = vec!["a"; 500_000].join("/");
+        let xml = format!(r#"<report><package name="{package}"><sourcefile name="X.kt"/></package></report>"#);
+        assert_eq!(parse(&xml, dir.path()).unwrap_err(), crate::TOO_LARGE);
     }
 
     #[test]

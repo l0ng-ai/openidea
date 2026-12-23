@@ -40,11 +40,13 @@ user.name.nn      →  if (user.name != null) { … }
 items.for         →  for (var item : items) { … }
 ```
 
-后缀模板支持 JavaScript / TypeScript、Rust、Python、Go、Java、Kotlin 和 C#。常用关键字有 `if`、`else`、`not`、`var`、`return`、`for`、`fori`、`nn`（非空判断）、`null`、`par`（加括号）和 `try`；各语言还有自己的关键字，例如 Rust 的 `match`、`ok`、`some`，Java 和 Kotlin 的 `sout`，Java 的 `opt`、`reqnonnull`、`twr`（try-with-resources）和 `soutv`，Kotlin 的 `when`，JavaScript / TypeScript 和 Python 的 `await`。
+后缀模板支持 JavaScript / TypeScript、Rust、Python、Go、Java、Kotlin、C#、C 和 C++。常用关键字有 `if`、`else`、`not`、`var`、`return`、`for`、`fori`、`nn`（非空判断）、`null`、`par`（加括号）和 `try`；各语言还有自己的关键字，例如 Rust 的 `match`、`ok`、`some`，Java 和 Kotlin 的 `sout`，Java 的 `opt`、`reqnonnull`、`twr`（try-with-resources）和 `soutv`，Kotlin 的 `when`，JavaScript / TypeScript 和 Python 的 `await`。
 
 在 Go 中，`err.rr`（或 `.reterr`）检查错误并从所在函数返回它，其余返回值使用零值：`if err != nil { return 0, err }`。用在函数调用上时会先声明 `err`。`os.Open(name).varCheckError` 还会为调用的返回值声明一个变量。
 
 C# 使用 Rider 的关键字：`foreach` 遍历集合，`for` 和 `forr` 按索引循环（集合使用 `Count` 时，直接改写 `Length`），另有 `notnull`、`await`、`throw`、`switch`、`lock`、`using`、`while`、`yield`、`typeof`、`new`、`cast`、`parse`、`tryparse`、`arg` 和 `to`（赋值给变量）。
+
+C 和 C++ 另有 `while`、`do` 和 `switch`。在 C 中，`cast` 在表达式前加上类型，`var` 会让你填写变量类型。C++ 使用 Rider 的关键字：`foreach` 是基于范围的 `for`，`items.beg` 生成 `items.begin(), items.end()`（`cbeg` 对应 `cbegin` 和 `cend`），另有 `static_cast`、`dynamic_cast`、`const_cast`、`reinterpret_cast`、`forward`、`co_await`、`co_yield` 和 `co_return`。在类型之后可以使用 `new`、`make_unique` 和 `make_shared`：`Point.make_unique` 生成 `std::make_unique<Point>()`。
 
 在 **设置 › 编辑器 › 常规 › 后缀补全** 中可以开关后缀补全和单个模板，设置是否用 `Tab` 展开，以及是否在补全列表中显示后缀模板。
 
@@ -113,4 +115,4 @@ C# 使用 Rider 的关键字：`foreach` 遍历集合，`for` 和 `forr` 按索�
 
 **编辑宏…** 用来重命名或删除已保存的宏，也可以移除宏中选中的录制步骤。每个保存的宏也是一个以宏名命名的命令，可以在查找操作中找到，并在 **设置 › 按键映射** 中为它分配快捷键。宏相关命令默认都没有快捷键。
 
-如果某个录制的步骤在当前上下文中无法执行，回放会停止并给出通知。带有无法保存的参数的命令（例如作用于树中选中节点的菜单项）不会被录制。
+如果某个录制的步骤在当前上下文中无法执行，回放会停止并给出通知。带有无法保存的参数的命令（例如作用于树中选中节点的菜单项）不会被录制，接受补全时插入的文本也不会被录制。

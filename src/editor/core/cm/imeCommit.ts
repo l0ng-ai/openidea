@@ -35,6 +35,8 @@ export const imeSyllableSpaces = ViewPlugin.fromClass(
   class {
     /** The composition text the IME displays, from the last `compositionupdate`. */
     composition = "";
+    /** The last commit as it was typed. */
+    typed: string | undefined;
     /** A key went down during this composition; dictation composes without any. */
     keyTyped = false;
     /** A `'` key went down during this composition: its `'` was typed, not inserted by the IME. */
@@ -74,6 +76,7 @@ export const imeSyllableSpaces = ViewPlugin.fromClass(
           keyTyped: this.keyTyped,
           quoteTyped: this.quoteTyped,
         });
+        this.typed = typed;
         this.composition = "";
         this.keyTyped = false;
         this.quoteTyped = false;

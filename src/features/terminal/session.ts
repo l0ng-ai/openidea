@@ -1133,6 +1133,10 @@ export class TerminalSession {
     return this.ptyId;
   }
 
+  get isDisposed(): boolean {
+    return this.disposed;
+  }
+
   /** Backend PTY id for session persistence, including tabs waiting to attach. */
   get persistedTerminalId(): TerminalId | null {
     return this.ptyId ?? this.opts.attachTerminalId ?? null;

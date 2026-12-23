@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { registerAction } from "@/platform/actions";
+import { onActionExecuted, registerAction } from "@/platform/actions";
 import { hoistRefusal } from "@/editor/refactor/introduce";
 import { activeEditor } from "@/editor/api";
 
@@ -61,6 +61,8 @@ const MODES: Record<string, string> = {
   java: "Java",
   go: "Go",
   csharp: "C#",
+  c: "C",
+  cpp: "C++",
   php: "PHP",
   ruby: "Ruby",
   html: "HTML",
@@ -521,6 +523,84 @@ describe("C# postfix templates", () => {
   });
 });
 
+describe("C and C++ postfix templates", () => {
+  const expand = async (language: string, code: string, rest = "") => {
+    const before = `void f() {\n    ${code}`;
+    const v = await editor(language, `${before}${rest}\n}\n`, before.length, [indentUnit.of("    ")]);
+    if (!expandPostfixAtCaret(v)) return null;
+    await tick();
+    const { items, onPick } = useChooser.getState().request ?? {};
+    if (items) {
+      onPick!(items.at(-1)!, "");
+      await tick();
+    }
+    const doc = v.state.doc.toString();
+    return doc.slice(before.length - code.length, doc.length - "\n}\n".length);
+  };
+  const block = (head: string, tail = "") => `${head} {\n        \n    }${tail}`;
+
+  it.each([
+    ["ok.if", block("if (ok)")],
+    ["a == b.if", block("if (a == b)")],
+    ["i < n.while", block("while (i < n)")],
+    ["!done.while", block("while (!done)")],
+    ["a && b.else", block("if (!(a && b))")],
+    ["a < b.else", block("if (!(a < b))")],
+    ["next(p).do", block("do", " while (next(p));")],
+    ["p->kind.switch", block("switch (p->kind)")],
+    ["n.fori", block("for (int i = 0; i < n; ++i)")],
+    ["*p.return", "return *p;"],
+  ])("expands %s in both", async (code, expected) => {
+    expect(await expand("c", code)).toBe(expected);
+    expect(await expand("cpp", code)).toBe(expected);
+  });
+
+  it.each([
+    ["c", "p->next.null", block("if (p->next == NULL)")],
+    ["c", "p.nn", block("if (p != NULL)")],
+    ["c", "load_user(id).var", "int load_user_value = load_user(id);"],
+    ["c", "auto x = p.cast", "auto x = (() p)"],
+    ["cpp", "p->next.null", block("if (p->next == nullptr)")],
+    ["cpp", "p.nn", block("if (p != nullptr)")],
+    ["cpp", "user.get_name().var", "auto name = user.get_name();"],
+    ["cpp", "std::vector<int>{1, 2}.foreach", block("for (auto &&item : std::vector<int>{1, 2})")],
+    ["cpp", "std::sort(items.beg", "std::sort(items.begin(), items.end()"],
+    ["cpp", "std::sort(items.cbeg", "std::sort(items.cbegin(), items.cend()"],
+    ["cpp", "auto x = p.static_cast", "auto x = static_cast<>(p)"],
+    ["cpp", "auto x = p.dynamic_cast", "auto x = dynamic_cast<>(p)"],
+    ["cpp", "auto x = p.const_cast", "auto x = const_cast<>(p)"],
+    ["cpp", "auto x = p.reinterpret_cast", "auto x = reinterpret_cast<>(p)"],
+    ["cpp", "g(arg.forward", "g(std::forward<decltype(arg)>(arg)"],
+    ["cpp", "auto x = Foo.new", "auto x = new Foo()"],
+    ["cpp", "auto x = std::vector<int>.make_unique", "auto x = std::make_unique<std::vector<int>>()"],
+    ["cpp", "auto x = Foo.make_shared", "auto x = std::make_shared<Foo>()"],
+    ["cpp", "auto x = load().co_await", "auto x = co_await load()"],
+    ["cpp", "x.co_yield", "co_yield x"],
+    ["cpp", "x.co_return", "co_return x;"],
+  ])("expands in %s: %s", async (language, code, expected) => {
+    expect(await expand(language, code)).toBe(expected);
+  });
+
+  it("works inside a C++ template", async () => {
+    const before = "template <class T>\nvoid f(T a) {\n    a.par";
+    const v = await editor("cpp", `${before}\n}\n`, before.length);
+    expect(templatesAt(v.state, before.length).map((t) => t.abbrev)).toContain("fori");
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toBe("template <class T>\nvoid f(T a) {\n    (a)\n}\n");
+  });
+
+  it("offers C++ templates only in C++, statements only where one can start, and nothing in strings", async () => {
+    expect(await expand("c", "items.foreach")).toBeNull();
+    expect(await expand("c", "p.static_cast")).toBeNull();
+    expect(await expand("cpp", "auto a = items.foreach")).toBeNull();
+    expect(await expand("cpp", "return ok.if")).toBeNull();
+    expect(await expand("cpp", 'log("ok.par', '");')).toBeNull();
+    expect(await expand("cpp", "// ok.par")).toBeNull();
+    expect(await expand("cpp", 'x = R"(ok.par', ')";')).toBeNull();
+  });
+});
+
 describe("user postfix templates", () => {
   afterEach(() => updatePostfixSettings({ custom: [] }));
 
@@ -603,6 +683,9 @@ describe("Java .var", () => {
         seen = { doc: view!.state.doc.toString(), selected: view!.state.sliceDoc(sel.from, sel.to) };
       },
     });
+    // A macro records the key that expanded it, not this action as well.
+    const reported = vi.fn();
+    const stopListening = onActionExecuted(reported);
     try {
       const v = await editor(
         "java",
@@ -618,7 +701,9 @@ describe("Java .var", () => {
         );
       await vi.waitFor(() => expect(seen).not.toBeNull());
       expect(seen).toEqual({ doc: "class A { void f() {\n  list.get(0);\n} }", selected: "list.get(0)" });
+      expect(reported).not.toHaveBeenCalled();
     } finally {
+      stopListening();
       dispose();
     }
   });
@@ -1169,6 +1254,34 @@ describe("template fields", () => {
     expect(press(v, "Backspace")).toBe(true);
     v.dispatch(v.state.replaceSelection("1"));
     expect(v.state.doc.toString()).toBe(renamed.replace(" = 0", " = 1"));
+  });
+
+  it("leaves a template that ends in a variable after the typed text", async () => {
+    const id = "test.trailing-variable";
+    saveTemplate({
+      id,
+      group: "Test",
+      abbrev: "ret",
+      description: "Return",
+      body: "return $VALUE$",
+      contexts: ["typescript"],
+      variables: [{ name: "VALUE" }],
+    });
+    try {
+      const v = await editor("typescript", "ret", undefined, [history()]);
+      expect(tab(v)).toBe(true);
+      await tick();
+      v.dispatch(v.state.replaceSelection("a"), { userEvent: "input.type" });
+      v.dispatch(v.state.replaceSelection("b"), { userEvent: "input.type" });
+      expect(undo(v)).toBe(true);
+      expect(redo(v)).toBe(true);
+      expect(tab(v)).toBe(true);
+      expect(selected(v)).toBe("");
+      v.dispatch(v.state.replaceSelection(";"));
+      expect(v.state.doc.toString()).toBe("return ab;");
+    } finally {
+      removeTemplate(id);
+    }
   });
 
   it("keeps one index caret per Java fori expansion", async () => {

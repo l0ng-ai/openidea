@@ -104,9 +104,31 @@ The **Imports** tab sets how the TypeScript server writes the imports it adds (a
 
 With the caret on the `if` keyword or the condition of an `if` statement that has an `else`, `⌥⏎` / `Alt+Enter` offers **Flip 'if-else'**: it swaps the branches and negates the condition (`a === 1 && !b` becomes `a !== 1 || b`). Comparisons such as `a < b` become `!(a < b)`, because `a >= b` is not the opposite when a value is `NaN` or `undefined`. An `else if` moves into braces. The action is not offered when a comment sits next to a branch rather than inside it.
 
+### Flip comparison
+
+With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers to swap its sides: **Flip '<' to '>'** turns `a < b` into `b > a`, and **Flip '==='** turns `null === x` into `x === null`. It works for `==`, `!=`, `===`, `!==`, `<`, `>`, `<=` and `>=`, but not when one side uses a variable the other changes, as in `(n = read()) > n / 2`. The sides are also evaluated in the new order, which matters if both call functions with side effects.
+
 ### De Morgan's laws
 
 With the caret on `&&` or `||`, `⌥⏎` / `Alt+Enter` offers **Replace '&&' with '||'** (or the reverse): `a && b` becomes `!(!a || !b)`, and `!(a && b)` becomes `!a || !b`. On `!(a && b)` it also works with the caret on the `!`. Where the value itself is used, as in `const x = a && b`, the action is offered only if the result is the same, that is, if both sides are comparisons or other booleans.
+
+### Split and join if statements
+
+With the caret on an `&&` or `||` in the condition of an `if` statement, `⌥⏎` / `Alt+Enter` offers **Split into 2 'if' statements**. `if (a && b) { … }` becomes `if (a) { if (b) { … } }`, and `if (a || b) { … }` becomes `if (a) { … } else if (b) { … }`, each with a copy of the body. An `&&` is not split when an `else` follows, or when it is an operand of an `||`.
+
+When an `if` holds nothing but another `if`, and neither has an `else`, **Join two 'if' statements** on the keyword or condition of either one turns them into one `&&` condition. Neither action is offered when a comment would get lost.
+
+### Conditional expressions and if-else
+
+With the caret on the `if` keyword or the condition of an `if` statement whose two branches each only return a value or assign to the same variable or property, `⌥⏎` / `Alt+Enter` offers **Replace 'if else' with '?:'**: `if (a) { return b; } else { return c; }` becomes `return a ? b : c;`.
+
+With the caret on the `?` or `:` of a conditional expression, it offers **Replace '?:' with 'if else'**. The expression must be returned, assigned, the value of a single declared variable (`const x = a ? b : c` becomes `let x;` and an `if`), or a statement of its own. Neither is offered when a comment would get lost, for `??=`, `||=` and `&&=`, or when the condition may change what is assigned to, as in `if (next()) list[i] = 1; else list[i] = 2;`.
+
+### Switch and if
+
+With the caret on the `switch` keyword or the value in parentheses after it, `⌥⏎` / `Alt+Enter` offers **Replace 'switch' with 'if'**: each `case` becomes a `===` test and `default` the `else`. In a `switch (true)`, a `case a > b` becomes `if (a > b)`. It is not offered when a case falls through to the next or has a `break` in the middle, when one case uses a variable that another declares, or when several cases compare a value that a call computes, as in `switch (next())`.
+
+With the caret on the `if` keyword or its condition, it offers **Replace 'if' with 'switch'** when the conditions, joined by `||` or `else if`, compare the same expression with two or more values by `===`. It is not offered when a `break` in a branch ends a loop around the `if`. Neither is offered when a comment would get lost.
 
 ### Biome lint
 

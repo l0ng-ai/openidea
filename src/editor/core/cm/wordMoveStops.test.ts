@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { cursorGroupLeft, cursorGroupRight } from "@codemirror/commands";
+import { cursorGroupLeft, cursorGroupRight, defaultKeymap } from "@codemirror/commands";
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
-import { EditorView, runScopeHandlers } from "@codemirror/view";
+import { EditorView, keymap, runScopeHandlers } from "@codemirror/view";
 import { validateEditorExtras, type WordMoveStops } from "@/platform/editorSettings";
 import { inDifferentHumpsMode, moveByWord } from "./editing";
 import { prefsExtension } from "./prefs";
@@ -147,5 +147,29 @@ describe("When moving by words", () => {
     expect(press({ general: { wordMoveStops: "start" } })).toEqual([true, 7, 7]);
     expect(press({ general: { wordMoveStops: "start" } }, true)).toEqual([true, 0, 7]);
     expect(press({ smartKeys: { camelHumps: true } })).toEqual([true, 3, 3]);
+  });
+
+  it.each([
+    ["Ctrl+Delete deletes a hump", { key: "Delete", ctrlKey: true }, 0, "Bar baz"],
+    ["Ctrl+Backspace deletes a hump", { key: "Backspace", ctrlKey: true }, 6, "foo baz"],
+    ["Alt+Delete is left to the IDE keymap", { key: "Delete", altKey: true }, 0, "fooBar baz"],
+  ])("with CamelHumps on Windows and Linux, %s", (_, key, caret, after) => {
+    const prefs = validateEditorExtras({ smartKeys: { camelHumps: true } });
+    const view = make("fooBar baz", EditorSelection.single(caret), [
+      prefsExtension({ prefs, path: "/p/a.txt", showWhitespace: false, hardWrapAt: 120, readOnly: false }),
+      keymap.of(defaultKeymap),
+    ]);
+    runScopeHandlers(view, new KeyboardEvent("keydown", key), "editor");
+    expect(view.state.doc.toString()).toBe(after);
+  });
+
+  it("leaves Ctrl+Delete to the whole word without CamelHumps", () => {
+    const prefs = validateEditorExtras({});
+    const view = make("fooBar baz", undefined, [
+      prefsExtension({ prefs, path: "/p/a.txt", showWhitespace: false, hardWrapAt: 120, readOnly: false }),
+      keymap.of(defaultKeymap),
+    ]);
+    runScopeHandlers(view, new KeyboardEvent("keydown", { key: "Delete", ctrlKey: true }), "editor");
+    expect(view.state.doc.toString()).toBe(" baz");
   });
 });

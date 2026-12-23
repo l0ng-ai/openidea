@@ -59,6 +59,7 @@ import { moduleDir } from "./endpointsWindow/model";
 import { installEndpointsStore, refreshEndpoints } from "./endpointsWindow/store";
 import type { EndpointEntry } from "@/workbench/contributions";
 import { registerAspnetEndpointProvider } from "./aspnet/routeIndex";
+import { registerGoEndpointProvider } from "./go/routeIndex";
 import { registerJaxrsEndpointProvider } from "./jaxrs/routeIndex";
 import { registerNodeEndpointProvider } from "./node/routeIndex";
 import { registerPhpEndpointProvider } from "./php/routeIndex";
@@ -180,6 +181,7 @@ export function activate(): () => void {
     registerPhpEndpointProvider(),
     registerAspnetEndpointProvider(),
     registerNodeEndpointProvider(),
+    registerGoEndpointProvider(),
     registerFeignNavigation(),
     registerVariableNavigation(),
     registerUrlNavigation(),
