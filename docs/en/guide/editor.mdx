@@ -103,6 +103,8 @@ In the text of an HTML or XML element, **Show Context Actions** › **Split curr
 
 In the text of an XML element, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Convert text to CDATA** puts the text into a CDATA section and replaces references such as `&lt;` with their characters; **Convert CDATA to text** does the reverse. **Convert text to CDATA** is not offered when the text uses an entity declared in the DTD, which a CDATA section cannot contain.
 
+On an attribute of an XML file, **Show Context Actions** › **Replace attribute with tag** moves its value into a new tag inside the element: `<user id="1"/>` becomes `<user>` with `<id>1</id>` in it. On the name of a tag that has only text, **Replace tag with attribute** does the reverse. It is not offered when an attribute cannot hold the same data: the tag has attributes of its own or a line break in its text, its parent already has an attribute or another tag of that name, or it stands in the middle of text. Both change only the element at the caret, and neither is offered in XAML files.
+
 On a number in Java, JavaScript or TypeScript, **Show Context Actions** (`⌥↵` / `Alt+Enter`) writes an integer in another base (**Convert to hex**, **binary**, **octal** or **decimal**) and adds or removes the underscores between digit groups (`1000000` ↔ `1_000_000`).
 
 On a Java string literal with `\n` in the middle, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Break string on '\n'** splits it after each `\n` into literals joined with `+`, one per line.
