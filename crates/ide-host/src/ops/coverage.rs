@@ -18,13 +18,18 @@ pub async fn coverage_prepare(host: &Host, window: &str, config: RunConfig) -> I
     host.require_trust(window)?;
     let project = host.project(window)?;
     let mut config = config;
-    if ide_coverage::is_php_test(&config) {
+    let local_only = if ide_coverage::is_php_test(&config) {
+        Some("PHP test coverage requires a local run target.")
+    } else if ide_coverage::is_go_program(&config) {
+        Some("Coverage of Go programs requires a local run target.")
+    } else {
+        None
+    };
+    if let Some(reason) = local_only {
         let settings = project.settings.effective();
         let target = config.extras.target.as_deref().or_else(|| ide_sdk::apply::run_target(&config, &settings));
         if target.is_some_and(|id| !id.is_empty()) {
-            return Ok(CoveragePrepared::Unsupported {
-                reason: "PHP test coverage requires a local run target.".into(),
-            });
+            return Ok(CoveragePrepared::Unsupported { reason: reason.into() });
         }
         // Keep the report on this machine even if the default target changes before launch.
         config.extras.target = Some(String::new());
@@ -158,7 +163,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn php_coverage_only_runs_on_the_local_machine() {
+    async fn php_and_go_program_coverage_only_run_on_the_local_machine() {
         let temp = tempfile::tempdir().unwrap();
         let root = ide_core::canonicalize(temp.path()).unwrap().join("project");
         std::fs::create_dir(&root).unwrap();
@@ -181,6 +186,16 @@ mod tests {
             project.settings.set(SettingsScope::Project, "languages.php.runTarget", php.into()).unwrap();
             config.extras.target = target.map(str::to_owned);
             let plan = coverage_prepare(&host, "main", config.clone()).await.unwrap();
+            // Go programs write their data where they run, too.
+            if default == "ssh" || target.is_some() {
+                let mut go = config.clone();
+                (go.kind, go.command, go.args) = ("go".into(), "go".into(), vec!["run".into(), ".".into()]);
+                let go_local = target == Some("") || (target.is_none() && default.is_empty());
+                let plan = coverage_prepare(&host, "main", go).await.unwrap();
+                let refused =
+                    matches!(plan, CoveragePrepared::Unsupported { reason } if reason.contains("local run target"));
+                assert_eq!(refused, !go_local);
+            }
             if local {
                 assert!(
                     matches!(plan, CoveragePrepared::Ready { launch, .. } if launch.extras.target.as_deref() == Some(""))

@@ -1408,6 +1408,11 @@ pub(crate) fn inherited_env(root: &Path) -> BTreeMap<String, String> {
     vars
 }
 
+/// The variables a run adds to the ones it inherits.
+pub(crate) fn configured_env(root: &Path, config: &RunConfig) -> IdeResult<BTreeMap<String, String>> {
+    Ok(launch_env(root, config)?.vars)
+}
+
 pub(crate) fn resolved_env(root: &Path, config: &RunConfig) -> IdeResult<BTreeMap<String, String>> {
     let env = launch_env(root, config)?;
     let mut vars = if env.clear { BTreeMap::new() } else { inherited_env(root) };
