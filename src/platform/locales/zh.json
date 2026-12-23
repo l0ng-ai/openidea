@@ -195,6 +195,7 @@
   "menu.debug.toggleBreakpoint": "切换行断点",
   "menu.debug.viewBreakpoints": "查看断点…",
   "menu.debug.attachToProcess": "附加到进程…",
+  "menu.debug.openCoreDump": "打开核心转储…",
   "menu.debug.forceStepOver": "强制步过",
   "menu.debug.forceStepInto": "强制步入",
   "menu.debug.smartStepInto": "智能步入",
