@@ -430,7 +430,7 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `agents.limits`          | low    | API 1.24: `host::agent_usage_limits` and `agent-limits-changed` events, read the latest usage-limit windows reported by configured agents                                                                                              |
 | `code.semantics`         | low    | API 1.21: `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`, `lsp_references`, `lsp_hover_info`, `lsp_document_symbols`; trusted projects only                                                                   |
 | `run.output`             | medium | API 1.21: `run-output` events with the stdout and stderr of runs and debug sessions; trusted projects only                                                                                                                             |
-| `run.metrics`            | low    | Resident memory, CPU use and thread count for Run and Debug programs in trusted projects (API 1.26)                                                                                                                                    |
+| `run.metrics`            | low    | API 1.26: resident memory, CPU use and thread count for Run and Debug programs in trusted projects                                                                                                                                     |
 
 `process:` capabilities are also derived from what the contributions start: a
 language's `language-servers` and `debugger` commands and a run detector's
@@ -1858,7 +1858,7 @@ restart gets a new one. Each event carries `kind` (`run` or `debug`) and
 The host sends `ended` when the program exits or stops. Revoking the grant
 stops delivery immediately.
 
-The host samples at most once per second and follows up to 32 series.
+The host samples at most once per second and follows up to 32 series per window.
 `residentBytes` is resident memory in bytes. `cpuPercent` measures CPU time
 between readings as a percentage of one core, so it can exceed 100.
 `threads` counts OS threads. An unavailable reading is `null`, including
@@ -1866,13 +1866,34 @@ CPU use before the host has two readings. Zero is a measured value.
 
 The program must run on the project host, which is the server in a remote
 project. The host skips runs on a separate Docker, WSL or SSH target.
-Debug sessions need a local process id from the debugger. For a direct
-launch the host follows the program itself. For Cargo, `go run`, npm,
-pnpm, Yarn, `dotnet run` and a JVM forked by Maven, it waits until it can
-identify one program in the launcher's process tree. Gradle daemons launch
-outside that tree. The host does not read Cargo's `build.target-dir` from
-`.cargo/config.toml`. Set `CARGO_TARGET_DIR` in the run configuration or use
-`--target-dir` for a custom output directory.
+
+**Run.** The host follows a directly launched program. A command written as
+one shell line runs through `sh -c` or `cmd /C` and is measured only when its
+first word names a supported launcher. For Cargo, `go run`, `dotnet run`
+and a JVM forked by Maven, the host looks for one program in the launcher's
+process tree. Gradle daemons start programs outside that tree.
+
+To find build outputs, the host uses the run's environment, including env
+files and, when enabled, inherited variables. For Cargo it checks
+`--target-dir`, `CARGO_TARGET_DIR` and `CARGO_BUILD_TARGET_DIR` in that
+order. It does not read `build.target-dir` from `.cargo/config.toml`.
+For Go it checks `GOTMPDIR` then `TMPDIR`.
+
+For npm, pnpm and Yarn, the host follows a script shell to its only child
+immediately. Otherwise it waits for the same process to be the package
+manager's only direct child on two consecutive ticks. This can pick up a
+detached update notifier on npm 6 (end of life), or Yarn itself when Yarn 1
+hands off to Yarn 2 or later through `yarnPath`. Both are in the run's
+process tree. Events contain no process IDs.
+
+**Debug.** The adapter must report a local process ID. Children of a local
+launch qualify too, unless an ancestor is remote. For a child that specifies
+`processId` or a direct attach, the reported ID must match the requested
+one. If the root session is an attach, its children report nothing.
+
+The debugpy subprocess configuration was checked in `adapter/servers.py`
+(lines 311 to 315, version unverified). The same rule applies to Node child
+sessions, but it has not been verified in a live js-debug session.
 
 See the [sample plugin](../crates/ide-plugin/tests/fixtures/run-metrics).
 
@@ -2184,7 +2205,7 @@ log/blame return empty lists and diff returns `None`.
 | `project-closed`         | `events`       | API 1.18: a project was closed or detached; JSON root path string (`Event::ProjectClosed`)                                                                 |
 | `watched-files-changed`  | `events`       | API 1.18: paths watched with `host::watch_paths` changed; JSON like `files-changed` with absolute paths (`Event::WatchedFilesChanged`)                     |
 | `project-tree-expanded`  | `events`       | API 1.21: Project view folders expanded, as a JSON array of absolute paths (`Event::Other`); once with the folders already open when the plugin subscribes |
-| `run-metrics`            | `run.metrics`  | API 1.26, `Event::Other` with [run metrics](#run-metrics) for one local program                                                                            |
+| `run-metrics`            | `run.metrics`  | API 1.26: `Event::Other` with [run metrics](#run-metrics) for one local program                                                                            |
 | `scheduled`              | —              | the `on-schedule` period elapsed                                                                                                                           |
 
 Vim `input-mode-changed` and OS `input-method-changed` flush the frontend queue
