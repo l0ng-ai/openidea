@@ -1,5 +1,5 @@
 /**
- * Flask / FastAPI request-path index: the project's sources scanned once, then kept up to date
+ * Flask / FastAPI / Django request-path index: the project's sources scanned once, then kept up to date
  * file by file as `.py` files change.
  */
 import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
@@ -157,8 +157,9 @@ async function addNamedModules(
   if (hops > 1) await addNamedModules(index, files, root, hops - 1);
 }
 
-/** The backend's filter: a source that imports neither framework declares no route. */
-const mentionsFramework = (text: string) => text.includes("flask") || text.includes("fastapi");
+/** The backend's filter: any other source declares no route. */
+const FRAMEWORK = /flask|fastapi|urlpatterns|django\.(?:conf\.)?urls|ROOT_URLCONF/;
+const mentionsFramework = (text: string) => FRAMEWORK.test(text);
 
 /** `path` as a source of the project folder it belongs to; null outside the project or in installed packages. */
 function sourceAt(root: string, path: string, text: string) {
