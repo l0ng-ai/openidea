@@ -1,3 +1,5 @@
+import { insideAnyOf } from "@/platform/paths";
+
 /** Recent caret locations (⇧⌘E), recorded locally when the editor exposes no history. */
 export interface RecentLocation {
   path: string;
@@ -48,15 +50,10 @@ export function isDismissed(l: RecentLocation, dismissed: readonly DismissedLoca
   return dismissed.some((d) => d.path === l.path && Math.abs(d.line - l.line) <= MERGE_DISTANCE && l.time <= d.time);
 }
 
-/** Drops entries pointing at removed files, shifts paths of renamed ones. */
-export function renameLocations(list: readonly RecentLocation[], from: string, to: string | null): RecentLocation[] {
-  const out: RecentLocation[] = [];
-  for (const l of list) {
-    if (l.path === from || l.path.startsWith(from + "/")) {
-      if (to !== null) out.push({ ...l, path: to + l.path.slice(from.length) });
-    } else out.push(l);
-  }
-  return out;
+/** Drops entries pointing at removed files. */
+export function dropLocations(list: readonly RecentLocation[], removed: readonly string[]): RecentLocation[] {
+  const gone = insideAnyOf(removed);
+  return list.filter((l) => !gone(l.path));
 }
 
 /**
