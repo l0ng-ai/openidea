@@ -429,7 +429,9 @@ describe("settings pages", () => {
       const goCopy = usePostfixSettings.getState().custom.at(-1)!;
       expect(goCopy.sourceId).toBe("go.rr");
       expect(
-        postfixTemplatesFor("go", new Set<string>(), [goCopy]).find((t) => t.id === goCopy.id)?.values?.("err"),
+        postfixTemplatesFor("go", new Set<string>(), [goCopy])
+          .find((t) => t.id === goCopy.id)
+          ?.values?.("err"),
       ).toEqual({ ERROR: "err", RETURN: "return err" });
 
       fireEvent.click(screen.getByRole("tab", { name: "Java" }));
@@ -437,9 +439,9 @@ describe("settings pages", () => {
       fireEvent.click(screen.getByRole("button", { name: "Duplicate Template" }));
       const javaCopy = usePostfixSettings.getState().custom.at(-1)!;
       expect(javaCopy.action).toBe("refactor.extractVariable");
-      expect(
-        postfixTemplatesFor("java", new Set<string>(), [javaCopy]).find((t) => t.id === javaCopy.id)?.action,
-      ).toBe("refactor.extractVariable");
+      expect(postfixTemplatesFor("java", new Set<string>(), [javaCopy]).find((t) => t.id === javaCopy.id)?.action).toBe(
+        "refactor.extractVariable",
+      );
     } finally {
       view.unmount();
       updatePostfixSettings({ custom: [], overrides: {} });
