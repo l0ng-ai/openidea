@@ -1173,14 +1173,17 @@ function SymbolRow({ row, tone }: { row: Extract<SeRow, { kind: "symbol" }>; ton
   return (
     <>
       <SymbolBadge kind={badgeKind(row.symbolKind, row.path, row.symbolFlavor)} className={styles.icon} />
-      <span className={styles.main}>
+      <span className={clsx(styles.main, row.section !== "classes" && styles.symbolMain)}>
         <HighlightedText className={styles.name} text={row.display} indices={row.indices} tone={tone} />
         {row.container && <span className={styles.location}>{row.container}</span>}
       </span>
       {row.section === "classes" ? (
         <ResultPath path={relDir(rel) || basename(rel)} className={styles.right} />
       ) : (
-        <span className={styles.right}>{basename(rel)}</span>
+        <span className={clsx(styles.right, styles.symbolPath)} title={rel}>
+          {relDir(rel) && <ResultPath path={relDir(rel)} className={styles.symbolDir} />}
+          <span className={styles.pathPart}>{basename(rel)}</span>
+        </span>
       )}
     </>
   );

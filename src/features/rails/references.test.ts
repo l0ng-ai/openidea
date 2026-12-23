@@ -20,15 +20,16 @@ describe("rails references", () => {
   });
 
   it("reads controller actions in routes", () => {
-    expect(at('  get "login", to: "sess|ions#new"', true)).toMatchObject({ resource: "sessions", action: "new" });
+    expect(at('  get "login", to: "sess|ions#new"', true)).toMatchObject({ resources: ["sessions"], action: "new" });
     expect(at("  get '/x' => 'admin/rep|orts#index'", true)).toMatchObject({
-      resource: "admin/reports",
+      resources: ["admin/reports"],
       action: "index",
     });
-    expect(at("  resources :pho|tos", true)).toMatchObject({ resource: "photos", action: null });
-    expect(at("  resources :users, :pos|ts", true)).toMatchObject({ resource: "posts" });
-    expect(at("  resource :prof|ile", true)).toMatchObject({ resource: "profiles" });
-    expect(at("  root 'pages#ho|me'", true)).toMatchObject({ resource: "pages", action: "home" });
+    expect(at("  resources :pho|tos", true)).toMatchObject({ resources: ["photos"], action: null });
+    expect(at("  resources :users, :pos|ts", true)).toMatchObject({ resources: ["posts"] });
+    expect(at("  resource :prof|ile", true)).toMatchObject({ resources: ["profiles"] });
+    expect(at("  resource :hum|an", true)).toMatchObject({ resources: ["humen", "humans"] });
+    expect(at("  root 'pages#ho|me'", true)).toMatchObject({ resources: ["pages"], action: "home" });
     expect(at("  mount Sidekiq::W|eb", true)).toBeNull();
   });
 });

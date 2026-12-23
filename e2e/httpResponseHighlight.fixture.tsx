@@ -30,6 +30,15 @@ const bodies: Record<string, [string, string]> = {
     "text/html",
     '<!doctype html><html><head><title>Demo</title></head><body><p class="lead">Hello</p></body></html>',
   ],
+  page: [
+    "text/html; charset=utf-8",
+    `<!-- ErrorException: Undefined variable $user -->
+<!DOCTYPE html><html lang="en"><head><title>Error</title><style>h1 { color: rgb(200, 30, 30) }</style></head>
+<body><h1>Undefined variable $user</h1><p>app/Http/Controllers/UserController.php:42</p>
+<img src="https://example.test/pixel.png" alt="pixel"><a href="/login">Log in</a> <a href="/login?self" target="_self">Retry</a>
+<meta http-equiv="refresh" content="0;url=/login?refresh">
+<script>document.querySelector("h1").textContent = "script ran"</script></body></html>`,
+  ],
   big: [
     "application/json",
     JSON.stringify({

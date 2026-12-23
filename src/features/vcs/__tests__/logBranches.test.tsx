@@ -1420,7 +1420,7 @@ describe("Git Log branches pane with several repositories", () => {
     }
   });
 
-  it("a multi-selection keeps the menu acting on every selected branch", async () => {
+  it("a multi-selection shows only actions that apply to the whole selection (IDEA)", async () => {
     render(
       <>
         <BranchesPanel />
@@ -1430,10 +1430,15 @@ describe("Git Log branches pane with several repositories", () => {
     fireEvent.mouseDown(await screen.findByText("dev"));
     fireEvent.mouseDown(screen.getByText("solo"), cmd());
     fireEvent.contextMenu(screen.getByText("dev"));
-    expect(await screen.findByRole("menuitem", { name: "Update Selected" })).toBeInTheDocument();
-    // The right-clicked branch's own actions still act in every repository that has it.
-    expect(screen.getByRole("menuitem", { name: "Merge 'dev' into Current" })).toBeInTheDocument();
+    expect(await screen.findByRole("menuitem", { name: "Compare Branches" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Show File Differences" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Update Selected" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Delete" })).toBeInTheDocument();
+    // A single branch's own actions do not appear while several branches are selected.
+    expect(screen.queryByRole("menuitem", { name: "Merge 'dev' into Current" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: "Merge 'dev' into 'main'" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Checkout" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Rename…" })).toBeNull();
   });
 
   it("selecting a merged branch targets each repository's own branch", async () => {

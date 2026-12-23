@@ -21,6 +21,7 @@ mod classfile;
 mod incremental;
 mod javac;
 mod model;
+mod old_jdk;
 
 pub use classfile::{ClassFile, ConstantValue, class_file_access, class_file_header, class_file_name, constant_fields};
 pub(crate) use javac::with_heap_limit;
@@ -67,9 +68,15 @@ fn maven_project_selection<'a>(projects: impl Iterator<Item = &'a ProjectModel>)
 pub struct JavaBuildService {
     pub servers: JavacPool,
     locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
+    /// The homes of the installed JDKs, for projects whose own JDK is too old to run the compiler.
+    installed_jdks: Option<fn() -> Vec<PathBuf>>,
 }
 
 impl JavaBuildService {
+    pub fn new(installed_jdks: fn() -> Vec<PathBuf>) -> Self {
+        Self { installed_jdks: Some(installed_jdks), ..Self::default() }
+    }
+
     pub(crate) fn lock(&self, dir: &Path) -> Arc<Mutex<()>> {
         self.locks.lock().unwrap().entry(dir.to_path_buf()).or_default().clone()
     }
@@ -87,12 +94,17 @@ impl JavaBuildService {
             let _ = std::fs::remove_dir_all(&set.generated_dir);
             let _ = std::fs::remove_file(&set.state_file);
         }
+        let borrowed = old_jdk::compiler_for(&set.java_home, &set.options, || {
+            self.installed_jdks.map(|installed| installed()).unwrap_or_default()
+        })?;
+        let (java_home, options) =
+            borrowed.as_ref().map_or((&set.java_home, &set.options), |c| (&c.java_home, &c.options));
         let source_stamps: BTreeMap<PathBuf, FileStamp> =
             set.sources.iter().filter_map(|s| Some((s.clone(), file_stamp(s)?))).collect();
         let previous = incremental::load_state(&set.state_file);
         let reactor: Vec<PathBuf> = set.upstream_states.iter().map(|(o, _)| o.clone()).collect();
         let stamp = SetStamp {
-            options: set.options.clone(),
+            options: options.clone(),
             libraries: set.libraries.iter().map(|e| (e.clone(), file_stamp(e))).collect(),
             reactor,
             processor_path: set
@@ -101,12 +113,13 @@ impl JavaBuildService {
                 .chain(&set.processor_states)
                 .map(|p| (p.clone(), file_stamp(p)))
                 .collect(),
-            java_home: set.java_home.clone(),
+            java_home: java_home.clone(),
         };
 
         // What the upstream outputs it compiles against changed since it last compiled.
         let mut upstream = BTreeMap::new();
         let mut upstream_changed = BTreeSet::new();
+        let mut upstream_constants = BTreeSet::new();
         let mut upstream_all = false;
         for (entry, up_state_file) in &set.upstream_states {
             let state = incremental::load_state(up_state_file);
@@ -117,7 +130,10 @@ impl JavaBuildService {
                 continue;
             }
             match (recorded, state.and_then(|s| s.changes_since(recorded?))) {
-                (Some(_), Some(changed)) => upstream_changed.extend(changed),
+                (Some(_), Some(changed)) => {
+                    upstream_changed.extend(changed.classes);
+                    upstream_constants.extend(changed.constants);
+                }
                 _ => upstream_all = true,
             }
         }
@@ -169,7 +185,11 @@ impl JavaBuildService {
                 }
             }
         }
-        if !from_scratch && changed.is_empty() && removed.is_empty() && upstream_changed.is_empty() {
+        let has_changes = !changed.is_empty()
+            || !removed.is_empty()
+            || !upstream_changed.is_empty()
+            || !upstream_constants.is_empty();
+        if !from_scratch && !has_changes {
             return Ok(IncrementalOutcome {
                 failed: false,
                 compiled_files: 0,
@@ -181,7 +201,6 @@ impl JavaBuildService {
         // class, or a resource such as `META-INF/services` or configuration metadata, which they
         // rewrite from the sources of the compilation alone) can't be followed class by class,
         // unless the processor merges its previous output itself.
-        let has_changes = !changed.is_empty() || !removed.is_empty() || !upstream_changed.is_empty();
         let unattributed = previous
             .generated
             .iter()
@@ -202,7 +221,7 @@ impl JavaBuildService {
             ..Default::default()
         };
         let mut api_changed = BTreeSet::new();
-        let mut constants_changed = false;
+        let mut constants_changed = upstream_constants;
         // A removed source takes the generated sources it produced with it.
         let mut removed_sources = removed.clone();
         for (generated, origin) in &state.generated_origins {
@@ -234,10 +253,10 @@ impl JavaBuildService {
         for name in gone {
             let record = state.classes.remove(&name).expect("listed");
             let _ = std::fs::remove_file(&record.file);
-            constants_changed |= record.constants != incremental::NO_CONSTANTS;
+            constants_changed.extend(record.constants.into_keys());
             api_changed.insert(name);
         }
-        let mut to_compile: BTreeSet<PathBuf> = if from_scratch || constants_changed {
+        let mut to_compile: BTreeSet<PathBuf> = if from_scratch {
             remove_classes(&set.output);
             for file in previous.generated.iter().chain(&previous.unowned) {
                 let _ = std::fs::remove_file(file);
@@ -255,6 +274,7 @@ impl JavaBuildService {
             changed
                 .iter()
                 .cloned()
+                .chain(constant_users(&constants_changed, &state.generated_origins, &source_stamps))
                 .chain(
                     dependents
                         .into_iter()
@@ -316,31 +336,27 @@ impl JavaBuildService {
                 cwd: set.cwd.clone().into(),
             });
             if server.is_none() {
-                let key = ServerKey { java_home: set.java_home.clone(), jvm_args: set.jvm_args.clone() };
+                let key = ServerKey { java_home: java_home.clone(), jvm_args: set.jvm_args.clone() };
                 server = Some(self.servers.server(set.jar, &key)?);
             }
             let mut written: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
             let mut generated_now: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
             let result =
-                server.as_ref().expect("started").compile(&set.options, &files, set.encoding, cancel, |reply| {
-                    match reply {
-                        Reply::Output { path, source } => written.push((path.clone(), source.clone())),
-                        Reply::Generated { path, source } => generated_now.push((path.clone(), source.clone())),
-                        Reply::OutputText { text } => {
-                            on_event(BuildEvent::Output { text: text.clone(), stderr: false })
+                server.as_ref().expect("started").compile(options, &files, set.encoding, cancel, |reply| match reply {
+                    Reply::Output { path, source } => written.push((path.clone(), source.clone())),
+                    Reply::Generated { path, source } => generated_now.push((path.clone(), source.clone())),
+                    Reply::OutputText { text } => on_event(BuildEvent::Output { text: text.clone(), stderr: false }),
+                    Reply::Diagnostic { .. } => {
+                        if let Some(m) = diagnostic(reply) {
+                            on_event(BuildEvent::Output {
+                                text: message_text(&m),
+                                stderr: m.severity == Severity::Error,
+                            });
+                            on_event(BuildEvent::Message { message: m.clone() });
+                            messages.push(m);
                         }
-                        Reply::Diagnostic { .. } => {
-                            if let Some(m) = diagnostic(reply) {
-                                on_event(BuildEvent::Output {
-                                    text: message_text(&m),
-                                    stderr: m.severity == Severity::Error,
-                                });
-                                on_event(BuildEvent::Message { message: m.clone() });
-                                messages.push(m);
-                            }
-                        }
-                        Reply::Done { .. } => {}
                     }
+                    Reply::Done { .. } => {}
                 });
             if !matches!(result, Ok(true)) {
                 for (path, _) in &written {
@@ -425,15 +441,14 @@ impl JavaBuildService {
                 }
             }
             let round = incremental::diff(&replaced, &fresh);
-            constants_changed |= round.constants;
             api_changed.extend(round.api.iter().cloned());
             state.classes.extend(fresh);
+            // A source an earlier round compiled has the old value of a constant this one changed.
+            let users = constant_users(&round.constants, &state.generated_origins, &source_stamps);
+            compiled.retain(|source| !users.contains(source));
+            to_compile.extend(users);
+            constants_changed.extend(round.constants);
             compiled.extend(batch);
-            if constants_changed {
-                // Constants are copied into the classes that use them: compile the rest too.
-                to_compile.extend(source_stamps.keys().cloned());
-                continue;
-            }
             let affected =
                 incremental::with_subclasses(&state.classes, &round.api.union(&upstream_changed).cloned().collect());
             let dependents = incremental::dependent_sources(&state.classes, &affected);
@@ -458,10 +473,10 @@ impl JavaBuildService {
         let class_files: BTreeSet<PathBuf> = state.classes.values().map(|r| r.file.clone()).collect();
         state.unowned.retain(|path| !class_files.contains(path));
         state.success = true;
-        if !compiled.is_empty() || !api_changed.is_empty() {
-            let changed =
+        if !compiled.is_empty() || !api_changed.is_empty() || !constants_changed.is_empty() {
+            let classes =
                 incremental::with_subclasses(&state.classes, &api_changed.union(&upstream_changed).cloned().collect());
-            state.log(now_generation(), changed, !had_state || constants_changed);
+            state.log(now_generation(), incremental::Changes { classes, constants: constants_changed }, !had_state);
         }
         model::write_json(&set.state_file, &state)?;
         written_classes.sort();
@@ -902,6 +917,25 @@ fn explicit_encoding_arg(args: &[String]) -> Option<&str> {
 /// the class output; `MetadataCollector` keeps the items of types that weren't recompiled).
 fn merges_previous_output(path: &Path) -> bool {
     path.ends_with("META-INF/spring-configuration-metadata.json")
+}
+
+/// The sources of a set that may use one of the constants `names`, themselves or in a source
+/// generated from them. One that can't be read counts.
+fn constant_users(
+    names: &BTreeSet<String>,
+    origins: &BTreeMap<PathBuf, PathBuf>,
+    sources: &BTreeMap<PathBuf, FileStamp>,
+) -> BTreeSet<PathBuf> {
+    use rayon::prelude::*;
+    if names.is_empty() {
+        return BTreeSet::new();
+    }
+    let files: Vec<&PathBuf> = sources.keys().chain(origins.keys()).collect();
+    files
+        .into_par_iter()
+        .filter(|file| std::fs::read(file).map_or(true, |text| incremental::mentions(&text, names)))
+        .filter_map(|file| compile_source(file.clone(), origins, sources))
+        .collect()
 }
 
 /// source javac named as the origin of a generated source, following chained processors.

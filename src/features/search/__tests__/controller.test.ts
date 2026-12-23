@@ -40,6 +40,20 @@ function setup(overrides: Partial<SeDeps> = {}) {
 const fm = (rel: string) => ({ path: `/p/${rel}`, relPath: rel, score: 1, indices: [] });
 
 describe("SeController", () => {
+  it("puts the result of an arithmetic query above every match, in the All tab only", async () => {
+    const { c, last } = setup({ findFiles: async () => [fm("2+2")] });
+    const names = () => buildRows(last().sections, { headers: false, mix: last().query }).map((r) => r.key);
+    c.run({ query: "2+2", tab: "all", includeNonProject: false, extra: {} });
+    await flush();
+    expect(names()).toEqual(["calculator", "f:/p/2+2"]);
+    c.run({ query: "2+2", tab: "files", includeNonProject: false, extra: {} });
+    await flush();
+    expect(names()).toEqual(["f:/p/2+2"]);
+    c.run({ query: "2+", tab: "all", includeNonProject: false, extra: {} });
+    await flush();
+    expect(names()).toEqual(["f:/p/2+2"]);
+  });
+
   describe("library archive files", () => {
     const lib = (entry: string, score: number) => ({
       path: `/m2/demo-1.0.jar!/${entry}`,

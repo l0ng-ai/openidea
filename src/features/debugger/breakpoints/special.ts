@@ -8,7 +8,7 @@ import { create } from "zustand";
 import { movedPath } from "@/platform/fileOps";
 import { useProject } from "@/platform/project";
 import { call, commands, isTauri, type DataBreakpoint, type FileMove, type FunctionBreakpoint } from "@/platform/ipc";
-import { newBreakpointId, type BreakpointStatus } from "./model";
+import { changesDebugger, newBreakpointId, type BreakpointStatus } from "./model";
 import { useBreakpoints } from "./store";
 
 interface Common {
@@ -19,6 +19,8 @@ interface Common {
   enabled: boolean;
   condition: string | null;
   hitCondition: string | null;
+  /** The user's note, shown in the Breakpoints dialog. */
+  description?: string;
 }
 
 export interface MethodBreakpoint extends Common {
@@ -62,6 +64,7 @@ function common(raw: Record<string, unknown>): Common {
     enabled: raw.enabled !== false,
     condition: str(raw.condition),
     hitCondition: str(raw.hitCondition),
+    ...(typeof raw.description === "string" && raw.description ? { description: raw.description } : {}),
   };
 }
 
@@ -159,10 +162,10 @@ export function loadSpecialBreakpoints(root: string | null) {
   scheduleSync();
 }
 
-function setLists(next: Partial<Pick<SpecialState, "methods" | "fields">>) {
+function setLists(next: Partial<Pick<SpecialState, "methods" | "fields">>, sync = true) {
   useSpecialBreakpoints.setState(next);
   persist();
-  scheduleSync();
+  if (sync) scheduleSync();
 }
 
 export function addMethodBreakpoint(name: string, at: { path: string; line: number } | null = null): MethodBreakpoint {
@@ -207,10 +210,13 @@ export function updateSpecial(
   patch: Partial<Omit<MethodBreakpoint, "id" | "kind">> | Partial<Omit<FieldWatchpoint, "id" | "kind">>,
 ) {
   const { methods, fields } = useSpecialBreakpoints.getState();
-  setLists({
-    methods: methods.map((m) => (m.id === id ? ({ ...m, ...patch } as MethodBreakpoint) : m)),
-    fields: fields.map((f) => (f.id === id ? ({ ...f, ...patch } as FieldWatchpoint) : f)),
-  });
+  setLists(
+    {
+      methods: methods.map((m) => (m.id === id ? ({ ...m, ...patch } as MethodBreakpoint) : m)),
+      fields: fields.map((f) => (f.id === id ? ({ ...f, ...patch } as FieldWatchpoint) : f)),
+    },
+    changesDebugger(patch),
+  );
 }
 
 export function removeSpecial(id: string) {

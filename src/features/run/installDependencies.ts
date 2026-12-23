@@ -8,7 +8,8 @@
 import { executeAction, getAction, registerActions } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { call, commands, type RunConfig } from "@/platform/ipc";
-import { useProject } from "@/platform/project";
+import { projectFolder, useProject } from "@/platform/project";
+import { isRequirementsFile } from "@/platform/pythonManifests";
 import { hostOs } from "@/platform/remote";
 import { maybeEditorService, notifications, registerMenuGroup, type MenuGroupContext } from "@/workbench/contributions";
 import type { MenuItem } from "@/ui";
@@ -17,7 +18,8 @@ import { startRun } from "./store";
 const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const dirOf = (path: string) => path.slice(0, path.lastIndexOf("/"));
 
-const PYTHON_MANIFEST = /^(?:requirements[^/]*\.txt|pyproject\.toml|Pipfile)$/;
+/** The folder of the project or workspace member `path` is in. */
+const ownerRoot = (path = "") => projectFolder(useProject.getState().project, path)?.root;
 
 /** The install action for the manifest at `path` in the project at `root`, `null` for other files and installed packages. */
 export function installAction(path: string, root = ""): string | null {
@@ -26,7 +28,8 @@ export function installAction(path: string, root = ""): string | null {
   const name = baseName(path);
   if (name === "package.json") return "npm.install";
   if (name === "composer.json") return "php.composerInstall";
-  if (PYTHON_MANIFEST.test(name)) return "python.installDependencies";
+  if (name === "pyproject.toml" || name === "Pipfile" || isRequirementsFile(path, root))
+    return "python.installDependencies";
   if (/\.(?:(?:cs|fs|vb)proj|slnx?)$/i.test(name)) return "dotnet.restore";
   if (name === "go.mod") return "go.mod.download";
   if (name === "Podfile") return "cocoapods.install";
@@ -49,21 +52,26 @@ export interface PythonTarget {
  * How the Python manifest at `path` installs: `files` are the names in its folder, `pyproject`
  * its `pyproject.toml` text. A lockfile picks the tool that wrote it; requirements files and
  * plain projects install with pip into `target`. `null` for a `pyproject.toml` with no project.
+ * pip reads `-e .` from the folder it runs in, so `requirements/base.txt` installs from the folder above.
  */
 export function pythonInstallConfig(
   path: string,
   files: ReadonlySet<string>,
   pyproject: string | null,
   target: PythonTarget,
+  root = "",
 ): RunConfig | null {
   const name = baseName(path);
+  const dir = dirOf(path);
+  const grouped =
+    baseName(dir) === "requirements" && dir !== root && !/^(?:requirements.*\.txt|pyproject\.toml|Pipfile)$/.test(name);
   const run = (kind: string, command: string, args: string[], label: string): RunConfig => ({
     id: `python:install:${path}`,
     name: label,
     kind,
     command,
     args,
-    cwd: dirOf(path),
+    cwd: grouped ? dirOf(dir) : dir,
     env: {},
     detected: true,
     isTest: false,
@@ -81,7 +89,7 @@ export function pythonInstallConfig(
           ["uv pip install", ...args].join(" "),
         );
   if (name === "Pipfile") return tool("pipenv", "install");
-  if (name !== "pyproject.toml") return pip("-r", name);
+  if (name !== "pyproject.toml") return pip("-r", grouped ? `requirements/${name}` : name);
   if (files.has("uv.lock")) return tool("uv", "sync");
   if (files.has("poetry.lock")) return tool("poetry", "install");
   if (files.has("pdm.lock")) return tool("pdm", "install");
@@ -94,9 +102,11 @@ export function pythonInstallConfig(
 }
 
 /** The manifest the action installs: `arg`, else the nearest one above the active file, else the project's. */
-async function pythonManifest(arg: unknown, root: string): Promise<string | null> {
+export async function pythonManifest(arg: unknown, root: string): Promise<string | null> {
   const path = typeof arg === "string" ? arg : (maybeEditorService()?.activePath() ?? "");
-  if (installAction(path, root) === "python.installDependencies") return path;
+  // An open file known only by its `requirements` folder may be prose: the menu item installs it, the action doesn't.
+  const certain = typeof arg === "string" || !path.endsWith(".txt") || isRequirementsFile(path, dirOf(path));
+  if (certain && installAction(path, ownerRoot(path) ?? root) === "python.installDependencies") return path;
   for (let dir = path.startsWith(`${root}/`) ? dirOf(path) : root; ; dir = dirOf(dir)) {
     // oxlint-disable-next-line no-await-in-loop -- the nearest folder with a manifest wins
     const names = new Set((await call(commands.fsReadDir(dir)).catch(() => [])).map((e) => e.name));
@@ -126,7 +136,7 @@ async function installPython(arg: unknown) {
     call(commands.fsReadText(`${dirOf(path)}/pyproject.toml`)).catch(() => null),
     pythonTarget(path),
   ]);
-  const config = pythonInstallConfig(path, new Set(entries.map((e) => e.name)), pyproject, target);
+  const config = pythonInstallConfig(path, new Set(entries.map((e) => e.name)), pyproject, target, ownerRoot(path));
   if (!config) {
     const file = baseName(path);
     notifications().notify({
@@ -173,7 +183,7 @@ export function registerInstallDependencies(): () => void {
     registerMenuGroup({
       id: "run.installDependencies",
       menus: ["projectView", "editor", "editorTab"],
-      items: (_menu, ctx) => installDependenciesMenu(ctx, useProject.getState().project?.root),
+      items: (_menu, ctx) => installDependenciesMenu(ctx, ownerRoot(ctx.paths[0])),
     }),
   ];
   return () => disposers.forEach((d) => d());

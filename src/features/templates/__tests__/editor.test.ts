@@ -11,6 +11,7 @@ vi.mock("@/editor/refactor/introduce", async (original) => ({
   ...(await original<typeof import("@/editor/refactor/introduce")>()),
   hoistRefusal: vi.fn(async () => null),
 }));
+import { indentUnit } from "@codemirror/language";
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap, runScopeHandlers } from "@codemirror/view";
 import { cursorCharRight, history, redo, standardKeymap, undo } from "@codemirror/commands";
@@ -53,6 +54,7 @@ const MODES: Record<string, string> = {
   rust: "Rust",
   python: "Python",
   java: "Java",
+  go: "Go",
   php: "PHP",
 };
 
@@ -261,6 +263,45 @@ describe("Tab expansion", () => {
     expect(v.state.doc.toString()).toBe("x = 1\n# TODO: ");
   });
 
+  it("keeps the braces of a clipboard value at every caret", async () => {
+    const id = "test.clipboard-braces";
+    saveTemplate({
+      id,
+      group: "Test",
+      abbrev: "clip",
+      description: "Log the clipboard",
+      body: "log($VALUE$, $LABEL$);$END$",
+      contexts: ["typescript"],
+      variables: [{ name: "VALUE", expression: "clipboard()" }, { name: "LABEL" }],
+    });
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { readText: async () => "{ a: { b: 1 } }" } });
+    try {
+      const v = await editor("typescript", "clip", undefined, [history()]);
+      expect(tab(v)).toBe(true);
+      await vi.waitFor(() => expect(v.state.doc.toString()).toBe("log({ a: { b: 1 } }, );"));
+      const { from, to } = v.state.selection.main;
+      expect(v.state.sliceDoc(from, to)).toBe("{ a: { b: 1 } }");
+      expect(press(v, "Enter")).toBe(true);
+      expect(v.state.selection.main.head).toBe("log({ a: { b: 1 } }, ".length);
+      undo(v);
+      expect(v.state.doc.toString()).toBe("clip");
+      v.destroy();
+
+      const w = await editor("typescript", "clip\nclip");
+      carets(w, 4, 9);
+      expect(tab(w)).toBe(true);
+      const line = "log({ a: { b: 1 } }, );";
+      await vi.waitFor(() => expect(w.state.doc.toString()).toBe(`${line}\n${line}`));
+      expect(w.state.selection.ranges.map((r) => w.state.sliceDoc(r.from, r.to))).toEqual([
+        "{ a: { b: 1 } }",
+        "{ a: { b: 1 } }",
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+      removeTemplate(id);
+    }
+  });
+
   it("expands $user$ from a home-style path with either separator", async () => {
     expect(userNameFromPath("/Users/ann/proj")).toBe("ann");
     expect(userNameFromPath("/home/ann/proj")).toBe("ann");
@@ -323,6 +364,87 @@ describe("Tab expansion", () => {
   });
 });
 
+describe("Go postfix templates", () => {
+  const expand = async (code: string, signature = "func f() error", rest = "") => {
+    const before = `package a\n\n${signature} {\n\t${code}`;
+    const v = await editor("go", `${before}\n}\n${rest}`, before.length, [indentUnit.of("\t")]);
+    if (!expandPostfixAtCaret(v)) return null;
+    await tick();
+    const doc = v.state.doc.toString();
+    return doc.slice(before.length - code.length, doc.length - `\n}\n${rest}`.length);
+  };
+  const returned = async (signature: string, rest?: string) =>
+    /return.*/.exec((await expand("err.rr", signature, rest))!)![0];
+
+  it.each([
+    ["items.forr", "for i, v := range items {\n\t\t\n\t}"],
+    ["err.notnil", "if err != nil {\n\t\t\n\t}"],
+    ["err.nil", "if err == nil {\n\t\t\n\t}"],
+    ["err.panic", "panic(err)"],
+    ["s.items.aappend", "s.items = append(s.items, )"],
+    ["n := items.cap", "n := cap(items)"],
+    ["err.rr", "if err != nil {\n\t\treturn err\n\t}"],
+    ["readErr.reterr", "if readErr != nil {\n\t\treturn readErr\n\t}"],
+    ["f.Close().rr", "if err := f.Close(); err != nil {\n\t\treturn err\n\t}"],
+    ["s.err.rr", "if err := s.err; err != nil {\n\t\treturn err\n\t}"],
+    ["Client{url}.Do().rr", "if err := (Client{url}.Do()); err != nil {\n\t\treturn err\n\t}"],
+    ["run(func() {}).rr", "if err := run(func() {}); err != nil {\n\t\treturn err\n\t}"],
+    ["ctx.Err().varCheckError", "err := ctx.Err()\n\tif err != nil {\n\t\treturn err\n\t}"],
+    ["db.Select(q).varCheckError", "selectValue, err := db.Select(q)\n\tif err != nil {\n\t\treturn err\n\t}"],
+    ["os.Open(name).varCheckError", "open, err := os.Open(name)\n\tif err != nil {\n\t\treturn err\n\t}"],
+  ])("expands %s", async (code, expected) => {
+    expect(await expand(code)).toBe(expected);
+  });
+
+  it("offers the error checks only where a statement can start", async () => {
+    expect(await expand("x := f.Close().rr")).toBeNull();
+    expect(await expand("call(os.Open(name).varCheckError")).toBeNull();
+  });
+
+  it.each([
+    ["func f()", "return"],
+    ["func f(open func() error)", "return"],
+    ["func (s *S) f()", "return"],
+    ["func (s *S) f(n int) (int, error)", "return 0, err"],
+    ["func f() (string, bool, float64, any, error)", 'return "", false, 0, nil, err'],
+    [
+      "func f() (*T, []T, map[string]T, chan T, func() T, interface{ M() }, error)",
+      "return nil, nil, nil, nil, nil, nil, err",
+    ],
+    ["func f() (x, y int, err error)", "return 0, 0, err"],
+    ["func f() ([2]int, struct{}, error)", "return [2]int{}, struct{}{}, err"],
+    ["func f() (int, error) /* why */", "return 0, err"],
+    ["func f() bool", "return false"],
+    ["func f() (int, *AppError)", "return 0, err"],
+    ["func f() (*ParseError, error)", "return nil, err"],
+  ])("returns zero values from %s", async (signature, expected) => {
+    expect(await returned(signature)).toBe(expected);
+  });
+
+  it("looks up a named type declared in the file", async () => {
+    const types =
+      "type P struct{ x int }\ntype (\n\tKind int\n\tQ = P\n\tBox[T any] struct{ v T }\n\tR interface{ M() }\n\tL L\n)\n";
+    expect(await returned("func f() (P, Q, Box[int], Kind, R, error)", types)).toBe(
+      "return P{}, Q{}, Box[int]{}, 0, nil, err",
+    );
+    // Struct or interface can't be told here; `*new(T)` compiles for both.
+    expect(await returned("func f[T any]() (T, io.Reader, Other, L, error)", types)).toBe(
+      "return *new(T), *new(io.Reader), *new(Other), *new(L), err",
+    );
+  });
+
+  it("returns the error when no function is found", async () => {
+    const v = await editor("go", "err.rr");
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toContain("return err");
+  });
+
+  it("returns from the closest function literal", async () => {
+    expect(await expand("run(func() (int, error) {\n\terr.rr", "func f() error")).toContain("return 0, err");
+  });
+});
+
 describe("user postfix templates", () => {
   afterEach(() => updatePostfixSettings({ custom: [] }));
 
@@ -347,6 +469,50 @@ describe("user postfix templates", () => {
     expect(v.state.doc.toString()).toBe(
       "class A { void f() {\n  ModelRoutesVo modelRoutesVo = new ModelRoutesVo();\n} }",
     );
+  });
+});
+
+describe("Java postfix templates", () => {
+  const expand = async (expression: string, key: string) => {
+    const before = `class A { void f() {\n  ${expression}.${key}`;
+    const v = await editor("java", `${before}\n} }`, before.length);
+    if (!expandPostfixAtCaret(v)) return null;
+    await vi.waitFor(() => expect(v.state.doc.toString()).not.toContain(`.${key}`));
+    return v.state.doc.toString().slice("class A { void f() {\n  ".length, -"\n} }".length);
+  };
+
+  it.each([
+    ["assert", "assert user.name();"],
+    ["forr", "for (int i = user.name() - 1; i >= 0; i--) {\n    \n  }"],
+    ["instanceof", "(user.name() instanceof  ? (() user.name()) : null)"],
+    ["lambda", "() -> user.name()"],
+    ["notnull", "if (user.name() != null) {\n    \n  }"],
+    ["opt", "java.util.Optional.ofNullable(user.name())"],
+    ["reqnonnull", "java.util.Objects.requireNonNull(user.name())"],
+    ["serr", "System.err.println(user.name());"],
+    ["souf", 'System.out.printf("", user.name());'],
+    ["soutv", 'System.out.println("user.name() = " + user.name());'],
+    ["switch", "switch (user.name()) {\n    \n  }"],
+    ["synchronized", "synchronized (user.name()) {\n    \n  }"],
+    ["twr", "try (var resource = user.name()) {\n    \n  }"],
+  ])("expands .%s", async (key, expected) => {
+    expect(await expand("user.name()", key)).toBe(expected);
+  });
+
+  it("keeps a compound expression together", async () => {
+    expect(await expand("a + b", "soutv")).toBe('System.out.println("a + b = " + (a + b));');
+    expect(await expand("a + b", "forr")).toContain("int i = (a + b) - 1;");
+  });
+
+  it("escapes the expression in the .soutv label", async () => {
+    expect(await expand('map.get("a\\n{$x}")', "soutv")).toBe(
+      'System.out.println("map.get(\\"a\\\\n{$x}\\") = " + map.get("a\\n{$x}"));',
+    );
+  });
+
+  it("offers statements only where one can start", async () => {
+    expect(await expand("call(user", "switch")).toBeNull();
+    expect(await expand("call(user", "reqnonnull")).toBe("call(java.util.Objects.requireNonNull(user)");
   });
 });
 

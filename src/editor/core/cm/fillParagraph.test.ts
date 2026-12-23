@@ -89,6 +89,59 @@ describe("fill paragraph", () => {
     expect(show(tight)).toBe("//a b|");
   });
 
+  it.each([
+    ["//привет| мир и труд", 13, "//привет| мир\n//и труд"],
+    ["//参数 说明|\n//返回 值", 80, "//参数 说明| 返回 值"],
+    ["//⚠️ slow| path here", 12, "//⚠️ slow|\n//path here"],
+    ["//✅ done| and more", 11, "//✅ done|\n//and more"],
+    ['//"quoted"| text here', 14, '//"quoted"|\n//text here'],
+    ["//「参数」 说明|\n//返回 值", 80, "//「参数」 说明| 返回 值"],
+    ["//(see| above)\n//and below", 80, "//(see| above) and below"],
+    ["///привет| мир и труд", 14, "///привет| мир\n///и труд"],
+    ['///"a" is| quoted', 10, '///"a" is|\n///quoted'],
+  ])("does not take the start of the text for the marker: %s", (text, width, expected) => {
+    const v = make(text, java());
+    expect(fillParagraph(v, width)).toBe(true);
+    expect(show(v)).toBe(expected);
+  });
+
+  it("keeps a documentation marker with other symbols (`#'`)", async () => {
+    const r = (await loadSupport(languages.find((l) => l.name === "R")!))!;
+    const v = make("#' Adds| two\n#' numbers\n# plain", r);
+    fillParagraph(v, 80);
+    expect(show(v)).toBe("#' Adds| two numbers\n# plain");
+  });
+
+  it.each(["//════", "//★★★ Section", "//----", "//{{{ Section", "//{", "//[=["])(
+    "does not join the text with a line of symbols: %s",
+    (line) => {
+      const v = make(`${line}\n//a\n//b|\n${line}`, java());
+      fillParagraph(v, 80);
+      expect(show(v)).toBe(`${line}\n//a b|\n${line}`);
+    },
+  );
+
+  it.each([
+    ["Lua", "-- note|\n--[==[\nfree text\n]==]"],
+    ["CMake", "# note|\n#[=[\nfree text\n]=]"],
+    ["R", "#'@param| x the x\n#'@param y the y"],
+  ])("leaves a block comment opener or a tag after the comment alone: %s", async (name, text) => {
+    const v = make(text, (await loadSupport(languages.find((l) => l.name === name)!))!);
+    fillParagraph(v, 80);
+    expect(show(v)).toBe(text);
+  });
+
+  it.each(["//#region a b c", "//[START a b]", "//@ts-ignore a b", '//<editor-fold desc="a b">'])(
+    "leaves a directive alone and does not join it with the text next to it: %s",
+    (directive) => {
+      const v = make(`|${directive}\n// a\n// b`, java());
+      expect(fillParagraph(v, 10)).toBe(false);
+      v.dispatch({ selection: EditorSelection.cursor(v.state.doc.length) });
+      fillParagraph(v, 80);
+      expect(show(v)).toBe(`${directive}\n// a b|`);
+    },
+  );
+
   it("leaves a shebang alone", async () => {
     const python = (await loadSupport(languages.find((l) => l.name === "Python")!))!;
     const v = make("#!/usr/bin/env| python\n# hello\n", python);
@@ -127,6 +180,25 @@ describe("fill paragraph", () => {
     expect(show(v)).toBe("Title\n\nalpha beta\ngamma| delta\nepsilon\n\nnext");
     fillParagraph(v, 80);
     expect(show(v)).toBe("Title\n\nalpha beta gamma| delta epsilon\n\nnext");
+  });
+
+  it.each([
+    ["// size| is 10\u00a0km now", 13, "// size| is\n// 10\u00a0km now"],
+    ["// size| is\n// 10\u00a0km now", 80, "// size| is 10\u00a0km now"],
+    ["// oui\u202f!| non\u00a0: a", 9, "// oui\u202f!|\n// non\u00a0:\n// a"],
+    ["// 1\u2007000|  2\t3", 80, "// 1\u2007000| 2 3"],
+    // Next to an ordinary space or at the end of a line it holds nothing together.
+    ["// a| \u00a0 b\u00a0\n// c", 80, "// a| b c"],
+  ])("keeps a no-break space and the words it joins: %j", (text, width, expected) => {
+    const v = make(text, java());
+    expect(fillParagraph(v, width)).toBe(true);
+    expect(show(v)).toBe(expected);
+  });
+
+  it("keeps a no-break space in a plain text file", () => {
+    const v = make("Prix\u00a0: 10\u00a0000\u00a0€|\nenviron");
+    fillParagraph(v, 80);
+    expect(show(v)).toBe("Prix\u00a0: 10\u00a0000\u00a0€| environ");
   });
 
   it("does nothing in code, in a string or on a blank line", () => {
