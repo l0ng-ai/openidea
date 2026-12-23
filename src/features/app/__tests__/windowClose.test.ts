@@ -12,7 +12,7 @@ import { useProject } from "@/platform/project";
 import { disableRemote, enableRemote, useRemoteProgress } from "@/platform/remote";
 import * as services from "@/workbench/contributions";
 import type { MessageRequest as PromptRequest } from "@/workbench/messages";
-import { confirmLeave, installCloseGuard, quitApp, type CloseDeps } from "../closeGuard";
+import { confirmLeave, HOST_ANSWER_MS, installCloseGuard, quitApp, type CloseDeps } from "../closeGuard";
 
 const native = vi.hoisted(() => ({
   close: undefined as ((event: { preventDefault: () => void }) => Promise<void>) | undefined,
@@ -233,6 +233,28 @@ describe("native window close", () => {
     expect(deps.projectShared).not.toHaveBeenCalled();
     expect(ipc.commands.windowReadyToClose).toHaveBeenCalledOnce();
     expect(prevented).not.toHaveBeenCalled();
+  });
+
+  it("closes a remote window whose host stopped answering, also when its edits are discarded", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    enableRemote({
+      target: { kind: "ssh", config: "box" },
+      host: "box",
+      root: "/project",
+      os: "linux",
+      commands: ["project_shared"],
+    });
+    vi.mocked(services.maybeEditorService).mockReturnValue({ dirtyDocumentIds: () => [7] } as never);
+    const release = vi.spyOn(ipc.commands, "docClose").mockReturnValue(new Promise(() => {}));
+    vi.mocked(deps.ask).mockResolvedValue({ button: "discard", checked: false });
+    deps.projectShared = vi.fn(() => new Promise<boolean>(() => {}));
+    const closing = close({ closeRemoteWindow: "keep", closeWithoutWelcome: true });
+    await vi.waitFor(() => expect(deps.projectShared).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(2 * HOST_ANSWER_MS);
+    expect(await closing).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledExactlyOnceWith(7);
+    expect(ipc.commands.windowReadyToClose).toHaveBeenCalledOnce();
   });
 
   it.each([false, true])("keeps old sessions with missing settings (LightEdit=%s)", async (lightEdit) => {
