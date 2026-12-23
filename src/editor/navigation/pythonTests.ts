@@ -73,7 +73,10 @@ export interface PythonTestSettings {
 /** `TestTaskList` for `task_list.py`, `TestModels` for `models.py`: the default unittest class. */
 export function pythonTestClassName(subjectPath: string): string {
   const { stem } = splitName(newTestName(basename(subjectPath)));
-  const words = stem.replace(/^test_?/, "").split(/[^A-Za-z0-9]+/).filter(Boolean);
+  const words = stem
+    .replace(/^test_?/, "")
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean);
   const camel = words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join("");
   if (!camel) return "TestModule";
   return /^Test[A-Z0-9_]/.test(camel) ? camel : `Test${camel}`;
@@ -323,7 +326,10 @@ function classHeader(lines: readonly string[], start: number): ClassHeader | nul
     if (closed || (!continued && depth === 0)) break;
     base += " ";
   }
-  const bases = base.split(",").map((b) => b.trim()).filter(Boolean);
+  const bases = base
+    .split(",")
+    .map((b) => b.trim())
+    .filter(Boolean);
   return { name: m[1]!, bases, end };
 }
 
