@@ -38,6 +38,7 @@ import {
 } from "@/ui";
 import { useAccountAvailable } from "@/workbench/account";
 import { Reviews } from "./Reviews";
+import { Screenshots } from "./Screenshots";
 import { RatingLabel } from "./Stars";
 import { CapabilityReason, RiskBadge, sortByRisk, capabilityDescription } from "./consent";
 import { pluginIconName } from "./pluginIcon";
@@ -921,6 +922,11 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
           {plugin.error}
         </div>
       )}
+      {!!plugin.screenshots && (
+        <Screenshots
+          source={{ kind: "installed", id: plugin.id, version: plugin.version, count: plugin.screenshots }}
+        />
+      )}
       {description && <PluginMarkdown text={description} className={styles.description} />}
 
       <dl className={styles.facts}>
@@ -1455,6 +1461,16 @@ function MarketDetails({
   const { authors, emails } = authorContacts(entry.authors ?? []);
   const overview = (
     <>
+      {entry.screenshots && (
+        <Screenshots
+          source={{
+            kind: "market",
+            id: entry.id,
+            hash: entry.screenshots.sha256,
+            count: entry.screenshots.images.length,
+          }}
+        />
+      )}
       {description && <PluginMarkdown text={description} className={styles.description} />}
       <dl className={styles.facts}>
         <dt>

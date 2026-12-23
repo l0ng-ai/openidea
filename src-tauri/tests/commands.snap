@@ -750,6 +750,7 @@ plugin_list                                  always             desktop      bin
 plugin_log_tab_spawn                         trusted            desktop      bindings async
 plugin_market                                always             desktop      bindings async
 plugin_market_download                       always             desktop      bindings async
+plugin_market_screenshots                    always             desktop      bindings async
 plugin_market_url                            always             desktop      bindings sync
 plugin_navigation_files                      trusted            project_host bindings async
 plugin_navigation_goto                       trusted            project_host bindings async
@@ -784,6 +785,7 @@ plugin_run_configuration_complete            trusted            project_host bin
 plugin_run_git_command                       trusted            project_host bindings async
 plugin_run_log_tail                          trusted            project_host bindings async
 plugin_run_targets                           trusted            project_host bindings async
+plugin_screenshots                           always             desktop      bindings async
 plugin_search                                trusted            project_host bindings async
 plugin_secrets                               outside_restricted desktop      bindings async
 plugin_select_tests                          trusted            project_host bindings async

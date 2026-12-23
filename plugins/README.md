@@ -110,6 +110,11 @@ plugin gets the generic plugin icon. `icon` is new in API 1.2: IDEs before it
 refuse the manifest, so a package with one declares `engines.openidea = "^1.2"`
 (`check` and installing refuse it otherwise).
 
+`[[screenshots]]` (API 1.26) lists up to five pictures for the plugin page, each
+with a `path` (PNG, JPEG or WebP, at most 1 MiB and 4096 pixels a side) and an
+`alt` saying what it shows. They are optional, part of the signed package, and
+shown before installing from copies the marketplace index publishes.
+
 All paths are relative to the package directory and may not leave it. A
 manifest is validated as a whole: if one contribution is invalid, nothing is
 installed or loaded. Contribution types the IDE does not know (a newer API) are
