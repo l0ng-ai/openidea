@@ -191,6 +191,10 @@ const OWN_MODES = [
     load: () => import("./dockerfile").then((m) => new LanguageSupport(m.dockerfileLanguage)),
   }),
   LanguageDescription.of({
+    name: "R",
+    load: async () => new LanguageSupport(StreamLanguage.define((await import("./r")).rParser)),
+  }),
+  LanguageDescription.of({
     name: "AsciiDoc",
     extensions: ["adoc", "asciidoc"],
     load: () => import("./asciidoc").then((m) => new LanguageSupport(m.asciidocLanguage)),
