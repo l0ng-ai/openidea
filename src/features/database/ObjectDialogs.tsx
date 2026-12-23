@@ -92,13 +92,16 @@ import {
   refresh,
   renameSourceFolder,
   renameSource,
-  runSql,
+  notifySqlFailure,
+  tryRunSql,
   schemasKey,
   sourceById,
   tablesKey,
   useDatabase,
   withConnection,
   type DialogState,
+  type SqlFailure,
+  type SqlRun,
 } from "./store";
 import { openTableData } from "./treeActions";
 import styles from "./Database.module.css";
@@ -143,18 +146,42 @@ function objectName(o: DbObjectRef): string {
 
 function useRunner() {
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<(SqlFailure & { sql: string }) | null>(null);
   const running = useRef(false);
-  const runAndClose = async (id: string, statements: string[]): Promise<boolean> => {
+  const open = useRef(false);
+  useEffect(() => {
+    open.current = true;
+    return () => void (open.current = false);
+  }, []);
+  /** `run` replaces how the statements run, for a dialog whose statement needs more than that. */
+  const runAndClose = async (id: string, statements: string[], run?: () => Promise<SqlRun>): Promise<boolean> => {
     if (running.current) return false;
     running.current = true;
     setBusy(true);
-    const ok = await runSql(id, statements);
+    setFailed(null);
+    const { ok, failure } = await (run ? run() : tryRunSql(id, statements));
     running.current = false;
     setBusy(false);
+    // Cancelled while the statement ran: the dialog is gone.
+    if (failure && !open.current) notifySqlFailure(failure);
+    else if (failure) setFailed({ ...failure, sql: statements.join("\n") });
     if (ok) closeDialog();
     return ok;
   };
-  return { busy, runAndClose };
+  /** The error of the last run, until the dialog's statements change. */
+  const failureOf = (statements: readonly string[]) =>
+    failed && failed.sql === statements.join("\n") && <SqlFailureText failure={failed} />;
+  return { busy, runAndClose, failureOf };
+}
+
+/** Notifications are below dialogs, so a dialog that stays open shows its statement's error itself. */
+function SqlFailureText({ failure }: { failure: SqlFailure }) {
+  return (
+    <div className={styles.sqlFailure} role="alert">
+      <div>{failure.title}</div>
+      <div>{failure.error}</div>
+    </div>
+  );
 }
 
 // ---- Rename ------------------------------------------------------------------
@@ -164,8 +191,7 @@ function RenameDialog({ id, object, database }: { id: string; object: DbObjectRe
   const source = sourceById(id);
   const initial = database ?? (object ? objectName(object) : (source?.name ?? ""));
   const [name, setName] = useState(initial);
-  const { busy, runAndClose } = useRunner();
-  const [renaming, setRenaming] = useState(false);
+  const { busy, runAndClose, failureOf } = useRunner();
   const driver = driverOf(id);
   const changed = !!name.trim() && name.trim() !== initial;
   const sql = !changed
@@ -177,12 +203,7 @@ function RenameDialog({ id, object, database }: { id: string; object: DbObjectRe
         : "";
   const submit = async () => {
     if (!changed) return closeDialog();
-    if (database !== undefined) {
-      setRenaming(true);
-      if (await renameDatabase(id, database, sql)) closeDialog();
-      else setRenaming(false);
-      return;
-    }
+    if (database !== undefined) return void runAndClose(id, [sql], () => renameDatabase(id, database, sql));
     if (!object) return void renameSource(id, name).then(closeDialog);
     void runAndClose(id, [sql]);
   };
@@ -198,7 +219,7 @@ function RenameDialog({ id, object, database }: { id: string; object: DbObjectRe
         {
           label: "Refactor",
           role: "default",
-          disabled: busy || renaming || !name.trim(),
+          disabled: busy || !name.trim(),
           onClick: () => void submit(),
         },
       ]}
@@ -215,6 +236,7 @@ function RenameDialog({ id, object, database }: { id: string; object: DbObjectRe
           onChange={(e) => setName(e.target.value)}
         />
         {(object || database !== undefined) && <SqlPreview sql={sql || `-- ${what} keeps its name`} />}
+        {failureOf([sql])}
       </div>
     </Dialog>
   );
@@ -312,7 +334,7 @@ function DropDialog({ id, objects }: { id: string; objects: DbObjectRef[] }) {
           )}
         </div>
         {failure && isBatch && (
-          <div className={styles.dropFailure} role="alert">
+          <div className={styles.sqlFailure} role="alert">
             {failure.dropped.length > 0 && <div>{tx`Dropped: ${names}`}</div>}
             <div>{tx`Failed on ${name}: ${error}`}</div>
           </div>
@@ -341,7 +363,7 @@ function TruncateDialog({ id, schema, table }: { id: string; schema: string; tab
   const driver = driverOf(id);
   const [restartIdentity, setRestart] = useState(false);
   const [cascade, setCascade] = useState(false);
-  const { busy, runAndClose } = useRunner();
+  const { busy, runAndClose, failureOf } = useRunner();
   const sql = truncateSql(driver, schema, table, { restartIdentity, cascade });
   return (
     <Dialog
@@ -365,6 +387,7 @@ function TruncateDialog({ id, schema, table }: { id: string; schema: string; tab
           </>
         )}
         <SqlPreview sql={sql} />
+        {failureOf([sql])}
       </div>
     </Dialog>
   );
@@ -404,18 +427,14 @@ function CreateDialog({ id, what }: { id: string; what: "database" | "schema" })
   const driver = driverOf(id);
   const [name, setName] = useState("");
   const [opts, setOpts] = useState<CreateOptions>({});
-  const { busy: running, runAndClose } = useRunner();
-  const [creating, setCreating] = useState(false);
-  const busy = running || creating;
+  const { busy, runAndClose, failureOf } = useRunner();
   const sql = (what === "database" ? createDatabaseSql : createSchemaSql)(driver, name.trim() || "<name>", opts);
   const submit = async () => {
     if (what === "schema") {
       if (await runAndClose(id, [sql])) void refresh(id);
       return;
     }
-    setCreating(true);
-    if (await createDatabase(id, templateOf(driver, opts), sql)) closeDialog();
-    else setCreating(false);
+    await runAndClose(id, [sql], () => createDatabase(id, templateOf(driver, opts), sql));
   };
   const field = (key: keyof CreateOptions, label: string) => (
     <OptionField
@@ -469,8 +488,9 @@ function CreateDialog({ id, what }: { id: string; what: "database" | "schema" })
           </>
         )}
         {what === "schema" && driver !== "mysql" && field("owner", "Owner:")}
-        <div className={styles.formFull}>
+        <div className={styles.formWide}>
           <SqlPreview sql={sql} />
+          {failureOf([sql])}
         </div>
       </div>
     </Dialog>
@@ -862,7 +882,7 @@ function ModifyTableForm({
   useEffect(() => {
     listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
   }, [selected]);
-  const { busy, runAndClose } = useRunner();
+  const { busy, runAndClose, failureOf } = useRunner();
   const comments = commentsSupported(driver);
   const [comment, setComment] = useState(details?.comment ?? "");
   const support = keySupport(driver);
@@ -1372,6 +1392,7 @@ function ModifyTableForm({
           ))}
         </datalist>
         <SqlPreview sql={statements.join("\n") || "-- no changes"} />
+        {failureOf(statements)}
       </div>
     </Dialog>
   );
