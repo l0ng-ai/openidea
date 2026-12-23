@@ -48,6 +48,7 @@ ide-clipboard = { path = "crates/ide-clipboard" }
 ide-drag-out = { path = "crates/ide-drag-out" }
 ide-fonts = { path = "crates/ide-fonts" }
 ide-ssh = { path = "crates/ide-ssh" }
+ide-account = { path = "crates/ide-account" }
 ide-remote = { path = "crates/ide-remote" }
 ide-host = { path = "crates/ide-host" }
 ide-command = { path = "crates/ide-command" }

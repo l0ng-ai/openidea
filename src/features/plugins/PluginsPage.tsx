@@ -36,6 +36,9 @@ import {
   type MenuItem,
   T,
 } from "@/ui";
+import { useAccountAvailable } from "@/workbench/account";
+import { Reviews } from "./Reviews";
+import { RatingLabel } from "./Stars";
 import { CapabilityReason, RiskBadge, sortByRisk, capabilityDescription } from "./consent";
 import { pluginIconName } from "./pluginIcon";
 import { formatDownloads, groupMarket, monogram, suggestedFor, suggestionPaths } from "./market";
@@ -503,8 +506,18 @@ function scopeMenuItems(plugin: PluginInfo): MenuItem[] {
   ];
 }
 
-function DetailTabs({ notes, overview }: { notes: string | null; overview: ReactNode }) {
-  const [tab, setTab] = useState<"overview" | "whatsNew">("overview");
+function DetailTabs({
+  notes,
+  overview,
+  reviewed,
+}: {
+  notes: string | null;
+  overview: ReactNode;
+  /** The marketplace plugin whose reviews to offer, and its installed version. */
+  reviewed?: { id: string; version: string | null };
+}) {
+  const [tab, setTab] = useState<"overview" | "whatsNew" | "reviews">("overview");
+  const reviews = useAccountAvailable() ? reviewed : undefined;
   return (
     <>
       <Tabs
@@ -516,10 +529,13 @@ function DetailTabs({ notes, overview }: { notes: string | null; overview: React
         items={[
           { id: "overview", label: "Overview" },
           { id: "whatsNew", label: "What's New" },
+          ...(reviews ? [{ id: "reviews", label: "Reviews" }] : []),
         ]}
       />
       {tab === "overview" ? (
         overview
+      ) : tab === "reviews" && reviews ? (
+        <Reviews key={reviews.id} plugin={reviews.id} version={reviews.version} />
       ) : notes?.trim() ? (
         <PluginMarkdown text={notes} className={styles.notes} />
       ) : (
@@ -862,6 +878,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
   const update = useMarketUpdate(plugin);
   const updating = usePlugins((s) => !!update && !!s.downloading[update.id]);
   const homepage = useHomepage(plugin);
+  const listed = usePlugins((s) => plugin.source === "installed" && !!s.market?.some((m) => m.id === plugin.id));
   const status = STATUS[plugin.status];
   const [confirmUninstall, setConfirmUninstall] = useState(false);
   const { authors, emails } = authorContacts(plugin.authors);
@@ -1081,7 +1098,11 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
           </div>
         )}
       </header>
-      <DetailTabs notes={notes} overview={overview} />
+      <DetailTabs
+        notes={notes}
+        overview={overview}
+        reviewed={listed ? { id: plugin.id, version: plugin.version } : undefined}
+      />
     </div>
   );
 }
@@ -1375,6 +1396,7 @@ function MarketRow({ entry, selected, onSelect }: { entry: MarketPlugin; selecte
                 {formatDownloads(entry.downloads)}
               </span>
             )}
+            {entry.rating && <RatingLabel rating={entry.rating} />}
             <span className={styles.rowVendor}>{publisherOf(entry)}</span>
           </span>
         </span>
@@ -1495,6 +1517,7 @@ function MarketDetails({
                   {formatDownloads(entry.downloads)}
                 </span>
               )}
+              {entry.rating && <RatingLabel rating={entry.rating} />}
               <span className={styles.version}>
                 <Icon name="tag" size={12} />
                 {entry.version}
@@ -1525,7 +1548,7 @@ function MarketDetails({
           <span>{tx`Suggested because this project has ${suggestedBy}.`}</span>
         </p>
       )}
-      <DetailTabs notes={notes} overview={overview} />
+      <DetailTabs notes={notes} overview={overview} reviewed={{ id: entry.id, version: entry.installed ?? null }} />
     </div>
   );
 }
