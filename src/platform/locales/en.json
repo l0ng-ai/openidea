@@ -176,6 +176,7 @@
   "menu.code.moveLineUp": "Move Line Up",
   "menu.code.optimizeImports": "Optimize Imports",
   "menu.code.parameterInfo": "Parameter Info",
+  "menu.code.externalDocumentation": "External Documentation",
   "menu.code.quickDocumentation": "Quick Documentation",
   "menu.code.reformat": "Reformat Code",
   "menu.code.rearrange": "Rearrange Code",

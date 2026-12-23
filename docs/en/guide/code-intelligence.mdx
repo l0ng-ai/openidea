@@ -87,15 +87,18 @@ Above declarations, a **N usages** hint and the last author of the code (from Gi
 
 ## Documentation and information
 
-| Action                   | macOS    | Windows / Linux |
-| ------------------------ | -------- | --------------- |
-| **Quick Documentation**  | `F1`     | `Ctrl+Q`        |
-| **Quick Definition**     | `⌥Space` | `Ctrl+Shift+I`  |
-| **Expression Type Info** | `⌃⇧P`    | `Ctrl+Shift+P`  |
-| **Error Description**    | `⌘F1`    | `Ctrl+F1`       |
-| **Context Info**         | `⌃⇧Q`    | `Alt+Q`         |
+| Action                     | macOS    | Windows / Linux |
+| -------------------------- | -------- | --------------- |
+| **Quick Documentation**    | `F1`     | `Ctrl+Q`        |
+| **External Documentation** | `⇧F1`    | `Shift+F1`      |
+| **Quick Definition**       | `⌥Space` | `Ctrl+Shift+I`  |
+| **Expression Type Info**   | `⌃⇧P`    | `Ctrl+Shift+P`  |
+| **Error Description**      | `⌘F1`    | `Ctrl+F1`       |
+| **Context Info**           | `⌃⇧Q`    | `Alt+Q`         |
 
 Hovering over code shows the documentation and any problem under the pointer after a short delay. In the **Quick Documentation** popup, links open other symbols' documentation in place, `←` / `→` walk back and forward, and `F4` jumps to the source. Pressing `F1` again while the popup has focus moves it into the **Documentation** tool window; while that window is open, `F1` shows documentation there instead of in a popup.
+
+**External Documentation** (`⇧F1` / `Shift+F1`) opens the documentation page of the symbol at the caret in the browser. For Python it links standard-library modules, built-in functions, types, methods and exceptions to `docs.python.org`; common third-party packages (NumPy, pandas, matplotlib, SciPy, Flask, Django, requests, pytest, SQLAlchemy, FastAPI, Pydantic and others) have built-in URL patterns, and mappings added in **Settings › Languages & Frameworks › Python › External Documentation** take precedence. The same page is also available from the **External Documentation** button in the **Quick Documentation** popup and the **Documentation** tool window.
 
 In the **Documentation** tool window, click the **Find in Documentation** toolbar button or press `⌘F` / `Ctrl+F` to search the current page. Matches are highlighted as you type; `Enter` / `Shift+Enter` or the previous/next buttons move between them, and `Escape` closes the find bar.
 

@@ -116,6 +116,12 @@ Black formats instead of Ruff below a `pyproject.toml` with a `[tool.black]` tab
 
 **Rearrange Code** (Find Action, or the Code menu) orders the methods of every class in the file: `__new__`, `__init__` and `__post_init__`, other dunder methods, public methods, `_protected`, then `__private` ones, each group in its original order. The docstring and class attributes before the first method stay put; a method moves with its decorators and the comment lines directly above it, and definitions sharing a name (a property and its setter, `@overload` stubs) move together. A class is left as it is when moving could change it: other statements, standalone comments or `# region` / `# fmt: off` markers among its methods, or a decorator, default value or annotation that names another of its methods. Files with syntax errors are not rearranged.
 
+### External documentation
+
+**External Documentation** (`⇧F1` / `Shift+F1`) opens the documentation page of the symbol at the caret in the browser. Standard-library modules, built-in functions, types, methods, exceptions and constants link to `docs.python.org`; common third-party packages (NumPy, pandas, matplotlib, SciPy, Flask, Django, requests, pytest, SQLAlchemy, FastAPI, Pydantic and others) have built-in URL patterns; imports, aliases and module-qualified calls such as `np.array(...)` and `json.loads(...)` are resolved from the file. The same page is available from **External Documentation** in the **Quick Documentation** popup and the **Documentation** tool window.
+
+Add or override prefixes under **Settings › Languages & Frameworks › Python › External Documentation**. Each row maps a module or symbol prefix to a URL template where `{name}` is the symbol path after the prefix, `{qname}` is the full qualified name and `{module}` is the matched prefix. Longer prefixes win over shorter ones, and your mappings take precedence over the built-in tables.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:
