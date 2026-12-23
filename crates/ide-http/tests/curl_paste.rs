@@ -114,6 +114,9 @@ const COMMANDS: &[&str] = &[
     "curl -d a=1 --data-urlencode 'b=x y&é/~' --data-urlencode '=p=q' --data-urlencode 'x y' {url}/a",
     "curl -G -d a=1 --data-urlencode 'b=c d' '{url}/a?z'",
     "curl -G -d a=1 '{url}/a?'",
+    // Only near to what a request file reads as its own syntax.
+    "curl -d $'# a ### b\\n<p>\\n>q\\n</p>' {url}/a",
+    "curl -d a -d '### b' {url}/a",
     "curl --json '{\"a\":' --json '1}' -H 'Content-Type: x/y' {url}/a",
     "curl --url-query 'q=a b' --url-query '+r=1' -d body '{url}/a?z=1'",
     // Forms.
@@ -129,6 +132,13 @@ const COMMANDS: &[&str] = &[
     "curl -u 'bob:se cret:x' {url}/a",
     "curl -u bob:secret -H 'Authorization: mine' {url}/a",
     "curl --oauth2-bearer abc {url}/a",
+    "curl --digest -u bob:secret -H 'Authorization: mine' {url}/a",
+    "curl --digest {url}/a?u=bob@h",
+    "curl -r 0-99 {url}/a",
+    "curl -r 100 {url}/a",
+    "curl --range 5- -I {url}/a",
+    "curl -sr 0-1,5-6 -X DELETE {url}/a",
+    "curl -r 0-99 -H 'range: bytes=1-2' {url}/a",
     // Quoting, as Chrome copies it, and the rest of a command line.
     r#"curl --url '{url}/a' -X $'PUT' -H $'x-title: it\'s!' --data-raw $'{"a":"b\\né"}'"#,
     "curl '{url}/\\[a\\]'",
@@ -194,6 +204,23 @@ fn commands_that_cannot_be_expressed_are_not_converted() {
         "curl -F 'f=@a,b' http://h",
         "curl -F '=(;type=multipart/mixed' http://h",
         "curl 'http://h/1' ;\ncurl 'http://h/2'",
+        // Lines of the body a request file reads as its own syntax.
+        "curl -d $'# Notes\\n\\n### Fixed\\n- a' http://h",
+        "curl -d $'a\\r\\n  #### b' http://h",
+        "curl --data-raw '< f.json' http://h",
+        "curl --data-raw $'a\\n> quoted' http://h",
+        "curl --data-raw $'a\\n>> b' http://h",
+        "curl --json $'<>\\n</>' http://h",
+        "curl --data-raw $'<\\t{% x %}' http://h",
+        "curl --form-string 'n=< f.json' http://h",
+        "curl -F $'n=a\\n### b' http://h",
+        // Credentials that are not sent as `Authorization: Basic`.
+        "curl --digest -u bob:secret http://h",
+        "curl -u bob:secret --ntlm http://h",
+        "curl --negotiate -u : http://h",
+        "curl --digest http://bob:secret@h/a",
+        "curl --anyauth -u bob:secret http://h",
+        "curl --aws-sigv4 aws:amz:us-east-1:s3 -u key:secret http://h",
         "curl -X",
     ] {
         assert_eq!(from_curl(command), None, "{command}");

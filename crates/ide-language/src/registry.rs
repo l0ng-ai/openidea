@@ -1,6 +1,6 @@
 use crate::LanguageConfig;
 use crate::plugin_point::PluginLanguages;
-use ide_core::settings::{FileSettings, FileTypeAssociation};
+use ide_core::settings::{CustomFileType, FileSettings, FileTypeAssociation};
 use ide_core::{IdeError, IdeResult, LanguageId};
 use parking_lot::RwLock;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -50,6 +50,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("godot-resource", include_str!("../../../languages/godot-resource.toml")),
     ("graphql", include_str!("../../../languages/graphql.toml")),
     ("groovy", include_str!("../../../languages/groovy.toml")),
+    ("gsp", include_str!("../../../languages/gsp.toml")),
     ("haskell", include_str!("../../../languages/haskell.toml")),
     ("hcl", include_str!("../../../languages/hcl.toml")),
     ("helm-template", include_str!("../../../languages/helm-template.toml")),
@@ -156,6 +157,8 @@ struct State {
 pub struct FileTypes {
     /// Language id → patterns added to / removed from its definition.
     pub associations: BTreeMap<String, FileTypeAssociation>,
+    /// Language id → a file type the user defined.
+    pub custom: BTreeMap<String, CustomFileType>,
     /// Absolute path → language id.
     pub overrides: HashMap<PathBuf, LanguageId>,
 }
@@ -173,7 +176,7 @@ impl FileTypes {
                 Some((abs, LanguageId::new(lang.trim())))
             })
             .collect();
-        Self { associations: files.file_types.clone(), overrides }
+        Self { associations: files.file_types.clone(), custom: files.custom_file_types.clone(), overrides }
     }
 }
 
@@ -401,6 +404,11 @@ impl LanguageRegistry {
                 }
             }
         }
+        for (id, custom) in &file_types.custom {
+            if !languages.iter().any(|l| l.id.as_str() == id) {
+                languages.push(custom_language(id, custom));
+            }
+        }
         let tables = Tables::build(&languages, file_types);
         State { languages, tables, plugins_revision }
     }
@@ -536,6 +544,32 @@ impl LanguageRegistry {
             return cpp.id.clone();
         }
         LanguageId::plain_text()
+    }
+}
+
+/// A user-defined file type as a language; the UI highlights its keywords from the settings.
+fn custom_language(id: &str, custom: &CustomFileType) -> LanguageConfig {
+    let delimiter = |s: &str| Some(s.trim().to_owned()).filter(|s| !s.is_empty());
+    LanguageConfig {
+        id: LanguageId::new(id),
+        name: custom.name.clone(),
+        extensions: Vec::new(),
+        filenames: Vec::new(),
+        first_line: None,
+        line_comment: delimiter(&custom.line_comment),
+        block_comment: delimiter(&custom.block_comment_start).zip(delimiter(&custom.block_comment_end)),
+        indent: None,
+        ui_mode: None,
+        framework_ui_modes: Vec::new(),
+        framework_files: Vec::new(),
+        tree_sitter: None,
+        injections: false,
+        language_servers: Vec::new(),
+        debugger: None,
+        formatter: None,
+        scratch_template: None,
+        rainbow_brackets: Default::default(),
+        editing: Default::default(),
     }
 }
 
@@ -794,6 +828,7 @@ mod tests {
         "Blade",
         "Twig",
         "JSP",
+        "GSP",
         "Razor",
         "FreeMarker",
         "Astro",
@@ -1817,6 +1852,7 @@ mod tests {
             ("App.vue", "vue"),
             ("App.svelte", "svelte"),
             ("index.jsp", "jsp"),
+            ("grails-app/views/book/show.gsp", "gsp"),
             ("WEB-INF/tags/card.tag", "jsp"),
             ("index.astro", "astro"),
             ("package.json", "json"),
@@ -2058,6 +2094,52 @@ mod tests {
         reg.set_file_types(FileTypes::default());
         assert_eq!(detect(&reg, "main.rs"), "rust");
         assert_eq!(detect(&reg, "x.foo"), "plaintext");
+    }
+
+    #[test]
+    fn a_custom_file_type_is_a_language_while_it_is_defined() {
+        let reg = reg().fork();
+        let custom = |start: &str, end: &str| CustomFileType {
+            name: "Acme rules".into(),
+            line_comment: " ;; ".into(),
+            block_comment_start: start.into(),
+            block_comment_end: end.into(),
+            ..Default::default()
+        };
+        let mut files = FileSettings {
+            file_types: [("custom-acme".to_owned(), assoc(&["*.acme", "Rulefile", "*.toml"], &[], &["acme"]))].into(),
+            custom_file_types: [
+                ("custom-acme".to_owned(), custom("(*", "*)")),
+                ("rust".to_owned(), custom("", "")),
+                ("custom-half".to_owned(), custom("<!", " ")),
+            ]
+            .into(),
+            file_type_overrides: [("notes.txt".to_owned(), "custom-acme".to_owned())].into(),
+            ..Default::default()
+        };
+        let apply =
+            |files: &FileSettings| reg.set_file_types(FileTypes::from_settings(files, Some(Path::new("/proj"))));
+        assert!(apply(&files));
+        for path in ["a/x.acme", "Rulefile", "Cargo.toml", "/proj/notes.txt"] {
+            assert_eq!(detect(&reg, path), "custom-acme", "{path}");
+        }
+        assert_eq!(reg.detect(Path::new("run"), Some("#!/usr/bin/env acme")).as_str(), "custom-acme");
+        let acme = reg.get(&LanguageId::new("custom-acme")).unwrap();
+        assert_eq!((acme.name.as_str(), acme.line_comment.as_deref()), ("Acme rules", Some(";;")));
+        assert_eq!(acme.block_comment, Some(("(*".into(), "*)".into())));
+        assert_eq!(
+            reg.get(&LanguageId::new("custom-half")).unwrap().block_comment,
+            None,
+            "one delimiter is not enough"
+        );
+        assert_eq!(reg.get(&LanguageId::new("rust")).unwrap().name, "Rust", "a definition's id is not taken over");
+
+        files.custom_file_types.clear();
+        assert!(apply(&files));
+        assert!(reg.get(&LanguageId::new("custom-acme")).is_none());
+        assert_eq!(detect(&reg, "x.acme"), "plaintext");
+        assert_eq!(detect(&reg, "Cargo.toml"), "toml");
+        assert_eq!(detect(&reg, "/proj/notes.txt"), "plaintext");
     }
 
     #[test]

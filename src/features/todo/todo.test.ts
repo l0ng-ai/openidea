@@ -58,6 +58,7 @@ describe("comment markers", () => {
     "{# a #}{# TODO #}", // after a closed comment
     "<p>@* TODO *@</p>", // Razor
     "<%-- TODO --%>", // JSP
+    "<p>%{-- TODO --}%</p>", // GSP
     "<#-- TODO -->", // FreeMarker
     "{{-- TODO --}}", // Blade
     "<%# TODO %>", // ERB
@@ -98,6 +99,7 @@ describe("comment markers", () => {
     "{{#TODO}}x{{/TODO}}",
     "{#- label -#}TODO",
     "<%-- label--%>TODO",
+    "<p>%{-- label--}%TODO",
     "<#-- label-->TODO",
     "{{-- label--}}TODO",
     "@* label *@TODO",
@@ -158,9 +160,9 @@ describe("matches → items", () => {
 
   it("drops the end of a template comment from the text", () => {
     const text =
-      "{# TODO: a #}\n{#- TODO: b -#}\n@* TODO: c *@\n<%-- TODO: d --%>\n<#-- TODO: e -->\n{{-- TODO: f --}}\n<%# TODO: g %>\n<%-# TODO: h -%>";
+      "{# TODO: a #}\n{#- TODO: b -#}\n@* TODO: c *@\n<%-- TODO: d --%>\n<#-- TODO: e -->\n{{-- TODO: f --}}\n<%# TODO: g %>\n<%-# TODO: h -%>\n%{-- TODO: i --}%";
     const items = scanText("/p/a.html", text, S);
-    expect(items.map((i) => i.text)).toEqual("abcdefgh".split("").map((name) => `TODO: ${name}`));
+    expect(items.map((i) => i.text)).toEqual("abcdefghi".split("").map((name) => `TODO: ${name}`));
     // In any other comment those characters are its text.
     const other = "// TODO: drop <%= name %>\n// TODO: match foo*@\n# TODO: strip ${v%%#}\n// TODO: close {{-- a --}}";
     expect(scanText("/p/a.ts", other, S).map((i) => i.text)).toEqual(

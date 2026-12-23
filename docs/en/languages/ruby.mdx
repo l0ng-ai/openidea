@@ -59,7 +59,7 @@ With a `Gemfile`, these run through `bundle exec`. The **Ruby**, **Rake** and **
 - A `*_test.rb` / `test_*.rb` file runs through `rake test` (as `TEST=<file>`) or the minitest configuration.
 - Any other `.rb` file runs with `ruby`, with the project's source folders added to the load path (`-I`).
 
-In Minitest and Test::Unit files, gutter icons run one test class, module or test method (`--name=Class#test_x`), and in Minitest spec files one `describe` group or `it` example (not in `*_spec.rb` files, which run through RSpec). Minitest results go to the test tree with each test's real file and line, through a reporter the IDE loads into the run without changing the project. **Rerun Failed Tests** is available. See [Testing](/en/guide/testing).
+In Minitest and Test::Unit files, gutter icons run one test class, module or test method (`--name=Class#test_x`), and in Minitest spec files one `describe` group or `it` example (not in `*_spec.rb` files, which run through RSpec). Minitest and RSpec results go to the test tree with each test's real file and line, through a reporter the IDE loads into the run without changing the project. For RSpec the tree follows the `describe` and `context` groups; an error outside the examples (a spec file that does not load, a failed suite hook) shows as a failed test of its own. See [Testing](/en/guide/testing).
 
 **Run with Coverage** works for `ruby`, `bundle`, `rake`, `rspec` and `rails` runs through SimpleCov; a Bundler project needs `simplecov` in its Gemfile. See [Coverage](/en/guide/coverage).
 
@@ -74,6 +74,7 @@ In Minitest and Test::Unit files, gutter icons run one test class, module or tes
 ## Limitations
 
 - RSpec runs a whole file or suite; there are no gutter icons for single `describe` / `it` examples.
+- **Rerun Failed Tests** is not available for Ruby.
 - No attach or remote debugging for Ruby processes.
 - ERB templates have no code insight.
 - The IDE does not install the `debug` gem.

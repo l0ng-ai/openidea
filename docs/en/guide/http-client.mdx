@@ -10,6 +10,20 @@ The HTTP client runs requests written in `.http` and `.rest` files, in the same 
 - **Tools › New HTTP Request** creates a scratch file `requests.http` (then `requests_2.http`, and so on) in the IDE's scratch folder.
 - In the Project tool window, **New › HTTP Request** creates a `.http` file in the selected folder.
 - Any file ending in `.http` or `.rest` works.
+- `Alt+Enter` on an `http://` or `https://` URL in a string literal, or in a JSON, YAML, TOML, `.properties` or `.env` file, offers **Generate Request in HTTP Client**: a `GET` request to the URL is added to the scratch file `generated-requests.http`, which opens. Interpolated names become variables (`${id}` is written as `{{id}}`).
+
+On a line where a request can start, a [live template](/en/guide/templates#live-templates) writes one. Type its abbreviation and press `⇥` / `Tab`:
+
+| Abbreviation | Request                                  |
+| ------------ | ---------------------------------------- |
+| `gtr`        | `GET`                                    |
+| `gtrp`       | `GET` with query parameters              |
+| `ptr`        | `POST` with a JSON body                  |
+| `ptrp`       | `POST` with form parameters              |
+| `fptr`       | `POST` with the body from a file         |
+| `mptr`       | `POST` with a `multipart/form-data` body |
+
+Below another request, type `###` on its own line first: until then the line belongs to that request.
 
 ## Syntax
 
@@ -40,11 +54,18 @@ Content-Type: application/json
 | Name          | `# @name createUser` or `// @name createUser` (overrides the separator text).                                                                                                         |
 | Comments      | Lines starting with `#` or `//` before the request line and among the headers. Lines in the body are sent as written.                                                                 |
 | Request line  | `METHOD URL [HTTP/version]`, or just a URL for `GET`. Methods: `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS`, `TRACE`, `CONNECT`.                                        |
-| Long URLs     | Indented lines starting with `?`, `&` or `/` continue the URL.                                                                                                                        |
+| Long URLs     | Indented lines starting with `?`, `&` or `/` continue the URL, and so does any indented line after one that ends in `?` or `&`.                                                       |
 | Relative URLs | `GET /path` needs a `Host:` header. A URL without a scheme gets `http://`.                                                                                                            |
 | Headers       | `Name: value` lines up to the first blank line. `Authorization: Basic user password` is sent Base64-encoded.                                                                          |
 | Body          | Everything after the blank line, except a `< {% … %}` block, which is not part of the body and is not run. `< ./file` sends a file's bytes as they are, relative to the `.http` file. |
 | Multipart     | With a `multipart/*` `Content-Type`, body lines are joined with CRLF. Write the boundaries yourself.                                                                                  |
+
+To break a long query or form body into lines, press <kbd>Alt</kbd>+<kbd>Enter</kbd> in it:
+
+- **Put query parameters on separate lines** in the query of a URL. The lines are indented as the file is.
+- **Put form-urlencoded parameters on separate lines** in the body of a request with the `Content-Type` `application/x-www-form-urlencoded`.
+
+The request that is sent stays the same.
 
 ## Variables
 
@@ -76,6 +97,14 @@ Dynamic variables:
 | `{{$isoTimestamp}}`                     | Current UTC time, `YYYY-MM-DDTHH:MM:SSZ`                                                             |
 | `{{$randomInt}}`, `{{$random.integer}}` | A random integer from 0 to 999                                                                       |
 | `{{$random.integer(from, to)}}`         | A random integer from `from` up to, but not including, `to`, such as `{{$random.integer(100, 500)}}` |
+| `{{$random.float}}`                     | A random number from 0 up to, but not including, 1000                                                |
+| `{{$random.float(from, to)}}`           | A random number from `from` up to, but not including, `to`, such as `{{$random.float(10.5, 20.3)}}`  |
+| `{{$random.alphabetic(length)}}`        | `length` random letters, uppercase and lowercase                                                     |
+| `{{$random.alphanumeric(length)}}`      | `length` random letters, digits and underscores                                                      |
+| `{{$random.hexadecimal(length)}}`       | `length` random hexadecimal digits, `0`–`9` and `a`–`f`                                              |
+| `{{$random.email}}`                     | A random email address at `example.com`, a domain reserved for examples                              |
+
+`length` is from 1 to 65536.
 
 ### Environments
 
@@ -145,9 +174,14 @@ Each project has its own jar of up to 300 cookies. It survives a restart and is 
 
 - HTTP/1.1 and HTTP/2. gzip, deflate and brotli responses are decoded.
 - TLS certificates are verified against the system trust store.
-- Redirects are followed (up to 50): a 303 continues as GET without the body, other redirects keep the method and body, and the hops are shown in the response.
+- Redirects are followed (up to 50): a 303 continues as GET without the body, other redirects keep the method and body, and the hops are shown in the response. To get the redirect itself as the response, put `# @no-redirect` before the request line.
 - Cookies are kept between requests, see [Cookies](#cookies).
-- Connections time out after 30 seconds; there is no overall request timeout.
+- Connections time out after 30 seconds; there is no overall request timeout. To change this for one request, put a tag before its request line:
+  - `# @connection-timeout 2 m`: how long connecting may take.
+  - `# @timeout 600`: the longest wait for the response to start, connecting and sending the body included, and then for each next part of its body.
+
+  The value is in seconds, or in the unit after it: `ms`, `s` or `m`. `0` means no limit. The tags also work after `//`, and only before the request line. **Convert to cURL and Copy** leaves them out.
+
 - The proxy comes from **Settings › Appearance & Behavior › System Settings › HTTP Proxy**.
 
 There is no separate HTTP client settings page.
@@ -172,6 +206,17 @@ JAX-RS (`jakarta.ws.rs` and `javax.ws.rs`) resources in Java and Kotlin are inde
 - Sub-resource locators (`@Path` methods without an HTTP method) are followed to the returned class (including `Class<T>` and nested locators).
 - Regex path templates such as `{id: \d+}` are normalized to `{id}`, and `@Consumes` / `@Produces`, `@QueryParam` / `@HeaderParam` / `@DefaultValue` and entity body types feed generated requests (using `quarkus.http.port` / `quarkus.http.root-path` or `server.port` when configured).
 - The routes appear in the **Endpoints** tool window (under the **JAX-RS** framework filter) and Search Everywhere's **Endpoints** tab, complete and navigate in `.http` files, and get gutter icons and **Actions for URL** on `@Path` literals.
+
+### Micronaut
+
+Micronaut controllers in Java and Kotlin are indexed next to Spring:
+
+- The methods of `@Controller` classes annotated with `@Get`, `@Post`, `@Put`, `@Delete`, `@Patch`, `@Head`, `@Options`, `@Trace` or `@CustomHttpMethod`, including ones inherited from an interface or a base class. Every path in `uris` is listed.
+- URI templates are simplified: `{id:[0-9]+}` and `{+id}` become `{id}`, `{/id}` becomes `/{id}`, and the variables of `{?max,offset}` become query parameters of the generated request. A placeholder such as `${api.path:/v1}` is replaced by its default.
+- Generated requests take `@QueryValue`, `@Header`, `@Body` and the media types from the method, and `micronaut.server.port`, `micronaut.server.context-path` and TLS from `application.properties` or `application.yml`.
+- The routes appear under the **Micronaut** framework filter in the **Endpoints** tool window and in Search Everywhere, complete and navigate in `.http` files, and get gutter icons and **Actions for URL**.
+
+The `HEAD` route Micronaut adds for each `@Get`, management endpoints (`@Endpoint`), routes built in code and Groovy controllers aren't listed. An inherited method is missed when a class between it and the controller doesn't import `io.micronaut.http.annotation`.
 
 ### Flask and FastAPI
 
@@ -387,6 +432,16 @@ A `run` after the request line, in the same block, is body text. Several `run` l
 
 The HTTP client tool for agents lists each entry's `kind` (`request` or `run`). It will not run a `run` entry: run the requests it points to, one by one.
 
+## Move requests to another file
+
+**Move…** (`F6`) in a request file, or **Move HTTP Requests…** in `⌥Enter` (`Alt+Enter`) on a request, moves requests to another `.http` or `.rest` file. The dialog lists the requests and `run` blocks of the file, with the ones at the caret or in the selection checked. In **To file**, choose a request file of the project or type a path, relative to the project or absolute; a file that does not exist yet is created. The requests are added at the end of that file, and the move is one undo step.
+
+- `@name = value` lines and `import` lines stay in the file. The variables the moved requests read are also added to the destination, unless it defines them.
+- Relative paths after `<`, `>`, `>>` and `run` are rewritten when the destination is in another folder. Paths inside scripts are not.
+- **Problems Detected** lists what would change, for you to confirm: a variable with another value in the destination, a variable that one file's requests would now read from the other's `@name` line, a `run` that would no longer find its request or would find another one, a path starting with a variable, a request name the destination already has, and an error in the destination. Only these two files are checked, not other files that import them.
+
+Environment files are looked up from the destination's folder, so requests moved to another folder may use a different `http-client.env.json`.
+
 ## Not supported
 
 - Saving responses with `>>` / `>>!`, and `<>` references to previous responses (skipped).
@@ -394,7 +449,7 @@ The HTTP client tool for agents lists each entry's `kind` (`request` or `run`). 
 - `$auth` and `Security` blocks.
 - Searching for a `run #name` in the imports of an imported file. Import the file that defines the name.
 - WebSocket, gRPC and GraphQL requests in `.http` files. GraphQL has its own support in `.graphql` files.
-- Per-request SSL options, client certificates, and turning off redirects.
+- Per-request SSL options and client certificates.
 - DOM APIs for XML bodies, Crypto API in response handlers, shell `exec`, and ES module `import`.
 - In pre-request scripts: `client.test`, `client.assert`, `crypto.subtle`, `jwt`, `crypto.hmac.sha3`, `client.global.headers`, `client.variables`, `request.iteration()`, `request.templateValue()`, and an array passed to `request.variables.set` (`collections are not supported`). Calling one ends the script with `… is not supported in pre-request scripts` (the array says `collections are not supported`), and the request is not sent.
 - `sleep()`, `setTimeout()`, `clearTimeout()`, and `await` at the top level of a pre-request script. Top-level `await` fails with `await is not supported in pre-request scripts`.

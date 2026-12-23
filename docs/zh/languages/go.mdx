@@ -84,7 +84,7 @@ GOROOT 和模块缓存会出现在项目视图的 **外部库** 下。
 | 调试上下文配置 | `⌃⇧D` | 无               |
 | 构建项目       | `⌘F9` | `Ctrl+F9`        |
 
-**构建项目** 会在每个模块（`go.work` 中的每个模块）里执行 `go build ./...`，**重新构建项目** 会加上 `-a`。编译错误显示在构建工具窗口和编辑器中。对 `go test` 使用 **使用覆盖率运行** 时，采用 Go 自带的 `-coverprofile`，见[覆盖率](/zh/guide/coverage)。
+**构建项目** 会在每个模块（`go.work` 中的每个模块）里执行 `go build ./...`，**重新构建项目** 会加上 `-a`。编译错误显示在构建工具窗口和编辑器中。对 `go test` 使用 **使用覆盖率运行** 时，采用 Go 自带的 `-coverprofile`；对程序使用时，以 `-cover` 构建（Go 1.20 及以上），见[覆盖率](/zh/guide/coverage)。
 
 **HTTP 端点**：`net/http`、Gin、Chi 和 Gorilla mux 的路由会列在 **端点** 工具窗口和随处搜索中，在 `.http` 文件里参与补全，并在编辑器边栏提供 **在 HTTP 客户端中打开** 图标。详见 [HTTP 客户端](/zh/guide/http-client#go)。
 

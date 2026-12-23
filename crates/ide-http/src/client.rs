@@ -166,6 +166,16 @@ pub(crate) fn shared_unverified() -> IdeResult<reqwest::Client> {
     cached_client(&CLIENT, build, system_proxy)
 }
 
+/// A client like [`shared_without_redirects`] or [`shared_unverified`] with its own connection
+/// timeout, which reqwest sets per client only.
+pub(crate) fn with_connect_timeout(timeout: Duration, verify_certificate: bool) -> IdeResult<reqwest::Client> {
+    let tls = if verify_certificate { tls_config()? } else { unverified_tls_config()? };
+    let builder = base_builder_with(tls, reqwest::redirect::Policy::none())?.connect_timeout(timeout);
+    with_proxy(builder, &ide_core::proxy_settings::proxy())
+        .build()
+        .map_err(|e| IdeError::internal(format!("HTTP client: {e}")))
+}
+
 /// The system proxy (the environment's, then macOS / Windows settings, including
 /// any active macOS PAC configuration) as reqwest reads it when a client is built,
 /// re-read at most every few seconds. A client in Auto mode keeps the proxy it

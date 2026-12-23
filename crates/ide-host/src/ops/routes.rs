@@ -62,6 +62,7 @@ const PACKAGES: &[&str] = &["site-packages"];
 ///   and every controller, since its mappings may all be on the interface it implements.
 /// - JAX-RS (`jakarta.ws.rs` / `javax.ws.rs`): resources, `Application` subclasses, custom
 ///   `@HttpMethod` meta-annotations and sub-resources without a class-level `@Path`.
+/// - Micronaut: controllers and the interfaces and base classes whose mappings they inherit.
 ///
 /// Generated interfaces live in the build's output.
 pub(crate) const SPRING: RouteFiles = RouteFiles {
@@ -79,6 +80,7 @@ pub(crate) const SPRING: RouteFiles = RouteFiles {
             words: &["jakarta.ws.rs", "javax.ws.rs"],
             owners: &["Path", "Application", "HttpMethod", "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],
         },
+        RouteRule { words: &["io.micronaut.http.annotation"], owners: &[] },
     ],
     skipped: PACKAGES,
     generated: &["target/generated-sources", "build/generated"],
@@ -614,6 +616,20 @@ mod tests {
                 "OrdersApi.java",
             ]
         );
+    }
+
+    #[test]
+    fn micronaut_sources_are_read_with_the_types_controllers_inherit_from() {
+        let tmp = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| std::fs::write(tmp.path().join(name), text).unwrap();
+        write("Users.java", "import io.micronaut.http.annotation.*;\n@Controller(\"/users\") class Users {}");
+        write("UsersApi.java", "import io.micronaut.http.annotation.Get;\ninterface UsersApi { @Get void all(); }");
+        write("Users.kt", "import io.micronaut.http.annotation.Controller\n@Controller class KtUsers");
+        write("Replies.java", "import io.micronaut.http.HttpResponse;\nclass Replies {}");
+        let files = sources_in(tmp.path(), &[], SPRING);
+        let names: Vec<_> =
+            files.iter().map(|f| f.path.0.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["Users.java", "Users.kt", "UsersApi.java"]);
     }
 
     #[test]

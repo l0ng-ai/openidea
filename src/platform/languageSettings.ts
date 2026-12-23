@@ -241,6 +241,8 @@ export interface LanguagesValid {
     checkOnTheFly: boolean;
     checkCommand: "check" | "clippy";
     rustfmtArgs: string;
+    /** The Cargo features code is analysed with, by package name; others have their `default` feature. */
+    cargoFeatures: Record<string, string[]>;
   };
   go: {
     goroot: string;
@@ -392,7 +394,15 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
     pintConfig: "",
     formatter: "auto",
   },
-  rust: { toolchain: "", stdlib: "", checkOnSave: true, checkOnTheFly: false, checkCommand: "check", rustfmtArgs: "" },
+  rust: {
+    toolchain: "",
+    stdlib: "",
+    checkOnSave: true,
+    checkOnTheFly: false,
+    checkCommand: "check",
+    rustfmtArgs: "",
+    cargoFeatures: {},
+  },
   go: {
     goroot: "",
     gopath: "",
@@ -642,6 +652,9 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       checkOnTheFly: bool(rust.checkOnTheFly, d.rust.checkOnTheFly),
       checkCommand: oneOf(rust.checkCommand, ["check", "clippy"] as const, d.rust.checkCommand),
       rustfmtArgs: typeof rust.rustfmtArgs === "string" ? rust.rustfmtArgs : d.rust.rustfmtArgs,
+      cargoFeatures: Object.fromEntries(
+        Object.entries(obj(rust.cargoFeatures)).map(([name, features]) => [name, strings(features)]),
+      ),
     },
     go: {
       goroot: text(go.goroot, d.go.goroot),
