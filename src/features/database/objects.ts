@@ -114,9 +114,16 @@ export const canRename = (driver: DbDriver, o: DbObjectRef) =>
     (o.kind === "index" && driver === "postgres") ||
     (o.kind === "schema" && (driver === "postgres" || driver === "snowflake")));
 
+/** SQL Server renames with `sp_rename`, which takes the old name as a string and a bare new one. */
+const spRename = (name: string, to: string, kind?: string) =>
+  `exec sp_rename N${literal(name)}, N${literal(to)}${kind ? `, N${literal(kind)}` : ""};`;
+
 /** The statement renaming `o` to `to`. */
 export function renameSql(driver: DbDriver, o: DbObjectRef, to: string): string {
   const q = qualifiedName(driver, o.schema, o.name);
+  // T-SQL has no ALTER … RENAME; `canRename` allows tables, views and columns here.
+  if (driver === "sqlServer")
+    return o.kind === "column" ? spRename(`${q}.${ident(driver, o.column ?? "")}`, to, "COLUMN") : spRename(q, to);
   switch (o.kind) {
     case "schema":
       return `alter schema ${ident(driver, o.name)} rename to ${ident(driver, to)};`;
@@ -932,6 +939,7 @@ function propertySql(
  * The statements turning the table `table` into `name` with `columns`
  * (Modify Table): renames, added / dropped columns, and — PostgreSQL / MySQL /
  * Oracle / Snowflake — type, nullability, default and comment changes, and the table's comment;
+ * SQL Server takes a type change (which carries the column's nullability) and a column's first default;
  * with `keys`, the primary key, unique keys, indexes, checks and foreign keys (see `keySupport`); with `properties`,
  * the owner, tablespace, storage options and persistence (see `propertySupport`).
  */
@@ -958,7 +966,10 @@ export function alterTableSql(
         out.push(
           driver === "oracle"
             ? `alter table ${q()} add (${columnDefinition(driver, c)});`
-            : `alter table ${q()} add column ${columnDefinition(driver, c)};`,
+            : // T-SQL's ALTER TABLE ADD takes the definition without the COLUMN keyword.
+              driver === "sqlServer"
+              ? `alter table ${q()} add ${columnDefinition(driver, c)};`
+              : `alter table ${q()} add column ${columnDefinition(driver, c)};`,
         );
       }
       continue;
@@ -995,6 +1006,21 @@ export function alterTableSql(
         );
       }
       if (renamed) out.push(`alter table ${q()} rename column ${col} to ${ident(driver, c.name)};`);
+      continue;
+    }
+    if (driver === "sqlServer") {
+      if (renamed) out.push(spRename(`${q()}.${ident(driver, o.name)}`, c.name, "COLUMN"));
+      const col = ident(driver, renamed ? c.name : o.name);
+      const type = c.dataType.trim();
+      // T-SQL's ALTER COLUMN restates the type, and makes the column nullable when NULL / NOT NULL
+      // is left out, so both go in one statement. A nullability change alone has no type to
+      // restate: `INFORMATION_SCHEMA.COLUMNS` reports `varchar` for a `varchar(20)` column.
+      if (type && type !== o.dataType)
+        out.push(`alter table ${q()} alter column ${col} ${type} ${c.notNull ? "not null" : "null"};`);
+      // A default is a constraint of its own here, named by the server when the statement doesn't;
+      // introspection doesn't read that name back, so only a column's first default can be written.
+      if (c.default.trim() && !(o.default ?? "").trim())
+        out.push(`alter table ${q()} add default ${c.default.trim()} for ${col};`);
       continue;
     }
     if (renamed) out.push(`alter table ${q()} rename column ${ident(driver, o.name)} to ${ident(driver, c.name)};`);
