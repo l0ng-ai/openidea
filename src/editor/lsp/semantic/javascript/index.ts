@@ -7,6 +7,7 @@
 import { Tree, TreeBuffer, type NodeSet, type SyntaxNode } from "@lezer/common";
 import type { Text } from "@codemirror/state";
 import { registerLanguageSemantics, type LanguageSemantics, type SemanticRange } from "../languages";
+import { flipIfIntentions } from "./flipIf";
 
 const decoratorTypes = new WeakMap<NodeSet, number>();
 
@@ -197,6 +198,7 @@ const javascriptSemantics: LanguageSemantics = {
       classes.push("cm-sem-global-function");
     }
   },
+  intentions: (view) => flipIfIntentions(view),
 };
 
 registerLanguageSemantics(
