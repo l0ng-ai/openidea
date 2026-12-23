@@ -1290,6 +1290,11 @@ export const commands = {
 	 */
 	fsImageSize: (path: string) => typedError<[number, number] | null, IdeError>(__TAURI_INVOKE("fs_image_size", { path })),
 	/**
+	 *  The language an editor of `path` would use: the user's file types, the name, then the start of
+	 *  the first line. Reads the file's head only.
+	 */
+	fsLanguage: (path: string) => typedError<LanguageId, IdeError>(__TAURI_INVOKE("fs_language", { path })),
+	/**
 	 *  Opens a project file with its default application (Office, PDF readers). The checks run here,
 	 *  in the backend, instead of widening the webview's opener permissions: the window must be a
 	 *  trusted local project and the file must lie inside it.
