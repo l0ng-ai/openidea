@@ -209,6 +209,8 @@ export const EDITOR_EXTRA_DEFAULTS = {
     documentationDelay: 500,
     parameterInfo: true,
     parameterInfoDelay: 1000,
+    /** Parameter Info › Show full method signatures: the name and return type along with the parameters. */
+    showFullMethodSignatures: false,
   },
   autoImport: { addUnambiguous: false, optimizeOnTheFly: false, importsOnPaste: "ask" as "ask" | "always" | "never" },
   folding: {
