@@ -207,9 +207,10 @@ fn escape_regexp(s: &str) -> String {
 
 re!(JS_PATTERN_PLACEHOLDER, r"%[sdifjo#p]|\\\$\\\{[^}]*\\\}|\$\w+");
 
-/// Jest / Vitest `-t` pattern for a test (full name = describe chain + name, space separated).
+/// Jest / Vitest `-t` pattern for a test's full name: the describe chain and the name, which
+/// Vitest 5 joins by ` > `, the other runners by a space.
 fn js_name_pattern(target: &Target) -> String {
-    let pattern = escape_regexp(&target.path.join(" "));
+    let pattern = target.path.iter().map(|name| escape_regexp(name)).collect::<Vec<_>>().join(" (?:> )?");
     // `test.each` placeholders (%s, $name, ${…}) match anything.
     let pattern = JS_PATTERN_PLACEHOLDER.replace_all(&pattern, ".*");
     if target.kind == Kind::Suite { format!("^{pattern}") } else { format!("^{pattern}$") }
@@ -1323,8 +1324,8 @@ mod tests {
                 (8, Kind::Test, "top".into()),
             ]
         );
-        assert_eq!(js_name_pattern(&ts[1]), "^math adds$");
-        assert_eq!(js_name_pattern(&ts[3]), "^math nested n=.*$");
+        assert_eq!(js_name_pattern(&ts[1]), "^math (?:> )?adds$");
+        assert_eq!(js_name_pattern(&ts[3]), "^math (?:> )?nested (?:> )?n=.*$");
         assert_eq!(js_name_pattern(&ts[0]), "^math");
         assert!(detect("test('x', () => {})", "src/math.ts").is_empty());
     }
