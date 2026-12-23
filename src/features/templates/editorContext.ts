@@ -110,7 +110,8 @@ const STOP_WORDS = new Set([
  */
 export function suggestVariableName(expr: string, language: string, fallback = "value"): string {
   const snake = language === "rust" || language === "python";
-  const cleaned = expr
+  // A C# initializer (`new Person { Name = n }`) doesn't name the value.
+  const cleaned = (language === "csharp" ? expr.replace(/\{[^]*\}/, "") : expr)
     .replace(/<[^<>()]*>/g, "")
     .replace(/\((?:[^()]|\([^()]*\))*\)|\[(?:[^[\]])*\]/g, "")
     .replace(/[?!&*]/g, "");
@@ -122,11 +123,21 @@ export function suggestVariableName(expr: string, language: string, fallback = "
   if (STOP_WORDS.has(word)) word = parts[parts.length - 2] ?? "";
   if (!word || /^\d/.test(word)) return fallback;
   const name = snake ? snakeCase(word) || fallback : decapitalize(/^[A-Z]/.test(word) ? word : camelCase(word) || word);
-  return KEYWORDS.has(name) || (language === "go" && GO_KEYWORDS.has(name)) ? `${name}Value` : name;
+  return KEYWORDS.has(name) || LANGUAGE_KEYWORDS[language]?.has(name) ? `${name}Value` : name;
 }
 
-/** Go keywords that are ordinary names elsewhere (`db.Select()`, `items.map()`). */
-const GO_KEYWORDS = new Set(["chan", "defer", "fallthrough", "go", "goto", "interface", "map", "range", "select"]);
+/** Keywords that are ordinary names elsewhere (Go `db.Select()`, C# `args.Object`). */
+const LANGUAGE_KEYWORDS: Record<string, ReadonlySet<string>> = {
+  go: new Set(["chan", "defer", "fallthrough", "go", "goto", "interface", "map", "range", "select"]),
+  csharp: new Set(
+    (
+      "abstract base bool byte char checked decimal delegate double event explicit extern finally fixed float foreach " +
+      "goto implicit int interface internal lock long namespace object operator out override params private protected " +
+      "public readonly ref sbyte sealed short sizeof stackalloc static string throw typeof uint ulong unchecked unsafe " +
+      "ushort using virtual void volatile"
+    ).split(" "),
+  ),
+};
 
 const KEYWORDS = new Set([
   "if",

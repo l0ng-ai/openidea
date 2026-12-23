@@ -1121,6 +1121,19 @@ describe("complete current statement", () => {
     completeStatement("java")(v);
     expect(show(v)).toBe('class A {\n  void f() {\n    String a = "1";\n    |\n    g();\n  }\n}\n');
   });
+
+  it("completes a Python method header and a collection entry in one undo step", () => {
+    const v = make("class A:\n  def paint|", history());
+    completeStatement("python")(v);
+    expect(show(v)).toBe("class A:\n  def paint(self):\n    |");
+    undo(v);
+    expect(show(v)).toBe("class A:\n  def paint|");
+    const w = make("d = {\n  key|\n}", history());
+    completeStatement("python")(w);
+    expect(show(w)).toBe("d = {\n  key: |\n}");
+    undo(w);
+    expect(show(w)).toBe("d = {\n  key|\n}");
+  });
 });
 
 describe("fallback indentation boundaries", () => {

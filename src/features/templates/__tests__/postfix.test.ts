@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { completedSyntaxState } from "@/test/syntax";
-import { languages } from "@codemirror/language-data";
+import { findLanguageDescription } from "@/editor/core/cm/languages";
 import {
   candidatesFor,
   findPostfixTarget,
@@ -18,10 +18,11 @@ const MODES: Record<string, string> = {
   go: "Go",
   java: "Java",
   kotlin: "Kotlin",
+  csharp: "C#",
 };
 
 async function target(language: string, doc: string) {
-  const desc = languages.find((l) => l.name === MODES[language])!;
+  const desc = findLanguageDescription(MODES[language]!, "")!;
   const state = completedSyntaxState(EditorState.create({ doc, extensions: [await desc.load()] }));
   return findPostfixTarget(state, doc.length, language);
 }
@@ -51,6 +52,7 @@ describe("expression scanning", () => {
     expect(isCompound("a.b(c + d)")).toBe(false);
     expect(isCompound("Foo::new()")).toBe(false);
     expect(isCompound("user?.name")).toBe(false);
+    expect(isCompound("rows?[0]")).toBe(false);
     expect(isCompound("x > 0")).toBe(true);
   });
 });
@@ -88,6 +90,65 @@ describe("postfix target", () => {
     expect((await target("kotlin", "fun f() {\n  user?.name.nn"))!.candidates[0]!.text).toBe("user?.name");
   });
 
+  it("C#: string literals, null-forgiving chains, generic types and prefixes", async () => {
+    const texts = async (code: string) =>
+      (await target("csharp", `class A { void F() {\n  ${code}`))?.candidates.map((c) => c.text) ?? null;
+    expect(await texts('$"hi {name}".return')).toEqual(['$"hi {name}"']);
+    expect(await texts('$@"a\\b".return')).toEqual(['$@"a\\b"']);
+    expect(await texts('"a".Length.var')).toEqual(['"a".Length']);
+    expect(await texts('"""raw""".par')).toBeNull();
+    expect(await texts('@"say ""hi""".par')).toBeNull();
+    expect(await texts("user!.Name.nn")).toEqual(["user!.Name"]);
+    expect(await texts("user?.if")).toBeNull();
+    expect(await texts("x = List<int>.typeof")).toEqual(["List<int>"]);
+    expect(await texts("a > b.par")).toEqual(["b"]);
+    expect(await texts("await client.GetAsync(url).var")).toEqual([
+      "client.GetAsync(url)",
+      "await client.GetAsync(url)",
+    ]);
+    expect(await texts("!(await IsOpenAsync()).if")).toEqual(["(await IsOpenAsync())", "!(await IsOpenAsync())"]);
+    expect(await texts("!ok.if")).toEqual(["ok", "!ok"]);
+    expect(await texts('$"{user.Name.par')).toEqual(["user.Name"]);
+    expect(await texts("notawait x.if")).toEqual(["x"]);
+  });
+
+  const widestCsharp = async (code: string) =>
+    (await target("csharp", `class A { void F() {\n  ${code}.par`))?.candidates.at(-1)!.text ?? null;
+
+  it.each([
+    "new Person { Name = n }",
+    "new Person(new Id(1))\n  {\n    Name = n\n  }",
+    "new List<int> { 1 }.Count",
+    "new[] { 1, 2 }",
+    "new { a, b }",
+    "client\n    .GetAsync(url)",
+    "items\n    ?.Where(x => x > 0)\n    .ToList()",
+    "new List<(int Id, string Name)>()",
+    "List<(int, string)>",
+    'map?["key"]',
+    "items?[0]!.Name",
+    "@event.Name",
+    '"abc"u8.ToArray()',
+    "1.5f",
+    "client.\n    GetAsync(url)",
+    "user!",
+  ])("C#: takes %s as a whole", async (code) => {
+    expect(await widestCsharp(code)).toBe(code);
+  });
+
+  it.each([
+    "p with { Name = n }",
+    "x switch { _ => 1 }",
+    '$"{map["key"]}"',
+    "a // the list\n    .ToList()",
+    "a /* all */\n    .ToList()",
+    "if (ok) { }",
+    "return .5f",
+    "stackalloc int[3]",
+  ])("C#: offers nothing for a part of %s", async (code) => {
+    expect(await widestCsharp(code)).toBeNull();
+  });
+
   it("returns null without a key position or expression", async () => {
     expect(await target("typescript", "foo")).toBeNull();
     expect(await target("typescript", "  .if")).toBeNull();
@@ -114,7 +175,7 @@ describe("postfix target", () => {
   });
 
   it("every language has the core keys", () => {
-    for (const lang of ["typescript", "rust", "python", "go", "zig", "java", "kotlin"]) {
+    for (const lang of ["typescript", "rust", "python", "go", "zig", "java", "kotlin", "csharp"]) {
       const keys = postfixTemplatesFor(lang).map((t) => t.key);
       for (const k of ["if", "not", "return", "par", "nn"].filter((k) => !(lang === "rust" && k === "nn")))
         expect(keys).toContain(k);

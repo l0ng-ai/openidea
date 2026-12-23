@@ -7,6 +7,7 @@
 import { Tree, TreeBuffer, type NodeSet, type SyntaxNode } from "@lezer/common";
 import type { Text } from "@codemirror/state";
 import { registerLanguageSemantics, type LanguageSemantics, type SemanticRange } from "../languages";
+import { deMorganIntentions } from "./deMorgan";
 import { flipIfIntentions } from "./flipIf";
 import { numberLiteralIntentions } from "../numberLiterals";
 
@@ -199,7 +200,11 @@ const javascriptSemantics: LanguageSemantics = {
       classes.push("cm-sem-global-function");
     }
   },
-  intentions: (view) => [...flipIfIntentions(view), ...numberLiteralIntentions(view, "javascript")],
+  intentions: (view) => [
+    ...flipIfIntentions(view),
+    ...deMorganIntentions(view),
+    ...numberLiteralIntentions(view, "javascript"),
+  ],
 };
 
 registerLanguageSemantics(

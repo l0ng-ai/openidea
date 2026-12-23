@@ -77,12 +77,24 @@ const argOf = (doc: Text, g: SyntaxNode[]): Arg => ({
 const escapeBraces = (s: string) => s.replace(/[{}]/g, "$&$&");
 
 /** Length of a `\\` or `\N{NAME}` escape at `i` of a non-raw literal; its braces are not fields. */
-function escapeLength(body: string, i: number): number {
+export function escapeLength(body: string, i: number): number {
   if (body[i] !== "\\") return 0;
   if (body[i + 1] === "\\") return 2;
   if (body[i + 1] !== "N" || body[i + 2] !== "{") return 0;
   const end = body.indexOf("}", i);
   return end < 0 ? 0 : end + 1 - i;
+}
+
+/**
+ * The prefix an f-string gets from a plain Python string's prefix: `f`, `fr` or `fR`.
+ * A `u` prefix is dropped (Python 3 ignores it and `fu` is invalid); bytes, template
+ * and f-string prefixes cannot become an f-string.
+ */
+export function fStringPrefix(prefix: string): string | null {
+  const lower = prefix.toLowerCase();
+  if (/[bft]/.test(lower) || /[^ru]/.test(lower)) return null;
+  const raw = prefix.match(/[rR]/)?.[0] ?? "";
+  return `f${raw}`;
 }
 
 const PERCENT = /%(?:\((\w+)\))?([#0 +-]*)(\d+)?(?:\.(\d+))?[hlL]?([diouxXeEfFgGrsa%])/y;

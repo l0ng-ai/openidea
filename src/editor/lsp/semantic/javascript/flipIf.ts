@@ -10,10 +10,10 @@ import type { ContributedIntention } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
 
-type Source = (from: number, to: number) => string;
+export type Source = (from: number, to: number) => string;
 
 const COMMENTS = ["LineComment", "BlockComment"];
-const NEGATED_OPERATOR: Record<string, string> = {
+export const NEGATED_OPERATOR: Record<string, string> = {
   "&&": "||",
   "||": "&&",
   "==": "!=",
@@ -40,7 +40,7 @@ function negatableOperator(node: SyntaxNode, source: Source): SyntaxNode | null 
 }
 
 /** The expression in `parentheses`, after any comments. */
-function content(parentheses: SyntaxNode): SyntaxNode {
+export function content(parentheses: SyntaxNode): SyntaxNode {
   let node = parentheses.firstChild!.nextSibling!;
   while (COMMENTS.includes(node.name)) node = node.nextSibling!;
   return node;
@@ -50,7 +50,7 @@ function content(parentheses: SyntaxNode): SyntaxNode {
  * The source of the opposite of `node`, for a place where only its truthiness counts. Comments and
  * line breaks inside stay. `<` and the like are wrapped in `!(…)`: `>=` differs for NaN and undefined.
  */
-function negated(node: SyntaxNode, source: Source, nested = false): string {
+export function negated(node: SyntaxNode, source: Source, nested = false): string {
   const text = source(node.from, node.to);
   if (node.name === "BooleanLiteral") return text === "true" ? "false" : "true";
   if (node.name === "ParenthesizedExpression") {
@@ -108,7 +108,7 @@ function ifStatementAt(state: EditorState, pos: number): SyntaxNode | null {
  * it reads `new A && b` as `new (A && b)`, `<T>a && b` as `<T>(a && b)`, `yield a && b` as
  * `(yield a) && b` and `a < b && c > (d)` as a call of `a` with type arguments.
  */
-function unclear(node: SyntaxNode, condition: SyntaxNode, source: Source): boolean {
+export function unclear(node: SyntaxNode, condition: SyntaxNode, source: Source): boolean {
   let found = false;
   node.cursor().iterate(({ name, type, from, to, node: at }) => {
     if (type.isError) found = true;
@@ -116,6 +116,8 @@ function unclear(node: SyntaxNode, condition: SyntaxNode, source: Source): boole
     if (name === "NewExpression") found = !at.getChild("ArgList");
     else if (name === "PrefixCast") found = at.lastChild!.name === "BinaryExpression";
     else if (name === "YieldExpression") found = at.parent!.name === "BinaryExpression";
+    // `a` and `!(b)` on the next line are two statements.
+    else if (name === "PostfixExpression") found = /\n\s*!$/.test(source(at.firstChild!.to, to));
     // Only types have these as a LogicOp (`&&` is two); in an expression they are a BitOp.
     else if (name === "LogicOp") found = /^[&|]$/.test(source(from, to));
   });
