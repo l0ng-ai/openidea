@@ -7,7 +7,6 @@ import { closeCompletion } from "@codemirror/autocomplete";
 import { EditorView, runScopeHandlers } from "@codemirror/view";
 import { activeEditor, registerEditorContribution } from "@/editor/api";
 import { inputRecorder } from "@/editor/core/cm/inputRecorder";
-import { vimModeOf } from "@/features/vim/conflicts";
 import { executeAction, onActionExecuted, registerActions, type Action } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
@@ -31,8 +30,8 @@ import { isImeKey } from "@/platform/ime";
 
 /** Vim's Normal and Visual modes read typed text as commands. */
 function typesText(view: EditorView): boolean {
-  const mode = vimModeOf(view.dom);
-  return mode === null || mode === "insert" || mode === "replace";
+  const mode = view.dom.closest("[data-openidea-vim]")?.getAttribute("data-vim-mode");
+  return !mode || mode === "insert" || mode === "replace";
 }
 
 const isOneCharacter = (text: string) => [...text].length === 1;
