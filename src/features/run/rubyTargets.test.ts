@@ -92,6 +92,46 @@ describe("Ruby run targets", () => {
       ]);
     });
 
+    describe("a test name with punctuation", () => {
+      const filter = (test: string, base: RunConfig) => {
+        const src = `class TopTest < ActiveSupport::TestCase\n  test ${test} do\n  end\nend\n`;
+        const target = detectRunTargets(src, "test/top_test.rb").find((t) => t.kind === "test")!;
+        return targetConfig(target, "test/top_test.rb", [base], src)?.args.at(-1);
+      };
+
+      it("is quoted for the shell rake runs, as an exact regexp", () => {
+        expect(filter('"returns 404 (not found)"', rake)).toBe(
+          String.raw`TESTOPTS=--name="/^TopTest#test_returns_404_\x28not_found\x29$/"`,
+        );
+        expect(filter(`"user's email"`, rake)).toBe(String.raw`TESTOPTS=--name="/^TopTest#test_user\x27s_email$/"`);
+        expect(filter("'costs $HOME & `x`'", rake)).toBe(
+          String.raw`TESTOPTS=--name="/^TopTest#test_costs_\x24HOME_\x26_\x60x\x60$/"`,
+        );
+      });
+
+      it("has no slashes, which Minitest reads as a regexp", () => {
+        expect(filter('"GET /users/1"', minitest)).toBe(String.raw`--name=/^TopTest#test_GET_\x2fusers\x2f1$/`);
+      });
+
+      it("escaped quotes in the literal are part of the name", () => {
+        expect(filter(String.raw`"says \"hi\" \\ bye"`, minitest)).toBe(
+          String.raw`--name=/^TopTest#test_says_\x22hi\x22_\x5c_bye$/`,
+        );
+        expect(filter(String.raw`'it\'s'`, minitest)).toBe(String.raw`--name=/^TopTest#test_it\x27s$/`);
+        // Single quotes keep the backslash of `\"`.
+        expect(filter(String.raw`'a \"b'`, minitest)).toBe(String.raw`--name=/^TopTest#test_a_\x5c\x22b$/`);
+      });
+
+      it("an unfinished literal is no test and does not stall the scan", () => {
+        const src = `class TopTest < ActiveSupport::TestCase\n  test "${"\\d".repeat(5000)}\n  test "ok" do\n`;
+        expect(detectRunTargets(src, "test/top_test.rb").map((t) => t.name)).toEqual(["TopTest", "TopTest#test_ok"]);
+      });
+
+      it("stays as written when neither the shell nor Minitest reads it differently", () => {
+        expect(filter('"e-mail 1.5, проверка?"', rake)).toBe("TESTOPTS=--name=TopTest#test_e-mail_1.5,_проверка?");
+      });
+    });
+
     it("a class runs its own tests, a module the tests of the classes inside it", () => {
       expect(run("Outer::InnerTest", minitest)!.at(-1)).toBe("--name=/^Outer::InnerTest#/");
       expect(run("Outer", minitest)!.at(-1)).toBe("--name=/^Outer::/");

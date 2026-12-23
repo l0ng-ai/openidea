@@ -90,6 +90,7 @@ const Line = memo(
     rules?: ConsoleRuleMatch;
     pluginLinks: readonly PluginConsoleLinkMatch[];
     library: boolean;
+    text: string;
     length: number;
     cwd: string;
     /** The run's owning module, which picks between same-named files of a multi-module build. */
@@ -99,7 +100,7 @@ const Line = memo(
     /** Start of the link Previous / Next Occurrence stepped to on this line. */
     currentLink?: number;
   }) {
-    // Not memoised: the open (last) line mutates in place; `memo` below re-renders on length changes only.
+    // Not memoised: the open (last) line mutates in place; `memo` below re-renders when the text or its length changes.
     const spans = rules ? styleSpans(line.spans, rules) : line.spans;
     const { links: outputLinks, frame } = lineLinks(line);
     const links = line.kind === "system" ? [] : mergeSegmentLinks(outputLinks, pluginLinks);
@@ -172,6 +173,8 @@ const Line = memo(
   (a, b) =>
     a.line === b.line &&
     a.length === b.length &&
+    // Equal-length \r overwrites mutate the open line without changing length (#12648).
+    a.text === b.text &&
     a.cwd === b.cwd &&
     a.module === b.module &&
     a.library === b.library &&
@@ -1343,6 +1346,7 @@ export function ConsoleView({
                   rules={ruled}
                   pluginLinks={pluginLinks}
                   library={cache.classes.get(lineLinks(line).frame?.className ?? "") === true}
+                  text={line.text}
                   length={line.text.length}
                   cwd={cwd}
                   module={module}

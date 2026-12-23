@@ -1,7 +1,7 @@
 //! Resident javac processes (`java/java-build`, `ai.openidea.javac.Server`): one JVM per JDK
 //! and JVM options, kept warm between builds, compiling independent source sets concurrently.
 use super::*;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -42,6 +42,58 @@ fn effective_jvm_args(user: &[String]) -> Vec<String> {
     }
     args.extend(user.iter().cloned());
     args
+}
+
+const EXITED_STARTING: &str = "The javac process exited while starting";
+
+/// The status of a process whose output ended, within a second.
+fn exit_status(child: &mut Child) -> Option<std::process::ExitStatus> {
+    for _ in 0..20 {
+        if let Some(status) = child.try_wait().ok()? {
+            return Some(status);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    None
+}
+
+/// Reads the server's stderr all along, so it never blocks on a full pipe, and keeps its start:
+/// why the JVM didn't come up.
+struct Stderr {
+    text: Arc<Mutex<Vec<u8>>>,
+    ended: mpsc::Receiver<()>,
+}
+
+impl Stderr {
+    const KEPT: usize = 2048;
+
+    fn follow(mut pipe: impl Read + Send + 'static) -> IdeResult<Self> {
+        let text = Arc::new(Mutex::new(Vec::new()));
+        let (done, ended) = mpsc::channel();
+        let kept = text.clone();
+        std::thread::Builder::new()
+            .name("javac-stderr".into())
+            .spawn(move || {
+                let mut buffer = [0; 1024];
+                while let Ok(n) = pipe.read(&mut buffer) {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut kept = kept.lock().unwrap();
+                    let room = Self::KEPT.saturating_sub(kept.len()).min(n);
+                    kept.extend_from_slice(&buffer[..room]);
+                }
+                let _ = done.send(());
+            })
+            .map_err(|e| IdeError::internal(e.to_string()))?;
+        Ok(Self { text, ended })
+    }
+
+    /// What a server that failed to start wrote.
+    fn text(&self) -> String {
+        let _ = self.ended.recv_timeout(Duration::from_secs(1));
+        String::from_utf8_lossy(&self.text.lock().unwrap()).trim().to_owned()
+    }
 }
 
 /// A message of the server about one request.
@@ -123,13 +175,14 @@ impl JavacServer {
             .env("JAVA_HOME", &key.java_home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         ide_core::process::prepare(&mut cmd);
         ide_core::process::own_group(&mut cmd);
         let mut child =
             cmd.spawn().map_err(|e| IdeError::unavailable(format!("Cannot start javac ({}): {e}", java.display())))?;
         let stdin = child.stdin.take().expect("piped");
         let stdout = child.stdout.take().expect("piped");
+        let stderr = Stderr::follow(child.stderr.take().expect("piped"))?;
         let pending: Pending = Arc::default();
         let alive = Arc::new(AtomicBool::new(true));
         let (ready_tx, ready_rx) = mpsc::channel::<Result<String, String>>();
@@ -186,15 +239,24 @@ impl JavacServer {
                         let _ = tx.send(Reply::Done { success: false, cancelled: false });
                     }
                     if let Some(ready) = ready.take() {
-                        let _ = ready.send(Err("The javac process exited while starting".into()));
+                        let _ = ready.send(Err(EXITED_STARTING.into()));
                     }
                 })
                 .map_err(|e| IdeError::internal(e.to_string()))?;
         }
         let version = match ready_rx.recv_timeout(Duration::from_secs(60)) {
             Ok(Ok(version)) => version,
-            Ok(Err(message)) => {
+            Ok(Err(mut message)) => {
+                // Its output ended, so it is exiting: the code says more than the kill's would.
+                let status = (message == EXITED_STARTING).then(|| exit_status(&mut child)).flatten();
                 ide_core::process::kill_tree(&mut child);
+                if let Some(status) = status {
+                    message = format!("{message} ({status})");
+                }
+                let stderr = stderr.text();
+                if !stderr.is_empty() {
+                    message = format!("{message}: {stderr}");
+                }
                 return Err(IdeError::unavailable(format!("Cannot start javac ({}): {message}", java.display())));
             }
             Err(_) => {
@@ -442,6 +504,21 @@ mod tests {
         assert_eq!(effective.iter().filter(|arg| sets_heap_limit(arg)).count(), 1);
         assert!(effective.contains(&"-Xmx4096m".to_owned()));
         assert_eq!(with_heap_limit(Vec::new(), Some(2048)), strings(&["-Xmx2048m"]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_does_not_start_says_why() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let java = tmp.path().join("bin/java");
+        std::fs::create_dir_all(java.parent().unwrap()).unwrap();
+        std::fs::write(&java, "#!/bin/sh\necho 'Unsupported major.minor version 52.0' >&2\nexit 3\n").unwrap();
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let key = ServerKey { java_home: tmp.path().to_path_buf(), jvm_args: vec![] };
+        let error = JavacPool::default().server(Path::new("java-build.jar"), &key).err().unwrap();
+        assert!(error.message.contains("exit status: 3"), "{}", error.message);
+        assert!(error.message.ends_with(": Unsupported major.minor version 52.0"), "{}", error.message);
     }
 
     #[test]
