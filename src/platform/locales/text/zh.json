@@ -5696,6 +5696,7 @@
   "Input for the running code": "正在运行的代码的输入",
   "Input queue is full (4 MiB or 1024 writes); input was not sent.": "输入队列已满（4 MiB 或 1024 次写入）；本次输入未发送。",
   "Insert": "插入",
+  "Insert 'self' when defining a method": "定义方法时插入 'self'",
   "Insert Code Cell Below": "在下方插入代码单元格",
   "Insert Column": "插入列",
   "Insert Image": "插入图片",

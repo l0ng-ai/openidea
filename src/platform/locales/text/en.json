@@ -3131,6 +3131,7 @@
   "Input for the running code": "Input for the running code",
   "Input queue is full (4 MiB or 1024 writes); input was not sent.": "Input queue is full (4 MiB or 1024 writes); input was not sent.",
   "Insert": "Insert",
+  "Insert 'self' when defining a method": "Insert 'self' when defining a method",
   "Insert Column": "Insert Column",
   "Insert Image": "Insert Image",
   "Insert JOIN": "Insert JOIN",

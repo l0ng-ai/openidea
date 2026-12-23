@@ -21993,6 +21993,8 @@ export type SmartKeysSettings = {
 	insertDocStub?: boolean,
 	/**  JavaDoc › Automatically insert closing tag: typing `<b>` in a Javadoc comment adds `</b>`. */
 	closeJavadocTags?: boolean,
+	/**  Python › Insert 'self' when defining a method: `(` after a method's name adds `self` or `cls`. */
+	insertPythonSelf?: boolean,
 	/**  Backspace › Unindent: `autoindent` (proper indent position) | `nearest` indent position | `none`. */
 	backspaceUnindent?: string,
 	/**  The styles Cycle Identifier Case goes through. */
