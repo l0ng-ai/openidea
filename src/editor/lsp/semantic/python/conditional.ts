@@ -39,7 +39,7 @@ function breakIsEnclosed(operand: SyntaxNode, pos: number): boolean {
 }
 
 /** The operand as written, in parentheses when it only spans lines thanks to the ones around the conditional. */
-function operandText(state: EditorState, operand: SyntaxNode): string {
+export function operandText(state: EditorState, operand: SyntaxNode): string {
   const text = state.sliceDoc(operand.from, operand.to);
   const last = state.doc.lineAt(operand.to).number;
   for (let n = state.doc.lineAt(operand.from).number; n < last; n++)
@@ -48,7 +48,7 @@ function operandText(state: EditorState, operand: SyntaxNode): string {
 }
 
 /** Whether a backslash joins the line before `statement` to it, as in `if z: \`. */
-function continuesLine(state: EditorState, statement: SyntaxNode): boolean {
+export function continuesLine(state: EditorState, statement: SyntaxNode): boolean {
   const { from } = state.doc.lineAt(statement.from);
   if (from === 0 || state.sliceDoc(from - 2, from - 1) !== "\\") return false;
   let root = statement;

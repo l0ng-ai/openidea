@@ -3,6 +3,7 @@
 //! JavaScript/TypeScript, Python, Go and PHP (PHPUnit and Pest). JVM files are not covered
 //! (the editor scans them with a parser of its own).
 
+use super::js_calls::{js_call_end, js_targets};
 use ide_run::RunConfig;
 use regex_lite::Regex;
 use std::path::Path;
@@ -37,7 +38,7 @@ macro_rules! re {
     };
 }
 
-fn indent_of(s: &str) -> usize {
+pub(super) fn indent_of(s: &str) -> usize {
     s.chars().take_while(|c| c.is_whitespace()).map(|c| if c == '\t' { 4 } else { 1 }).sum()
 }
 
@@ -165,11 +166,6 @@ fn rust_targets(lines: &[&str], rel: &str) -> Vec<Target> {
 
 // ---------------------------------------------------------------- JavaScript / TypeScript
 
-re!(
-    JS_CALL,
-    r"^(\s*)(describe|suite|context|test|it)\b(?:\.(?:only|skip|todo|concurrent|failing|sequential))*(\.each\s*(?:\(.*?\)|`[^`]*`))?\s*\(\s*"
-);
-
 /// The string literal at the start of `s` (quote, then text up to the same unescaped quote).
 fn js_string(s: &str) -> Option<(char, String)> {
     let mut chars = s.chars();
@@ -189,34 +185,6 @@ fn js_string(s: &str) -> Option<(char, String)> {
 
 re!(JS_ESCAPE, r"\\(.)");
 
-fn js_targets(lines: &[&str]) -> Vec<Target> {
-    let mut out = Vec::new();
-    let mut stack: Vec<(usize, String)> = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
-        let Some(m) = JS_CALL.captures(line) else { continue };
-        let Some((_quote, raw)) = js_string(&line[m.get(0).map_or(0, |g| g.end())..]) else { continue };
-        let indent = indent_of(&m[1]);
-        while stack.last().is_some_and(|s| s.0 >= indent) {
-            stack.pop();
-        }
-        let name = JS_ESCAPE.replace_all(&raw, "$1").into_owned();
-        let mut path: Vec<String> = stack.iter().map(|s| s.1.clone()).collect();
-        path.push(name.clone());
-        let suite = matches!(&m[2], "describe" | "suite" | "context");
-        out.push(Target {
-            line: i,
-            kind: if suite { Kind::Suite } else { Kind::Test },
-            name: path.join(" > "),
-            path,
-            pest: false,
-        });
-        if suite {
-            stack.push((indent, name));
-        }
-    }
-    out
-}
-
 fn escape_regexp(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -228,13 +196,13 @@ fn escape_regexp(s: &str) -> String {
     out
 }
 
-re!(JS_PATTERN_PLACEHOLDER, r"%[sdifjo#p]|\\\$\\\{[^}]*\\\}|\$\w+");
+re!(JS_PATTERN_PLACEHOLDER, r"%[sdifjo#p]|\\\$\\\{[^}]*\\\}|\\\$\w+(?:\\\.\w+)*");
 
 /// Jest / Vitest `-t` pattern for a test's full name: the describe chain and the name, which
 /// Vitest 5 joins by ` > `, the other runners by a space.
 fn js_name_pattern(target: &Target) -> String {
     let pattern = target.path.iter().map(|name| escape_regexp(name)).collect::<Vec<_>>().join(" (?:> )?");
-    // `test.each` placeholders (%s, $name, ${…}) match anything.
+    // `test.each` placeholders (%s, $name, $user.name, ${…}) match anything.
     let pattern = JS_PATTERN_PLACEHOLDER.replace_all(&pattern, ".*");
     if target.kind == Kind::Suite { format!("^{pattern}") } else { format!("^{pattern}$") }
 }
@@ -711,7 +679,7 @@ pub fn detect(text: &str, rel: &str) -> Vec<Target> {
     if rel.ends_with(".rs") {
         rust_targets(&lines, rel)
     } else if JS_FILE.is_match(rel) {
-        if JS_TEST_FILE.is_match(rel) { js_targets(&lines) } else { Vec::new() }
+        if JS_TEST_FILE.is_match(rel) { js_targets(text) } else { Vec::new() }
     } else if rel.ends_with(".py") {
         let test_file = PY_TEST_FILE.is_match(rel);
         python_targets(&lines).into_iter().filter(|t| t.kind == Kind::Main || test_file).collect()
@@ -786,7 +754,8 @@ pub fn enclosing(text: &str, rel: &str, line: usize) -> Vec<Target> {
     let pest_lines = source.as_deref().map(|s| s.split('\n').collect::<Vec<_>>());
     out.retain(|t| {
         let body = if t.pest { pest_lines.as_deref().unwrap_or(&lines) } else { &lines };
-        t.line <= line && line <= block_end(body, t, rel)
+        let call_end = || if JS_FILE.is_match(rel) { js_call_end(text, t.line) } else { None };
+        t.line <= line && line <= call_end().unwrap_or_else(|| block_end(body, t, rel))
     });
     out.sort_by_key(|t| std::cmp::Reverse(t.line));
     out
@@ -1431,6 +1400,20 @@ mod tests {
         assert_eq!(js_name_pattern(&ts[3]), "^math (?:> )?nested (?:> )?n=.*$");
         assert_eq!(js_name_pattern(&ts[0]), "^math");
         assert!(detect("test('x', () => {})", "src/math.ts").is_empty());
+    }
+
+    #[test]
+    fn js_patterns_match_the_names_a_tables_columns_are_printed_in() {
+        let pattern = |name: &str| js_name_pattern(&detect(&format!("test.each(t)('{name}', f)"), "a.test.ts")[0]);
+        for (name, expected, printed) in [
+            ("adds $a", "^adds .*$", "adds 1"),
+            ("adds $a and $user.name.", "^adds .* and .*\\.$", "adds 1 and Ann."),
+            ("costs ${a} ($b)", "^costs .* \\(.*\\)$", "costs 1 (2)"),
+        ] {
+            assert_eq!(pattern(name), expected);
+            assert!(Regex::new(expected).unwrap().is_match(printed), "{expected}");
+        }
+        assert_eq!(pattern("costs $ 5"), "^costs \\$ 5$");
     }
 
     #[test]

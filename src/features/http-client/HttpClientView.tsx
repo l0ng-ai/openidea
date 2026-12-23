@@ -94,7 +94,10 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
   const [preview, setPreview] = useState(false);
   const r = ex.response;
   const kind = r?.body != null ? bodyKind(r.contentType, r.body) : "text";
-  const body = useMemo(() => (r?.body == null ? null : raw ? r.body : prettyBody(kind, r.body)), [r, raw, kind]);
+  const body = useMemo(
+    () => (r?.body == null ? null : raw ? r.body : prettyBody(kind, r.body, r.contentType)),
+    [r, raw, kind],
+  );
   const page = useMemo(() => (preview && r?.body != null ? previewDocument(r.body) : null), [preview, r]);
   const [colored, setColored] = useState<{ body: string; tokens: SourceToken[] } | null>(null);
   // Syntax colours for a formatted body; Show Raw and bodies past the cap stay plain.

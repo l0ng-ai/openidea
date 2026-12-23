@@ -78,14 +78,17 @@ import { lineLiteralAt } from "./literals";
 import { linkedTags } from "./linkedTags";
 import { emptyTag } from "./emptyTag";
 import { splitTag } from "./splitTag";
+import { attributeTag } from "./attributeTag";
 import { cdata } from "./cdata";
 import { rubyInterpolation } from "./rubyInterpolation";
 import { attributeQuotes } from "./attributeQuotes";
 import { pythonSelf } from "./pythonSelf";
+import { enterInPythonStatement } from "./pythonEnter";
 import { tagAttributes } from "./tagAttributes";
 import { backspaceYamlMarker, enterInYamlSequence } from "./yamlSequence";
 import { textDrag } from "./textDrag";
-import { splitStringPaste, stringClipboard } from "./stringClipboard";
+import { indentedPaste, stringClipboard } from "./stringClipboard";
+import { yamlKeySequencePaste } from "./yamlPaste";
 import { filterCopiedText } from "./clipboard";
 import { clipboardHistoryExtension } from "../clipboardHistory";
 import { hangingIndentStyle, hangsWrappedLines, LINE_INSET } from "./lineInset";
@@ -447,7 +450,7 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Ext
   return [
     explicitZeroIndentLine,
     EditorState.transactionFilter.of((tr: Transaction) => {
-      if (!tr.isUserEvent("input.paste") || !tr.docChanged || tr.annotation(splitStringPaste)) return tr;
+      if (!tr.isUserEvent("input.paste") || !tr.docChanged || tr.annotation(indentedPaste)) return tr;
       const start = tr.startState;
       const changes: Array<{ from: number; to: number; text: string }> = [];
       tr.changes.iterChanges((from, to, _fb, _tb, inserted) => changes.push({ from, to, text: inserted.toString() }));
@@ -889,6 +892,7 @@ const MARKUP_LANGUAGES = new Set([
   "jsp",
   "django-html",
   "jinja-html",
+  "gohtml",
   "twig",
   "freemarker",
   "php",
@@ -1163,6 +1167,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
       }),
     );
   if (k.escapeOnPaste) out.push(stringClipboard(o.language));
+  if (!o.readOnly && k.yamlExpandKeysOnPaste && o.language === "yaml") out.push(yamlKeySequencePaste);
   if (!o.readOnly && (k.reformatOnPaste === "indentBlock" || k.reformatOnPaste === "indentEachLine"))
     out.push(pasteReindentFilter(k.reformatOnPaste));
 
@@ -1202,6 +1207,8 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (!o.readOnly && o.language && MARKUP_LANGUAGES.has(o.language)) out.push(tagAttributes, emptyTag(o.language));
   if (!o.readOnly && o.language) out.push(splitTag(o.language));
   if (!o.readOnly && XML_LANGUAGES.has(o.language ?? "")) out.push(cdata);
+  // XAML writes a property as `<Button.Content>`: a tag with the attribute's name is another element.
+  if (!o.readOnly && o.language === "xml" && !/\.xaml$/i.test(o.path)) out.push(attributeTag);
   if (!o.readOnly && k.reformatBlockOnTypingBrace) {
     const cs = prefs.codeStyle;
     out.push(
@@ -1266,6 +1273,8 @@ export function prefsExtension(o: PrefsOptions): Extension {
     if (k.smartIndent) keys.push({ key: "Enter", run: enterInYamlSequence });
     keys.push({ key: "Backspace", run: backspaceYamlMarker });
   }
+  if (!o.readOnly && o.language === "python")
+    keys.push({ key: "Enter", run: enterInPythonStatement(k.parenthesizePythonOnEnter, k.smartIndent) });
   if (!k.smartIndent) keys.push({ key: "Enter", run: insertNewlineKeepIndent });
   if (k.backspaceUnindent === "none") keys.push({ key: "Backspace", run: deleteCharBackwardStrict });
   else if (smartBackspaceApplies(k.backspaceUnindent, o.language)) keys.push({ key: "Backspace", run: smartBackspace });

@@ -96,6 +96,7 @@ export const visualStudioWindows: Record<string, string[]> = {
   "find.replaceInPath": ["Ctrl+Shift+H"],
   "find.showUsages": ["Alt+Shift+F12"],
   "find.usages": ["Shift+F12"],
+  "find.usagesInFile": [],
   "layout.restoreCurrent": [],
   "localHistory.recentChanges": [],
   "localHistory.showSelectionHistory": [],

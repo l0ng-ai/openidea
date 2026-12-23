@@ -48,8 +48,28 @@ export interface PathLink {
   col?: number;
 }
 
-const PATH = /^(?:\.\/)?([\w.@-]+(?:\/[\w.@-]+)*\.[A-Za-z][A-Za-z0-9]*)(?::(\d+)(?::(\d+))?|#L(\d+))?$/;
+/** `:12`, `:12:5`; and `#L12`, `#L12C5`, `#L12-L20`. A range opens at its start. */
+const COLON = String.raw`:(\d+)(?::(\d+))?`;
+const HASH = String.raw`#L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?`;
+const RANGE_END = String.raw`-\d+(?::\d+)?`;
+const EXTENSION = String.raw`\.[A-Za-z][A-Za-z0-9]*`;
+const PATH = new RegExp(
+  String.raw`^(?:\.\/)?([\w.@-]+(?:\/[\w.@-]+)*${EXTENSION})(?:${COLON}(?:${RANGE_END})?|${HASH})?$`,
+);
+const HREF = new RegExp(`^(.*?)(?:${COLON}|${HASH})?$`);
+/** Only after an extension: `logs/2026-12-23T10:15:30-0500` is a name. */
+const HREF_RANGE = new RegExp(`^(.*${EXTENSION})${COLON}${RANGE_END}$`);
 const HOME_REL = /^~(?:[\\/]|$)/;
+
+/** `path` at the location a match of the patterns above names. */
+function linkAt(path: string, m: RegExpExecArray): PathLink {
+  const link: PathLink = { path };
+  const line = m[2] ?? m[4];
+  const col = m[3] ?? m[5];
+  if (line) link.line = Math.max(0, Number(line) - 1);
+  if (col) link.col = Math.max(0, Number(col) - 1);
+  return link;
+}
 
 /** Expands a `~/...` or `~\...` path against `home`, returning `null` when `home` is unknown or only `~` is given. */
 export function expandHomePath(raw: string, home?: string | null): string | null {
@@ -74,7 +94,7 @@ export function fileHref(href: string, cwd: string, home?: string | null): PathL
   decoded = decoded.replace(/^\/(?=[a-z]:[\\/])/i, "");
   const windows = /^[a-z]:[\\/]/i.test(decoded);
   if (!windows && /^[a-z][a-z\d+.-]*:/i.test(decoded)) return null;
-  const match = /^(.*?)(?::(\d+)(?::(\d+))?|#L(\d+))?$/.exec(decoded);
+  const match = HREF_RANGE.exec(decoded) ?? HREF.exec(decoded);
   if (!match?.[1] || [...decoded].some((char) => char.charCodeAt(0) < 32)) return null;
   let path: string;
   if (HOME_REL.test(match[1])) {
@@ -89,16 +109,12 @@ export function fileHref(href: string, cwd: string, home?: string | null): PathL
         : `${cwd.replace(/\/$/, "")}/${match[1]}`;
   }
   if (opensOtherShare(path, match[1], cwd)) return null;
-  const link: PathLink = { path };
-  const line = match[2] ?? match[4];
-  if (line) link.line = Math.max(0, Number(line) - 1);
-  if (match[3]) link.col = Math.max(0, Number(match[3]) - 1);
-  return link;
+  return linkAt(path, match);
 }
 
 /**
  * The file an inline code span names (`src/lib.rs`, `src/main.rs:12`, `a/b.ts:3:5`,
- * `~/notes/todo.md`, `/abs/x.py#L7`), resolved against `cwd` (or `home` for `~/` paths);
+ * `~/notes/todo.md`, `/abs/x.py#L7`, `a.ts:10-20`), resolved against `cwd` (or `home` for `~/` paths);
  * null for text that isn't a file path (`foo()`, `cargo test`, URLs, `1.5`, folders, words without an extension).
  */
 export function pathLink(text: string, cwd: string, home?: string | null): PathLink | null {
@@ -108,23 +124,14 @@ export function pathLink(text: string, cwd: string, home?: string | null): PathL
     const m = PATH.exec(t.slice(2).replace(/\\/g, "/"));
     if (!m) return null;
     const expanded = expandHomePath(`~/${m[1]!}`, home);
-    if (!expanded) return null;
-    const out: PathLink = { path: expanded };
-    const line = m[2] ?? m[4];
-    if (line) out.line = Math.max(0, Number(line) - 1);
-    if (m[3]) out.col = Math.max(0, Number(m[3]) - 1);
-    return out;
+    return expanded ? linkAt(expanded, m) : null;
   }
   const absolute = t.startsWith("/");
   const m = PATH.exec(absolute ? t.slice(1) : t);
   if (!m) return null;
   const rel = m[1]!;
   const path = absolute ? `/${rel}` : `${cwd.replace(/\/$/, "")}/${rel}`;
-  const line = m[2] ?? m[4];
-  const out: PathLink = { path };
-  if (line) out.line = Math.max(0, Number(line) - 1);
-  if (m[3]) out.col = Math.max(0, Number(m[3]) - 1);
-  return out;
+  return linkAt(path, m);
 }
 
 const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;

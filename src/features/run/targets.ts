@@ -61,6 +61,8 @@ export interface RunTarget {
   rubyModule?: boolean;
   /** Ruby: regexp source over the `Class#method` names of a Minitest `describe` group or `it` example. */
   rubySpec?: string;
+  /** C++: regexp source over the full names of the tests a parameterized, typed or template test registers. */
+  cppInstances?: string;
   pest?: boolean;
   /** JVM: a JUnit `@Test` method (sbt's JUnit interfaces select one test by its name). */
   junit?: boolean;
