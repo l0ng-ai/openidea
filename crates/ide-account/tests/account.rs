@@ -1,7 +1,7 @@
 //! The account against a stand-in service on this computer.
 
 use ide_account::Account;
-use ide_account::reviews::{ReportReason, ReportTarget, ReviewSort};
+use ide_account::reviews::{ReportReason, ReportTarget, ReviewNewsKind, ReviewSort};
 use ide_core::CancellationToken;
 use ide_core::error::ErrorKind;
 use std::io::{Read, Write};
@@ -216,4 +216,34 @@ async fn reads_reviews_without_an_account_and_writes_them_with_one() {
     account.report("r1", ReportTarget::Reply, ReportReason::OffTopic, "").await.unwrap();
     assert!(last().contains(r#""reason":"off-topic""#) && last().contains(r#""target":"reply""#));
     assert!(account.reviews("../../me", ReviewSort::Newest, None).await.is_err());
+}
+
+#[tokio::test]
+async fn hands_out_unread_news_once_and_marks_it_read() {
+    const ENTRY: &str = r#""review_id":"r1","from":"Bob""#;
+    let (url, requests) = service(|request| {
+        let line = request.lines().next().unwrap();
+        if line.starts_with("GET /v1/notifications ") {
+            let entries = [("review", 30, false), ("reply", 20, false), ("review", 10, true)].map(|(kind, at, read)| {
+                format!(r#"{{"id":"{at}","kind":"{kind}","plugin":"alice.arthas",{ENTRY},"created_at":{at},"read":{read}}}"#)
+            });
+            (200, format!(r#"{{"notifications":[{}]}}"#, entries.join(",")))
+        } else if line.starts_with("POST /v1/notifications/read ") {
+            (204, String::new())
+        } else {
+            standard(request)
+        }
+    });
+    let (account, _dir) = account(&url);
+    assert!(account.take_news().await.unwrap().is_empty());
+    assert!(requests.lock().unwrap().is_empty(), "nobody is signed in");
+
+    sign_in(&account).await;
+    let news = account.take_news().await.unwrap();
+    assert_eq!(news.iter().map(|n| n.kind).collect::<Vec<_>>(), [ReviewNewsKind::Review, ReviewNewsKind::Reply]);
+    assert_eq!((news[0].plugin.as_str(), news[0].from.as_str()), ("alice.arthas", "Bob"));
+    let asked = requests.lock().unwrap().len();
+    assert!(requests.lock().unwrap()[asked - 1].contains(r#"{"until":30}"#));
+    assert!(account.take_news().await.unwrap().is_empty(), "another window");
+    assert_eq!(requests.lock().unwrap().len(), asked);
 }
