@@ -1,6 +1,6 @@
 /**
  * `~/.openideavimrc` / `~/.ideavimrc`: the safe subset IdeaVim users keep in
- * their rc file — `set` options, `map` variants, `let mapleader` — plus
+ * their rc file — `set` options, `map` variants, `let mapleader` / `maplocalleader` — plus
  * IdeaVim's `:action <id>` / `<Action>(id)` mappings, which run OpenIDEA
  * actions. `source` reads another file by the same rules. Everything else is
  * reported as ignored, never executed.
@@ -127,7 +127,8 @@ const SUPPORTED_OPTIONS = new Set([
   "relativenumber",
   "rnu",
 ]);
-const MAP_FLAGS = /^<(silent|unique|nowait|buffer|expr|script)>$/i;
+/** Flags stand before the left-hand side only, in any order, with or without spaces: `<nowait><silent>gd`. */
+const MAP_FLAGS_RE = /^(?:\s*<(?:silent|unique|nowait|buffer|expr|script|special)>)*/i;
 
 function leaderKeys(value: string): string {
   if (value === " " || /^\\?<space>$/i.test(value)) return "<Space>";
@@ -153,10 +154,22 @@ export function exOfRhs(rhs: string): string | null {
   return ex ? ex[1]!.trim() : null;
 }
 
+/** The file's lines, trimmed, each with the `\` continuation lines after it; `"\ ` lines between those are comments. */
+function logicalLines(text: string): { line: number; text: string }[] {
+  const lines: { line: number; text: string }[] = [];
+  text.split(/\r?\n/).forEach((raw, i) => {
+    const continued = /^\s*\\(.*)$/.exec(raw);
+    const last = lines.at(-1);
+    if (continued && last) last.text += continued[1]!;
+    else if (!/^\s*"\\ /.test(raw)) lines.push({ line: i + 1, text: raw });
+  });
+  return lines.map(({ line, text: joined }) => ({ line, text: joined.trim() }));
+}
+
 /** What `source` lines name, for reading them ahead of the synchronous parse. */
 export function sourcedPaths(text: string): string[] {
-  return text.split(/\r?\n/).flatMap((raw) => {
-    const m = SOURCE_RE.exec(raw.trim());
+  return logicalLines(text).flatMap((line) => {
+    const m = SOURCE_RE.exec(line.text);
     return m ? [m[1]!.trim()] : [];
   });
 }
@@ -176,15 +189,14 @@ function expandSources(
   active: readonly string[] = [],
 ): RcLine[] {
   const at = file === undefined ? {} : { file };
-  return text.split(/\r?\n/).flatMap((raw, i): RcLine[] => {
-    const line = raw.trim();
+  return logicalLines(text).flatMap(({ line: lineNumber, text: line }): RcLine[] => {
     const m = SOURCE_RE.exec(line);
-    if (!m) return [{ ...at, line: i + 1, text: line }];
+    if (!m) return [{ ...at, line: lineNumber, text: line }];
     const path = m[1]!.trim();
     const sourced = sources?.get(path);
     const reason = active.includes(path) ? "file sources itself" : typeof sourced !== "string" && "cannot read file";
     if (reason) {
-      ignored.push({ ...at, line: i + 1, text: line, reason });
+      ignored.push({ ...at, line: lineNumber, text: line, reason });
       return [];
     }
     return expandSources(sourced as string, sources, ignored, path, [...active, path]);
@@ -196,12 +208,14 @@ export function parseVimrc(text: string, sources?: ReadonlyMap<string, string | 
   const commands: RcCommand[] = [];
   const ignored: RcIgnored[] = [];
   let leader = "\\";
+  let localLeader = "\\";
   expandSources(text, sources, ignored).forEach(({ file, line: lineNumber, text: line }) => {
     if (!line || line.startsWith('"')) return;
     const ignore = (reason: string) =>
       ignored.push({ ...(file === undefined ? {} : { file }), line: lineNumber, text: line, reason });
-    const [word = ""] = splitArgs(line);
-    const rest = line.slice(line.indexOf(word) + word.length);
+    // Flags may follow a map command without a space: `nmap<silent> gd x`.
+    const word = /^(?:[a-z]+(?=<)|\S+)/.exec(line)![0];
+    const rest = line.slice(word.length);
 
     if (word === "set" || word === "se") {
       // A quote inside a word stays: `langmap` values can hold one.
@@ -224,20 +238,25 @@ export function parseVimrc(text: string, sources?: ReadonlyMap<string, string | 
     }
 
     if (word === "let") {
-      const m = /^let\s+(g:)?mapleader\s*(=.*)$/.exec(line);
+      const m = /^let\s+(?:g:)?map(local)?leader\s*(=.*)$/.exec(line);
       const value = m ? parseLetValue(m[2]!) : null;
-      if (value === null || value === "") return ignore("only `let mapleader` is supported");
-      leader = leaderKeys(value);
+      if (value === null || value === "") return ignore("only `let mapleader` and `let maplocalleader` are supported");
+      if (m![1]) localLeader = leaderKeys(value);
+      else leader = leaderKeys(value);
       return;
     }
 
     const map = MAP_COMMANDS.find(([name, shortest]) => name.startsWith(word) && word.startsWith(shortest));
     if (map) {
-      const args = splitArgs(rest).filter((a) => !MAP_FLAGS.test(a));
-      if (args.length < 2) return ignore("mapping needs a left and right side");
-      const withLeader = (keys: string) => keys.replace(/<leader>/gi, () => leader);
-      const lhs = normalizeVimKeys(withLeader(args[0]!));
-      const rawRhs = withLeader(args.slice(1).join(" "));
+      const flags = MAP_FLAGS_RE.exec(rest)![0];
+      const sides = /^\s*(\S+)\s+(.+)$/.exec(rest.slice(flags.length));
+      if (!sides) return ignore("mapping needs a left and right side");
+      // The right-hand side is a Vim script expression, not keys to type.
+      if (/<expr>/i.test(flags)) return ignore("<expr> mappings are not supported");
+      const withLeader = (keys: string) =>
+        keys.replace(/<(local)?leader>/gi, (_, local?: string) => (local ? localLeader : leader));
+      const lhs = normalizeVimKeys(withLeader(sides[1]!));
+      const rawRhs = withLeader(sides[2]!);
       const [name, , mode] = map;
       const ex = exOfRhs(rawRhs);
       if (ex) commands.push({ kind: "mapEx", mode, lhs, ex });

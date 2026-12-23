@@ -293,6 +293,19 @@ describe("Vim engine", () => {
     view.destroy();
   });
 
+  it("runs a mapping with joined flags, and leaves the key of an <expr> one to Vim", () => {
+    const view = makeView();
+    const cm = getCM(view)!;
+    applyRcCommands(parseVimrc("nnoremap <nowait><silent> X x\nnnoremap <expr> j v:count ? 'j' : 'gj'").commands);
+    Vim.handleKey(cm as never, "X", "user");
+    expect(view.state.doc.toString()).toBe("ne two\nthree");
+    Vim.handleKey(cm as never, "j", "user");
+    expect(cm.state.vim?.visualMode).toBeFalsy();
+    expect(view.state.selection.main.head).toBe("ne two\n".length);
+    applyRcCommands([]);
+    view.destroy();
+  });
+
   it("breaks insert undo at <C-g>u instead of inserting it literally", () => {
     const view = makeView([vimExtension(), history()]);
     const cm = getCM(view)!;

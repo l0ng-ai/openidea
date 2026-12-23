@@ -129,6 +129,72 @@ describe("ideavimrc parsing", () => {
     ]);
   });
 
+  it.each([
+    "nmap <nowait><silent> gd x",
+    "nmap <silent>gd x",
+    "nmap<silent> gd x",
+    "nmap<nowait><silent>gd x",
+    "nmap <buffer>  <silent>\tgd x",
+    "nmap <special><script><unique> gd x",
+    "nmap <Silent> gd x",
+  ])("skips flags before the left-hand side, with or without spaces: %s", (line) => {
+    expect(parseVimrc(line)).toEqual({
+      commands: [{ kind: "map", mode: "normal", noremap: false, lhs: "gd", rhs: "x" }],
+      ignored: [],
+    });
+  });
+
+  it("reads a key right after the command", () => {
+    expect(parseVimrc("nmap<F2> x").commands[0]).toMatchObject({ lhs: "<F2>", rhs: "x" });
+  });
+
+  it("takes flags only before the left-hand side", () => {
+    expect(parseVimrc("inoremap ,s <script>").commands[0]).toMatchObject({ lhs: ",s", rhs: "<script>" });
+    expect(parseVimrc("nmap a <silent> x").commands[0]).toMatchObject({ lhs: "a", rhs: "<silent> x" });
+    expect(parseVimrc("nmap <silent><leader>a b").commands[0]).toMatchObject({ lhs: "\\a", rhs: "b" });
+  });
+
+  it("keeps the spaces inside a right-hand side", () => {
+    expect(parseVimrc("nmap  gn \t :s/a  b/c<CR>").commands[0]).toMatchObject({ lhs: "gn", ex: "s/a  b/c" });
+  });
+
+  it.each(["nmap <silent>", "nmap <silent> gd", "nmap <nowait><silent>gd", "nmap <expr> j"])(
+    "reports a mapping without a right-hand side: %s",
+    (line) => {
+      expect(parseVimrc(line)).toMatchObject({
+        commands: [],
+        ignored: [{ reason: "mapping needs a left and right side" }],
+      });
+    },
+  );
+
+  it.each([
+    "nnoremap <expr> j v:count ? 'j' : 'gj'",
+    "nnoremap <silent><expr> k v:count ? 'k' : 'gk'",
+    "nnoremap <Expr><silent>k 'gk'",
+  ])("reports an <expr> mapping instead of typing the expression: %s", (line) => {
+    expect(parseVimrc(line)).toEqual({
+      commands: [],
+      ignored: [{ line: 1, text: line, reason: "<expr> mappings are not supported" }],
+    });
+  });
+
+  it("gives <localleader> its own key, the backslash by default", () => {
+    const rc = [
+      'let mapleader = ","',
+      "nmap <localleader>a b",
+      'let g:maplocalleader = "\\<Space>" " space',
+      "nmap <LocalLeader>a <leader><localleader>",
+    ].join("\n");
+    expect(parseVimrc(rc)).toEqual({
+      commands: [
+        { kind: "map", mode: "normal", noremap: false, lhs: "\\a", rhs: "b" },
+        { kind: "map", mode: "normal", noremap: false, lhs: "<Space>a", rhs: ",<Space>" },
+      ],
+      ignored: [],
+    });
+  });
+
   it("canonicalises special-key names in mappings, whatever their case", () => {
     const { commands } = parseVimrc("inoremap jk <esc>\nmap <c-c> <C-C>\nimap <CR> <cr>");
     expect(commands).toEqual([
@@ -250,6 +316,45 @@ describe("ideavimrc parsing", () => {
     expect(space.commands).toEqual([{ kind: "map", mode: "normal", noremap: false, lhs: "<Space>a", rhs: "b" }]);
     const def = parseVimrc("nmap <leader>a b");
     expect(def.commands[0]).toMatchObject({ lhs: "\\a" });
+  });
+});
+
+describe("line continuation", () => {
+  it("joins lines that start with a backslash, skipping comments between them", () => {
+    const rc = 'nnoremap <silent>\r\n  \\ gh\r\n  "\\ a comment\r\n\t\\ :action GotoDeclaration<CR>\r\nset nu';
+    expect(parseVimrc(rc)).toEqual({
+      commands: [
+        { kind: "mapEx", mode: "normal", lhs: "gh", ex: "action GotoDeclaration" },
+        { kind: "set", name: "nu", value: true },
+      ],
+      ignored: [],
+    });
+  });
+
+  it("adds only what follows the backslash", () => {
+    expect(parseVimrc("nmap gi abc\n  \\def").commands[0]).toMatchObject({ rhs: "abcdef" });
+    expect(parseVimrc("nmap gi abc \n  \\def").commands[0]).toMatchObject({ rhs: "abc def" });
+  });
+
+  it("continues a comment, and stops at a blank or an ordinary comment line", () => {
+    expect(parseVimrc('" note\n  \\ nmap a b')).toEqual({ commands: [], ignored: [] });
+    for (const between of ["", '" note']) {
+      expect(parseVimrc(`nmap a x\n${between}\n  \\ y`).commands).toMatchObject([{ lhs: "a", rhs: "x" }]);
+    }
+  });
+
+  it("reports a joined line at its first line, and later lines at their own", () => {
+    expect(parseVimrc("call plug#begin(\n  \\ 'x')\nPlug 'a'").ignored).toEqual([
+      { line: 1, text: "call plug#begin( 'x')", reason: "unsupported command: call" },
+      { line: 3, text: "Plug 'a'", reason: "unsupported command: Plug" },
+    ]);
+    expect(parseVimrc("\\ x").ignored).toMatchObject([{ line: 1, text: "\\ x" }]);
+  });
+
+  it("applies to source lines", async () => {
+    const text = "source\n  \\ ~/.vimrc";
+    const sources = await readSourcedFiles(text, async () => "set\n  \\ nu", "/home/me");
+    expect(parseVimrc(text, sources)).toEqual({ commands: [{ kind: "set", name: "nu", value: true }], ignored: [] });
   });
 });
 
