@@ -37,8 +37,9 @@ export function sassReferenceAt(line: string, col: number): SassReference | null
     const after = line.slice(end);
     const namespace = m[1] ?? null;
     if (m[2].startsWith("$")) {
-      const declares = !namespace && /^\s*:/.test(after) && !/[(,]\s*$/.test(before);
-      return declares ? null : { kind: "variable", namespace, name: m[2].slice(1) };
+      // Before a colon: a declaration or the argument a call names (the mixin's parameter), but a map's key is read.
+      const named = !namespace && /^\s*:/.test(after) && !/(?:^|[:(,])\s*\([^()]*$/.test(before);
+      return named ? null : { kind: "variable", namespace, name: m[2].slice(1) };
     }
     if (/@include\s+$/.test(before) || /^\s*\+$/.test(before)) return { kind: "mixin", namespace, name: m[2] };
     if (after.startsWith("(") && !/@(?:function|mixin)\s+$|^=$/.test(before))
@@ -51,21 +52,49 @@ export function sassReferenceAt(line: string, col: number): SassReference | null
 /** Sass reads `-` and `_` in a name as the same character. */
 const plain = (name: string) => name.replaceAll("_", "-");
 
+/** Text that declares nothing: comments, strings, addresses and interpolations. */
+const INERT =
+  /\/\*[\s\S]*?\*\/|\/\/.*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|#\{[^{}]*\}|(^|[^\w-])url\((?:#\{[^{}]*\}|[^"'(){}])*\)/gm;
+/** Innermost parentheses, with what makes them a list of parameters. */
+const PARENS = /((?:@(?:function|mixin)\s+|^=)[^\s(){};]+\s*|\busing\s*)?\(([^(){};]*)\)/gm;
+const BARE_PARAMETER = /((?:^|,)\s*\$[\w-]+)\s*(?:\.{3}\s*)?(?=,|$)/g;
+
+/** `text` with a colon after a variable only where it is declared, parameters without a default included. */
+function declarationsOnly(text: string): string {
+  let code = text.replace(INERT, "$1 ");
+  for (let before = ""; before !== code;) {
+    before = code;
+    code = code.replace(PARENS, (_, head: string | undefined, inside: string) =>
+      head ? `${head} ${inside.replace(BARE_PARAMETER, "$1:")} ` : " ",
+    );
+  }
+  return code;
+}
+
 /** Whether `text` declares the member itself, as a parameter or a local variable too: the server's to resolve. */
 export function declaresSassMember(text: string, { kind, name }: SassReference): boolean {
   const same = `${plain(name).replaceAll("-", "[-_]")}(?![\\w-])`;
   const declaration = {
     function: `@function\\s+${same}`,
     mixin: `(?:@mixin\\s+|^=)${same}`,
-    variable: `\\$${same}\\s*:|@(?:function|mixin|each|for)\\b[^{};]*\\$${same}`,
+    // The last one is a header without its closing parenthesis yet.
+    variable: `\\$${same}\\s*:|@for\\s+\\$${same}|@each\\s(?:(?!\\sin\\s)[^{};])*\\$${same}|@(?:function|mixin)\\s[^(){};]*\\([^(){};]*\\$${same}`,
   }[kind];
-  return new RegExp(declaration, "m").test(text);
+  return new RegExp(declaration, "m").test(declarationsOnly(text));
 }
 
 function inSass(state: EditorState, pos: number): boolean {
   const language = state.facet(lspDoc)?.language ?? "";
   // The server of `.sass` files follows their imports itself.
   return language === "scss" || (COMPONENTS.has(language) && inComponentStyle(state, pos));
+}
+
+/** The stylesheet around `pos`: the document, or the `<style>` block of a component. */
+function stylesheetAt(state: EditorState, pos: number): string {
+  const text = state.doc.toString();
+  if (!COMPONENTS.has(state.facet(lspDoc)?.language ?? "")) return text;
+  const end = text.indexOf("</style", pos);
+  return text.slice(Math.max(text.lastIndexOf("<style", pos), 0), end < 0 ? undefined : end);
 }
 
 async function membersOf(doc: number, view: EditorView | undefined): Promise<SassMember[]> {
@@ -79,7 +108,7 @@ export async function sassDeclaration(view: EditorView, offset: number): Promise
   if (!doc || doc.virtual || !isTauri() || !inSass(view.state, offset)) return null;
   const line = view.state.doc.lineAt(offset);
   const at = sassReferenceAt(line.text, offset - line.from);
-  if (!at || (!at.namespace && declaresSassMember(view.state.doc.toString(), at))) return null;
+  if (!at || (!at.namespace && declaresSassMember(stylesheetAt(view.state, offset), at))) return null;
   const name = plain(at.name);
   const members = await membersOf(doc.doc, view);
   return members.find((m) => m.kind === at.kind && m.namespace === at.namespace && plain(m.name) === name) ?? null;
