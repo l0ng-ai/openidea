@@ -165,6 +165,18 @@ export function InspectionsPage() {
   };
   const setOverrides = (o: ProfileOverrides) => apply(withProfileOverrides(settings, profileId, o));
 
+  // Derived before the tree memos: the compiler sees `settings`-taking calls as possible
+  // mutations of `overrides`, which would invalidate the manual memoization below.
+  const profiles = listProfiles(settings, projectAvailable);
+  const profileOptions = profiles.map((p) => ({
+    value: p.id,
+    label: p.label,
+    detail: p.level === "project" ? "Project" : "IDE",
+  }));
+  const label = profileLabel(settings, profileId);
+  const otherLevel: ProfileLevel = location.level === "project" ? "ide" : "project";
+  const isCopy = location.key !== null;
+
   const { languages, loaded: languagesLoaded } = useLanguages();
   const seen = useMemo(() => seenDiagnosticCodes(), []);
   const producerNames = useProducerNames((s) => s.names);
@@ -213,15 +225,6 @@ export function InspectionsPage() {
     reveal.current = null;
   }, [expanded]);
 
-  const profiles = listProfiles(settings, projectAvailable);
-  const profileOptions = profiles.map((p) => ({
-    value: p.id,
-    label: p.label,
-    detail: p.level === "project" ? "Project" : "IDE",
-  }));
-  const label = profileLabel(settings, profileId);
-  const otherLevel: ProfileLevel = location.level === "project" ? "ide" : "project";
-  const isCopy = location.key !== null;
   const resetToEmptyDisabled = useMemo(
     () => !canResetToEmpty(languagesLoaded, overrides, tree, languages),
     [languagesLoaded, overrides, tree, languages],
