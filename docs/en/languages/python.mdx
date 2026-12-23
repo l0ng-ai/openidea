@@ -116,6 +116,10 @@ Black formats instead of Ruff below a `pyproject.toml` with a `[tool.black]` tab
 
 **Rearrange Code** (Find Action, or the Code menu) orders the methods of every class in the file: `__new__`, `__init__` and `__post_init__`, other dunder methods, public methods, `_protected`, then `__private` ones, each group in its original order. The docstring and class attributes before the first method stay put; a method moves with its decorators and the comment lines directly above it, and definitions sharing a name (a property and its setter, `@overload` stubs) move together. A class is left as it is when moving could change it: other statements, standalone comments or `# region` / `# fmt: off` markers among its methods, or a decorator, default value or annotation that names another of its methods. Files with syntax errors are not rearranged.
 
+### Conditional expressions
+
+With the caret on `a if c else b` in an assignment or a `return`, `⌥⏎` / `Alt+Enter` offers **Transform conditional expression into if/else statement**: `x = a if c else b` becomes an `if c:` with `x = a` and an `else:` with `x = b`. The type of `x: int = …` is declared once, above the `if`. The action is offered when the conditional is the whole value and the statement shares its line with nothing but a comment. It is not offered when there is a comment between the parts of the conditional.
+
 ### External documentation
 
 **External Documentation** (`⇧F1` / `Shift+F1`) opens the documentation page of the symbol at the caret in the browser. Standard-library modules, built-in functions, types, methods, exceptions and constants link to `docs.python.org`; common third-party packages (NumPy, pandas, matplotlib, SciPy, Flask, Django, requests, pytest, SQLAlchemy, FastAPI, Pydantic and others) have built-in URL patterns; imports, aliases and module-qualified calls such as `np.array(...)` and `json.loads(...)` are resolved from the file. The same page is available from **External Documentation** in the **Quick Documentation** popup and the **Documentation** tool window.
