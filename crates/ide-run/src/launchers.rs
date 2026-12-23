@@ -74,9 +74,11 @@ fn normalize(path: PathBuf) -> PathBuf {
     path
 }
 
+type EnvLookup<'a> = &'a dyn Fn(&str) -> Option<String>;
+
 trait Launcher: Sync {
     fn commands(&self) -> &'static [&'static str];
-    fn output_dirs(&self, _config: &RunConfig, _cwd: &Path, _project: &Path) -> Vec<PathBuf> {
+    fn output_dirs(&self, _config: &RunConfig, _cwd: &Path, _project: &Path, _env: EnvLookup<'_>) -> Vec<PathBuf> {
         Vec::new()
     }
     fn program(&self, view: &ProcessView<'_>, root: u32, launch: &RunLaunch, state: &mut WalkState) -> LaunchedTarget;
@@ -109,11 +111,18 @@ impl RunLaunch {
     #[doc(hidden)]
     pub fn for_config(config: &RunConfig, root: &Path) -> Self {
         let cwd = crate::wrap::run_dir(root, config);
-        pick_launch(&crate::process::invocation(config, &cwd), config, &cwd, root)
+        let env = crate::resolved_env(root, config).expect("resolve test launch environment");
+        pick_launch(&crate::process::invocation(config, &cwd), config, &cwd, root, &|key| env.get(key).cloned())
     }
 }
 
-pub(crate) fn pick_launch(inv: &Invocation, config: &RunConfig, cwd: &Path, project: &Path) -> RunLaunch {
+pub(crate) fn pick_launch(
+    inv: &Invocation,
+    config: &RunConfig,
+    cwd: &Path,
+    project: &Path,
+    env: EnvLookup<'_>,
+) -> RunLaunch {
     let command = if inv.shell {
         inv.display.split_whitespace().next().unwrap_or_default()
     } else if inv.program == Path::new("/bin/sh") && inv.args.first().is_some_and(|s| !s.starts_with('-')) {
@@ -127,7 +136,8 @@ pub(crate) fn pick_launch(inv: &Invocation, config: &RunConfig, cwd: &Path, proj
         .map(|tool| {
             let cwd = normalize(cwd.to_owned());
             let project = normalize(project.to_owned());
-            tool.output_dirs(config, &cwd, &project).into_iter().map(normalize).collect()
+            let lookup = |key: &str| env(key).filter(|value| !value.is_empty());
+            tool.output_dirs(config, &cwd, &project, &lookup).into_iter().map(normalize).collect()
         })
         .unwrap_or_default();
     let shim = (!inv.shell
@@ -207,9 +217,11 @@ impl Launcher for Cargo {
         &["cargo"]
     }
 
-    fn output_dirs(&self, config: &RunConfig, cwd: &Path, project: &Path) -> Vec<PathBuf> {
-        if let Some(dir) =
-            option(config, "--target-dir").or_else(|| config.env.get("CARGO_TARGET_DIR").map(String::as_str))
+    fn output_dirs(&self, config: &RunConfig, cwd: &Path, project: &Path, env: EnvLookup<'_>) -> Vec<PathBuf> {
+        if let Some(dir) = option(config, "--target-dir")
+            .map(str::to_owned)
+            .or_else(|| env("CARGO_TARGET_DIR"))
+            .or_else(|| env("CARGO_BUILD_TARGET_DIR"))
         {
             return vec![cwd.join(dir)];
         }
@@ -271,8 +283,8 @@ impl Launcher for GoRun {
         &["go"]
     }
 
-    fn output_dirs(&self, config: &RunConfig, _cwd: &Path, _project: &Path) -> Vec<PathBuf> {
-        let tmp = config.env.get("GOTMPDIR").filter(|s| !s.is_empty()).map_or_else(std::env::temp_dir, PathBuf::from);
+    fn output_dirs(&self, _config: &RunConfig, _cwd: &Path, _project: &Path, env: EnvLookup<'_>) -> Vec<PathBuf> {
+        let tmp = env("GOTMPDIR").or_else(|| env("TMPDIR")).map_or_else(std::env::temp_dir, PathBuf::from);
         match ide_core::canonicalize(&tmp) {
             Ok(resolved) if resolved != tmp => vec![tmp, resolved],
             _ => vec![tmp],
@@ -299,7 +311,7 @@ impl Launcher for Dotnet {
         &["dotnet"]
     }
 
-    fn output_dirs(&self, config: &RunConfig, cwd: &Path, _project: &Path) -> Vec<PathBuf> {
+    fn output_dirs(&self, config: &RunConfig, cwd: &Path, _project: &Path, _env: EnvLookup<'_>) -> Vec<PathBuf> {
         let mut dir = cwd.join(option(config, "--project").unwrap_or_default());
         if crate::dotnet::is_project_file(&dir) {
             dir.pop();
@@ -362,7 +374,7 @@ mod tests {
             raw_args: false,
             display: config.command.clone(),
         };
-        pick_launch(&inv, config, Path::new(cwd), Path::new(project))
+        pick_launch(&inv, config, Path::new(cwd), Path::new(project), &|key| config.env.get(key).cloned())
     }
 
     fn launch(command: &str) -> RunLaunch {
@@ -425,7 +437,7 @@ mod tests {
             raw_args: true,
             display: "cargo run".into(),
         };
-        let launch = pick_launch(&inv, &config("original"), Path::new("/work"), Path::new("/work"));
+        let launch = pick_launch(&inv, &config("original"), Path::new("/work"), Path::new("/work"), &|_| None);
         assert_eq!(target(&launch, &[(1, 0, "cmd.exe"), (2, 1, "/work/target/debug/app")]), Process(2));
     }
 
@@ -469,6 +481,56 @@ mod tests {
         let cargo = pick(&cfg, false, "/work", "/work");
         assert_eq!(target(&cargo, &[(1, 0, "/work/out/debug/app")]), Process(1));
         assert_eq!(target(&cargo, &[(1, 0, "/cache/debug/app")]), Pending);
+    }
+
+    #[test]
+    fn cargo_uses_the_target_dir_from_an_env_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".env"), "CARGO_TARGET_DIR=out\n").unwrap();
+        let mut cfg = config("cargo");
+        cfg.extras.env_files = vec![".env".into()];
+        cfg.extras.include_system_env = false;
+        let launch = RunLaunch::for_config(&cfg, dir.path());
+        let exe = dir.path().join("out/debug/app");
+        assert_eq!(target(&launch, &[(1, 0, exe.to_str().unwrap())]), Process(1));
+    }
+
+    #[test]
+    fn cargo_inherits_the_project_target_dir_unless_the_environment_is_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        ide_core::project_env::set(root, vec![("CARGO_TARGET_DIR".into(), Some("shared".into()))]);
+        let mut cfg = config("cargo");
+        let inherited = RunLaunch::for_config(&cfg, root);
+        cfg.extras.include_system_env = false;
+        let cleared = RunLaunch::for_config(&cfg, root);
+        ide_core::project_env::remove(root);
+        let exe = root.join("shared/debug/app");
+        let rows = [(1, 0, exe.to_str().unwrap())];
+        assert_eq!(target(&inherited, &rows), Process(1));
+        assert_eq!(target(&cleared, &rows), Pending);
+    }
+
+    #[test]
+    fn cargo_falls_back_to_the_build_target_dir() {
+        let mut cfg = config("cargo");
+        cfg.env.insert("CARGO_BUILD_TARGET_DIR".into(), "build".into());
+        for value in [None, Some("")] {
+            if let Some(value) = value {
+                cfg.env.insert("CARGO_TARGET_DIR".into(), value.into());
+            }
+            let cargo = pick(&cfg, false, "/work", "/work");
+            assert_eq!(target(&cargo, &[(1, 0, "/work/build/debug/app")]), Process(1));
+        }
+    }
+
+    #[test]
+    fn go_falls_back_to_the_runs_temp_dir() {
+        let mut cfg = config("go");
+        cfg.env.insert("GOTMPDIR".into(), String::new());
+        cfg.env.insert("TMPDIR".into(), "/scratch".into());
+        let go = pick(&cfg, false, "/work", "/work");
+        assert_eq!(target(&go, &[(1, 0, "go"), (2, 1, "/scratch/go-build123/b001/exe/app")]), Process(2));
     }
 
     #[test]

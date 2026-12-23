@@ -127,6 +127,22 @@ struct LaunchEnv {
     vars: BTreeMap<String, String>,
 }
 
+impl LaunchEnv {
+    fn var(&self, cwd: &Path, key: &str) -> Option<String> {
+        let value = if cfg!(windows) {
+            self.vars.iter().rev().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v)
+        } else {
+            self.vars.get(key)
+        };
+        value.cloned().or_else(|| {
+            if self.clear {
+                return None;
+            }
+            ide_core::process::host_var_os_in(cwd, key)?.into_string().ok()
+        })
+    }
+}
+
 /// A shell-free stop command (executable + argv) authorized by the host.
 #[derive(Clone)]
 pub struct DirectStop {
@@ -701,22 +717,28 @@ impl ProcessManager {
             if extras.emulate_terminal { None } else { match_console_encoding(&mut inv, &mut env, config, options) };
         let temp = shorten_java(&mut inv, config, &cwd)?;
         sh_for_unexecutable(&mut inv);
-        let launch = pick_launch(&inv, config, &cwd, root);
         #[cfg(windows)]
-        let mut launch = launch;
+        let mut resolved = None;
         #[cfg(windows)]
         if !env.clear && !inv.shell && !options.plugin_authorized && approved.is_none() {
             let mut command = Command::new(&inv.program);
             command.current_dir(&cwd).envs(&env.vars);
             if let Some((program, expanded)) = ide_core::process::resolve_mise_shim(&command, None) {
-                launch = launch.bypassed();
-                inv.program = program.prepend_to(&mut inv.args);
+                resolved = Some(program);
                 for (key, value) in expanded {
                     env.vars.retain(|k, _| !k.eq_ignore_ascii_case(&key));
                     env.vars.insert(key, value);
                 }
             }
         }
+        let launch = pick_launch(&inv, config, &cwd, root, &|key| env.var(&cwd, key));
+        #[cfg(windows)]
+        let launch = if let Some(program) = resolved {
+            inv.program = program.prepend_to(&mut inv.args);
+            launch.bypassed()
+        } else {
+            launch
+        };
         if extras.emulate_terminal && followup.is_some() {
             return Err(IdeError::invalid("Go build and run requires the output console"));
         }
@@ -1340,7 +1362,7 @@ fn run_followup(
     if let Some(job) = entry.job.as_ref() {
         job.assign_pid(child.id());
     }
-    *process = RunningProcess::new(Some(child.id()), pick_launch(&inv, config, cwd, root));
+    *process = RunningProcess::new(Some(child.id()), pick_launch(&inv, config, cwd, root, &|key| env.var(cwd, key)));
     *entry.stdin.lock() = (|| -> std::io::Result<_> {
         Ok(match child.stdin.take() {
             Some(pipe) => {
@@ -2020,7 +2042,7 @@ mod tests {
         use ide_workspace::memory::{ProcEntry, ProcessTable};
         let config = crate::import::config("test", "shell", "cargo run".into(), vec![], None);
         let root = Path::new("/work");
-        let launch = pick_launch(&invocation(&config, root), &config, root, root);
+        let launch = RunLaunch::for_config(&config, root);
         let table = ProcessTable::from_entries([ProcEntry { pid: 7, ppid: 1, name: "sh".into() }]);
         let view = ProcessView::new(&table, &|_| Some("/bin/sh".into()));
         assert_eq!(launched_target(&view, 7, &launch, &mut Default::default()), LaunchedTarget::Pending);
