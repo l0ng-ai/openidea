@@ -20,6 +20,9 @@ pub struct EditorGeneralSettings {
     pub drag_and_drop: bool,
     /// When the caret moves out of view: `minimize` scrolling | `center` the caret line.
     pub caret_scroll: String,
+    /// Word boundaries the caret stops at when moving by words: `current` | `neighbor` (next/previous) |
+    /// `start` | `end` | `both`.
+    pub word_move_stops: String,
     /// Glob patterns (`;`-separated) of files soft-wrapped when `editor.softWrap` is on.
     pub soft_wrap_files: String,
     /// Wrapped parts keep the original line's indent.
@@ -48,6 +51,7 @@ impl Default for EditorGeneralSettings {
             markdown_image_name_pattern: "image-{timestamp}".into(),
             drag_and_drop: true,
             caret_scroll: "minimize".into(),
+            word_move_stops: "current".into(),
             soft_wrap_files: "*.md; *.txt; *.rst; *.adoc".into(),
             soft_wrap_indent: true,
             scroll_past_end: false,

@@ -132,6 +132,9 @@ export function lineCommentStyleFor(
 
 export const MAX_CODE_INSIGHT_FILE_SIZE_MB = 50;
 
+const WORD_MOVE_STOPS = ["current", "neighbor", "start", "end", "both"] as const;
+export type WordMoveStops = (typeof WORD_MOVE_STOPS)[number];
+
 export const EDITOR_EXTRA_DEFAULTS = {
   maxCodeInsightFileSizeMb: 5,
   customSchemes: {} as CustomColorSchemes,
@@ -162,6 +165,8 @@ export const EDITOR_EXTRA_DEFAULTS = {
     markdownImageNamePattern: "image-{timestamp}",
     dragAndDrop: true,
     caretScroll: "minimize",
+    /** Caret Movement › When moving by words: the word boundaries ⌥← / ⌥→ (Ctrl+← / Ctrl+→) stop at. */
+    wordMoveStops: "current" as WordMoveStops,
     softWrapFiles: "*.md; *.txt; *.rst; *.adoc",
     softWrapIndent: true,
     scrollPastEnd: false,
@@ -426,6 +431,7 @@ export function validateEditorExtras(raw: unknown): EditorExtras {
     out.maxCodeInsightFileSizeMb = EDITOR_EXTRA_DEFAULTS.maxCodeInsightFileSizeMb;
   }
   if (!["active", "all"].includes(out.general.wheelZoomScope)) out.general.wheelZoomScope = "active";
+  if (!WORD_MOVE_STOPS.includes(out.general.wordMoveStops)) out.general.wordMoveStops = "current";
   if (!["ask", "always", "never"].includes(out.autoImport.importsOnPaste)) out.autoImport.importsOnPaste = "ask";
   if (!["above", "caret", "trim"].includes(out.smartKeys.linePasteMode)) out.smartKeys.linePasteMode = "above";
   if (!["hover", "always"].includes(out.folding.outlineVisibility)) out.folding.outlineVisibility = "hover";
@@ -469,6 +475,11 @@ export function editorPrefs(settings: unknown = useProject.getState().settings):
   const value = powerSave ? powerSaveExtras(valid) : valid;
   cache = { raw, powerSave, value };
   return value;
+}
+
+/** How the caret moves by word: by hump or whole word, and the boundaries it stops at. */
+export function wordMoveMode(prefs = editorPrefs()): { camelHumps: boolean; stops: WordMoveStops } {
+  return { camelHumps: prefs.smartKeys.camelHumps, stops: prefs.general.wordMoveStops };
 }
 
 /** Reactive variant of `editorPrefs`. */
