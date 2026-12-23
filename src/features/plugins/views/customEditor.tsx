@@ -294,6 +294,7 @@ function BinaryCustomEditor({ input }: { input: EditorInput }) {
       bytes: () => pluginsBackend().readFileBytes(path),
       size: async () => (await pluginsBackend().readFileRange(path, 0, 0)).total,
       readRange: async (offset, length) => (await pluginsBackend().readFileRange(path, offset, length)).data,
+      resolveLanguage: () => pluginsBackend().fileLanguage(path),
       edit: () => {
         throw new Error("the document is read-only");
       },

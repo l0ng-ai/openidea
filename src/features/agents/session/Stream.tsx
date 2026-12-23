@@ -11,6 +11,7 @@ import {
   selectableText,
   showContextMenu,
   Spinner,
+  tooltipAttrs,
   useSelectionBoundary,
   useSelectionVisibility,
 } from "@/ui";
@@ -47,7 +48,8 @@ import styles from "../Session.module.css";
 import { useObservabilityUi } from "../observabilityModel";
 import { agentIcon, loadEarlierEntries, useAgents } from "../store";
 import { loadBoard, swarmBriefReply, useBoard, useSwarm } from "../swarm";
-import { thoughtDurations } from "../timeline";
+import { formatClockTooltip, formatTimeDivider } from "../conversation";
+import { computeTimeDividers, thoughtDurations, type TimeDivider } from "../timeline";
 import {
   conversationRows,
   isProcessEntry,
@@ -1082,6 +1084,10 @@ export function Stream({
     if (!entries) return [];
     return conversationRows(entries, start, toolCalls === "grouped");
   }, [entries, start, toolCalls]);
+  const timeDividers = useMemo(() => {
+    if (!entries) return null;
+    return computeTimeDividers(entries, rows, toolCalls === "grouped", subagent?.startedMs ?? null);
+  }, [entries, rows, toolCalls, subagent?.startedMs]);
   paintedRowCount.current = rows.length;
   const authorHeaders = useMemo(() => {
     const headers = new Set<number>();
@@ -1287,6 +1293,7 @@ export function Stream({
           authorIcon={agentIcon(author, providers)}
           authorBase={row.kind === "entry" && row.entry.type === "error" ? (provider?.base ?? author) : undefined}
           showAuthor={authorHeaders.has(row.index)}
+          timeDivider={timeDividers?.get(row.index) ?? null}
           turn={row.kind === "entry" ? (turns?.get(row.index) ?? null) : null}
           turnCount={turnCount}
           reply={row.kind === "entry" ? replies?.get(row.index) : undefined}
@@ -1310,6 +1317,7 @@ export function Stream({
     },
     [
       authorHeaders,
+      timeDividers,
       rowTask,
       key,
       subagent,
@@ -1482,7 +1490,7 @@ export function Stream({
                 <UserMessage task={rowTask} entry={pending} turn={null} turnCount={0} pending />
               </div>
             )}
-            <WorkingRow task={task} entries={entries} subagent={subagent} />
+            <WorkingRow task={task} entries={entries} subagent={subagent} revision={revision} />
           </div>
           {userTurns.length > 0 && (
             <TurnRail
@@ -1538,6 +1546,7 @@ interface StreamRowProps {
   authorIcon: string;
   authorBase?: string;
   showAuthor: boolean;
+  timeDivider: TimeDivider | null;
   turn: number | null;
   turnCount: number;
   reply?: ReplyTurn;
@@ -1571,6 +1580,12 @@ const sameStreamRow = samePropsExcept<StreamRowProps>({
       a.reply.prompt === b.reply.prompt),
   time: (a, b) =>
     a.time === b.time || (!!a.time && !!b.time && a.time.sentMs === b.time.sentMs && a.time.doneMs === b.time.doneMs),
+  timeDivider: (a, b) =>
+    a.timeDivider === b.timeDivider ||
+    (!!a.timeDivider &&
+      !!b.timeDivider &&
+      a.timeDivider.atMs === b.timeDivider.atMs &&
+      a.timeDivider.prevMs === b.timeDivider.prevMs),
   planSteps: (a, b) => a.planSteps?.done === b.planSteps?.done && a.planSteps?.total === b.planSteps?.total,
   thinking: (a, b) =>
     a.row.kind !== "process" ||
@@ -1592,6 +1607,7 @@ const StreamRow = memo(function StreamRow({
   authorIcon,
   authorBase,
   showAuthor,
+  timeDivider,
   turn,
   turnCount,
   reply,
@@ -1625,6 +1641,23 @@ const StreamRow = memo(function StreamRow({
       data-process={row.kind !== "entry" || row.entry.type !== "user" || undefined}
       data-author={showAuthor || undefined}
     >
+      {timeDivider && (
+        <div
+          className={styles.timeDivider}
+          role="separator"
+          aria-label={formatTimeDivider(timeDivider.atMs, timeDivider.prevMs)}
+        >
+          <span className={styles.timeDividerRule} aria-hidden="true" />
+          <time
+            className={styles.timeDividerLabel}
+            dateTime={new Date(timeDivider.atMs).toISOString()}
+            {...tooltipAttrs(formatClockTooltip(timeDivider.atMs), undefined, true)}
+          >
+            {formatTimeDivider(timeDivider.atMs, timeDivider.prevMs)}
+          </time>
+          <span className={styles.timeDividerRule} aria-hidden="true" />
+        </div>
+      )}
       {showAuthor && (
         <div className={styles.agentAuthor}>
           <div className={styles.role}>

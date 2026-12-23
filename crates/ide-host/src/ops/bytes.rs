@@ -4,7 +4,7 @@ use ide_command::command;
 
 use crate::ops::agent::mobile_images::header_dimensions;
 use crate::ops::blocking;
-use ide_core::{IdeError, IdeResult};
+use ide_core::{IdeError, IdeResult, LanguageId};
 use ide_vfs::{ByteRange, FileProbe};
 use std::path::{Path, PathBuf};
 
@@ -18,6 +18,18 @@ pub async fn fs_probe(path: PathBuf) -> IdeResult<FileProbe> {
 #[command(trust = always)]
 pub async fn fs_read_range(path: PathBuf, offset: u64, len: u32) -> IdeResult<ByteRange> {
     blocking(move || ide_vfs::read_range(&path, offset, len)).await
+}
+
+/// The language an editor of `path` would use: the user's file types, the name, then the start of
+/// the first line. Reads the file's head only.
+#[command(trust = always)]
+pub async fn fs_language(host: &Host, window: &str, path: PathBuf) -> IdeResult<LanguageId> {
+    let languages = host.project(window)?.languages.clone();
+    blocking(move || {
+        let first_line = ide_vfs::first_line(&path)?;
+        Ok(languages.detect(&path, first_line.as_deref()))
+    })
+    .await
 }
 
 /// An image file as a `data:` URL.
@@ -59,7 +71,7 @@ pub async fn fs_read_svg_icon(host: &Host, path: PathBuf) -> IdeResult<String> {
     .await
 }
 
-ide_command::domain!(bytes: fs_image_size, fs_probe, fs_read_image, fs_read_range, fs_read_svg_icon);
+ide_command::domain!(bytes: fs_image_size, fs_language, fs_probe, fs_read_image, fs_read_range, fs_read_svg_icon);
 
 #[cfg(test)]
 mod tests {

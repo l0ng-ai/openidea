@@ -6,6 +6,8 @@
  * table cells) so every edit round-trips cleanly to a standard `.md` file.
  */
 import {
+  Extension,
+  Mark,
   Node,
   ReactNodeViewRenderer,
   mergeAttributes,
@@ -262,6 +264,50 @@ const MarkdownRawBlock = Node.create({
   },
 });
 
+/** Text written without escapes: a footnote label or the first line of a GitHub alert. */
+const MarkdownLiteral = Mark.create({
+  name: "literal",
+  inclusive: false,
+
+  parseHTML() {
+    return [{ tag: "span[data-md-literal]" }];
+  },
+
+  renderHTML() {
+    return ["span", { "data-md-literal": "" }, 0];
+  },
+});
+
+/** Details of the source that the editor does not show but writes back. */
+const MarkdownSourceAttributes = Extension.create({
+  name: "markdownSourceAttributes",
+  addGlobalAttributes() {
+    return [
+      {
+        types: ["listItem", "taskItem"],
+        attributes: {
+          spaced: {
+            default: false,
+            parseHTML: (el: HTMLElement) => el.hasAttribute("data-spaced"),
+            renderHTML: (attrs: Record<string, unknown>) => (attrs.spaced ? { "data-spaced": "" } : {}),
+          },
+        },
+      },
+      {
+        types: ["tableRow"],
+        attributes: {
+          extraCells: {
+            default: null,
+            parseHTML: (el: HTMLElement) => el.getAttribute("data-extra-cells"),
+            renderHTML: (attrs: Record<string, unknown>) =>
+              attrs.extraCells ? { "data-extra-cells": String(attrs.extraCells) } : {},
+          },
+        },
+      },
+    ];
+  },
+});
+
 function stripControlAndSpace(value: string): string {
   let out = "";
   for (const ch of value) {
@@ -331,6 +377,8 @@ export function createMarkdownTipTapExtensions(): Extensions {
     InlineMath,
     BlockMath,
     MarkdownRawBlock,
+    MarkdownLiteral,
+    MarkdownSourceAttributes,
   ];
 }
 

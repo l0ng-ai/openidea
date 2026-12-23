@@ -1644,6 +1644,24 @@ describe("an asynchronous Codex question", () => {
     );
   });
 
+  it("keeps line breaks and Markdown in a typed answer", async () => {
+    const answerKey = freeQuestion();
+    const card = await screen.findByRole("form", { name: "What deadline?" });
+    const field = within(card).getByPlaceholderText("Type your answer");
+    expect(field.tagName).toBe("TEXTAREA");
+    fireEvent.change(field, { target: { value: "**Friday**\n- after review" } });
+    // Shift+Enter and an input method's Enter are left to the field: nothing is sent.
+    expect(fireEvent.keyDown(field, { key: "Enter", shiftKey: true })).toBe(true);
+    expect(fireEvent.keyDown(field, { key: "Enter", isComposing: true })).toBe(true);
+    expect(backend.questionAnswers).toEqual([]);
+    expect(fireEvent.keyDown(field, { key: "Enter" })).toBe(false);
+    await waitFor(() =>
+      expect(backend.questionAnswers).toEqual([
+        ["A", "free", JSON.stringify({ [answerKey]: ["**Friday**\n- after review"] })],
+      ]),
+    );
+  });
+
   it("waits above the composer at its width, while a blocking question sits in the conversation", async () => {
     freeQuestion();
     const card = await screen.findByRole("form", { name: "What deadline?" });

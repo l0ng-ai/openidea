@@ -9,6 +9,7 @@ type FsChangedEvent = {
 };
 
 const hoisted = vi.hoisted(() => ({
+  navigation: [] as ((view: EditorView, offset: number) => Promise<{ targets: { path: string }[] } | null>)[],
   contributions: [] as { id: string; extensions: (ctx: unknown) => Extension }[],
   fsListeners: new Set<(event: FsChangedEvent) => void>(),
   files: new Map<string, string>(),
@@ -25,7 +26,10 @@ vi.mock("@/editor/api", async (importOriginal) => {
       hoisted.contributions.push(c);
       return () => {};
     },
-    registerNavigationProvider: () => () => {},
+    registerNavigationProvider: (provider: (typeof hoisted.navigation)[number]) => {
+      hoisted.navigation.push(provider);
+      return () => {};
+    },
   };
 });
 
@@ -33,13 +37,21 @@ vi.mock("@/editor/lsp/diagnostics", () => ({
   setFileDiagnostics: (...args: unknown[]) => hoisted.setFileDiagnostics(...args),
 }));
 
+vi.mock("@/editor/lsp/lsp", () => ({
+  docOf: () => ({ path: "C:/repo/demo/src/main/resources/templates/index.html", virtual: false }),
+}));
+
 vi.mock("@/platform/ipc", () => ({
   isTauri: () => true,
   commands: {
     fsReadText: (path: string) => path,
-    fsReadDir: (path: string) => path,
+    fsReadDir: (path: string) => ({ dir: `${path}/` }),
   },
-  call: async (path: string) => {
+  call: async (path: string | { dir: string }) => {
+    if (typeof path !== "string")
+      return [...hoisted.files.keys()]
+        .filter((file) => file.startsWith(path.dir) && !file.slice(path.dir.length).includes("/"))
+        .map((file) => ({ kind: "file", name: file.slice(path.dir.length), path: file }));
     hoisted.readCalls.push(path);
     const content = hoisted.files.get(path);
     if (content === undefined) throw new Error(`ENOENT: ${path}`);
@@ -173,5 +185,22 @@ describe("thymeleaf unresolvedReferences", () => {
 
     expect(hoisted.setFileDiagnostics).toHaveBeenCalledTimes(1);
     expect(hoisted.setFileDiagnostics.mock.calls[0]![2]).toEqual([]);
+  });
+
+  it("goes to a message key in the bundles application.yml lists after other settings", async () => {
+    const resources = "C:/repo/demo/src/main/resources";
+    hoisted.files.set(
+      `${resources}/application.yml`,
+      "spring:\n  messages:\n    encoding: UTF-8\n    basename:\n      - i18n/web\n      - i18n/mail\n",
+    );
+    for (const name of ["messages", "i18n/web", "i18n/web_de", "i18n/mail", "i18n/other"])
+      hoisted.files.set(`${resources}/${name}.properties`, "home.title=Home\n");
+    const doc = `<h1 th:text="#{home.title}"></h1>`;
+    const match = await hoisted.navigation[0]!(openTemplate(doc), doc.indexOf("home"));
+    expect(match?.targets.map((target) => target.path)).toEqual([
+      `${resources}/i18n/web.properties`,
+      `${resources}/i18n/web_de.properties`,
+      `${resources}/i18n/mail.properties`,
+    ]);
   });
 });

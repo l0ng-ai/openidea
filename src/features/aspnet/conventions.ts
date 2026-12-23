@@ -81,7 +81,11 @@ export function actionAt(text: string, offset: number): string | null {
 
 /** The 0-based line and column of the method answering to `action` in `text`. */
 export function actionPosition(text: string, action: string): { line: number; col: number } | undefined {
-  const method = csharpMethods(text).find((m) => m.action === action);
+  const methods = csharpMethods(text);
+  // `Edit` before `EditAsync`: they are two actions when the app keeps the suffix.
+  const method =
+    methods.find((m) => m.action === action && !m.asyncAction) ??
+    methods.find((m) => m.action === action || m.asyncAction === action);
   return method && { line: method.line, col: Math.max(method.col, 0) };
 }
 
@@ -259,7 +263,9 @@ async function views(fs: AspNetFs, file: AspNetFile & { kind: "controller" }, te
   const method = actionMethodAt(text, offset);
   const own: string[] = [];
   if (method?.action) {
-    if (names.includes(`${method.action}.cshtml`)) own.push(`${dir}/${method.action}.cshtml`);
+    // A view named with the suffix means the app keeps it: `Index.cshtml` is then another action's.
+    const view = [method.asyncAction, method.action].find((name) => name && names.includes(`${name}.cshtml`));
+    if (view) own.push(`${dir}/${view}.cshtml`);
     // The method at the caret: overloads (`GET` and `POST` `Book`) render different views.
     for (const name of namedViews(text, method)) {
       // oxlint-disable-next-line no-await-in-loop -- few names, each looked up as the view engine does

@@ -85,3 +85,21 @@ export async function contributedNavigation(view: EditorView, offset: number): P
     throw error;
   }
 }
+
+/** The 0-based line `anchor` names in `text`, the content of `path`; null when the provider knows none. */
+type AnchorProvider = (path: string, text: string, anchor: string) => Promise<number | null>;
+const anchorProviders = new Set<AnchorProvider>();
+
+/** For file kinds whose `#anchor` targets are not written in the text (a Markdown heading). */
+export function registerAnchorProvider(provider: AnchorProvider): () => void {
+  anchorProviders.add(provider);
+  return () => {
+    anchorProviders.delete(provider);
+  };
+}
+
+/** The first line a provider finds; a failing provider finds nothing. */
+export async function anchorLine(path: string, text: string, anchor: string): Promise<number | null> {
+  const lines = await Promise.all([...anchorProviders].map((p) => p(path, text, anchor).catch(() => null)));
+  return lines.find((line) => line !== null) ?? null;
+}

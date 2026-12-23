@@ -125,16 +125,30 @@ function qualified(pkg: string, types: string[]): string | null {
   return (pkg ? `${pkg}.` : "") + types.join("$");
 }
 
-const JAVA_METHOD = /^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:[\w<>,.?[\]\s]+?\s+)?([A-Za-z_$][\w$]*)\s*\(/;
+const JAVA_METHOD = /^\s*(?:@\w+(?:\([^)]*\))?\s+)*((?:[\w<>,.?[\]\s]+?\s+)?)([A-Za-z_$][\w$]*)\s*\(/;
 
-/** The method name on `line` and what is before it, when the line reads like a method declaration. */
+/** Modifiers and a type without its type arguments, such as `public static Map.Entry[]`. */
+const METHOD_TYPE =
+  /^\s*(?:(?:public|protected|private|static|final|abstract|default|synchronized|native|strictfp)\s+)*(?:(?:\w+\.)+[A-Z]\w*|\w+)(?:\s*\[\s*\])*\s*$/;
+
+/** `Map.Entry<K, List<V>>` → `Map.Entry`. */
+function withoutTypeArguments(type: string): string {
+  const outer = type.replace(/<[^<>]*>/g, "");
+  return outer === type ? type : withoutTypeArguments(outer);
+}
+
+/** The method name on `line` and the modifiers and type before it, when the line reads like a method declaration. */
 function javaHeader(line: string): { name: string; before: string } | null {
   const text = code(line, { block: false, textBlock: false });
   const m = JAVA_METHOD.exec(text);
   if (!m) return null;
-  const name = m[1]!;
-  const before = text.slice(0, m.index + m[0].length - 1 - name.length).trim();
-  if (CONTROL.has(name) || /[=.]|\b(?:return|new|throw|else|assert|yield)\b|\brecord$/.test(before)) return null;
+  const before = m[1]!.trim();
+  const name = m[2]!;
+  // `A, B(2)`: enum constants or arguments, not the type arguments of `Map<K, V> load(…)`.
+  if (/,[^>]*$/.test(before)) return null;
+  // `rect.height < limit(…)`, `o.id IN (…)`: a dot belongs to a declaration only in a qualified type.
+  if (before.includes(".") && !METHOD_TYPE.test(withoutTypeArguments(before))) return null;
+  if (CONTROL.has(name) || /=|\b(?:return|new|throw|else|assert|yield)\b|\brecord$/.test(before)) return null;
   return { name, before };
 }
 

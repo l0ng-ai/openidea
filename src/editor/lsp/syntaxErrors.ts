@@ -17,9 +17,9 @@ import { rangeToOffsets } from "./positions";
 
 const INSPECT_DELAY = 500;
 /**
- * Dialects the grammar doesn't follow: the database support checks SQL, and Django, Jinja and Razor
- * templates borrow the HTML grammar, which reads `{% if a > b %}` or `@if (a > b) { … }` as broken
- * markup. The Objective-C grammar misreads Apple's macros (`NS_ASSUME_NONNULL_BEGIN`, `typedef
+ * Dialects the grammar doesn't follow: the database support checks SQL, and Django, Jinja, Go and
+ * Razor templates borrow the HTML grammar, which reads `{% if a > b %}` or `@if (a > b) { … }` as
+ * broken markup. The Objective-C grammar misreads Apple's macros (`NS_ASSUME_NONNULL_BEGIN`, `typedef
  * NS_ENUM(...)`) and, for Objective-C++, all C++.
  */
 const SKIPPED = new Set([
@@ -27,6 +27,7 @@ const SKIPPED = new Set([
   "plaintext",
   "django-html",
   "jinja-html",
+  "gohtml",
   "razor",
   "helm-template",
   "objective-c",

@@ -55,16 +55,28 @@ export function goPackageName(importPath: string): string {
     .replace(/\W/g, "_");
 }
 
+const IMPORT_TOKEN = /\/\/.*|\/\*[\s\S]*?(?:\*\/|$)|"([^"\n]*)"|`([^`\n]*)`|[\p{L}_][\p{L}\p{N}_]*|\n|\S/gu;
+
 /** Import name → import path of a Go file's imports (aliases, groups; `_` and `.` imports skipped). */
 export function goImports(text: string): Map<string, string> {
   const imports = new Map<string, string>();
-  const spec = new RegExp(`^\\s*(?:(${IDENT}|\\.)\\s+)?"([^"]+)"`);
-  for (const m of text.matchAll(/^import\s*(?:\(([\s\S]*?)\)|(.*))$/gm)) {
-    for (const line of (m[1] ?? m[2] ?? "").split("\n")) {
-      const s = spec.exec(line);
-      if (!s || s[1] === "_" || s[1] === ".") continue;
-      imports.set(s[1] ?? goPackageName(s[2]!), s[2]!);
+  let within: "none" | "single" | "group" = "none";
+  let alias: string | null = null;
+  for (const [token, quoted, raw] of text.matchAll(IMPORT_TOKEN)) {
+    const path = quoted ?? raw;
+    if (/^(?:const|func|type|var)$/.test(token)) break; // Imports come before these.
+    if (/^\/[/*]/.test(token)) continue;
+    if (token === "import") within = "single";
+    else if (token === "(" && within === "single") within = "group";
+    else if (token === ")") within = "none";
+    else if (path !== undefined) {
+      if (within !== "none" && alias !== "_" && alias !== ".") imports.set(alias ?? goPackageName(path), path);
+      if (within === "single") within = "none";
+    } else if (token !== "\n" && token !== ";") {
+      alias = token;
+      continue;
     }
+    alias = null;
   }
   return imports;
 }

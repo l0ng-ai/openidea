@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { intellijMacos } from "./intellij-macos";
 import { intellijWindows } from "./intellij-windows";
+import { PRESETS } from "../keymap";
 
 /** Bindings checked against IDEA's `$default.xml` (Windows) and `Mac OS X 10.5+.xml`. */
 describe("IDEA keymap parity", () => {
@@ -63,6 +64,7 @@ describe("IDEA keymap parity", () => {
     ["navigate.implementation", ["Meta+Alt+B", "Meta+Alt+Button1"], ["Ctrl+Alt+B", "Ctrl+Alt+Button1"]],
     ["find.next", ["Meta+G"], ["F3", "Ctrl+L"]],
     ["find.previous", ["Meta+Shift+G"], ["Shift+F3", "Ctrl+Shift+L"]],
+    ["find.usagesInFile", ["Meta+F7"], ["Ctrl+F7"]],
     // FindWordAtCaret / FindPrevWordAtCaret: the macOS keymaps remove ⌘F3 / ⇧⌘F3.
     ["find.wordAtCaret", [], ["Ctrl+F3"]],
     ["find.previousWordAtCaret", [], ["Ctrl+Shift+F3"]],
@@ -185,6 +187,11 @@ describe("IDEA keymap parity", () => {
     ["code.saveAsLiveTemplate", [], []],
     ["navigate.customRegion", ["Meta+Alt+."], ["Ctrl+Alt+."]],
     ["navigate.showFilePath", ["Meta+Alt+F12"], ["Ctrl+Alt+F12"]],
+    // The Markdown plugin binds these in `$default`.
+    ["markdown.toggleBold", ["Meta+B"], ["Ctrl+B"]],
+    ["markdown.toggleItalic", ["Meta+I"], ["Ctrl+I"]],
+    ["markdown.toggleStrikethrough", ["Meta+Shift+S"], ["Ctrl+Shift+S"]],
+    ["markdown.toggleCodeSpan", ["Meta+Shift+C"], ["Ctrl+Shift+C"]],
     ["emmet.nextEditPoint", ["Ctrl+Alt+Right"], ["Alt+Shift+]"]],
     ["emmet.previousEditPoint", ["Ctrl+Alt+Left"], ["Alt+Shift+["]],
     ["navigate.nextHighlightedUsage", ["Ctrl+Alt+Down"], ["Ctrl+Alt+Down"]],
@@ -238,4 +245,16 @@ describe("IDEA keymap parity", () => {
     order(km, "vcs.addToVcs", "diff.applyRightSide");
     order(km, "code.reformat", "vcs.reformatCommitMessage");
   });
+});
+
+it("keeps a preset's own shortcuts in Markdown files", () => {
+  const ids = Object.keys(intellijMacos).filter((id) => id.startsWith("markdown.toggle"));
+  expect(ids).toHaveLength(4);
+  for (const [preset, keymap] of Object.entries(PRESETS)) {
+    const base = preset.endsWith("macos") ? intellijMacos : intellijWindows;
+    for (const key of ids.flatMap((id) => keymap[id] ?? [])) {
+      const own = Object.keys(keymap).filter((id) => keymap[id]!.includes(key) && !base[id]?.includes(key));
+      expect(own, `${preset} ${key}`).toEqual([]);
+    }
+  }
 });

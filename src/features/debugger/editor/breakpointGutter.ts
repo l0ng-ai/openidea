@@ -29,6 +29,7 @@ import {
   type SpecialBreakpoint,
 } from "../breakpoints/special";
 import { toggleBreakpointSmart } from "../breakpoints/toggle";
+import { mapInlineWatches } from "../inlineWatches";
 import { sessionsRunning, useDebug } from "../state";
 import { openBreakpointPopover } from "../ui/popoverStore";
 import styles from "./editor.module.css";
@@ -238,6 +239,7 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
           if (list.length) setFileBreakpoints(path, mapLines(list, u.startState.doc, u.changes, u.state.doc));
           const special = specialAt(path).map((b) => ({ id: b.id, line: b.line! }));
           if (special.length) setSpecialLines(path, mapLines(special, u.startState.doc, u.changes, u.state.doc));
+          mapInlineWatches(path, u.startState.doc, u.changes, u.state.doc);
         } else {
           this.scheduleRebuild();
         }

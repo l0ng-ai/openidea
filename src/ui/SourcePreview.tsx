@@ -222,7 +222,12 @@ function PreviewBody({
     return () => observer.disconnect();
   }, [editorLayout, line, path, lines]);
 
-  const byLine = new Map(highlights.map((h) => [h.line, h.ranges]));
+  const byLine = new Map<number, Array<readonly [number, number]>>();
+  for (const h of highlights) {
+    const ranges = byLine.get(h.line);
+    if (ranges) ranges.push(...h.ranges);
+    else byLine.set(h.line, [...h.ranges]);
+  }
   const start = Math.max(0, line - WINDOW);
   const end = Math.min(lines.length, line + WINDOW);
   const rows: ReactNode[] = [];
@@ -266,18 +271,28 @@ function highlight(
 ): ReactNode[] {
   const parts: ReactNode[] = [];
   let pos = 0;
+  // Segments are asked for in order, so the tokens are walked once.
+  let first = 0;
+  const spans = (from: number, to: number, key: string) => {
+    if (!tokens) return tokenSpans(text, from, to, null);
+    while (first < tokens.length && tokens[first]!.to <= from) first++;
+    let end = first;
+    while (end < tokens.length && tokens[end]!.from < to) end++;
+    return tokenSpans(text, from, to, tokens.slice(first, end), key);
+  };
   [...ranges]
     .sort((a, b) => a[0] - b[0])
-    .forEach(([s, e], i) => {
-      if (s < pos || e <= s) return;
-      if (s > pos) parts.push(...tokenSpans(text, pos, s, tokens, `g${i}:`));
+    .forEach(([from, e], i) => {
+      const s = Math.max(from, pos);
+      if (e <= s) return;
+      if (s > pos) parts.push(...spans(pos, s, `g${i}:`));
       parts.push(
         <mark key={`${s}-${e}`} className={styles.match}>
-          {tokenSpans(text, s, e, tokens, `m${i}:`)}
+          {spans(s, e, `m${i}:`)}
         </mark>,
       );
       pos = e;
     });
-  if (pos < text.length) parts.push(...tokenSpans(text, pos, text.length, tokens, "t:"));
+  if (pos < text.length) parts.push(...spans(pos, text.length, "t:"));
   return parts;
 }
