@@ -1,11 +1,17 @@
 /** Coverage tool window: one tab per recent suite (and one for merged suites), a sortable tree of directories and files. */
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
 import { tx, useTx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
-import { EmptyState, Icon, IconButton, Tabs, Tree, fileIconName, T } from "@/ui";
-import { editorService, localChangedPaths, useLocalChanges } from "@/workbench/contributions";
+import { EmptyState, Icon, IconButton, Tabs, Tree, fileIconName, T, type TreeHandle } from "@/ui";
+import {
+  editorService,
+  localChangedPaths,
+  maybeEditorService,
+  useLocalChanges,
+  usePaneShown,
+} from "@/workbench/contributions";
 import { ColumnDivider } from "./ColumnDivider";
 import { coverageColumns, readCoverageWidths, saveCoverageWidths } from "./columns";
 import { coverageTree, formatPercent, sortTree, type CoverageNode, type SortKey } from "./model";
@@ -19,6 +25,7 @@ import {
   setShowOnlyModified,
   useCoverage,
 } from "./store";
+import { useCoverageViewOptions } from "./viewOptions";
 import styles from "./Coverage.module.css";
 
 export function CoverageTabs() {
@@ -101,6 +108,22 @@ const COLUMNS: Array<{ key: SortKey; label: string }> = [
   { key: "branches", label: "Branch, %" },
 ];
 
+const activeTabPath = () => maybeEditorService()?.activeInput?.()?.path ?? null;
+const subscribeActiveTab = (fn: () => void) => maybeEditorService()?.onActiveInputChange?.(fn) ?? (() => {});
+
+/** The directories above the file `path`, outermost first; null when the tree doesn't show the file. */
+function parentsOf(nodes: readonly CoverageNode[], path: string): string[] | null {
+  for (const n of nodes) {
+    if (!n.dir) {
+      if (n.path === path) return [];
+      continue;
+    }
+    const below = parentsOf(n.children, path);
+    if (below) return [n.path, ...below];
+  }
+  return null;
+}
+
 export function CoverageView() {
   const tx = useTx();
   const suite = useCoverage((s) => activeSuite(s));
@@ -116,6 +139,8 @@ export function CoverageView() {
   const root = useProject((s) => s.project?.root ?? "");
   const [sort, setSort] = useState<{ key: SortKey; ascending: boolean }>({ key: "name", ascending: true });
   const [expanded, setExpanded] = useState<Set<string> | null>(null);
+  // Expanded to show the active file, apart from `expanded`: its default still opens the folders of another tree.
+  const [followedDirs, setFollowedDirs] = useState<readonly string[]>([]);
   const [pane, setPane] = useState<HTMLDivElement | null>(null);
   const [paneWidth, setPaneWidth] = useState(0);
   const [preferred, setPreferred] = useState(readCoverageWidths);
@@ -133,9 +158,38 @@ export function CoverageView() {
     [suite, root, sort, hideCovered, modified],
   );
   const effectiveExpanded = useMemo(
-    () => expanded ?? new Set(roots.filter((n) => n.dir).map((n) => n.path)),
-    [expanded, roots],
+    () => new Set([...(expanded ?? roots.filter((n) => n.dir).map((n) => n.path)), ...followedDirs]),
+    [expanded, roots, followedDirs],
   );
+
+  const { selectOpened, navigateOnClick } = useCoverageViewOptions();
+  const tree = useRef<TreeHandle>(null);
+  const activePath = useSyncExternalStore(subscribeActiveTab, activeTabPath);
+  const paneShown = usePaneShown();
+  const parents = useMemo(
+    () => (selectOpened && paneShown && activePath ? parentsOf(roots, activePath) : null),
+    [selectOpened, paneShown, activePath, roots],
+  );
+  const follow = suite && activePath && parents ? { suite, path: activePath } : null;
+  const [followed, setFollowed] = useState<typeof follow>(null);
+  if (follow?.path !== followed?.path || follow?.suite !== followed?.suite) {
+    setFollowed(follow);
+    if (parents) setFollowedDirs((dirs) => [...new Set([...dirs, ...parents])]);
+  }
+  // Files a selection is opening: their tabs must not pull the selection back while it moves on.
+  const opening = useRef(new Set<{ path: string }>());
+  const revealing = useRef(false);
+  useEffect(() => {
+    if (!followed) return;
+    const own = [...opening.current].find((o) => o.path === followed.path);
+    if (own) {
+      opening.current.delete(own);
+      return;
+    }
+    revealing.current = true;
+    tree.current?.reveal(followed.path);
+    revealing.current = false;
+  }, [followed]);
 
   if (!suite) {
     return (
@@ -206,6 +260,7 @@ export function CoverageView() {
       <Tree<CoverageNode>
         aria-label="Coverage"
         className={styles.tree}
+        handleRef={tree}
         indent={12}
         maxRowInset="var(--coverage-max-row-inset)"
         roots={roots}
@@ -214,7 +269,19 @@ export function CoverageView() {
         getChildren={(n) => (n.dir ? n.children : undefined)}
         isExpandable={(n) => n.dir}
         expanded={effectiveExpanded}
-        onExpandedChange={(next) => setExpanded(next)}
+        onExpandedChange={(next) => {
+          setExpanded(next);
+          setFollowedDirs([]);
+        }}
+        onSelectionChange={(selected, lead, reason) => {
+          if (!navigateOnClick || !lead || lead.dir || selected.size !== 1 || !selected.has(lead.path)) return;
+          if (reason || revealing.current) return;
+          const request = { path: lead.path };
+          opening.current.add(request);
+          void editorService()
+            .openFile(lead.path, { focus: false, preview: true, external: false })
+            .finally(() => opening.current.delete(request));
+        }}
         onActivate={(n) => {
           if (!n.dir) void editorService().openFile(n.path);
         }}
