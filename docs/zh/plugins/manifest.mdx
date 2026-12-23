@@ -56,6 +56,7 @@ mac = "Meta+Alt+C"
 | `categories`        | 否   | 最多 3 个插件市场分类（见下文）。                                                                                                                                                              |
 | `icon`              | 否   | 插件包的 SVG 图标，用于 设置 › 插件 和插件市场。不超过 16 KiB，会被净化（不允许脚本、外部引用和 `foreignObject`）；图标无效时整个包被拒绝。需要 `engines.openidea = "^1.2"`。                  |
 | `icon-dark`         | 否   | 深色主题下使用的图标变体，需要同时有 `icon`。                                                                                                                                                  |
+| `[[screenshots]]`   | 否   | 插件页面上的截图，最多五张，每张写 `path` 和 `alt`（API 1.26）。见[截图](#截图)。                                                                                                              |
 | `engines.openidea`  | 是   | 对插件 API 的 semver 版本要求，例如 `"^1.4"`。要求与 IDE 的 API 不匹配时，IDE 拒绝这个包。见 [API 版本与兼容](/zh/plugins/versioning)。                                                        |
 | `wasm`              | 否   | 组件路径。纯数据插件不写。                                                                                                                                                                     |
 | `activation`        | 否   | 触发加载代码的事件（见下文），需要有 `wasm`。                                                                                                                                                  |
@@ -65,6 +66,21 @@ mac = "Meta+Alt+C"
 未知的顶层字段会报错。
 
 所有路径都相对于插件包目录，且不能跳出该目录。清单作为整体校验：只要有一个贡献无效，整个插件都不会安装或加载。IDE 不认识的贡献类型（来自更新的 API）会被跳过并给出警告。
+
+### 截图
+
+可选。安装前后，**设置 › 插件** 都会在概览顶部显示：
+
+```toml
+[[screenshots]]
+path = "screenshots/endpoints.png"
+alt = "The Endpoints tool window next to a controller"
+```
+
+- PNG、JPEG 或 WebP，每张不超过 1 MiB，每边不超过 4096 像素；最多五张，按列出的顺序显示。
+- `alt` 说明图片内容，不超过 300 个字符。它是必填项，供屏幕阅读器朗读，也是大图下方的说明。可以在插件的 `locales/<tag>.json` 中翻译。
+- 图片随签名的插件包一起发布。插件市场提供的是从包中取出的副本，IDE 不会从其他网站加载图片。
+- 需要 `engines.openidea = "^1.26"`：更早的 IDE 会拒绝这份清单。
 
 ### 分类
 

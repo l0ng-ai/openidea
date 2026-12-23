@@ -63,6 +63,8 @@ The editor follows IntelliJ IDEA's behaviour and default keymap. Shortcuts below
 
 **Edit › Sort Lines** and **Edit › Reverse Lines** reorder the selected lines (the whole file without a selection); they have no default shortcut. Sort Lines orders by character code, so uppercase letters come before lowercase ones. **Delete Duplicate Lines** works on the same lines and keeps only the first of each repeated line (the text must match exactly, whitespace included); run it from **Find Action** or assign a shortcut in **Settings › Keymap**.
 
+In a Markdown file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Fix list item numbering** renumbers the ordered list at the caret when its numbers are out of order. The lines below an item keep their alignment when its number gets wider or narrower. Lists that repeat one number (`1.` `1.` `1.`) are left alone.
+
 In a JSON file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Sort properties alphabetically** sorts the object at the caret. With a selection it also sorts the objects inside that the selection touches. Comments move with their property.
 
 **Cut up to Line End** cuts from each caret to the end of its line, together with the line break when only whitespace is left (or the caret is already at the line end), so pressing it again on the same caret cuts the next line too; those repeated cuts collect into one clipboard entry. **Delete to Line Start** and **Delete to Line End** delete the same way without copying (to the line start, or the line break before the caret at the line start), or delete the selection. They have no default shortcut except in the Eclipse keymaps (`⇧⌘⌦` / `Ctrl+Shift+Delete` for Delete to Line End).
@@ -73,9 +75,15 @@ In a JSON file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Sort pro
 
 **Duplicate Entire Lines** copies every line touched by a caret or selection below itself, even when only part of a line is selected, and keeps the selection on the copy. It has no default shortcut; run it from **Find Action** or assign one in **Settings › Keymap**.
 
+In a Markdown file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Reformat table** lines up the columns of the table at the caret by their alignment, adds missing pipes at both ends of its rows and fills short rows with empty cells.
+
 **Fill Paragraph** re-wraps the paragraph at the caret to the hard wrap column (**Settings › Editor › Code Style**): a run of line comments, the `*` lines of a documentation comment up to the next blank line or `@` tag, or the lines between blank lines of a plain text file. In code it does nothing. It has no default shortcut.
 
 **Convert Indents to Spaces** and **Convert Indents to Tabs** rewrite the leading whitespace of the selected lines (the whole file without a selection) using the editor's tab size; when converting to tabs, indentation that does not reach the next tab stop stays as spaces. They have no default shortcut; run them from **Find Action** or assign one in **Settings › Keymap**.
+
+On an attribute of an HTML, XML or JSX tag, **Show Context Actions** (`⌥↵` / `Alt+Enter`) offers **Put attributes on separate lines**, which lines the attributes up under the first one, and **Put attributes on one line**. It also works in templates and components such as Vue, Svelte and Twig files. **Put attributes on one line** is not offered when an attribute's value spans several lines, and neither is offered when the tag has a comment or a template tag among its attributes.
+
+In an XML or JSX element without content, **Show Context Actions** › **Collapse empty tag** turns `<a></a>` into `<a/>`. It also works on components in Vue, Svelte and Astro files. HTML elements in those files and in HTML are left alone, and so is an element with whitespace between its tags, except a line break in JSX and components, which has no effect there.
 
 On a number in Java, JavaScript or TypeScript, **Show Context Actions** (`⌥↵` / `Alt+Enter`) writes an integer in another base (**Convert to hex**, **binary**, **octal** or **decimal**) and adds or removes the underscores between digit groups (`1000000` ↔ `1_000_000`).
 

@@ -232,6 +232,11 @@ it("filters Call Hierarchy callers by Scope (Production, Tests, Project Files, C
     expect(screen.getByText("checkout")).toBeInTheDocument();
     expect(screen.queryByText("saveBatch")).not.toBeInTheDocument();
     openedIn();
+    // A called method's hierarchy asks at its declaration.
+    act(() => useHierarchy.setState((s) => ({ root: { ...s.root!, openedIn: prodApi.path } })));
+    expect(screen.getByText("checkout")).toBeInTheDocument();
+    expect(screen.queryByText("saveBatch")).not.toBeInTheDocument();
+    act(() => useHierarchy.setState((s) => ({ root: { ...s.root!, openedIn: undefined } })));
 
     // Custom scope from Settings › Scopes matches by pattern.
     chooseScope(/^API/);

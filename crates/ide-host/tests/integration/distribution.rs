@@ -299,6 +299,8 @@ fn signed(
         notes: None,
         notes_locales: Default::default(),
         downloads: None,
+        rating: None,
+        screenshots: None,
         featured: false,
         suggest: vec![],
     };
@@ -740,6 +742,37 @@ fn serve_bytes(bytes: Vec<u8>, paths: Arc<Mutex<Vec<String>>>) -> String {
         }
     });
     base
+}
+
+/// A listing's screenshots come from the file the index names, only when its hash matches;
+/// a plugin without any has none to read.
+#[test]
+fn market_screenshots_are_read_from_the_bundle_the_index_lists() {
+    let f = fixture();
+    let market = f.work.join("market");
+    std::fs::create_dir_all(&market).unwrap();
+    let key = PublisherKey::from_seed([3; 32]);
+    let (_, plain) = signed_hello(&market, "1.0.0", &key, &f.host);
+    let src = variant(&repo().join("crates/ide-plugin/tests/fixtures/hello"), &f.work, "shots", |t| {
+        format!(
+            "{}\n[[screenshots]]\npath = \"a.png\"\nalt = \"Hello\"\n",
+            t.replace("engines.openidea = \"^1.0\"", "engines.openidea = \"^1.26\"")
+        )
+    });
+    std::fs::copy(repo().join("src-tauri/icons/32x32.png"), src.join("a.png")).unwrap();
+    assert!(f.host.package_files_of(&src).unwrap().contains(&PathBuf::from("a.png")), "packed with the plugin");
+    let pkg = ide_extension::Package::new(ide_extension::Manifest::load(&src).unwrap(), src.clone());
+    let bundle = ide_host::plugins::write_screenshot_bundle(&pkg, &market).unwrap();
+    for (listed, expected) in [
+        (None, Ok(0)),
+        (bundle.clone(), Ok(1)),
+        (bundle.map(|b| package::ScreenshotBundle { sha256: "0".repeat(64), ..b }), Err(())),
+    ] {
+        let entry = IndexEntry { screenshots: listed, ..plain.clone() };
+        f.host.set_market_url(Some(write_index(&market, &key, vec![entry], vec![], false)));
+        f.host.refresh_market().unwrap();
+        assert_eq!(f.host.market_screenshots("acme.hello").map(|s| s.len()).map_err(|_| ()), expected);
+    }
 }
 
 /// A configured mirror is tried before the official host, and its bytes must still pass the

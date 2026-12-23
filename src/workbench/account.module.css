@@ -1,0 +1,22 @@
+.progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.picture {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+
+.picture img {
+  width: 100%;
+  height: 100%;
+}

@@ -231,8 +231,41 @@ function defaultType(value: string): string | undefined {
   return /^new\s+([\w$.]+)/.exec(value)?.[1];
 }
 
-/** Code with string literals and comments emptied, so their text is not read as code. */
-const STRINGS_AND_COMMENTS = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`/g;
+const STRINGS_AND_COMMENTS = new RegExp(
+  [
+    /\b\d\w*(?:'\w+)+/, // a C++ number with digit separators (`1'000`), kept
+    /(?:[=(,:[!&|?{;]|=>|\breturn)\s*\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\//, // a JavaScript regex where a value starts
+    /\/\/[^\n]*/,
+    /\/\*[\s\S]*?\*\//,
+    /"""(?:\\.|[^\\])*?"""/, // a Java text block
+    /R"([^\s()\\]*)\([\s\S]*?\)\1"/, // a C++ raw string
+    /"(?:\\.|[^"\\\n])*"/,
+    /'(?:\\.|[^'\\\n])*'/,
+    /`(?:\\.|[^`\\])*`/,
+  ]
+    .map((r) => r.source)
+    .join("|"),
+  "g",
+);
+
+/**
+ * Code with string literals emptied and comments blanked, so their text is not read as code. A
+ * block comment where a parameter's name could end stays as an empty one: in C++ `f(Event /*e*\/)`
+ * it stands for the name. A comment that `code` starts with stays whole, as what follows it already
+ * has its comment.
+ */
+// A text scan, not a parse: a PHP string over several lines or a template nested in a `${}` can mislead it.
+function withoutLiterals(code: string): string {
+  const start = code.length - code.trimStart().length;
+  return code.replace(STRINGS_AND_COMMENTS, (m, _delimiter, at: number) => {
+    if (/^\d/.test(m)) return m;
+    if (/^R?["'`]/.test(m)) return '""';
+    if (!m.startsWith("/")) return `${m.slice(0, m.indexOf("/"))}/ /`;
+    if (at === start) return m;
+    return m.startsWith("/*") && /^\s*[,)=[]/.test(code.slice(at + m.length)) ? "/**/" : " ";
+  });
+}
+
 /** What ends right before the `{` of a nested function body: `=>`, `function f(…)` or a method `f(…)`. */
 const NESTED_BODY =
   /(?:=>|\bfunction\b[^{};]*|(?:^|[^\w$.])(?!(?:if|for|await|while|switch|catch|with)\b)[\w$]+\s*\([^(){};]*\))\s*$/;
@@ -243,7 +276,7 @@ const NESTED_BODY =
  */
 // A text scan, not a parse: a regex literal or a `${}` with braces in a template can mislead it.
 function returnsValue(code: string): boolean {
-  const s = code.replace(STRINGS_AND_COMMENTS, '""');
+  const s = withoutLiterals(code);
   let depth = 0;
   let nested = Infinity;
   for (const m of s.matchAll(/[{}]|\breturn\b[ \t]*([^\s;}])?/g)) {
@@ -527,7 +560,7 @@ export function enterInDocComment(language: string | undefined): Command {
     const indent = /^[ \t]*/.exec(before)![0];
     const br = state.lineBreak;
     const below = line.number < state.doc.lines ? state.sliceDoc(state.doc.line(line.number + 1).from) : "";
-    const code = below.slice(0, 4000);
+    const code = withoutLiterals(below.slice(0, 4000));
     const tags =
       language === "php"
         ? phpDocTags(code)
