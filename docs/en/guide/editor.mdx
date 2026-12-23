@@ -69,6 +69,8 @@ In a Markdown file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Fix 
 
 In a JSON file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Sort properties alphabetically** sorts the object at the caret. With a selection it also sorts the objects inside that the selection touches. Comments move with their property.
 
+In a shell script, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Explain shell** opens the command at the caret on [explainshell.com](https://explainshell.com), which explains each of its arguments. The whole pipeline or `&&` / `||` list is taken, or the selected text. The IDE shows the command and asks before it sends it.
+
 **Cut up to Line End** cuts from each caret to the end of its line, together with the line break when only whitespace is left (or the caret is already at the line end), so pressing it again on the same caret cuts the next line too; those repeated cuts collect into one clipboard entry. **Delete to Line Start** and **Delete to Line End** delete the same way without copying (to the line start, or the line break before the caret at the line start), or delete the selection. They have no default shortcut except in the Eclipse keymaps (`⇧⌘⌦` / `Ctrl+Shift+Delete` for Delete to Line End).
 
 **Kill to Word Start** and **Kill to Word End** cut from each caret back to the start of the previous word or on to the end of the next one, together with the whitespace and line breaks in between; with **Settings › Editor › General › Smart Keys › Use "CamelHumps" words** on they stop at humps (`parse|HTML|Document`). A selection is ignored. Repeated cuts at the same caret, and Cut up to Line End there, collect into one clipboard entry, the ones to the word start in front. They have no default shortcut.

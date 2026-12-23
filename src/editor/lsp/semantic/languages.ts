@@ -126,6 +126,7 @@ const modules = {
   razor: () => import("./razor"),
   rust: () => import("./rust"),
   scala: () => import("./scala"),
+  shell: () => import("./shell"),
 };
 const loaders: Record<string, keyof typeof modules> = {
   c: "cpp",
@@ -149,6 +150,7 @@ const loaders: Record<string, keyof typeof modules> = {
   razor: "razor",
   rust: "rust",
   scala: "scala",
+  shellscript: "shell",
 };
 const loading = new Map<string, Promise<void>>();
 const attempted = new Set<string>();
