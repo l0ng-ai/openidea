@@ -198,6 +198,7 @@
   "menu.debug.forceStepInto": "强制步入",
   "menu.debug.smartStepInto": "智能步入",
   "menu.debug.forceRunToCursor": "强制运行到光标处",
+  "menu.debug.setNextStatement": "设置下一条语句",
   "menu.debug.showExecutionPoint": "显示执行点",
   "menu.debug.resetFrame": "重置帧",
   "menu.debug.toggleTemporaryBreakpoint": "切换临时行断点",
