@@ -15344,5 +15344,7 @@
   "Convert color to hsl()": "将颜色转换为 hsl()",
   "Table of Contents": "目录",
   "Update Table of Contents": "更新目录",
-  "No headings in this file": "此文件中没有标题"
+  "No headings in this file": "此文件中没有标题",
+  "Show full method signatures": "显示完整方法签名",
+  "Show the method name and return type in the parameter info popup.": "在形参信息弹出窗口中显示方法名和返回类型。"
 }
