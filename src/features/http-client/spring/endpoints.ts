@@ -158,7 +158,8 @@ export class Constants {
     const names = part.filter((t) => t.kind === "id").map((t) => t.text);
     const last = names[names.length - 1]!;
     const qualifier = names[names.length - 2];
-    if (qualifier === "MediaType") return MEDIA_TYPES[last.replace(/_VALUE$/, "")] ?? null;
+    if (qualifier === "MediaType")
+      return MEDIA_TYPES[last.replace(/_VALUE$/, "")] ?? this.external?.(qualifier, last) ?? null;
     // `Other.NAME` of a class declared elsewhere.
     if (qualifier && !this.classes.has(qualifier)) {
       const v = this.external?.(qualifier, last);
