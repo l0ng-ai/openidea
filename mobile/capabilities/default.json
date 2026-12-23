@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "The phone app's window",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "core:webview:allow-set-webview-zoom"]
 }

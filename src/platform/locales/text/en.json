@@ -8482,5 +8482,6 @@
   "Run as the image's user, not the project folder's owner (Linux)": "Run as the image's user, not the project folder's owner (Linux)",
   "Extra `docker run` options, such as --network host or a mount.": "Extra `docker run` options, such as --network host or a mount.",
   "Its variables are passed to the container.": "Its variables are passed to the container.",
-  "Configure, build and run happen in a container of the image, with the project folder mounted at the path it has here. The tools are the image's own: leave a field empty to use the name it resolves.": "Configure, build and run happen in a container of the image, with the project folder mounted at the path it has here. The tools are the image's own: leave a field empty to use the name it resolves."
+  "Configure, build and run happen in a container of the image, with the project folder mounted at the path it has here. The tools are the image's own: leave a field empty to use the name it resolves.": "Configure, build and run happen in a container of the image, with the project folder mounted at the path it has here. The tools are the image's own: leave a field empty to use the name it resolves.",
+  "Applies to this device only.": "Applies to this device only."
 }
