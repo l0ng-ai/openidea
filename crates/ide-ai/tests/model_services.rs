@@ -56,6 +56,21 @@ fn legacy_services_can_share_a_key_with_independent_model_choices() {
 }
 
 #[test]
+fn a_version_segment_the_client_adds_itself_is_not_repeated() {
+    let mut service = AiCatalog::read(&legacy()).unwrap().services.remove(0);
+    service.base_url = "http://localhost:8080/v1/".into();
+    assert_eq!(service.endpoint(Responses), "http://localhost:8080/v1");
+    assert_eq!(service.endpoint(ChatCompletions), "http://localhost:8080/v1");
+    assert_eq!(service.endpoint(Anthropic), "http://localhost:8080");
+    assert_eq!(service.endpoint(AnthropicBearer), "http://localhost:8080");
+    service.base_url = "https://example.org".into();
+    service.anthropic_path = "/anthropic/v1".into();
+    service.gemini_path = "/v1beta".into();
+    assert_eq!(service.endpoint(Anthropic), "https://example.org/anthropic");
+    assert_eq!(service.endpoint(Gemini), "https://example.org");
+}
+
+#[test]
 fn saved_keys_are_scoped_to_the_original_endpoint() {
     let saved = AiCatalog::read(&legacy()).unwrap();
     let mut service = AiCatalog::read(&legacy()).unwrap().redacted().services.remove(0);

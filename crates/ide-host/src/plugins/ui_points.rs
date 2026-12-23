@@ -173,8 +173,12 @@ const CUSTOM_EDITOR_TOOLBAR_MENU: &str = "customEditor.toolbar";
 pub(super) const GIT_BRANCHES_POPUP_MENU: &str = "git.branches.popup";
 pub(super) const GIT_BRANCH_CONTEXT_MENU: &str = "git.branch.context";
 pub(super) const GIT_LOG_CONTEXT_MENU: &str = "git.log.context";
+/// Context menu of changed files in the Commit tool window, Commit dialog and Local Changes (API 1.26).
+const CHANGES_CONTEXT_MENU: &str = "changes.context";
+/// Context menu of the changed files list in Git Log and File History (API 1.26).
+const GIT_LOG_CHANGES_CONTEXT_MENU: &str = "git.log.changes.context";
 const RENDERED_DOC_MENU: &str = "renderedDoc.context";
-const MENU_IDS: [&str; 23] = [
+const MENU_IDS: [&str; 25] = [
     "editor.context",
     "projectView.context",
     "editorTab.context",
@@ -197,6 +201,8 @@ const MENU_IDS: [&str; 23] = [
     GIT_BRANCHES_POPUP_MENU,
     GIT_BRANCH_CONTEXT_MENU,
     GIT_LOG_CONTEXT_MENU,
+    CHANGES_CONTEXT_MENU,
+    GIT_LOG_CHANGES_CONTEXT_MENU,
     RENDERED_DOC_MENU,
 ];
 const MAX_TITLE: usize = 256;
@@ -350,6 +356,9 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     }
     if d.menu == GIT_LOG_CONTEXT_MENU {
         pkg.manifest.needs_api(&format!("contributes.menus: {GIT_LOG_CONTEXT_MENU}"), 26)?;
+    }
+    if [CHANGES_CONTEXT_MENU, GIT_LOG_CHANGES_CONTEXT_MENU].contains(&d.menu.as_str()) {
+        pkg.manifest.needs_api(&format!("contributes.menus: {}", d.menu), 26)?;
     }
     if [DATABASE_SOURCE_MENU, DATABASE_SCHEMA_MENU, DATABASE_COLUMN_MENU].contains(&d.menu.as_str()) {
         pkg.manifest.needs_api(&format!("contributes.menus: {}", d.menu), 21)?;
@@ -2640,6 +2649,29 @@ command='picker'"#;
             assert_eq!(menu(&pkg, toml::from_str(&nested).unwrap()).is_ok(), valid);
             assert!(menu(&pkg, toml::from_str(&format!("{plain}\nsubmenu='   '")).unwrap()).is_err());
             assert!(menu(&pkg, toml::from_str("menu='git.log.context'\ncommand='undeclared'").unwrap()).is_err());
+        }
+    }
+
+    #[test]
+    fn changes_context_menus_require_api26_and_declared_commands() {
+        for location in [CHANGES_CONTEXT_MENU, GIT_LOG_CHANGES_CONTEXT_MENU] {
+            for (api, valid) in [("^1.25", false), ("^1.26", true)] {
+                let source = format!(
+                    "id='exporter'\nname='Exporter'\nversion='1.0.0'\nengines.openidea='{api}'\n[[contributes.commands]]\nid='export'\ntitle='Export Files'"
+                );
+                let pkg = Package::new(ide_extension::Manifest::parse(&source).unwrap(), PathBuf::from("/unused"));
+                let decl = format!("menu='{location}'\ncommand='export'\nwhen='projectOpen'");
+                assert_eq!(menu(&pkg, toml::from_str(&decl).unwrap()).is_ok(), valid, "{api}:{location}");
+                assert_eq!(
+                    menu(&pkg, toml::from_str(&format!("{decl}\nsubmenu='Export'")).unwrap()).is_ok(),
+                    valid,
+                    "{api}:{location} submenu"
+                );
+                assert!(
+                    menu(&pkg, toml::from_str(&format!("menu='{location}'\ncommand='undeclared'")).unwrap()).is_err(),
+                    "{api}:{location} undeclared"
+                );
+            }
         }
     }
 

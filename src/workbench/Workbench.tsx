@@ -6,7 +6,7 @@
  */
 import { useSyncExternalStore } from "react";
 import { useEditorRegistry } from "@/editor/api";
-import { Breadcrumbs } from "@/editor/core";
+import { lazyComponent } from "@/ui/lazy";
 import { basename, useProject } from "@/platform/project";
 import {
   cancelRemoteConnect,
@@ -38,6 +38,8 @@ import { Welcome } from "./Welcome";
 import { WindowResizeHandles } from "./WindowResizeHandles";
 import { useContributions, useStandaloneEditor } from "./contributions";
 import styles from "./Workbench.module.css";
+
+const Breadcrumbs = lazyComponent(() => import("@/editor/core/view/StatusItems").then((m) => m.Breadcrumbs));
 
 /** View › Appearance switches (`appearance.showMainToolbar`, `appearance.showStatusBar`), shown by default. */
 function useAppearanceFlag(key: "showMainToolbar" | "showStatusBar"): boolean {

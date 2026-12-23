@@ -79,9 +79,10 @@ describe("Git and Commit tool window tabs", () => {
     expect(stashTabOf("shelf", false)).toBe("shelf");
   });
 
-  it("lists log tabs as closable after the main Log, and falls back to the Log for a missing tab", () => {
+  it("lists log tabs as closable after the fixed tabs, and falls back to the Log for a missing tab", () => {
     const logTabs = [{ id: "history:1", kind: "history" as const, target: "/p/src/a.ts" }];
     const tabs = gitTabs({ ...base, modal: false, logTabs });
+    expect(ids(tabs)).toEqual(["log", "console", "worktrees", "history:1"]);
     expect(tabs.find((t) => t.id === "history:1")).toEqual({ id: "history:1", label: "History: a.ts", closable: true });
     expect(shownTab("changes", tabs, false)).toBe("log");
     expect(shownTab("history:1", tabs, false)).toBe("history:1");

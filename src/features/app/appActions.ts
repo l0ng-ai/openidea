@@ -1,5 +1,3 @@
-import { redo, undo } from "@codemirror/commands";
-import { EditorView } from "@codemirror/view";
 import { executeAction, isActionKeyEnabled, type Action } from "@/platform/actions";
 import { actionForShortcut } from "@/platform/keymap";
 import { shortcutFamilies } from "@/platform/keymaps/shortcutInheritance";
@@ -66,7 +64,7 @@ export async function showLog(): Promise<void> {
  * completion, refactorings).
  */
 export function editCommand(command: "undo" | "redo" | "cut" | "copy" | "paste" | "selectAll") {
-  return () => {
+  return async () => {
     if (command === "undo" || command === "redo") {
       const focused = document.activeElement;
       if (
@@ -75,6 +73,10 @@ export function editCommand(command: "undo" | "redo" | "cut" | "copy" | "paste" 
         maybeEditorService()?.documentHistory?.(command)
       )
         return;
+      const [{ redo, undo }, { EditorView }] = await Promise.all([
+        import("@codemirror/commands"),
+        import("@codemirror/view"),
+      ]);
       const view = focused instanceof HTMLElement ? EditorView.findFromDOM(focused) : null;
       if (view) {
         (command === "undo" ? undo : redo)(view);
@@ -85,6 +87,7 @@ export function editCommand(command: "undo" | "redo" | "cut" | "copy" | "paste" 
     if (command === "selectAll" && selectReadingPane(document.activeElement)) return;
     if (command === "paste") {
       const focused = document.activeElement;
+      const { EditorView } = await import("@codemirror/view");
       const view = focused instanceof HTMLElement ? EditorView.findFromDOM(focused) : null;
       const selection = view && view.contentDOM === focused ? view.state.selection : undefined;
       return readClipboardPlainText().then((text) => {
