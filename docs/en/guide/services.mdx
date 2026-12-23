@@ -89,6 +89,8 @@ The gutter shows run icons:
 
 The image tag is derived from the folder name (`My App` becomes `my-app:latest`). Gutter runs use the first Docker connection. The **Compose Up** action does the same from the caret.
 
+With the caret on an image name, **Show Context Actions** (`⌥↵` / `Alt+Enter`) offers **Pull Docker image**: on a `FROM` line or a `COPY --from=` option of a Dockerfile, and on the `image` of a Compose service. The image is pulled through the connection selected in **Services**, or the first one, for the `--platform` or `platform` written next to it. Default values of `ARG` are filled in; when the name depends on a value the file does not settle, such as a Compose variable, OpenIDEA asks for the name first.
+
 ## Docker run configurations
 
 **Run › Edit Configurations…** has a **Docker** group with three types. Each has a **Server** field that picks the Docker connection. Output goes to the Run tool window.

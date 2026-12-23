@@ -34,6 +34,7 @@ import {
 import { httpBodyFormatter } from "./bodyFormat";
 import { HTTP_JSON_BODY_PRODUCER, httpJsonBodyDiagnostics } from "./jsonValidation";
 import { isDirectivePosition } from "./scriptScan";
+import { separateParameters } from "./separateParameters";
 import styles from "./HttpClient.module.css";
 
 export const HTTP_LANGUAGE = "http";
@@ -431,6 +432,7 @@ export function httpEditorExtension(ctx: EditorDocContext): Extension {
     detector,
     jsonBodyDiagnosticsExtension(path),
     curlPaste,
+    separateParameters,
     showPanel.of(toolbarPanel(path)),
     gutter({
       class: `${styles.runGutter} cm-openidea-gutter-http`,

@@ -28,7 +28,7 @@ pub mod tunnel;
 pub use body::RequestBody;
 pub use cookies::{CookieJar, HttpCookie};
 pub use env::{EnvSearch, Environments, HttpEnvironmentSource};
-pub use exec::{HttpResponse, PreparedRequest};
+pub use exec::{HttpResponse, PreparedRequest, RequestTags};
 pub use history::{History, HistoryEntry, HttpExchange};
 pub use import_run::{RunStep, resolve_run, resolve_run_cancellable};
 pub use parse::HttpRequestBlock;
@@ -102,6 +102,7 @@ pub struct PreparedRun {
     pub no_cookie_jar: bool,
     /// Off when the environment sets `SSLConfiguration.verifyHostCertificate` to `false`.
     pub verify_certificate: bool,
+    pub tags: RequestTags,
 }
 
 /// Prepares and sends request `index` of `text`. Preparation errors (bad
@@ -170,7 +171,8 @@ pub async fn execute_prepared(
         Some(jar) => tokio::task::spawn_blocking(move || jar.for_request()).await.map_err(blocking)?,
         None => RequestCookies::default(),
     };
-    let mut exchange = send(prepared.request, file, &mut cookies, prepared.verify_certificate, cancel).await?;
+    let mut exchange =
+        send(prepared.request, file, &mut cookies, prepared.verify_certificate, &prepared.tags, cancel).await?;
     if let Some(jar) = jar.filter(|_| !prepared.no_cookie_jar) {
         let saved = tokio::task::spawn_blocking(move || jar.save(cookies)).await.map_err(blocking)?;
         if let Err(e) = saved {
@@ -196,6 +198,7 @@ pub async fn send(
     file: Option<&Path>,
     cookies: &mut RequestCookies,
     verify_certificate: bool,
+    tags: &RequestTags,
     cancel: &CancellationToken,
 ) -> IdeResult<HttpExchange> {
     let time_ms = std::time::SystemTime::now()
@@ -203,7 +206,7 @@ pub async fn send(
         .map(|d| d.as_secs_f64() * 1000.0)
         .unwrap_or_default();
     let sent_headers = exec::sent_headers(&request, cookies);
-    let result = exec::execute(&request, cookies, verify_certificate, cancel).await;
+    let result = exec::execute(&request, cookies, verify_certificate, tags, cancel).await;
     request.headers = sent_headers;
     if let Err(e) = &result
         && e.kind == ide_core::error::ErrorKind::Cancelled
@@ -235,7 +238,7 @@ pub async fn send(
 
 /// Request `index` of `text` with its variables substituted and includes read.
 pub fn prepare(input: &RunInput<'_>, globals: &HashMap<String, String>) -> IdeResult<PreparedRequest> {
-    Ok(prepare_unchecked(input, globals, &CancellationToken::new())?.request)
+    Ok(prepare_unchecked(input, globals, &CancellationToken::new())?.0.request)
 }
 
 /// Like [`prepare`], also returning response-handler sources for [`execute_prepared`].
@@ -245,7 +248,8 @@ pub fn prepare_run(
     globals: &HashMap<String, String>,
     cancel: &CancellationToken,
 ) -> IdeResult<PreparedRun> {
-    let run = prepare_unchecked(input, globals, cancel)?;
+    let (mut run, tags) = prepare_unchecked(input, globals, cancel)?;
+    run.tags = tags?;
     let files: Vec<String> = run
         .handlers
         .iter()
@@ -283,11 +287,12 @@ pub fn outside_project<'a>(paths: &'a [String], base: &Path, root: &Path) -> Opt
         .map(String::as_str)
 }
 
+/// The run without its tags, and the tags: only sending the request fails on an unreadable one.
 fn prepare_unchecked(
     input: &RunInput<'_>,
     globals: &HashMap<String, String>,
     cancel: &CancellationToken,
-) -> IdeResult<PreparedRun> {
+) -> IdeResult<(PreparedRun, IdeResult<RequestTags>)> {
     let budget = Rc::new(budget::Budget::unlimited(cancel));
     budget.check()?;
     let parsed = parse::parse_cancellable(input.text, cancel)?;
@@ -368,7 +373,7 @@ fn prepare_unchecked(
             "pre-request script: the request URL changed after request.cookiesByName() read its cookies",
         ));
     }
-    Ok(PreparedRun {
+    let run = PreparedRun {
         request,
         handlers: raw.handlers.clone(),
         base_dir,
@@ -376,7 +381,9 @@ fn prepare_unchecked(
         pre_result,
         no_cookie_jar: raw.no_cookie_jar,
         verify_certificate: envs.verifies_certificate(input.env),
-    })
+        tags: RequestTags::default(),
+    };
+    Ok((run, RequestTags::of(raw)))
 }
 
 struct ScriptSource {
@@ -465,7 +472,7 @@ pub fn body_files(text: &str, index: u32) -> Vec<String> {
 
 /// Convert to cURL and Copy: request `index` of `text`, resolved, as a cURL command.
 pub fn curl(input: &RunInput<'_>, globals: &HashMap<String, String>) -> IdeResult<String> {
-    let run = prepare_unchecked(input, globals, &CancellationToken::new())?;
+    let (run, _) = prepare_unchecked(input, globals, &CancellationToken::new())?;
     Ok(curl::to_curl(&run.request, run.verify_certificate))
 }
 

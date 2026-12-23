@@ -1,5 +1,5 @@
 import { StreamLanguage, type StreamParser } from "@codemirror/language";
-import { LEVELS } from "@/platform/logLevels";
+import { headerLevel, LEVELS } from "@/platform/logLevels";
 import { logWarning } from "./highlight";
 
 // Upper case anywhere; any case only where a level is unmistakable: `[warn]`, `<Info>`, `level=error`.
@@ -21,7 +21,8 @@ const KV_KEY = /^[a-zA-Z_][\w.-]*=/;
 const QUOTED_STR = /^"(?:[^"\\]|\\.)*"/;
 const BOOL_LITERAL = /^(?:true|false|null)\b/;
 
-type State = { keyLevel: boolean };
+/** `levelAt`: where a known logger put this line's level, -1 without one. */
+type State = { keyLevel: boolean; levelAt: number };
 
 /** Level word → the highlight tag whose colour carries its severity in every scheme. */
 function levelToken(word: string): string {
@@ -30,15 +31,21 @@ function levelToken(word: string): string {
     case "CRITICAL":
     case "SEVERE":
     case "EMERG":
+    case "EMERGENCY":
     case "ALERT":
     case "ERROR":
     case "ERR":
+    case "FAIL":
+    case "CRIT":
+    case "FTL":
       return "invalid";
     case "WARN":
     case "WARNING":
+    case "WRN":
     case "NOTICE":
       return "logWarning";
     case "INFO":
+    case "INF":
       return "string";
     default:
       return "comment";
@@ -48,14 +55,19 @@ function levelToken(word: string): string {
 const parser: StreamParser<State> = {
   name: "log",
   tokenTable: { logWarning },
-  startState: () => ({ keyLevel: false }),
-  copyState: ({ keyLevel }) => ({ keyLevel }),
+  startState: () => ({ keyLevel: false, levelAt: -1 }),
+  copyState: ({ keyLevel, levelAt }) => ({ keyLevel, levelAt }),
   token(stream, state) {
     if (stream.sol() && FRAME.test(stream.string)) {
       stream.skipToEnd();
       return "comment";
     }
+    if (stream.sol()) state.levelAt = headerLevel(stream.string)?.at ?? -1;
     if (stream.eatSpace()) return null;
+    if (stream.pos === state.levelAt) {
+      stream.match(/^[A-Za-z]+/);
+      return levelToken(stream.current());
+    }
     if (state.keyLevel) {
       state.keyLevel = false;
       const m = stream.match(LEVEL_VALUE) as RegExpMatchArray | null;

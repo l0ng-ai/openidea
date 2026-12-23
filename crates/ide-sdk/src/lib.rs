@@ -9,6 +9,7 @@ mod angular;
 pub mod apply;
 pub mod arduino;
 mod astro;
+mod cargo_features;
 pub mod container_python;
 mod css_modules;
 mod discover;

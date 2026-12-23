@@ -4,7 +4,7 @@ import clsx from "clsx";
 import { commands, isTauri, type RunConfig } from "@/platform/ipc";
 import { useTx, useTxTemplate } from "@/platform/i18n";
 import { Checkbox, Dialog, IconButton, Input, T } from "@/ui";
-import { parseEnv } from "./configs";
+import { envLine, parsePastedEnv } from "./configs";
 import styles from "./Run.module.css";
 
 export interface EnvRow {
@@ -28,12 +28,12 @@ export function envFromRows(rows: readonly EnvRow[]): { env: RunConfig["env"]; e
 }
 
 /** Rows as `NAME=value` lines (what Copy puts on the clipboard). */
-export const rowsText = (rows: readonly EnvRow[]) => rows.map((r) => `${r.key}=${r.value}`).join("\n");
+export const rowsText = (rows: readonly EnvRow[]) => rows.map((r) => envLine(r.key, r.value)).join("\n");
 
 /** Pasted variables replace rows with the same name and are appended otherwise. */
 export function pasteRows(rows: readonly EnvRow[], text: string): EnvRow[] {
   const out = rows.filter((r) => r.key || r.value).map((r) => ({ ...r }));
-  for (const p of parseEnv(text)) {
+  for (const p of parsePastedEnv(text)) {
     const existing = out.find((r) => r.key === p.key);
     if (existing) existing.value = p.value;
     else out.push(p);
@@ -214,7 +214,7 @@ export function EnvDialog({
               iconSize={13}
               title="Copy"
               disabled={!system?.length}
-              onClick={() => void writeClipboard((system ?? []).map(([k, v]) => `${k}=${v}`).join("\n"))}
+              onClick={() => void writeClipboard(rowsText((system ?? []).map(([key, value]) => ({ key, value }))))}
             />
           </div>
           <div className={styles.envGrid} role="table" aria-label={tx("System environment variables")}>

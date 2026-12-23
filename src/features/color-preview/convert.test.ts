@@ -68,6 +68,11 @@ it("replaces only the color at the caret, in one undo step", () => {
   );
 });
 
+it("converts a color with a component left out as none", () => {
+  expect(converted("a { color: |rgb(none 128 0); }", "hex")).toBe("a { color: #008000; }");
+  expect(converted("a { color: |hsl(none 0% 50%); }", "rgb")).toBe("a { color: rgb(128 128 128); }");
+});
+
 it("keeps the alpha and a function's separators", () => {
   expect(converted("a { color: |#66339980; }", "rgb")).toBe("a { color: rgba(102, 51, 153, 0.5); }");
   expect(converted("a { color: |#66339980; }", "hsl")).toBe("a { color: hsla(270, 50%, 40%, 0.5); }");
