@@ -1,5 +1,11 @@
 {
+  "Cannot import test results": "Cannot import test results",
   "Choose pom.xml or pom-*.xml files. These files were not added: {join}{more}": "Choose pom.xml or pom-*.xml files. These files were not added: {join}{more}",
+  "Import Tests from File": "Import Tests from File",
+  "Import Tests from File…": "Import Tests from File…",
+  "Show saved test results: exported XML or a JUnit XML report; argument: the file path": "Show saved test results: exported XML or a JUnit XML report; argument: the file path",
+  "The file is not a JUnit XML report or exported test results.": "The file is not a JUnit XML report or exported test results.",
+  "The report has no tests.": "The report has no tests.",
   "Use XML-based properties files": "Use XML-based properties files",
   "Commit: {name}": "Commit: {name}",
   "Align Changes In Side-by-Side Diff": "Align Changes In Side-by-Side Diff",

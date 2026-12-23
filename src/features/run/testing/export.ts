@@ -55,7 +55,7 @@ const ms = (d: number | undefined) => (d === undefined ? undefined : Math.round(
 
 // XML 1.0 can't hold most control characters even escaped; test output may contain them.
 // eslint-disable-next-line no-control-regex
-const XML_INVALID = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g;
+export const XML_INVALID = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g;
 
 function escapeXml(s: string): string {
   return s
