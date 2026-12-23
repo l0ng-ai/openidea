@@ -36,9 +36,13 @@ Every attempted repetition, including warmups, is retained in `target/perf/repor
 
 UI builds and individual trials have five-minute wall-clock deadlines independent of renderer animation frames. Browser startup is bounded to 30 seconds; context/HTTP cleanup to five seconds, with bounded forced browser termination. The owned Playwright browser server adds a local WebSocket command hop; in-page timing clocks are unchanged.
 
-Scenarios (`perf/scenarios.ts`): `typing`, `typingLarge`, `typingAngular`, `completion`, `consoleOutput`, `terminalTui`, `keyRepeat`, `scroll`, `gitLog`, `gitLogScrollbar`, `resizePanels`, `startup`, `tabs`, `agentTabs`, `popups`, `toolWindows`, `projectTree`, `leaks`. Bundle size (`bundle.initialJsKb`, `bundle.initialCssKb`) is checked except with `--unminified`.
+Scenarios (`perf/scenarios.ts`): `typing`, `typingLarge`, `typingAngular`, `completion`, `consoleOutput`, `terminalTui`, `keyRepeat`, `scroll`, `gitLog`, `gitLogScrollbar`, `resizePanels`, `startup`, `startupInteractive`, `feedback`, `idle`, `tabsMemory`, `projectClose`, `tabs`, `agentTabs`, `popups`, `toolWindows`, `projectTree`, `leaks`. Bundle size (`bundle.initialJsKb`, `bundle.initialCssKb`) is checked except with `--unminified`.
 
 Latencies are measured from input to the start of the first frame that shows the result, so about 16.7 ms means "next frame".
+
+The responsiveness set covers all six latency classes: startup → first shortcut / palette / open file (`startup`, `startupInteractive`), input (`typing*`, `keyRepeat`, `completion`), switching (`tabs`, `toolWindows`, `feedback`), popups (`popups`), action → first visible feedback (`feedback`), and streaming (`consoleOutput`, `terminalTui`). `idle`, `tabsMemory` and `projectClose` also record renderer resources (heap, DOM, listeners, active timers / rAF) and browser process-tree RSS / CPU. `OPENIDEA_PERF_IDLE_MS` and `OPENIDEA_PERF_TABS` scale the soak scenarios.
+
+Scenarios can also sample renderer resources (JS heap, DOM nodes, listeners, active timers / rAF) and the browser process tree's RSS / CPU through the harness (`resources()`, `processSample()`, `idleSample()`). Scenarios that report timer / animation-frame wakeups opt in with `activity: true`; the probe then counts them without changing their scheduling. `idle` uses `OPENIDEA_PERF_IDLE_MS` (default 3000 ms) for the sample window.
 
 <Note>
   This runs in Chromium, while the desktop app runs in the system webview (WebKit on macOS and Linux, WebView2 on
