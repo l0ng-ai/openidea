@@ -131,6 +131,50 @@ describe("bottom fold arrows", () => {
     }
   });
 
+  it("keeps a fold's arrows when an edit above only moves it, and they fold where it is now", () => {
+    const view = new EditorView({ doc: text, extensions: [braces, foldingExtension()], parent: document.body });
+    const opens = () => [...view.dom.querySelectorAll<HTMLButtonElement>(".cm-foldGutter .cm-openidea-foldOpen")];
+    const bottoms = () => [...view.dom.querySelectorAll<HTMLButtonElement>(".cm-foldGutter .cm-openidea-foldBottom")];
+    try {
+      const firstOpens = opens();
+      const firstBottoms = bottoms();
+      expect(firstOpens).toHaveLength(2);
+      expect(firstBottoms).toHaveLength(2);
+      // A keystroke above both folds: each moves one character to the right.
+      view.dispatch({ changes: { from: 0, insert: " " } });
+      expect(opens().length).toBe(2);
+      expect(bottoms().length).toBe(2);
+      for (const [i, arrow] of opens().entries()) expect(arrow).toBe(firstOpens[i]);
+      for (const [i, arrow] of bottoms().entries()) expect(arrow).toBe(firstBottoms[i]);
+      // The kept arrow still folds its own range, where that is now.
+      opens()[0]!.click();
+      const fold = foldedRanges(view.state).iter();
+      expect([fold.from, fold.to]).toEqual([view.state.doc.line(1).to, text.lastIndexOf("}") + 1]);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("drops the arrows of a fold an edit removes; the ones left fold where they are", () => {
+    const view = new EditorView({ doc: text, extensions: [braces, foldingExtension()], parent: document.body });
+    const opens = () => [...view.dom.querySelectorAll<HTMLButtonElement>(".cm-foldGutter .cm-openidea-foldOpen")];
+    const bottoms = () => [...view.dom.querySelectorAll<HTMLButtonElement>(".cm-foldGutter .cm-openidea-foldBottom")];
+    try {
+      expect(opens()).toHaveLength(2);
+      // The outer block's header no longer ends with `{`; only the inner block can fold.
+      view.dispatch({ changes: { from: 7, to: 8, insert: " " } });
+      expect(opens()).toHaveLength(1);
+      expect(bottoms()).toHaveLength(1);
+      const inner = view.state.doc.line(2);
+      const expected = foldable(view.state, inner.from, inner.to)!;
+      opens()[0]!.click();
+      const fold = foldedRanges(view.state).iter();
+      expect([fold.from, fold.to]).toEqual([expected.from, expected.to]);
+    } finally {
+      view.destroy();
+    }
+  });
+
   it("omits the bottom arrow for a single-line custom range", () => {
     const single = foldService.of(() => ({ from: 2, to: 6 }));
     const view = new EditorView({ doc: "a(test)", extensions: [single, foldingExtension()] });
