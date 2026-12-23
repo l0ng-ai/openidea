@@ -977,6 +977,10 @@ const SMART_KEYS = editorPage({
       ],
     },
     {
+      title: "JavaDoc",
+      items: [{ t: "check", key: `${P}.smartKeys.closeJavadocTags`, label: "Automatically insert closing tag" }],
+    },
+    {
       title: "Cycle Identifier Case",
       items: [
         { t: "check", key: `${P}.smartKeys.cycleCase.snake`, label: "snake_case" },

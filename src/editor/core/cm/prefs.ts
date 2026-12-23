@@ -61,7 +61,7 @@ import {
   selectHumpRight,
 } from "./editing";
 import { enterAfterDocLineComment, enterInLineComment, lineCommentStyle, type LineCommentStyle } from "./comments";
-import { enterInBlockComment, enterInDocComment, enterInDocstring } from "./docComment";
+import { closeJavadocTag, enterInBlockComment, enterInDocComment, enterInDocstring } from "./docComment";
 import { renderDocComments } from "./renderedDocs";
 import {
   rustLifetimeQuote,
@@ -1125,6 +1125,8 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(skipClosingBracket));
   if (k.tabOutOfPair) out.push(tabOut);
   if (!o.readOnly && k.semicolonAtStatementEnd) out.push(semicolonAtStatementEnd(o.language));
+  // After the input handlers that only watch typing: a macro being recorded must see the `>`.
+  if (!o.readOnly && k.closeJavadocTags && o.language === "java") out.push(Prec.low(closeJavadocTag));
   // Simultaneous `<tag></tag>` editing, from the syntax tree: every mode backed by
   // `@lezer/html` or `@lezer/xml` (HTML, XML, Avalonia XAML, UXML, Vue, Svelte, Angular,
   // Thymeleaf, JSP, Django, Jinja, Twig, FreeMarker, PHP, Razor, Astro), and JSX / TSX.
