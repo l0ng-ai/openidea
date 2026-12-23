@@ -44,6 +44,38 @@ describe("launchSettings.json run icons", () => {
     ]);
   });
 
+  it("mark the profiles of a file with comments and trailing commas", () => {
+    const text = `// Local profiles
+{
+  /* "profiles": { "old": {} },
+     kept for reference */
+  "profiles": {
+    // "off": { "commandName": "Project" },
+    "http": { // default
+      "commandName": "Project",
+      "applicationUrl": "http://localhost:5170", /* "x": */
+    },
+    /* IIS */ "IIS Express": { "commandName": "IISExpress" },
+    "a // b, } /* \\" */": { "commandName": "Project", "environmentVariables": { "LIST": "[1,]", }, },
+    "https": { "commandName": "Project" },
+  },
+}
+/* unfinished`;
+    expect(projectProfiles(text)).toEqual([
+      { name: "http", line: 6 },
+      { name: 'a // b, } /* " */', line: 11 },
+      { name: "https", line: 12 },
+    ]);
+    expect(projectProfiles(text.replaceAll("\n", "\r\n"))).toEqual(projectProfiles(text));
+    expect(projectProfiles(text.replace("// default", "// a\u2028b"))).toEqual(projectProfiles(text));
+    // Splitting a URL over two lines breaks the JSON, but its `//` is still no comment.
+    expect(projectProfiles(SETTINGS.replace("http://", "https://localhost:7170;\nhttp://"))).toEqual([
+      { name: "http", line: 3 },
+      { name: "IIS Express", line: 8 },
+      { name: "https", line: 11 },
+    ]);
+  });
+
   it("run the project's configuration for the profile, or a temporary copy of it", () => {
     useProject.setState({ project: { root: "/repo" } as never });
     const path = "/repo/src/Api/Properties/launchSettings.json";

@@ -33,6 +33,10 @@ export interface TreeOptions {
   showExcluded: boolean;
   /** Merge single-child folder chains (`com/acme/orders` → `com.acme.orders`). */
   compact: boolean;
+  /** List every package of a source root as one row with its qualified name (IDEA: Flatten Packages). */
+  flattenPackages: boolean;
+  /** Source roots whose packages are flattened: folders below them are not compacted. */
+  flatRoots?: ReadonlySet<string>;
   /** Folders explicitly shown as separate rows for the current project session. */
   individualFolders?: ReadonlySet<string>;
   /** Configured resource roots remain separate rows when compacting folders. */
@@ -50,6 +54,7 @@ export const DEFAULT_TREE_OPTIONS: TreeOptions = {
   showHidden: false,
   showExcluded: true,
   compact: true,
+  flattenPackages: false,
   foldersFirst: true,
   sortBy: "name",
 };
@@ -98,6 +103,8 @@ export interface ProjectNode {
   classKind?: ClassKind | null;
   /** Real `.class` file path of a nested row (`path` points at the navigation target instead). */
   classFilePath?: string;
+  /** A flattened package whose subpackages have rows of their own beside it. */
+  subpackages?: true;
   /** Outer `.class` file of a nested row; resolve it to source before navigating. */
   classOuterPath?: string;
   /** Nested type chain, outer type first (matches outline symbol names). */
@@ -111,6 +118,8 @@ export interface TreeModel {
   byKey: Map<string, ProjectNode>;
   /** Any folder / file path present in the model → key of the node showing it. */
   keyOfPath: Map<string, string>;
+  /** Flattened packages not read yet, by the key of their source root. */
+  unreadPackages?: ReadonlyMap<string, readonly string[]>;
   /** Parent keys whose order is supplied by a project pane provider. */
   projectedDirectories?: ReadonlySet<string>;
 }
@@ -213,6 +222,21 @@ export function sortEntries(
   });
 }
 
+/** Orders rows by their labels, as `sortEntries` orders a listing by its names. */
+export const compareNodes = (opts: TreeOptions) => (a: ProjectNode, b: ProjectNode) => {
+  if (opts.foldersFirst && a.dir !== b.dir) return a.dir ? -1 : 1;
+  if (opts.sortBy === "type") {
+    // The dots of a package name start no extension.
+    const type = (n: ProjectNode) => (n.dir ? "" : extensionOf(n.label));
+    const t = collator.compare(type(a), type(b));
+    if (t) return t;
+  } else if (opts.sortBy === "modified") {
+    const m = (b.entry?.mtimeMs ?? 0) - (a.entry?.mtimeMs ?? 0);
+    if (m) return m;
+  }
+  return compareNames(a.label, b.label);
+};
+
 /**
  * `files` placed among a listed folder's `nodes` by name, after its folders when they come first.
  * Another sort keeps them after the listing, which has no name order to join.
@@ -278,17 +302,18 @@ export function buildModel(
   byKey.set(rootNode.key, rootNode);
   keyOfPath.set(root.path, rootNode.key);
 
-  const makeNode = (entry: FileEntry): ProjectNode => {
+  const makeNode = (entry: FileEntry, compact: boolean): ProjectNode => {
     const dir = isDirEntry(entry);
     if (!dir) return fileNode(entry);
     const chain = [entry.path];
     const names = [entry.name];
     let end = entry;
-    if (opts.compact && !(placeholder && placeholder.parent === entry.path)) {
+    if (compact && !(placeholder && placeholder.parent === entry.path)) {
       for (;;) {
         if (
           opts.individualFolders?.has(end.path) ||
           opts.resourceRoots?.has(end.path) ||
+          opts.flatRoots?.has(end.path) ||
           SOURCE_ROOT.test(relativeTo(root.path, end.path))
         )
           break;
@@ -321,7 +346,8 @@ export function buildModel(
     };
   };
 
-  const fill = (node: ProjectNode) => {
+  const fill = (node: ProjectNode, compactAbove = opts.compact) => {
+    const compact = compactAbove && !opts.flatRoots?.has(node.path);
     const listing = listings.get(node.path);
     if (!listing) return;
     const entries = listsRootName && node === rootNode ? listing.filter((e) => listsRootName(e.name)) : listing;
@@ -336,7 +362,7 @@ export function buildModel(
       }
       return;
     }
-    const kids = visibleEntries(entries, opts).map(makeNode);
+    const kids = visibleEntries(entries, opts).map((e) => makeNode(e, compact));
     if (creating) {
       const ph: ProjectNode = {
         key: node.path + PLACEHOLDER_SUFFIX,
@@ -358,7 +384,7 @@ export function buildModel(
       byKey.set(kid.key, kid);
       if (kid.placeholder) continue;
       for (const p of kid.chain) keyOfPath.set(p, kid.key);
-      if (kid.dir) fill(kid);
+      if (kid.dir) fill(kid, compact);
       else if (isArchiveNode(kid)) fillArchive(kid);
     }
   };
@@ -881,6 +907,8 @@ export function visibleInfo(model: TreeModel, expanded: ReadonlySet<string>): Vi
       if (kids) walk(kids);
       else if (n.dir) pending.push(n.path);
       else if (isArchiveNode(n)) pending.push(archiveRoot(n.path));
+      const packages = model.unreadPackages?.get(n.key);
+      if (packages) for (const path of packages) pending.push(path);
     }
   };
   walk(model.roots);
