@@ -904,6 +904,11 @@
   -webkit-user-select: none;
   user-select: none;
 }
+/* Mermaid sizes label boxes before the host inherits the chat's wrapping; wrapping a
+   name onto a second line then clips it outside the foreignObject. */
+.markdown :global(.mermaid-drawing) {
+  overflow-wrap: normal;
+}
 .markdown :global([data-mermaid-state="error"] > .mermaid-output) {
   margin-top: 6px;
   padding: 6px 10px;
