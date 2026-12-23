@@ -98,8 +98,17 @@ func (s *Store) Load(path, mode string, limit int) (string, error) {
     window.__ipc.handlers.lsp_prepare_rename = () => ({ start: { line: 2, col: 0 }, end: { line: 2, col: 4 } });
     window.__ipc.handlers.lsp_rename = (args: unknown) => {
       (window as unknown as { __renamed: unknown }).__renamed = args;
-      return { edit: { changes: [] } };
+      const range = { start: { line: 2, col: 20 }, end: { line: 2, col: 50 } };
+      return {
+        edit: {
+          files: [
+            { kind: "edit", path: "/dev/acme-api/store.go", edits: [{ range, new_text: "(limit int, path string)" }] },
+          ],
+        },
+        incomplete: null,
+      };
     };
+    window.__ipc.handlers.apply_workspace_edit = () => null;
   });
   await editor.focus();
   await page.keyboard.press("Meta+F6");
