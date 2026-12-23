@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   clearChatWidth,
+  defaultChatWidth,
   resolveChatWidth,
   setChatWidth,
+  setDefaultChatWidth,
   trackChatWidthsElsewhere,
   useChatWidths,
   type ChatWidths,
@@ -52,6 +54,17 @@ it("records the default only when it changes", () => {
   chooseAt(200, "b", "wide");
   expect(stored()?.defaults).toEqual([{ width: "wide", sinceMs: 100 }]);
   expect(stored()?.byTask).toEqual({ a: "wide", b: "wide" });
+});
+
+it("sets the default alone, for the next chat", () => {
+  expect(defaultChatWidth(useChatWidths.getState(), false)).toBe("normal");
+  expect(defaultChatWidth(useChatWidths.getState(), true)).toBe("full");
+  vi.setSystemTime(100);
+  setDefaultChatWidth("wide");
+  expect(stored()).toEqual({ byTask: {}, defaults: [{ width: "wide", sinceMs: 100 }] });
+  expect(defaultChatWidth(useChatWidths.getState(), true)).toBe("wide");
+  expect(widthOf("older", 50)).toBe("normal");
+  expect(widthOf("next", 101)).toBe("wide");
 });
 
 it("restores the saved widths after a restart and drops damaged ones", async () => {

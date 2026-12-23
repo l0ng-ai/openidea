@@ -56,6 +56,9 @@ import {
 import { useGitEnabled } from "@/platform/gitEnabled";
 import { useAgentSettings } from "@/platform/agentSettings";
 import { openAutomationDialog } from "./automationsModel";
+import { useDefaultChatWidth } from "./chatWidth";
+import { ChatWidthActions } from "./session/ChatWidthActions";
+import { usePanelWidth } from "./usePanelWidth";
 import styles from "./Home.module.css";
 import { useSwarmMentions } from "./swarmMentions";
 
@@ -270,6 +273,9 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   ]);
   const currentModelRequest = requestTarget === undefined || requestTarget === selectedModel;
   const homeRoot = useRef<HTMLDivElement>(null);
+  usePanelWidth(homeRoot, shown && !phone);
+  const defaultWidth = useDefaultChatWidth();
+  const chatWidth = phone ? (fitWindowWidth ? "full" : "normal") : defaultWidth;
   const { zoomStyle, customChat, indicator } = useAgentFontZoomSurface(homeRoot, input?.key ?? HOME_KEY, docked);
   const unavailableModel = config.some(
     (o) =>
@@ -400,10 +406,20 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   return (
     <div
       ref={homeRoot}
-      className={clsx(styles.home, docked && styles.docked, fitWindowWidth && styles.fitWidth)}
+      className={clsx(
+        styles.home,
+        docked && styles.docked,
+        chatWidth === "wide" && styles.wideWidth,
+        chatWidth === "full" && styles.fitWidth,
+      )}
       style={zoomStyle}
       data-agent-custom-chat={customChat ? "" : undefined}
     >
+      {!phone && (
+        <div className={styles.widthActions}>
+          <ChatWidthActions target={HOME} width={chatWidth} />
+        </div>
+      )}
       {/* In the tool window the box sits at the bottom, with the question as a hint line just above it. */}
       {docked && !phone && (
         <div className={styles.dockedIntro}>

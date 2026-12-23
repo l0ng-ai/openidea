@@ -20,6 +20,7 @@ import { formatSentAt } from "../conversation";
 import { branchLabel, hasTaskTerminal, isBusy, sessionKey, statusLabel } from "../model";
 import { agentIcon, openComparison, openTask, useAgents } from "../store";
 import { taskMenu } from "../taskActions";
+import { useChatWidth } from "../chatWidth";
 import { ChatWidthActions } from "./ChatWidthActions";
 import { isExternalWorktreeTask, isWorktreeSession } from "../worktreePath";
 
@@ -39,6 +40,7 @@ export function SessionHeader({
 }) {
   const usageSummary = useMemo(() => summarizeEntriesUsage(entries), [entries]);
   const tx = useTx();
+  const chatWidth = useChatWidth(task);
   const icon = useAgents((s) => agentIcon(task.provider, s.providers));
   const agentName = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.name ?? task.provider);
   const project = useProject((s) => s.project);
@@ -168,7 +170,7 @@ export function SessionHeader({
       </div>
 
       <div className={styles.sessionHeaderRight}>
-        <ChatWidthActions task={task} />
+        <ChatWidthActions target={task.id} width={chatWidth} />
         {task.swarm?.member === "coordinator" && (
           <IconButton
             size="small"

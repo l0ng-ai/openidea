@@ -1,13 +1,14 @@
-import type { AgentTask } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { IconButton } from "@/ui";
-import { useChatWidth } from "../chatWidth";
+import type { ChatWidth } from "../chatWidth";
 import styles from "../Session.module.css";
 
-/** Normal / Wide / Full column width of one chat. Hidden by CSS in a panel where they all look the same. */
-export function ChatWidthActions({ task }: { task: AgentTask }) {
+/**
+ * Normal / Wide / Full column width of the chat `target`, or of new chats when it is `HOME`. Hidden
+ * by CSS in a panel where they all look the same (`usePanelWidth`).
+ */
+export function ChatWidthActions({ target, width }: { target: string; width: ChatWidth }) {
   const tx = useTx();
-  const width = useChatWidth(task);
   return (
     <div className={styles.chatWidthActions} role="toolbar" aria-label={tx("Chat width")}>
       <IconButton
@@ -15,7 +16,7 @@ export function ChatWidthActions({ task }: { task: AgentTask }) {
         size="small"
         title="Normal Width"
         action="agents.chatWidthNormal"
-        actionArg={task.id}
+        actionArg={target}
         pressed={width === "normal"}
       />
       <IconButton
@@ -23,7 +24,7 @@ export function ChatWidthActions({ task }: { task: AgentTask }) {
         size="small"
         title="Wide"
         action="agents.chatWidthWide"
-        actionArg={task.id}
+        actionArg={target}
         pressed={width === "wide"}
       />
       <IconButton
@@ -31,7 +32,7 @@ export function ChatWidthActions({ task }: { task: AgentTask }) {
         size="small"
         title="Full Width"
         action="agents.chatWidthFull"
-        actionArg={task.id}
+        actionArg={target}
         pressed={width === "full"}
       />
     </div>

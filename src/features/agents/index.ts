@@ -88,6 +88,7 @@ import { focusedSession, inputSession } from "./sessionFocus";
 import { cycleFocusedEffort } from "./effortFocus";
 import { clearAgentTabFontZoom } from "./fontZoom";
 import {
+  HOME,
   activeAgentTasks,
   agentIcon,
   closeActiveTask,
@@ -118,7 +119,7 @@ import {
   trackComparisonAvailability,
   useAgentsHeaderMenu,
 } from "./taskActions";
-import { setChatWidth, trackChatWidthsElsewhere, type ChatWidth } from "./chatWidth";
+import { setChatWidth, setDefaultChatWidth, trackChatWidthsElsewhere, type ChatWidth } from "./chatWidth";
 import { useTaskListOptions } from "./taskListOptions";
 import { sortTasksBy } from "./storeOrganize";
 import { installReadAloud } from "./readAloud";
@@ -186,11 +187,14 @@ function trackTabIcons(): () => void {
   });
 }
 
-/** The task an action is about: the one it was given, or the chat on screen. */
-function actionTask(arg: unknown): string | null {
+/** The chat a width action is about: the one it was given, or the one on screen; `HOME` on the New Task page. */
+function widthTarget(arg: unknown): string | null {
   if (typeof arg === "string") return arg;
   const input = maybeEditorService()?.activeInput?.();
-  return input?.kind === SESSION_KIND ? (input.data as { task: string }).task : useAgents.getState().docked;
+  if (input?.kind === SESSION_KIND) return (input.data as { task: string }).task;
+  if (input?.kind === HOME_KIND) return HOME;
+  const { docked, homeOpen } = useAgents.getState();
+  return docked ?? (homeOpen ? HOME : null);
 }
 
 function chatWidthAction(id: string, title: string, width: ChatWidth, icon: IconName): Action {
@@ -202,10 +206,11 @@ function chatWidthAction(id: string, title: string, width: ChatWidth, icon: Icon
     icon,
     when: "projectOpen",
     keywords: ["chat", "conversation", "width", "column", "layout"],
-    enabled: ({ arg }) => !!actionTask(arg),
+    enabled: ({ arg }) => !!widthTarget(arg),
     run: ({ arg }) => {
-      const task = actionTask(arg);
-      if (task) setChatWidth(task, width);
+      const target = widthTarget(arg);
+      if (target === HOME) setDefaultChatWidth(width);
+      else if (target) setChatWidth(target, width);
     },
   };
 }

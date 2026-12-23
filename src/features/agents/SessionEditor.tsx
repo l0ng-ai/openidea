@@ -10,7 +10,6 @@ import { usePaneShown, type EditorInput } from "@/workbench/contributions";
 import clsx from "clsx";
 import {
   type ComponentProps,
-  type RefObject,
   Fragment,
   useCallback,
   useContext,
@@ -48,6 +47,7 @@ import { QuestionCard, type QuestionAnswer } from "./session/QuestionForm";
 import { SessionComposer } from "./session/SessionComposer";
 import { SessionHeader } from "./session/SessionHeader";
 import { useChatWidth } from "./chatWidth";
+import { usePanelWidth } from "./usePanelWidth";
 import { Stream } from "./session/Stream";
 import { openSessionUsage, useObservabilityUi } from "./observabilityModel";
 import {
@@ -107,44 +107,6 @@ function syncSessionBreakpoints(el: HTMLElement, width: number) {
   }
 }
 
-/**
- * Marks a session no wider than the Normal column, where every chat width looks the same. The
- * column is themeable, so it is read rather than listed in `SESSION_WIDTH_BREAKPOINTS`.
- */
-function syncWithinNormalWidth(el: HTMLElement, width: number) {
-  if (width <= 0) return;
-  const column = /^([\d.]+)px$/.exec(getComputedStyle(el).getPropertyValue("--agent-conversation-width").trim());
-  el.toggleAttribute("data-within-normal-width", !!column && width <= Number(column[1]));
-}
-
-function useSessionBreakpoints(ref: RefObject<HTMLDivElement | null>, active: boolean) {
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el || !active) return;
-    const sync = (width: number) => {
-      syncSessionBreakpoints(el, width);
-      syncWithinNormalWidth(el, width);
-    };
-    sync(el.clientWidth);
-    // A theme may change the Normal column without resizing the session.
-    const theme = new MutationObserver(() => syncWithinNormalWidth(el, el.clientWidth));
-    theme.observe(el.ownerDocument.documentElement, {
-      attributes: true,
-      attributeFilter: ["data-theme", "data-plugin-theme"],
-    });
-    if (typeof ResizeObserver === "undefined") return () => theme.disconnect();
-    const ro = new ResizeObserver((entries) => {
-      const width = entries[entries.length - 1]?.contentBoxSize?.[0]?.inlineSize ?? el.clientWidth;
-      sync(width);
-    });
-    ro.observe(el);
-    return () => {
-      theme.disconnect();
-      ro.disconnect();
-    };
-  }, [ref, active]);
-}
-
 function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   // A kept-alive tab stays mounted behind the shown one: it isn't read there, nor searched.
   const shown = usePaneShown();
@@ -196,7 +158,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const chosenWidth = useChatWidth(task);
   const chatWidth = phone ? (fitWindowWidth ? "full" : "normal") : chosenWidth;
   const sessionRoot = useRef<HTMLDivElement>(null);
-  useSessionBreakpoints(sessionRoot, shown && !!task);
+  usePanelWidth(sessionRoot, shown && !!task, syncSessionBreakpoints);
   const { fontZoom, zoomStyle, customChat, indicator } = useAgentFontZoomSurface(
     sessionRoot,
     sessionKey(id),

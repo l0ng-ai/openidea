@@ -3195,7 +3195,7 @@
   display: flex;
   align-items: center;
 }
-.session[data-within-normal-width] .chatWidthActions {
+[data-within-normal-width] .chatWidthActions {
   display: none;
 }
 

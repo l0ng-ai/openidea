@@ -25,8 +25,17 @@
   flex-direction: column;
   gap: var(--space-2);
 }
+.wideWidth .inner {
+  width: min(max(var(--agent-conversation-width), var(--agent-conversation-width-wide)), 100%);
+}
 .fitWidth .inner {
   width: 100%;
+}
+/* Where a conversation has them in its header. */
+.widthActions {
+  position: absolute;
+  top: var(--space-1);
+  right: var(--space-3);
 }
 .hero {
   display: flex;

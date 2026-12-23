@@ -872,6 +872,46 @@ test("each chat keeps the width chosen in its header, and new chats take the las
   await expect(widthButton(page, "Normal Width")).toHaveAttribute("aria-pressed", "true");
 });
 
+test("the New Task page sets the width of the next chat only", async ({ page }) => {
+  await page.setViewportSize({ width: 2400, height: 900 });
+  await openChats(page);
+  await page.evaluate(async () => {
+    const storePath = "/src/features/agents/store.ts";
+    (await import(storePath)).openHome();
+  });
+  const home = page.locator("[class*='_home_']:visible");
+  const button = (name: string) => home.getByRole("button", { name, exact: true });
+  const box = home.locator("[class*='_inner_']");
+  const width = async () => Math.round((await box.boundingBox())!.width);
+  await expect(button("Normal Width")).toHaveAttribute("aria-pressed", "true");
+  expect(await width()).toBe(680);
+  await button("Full Width").click();
+  await expect.poll(width).toBeGreaterThan(1350);
+  await button("Wide").click();
+  await expect(button("Wide")).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(width).toBe(1300);
+
+  // Without an argument, as from Find Action or a shortcut, the action is about this page too.
+  const run = (id: string) =>
+    page.evaluate(async (id) => {
+      const actionsPath = "/src/platform/actions.ts";
+      await (await import(actionsPath)).executeAction(id);
+    }, id);
+  await run("agents.chatWidthNormal");
+  await expect.poll(width).toBe(680);
+  await run("agents.chatWidthWide");
+  await expect.poll(width).toBe(1300);
+
+  await page.setViewportSize({ width: 1000, height: 900 });
+  await expect(button("Wide")).toBeHidden();
+  await page.setViewportSize({ width: 2400, height: 900 });
+
+  await showChat(page, "next");
+  await expect.poll(() => columnWidth(page)).toBe(1300);
+  await showChat(page, "t1");
+  await expect.poll(() => columnWidth(page)).toBe(900);
+});
+
 test("hides the chat width buttons in a panel no wider than the normal column", async ({ page }) => {
   await page.setViewportSize({ width: 1800, height: 900 });
   await openChats(page);

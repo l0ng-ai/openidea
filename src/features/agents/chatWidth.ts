@@ -44,6 +44,16 @@ function update(change: (widths: ChatWidths) => ChatWidths) {
   save(STORAGE_KEY, next);
 }
 
+/** The width a chat created now would get. */
+export function defaultChatWidth({ defaults }: ChatWidths, fitWindowWidth: boolean): ChatWidth {
+  return defaults.at(-1)?.width ?? (fitWindowWidth ? "full" : "normal");
+}
+
+export function useDefaultChatWidth(): ChatWidth {
+  const { fitWindowWidth } = useAgentSettings();
+  return useChatWidths((widths) => defaultChatWidth(widths, fitWindowWidth));
+}
+
 /** The chat's own width, else the default when it was created, else the setting. */
 export function resolveChatWidth(
   { byTask, defaults }: ChatWidths,
@@ -66,11 +76,19 @@ export function useChatWidth(task: AgentTask | undefined): ChatWidth {
   return useChatWidths((widths) => resolveChatWidth(widths, task ?? { id: "", createdMs: null }, fitWindowWidth));
 }
 
+const withDefault = (defaults: ChatWidths["defaults"], width: ChatWidth) =>
+  defaults.at(-1)?.width === width ? defaults : [...defaults, { width, sinceMs: Date.now() }];
+
+/** Sets the default for chats created from now on, without changing any chat. */
+export function setDefaultChatWidth(width: ChatWidth) {
+  update(({ byTask, defaults }) => ({ byTask, defaults: withDefault(defaults, width) }));
+}
+
 /** Sets the width of one chat, and the default for chats created from now on. */
 export function setChatWidth(taskId: string, width: ChatWidth) {
   update(({ byTask, defaults }) => ({
     byTask: { ...byTask, [taskId]: width },
-    defaults: defaults.at(-1)?.width === width ? defaults : [...defaults, { width, sinceMs: Date.now() }],
+    defaults: withDefault(defaults, width),
   }));
 }
 

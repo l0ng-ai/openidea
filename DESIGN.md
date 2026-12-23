@@ -226,7 +226,7 @@ Spacing follows a 4px grid (`--space-0-5` to `--space-4`, 2–16px). It is used 
 
 **Compact mode** (`data-compact`) is a full variant, not an afterthought. Rows drop to 22px, fields and buttons to 24px, the titlebar and headers to 32px, the status bar to 24px, the island gap to 4px and island corners to 8px, and chrome text gets 1px smaller. Every layout must hold in both modes.
 
-The app is a desktop window. It is never a scrolling page: the document never scrolls, and every scroll region is its own scroller inside an island. Dialogs open about 10vh from the top and below the titlebar. Wide reading surfaces, such as an agent conversation, cap their width (900px) inside the island. A chat offers three column widths in its header: Normal (900px, the default), Wide (1300px) and Full (the whole panel).
+The app is a desktop window. It is never a scrolling page: the document never scrolls, and every scroll region is its own scroller inside an island. Dialogs open about 10vh from the top and below the titlebar. Wide reading surfaces, such as an agent conversation, cap their width (900px) inside the island. A chat offers three column widths in its header: Normal (900px, the default), Wide (1300px) and Full (the whole panel). The New Task page has the same choice for the next chat.
 
 ## Elevation & Depth
 
