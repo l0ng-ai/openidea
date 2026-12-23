@@ -220,6 +220,10 @@ impl Launcher for MockLauncher {
     ) -> Result<Peer, LaunchError> {
         let state = self.state(&config.name);
         if state.missing.load(Ordering::SeqCst) {
+            let gate = state.launch_gate.lock().take();
+            if let Some(gate) = gate {
+                gate.hold();
+            }
             return Err(LaunchError::Missing);
         }
         let launch = state.launches.fetch_add(1, Ordering::SeqCst) + 1;
@@ -238,6 +242,10 @@ impl Launcher for MockLauncher {
             gate.hold();
         }
         Ok(client)
+    }
+
+    fn available(&self, config: &LanguageServerConfig, _root: &Path) -> bool {
+        !self.state(&config.name).missing.load(Ordering::SeqCst)
     }
 }
 
@@ -14352,6 +14360,336 @@ async fn linked_maven_projects_side_by_side_share_one_java_analyzer() {
         assert_eq!(h.mgr.servers().len(), expected);
         h.mgr.shutdown_all().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn linking_maven_projects_replaces_their_own_java_analyzers() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    let dirs = ["app", "framework", "tools"].map(|n| h.root.join(n));
+    let files = java_projects(&dirs, 3);
+    let docs: Vec<_> = files.iter().map(|_| DocId::next()).collect();
+    for (doc, file) in docs.iter().zip(&files) {
+        h.mgr.did_open(*doc, file, &h.lang, 1, "class Main {}");
+    }
+    let state = h.launcher.state("java-analyzer");
+    eventually(|| h.mgr.servers().iter().filter(|s| s.status == ServerStatus::Ready).count() == 3).await;
+    // An edit that isn't saved.
+    let edited = "class Main { int x; }";
+    h.mgr.did_change(docs[0], 2, &[change(rng(0, 12, 0, 12), " int x; ")], &|| unreachable!());
+    let roots = || {
+        let mut roots: Vec<PathBuf> = h.mgr.servers().iter().map(|s| s.root.clone().into()).collect();
+        roots.sort();
+        roots
+    };
+    let id_of = |root: &Path| h.mgr.servers().iter().find(|s| *s.root == *root).map(|s| s.id);
+    let tools = id_of(&dirs[2]);
+
+    // One linked project has nobody to share with.
+    h.mgr.set_linked_build_roots(dirs[..1].to_vec());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(roots(), dirs);
+    assert_eq!(state.requested("initialize").len(), 3);
+
+    // The linked two move to one server with their unsaved text; the third keeps its own.
+    h.mgr.set_linked_build_roots(dirs[..2].to_vec());
+    eventually(|| roots() == [h.root.clone(), dirs[2].clone()]).await;
+    eventually(|| notified_for(&state, &files[0], "textDocument/didOpen") == 2).await;
+    eventually(|| notified_for(&state, &files[1], "textDocument/didOpen") == 2).await;
+    let reopened = state.notified("textDocument/didOpen");
+    let reopened = reopened.iter().rfind(|v| v["textDocument"]["uri"] == uri_of(&files[0])).unwrap();
+    assert_eq!(reopened["textDocument"]["text"], edited);
+    assert_eq!(notified_for(&state, &files[2], "textDocument/didOpen"), 1);
+    assert_eq!(id_of(&dirs[2]), tools);
+
+    // A project that joins later leaves the shared server running.
+    let shared = id_of(&h.root);
+    h.mgr.set_linked_build_roots(dirs.to_vec());
+    eventually(|| roots() == [h.root.clone()]).await;
+    eventually(|| notified_for(&state, &files[2], "textDocument/didOpen") == 2).await;
+    assert_eq!(id_of(&h.root), shared);
+    assert_eq!(notified_for(&state, &files[0], "textDocument/didOpen"), 2);
+
+    // One that leaves gets its own; the others still share the running one.
+    let started = state.requested("initialize").len();
+    h.mgr.set_linked_build_roots(dirs[..2].to_vec());
+    eventually(|| roots() == [h.root.clone(), dirs[2].clone()]).await;
+    eventually(|| notified_for(&state, &files[2], "textDocument/didOpen") == 3).await;
+    assert_eq!(id_of(&h.root), shared);
+    assert_eq!(state.requested("initialize").len(), started + 1);
+    assert_eq!(notified_for(&state, &files[0], "textDocument/didOpen"), 2);
+
+    // Unlinked: each has its own again and nothing stays on the shared one.
+    h.mgr.set_linked_build_roots(vec![]);
+    eventually(|| roots() == dirs).await;
+    eventually(|| files.iter().all(|f| notified_for(&state, f, "textDocument/didOpen") == 3)).await;
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn linking_maven_projects_leaves_unrelated_java_analyzers_alone() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    let dirs = ["app", "framework", "stopped", "tools"].map(|n| h.root.join(n));
+    let files = java_projects(&dirs, 4);
+    for file in &files {
+        h.mgr.did_open(DocId::next(), file, &h.lang, 1, "class Main {}");
+    }
+    // A library source: no project of its own, served by whichever server runs.
+    let outside = tempfile::tempdir().unwrap();
+    let library = ide_core::canonicalize(outside.path()).unwrap().join("Library.java");
+    std::fs::write(&library, "class Library {}").unwrap();
+    let ready = || h.mgr.servers().iter().filter(|s| s.status == ServerStatus::Ready).count();
+    eventually(|| ready() == 4).await;
+    let library_doc = DocId::next();
+    h.mgr.did_open(library_doc, &library, &h.lang, 1, "class Library {}");
+    let state = h.launcher.state("java-analyzer");
+    let id_of = |root: &Path| h.mgr.servers().iter().find(|s| *s.root == *root).map(|s| s.id);
+    assert_eq!(h.mgr.document_servers(library_doc), [id_of(&dirs[0]).unwrap()]);
+    h.mgr.stop(id_of(&dirs[2]).unwrap()).await.unwrap();
+    let tools = id_of(&dirs[3]);
+
+    h.mgr.set_linked_build_roots(dirs[..2].to_vec());
+    eventually(|| id_of(&h.root).is_some() && id_of(&dirs[0]).is_none() && id_of(&dirs[1]).is_none()).await;
+    eventually(|| ready() == 2).await;
+    h.mgr.reconfigure().await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Four, and the shared one: the stopped server stays down, the other keeps running.
+    assert_eq!(state.requested("initialize").len(), 5);
+    assert_eq!(id_of(&dirs[3]), tools);
+    // The library source follows the project it was opened from.
+    assert_eq!(h.mgr.document_servers(library_doc), [id_of(&h.root).unwrap()]);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_java_analyzer_with_only_library_sources_open_outlives_unlinking() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    let dirs = ["app", "framework"].map(|n| h.root.join(n));
+    let files = java_projects(&dirs, 2);
+    h.mgr.set_linked_build_roots(dirs.to_vec());
+    let project_doc = DocId::next();
+    h.mgr.did_open(project_doc, &files[0], &h.lang, 1, "class Main {}");
+    eventually(|| h.mgr.servers().iter().any(|s| s.status == ServerStatus::Ready)).await;
+    let outside = tempfile::tempdir().unwrap();
+    let library = ide_core::canonicalize(outside.path()).unwrap().join("Library.java");
+    std::fs::write(&library, "class Library {}").unwrap();
+    let library_doc = DocId::next();
+    h.mgr.did_open(library_doc, &library, &h.lang, 1, "class Library {}");
+    h.mgr.did_close(project_doc);
+    let server = h.mgr.document_servers(library_doc);
+
+    h.mgr.set_linked_build_roots(vec![]);
+    h.mgr.reconfigure().await;
+    assert_eq!(h.mgr.document_servers(library_doc), server);
+    assert!(h.launcher.state("java-analyzer").requested("shutdown").is_empty());
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn linking_a_maven_project_keeps_what_the_shared_java_analyzer_reported() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    let dirs = ["app", "framework", "tools"].map(|n| h.root.join(n));
+    let files = java_projects(&dirs, 3);
+    let ready = || h.mgr.servers().iter().filter(|s| s.status == ServerStatus::Ready).count();
+    let state = h.launcher.state("java-analyzer");
+    let file = files[2].clone();
+    let publish = |peer: &Peer, message: &str| {
+        let diagnostics =
+            json!([{ "range": {"start":{"line":0,"character":0},"end":{"line":0,"character":5}}, "message": message }]);
+        let params = json!({ "uri": uri_of(&file), "diagnostics": diagnostics });
+        peer.notify("textDocument/publishDiagnostics", params).unwrap();
+    };
+    let reported = || {
+        let events = h.events.lock();
+        let last = events.iter().rev().find_map(|e| match e {
+            IdeEvent::Diagnostics { path, items, .. } if **path == *file => {
+                Some(items.iter().map(|d| d.message.clone()).collect::<Vec<_>>())
+            }
+            _ => None,
+        });
+        last.unwrap_or_default()
+    };
+    h.mgr.set_linked_build_roots(dirs[..2].to_vec());
+    h.mgr.did_open(DocId::next(), &files[2], &h.lang, 1, "class Main {}");
+    eventually(|| ready() == 1).await;
+    publish(&state.peer(), "own");
+    eventually(|| reported() == ["own"]).await;
+    h.mgr.did_open(DocId::next(), &files[0], &h.lang, 1, "class Main {}");
+    eventually(|| ready() == 2).await;
+    // The shared server reports the file before its own server has stopped.
+    publish(&state.peer(), "shared");
+    eventually(|| reported() == ["shared"]).await;
+
+    h.mgr.set_linked_build_roots(dirs.to_vec());
+    eventually(|| ready() == 1 && h.mgr.servers().len() == 1).await;
+    eventually(|| reported() == ["shared"]).await;
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_classpath_request_waits_for_the_java_analyzer_that_takes_over() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    let dirs = ["app", "framework"].map(|n| h.root.join(n));
+    let files = java_projects(&dirs, 2);
+    let state = h.launcher.state("java-analyzer");
+    state.respond("java-analyzer/projectClasspath", json!({ "classPaths": ["/classes"] }));
+    let gate = Arc::new(Gate::default());
+    *state.initialize_gate.lock() = Some(gate.clone());
+    let query = tokio::spawn({
+        let (mgr, file) = (h.mgr.clone(), files[0].clone());
+        async move { mgr.java_server_classpath(&file, false, &Default::default()).await }
+    });
+    eventually(|| gate.entered()).await;
+    h.mgr.set_linked_build_roots(dirs.to_vec());
+    eventually(|| !h.mgr.servers().iter().any(|s| *s.root == *dirs[0])).await;
+    gate.open();
+    let found = tokio::time::timeout(Duration::from_secs(10), query).await.unwrap().unwrap().unwrap();
+    assert_eq!(found.unwrap().classpath.class_paths, ["/classes"]);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_classpath_request_ends_when_the_opened_folder_is_gone() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    std::fs::remove_dir_all(&h.root).unwrap();
+    let cancel = ide_core::CancellationToken::new();
+    let query = tokio::spawn({
+        let (mgr, file, cancel) = (h.mgr.clone(), h.root.join("Main.java"), cancel.clone());
+        async move { mgr.java_server_classpath(&file, false, &cancel).await }
+    });
+    let found = tokio::time::timeout(Duration::from_secs(5), query).await;
+    cancel.cancel();
+    assert_eq!(found.expect("still waiting").unwrap().unwrap(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn debug_uses_jdtls_when_linking_replaces_a_missing_java_analyzer() {
+    let servers = [("java-analyzer", incremental_caps()), ("jdtls", incremental_caps())];
+    let h = harness_configured("java", "java", &servers, |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+        cfg.fallback = cfg.name == "jdtls";
+    });
+    let dirs = ["app", "framework"].map(|n| h.root.join(n));
+    let files = java_projects(&dirs, 2);
+    let state = h.launcher.state("java-analyzer");
+    state.missing.store(true, Ordering::SeqCst);
+    let gate = Arc::new(Gate::default());
+    *state.launch_gate.lock() = Some(gate.clone());
+    let debug = tokio::spawn({
+        let (mgr, file) = (h.mgr.clone(), files[0].clone());
+        async move { mgr.java_debug_uses_analyzer(&file).await }
+    });
+    eventually(|| gate.entered()).await;
+    h.mgr.set_linked_build_roots(dirs.to_vec());
+    let uses_analyzer = tokio::time::timeout(Duration::from_secs(10), debug).await;
+    gate.open();
+    assert!(!uses_analyzer.unwrap().unwrap().unwrap());
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restarting_a_java_analyzer_that_linking_replaces_is_not_a_failure() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    let dirs = ["app", "framework"].map(|n| h.root.join(n));
+    let files = java_projects(&dirs, 2);
+    h.mgr.did_open(DocId::next(), &files[0], &h.lang, 1, "class Main {}");
+    eventually(|| h.mgr.servers().iter().any(|s| s.status == ServerStatus::Ready)).await;
+    let gate = Arc::new(Gate::default());
+    *h.launcher.state("java-analyzer").initialize_gate.lock() = Some(gate.clone());
+    let own = h.mgr.servers()[0].id;
+    let restart = tokio::spawn({
+        let mgr = h.mgr.clone();
+        async move { mgr.restart(own).await }
+    });
+    eventually(|| gate.entered()).await;
+    h.mgr.set_linked_build_roots(dirs.to_vec());
+    eventually(|| !h.mgr.servers().iter().any(|s| s.id == own)).await;
+    gate.open();
+    tokio::time::timeout(Duration::from_secs(10), restart).await.unwrap().unwrap().unwrap();
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restarting_a_java_analyzer_whose_folder_goes_away_is_a_failure() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    let dir = h.root.join("app");
+    let files = java_projects(std::slice::from_ref(&dir), 1);
+    h.mgr.did_open(DocId::next(), &files[0], &h.lang, 1, "class Main {}");
+    eventually(|| h.mgr.servers().iter().any(|s| s.status == ServerStatus::Ready)).await;
+    let state = h.launcher.state("java-analyzer");
+    let gate = Arc::new(Gate::default());
+    *state.initialize_gate.lock() = Some(gate.clone());
+    let own = h.mgr.servers()[0].id;
+    let restart = tokio::spawn({
+        let mgr = h.mgr.clone();
+        async move { mgr.restart(own).await }
+    });
+    eventually(|| gate.entered()).await;
+    std::fs::remove_dir_all(&dir).unwrap();
+    state.peer.lock().take().unwrap().kill();
+    let restarted = tokio::time::timeout(Duration::from_secs(10), restart).await;
+    gate.open();
+    assert!(restarted.unwrap().unwrap().is_err());
+    assert!(!h.mgr.servers().iter().any(|s| s.id == own));
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unlinking_a_workspace_member_keeps_the_members_own_java_analyzers() {
+    // Members are content roots: linked or not, each is served from its own folder.
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into(), "build.xml".into()];
+    });
+    let members = ["a", "b"].map(|n| h.root.join(n));
+    let files = java_projects(&members, 0);
+    h.mgr.set_content_roots(members.to_vec());
+    h.mgr.set_linked_build_roots(members.to_vec());
+    for file in &files {
+        h.mgr.did_open(DocId::next(), file, &h.lang, 1, "class Main {}");
+    }
+    let state = h.launcher.state("java-analyzer");
+    eventually(|| state.requested("initialize").len() == 2).await;
+    h.mgr.set_linked_build_roots(members[..1].to_vec());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(state.requested("initialize").len(), 2);
+    assert!(state.requested("shutdown").is_empty());
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn linking_another_maven_project_keeps_the_opened_projects_java_analyzer() {
+    // The opened folder is a Maven project itself: its server already imports the ones inside.
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    let dirs = [h.root.clone(), h.root.join("a"), h.root.join("b")];
+    let files = java_projects(&dirs, 3);
+    h.mgr.set_linked_build_roots(dirs[..2].to_vec());
+    h.mgr.did_open(DocId::next(), &files[0], &h.lang, 1, "class Main {}");
+    let state = h.launcher.state("java-analyzer");
+    eventually(|| state.requested("initialize").len() == 1).await;
+    h.mgr.set_linked_build_roots(dirs.to_vec());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    h.mgr.set_linked_build_roots(dirs[..2].to_vec());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(state.requested("initialize").len(), 1);
+    assert!(state.requested("shutdown").is_empty());
+    h.mgr.shutdown_all().await;
 }
 
 /// Two workspace projects with a `Main.java`; those in `poms` have a `pom.xml`, the others a `build.xml`.

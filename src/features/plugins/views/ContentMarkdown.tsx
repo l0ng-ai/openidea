@@ -26,9 +26,9 @@ export function ContentMarkdown({ text, label }: { text: string; label: string }
   const onClick = (e: MouseEvent) => {
     const a = (e.target as HTMLElement).closest("a");
     if (!a) return;
-    // Web links open in the browser; relative ones have nothing to open and must not navigate the app's page.
+    // Web links open via handlers or browser; relative ones have nothing to open and must not navigate the app's page.
     e.preventDefault();
-    void openExternalUrl(a.getAttribute("href") ?? "");
+    void openExternalUrl(a.getAttribute("href") ?? "", { allowHandlers: true });
   };
   return (
     <div
