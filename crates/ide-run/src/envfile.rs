@@ -53,8 +53,10 @@ fn parse_with_keys(
 }
 
 /// The body of a quoted value up to the closing `quote`, which may be on a later line.
-fn quoted<'a>(first: &str, quote: char, lines: &mut impl Iterator<Item = &'a str>) -> Option<String> {
+/// Without one, `lines` stays where it was.
+fn quoted(first: &str, quote: char, lines: &mut std::str::Lines<'_>) -> Option<String> {
     let mut text = first.to_owned();
+    let mut rest = lines.clone();
     loop {
         let mut escaped = false;
         for (i, c) in text.char_indices() {
@@ -63,12 +65,13 @@ fn quoted<'a>(first: &str, quote: char, lines: &mut impl Iterator<Item = &'a str
                 continue;
             }
             if c == quote && !escaped {
+                *lines = rest;
                 return Some(text[..i].to_owned());
             }
             escaped = false;
         }
         text.push('\n');
-        text.push_str(lines.next()?);
+        text.push_str(rest.next()?);
     }
 }
 
@@ -287,6 +290,22 @@ mod tests {
         assert_eq!(get("UNICODE"), Some("éü"));
         assert_eq!(get("SINGLE"), Some("${PORT:-3000}"));
         assert_eq!(get("QUOTED"), Some("\"3000\""));
+    }
+
+    #[test]
+    fn an_unclosed_quote_keeps_the_variables_below() {
+        let cases = [
+            ("A=\"x $BASE\nB=2\n\n# comment\nC=3\n", vec![("A", "\"x b"), ("B", "2"), ("C", "3")]),
+            ("A='x $BASE\nB=\"2\"\n", vec![("A", "'x $BASE"), ("B", "2")]),
+            ("A=\"C:\\\\dir\\\"\nB=2\n", vec![("A", "\"C:\\dir\""), ("B", "2")]),
+            ("A=\"1\n2\"\nB='3\n4'\nC=\"5\nD=6\n", vec![("A", "1\n2"), ("B", "3\n4"), ("C", "\"5"), ("D", "6")]),
+            ("A=1\nB=\"", vec![("A", "1"), ("B", "\"")]),
+        ];
+        for (text, expected) in cases {
+            let v = parse(text, &|n| (n == "BASE").then(|| "b".to_owned()));
+            let v: Vec<_> = v.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            assert_eq!(v, expected, "{text:?}");
+        }
     }
 
     #[test]

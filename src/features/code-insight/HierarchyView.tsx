@@ -37,7 +37,7 @@ import {
   prefetchLevel,
   refreshHierarchy,
   noneFoundLabel,
-  openedAt,
+  openedPath,
   setDirection,
   useHierarchy,
   type HierarchyNode,
@@ -295,15 +295,15 @@ export function HierarchyView() {
   }, [scope, t]);
 
   const sortAlphabetically = useHierarchyOptions((s) => s.sortAlphabetically);
-  const openedPath = root && openedAt(root).path;
+  const currentFile = root && openedPath(root);
   const filterLevel = useCallback(
     (list: readonly HierarchyNode[] | undefined): readonly HierarchyNode[] | undefined => {
       if (!list || scope === "all") return list;
-      return list.filter((node) => matchesHierarchyScope(scope, node.item.path, scopeCtx, openedPath));
+      return list.filter((node) => matchesHierarchyScope(scope, node.item.path, scopeCtx, currentFile));
     },
     // `attachedRoots` updates attached-project root matching inside `matchesHierarchyScope`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [scope, scopeCtx, openedPath, attachedRoots],
+    [scope, scopeCtx, currentFile, attachedRoots],
   );
   const getChildren = useCallback(
     (n: Node): Node[] | undefined => {

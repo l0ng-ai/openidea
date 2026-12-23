@@ -91,6 +91,63 @@ describe("Enter after /**", () => {
     );
   });
 
+  it.each([
+    [
+      "php",
+      "function wrap(string $s, string $open = '(', string $close = ')'): string {}",
+      ["@param string $s", "@param string $open", "@param string $close", "@return string"],
+    ],
+    [
+      "php",
+      "function f(int $a, // the first (of two\n  int $b): int {}",
+      ["@param int $a", "@param int $b", "@return int"],
+    ],
+    ["javascript", 'function f(a = ")", b = 1) {}', ["@param {string} a", "@param {number} b"]],
+    ["typescript", "function f(a: string /* :) */, b = '}'): string {", ["@param a", "@param b", "@returns"]],
+    ["javascript", 'function f(re = /[/"]/, b = "x") {}', ["@param re", "@param {string} b"]],
+    ["javascript", "function f(url, re = /^https?:\\/\\//) {}", ["@param url", "@param re"]],
+    [
+      "typescript",
+      "constructor(\n  /** The indent (columns), if any. */\n  readonly indent: number,\n  // Its text.\n  text: string,\n) {",
+      ["@param indent", "@param text"],
+    ],
+    [
+      "javascript",
+      'function f(cb = (s) => /"/.test(s), res = [/"/, /x/], b = "x") {}',
+      ["@param cb", "@param {Array} res", "@param {string} b"],
+    ],
+    [
+      "javascript",
+      "function f(a) { g('x'/* one */, 1); if (a) return a; h('y'/* two */, 2); }",
+      ["@param a", "@returns"],
+    ],
+    ["java", 'int f(@Named(")") int a, /* in, ms */ int b) {', ["@param a", "@param b", "@return"]],
+    [
+      "java",
+      '@Operation(description = """\n  See "[docs](https://example.com)".\n  """)\nint f(int a) {',
+      ["@param a", "@return"],
+    ],
+    [
+      "cpp",
+      "int f(char open = '(', int n = 1'000, int m = 2'000);",
+      ["@param open", "@param n", "@param m", "@return"],
+    ],
+    ["cpp", 'void f(const char *q = R"x(")")x", int n = 0);', ["@param q", "@param n"]],
+    ["cpp", "void f(const Event /*event*/, unsigned int /*flags*/ = 0, const char /*buf*/[16]) {", []],
+    ["c", "void f(int a, // in\n  int b // out (may be 0)\n);", ["@param a", "@param b"]],
+  ])("reads no brackets or commas inside literals and comments of a %s signature: %s", (language, code, tags) => {
+    expect(enter(`/**|\n${code}`, language).text).toBe(
+      `/**\n * |\n${tags.map((t) => ` * ${t}\n`).join("")} */\n${code}`,
+    );
+  });
+
+  it("lists nothing when another comment comes first", () => {
+    for (const comment of ["/** Adds. */", "// Adds."])
+      expect(enter(`/**|\n\n${comment}\nfunction f(a) {}`, "javascript").text).toBe(
+        `/**\n * |\n */\n\n${comment}\nfunction f(a) {}`,
+      );
+  });
+
   it("only breaks the line in an existing doc block, after other text, or without /* */ comments", () => {
     expect(enter("/**|\n * old\n */\nfunction f() {}").handled).toBe(false);
     expect(enter("$a = 1; /**|").handled).toBe(false);

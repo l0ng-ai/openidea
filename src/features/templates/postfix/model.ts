@@ -8,6 +8,8 @@ import type { EditorState } from "@codemirror/state";
 import { TS_LANGS } from "../live/builtins";
 import type { TemplateVariable } from "../live/model";
 import { charAround } from "@/platform/codePoints";
+import { suggestVariableName } from "../editorContext";
+import { goErrorReturn } from "./goErrors";
 
 export interface PostfixTemplate {
   /** Stable id: `<lang group>.<key>`. */
@@ -26,6 +28,8 @@ export interface PostfixTemplate {
    * (IDEA's `.var` is Introduce Variable); `body` remains for when it isn't available.
    */
   action?: string;
+  /** More fixed variables, from the expression and the code around it (`at`; absent in the Settings preview). */
+  values?: (expression: string, at?: { state: EditorState; pos: number }) => Record<string, string>;
 }
 
 const NAME: TemplateVariable = { name: "NAME", expression: "suggestVariableName()", defaultValue: '"value"' };
@@ -186,6 +190,23 @@ const python = set(
   ],
 );
 
+const goReturn = (error: string, at?: { state: EditorState; pos: number }) =>
+  at ? goErrorReturn(at.state, at.pos, error) : `return ${error}`;
+
+/** `T{}.f()` in an `if` header needs parentheses, or Go reads its `{` as the start of the block. */
+const inHeader = (expression: string) => (/^[^(]*\{/.test(expression) ? `(${expression})` : expression);
+
+/** GoLand's `.rr` / `.reterr`: checks an error variable as is, and any other expression through a new `err`. */
+const returnError: Omit<Def, "key"> = {
+  description: "if err != nil { return err }",
+  body: "if $ERROR$ != nil {\n\t$RETURN$\n}$END$",
+  statement: true,
+  values: (expression, at) =>
+    /^[\p{L}_][\p{L}\p{N}_]*$/u.test(expression)
+      ? { ERROR: expression, RETURN: goReturn(expression, at) }
+      : { ERROR: `err := ${inHeader(expression)}; err`, RETURN: goReturn("err", at) },
+};
+
 const go = set(
   "go",
   ["go"],
@@ -204,6 +225,13 @@ const go = set(
       variables: [{ name: "ITEM", defaultValue: '"v"' }],
     },
     {
+      key: "forr",
+      description: "for i, v := range expr",
+      body: "for $I$, $ITEM$ := range $EXPR$ {\n\t$END$\n}",
+      statement: true,
+      variables: [I, { name: "ITEM", defaultValue: '"v"' }],
+    },
+    {
       key: "fori",
       description: "for i := 0; i < expr; i++",
       body: "for $I$ := 0; $I$ < $EXPR$; $I$++ {\n\t$END$\n}",
@@ -212,8 +240,27 @@ const go = set(
     },
     { key: "nn", description: "if expr != nil", body: "if $EXPR$ != nil {\n\t$END$\n}", statement: true },
     { key: "null", description: "if expr == nil", body: "if $EXPR$ == nil {\n\t$END$\n}", statement: true },
+    { key: "notnil", description: "if expr != nil", body: "if $EXPR$ != nil {\n\t$END$\n}", statement: true },
+    { key: "nil", description: "if expr == nil", body: "if $EXPR$ == nil {\n\t$END$\n}", statement: true },
+    { key: "rr", ...returnError },
+    { key: "reterr", ...returnError },
+    {
+      key: "varCheckError",
+      description: "name, err := expr; if err != nil { return err }",
+      body: "$NAME$$ERR$ := $EXPR$\nif err != nil {\n\t$RETURN$\n}$END$",
+      statement: true,
+      variables: [NAME],
+      // `ctx.Err()` is an error itself: its variable is already `err`.
+      values: (expression, at) => ({
+        ERR: suggestVariableName(expression, "go") === "err" ? "" : ", err",
+        RETURN: goReturn("err", at),
+      }),
+    },
+    { key: "panic", description: "panic(expr)", body: "panic($EXPR$)$END$", statement: true },
+    { key: "aappend", description: "expr = append(expr, )", body: "$EXPR$ = append($EXPR$, $END$)", statement: true },
     { key: "par", description: "(expr)", body: "($EXPR$)$END$" },
     { key: "len", description: "len(expr)", body: "len($EXPR$)$END$" },
+    { key: "cap", description: "cap(expr)", body: "cap($EXPR$)$END$" },
   ],
 );
 

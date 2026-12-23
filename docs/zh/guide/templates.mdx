@@ -40,6 +40,8 @@ items.for         →  for (var item : items) { … }
 
 后缀模板支持 JavaScript / TypeScript、Rust、Python、Go、Java 和 Kotlin。常用关键字有 `if`、`else`、`not`、`var`、`return`、`for`、`fori`、`nn`（非空判断）、`null`、`par`（加括号）和 `try`；各语言还有自己的关键字，例如 Rust 的 `match`、`ok`、`some`，Java 和 Kotlin 的 `sout`，Java 的 `opt`、`reqnonnull`、`twr`（try-with-resources）和 `soutv`，Kotlin 的 `when`，JavaScript / TypeScript 和 Python 的 `await`。
 
+在 Go 中，`err.rr`（或 `.reterr`）检查错误并从所在函数返回它，其余返回值使用零值：`if err != nil { return 0, err }`。用在函数调用上时会先声明 `err`。`os.Open(name).varCheckError` 还会为调用的返回值声明一个变量。
+
 在 **设置 › 编辑器 › 常规 › 后缀补全** 中可以开关后缀补全和单个模板，设置是否用 `Tab` 展开，以及是否在补全列表中显示后缀模板。
 
 要添加自己的模板，在那里选择语言后点击 **+**：填写键、描述和模板文本，其中 `$EXPR$` 是点号前的表达式，`$END$` 是光标位置。其他变量（`$NAME$`）会成为要填写的字段；给变量设置 `suggestVariableName()` 之类的表达式即可自动填好。例如，Java 模板 `new` 的文本为 `$EXPR$ $NAME$ = new $EXPR$();$END$`、`NAME` 的表达式为 `suggestVariableName()`，就会把 `Customer.new` 变成 `Customer customer = new Customer();`。自己的模板与内置模板同键时，使用自己的模板。

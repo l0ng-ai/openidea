@@ -19,7 +19,8 @@ import {
 } from "@/editor/navigation/pythonHierarchy";
 import { incompleteNote } from "@/editor/lsp/lsp";
 import { baseName, outlineSignature, overridersInType } from "@/editor/navigation/structureNav";
-import { inForeground, onForeground } from "@/editor/lsp/foreground";
+import { foreground, inForeground, onForeground } from "@/editor/lsp/foreground";
+import { rangeContains } from "@/editor/lsp/positions";
 import { IpcError, call, commands, nextRequestId } from "@/platform/ipc";
 import { toolWindowService } from "@/workbench/contributions";
 import { basename } from "@/platform/project";
@@ -59,7 +60,12 @@ export interface HierarchyRoot {
   method?: string;
   /** The root as it was opened, when the server resolved it to this declaration: requests keep asking there. */
   openedAt?: HierarchyRoot;
+  /** The file it was opened in, when its requests ask in another one: a method called from there. */
+  openedIn?: string;
 }
+
+/** The file `root` was opened in: the scope's current file. */
+export const openedPath = (root: HierarchyRoot) => root.openedIn ?? openedAt(root).path;
 
 /** Where the requests for `root` ask: another project's server may not know what the one asked first does. */
 export const openedAt = (root: HierarchyRoot) => root.openedAt ?? root;
@@ -182,6 +188,7 @@ export function selectHierarchyTab(id: number) {
   const s = useHierarchy.getState();
   const target = s.tabs.find((t) => t.id === id);
   if (id === s.active || !target?.saved) return;
+  lastTurn++;
   cancelInflight();
   const next = target.saved;
   useHierarchy.setState({
@@ -218,6 +225,12 @@ export function pinHierarchyTab(id: number, pinned: boolean) {
   useHierarchy.setState((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, pinned } : t)) }));
 }
 
+/**
+ * A method hierarchy not opened yet gives way to one asked for or shown later, and to closing.
+ * Not `generation`: the shown tree's own reloads bump that too.
+ */
+let lastTurn = 0;
+
 /** Hierarchy requests the current tree still waits for. */
 const inflight = new Set<RequestId>();
 
@@ -229,6 +242,7 @@ function cancelInflight() {
 
 /** The window switched projects: the tree refers to the previous one's documents. */
 export function resetHierarchy() {
+  lastTurn++;
   cancelInflight();
   useHierarchy.setState((s) => ({
     root: null,
@@ -402,7 +416,7 @@ async function loadRootDetail(generation: number, root: HierarchyRoot) {
 /** Loads the root's level. `quiet`: a position without a symbol isn't reported (the caller retries). */
 async function loadRoot(quiet = false): Promise<RootResult> {
   const s = useHierarchy.getState();
-  const root = s.root;
+  let root = s.root;
   if (!root) return "stale";
   const generation = s.generation + 1;
   cancelInflight();
@@ -417,6 +431,11 @@ async function loadRoot(quiet = false): Promise<RootResult> {
     expanded: [ROOT_ID],
   });
   try {
+    if (s.mode === "method" && !root.method) {
+      root = await methodRoot(root);
+      if (useHierarchy.getState().generation !== generation) return "stale";
+      useHierarchy.setState({ root });
+    }
     const opened = openedAt(root);
     const {
       root: called,
@@ -773,28 +792,63 @@ export function expandAllHierarchy(options: ExpandAllOptions = {}): Promise<void
 
 const METHODS = new Set<SymbolKind>(["method"]);
 
-/** The method at (or around) the caret and the type declaring it, from the document's outline. */
-async function methodRoot(c: CaretContext): Promise<HierarchyRoot | null> {
-  try {
-    const outline = await call(commands.docOutline(c.doc));
-    const method = enclosingDeclaration(outline, { line: c.line, col: c.col }, METHODS);
-    if (!method) return null;
-    const type = enclosingDeclaration(outline, method.selection_range.start, TYPES);
-    if (!type) return null;
-    const at = type.selection_range.start;
-    return { name: type.name, path: c.path, line: at.line, col: at.col, method: outlineSignature(method) };
-  } catch {
-    return null;
-  }
+/** The method at (or around) `pos` and the type declaring it, from the document's outline. */
+async function declaredMethod(path: string, doc: number, pos: Pos) {
+  const outline = await call(commands.docOutline(doc));
+  const method = enclosingDeclaration(outline, pos, METHODS);
+  const type = method && enclosingDeclaration(outline, method.selection_range.start, TYPES);
+  if (!type) return null;
+  const at = type.selection_range.start;
+  const root: HierarchyRoot = {
+    name: type.name,
+    path,
+    line: at.line,
+    col: at.col,
+    method: outlineSignature(method),
+  };
+  return { root, named: rangeContains(method.selection_range, pos) };
 }
 
 /**
- * IDEA's Method Hierarchy: the class hierarchy of the method's class, subtypes first, each class
- * marked by whether it defines the method or inherits it.
+ * IDEA's Method Hierarchy is the class hierarchy of the method's class, subtypes first, each class marked by
+ * whether it defines the method or inherits it. The method is the one `asked` is on, declared or called, else
+ * the one around it.
  */
-async function showMethodHierarchy(c: CaretContext) {
+async function methodRoot(asked: HierarchyRoot): Promise<HierarchyRoot> {
+  const pos = { line: asked.line, col: asked.col };
+  return withDocument(asked.path, async (doc) => {
+    const around = await declaredMethod(asked.path, doc, pos).catch(() => null);
+    if (around?.named) return around.root;
+    try {
+      const [target] = await foreground(() => lspRequest(() => commands.lspGoto(doc, pos, "definition", true)));
+      const called =
+        target && (await withDocument(target.path, (d) => declaredMethod(target.path, d, target.range.start)));
+      if (called?.named) return { ...called.root, openedIn: asked.path };
+    } catch {
+      // No server to resolve the call: the method around it.
+    }
+    if (around) return around.root;
+    throw new IpcError({ kind: "notFound", message: "No type at the caret" });
+  });
+}
+
+/** How long a caret outside every method waits for the server to say it is on a call. */
+const CALLED_METHOD_WAIT_MS = 1000;
+
+async function showMethodHierarchy(c: CaretContext, turn: number) {
   await caretSynced(c);
-  const root = await methodRoot(c);
+  const asked: HierarchyRoot = { name: c.word ?? basename(c.path), path: c.path, line: c.line, col: c.col };
+  const around = await declaredMethod(c.path, c.doc, asked).catch(() => null);
+  // Outside a method there may be none to show: the shown tree stays until one is found.
+  const root = around
+    ? around.named
+      ? around.root
+      : asked
+    : await Promise.race([
+        methodRoot(asked).catch(() => null),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), CALLED_METHOD_WAIT_MS)),
+      ]);
+  if (turn !== lastTurn) return;
   if (!root) {
     hint("No method at the caret to show the method hierarchy of");
     return;
@@ -812,7 +866,8 @@ export async function showHierarchy(mode: HierarchyMode) {
     hint("Open a file to show the hierarchy");
     return;
   }
-  if (mode === "method") return showMethodHierarchy(c);
+  const turn = ++lastTurn;
+  if (mode === "method") return showMethodHierarchy(c, turn);
   openTab();
   const s = useHierarchy.getState();
   const direction = s.mode === mode ? s.direction : mode === "call" ? "incoming" : "outgoing";

@@ -770,6 +770,7 @@ function StageButton({ node, leadSelected }: { node: ChangeNode; leadSelected: b
       title={label}
       size="small"
       className={clsx(styles.stageButton, leadSelected && styles.stageButtonLead)}
+      data-row-action=""
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
@@ -1054,6 +1055,8 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
   const [collapsed, setCollapsed] = useState(() => new Set(loadCollapsed(storageKey)));
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const phone = useFormFactor((s) => s.formFactor === "phone");
+  // A clipped row breaks out on hover to show its whole content, so long-hover tooltips get in the way.
+  const expandOnHover = !phone;
   const treeRef = useRef<TreeHandle>(null);
   const viewRef = useRef<HTMLButtonElement>(null);
   // The modal dialog's tree publishes its own selection; the shared store may hold
@@ -1428,7 +1431,10 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
       >
         <Tree<ChangeNode>
           handleRef={treeRef}
-          horizontalScroll={!phone}
+          horizontalScroll={expandOnHover}
+          flushRows
+          expandOnHover={expandOnHover}
+          rowActionSelector="[data-row-action]"
           roots={roots}
           getKey={(n) => n.key}
           getLabel={nodeText}
@@ -1503,8 +1509,8 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                   n.type === "group" && n.changelist && n.active && styles.activeList,
                 )}
                 style={n.type === "file" && n.kind ? { color: KIND_COLOR[n.kind] } : undefined}
-                {...(n.type === "file" && n.kind && tooltipAttrs(KIND_LABEL[n.kind]))}
-                {...(repo && tooltipAttrs(n.label, undefined, true))}
+                {...(!expandOnHover && n.type === "file" && n.kind && tooltipAttrs(KIND_LABEL[n.kind]))}
+                {...(!expandOnHover && repo && tooltipAttrs(n.label, undefined, true))}
               >
                 {/* Speed-search matches light up as you type (IDEA's speed search);
                     without a query the plain text keeps the row's original DOM. */}
@@ -1598,7 +1604,8 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                 )}
                 {...dnd}
                 {...tooltipAttrs(n.warning)}
-                data-tooltip-clipped={n.type === "file" ? n.relPath : undefined}
+                data-no-tooltip={expandOnHover ? "" : undefined}
+                data-tooltip-clipped={!expandOnHover && n.type === "file" ? n.relPath : undefined}
               >
                 {checkable(n) && (
                   <CheckMark
