@@ -298,6 +298,68 @@ describe("docker run targets", () => {
     expect(fileTargets("/p/README.md", text)).toEqual([]);
   });
 
+  describe("Dockerfile instructions over several lines", () => {
+    /** `line:stage` of every target; the last one ends in `!`. */
+    const stages = (...lines: string[]) =>
+      dockerfileTargets(lines.join("\n")).map(
+        (t) => t.kind === "build" && `${t.line}:${t.stage ?? ""}${t.last ? "!" : ""}`,
+      );
+
+    it("reads a FROM continued on the next line", () => {
+      expect(stages("FROM --platform=$BUILDPLATFORM \\", "  golang:1.27 AS build", "FROM alpine")).toEqual([
+        "0:build",
+        "2:!",
+      ]);
+      expect(stages("FROM golang \\  ", "# the toolchain", "", "  AS build", "FROM alpine")).toEqual([
+        "0:build",
+        "4:!",
+      ]);
+      expect(stages("FROM golang \\\r", "  AS build\r", "FROM alpine\r")).toEqual(["0:build", "2:!"]);
+    });
+
+    it("ignores a FROM that continues another instruction", () => {
+      expect(stages("FROM a AS build", "RUN echo \\", "FROM x", "FROM b")).toEqual(["0:build", "3:!"]);
+      expect(stages("FROM a AS build", "# note \\", "FROM b")).toEqual(["0:build", "2:!"]);
+      expect(stages("FROM a AS build", "RUN echo \\\\", "FROM b")).toEqual(["0:build", "2:!"]);
+    });
+
+    it("follows the escape directive", () => {
+      expect(stages("# escape=`", "FROM a `", " AS build", "RUN dir C:\\", "FROM b")).toEqual(["1:build", "4:!"]);
+      expect(stages("# syntax=docker/dockerfile:1", "# Escape = `", "FROM a `", " AS build")).toEqual(["2:build!"]);
+      expect(stages(" # escape=`", "FROM a `", " AS build")).toEqual(["1:build!"]);
+      expect(stages("# version=1.0", "# escape=`", "FROM a \\", " AS build")).toEqual(["2:build!"]);
+      expect(stages("# escape=`", "FROM a", "RUN cat <<EOF & dir C:\\", "FROM x", "EOF", "FROM b")).toEqual([
+        "1:",
+        "5:!",
+      ]);
+      expect(stages("# a comment", "# escape=`", "FROM a \\", " AS build")).toEqual(["2:build!"]);
+    });
+
+    it("ignores a FROM in a heredoc", () => {
+      expect(stages("FROM a AS build", "RUN psql <<SQL", "SELECT *", "FROM users", "SQL", "FROM b")).toEqual([
+        "0:build",
+        "5:!",
+      ]);
+      expect(stages("FROM a", "RUN <<-'EOF' cat", "FROM x", "\tEOF", "FROM b AS last")).toEqual(["0:", "4:last!"]);
+      expect(stages("FROM a", 'COPY <<one <<"two" /dir/', "FROM x", "one", "FROM y", "two", "FROM b")).toEqual([
+        "0:",
+        "6:!",
+      ]);
+      expect(stages("FROM a", "RUN psql \\", "  <<SQL", "FROM users", "SQL", "FROM b")).toEqual(["0:", "5:!"]);
+      expect(stages("FROM a", "RUN cat << EOF", "FROM x", "EOF", "FROM b")).toEqual(["0:", "4:!"]);
+      expect(stages("FROM a", "ONBUILD RUN <<EOF", "FROM x", "EOF", "FROM b")).toEqual(["0:", "4:!"]);
+    });
+
+    it("keeps the stages after text that only looks like a heredoc", () => {
+      expect(stages("FROM a", 'RUN echo "<<EOF"', "FROM b", "EOF")).toEqual(["0:", "2:!"]);
+      expect(stages("FROM a", "RUN cat <<<EOF", "FROM b", "EOF", "<EOF")).toEqual(["0:", "2:!"]);
+      expect(stages("FROM a", "CMD cat <<EOF", "FROM b", "EOF")).toEqual(["0:", "2:!"]);
+      expect(stages("FROM a", "RUN cat <<EOF", "FROM b")).toEqual(["0:", "2:!"]);
+      expect(stages("FROM a", "RUN cat <<''", "FROM b", "")).toEqual(["0:", "2:!"]);
+      expect(stages("FROM a", "RUN make # don't use <<EOF", "FROM b", "RUN cat <<EOF", "EOF")).toEqual(["0:", "2:!"]);
+    });
+  });
+
   it("creates Dockerfile and Docker Compose run configurations", () => {
     expect(imageTag("/work/My App/Dockerfile")).toBe("my-app:latest");
     const [stage] = gutterActions(
