@@ -302,7 +302,10 @@ function formatStatement(
 
   items.forEach((it, i) => {
     const frame = frames.at(-1)!;
-    const word = it.kind === "word" ? it.upper : "";
+    const glued = isGlued(prev, it, items[i - 2], driver);
+    /** `#order` names a temporary table, not a clause. */
+    const inName = glued && isP(prev, "#");
+    const word = it.kind === "word" && !inName ? it.upper : "";
     const isQuery = frame.kind === "query";
 
     // Line breaks before the token.
@@ -341,13 +344,14 @@ function formatStatement(
     } else {
       if (
         !atLineStart() &&
+        !glued &&
         !((driver === "snowflake" || driver === "postgres") && isTightPath(prev, it)) &&
         spaceBefore(prev, it, items[i - 2], unary)
       )
         line += " ";
-      line += casedWord(it, prev, items[i + 1], driver, style);
+      line += inName ? it.text : casedWord(it, prev, items[i + 1], driver, style);
     }
-    unary = it.kind === "punct" && (it.text === "-" || it.text === "+") && (!prev || isOperatorLike(prev));
+    unary = !glued && it.kind === "punct" && (it.text === "-" || it.text === "+") && (!prev || isOperatorLike(prev));
 
     // Measure rendered text so case, spaces and nested expressions all count.
     // Break only after the opening parenthesis or a list comma, never inside a value.
@@ -469,6 +473,38 @@ function isTightPath(prev: Item | null, it: Item): boolean {
     // `name!member` is a service role or a model's method.
     (isP(it, ":") || isP(prev, ":") || isP(it, "[") || isP(prev, "[") || isP(it, "]") || isP(it, "!") || isP(prev, "!"))
   );
+}
+
+/**
+ * Whether `it` continues the token `prev` began: the lexer reads operators such as `<=>`, numbers such as
+ * `1e-6`, `N'…'` strings, `#temp` names and `@@variables` in pieces, and a space inside one changes the SQL.
+ */
+function isGlued(prev: Item | null, it: Item, beforePrev: Item | undefined, driver: SqlDriver): boolean {
+  if (!prev || prev.to !== it.from) return false;
+  if (it.kind === "string") return prev.kind === "word" && /^(?:[bnx]|_\w+)$/i.test(prev.text);
+  const exponent = (t: Item | undefined) => t?.kind === "number" && /^(?!0x)[\d.]+e$/i.test(t.text);
+  if (isP(it, "-") || isP(it, "+")) {
+    if (exponent(prev)) return true;
+  } else if (it.kind === "number" && (isP(prev, "-") || isP(prev, "+"))) {
+    return exponent(beforePrev) && beforePrev!.to === prev.from;
+  }
+  if (it.kind === "param") return isP(prev, "@");
+  // SQL Server's `#temp`, Oracle's `serial#`.
+  if ((driver === "sqlServer" || driver === "oracle") && (isP(prev, "#") || isP(it, "#")))
+    return [prev, it].every((t) => t.kind === "word" || t.kind === "number" || isP(t, "#"));
+  if (prev.kind !== "punct") return false;
+  // SQLite's `?1` and `$name`.
+  if (it.kind === "number") return prev.text === "?";
+  if (it.kind === "word") return prev.text === "$";
+  if (it.kind !== "punct") return false;
+  if (driver === "postgres" || driver === "duckdb") {
+    // As PostgreSQL reads them: an operator ends in `+` or `-` only with one of these characters in it.
+    if (/^[-+]$/.test(it.text)) return /^[-+*/<>=~!@#%^&|]*[~!@#%^&|]/.test(prev.text);
+    return (
+      /^[-+*/<>=~!@#%^&|]+$/.test(prev.text) && (/^[-*/<>=~!@#%^&|]+$/.test(it.text) || prev.text + it.text === "@?")
+    );
+  }
+  return /^[-+*/<>=~!%^&|]+$/.test(prev.text) && /^[*<>=&|]+$/.test(it.text);
 }
 
 function spaceBefore(prev: Item | null, it: Item, beforePrev: Item | undefined, unary: boolean): boolean {

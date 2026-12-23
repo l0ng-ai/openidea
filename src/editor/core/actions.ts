@@ -150,6 +150,11 @@ import { pasteAsPlainText, pasteFromHistory, unwrapAtCaret } from "./extras";
 import { cyclicExpandWord } from "./wordCompletion";
 import {
   copyReferenceToClipboard,
+  isJsonLanguage,
+  JSON_WHEN,
+  jsonPathAt,
+  jsonPointer,
+  jsonReference,
   declaredName,
   propertiesKeyAt,
   qualifiedReference,
@@ -718,6 +723,7 @@ async function resolveReference(view: EditorView, slot: EditorSlot): Promise<str
     chain: [],
     line: line.number - 1,
   });
+  if (isJsonLanguage(meta.language)) return jsonReference(jsonPathAt(state.doc.toString(), selection.from)) || fallback;
   let reference = fallback;
   const offset = referenceOffset(state.doc.toString(), selection.from, selection.to);
   if (offset !== null) {
@@ -769,6 +775,12 @@ async function resolveReference(view: EditorView, slot: EditorSlot): Promise<str
   return reference;
 }
 
+/** The RFC 6901 pointer to the JSON value at the caret; null outside JSON and at the root of the document. */
+function jsonPointerAtCaret(state: EditorState, slot: EditorSlot): string | null {
+  if (!isJsonLanguage(slot.model.getMeta().language)) return null;
+  return jsonPointer(jsonPathAt(state.doc.toString(), state.selection.main.from)) || null;
+}
+
 function copyReference(reference: Promise<string>) {
   const failed = (error: unknown) => {
     notifications().notify({
@@ -809,6 +821,7 @@ function copyPathReferencePopup(view: EditorView, slot: EditorSlot | null) {
   // A cell's lines and symbols do not describe locations in the notebook file.
   const absoluteLine = slot ? pathWithLines(view.state, path, "absolute") : null;
   const relativeLine = slot ? pathWithLines(view.state, path) : null;
+  const pointer = slot ? jsonPointerAtCaret(view.state, slot) : null;
   const popup = copyPathPopup(
     caretAnchor(view, view.state.selection.main.head),
     [
@@ -818,6 +831,7 @@ function copyPathReferencePopup(view: EditorView, slot: EditorSlot | null) {
       row("project.copyRelativePath", "Path From Content Root", pathToCopy("relative", path)),
       row("project.copySourceRootPath", "Path From Source Root", pathToCopy("source", path)),
       row("editor.copyPathWithLineNumber", "Path with line number", relativeLine, relativeLine),
+      row("editor.copyJsonPointer", "JSON Pointer", pointer, pointer),
     ],
     {
       paths: [path],
@@ -1278,6 +1292,21 @@ export function registerEditorActions(): () => void {
       },
       category: "Edit",
       keywords: ["fully qualified name", "fqn", "copy path"],
+    },
+    {
+      id: "editor.copyJsonPointer",
+      title: "Copy JSON Pointer",
+      category: "Edit",
+      when: `(${TEXT_WHEN}) && (${JSON_WHEN})`,
+      run: ({ arg }) => {
+        if (typeof arg === "string") copyEditorPath(arg);
+        else
+          withView((view, slot) => {
+            const pointer = slot && jsonPointerAtCaret(view.state, slot);
+            if (pointer) copyEditorPath(pointer);
+            else void executeAction("editor.showHint", { text: tx("Cannot copy reference") });
+          })();
+      },
     },
     edit("code.pasteAsPlainText", "Paste as Plain Text", (v) => pasteAsPlainText(v), {
       category: "Edit",

@@ -85,6 +85,15 @@ describe("filter expressions", () => {
     expect(tags('tag:""')).toEqual([""]);
   });
 
+  it("searches a quoted phrase as text, even when it starts like a field", () => {
+    const died = [line("info", "Zygote", "pid: 12 died"), line("info", "Zygote", "battery level: 3 reached")];
+    const messages = (query: string) => filterLines(died, "verbose", query).map((l) => l.message);
+    expect(messages('"pid: 12 died"')).toEqual(["pid: 12 died"]);
+    expect(messages("'level: 3 reached'")).toEqual(["battery level: 3 reached"]);
+    expect(messages('-"level: 3"')).toEqual(["pid: 12 died"]);
+    expect(messages('message:"pid: 12"')).toEqual(["pid: 12 died"]);
+  });
+
   it("treats an unknown key as plain text", () => {
     expect(tags("color:red")).toEqual([]);
   });

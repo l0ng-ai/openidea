@@ -98,6 +98,8 @@ export interface PlannedFile {
   /** `$NAME$` value. */
   name: string;
   fileName: string;
+  /** Directory containing the module, before adding its own subdirectory for mod.rs. */
+  rustParentDir?: string;
 }
 
 /**
@@ -106,9 +108,10 @@ export interface PlannedFile {
  * template's naming style.
  */
 export function planFile(
-  t: Pick<FileTemplate, "extension" | "nameStyle" | "dottedPackages" | "fileName">,
+  t: Pick<FileTemplate, "id" | "extension" | "nameStyle" | "dottedPackages" | "fileName">,
   directory: string,
   input: string,
+  kindId?: string,
 ): PlannedFile | null {
   if (t.fileName !== undefined) {
     const fileName = t.fileName;
@@ -141,6 +144,11 @@ export function planFile(
   const name = styleName(last, t.nameStyle);
   if (!name || /[<>:"|?*]/.test(name)) return null;
   const dir = [directory.replace(/\/+$/, ""), ...parts].join("/");
+  if (t.id === "rust" && ext === ".rs" && (kindId === "module" || kindId === "module-dir")) {
+    const folder = kindId === "module-dir" ? `${dir}/${name}` : dir;
+    const fileName = kindId === "module-dir" ? "mod.rs" : name + ext;
+    return { path: `${folder}/${fileName}`, directory: folder, name, fileName, rustParentDir: dir };
+  }
   const fileName = name + ext;
   return { path: `${dir}/${fileName}`, directory: dir, name, fileName };
 }
@@ -211,7 +219,19 @@ export function inferGoPackage(directory: string, projectRoot: string | null, si
   return base;
 }
 
-export const GO_PACKAGE_RE = /^\s*package\s+([A-Za-z_]\w*)/m;
+/**
+ * The package a Go file declares (without a test file's `_test`), and how likely the build leaves the file out:
+ * 0 without a build constraint, 1 with one, 2 for an `ignore` or `tools` one, which no build satisfies.
+ */
+export function goPackageClause(text: string): { name: string; excluded: 0 | 1 | 2 } | null {
+  const match = /^\s*package\s+([A-Za-z_]\w*)/m.exec(text);
+  if (!match) return null;
+  const constraint = /^\/\/(?:go:build|[ \t]*\+build)[ \t](.*)/m.exec(text.slice(0, match.index))?.[1];
+  return {
+    name: match[1]!.replace(/_test$/, ""),
+    excluded: constraint === undefined ? 0 : /^\s*(ignore|tools)\s*$/.test(constraint) ? 2 : 1,
+  };
+}
 
 /** `autoload.psr-4` and `autoload-dev.psr-4` of a composer.json: `[namespace prefix, folder]` (folder relative to it). */
 export function composerPsr4(json: string): Array<[string, string]> {

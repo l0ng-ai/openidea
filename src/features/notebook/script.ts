@@ -6,6 +6,8 @@ export interface ScriptCell {
 }
 
 const MARKER = /^#\s?%%(.*)$/;
+// The first line of a cell that `codeCell` commented out for its cell magic.
+const COMMENTED_MAGIC = /^# %%[a-z!]/i;
 // Lines a plain `python` can't run: IPython magics, shell escapes, help.
 const IPYTHON_LINE = /^\s*[%!?]/;
 
@@ -72,6 +74,15 @@ function trimBlank(lines: string[]): string {
   return lines.slice(start, end).join("\n");
 }
 
+/** Where the cell magic commented out from line `at` on ends; -1 if that isn't a cell of comments only. */
+function commentedMagicEnd(lines: string[], at: number): number {
+  if (!COMMENTED_MAGIC.test(lines[at] ?? "")) return -1;
+  let end = at + 1;
+  for (; end < lines.length && !MARKER.test(lines[end]!); end++)
+    if (lines[end]!.trim() && !lines[end]!.startsWith("#")) return -1;
+  return end;
+}
+
 export function scriptToCells(text: string): ScriptCell[] {
   const cells: ScriptCell[] = [];
   let type = "code";
@@ -83,7 +94,9 @@ export function scriptToCells(text: string): ScriptCell[] {
     // Text before the first marker is a cell only when it has content.
     if (marked || source) cells.push({ cellType: type, source });
   };
-  for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
+  const all = text.replace(/\r\n?/g, "\n").split("\n");
+  for (let i = 0; i < all.length; i++) {
+    const line = all[i]!;
     const marker = MARKER.exec(line);
     if (!marker) {
       lines.push(line);
@@ -98,6 +111,12 @@ export function scriptToCells(text: string): ScriptCell[] {
         : "code";
     lines = [];
     marked = true;
+    // `# %%bash` right under a bare `# %%` is that cell's magic, not a marker.
+    const end = rest ? -1 : commentedMagicEnd(all, i + 1);
+    if (end >= 0) {
+      lines = uncommented(all.slice(i + 1, end));
+      i = end - 1;
+    }
   }
   flush();
   return cells;

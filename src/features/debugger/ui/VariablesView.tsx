@@ -40,6 +40,7 @@ import { shortcutLabel } from "@/platform/keymap";
 import { blurDebugView, focusDebugView } from "./focusedView";
 import { openEvaluateDialog, openMarkObjectDialog, openTableView, useOverlays } from "./popoverStore";
 import { isJvmDebugAdapter, markableObject, markForValue, unmarkObject, useObjectMarks } from "../objectMarks";
+import { canPinField, isPinnedField, pinnedFirst, togglePinnedField, usePinnedFields } from "../pinnedFields";
 import { isTableType } from "../tableView";
 import { jumpToTypeSource, typeSourceName } from "../memory/jumpToClass";
 import { classifyValue, oneLine, shownValue, sortVariables } from "../values";
@@ -67,6 +68,8 @@ interface VarNode {
   container: number;
   /** `value` is not computed yet; `reference` holds it as a single nameless variable. */
   lazy: boolean;
+  /** Type of the object that holds this field; `null` for roots and rows of an untyped parent. */
+  ownerType: string | null;
   /** Where the value points to or is stored, for View Memory. */
   memoryReference?: string | null;
 }
@@ -86,6 +89,7 @@ function fromRoot(r: VarRoot): VarNode {
         depth0: true,
         container: 0,
         lazy: false,
+        ownerType: null,
       };
     case "var":
       return fromVariable(r.key, r.variable, r.container ?? 0, true);
@@ -102,12 +106,19 @@ function fromRoot(r: VarRoot): VarNode {
         depth0: true,
         container: 0,
         lazy: !!r.variable?.lazy,
+        ownerType: null,
         memoryReference: r.variable?.memoryReference,
       };
   }
 }
 
-function fromVariable(key: string, v: Variable, container: number, depth0 = false): VarNode {
+function fromVariable(
+  key: string,
+  v: Variable,
+  container: number,
+  depth0 = false,
+  ownerType: string | null = null,
+): VarNode {
   return {
     key,
     kind: "var",
@@ -120,6 +131,7 @@ function fromVariable(key: string, v: Variable, container: number, depth0 = fals
     depth0,
     container,
     lazy: !!v.lazy,
+    ownerType,
     memoryReference: v.memoryReference,
   };
 }
@@ -149,6 +161,7 @@ function message(key: string, text: string): VarNode {
     depth0: false,
     container: 0,
     lazy: false,
+    ownerType: null,
   };
 }
 
@@ -209,7 +222,11 @@ function withResolved(c: ViewCache, gen: number, next: VarNode): ViewCache {
 function computeLazy(session: DebugSessionId, node: VarNode): Promise<VarNode> {
   return call(commands.debugResolveVariable(session, toVariable(node))).then(
     // Still lazy: the adapter gave no single value, so the row opens as an ordinary one.
-    (v) => ({ ...fromVariable(node.key, v, node.container, node.depth0), kind: node.kind, lazy: false }),
+    (v) => ({
+      ...fromVariable(node.key, v, node.container, node.depth0, node.ownerType),
+      kind: node.kind,
+      lazy: false,
+    }),
     (e) => ({ ...node, lazy: false, reference: 0, error: e instanceof Error ? e.message : String(e) }),
   );
 }
@@ -256,6 +273,11 @@ export function VariablesView({
     session != null && s.sessions[session] ? rootOf(s.sessions[session]!).adapter : null,
   );
   const jvmSession = isJvmDebugAdapter(sessionAdapter);
+  const pins = usePinnedFields((s) => s.pins);
+  const shownChildren = useMemo(
+    () => children && new Map([...children].map(([key, list]) => [key, pinnedFirst(list, pins)])),
+    [children, pins],
+  );
 
   const nodes = useMemo(
     () =>
@@ -320,7 +342,7 @@ export function VariablesView({
           list = vars.map((v) => {
             const n = (seen.get(v.name) ?? 0) + 1;
             seen.set(v.name, n);
-            return fromVariable(`${key}/${v.name}${n > 1 ? `#${n}` : ""}`, v, node.reference);
+            return fromVariable(`${key}/${v.name}${n > 1 ? `#${n}` : ""}`, v, node.reference, false, node.typeName);
           });
           if (!list.length) list = [message(`${key}/\u0000empty`, "No variables")];
         }
@@ -412,8 +434,17 @@ export function VariablesView({
       if (marks && Object.hasOwn(marks, target.id)) unmarkObject(s, target.id);
       else openMarkObjectDialog({ session: s, objectId: target.id, display: target.display });
     },
+    togglePin: () => {
+      const node = leadNode();
+      if (node && canPinField(node) && !latest.current.editing) togglePin(node);
+    },
     evaluateSeed: () => leadNode()?.evaluateName ?? undefined,
   });
+  /** Pins or unpins the field; its row (same key) moves and stays selected and in view. */
+  const togglePin = (node: VarNode) => {
+    togglePinnedField(node);
+    requestAnimationFrame(() => tree.current?.scrollIntoView(node.key));
+  };
   /** Keeps the moved row (same key) selected and in view. */
   const moveWatchRow = (node: VarNode, delta: -1 | 1) => {
     moveWatch(node.name, delta);
@@ -553,6 +584,13 @@ export function VariablesView({
             },
       );
     }
+    if (canPinField(node))
+      expressionActions.push({
+        label: isPinnedField(pins, node) ? "Unpin" : "Pin to Top",
+        icon: "pin",
+        shortcut: shortcutLabel("debug.pinToTop"),
+        run: () => togglePin(node),
+      });
     if (expressionActions.length) items.push({ kind: "separator" }, ...expressionActions);
     const memoryReference = node.memoryReference;
     if (memoryReference && sessionSupports("readMemory"))
@@ -613,7 +651,7 @@ export function VariablesView({
         roots={nodes}
         getKey={(n) => n.key}
         getLabel={(n) => n.name}
-        getChildren={(n) => children?.get(n.key)}
+        getChildren={(n) => shownChildren?.get(n.key)}
         isExpandable={(n) => n.reference > 0}
         loadChildren={(n) => load(n)}
         expanded={expanded}
@@ -626,6 +664,7 @@ export function VariablesView({
           editing?.key === n.key ? (
             <VarEditRow
               node={n}
+              pinned={isPinnedField(pins, n)}
               changed={isChanged(n)}
               value={editing.value}
               error={editing.error}
@@ -639,6 +678,7 @@ export function VariablesView({
           ) : (
             <VarRow
               node={n}
+              pinned={isPinnedField(pins, n)}
               changed={isChanged(n)}
               mark={!n.error ? markForValue(sessionMarks, n.value, n.typeName, jvmSession) : null}
               onShowValue={setValuePopup}
@@ -746,6 +786,7 @@ function ValueDialog({
 
 function VarEditRow({
   node,
+  pinned,
   changed,
   value,
   error,
@@ -754,6 +795,7 @@ function VarEditRow({
   onCancel,
 }: {
   node: VarNode;
+  pinned: boolean;
   changed: boolean;
   value: string;
   error: string | null;
@@ -766,7 +808,7 @@ function VarEditRow({
   useEffect(() => acquirePopup(), []);
   return (
     <span className={clsx(styles.row, styles.editRow)} title={node.name}>
-      <VarPrefix node={node} changed={changed} />
+      <VarPrefix node={node} pinned={pinned} changed={changed} />
       <span className={styles.valueGroup}>
         <input
           className={clsx(styles.editInput, error && styles.editInvalid)}
@@ -805,11 +847,21 @@ function nodeIcon(node: VarNode): string {
   return node.depth0 ? "variable" : "field";
 }
 
-function VarPrefix({ node, changed, showName = true }: { node: VarNode; changed: boolean; showName?: boolean }) {
+function VarPrefix({
+  node,
+  pinned,
+  changed,
+  showName = true,
+}: {
+  node: VarNode;
+  pinned: boolean;
+  changed: boolean;
+  showName?: boolean;
+}) {
   const evaluation = node.kind === "eval";
   return (
     <>
-      <Icon name={nodeIcon(node)} size={16} className={styles.nodeIcon} />
+      <Icon name={pinned ? "pin" : nodeIcon(node)} size={16} className={styles.nodeIcon} />
       {showName && (
         <>
           <span
@@ -832,12 +884,14 @@ function VarPrefix({ node, changed, showName = true }: { node: VarNode; changed:
 
 function VarRow({
   node,
+  pinned,
   changed,
   mark,
   onShowValue,
   onResolve,
 }: {
   node: VarNode;
+  pinned: boolean;
   changed: boolean;
   mark: string | null;
   onShowValue: (node: VarNode) => void;
@@ -873,7 +927,7 @@ function VarRow({
   const shown = shownValue(node.value, node.typeName);
   return (
     <span className={styles.row} title={node.name}>
-      <VarPrefix node={node} changed={changed} showName={!shown.entry} />
+      <VarPrefix node={node} pinned={pinned} changed={changed} showName={!shown.entry} />
       {node.error ? (
         <span className={styles.error}>{oneLine(node.error)}</span>
       ) : (

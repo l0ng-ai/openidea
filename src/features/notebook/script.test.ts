@@ -55,6 +55,22 @@ describe("scriptToCells", () => {
     expect(scriptToCells(notebookToScript(cells))).toEqual(cells);
   });
 
+  it("reads a cell magic back as the cell it was", () => {
+    const cells = [
+      { cellType: "code", source: "%%bash\nfor f in *; do\n\n  echo $f # name\ndone" },
+      { cellType: "code", source: "%%time" },
+      { cellType: "code", source: "x = 1" },
+    ];
+    expect(scriptToCells(notebookToScript(cells))).toEqual(cells);
+  });
+
+  it("keeps a marker written without a space after an empty cell", () => {
+    expect(scriptToCells("# %%\n# %%setup\nx = 1\n")).toEqual([
+      { cellType: "code", source: "" },
+      { cellType: "code", source: "x = 1" },
+    ]);
+  });
+
   it("accepts #%% and md markers and keeps text before the first marker", () => {
     expect(scriptToCells("import sys\n\n#%% md\n# Notes\n#%%\nprint(1)\r\n")).toEqual([
       { cellType: "code", source: "import sys" },
