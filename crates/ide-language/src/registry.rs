@@ -1232,6 +1232,9 @@ mod tests {
         let names: Vec<&str> = cfg.language_servers.iter().map(|s| s.name.as_str()).collect();
         // After the fallback: hover, rename and symbols stay with Intelephense.
         assert_eq!(names, ["intelephense", "phpantom", "phpactor", "phoxite", "devsense-php-ls", "laravel-lsp"]);
+        // Intelephense itself suggests `$parameter_bag` for a property or promoted parameter.
+        let options = serde_json::to_value(&cfg.language_servers[0].initialization_options).unwrap();
+        assert_eq!(options["completion"]["propertyCase"], "camel");
         let phpantom = &cfg.language_servers[1];
         assert!(phpantom.fallback && phpantom.args.is_empty());
         assert_eq!(phpantom.command, "phpantom_lsp");

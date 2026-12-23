@@ -35,7 +35,7 @@ Phoxite 在项目中识别出下列平台后，还会读取平台自己的文件
 
 DEVSENSE 无需许可证即可用于日常代码智能（补全、悬停、跳转、查找引用、诊断，以及 Laravel 和 Blade 支持）；其重构以及调用/类型层次结构需要 DEVSENSE 许可证。
 
-Intelephense 会按项目的 PHP 版本检查代码（见下文“语言级别”），并索引你配置的 stub 和包含路径。
+Intelephense 会按项目的 PHP 版本检查代码（见下文“语言级别”），并索引你配置的 stub 和包含路径。它为参数和属性建议 camelCase 名称；如需 snake_case，请在 **设置 › 语言和框架 › 语言服务器 › Intelephense › 工作区配置** 中添加 `{ "completion": { "parameterCase": "snake", "propertyCase": "snake" } }`。
 
 ## 环境配置
 
