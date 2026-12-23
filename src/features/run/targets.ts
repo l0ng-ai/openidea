@@ -18,6 +18,7 @@ import { goTestParts, withoutGoSelection } from "./goArguments";
 import { cargoDirTarget, contextConfig, doctestConfig, relToCwd, testConfigFor } from "./context";
 import { djangoLabel, djangoTestsOf } from "./djangoTypes";
 import { unittestAt, unittestSelection } from "./testing/pythonUnittest";
+import { scalaClassBody, scalaSpecs } from "./scalaSpecs";
 import { scanJvmTargets, simpleClassName, stripCommentsAndStrings } from "./jvmTargets";
 import { escapeRegExp } from "./testing/rerun";
 import { pestFilter, phpunitArgs, phpunitFilter } from "./testing/phpunit";
@@ -55,6 +56,8 @@ export interface RunTarget {
   scalaFramework?: "munit" | "scalatest";
   /** Groovy: a Spock specification or one of its feature methods. */
   spock?: boolean;
+  /** ScalaTest's spec styles: the full names of the tests a test or scope (`"A Stack" when {`) runs. */
+  scalaTests?: string[];
 }
 
 /** Above this size we skip detection (generated / minified files). */
@@ -418,12 +421,16 @@ function jvmTargets(lines: string[], relPath: string): RunTarget[] {
 
 /**
  * Scala: line-based like Groovy's, plus the test styles sbt runs — JUnit `@Test def`s and
- * `test("name")` suites (ScalaTest's FunSuite and MUnit's FunSuite share that form).
+ * `test("name")` suites (ScalaTest's FunSuite and MUnit's FunSuite share that form). ScalaTest's
+ * spec styles nest and wrap, so `scalaSpecs` reads them.
  * Keep the owning class and framework on each target: a source file can contain several suites.
  */
 function scalaTargets(lines: string[]): RunTarget[] {
   const out: RunTarget[] = [];
-  const code = stripCommentsAndStrings(lines.join("\n")).split("\n");
+  const text = lines.join("\n");
+  const masked = stripCommentsAndStrings(text);
+  const code = masked.split("\n");
+  let offset = 0;
   let pkg = "";
   let imports = "";
   let suite: RunTarget | undefined;
@@ -432,6 +439,8 @@ function scalaTargets(lines: string[]): RunTarget[] {
   let bodyDepth = 0;
   for (let i = 0; i < code.length; i++) {
     const line = code[i]!;
+    const start = offset;
+    offset += line.length + 1;
     const trimmed = line.trim();
     if (!trimmed) continue;
     const before = depth;
@@ -456,6 +465,24 @@ function scalaTargets(lines: string[]): RunTarget[] {
             ? "scalatest"
             : undefined;
       suite = { line: i, kind: "suite", name, path: [name], className: pkg + name, scalaFramework };
+      const body = scalaFramework === "scalatest" && scalaClassBody(masked, start + line.search(/\S/));
+      const specs = body ? scalaSpecs(text, masked, body.start, body.end) : [];
+      if (specs.length) out.push(suite);
+      let at = start;
+      let specLine = i;
+      for (const { pos, path, tests } of specs) {
+        for (; at < pos; at++) if (masked[at] === "\n") specLine++;
+        // One icon a line, for the outermost: a scope written on one line runs its tests.
+        if (out.at(-1)!.line === specLine) continue;
+        out.push({
+          ...suite,
+          line: specLine,
+          kind: tests ? "suite" : "test",
+          name: `${name}.${path.join(" ")}`,
+          path: [name, ...path],
+          scalaTests: tests ?? [path.join(" ")],
+        });
+      }
       continue;
     }
     if (!suite || before !== bodyDepth) continue;
@@ -690,7 +717,11 @@ export function targetConfig(
     // One test needs the framework's filter after sbt's `--`; without one the whole suite would
     // run, which a single test's run is not, so there is none.
     const extra: string[] = [];
-    if (target.kind === "test") {
+    if (target.scalaTests) {
+      // ScalaTest's `-t` takes one exact name; its substring filter (`-z`) could match other scopes.
+      if (target.scalaTests.some((name) => /[\r\n;]/.test(name))) return null;
+      extra.push("--", ...target.scalaTests.map((name) => `-t ${JSON.stringify(name)}`));
+    } else if (target.kind === "test") {
       const name = target.path[target.path.length - 1]!;
       // `--tests=` takes a regular expression (junit-interface: `--tests=<REGEXPS>`), so the
       // name's metacharacters are escaped into a literal match.
@@ -705,10 +736,12 @@ export function targetConfig(
       } else if (target.scalaFramework === "scalatest") extra.push("--", "-t", JSON.stringify(name));
       else return null;
     }
-    const shortName = target.kind === "suite" ? target.path[target.path.length - 1]! : target.name;
+    const shortName =
+      target.kind === "suite" && !target.scalaTests ? target.path[target.path.length - 1]! : target.name;
     return {
       ...file,
-      id: `context:target:${file.id}:${target.path.join("/")}`,
+      // A scope's tests are part of what it runs: with others, it's another configuration.
+      id: ["context:target", file.id, target.path.join("/"), ...(target.scalaTests ?? [])].join(":"),
       name: shortName,
       args: withLast(file.args, (task) => [task.split(" ")[0], target.className, ...extra].join(" ")),
       env: { ...file.env },
@@ -717,8 +750,8 @@ export function targetConfig(
   if (target.className && (file.kind === "maven" || file.kind === "gradle")) {
     const method = target.kind === "test" ? target.path[target.path.length - 1] : undefined;
     // A Scala framework test name (`test("…")`) is not a JVM method: Gradle's `--tests` and
-    // Surefire's `#method` select methods, so one such test has no run of its own.
-    if (method && /\.scala$/.test(relPath) && !target.junit) return null;
+    // Surefire's `#method` select methods, so one such test (or scope) has no run of its own.
+    if (target.scalaTests || (method && /\.scala$/.test(relPath) && !target.junit)) return null;
     // Spock compiles a feature to a method of another name: the builds select it by the feature's name,
     // OpenIDEA's JUnit runner can't.
     if (target.spock) {
