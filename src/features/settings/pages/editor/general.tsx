@@ -1011,6 +1011,16 @@ const SMART_KEYS = editorPage({
       ],
     },
     {
+      title: "Ruby",
+      items: [
+        {
+          t: "check",
+          key: `${P}.smartKeys.rubyInterpolationOnHash`,
+          label: "Start Ruby interpolation in strings on '#'",
+        },
+      ],
+    },
+    {
       title: "JavaScript",
       items: [
         {

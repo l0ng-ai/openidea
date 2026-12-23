@@ -77,6 +77,7 @@ import { linkedTags } from "./linkedTags";
 import { emptyTag } from "./emptyTag";
 import { splitTag } from "./splitTag";
 import { cdata } from "./cdata";
+import { rubyInterpolation } from "./rubyInterpolation";
 import { attributeQuotes } from "./attributeQuotes";
 import { pythonSelf } from "./pythonSelf";
 import { tagAttributes } from "./tagAttributes";
@@ -1117,6 +1118,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (k.templateStringOnBrace && !o.readOnly)
     out.push(Prec.highest(templateStringOnBrace(o.language ?? "", k.pairBrackets)));
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(templateBrace(o.language ?? "")));
+  if (k.rubyInterpolationOnHash && !o.readOnly && o.language === "ruby") out.push(Prec.highest(rubyInterpolation));
   if (!k.surroundSelection) out.push(Prec.highest(noSurround));
   else if (!o.readOnly) out.push(surroundWithAngles);
   // Before the closing quote handler, which would step over the pair's second quote.

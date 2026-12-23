@@ -21993,6 +21993,8 @@ export type SmartKeysSettings = {
 	insertDocStub?: boolean,
 	/**  JavaDoc › Automatically insert closing tag: typing `<b>` in a Javadoc comment adds `</b>`. */
 	closeJavadocTags?: boolean,
+	/**  Ruby: `#` typed in a string that interpolates starts `#{}`. */
+	rubyInterpolationOnHash?: boolean,
 	/**  JSON › Insert missing comma on Enter: Enter after a property adds the comma it lacks. */
 	jsonCommaOnEnter?: boolean,
 	/**  JSON › Automatically add quotes to property names when typing ':'. */

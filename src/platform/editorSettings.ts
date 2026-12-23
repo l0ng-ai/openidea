@@ -274,6 +274,8 @@ export const EDITOR_EXTRA_DEFAULTS = {
     smartIndent: true,
     insertDocStub: true,
     closeJavadocTags: true,
+    /** Ruby: `#` typed in a string that interpolates starts `#{}`. */
+    rubyInterpolationOnHash: false,
     jsonCommaOnEnter: true,
     jsonQuoteNames: true,
     insertPythonSelf: true,

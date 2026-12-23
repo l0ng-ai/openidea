@@ -11665,6 +11665,7 @@
   "Start New Line Before Current": "在当前行前开始新行",
   "Start Rebasing": "开始变基",
   "Start Review": "开始审查",
+  "Start Ruby interpolation in strings on '#'": "输入 '#' 时在字符串中开始 Ruby 插值",
   "Start SSH Session": "启动 SSH 会话",
   "Start SSH Session in Directory": "在目录中启动 SSH 会话",
   "Start SSH Session…": "启动 SSH 会话…",

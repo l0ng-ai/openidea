@@ -338,6 +338,8 @@ pub struct SmartKeysSettings {
     pub insert_doc_stub: bool,
     /// JavaDoc › Automatically insert closing tag: typing `<b>` in a Javadoc comment adds `</b>`.
     pub close_javadoc_tags: bool,
+    /// Ruby: `#` typed in a string that interpolates starts `#{}`.
+    pub ruby_interpolation_on_hash: bool,
     /// JSON › Insert missing comma on Enter: Enter after a property adds the comma it lacks.
     pub json_comma_on_enter: bool,
     /// JSON › Automatically add quotes to property names when typing ':'.
@@ -394,6 +396,7 @@ impl Default for SmartKeysSettings {
             smart_indent: true,
             insert_doc_stub: true,
             close_javadoc_tags: true,
+            ruby_interpolation_on_hash: false,
             json_comma_on_enter: true,
             json_quote_names: true,
             insert_python_self: true,
