@@ -73,6 +73,7 @@ const deferred: Feature[] = [
   { name: "coverage", load: () => import("./coverage") },
   { name: "check-regexp", load: () => import("./check-regexp") },
   { name: "color-preview", load: () => import("./color-preview") },
+  { name: "css-shorthand", load: () => import("./css-shorthand") },
   { name: "profiler", load: () => import("./profiler") },
   { name: "logcat", load: () => import("./logcat") },
   { name: "android-preview", load: () => import("./android-preview") },

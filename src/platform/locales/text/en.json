@@ -8519,6 +8519,7 @@
   "Cannot export conversation": "Cannot export conversation",
   "This task has no messages to export": "This task has no messages to export",
   "Check RegExp": "Check RegExp",
+  "Replace with shorthand '{0}'": "Replace with shorthand '{0}'",
   "RegExp:": "RegExp:",
   "Regular expression": "Regular expression",
   "Sample:": "Sample:",
