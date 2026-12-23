@@ -135,6 +135,8 @@ it.each([
   ["/tmp/截图%20one.jpg", "/tmp/截图 one.jpg", undefined],
   ["/repo/main.rs:12:5", "/repo/main.rs", { line: 11, col: 4 }],
   ["/repo/main.rs#L7", "/repo/main.rs", { line: 6, col: 0 }],
+  ["/repo/main.rs#L7-L12", "/repo/main.rs", { line: 6, col: 0 }],
+  ["src/main.rs:7-12", "/repo/src/main.rs", { line: 6, col: 0 }],
   ["E:/work/notes.md:773", "E:/work/notes.md", { line: 772, col: 0 }],
   ["E:/work/my%20notes.md#L7", "E:/work/my notes.md", { line: 6, col: 0 }],
   ["E:%5Cwork%5Cnotes.md:3:5", "E:/work/notes.md", { line: 2, col: 4 }],

@@ -183,6 +183,17 @@ const rust = set("rust", [
   notParens,
 ]);
 
+/** `repeat` keeps the parentheses: a field directly before `$END$` stays selected when `⇥` leaves it. */
+const swift = set("swift", [
+  { description: "if", body: braceBlock("if $COND$") },
+  { description: "if / else", body: "if $COND$ {\n\t$SELECTION$\n} else {\n\t$END$\n}" },
+  { description: "while", body: braceBlock("while $COND$") },
+  { description: "repeat / while", body: "repeat {\n\t$SELECTION$\n} while ($COND$)$END$" },
+  { description: "do { }", body: braceBlock("do") },
+  parens,
+  notParens,
+]);
+
 /** The C-family languages without a dedicated set. */
 const cLike = set("c", [
   { description: "if", body: braceBlock("if ($COND$)") },
@@ -226,9 +237,10 @@ const BY_LANGUAGE: Record<string, readonly Surrounder[]> = {
   go,
   zig,
   rust,
+  swift,
   php,
   ...Object.fromEntries(TS_LANGS.map((l) => [l, js])),
-  ...Object.fromEntries(["c", "cpp", "csharp", "swift", "scala", "dart", "objective-c"].map((l) => [l, cLike])),
+  ...Object.fromEntries(["c", "cpp", "csharp", "scala", "dart", "objective-c"].map((l) => [l, cLike])),
 };
 
 export interface SurroundSelection {

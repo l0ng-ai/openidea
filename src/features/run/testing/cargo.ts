@@ -6,10 +6,11 @@ const RUNNING_RE = /^\s+Running (?:unittests )?(.+?) \((.+)\)$/;
 const EXECUTABLE_RE = /([^\\/]+)-([0-9a-f]+)(?:\.\w+)?$/;
 const DOCTESTS_RE = /^\s*Doc-tests (\S+)/;
 /** In a workspace, after a binary with failures; a package alone has no `-p`. */
-const FAILED_TARGET_RE = /^error: test failed, to rerun pass [`'](-p \S+ --[a-z]+(?: \S+)?)[`']/;
+const FAILED_TARGET_RE = /^error: (?:test|bench) failed, to rerun pass [`'](-p \S+ --[a-z]+(?: \S+)?)[`']/;
 /** What libtest appends to the name of a test that isn't run plainly; `compile` ones are doctests. */
 const MODE_RE = / - (?:should panic|compile fail|compile)$/;
-const TEST_RE = /^test (.+?) \.\.\. (ok|FAILED|ignored|bench)(?:,.*)?(?:\s+<([\d.]+s)>)?$/;
+/** A benchmark ends with its measurement: `bench:         176.28 ns/iter (+/- 7.05)`. */
+const TEST_RE = /^test (.+?) \.\.\. (ok|FAILED|ignored|bench: .+)(?:,.*)?(?:\s+<([\d.]+s)>)?$/;
 const FAILURE_HEADER_RE = /^---- (.+?) (?:stdout|stderr) ----$/;
 // Rust ≥ 1.73: `thread 'x' panicked at src/lib.rs:10:5:`; older: `panicked at 'msg', src/lib.rs:10:5`.
 const PANIC_RE = /panicked at (?:'.*', |".*", )?([^\s:'"][^:'"]*):(\d+):(\d+)/;
@@ -41,7 +42,8 @@ export function cargoParser(): TestOutputParser {
   let reported: string[] | null = null;
 
   const pathOf = (name: string) => {
-    const parts = name.replace(MODE_RE, "").split("::");
+    // `cargo bench` pads the names to one width, before the mode.
+    const parts = name.replace(MODE_RE, "").trimEnd().split("::");
     return suite ? [suite, ...parts] : parts;
   };
 
@@ -76,8 +78,11 @@ export function cargoParser(): TestOutputParser {
         binary = null;
         failure = null;
       } else if ((m = TEST_RE.exec(line))) {
-        const status = m[2] === "ok" || m[2] === "bench" ? "passed" : m[2] === "FAILED" ? "failed" : "skipped";
-        events.push({ type: "result", path: pathOf(m[1]!), status, durationMs: parseDuration(m[3]) });
+        const benchmark = m[2]!.startsWith("bench");
+        const status = m[2] === "ok" || benchmark ? "passed" : m[2] === "FAILED" ? "failed" : "skipped";
+        const path = pathOf(m[1]!);
+        events.push({ type: "result", path, status, durationMs: parseDuration(m[3]) });
+        if (benchmark) events.push({ type: "output", path, line });
       } else if ((m = FAILURE_HEADER_RE.exec(line))) {
         failure = pathOf(m[1]!);
       } else if ((m = SUMMARY_RE.exec(line))) {

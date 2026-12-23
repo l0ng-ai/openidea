@@ -43,6 +43,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("gleam", include_str!("../../../languages/gleam.toml")),
     ("go", include_str!("../../../languages/go.toml")),
     ("gotmpl", include_str!("../../../languages/gotmpl.toml")),
+    ("gohtml", include_str!("../../../languages/gohtml.toml")),
     ("gherkin", include_str!("../../../languages/gherkin.toml")),
     ("gomod", include_str!("../../../languages/gomod.toml")),
     ("gowork", include_str!("../../../languages/gowork.toml")),
@@ -104,6 +105,12 @@ const BUILTIN: &[(&str, &str)] = &[
     ("strings", include_str!("../../../languages/strings.toml")),
     ("swift", include_str!("../../../languages/swift.toml")),
     ("t4", include_str!("../../../languages/t4.toml")),
+    // Before `terraform`: the later definition wins, so a user's terraform.toml that lists `tftest.hcl` keeps it.
+    ("terraform-deploy", include_str!("../../../languages/terraform-deploy.toml")),
+    ("terraform-mock", include_str!("../../../languages/terraform-mock.toml")),
+    ("terraform-search", include_str!("../../../languages/terraform-search.toml")),
+    ("terraform-stack", include_str!("../../../languages/terraform-stack.toml")),
+    ("terraform-test", include_str!("../../../languages/terraform-test.toml")),
     ("terraform", include_str!("../../../languages/terraform.toml")),
     ("terraform-vars", include_str!("../../../languages/terraform-vars.toml")),
     ("textproto", include_str!("../../../languages/textproto.toml")),
@@ -631,6 +638,7 @@ mod tests {
         "CQL",
         "CSS",
         "Go",
+        "Go HTML Template",
         "Go Template",
         "HTML",
         "Java",
@@ -1224,6 +1232,9 @@ mod tests {
         let names: Vec<&str> = cfg.language_servers.iter().map(|s| s.name.as_str()).collect();
         // After the fallback: hover, rename and symbols stay with Intelephense.
         assert_eq!(names, ["intelephense", "phpantom", "phpactor", "phoxite", "devsense-php-ls", "laravel-lsp"]);
+        // Intelephense itself suggests `$parameter_bag` for a property or promoted parameter.
+        let options = serde_json::to_value(&cfg.language_servers[0].initialization_options).unwrap();
+        assert_eq!(options["completion"]["propertyCase"], "camel");
         let phpantom = &cfg.language_servers[1];
         assert!(phpantom.fallback && phpantom.args.is_empty());
         assert_eq!(phpantom.command, "phpantom_lsp");
@@ -1564,10 +1575,19 @@ mod tests {
             ("config.go.tmpl", "gotmpl"),
             ("config.GO.TMPL", "gotmpl"),
             ("docker-stack.yaml.tmpl", "gotmpl"),
+            ("templates/base.gohtml", "gohtml"),
+            ("templates/BASE.GOHTML", "gohtml"),
+            ("page.html.gotmpl", "gohtml"),
+            ("page.htm.gotmpl", "gohtml"),
+            ("page.html.tmpl", "html"),
             ("docker-stack.yaml", "yaml"),
             ("main.go", "go"),
         ] {
             assert_eq!(reg.detect(Path::new(path), None).as_str(), language, "{path}");
+        }
+        // gopls takes both for Go templates, by the id it knows.
+        for language in ["gotmpl", "gohtml"] {
+            assert_eq!(reg.server_language_id(&LanguageId::new(language), "gopls"), "gotmpl");
         }
     }
 
@@ -1823,7 +1843,14 @@ mod tests {
             ("schema.prisma", "prisma"),
             ("main.tf", "terraform"),
             ("prod.tfvars", "terraform-vars"),
+            ("network.tfcomponent.hcl", "terraform-stack"),
+            ("prod.tfdeploy.hcl", "terraform-deploy"),
+            ("tests/web.tftest.hcl", "terraform-test"),
+            ("tests/aws.tfmock.hcl", "terraform-mock"),
+            ("find.tfquery.hcl", "terraform-search"),
             ("job.nomad", "hcl"),
+            ("terragrunt.hcl", "hcl"),
+            ("tfcomponent.hcl", "hcl"),
             ("flake.nix", "nix"),
             ("setup.cfg", "ini"),
             ("app.properties", "properties"),
@@ -1831,6 +1858,13 @@ mod tests {
             (".env.local", "dotenv"),
             (".gitignore", "ignore"),
             (".worktreeinclude", "ignore"),
+            ("Dockerfile.dockerignore", "ignore"),
+            ("Dockerfile.dev.dockerignore", "ignore"),
+            ("api.Dockerfile.dockerignore", "ignore"),
+            ("Containerfile.dockerignore", "ignore"),
+            ("Dockerfile.containerignore", "ignore"),
+            ("Containerfile.dev.containerignore", "ignore"),
+            ("Dockerfile.ignore", "dockerfile"),
             (".gitattributes", "gitattributes"),
             ("server.log", "log"),
             ("player.gd", "gdscript"),
@@ -2043,6 +2077,16 @@ mod tests {
         assert_eq!(detect(&reg, "/other/notes.txt"), "plaintext");
         assert_eq!(detect(&reg, "/abs/run"), "python");
         assert_eq!(detect(&reg, "/proj/bad.txt"), "plaintext");
+    }
+
+    #[test]
+    fn a_users_terraform_definition_keeps_its_test_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = "id = \"terraform\"\nname = \"OpenTofu\"\nextensions = [\"tf\", \"tofu\", \"tftest.hcl\"]\n";
+        std::fs::write(dir.path().join("terraform.toml"), user).unwrap();
+        let reg = LanguageRegistry::load(Some(dir.path())).unwrap();
+        assert_eq!(detect(&reg, "web.tftest.hcl"), "terraform");
+        assert_eq!(detect(&reg, "aws.tfmock.hcl"), "terraform-mock");
     }
 
     #[test]

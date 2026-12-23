@@ -87,6 +87,8 @@ export const visualStudioWindows: Record<string, string[]> = {
   "editor.scrollToCenter": ["Ctrl+M C", "Ctrl+M Ctrl+C"],
   "editor.toggleLocalWhitespaces": ["Ctrl+R W", "Ctrl+R Ctrl+W"],
   "file.openFile": ["Ctrl+O"],
+  // Its key is Save here.
+  "markdown.toggleStrikethrough": [],
   "file.save": ["Ctrl+Shift+S"],
   "file.saveAs": [],
   "find.highlightUsages": ["Alt+Shift+F11"],
@@ -96,6 +98,7 @@ export const visualStudioWindows: Record<string, string[]> = {
   "find.replaceInPath": ["Ctrl+Shift+H"],
   "find.showUsages": ["Alt+Shift+F12"],
   "find.usages": ["Shift+F12"],
+  "find.usagesInFile": [],
   "layout.restoreCurrent": [],
   "localHistory.recentChanges": [],
   "localHistory.showSelectionHistory": [],

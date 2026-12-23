@@ -3,6 +3,7 @@
  * common toolchains, plus URLs. Positions are 1-based as printed; consumers
  * convert to the IDE's 0-based lines.
  */
+import { onOtherShare, shareRoot } from "@/platform/paths";
 import { CJK_PUNCTUATION, fileUrlTarget } from "@/platform/urlText";
 
 export interface FileTarget {
@@ -445,15 +446,20 @@ export function findOutputLinks(text: string): OutputLink[] {
   return links;
 }
 
-/** Joins `path` onto `base` (POSIX), normalising `.`/`..`. Absolute paths are kept. */
+/**
+ * Joins `path` onto `base` (POSIX), normalising `.`/`..`. Absolute paths are kept, except that one
+ * naming a network share `base` is not on loses the share: run output must not lead there.
+ */
 export function joinPath(base: string, path: string): string {
   const p = path.replace(/\\/g, "/").replace(/^file:\/\//, "");
   const full = p.startsWith("/") || /^[A-Za-z]:\//.test(p) ? p : `${base.replace(/\/+$/, "")}/${p}`;
+  const share = onOtherShare(full, base) ? "" : shareRoot(full);
   const out: string[] = [];
-  for (const seg of full.split("/")) {
+  for (const seg of full.slice(share.length).split("/")) {
     if (seg === "" || seg === ".") continue;
     if (seg === "..") out.pop();
     else out.push(seg);
   }
+  if (share) return [shareRoot(base), ...out].join("/");
   return (/^[A-Za-z]:$/.test(out[0] ?? "") ? "" : "/") + out.join("/");
 }

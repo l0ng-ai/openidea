@@ -12,7 +12,7 @@ import { docOf } from "../../lsp";
 
 export type Source = (from: number, to: number) => string;
 
-const COMMENTS = ["LineComment", "BlockComment"];
+export const COMMENTS = ["LineComment", "BlockComment"];
 export const NEGATED_OPERATOR: Record<string, string> = {
   "&&": "||",
   "||": "&&",
@@ -91,12 +91,12 @@ export function negated(node: SyntaxNode, source: Source, nested = false): strin
   return TIGHT.has(node.name) ? `!${text}` : `!(${text})`;
 }
 
-/** The `if` statement whose keyword or condition is at `pos`. */
-function ifStatementAt(state: EditorState, pos: number): SyntaxNode | null {
+/** The `if` (or, with `name`, `switch`) statement whose keyword or condition is at `pos`. */
+export function ifStatementAt(state: EditorState, pos: number, name = "IfStatement"): SyntaxNode | null {
   for (const side of [1, -1] as const) {
     let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, side);
     // Not from a function inside the condition.
-    while (node && node.name !== "IfStatement" && node.name !== "Block") node = node.parent;
+    while (node && node.name !== name && node.name !== "Block") node = node.parent;
     const condition = node?.getChild("ParenthesizedExpression");
     if (condition && pos >= node!.from && pos <= condition.to) return node;
   }
@@ -125,7 +125,7 @@ export function unclear(node: SyntaxNode, condition: SyntaxNode, source: Source)
 }
 
 /** Statements that may stand in either branch without braces. */
-const SIMPLE = new Set([
+export const SIMPLE = new Set([
   "ExpressionStatement",
   "ReturnStatement",
   "ThrowStatement",
@@ -137,25 +137,41 @@ const SIMPLE = new Set([
 
 const STRINGS = new Set(["TemplateString", "String", "JSXAttributeValue"]);
 
-/** `statement` in braces, one level deeper than `indent`; the lines of multi-line strings stay as they are. */
-function inBraces(state: EditorState, statement: SyntaxNode, indent: string): string {
-  const inner = indent + state.facet(indentUnit);
-  const outer = /^\s*/.exec(state.doc.lineAt(statement.from).text)![0];
+/** Whether the line that starts at a position begins inside a multi-line string of `node`. */
+export function insideString(node: SyntaxNode): (lineStart: number) => boolean {
   const strings: Array<{ from: number; to: number }> = [];
-  statement.cursor().iterate((n) => {
+  node.cursor().iterate((n) => {
     if (STRINGS.has(n.name)) strings.push({ from: n.from, to: n.to });
   });
+  return (lineStart) => strings.some((s) => s.from < lineStart && lineStart <= s.to);
+}
+
+/** The source of `node` with its later lines moved from the indentation `outer` to `inner`, except in multi-line strings. */
+export function reindented(state: EditorState, node: SyntaxNode, outer: string, inner: string): string {
+  const inString = insideString(node);
   let text = "";
-  for (let pos = statement.from; pos <= statement.to;) {
+  for (let pos = node.from; pos <= node.to;) {
     const line = state.doc.lineAt(pos);
-    const rest = state.sliceDoc(pos, Math.min(line.to, statement.to));
-    const inString = strings.some((s) => s.from < pos && pos <= s.to);
-    if (pos === statement.from) text = rest;
-    else text += `\n${rest.trim() && !inString && rest.startsWith(outer) ? inner + rest.slice(outer.length) : rest}`;
+    const rest = state.sliceDoc(pos, Math.min(line.to, node.to));
+    if (pos === node.from) text = rest;
+    else
+      text += `\n${rest.trim() && !inString(pos) && rest.startsWith(outer) ? inner + rest.slice(outer.length) : rest}`;
     pos = line.to + 1;
   }
-  return `{\n${inner}${text}\n${indent}}`;
+  return text;
 }
+
+/** The indentation of the line at `pos`. */
+export const indentAt = (state: EditorState, pos: number) => /^\s*/.exec(state.doc.lineAt(pos).text)![0];
+
+/** `statement` in braces, one level deeper than `indent`. */
+export function inBraces(state: EditorState, statement: SyntaxNode, indent: string): string {
+  const inner = indent + state.facet(indentUnit);
+  return `{\n${inner}${reindented(state, statement, indentAt(state, statement.from), inner)}\n${indent}}`;
+}
+
+/** Whether a statement without a `;` ends where `after` starts, and not on a line that starts with `(` or `[`. */
+export const endsStatement = (after: string) => /^\s*(?:$|\})|^[^\S\n]*\n\s*[\w$@"'{]/.test(after);
 
 /** The edits that flip the `if` statement at `pos`, or null when none is there or it has no `else`. */
 export function flipIfChanges(state: EditorState, pos: number): { changes: ChangeSpec[]; conditionEnd: number } | null {
@@ -176,7 +192,7 @@ export function flipIfChanges(state: EditorState, pos: number): { changes: Chang
   const inner = content(condition);
   const opposite = source(condition.from, inner.from) + negated(inner, source) + source(inner.to, condition.to);
 
-  const indent = /^\s*/.exec(state.doc.lineAt(node.from).text)![0];
+  const indent = indentAt(state, node.from);
   /** Puts `statement` where `old` is; `keyword` ends what comes before it. */
   const move = (statement: SyntaxNode, old: SyntaxNode, keyword: number, endsLine: boolean): ChangeSpec => {
     if (SIMPLE.has(statement.name)) {
@@ -196,7 +212,7 @@ export function flipIfChanges(state: EditorState, pos: number): { changes: Chang
       { from: condition.from, to: condition.to, insert: opposite },
       move(no, yes, condition.to, source(yes.to, elseKeyword.from).includes("\n")),
       // Without a `;`, a line that starts with `(` or `[` would continue the statement.
-      move(yes, no, elseKeyword.to, /^\s*(?:$|\})|^[^\S\n]*\n\s*[\w$@"'{]/.test(after)),
+      move(yes, no, elseKeyword.to, endsStatement(after)),
     ],
     conditionEnd: condition.from + opposite.length,
   };

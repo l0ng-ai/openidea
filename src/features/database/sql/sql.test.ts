@@ -334,6 +334,32 @@ describe("lexer", () => {
     expect(inLiteral(lex("select 'abc"), 11)).toBe("string");
   });
 
+  it("reads DuckDB named parameters as one token beside dollar-quoted strings", () => {
+    // PostgreSQL has only `$1`-style parameters; `$x` is not valid SQL there and is not one token.
+    expect(lex("select $x from t", "postgres").tokens.map((t) => [t.kind, t.text])).toEqual([
+      ["word", "select"],
+      ["param", "$"],
+      ["word", "x"],
+      ["word", "from"],
+      ["word", "t"],
+    ]);
+    expect(lex("do $x$ begin; end $x$", "duckdb").tokens.map((t) => t.kind)).toEqual(["word", "string"]);
+    expect(lex("select * from t where id = $user_id and a = $1", "duckdb").tokens.map((t) => t.text)).toEqual([
+      "select",
+      "*",
+      "from",
+      "t",
+      "where",
+      "id",
+      "=",
+      "$user_id",
+      "and",
+      "a",
+      "=",
+      "$1",
+    ]);
+  });
+
   it.each([
     ["postgres", String.raw`E'it\'s; --'`, "string"],
     ["postgres", String.raw`e'a\\'`, "string"],

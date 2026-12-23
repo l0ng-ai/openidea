@@ -57,14 +57,22 @@ describe("Sass member references", () => {
     ["margin: -$ga|p;", { kind: "variable", namespace: null, name: "gap" }],
     ["margin: 0 theme.$g|ap;", { kind: "variable", namespace: "theme", name: "gap" }],
     [".a-#{$ga|p} {", { kind: "variable", namespace: null, name: "gap" }],
+    ["$sizes: ($ga|p: 1px);", { kind: "variable", namespace: null, name: "gap" }],
+    ["$sizes: (1px: 2px, $ga|p: 1px);", { kind: "variable", namespace: null, name: "gap" }],
     ["@include ca|rd;", { kind: "mixin", namespace: null, name: "card" }],
     ["@include m.size|(1px);", { kind: "mixin", namespace: "m", name: "size" }],
   ])("reads %s", (line, expected) => expect(at(line)).toEqual(expected));
 
-  it.each(["$ga|p: 4px;", "@function calc|Size($v) {", "@mixin ca|rd {", "// $ga|p", "col|or: red;", ".ca|rd {"])(
-    "leaves %s alone",
-    (line) => expect(at(line)).toBeNull(),
-  );
+  it.each([
+    "$ga|p: 4px;",
+    "@include size($ga|p: 4px);",
+    "@include size(1px, $ga|p: 4px);",
+    "@function calc|Size($v) {",
+    "@mixin ca|rd {",
+    "// $ga|p",
+    "col|or: red;",
+    ".ca|rd {",
+  ])("leaves %s alone", (line) => expect(at(line)).toBeNull());
 
   it("tells what the file declares itself", () => {
     const fn = { kind: "function", namespace: null, name: "calc-size" } as const;
@@ -74,6 +82,47 @@ describe("Sass member references", () => {
     expect(declaresSassMember("@function f($a, $v) {}", variable)).toBe(true);
     expect(declaresSassMember("@each $v in $list {}", variable)).toBe(true);
     expect(declaresSassMember(".a { width: $v }", variable)).toBe(false);
+  });
+
+  const v = { kind: "variable", namespace: null, name: "v" } as const;
+
+  it.each([
+    "$v: 1px;",
+    ".a { $v : 1px !default }",
+    "@mixin m($a: f(1, (2 3)), $v) {}",
+    "@mixin m(\n  $a: 1px, // (first\n  $v: 2px,\n) {}",
+    "@function f($v...) {}",
+    "@include m($a: 1) using ($k, $v) {}",
+    "=m($v: 1px)\n  width: $v",
+    "@each $k, $v in (a: 1) {}",
+    "@for $v from 1 through 3 {}",
+    ".a { background: url(//cdn.test/a.png) } $v: 1px;",
+    '$a: "it\'s // not a comment"; $v: 1px;',
+    ".a-#{f($b)} { $v: 1px }",
+    "@function asset-url($v) {}",
+    "@mixin größe($v) {}",
+    ".a { background: url(//cdn.test/#{f(1)}/a.png) } $v: 1px;",
+    "@mixin m($v { width: 1px }",
+  ])("takes %j for a declaration of $v", (text) => expect(declaresSassMember(text, v)).toBe(true));
+
+  it.each([
+    "@include m($v: 1px);",
+    "@include m(\n  $a: 1px,\n  $v: $v\n);",
+    ".a { width: f($v: 1px) }",
+    '@use "theme" with ($v: 1px);',
+    "$map: (a: (b: $v), $v: 1);",
+    "@mixin m($a: $v, $b: f($v)) {}",
+    "@each $k in $v {}",
+    "@for $i from 1 through $v {}",
+    "// $v: 1px;",
+    "/* @mixin m($v) {} */",
+    '.a { content: "$v: 1px" }',
+    "@mixin m($v-2) {}",
+  ])("takes %j for no declaration of $v", (text) => expect(declaresSassMember(text, v)).toBe(false));
+
+  it("skips a function or a mixin that is commented out", () => {
+    expect(declaresSassMember("// @function v() {}", { ...v, kind: "function" })).toBe(false);
+    expect(declaresSassMember("/*\n@mixin v {}\n*/", { ...v, kind: "mixin" })).toBe(false);
   });
 });
 
@@ -87,6 +136,20 @@ describe("Go to Declaration of a Sass member", () => {
     expect(await goto(".a { width: calc|Size(1) }")).toBe(MEMBERS[0]);
     expect(await goto(".a { width: utils.calc|Size(1) }")).toBe(MEMBERS[4]);
     expect(await goto(`<style lang="scss">\n.a { width: calc|Size(1) }\n</style>`, "vue")).toBe(MEMBERS[0]);
+  });
+
+  it("follows a variable passed to an argument of the same name", async () => {
+    expect(await goto("@include size($gap: $ga|p);")).toBe(MEMBERS[1]);
+    expect(await goto("@include size(\n  $gap: $ga|p\n);")).toBe(MEMBERS[1]);
+    expect(await goto("@include size($ga|p: $gap);")).toBeNull();
+    expect(await goto("@mixin b($gap) { width: $ga|p }")).toBeNull();
+  });
+
+  it("reads the component's own style block for declarations", async () => {
+    const component = (style: string) =>
+      `<template><code>image/*</code></template>\n<style lang="scss">\n${style}\n</style>\n<style>/* $gap: 1px; */</style>`;
+    expect(await goto(component("$gap: 1px; /* x */ .a { width: $ga|p }"), "vue")).toBeNull();
+    expect(await goto(component(".a { width: $ga|p }"), "vue")).toBe(MEMBERS[1]);
   });
 
   it("leaves the file's own members, other languages and a component's script to their servers", async () => {

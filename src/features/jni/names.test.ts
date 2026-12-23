@@ -35,6 +35,21 @@ describe("JNI name mangling", () => {
     expect(unmangleJni("not_a_symbol")).toBeNull();
   });
 
+  // Names as `javac -h` writes them.
+  it.each([
+    ["no arguments", "Java_a_b_1c_Codec_open__", "a.b_c.Codec", "open"],
+    ["a primitive", "Java_a_b_1c_Codec_open__I", "a.b_c.Codec", "open"],
+    ["an array first", "Java_a_b_1c_Codec_open___3ILjava_lang_String_2", "a.b_c.Codec", "open"],
+    ["a nested array", "Java_a_b_1c_Codec_open___3_3La_b_1c_Codec_2", "a.b_c.Codec", "open"],
+    ["a name with an underscore, no arguments", "Java_a_b_1c_Codec__1raw__", "a.b_c.Codec", "_raw"],
+    ["a name with an underscore", "Java_a_b_1c_Codec__1raw__J", "a.b_c.Codec", "_raw"],
+    ["a unicode name, no arguments", "Java_a_b_1c_Codec__0043e_0043a__", "a.b_c.Codec", "ок"],
+    ["a unicode name", "Java_a_b_1c_Codec__0043e_0043a__B", "a.b_c.Codec", "ок"],
+    ["a nested class", "Java_a_b_1c_Codec_00024In_1ner_f__", "a.b_c.Codec$In_ner", "f"],
+  ])("reads the name of an overload with %s", (_, symbol, fqn, method) => {
+    expect(unmangleJni(symbol)).toEqual({ fqn, method });
+  });
+
   it("does not mistake a unicode escape for an overload suffix", () => {
     expect(unmangleJni(mangleJni("a.b.Outer$Inner.方法"))).toEqual({
       fqn: "a.b.Outer$Inner",

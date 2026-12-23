@@ -14,7 +14,8 @@ import { djangoTemplateGutter } from "./templateGutter";
 import { djangoTemplateNavigation, forgetTemplateData } from "./templates";
 import { forgetUrlNames, urlCompletionExtension, urlNavigation } from "./urls";
 
-const isUrls = (path: string) => path.endsWith("/urls.py");
+/** What URL names are read from: a manage.py tells which folder modules are imported from. */
+const isUrls = (path: string) => /\/(?:urls|manage)\.py$/.test(path);
 const isPythonFile = (path: string) => path.endsWith(".py");
 const isTemplateFile = (path: string) => /[\\/]templates[\\/]/.test(path);
 

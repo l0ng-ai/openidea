@@ -12,9 +12,24 @@ import { completionAlert, completionPrefs, raiseCompletionNotification, type Com
 import { TerminalSession, type SessionSnapshot } from "./session";
 
 const sessions = new Map<string, TerminalSession>();
+const disposeListeners = new Set<(sessionKey: string) => void>();
+
+/** Notifies listeners whenever a CLI editor session is disposed (including `kill = false`). */
+export function onCliDisposed(listener: (sessionKey: string) => void): () => void {
+  disposeListeners.add(listener);
+  return () => disposeListeners.delete(listener);
+}
 
 export function cliSession(key: string): TerminalSession | undefined {
   return sessions.get(key);
+}
+
+/** Finds the editor tab key and session matching a session's own `session.key` (invariant across moves). */
+export function cliEntryBySessionKey(sessionKey: string): { key: string; session: TerminalSession } | undefined {
+  for (const [key, session] of sessions) {
+    if (session.key === sessionKey) return { key, session };
+  }
+  return undefined;
 }
 
 function allCliSessions(): TerminalSession[] {
@@ -161,8 +176,10 @@ export function detachCli(key: string): TerminalSession | undefined {
 
 /** Ends the session of a closed tab. */
 export function disposeCli(key: string, kill = true) {
-  sessions.get(key)?.dispose(kill);
+  const session = sessions.get(key);
+  session?.dispose(kill);
   sessions.delete(key);
+  if (session) for (const fn of disposeListeners) fn(session.key);
   useClis.setState((s) => {
     const sessions = { ...s.sessions };
     delete sessions[key];
@@ -172,8 +189,12 @@ export function disposeCli(key: string, kill = true) {
 
 /** The project switched: the tabs are closed by the editor without `onClose`, so end the sessions here. */
 export function disposeAllClis(kill = true) {
-  for (const session of sessions.values()) session.dispose(kill);
+  const disposed = [...sessions.values()];
   sessions.clear();
+  for (const session of disposed) {
+    session.dispose(kill);
+    for (const fn of disposeListeners) fn(session.key);
+  }
   useClis.setState({ sessions: {} });
 }
 

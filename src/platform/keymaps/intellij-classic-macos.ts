@@ -41,6 +41,7 @@ export const intellijClassicMacos: Record<string, string[]> = {
   "find.inPath": ["Shift+Meta+F"],
   "find.next": ["F3", "Meta+L"],
   "find.previous": ["Shift+F3", "Shift+Meta+L"],
+  "find.usagesInFile": ["Ctrl+F7"],
   "find.previousWordAtCaret": ["Shift+Meta+F3"],
   "find.replaceInPath": ["Shift+Meta+R"],
   "find.wordAtCaret": ["Meta+F3"],

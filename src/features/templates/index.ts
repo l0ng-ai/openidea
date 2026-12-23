@@ -23,6 +23,7 @@ import {
 } from "./editor";
 import { ChooserHost } from "./popup/Chooser";
 import { NewFileDialogHost, openNewFileDialog } from "./files/NewFileDialog";
+import { ResourceBundleDialogHost, openResourceBundleDialog } from "./files/ResourceBundleDialog";
 import { SaveFileTemplateDialogHost, openSaveFileTemplateDialog } from "./files/SaveFileTemplateDialog";
 import { defaultDirectory } from "./files/create";
 import { availableFileTemplates, fileTemplates, useFileTemplates, watchTemplateProject } from "./files/store";
@@ -146,7 +147,13 @@ const templateProjectTypes: Partial<Record<string, readonly ProjectType[]>> = {
   "php-class": ["php"],
   java: ["maven", "gradle", "android"],
   kotlin: ["maven", "gradle", "android"],
+  "resource-bundle": ["maven", "gradle", "android"],
 };
+
+function fitsProject(id: string, known: MenuGroupContext["projectTypes"]): boolean {
+  const types = templateProjectTypes[id];
+  return !types || !known?.length || types.some((type) => known.includes(type));
+}
 
 /** New popup / New › entries: the enabled templates ("File" is the project view's own entry), then From Template…. */
 function registerNewMenuGroups(): () => void {
@@ -163,9 +170,7 @@ function registerNewMenuGroups(): () => void {
           .filter((t) => {
             if (t.id === "file") return false;
             if (t.id === "tomcat-context") return tomcat;
-            const types = templateProjectTypes[t.id];
-            const known = ctx.projectTypes;
-            return !types || !known?.length || types.some((type) => known.includes(type));
+            return fitsProject(t.id, ctx.projectTypes);
           })
           .map((t) => ({
             kind: "action",
@@ -175,6 +180,15 @@ function registerNewMenuGroups(): () => void {
             icon: templateIcon(t),
           }));
       },
+    }),
+    registerMenuGroup({
+      id: "templates.newResourceBundle",
+      menus: ["new"],
+      order: 20,
+      items: (_menu, ctx) =>
+        fitsProject("resource-bundle", ctx.projectTypes)
+          ? [{ kind: "action", action: "templates.newResourceBundle", arg: arg(ctx), label: "Resource Bundle" }]
+          : [],
     }),
     registerMenuGroup({
       id: "templates.newFromTemplate",
@@ -214,6 +228,7 @@ export function activate(): () => void {
     }),
     registerOverlay({ id: "templates.chooser", component: ChooserHost }),
     registerOverlay({ id: "templates.newFile", component: NewFileDialogHost }),
+    registerOverlay({ id: "templates.newResourceBundle", component: ResourceBundleDialogHost }),
     registerOverlay({ id: "templates.saveFileAsTemplate", component: SaveFileTemplateDialogHost }),
     registerOverlay({ id: "templates.emmetAbbreviation", component: AbbreviationDialogHost }),
     registerMenuGroup({
@@ -325,6 +340,18 @@ export function activate(): () => void {
             name: a.name,
             kindId: a.kindId,
           });
+        },
+      },
+      {
+        id: "templates.newResourceBundle",
+        title: "New Resource Bundle…",
+        category: "File",
+        icon: "file-properties",
+        when: "projectOpen",
+        keywords: ["new", "create", "properties", "i18n", "locale", "messages"],
+        run: ({ arg }) => {
+          const directory = directoryOf(arg);
+          if (directory) openResourceBundleDialog(directory);
         },
       },
     ]),

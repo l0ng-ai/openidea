@@ -76,12 +76,42 @@ namespace Shop.Controllers
 }
 `;
 
+/** ASP.NET Core drops `Async` from an action's name, unless the app or an `[ActionName]` keeps it. */
+const NEWS = `public class NewsController : Controller
+{
+    public async Task<IActionResult> IndexAsync() => View(await Load());
+
+    public async Task<IActionResult> LatestAsync() => View(await Load());
+
+    [ActionName("ListAsync")]
+    public IActionResult Kept() => View();
+
+    [ActionName("Archive")]
+    public async Task<IActionResult> OldAsync() => View(await Load());
+
+    public IActionResult EditAsync() => View();
+
+    public IActionResult Edit(int id) => View();
+
+    [NonAction]
+    public Task<string> TitleAsync() => null!;
+}
+`;
+
 const files: Record<string, string[]> = {
   "/s": ["Shop.csproj", "Program.cs"],
-  "/s/Controllers": ["HomeController.cs", "OrdersController.cs", "ShowsController.cs"],
+  "/s/Controllers": ["HomeController.cs", "NewsController.cs", "OrdersController.cs", "ShowsController.cs"],
   "/s/Controllers/Api/Reports": ["ReportsController.cs"],
   "/s/Views/Home": ["Index.cshtml", "Privacy.cshtml", "Index.cshtml.css", "_Hero.cshtml"],
   "/s/Views/Shows": ["Book.cshtml", "Confirmation.cshtml", "Index.cshtml"],
+  "/s/Views/News": [
+    "Archive.cshtml",
+    "Edit.cshtml",
+    "Index.cshtml",
+    "Latest.cshtml",
+    "LatestAsync.cshtml",
+    "ListAsync.cshtml",
+  ],
   "/s/Views/Reports": ["Index.cshtml"],
   "/s/Views/Shared": ["_Layout.cshtml", "_Nav.cshtml", "_Hero.cshtml", "_Row.cshtml", "Done.cshtml"],
   "/s/Views": ["_ViewStart.cshtml", "_ViewImports.cshtml"],
@@ -97,6 +127,7 @@ const files: Record<string, string[]> = {
 };
 const texts: Record<string, string> = {
   "/s/Controllers/HomeController.cs": HOME,
+  "/s/Controllers/NewsController.cs": NEWS,
   "/s/Controllers/OrdersController.cs": ORDERS,
   "/s/Controllers/ShowsController.cs": SHOWS,
   "/s/Controllers/Api/Reports/ReportsController.cs":
@@ -263,6 +294,41 @@ describe("ASP.NET Core conventions", () => {
     ]);
   });
 
+  it("names an async action without its Async suffix", () => {
+    const at = (needle: string) => actionAt(NEWS, NEWS.indexOf(needle));
+    expect(at("IndexAsync()")).toBe("Index");
+    expect(at("Kept()")).toBe("ListAsync");
+    expect(at("OldAsync()")).toBe("Archive");
+    expect(at("TitleAsync()")).toBeNull();
+    const name = (action: string) => {
+      const pos = actionPosition(NEWS, action);
+      return pos && /^\w+/.exec(NEWS.split("\n")[pos.line]!.slice(pos.col))![0];
+    };
+    expect(name("Index")).toBe("IndexAsync");
+    expect(name("IndexAsync")).toBe("IndexAsync");
+    expect(name("ListAsync")).toBe("Kept");
+    // The method of that very name first, wherever it is declared.
+    expect(name("Edit")).toBe("Edit");
+    expect(name("EditAsync")).toBe("EditAsync");
+    expect(name("List")).toBeUndefined();
+    expect(name("OldAsync")).toBeUndefined();
+    expect(name("Title")).toBeUndefined();
+    expect(name("TitleAsync")).toBeUndefined();
+  });
+
+  it("relates an async action to its view, with or without the suffix", async () => {
+    const path = "/s/Controllers/NewsController.cs";
+    const viewsAt = async (needle: string) =>
+      (await aspNetTargets(path, NEWS, NEWS.indexOf(needle), fs)).map((t) => t.path);
+    expect(await viewsAt("IndexAsync()")).toEqual(["/s/Views/News/Index.cshtml"]);
+    // `Latest.cshtml` is there too: the app keeps the suffix.
+    expect(await viewsAt("LatestAsync()")).toEqual(["/s/Views/News/LatestAsync.cshtml"]);
+    expect(await viewsAt("OldAsync()")).toEqual(["/s/Views/News/Archive.cshtml"]);
+    const action = async (view: string) => (await aspNetTargets(`/s/Views/News/${view}.cshtml`, "", 0, fs))[0];
+    expect(await action("Index")).toMatchObject({ path, label: "NewsController.Index", line: 2 });
+    expect(await action("LatestAsync")).toMatchObject({ path, label: "NewsController.LatestAsync", line: 4 });
+  });
+
   it("finds controllers in folders below Controllers", async () => {
     expect(await aspNetTargets("/s/Views/Reports/Index.cshtml", "", 0, fs)).toEqual([
       expect.objectContaining({
@@ -382,6 +448,10 @@ describe("ASP.NET Core references", () => {
     });
     expect(await resolve(view, '<a asp-controller="Orders" asp-action="In|dex">')).toMatchObject({
       path: "/s/Controllers/OrdersController.cs",
+      line: 2,
+    });
+    expect(await resolve(view, '<a asp-controller="News" asp-action="In|dex">')).toMatchObject({
+      path: "/s/Controllers/NewsController.cs",
       line: 2,
     });
     expect(await resolve(view, '<a asp-area="Admin" asp-controller="Us|ers">')).toMatchObject({

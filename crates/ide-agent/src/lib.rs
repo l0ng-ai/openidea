@@ -248,6 +248,8 @@ pub(crate) const LIMITS_UPDATE: &str = "openidea_limits";
 /// A native agent's own update: the background tasks its session runs
 /// (see [`TaskState::background_tasks`]).
 pub(crate) const BACKGROUND_TASKS_UPDATE: &str = "openidea_background_tasks";
+/// A native agent's own update: the `tokens` (see [`AgentTokens`]) used since its last one.
+pub(crate) const TOKENS_UPDATE: &str = "openidea_tokens";
 /// A turn the agent started on its own (for example, on a background wake) began or ended.
 pub(crate) const SESSION_STATE_UPDATE: &str = "openidea_session_state";
 /// A native agent's diagnostic, including warnings emitted before a session exists.
@@ -4712,7 +4714,7 @@ impl AgentManager {
             std::mem::replace(&mut s.task.unread, unread) != unread
         };
         if changed {
-            task.persist();
+            task.persist_soon_for_epoch(self.shared.shutdown_epoch());
             task.emit_task();
         }
         Ok(())
@@ -6340,6 +6342,7 @@ impl AgentManager {
     /// Drops the records of the turns from `turn` on and applies any restamps to `before`.
     fn finish_rewind(s: &mut TaskState, turn: usize, restamped: Vec<(String, worktree::Stamp)>) {
         s.history.turns.truncate(turn);
+        s.task.stats.tokens = s.history.conversation.main.last_turn_tokens();
         if let Some(expired) = &mut s.task.expired_checkpoints {
             expired.turns = expired.turns.min(turn as u32);
         }
@@ -8871,7 +8874,7 @@ impl Task {
         }
         let s = self.state.lock();
         match s.history.conversation.main.entries.last() {
-            Some(AgentEntry::Agent { text }) => cursor_error_line(text).map(str::to_owned),
+            Some(AgentEntry::Agent { text, .. }) => cursor_error_line(text).map(str::to_owned),
             _ => None,
         }
     }
@@ -9642,6 +9645,7 @@ impl Task {
             let mut s = self.state.lock();
             // A new turn measures afresh: the previous turn's samples are not its speed.
             s.turn_stats.values_mut().for_each(turn_stats::TurnStats::reset);
+            s.task.stats.tokens = None;
             s.task.resets_ms = None;
             s.idle_since = None;
         }
@@ -11093,6 +11097,22 @@ impl Task {
             }
             return;
         }
+        if kind == TOKENS_UPDATE {
+            if !self.replaying.load(Ordering::Acquire)
+                && let Ok(used) = AgentTokens::deserialize(&update["tokens"])
+            {
+                let index = {
+                    let mut s = self.state.lock();
+                    let Some((index, turn)) = s.history.conversation.main.add_turn_tokens(&used) else { return };
+                    s.task.stats.tokens = Some(turn);
+                    index
+                };
+                self.mark_dirty([(None, index)]);
+                self.persist_soon_for_epoch(epoch);
+                self.emit_task();
+            }
+            return;
+        }
         if kind == SESSION_STATE_UPDATE {
             if !self.replaying.load(Ordering::Acquire) && self.state.lock().session_id.as_deref() == session {
                 match update.get("state").and_then(Value::as_str) {
@@ -11316,7 +11336,12 @@ impl Task {
             if conversation.drops_update(session, kind, update) {
                 return;
             }
-            let applied = conversation.apply(session, update, now_ms());
+            let now = now_ms();
+            let applied = if self.replaying.load(Ordering::Acquire) {
+                conversation.apply_replayed(session, update, now)
+            } else {
+                conversation.apply(session, update, now)
+            };
             if applied.iter().any(|(owner, index)| {
                 let Some(AgentEntry::Tool { kind, status, .. }) = conversation.main.entries.get(*index) else {
                     return false;
@@ -12735,7 +12760,7 @@ fn cursor_error_line(text: &str) -> Option<&str> {
 fn unanswered_prompt(entries: &[AgentEntry]) -> Option<(String, Vec<AgentImage>)> {
     let i = entries.iter().rposition(|e| matches!(e, AgentEntry::User { steered: false, .. }))?;
     let quiet = entries[i + 1..].iter().all(|e| match e {
-        AgentEntry::Agent { text } => text.trim().is_empty() || cursor_error_line(text) == Some(text.trim()),
+        AgentEntry::Agent { text, .. } => text.trim().is_empty() || cursor_error_line(text) == Some(text.trim()),
         AgentEntry::Error { .. } => true,
         _ => false,
     });
@@ -13365,7 +13390,7 @@ async fn start_judge_task(
                 .iter()
                 .rev()
                 .find_map(|e| match e {
-                    AgentEntry::Agent { text } if !text.trim().is_empty() => Some(text.clone()),
+                    AgentEntry::Agent { text, .. } if !text.trim().is_empty() => Some(text.clone()),
                     _ => None,
                 })
                 .unwrap_or_default();
@@ -14086,7 +14111,7 @@ fn entry_event(
 ) -> Option<AgentEvent> {
     let whole = |subagent| AgentEvent::Entry { task: task.to_owned(), subagent, index: i as u32, entry: entry.clone() };
     let text = match entry {
-        AgentEntry::Agent { text } | AgentEntry::Thought { text, .. } => Some(text),
+        AgentEntry::Agent { text, .. } | AgentEntry::Thought { text, .. } => Some(text),
         AgentEntry::Tool { .. } => return tool_event(task, streamed, subagent, i, entry),
         _ => None,
     };

@@ -3124,6 +3124,18 @@ pub async fn ruff_fix_text(
     crate::formatter::ruff_fix_text(host, window, path, text).await
 }
 
+/// The edits `go fix` makes to a Go text snapshot, without writing the file.
+#[command(trust = trusted)]
+pub async fn go_fix_text(
+    host: &Host,
+    window: &str,
+    path: std::path::PathBuf,
+    text: String,
+    request: RequestId,
+) -> IdeResult<Vec<TextEdit>> {
+    crate::go_fix::go_fix_text(host, window, path, text, request).await
+}
+
 #[command(trust = trusted)]
 pub async fn lsp_source_action_text(
     host: &Host,
@@ -4960,6 +4972,7 @@ ide_command::domain!(
     lsp_format_text,
     ruff_fix,
     ruff_fix_text,
+    go_fix_text,
     lsp_snapshot_completion,
     lsp_snapshot_diagnostics,
     lsp_source_action_text,

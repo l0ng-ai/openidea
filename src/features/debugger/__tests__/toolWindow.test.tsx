@@ -457,6 +457,7 @@ describe("variables the adapter computes after the stop", () => {
         "|",
         "Evaluate Expression…",
         "Add to Watches",
+        "Add as Inline Watch",
         "Add Field Watchpoint",
         "|",
         "Jump to Source",

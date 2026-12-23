@@ -1,9 +1,9 @@
 /**
  * Template names in Jinja2 `extends` / `include` / `import` / `from` tags and in Flask's,
- * FastAPI's and Django's rendering calls (and Django's `template_name`): completion and go to
- * definition. Python names resolve in the project's `templates` folder first, as Django's project
- * templates loader does; tag names resolve against the file's own `templates` folder, then the
- * closest ones.
+ * FastAPI's and Django's rendering calls (and Django's `inclusion_tag`, `template_name` and admin
+ * templates): completion and go to definition. Python names resolve in the project's `templates`
+ * folder first, as Django's project templates loader does; tag names resolve against the file's
+ * own `templates` folder, then the closest ones.
  */
 import { EditorState, type Extension } from "@codemirror/state";
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
@@ -36,8 +36,15 @@ const CALL = [
   new RegExp(String.raw`${PY_RESPONSE_CALL}\s*${PY_LIST}$`),
   new RegExp(String.raw`${PY_RESPONSE_CALL}\s*${PY_FIRST_ARG}\s*,\s*${PY_LIST}$`),
   new RegExp(String.raw`${PY_CALL_OPEN}\s*(?:${PY_ARGS}[\s,]\s*)?${PY_KEYWORD}${PY_LIST}$`),
-  new RegExp(String.raw`\btemplate_name\s*(?::[^=\n]+)?=\s*${PY_LIST}$`),
 ];
+const INCLUSION_TAG = new RegExp(String.raw`\binclusion_tag\s*\(\s*(?:filename\s*=\s*)?${PY_LIST}$`);
+/** Django's attributes and parameters that hold a template name: its views', forms' and admin's. */
+const DJANGO_NAME =
+  "(?:(?:(?:html_)?email_|subject_)?template_name|(?:add_form|change_form|change_list|change_user_password|delete_confirmation|delete_selected_confirmation|object_history|popup_response|index|app_index|login|logout|password_change|password_change_done)_template)";
+/** Its annotation. Commas only inside brackets: a comma outside them starts the next parameter. */
+const TYPE = `[\\w .|"']+(?:\\[[^\\n=:()]*\\][\\w .|"']*)?`;
+/** A name given a value, with an annotation only where a declaration can stand. */
+const ASSIGNED = new RegExp(`(?:\\b${DJANGO_NAME}|(?:^|[\\n(,])\\s*${DJANGO_NAME}\\s*:${TYPE})\\s*=\\s*$`);
 
 export const isTemplateSource = (language: string) =>
   language === "jinja" || language === "jinja-html" || language === "python";
@@ -45,7 +52,9 @@ export const isTemplateSource = (language: string) =>
 /** Whether a string opening right after `before` names a template. */
 const namesTemplate = (language: string, before: string) => {
   const text = before.slice(-LOOKBACK);
-  return language === "python" ? CALL.some((pattern) => pattern.test(text)) : TAG.test(text);
+  return language === "python"
+    ? CALL.some((pattern) => pattern.test(text)) || INCLUSION_TAG.test(text) || ASSIGNED.test(text)
+    : TAG.test(text);
 };
 
 /** The template name string around `offset` of `text`. */

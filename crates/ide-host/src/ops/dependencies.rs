@@ -397,7 +397,12 @@ impl DependencyVersionSource for GoModules {
 #[path = "dependencies/go_tests.rs"]
 mod go_tests;
 
-fn go_source(project: &crate::Project, config_dir: &Path, path: &Path) -> IdeResult<GoModules> {
+/// The workspace member `path` is in, else the project, with its settings.
+pub(crate) fn go_project(
+    project: &crate::Project,
+    config_dir: &Path,
+    path: &Path,
+) -> IdeResult<(PathBuf, ide_core::settings::Settings)> {
     let member = ide_workspace::workspace::Workspace::load(&project.root)?.and_then(|workspace| {
         workspace
             .projects
@@ -409,7 +414,11 @@ fn go_source(project: &crate::Project, config_dir: &Path, path: &Path) -> IdeRes
         Some(root) => ide_workspace::SettingsStore::load(config_dir, Some(root)).effective(),
         None => project.settings.effective(),
     };
-    let root = member.unwrap_or_else(|| project.root.clone());
+    Ok((member.unwrap_or_else(|| project.root.clone()), settings))
+}
+
+fn go_source(project: &crate::Project, config_dir: &Path, path: &Path) -> IdeResult<GoModules> {
+    let (root, settings) = go_project(project, config_dir, path)?;
     let mut env = BTreeMap::new();
     ide_sdk::go::configure_environment(&root, &settings, &mut env);
     Ok(GoModules { root, env })

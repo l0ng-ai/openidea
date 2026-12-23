@@ -49,6 +49,11 @@ function shareOf(path: string): string | null {
   return m && m[1] !== "?" && m[1] !== "." ? `${m[1]}/${m[2]}`.toLowerCase() : null;
 }
 
+/** The part of a path on a network share that names the share, as spelled there; empty for any other path. */
+export function shareRoot(path: string): string {
+  return shareOf(path) ? (SHARE_NAME.exec(path)?.[0] ?? "") : "";
+}
+
 /**
  * Whether `path` is on a network share that `base` is not on. Windows reads `//server/share`,
  * `\\server\share` and mixes of the two as a share, and opening one signs in to its server

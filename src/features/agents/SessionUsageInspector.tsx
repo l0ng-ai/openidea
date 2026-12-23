@@ -22,7 +22,7 @@ import type {
 import { formatMessage, useTx } from "@/platform/i18n";
 import { Button, EmptyState, IconButton, Select, type SelectOption, Spinner, T, Tabs, copyText } from "@/ui";
 import { editorService, notifications, type EditorInput } from "@/workbench/contributions";
-import { costLabel } from "./composerModel";
+import { costLabel, tokenCount, turnTokensLabel } from "./composerModel";
 import {
   defaultObservabilityBackend,
   formatBytes,
@@ -337,6 +337,30 @@ export function SessionUsageInspector({
               <span className={styles.kpiSub}>
                 {report.kpis.cost ? costLabel(report.kpis.cost) : (report.model ?? report.provider)}
               </span>
+            </div>
+            <div className={styles.kpi}>
+              <span className={styles.kpiLabel}>
+                <T>Total Tokens</T>
+              </span>
+              <span className={styles.kpiVal}>
+                {report.kpis.tokens
+                  ? tokenCount(report.kpis.tokens.input + report.kpis.tokens.output)
+                  : tx("Unavailable")}
+              </span>
+              <span className={styles.kpiSub}>
+                {report.kpis.tokens
+                  ? turnTokensLabel(report.kpis.tokens)
+                  : report.scope.kind === "subagent"
+                    ? tx("Included in its turn")
+                    : tx("No token counts reported")}
+              </span>
+              {!!report.kpis.tokens?.missingTurns && (
+                <span className={styles.kpiSub}>
+                  {formatMessage(tx("Turns without counts: {count}"), {
+                    count: report.kpis.tokens.missingTurns,
+                  })}
+                </span>
+              )}
             </div>
             <div className={styles.kpi}>
               <span className={styles.kpiLabel}>

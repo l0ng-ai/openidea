@@ -6,6 +6,7 @@ use super::blocking;
 use ide_core::{IdeError, IdeResult, IpcPath};
 use ide_coverage::{CoveragePrepared, CoverageReportSpec, CoverageSuite};
 use ide_run::RunConfig;
+use std::path::{Path, PathBuf};
 
 /// Output directories kept per kind (older runs' data is deleted).
 pub const KEEP_RUNS: usize = 10;
@@ -73,12 +74,88 @@ pub async fn coverage_import(host: &Host, window: &str, path: IpcPath) -> IdeRes
     .await
 }
 
-ide_command::domain!(coverage: coverage_collect, coverage_import, coverage_prepare);
+/// Writes an HTML report of `suite`, shown as `name`, into `dir` (relative to the project, or `~/…`)
+/// and returns its index page. Only files of the project get a page with their source: an imported
+/// report can name any file of this machine.
+#[command(trust = always)]
+pub async fn coverage_write_report(
+    host: &Host,
+    window: &str,
+    suite: CoverageSuite,
+    name: String,
+    dir: IpcPath,
+) -> IdeResult<IpcPath> {
+    let project = host.project(window)?;
+    blocking(move || {
+        let dir = match dir.strip_prefix("~") {
+            Ok(rest) => std::env::home_dir().ok_or_else(|| IdeError::not_found("no home directory"))?.join(rest),
+            Err(_) => project.root.join(&dir),
+        };
+        let roots: Vec<PathBuf> = std::iter::once(project.root.clone())
+            .chain(project.content_roots())
+            .filter_map(|root| ide_core::canonicalize(root).ok())
+            .collect();
+        let text = |path: &Path| {
+            let real = ide_core::canonicalize(path).ok()?;
+            super::fs::inside_any_root(&real, &roots).then(|| project.text_of(path).ok())?.filter(|t| !t.is_empty())
+        };
+        let index = ide_coverage::write_report(&suite, &name, &project.root, &dir, text)?;
+        // Without `..` and links, which the built-in web server refuses, and under the root as the UI knows it.
+        let real = ide_core::canonicalize(&index)?;
+        let root = ide_core::canonicalize(&project.root)?;
+        Ok(real.strip_prefix(&root).map_or_else(|_| real.clone(), |rest| project.root.join(rest)).into())
+    })
+    .await
+}
+
+ide_command::domain!(coverage: coverage_collect, coverage_import, coverage_prepare, coverage_write_report);
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ide_workspace::SettingsScope;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_report_has_the_sources_of_the_project_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("a.ts"), "run();\r\n").unwrap();
+        std::fs::write(root.join("logo.png"), b"\x89PNG\r\n\x1a\n\0\0").unwrap();
+        std::fs::write(base.join("secret.txt"), "token").unwrap();
+        let host = Host::new(crate::HostConfig::for_test(&base));
+        host.open_project("main", &root).unwrap();
+        let file = |path: PathBuf| ide_coverage::FileCoverage {
+            path: path.into(),
+            lines: vec![],
+            lines_total: 1,
+            lines_covered: 1,
+            branches_total: 0,
+            branches_covered: 0,
+        };
+        let suite = CoverageSuite {
+            runner: "lcov".into(),
+            has_branches: false,
+            files: vec![
+                file(root.join("a.ts")),
+                file(root.join("logo.png")),
+                file(root.join("../secret.txt")),
+                file(base.join("secret.txt")),
+            ],
+        };
+        let outside = PathBuf::from("../report").into();
+        let index = coverage_write_report(&host, "main", suite.clone(), "ci".into(), outside).await.unwrap();
+        assert_eq!(index.0, base.join("report/index.html"));
+        let index =
+            coverage_write_report(&host, "main", suite, "ci".into(), PathBuf::from("out/report").into()).await.unwrap();
+        assert_eq!(index.0, root.join("out/report/index.html"));
+        let text = std::fs::read_to_string(&index).unwrap();
+        assert_eq!((text.matches("<a href=").count(), text.matches("secret.txt").count()), (1, 2));
+        let source = std::fs::read_to_string(root.join("out/report/sources/1.html")).unwrap();
+        assert!(source.contains("<td>run();</td>"), "{source}");
+        assert!(!root.join("out/report/sources/2.html").exists());
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn php_coverage_only_runs_on_the_local_machine() {

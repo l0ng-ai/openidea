@@ -28,23 +28,22 @@ fn parse_with_keys(
             continue;
         }
         let line = line.strip_prefix("export ").map(str::trim_start).unwrap_or(line);
-        let Some((key, rest)) = line.split_once('=') else { continue };
+        let Some((key, after)) = line.split_once('=') else { continue };
         let key = normalize(key.trim());
         if key.is_empty() || key.contains(char::is_whitespace) {
             continue;
         }
-        let rest = rest.trim_start();
+        let rest = after.trim_start();
         let value = if let Some(body) = rest.strip_prefix('\'') {
             quoted(body, '\'', &mut lines).unwrap_or_else(|| rest.to_owned())
         } else if let Some(body) = rest.strip_prefix('"') {
             let v = quoted(body, '"', &mut lines).unwrap_or_else(|| rest.to_owned());
             expand(&v, true, &out, lookup, normalize)
         } else {
-            let v = match rest.find(" #") {
-                Some(i) => &rest[..i],
-                None => rest,
-            };
-            expand(v.trim_end(), false, &out, lookup, normalize)
+            // A `#` after white space starts a comment, also when there is no value before it.
+            let comment = after.match_indices('#').find(|(i, _)| after[..*i].ends_with(char::is_whitespace));
+            let v = comment.map_or(after, |(i, _)| &after[..i]);
+            expand(v.trim(), false, &out, lookup, normalize)
         };
         out.retain(|(k, _)| k != key);
         out.push((key.to_owned(), value));
@@ -219,6 +218,23 @@ mod tests {
         assert_eq!(get("E"), Some("multi\nline"));
         assert_eq!(get("F"), Some(""));
         assert_eq!(v.len(), 6);
+    }
+
+    #[test]
+    fn a_comment_after_white_space_is_not_part_of_the_value() {
+        let text = concat!(
+            "EMPTY= # optional\n",
+            "SPACED =  # optional\n",
+            "TAB=8080\t# port\n",
+            "TWO=a # b # c\n",
+            "COLOR=#fff\n",
+            "ANCHOR=/docs#top\n",
+        );
+        let v = parse(text, &none);
+        let v: Vec<_> = v.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let expected =
+            [("EMPTY", ""), ("SPACED", ""), ("TAB", "8080"), ("TWO", "a"), ("COLOR", "#fff"), ("ANCHOR", "/docs#top")];
+        assert_eq!(v, expected);
     }
 
     #[test]
