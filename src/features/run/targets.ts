@@ -110,8 +110,11 @@ function rustModulePrefix(relPath: string): string[] {
 }
 
 const RUST_TEST_ATTR = /^#\[(?:(?:[\w:]+::)?(?:test|rstest)|test_case(?:::\w+)?)\s*[\](]/;
-/** A whole `#[…]` attribute, with one level of brackets inside. */
-const RUST_ATTR = /^#\[(?:[^[\]]|\[[^[\]]*\])*\]\s*/;
+const RUST_FN = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)/;
+/** The start of an item, which no line inside an attribute's arguments looks like. */
+const RUST_ITEM =
+  /^(?:pub\b|impl\b|(?:async|unsafe)\s+(?:extern|fn|unsafe)\b|(?:const|enum|extern|fn|mod|static|struct|trait|type|use)\s+[\w$":])/;
+const RUST_MOD = /^(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*\{/;
 
 function rustTargets(
   lines: string[],
@@ -130,21 +133,30 @@ function rustTargets(
   let depth = 0;
   let pendingTest = false;
   let pendingCfgTest = false;
+  /** Unclosed `[` of an attribute that spans lines. */
+  let brackets = 0;
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i]!;
     const line = codeOnly(raw);
     const trimmed = line.trim();
+    // The attribute above was never closed.
+    if (trimmed.startsWith("#[") || RUST_ITEM.test(trimmed)) brackets = 0;
     /** The line after its leading attributes. */
     let item = trimmed;
-    for (;;) {
-      if (RUST_TEST_ATTR.test(item)) pendingTest = true;
-      if (/^#\[cfg\(test\)\]/.test(item)) pendingCfgTest = true;
-      const attr = RUST_ATTR.exec(item);
-      if (!attr) break;
-      item = item.slice(attr[0].length);
+    while (brackets > 0 || item.startsWith("#[")) {
+      if (!brackets && RUST_TEST_ATTR.test(item)) pendingTest = true;
+      if (!brackets && /^#\[cfg\(test\)\]/.test(item)) pendingCfgTest = true;
+      let end = 0;
+      while (end < item.length) {
+        const ch = item[end++];
+        if (ch === "[") brackets++;
+        else if (ch === "]" && --brackets === 0) break;
+      }
+      item = item.slice(end).trimStart();
+      if (!item) break;
     }
-    const fn = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)/.exec(item);
-    const mod = /^(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*\{/.exec(item);
+    const fn = RUST_FN.exec(item);
+    const mod = RUST_MOD.exec(item);
     if (fn) {
       const modPath = [...prefix, ...mods.map((m) => m.name)];
       if (pendingTest) out.push({ line: i, kind: "test", name: fn[1]!, path: [...modPath, fn[1]!] });
@@ -157,9 +169,9 @@ function rustTargets(
       mods.push({ name: mod[1]!, depth });
       pendingTest = false;
       pendingCfgTest = false;
-    } else if (trimmed && !trimmed.startsWith("#[") && !trimmed.startsWith("//") && !trimmed.startsWith("///")) {
+    } else if (RUST_ITEM.test(item) || (item && item === trimmed && !item.startsWith("//"))) {
       pendingTest = false;
-      if (!/^#/.test(trimmed)) pendingCfgTest = false;
+      if (!/^#/.test(item)) pendingCfgTest = false;
     }
     for (const ch of line) {
       if (ch === "{") depth++;

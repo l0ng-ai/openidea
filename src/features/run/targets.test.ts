@@ -74,6 +74,78 @@ describe("detectRunTargets", () => {
       expect(pick(detectRunTargets(`${attr}\nfn x() {}`, "src/lib.rs"))).toEqual([[1, "test", "x"]]);
   });
 
+  it("rust: attributes that span lines", () => {
+    const src = [
+      "#[tokio::main(", // 0
+      '    flavor = "current_thread"',
+      ")]",
+      "async fn main() {}", // 3
+      "#[cfg(test)]",
+      "#[allow(",
+      "    dead_code,",
+      ")]",
+      "mod checks {", // 8
+      "    #[tokio::test(",
+      '        flavor = "multi_thread",',
+      "        worker_threads = 4",
+      "    )]",
+      "    async fn a() {}", // 13
+      "    #[rstest]",
+      "    #[case(",
+      "        // ünïcode ]",
+      "        Point { x: 1 },",
+      "",
+      "        [[1, 2], [3, 4]],",
+      "    )] #[ignore]",
+      "    fn b(#[case] p: Point, #[case] v: [[u8; 2]; 2]) {}", // 21
+      "    #[test]",
+      "    #[should_panic(",
+      '        expected = "no"',
+      "    )] fn c() {}", // 25
+      "    #[allow(",
+      "        dead_code",
+      "    )]",
+      "    fn helper() {}",
+      "    #[test]",
+      "    const N: [u8; 2] = [",
+      "        1, 2",
+      "    ];",
+      "    fn not_a_test() {}",
+      "}",
+    ].join("\n");
+    expect(pick(detectRunTargets(src, "src/main.rs"))).toEqual([
+      [3, "main", ""],
+      [8, "suite", "checks"],
+      [13, "test", "checks/a"],
+      [21, "test", "checks/b"],
+      [25, "test", "checks/c"],
+    ]);
+  });
+
+  it("rust: only the function the attribute marks is a test", () => {
+    for (const src of [
+      "#[test]\n#[allow(\n    dead_code\n)] const N: u8 = 1;\nfn helper() {}",
+      "#[test] const N: u8 = 1;\nfn helper() {}",
+      "#[tokio::test(\nstruct Foo;\nfn helper() {}",
+      'm! { ($name:ident) => {\n#[test]\n#[ignore = "see https://a.dev/1"]\nfn $name() {}\n}}\nfn helper() {}',
+    ])
+      expect(detectRunTargets(src, "src/lib.rs"), src).toEqual([]);
+  });
+
+  it("rust: raw strings in attributes", () => {
+    const src = '#[rstest]\n#[case(r#"a "b"#, &["b"])]\nfn a() {}';
+    expect(pick(detectRunTargets(src, "src/lib.rs"))).toEqual([[2, "test", "a"]]);
+  });
+
+  it("rust: an attribute left unclosed doesn't hide the tests below", () => {
+    const src = "#[allow(\nfn a() {}\n#[derive(\n#[test]\nfn b() {}\n#[path(\nmod tests {\n#[test]\nfn c() {}\n}";
+    expect(pick(detectRunTargets(src, "src/lib.rs"))).toEqual([
+      [4, "test", "b"],
+      [6, "suite", "tests"],
+      [8, "test", "tests/c"],
+    ]);
+  });
+
   it("rust: attributes on the line of the item they mark", () => {
     const src = [
       "#[tokio::main] async fn main() {}", // 0
