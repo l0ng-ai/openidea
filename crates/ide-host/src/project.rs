@@ -55,6 +55,12 @@ pub(crate) struct CachedObservabilityCatalog {
     pub(crate) built_at: std::time::Instant,
 }
 
+/// The parsed workspace observability index, reused while its file keeps the same size and mtime.
+pub(crate) struct CachedObservabilityIndex {
+    pub(crate) stamp: Option<(u64, Option<std::time::SystemTime>)>,
+    pub(crate) records: std::collections::BTreeMap<String, ide_agent::ObservabilityIndexRecord>,
+}
+
 /// Everything bound to one open project folder.
 pub struct Project {
     pub(crate) trusted: Arc<AtomicBool>,
@@ -204,6 +210,8 @@ pub struct Project {
     pub(crate) observability_catalog: Mutex<Option<CachedObservabilityCatalog>>,
     /// Serializes workspace observability index read -> snapshot -> write -> ack transactions.
     pub(crate) observability_index_lock: Arc<Mutex<()>>,
+    /// Parsed workspace observability index, invalidated by the index file's size/mtime.
+    pub(crate) observability_index: Arc<Mutex<Option<CachedObservabilityIndex>>>,
     /// Keeps `ide_sdk::libraries` watcher-backed caches active while `watcher` is healthy.
     pub(crate) _library_watch: Arc<Mutex<Option<ide_sdk::libraries::WatchedLibraryRoot>>>,
     /// A LightEdit window's loose files ([`Host::open_light`]): global settings only,
@@ -1461,6 +1469,7 @@ impl Host {
             groovy_exclusions,
             observability_catalog: Mutex::default(),
             observability_index_lock: Arc::default(),
+            observability_index: Arc::default(),
             _library_watch: library_watch,
             files_events_active,
             revision_documents,
@@ -2013,6 +2022,7 @@ impl Host {
             groovy_exclusions: Arc::default(),
             observability_catalog: Mutex::default(),
             observability_index_lock: Arc::default(),
+            observability_index: Arc::default(),
             _library_watch: Arc::default(),
             files_events_active: Arc::new(AtomicBool::new(false)),
             revision_documents,
@@ -2154,6 +2164,7 @@ impl Project {
         self.vcs_status_flight.invalidate();
         self.libraries_flight.invalidate();
         *self.observability_catalog.lock() = None;
+        *self.observability_index.lock() = None;
     }
 
     /// LightEdit: follow external changes to the files of `dir` (its own entries only).
