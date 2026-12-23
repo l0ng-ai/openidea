@@ -51,6 +51,24 @@ describe("pathLink", () => {
     });
     expect(pathLink("~/.freehand/skills/demo/SKILL.md", cwd)).toBeNull();
   });
+  it.each([
+    ["src/a.ts:10-20", 9, undefined],
+    ["src/a.ts:10:3-20:5", 9, 2],
+    ["src/a.ts#L10-L20", 9, undefined],
+    ["src/a.ts#L10-20", 9, undefined],
+    ["src/a.ts#L10C3", 9, 2],
+    ["src/a.ts#L10C3-L20C5", 9, 2],
+  ])("opens a range of lines at its start: %s", (text, line, col) => {
+    const at = { line, ...(col === undefined ? {} : { col }) };
+    expect(pathLink(text, cwd)).toEqual({ path: "/repo/src/a.ts", ...at });
+    expect(pathLink(`/abs/${text}`, cwd)).toEqual({ path: "/abs/src/a.ts", ...at });
+    expect(pathLink(`~/${text}`, cwd, "/Users/alice")).toEqual({ path: "/Users/alice/src/a.ts", ...at });
+    expect(fileHref(text, cwd)).toEqual({ path: "/repo/src/a.ts", ...at });
+  });
+  it.each(["src/a.ts:10-", "src/a.ts:-20", "src/a.ts#L10-", "src/a.ts#L10-x", "src/a.ts-20"])(
+    "doesn't read a range that isn't one: %s",
+    (text) => expect(pathLink(text, cwd)).toBeNull(),
+  );
   it("ignores code that isn't a path", () => {
     for (const t of [
       "foo()",
@@ -187,6 +205,10 @@ describe("fileHref", () => {
   it("resolves a link against the task folder", () => {
     expect(fileHref("docs/my%20notes.md:3", cwd)).toEqual({ path: "C:/repo/docs/my notes.md", line: 2 });
     expect(fileHref("/abs/x.py#L7", cwd)).toEqual({ path: "/abs/x.py", line: 6 });
+    expect(fileHref("Makefile#L10-L20", cwd)).toEqual({ path: "C:/repo/Makefile", line: 9 });
+    expect(fileHref("docs/my%20notes.md:3-8", cwd)).toEqual({ path: "C:/repo/docs/my notes.md", line: 2 });
+    for (const name of ["logs/2026-12-23", "logs/2026-12-23T10:15:30-0500", "logs/run-10:30-45"])
+      expect(fileHref(name, cwd)).toEqual({ path: `C:/repo/${name}` });
     expect(fileHref("https://x.dev/a.md", cwd)).toBeNull();
     expect(fileHref("#top", cwd)).toBeNull();
   });

@@ -187,22 +187,26 @@ export async function resolvePath(ref: Reference, from: string): Promise<Referen
 
 // --- following ----------------------------------------------------------------
 
-/** The offset a `#fragment` names in `text` of `path`: `L12[,5]`, a Markdown heading or an element id. */
+/** The offset a `#fragment` names in `text` of `path`: `L12[,5]`, a Markdown heading, an element id or the start of `L12-L20`. */
 export async function fragmentOffset(text: string, path: string, fragment: string): Promise<number | null> {
-  const line = /^L(\d+)(?:[,:C](\d+))?$/i.exec(fragment);
   const lines = text.split("\n");
   const lineStart = (n: number) => lines.slice(0, n).reduce((a, l) => a + l.length + 1, 0);
-  if (line) {
-    const n = Math.min(Number(line[1]) - 1, lines.length - 1);
+  const position = (m: RegExpExecArray) => {
+    const n = Math.min(Number(m[1]) - 1, lines.length - 1);
     if (n < 0) return null;
-    const col = Math.min(Math.max(Number(line[2] ?? 1) - 1, 0), lines[n]!.length);
+    const col = Math.min(Math.max(Number(m[2] ?? 1) - 1, 0), lines[n]!.length);
     return lineStart(n) + col;
-  }
+  };
+  const line = /^L(\d+)(?:[,:C](\d+))?$/i.exec(fragment);
+  if (line) return position(line);
   const anchor = await anchorLine(path, text, fragment);
   if (anchor !== null) return lineStart(anchor);
   const esc = fragment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const m = new RegExp(`\\b(?:id|name)\\s*=\\s*["']?${esc}(?=["'\\s>])`).exec(text);
-  return m ? m.index : null;
+  if (m) return m.index;
+  // Last: `L1-L2` can also be a heading.
+  const range = /^L(\d+)(?:C(\d+))?-L?\d+(?:C\d+)?$/i.exec(fragment);
+  return range && position(range);
 }
 
 export async function followReference(ref: Reference): Promise<void> {
