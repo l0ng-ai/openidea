@@ -99,6 +99,41 @@ describe("findColors", () => {
     expect([css!.argb, cssColor(css!)]).toEqual([undefined, "#FF2B5797"]);
   });
 
+  it.each([
+    ["kotlin", 'val c = Color.parseColor("#80FF0000")'],
+    ["java", 'int c = android.graphics.Color.parseColor( "#80FF0000" );'],
+    ["kotlin", 'val c = Color(AndroidColor.parseColor("#80FF0000"))'],
+    ["kotlin", 'val c = "#80FF0000".toColorInt()'],
+  ])("reads and writes the hex Android parses alpha first (%s: %s)", (language, line) => {
+    const [color] = findColors(line, language, isName);
+    expect(cssColor(color!)).toBe("#FF000080");
+    expect(formatColor([0, 0, 255, 0.5], color!)).toBe("#800000FF");
+  });
+
+  it("puts a new alpha first in an opaque Android color", () => {
+    const [color] = findColors('Color.parseColor("#ff0000")', "kotlin", isName);
+    expect(cssColor(color!)).toBe("#ff0000");
+    expect(formatColor([255, 0, 0, 0.5], color!)).toBe("#80ff0000");
+  });
+
+  it.each([
+    ["kotlin", 'val c = "#80FF0000"'],
+    ["java", 'Color c = Color.web("#80FF0000");'],
+    ["kotlin", 'val c = theme.parseColor("#80FF0000")'],
+    ["kotlin", 'pick(Color.parseColor(name), "#80FF0000")'],
+    ["kotlin", 'pick("#80FF0000", name.toColorInt())'],
+    ["typescript", 'Color.parseColor("#80FF0000")'],
+  ])("keeps CSS's alpha-last hex elsewhere (%s: %s)", (language, line) => {
+    const [color] = findColors(line, language, isName);
+    expect(color!.argb).toBeUndefined();
+    expect(cssColor(color!)).toBe("#80FF0000");
+  });
+
+  it("tells an Android color from another color on the same line", () => {
+    const colors = findColors('mix("#80FF0000", Color.parseColor("#80FF0000"))', "kotlin", isName);
+    expect(colors.map(cssColor)).toEqual(["#80FF0000", "#FF000080"]);
+  });
+
   it("reads java.awt.Color's int constructor as RGB", () => {
     const [color, ui, sevenDigits] = findColors(
       "c = new Color(0xFF00FF); d = new javax.swing.plaf.ColorUIResource( 0x0be881 ); e = new ColorUIResource(0xfffbe7c);",

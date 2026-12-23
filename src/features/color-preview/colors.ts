@@ -18,7 +18,7 @@ export interface ColorMatch {
   to: number;
   text: string;
   format: ColorFormat;
-  /** A hex literal in a language that writes alpha first, including when adding alpha to an opaque color. */
+  /** A hex literal whose reader (a language or an Android call) takes alpha first, including when adding alpha to an opaque color. */
   argb?: boolean;
 }
 
@@ -29,6 +29,20 @@ const MARKUP = new Set(["html", "jinja-html", "vue", "svelte", "astro", "xml", "
 export const isMarkupLanguage = (language: string): boolean => MARKUP.has(language);
 /** Languages whose hex colors put the alpha first: `#AARRGGBB` / `#ARGB` (XAML). */
 const ALPHA_FIRST = new Set(["axaml"]);
+/** Languages Android apps are written in: a string there is alpha-first when {@link isAndroidColor}. */
+const ANDROID = new Set(["java", "kotlin"]);
+
+/**
+ * Whether the string literal around `from..to` is read by Android as `#AARRGGBB`: the argument of
+ * `Color.parseColor("…")`, or the receiver of androidx.core's `"…".toColorInt()`. Any name ending in
+ * `Color` counts: next to Compose's `Color`, Android's is imported under an alias (`AndroidColor`).
+ */
+function isAndroidColor(line: string, from: number, to: number): boolean {
+  return (
+    /\b\w*Color\s*\.\s*parseColor\s*\(\s*"$/.test(line.slice(0, from)) ||
+    /^"\s*\.\s*toColorInt\s*\(/.test(line.slice(to))
+  );
+}
 
 /** The literal as CSS reads it: an alpha-first hex with its alpha moved to the end. */
 export function cssColor(color: ColorMatch): string {
@@ -127,7 +141,9 @@ export function findColors(line: string, language: string, isColorName: (word: s
         continue;
       if (!isColorName(text)) continue;
     } else if (format === "hex" && !looseHex && !/["'`]$/.test(line.slice(0, from))) continue;
-    const argb = format === "hex" && ALPHA_FIRST.has(language);
+    const argb =
+      format === "hex" &&
+      (ALPHA_FIRST.has(language) || (ANDROID.has(language) && isAndroidColor(line, from, from + text.length)));
     out.push(
       argb ? { from, to: from + text.length, text, format, argb } : { from, to: from + text.length, text, format },
     );
