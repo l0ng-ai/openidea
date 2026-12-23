@@ -319,12 +319,12 @@ describe("inspection profile descriptions", () => {
         languages,
       ),
     ).toBe(false);
-    expect(
-      isEmptyProfile({ ...empty, [JAVA_SERIAL_VERSION_INSPECTION]: { severity: "error" } }, tree, languages),
-    ).toBe(false);
-    expect(
-      isEmptyProfile({ ...empty, [JAVA_SERIAL_VERSION_INSPECTION]: { enabled: false } }, tree, languages),
-    ).toBe(false);
+    expect(isEmptyProfile({ ...empty, [JAVA_SERIAL_VERSION_INSPECTION]: { severity: "error" } }, tree, languages)).toBe(
+      false,
+    );
+    expect(isEmptyProfile({ ...empty, [JAVA_SERIAL_VERSION_INSPECTION]: { enabled: false } }, tree, languages)).toBe(
+      false,
+    );
     expect(isEmptyProfile({ ...empty, "lsp:unknown": { enabled: false } }, tree, languages)).toBe(true);
     expect(isEmptyProfile({ ...empty, "lsp:unknown": { severity: "error" } }, tree, languages)).toBe(false);
     expect(canResetToEmpty(false, {}, tree, languages)).toBe(false);
@@ -370,7 +370,10 @@ describe("inspection tree filters", () => {
     expect(reconcileGroupFilter(tree, "Other")).toBe("Other");
     expect(reconcileGroupFilter(tree, "Rust")).toBe("");
     expect(reconcileGroupFilter(tree, "")).toBe("");
-    const withoutOther = buildInspectionTree(languages, seen.filter((c) => c.producer !== "custom-ls"));
+    const withoutOther = buildInspectionTree(
+      languages,
+      seen.filter((c) => c.producer !== "custom-ls"),
+    );
     expect(reconcileGroupFilter(withoutOther, "Other")).toBe("");
   });
 
