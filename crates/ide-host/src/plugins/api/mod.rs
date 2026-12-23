@@ -1614,6 +1614,7 @@ impl Shared {
     /// Withdraws a plugin's run-time state (it stopped or failed). Its
     /// subscriptions go only with `subscriptions`, as they survive restarts.
     pub fn clear_plugin(&self, plugin: &str, subscriptions: bool) {
+        self.run_metrics.forget_plugin(plugin);
         self.withdraw_run_targets(Some(plugin), None);
         self.run_configurations.write().retain(|(p, _), _| p != plugin);
         self.run_config_refresh_at.lock().retain(|(p, _), _| p != plugin);

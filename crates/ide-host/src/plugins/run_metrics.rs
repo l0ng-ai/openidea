@@ -87,12 +87,12 @@ pub(super) struct RunMetricsHub {
 struct Series {
     client: String,
     source: Source,
+    started: BTreeSet<String>,
     state: State,
 }
 
 #[derive(Default)]
 struct State {
-    started: BTreeSet<String>,
     target: Option<(u32, u32)>,
     walk: WalkState,
     cpu: CpuSampler,
@@ -141,7 +141,13 @@ impl RunMetricsHub {
             tracing::debug!(%id, "run metrics series limit reached");
             return;
         }
-        series.insert(id, Series { client: client.into(), source, state: State::default() });
+        series.insert(id, Series { client: client.into(), source, started: BTreeSet::new(), state: State::default() });
+    }
+
+    pub(super) fn forget_plugin(&self, plugin: &str) {
+        for series in self.series.lock().values_mut() {
+            series.started.remove(plugin);
+        }
     }
 
     pub(super) fn forget_client(&self, client: &str) {
@@ -178,18 +184,20 @@ impl RunMetricsHub {
         let view = OnceCell::new();
         for (id, client, source, mut state) in work {
             let wanted = audiences.entry(client.clone()).or_insert_with(|| subscribers(&client));
-            state.started.retain(|plugin| wanted.contains(plugin));
             let kind = source.kind();
             let Some(program) = source.program() else {
                 let mut series = self.series.lock();
-                if series.remove(&id).is_some() {
-                    for plugin in &state.started {
+                if let Some(ended) = series.remove(&id) {
+                    for plugin in ended.started.intersection(wanted) {
                         emit(plugin, &client, RunMetricsEvent::Ended { id: id.clone(), kind: kind.into(), at_ms });
                     }
                 }
                 continue;
             };
             if wanted.is_empty() {
+                if let Some(current) = self.series.lock().get_mut(&id) {
+                    current.started.clear();
+                }
                 continue;
             }
             let (root, target) = match program {
@@ -231,11 +239,12 @@ impl RunMetricsHub {
             };
             let mut series = self.series.lock();
             let Some(current) = series.get_mut(&id) else { continue };
+            current.started.retain(|plugin| wanted.contains(plugin));
             if !matches!(current.source, Source::DebugEnded)
                 && let Some(sample) = sample
             {
                 for plugin in wanted.iter() {
-                    if state.started.insert(plugin.clone()) {
+                    if current.started.insert(plugin.clone()) {
                         emit(plugin, &client, RunMetricsEvent::Started { id: id.clone(), kind: kind.into(), at_ms });
                     }
                     emit(plugin, &client, sample.clone());
@@ -514,6 +523,34 @@ mod tests {
         h.track(1, "app");
         h.tick(&["a", "b"]);
         assert_eq!(h.phases(&["a", "b"]), [("a".into(), "sample"), ("b".into(), "sample")]);
+    }
+
+    #[test]
+    fn only_the_restarted_plugin_gets_started_again() {
+        let mut h = Harness::new();
+        h.track(1, "app");
+        assert_eq!(h.phases(&["a"]), [("a".into(), "started"), ("a".into(), "sample")]);
+        h.tick(&["a", "b"]);
+        h.hub.forget_plugin("a");
+        assert_eq!(h.phases(&["a", "b"]), [("a".into(), "started"), ("a".into(), "sample"), ("b".into(), "sample")]);
+    }
+
+    #[test]
+    fn a_restart_during_a_tick_is_not_undone_when_the_sample_arrives() {
+        let mut h = Harness::new();
+        h.track(1, "app");
+        h.tick(&["a"]);
+        let mut events = Vec::new();
+        h.hub.tick(
+            h.now,
+            &h.probe,
+            |_| {
+                h.hub.forget_plugin("a");
+                BTreeSet::from(["a".into()])
+            },
+            |_, _, event| events.push(event),
+        );
+        assert!(matches!(events.as_slice(), [RunMetricsEvent::Started { .. }, RunMetricsEvent::Sample { .. }]));
     }
 
     #[test]
@@ -854,6 +891,38 @@ mod tests {
         host.track_run_metrics("main", RunId(7), Arc::new(move || Some((std::process::id(), launch.clone()))));
         assert_eq!(host.shared.run_metrics.series.lock().len(), 1);
         host
+    }
+
+    #[test]
+    fn a_plugin_gets_started_again_after_a_crash() {
+        use ide_plugin::{ActorError, CallError, Invocation};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let host = host_with_run(tmp.path());
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/run-metrics");
+        host.install_from_dir(&fixture, &Consent::all()).unwrap();
+        let plugin = host.get("test.run-metrics").unwrap();
+        host.run_command(plugin.id(), "subscribe", None, Invocation::default()).unwrap();
+        let (actor, _) = host.ensure_active(&plugin, None).unwrap();
+        let now = Instant::now();
+        host.sample_run_metrics_at(now);
+        let key = (plugin.id().to_owned(), Some("main".to_owned()));
+        let check = || {
+            let batch = host.queues.lock().remove(&key).unwrap();
+            assert!(matches!(
+                batch.events.as_slice(),
+                [
+                    WorkbenchEvent::RunMetrics(RunMetricsEvent::Started { .. }),
+                    WorkbenchEvent::RunMetrics(RunMetricsEvent::Sample { .. })
+                ]
+            ));
+        };
+        check();
+        let crash = actor.call(None, |_| Err::<(), _>(CallError::Trap("crash".into())));
+        assert!(matches!(crash, Err(ActorError::Call(CallError::Trap(_)))));
+        host.reap(&plugin, &actor, None);
+        host.sample_run_metrics_at(now + SAMPLE_INTERVAL);
+        check();
     }
 
     #[test]
