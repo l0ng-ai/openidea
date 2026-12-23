@@ -165,6 +165,8 @@ when = "editorLangId == markdown"   # 可选
 | `openIn`                | 编辑器、编辑器标签页和项目视图右键菜单里的 **打开方式** 子菜单 | 1.19 |
 | `runConsole.toolbar`    | Run 与 Debug 控制台的工具栏                                    | 1.21 |
 | `git.log.context`       | Git 日志和文件历史中选中 Git 提交的右键菜单                    | 1.26 |
+| `changes.context`       | 提交工具窗口、提交对话框和 Git 工具窗口 Local Changes 的更改文件右键菜单 | 1.26 |
+| `git.log.changes.context` | Git 日志和文件历史中选中提交的文件列表右键菜单              | 1.26 |
 
 使用 1.0 之后加入的菜单，需要在 `engines.openidea` 中至少声明对应的 API 版本。每个条目都必须指向插件声明过的命令。
 菜单的 `when` 与命令自身的 `when` 同时生效。
@@ -215,6 +217,20 @@ when = "editorLang == xml"
 menu = "git.log.context"
 command = "export-commit"
 submenu = "PatchExport"
+```
+
+**更改文件菜单**（API 1.26）。`changes.context` 显示在提交工具窗口、提交对话框和 Git 工具窗口 Local Changes 的更改文件右键菜单中；`git.log.changes.context` 显示在 Git 日志和文件历史的选中提交文件列表右键菜单中。两者都支持 `when`（含资源键）和 `submenu` 分组。命令通过 `ctx.selected_paths()` 收到右键节点下未被删除的文件绝对路径（目录展开为文件，多选合并并去重，`arg` 是第一个路径），不需要额外权限。
+
+```toml
+[[contributes.menus]]
+menu = "changes.context"
+command = "export-files"
+submenu = "Quick Export"
+
+[[contributes.menus]]
+menu = "git.log.changes.context"
+command = "export-files"
+submenu = "Quick Export"
 ```
 
 **Services 菜单**（API 1.18）。`services.context` 和 `services.toolbar` 作用于 IDE 自己放进 Services 的节点：
