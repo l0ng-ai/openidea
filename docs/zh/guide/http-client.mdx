@@ -232,6 +232,18 @@ Node.js 的路由也会建立索引，来源是使用 Express、Fastify、NestJS
 - 路径和前缀可以是字符串字面量、静态模板字符串、`+` 拼接或常量（含导入的常量、对象常量和字符串枚举）。路径或前缀只有在运行时才能确定的路由（动态模板插值、正则路径、环境变量）会被略过，而不是显示在错误的 URL 下。
 - 路径参数写成 `{name}`（`:id`、`:id?`、`:id(\d+)`、Hono 的 `:id{[0-9]+}` 和 `*splat` 会变成 `{id}` 和 `{splat}`）。这些路由会出现在 **端点** 工具窗口和随处搜索的 **端点** 标签页中，在 `.http` 文件里参与补全与跳转，并在编辑器边栏提供随输入实时更新的 **在 HTTP 客户端中打开** 图标（默认发往 `http://localhost:3000`）。
 
+### Go
+
+Go 的路由也会建立索引，来源是使用 `net/http`、Gin、Chi 或 Gorilla mux 路由器，或注册路由的 `.go` 文件（跳过 `_test.go` 文件、`vendor`、`testdata` 以及排除的文件夹）：
+
+- `net/http`：`ServeMux` 和默认 mux 上的 `HandleFunc` 与 `Handle`，支持模式中的方法、主机和通配符（`GET /tasks/{id}/`），以及 `http.StripPrefix` 在转交给另一个路由器之前去掉的前缀。
+- Gin：`GET` / `POST` / `PUT` / `PATCH` / `DELETE` / `HEAD` / `OPTIONS`、`Any`、`Handle` 和 `Match`，并加上嵌套 `Group` 的前缀。
+- Chi：`Get` / `Post` / …、`Method`、`MethodFunc`、`Handle` 和 `HandleFunc`，并加上 `Route` 和 `Mount` 的前缀，`Group` 内以及 `With` 之后的路由同样支持。
+- Gorilla mux：`HandleFunc` 和 `Handle`（方法由 `Methods` 指定）、`PathPrefix(…).Subrouter()`，以及由 `Path(…)` 构建的路由。
+- 路由器会沿着变量、结构体字段、函数参数和返回值继续追踪，也包括项目中的其他包：`users.Register(r.Group("/users"))` 会把 `Register` 中的路由放到 `/users` 下。
+- 路径可以是字符串字面量、常量、由调用方传入这些值的函数参数，或它们的 `+` 拼接。通过自己编写的函数（`a.Get("/users", h)`）注册的路由，会列在调用该函数的位置。路径、方法或前缀只有在运行时才能确定的路由（配置值、遍历路由表的循环）会被略过，而不是显示在错误的 URL 下。项目中没有任何地方传入的 Gin 路由组上的路由也是如此。
+- 路径参数写成 `{name}`（`:id`、`*path`、`{id:[0-9]+}` 和 `{path...}` 会变成 `{id}` 和 `{path}`）。这些路由会出现在 **端点** 工具窗口和随处搜索的 **端点** 标签页中，在 `.http` 文件里参与补全与跳转，并在编辑器边栏提供随输入实时更新的 **在 HTTP 客户端中打开** 图标（发往 `http://localhost:8080`）。
+
 插件可以提供其他框架的端点，这些端点旁会有 **在 HTTP 客户端中打开** 边栏图标。
 
 ### Feign 导航

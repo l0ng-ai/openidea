@@ -1,0 +1,219 @@
+/**
+ * Go request-path index: the project's route sources scanned once, then kept up to date file
+ * by file. The routes are put together from all of them, as a router's prefix often comes from
+ * another file.
+ */
+import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
+import { ipcPath, isSameOrInside } from "@/platform/paths";
+import { projectFolder, relativePath, useProject } from "@/platform/project";
+import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
+import { fileChanges, type FileChange } from "../fileChanges";
+import { mentionsGoRoutes, routesOf, type GoRoute } from "./routes";
+import { parseGo, type GoFile } from "./source";
+
+export const GO_ENDPOINTS = "http.go";
+
+/** More changed files than this at once (a branch switch) rescan the project instead. */
+const MAX_FILE_UPDATES = 50;
+
+/** How long the scan parses before it lets the window respond. */
+const SLICE_MS = 12;
+
+interface Index {
+  key: string;
+  root: string;
+  files: Promise<Map<string, GoFile>>;
+  routes: EndpointEntry[] | null;
+  /** The files' paths, once scanned. */
+  paths: (() => string[]) | null;
+  /** The gutter's last answer, for the text it was asked with. */
+  edited: { path: string; text: string; routes: EndpointEntry[] } | null;
+  /** Changed files not looked at again yet, and the latest read in flight for each file. */
+  pending: Map<string, FileChange>;
+  reading: Map<string, Promise<void>>;
+  /** Deleted or renamed folders, whose files the change may not name. */
+  goneFolders: string[];
+  /** New paths that may be folders, whose files the change may not name either. */
+  newPaths: string[];
+}
+
+let cached: Index | null = null;
+
+export function registerGoEndpointProvider(): () => void {
+  reset();
+  const unregister = registerEndpointProvider({ id: GO_ENDPOINTS, endpoints: goRouteIndex });
+  const offProject = useProject.subscribe((state, previous) => {
+    if (state.project?.root !== previous.project?.root || state.project?.trusted !== previous.project?.trusted) reset();
+  });
+  const unsubscribe = onIdeEvent("fsChanged", (e) => {
+    const index = cached;
+    if (!index) return;
+    const changes = fileChanges(e, (path) => sourcePath(index.root, path) !== null);
+    const created = new Set([...e.created, ...e.modified].map(ipcPath));
+    const folders = e.removed.map(ipcPath).filter((path) => !/\.go$/i.test(path) && !created.has(path));
+    const gone = folders.filter((folder) => !index.paths || index.paths().some((path) => isSameOrInside(path, folder)));
+    const added = e.created.map(ipcPath).filter((path) => mayBeFolder(index.root, path));
+    if (!changes.size && !gone.length && !added.length) return;
+    index.goneFolders.push(...gone);
+    index.newPaths.push(...added);
+    for (const [path, change] of changes) index.pending.set(path, change);
+    index.edited = null;
+    if (index.pending.size > MAX_FILE_UPDATES) reset();
+    else index.routes = null;
+    endpointsChanged();
+  });
+  return () => {
+    offProject();
+    unsubscribe();
+    unregister();
+    reset();
+  };
+}
+
+function reset() {
+  cached = null;
+}
+
+export async function goRouteIndex(root: string): Promise<EndpointEntry[]> {
+  const index = current(root);
+  if (index.routes) return index.routes;
+  const files = await settled(index);
+  if (cached !== index) return projectOf(root)?.trusted ? goRouteIndex(root) : [];
+  return (index.routes ??= routesOf([...files.values()]).map(entry));
+}
+
+/**
+ * The routes of the file at `path` with `text` in place of what is on disk: the editor's
+ * gutter while the file is being edited.
+ */
+export async function goEndpointsOf(root: string, path: string, text: string): Promise<EndpointEntry[]> {
+  const source = ipcPath(path);
+  const rel = mentionsGoRoutes(text) ? sourcePath(root, source) : null;
+  if (rel === null) return [];
+  const index = current(root);
+  const indexed = await settled(index);
+  if (cached !== index) return projectOf(root)?.trusted ? goEndpointsOf(root, path, text) : [];
+  const { edited } = index;
+  if (edited?.path === path && edited.text === text) return edited.routes;
+  const files = new Map(indexed);
+  files.set(source, parseGo({ path: source, rel, text }));
+  const routes = routesOf([...files.values()])
+    .filter((r) => r.path === source)
+    .map((r) => entry({ ...r, path }));
+  index.edited = { path, text, routes };
+  return routes;
+}
+
+/** The index's files, with the changed ones read again. */
+async function settled(index: Index): Promise<Map<string, GoFile>> {
+  const files = await index.files;
+  const { goneFolders, newPaths, pending, reading } = index;
+  while (cached === index && (goneFolders.length || newPaths.length || pending.size || reading.size)) {
+    for (const folder of goneFolders.splice(0))
+      for (const known of [files, reading])
+        for (const path of known.keys()) if (isSameOrInside(path, folder)) known.delete(path);
+    // oxlint-disable-next-line no-await-in-loop -- each round looks at the changes that arrived during the last one.
+    const kinds = await Promise.all(
+      newPaths.splice(0).map((path) => call(commands.fsEntryKind(path)).catch(() => null)),
+    );
+    if (cached !== index) break;
+    if (kinds.includes("dir")) {
+      reset();
+      break;
+    }
+    for (const [path, change] of pending) readChangedSource(index, files, path, change);
+    pending.clear();
+    // Changes arriving during this read are picked up before publishing the routes.
+    // oxlint-disable-next-line no-await-in-loop -- each round drains the latest reads before checking for more changes.
+    await Promise.all(reading.values());
+  }
+  return files;
+}
+
+function current(root: string): Index {
+  const project = projectOf(root);
+  const key = JSON.stringify([root, project?.workspace?.projects ?? null]);
+  if (cached?.key !== key) {
+    const files = scan(root).catch((error: unknown) => {
+      if (cached?.files === files) cached = null;
+      throw error;
+    });
+    const index: Index = {
+      key,
+      root,
+      files,
+      paths: null,
+      routes: null,
+      edited: null,
+      pending: new Map(),
+      reading: new Map(),
+      goneFolders: [],
+      newPaths: [],
+    };
+    void files.then((known) => (index.paths = () => [...known.keys()])).catch(() => {});
+    cached = index;
+  }
+  return cached;
+}
+
+const projectOf = (root: string): ProjectInfo | null => {
+  const project = useProject.getState().project;
+  return project?.root === root ? project : null;
+};
+
+/** Reads the current version of one file; an earlier read must not overwrite it. */
+function readChangedSource(index: Index, files: Map<string, GoFile>, path: string, change: FileChange) {
+  const read = (change === "gone" ? Promise.resolve(null) : call(commands.fsReadText(path)))
+    .catch(() => null)
+    .then((text) => {
+      if (index.reading.get(path) !== read) return;
+      index.reading.delete(path);
+      const rel = text !== null && mentionsGoRoutes(text) ? sourcePath(index.root, path) : null;
+      if (text !== null && rel !== null) files.set(path, parseGo({ path, rel, text }));
+      else files.delete(path);
+    });
+  index.reading.set(path, read);
+}
+
+/** The route source's path relative to the project folder that owns it. */
+function sourcePath(root: string, path: string): string | null {
+  if (!/\.go$|\/go\.mod$/i.test(path) || path.endsWith("_test.go")) return null;
+  const project = projectOf(root);
+  const folder = project ? projectFolder(project, path)?.root : root;
+  if (!folder) return null;
+  const base = ipcPath(folder).replace(/\/$/, "");
+  if (!isSameOrInside(path, base)) return null;
+  const rel = relativePath(base, path);
+  return /(?:^|\/)(?:vendor|node_modules|testdata)\//.test(rel) ? null : rel;
+}
+
+/** By its name: most new files have an extension. */
+const mayBeFolder = (root: string, path: string) =>
+  !/\/\.|\.[a-z]\w*$/i.test(path) && sourcePath(root, `${path}/x.go`) !== null;
+
+async function scan(root: string): Promise<Map<string, GoFile>> {
+  const files = new Map<string, GoFile>();
+  let paused = performance.now();
+  for (const source of await call(commands.goRouteSources())) {
+    const path = ipcPath(source.path);
+    const rel = sourcePath(root, path);
+    if (rel !== null) files.set(path, parseGo({ path, rel, text: source.text }));
+    if (performance.now() - paused < SLICE_MS) continue;
+    // oxlint-disable-next-line no-await-in-loop -- lets the window respond between slices of a large project.
+    await new Promise((resolve) => setTimeout(resolve));
+    paused = performance.now();
+  }
+  return files;
+}
+
+const entry = (r: GoRoute): EndpointEntry => ({
+  method: r.method,
+  url: r.url,
+  framework: r.framework,
+  controller: r.controller,
+  methodName: r.handler,
+  path: r.path,
+  rel: r.rel,
+  line: r.line,
+  col: r.col,
+});
