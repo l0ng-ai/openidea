@@ -34,6 +34,7 @@ mod ij_svn_roots;
 mod ilspy;
 mod java_analyzer_encoding;
 mod java_build;
+mod java_builds_while_open;
 mod jdtls_excluded_checkout;
 mod light_edit;
 #[cfg(unix)] // Its fake tools are executable scripts.

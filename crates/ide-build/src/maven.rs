@@ -1792,7 +1792,7 @@ pub fn normalize_linked_poms(root: &Path, poms: &[String]) -> Vec<String> {
     out
 }
 
-pub(crate) fn pom_name_ok(path: &str) -> bool {
+pub fn pom_name_ok(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     let lowercase;
     let name = if cfg!(windows) {
