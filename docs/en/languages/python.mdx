@@ -126,6 +126,10 @@ Black formats instead of Ruff below a `pyproject.toml` with a `[tool.black]` tab
 
 With the caret on `a if c else b` in an assignment or a `return`, `⌥⏎` / `Alt+Enter` offers **Transform conditional expression into if/else statement**: `x = a if c else b` becomes an `if c:` with `x = a` and an `else:` with `x = b`. The type of `x: int = …` is declared once, above the `if`. The action is offered when the conditional is the whole value and the statement shares its line with nothing but a comment. It is not offered when there is a comment between the parts of the conditional.
 
+### Import statement in Quick Documentation
+
+For a module's function, class or variable, the documentation shown on hover and by **Quick Documentation** (`F1` / `Ctrl+Q`) ends with the statement that imports it, such as `from shop.pricing import total`, and a **Copy Import Statement** button. The module is the one the current file imports the symbol from, or the project module that declares it. Methods, local names and modules have no such line.
+
 ### External documentation
 
 **External Documentation** (`⇧F1` / `Shift+F1`) opens the documentation page of the symbol at the caret in the browser. Standard-library modules, built-in functions, types, methods, exceptions and constants link to `docs.python.org`; common third-party packages (NumPy, pandas, matplotlib, SciPy, Flask, Django, requests, pytest, SQLAlchemy, FastAPI, Pydantic and others) have built-in URL patterns; imports, aliases and module-qualified calls such as `np.array(...)` and `json.loads(...)` are resolved from the file. The same page is available from **External Documentation** in the **Quick Documentation** popup and the **Documentation** tool window.

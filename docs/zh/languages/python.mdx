@@ -126,6 +126,10 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 将光标放在赋值或 `return` 中的 `a if c else b` 上，`⌥⏎` / `Alt+Enter` 会提供 **将条件表达式转换为 if/else 语句**：`x = a if c else b` 会变成包含 `x = a` 的 `if c:` 和包含 `x = b` 的 `else:`。`x: int = …` 的类型只在 `if` 上方声明一次。只有当条件表达式就是整个值，并且语句所在行除注释外没有其他内容时，才会提供该操作。条件表达式各部分之间有注释时不提供。
 
+### 快速文档中的导入语句
+
+对于模块中的函数、类或变量，悬停时以及 **快速文档**（`F1` / `Ctrl+Q`）显示的文档末尾会给出导入它的语句，例如 `from shop.pricing import total`，并提供 **复制导入语句** 按钮。模块取当前文件导入该符号时所用的模块，否则取声明它的项目模块。方法、局部名称和模块本身不显示这一行。
+
 ### 外部文档
 
 **外部文档**（`⇧F1` / `Shift+F1`）在浏览器中打开光标处符号的文档页面。标准库模块以及内置函数、类型、方法、异常和常量链接到 `docs.python.org`；常用第三方软件包（NumPy、pandas、matplotlib、SciPy、Flask、Django、requests、pytest、SQLAlchemy、FastAPI、Pydantic 等）内置 URL 规则；导入、别名以及 `np.array(...)`、`json.loads(...)` 这样的模块限定调用会结合文件中的导入解析。**快速文档** 弹窗和 **文档** 工具窗口中的 **外部文档** 按钮也会打开同一页面。
