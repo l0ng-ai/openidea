@@ -5,11 +5,19 @@ const h = vi.hoisted(() => ({
   notify: vi.fn(),
   news: vi.fn(),
   available: vi.fn(),
+  signedIn: undefined as (() => void) | undefined,
   execute: vi.fn(async () => true),
 }));
 vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
-  return { ...real, commands: { ...real.commands, pluginReviewNews: h.news } };
+  return {
+    ...real,
+    commands: { ...real.commands, pluginReviewNews: h.news },
+    onIdeEvent: (type: string, run: () => void) => {
+      if (type === "accountChanged") h.signedIn = run;
+      return () => (h.signedIn = undefined);
+    },
+  };
 });
 vi.mock("@/workbench/account", () => ({ accountAvailable: h.available }));
 vi.mock("@/workbench/contributions", async (original) => ({
@@ -80,4 +88,16 @@ it("keeps quiet when the service can't be reached and asks nothing without one",
   startReviewNews();
   await vi.advanceTimersByTimeAsync(60_000);
   expect(h.news).not.toHaveBeenCalled();
+});
+
+it("looks right after signing in", async () => {
+  const stop = startReviewNews();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(h.news).toHaveBeenCalledTimes(1);
+  h.news.mockResolvedValueOnce({ status: "ok", data: [news("review", "a.one")] });
+  h.signedIn?.();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(h.notify).toHaveBeenCalledTimes(1);
+  stop();
+  expect(h.signedIn).toBeUndefined();
 });

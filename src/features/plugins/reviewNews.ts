@@ -1,7 +1,7 @@
 /** Tells signed-in users about new reviews of their plugins and replies to their reviews. */
 import type { ReviewNews } from "@/bindings";
 import { executeAction } from "@/platform/actions";
-import { call, commands } from "@/platform/ipc";
+import { call, commands, onIdeEvent } from "@/platform/ipc";
 import { accountAvailable } from "@/workbench/account";
 import { notifications } from "@/workbench/contributions";
 import { REVIEWS_FOCUS, SETTINGS_PAGE_ID, usePlugins } from "./store";
@@ -10,6 +10,8 @@ import { REVIEWS_FOCUS, SETTINGS_PAGE_ID, usePlugins } from "./store";
 const FIRST_CHECK = 30_000;
 /** The backend asks the service at most every 30 minutes, for all windows together. */
 const CHECK_INTERVAL = 31 * 60_000;
+/** After signing in, which brings what was written before. */
+const SIGN_IN_CHECK = 2_000;
 
 const nameOf = (id: string) => {
   const { plugins, market } = usePlugins.getState();
@@ -52,13 +54,21 @@ export function startReviewNews(): () => void {
     });
     if (!live) return;
     announceReviewNews(news);
-    timer = setTimeout(() => void check(), CHECK_INTERVAL);
+    schedule(CHECK_INTERVAL);
   };
+  const schedule = (delay: number) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => void check(), delay);
+  };
+  let unlisten: (() => void) | undefined;
   void accountAvailable().then((available) => {
-    if (available && live) timer = setTimeout(() => void check(), FIRST_CHECK);
+    if (!available || !live) return;
+    schedule(FIRST_CHECK);
+    unlisten = onIdeEvent("accountChanged", () => schedule(SIGN_IN_CHECK));
   });
   return () => {
     live = false;
     clearTimeout(timer);
+    unlisten?.();
   };
 }
