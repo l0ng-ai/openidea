@@ -378,6 +378,10 @@ const OWN_MODES = [
     load: async () => new LanguageSupport(StreamLanguage.define((await import("./toml")).tomlParser)),
   }),
   LanguageDescription.of({
+    name: "PowerShell",
+    load: () => import("./powershell").then((m) => new LanguageSupport(m.powershellLanguage)),
+  }),
+  LanguageDescription.of({
     name: "Properties files",
     load: async () => new LanguageSupport((await import("./properties")).propertiesLanguage),
   }),
