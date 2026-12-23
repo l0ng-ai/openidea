@@ -13,6 +13,7 @@
 //! | Python (pytest, scripts) | coverage.py (`coverage run`, then `coverage lcov`) | lcov |
 //! | Ruby (rspec, minitest, rake, scripts) | SimpleCov (`coverage/.resultset.json`) | SimpleCov resultset |
 //! | Go (`go test`) | `-coverprofile` | Go cover profile |
+//! | Go programs (`go run`, Go Build) | `-cover` (then `go tool covdata textfmt`) | Go cover profile |
 //! | Maven / Gradle tests | JaCoCo (plugin goals / an init script) | JaCoCo XML |
 //! | Xcode tests (`xcodebuild test`) | `-enableCodeCoverage YES` | the result bundle, read with `xccov` |
 //! | .NET (`dotnet test`) | coverlet.collector, or Microsoft.Testing.Extensions.CodeCoverage | Cobertura XML |
@@ -33,7 +34,7 @@ mod xccov;
 
 pub use coveragepy::is_data_file;
 pub use import::{import, import_data};
-pub use plan::{is_php_test, prepare};
+pub use plan::{is_go_program, is_php_test, prepare};
 pub use report::write_report;
 
 use ide_core::{IdeError, IdeResult, IpcPath};
@@ -95,6 +96,17 @@ pub enum CoverageReportSpec {
     Lcov { runner: String, path: IpcPath, base: IpcPath },
     /// `go test -coverprofile`; import paths under `module` map to `module_dir`.
     GoProfile { path: IpcPath, module: String, module_dir: IpcPath },
+    /// Data a program built with `go build -cover` left in `dir`, converted to a cover profile by
+    /// `argv` first (`go tool covdata textfmt … -o=<profile>`). `modules` maps the main modules'
+    /// paths to their directories.
+    GoCovData {
+        dir: IpcPath,
+        argv: Vec<String>,
+        cwd: IpcPath,
+        env: BTreeMap<String, String>,
+        profile: IpcPath,
+        modules: BTreeMap<String, IpcPath>,
+    },
     /// SimpleCov's `.resultset.json`; relative paths resolve against `base`.
     SimpleCov { path: IpcPath, base: IpcPath },
     /// Every JaCoCo XML report (Maven `target/site/jacoco`, Gradle `build/reports/jacoco`) under `dir`.
@@ -239,7 +251,7 @@ impl Accumulator {
     }
 }
 
-/// Reads the report described by `spec` (running coverage.py's lcov export first).
+/// Reads the report described by `spec` (running coverage.py's lcov or Go's covdata export first).
 /// Blocking: call from a blocking thread.
 pub fn collect(spec: &CoverageReportSpec) -> IdeResult<CoverageSuite> {
     match spec {
@@ -256,6 +268,21 @@ pub fn collect(spec: &CoverageReportSpec) -> IdeResult<CoverageSuite> {
             Ok(goprofile::parse(&text, module, module_dir)
                 .map_err(|e| IdeError::invalid(format!("{}: {}", path.display(), e.message)))?
                 .finish("go test -cover"))
+        }
+        CoverageReportSpec::GoCovData { dir, argv, cwd, env, profile, modules } => {
+            // The list of covered blocks is written at start, the counters only at a normal exit.
+            let counted =
+                std::fs::read_dir(dir)?.flatten().any(|e| e.file_name().to_string_lossy().starts_with("covcounters."));
+            if !counted {
+                return Err(IdeError::not_found(
+                    "the program left no coverage data. Go writes it when main returns or the program calls os.Exit, not when a panic or a signal ends it. If you pass -coverpkg, it must include the main package.",
+                ));
+            }
+            export(argv, cwd, env)?;
+            let text = read_report(profile)?;
+            Ok(goprofile::parse_modules(&text, modules)
+                .map_err(|e| IdeError::invalid(format!("{}: {}", profile.display(), e.message)))?
+                .finish("go build -cover"))
         }
         CoverageReportSpec::Jacoco { dir } => {
             let reports = jacoco::find_reports(dir);
@@ -285,21 +312,7 @@ pub fn collect(spec: &CoverageReportSpec) -> IdeResult<CoverageSuite> {
             Ok(acc.finish(runner))
         }
         CoverageReportSpec::Exported { runner, argv, cwd, env, lcov } => {
-            let (program, args) =
-                argv.split_first().ok_or_else(|| IdeError::invalid("empty coverage export command"))?;
-            let out = ide_core::process::prepare_tool(Command::new(program).current_dir(cwd).envs(env), None)
-                .args(args)
-                .output()
-                .map_err(|e| IdeError::unavailable(format!("cannot run {program}: {e}")))?;
-            if !out.status.success() {
-                let text = ide_core::output_encoding::decode_tool_output(&out.stderr).trim().to_owned();
-                let text = if text.is_empty() {
-                    ide_core::output_encoding::decode_tool_output(&out.stdout).trim().to_owned()
-                } else {
-                    text
-                };
-                return Err(IdeError::not_found(format!("exporting the coverage data failed: {text}")));
-            }
+            export(argv, cwd, env)?;
             let text = read_report(lcov)?;
             Ok(lcov::parse(&text, cwd).finish(runner))
         }
@@ -314,6 +327,25 @@ pub fn collect(spec: &CoverageReportSpec) -> IdeResult<CoverageSuite> {
                 .finish("xccov"))
         }
     }
+}
+
+/// Runs the command that converts a tool's raw data into a report.
+fn export(argv: &[String], cwd: &Path, env: &BTreeMap<String, String>) -> IdeResult<()> {
+    let (program, args) = argv.split_first().ok_or_else(|| IdeError::invalid("empty coverage export command"))?;
+    let out = ide_core::process::prepare_tool(Command::new(program).current_dir(cwd).envs(env), None)
+        .args(args)
+        .output()
+        .map_err(|e| IdeError::unavailable(format!("cannot run {program}: {e}")))?;
+    if !out.status.success() {
+        let text = ide_core::output_encoding::decode_tool_output(&out.stderr).trim().to_owned();
+        let text = if text.is_empty() {
+            ide_core::output_encoding::decode_tool_output(&out.stdout).trim().to_owned()
+        } else {
+            text
+        };
+        return Err(IdeError::not_found(format!("exporting the coverage data failed: {text}")));
+    }
+    Ok(())
 }
 
 /// `xcrun xccov view <args> <bundle>`'s output.

@@ -7,6 +7,7 @@ import { javaCopyStringIntentions } from "./copyString";
 import { javaDeclarationRanges, javaFieldClass } from "./declarations";
 import { javaEscapeRanges } from "./escapes";
 import { reassignedAt } from "./reassigned";
+import { javaTextBlockIntentions } from "./textBlock";
 import { javaUnterminatedLiteralRanges } from "./unterminated";
 
 const TYPE_TOKENS = new Set(["class", "interface", "enum", "record", "annotation", "type", "typeParameter"]);
@@ -120,6 +121,7 @@ const javaSemantics: LanguageSemantics = {
   },
   intentions: (view) => [
     ...javaBreakStringIntentions(view),
+    ...javaTextBlockIntentions(view),
     ...javaCopyStringIntentions(view),
     ...numberLiteralIntentions(view, "java"),
   ],

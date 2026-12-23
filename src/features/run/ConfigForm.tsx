@@ -44,10 +44,10 @@ import {
   compoundCycle,
   configIcon,
   formatArgs,
+  editedEnv,
   formatEnv,
   kindLabel,
   parseArgs,
-  parseEnv,
   type ConfigErrors,
 } from "./configs";
 import { gradleContainsModule } from "./gradleRun";
@@ -715,7 +715,7 @@ export function ConfigForm({
                       invalid={!!errors.env}
                       onChange={(e) => {
                         setEnvText(e.target.value);
-                        update({ env: Object.fromEntries(parseEnv(e.target.value).map((r) => [r.key, r.value])) });
+                        update({ env: editedEnv(config.env, e.target.value) });
                       }}
                       onBlur={() => setEnvText(null)}
                     />

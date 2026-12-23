@@ -2,13 +2,13 @@
 import { executeAction, getAction } from "@/platform/actions";
 import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
-import { useProject } from "@/platform/project";
+import { dirname, useProject } from "@/platform/project";
 import { isAbsolutePath, isSameOrInside } from "@/platform/paths";
 import { hostSupports } from "@/platform/hostCommands";
 import { editorService, notifications } from "@/workbench/contributions";
 import { streamSearch } from "@/platform/textSearch";
 import { useBuildModel } from "@/platform/buildModel";
-import { joinPath, type FileTarget } from "./links";
+import { findJvmLoggerLinks, joinPath, type FileTarget, type OutputLink } from "./links";
 import { scopeToRunModule } from "./moduleScope";
 import { findRubyTest } from "./rubyTests";
 import { tx } from "@/platform/i18n";
@@ -29,20 +29,21 @@ async function exists(path: string): Promise<boolean> {
 const packageOf = (className: string) =>
   className.includes(".") ? className.slice(0, className.lastIndexOf(".")) : "";
 
-/** Whether a JVM source file declares `pkg` (Kotlin files needn't sit in their package's directory). */
-async function declaresPackage(path: string, pkg: string): Promise<boolean> {
+/** The package a JVM source file declares (Kotlin files needn't sit in their package's directory); null when unreadable. */
+async function declaredPackage(path: string): Promise<string | null> {
   try {
     // Comments first: a commented-out `package` line is not the file's package.
     const text = (await call(commands.fsReadText(path)))
       .slice(0, 20_000)
       // One pass, so a `/*` inside a line comment does not start a block comment.
       .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
-    const declared = /^\s*package\s+([\w.`]+)/m.exec(text)?.[1]?.replace(/`/g, "") ?? "";
-    return declared === pkg;
+    return /^\s*package\s+([\w.`]+)/m.exec(text)?.[1]?.replace(/`/g, "") ?? "";
   } catch {
-    return false;
+    return null;
   }
 }
+
+const declaresPackage = async (path: string, pkg: string) => (await declaredPackage(path)) === pkg;
 
 async function indexedNamedPaths(name: string, module?: string | null): Promise<string[]> {
   // Older remote servers only have fuzzy search: request the whole inventory before filtering.
@@ -84,6 +85,83 @@ export async function nameCandidates(target: FileTarget, module?: string | null)
   } catch {
     return [];
   }
+}
+
+/**
+ * The project files a logger's class can be in. Logback and Log4j shorten packages (`c.a.OrderService`),
+ * so each segment is a prefix; a package written in full is only itself.
+ */
+export async function jvmClassCandidates(target: FileTarget, module?: string | null): Promise<string[]> {
+  const outer = target.className?.split("$")[0] ?? "";
+  const pkg = packageOf(outer);
+  const segments = pkg.split(".");
+  const name = outer.slice(pkg.length + 1);
+  try {
+    const found = await Promise.all(
+      ["java", "kt", "scala", "groovy"].map((ext) => indexedNamedPaths(`${name}.${ext}`, module)),
+    );
+    const files = await Promise.all(found.flat().map(async (path) => ({ path, pkg: await declaredPackage(path) })));
+    const exact = files.filter((f) => f.pkg === pkg);
+    const shortened = files.filter((f) => {
+      const declared = f.pkg?.split(".");
+      return declared?.length === segments.length && segments.every((segment, i) => declared[i]!.startsWith(segment));
+    });
+    return (exact.length ? exact : shortened).map((f) => f.path);
+  } catch {
+    return [];
+  }
+}
+
+/** The logger classes in `text` that are in the project. */
+export async function resolveJvmLoggerLinks(text: string, module?: string | null): Promise<OutputLink[]> {
+  const links = findJvmLoggerLinks(text);
+  const known = await Promise.all(
+    links.map(async (link) => link.kind === "file" && (await jvmClassCandidates(link.target, module)).length > 0),
+  );
+  return links.filter((_, i) => known[i]);
+}
+
+/** The 0-based line declaring the class, the innermost named one of `Outer$Inner`; the first line when it isn't found. */
+async function classLine(path: string, className: string): Promise<number> {
+  const text = await call(commands.fsReadText(path)).catch(() => "");
+  const names = className.slice(className.lastIndexOf(".") + 1).split("$");
+  for (const name of names.reverse().filter((n) => /^[\p{L}_][\p{L}\p{N}_]*$/u.test(n))) {
+    const declaration = new RegExp(
+      `^[^/*\\n]*\\b(?:class|interface|object|enum|record|trait)\\s+${name}(?![\\p{L}\\p{N}_])`,
+      "mu",
+    );
+    const m = declaration.exec(text);
+    if (m) return text.slice(0, m.index).split("\n").length - 1;
+  }
+  return 0;
+}
+
+async function openJvmClass(target: FileTarget, focus: boolean, module?: string | null): Promise<void> {
+  const className = target.className!;
+  const paths = await jvmClassCandidates(target, module);
+  const places = await Promise.all(
+    paths.map(async (path) => ({ path, line: target.line ? target.line - 1 : await classLine(path, className) })),
+  );
+  const [first] = places;
+  if (!first) return;
+  if (places.length === 1) {
+    await editorService().openFile(first.path, { selection: { line: first.line, col: 0 }, focus });
+    return;
+  }
+  const [{ locationItems }, { openPopup }] = await Promise.all([
+    import("@/editor/lsp/navigation"),
+    import("@/editor/lsp/popupStore"),
+  ]);
+  const items = await locationItems(
+    places.map(({ path, line }) => ({
+      path,
+      range: { start: { line, col: 0 }, end: { line, col: 0 } },
+      name: className.slice(className.lastIndexOf(".") + 1),
+      kind: "class" as const,
+      container: dirname(path),
+    })),
+  );
+  openPopup({ kind: "list", anchor: "center", targetKind: "targetFile", title: tx`Choose Target File`, items });
 }
 
 /** The best of `nameCandidates`, reading other files only when none is under the printed path. */
@@ -172,6 +250,7 @@ export async function resolveTarget(
   container?: string | null,
 ): Promise<string | null> {
   if (target.resolve === "pythonModule") return findPythonModule(target.path, cwd, module);
+  if (target.jvmClass) return (await jvmClassCandidates(target, module))[0] ?? null;
   // An absolute path a container printed: the project folder it mounts or the copy of its
   // libraries. A file of this machine or of the same name elsewhere would be another file.
   if (container && target.resolve === "path" && target.path.startsWith("/")) {
@@ -235,6 +314,10 @@ export async function openTarget(
   container?: string | null,
 ): Promise<void> {
   if (!isTauri()) return;
+  if (target.jvmClass) {
+    await openJvmClass(target, focus, module);
+    return;
+  }
   if (target.resolve === "rubyTest") {
     const site = target.className
       ? await findRubyTest(searchRuby, (path) => call(commands.fsReadText(path)), target.className, target.path).catch(

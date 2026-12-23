@@ -127,7 +127,12 @@ mod tests {
         let record = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
         let sink = record.clone();
         let default = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| *sink.lock().unwrap() = panic_record(info)));
+        // The hook is the whole process's: another test may panic on purpose meanwhile.
+        std::panic::set_hook(Box::new(move |info| {
+            if std::thread::current().name() == Some("worker") {
+                *sink.lock().unwrap() = panic_record(info);
+            }
+        }));
         let _ = std::thread::Builder::new().name("worker".into()).spawn(|| panic!("boom")).unwrap().join();
         std::panic::set_hook(default);
         let record = record.lock().unwrap().clone();

@@ -1164,7 +1164,7 @@ export const commands = {
 	dockerLogs: (request: RequestId, endpoint: DockerEndpoint, id: string, tail: number, follow: boolean, timestamps: boolean, onLines: Channel<DockerLogLine[]>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_logs", { request, endpoint, id, tail, follow, timestamps, onLines })),
 	dockerPrune: (request: RequestId, endpoint: DockerEndpoint, target: PruneTarget, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_prune", { request, endpoint, target, onOutput })),
 	/**  `docker pull`, logging in first when a saved registry with a password serves the image. */
-	dockerPull: (request: RequestId, endpoint: DockerEndpoint, reference: string, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_pull", { request, endpoint, reference, onOutput })),
+	dockerPull: (request: RequestId, endpoint: DockerEndpoint, reference: string, platform: string | null, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_pull", { request, endpoint, reference, platform, onOutput })),
 	/**
 	 *  `docker push`, tagging the image as `target` first when it differs from `source`, and logging
 	 *  in first when a saved registry with a password serves `target`.
@@ -9597,6 +9597,12 @@ export type CoverageReportSpec =
 { kind: "lcov"; runner: string; path: IpcPath; base: IpcPath } | 
 /**  `go test -coverprofile`; import paths under `module` map to `module_dir`. */
 { kind: "goProfile"; path: IpcPath; module: string; moduleDir: IpcPath } | 
+/**
+ *  Data a program built with `go build -cover` left in `dir`, converted to a cover profile by
+ *  `argv` first (`go tool covdata textfmt … -o=<profile>`). `modules` maps the main modules'
+ *  paths to their directories.
+ */
+{ kind: "goCovData"; dir: IpcPath; argv: string[]; cwd: IpcPath; env: { [key in string]: string }; profile: IpcPath; modules: { [key in string]: IpcPath } } | 
 /**  SimpleCov's `.resultset.json`; relative paths resolve against `base`. */
 { kind: "simpleCov"; path: IpcPath; base: IpcPath } | 
 /**  Every JaCoCo XML report (Maven `target/site/jacoco`, Gradle `build/reports/jacoco`) under `dir`. */
@@ -21129,6 +21135,11 @@ export type RustSettings = {
 	checkCommand?: string,
 	/**  Extra arguments for rustfmt (rust-analyzer `rustfmt.extraArgs`), space-separated. */
 	rustfmtArgs?: string,
+	/**
+	 *  The Cargo features code is analysed with (rust-analyzer `cargo.features`), by package name;
+	 *  a package without an entry has its `default` feature.
+	 */
+	cargoFeatures?: { [key in string]: string[] },
 };
 
 /**  A function, mixin or variable a Sass stylesheet gets from another file. */

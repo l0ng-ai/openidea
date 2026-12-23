@@ -89,6 +89,8 @@ OpenIDEA 能识别 `Dockerfile`、`Containerfile`、`Dockerfile.<名称>`、`*.d
 
 镜像标签由文件夹名推导（`My App` 变成 `my-app:latest`）。边栏运行使用第一个 Docker 连接。**Compose 启动** 操作则按光标位置做同样的事。
 
+光标位于镜像名称上时，**显示上下文操作**（`⌥↵` / `Alt+Enter`）提供 **拉取 Docker 镜像**：适用于 Dockerfile 的 `FROM` 行和 `COPY --from=` 选项，以及 Compose 服务的 `image`。镜像通过 **Services** 中选中的连接拉取，未选中时使用第一个连接，并采用旁边所写的 `--platform` 或 `platform`。`ARG` 的默认值会自动代入；如果名称取决于文件中无法确定的值（例如 Compose 变量），OpenIDEA 会先询问名称。
+
 ## Docker 运行配置
 
 **运行 › 编辑配置…** 中有一个 **Docker** 分组，包含三种类型。每种都有一个 **服务器** 字段，用来选择 Docker 连接。输出显示在运行工具窗口中。

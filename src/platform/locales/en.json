@@ -445,6 +445,8 @@
   "menu.db.newDataSource": "New Data Source…",
   "menu.db.openConsole": "Open Query Console",
   "menu.java.jshellConsole": "JShell Console",
+  "menu.xmlActions": "XML Actions",
+  "menu.xml.generateDtd": "Generate DTD from XML File",
   "menu.vim.toggle": "Vim",
   "menu.window.new": "New Window",
   "menu.window.next": "Next Project Window",

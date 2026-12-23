@@ -213,6 +213,10 @@ export async function runRefactoring(view: EditorView, id: RefactoringId): Promi
     await startChangeSignature(view);
     return;
   }
+  if (id === "move" && ctx.language === "http") {
+    await executeAction("http.moveRequests");
+    return;
+  }
   if (id === "move" && ctx.language === "python") {
     await startPythonMove(view);
     return;
