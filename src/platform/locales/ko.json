@@ -169,6 +169,7 @@
   "menu.editor.toggleColumnSelection": "열 선택 모드",
   "menu.editor.splitDown": "아래로 분할",
   "menu.editor.splitRight": "오른쪽으로 분할",
+  "menu.view.togglePresentationMode": "{presentationMode, select, on {프레젠테이션 모드 종료} other {프레젠테이션 모드 시작}}",
   "menu.editor.toggleZen": "{distractionFree, select, on {집중력 분산 방지 모드 종료} other {집중력 분산 방지 모드 시작}}",
   "menu.view.toggleZenMode": "{zenMode, select, on {Zen 모드 종료} other {Zen 모드 시작}}",
   "menu.editor.unsplit": "분할 해제",

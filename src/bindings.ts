@@ -6667,6 +6667,8 @@ export type AgentTask_Deserialize = {
 	/**  Model the task runs on (its `model` setting), when known. */
 	model: string | null,
 	status: AgentStatus,
+	/**  Only a subagent is waiting for input; the task's own turn has ended. */
+	turnEnded?: boolean,
 	isolation: Isolation,
 	/**  Directory the agent works in (the worktree, or the project root). */
 	cwd: IpcPath,
@@ -6751,6 +6753,8 @@ export type AgentTask_Serialize = {
 	/**  Model the task runs on (its `model` setting), when known. */
 	model: string | null,
 	status: AgentStatus,
+	/**  Only a subagent is waiting for input; the task's own turn has ended. */
+	turnEnded?: boolean,
 	isolation: Isolation,
 	/**  Directory the agent works in (the worktree, or the project root). */
 	cwd: IpcPath,
@@ -11884,6 +11888,8 @@ export type EditorGeneralSettings = {
 	dragAndDrop?: boolean,
 	/**  When the caret moves out of view: `minimize` scrolling | `center` the caret line. */
 	caretScroll?: string,
+	/**  Lines kept visible above and below the caret when it is scrolled into view. */
+	verticalScrollOffset?: number,
 	/**  Glob patterns (`;`-separated) of files soft-wrapped when `editor.softWrap` is on. */
 	softWrapFiles?: string,
 	/**  Wrapped parts keep the original line's indent. */

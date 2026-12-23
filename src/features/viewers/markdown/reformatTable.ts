@@ -23,6 +23,13 @@ interface Row {
   from: number;
   to: number;
   cells: Cell[];
+  /** Where its pipes are, the outer ones included. */
+  pipes: readonly number[];
+}
+export interface Table {
+  /** The header, then the rows below the delimiter row. */
+  rows: Row[];
+  delimiter: Row;
 }
 
 /** The table on the line of `pos`. */
@@ -58,7 +65,7 @@ function rowOf(state: EditorState, node: SyntaxNode, pipes: readonly number[]): 
   }
   if (pipes.length && !cells[0]!.text) cells.shift();
   if (pipes.length && cells.length && !cells.at(-1)!.text) cells.pop();
-  return { from: node.from, to: node.to, cells };
+  return { from: node.from, to: node.to, cells, pipes };
 }
 
 /**
@@ -94,8 +101,8 @@ function pad(text: string, width: number, align: string, tabSize: number): [befo
   return [" ".repeat(before), " ".repeat(space - before)];
 }
 
-/** The edits that reformat the table on the line of `pos`: none when it is already formatted, null without a table. */
-export function reformatTableChanges(state: EditorState, pos: number): ChangeSpec[] | null {
+/** The rows of the table on the line of `pos`, null without one. */
+export function readTable(state: EditorState, pos: number): Table | null {
   const table = tableAt(state, pos);
   if (!table) return null;
   const rows: Row[] = [];
@@ -115,8 +122,14 @@ export function reformatTableChanges(state: EditorState, pos: number): ChangeSpe
   // The editor's syntax also takes a header with fewer cells (`a|` over `-|-`); in Markdown that is no table.
   if (!delimiter || rows[0]?.cells.length !== delimiter.cells.length) return null;
   const end = Math.max(delimiter.to, rows.at(-1)!.to);
-  if (state.doc.lineAt(pos).from > end) return null;
+  return state.doc.lineAt(pos).from > end ? null : { rows, delimiter };
+}
 
+/** The edits that reformat the table on the line of `pos`: none when it is already formatted, null without a table. */
+export function reformatTableChanges(state: EditorState, pos: number): ChangeSpec[] | null {
+  const table = readTable(state, pos);
+  if (!table) return null;
+  const { rows, delimiter } = table;
   const { tabSize } = state;
   const columns = delimiter.cells.map(({ text }, i) => {
     const [left, right] = [text.startsWith(":"), text.endsWith(":")];
