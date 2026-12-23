@@ -119,6 +119,7 @@ impl JavaBuildService {
         // What the upstream outputs it compiles against changed since it last compiled.
         let mut upstream = BTreeMap::new();
         let mut upstream_changed = BTreeSet::new();
+        let mut upstream_constants = BTreeSet::new();
         let mut upstream_all = false;
         for (entry, up_state_file) in &set.upstream_states {
             let state = incremental::load_state(up_state_file);
@@ -129,7 +130,10 @@ impl JavaBuildService {
                 continue;
             }
             match (recorded, state.and_then(|s| s.changes_since(recorded?))) {
-                (Some(_), Some(changed)) => upstream_changed.extend(changed),
+                (Some(_), Some(changed)) => {
+                    upstream_changed.extend(changed.classes);
+                    upstream_constants.extend(changed.constants);
+                }
                 _ => upstream_all = true,
             }
         }
@@ -181,7 +185,11 @@ impl JavaBuildService {
                 }
             }
         }
-        if !from_scratch && changed.is_empty() && removed.is_empty() && upstream_changed.is_empty() {
+        let has_changes = !changed.is_empty()
+            || !removed.is_empty()
+            || !upstream_changed.is_empty()
+            || !upstream_constants.is_empty();
+        if !from_scratch && !has_changes {
             return Ok(IncrementalOutcome {
                 failed: false,
                 compiled_files: 0,
@@ -193,7 +201,6 @@ impl JavaBuildService {
         // class, or a resource such as `META-INF/services` or configuration metadata, which they
         // rewrite from the sources of the compilation alone) can't be followed class by class,
         // unless the processor merges its previous output itself.
-        let has_changes = !changed.is_empty() || !removed.is_empty() || !upstream_changed.is_empty();
         let unattributed = previous
             .generated
             .iter()
@@ -214,7 +221,7 @@ impl JavaBuildService {
             ..Default::default()
         };
         let mut api_changed = BTreeSet::new();
-        let mut constants_changed = false;
+        let mut constants_changed = upstream_constants;
         // A removed source takes the generated sources it produced with it.
         let mut removed_sources = removed.clone();
         for (generated, origin) in &state.generated_origins {
@@ -246,10 +253,10 @@ impl JavaBuildService {
         for name in gone {
             let record = state.classes.remove(&name).expect("listed");
             let _ = std::fs::remove_file(&record.file);
-            constants_changed |= record.constants != incremental::NO_CONSTANTS;
+            constants_changed.extend(record.constants.into_keys());
             api_changed.insert(name);
         }
-        let mut to_compile: BTreeSet<PathBuf> = if from_scratch || constants_changed {
+        let mut to_compile: BTreeSet<PathBuf> = if from_scratch {
             remove_classes(&set.output);
             for file in previous.generated.iter().chain(&previous.unowned) {
                 let _ = std::fs::remove_file(file);
@@ -267,6 +274,7 @@ impl JavaBuildService {
             changed
                 .iter()
                 .cloned()
+                .chain(constant_users(&constants_changed, &state.generated_origins, &source_stamps))
                 .chain(
                     dependents
                         .into_iter()
@@ -433,15 +441,14 @@ impl JavaBuildService {
                 }
             }
             let round = incremental::diff(&replaced, &fresh);
-            constants_changed |= round.constants;
             api_changed.extend(round.api.iter().cloned());
             state.classes.extend(fresh);
+            // A source an earlier round compiled has the old value of a constant this one changed.
+            let users = constant_users(&round.constants, &state.generated_origins, &source_stamps);
+            compiled.retain(|source| !users.contains(source));
+            to_compile.extend(users);
+            constants_changed.extend(round.constants);
             compiled.extend(batch);
-            if constants_changed {
-                // Constants are copied into the classes that use them: compile the rest too.
-                to_compile.extend(source_stamps.keys().cloned());
-                continue;
-            }
             let affected =
                 incremental::with_subclasses(&state.classes, &round.api.union(&upstream_changed).cloned().collect());
             let dependents = incremental::dependent_sources(&state.classes, &affected);
@@ -466,10 +473,10 @@ impl JavaBuildService {
         let class_files: BTreeSet<PathBuf> = state.classes.values().map(|r| r.file.clone()).collect();
         state.unowned.retain(|path| !class_files.contains(path));
         state.success = true;
-        if !compiled.is_empty() || !api_changed.is_empty() {
-            let changed =
+        if !compiled.is_empty() || !api_changed.is_empty() || !constants_changed.is_empty() {
+            let classes =
                 incremental::with_subclasses(&state.classes, &api_changed.union(&upstream_changed).cloned().collect());
-            state.log(now_generation(), changed, !had_state || constants_changed);
+            state.log(now_generation(), incremental::Changes { classes, constants: constants_changed }, !had_state);
         }
         model::write_json(&set.state_file, &state)?;
         written_classes.sort();
@@ -910,6 +917,25 @@ fn explicit_encoding_arg(args: &[String]) -> Option<&str> {
 /// the class output; `MetadataCollector` keeps the items of types that weren't recompiled).
 fn merges_previous_output(path: &Path) -> bool {
     path.ends_with("META-INF/spring-configuration-metadata.json")
+}
+
+/// The sources of a set that may use one of the constants `names`, themselves or in a source
+/// generated from them. One that can't be read counts.
+fn constant_users(
+    names: &BTreeSet<String>,
+    origins: &BTreeMap<PathBuf, PathBuf>,
+    sources: &BTreeMap<PathBuf, FileStamp>,
+) -> BTreeSet<PathBuf> {
+    use rayon::prelude::*;
+    if names.is_empty() {
+        return BTreeSet::new();
+    }
+    let files: Vec<&PathBuf> = sources.keys().chain(origins.keys()).collect();
+    files
+        .into_par_iter()
+        .filter(|file| std::fs::read(file).map_or(true, |text| incremental::mentions(&text, names)))
+        .filter_map(|file| compile_source(file.clone(), origins, sources))
+        .collect()
 }
 
 /// source javac named as the origin of a generated source, following chained processors.
